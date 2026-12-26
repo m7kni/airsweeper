@@ -210,7 +210,7 @@ def _publish(pg, cfg, plan, previous, i, legacy, revert, snapshots):
                     layers=inputs,
                     # The frozen store is one database and has no files beside it.
                     sidecars=replica.sidecars(
-                        source[3]
+                        (source[3], layer["digest"])
                         for source, layer in zip(inputs, layers, strict=True)
                         if layer["legacy"] is None
                     ),

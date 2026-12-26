@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from airsweeper.harvest import bundles, cluster, leases, recording
+from airsweeper.harvest import bundles, cluster, leases, recording, replica
 from tests.test_harvest_cluster import example
 
 pytest_plugins = ["tests.test_listen_search"]
@@ -205,6 +205,31 @@ def test_whole_recording_loads(finished):
     assert counted and counted == rows(pg, scanned)
     act("finalise")
     assert rows(pg, hourly) == counted
+
+
+def test_only_sealed_checks_load(finished):
+    pg, act, folders = finished
+    checks = folders[0] / "checks"
+    (checks / "one.json").write_text('{"gate": "sealed"}')
+    (folders[0] / "manifest.json").unlink()
+    bundles.seal(folders[0])
+    digest = bundles.sha(folders[0] / "manifest.json")
+    pg.execute("UPDATE radio.harvest_job SET digest=%s WHERE ordinal=1", (digest,))
+    (checks / "late.json").write_text('{"gate": "late"}')
+    (folders[1] / "checks/late.json").write_text("not json")
+    act("load")
+    assert rows(pg, "SELECT ordinal FROM radio.harvest_job WHERE loaded IS NULL") == []
+    assert rows(pg, "SELECT setup->'checks' FROM radio.recording ORDER BY id") == [
+        ([{"gate": "sealed"}],),
+        (None,),
+    ]
+    # The bytes parsed are the bytes checked, even if a file changes after the first check.
+    (checks / "one.json").write_text('{"gate": "changed"}')
+    with pytest.raises(leases.PlanError, match="attachment changed"):
+        replica.sidecars([(folders[0], digest)])
+    (folders[0] / "manifest.json").write_text('{"files": {}, "arithmetic": {}}')
+    with pytest.raises(leases.PlanError, match="manifest changed"):
+        replica.sidecars([(folders[0], digest)])
 
 
 def test_topup_keeps_existing_rows(finished, capsys):

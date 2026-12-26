@@ -1,7 +1,6 @@
 """Load sealed recordings into PostgreSQL and top up those loaded by an earlier release."""
 
 import hashlib
-import json
 import time
 from contextlib import nullcontext
 from pathlib import Path
@@ -103,16 +102,16 @@ def _jobs(pg, plan, ordinal):
         yield row
 
 
-def sidecars(folders):
-    """The small files beside each database, already checked against its manifest.
+def sidecars(results):
+    """The small files beside each result, given as its folder and accepted digest.
 
-    Arithmetic comes from the first folder, like the other settings of a moved recording.
+    Arithmetic comes from the first result, like the other settings of a moved recording.
     """
     data, checks = {}, []
-    for folder in folders:
-        manifest = json.loads((folder / "manifest.json").read_bytes())
-        data.setdefault("arithmetic", manifest["arithmetic"])
-        checks += [json.loads(p.read_bytes()) for p in sorted((folder / "checks").glob("*.json"))]
+    for folder, digest in results:
+        arithmetic, found = bundles.sidecars(folder, digest)
+        data.setdefault("arithmetic", arithmetic)
+        checks += found
     return {**data, "checks": checks} if checks else data
 
 
@@ -172,7 +171,7 @@ def consume(pg, cfg, plan, legacy, load, ordinal=None):
                         owner=key,
                         part="events",
                         digest=digest,
-                        sidecars=sidecars([folder] if rid is None else []),
+                        sidecars=sidecars([(folder, digest)] if rid is None else []),
                     )
                     pg.execute(
                         """UPDATE radio.harvest_job SET loaded=coalesce(loaded,clock_timestamp()),

@@ -225,6 +225,10 @@ def test_move_keeps_sidecars(postgres, tmp_path):
     Path(args[0]).write_text(json.dumps(settings))
     move.command(["stage", *args, "--rerun", "observe"])
     run_queue(args)
+    plan, _ = leases.read_plan(Path(settings["plan"]), "new")
+    # Files added after sealing are not part of either result.
+    (folder / "checks/late.json").write_text("not json")
+    (Path(settings["results"]) / plan / "1/1/checks/late.json").write_text('{"gate": "late"}')
     move.command(["accept", args[0]])
     both = setups()
     assert [s.get("arithmetic") for s in both] == [before[0]["arithmetic"]] * 2

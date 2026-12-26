@@ -139,13 +139,31 @@ def verify(folder, digest, *, digest_error=PlanError):
         raise digest_error("result digest mismatch")
 
 
+def _checked(path, digest, error):
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise PlanError(error)
+    return data
+
+
+def sidecars(folder, digest):
+    """Arithmetic and checks, parsed from the bytes that match the accepted manifest.
+
+    A file that the manifest does not list was added after sealing, so it is ignored.
+    """
+    sealed = json.loads(_checked(folder / "manifest.json", digest, "manifest changed"))
+    checks = [
+        json.loads(_checked(folder / name, expected, "attachment changed"))
+        for name, expected in sorted(sealed["files"].items())
+        if name.startswith("checks/") and name.endswith(".json")
+    ]
+    return sealed["arithmetic"], checks
+
+
 @contextmanager
 def private_copy(folder, digest, spool, floor=0):
     """The shared mount may map UID numbers. Authenticate the exact local bytes opened."""
-    data = (folder / "manifest.json").read_bytes()
-    if hashlib.sha256(data).hexdigest() != digest:
-        raise PlanError("manifest changed")
-    files = json.loads(data)["files"]
+    files = json.loads(_checked(folder / "manifest.json", digest, "manifest changed"))["files"]
     with tempfile.TemporaryDirectory(dir=spool) as tmp:
         if shutil.disk_usage(tmp).free < floor + (folder / "harvest.db").stat().st_size:
             raise OSError("loader disk floor")
