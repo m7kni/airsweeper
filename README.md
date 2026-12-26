@@ -62,6 +62,7 @@ docker compose up -d
 | --- | --- |
 | Airspy R2, Airspy Mini | written against the real driver library; not yet run with a radio by this version |
 | RTL-SDR sticks | written against the real program; not yet run with a radio |
+| bladeRF through SoapySDR | experimental, tested with generated samples and a stand-in, untested on a real radio |
 | Recordings from anything else | any [SigMF](https://sigmf.org) recording can be imported |
 
 ## What it needs

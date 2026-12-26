@@ -8,6 +8,7 @@ import signal
 import sys
 import time
 from collections.abc import Callable, Sequence
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from textwrap import fill
@@ -319,11 +320,10 @@ class App:
             return found
         for radio in radios(self.config):
             try:
-                source = open_source(radio)
+                with closing(open_source(radio)) as source:
+                    found.append((radio, source.describe()))
             except SourceError as error:
                 raise Failure(f"{radio.label}: {error}") from error
-            found.append((radio, source.describe()))
-            source.close()
         if not found:
             raise Failure("no radio found. Is it plugged in? Try: airsweeper doctor")
         return found
@@ -431,13 +431,11 @@ class App:
         if wanted not in labels:
             raise ConfigError(f"choose a radio with --radio: {', '.join(labels)}")
         radio = next(radio for radio, _ in everyone if radio.label == wanted)
-        source = open_source(radio)
         try:
-            Recorder(self.folder, self.config, radio, everyone, source).run(self.passes())
+            with closing(open_source(radio)) as source:
+                Recorder(self.folder, self.config, radio, everyone, source).run(self.passes())
         except SourceError as error:
             raise Failure(f"{radio.label}: {error}") from error
-        finally:
-            source.close()
         return OK
 
     def listen(self) -> int:
@@ -762,12 +760,14 @@ class App:
         from airsweeper.detectors import detectors, missing_programs
         from airsweeper.sources import SourceError, open_source, radios
 
-        found = radios(self.config)
+        problems: list[str] = []
+        found = radios(self.config, problems)
+        for problem in problems:
+            print(f"radio discovery: {problem}")
         for radio in found:
             try:
-                source = open_source(radio)
-                info = source.describe()
-                source.close()
+                with closing(open_source(radio)) as source:
+                    info = source.describe()
                 says = f"{info.low_hz / 1e6:.0f} to {info.high_hz / 1e6:.0f} MHz, best rate {info.rates[0] / 1e6:g} MS/s"
             except SourceError as error:
                 says = f"problem: {error}"

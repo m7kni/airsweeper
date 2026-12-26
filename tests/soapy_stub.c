@@ -12,7 +12,7 @@ static Args found[] = {{2, keys, values}, {2, keys, second}};
 static char *modules[] = {"/modules/libbladeRFSupport.so"};
 static int device, stream, quiet;
 static double rate;
-static size_t offset;
+size_t offset;
 int opened, active, streams, allocated, attempts;
 float *iq;
 size_t samples;
@@ -30,7 +30,9 @@ char **SoapySDR_listModules(size_t *n) {
 }
 void SoapySDRStrings_clear(char ***p, size_t n) { allocated--; }
 Args *SoapySDRDevice_enumerateStrArgs(const char *filter, size_t *n) {
-    *n = quiet && !strcmp(filter, "driver=bladerf") ? (fault("two") ? 2 : 1) : 0;
+    values[1] = fault("permission") ? "ANY" : "standin";
+    second[1] = fault("duplicate") ? "standin" : "other";
+    *n = quiet && !strcmp(filter, "driver=bladerf") ? (fault("two") || fault("duplicate") ? 2 : 1) : 0;
     allocated++;
     return found;
 }

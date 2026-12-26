@@ -5,6 +5,7 @@ import subprocess
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -13,7 +14,7 @@ from airsweeper import sources
 from airsweeper.cli import main
 from airsweeper.config import Radio
 from airsweeper.sigmf import read_meta
-from airsweeper.sources import SourceError, airspy, rtlsdr
+from airsweeper.sources import SourceError, airspy, base, rtlsdr
 from airsweeper.storage import Folder
 from airsweeper.synth.scene import mix
 
@@ -96,6 +97,27 @@ def test_bad_stream_is_not_a_clean_recording(
         source.capture(50_050_000, 2_000_000, 0.1, 12, tmp_path / "iq")
 
 
+def test_clock_reports_a_persistent_gap(
+    library: c.CDLL, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rate = 1_000_000
+    iq = mix([], 50_050_000, rate, 2.550001, np.random.default_rng(8)).astype(np.complex64)
+    c.c_void_p.in_dll(library, "iq").value = iq.ctypes.data
+    c.c_size_t.in_dll(library, "samples").value = iq.size
+    offset = c.c_size_t.in_dll(library, "offset")
+
+    def clock() -> float:
+        # A tenth of a second goes missing after the first hundred short reads kept.
+        kept = offset.value - 50_000
+        return kept / rate + (0.1 if kept > 100 * 4093 else 0)
+
+    monkeypatch.setattr(base, "time", SimpleNamespace(monotonic=clock))
+    with closing(sources.open_source(Radio("test", "soapy"))) as source:
+        capture = source.capture(50_050_000, rate, 2.5, 12, tmp_path / "iq")
+    assert capture.dropped == 100_000
+    assert capture.gaps == ((409_300, 100_000),)
+
+
 def test_only_open_the_exact_device(library: c.CDLL, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TEST_SOAPY_FAULT", "two")
     for serial in ("", "oth", "other,driver=bad"):
@@ -108,7 +130,19 @@ def test_only_open_the_exact_device(library: c.CDLL, monkeypatch: pytest.MonkeyP
         sources.open_source(Radio("test", "soapy", "standin"))
 
 
-@pytest.mark.parametrize("fault", ["module", "abi", "library"])
+def test_failed_probe_releases_the_device(
+    library: c.CDLL,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("TEST_SOAPY_FAULT", "range")
+    assert main(["plan", "--data", str(tmp_path)]) == 1
+    error = capfd.readouterr().err
+    assert "FPGA" in error and "standin" not in error
+
+
+@pytest.mark.parametrize("fault", ["module", "abi", "library", "permission", "duplicate"])
 def test_optional_driver_failure_preserves_native_radios(
     library: c.CDLL, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
