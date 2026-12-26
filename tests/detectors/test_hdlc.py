@@ -5,8 +5,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from airsweeper.detectors.hdlc import DETECTORS, frames, parse_ax25
-from airsweeper.model import Certainty
+from airsweeper.channel import Channel
+from airsweeper.detectors.hdlc import DETECTORS, frames, heard, parse_ax25
+from airsweeper.model import Candidate, Certainty, Span
 from airsweeper.synth import generators
 from airsweeper.synth.base import IQ, Generator, fm, speech, unit
 from airsweeper.synth.scene import Placement
@@ -15,6 +16,20 @@ from tests.harness import analyse, assert_named, evidence, one
 NAMES = [detector.name for detector in DETECTORS]
 TYPES = ["ais", "ax25-1200", "aprs", "ax25-9600"]
 CENTRE = 150_000_000
+
+
+def test_heard_keeps_both_edges_of_a_split_transmission() -> None:
+    iq = generators()["carrier"].make(np.random.default_rng(3), 0.1)
+    spans = (Span(0, 0.1),)
+    candidate = Candidate(0, -5000, 5000, 0, 20, 20, 1, spans)
+    channel = Channel(candidate, 48_000, iq, spans, 0.001)
+    channel.active[:] = False
+    assert heard(channel, 1, 0.01).stretches == []
+    channel.active[:960] = channel.active[-960:] = True
+    # Each end has 959 phase steps and 72 samples of padding towards the gap.
+    air = heard(channel, 1, 0.01)
+    assert air.stretches == [(0, 1031), (1031, 2062)]
+    np.testing.assert_array_equal(air.iq, np.concatenate((iq[:1031], iq[-1032:-1])))
 
 
 def fm_voice(rng: np.random.Generator, seconds: float) -> IQ:

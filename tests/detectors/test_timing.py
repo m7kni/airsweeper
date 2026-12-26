@@ -7,6 +7,7 @@ from functools import partial
 import numpy as np
 import pytest
 
+from airsweeper import folding
 from airsweeper.model import Certainty
 from airsweeper.synth.base import IQ, Generator
 from airsweeper.synth.scene import Placement, mix
@@ -17,6 +18,24 @@ from tests.harness import analyse, assert_named
 CENTRE = 868_000_000
 BURST = Generator("burst", 96_000, 25_000, (0, 0), burst)
 CHANNELS = [CENTRE + n * 50_000 for n in range(-18, 19)]
+
+
+def test_four_bursts_correct_the_position_before_fitting_the_interval() -> None:
+    # The first pair is at rows 1 and 6. The third can move the fourth
+    # by a row, but a miss, or a prediction past the last row, cannot count.
+    nearest = np.full((6, 18), 9, np.int8)
+    nearest[0, 11], nearest[0, 17] = 1, 0
+    nearest[1, 11], nearest[1, 15] = -1, -1
+    nearest[2, 16] = 0
+    nearest[3, 11] = 0
+    nearest[4:, 17] = 0
+    nearest[4, 12] = 1
+    columns, first, interval = folding._four_bursts(
+        nearest, np.arange(6), np.array([1, 1, 1, 1, 2, 8]), np.full(6, 5)
+    )
+    np.testing.assert_array_equal(columns, [0, 1])
+    np.testing.assert_array_equal(first, [1, 1])
+    np.testing.assert_array_equal(interval, [16 / 3, 13 / 3])
 
 
 def _names(placed: list[Placement], seed: int, seconds: float = 10.0) -> list[str | None]:

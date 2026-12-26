@@ -78,6 +78,8 @@ class Analyser:
         self.config_path = config_path
         most = max(1, (os.cpu_count() or 2) - 1)
         self.preparers, self.examiners = min(preparers, most), min(examiners, most)
+        # Retries run serially. An empty set means a parallel step failed,
+        # so we do not yet know which detector (if any) to leave out.
         self.off: dict[int, set[str]] = {}
         self.children: list[_Child] = []
         self.jobs: dict[int, diagnostics.Activity] = {}
@@ -172,8 +174,10 @@ class Analyser:
                 argv += ["--config", str(self.config_path)]
             if path := self.config.bandplan_file(self.folder.root):
                 argv += ["--bandplan", str(path)]
-            for name in sorted(self.off.get(row["id"], ())):
-                argv += ["--off", name]
+            if row["id"] in self.off:
+                argv.append("--serial")
+                for name in sorted(self.off[row["id"]]):
+                    argv += ["--off", name]
             parent = diagnostics.token()
             if parent:
                 from airsweeper import telemetry
@@ -208,6 +212,8 @@ class Analyser:
                 child.process.kill()
             return
         self.children.remove(child)
+        if child.kind == "examine":
+            path.with_suffix(".parallel").unlink(missing_ok=True)
         if active := self.jobs.get(child.recording):
             active.job.log("child", exit_code=code)
             active.job.stage(
@@ -237,9 +243,13 @@ class Analyser:
             return
         step = said.split("|", 1)[-1]
         why = child.killed or ("was killed" if code < 0 else "failed")
-        if child.kind == "examine" and step.startswith("detector:"):
-            diagnostics.log("retry", "Disabled", code=code)
-            self.off.setdefault(child.recording, set()).add(step.removeprefix("detector:"))
+        if child.kind == "examine" and (
+            step.startswith("detector:") or (step == "parallel" and child.recording not in self.off)
+        ):
+            off = self.off.setdefault(child.recording, set())
+            if step.startswith("detector:"):
+                off.add(step.removeprefix("detector:"))
+            diagnostics.log("retry", "Disabled" if off else None, code=code)
             self.catalogue.db.execute(
                 "UPDATE recording SET state = 'prepared' WHERE id = ?", (child.recording,)
             )
@@ -261,6 +271,8 @@ def job(
     limit: float,
     off: Sequence[str],
     config: Config,
+    *,
+    serial: bool = False,
 ) -> None:
     """The whole life of a child process."""
 
@@ -273,7 +285,14 @@ def job(
     def step(what: str) -> None:
         nonlocal count
         count += 1
-        path.write_text(f"{count}|{what}")
+        if what == "parallel":
+            # The helper could kill this process during a progress write.
+            # Leave the previous marker readable until the new one is complete.
+            temporary = path.with_suffix(".parallel")
+            temporary.write_text(f"{count}|{what}")
+            temporary.replace(path)
+        else:
+            path.write_text(f"{count}|{what}")
 
     step("start")
     with diagnostics.phase("load"):
@@ -288,6 +307,7 @@ def job(
             plan=plan,
             store_content_for=config.content.store_for,
             off=off,
+            serial=serial,
             step=step,
             deadline=time.monotonic() + limit,
         ).run()

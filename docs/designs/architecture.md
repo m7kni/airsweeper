@@ -845,9 +845,11 @@ radio's `.part` files, which are captures that never finished. Tests kill the pr
 
 **A detector that crashes** must not cost the rest of the results. Python errors are caught per detector, and external
 programs already run apart. What is left is a native crash, a hang or a memory kill in our own code, which should be
-rare. The child writes the name of its current step to a small file. The parent ends a child whose step has not changed
-for 120 seconds. If the step was a detector, examine runs again with that detector off for this recording, and the page
-says so. If it was a core step, that is a failure; after three, the recording is `failed` and its samples stay.
+rare. The child writes its current step to a small file. The parent ends a child whose step has not changed
+for 120 seconds. During parallel work only the main thread writes progress, as each detector finishes. If the
+child dies in this step, the parent retries once on one thread with every selected detector still enabled.
+Only a failure that identifies one detector turns it off for this recording. The page lists such detectors.
+A core step failure counts towards the three attempts after which the recording is `failed` and its samples stay.
 
 ### Sources
 
@@ -920,8 +922,11 @@ it stopped. When all slices are done the pass is marked finished and `record` en
 5.  **Channels.** A channeliser reads the file once more and cuts each candidate out at a sample rate that suits its
     width. Samples come from the times on air first, up to a fixed budget per candidate. Total memory for channels is
     capped; if the list does not fit, it is processed in batches with one more read per batch.
-6.  **Channel detectors** see one channel. Shared measurements (envelope, frequency, demodulated audio, symbol-rate
-    lines) are computed once per channel when first asked for.
+6.  **Channel detectors** see one channel. On large batches one helper thread can check independent formats on a
+    narrow channel while the main thread checks the others. The speed gain needs a spare core. A process confined
+    to one core runs serially. The examiner prepares the shared sample arrays once before starting both groups.
+    Only the main thread uses the audio and spectral line caches. Both groups finish before the examiner collects
+    their findings in detector order and checks the time limit. Slice detectors and external programs run separately.
 7.  **Naming** turns evidence into one name. See below.
 8.  **Merge and group.** Observations at the same frequency and width join one signal. Unknown signals are grouped.
 

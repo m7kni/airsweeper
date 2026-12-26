@@ -5,8 +5,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from airsweeper.channel import Channel
 from airsweeper.detectors import srd
-from airsweeper.model import Certainty
+from airsweeper.model import Candidate, Certainty, Span
 from airsweeper.synth import generators
 from airsweeper.synth.base import (
     IQ,
@@ -27,6 +28,14 @@ from tests import harness
 MINE = ["srd", "srd-split", "sigfox"]
 AUDIO = 48_000
 RATE = 1_200_000  # of a scene with one signal; less than usual, to save time
+
+
+def test_bursts_stop_at_the_join_even_when_both_pieces_are_active() -> None:
+    iq = generators()["carrier"].make(np.random.default_rng(7), 0.04)
+    spans = (Span(0, 0.02), Span(1, 1.02))
+    candidate = Candidate(0, -5000, 5000, 0, 20, 20, 1, spans)
+    bursts = srd._bursts(Channel(candidate, 48_000, iq, spans, 0.001))
+    assert [(b.start_s, b.seconds) for b in bursts] == [(0, 0.02), (1, 0.02)]
 
 
 def _fm_voice(rng: np.random.Generator, seconds: float) -> IQ:

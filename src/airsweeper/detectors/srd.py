@@ -200,8 +200,7 @@ def _bursts(
         threshold = min(threshold, 1.4 * max(floor, subject.noise_power))
     active = power > threshold
     for piece, time in zip(subject.pieces, subject.times, strict=True):
-        on = active[piece].view(np.int8)
-        edges = np.flatnonzero(np.diff(np.concatenate([[0], on, [0]]))).reshape(-1, 2)
+        edges = np.flatnonzero(np.diff(active[piece], prepend=False, append=False)).reshape(-1, 2)
         for a, b in (edges + piece.start).tolist():
             if runs and runs[-1][3] == piece and a - runs[-1][1] < gap * rate:
                 runs[-1] = (runs[-1][0], b, runs[-1][2], piece)

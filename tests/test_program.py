@@ -351,6 +351,54 @@ def test_a_detector_that_kills_the_child_is_left_out(
     assert catalogue.rows("SELECT turned_off FROM analysis")[0][0] == '["carrier"]'
 
 
+@pytest.mark.parametrize("dies_in_serial", [False, True])
+def test_parallel_crash_retries_serially_before_disabling_a_detector(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dies_in_serial: bool
+) -> None:
+    folder = Folder(tmp_path)
+    folder.make()
+    make(
+        folder.recordings,
+        [Placement(generators()["pocsag"], 149_920_000, 25)],
+        seconds=4,
+        centre_hz=150_000_000,
+        rate_hz=500_000,
+    )[1].close()
+    site = tmp_path / "site"
+    site.mkdir()
+    attempts = tmp_path / "attempts"
+    (site / "sitecustomize.py").write_text(f"""
+import os
+import threading
+from airsweeper import examine
+from airsweeper.detectors.burst_formats import BurstFormats
+examine.PARALLEL_BATCH_BYTES = 1
+os.process_cpu_count = lambda: 2
+original = BurstFormats.examine
+
+def crash(self, *args):
+    helper = threading.current_thread() is not threading.main_thread()
+    with open({str(attempts)!r}, "a") as log:
+        print("helper" if helper else "serial", file=log)
+    if helper or {dies_in_serial!r}:
+        os.kill(os.getpid(), 9)
+    return original(self, *args)
+
+BurstFormats.examine = crash
+""")
+    monkeypatch.setenv("PYTHONPATH", str(site))
+    finish(folder)
+    assert attempts.read_text().splitlines() == ["helper", "serial"]
+    assert state(folder) == [("done", 0, None)]
+    assert not list(folder.working.iterdir())
+    catalogue = Catalogue(folder.catalogue)
+    try:
+        disabled = catalogue.rows("SELECT turned_off FROM analysis")[0][0]
+        assert json.loads(disabled) == (["burst-formats"] if dies_in_serial else [])
+    finally:
+        catalogue.close()
+
+
 def test_a_child_that_hangs_is_stopped(data: Folder, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(analyse, "STALL_S", 1.0)
     analyser = Analyser(data, CONFIG)
