@@ -22,6 +22,10 @@ Airspy and RTL-SDR cover 24 MHz to 1,766 MHz. For other unsupported radios, [imp
 
 The image includes the SoapySDR 0.8 bladeRF module only. It receives on channel zero. Run `airsweeper doctor` to see the tuning range and rate. If the radio is missing, check USB permissions for the container user and that the radio's programmable logic (FPGA) is ready. The image does not supply or flash firmware or FPGA images. Outside the container on Debian trixie, install `soapysdr0.8-module-bladerf`.
 
+Automatic discovery checks only the bladeRF SoapySDR module. If its library or module is missing, or discovery fails, other radio drivers can still be discovered. With no radio list configured, `airsweeper doctor` reports the discovery problem. If more than one bladeRF is connected, give each configured bladeRF its full serial number in `config.toml`.
+
+The driver offers 2 MS/s and 1 MS/s when the radio reports those rates. It checks that a requested rate was accepted before recording and reports an error if it was not.
+
 The recorder saves floating-point samples, eight bytes per IQ pair. At 2 MS/s that needs 16 MB/s before compression. An overflow reports no exact count, so the recorder rejects that attempt rather than marking the recording as complete. The usual clock check still applies.
 
 ## Several radios

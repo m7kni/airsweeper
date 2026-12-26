@@ -556,7 +556,7 @@ airsweeper fetch-register
 ## When something fails
 
 - **Recordings, "failed".** The page says why. A recording that takes too long or too much memory fails alone; the others go on. Raise `time_factor` or `memory_mb` and run `reanalyse`.
-- **Detectors that failed.** A recording's page names them. A detector that crashes is never counted as "nothing heard".
+- **Detectors that failed.** A recording's page names them. A detector that crashes is never counted as "nothing heard". If a parallel examination crashes or stalls, airsweeper retries it on one thread with all selected detectors enabled. If a detector then causes a crash or stall, airsweeper retries without that detector for the recording.
 - **"This host name is not allowed".** Add the name to `hosts` under `[web]`. The page only answers to names that it knows, so that a web site you visit cannot read it through your browser.
 - **Everything looks weak, or "overload" is everywhere.** See [gain](radios.md#gain).
 
