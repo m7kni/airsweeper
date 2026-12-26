@@ -26,7 +26,7 @@ from airsweeper.web import create_app
 API = "/api/messages"
 
 
-def _generate(root, source):
+def _generate(root, source, *sonde_readings):
     rng = np.random.default_rng(47)
     pictures = root / "pictures"
     pictures.mkdir(mode=0o700)
@@ -42,7 +42,7 @@ def _generate(root, source):
     def packet(mode, check, decoded, second, **extra):
         decoder = "packet-" + mode
         return dict(
-            {**common, "utc": f"2025-01-01T00:00:0{second}Z"},
+            {**common, "utc": f"2025-01-01T00:00:{second:02d}Z"},
             mode=mode,
             check=check,
             passed=True,
@@ -55,8 +55,11 @@ def _generate(root, source):
     check, data = listen_space.telemetry(sondes.noise(rng, 32), [("GEOSCAN", 1200)])
     report = packet("sat-telemetry", check, data, 1)
     raw = {"type": "RS41", "frame": 4, "id": "generated", "temp": -12, "lat": 1, "lon": 0}
-    fix = next(listen_sondes.records(json.dumps(raw).encode(), "rs41"))
-    position = packet("rs41", "block CRC", fix, 2, format="rs41", latitude=1, longitude=0)
+    positions = []
+    for second, readings in enumerate(({}, *sonde_readings), 2):
+        fix = next(listen_sondes.records(json.dumps(raw | readings).encode(), "rs41"))
+        position = packet("rs41", "block CRC", fix, second, format="rs41", latitude=1, longitude=0)
+        positions.append(("positions", position))
     picture = packet(
         "lrpt",
         "CCSDS Reed-Solomon (255,223)",
@@ -82,7 +85,7 @@ def _generate(root, source):
                 ("calls", dict(common, mode="dmr", slot=1, seconds=2, status="audio")),
                 ("messages", note),
                 ("messages", report),
-                ("positions", position),
+                *positions,
                 ("messages", picture),
             ],
         )
@@ -183,6 +186,44 @@ def test_publish_and_filter(tmp_path, monkeypatch):
             assert old.get(API).json() == {"items": [], "pictures": []}
     assert b"frame_hex" not in feed.read_bytes()
     assert b"generated note" not in feed.read_bytes()
+
+
+def test_optional_sonde_readings(tmp_path, monkeypatch):
+    from airsweeper.web import message_feed
+
+    source = tmp_path / "source"
+    _generate(
+        tmp_path,
+        source,
+        {"humidity": None},
+        {"humidity": 0},
+        {"humidity": False},
+        {"humidity": "0"},
+        {"humidity": []},
+        {},  # Mark unchecked below.
+        {},  # Mark encrypted below.
+        {"frame": None},
+    )
+    dbfile = source / "harvest.db"
+    with closing(sqlite3.connect(dbfile)) as db:
+        db.execute("UPDATE messages SET passed=0 WHERE utc='2025-01-01T00:00:08.000000Z'")
+        db.execute("UPDATE messages SET encrypted=1 WHERE utc='2025-01-01T00:00:09.000000Z'")
+        db.commit()
+    feed = tmp_path / "messages.db"
+    monkeypatch.setenv("AIRSWEEPER_MESSAGES", str(feed))
+    monkeypatch.delenv("AIRSWEEPER_PICTURES", raising=False)
+    message_feed.local(dbfile, feed)
+    with _client(tmp_path) as client:
+        answer = client.get(API, params={"type": "RS41"})
+    assert answer.status_code == 200
+    items = answer.json()["items"]
+    assert len(items) == 3, "expected three radiosonde reports: missing, null and zero humidity"
+    fields = {"latitude": 1, "longitude": 0, "temp C": -12, "frame": 4}
+    assert [(row["utc"], row["fields"]) for row in items] == [
+        ("2025-01-01T00:00:04.000000Z", {**fields, "humidity %": 0}),
+        ("2025-01-01T00:00:03.000000Z", fields),
+        ("2025-01-01T00:00:02.000000Z", fields),
+    ]
 
 
 @pytest.mark.parametrize(
