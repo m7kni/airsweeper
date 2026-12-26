@@ -7,12 +7,16 @@ from typing import Any, LiteralString
 from uuid import UUID
 
 from psycopg import AsyncConnection
+from psycopg.types.json import Jsonb
 
 from airsweeper.viewer import jobs
 from airsweeper.viewer.edits import items, store
 from airsweeper.viewer.errors import Problem
 
 _GONE = "This item is not in the search copy now."
+_LATER = "It was changed later."
+_SLOT = "jsonb_build_array(d.kind,d.subject,d.source)::text"
+_ASKED = "jsonb_build_array(%(kind)s::text,%(subject)s::text,%(source)s::text)::text"
 
 
 async def freeze(
@@ -21,13 +25,16 @@ async def freeze(
     """Write down which items match now. "where" is SQL as for paging.page().
 
     One statement reads them all, so an item that is loaded meanwhile is either in or out for good.
+    It also keeps the edits that each item has now. A later bulk edit replaces only those.
     """
     row = await (
         await conn.execute(
             f"""WITH made AS (INSERT INTO viewer.selection(items) VALUES(0) RETURNING id),
-            found AS (INSERT INTO viewer.selection_item(selection,place,key,recording)
+            found AS (INSERT INTO viewer.selection_item(selection,place,key,recording,seen)
                 SELECT made.id,row_number() OVER (ORDER BY e.t DESC,e.uid DESC,r.uid DESC),
-                    e.event_key,r.uid
+                    e.event_key,r.uid,(SELECT jsonb_object_agg({_SLOT},d.value)
+                        FROM viewer.item i JOIN viewer.edit d ON d.item=i.id
+                        WHERE i.key=e.event_key AND i.recording=r.uid)
                 FROM made,radio.event e JOIN radio.recording r ON r.id=e.recording_id
                 WHERE {where} RETURNING selection)
             SELECT made.id,(SELECT count(*) FROM found) FROM made""",
@@ -47,8 +54,14 @@ async def _enqueue(
     return job
 
 
-async def start(conn: AsyncConnection, edit: store.Edit, selection: UUID) -> tuple[UUID, UUID]:
-    """Change every item of a frozen list. Return the change and its job."""
+async def start(
+    conn: AsyncConnection, edit: store.Edit, selection: UUID, was: Mapping[str, Any] | None = None
+) -> tuple[UUID, UUID, int]:
+    """Change every item of a frozen list. Return the change, its job and what it will replace.
+
+    A note or correction that is not the one in the list any more is left alone and reported.
+    {"was": value} names the one value to replace instead.
+    """
     if not store.KINDS[edit.kind].on_item:
         raise Problem("bad_kind", "This kind of change is not made on items.")
     row = await (
@@ -57,12 +70,53 @@ async def start(conn: AsyncConnection, edit: store.Edit, selection: UUID) -> tup
     if not row:
         raise Problem("no_selection", "There is no such list of items.", 404)
     await store.lock(conn)
-    seq, public = await store.new_set(conn, store.describe(edit), edit.source, selection)
-    return public, await _enqueue(conn, seq, "edit", {}, row[0])
+    about = store.describe(edit) | dict(was or {})
+    seq, public = await store.new_set(conn, about, edit.source, selection)
+    replaces = await (
+        await conn.execute(
+            f"""SELECT count(*) FROM viewer.selection_item WHERE selection=%(selection)s
+            AND seen->{_ASKED}<>coalesce(%(value)s::jsonb,'null')
+            AND (NOT %(given)s OR seen->{_ASKED}=%(was)s::jsonb)""",
+            _values(edit, about) | {"selection": selection},
+        )
+    ).fetchone()
+    assert replaces
+    return public, await _enqueue(conn, seq, "edit", {}, row[0]), replaces[0]
+
+
+def _values(edit: store.Edit, about: Mapping[str, Any]) -> dict[str, Any]:
+    was = about.get("was")
+    return {
+        "kind": edit.kind,
+        "subject": edit.subject,
+        "source": edit.source,
+        "value": None if edit.value is None else Jsonb(edit.value),
+        "given": "was" in about,
+        "was": None if was is None else Jsonb(was),
+    }
+
+
+async def _changed_later(
+    conn: AsyncConnection, edit: store.Edit, about: Mapping[str, Any], selection: UUID, places: list
+) -> set[int]:
+    """The places whose value is neither the expected nor the new one. Needs the lock."""
+    if not store.KINDS[edit.kind].guarded:
+        return set()
+    rows = await conn.execute(
+        f"""SELECT s.place FROM viewer.selection_item s
+        JOIN viewer.item i ON i.key=s.key AND i.recording=s.recording
+        LEFT JOIN viewer.edit e ON e.kind=%(kind)s AND e.subject=%(subject)s
+            AND e.source=%(source)s AND coalesce(e.item,0)=i.id
+        WHERE s.selection=%(selection)s AND s.place=ANY(%(places)s)
+            AND e.value IS DISTINCT FROM %(value)s::jsonb AND e.value IS DISTINCT FROM
+                CASE WHEN %(given)s THEN %(was)s::jsonb ELSE s.seen->{_ASKED} END""",
+        _values(edit, about) | {"selection": selection, "places": places},
+    )
+    return {place async for (place,) in rows}
 
 
 async def retry(conn: AsyncConnection, public: UUID) -> UUID:
-    """Try again the items that a bulk edit could not reach, and only those."""
+    """Try again the items that a bulk edit had to leave, and only those."""
     await store.lock(conn)
     row = await (
         await conn.execute(
@@ -100,28 +154,32 @@ async def _edit(conn: AsyncConnection, job: jobs.Job) -> bool:
     ).fetchone()
     assert row
     edit = store.Edit(row[0]["kind"], row[0]["value"], row[0]["subject"], row[1])
-    if job.spec.get("failures"):
-        query, owner = "viewer.failure WHERE change_set=%s", seq
-    else:
-        query, owner = "viewer.selection_item WHERE selection=%s", row[2]
     rows = await (
         await conn.execute(
-            f"SELECT place,key,recording FROM {query} AND place>%s ORDER BY place LIMIT %s",
-            (owner, job.place, store.BATCH),
+            """SELECT s.place,s.key,s.recording FROM viewer.selection_item s
+            WHERE s.selection=%s AND s.place>%s AND (NOT %s OR EXISTS(SELECT FROM viewer.failure f
+                WHERE f.change_set=%s AND f.place=s.place)) ORDER BY s.place LIMIT %s""",
+            (row[2], job.place, job.spec.get("failures", False), seq, store.BATCH),
         )
     ).fetchall()
     if not rows:
         return True
     known = await items.ensure(conn, [(key, uid) for _, key, uid in rows])
-    await store.put(conn, seq, edit, [known[k, r] for _, k, r in rows if (k, r) in known])
+    places = [place for place, _, _ in rows]
+    later = await _changed_later(conn, edit, row[0], row[2], places)
+    free = [known[k, r] for place, k, r in rows if (k, r) in known and place not in later]
+    await store.put(conn, seq, edit, free)
     await conn.execute(
-        "DELETE FROM viewer.failure WHERE change_set=%s AND place=ANY(%s)",
-        (seq, [place for place, _, _ in rows]),
+        "DELETE FROM viewer.failure WHERE change_set=%s AND place=ANY(%s)", (seq, places)
     )
     async with conn.cursor() as cursor:
         await cursor.executemany(
             "INSERT INTO viewer.failure(change_set,place,key,recording,problem) VALUES(%s,%s,%s,%s,%s)",
-            [(seq, place, k, r, _GONE) for place, k, r in rows if (k, r) not in known],
+            [
+                (seq, place, k, r, _LATER if place in later else _GONE)
+                for place, k, r in rows
+                if place in later or (k, r) not in known
+            ],
         )
     job.progress += len(rows)
     job.place = rows[-1][0]

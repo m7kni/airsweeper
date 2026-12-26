@@ -76,7 +76,7 @@ If two windows edit the same note, name or correction, the second save is refuse
 
 A change to a long list runs as a job. The list is fixed first, so items that arrive later are not touched. If the worker stops, the job goes on from its last complete step, at the latest about 30 seconds after a worker is back. Cancelling a job keeps what it has done, and you can undo that part.
 
-If an item was missing from the search copy when its turn came, the history lists it as failed. You can try those items again.
+A job leaves a note or correction alone if somebody saved another one after the list was fixed. It also cannot change an item that is missing from the search copy when its turn comes. The history lists both as failed, with the reason and the value that is there now. You can try those items again.
 
 ## When an item moves
 

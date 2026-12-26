@@ -167,22 +167,29 @@ async def relink(conn: AsyncConnection, after: int = 0) -> int | None:
     return rows[-1]["id"] if len(rows) == BATCH else None
 
 
-_checked: dict[str, int | None] = {}
+_checked: dict[str, tuple] = {}
 
 
 @jobs.every(60)
 async def after_a_load(db: Database) -> None:
-    """Look for moved items when the search copy has new rows, and once after a start."""
+    """Look for moved items when the search copy has new rows or was rebuilt, and once after a start."""
     async with db.edit() as conn:
-        row = await (await conn.execute("SELECT max(id) FROM radio.event")).fetchone()
-    assert row
-    if _checked.get("marker", -1) == row[0]:
+        # A rebuilt copy can end at the same number, but its table is then another file. A new
+        # database server could repeat both, but not its start time.
+        marker = await (
+            await conn.execute(
+                """SELECT max(id),pg_relation_filenode('radio.event'),pg_postmaster_start_time()
+                FROM radio.event"""
+            )
+        ).fetchone()
+    assert marker
+    if _checked.get("marker") == marker:
         return
     place: int | None = 0
     while place is not None:
         async with db.edit(60) as conn:
             place = await relink(conn, place)
-    _checked["marker"] = row[0]
+    _checked["marker"] = marker
 
 
 async def look(conn: AsyncConnection) -> list[dict[str, Any]]:

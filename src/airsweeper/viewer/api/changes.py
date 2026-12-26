@@ -62,6 +62,7 @@ async def make(request: Request) -> JSONResponse:
     "value" null removes it. "was" is the value the page showed before a note, name or correction
     was edited. Give "items" (key and recording), or "selection" for a frozen list. A tag is given
     by "tag", its name. A name or correction has its identity or field in "subject".
+    With a selection and no "was", each item must still have the value it had in the list.
     """
     asked = await body(request)
     kind = asked.get("kind")
@@ -73,8 +74,10 @@ async def make(request: Request) -> JSONResponse:
             raise Problem("bad_kind", "There is no such kind of change.")
         edit = store.Edit(kind, asked["value"], subject or "")
         if "selection" in asked:
-            change, job = await bulk.start(conn, edit, _uuid(asked["selection"]))
-            return JSONResponse({"id": str(change), "job": str(job)}, 202)
+            was = {"was": asked["was"]} if "was" in asked else None
+            change, job, replaces = await bulk.start(conn, edit, _uuid(asked["selection"]), was)
+            reply = {"id": str(change), "job": str(job), "replaces": replaces}
+            return JSONResponse(reply, 202)
         change = await store.save(conn, edit, await _items(conn, edit, asked), asked.get("was"))
         return JSONResponse(await store.details(conn, change))
 

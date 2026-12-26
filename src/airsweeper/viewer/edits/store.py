@@ -128,7 +128,11 @@ def describe(edit: Edit) -> dict[str, Any]:
 
 
 async def put(conn: AsyncConnection, seq: int, edit: Edit, items: Sequence[int | None]) -> None:
-    """Give one slot on each item its new value, and write the history. Needs the lock."""
+    """Give one slot on each item its new value, and write the history. Needs the lock.
+
+    It replaces whatever is there. For a guarded kind the caller must first check, under the same
+    lock, that the value is the one its writer saw.
+    """
     values = {
         "set": seq,
         "kind": edit.kind,
@@ -372,8 +376,12 @@ async def details(
         )
         rows = await cursor.fetchall()
         await cursor.execute(
-            """SELECT f.key,f.recording,f.problem FROM viewer.failure f
-            JOIN viewer.change_set s ON s.seq=f.change_set WHERE s.id=%s ORDER BY f.place LIMIT %s""",
+            """SELECT f.key,f.recording,f.problem,e.value AS current FROM viewer.failure f
+            JOIN viewer.change_set s ON s.seq=f.change_set
+            LEFT JOIN viewer.item i ON i.key=f.key AND i.recording=f.recording
+            LEFT JOIN viewer.edit e ON e.kind=s.edit->>'kind' AND e.subject=s.edit->>'subject'
+                AND e.source=s.source AND coalesce(e.item,0)=i.id
+            WHERE s.id=%s ORDER BY f.place LIMIT %s""",
             (public, limit),
         )
         failed = await cursor.fetchall()

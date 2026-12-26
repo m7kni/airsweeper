@@ -373,3 +373,28 @@ def test_reprocessing(world: World) -> None:
     assert {row["key"] for row in world.run(items.look)} == {keys["same"], keys["split"]}
     client.post(f"/api/v1/changes/{chosen}/redo", json={})
     assert {row["key"] for row in world.run(items.look)} == {keys["same"]}
+
+
+def test_a_rebuild_with_the_same_numbers_is_noticed(world: World) -> None:
+    keys = nine(world)
+    change(world.browser(), "note", "moved", keys[1])
+
+    def check() -> int:
+        async def go() -> None:
+            db = Database(world.settings.read_dsn, world.settings.edit_dsn)
+            await db.open()
+            try:
+                await items.after_a_load(db)
+            finally:
+                await db.close()
+
+        asyncio.run(go())
+        return world.pg.execute("SELECT max(id) FROM radio.event").fetchone()[0]
+
+    before = check()
+    world.pg.execute("DROP SCHEMA radio CASCADE; CREATE SCHEMA radio")
+    world.build()
+    moved = world.load("nine", *((f"invented {n}", n + 0.05) for n in range(9)), version="2")
+    assert moved["invented 1"] != keys[1]
+    assert check() == before
+    assert world.edits() == [("note", "", "moved", "invented 1")]

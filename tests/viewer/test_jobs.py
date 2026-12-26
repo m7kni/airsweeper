@@ -257,6 +257,81 @@ def test_items_that_went_away_can_be_tried_again(world: World, start: Callable) 
     assert client.post(f"/api/v1/changes/{made['id']}/retry", json={}).status_code == 409
 
 
+def queue(client: TestClient, selection: Any, value: Any, status: int = 202, **more: Any) -> Any:
+    body = {"kind": "note", "value": value, "selection": str(selection), **more}
+    reply = client.post("/api/v1/changes", json=body)
+    assert reply.status_code == status, reply.text
+    return reply.json()
+
+
+def notes(world: World) -> dict[str, Any]:
+    return {text: value for kind, _, value, text in world.edits() if kind == "note"}
+
+
+def test_a_bulk_note_leaves_what_was_saved_meanwhile(world: World, start: Callable) -> None:
+    keys = nine(world)
+    one, two = world.browser(), world.browser()
+    change(one, "note", "seen", keys[0])
+    change(one, "note", "seen too", keys[1])
+    older = change(one, "note", "newest", keys[2])
+    change(one, "note", "bulk", keys[3])
+    selection, _ = world.run(lambda conn: bulk.freeze(conn, "e.freq_hz=100000"))
+    # Another browser saves after the list was shown, both before and after it is confirmed.
+    change(two, "note", "mine 1", keys[1], was="seen too")
+    made = queue(one, selection, "bulk")
+    late = change(two, "note", "mine 5", keys[5])
+    change(two, "note", None, keys[2], was="newest")
+    assert older["summary"] == "1 of 1 changed"
+    start()
+    assert until(one, made["job"], finished)["state"] == "done"
+
+    kept = {"invented 1": "mine 1", "invented 5": "mine 5"}
+    left = {f"invented {n}": "bulk" for n in (0, 3, 4, 6, 7, 8)}
+    assert notes(world) == kept | left
+    shown = one.get(f"/api/v1/changes/{made['id']}").json()
+    assert shown["counts"]["failed"] == 3
+    assert {row["key"]: row["current"] for row in shown["failures"]} == {
+        keys[1]: "mine 1",
+        keys[2]: None,
+        keys[5]: "mine 5",
+    }
+    assert {row["problem"] for row in shown["failures"]} == {"It was changed later."}
+
+    # Trying again still leaves them, until the later change is out of the way.
+    one.post(f"/api/v1/changes/{late['id']}/undo", json={})
+    again = one.post(f"/api/v1/changes/{made['id']}/retry", json={}).json()
+    assert until(one, again["job"], finished)["state"] == "done"
+    assert notes(world) == left | {"invented 1": "mine 1", "invented 5": "bulk"}
+    one.post(f"/api/v1/changes/{made['id']}/undo", json={})
+    assert notes(world) == {"invented 0": "seen", "invented 1": "mine 1", "invented 3": "bulk"}
+
+
+def test_a_bulk_note_checks_the_value_it_was_given(world: World, start: Callable) -> None:
+    keys = nine(world)
+    client = world.browser()
+    change(client, "note", "a", keys[0])
+    change(client, "note", "b", keys[1])
+    selection, _ = world.run(lambda conn: bulk.freeze(conn, "e.freq_hz=100000"))
+    start()
+    made = queue(client, selection, "c", was="a")
+    until(client, made["job"], finished)
+    assert notes(world) == {"invented 0": "c", "invented 1": "b"}
+    empty = queue(client, selection, "d", was=None)
+    until(client, empty["job"], finished)
+    assert notes(world) == {"invented 0": "c", "invented 1": "b"} | {
+        f"invented {n}": "d" for n in range(2, 9)
+    }
+
+
+def test_the_reply_says_how_many_notes_a_bulk_edit_replaces(world: World) -> None:
+    keys = nine(world)
+    client = world.browser()
+    change(client, "note", "a", keys[0])
+    change(client, "note", "b", keys[1])
+    selection, _ = world.run(lambda conn: bulk.freeze(conn, "e.freq_hz=100000"))
+    assert queue(client, selection, "b")["replaces"] == 1
+
+
 def test_the_command_keeps_a_worker(world: World) -> None:
     nine(world)
     client = world.browser()

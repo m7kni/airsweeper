@@ -33,7 +33,9 @@ CREATE INDEX job_open ON job(seq) WHERE state IN ('waiting','running');
 CREATE TABLE selection (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), made timestamptz NOT NULL DEFAULT now(), items bigint NOT NULL);
 CREATE TABLE selection_item (
   selection uuid NOT NULL REFERENCES selection ON DELETE CASCADE, place bigint NOT NULL,
-  key text NOT NULL, recording uuid NOT NULL, PRIMARY KEY (selection,place));
+  key text NOT NULL, recording uuid NOT NULL,
+  seen jsonb,                                 -- the item's edits when the list was made, by slot
+  PRIMARY KEY (selection,place));
 
 CREATE TABLE change_set (                     -- one action of the owner, a rule or the worker
   seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, id uuid UNIQUE NOT NULL DEFAULT gen_random_uuid(),
@@ -49,7 +51,7 @@ CREATE UNIQUE INDEX change_once ON change(change_set,kind,subject,source,coalesc
 CREATE INDEX change_slot ON change(kind,subject,source,coalesce(item,0),id);
 CREATE INDEX change_result ON change(change_set,result,id);
 CREATE INDEX change_problem ON change(change_set,id) WHERE problem IS NOT NULL;
-CREATE TABLE failure (                        -- items that a bulk edit could not reach
+CREATE TABLE failure (                        -- items that a bulk edit had to leave
   change_set bigint NOT NULL REFERENCES change_set, place bigint NOT NULL,
   key text NOT NULL, recording uuid NOT NULL, problem text NOT NULL, PRIMARY KEY (change_set,place));
 CREATE TABLE attempt (                        -- each time a set was undone or redone
