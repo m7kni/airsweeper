@@ -1,0 +1,332 @@
+// The shared parts of the page in Node, with a small stand-in for the document. Values are invented.
+import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
+import { test } from "node:test";
+
+const STATIC = new URL("../../src/airsweeper/viewer/static/", import.meta.url);
+
+class Element extends EventTarget {
+  children = [];
+  attributes = new Map();
+  parent = null;
+  hidden = false;
+  open = false;
+  style = { setProperty() {} };
+  constructor(tag) {
+    super();
+    this.tag = tag;
+  }
+  append(...nodes) {
+    for (const node of nodes) if (node instanceof Element) node.parent = this;
+    this.children.push(...nodes);
+  }
+  replaceChildren(...nodes) {
+    for (const child of this.children) if (child instanceof Element) child.parent = null;
+    this.children = [];
+    this.append(...nodes);
+  }
+  remove() {
+    this.parent.children = this.parent.children.filter((child) => child !== this);
+    this.parent = null;
+  }
+  setAttribute(name, value) {
+    this.attributes.set(name, String(value));
+    if (name === "hidden") this.hidden = true;
+    if (name === "value") this.value = String(value);
+  }
+  removeAttribute(name) {
+    this.attributes.delete(name);
+  }
+  getAttribute(name) {
+    return this.attributes.get(name) ?? null;
+  }
+  get id() {
+    return this.getAttribute("id") ?? "";
+  }
+  get isConnected() {
+    return this === document.body || Boolean(this.parent?.isConnected);
+  }
+  get textContent() {
+    return this.children.map((child) => child.textContent ?? child).join("");
+  }
+  set textContent(text) {
+    this.children = [text];
+  }
+  all() {
+    return this.children.filter((child) => child instanceof Element).flatMap((child) => [child, ...child.all()]);
+  }
+  // Only the forms that the shared parts use: tags and attributes, with ancestors and lists.
+  matches(query) {
+    return query.split(",").some((one) => {
+      const steps = one.trim().replace(/:not\(.*?\)/g, "").split(/\s+/);
+      const own = (el, step) => {
+        const [, tag, id, attribute, value] = /^([a-z0-9]*)(?:#(\w+))?(?:\[([\w-]+)(?:=(\w+))?\])?$/.exec(step);
+        if ((tag && el.tag !== tag) || (id && el.id !== id)) return false;
+        return !attribute || (value ? el.getAttribute(attribute) === value : el.attributes.has(attribute));
+      };
+      if (!own(this, steps.pop())) return false;
+      let up = this.parent;
+      for (const step of steps.reverse()) {
+        while (up && !own(up, step)) up = up.parent;
+        if (!up) return false;
+      }
+      return true;
+    });
+  }
+  querySelectorAll(query) {
+    return this.all().filter((el) => el.matches(query));
+  }
+  querySelector(query) {
+    return this.querySelectorAll(query)[0] ?? null;
+  }
+  closest(query) {
+    return this.matches(query) ? this : (this.parent?.closest(query) ?? null);
+  }
+  focus() {
+    if (this.isConnected) focused = this;
+  }
+  showModal() {
+    this.open = true;
+  }
+  close() {
+    this.open = false;
+    this.dispatchEvent(new Event("close"));
+  }
+}
+
+let focused = null;
+globalThis.document = Object.defineProperty(new EventTarget(), "activeElement", {
+  get: () => (focused?.isConnected ? focused : document.body), // removing the focused control loses the focus
+});
+Object.assign(document, {
+  body: new Element("body"),
+  createElement: (tag) => new Element(tag),
+  createElementNS: (_, tag) => new Element(tag),
+  getElementById: (id) => document.body.all().find((el) => el.id === id) ?? null,
+  querySelector: (query) => document.body.querySelector(query),
+  querySelectorAll: (query) => document.body.querySelectorAll(query),
+});
+globalThis.FormData = class {
+  constructor(form) {
+    this.fields = form.querySelectorAll("input").map((input) => [input.getAttribute("name"), input.value]);
+  }
+  [Symbol.iterator]() {
+    return this.fields[Symbol.iterator]();
+  }
+};
+Object.defineProperty(globalThis, "localStorage", { value: { getItem: () => null, setItem() {} } });
+
+const load = (path) => import(new URL(path, STATIC));
+const { change, link, parse } = await load("core/address.js");
+const time = await load("core/time.js");
+const { mhz } = await load("core/format.js");
+const { confirm, edit } = await load("core/dialog.js");
+const { redraw } = await load("core/focus.js");
+const { h } = await load("core/dom.js");
+const { button, field } = await load("core/parts.js");
+const { region } = await load("core/states.js");
+
+const settle = () => new Promise((done) => setTimeout(done));
+
+test("a link keeps every filter, the sort, the tab and the open item", () => {
+  const address = {
+    screen: "search",
+    filters: {
+      kind: ["message", "call"], check: "failed", encrypted: false, live: true, strength: 0,
+      q: 'a "phrase" & b=c#d?e+f/50% ü', "field:slot": ["2"], from: "2030-10-27T01:30:00+01:00",
+    },
+    tab: "list", sort: "-t", item: { key: "ab12", rec: "cd34" },
+  };
+  const found = parse(link("search", address));
+  assert.deepEqual(found, {
+    ...address,
+    filters: {
+      kind: ["message", "call"], check: ["failed"], encrypted: ["false"], live: ["true"], strength: ["0"],
+      q: ['a "phrase" & b=c#d?e+f/50% ü'], "field:slot": ["2"], from: ["2030-10-27T01:30:00+01:00"],
+    },
+  });
+  assert.equal(link(found.screen, found), link("search", address));
+});
+
+test("moving a result to another screen changes only what is named", () => {
+  const messages = parse("#/messages?check=failed&kind=pager&kind=text&sort=t&item=ab12");
+  const search = parse(link("search", change(messages, { item: undefined, filters: { q: "pump" } })));
+  assert.deepEqual(search.filters, { check: ["failed"], kind: ["pager", "text"], q: ["pump"] });
+  assert.equal(search.sort, "t");
+  assert.equal(search.item, undefined);
+  assert.deepEqual(change(messages, { filters: { check: [] } }).filters.kind, ["pager", "text"]);
+});
+
+test("a filter that a link cannot hold is an error, not a loss", () => {
+  assert.throws(() => link("search", { filters: { range: { low: 1 } } }), /"range"/);
+  assert.throws(() => link("search", { filters: { low: Number.NaN } }), /"low"/);
+  assert.throws(() => link("search", { filters: { sort: "t" } }), /"sort"/);
+  assert.equal(link("search", { filters: { q: "", kind: [], low: null, high: undefined } }), "#/search");
+});
+
+test("a copied frequency is exact", () => {
+  assert.equal(mhz(153_025_000), "153.025 MHz");
+  assert.equal(mhz(433_920_001), "433.920001 MHz");
+});
+
+test("one instant reads differently in each zone, and the zone is named", () => {
+  const summer = "2030-06-07T18:00:00Z";
+  time.setZone("Europe/London");
+  assert.equal(time.full(summer, Date.parse(summer)), "Fri 7 Jun, 19:00:00 BST");
+  assert.equal(time.full("2030-12-07T18:00:00Z", Date.parse(summer)), "Sat 7 Dec, 18:00:00 GMT");
+  assert.equal(time.dateOf("2030-06-07T23:30:00Z"), "2030-06-08");
+  time.setZone("UTC");
+  assert.equal(time.full(summer, Date.parse(summer)), "Fri 7 Jun, 18:00:00 UTC");
+  assert.match(time.full(summer, Date.parse("2031-01-01T00:00Z")), /2030/);
+});
+
+test("the hour that happens twice, and the hour that does not happen", () => {
+  time.setZone("Europe/London");
+  const [first, second] = ["2030-10-27T00:30:00Z", "2030-10-27T01:30:00Z"].map((t) => Date.parse(t));
+  assert.deepEqual(time.moments("2030-10-27T01:30"), [first, second]);
+  assert.deepEqual([time.time(first), time.time(second)], ["01:30:00 BST", "01:30:00 GMT"]);
+  assert.equal(time.time("2030-10-27T02:30:00Z"), "02:30:00");
+  assert.deepEqual(time.moments("2030-03-31T01:30"), []);
+  assert.equal(time.moment("2030-03-31T01:30"), Date.parse("2030-03-31T01:30:00Z"));
+  const hours = (date) => (time.day(date)[1] - time.day(date)[0]) / 3600e3;
+  assert.deepEqual(["2030-10-27", "2030-03-31", "2030-06-07"].map(hours), [25, 23, 24]);
+  time.setZone("UTC");
+  assert.equal(hours("2030-10-27"), 24);
+});
+
+/** A page with one row, whose button opens a dialog. */
+function page(run, label = "Name it") {
+  const view = h("div", { id: "view" });
+  const draw = (text) => view.replaceChildren(h("h1", {}, "Example"), h("div", { "data-key": "k1" }, button(text, run, { name: "name" })));
+  document.body.replaceChildren(view);
+  draw(label);
+  view.querySelector("button").focus();
+  return { view, draw };
+}
+const click = (el) => el.dispatchEvent(new Event("click"));
+const named = (box, text) => box.querySelectorAll("button").find((b) => b.textContent === text || b.getAttribute("aria-label") === text);
+
+/** What a browser does for Enter in a one-line box: press the first submit button of the form. */
+async function enter(box) {
+  const form = box.querySelector("form");
+  const first = form.querySelectorAll("button").find((b) => (b.getAttribute("type") ?? "submit") === "submit");
+  const event = new Event(first.disabled ? "ignored" : "submit", { cancelable: true });
+  if (first.textContent === "Save") form.dispatchEvent(event);
+  else click(first);
+  await settle();
+}
+
+test("Enter saves, and the focus returns to a control that was drawn again", async () => {
+  const saved = [];
+  const { view, draw } = page();
+  const box = edit({
+    title: "Name EX-101", body: field("Name", { name: "name" }),
+    onSave: async ({ name }) => { saved.push(name); draw("Rename"); },
+  });
+  const input = box.querySelector("input");
+  assert.equal(document.activeElement, input);
+  assert.equal(document.getElementById(box.getAttribute("aria-labelledby")).textContent, "Name EX-101");
+  input.value = "Example beacon";
+  await enter(box);
+  assert.deepEqual(saved, ["Example beacon"]);
+  assert.equal(box.isConnected, false);
+  assert.equal(document.activeElement, view.querySelector("button"));
+  assert.equal(document.activeElement.textContent, "Rename");
+});
+
+test("Cancel, Close and Escape save nothing", async () => {
+  for (const leave of [(box) => click(named(box, "Cancel")), (box) => click(named(box, "Close")), (box) => box.close()]) {
+    const { view } = page();
+    const box = edit({ title: "Name EX-101", body: field("Name", { name: "name" }), onSave: () => assert.fail("saved") });
+    leave(box);
+    await settle();
+    assert.equal(box.isConnected, false);
+    assert.equal(document.activeElement, view.querySelector("button"));
+  }
+});
+
+test("a failed save keeps the dialog, the typed value and the reason, and can be tried again", async () => {
+  page();
+  let fail = true;
+  const box = edit({
+    title: "Name EX-101", body: field("Name", { name: "name" }),
+    onSave: async () => { if (fail) throw new Error("That name is taken."); },
+  });
+  box.querySelector("input").value = "Example";
+  await enter(box);
+  assert.equal(box.open, true);
+  assert.equal(box.querySelector("input").value, "Example");
+  assert.match(box.textContent, /That name is taken/);
+  fail = false;
+  await enter(box);
+  assert.equal(box.open, false);
+});
+
+test("a destructive action is never the default", async () => {
+  page();
+  const done = [];
+  const ask = () => confirm({ title: "Delete the rule?", text: "Its tags go too.", action: "Delete the rule", onConfirm: () => done.push(1) });
+  let box = ask();
+  assert.equal(document.activeElement, named(box, "Cancel"));
+  assert.equal(box.querySelectorAll("button").filter((b) => b.getAttribute("type") !== "button").length, 0);
+  click(document.activeElement); // Enter on the focused button
+  await settle();
+  assert.deepEqual(done, []);
+  box = ask();
+  click(named(box, "Delete the rule"));
+  await settle();
+  assert.deepEqual(done, [1]);
+  assert.equal(box.open, false);
+});
+
+test("the focus waits for a row that is still loading", () => {
+  const { view, draw } = page();
+  redraw(() => view.replaceChildren(h("h1", {}, "Example")));
+  assert.equal(document.activeElement, view.querySelector("h1"));
+  redraw(() => draw("Rename"));
+  assert.equal(document.activeElement, view.querySelector("button"));
+});
+
+test("a part of a page shows only the newest answer, and says why there is none", async () => {
+  document.body.replaceChildren(h("div", { id: "view" }));
+  const answers = [];
+  const ctx = { address: parse("#/search?q=ex-101"), signal: new AbortController().signal, go() {} };
+  const part = region(ctx, {
+    load: (signal) => new Promise((yes, no) => answers.push({ yes, no, signal })),
+    show: (rows) => h("p", {}, rows.join()),
+  });
+  document.querySelector("#view").append(part.node);
+  const says = async (words) => {
+    await settle();
+    assert.match(part.node.textContent, words);
+    assert.match(part.node.textContent, /q: ex-101/);
+  };
+  part.reload();
+  await says(/Loading/);
+  part.reload();
+  assert.equal(answers[0].signal.aborted, true);
+  answers[1].yes(["new"]);
+  await says(/new/);
+  answers[0].yes(["old"]);
+  await says(/new/);
+  for (const [state, words] of [["empty", /Nothing matched/], ["no-capture", /Nothing was recorded/], ["indexing", /being indexed/], ["off", /radio computer is off/]]) {
+    part.reload();
+    answers.at(-1).yes({ state });
+    await says(words);
+  }
+  part.reload();
+  answers.at(-1).no(Object.assign(new Error("The database cannot be reached."), { retry: true }));
+  await says(/The database cannot be reached.*Try again/);
+});
+
+test("every screen, section and action loads", async () => {
+  for (const folder of ["screens", "panel", "actions"]) {
+    const files = readdirSync(new URL(folder, STATIC)).filter((name) => name.endsWith(".js"));
+    assert.ok(files.length);
+    for (const name of files) {
+      const { default: part } = await load(`${folder}/${name}`);
+      if (folder === "screens") assert.ok(part.title, name);
+      else assert.notEqual(part, undefined, name);
+    }
+  }
+});
