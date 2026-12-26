@@ -15,6 +15,7 @@ from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
+from math import ceil
 from statistics import median
 from typing import Any
 
@@ -52,7 +53,7 @@ INSERT INTO party(scheme,value)
 # One item in 100,000 is strong, so a search for those has far to look.
 FILL = f"""
 CREATE TEMP TABLE part AS SELECT i,
-  '2025-01-01Z'::timestamptz+(i-1)*(interval '{DAYS} days'/%(rows)s) t,
+  '2025-01-01Z'::timestamptz+interval '1 second'*({DAYS * 86400}.0*(i-1)/%(rows)s) t,
   (CASE WHEN a<990 THEN 'frame' WHEN a<995 THEN 'message' WHEN a<998 THEN 'call'
     ELSE 'signal' END)::event_kind kind,
   a,b,c,encode(sha256(int8send(i)),'hex') key,1+floor({GROUPS}*power(c/1e6,3))::int who
@@ -118,7 +119,7 @@ async def _key(conn: AsyncConnection) -> None:
 
 
 async def _arrivals(conn: AsyncConnection) -> None:
-    await paging.arrivals(conn, _places["marker"])
+    assert (await paging.arrivals(conn, _places["marker"]))["count"] >= paging.COUNTED
 
 
 async def _activity(conn: AsyncConnection) -> None:
@@ -160,6 +161,49 @@ QUERIES: dict[str, Query] = {
 }
 
 
+def prepare(pg: psycopg.Connection) -> list[tuple[str, bytes]]:
+    """Make the tables and the short lists. Returns the big tables' indexes, which it drops."""
+    pg.execute(leases.SCHEMA, prepare=False)
+    replica.initialise(pg)
+    pg.execute("SET search_path=radio,public")
+    indexes = pg.execute("""SELECT x.indexrelid::regclass::text,pg_get_indexdef(x.indexrelid)
+        FROM pg_index x JOIN pg_class c ON c.oid=x.indrelid
+        WHERE c.relnamespace='radio'::regnamespace AND c.relname IN
+          ('event','event_party','document','call','signal_shape')
+        AND NOT EXISTS(SELECT FROM pg_constraint WHERE conindid=x.indexrelid)""").fetchall()
+    for name, _ in indexes:
+        pg.execute(f"DROP INDEX {name}".encode())
+    pg.execute(LISTS, prepare=False)
+    return [(name, definition.encode()) for name, definition in indexes]
+
+
+def fill(dsn: str, rows: int, first: int) -> None:
+    """Add one chunk of a database that will have this many rows."""
+    with servers.connect(dsn) as pg:
+        pg.execute("SET search_path=radio,public")
+        pg.execute("SET session_replication_role=replica")  # skips the foreign key checks
+        cursor = psycopg.ClientCursor(pg)  # many statements with values in one go
+        last = min(first + CHUNK - 1, rows)
+        cursor.execute(FILL, {"rows": rows, "first": first, "last": last})
+
+
+def verify(pg: psycopg.Connection) -> None:
+    """Check what fill() skipped. The viewer's joins would leave such rows out and hide them."""
+    faults = {
+        "items lie outside their recording": """SELECT count(*) FROM event e WHERE NOT EXISTS(
+            SELECT FROM recording r WHERE r.id=e.recording_id
+              AND e.t>=r.start AND e.t<r.start+r.seconds*interval '1 second')""",
+        "items have no type or decoder": """SELECT count(*) FROM event e
+            LEFT JOIN protocol p ON p.id=e.protocol_id LEFT JOIN decoder d ON d.id=e.decoder_id
+            WHERE p.id IS NULL OR d.id IS NULL""",
+        "identity links lead nowhere": """SELECT count(*) FROM event_party x
+            WHERE NOT EXISTS(SELECT FROM party p WHERE p.id=x.party_id)""",
+    }
+    for text, query in faults.items():
+        [(count,)] = pg.execute(query.encode()).fetchall()
+        assert not count, f"{count:,} {text}"
+
+
 def build(dsn: str, rows: int, workers: int) -> None:
     """Fill the tables without indexes, then make the indexes that the importer makes."""
     begun = time.monotonic()
@@ -168,28 +212,11 @@ def build(dsn: str, rows: int, workers: int) -> None:
         print(f"{time.monotonic() - begun:7.0f} s  {text}", flush=True)
 
     with servers.connect(dsn) as pg:
-        pg.execute(leases.SCHEMA, prepare=False)
-        replica.initialise(pg)
-        pg.execute("SET search_path=radio,public")
-        indexes = pg.execute("""SELECT x.indexrelid::regclass::text,pg_get_indexdef(x.indexrelid)
-            FROM pg_index x JOIN pg_class c ON c.oid=x.indrelid
-            WHERE c.relnamespace='radio'::regnamespace AND c.relname IN
-              ('event','event_party','document','call','signal_shape')
-            AND NOT EXISTS(SELECT FROM pg_constraint WHERE conindid=x.indexrelid)""").fetchall()
-        for name, _ in indexes:
-            pg.execute(f"DROP INDEX {name}".encode())
-        pg.execute(LISTS, prepare=False)
-
-        def fill(first: int) -> None:
-            with servers.connect(dsn) as own:
-                own.execute("SET search_path=radio,public")
-                own.execute("SET session_replication_role=replica")  # skips the foreign key checks
-                cursor = psycopg.ClientCursor(own)  # many statements with values in one go
-                last = min(first + CHUNK - 1, rows)
-                cursor.execute(FILL, {"rows": rows, "first": first, "last": last})
-
+        indexes = prepare(pg)
         with ThreadPoolExecutor(workers) as pool:
-            for done, _ in enumerate(pool.map(fill, range(1, rows + 1, CHUNK)), 1):
+            for done, _ in enumerate(
+                pool.map(partial(fill, dsn, rows), range(1, rows + 1, CHUNK)), 1
+            ):
                 if done % 20 == 0:
                     note(f"{min(done * CHUNK, rows):,} rows")
         pg.execute("SET maintenance_work_mem='2GB'")
@@ -198,6 +225,7 @@ def build(dsn: str, rows: int, workers: int) -> None:
             pg.execute(definition)
             note(f"index {name}")
         pg.execute(FINISH, prepare=False)
+        verify(pg)
         pg.execute("VACUUM (ANALYZE)")
         pg.execute("CHECKPOINT")
         pg.execute("CREATE EXTENSION pg_buffercache SCHEMA public")
@@ -213,7 +241,9 @@ def cool(container: str, dsn: str) -> None:
     with servers.connect(dsn) as pg:
         pg.execute("CHECKPOINT")
         pg.execute("SELECT pg_buffercache_evict_all()")
-    drop = 'find "$PGDATA/base" -type f -exec dd if={} iflag=nocache count=0 status=none \\;'
+    # xargs passes on a failure, which find -exec would not.
+    each = "xargs -0 -I@ dd if=@ iflag=nocache count=0 status=none"
+    drop = f'find "$PGDATA/base" -type f -print0 | {each}'
     servers.docker("exec", container, "sh", "-c", drop)
 
 
@@ -258,13 +288,22 @@ async def _find_places(dsn: str) -> None:
     try:
         async with db.read(60) as conn:
             page = await paging.page(conn)
-            _places["marker"], _places["key"] = page.marker, page.items[-1]["key"]
+            _places["key"] = page.items[-1]["key"]
+            # As if the list had been opened before the last loads, with more to count than is shown.
+            row = await (await conn.execute("SELECT max(id) FROM event")).fetchone()
+            assert row
+            _places["marker"] = paging._seal(paging._Place(row[0] - 2 * paging.COUNTED))
             for _ in range(198):
                 page = await paging.page(conn, page.after)
             assert page.after, "too few rows for 200 pages"
             _places["page 200"] = page.after
     finally:
         await db.close()
+
+
+def high(times: list[float]) -> float:
+    """The 95th percentile by nearest rank."""
+    return sorted(times)[ceil(len(times) * 0.95) - 1]
 
 
 async def measure(container: str, dsn: str, chosen: list[str], repeat: int) -> list[str]:
@@ -287,11 +326,13 @@ async def measure(container: str, dsn: str, chosen: list[str], repeat: int) -> l
                 warm.append(await _time(db, query))
         finally:
             await db.close()
-        times = sorted(float("inf") if ms is None else ms for ms in warm)
-        high = times[min(len(times) - 1, int(len(times) * 0.95))]
-        shown = [show(None if ms == float("inf") else ms) for ms in (median(times), high)]
-        miss = high > query.target_ms
+        times = [float("inf") if ms is None else ms for ms in warm]
+        most = high(times)
+        shown = [show(None if ms == float("inf") else ms) for ms in (median(times), most)]
+        miss = most > query.target_ms
         mark = "  MISS" if miss else ""
+        if len(warm) < repeat:
+            mark += f"  (only {len(warm)} warm runs in {round(WARM_BUDGET_S)} s)"
         print(f"{name:26}{query.target_ms:8}{show(cold)}{''.join(shown)}{mark}", flush=True)
         if miss:
             missed.append(name)
