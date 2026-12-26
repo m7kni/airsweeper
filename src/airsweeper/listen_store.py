@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TextIO
 
-from airsweeper.listen_metadata import normalise
+from airsweeper.listen_metadata import names_radio, normalise, same_dmr_report
 
 
 def _stamp(value: str) -> str:
@@ -385,45 +385,42 @@ def call_index(source, destination) -> int:
     return 1 + int(_key("pair", str(source or ""), str(destination or ""))[:15], 16)
 
 
-def _same_dmr_fix(db, rec, hz, protocol, utc, row, data, key) -> str | None:
+def _same_dmr_fix(db, rec, hz, protocol, utc, typed, key) -> str | None:
     """Return the event key of the row that already holds this fix, if there is one.
 
-    Only the packet reader knows the sender, colour code and burst time, so its row stays.
-    The voice reader gives a burst time, or the transmission's start and its length in
-    time_window_s. A fix outside that is another report from the same place. The packet
-    reader can also hear one burst on two neighbouring channels. Every listen window that
-    decoded the fix owns the row that stays."""
-    # A position is either the whole row or its decoded part.
-    colour, source, window = (
-        f"coalesce(json_extract(m.fields,'$.decoded.{name}'),json_extract(m.fields,'$.{name}'))"
-        for name in ("colour", "source", "time_window_s")
-    )
-    same = f"""SELECT m.event_key,m.utc,{window} FROM messages m JOIN positions p ON p.message=m.id
+    A packet row takes the place of a voice row, because only it names the radio. Every listen
+    window that decoded the fix owns the row that stays."""
+
+    def report(fields, utc, hz):
+        row = {**fields, **fields.get("decoded", {})}
+        at = datetime.fromisoformat(utc).timestamp()
+        return {**row, "protocol": protocol, "frequency_hz": hz, "at": at}
+
+    new = report(typed, utc, hz)
+    when = datetime.fromisoformat(utc)
+    window = "coalesce(json_extract(m.fields,'$.decoded.time_window_s'),json_extract(m.fields,'$.time_window_s'))"
+    rows = db.execute(
+        f"""SELECT m.event_key,m.fields,m.utc,m.frequency_hz FROM messages m
+        JOIN positions p ON p.message=m.id
         WHERE m.recording=? AND m.protocol=? AND abs(m.frequency_hz-?)<=12500 AND m.event_key<>?
-        AND abs(p.latitude-?)<1e-5 AND abs(p.longitude-?)<1e-5"""
-    values = (rec, protocol, hz, key, row["latitude"], row["longitude"])
-    at = datetime.fromisoformat(utc)
-
-    def shared(burst, onset, seconds):
-        # The two readers time a report by different bursts of it.
-        return -1 <= (burst - onset).total_seconds() <= (seconds or 0) + 1
-
-    if data.get("colour") is None:
-        for kept, when, _ in db.execute(f"{same} AND {colour} IS NOT NULL", values):
-            if shared(datetime.fromisoformat(when), at, row.get("time_window_s")):
-                return kept
-        return None
-    near = timedelta(milliseconds=20)
-    times = [_stamp(v.isoformat()) for v in (at - near, at + near)]
-    found = db.execute(
-        f"{same} AND m.utc BETWEEN ? AND ? AND {source} IS ? LIMIT 1",
-        (*values, *times, data.get("source")),
-    ).fetchone()
-    kept = found[0] if found else None
+        AND abs(p.latitude-?)<1e-5 AND abs(p.longitude-?)<1e-5
+        AND m.utc<=? AND (m.utc>=? OR {window} IS NOT NULL)""",
+        (
+            *(rec, protocol, hz, key, new["latitude"], new["longitude"]),
+            _stamp((when + timedelta(seconds=(new.get("time_window_s") or 0) + 2)).isoformat()),
+            _stamp((when - timedelta(seconds=2)).isoformat()),
+        ),
+    ).fetchall()
+    kept, voice = None, []
+    for old, fields, *place in rows:
+        row = report(json.loads(fields), *place)
+        if same_dmr_report(new, row):
+            if names_radio(row):
+                kept = kept or old
+            else:
+                voice.append(old)
     owned = db.execute("SELECT 1 FROM sqlite_master WHERE name='listen_rows'").fetchone()
-    for old, when, seconds in db.execute(f"{same} AND {colour} IS NULL", values).fetchall():
-        if not shared(at, datetime.fromisoformat(when), seconds):
-            continue
+    for old in voice:
         if owned:
             db.execute(
                 """INSERT OR IGNORE INTO listen_rows SELECT checkpoint,kind,? FROM listen_rows
@@ -605,7 +602,7 @@ def _item(
     if (
         kind == "positions"
         and protocol.startswith("dmr-")
-        and (kept := _same_dmr_fix(db, rec, hz, protocol, utc, row, data, key))
+        and (kept := _same_dmr_fix(db, rec, hz, protocol, utc, json.loads(fields), key))
     ):
         return kept
     saved = db.execute(

@@ -164,8 +164,10 @@ accuracy, altitude, time, horizontal and vertical speed, and heading. A response
 keeps its block flags as sent.
 
 When the voice and packet readers both find the same position in one transmission, the
-database keeps the packet reader’s row, because it names the radio. The same place
-reported again at another time is a new row.
+database keeps the packet reader’s row, because it names the radio. Two packet rows from
+neighbouring channels are one report only if their time, colour code, slot, radios,
+request and content all agree. In doubt both rows stay. The same place reported again
+at another time is a new row.
 
 The reader also handles selected Tier III and Connect Plus grants, registration,
 status, call alerts, radio checks, Hytera XPT activity and UDP text services.

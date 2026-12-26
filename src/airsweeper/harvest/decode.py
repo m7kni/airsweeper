@@ -183,7 +183,10 @@ def build(name: str) -> str:
             files.extend((Path(amateur.__file__), Path(assembly.__file__)))
         if name in {"listen-dmr", "listen-auto"}:
             folder = Path(listen_fields.__file__).parent
-            files.extend((folder / "listen_dmr.py", folder / "listen_dmr_data.py"))
+            files.extend(
+                folder / f"{module}.py"
+                for module in ("listen_dmr", "listen_dmr_data", "listen_metadata")
+            )
     elif name != "observe" and name not in DECLARED:
         files.append(Path(inspect.getfile(registry()[name].examine)))
     if name in {"psk31", "listen-psk31"}:

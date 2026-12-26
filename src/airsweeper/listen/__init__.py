@@ -33,6 +33,7 @@ from airsweeper.listen.recordings import Cut, find
 from airsweeper.listen.sync import receive, transmissions
 from airsweeper.listen_devices import DEVICES
 from airsweeper.listen_devices import packets as device_packets
+from airsweeper.listen_metadata import same_dmr_report
 from airsweeper.listen_readers import NARROW_MODES, ReaderError, reader
 from airsweeper.storage import Folder
 
@@ -608,14 +609,26 @@ def decode_channel(
                 for fix in fixes:
                     # The packet reader already saved this fix with its sender and time.
                     # It has a window in place of a time if no burst could be matched to it.
-                    first = (tx.onset + fix.sample) / RATE - 1
-                    last = first + (fix.window or 0) + 2
+                    found = {
+                        "protocol": fix.protocol,
+                        "frequency_hz": hz,
+                        "at": (tx.onset + fix.sample) / RATE,
+                        "latitude": fix.latitude,
+                        "longitude": fix.longitude,
+                        "time_window_s": fix.window,
+                    }
                     if not database or not any(
-                        first <= delay <= last
-                        and fields.get("position_format") == fix.protocol
-                        and abs(fields["latitude"] - fix.latitude) < 1e-5
-                        and abs(fields["longitude"] - fix.longitude) < 1e-5
+                        same_dmr_report(
+                            found,
+                            {
+                                **fields,
+                                "protocol": fields["position_format"],
+                                "frequency_hz": hz,
+                                "at": delay,
+                            },
+                        )
                         for delay, _, fields in dmr_rows or ()
+                        if "position_format" in fields
                     ):
                         position(fix, tx.onset)
                 if data_only:
