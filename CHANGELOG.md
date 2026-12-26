@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.6.0](https://github.com/rknightion/airsweeper/compare/v0.5.0...v0.6.0) (2026-12-26)
+
+
+### Features
+
+* adjust waterfall contrast and zoom in frequency ([#299](https://github.com/rknightion/airsweeper/issues/299)) ([f5b420b](https://github.com/rknightion/airsweeper/commit/f5b420bc176b6e713973c0d3a8c8d2c615abfe38))
+* choose the waterfall for each signal visit ([#297](https://github.com/rknightion/airsweeper/issues/297)) ([138713e](https://github.com/rknightion/airsweeper/commit/138713ec6df7f509684c8205840d3e06c1e09778))
+* filter the loaded tables and export visible signals to CSV ([#301](https://github.com/rknightion/airsweeper/issues/301)) ([d971790](https://github.com/rknightion/airsweeper/commit/d9717907a38d68f08d4085d96947345fc7f7f637))
+* find candidate conversations from a signal visit ([#300](https://github.com/rknightion/airsweeper/issues/300)) ([eb9242c](https://github.com/rknightion/airsweeper/commit/eb9242ce440de39b79e2830b8c18d2088c669ea9))
+
+
+### Bug Fixes
+
+* count repeated protected DMR headers once after attribution ([#304](https://github.com/rknightion/airsweeper/issues/304)) ([15d290d](https://github.com/rknightion/airsweeper/commit/15d290d4eea6951460bf409621c755f8387af270))
+* distinguish signal categories without relying on colour ([#293](https://github.com/rknightion/airsweeper/issues/293)) ([0a67561](https://github.com/rknightion/airsweeper/commit/0a67561c543d083f0bb55ab1de405cb8014a0a88))
+* keep radiosonde reports when an optional reading is null ([#298](https://github.com/rknightion/airsweeper/issues/298)) ([ffc79b0](https://github.com/rknightion/airsweeper/commit/ffc79b08a7cbe171fb6df5147acada27454d8546))
+
+
+### Documentation
+
+* refresh documentation for changes since c9f9e086eb08 ([#305](https://github.com/rknightion/airsweeper/issues/305)) ([f8405e7](https://github.com/rknightion/airsweeper/commit/f8405e7c3d5ea5fc5604bdc3d7a0eec532d9c8fd))
+* refresh documentation for changes since e075c8fd7b39 ([#296](https://github.com/rknightion/airsweeper/issues/296)) ([c9f9e08](https://github.com/rknightion/airsweeper/commit/c9f9e086eb08dd207fe18da8ba3959d02364a260))
+
 ## [0.5.0](https://github.com/rknightion/airsweeper/compare/v0.4.0...v0.5.0) (2026-12-26)
 
 
