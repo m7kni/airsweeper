@@ -636,3 +636,157 @@ def test_other_slot_or_colour_cannot_retime_a_wav(monkeypatch, tmp_path, other):
     call = Call(tmp_path / "audio.wav", 0, 1, 1, "2", "1", "CC 05")
     calls, _ = _locate(tx, np.zeros(tx.stop, "c8"), [call], [])
     assert calls == [call]
+
+
+LRRP_FIX = bytes([13, 23, 0x23, 7, 0x34]) + (
+    (2031 << 26) | (2 << 22) | (3 << 17) | (4 << 12) | (5 << 6) | 6
+).to_bytes(5) + bytes([0x66, 0x90, 0, 0, 0, 0xF0, 0, 0, 0, 0x6C, 10, 64, 0x56, 45, 0x38])  # fmt: skip
+
+
+def _motorola(kind, message):
+    """An invented extended header and the rest of the message after its three octets."""
+    message += bytes(max(0, 3 - len(message)))
+    return bytes([31, 16, 2, 1, kind, 0, 7]) + message[:3], message[3:]
+
+
+@pytest.mark.parametrize("kind", [7, 8, 10])
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_motorola_location_behind_an_extended_header_names_its_sender(kind, confirmed):
+    from airsweeper.synth.dmr_data import packet
+
+    head, rest = _motorola(17, LRRP_FIX)
+    rng = np.random.default_rng(8)
+    options = {"confirmed": confirmed, "service": (None, rest, False), "extended": head}
+    first, second = [d for _, _, d in listen_dmr.read(packet(rng, kind, **options), 48000)[0]]
+    assert first["payload_state"] == "complete" and first["message_check"] == "CRC-32"
+    assert (first["latitude"], first["longitude"]) == (-11.25, -22.5)
+    assert first["speed_kmh"] == 37.8 and first["course_deg"] == 90
+    assert first["fix_time"] == "2031-02-03T04:05:06+00:00"
+    assert first["source"] == 1 and first["position_format"] == "dmr-lrrp"
+    assert second["type"] == "proprietary header" and second["source"] == 1
+    assert bytes.fromhex(second["frame_hex"])[:10] == head
+
+    air = packet(rng, kind, damage="message", **options)
+    broken = listen_dmr.read(air, 48000)[0][0][2]
+    assert broken["payload_state"] == "incomplete" and "latitude" not in broken
+    assert broken["payload_reason"] == "message check failed" and "blocks_hex" not in broken
+
+
+def test_signalled_encryption_keeps_who_and_how_much_but_no_content():
+    from airsweeper.synth.dmr_data import packet
+
+    secret = b"made-up secret"
+    for head, name in (
+        (bytes([0x4F, 16, 0x11, 9, 0, 0, 1, 2, 3, 4]), "RC4"),
+        (bytes([0x4F, 104, 1, 9, 0, 0, 1, 2, 3, 4]), "Hytera basic"),
+    ):
+        air = packet(
+            np.random.default_rng(8),
+            confirmed=True,
+            service=(4007, secret, False),
+            extended=head,
+        )
+        for _, _, fields in listen_dmr.read(air, 48000)[0]:
+            assert fields["protected"] and fields["algorithm"] == name and fields["key_id"] == 9
+            assert (fields["source"], fields["destination"]) == (1, 2)
+            assert not {"frame_hex", "blocks_hex", "checked_blocks", "extended_hex"} & set(fields)
+            assert secret.hex() not in str(fields) and "text" not in fields
+
+
+@pytest.mark.parametrize(
+    "damage", [{"no_sync": [1, 3]}, {"blurred": [2, 3]}, {"no_sync": [2], "blurred": [3]}]
+)
+def test_packet_survives_a_damaged_sync_or_symbol(damage):
+    from airsweeper.synth.dmr_data import packet
+
+    text = "a made-up message".encode("utf-16-be")
+    air = packet(np.random.default_rng(8), 8, confirmed=True, service=(5016, text, True), **damage)
+    [(_, _, fields)] = listen_dmr.read(air, 48000)[0]
+    assert fields["text"] == "a made-up message" and fields["payload_state"] == "complete"
+
+
+def test_a_lost_block_is_reported_and_filled_by_the_senders_retry():
+    from airsweeper.synth.dmr_data import packet
+
+    rng = np.random.default_rng(8)
+    text = "a made-up message".encode("utf-16-be")
+    options = {"confirmed": True, "service": (5016, text, True)}
+    first = packet(rng, lost=[2], **options)
+    [(_, _, fields)] = listen_dmr.read(first, 48000)[0]
+    assert "text" not in fields and fields["payload_state"] == "incomplete"
+    assert fields["blocks_received"] == fields["blocks"] - 1
+    assert [i for i, _ in fields["checked_blocks"]] == [
+        i for i in range(fields["blocks"]) if i != 1
+    ]
+    assert fields["payload_reason"] and "blocks_hex" not in fields
+
+    retry = packet(rng, only=[1], **options)
+    lost, joined = [d for _, _, d in listen_dmr.read(np.r_[first, retry], 48000)[0]]
+    assert "text" not in lost
+    assert joined["text"] == "a made-up message" and joined["blocks_received"] == 1
+    # Without block checks nothing may be joined.
+    options["confirmed"] = False
+    pair = np.r_[packet(rng, lost=[2], **options), packet(rng, only=[1], **options)]
+    assert not any("text" in d for _, _, d in listen_dmr.read(pair, 48000)[0])
+
+
+def test_data_terminator_names_both_radios():
+    from airsweeper.synth.dmr_data import vendor_control
+
+    raw = bytes([48, 0, 0, 0, 2, 0, 0, 1, 0x63])
+    air = vendor_control(np.random.default_rng(5), raw, terminator=True)
+    [(_, _, fields)] = listen_dmr.read(air, 48000)[0]
+    assert fields["type"] == "data terminator" and fields["sequence"] == 3
+    assert (fields["source"], fields["destination"], fields["group"]) == (1, 2, False)
+    unknown = bytes([12, 77, 1, 2, 3, 4, 5, 6, 7])
+    [(_, _, fields)] = listen_dmr.read(vendor_control(np.random.default_rng(5), unknown), 48000)[0]
+    assert fields["frame_hex"] == unknown.hex() and fields["undecoded"] == "link control format"
+
+
+def _hdap(service, opcode, body):
+    data = opcode.to_bytes(2) + len(body).to_bytes(2) + body
+    return bytes([service]) + data + bytes([(0x32 - sum(data)) & 255, 3])
+
+
+def test_application_documents_from_made_up_bytes():
+    from airsweeper import listen_dmr_data as data
+
+    fix = data.lrrp(LRRP_FIX)
+    assert fix["result"] == "success" and fix["request_id"] == "07"
+    # A cut or unknown field is reported. It never becomes a value.
+    assert data.lrrp(LRRP_FIX[:-1])["undecoded"] and "latitude" not in data.lrrp(LRRP_FIX[:-1])
+    refused = data.lrrp(bytes([11, 4, 0x23, 7, 0x37, 16]))
+    assert refused["result"] == "no GPS" and "latitude" not in refused
+    assert data.lrrp(bytes([13, 2, 0xFE, 0]))["undecoded"].endswith("0xfe")
+    assert data.lrrp(bytes([9, 5, 0x23, 1, 0x34, 0x31, 30]))["interval_s"] == 30
+
+    record = b"A040506030231N1015.0000W02030.0000010090"
+    report = data.hytera(_hdap(8, 0xA002, bytes(10) + record))
+    assert report["latitude"] == 10.25 and report["longitude"] == -20.5
+    assert report["speed_kmh"] == 18.52 and report["course_deg"] == 90
+    assert report["fix_time"] == "2031-02-03T04:05:06+00:00"
+    broken = bytearray(_hdap(8, 0xA002, bytes(10) + record))
+    broken[30] ^= 1
+    assert data.hytera(bytes(broken)) == {"undecoded": "Hytera message sum"}
+    stale = data.hytera(_hdap(8, 0xA002, bytes(10) + b"V" + record[1:]))
+    assert "latitude" not in stale and stale["undecoded"] == "no valid position"
+    sent = data.hytera(_hdap(9, 0xA1, bytes(4) + bytes([10, 0, 0, 2, 10, 0, 0, 1]) + "hi".encode("utf-16-le")))  # fmt: skip
+    assert (sent["text"], sent["text_source"], sent["text_destination"]) == ("hi", 1, 2)
+
+    # Unknown services keep a reason beside their raw blocks.
+    assert data.udp(4008, b"x")["undecoded"] == "UDP port 4008"
+    registered = data.ars(bytes([0, 8, 0xF0, 0x20, 3]) + b"123" + bytes([0, 0]))
+    assert (
+        registered["registered_device"] == "123" and registered["action"] == "device registration"
+    )
+    body = bytes([0xE0, 0, 0x85, 4]) + "\r\nhello".encode("utf-16-le")
+    message = data.tms(len(body).to_bytes(2) + body)
+    assert message["text"] == "hello" and message["sequence"] == 5
+    assert data.tms(len(body).to_bytes(2) + body[:-1])["undecoded"] == "text length"
+
+    lip = (1 << 76 | (2**25 - 2**21) << 51 | 2**20 << 27 | 2 << 24 | 20 << 17 | 4 << 13).to_bytes(
+        10
+    )
+    short = data.lip(lip)
+    assert (short["latitude"], short["longitude"]) == (11.25, -22.5) and short["course_deg"] == 90
+    assert "latitude" not in data.lip((7 << 24).to_bytes(10))

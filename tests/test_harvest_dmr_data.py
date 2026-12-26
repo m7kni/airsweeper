@@ -173,4 +173,13 @@ def test_dmr_packet_protected_body_stays_metadata_only(tmp_path):
         "level_db",
         "width_hz",
         "crc",
+        "source",
+        "destination",
+        "group",
+        "sap",
+        "packet_format",
+        "blocks",
+        "sequence",
+        "payload_state",
     }
+    assert data["payload_state"] == "encrypted"

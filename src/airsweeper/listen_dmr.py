@@ -4,18 +4,21 @@ Sync and the slot code locate a burst. Neither validates its content.
 """
 
 import binascii
+from dataclasses import dataclass, field
 from fractions import Fraction
 
 import numpy as np
 from scipy import signal
 
+from airsweeper import listen_dmr_data as applications
 from airsweeper.detectors import fourfsk as radio
 
 NAME = "dmr-data"
-VERSION = 6
+VERSION = 7
 RATE = 48_000
 SPS = 10  # 4800 symbols/s
 DATA_LOOKAHEAD = 8.25  # At most 127 blocks, each up to 64 ms from the last, plus the burst tail.
+REPEAT_SECONDS = 15  # A sender's own retries follow within a few seconds.
 DATA_EDGE = 0.06  # One slot cycle, enough for the full burst and CACH at a cut.
 _PACKET_BLOCKS = (7, 8, 10)
 SYNCS = {
@@ -135,6 +138,7 @@ def _alias(frames):
 
 
 _VENDOR_LINKS = {(4, 16), (9, 104)}
+_LINKS = {(0, 0), (3, 0), (48, 0), *_VENDOR_LINKS}
 
 
 def _link(t, key, raw, calls, aliases):
@@ -149,6 +153,18 @@ def _link(t, key, raw, calls, aliases):
             "handshake": raw[3] & 15,
             "source": int.from_bytes(raw[7:]),
             "destination": int.from_bytes(raw[4:6]),
+        }
+    if (op, raw[1]) == (48, 0):
+        # TS 102 361-1 clause 7.1.1 and 9.3: the end of a data transmission names its radios.
+        return {
+            "type": "data terminator",
+            "destination": int.from_bytes(raw[2:5]),
+            "source": int.from_bytes(raw[5:8]),
+            "group": bool(raw[8] & 128),
+            "response": bool(raw[8] & 64),
+            "full": bool(raw[8] & 32),
+            "resync": bool(raw[8] & 8),
+            "sequence": raw[8] & 7,
         }
     wide_area = (op, raw[1]) == (4, 16)
     if op in (0, 3) or wide_area:
@@ -203,6 +219,14 @@ def _link(t, key, raw, calls, aliases):
         "alias_length": frames[0][2] >> 1 & 31,
         "blocks_hex": [frame.hex() for frame in frames],
     }
+
+
+def _other_link(raw):
+    """A checked full link control that no published layout here explains."""
+    known = {"type": "link control", "opcode": raw[0] & 63, "feature_set": raw[1]}
+    if raw[0] & 128:
+        return {**known, "protected": True}
+    return {**known, "undecoded": "link control format"}
 
 
 def _system(code):
@@ -365,12 +389,15 @@ def _checked(dibits, kind):
 def _header(b):
     fmt = b[0] & 15
     if fmt == 15:
-        return {
+        info = {
             "type": "proprietary header",
             "sap": b[0] >> 4,
             "manufacturer": b[1],
             "packet_format": fmt,
         }
+        if hidden := applications.privacy(b):
+            info.update(hidden, protected=True)
+        return info
     info = {
         "type": "packet header",
         "packet_format": fmt,
@@ -718,56 +745,244 @@ def _timed_bursts(iq, rate, data_before, data_after):
         yield sorted(normal, key=lambda hit: hit[0])
 
 
-def _data_block(pending, key, t, kind, dibits):
-    if key not in pending:
+@dataclass
+class _Packet:
+    """One announced data transmission. Its header fixes the place of every later burst."""
+
+    at: float
+    colour: int
+    header: dict
+    bursts: dict = field(default_factory=dict)
+
+    def place(self, t, colour):
+        index = round((t - self.at) / 0.06)
+        near = abs(t - self.at - index * 0.06) < 0.004
+        return index if near and colour == self.colour and self.last >= index > 0 else 0
+
+    @property
+    def last(self):
+        return self.header["blocks"]
+
+    @property
+    def end(self):
+        return self.at + self.last * 0.06
+
+
+def _placed(packets, t, colour):
+    """The slot grid identifies the packet, even where the slot number was damaged."""
+    for packet in reversed(packets[-8:]):
+        if index := packet.place(t, colour):
+            return packet, index
+    return None
+
+
+def _record(packets, t, colour, kind, dibits):
+    """Note what was at an expected place. A damaged header there is left to be read again."""
+    if not (place := _placed(packets, t, colour)):
         return
-    previous, header, parts = pending.pop(key)
-    if abs(t - previous - 0.06) > 0.004 or (header["packet_format"] == 0 and kind != 7):
-        return
-    chunk = _block(dibits, kind)
-    if chunk is None:
-        return
-    confirmed = header["packet_format"] == 3 or (
-        header["packet_format"] in (13, 14) and header["response"]
-    )
-    if confirmed and not _confirmed(chunk, kind, len(parts)):
-        return
-    parts.append(chunk)
-    if len(parts) < header["blocks"]:
-        pending[key] = t, header, parts
-    elif len({len(part) for part in parts}) == 1:
-        body = b"".join(p[2:] if confirmed else p for p in parts)
-        payload = _payload(header, body)
-        if payload is None:
+    packet, index = place
+    if kind == 6:
+        raw = _checked(dibits, kind)
+        if raw is None:
             return
-        if not payload.get("protected"):
-            header["blocks_hex"] = [p.hex() for p in parts]
-            header["block_check"] = "CRC-9 and serial" if confirmed else "message only"
-        header.update(payload)
-        header["data_rate"] = {7: "1/2", 8: "3/4", 10: "1"}[kind]
+        dibits = raw[:10] if raw[0] & 15 == 15 else None
+    elif kind not in _PACKET_BLOCKS:
+        dibits = None
+    packet.bursts[index] = kind, dibits
 
 
-def _finish_data(iq, rate, after, pending):
-    if not pending or after is None or not len(after):
-        return
+def _finish_data(iq, rate, after, packets):
     end = len(iq) / rate
-    deadline = max(t + (h["blocks"] - len(parts)) * 0.064 for t, h, parts in pending.values())
-    need = min(DATA_LOOKAHEAD, deadline + DATA_EDGE - end)
+    packets = [packet for packet in packets if packet.end > end - 0.02]
+    if not packets or after is None or not len(after):
+        return
+    need = min(DATA_LOOKAHEAD, max(packet.end for packet in packets) + 4 * DATA_EDGE - end)
     if need <= 0:
         return
     tail = iq[-round(rate * DATA_EDGE) :]
     origin = (len(iq) - len(tail)) / rate
     for j, attrs, bits in _bursts(np.concatenate([tail, after[: round(rate * need)]]), rate):
         t = origin + j / RATE
-        if t < end:
+        if t >= end and attrs["slot_type"] != -1:
+            _record(packets, t, attrs["colour"], attrs["slot_type"], bits)
+
+
+_DATA_SYNCS = np.array([_symbols(v) for k, v in SYNCS.items() if k.endswith("data")])
+_PAYLOAD = np.r_[-54:-5, 29:78]
+_SLOT_TYPE = np.r_[-5:0, 24:29]
+
+
+def _read_again(iq, rate, after, t):
+    """Slice a burst where the slot grid puts it, for a sync or slot code too damaged to find.
+
+    Nothing here counts as a check. Return 98 symbol levels and the nearest slot type."""
+    first, stop = round((t - 0.018) * rate), round((t + 0.022) * rate)
+    part = iq[max(first, 0) : stop]
+    if stop > len(iq) and after is not None:
+        part = np.concatenate([part, after[max(first - len(iq), 0) : stop - len(iq)]])
+    if first < 0 or len(part) < stop - first:
+        return None
+    fm = _discriminator(part, rate)
+    middle = round((t - first / rate) * RATE)
+    starts = np.arange(middle - 8, middle + 9)
+    seen = fm[starts[:, None] + np.arange(24) * SPS]
+    seen = seen - seen.mean(1, keepdims=True)
+    wanted = _DATA_SYNCS - _DATA_SYNCS.mean(1, keepdims=True)
+    score = seen @ wanted.T / np.maximum(np.linalg.norm(seen, axis=1), 1e-5)[:, None]
+    row, kind = np.unravel_index(score.argmax(), score.shape)
+    at = starts[row]
+    # Medians, so that a few wrong sync symbols do not move the slicing levels.
+    raw, sync = fm[at + np.arange(24) * SPS], _DATA_SYNCS[kind]
+    offset, gain = 0.0, 648.0
+    for _ in range(4):
+        offset = float(np.median(raw - gain * sync))
+        gain = float(np.median((raw - offset) / sync))
+    if not 400 < gain < 900:
+        return None
+    levels = (fm[at + _PAYLOAD * SPS] - offset) / gain
+    code = _hard((fm[at + _SLOT_TYPE * SPS] - offset) / gain)
+    word, distance = radio.golay_20_8().nearest(int("".join(f"{v:02b}" for v in code), 2))
+    return levels, (word & 15 if distance <= 3 else None)
+
+
+def _hard(levels):
+    return (levels < 0).astype("u1") * 2 + (abs(levels) > 2)
+
+
+def _chunk(dibits, levels, kind, confirmed):
+    """One block and its place in the message, or None. Confirmed blocks carry their own check."""
+    for source in (dibits, levels):
+        if source is None:
             continue
-        kind = attrs["slot_type"]
-        if kind in _PACKET_BLOCKS:
-            _data_block(pending, (attrs.get("slot"), attrs["colour"]), t, kind, bits)
-        elif not (kind is None and bits is None) and kind != -1:
-            pending.pop((attrs.get("slot"), attrs["colour"]), None)
-        if not pending:
-            break
+        soft = source is levels
+        if soft and kind == 8:
+            chunk = _trellis(levels)
+        else:
+            chunk = _block(_hard(levels) if soft else dibits, kind)
+        if chunk is not None and (not confirmed or _confirmed(chunk, kind, chunk[0] >> 1)):
+            return chunk
+    return None
+
+
+def _extended_headers(packet, again):
+    """Headers between the first one and its blocks, TS 102 361-1 clause 9.2.9."""
+    found = []
+    for index in range(1, packet.last + 1):
+        kind, raw = packet.bursts.get(index, (None, None))
+        if kind == 6 and raw:
+            found.append(raw)
+            continue
+        if index == 1 and packet.header["sap"] == 9:
+            if kind is None and (heard := again(packet.at + 0.06)):
+                raw = _checked(_hard(heard[0]), 6)
+                if raw and raw[0] & 15 == 15:
+                    found.append(raw[:10])
+                    continue
+            return None
+        break
+    return found
+
+
+def _hide(header):
+    """Raw bytes stay only with clear packets, as for every other protected row."""
+    for name in ("frame_hex", "layout", "extended_hex"):
+        header.pop(name, None)
+
+
+def _assemble(packet, again, earlier):
+    header = packet.header
+    fmt = header["packet_format"]
+    extended = _extended_headers(packet, again)
+    if extended is None:
+        header.update(payload_state="incomplete", payload_reason="extended header not read")
+        return
+    if extended:
+        header.update(extended_sap=extended[-1][0] >> 4, manufacturer=extended[-1][1])
+        for raw in extended:
+            if hidden := applications.privacy(raw):
+                header.update(hidden, protected=True, payload_state="encrypted")
+                _hide(header)
+                return
+        header["extended_hex"] = [raw.hex() for raw in extended]
+    confirmed = fmt == 3 or (fmt in (13, 14) and header["response"])
+    places = range(len(extended) + 1, packet.last + 1)
+    kinds = [k for k, _ in packet.bursts.values() if k in _PACKET_BLOCKS]
+    usual = 7 if fmt == 0 else max(kinds, key=kinds.count) if kinds else None
+    chunks: dict = {}
+    reasons = []
+    for index in places:
+        kind, dibits = packet.bursts.get(index, (None, None))
+        if index in packet.bursts and kind not in _PACKET_BLOCKS:
+            reasons.append("transmission stopped")
+            continue
+        chunk = None if kind is None else _chunk(dibits, None, kind, confirmed)
+        if chunk is None:
+            heard = again(packet.at + index * 0.06)
+            if heard is None:
+                reasons.append("block outside the recording or too weak")
+                continue
+            levels, slot_type = heard
+            kind = kind or (slot_type if slot_type in _PACKET_BLOCKS else usual)
+            chunk = None if kind is None else _chunk(None, levels, kind, confirmed)
+        if chunk is None:
+            reasons.append("damaged block")
+            continue
+        if confirmed and header.get("full", True) and chunk[0] >> 1 != index - places[0]:
+            # Only a retry may start anywhere but at the first block.
+            reasons.append("block out of order")
+            continue
+        chunks[chunk[0] >> 1 if confirmed else index - places[0]] = kind, chunk
+    header["blocks_received"] = len(chunks)
+    need = len(places)
+    key = (
+        packet.colour,
+        header["source"],
+        header["destination"],
+        header.get("sequence"),
+        extended[-1:] and extended[-1],
+    )
+    key = (*key[:4], bytes(key[4]) if extended else b"")
+    old = earlier.get(key) if confirmed else None
+    if old and packet.at - old[0] < REPEAT_SECONDS:
+        # A sender repeats only the blocks its receiver missed. CRC-9 covers each place.
+        if not header.get("full", True):
+            need = old[1]
+        if len(chunks) < need:
+            chunks = {**old[2], **chunks}
+            header["blocks_joined"] = len(chunks) - header["blocks_received"]
+    else:
+        old = None
+    ordered = [chunks[i] for i in range(need) if i in chunks]
+    if confirmed:
+        earlier[key] = packet.at, need, chunks
+    payload = None
+    if len(ordered) == need and need and len({kind for kind, _ in ordered}) == 1:
+        body = b"".join(part[2:] if confirmed else part for _, part in ordered)
+        lead = extended[-1] if extended and extended[-1][:2] == b"\x1f\x10" else b""
+        payload = _payload(header, lead + body, extended[-1] if extended else None)
+        reasons.append("message check failed")
+    if payload is None:
+        header.update(
+            payload_state="incomplete",
+            payload_reason=reasons[0] if reasons else "blocks of different rates",
+        )
+        if confirmed and chunks:
+            # Each of these passed its own CRC-9, so a later read can still use them.
+            header["checked_blocks"] = [[i, chunks[i][1].hex()] for i in sorted(chunks)]
+        return
+    header["payload_state"] = "encrypted" if payload.get("protected") else "complete"
+    if payload.get("protected"):
+        _hide(header)
+    else:
+        header["blocks_hex"] = [part.hex() for _, part in ordered]
+        header["block_check"] = "CRC-9 and serial" if confirmed else "message only"
+        if old and len(old) > 3 and old[3] == body:
+            # The first copy may belong to another window, so this one keeps its content.
+            header["repeat"] = True
+    if confirmed:
+        earlier[key] = packet.at, need, chunks, body
+    header.update(payload)
+    header["data_rate"] = {7: "1/2", 8: "3/4", 10: "1"}[ordered[0][0]]
 
 
 def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=None, data_owned=0.0):
@@ -776,7 +991,7 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
         raise ValueError("expected DMR mode and positive sample rate")
     rows = []
     good = bad = 0
-    pending = {}
+    packets = []
     controls = {}
     calls, aliases, activity = {}, {}, {}
     for bursts in _timed_bursts(iq, rate, data_before, data_after):
@@ -816,6 +1031,7 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                         )
                     )
                 continue
+            _record(packets, t, key[1], kind, dibits)
             previous_control = controls.pop(key, None)
             if kind == 5 and previous_control:
                 previous, header, blocks = previous_control
@@ -852,9 +1068,7 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                 header.update(blocks_hex=[v.hex() for v in blocks], message_check="CRC-16")
                 continue
             if kind in _PACKET_BLOCKS:
-                _data_block(pending, key, t, kind, dibits)
                 continue
-            pending.pop(key, None)
             if kind == 6 and t < data_owned:
                 continue
             if kind in (None, 1, 2):
@@ -872,15 +1086,14 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                     if kind == 2:
                         info[72:] ^= np.tile(np.unpackbits(np.array([15], dtype="u1")), 3)
                     control = radio._header_control(info)
-                    if control is None or tuple(control[:2]) not in {
-                        (0, 0),
-                        (3, 0),
-                        *_VENDOR_LINKS,
-                    }:
+                    if control is None:
                         continue
                     raw = bytes(control.astype(np.uint8))
                     check = "slot Golay, BPTC and RS(12,9)"
-                fields = _link(t, key, raw, calls, aliases)
+                if kind is None or tuple(raw[:2]) in _LINKS:
+                    fields = _link(t, key, raw, calls, aliases)
+                else:
+                    fields = _other_link(raw)
                 if fields is None:
                     continue
                 if kind == 2 and fields["type"] == "voice link header":
@@ -919,12 +1132,11 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                             fields["blocks_hex"] = [block.hex() for block in blocks]
                         else:
                             activity[key] = (t, blocks)
-                if (
-                    not fields.get("protected")
-                    and (not fields.get("feature_set") or "variant" in fields)
-                    and fields.get("packet_format") != 15
-                    and (kind != 11 or "elapsed_code" in fields)
-                ):
+                if not fields.get("protected"):
+                    if (fields.get("feature_set") and "variant" not in fields) or (
+                        kind == 11 and "elapsed_code" not in fields
+                    ):
+                        fields["undecoded"] = "manufacturer or service format"
                     fields.update(
                         frame_hex=raw.hex(), layout="80 information bits and masked CRC-16"
                     )
@@ -948,15 +1160,23 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
             if kind in _MASKS:
                 fields["crc"] = "pass"
             rows.append((t, check, fields))
-            if (
+            if kind == 6 and fields["packet_format"] == 15:
+                if place := _placed(packets, t, key[1]):
+                    # The first header names both radios, this one does not.
+                    fields.update(
+                        {k: place[0].header[k] for k in ("source", "destination", "group")}
+                    )
+            elif (
                 kind == 6
                 and fields.get("blocks")
-                and fields["packet_format"] in (0, 2, 3, 13, 14)
-                and (fields["packet_format"] == 0 or fields["sap"] in (0, 2, 3, 4, 5, 10))
                 and not fields.get("protected")
+                and fields["packet_format"] in (0, 1, 2, 3, 13, 14)
             ):
-                pending[key] = t, fields, []
-    _finish_data(iq, rate, data_after, pending)
+                packets.append(_Packet(t, key[1], fields))
+    _finish_data(iq, rate, data_after, packets)
+    earlier = {}
+    for packet in packets:
+        _assemble(packet, lambda t: _read_again(iq, rate, data_after, t), earlier)
     for _, _, fields in rows:
         for key in ("slot", "source", "destination", "group"):
             fields.setdefault(key, None)
@@ -1008,6 +1228,37 @@ def _block(dibits, kind):
         return np.packbits(np.r_[air[:96], air[100:]]).tobytes()
     info = radio.block_decode(air)
     return None if info is None else np.packbits(info).tobytes()
+
+
+def _trellis(levels):
+    """The likeliest path through the rate 3/4 code. The caller still checks the block."""
+    pairs = np.empty((49, 2))
+    pairs[_ORDER] = levels.reshape(49, 2)
+    dibit = np.array([1, 3, -1, -3])
+    near = (pairs[:, :, None] - dibit) ** 2
+    states = np.arange(8)
+    point = np.array(
+        [
+            [
+                _TRANSITIONS[(new + 2 * (old & 1) + (old & 4)) % 8] | ((old >> 1) ^ (old >> 2)) & 1
+                for new in states
+            ]
+            for old in states
+        ]
+    )
+    pair = np.array(_POINTS)[point]
+    cost = np.where(states, np.inf, 0.0)
+    came = []
+    for first, second in near:
+        total = cost[:, None] + first[pair >> 2] + second[pair & 3]
+        came.append(total.argmin(0))
+        cost = total.min(0)
+    state = 0
+    value = 0
+    for step in range(48, 0, -1):
+        state = int(came[step][state])
+        value |= state << 3 * (48 - step)
+    return value.to_bytes(18)
 
 
 def _confirmed(block, kind, index):
@@ -1076,6 +1327,7 @@ def _lip(data):
         velocity_code=speed,
         direction_code=direction,
         source_hash=address,
+        **applications.lip_motion(speed, direction),
     )
     if error != 7:
         result.update(
@@ -1122,105 +1374,64 @@ def _compressed(data):
         "compression": (data[3] >> 7) * 2 + (data[4] >> 7),
     }
     if result["compression"]:
-        return result
+        return {**result, "undecoded": "header compression"}
     offset = 5
     for name, index in (("source", data[3]), ("destination", data[4])):
         result[name + "_port_id"] = index
         if not index:
             if len(data) < offset + 2:
-                return result
+                return {**result, "undecoded": "UDP length"}
             result[name + "_port"] = int.from_bytes(data[offset : offset + 2])
             offset += 2
         elif index in (1, 2):
             result[name + "_port"] = 5015 + index
-    result.update(_application(result.get("destination_port"), data[offset:]))
+        elif name == "destination":
+            result["undecoded"] = f"UDP port identifier {index}"
+    if "undecoded" not in result:
+        result.update(applications.udp(result["destination_port"], data[offset:]))
     return result
 
 
-def _application(port, data):
-    """Parse bounded clear UDP services. Leave unknown extensions uninterpreted."""
-    if port == 5016:
-        return _text(data, len(data) * 8, 20)
-    if port == 5007 and len(data) >= 9 and len(data) == 9 + 2 * data[0]:
-        return {"application": "Vertex text", **_text(data[9:], data[0] * 16, 21)}
-    if (
-        port == 4007
-        and len(data) >= 4
-        and data[:4].isdigit()
-        and int(data[:4]) * 2 == len(data) - 4
-    ):
-        return {"application": "TMS", **_text(data[4:], (len(data) - 4) * 8, 21)}
-    if port not in (4005, 4007) or len(data) < 3 or int.from_bytes(data[:2]) != len(data) - 2:
-        return {}
-    flag = data[2]
-    if port == 4005:
-        action = {
-            0: "device registration",
-            1: "device deregistration",
-            4: "presence query",
-            5: "user registration",
-            6: "user deregistration",
-            7: "user registration acknowledgement",
-            15: "registration acknowledgement",
-        }
-        return {
-            "application": "ARS",
-            "action": action.get(flag & 15, "unknown"),
-            "pdu_type": flag & 15,
-            "extension": bool(flag & 128),
-            "acknowledgement": bool(flag & 64),
-            "priority": bool(flag & 32),
-            "control": bool(flag & 16),
-        }
-    result = {
-        "application": "TMS",
-        "message_type": flag & 15,
-        "acknowledgement": bool(flag & 64),
-        "flags": flag,
-    }
-    if len(data) < 4 or flag & 15 or data[3] != 0:
-        return result
-    at = 4
-    if flag & 128:
-        if len(data) <= at:
-            return result
-        result["sequence"] = data[at] & 127
-        at += 1
-        if data[at - 1] & 128:
-            if len(data) <= at or data[at] & 128:
-                return result
-            result["encoding"] = data[at]
-            at += 1
-    if len(data) > at:
-        result.update(_text(data[at:], (len(data) - at) * 8, 21))
-    return result
-
-
-def _payload(header, pdu):
-    from airsweeper.listen.positions import _lrrp, packet_crc
+def _payload(header, pdu, extended=None):
+    from airsweeper.listen.positions import packet_crc
 
     fmt = header["packet_format"]
+    sap = extended[0] >> 4 if extended else header["sap"]
+    motorola = bool(extended) and extended[:1] == b"\x1f" and extended[1] == 16
     if fmt == 0:
         if binascii.crc_hqx(pdu[:-2], 0) ^ 65535 != int.from_bytes(pdu[-2:]):
             return None
         data = pdu[:-2]
     else:
-        if not packet_crc(pdu):
+        if motorola:
+            # Measured on air: the sum starts at octet 3 of the extended header. That is seven
+            # octets there and an even number after it, so the last octet has no pair and is
+            # left out. It must be fill, or have passed the CRC-9 of a confirmed block.
+            if not packet_crc(pdu[3:-5] + pdu[-4:]) or not (
+                header["padding_bits"] >= 8 or fmt == 3
+            ):
+                return None
+        elif not packet_crc(pdu):
             return None
         data = pdu[:-4]
     nbits = len(data) * 8 - header["padding_bits"]
     if nbits < 0:
         return None
     data = data[: (nbits + 7) // 8]
+    if motorola:
+        # The header is part of the message but not of its padding count.
+        nbits -= 80
     result = {"message_check": "CRC-16" if fmt == 0 else "CRC-32", "payload_bits": nbits}
     if fmt == 0:
         kind = header["udt_format"]
         if kind == 5:
-            if len(data) not in (10, 22) or header["padding_bits"] or data[0] & 128:
+            if data[0] & 128:
                 return {"protected": True}
-            result.update(_nmea(data))
-        elif kind not in (0, 1, 2, 3, 4, 6, 7, 10):
-            return {"protected": True}
+            result.update(_nmea(data) or {"undecoded": "no valid position"})
+        elif kind == 11:
+            result.update(applications.lip(data))
+        elif kind not in (1, 2, 3, 4, 6, 7, 10):
+            result["undecoded"] = f"UDT format {kind}"
         elif kind in (2, 3, 4, 7):
             # UDT counts only whole padding nibbles (part 4 table B.4).
             if kind == 3:
@@ -1237,16 +1448,26 @@ def _payload(header, pdu):
             result["addresses"] = [addr for addr in _bits(data[1:], [24] * count) if addr]
             if kind == 10:
                 result.update(_text(data[4:], nbits - 32, 20))
+    elif motorola:
+        result.update(applications.mnis(data[:10], data[10:]))
     elif fmt == 13:
-        result.update(_text(data, nbits, header["defined_format"]))
-    elif fmt in (2, 3) and header["sap"] == 3:
+        found = _text(data, nbits, header["defined_format"])
+        found = found or applications.short_data(data)
+        result.update(found or {"undecoded": f"short data format {header['defined_format']}"})
+    elif extended and extended[1] in (8, 104):
+        result["undecoded"] = f"Hytera extended service {sap}"
+    elif fmt in (2, 3) and sap == 3:
         result.update(_compressed(data))
-    elif fmt in (2, 3) and header["sap"] == 4 and len(data) >= 20 and data[0] >> 4 == 4:
+    elif fmt in (2, 3) and sap == 4 and len(data) >= 20 and data[0] >> 4 == 4:
         from ipaddress import IPv4Address
 
         ihl = (data[0] & 15) * 4
         total = int.from_bytes(data[2:4])
+        result["undecoded"] = "IP length"
         if 20 <= ihl <= total <= len(data):
+            result["undecoded"] = f"IP protocol {data[9]}"
+            if int.from_bytes(data[6:8]) & 0x3FFF:
+                result["undecoded"] = "IP fragment"
             if data[9] == 50:
                 return {"protected": True, "ip_protocol": 50}
             result.update(
@@ -1268,6 +1489,8 @@ def _payload(header, pdu):
                     source_port=int.from_bytes(data[ihl : ihl + 2]),
                     destination_port=int.from_bytes(data[ihl + 2 : ihl + 4]),
                 )
+                if data[9] == 6:
+                    result["undecoded"] = f"TCP port {result['destination_port']}"
                 if data[9] == 6 and total >= ihl + 20:
                     tcp = data[ihl:total]
                     size = (tcp[12] >> 4) * 4
@@ -1285,22 +1508,16 @@ def _payload(header, pdu):
                 if data[9] == 17:
                     length = int.from_bytes(data[ihl + 4 : ihl + 6])
                     if not 8 <= length == total - ihl:
-                        return result
+                        return {**result, "undecoded": "UDP length"}
+                    del result["undecoded"]
                     result.update(
                         udp_length=length, udp_checksum=int.from_bytes(data[ihl + 6 : ihl + 8])
                     )
-                    result.update(_application(result["destination_port"], data[ihl + 8 : total]))
-                if (
-                    ihl == 20
-                    and data[9] == 17
-                    and result["destination_port"] == 4001
-                    and (fix := _lrrp(pdu))
-                ):
                     result.update(
-                        position_format=fix.protocol,
-                        latitude=fix.latitude,
-                        longitude=fix.longitude,
+                        applications.udp(result["destination_port"], data[ihl + 8 : total])
                     )
+    else:
+        result["undecoded"] = f"service {sap}"
     return result
 
 
