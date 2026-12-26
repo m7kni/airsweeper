@@ -1,0 +1,79 @@
+// Dialogs. Each one is named by its heading, closes on Escape and gives the focus back.
+import { $, h } from "./dom.js";
+import { mark, restore } from "./focus.js";
+import { button } from "./parts.js";
+import { toast } from "./toast.js";
+
+let number = 0;
+
+function open(title, body, footer, { tag = "div", on } = {}) {
+  const place = mark();
+  const id = `dialog-${++number}`;
+  const box = h("dialog", { "aria-labelledby": id });
+  const close = () => box.close();
+  // Only the Save button of edit() is a submit button, so Enter can never press Close or Cancel.
+  box.append(h(tag, { on },
+    h("div", { class: "dlg-h" }, h("h2", { id }, title), button("", close, { cls: "icon", icon: "x", aria: "Close" })),
+    h("div", { class: "dlg-b" }, body),
+    footer && h("div", { class: "dlg-f" }, footer(close))));
+  box.addEventListener("close", () => {
+    box.remove();
+    restore(place);
+  });
+  document.body.append(box);
+  box.showModal();
+  return box;
+}
+
+export const inform = (title, ...body) => open(title, body);
+
+/**
+ * A form to change something. Enter in a one-line box saves. onSave gets the values by name and may
+ * return a promise. If it fails, the dialog stays open with the typed values and the reason.
+ */
+export function edit({ title, body, save = "Save", onSave }) {
+  const problem = h("p", { class: "problem", role: "alert", hidden: true });
+  const submit = h("button", { type: "submit", class: "btn main" }, save);
+  const run = async (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    problem.hidden = true;
+    try {
+      await onSave(Object.fromEntries(new FormData(event.target)));
+      box.close();
+    } catch (error) {
+      problem.textContent = error.message;
+      problem.hidden = false;
+      if (!box.open) toast(`Not saved. ${error.message}`);
+    } finally {
+      submit.disabled = false;
+    }
+  };
+  const box = open(title, [body, problem], (close) => [button("Cancel", close), submit], { tag: "form", on: { submit: run } });
+  const first = $("input:not([type=hidden]), textarea, select", box);
+  (first || submit).focus();
+  first?.select?.();
+  return box;
+}
+
+/**
+ * Ask before something that destroys work. action names what will happen, such as "Delete the rule".
+ * Cancel has the focus, and Enter never runs the action unless its own button has the focus.
+ */
+export function confirm({ title, text, action, onConfirm }) {
+  const run = async () => {
+    go.disabled = true;
+    try {
+      await onConfirm();
+    } catch (error) {
+      toast(`Not done. ${error.message}`);
+    }
+    box.close();
+  };
+  const cancel = button("Cancel", () => box.close());
+  const go = button(action, run, { cls: "danger" });
+  const box = open(title, h("p", {}, text), () => [cancel, go]);
+  cancel.focus();
+  return box;
+}

@@ -1,0 +1,68 @@
+// Small shared parts. Each returns an element.
+import { h } from "./dom.js";
+import { icon } from "./icons.js";
+
+/**
+ * cls: main, small, link, tiny, pill, icon or danger. name: a fixed name for this control, so that
+ * the focus can return to it when its label changes, such as from "Name it" to "Rename".
+ */
+export const button = (label, run, { cls = "", name, icon: picture, aria, pressed, disabled, tip, id } = {}) =>
+  h("button", {
+    type: "button", class: `btn ${cls}`.trim(), id, disabled, "data-name": name || aria || label, "data-tip": tip,
+    "aria-label": aria, "aria-pressed": pressed === undefined ? undefined : String(Boolean(pressed)), on: run && { click: run },
+  }, picture && icon(picture), label && h("span", {}, label));
+
+export const anchor = (label, href, { cls = "btn", icon: picture, aria } = {}) =>
+  h("a", { class: cls || undefined, href, "aria-label": aria, "data-name": aria || label }, picture && icon(picture), h("span", {}, label));
+
+export const head = (title, sub, right) =>
+  h("div", { class: "head" },
+    h("div", {}, h("h1", { tabindex: "-1" }, title), sub && h("p", { class: "quiet" }, sub)),
+    right && h("div", { class: "head-r" }, right));
+
+/** list holds [label, href, current]. */
+export const tabs = (label, list) =>
+  h("nav", { class: "tabs", "aria-label": label },
+    list.map(([text, href, current]) => h("a", { href, "aria-current": current && "page" }, text)));
+
+/** Buttons that belong together, where one is chosen. list holds [value, label]. */
+export const choice = (label, list, value, run) =>
+  h("div", { class: "seg", role: "group", "aria-label": label },
+    list.map(([v, text]) => button(text, () => run(v), { pressed: v === value })));
+
+/** A labelled input. options: [value, label] pairs for a list to choose from. rows: a text area. */
+export function field(label, { name, value = "", options, rows, hint, on, ...rest }) {
+  let input;
+  if (options) {
+    input = h("select", { name, on, ...rest },
+      options.map(([v, text]) => h("option", { value: v, selected: String(v) === String(value) }, text)));
+  } else if (rows) input = h("textarea", { name, rows, on, ...rest }, value);
+  else input = h("input", { name, value, autocomplete: "off", on, ...rest });
+  return h("label", { class: "fld" }, h("span", {}, label), input, hint && h("small", {}, hint));
+}
+
+export const check = (label, { name, checked, count, on, ...rest }) =>
+  h("label", { class: "ck" }, h("input", { type: "checkbox", name, checked, on, ...rest }),
+    h("span", {}, label), count !== undefined && h("b", {}, count));
+
+/** A tag. auto: added by a rule. remove: a function that takes it off. */
+export const chip = (label, { auto, remove, href } = {}) =>
+  h("span", { class: auto ? "tag auto" : "tag", "data-tip": auto && "Added by a rule" },
+    href ? h("a", { href }, label) : label,
+    remove && button("", remove, { cls: "tiny", icon: "x", aria: `Remove ${label}` }));
+
+export const badge = (label, { icon: picture, tone = "" } = {}) =>
+  h("span", { class: `badge ${tone}`.trim() }, picture && icon(picture), label);
+
+export const CHECKS = {
+  passed: () => badge("Check passed", { icon: "check", tone: "good" }),
+  failed: () => badge("Check failed", { icon: "warn", tone: "bad" }),
+  none: () => badge("No check"),
+};
+
+/** Names and values. An empty value is left out. */
+export const facts = (list) =>
+  h("dl", {}, list.filter(([, v]) => v !== undefined && v !== null && v !== "")
+    .map(([name, value]) => h("div", {}, h("dt", {}, name), h("dd", {}, value))));
+
+export const note = (...children) => h("div", { class: "note-box" }, children);

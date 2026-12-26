@@ -1,0 +1,100 @@
+// The details of the open item, beside the screen.
+//
+// Each section is one file in panel/, whose default export is null until it is built, or has:
+//   render(item, ctx)  returns an element, null for nothing, or a promise of either
+//   title              optional heading
+//   fold               true to start closed, under its title
+//
+// item is {key, rec}. ctx has signal, load(path, filters), which asks the server only once for each
+// item however many sections need the same reply, and head({icon, dashed, type, title, buttons}).
+import { actionButtons } from "./actions.js";
+import { get } from "./api.js";
+import { $, $$, h } from "./dom.js";
+import { mark, redraw, restore } from "./focus.js";
+import { icon } from "./icons.js";
+import { button } from "./parts.js";
+import { address, openItem } from "./router.js";
+
+const unfolded = new Set();
+let sections = [];
+let shown;
+let stop;
+let from;
+
+/** list holds [name, section], in the order to show them. */
+export const setSections = (list) => (sections = list.filter(([, section]) => section));
+
+export function closePanel() {
+  if (shown) openItem(undefined);
+}
+
+function wrap(name, { title, fold }, body) {
+  if (!fold) return h("section", {}, title && h("h3", {}, title), body);
+  const toggle = (event) => unfolded[event.target.open ? "add" : "delete"](name);
+  return h("details", { open: unfolded.has(name), on: { toggle } }, h("summary", {}, title), body);
+}
+
+function place([name, section], item, ctx) {
+  const box = h("div");
+  const fill = async () => {
+    let body;
+    try {
+      body = await section.render(item, ctx);
+    } catch (error) {
+      const known = error.retry !== undefined;
+      if (!known && !ctx.signal.aborted) console.error(error);
+      body = h("p", { class: "problem" }, known ? error.message : "This part did not load.");
+    }
+    if (body && !ctx.signal.aborted) redraw(() => box.replaceChildren(wrap(name, section, body)));
+  };
+  fill();
+  return box;
+}
+
+function draw(item) {
+  const { signal } = stop;
+  const replies = new Map();
+  const load = (path, filters) => {
+    const key = JSON.stringify([path, filters]);
+    if (!replies.has(key)) replies.set(key, get(path, filters, signal));
+    return replies.get(key);
+  };
+  const close = button("", closePanel, { cls: "icon", icon: "x", aria: "Close details" });
+  const top = h("div", { class: "p-top" }, h("span", { class: "p-type" }, "Details"), close);
+  const heading = h("h2", { tabindex: "-1" }, "Item");
+  const head = ({ icon: picture, dashed, type, title, buttons = [] }) => {
+    const mine = h("span", { class: dashed ? "fi dashed" : "fi" }, icon(picture));
+    top.replaceChildren(mine, h("span", { class: "p-type" }, type), ...buttons, close);
+    heading.textContent = title;
+  };
+  const actions = actionButtons({ items: [item], count: 1, address: address() });
+  $("#panel").replaceChildren(top, heading, ...(actions.length ? [h("div", { class: "acts" }, actions)] : []));
+  if (sections.length) $("#panel").append(...sections.map((section) => place(section, item, { signal, load, head })));
+  else $("#panel").append(h("p", { class: "quiet" }, "Not built yet."));
+}
+
+/** Follow the address. opened: the owner did this just now, so the focus moves too. */
+export function showPanel({ item }, { opened, again } = {}) {
+  const box = $("#panel");
+  const rows = $$("#view [data-key]");
+  for (const el of rows) el.classList.toggle("open", el.dataset.key === item?.key);
+  const before = shown;
+  const same = item?.key === before?.key && item?.rec === before?.rec;
+  if (same && !again) return;
+  shown = item;
+  stop?.abort();
+  stop = new AbortController();
+  if (!before && opened) from = mark();
+  box.hidden = !item;
+  if (item) {
+    redraw(() => draw(item));
+    if (!same) box.scrollTop = 0;
+    if (opened) $("h2", box).focus({ preventScroll: true });
+    return;
+  }
+  box.replaceChildren();
+  if (!opened) return;
+  const opener = rows.map((el) => el.dataset.key === before.key && $("[data-open]", el)).find(Boolean);
+  if (opener) opener.focus({ preventScroll: true });
+  else restore(from);
+}
