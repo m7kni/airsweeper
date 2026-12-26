@@ -138,6 +138,11 @@ const row = (s) => ({
 const maxPage = 5000;
 const clearFilters = { low: 0, high: 0, type: "", kind: "", certainty: "", found: "", basis: "", limit: 200, text: "" };
 const shown = { ...clearFilters, sort: "frequency", radio: "", gaps: false };
+const rangeHistory = [];
+function clearOverviewFilters(overrides) {
+  rangeHistory.length = 0;
+  Object.assign(shown, clearFilters, overrides);
+}
 
 const overviewData = (status = get("status")) => Promise.all([status, get("slices"), get("detectors")]);
 
@@ -169,7 +174,12 @@ async function overview(mine, _id, prepared) {
     download.disabled = matches === 0;
   }
   const spectrum = new Spectrum(chart, {
-    onRange: (low, high) => { Object.assign(shown, { low, high }); fill(); },
+    onRange: (low, high) => {
+      if (mine !== turn || low >= high || (low === shown.low && high === shown.high)) return;
+      rangeHistory.push({ low: shown.low, high: shown.high });
+      Object.assign(shown, { low, high });
+      fill();
+    },
     onSignal: (id) => { location.hash = `#/signal/${id}`; },
   });
   chart.append(empty);
@@ -181,8 +191,19 @@ async function overview(mine, _id, prepared) {
     chart.addEventListener(event, (e) => held.delete(e.pointerId));
   }
   chartBusy = () => hovering.size > 0 || held.size > 0;
-  const field = (name) => el("input", { class: "mhz", inputMode: "decimal", placeholder: name === "low" ? "lowest" : "highest", onchange: (e) => { shown[name] = Math.round(Number(e.target.value) * 1e6) || 0; fill(); } });
+  const field = (name) => el("input", { class: "mhz", inputMode: "decimal", placeholder: name === "low" ? "lowest" : "highest", onchange: (e) => {
+    const value = Math.round(Number(e.target.value) * 1e6) || 0;
+    if (shown[name] !== value) rangeHistory.length = 0;
+    shown[name] = value;
+    fill();
+  } });
   const low = field("low"), high = field("high");
+  // Keep keyboard focus on Back after the last step, so a poll cannot replace the controls.
+  const back = el("button", { type: "button", onclick: () => {
+    if (mine !== turn || !rangeHistory.length) return;
+    Object.assign(shown, rangeHistory.pop());
+    fill();
+  } }, "Back");
   const choice = (name, options) => el("select", { onchange: (e) => { shown[name] = e.target.value; fill(); } }, options.map(([v, t]) => el("option", { value: v, selected: shown[name] === v }, t)));
   const heard = types.types.filter((t) => t.heard).sort((a, b) => a.label.localeCompare(b.label));
   const radios = [...new Set(slices.slices.map((s) => s.radio))];
@@ -196,7 +217,7 @@ async function overview(mine, _id, prepared) {
     el("label", {}, "Found by", choice("found", [["", "Any method"], ...methods(status.methods.found)])),
     el("label", {}, "Named by", choice("basis", [["", "Any method"], ...methods(status.methods.named)])),
     radios.length > 1 ? el("label", {}, "Radio", choice("radio", radios.map((r) => [r, r]))) : null,
-    el("button", { onclick: () => { Object.assign(shown, clearFilters); route(); } }, "Show everything"));
+    back, el("button", { onclick: () => { clearOverviewFilters(); route(); } }, "Show everything"));
   view.replaceChildren(
     tiles(status),
     el("section", { class: "panel" }, heading, el("p", { class: "quiet" }, "Highest level heard, in dB over the noise. Drag across the chart to look closer. Frequencies that were not recorded are left out."), controls, refreshError, chart,
@@ -206,6 +227,7 @@ async function overview(mine, _id, prepared) {
   async function fill(target = shown.limit, previous) {
     if (mine !== turn) return;
     const call = (fill.count = (fill.count || 0) + 1);
+    back.setAttribute("aria-disabled", String(!rangeHistory.length));
     if (more) more.disabled = true;
     try {
       low.value = shown.low ? mhz(shown.low, 3) : "";
@@ -245,8 +267,15 @@ async function overview(mine, _id, prepared) {
         heading.textContent = query.low || query.high ? `${mhz(parts[0].low, 2)} to ${mhz(parts.at(-1).high, 2)} MHz` : "Everything heard";
         setTitle(heading);
         empty.hidden = true;
-        repaint = () => spectrum.draw(parts, levels, signals);
+        let bands = [];
+        repaint = () => spectrum.draw(parts, levels, signals, bands);
         repaint();
+        // The plan is optional context. Neither a slow nor a failed reply holds up the chart or table.
+        get("bands", { low: Math.floor(parts[0].low), high: Math.ceil(parts.at(-1).high) }).catch(() => null).then((plan) => {
+          if (mine !== turn || call !== fill.count || !Array.isArray(plan?.bands) || !plan.bands.length) return;
+          bands = plan.bands;
+          repaint();
+        });
       }
       shown.limit = target;
       const sort = { by: shown.sort, set: (by) => { shown.sort = by; fill(); } };
@@ -523,7 +552,7 @@ async function unknown(mine, only) {
       el("a", { href: `#/unknown/${x.id}` }, String(x.size)), width(x.signature.occupied_hz), x.signature.waveform.map((w) => w.replaceAll("_", " ")).join(", "),
       x.signature.burst_s ? `${(x.signature.burst_s * 1000).toFixed(0)} ms${x.signature.repeat_s ? `, every ${x.signature.repeat_s.toFixed(2)} s` : ""}` : "steady",
       x.signature.line_hz ? x.signature.line_hz.toFixed(0) : "", x.signals.slice(0, 6).map((s) => mhz(s.centre_hz, 3)).join(", ") + (x.signals.length > 6 ? " and more" : "")] }))) : el("p", {}, "No two unknown signals look alike."),
-    el("p", {}, `${g.ungrouped} more ${g.ungrouped === 1 ? "is" : "are"} unlike any other. `, el("a", { href: "#/", onclick: () => { Object.assign(shown, clearFilters, { type: "unknown" }); } }, "List every unknown signal"))));
+    el("p", {}, `${g.ungrouped} more ${g.ungrouped === 1 ? "is" : "are"} unlike any other. `, el("a", { href: "#/", onclick: () => clearOverviewFilters({ type: "unknown" }) }, "List every unknown signal"))));
 }
 
 // Recordings --------------------------------------------------------------------------------------------------------

@@ -53,6 +53,7 @@ input, select, button { font: inherit; font-size: 14px; color: var(--ink); backg
 input.mhz { width: 7.5em; font-variant-numeric: tabular-nums; }
 button { cursor: pointer; }
 button:hover, a.button:hover { background: var(--wash); }
+button[aria-disabled="true"] { color: var(--ink-2); background: var(--surface); cursor: default; }
 :focus-visible { outline: 2px solid var(--named); outline-offset: 2px; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--ink-2); margin: 6px 0 0; padding: 0; list-style: none; }
 .dot { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 6px; vertical-align: baseline; background: var(--speaker); }

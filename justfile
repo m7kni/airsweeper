@@ -60,6 +60,11 @@ check-recording-calls:
 check-table-filters:
     uv run --locked --with playwright==1.66.1 python -m tools.check_table_filters
 
+# Prove spectrum Back and band names in headless Chromium
+[group('check')]
+check-spectrum-bands:
+    uv run --locked --with playwright==1.66.1 python -m tools.check_spectrum_bands
+
 # Everything that must pass before a commit
 [group('check')]
 check: fmt-check lint typecheck test leak
