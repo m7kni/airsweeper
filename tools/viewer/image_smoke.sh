@@ -213,7 +213,7 @@ may viewer_read 'SELECT * FROM viewer.example' || fail "viewer_read cannot read 
 if may viewer_read 'DELETE FROM viewer.example'; then fail "viewer_read can change edits"; fi
 say "each role has only its own rights"
 
-# A job that the container is stopped in, and killed in, runs to its end
+# A job goes on when the container is stopped or killed in the middle. It ends only when told to.
 if docker run --rm --network none --entrypoint python "$image" -c 'import airsweeper.viewer.jobs' 2>/dev/null; then
     cat >"$work/invented.py" <<'EOF'
 import asyncio
@@ -222,7 +222,7 @@ from airsweeper.viewer import jobs
 async def step(conn, job):
     await asyncio.sleep(0.2)
     job.progress += 1
-    return job.progress == 60
+    return "end" in job.spec
 EOF
     package=$(docker run --rm --network none --entrypoint python "$image" -c 'import airsweeper.viewer as v; print(v.__path__[0])')
     printf 'services: {viewer: {volumes: ["%s:%s/invented.py:ro"]}}\n' "$work/invented.py" "$package" >>"$work/compose.override.yml"
@@ -233,16 +233,16 @@ EOF
     beyond() { [ "$(job | cut -d ' ' -f 2)" -gt "$1" ]; }
     until_ok beyond 5
     compose restart viewer 2>/dev/null
-    say "stopped in a job, which is now: $(job)"
-    beyond 59 && fail "the job ended before the restart"
-    until_ok beyond 25
+    stopped=$(job)
+    until_ok beyond "${stopped#* }"
     compose kill viewer 2>/dev/null
-    say "killed in a job, which is now: $(job)"
-    beyond 59 && fail "the job ended before the kill"
+    killed=$(job)
     compose up --detach --wait 2>/dev/null
-    until_ok beyond 59
-    [ "$(job)" = "done 60" ] || fail "the job is $(job)"
-    say "the job went on to its end: $(job)"
+    until_ok beyond "${killed#* }"
+    sql -c "UPDATE viewer.job SET spec='{\"end\": true}' WHERE kind='invented'"
+    ended() { [[ "$(job)" = done* ]]; }
+    until_ok ended
+    say "a job goes on after a stop ($stopped) and a kill ($killed), and ends ($(job))"
 else
     say "NOT CHECKED: a restart during a job, because this image has no background jobs"
 fi
