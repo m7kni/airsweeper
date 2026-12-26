@@ -306,11 +306,75 @@ function cutLink(o, text) {
     el("div", { class: "controls" }, el("label", {}, "From (s)", from), el("label", {}, "Length (s)", length), button, cutError));
 }
 
+const waterfallColumns = 1400;
+
+function waterfallView(picture, initial, recording, current, marks = []) {
+  const defaultFloor = "0", defaultCeiling = "40";
+  const host = el("div", { class: "chart" });
+  const status = el("p", { class: "quiet waterfall-status", role: "status" });
+  const bound = (name, value) => el("input", { type: "range", min: "-10", max: "117.5", step: "0.5",
+    value, "aria-label": `${name} (dB)`, oninput: updateScale });
+  const floor = bound("Floor", defaultFloor), ceiling = bound("Ceiling", defaultCeiling);
+  const floorLabel = el("span"), ceilingLabel = el("span");
+  const resetScale = el("button", { type: "button", onclick: () => {
+    floor.value = defaultFloor;
+    ceiling.value = defaultCeiling;
+    updateScale();
+  } }, "Reset scale");
+  const resetZoom = el("button", { type: "button", onclick: () => {
+    ++request;
+    if (data !== initial) chart.show(initial);
+    data = initial;
+    resetZoom.disabled = true;
+    status.textContent = "";
+  } }, "Reset zoom");
+  picture.replaceChildren(el("p", { class: "quiet" }, "Drag across the waterfall to zoom in frequency. Lower the ceiling to bring out weak signals."),
+    el("div", { class: "controls" }, el("label", {}, floorLabel, floor), el("label", {}, ceilingLabel, ceiling), resetScale, resetZoom), host, status);
+  let data = initial, request = 0;
+  const chart = waterfall(host, marks, zoom, Number(floor.value), Number(ceiling.value));
+  resetZoom.disabled = true;
+  labelScale();
+  chart.show(data);
+  return chart.paint;
+
+  function labelScale() {
+    floorLabel.textContent = `Floor: ${floor.value} dB`;
+    ceilingLabel.textContent = `Ceiling: ${ceiling.value} dB`;
+  }
+
+  function updateScale(e) {
+    if (Number(floor.value) >= Number(ceiling.value)) {
+      if (e?.target === floor) floor.value = String(Number(ceiling.value) - 0.5);
+      else ceiling.value = String(Number(floor.value) + 0.5);
+    }
+    labelScale();
+    chart.scale(Number(floor.value), Number(ceiling.value));
+  }
+
+  async function zoom(low, high) {
+    if (!current()) return;
+    const call = ++request;
+    resetZoom.disabled = false;
+    status.textContent = "Loading the selected frequency range";
+    try {
+      const next = await get(`waterfall/${recording}`, { low, high, columns: waterfallColumns });
+      if (!current() || call !== request) return;
+      chart.show(next);
+      data = next;
+      status.textContent = "";
+    } catch (error) {
+      if (!current() || call !== request) return;
+      status.textContent = `Could not zoom the waterfall: ${error.message}`;
+      resetZoom.disabled = data === initial;
+    }
+  }
+}
+
 async function signal(mine, id) {
   const s = await get(`signals/${id}`);
   if (mine !== turn) return;
   const best = s.observations.reduce((a, b) => (b.snr_db > a.snr_db ? b : a), s.observations[0]);
-  const picture = el("div", { class: "chart" });
+  const picture = el("div");
   const status = el("p", { class: "quiet", role: "status", "aria-atomic": "true" });
   let request = 0, selected;
   const visits = new Map(s.observations.map((o, i) => {
@@ -360,7 +424,7 @@ async function signal(mine, id) {
       const pad = Math.max(12000, 1.2 * (o.high_hz - o.low_hz));
       const data = await get(`waterfall/${o.recording}`, { low: Math.max(1, Math.round(o.low_hz - pad)), high: Math.round(o.high_hz + pad) });
       if (!current()) return;
-      repaint = waterfall(picture, data, [o]);
+      repaint = waterfallView(picture, data, o.recording, current, [o]);
       status.textContent = `Showing ${name}`;
     } catch (error) {
       if (!current()) return;
@@ -399,7 +463,7 @@ async function recordings(mine, id) {
     if (mine !== turn) return;
     const low = one.centre_hz - one.usable_hz / 2, high = one.centre_hz + one.usable_hz / 2;
     const found = await get("signals", { low, high, limit: 1000 });
-    const picture = el("div", { class: "chart" }, el("p", { class: "quiet" }, "Loading the waterfall")), quiet = el("div");
+    const picture = el("div", {}, el("div", { class: "chart" }, el("p", { class: "quiet" }, "Loading the waterfall"))), quiet = el("div");
     if (mine !== turn) return;
     view.replaceChildren(el("section", { class: "panel" }, el("p", {}, el("a", { href: "#/recordings" }, "All recordings")), el("h1", {}, `${mhz(low, 2)} to ${mhz(high, 2)} MHz`),
       facts([["Recorded", when(one.start)], ["Length", `${one.seconds.toFixed(1)} s`], ["Radio", one.radio], ["Gain", one.gain === null ? "" : String(one.gain)], ["Samples lost", one.dropped === null ? "not checked" : one.dropped ? `${one.dropped} (${lasting(one.dropped / one.rate_hz)})` : "none"], ["Clipped", one.clip === null ? "" : `${(100 * one.clip).toFixed(3)}%`],
@@ -411,9 +475,9 @@ async function recordings(mine, id) {
       if (q.faint.length) quiet.append(el("p", { class: "quiet" }, `Only in the average: ${q.faint.slice(0, 50).map((x) => `${mhz((x.low_hz + x.high_hz) / 2)} MHz (${x.over_db.toFixed(0)} dB)`).join(", ")}${q.faint.length > 50 ? `, and ${q.faint.length - 50} more` : ""}.`));
     }).catch(() => {});  // not analysed yet
     try {
-      const data = await get(`waterfall/${id}`, { columns: 1400 });
+      const data = await get(`waterfall/${id}`, { columns: waterfallColumns });
       if (mine !== turn) return;
-      repaint = waterfall(picture, data);
+      repaint = waterfallView(picture, data, id, () => mine === turn);
       if (data.gaps.length) picture.after(el("p", { class: "quiet" }, `Lines across mark where samples are missing: ${data.gaps.slice(0, 50).map(([at, lost]) => `${lasting(lost)} at ${at.toFixed(2)} s`).join(", ")}${data.gaps.length > 50 ? `, and ${data.gaps.length - 50} more` : ""}. Times after a gap are too early by its length.`));
     } catch (error) {
       if (mine === turn) picture.replaceChildren(el("p", { class: "quiet" }, error.message));

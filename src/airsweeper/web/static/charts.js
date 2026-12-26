@@ -246,35 +246,36 @@ function drawSignalMark(pen, { x, y, w, h, s }) {
 
 const RAMP = ["#0b1a30", "#0e3d7e", "#1757ac", "#257de0", "#519ced", "#9dc8f7", "#cce3fd", "#ffffff"];
 
-function shades() {
+function shades(floor, ceiling) {
   const rgb = RAMP.map((hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)));
   return Array.from({ length: 256 }, (_, v) => {
     const db = v / 2 - 10; // the levels start 10 dB under the noise
-    const at = Math.min(0.9999, Math.max(0, db / 40)) * (rgb.length - 1);
-    const i = Math.floor(at);
+    const at = Math.min(1, Math.max(0, (db - floor) / (ceiling - floor))) * (rgb.length - 1);
+    const i = Math.min(rgb.length - 2, Math.floor(at));
     return rgb[i].map((c, k) => Math.round(c + (rgb[i + 1][k] - c) * (at - i)));
   });
 }
 
-// marks: [{low_hz, high_hz, spans}] drawn as brackets above the picture
-export function waterfall(host, data, marks = []) {
+// Draw the current API range, with observation edges as brackets above the picture.
+export function waterfall(host, marks, onRange, floor, ceiling) {
   const canvas = document.createElement("canvas");
+  canvas.className = "waterfall";
   canvas.setAttribute("role", "img");
-  canvas.setAttribute("aria-label", `Waterfall from ${mhz(data.low, 3)} to ${mhz(data.high, 3)} MHz over ${data.seconds.toFixed(0)} seconds`);
   const tip = document.createElement("div");
-  tip.className = "tip";
-  tip.hidden = true;
-  host.replaceChildren(canvas, tip);
-  const levels = Uint8Array.from(atob(data.levels), (c) => c.charCodeAt(0));
-  const image = new ImageData(data.columns, data.rows);
-  const table = shades();
-  levels.forEach((v, i) => image.data.set([...table[v], 255], i * 4));
-  const small = new OffscreenCanvas(data.columns, data.rows);
-  small.getContext("2d").putImageData(image, 0, 0);
+  tip.className = "tip waterfall-tip";
+  const selection = document.createElement("div");
+  selection.className = "select";
+  tip.hidden = selection.hidden = true;
+  host.replaceChildren(canvas, tip, selection);
   const left = 44, top = 14, high = 240;
-  const paint = () => {
+  let data, levels, small, w, drag;
+  const hz = (x) => data.low + (x / w) * (data.high - data.low);
+  const px = (hz) => left + ((hz - data.low) / (data.high - data.low)) * w;
+  const clamp = (x) => Math.min(w, Math.max(0, x));
+
+  function paint() {
     const [pen, across] = sheet(canvas, high + top + 24);
-    const w = across - left - 4;
+    w = Math.max(1, across - left - 4);
     pen.imageSmoothingEnabled = false;
     pen.drawImage(small, left, top, w, high);
     pen.fillStyle = css("--warn");
@@ -284,29 +285,83 @@ export function waterfall(host, data, marks = []) {
     const [ticks, step] = steps(data.low / 1e6, data.high / 1e6, w / 100);
     const digits = Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
     for (const t of ticks) {
-      const x = left + ((t * 1e6 - data.low) / (data.high - data.low)) * w;
+      const x = px(t * 1e6);
       if (x > left + 20 && x < left + w - 20) pen.fillText(t.toFixed(digits), x, top + high + 6);
     }
     pen.textAlign = "right"; pen.textBaseline = "middle";
     for (const s of steps(0, data.seconds, 5)[0]) pen.fillText(`${+s.toFixed(2)} s`, left - 6, Math.max(top + 6, Math.min(top + high - 6, top + (s / data.seconds) * high)));
     pen.fillStyle = css("--unknown");
     for (const m of marks) {
-      const x0 = left + Math.max(0, (m.low_hz - data.low) / (data.high - data.low)) * w;
-      const x1 = left + Math.min(1, (m.high_hz - data.low) / (data.high - data.low)) * w;
-      pen.fillRect(x0, top - 7, Math.max(2, x1 - x0), 4);
+      if (m.high_hz <= data.low || m.low_hz >= data.high) continue;
+      const x1 = Math.min(left + w, px(m.high_hz));
+      const x0 = Math.max(left, Math.min(px(m.low_hz), x1 - 2));
+      pen.fillRect(x0, top - 7, Math.max(Math.min(2, w), x1 - x0), 4);
     }
-    canvas.onpointermove = (e) => {
-      const box = canvas.getBoundingClientRect();
-      const fx = (e.clientX - box.left - left) / w, fy = (e.clientY - box.top - top) / high;
-      if (fx < 0 || fx >= 1 || fy < 0 || fy >= 1) { tip.hidden = true; return; }
-      const v = levels[Math.floor(fy * data.rows) * data.columns + Math.floor(fx * data.columns)];
-      tip.textContent = `${mhz(data.low + fx * (data.high - data.low))} MHz at ${(fy * data.seconds).toFixed(1)} s: ${(v / 2 - 10).toFixed(1)} dB over the noise`;
+    tip.hidden = true;
+    clearDrag();
+  }
+
+  function recolour() {
+    const table = shades(floor, ceiling);
+    const image = new ImageData(data.columns, data.rows);
+    levels.forEach((v, i) => {
+      const n = i * 4, [r, g, b] = table[v];
+      image.data[n] = r; image.data[n + 1] = g; image.data[n + 2] = b; image.data[n + 3] = 255;
+    });
+    small.getContext("2d").putImageData(image, 0, 0);
+    paint();
+  }
+
+  function show(next) {
+    data = next;
+    canvas.setAttribute("aria-label", `Waterfall from ${mhz(data.low)} to ${mhz(data.high)} MHz over ${+data.seconds.toFixed(2)} seconds`);
+    levels = Uint8Array.from(atob(data.levels), (c) => c.charCodeAt(0));
+    small = new OffscreenCanvas(data.columns, data.rows);
+    recolour();
+  }
+
+  function position(e) {
+    const box = canvas.getBoundingClientRect();
+    return [e.clientX - box.left - left, e.clientY - box.top - top];
+  }
+  function inside(x, y) { return x >= 0 && x < w && y >= 0 && y < high; }
+  function clearDrag() { drag = undefined; selection.hidden = true; }
+
+  canvas.addEventListener("pointerdown", (e) => {
+    const [x, y] = position(e);
+    if (drag || e.button !== 0 || !inside(x, y)) return;
+    drag = { id: e.pointerId, x };
+    canvas.setPointerCapture(e.pointerId);
+    tip.hidden = true;
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    const [x, y] = position(e);
+    if (drag) {
+      if (drag.id !== e.pointerId) return;
+      const end = clamp(x);
+      selection.style.left = `${left + Math.min(drag.x, end)}px`;
+      selection.style.width = `${Math.abs(end - drag.x)}px`;
+      selection.hidden = Math.abs(end - drag.x) <= 8;
+    } else if (inside(x, y)) {
+      const v = levels[Math.floor(y / high * data.rows) * data.columns + Math.floor(x / w * data.columns)];
+      tip.textContent = `${mhz(hz(x))} MHz at ${(y / high * data.seconds).toFixed(1)} s: ${(v / 2 - 10).toFixed(1)} dB over the noise`;
       tip.hidden = false;
-      tip.style.left = `${Math.min(e.clientX - box.left + 12, host.clientWidth - tip.offsetWidth)}px`;
-      tip.style.top = `${e.clientY - box.top + 14}px`;
-    };
-    canvas.onpointerleave = () => { tip.hidden = true; };
-  };
-  paint();
-  return paint;
+      tip.style.left = `${Math.max(0, Math.min(x + left + 12, host.clientWidth - tip.offsetWidth))}px`;
+      tip.style.top = `${y + top + 14}px`;
+    } else tip.hidden = true;
+  });
+  canvas.addEventListener("pointerleave", () => { tip.hidden = true; });
+  canvas.addEventListener("pointerup", (e) => {
+    if (drag?.id !== e.pointerId) return;
+    const start = drag.x, end = clamp(position(e)[0]);
+    clearDrag();
+    if (Math.abs(end - start) <= 8) return;
+    const low = Math.max(1, Math.round(hz(Math.min(start, end))));
+    const high = Math.round(hz(Math.max(start, end)));
+    if (low < high && (low > Math.round(data.low) || high < Math.round(data.high))) onRange(low, high);
+  });
+  for (const event of ["pointercancel", "lostpointercapture"]) {
+    canvas.addEventListener(event, (e) => { if (drag?.id === e.pointerId) clearDrag(); });
+  }
+  return { show, paint, scale: (from, to) => { floor = from; ceiling = to; recolour(); } };
 }
