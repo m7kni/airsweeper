@@ -1,0 +1,138 @@
+"""The real database and the real command, for tests, browser checks and timing runs."""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Generator
+from contextlib import closing, contextmanager
+from pathlib import Path
+from urllib.error import URLError
+from urllib.request import urlopen
+
+import psycopg
+from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+IMAGE = "paradedb/paradedb:18-v0.28.0"
+READER = "viewer_read"
+
+
+def docker(*args: str, timeout: float = 120) -> str:
+    return subprocess.check_output(["docker", *args], timeout=timeout, text=True).strip()
+
+
+def connect(dsn: str, seconds: float = 60) -> psycopg.Connection:
+    """Wait for a database that is starting."""
+    end = time.monotonic() + seconds
+    while True:
+        try:
+            return psycopg.connect(dsn, connect_timeout=3, autocommit=True)
+        except psycopg.OperationalError:
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.3)
+
+
+@contextmanager
+def paradedb(*options: str, settings: tuple[str, ...] = ()) -> Generator[tuple[str, str]]:
+    """A disposable database with an empty "radio" schema: its container and connection string.
+
+    "options" go to docker run and "settings" to the PostgreSQL server.
+    """
+    port = "127.0.0.1::5432"
+    trust = ("-e", "POSTGRES_HOST_AUTH_METHOD=trust")
+    container = docker("run", "-d", *trust, "-p", port, *options, IMAGE, *settings)
+    try:
+        address = docker("port", container, "5432/tcp").split(":")[-1]
+        dsn = f"host=127.0.0.1 port={address} user=postgres dbname=postgres"
+        with connect(dsn) as pg:
+            for name in ("vector", "pg_search", "postgis"):
+                pg.execute(f"CREATE EXTENSION IF NOT EXISTS {name}")
+            pg.execute("CREATE SCHEMA radio")
+        yield container, dsn
+    finally:
+        docker("rm", "--force", "--volumes", container)
+
+
+def as_reader(dsn: str) -> str:
+    return make_conninfo(dsn, user=READER)
+
+
+def reader(pg: psycopg.Connection, dsn: str) -> str:
+    """Let a user that can only read the search copy in, as the setup guide says."""
+    pg.execute(f"CREATE ROLE {READER} LOGIN")
+    pg.execute(f"GRANT USAGE ON SCHEMA radio TO {READER}")
+    pg.execute(f"GRANT SELECT ON ALL TABLES IN SCHEMA radio TO {READER}")
+    return as_reader(dsn)
+
+
+@contextmanager
+def copy(dsn: str, name: str) -> Generator[str]:
+    """A private copy of a filled database, for something that may change it."""
+    source = str(conninfo_to_dict(dsn)["dbname"])
+    with connect(make_conninfo(dsn, dbname="template1")) as pg:
+        for attempt in range(50):
+            try:
+                # A search extension's own worker may still hold the source open.
+                pg.execute(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=%s",
+                    (source,),
+                )
+                pg.execute(
+                    sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(
+                        sql.Identifier(name), sql.Identifier(source)
+                    )
+                )
+                break
+            except psycopg.errors.ObjectInUse:
+                if attempt == 49:
+                    raise
+                time.sleep(0.1)
+        try:
+            yield make_conninfo(dsn, dbname=name)
+        finally:
+            pg.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+
+
+def _ready(url: str, process: subprocess.Popen) -> None:
+    end = time.monotonic() + 30
+    while True:
+        try:
+            with urlopen(url + "readyz", timeout=5) as reply:
+                assert json.load(reply), "the viewer sent an empty answer"
+                return
+        except (URLError, ConnectionError, TimeoutError) as error:
+            if process.poll() is not None or time.monotonic() > end:
+                raise RuntimeError("the viewer did not become ready") from error
+            time.sleep(0.1)
+
+
+@contextmanager
+def viewer(folder: Path, dsn: str) -> Generator[str]:
+    """Run "airsweeper viewer" on a free port. Gives its address, which ends in a slash."""
+    secret = folder / "read.dsn"
+    secret.write_text(dsn)
+    secret.chmod(0o600)
+    with closing(socket.create_server(("127.0.0.1", 0))) as free:
+        port = free.getsockname()[1]
+    config = folder / "viewer.toml"
+    config.write_text(f"[viewer]\nport = {port}\nread_dsn_file = 'read.dsn'\n")
+    environment = {k: v for k, v in os.environ.items() if not k.startswith("AIRSWEEPER_")}
+    command = [sys.executable, "-m", "airsweeper.cli", "viewer", "--config", str(config)]
+    process = subprocess.Popen(command, env=environment, stdout=subprocess.DEVNULL)
+    try:
+        url = f"http://127.0.0.1:{port}/"
+        _ready(url, process)
+        yield url
+    finally:
+        process.terminate()
+        try:
+            process.wait(10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
