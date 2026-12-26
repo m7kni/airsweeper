@@ -69,6 +69,8 @@ async def make(request: Request) -> JSONResponse:
     if "value" not in asked:
         raise Problem("bad_value", "Say what the new value is. Use null to remove it.")
     async with tables(request.app.state.db.edit()) as conn:
+        # Before the tag is made, so that two writers cannot block each other.
+        await store.lock(conn)
         subject = await store.tag(conn, asked.get("tag")) if kind == "tag" else asked.get("subject")
         if not isinstance(kind, str) or not isinstance(subject, str | None):
             raise Problem("bad_kind", "There is no such kind of change.")
@@ -93,8 +95,10 @@ async def _items(conn: AsyncConnection, edit: store.Edit, asked: dict[str, Any])
         if not isinstance(one, dict) or not all(isinstance(part, str) for part in one.values()):
             raise Problem("bad_items", "An item has a key and a recording.")
         wanted.append(await items.named(conn, one.get("key", ""), one.get("recording", "")))
-    known = await items.ensure(conn, list(dict.fromkeys(wanted)))
-    return list(known.values())
+    known = await items.locate(conn, list(dict.fromkeys(wanted)))
+    if not known.keys() >= set(wanted):
+        raise Problem("no_item", "An item is not in the search copy any more.", 404, retry=True)
+    return list(dict.fromkeys(number for number, _ in known.values()))
 
 
 async def history(request: Request) -> JSONResponse:

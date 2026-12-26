@@ -141,16 +141,18 @@ async def put(conn: AsyncConnection, seq: int, edit: Edit, items: Sequence[int |
         "value": None if edit.value is None else Jsonb(edit.value),
         "items": list(items),
     }
-    await conn.execute(
+    rows = await conn.execute(
         """INSERT INTO viewer.change(change_set,kind,subject,source,item,before,after,result)
         SELECT %(set)s,%(kind)s,%(subject)s,%(source)s,w.item,e.value,%(value)s::jsonb,
             CASE WHEN e.value IS NOT DISTINCT FROM %(value)s::jsonb THEN 'unchanged' ELSE 'done' END
         FROM unnest(%(items)s::bigint[]) WITH ORDINALITY w(item,place)
         LEFT JOIN viewer.edit e ON e.kind=%(kind)s AND e.subject=%(subject)s
             AND e.source=%(source)s AND coalesce(e.item,0)=coalesce(w.item,0)
-        ORDER BY w.place""",
+        ORDER BY w.place ON CONFLICT DO NOTHING RETURNING item""",
         values,
     )
+    # Two keys of a frozen list can come to mean one item. It is changed once.
+    values["items"] = [item async for (item,) in rows]
     if edit.value is None:
         await conn.execute(
             """DELETE FROM viewer.edit WHERE kind=%(kind)s AND subject=%(subject)s
@@ -217,7 +219,8 @@ async def turn(
 ) -> tuple[int, int]:
     """Undo or redo one batch of a set. Return how many changes were looked at, and the last one.
 
-    Needs the lock. A change that cannot be turned stays as it is and says why.
+    Needs the lock. A change that cannot be turned stays as it is and says why. Reconcile the items
+    first (see items.py), or a value could come back on a key that is gone.
     """
     # The value it must find, the value it leaves, and the results before and after.
     found, left, old, new = (
@@ -378,9 +381,8 @@ async def details(
         await cursor.execute(
             """SELECT f.key,f.recording,f.problem,e.value AS current FROM viewer.failure f
             JOIN viewer.change_set s ON s.seq=f.change_set
-            LEFT JOIN viewer.item i ON i.key=f.key AND i.recording=f.recording
             LEFT JOIN viewer.edit e ON e.kind=s.edit->>'kind' AND e.subject=s.edit->>'subject'
-                AND e.source=s.source AND coalesce(e.item,0)=i.id
+                AND e.source=s.source AND coalesce(e.item,0)=f.item
             WHERE s.id=%s ORDER BY f.place LIMIT %s""",
             (public, limit),
         )

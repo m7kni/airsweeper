@@ -398,3 +398,19 @@ def test_a_rebuild_with_the_same_numbers_is_noticed(world: World) -> None:
     assert moved["invented 1"] != keys[1]
     assert check() == before
     assert world.edits() == [("note", "", "moved", "invented 1")]
+
+
+def test_a_moved_item_shows_its_note_before_the_worker_has_looked(world: World) -> None:
+    keys = nine(world)
+    client = world.browser()
+    change(client, "note", "mine", keys[1])
+    new = world.load("nine", ("invented 1", 1.05), version="2")["invented 1"]
+    # The page shows the new item without a note, because nobody has linked it yet.
+    refused = change(client, "note", "blind", new, status=409)["error"]
+    assert (refused["yours"], refused["current"]) == ("blind", "mine")
+    change(client, "note", "both", new, was="mine")
+    assert world.edits() == [("note", "", "both", "invented 1")]
+    # A page from before the move still means the same item.
+    change(client, "note", "all", keys[1], was="both")
+    assert world.edits() == [("note", "", "all", "invented 1")]
+    assert world.run(items.look) == []

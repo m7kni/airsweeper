@@ -332,6 +332,74 @@ def test_the_reply_says_how_many_notes_a_bulk_edit_replaces(world: World) -> Non
     assert queue(client, selection, "b")["replaces"] == 1
 
 
+def nine_again(world: World, version: str, *seconds: float) -> dict[str, str]:
+    """Load the nine again, each where "seconds" says. A negative one is missing."""
+    rows = ((f"invented {n}", second) for n, second in enumerate(seconds) if second >= 0)
+    return world.load("nine", *rows, version=version)
+
+
+def test_an_edited_item_that_went_away_is_not_reported_as_done(
+    world: World, start: Callable
+) -> None:
+    keys = nine(world)
+    client = world.browser()
+    change(client, "tag", True, keys[1], keys[8], tag="keep")
+    selection, _ = world.run(lambda conn: bulk.freeze(conn, "e.freq_hz=100000"))
+    made = queue(client, selection, "bulk")
+    # One edited item has moved and another has gone, and the worker has not looked yet.
+    nine_again(world, "2", 0, 1.05, 2, 3, 4, 5, 6, 7, -1)
+    start()
+    until(client, made["job"], finished)
+    shown = client.get(f"/api/v1/changes/{made['id']}").json()
+    assert (shown["summary"], shown["counts"]["failed"]) == ("8 of 9 changed", 1)
+    [left] = shown["failures"]
+    assert (left["key"], left["problem"]) == (keys[8], "This item is not in the search copy now.")
+    assert notes(world) == {f"invented {n}": "bulk" for n in range(8)}
+
+    nine_again(world, "3", 0, 1.05, 2, 3, 4, 5, 6, 7, 8)
+    again = client.post(f"/api/v1/changes/{made['id']}/retry", json={}).json()
+    until(client, again["job"], finished)
+    shown = client.get(f"/api/v1/changes/{made['id']}").json()
+    assert (shown["summary"], shown["counts"]["failed"]) == ("9 of 9 changed", 0)
+    assert notes(world) == {f"invented {n}": "bulk" for n in range(9)}
+    assert world.tagged("keep") == ["invented 1", "invented 8"]
+
+
+def test_retry_follows_an_item_that_moved(world: World, start: Callable) -> None:
+    keys = nine(world)
+    client = world.browser()
+    change(client, "note", "old", keys[4])
+    selection, _ = world.run(lambda conn: bulk.freeze(conn, "e.freq_hz=100000"))
+    made = queue(client, selection, "bulk")
+    late = change(client, "note", "late", keys[4], was="old")
+    start()
+    until(client, made["job"], finished)
+    nine_again(world, "2", 0, 1, 2, 3, 4.05, 5, 6, 7, 8)
+    client.post(f"/api/v1/changes/{late['id']}/undo", json={})
+    [left] = client.get(f"/api/v1/changes/{made['id']}").json()["failures"]
+    assert left["current"] == "old"
+    again = client.post(f"/api/v1/changes/{made['id']}/retry", json={}).json()
+    until(client, again["job"], finished)
+    assert notes(world) == {f"invented {n}": "bulk" for n in range(9)}
+
+
+def test_a_bulk_edit_while_the_search_copy_is_away(world: World, start: Callable) -> None:
+    nine(world)
+    client = world.browser()
+    selection, _ = world.run(lambda conn: bulk.freeze(conn, "e.freq_hz=100000"))
+    made = queue(client, selection, "bulk")
+    world.pg.execute("DROP SCHEMA radio CASCADE")
+    start()
+    assert until(client, made["job"], finished)["state"] == "done"
+    assert client.get(f"/api/v1/changes/{made['id']}").json()["counts"]["failed"] == 9
+    world.pg.execute("CREATE SCHEMA radio")
+    world.build()
+    nine(world)
+    again = client.post(f"/api/v1/changes/{made['id']}/retry", json={}).json()
+    until(client, again["job"], finished)
+    assert notes(world) == {f"invented {n}": "bulk" for n in range(9)}
+
+
 def test_the_command_keeps_a_worker(world: World) -> None:
     nine(world)
     client = world.browser()

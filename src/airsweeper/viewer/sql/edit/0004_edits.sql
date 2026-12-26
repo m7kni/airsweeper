@@ -8,6 +8,7 @@ CREATE TABLE item (                           -- one decoded item that has, or h
   state text NOT NULL DEFAULT 'linked' CHECK (state IN ('linked','look','kept')), reason text,
   UNIQUE (key,recording));
 CREATE INDEX item_look ON item(id) WHERE state='look';
+CREATE INDEX item_near ON item(recording,freq_hz,t);
 CREATE TABLE tag (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text NOT NULL, made timestamptz NOT NULL DEFAULT now());
 CREATE UNIQUE INDEX tag_name ON tag(lower(name));
@@ -51,14 +52,20 @@ CREATE UNIQUE INDEX change_once ON change(change_set,kind,subject,source,coalesc
 CREATE INDEX change_slot ON change(kind,subject,source,coalesce(item,0),id);
 CREATE INDEX change_result ON change(change_set,result,id);
 CREATE INDEX change_problem ON change(change_set,id) WHERE problem IS NOT NULL;
+CREATE INDEX change_link ON change((before->>'key')) WHERE kind='link';
 CREATE TABLE failure (                        -- items that a bulk edit had to leave
   change_set bigint NOT NULL REFERENCES change_set, place bigint NOT NULL,
-  key text NOT NULL, recording uuid NOT NULL, problem text NOT NULL, PRIMARY KEY (change_set,place));
+  key text NOT NULL, recording uuid NOT NULL, item bigint REFERENCES item, -- none if it never had an edit
+  problem text NOT NULL, PRIMARY KEY (change_set,place));
 CREATE TABLE attempt (                        -- each time a set was undone or redone
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, change_set bigint NOT NULL REFERENCES change_set,
   at timestamptz NOT NULL DEFAULT now(), action text NOT NULL CHECK (action IN ('undo','redo')),
   changed bigint NOT NULL DEFAULT 0, remaining bigint NOT NULL DEFAULT 0);
 CREATE INDEX attempt_set ON attempt(change_set,id);
+
+-- Every key that leads to an item: its own, and those it had before a link. The newest link wins.
+CREATE VIEW known_key AS SELECT key,recording,id AS item,NULL::bigint AS link FROM item
+  UNION ALL SELECT before->>'key',(before->>'recording')::uuid,item,id FROM change WHERE kind='link' AND result='done';
 
 -- What readers join on.
 CREATE VIEW item_tag AS SELECT i.key,i.recording,t.id AS tag,t.name,e.source,e.at

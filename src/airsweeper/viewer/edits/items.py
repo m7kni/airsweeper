@@ -1,7 +1,13 @@
-"""Which decoded item an edit belongs to, also after a better decoder has moved it."""
+"""Which decoded item an edit belongs to, also after a better decoder has moved it.
+
+locate() answers one question for every write that names items: is this item in the search copy
+now, and under which key? reconcile() is the same check for items that already have a row, so undo,
+redo and the regular check after a load use it too. Neither trusts what an earlier check stored.
+"""
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
@@ -27,39 +33,86 @@ _ALONE = f"""NOT EXISTS(SELECT FROM radio.event o WHERE {_LIKE.format(e="e")} AN
 _SAME = "e.uid=left({w}.key,32)::uuid AND e.event_key={w}.key"
 
 
-async def ensure(
-    conn: AsyncConnection, wanted: Sequence[tuple[str, UUID]]
-) -> dict[tuple[str, UUID], int]:
-    """Give each (key, recording) its row in viewer.item. Leaves out those that exist nowhere."""
-    values = {"keys": [key for key, _ in wanted], "recordings": [uid for _, uid in wanted]}
-    await conn.execute(
-        f"""INSERT INTO viewer.item(key,recording,kind,protocol,freq_hz,t,sample,event,alone)
-        SELECT e.event_key,r.uid,e.kind::text,p.name,e.freq_hz,e.t,e.sample_start,e.id,{_ALONE}
-        FROM unnest(%(keys)s::text[],%(recordings)s::uuid[]) w(key,recording)
-        JOIN radio.recording r ON r.uid=w.recording
-        JOIN radio.event e ON e.recording_id=r.id AND {_SAME.format(w="w")}
-        LEFT JOIN radio.protocol p ON p.id=e.protocol_id
-        ON CONFLICT(key,recording) DO NOTHING""",
-        values,
-    )
+_WANTED = "unnest(%(keys)s::text[],%(recordings)s::uuid[]) w(key,recording)"
+
+
+async def _copy(conn: AsyncConnection) -> bool:
+    """Whether there is a search copy to look in. While it is rebuilt there may be none."""
+    row = await (
+        await conn.execute(
+            """SELECT EXISTS(SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='radio' AND c.relname='event'
+                AND has_schema_privilege(n.oid,'USAGE') AND has_table_privilege(c.oid,'SELECT'))"""
+        )
+    ).fetchone()
+    return row == (True,)
+
+
+def _pairs(wanted: Sequence[tuple[str, UUID]]) -> dict[str, Any]:
+    return {"keys": [key for key, _ in wanted], "recordings": [uid for _, uid in wanted]}
+
+
+async def _refresh(conn: AsyncConnection, wanted: Sequence[tuple[str, UUID]]) -> None:
+    """Reconcile the items that these keys lead to, and those that may have moved to them."""
     rows = await conn.execute(
-        """SELECT i.key,i.recording,i.id FROM unnest(%(keys)s::text[],%(recordings)s::uuid[]) w(key,recording)
-        JOIN viewer.item i ON (i.key,i.recording)=(w.key,w.recording)""",
-        values,
+        f"""SELECT k.item FROM {_WANTED} JOIN viewer.known_key k
+            ON k.key=w.key AND k.recording=w.recording
+        UNION SELECT i.id FROM {_WANTED} JOIN radio.recording r ON r.uid=w.recording
+        JOIN radio.event e ON e.recording_id=r.id AND {_SAME.format(w="w")}
+        JOIN viewer.item i ON i.recording=w.recording AND i.freq_hz=e.freq_hz
+            AND i.t BETWEEN e.t-{NEAR} AND e.t+{NEAR}""",
+        _pairs(wanted),
     )
-    return {(key, uid): number async for key, uid, number in rows}
+    await reconcile(conn, [number async for (number,) in rows])
+
+
+async def locate(
+    conn: AsyncConnection, wanted: Sequence[tuple[str, UUID]]
+) -> dict[tuple[str, UUID], tuple[int, bool]]:
+    """Find the row in viewer.item for each (key, recording), and whether it is there now.
+
+    An old key leads to the item's present place. An item without a row gets one if it is in the
+    search copy, and is left out if not.
+    """
+    await store.lock(conn)
+    there = await _copy(conn)
+    if there:
+        await _refresh(conn, wanted)
+        await conn.execute(
+            f"""INSERT INTO viewer.item(key,recording,kind,protocol,freq_hz,t,sample,event,alone)
+            SELECT e.event_key,r.uid,e.kind::text,p.name,e.freq_hz,e.t,e.sample_start,e.id,{_ALONE}
+            FROM {_WANTED} JOIN radio.recording r ON r.uid=w.recording
+            JOIN radio.event e ON e.recording_id=r.id AND {_SAME.format(w="w")}
+            LEFT JOIN radio.protocol p ON p.id=e.protocol_id
+            ON CONFLICT(key,recording) DO NOTHING""",
+            _pairs(wanted),
+        )
+    present = f"""EXISTS(SELECT FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
+        WHERE r.uid=i.recording AND {_SAME.format(w="i")})"""
+    rows = await conn.execute(
+        f"""SELECT DISTINCT ON (w.key,w.recording) w.key,w.recording,i.id,
+            {present if there else "false"}
+        FROM {_WANTED} JOIN viewer.known_key k ON k.key=w.key AND k.recording=w.recording
+        JOIN viewer.item i ON i.id=k.item
+        ORDER BY w.key,w.recording,k.link IS NOT NULL,k.link DESC""",
+        _pairs(wanted),
+    )
+    return {(key, uid): (number, now) async for key, uid, number, now in rows}
 
 
 async def named(conn: AsyncConnection, key: str, within: str = "") -> tuple[str, UUID]:
     """The one item that a browser means, from the search copy or from an earlier edit."""
-    found = await ids.find(conn, key, within)
+    ids.item(key)
+    found: dict[str, Any] = {"items": [], "several": False}
+    if await _copy(conn):
+        found = await ids.find(conn, key, within)
     if found["several"]:
         raise Problem("several", "This key is in two recordings. Say which one.", 409)
     if found["items"]:
         return found["items"][0]["key"], ids.recording(found["items"][0]["recording"])
     rows = await (
         await conn.execute(
-            """SELECT key,recording FROM viewer.item WHERE left(key,length(%(key)s))=%(key)s
+            """SELECT DISTINCT key,recording FROM viewer.known_key WHERE left(key,length(%(key)s))=%(key)s
             AND (%(within)s::uuid IS NULL OR recording=%(within)s) LIMIT 2""",
             {"key": key, "within": ids.recording(within) if within else None},
         )
@@ -99,20 +152,22 @@ async def _link(conn: AsyncConnection, links: list[tuple[int, dict, dict]], sour
     )
 
 
-async def relink(conn: AsyncConnection, after: int = 0) -> int | None:
-    """Check one batch of edited items against the search copy. Return where to go on.
+async def reconcile(conn: AsyncConnection, numbers: Sequence[int]) -> None:
+    """Check these items against the search copy now. Needs the lock.
 
-    An item whose recording is not loaded is left as it is: a rebuild may still be running.
+    An item that is there is linked. One that moved is followed if there is one clear match, and
+    any other goes on the "Needs a look" list. An item whose recording is not loaded is left as it
+    is: a rebuild may still be running.
     """
-    await store.lock(conn)
+    if not numbers or not await _copy(conn):
+        return
     async with conn.cursor(row_factory=dict_row) as cursor:
         # One statement, so that a load cannot commit between looking for the item and its like.
         await cursor.execute(
             f"""SELECT i.*,r.id AS loaded,e.id AS found,e.id IS NOT NULL AND {_ALONE} AS lonely,
                 near.number,near.key AS near_key,near.t AS near_t,near.sample AS near_sample,
                 near.taken
-            FROM (SELECT * FROM viewer.item w WHERE w.id>%(after)s
-                AND EXISTS(SELECT FROM viewer.edit WHERE item=w.id) ORDER BY w.id LIMIT %(batch)s) i
+            FROM viewer.item i
             LEFT JOIN radio.recording r ON r.uid=i.recording
             LEFT JOIN radio.event e ON e.recording_id=r.id AND {_SAME.format(w="i")}
             LEFT JOIN LATERAL (
@@ -124,11 +179,12 @@ async def relink(conn: AsyncConnection, after: int = 0) -> int | None:
                     AND o.freq_hz=i.freq_hz AND o.kind::text=i.kind
                     AND p.name IS NOT DISTINCT FROM i.protocol
                     AND o.t BETWEEN i.t-{NEAR} AND i.t+{NEAR}) near ON true
-            ORDER BY i.id""",
-            {"after": after, "batch": BATCH},
+            WHERE i.id=ANY(%s) ORDER BY i.id""",
+            (list(numbers),),
         )
         rows = await cursor.fetchall()
     seen, links, doubtful = [], [], []
+    claims = Counter((row["near_key"], row["recording"]) for row in rows if row["near_key"])
     for row in rows:
         if row["found"]:
             if row["state"] != "linked" or row["found"] != row["event"]:
@@ -138,10 +194,10 @@ async def relink(conn: AsyncConnection, after: int = 0) -> int | None:
                 reason = "Nothing like it is there now."
             elif row["number"] > 1:
                 reason = "More than one item could be it."
-            elif not row["alone"]:
+            elif not row["alone"] or claims[row["near_key"], row["recording"]] > 1:
                 reason = "There were similar items close by."
             elif row["taken"]:
-                reason = "The item that is there now has edits of its own."
+                reason = "The item that is there now has edits or history of its own."
             else:
                 old = _place(row)
                 new = old | {
@@ -164,7 +220,20 @@ async def relink(conn: AsyncConnection, after: int = 0) -> int | None:
             )
     if links:
         await _link(conn, links, "worker")
-    return rows[-1]["id"] if len(rows) == BATCH else None
+
+
+async def relink(conn: AsyncConnection, after: int = 0) -> int | None:
+    """Reconcile one batch of all items. Return where to go on.
+
+    Items without a present edit count too: undo or redo can bring one back.
+    """
+    await store.lock(conn)
+    rows = await conn.execute(
+        "SELECT id FROM viewer.item WHERE id>%s ORDER BY id LIMIT %s", (after, BATCH)
+    )
+    numbers = [number async for (number,) in rows]
+    await reconcile(conn, numbers)
+    return numbers[-1] if len(numbers) == BATCH else None
 
 
 _checked: dict[str, tuple] = {}
@@ -172,13 +241,17 @@ _checked: dict[str, tuple] = {}
 
 @jobs.every(60)
 async def after_a_load(db: Database) -> None:
-    """Look for moved items when the search copy has new rows or was rebuilt, and once after a start."""
+    """Look for moved items when the search copy has new rows or was rebuilt, and once an hour."""
     async with db.edit() as conn:
+        if not await _copy(conn):
+            return
         # A rebuilt copy can end at the same number, but its table is then another file. A new
-        # database server could repeat both, but not its start time.
+        # database server could repeat both, but not its start time. The hour covers a load that
+        # only removes items.
         marker = await (
             await conn.execute(
-                """SELECT max(id),pg_relation_filenode('radio.event'),pg_postmaster_start_time()
+                """SELECT max(id),pg_relation_filenode('radio.event'),pg_postmaster_start_time(),
+                    date_trunc('hour',now())
                 FROM radio.event"""
             )
         ).fetchone()
@@ -219,7 +292,7 @@ async def _looked(conn: AsyncConnection, key: str, recording: UUID) -> dict[str,
 
 async def keep(conn: AsyncConnection, key: str, recording: UUID) -> None:
     """Take an item off the list and leave its edits on the old key."""
-    await store.lock(conn)
+    await locate(conn, [(key, recording)])  # it may be back
     row = await _looked(conn, key, recording)
     await conn.execute("UPDATE viewer.item SET state='kept',reason=NULL WHERE id=%s", (row["id"],))
 
@@ -227,8 +300,11 @@ async def keep(conn: AsyncConnection, key: str, recording: UUID) -> None:
 async def link(conn: AsyncConnection, key: str, recording: UUID, to: str, within: str = "") -> None:
     """Move the edits of an item on the list to the item that the owner chose."""
     await store.lock(conn)
-    old = await _looked(conn, key, recording)
     chosen = await named(conn, to, within)
+    if not await _copy(conn):
+        raise Problem("no_item", "The search copy is not there now.", 503, retry=True)
+    await _refresh(conn, [(key, recording), chosen])
+    old = await _looked(conn, key, recording)
     async with conn.cursor(row_factory=dict_row) as cursor:
         await cursor.execute(
             """SELECT e.event_key AS key,r.uid AS recording,e.kind::text AS kind,p.name AS protocol,
@@ -240,6 +316,8 @@ async def link(conn: AsyncConnection, key: str, recording: UUID, to: str, within
             {"key": chosen[0], "recording": chosen[1]},
         )
         new = await cursor.fetchone()
-    if not new or new["taken"]:
-        raise Problem("has_edits", "That item has edits of its own.", 409)
+    if not new:
+        raise Problem("no_item", "That item is not in the search copy now.", 404)
+    if new["taken"]:
+        raise Problem("has_edits", "That item has edits or history of its own.", 409)
     await _link(conn, [(old["id"], _place(old), _place(new))], "hand")

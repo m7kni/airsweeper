@@ -6,6 +6,7 @@ from typing import Any
 
 from starlette.testclient import TestClient
 
+from airsweeper.viewer.edits import items
 from tests.viewer.test_edits import World, change, nine, world
 
 pytest_plugins = ["tests.test_listen_search"]
@@ -115,3 +116,66 @@ def test_undo_of_a_removal_and_of_a_name(world: World) -> None:
     name = change(client, "name", "Example", subject="sensor::EX-101")
     turn(client, name, "undo")
     assert not [row for row in world.edits() if row[0] == "name"]
+
+
+def moved(world: World, version: str, second: float) -> dict[str, str]:
+    """Load the nine again, with number 1 at another time, or without it."""
+    rows = [(f"invented {n}", second if n == 1 else n) for n in range(9)]
+    return world.load("nine", *(row for row in rows if row[1] >= 0), version=version)
+
+
+def test_undo_follows_an_item_that_moved_without_an_edit(world: World) -> None:
+    keys = nine(world)
+    client = world.browser()
+    note = change(client, "note", "mine", keys[1])
+    removed = change(client, "note", None, keys[1], was="mine")
+    # It moves twice while it has no edit: once seen by the worker, and once not yet.
+    moved(world, "2", 1.2)
+    world.run(items.relink)
+    moved(world, "3", 1.4)
+    turn(client, removed, "undo")
+    assert world.edits() == [("note", "", "mine", "invented 1")]
+
+    # The same for redo.
+    turn(client, note, "undo")
+    moved(world, "4", 1.6)
+    turn(client, note, "redo")
+    assert world.edits() == [("note", "", "mine", "invented 1")]
+
+
+def test_undo_on_an_item_that_is_gone_goes_on_the_list(world: World) -> None:
+    keys = nine(world)
+    client = world.browser()
+    change(client, "note", "mine", keys[1])
+    removed = change(client, "note", None, keys[1], was="mine")
+    moved(world, "2", -1)
+    assert world.run(items.look) == []
+    assert turn(client, removed, "undo")["summary"] == "1 of 1 undone"
+    assert [(row["key"], row["edits"]) for row in world.run(items.look)] == [(keys[1], ["note"])]
+
+
+def test_redo_of_a_link_to_an_item_that_is_gone_goes_on_the_list(world: World) -> None:
+    keys = nine(world)
+    client = world.browser()
+    change(client, "note", "mine", keys[1])
+    moved(world, "2", 1.05)
+    world.run(items.relink)
+    link = client.get("/api/v1/changes").json()["changes"][0]
+    turn(client, link, "undo")
+    moved(world, "3", -1)
+    turn(client, link, "redo")
+    assert [row["edits"] for row in world.run(items.look)] == [["note"]]
+
+
+def test_undo_while_the_search_copy_is_away(world: World) -> None:
+    keys = nine(world)
+    client = world.browser()
+    change(client, "note", "mine", keys[1])
+    removed = change(client, "note", None, keys[1], was="mine")
+    world.pg.execute("DROP SCHEMA radio CASCADE")
+    turn(client, removed, "undo")
+    world.pg.execute("CREATE SCHEMA radio")
+    world.build()
+    moved(world, "2", 1.05)
+    world.run(items.relink)
+    assert world.edits() == [("note", "", "mine", "invented 1")]
