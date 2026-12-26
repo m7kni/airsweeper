@@ -15,10 +15,12 @@ When new results arrive, the view waits to refresh while you use the chart, have
 
 ![The spectrum view, with totals above a chart of all signals heard](images/spectrum.png)
 
-Below the chart, every signal is listed with its frequency, name, certainty, width, strength and band.
-Choose **Show more** to load further signals, including beyond 5000. If the list changes while you
-page through it, the page may return to the first page and tell you. A range with no recordings
-shows a message instead of a chart. If **From** is above **To**, correct the range.
+Below the chart, the list shows each loaded signal's frequency, name, certainty, width, strength and band.
+**Filter signals** matches text in the loaded rows without changing the chart or the sort order.
+**Download CSV** saves only the rows that match, in table order. Choose **Show more** to search or
+export further signals, including beyond 5000. If the list changes while you page through it, the
+page may return to the first page and tell you. A range with no recordings shows a message instead
+of a chart. If **From** is above **To**, correct the range.
 
 ![The list of signals with their names and how sure each name is](images/signals.png)
 
@@ -41,8 +43,9 @@ a transmitter or show that a call came from the same recording.
 
 ## Recordings
 
-The list includes recordings even when nothing was found in them. If the list is cut off, it tells you how many
-recordings it shows and how many there are in total. Links from observations still open recordings outside the list.
+The list includes recordings even when nothing was found in them. **Filter recordings** searches only
+loaded rows. If the list is cut off, it tells you how many recordings are loaded and how many there
+are in total. Links from observations still open recordings outside the list.
 
 ![The list of recordings with their ranges, lengths and counts of signals](images/recordings.png)
 
@@ -113,7 +116,8 @@ again after the harvest finishes. Tests used generated reports and pictures only
 
 ## What it knows
 
-This view lists every signal type, how well it is recognised, what it was tested against and how often it was heard.
+This view lists signal types, how well they are recognised, what they were tested against and how often they were heard.
+**Filter types** searches both tables at once.
 
 ![The table of signal types with their state and test evidence](images/types.png)
 

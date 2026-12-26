@@ -49,7 +49,7 @@ export class Spectrum {
     this.host = host;
     this.canvas = document.createElement("canvas");
     this.canvas.setAttribute("role", "img");
-    this.canvas.setAttribute("aria-label", "Spectrum. The table below holds the same signals.");
+    this.canvas.setAttribute("aria-label", "Spectrum. Use the table below to filter the signals by text.");
     this.tip = document.createElement("div");
     this.tip.className = "tip spectrum-tip";
     this.tip.hidden = true;

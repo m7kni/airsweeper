@@ -52,7 +52,7 @@ const MEANING = {
 
 function level(name, disputed) {
   const n = LEVELS.indexOf(name);
-  return el("span", { class: "level", title: MEANING[name] }, [1, 2, 3].map((i) => el("i", { class: i <= n ? "on" : "" })), " ", name, disputed ? " (disputed)" : "");
+  return el("span", { class: "level", title: MEANING[name] }, [1, 2, 3].map((i) => el("i", { class: i <= n ? "on" : "" })), name, disputed ? " (disputed)" : "");
 }
 
 function categoryMark(kind, name) {
@@ -77,6 +77,35 @@ function table(head, rows, sort) {
     el("tr", { "data-href": href, onclick: href ? (e) => { if (!e.target.closest("a, button")) location.hash = href; } : null },
       values.map((v, i) => el("td", { class: head[i][1]?.num ? "num" : "" }, v))));
   return el("div", { class: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, cells)), el("tbody", {}, body)));
+}
+
+function filterField(name, value, update) {
+  return el("label", {}, `Filter ${name}`, el("input", { type: "search", value, oninput: (e) => update(e.target.value) }));
+}
+
+function filterRows(display, value) {
+  const needle = value.trim().toLowerCase();
+  let matches = 0;
+  for (const tr of display.querySelector("tbody").children) {
+    tr.hidden = Boolean(needle) && !Array.from(tr.children).some((td) => td.textContent.toLowerCase().includes(needle));
+    if (!tr.hidden) matches++;
+  }
+  return matches;
+}
+
+function downloadSignals(display) {
+  const commaSeparated = (cells) => cells.map((cell) => {
+    // Quoting protects the CSV structure, not against formula evaluation in spreadsheets.
+    const safe = /^[\s\p{Cc}]*[=+\-@＝＋－＠]|^[\t\r\n]/u.test(cell) ? `'${cell}` : cell;
+    return `"${safe.replaceAll('"', '""')}"`;
+  }).join(",");
+  const lines = [commaSeparated(HEAD.map(([name]) => name))];
+  for (const tr of display.querySelector("tbody").children) {
+    if (!tr.hidden) lines.push(commaSeparated(Array.from(tr.children, (td) => td.textContent)));
+  }
+  const href = URL.createObjectURL(new Blob([lines.join("\r\n") + "\r\n"], { type: "text/csv;charset=utf-8" }));
+  el("a", { href, download: "signals.csv" }).click();
+  setTimeout(() => URL.revokeObjectURL(href), 10000);
 }
 
 const capital = (text) => text[0].toUpperCase() + text.slice(1);
@@ -107,7 +136,7 @@ const row = (s) => ({
 // Spectrum and list ------------------------------------------------------------------------------------------------
 
 const maxPage = 5000;
-const clearFilters = { low: 0, high: 0, type: "", kind: "", certainty: "", found: "", basis: "", limit: 200 };
+const clearFilters = { low: 0, high: 0, type: "", kind: "", certainty: "", found: "", basis: "", limit: 200, text: "" };
 const shown = { ...clearFilters, sort: "frequency", radio: "", gaps: false };
 
 const overviewData = (status = get("status")) => Promise.all([status, get("slices"), get("detectors")]);
@@ -124,8 +153,21 @@ async function overview(mine, _id, prepared) {
   const empty = el("p", { class: "quiet", role: "status", hidden: true });
   const refreshError = el("div", { role: "alert" });
   const list = el("div");
+  const count = el("p", { class: "quiet filter-count", role: "status" });
+  const download = el("button", { type: "button", disabled: true, onclick: () => downloadSignals(display) }, "Download CSV");
+  const filter = filterField("signals", shown.text, (value) => {
+    shown.text = value;
+    if (display) updateCount(filterRows(display, value));
+  });
   const heading = el("h1");
-  let more;
+  let more, display, loaded, totalSignals;
+  function updateCount(matches) {
+    const total = totalSignals === 1 ? "1 signal" : `${totalSignals} signals`;
+    const partial = loaded < totalSignals ? `, the first ${loaded} are loaded` : "";
+    const filtered = shown.text.trim() ? `. ${matches} of ${loaded} loaded signals match` : "";
+    count.textContent = total + partial + filtered;
+    download.disabled = matches === 0;
+  }
   const spectrum = new Spectrum(chart, {
     onRange: (low, high) => { Object.assign(shown, { low, high }); fill(); },
     onSignal: (id) => { location.hash = `#/signal/${id}`; },
@@ -159,7 +201,7 @@ async function overview(mine, _id, prepared) {
     tiles(status),
     el("section", { class: "panel" }, heading, el("p", { class: "quiet" }, "Highest level heard, in dB over the noise. Drag across the chart to look closer. Frequencies that were not recorded are left out."), controls, refreshError, chart,
       el("ul", { class: "legend" }, el("li", {}, categoryMark("named"), "Named signal"), el("li", {}, categoryMark("unknown"), "Unknown"), el("li", {}, categoryMark("interference"), "Interference and receiver artefacts"))),
-    el("section", { class: "panel" }, list));
+    el("section", { class: "panel" }, el("div", { class: "controls" }, filter, download), count, list));
 
   async function fill(target = shown.limit, previous) {
     if (mine !== turn) return;
@@ -168,7 +210,7 @@ async function overview(mine, _id, prepared) {
     try {
       low.value = shown.low ? mhz(shown.low, 3) : "";
       high.value = shown.high ? mhz(shown.high, 3) : "";
-      const { radio, gaps, ...query } = shown;
+      const { radio, gaps, text, ...query } = shown;
       const own = slices.slices.filter((s) => s.radio === radio);
       const all = stretches(own, query.low, query.high, true);
       const span = all.length ? all.at(-1).high - all[0].low : 0;
@@ -213,9 +255,11 @@ async function overview(mine, _id, prepared) {
         const anchor = sameQuery && target === maxPage ? { signals, through: found.prefix?.through } : undefined;
         fill(Math.min(maxPage, target * 4), anchor);
       } }, "Show more") : null;
-      list.replaceChildren(
-        el("p", { class: "quiet" }, found.total === 1 ? "1 signal" : `${found.total} signals`, signals.length < found.total ? `, the first ${signals.length} are shown` : ""),
-        table(HEAD, signals.map(row), sort),
+      loaded = signals.length;
+      totalSignals = found.total;
+      display = table(HEAD, signals.map(row), sort);
+      updateCount(shown.text.trim() ? filterRows(display, shown.text) : loaded);
+      list.replaceChildren(display,
         restarted ? el("p", { class: "quiet", role: "status" }, "The signal list changed. Showing the first page again.") : "",
         more ? el("p", {}, more) : "");
       refreshError.textContent = "";
@@ -515,10 +559,16 @@ async function recordings(mine, id) {
   }
   const r = await get("recordings", { limit: 5000 });
   if (mine !== turn) return;
+  const display = table([["Range (MHz)", { num: true }], ["Recorded"], ["Radio"], ["Length", { num: true }], ["Gain", { num: true }], ["Lost samples", { num: true }], ["State"], ["Found", { num: true }], ["Named", { num: true }], ["Size", { num: true }]], r.recordings.map((x) => ({
+    href: `#/recordings/${x.id}`, cells: [el("a", { href: `#/recordings/${x.id}` }, `${mhz(x.centre_hz - x.usable_hz / 2, 2)} to ${mhz(x.centre_hz + x.usable_hz / 2, 2)}`), when(x.start), x.radio, `${x.seconds.toFixed(0)} s`, x.gain === null ? "" : String(x.gain), x.dropped === null ? "?" : String(x.dropped), x.error ? `${x.state}: ${x.error}` : x.state, String(x.observations), String(x.named), x.samples_kept ? bytes(x.bytes) : "removed"] })));
+  const status = el("p", { class: "quiet filter-count", role: "status" });
+  const filter = filterField("recordings", "", (value) => {
+    const matches = filterRows(display, value);
+    status.textContent = value.trim() ? `${matches} of ${r.recordings.length} loaded recordings match.` : "";
+  });
   view.replaceChildren(el("section", { class: "panel" }, el("h1", {}, "Recordings"), el("p", { class: "quiet" }, r.recordings.length < r.total
-    ? `Showing the first ${r.recordings.length} of ${r.total} recordings.` : "Every recording is listed, also when nothing was found in it."),
-    table([["Range (MHz)", { num: true }], ["Recorded"], ["Radio"], ["Length", { num: true }], ["Gain", { num: true }], ["Lost samples", { num: true }], ["State"], ["Found", { num: true }], ["Named", { num: true }], ["Size", { num: true }]], r.recordings.map((x) => ({
-      href: `#/recordings/${x.id}`, cells: [el("a", { href: `#/recordings/${x.id}` }, `${mhz(x.centre_hz - x.usable_hz / 2, 2)} to ${mhz(x.centre_hz + x.usable_hz / 2, 2)}`), when(x.start), x.radio, `${x.seconds.toFixed(0)} s`, x.gain === null ? "" : String(x.gain), x.dropped === null ? "?" : String(x.dropped), x.error ? `${x.state}: ${x.error}` : x.state, String(x.observations), String(x.named), x.samples_kept ? bytes(x.bytes) : "removed"] })))));
+    ? `The first ${r.recordings.length} of ${r.total} recordings are loaded.` : "Every recording is listed, also when nothing was found in it."),
+    el("div", { class: "controls" }, filter), status, display));
 }
 
 // Types -------------------------------------------------------------------------------------------------------------
@@ -528,11 +578,19 @@ async function types(mine) {
   if (mine !== turn) return;
   const state = (t) => t.recognition === "none" ? "cannot be recognised yet" : !t.detectors.length ? "group of types" : !t.available ? `needs ${t.missing.join(", ")}` : t.experimental ? "experimental" : t.weak ? "misses some" : "good";
   const tested = { real: "real and generated signals", synthetic: "generated signals", untested: "nothing" };
-  const section = (title, text, list) => el("section", { class: "panel" }, el("h2", {}, title), el("p", { class: "quiet" }, text), table([["Type"], ["State"], ["Tested against"], ["Heard", { num: true }], ["What it is"]], list.map((t) => ({ cells: [t.label, state(t), t.detectors.length ? tested[t.tested] : "", t.heard ? String(t.heard) : "", t.recognition === "none" && t.reason ? `${t.description} ${t.reason}` : t.description] }))));
+  const display = (list) => table([["Type"], ["State"], ["Tested against"], ["Heard", { num: true }], ["What it is"]], list.map((t) => ({ cells: [t.label, state(t), t.detectors.length ? tested[t.tested] : "", t.heard ? String(t.heard) : "", t.recognition === "none" && t.reason ? `${t.description} ${t.reason}` : t.description] })));
   const by = (a, b) => a.label.localeCompare(b.label);
-  view.replaceChildren(el("h1", {}, "What airsweeper knows"),
-    section("Can be recognised", "Good means right in at least 90% of tests at 15 dB and hardly ever wrong. Misses some means fewer than 90%, though the names it gives are sound. Experimental ones were wrong too often, and are never shown as more than likely.", all.filter((t) => t.recognition !== "none" && t.detectors.length).sort(by)),
-    section("Known, but not recognised yet", "These are listed so that you know what an unknown signal could be.", all.filter((t) => t.recognition === "none").sort(by)));
+  const recognised = display(all.filter((t) => t.recognition !== "none" && t.detectors.length).sort(by));
+  const notYet = display(all.filter((t) => t.recognition === "none").sort(by));
+  const status = el("p", { class: "quiet filter-count", role: "status" });
+  const filter = filterField("types", "", (value) => {
+    const matches = filterRows(recognised, value) + filterRows(notYet, value);
+    status.textContent = value.trim() ? `${matches} types match.` : "";
+  });
+  const section = (title, text, list) => el("section", { class: "panel" }, el("h2", {}, title), el("p", { class: "quiet" }, text), list);
+  view.replaceChildren(el("h1", {}, "What airsweeper knows"), el("div", { class: "controls" }, filter), status,
+    section("Can be recognised", "Good means right in at least 90% of tests at 15 dB and hardly ever wrong. Misses some means fewer than 90%, though the names it gives are sound. Experimental ones were wrong too often, and are never shown as more than likely.", recognised),
+    section("Known, but not recognised yet", "These are listed so that you know what an unknown signal could be.", notYet));
 }
 
 // Moving about ------------------------------------------------------------------------------------------------------
