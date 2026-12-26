@@ -25,8 +25,8 @@ shows a message instead of a chart. If **From** is above **To**, correct the ran
 ## One signal
 
 Select a signal to see what it is, how it was found, what its name rests on and its waterfall.
-The strongest observation is shown first. Choose **Show waterfall** on another visit to inspect it instead.
-Each observation also links to its recording.
+The waterfall opens on the strongest observation. Expand another visit and choose **Show waterfall** to inspect it instead.
+The waterfall names the selected recording and time, and reports an error if it cannot load. Each observation also links to its recording.
 
 ![The page of a DMR signal, with its facts above a waterfall](images/signal.png)
 
@@ -102,7 +102,8 @@ with the recorded dimensions, at most 33554432 bytes and 24000000 pixels. Unset
 Filter by exact protocol (case-insensitive), UTC time (from inclusive, until exclusive) and frequency in Hz.
 Messages shows up to 50 checked, clear reports and eight pictures, newest first. It includes
 selected readings from radiosondes, GEOSCAN satellite telemetry, ORBCOMM and Inmarsat-C
-signalling and LRPT or HRPT weather images. It omits free text, raw frames and reports
+signalling and LRPT or HRPT weather images. Missing radiosonde readings are omitted; zero readings are kept.
+It omits free text, raw frames and reports
 without a recognised reader and check. Choose **Filter** again to read a refreshed snapshot.
 If the snapshot is unavailable, check its path, ownership and permissions and publish it
 again after the harvest finishes. Tests used generated reports and pictures only.
