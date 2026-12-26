@@ -58,6 +58,7 @@ jobs:
       - uses: rknightion/.github/.github/actions/setup-uv@565a17310d5329160c7fcedacd5c4e1006db71b3 # v1.67.1
       - run: docker pull paradedb/paradedb:18-v0.28.0
       - run: uv run --locked --with playwright==1.66.1 playwright install --with-deps --only-shell chromium
+      - run: just viewer-check-pointer
       - run: just viewer-check
   bench:
     name: bench (${{ matrix.shard }} of 4)
