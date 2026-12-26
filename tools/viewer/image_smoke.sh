@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+# Run the viewer from an image as docs/viewer/deploy.md says, beside a throwaway database with
+# invented rows, and check what the guide promises. Usage: image_smoke.sh [image]
+set -euo pipefail
+
+image=${1:-airsweeper:dev}
+here=$(cd "$(dirname "$0")/../.." && pwd)
+name=airsweeper-smoke-$$
+work=$(mktemp -d)
+secret=smoke$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
+
+say() { printf 'image-smoke: %s\n' "$*"; }
+fail() { say "FAILED: $*" >&2; exit 1; }
+compose() { docker compose --project-directory "$work" --project-name "$name" "$@"; }
+sql() { docker exec -i "$name-db" psql -X -q -v ON_ERROR_STOP=1 -U postgres "$@"; }
+as_root() { docker run --rm -i --user root --network none --volume "$work:/work" --entrypoint sh "$image" -ec "$1"; }
+
+cleanup() {
+    status=$?
+    trap - EXIT
+    if [ "$status" != 0 ] && [ -f "$work/compose.yml" ]; then compose logs --no-color --tail 50 >&2 || true; fi
+    if [ -f "$work/compose.yml" ]; then compose down --timeout 5 >/dev/null 2>&1 || true; fi
+    docker rm -f -v "$name-db" >/dev/null 2>&1 || true
+    docker network rm "$name" >/dev/null 2>&1 || true
+    as_root 'rm -rf /work/* /work/.env' >/dev/null 2>&1 || true
+    rm -rf "$work"
+    exit "$status"
+}
+trap cleanup EXIT
+
+# Wait until a command succeeds.
+until_ok() {
+    for _ in $(seq 60); do
+        if "$@" >/dev/null 2>&1; then return 0; fi
+        sleep 1
+    done
+    fail "gave up waiting for: $1 $2"
+}
+
+# What is in the image
+docker run --rm --network none --entrypoint python "$image" -c '
+import os, subprocess
+import psycopg, psycopg_pool, opentelemetry.sdk, opentelemetry.exporter.otlp.proto.http
+assert os.getuid() and os.getgid(), "the image runs as root"
+made = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=duration=1",
+    "-c:a", "libmp3lame", "-f", "mp3", "pipe:1"], check=True, capture_output=True).stdout
+heard = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", "pipe:0", "-f", "s16le", "pipe:1"],
+    input=made, check=True, capture_output=True).stdout
+assert len(heard) > 80000, "FFmpeg lost the sound"
+'
+docker run --rm -i --network none --read-only --entrypoint python "$image" - <<'EOF'
+import http.server, os, subprocess, threading
+seen = set()
+class Collector(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        seen.add(self.path)
+        self.send_response(200)
+        self.end_headers()
+    def log_message(self, *_): pass
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Collector)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+address = f"http://127.0.0.1:{server.server_port}"
+subprocess.run(["airsweeper", "detectors"], check=True, stdout=subprocess.DEVNULL,
+    env=os.environ | {"OTEL_EXPORTER_OTLP_ENDPOINT": address})
+assert "/v1/traces" in seen, f"telemetry sent {seen}"
+EOF
+say "driver, telemetry and FFmpeg work, and the image does not run as root"
+
+# A database with invented rows, filled by the image's own command
+docker network create "$name" >/dev/null
+docker run -d --name "$name-db" --network "$name" --network-alias database \
+    -e POSTGRES_PASSWORD="$secret" paradedb/paradedb:18-v0.28.0 >/dev/null
+until_ok docker exec "$name-db" pg_isready -h 127.0.0.1 -U postgres
+sql -c 'CREATE EXTENSION IF NOT EXISTS vector' -c 'CREATE EXTENSION IF NOT EXISTS pg_search' \
+    -c 'CREATE EXTENSION IF NOT EXISTS postgis' -c 'CREATE SCHEMA radio' 2>/dev/null
+mkdir "$work/config" "$work/copies" "$work/shares" "$work/shares/audio"
+touch "$work/shares/audio/example.mp3"
+printf 'host=database user=postgres dbname=postgres password=%s' "$secret" >"$work/config/load.dsn"
+as_root 'chown -R 10001:10001 /work/config /work/copies; chmod 600 /work/config/load.dsn'
+docker run --rm -i --network "$name" --volume "$work/config:/config" --entrypoint python "$image" - <<'EOF'
+import subprocess, tempfile
+from pathlib import Path
+from airsweeper import listen_store
+folder = Path(tempfile.mkdtemp())
+row = {"mode": "example", "utc": "2025-01-01T00:00:00Z", "frequency_hz": 100000, "sample_offset": 10}
+message = dict(row, passed=True, check="test", decoded={"text": "Invented message"}, decoder_version="test")
+with listen_store.run(folder / "listen.db", {}) as (db, run):
+    listen_store.insert(db, run, folder, [("messages", message)], {"path": "example", "uid": "example"})
+subprocess.run(["airsweeper", "listen", "sync", "--dsn-file", "/config/load.dsn",
+    "--database", folder / "listen.db"], check=True, stdout=subprocess.DEVNULL)
+EOF
+
+# The roles, exactly as the guide makes them
+awk '/^```sql$/ {inside = 1; next} /^```$/ {inside = 0} inside' "$here/docs/viewer/deploy.md" | sql >/dev/null
+printf "ALTER ROLE viewer_read PASSWORD '%s'; ALTER ROLE viewer_edit PASSWORD '%s';" "$secret" "$secret" | sql
+
+# The example, exactly as the guide installs it, with the media folders missing
+cp "$here/docs/viewer/compose.example.yml" "$work/compose.yml"
+printf 'networks: {default: {external: true, name: "%s"}}\n' "$name" >"$work/compose.override.yml"
+printf 'VIEWER_IMAGE=%s\nVIEWER_ADDRESS=127.0.0.1:0\n' "$image" >"$work/.env"
+as_root 'cd /work/config; rm load.dsn; cat >viewer.toml; chown 10001:10001 viewer.toml' <<'EOF'
+[viewer]
+read_dsn_file = "read.dsn"
+edit_dsn_file = "edit.dsn"
+copies = "/data"
+roots.audio = {prefix = "/old/audio", folder = "/media/audio"}
+roots.clips = {prefix = "/old/clips", folder = "/media/clips"}
+roots.spectrums = {prefix = "/old/spectrums", folder = "/media/spectrums"}
+roots.pictures = {prefix = "/old/pictures", folder = "/media/pictures"}
+EOF
+for role in read edit; do
+    printf 'host=database user=viewer_%s dbname=postgres password=%s' "$role" "$secret" |
+        as_root "umask 077; cat >/work/config/$role.dsn; chown 10001:10001 /work/config/$role.dsn"
+done
+if ! compose up --detach --wait --quiet-pull 2>"$work/up.log"; then cat "$work/up.log" >&2; fail "the viewer did not start"; fi
+
+get() { curl --silent --show-error --max-time 15 "http://$(compose port viewer 8090)$1" "${@:2}"; }
+status() { get "$1" --output /dev/null --write-out '%{http_code}'; }
+answers() { [ "$(status "$1")" = "$2" ]; }
+files() { get /api/v1/health | jq -c '.files | map_values(.state)'; }
+answers /healthz 200 || fail "/healthz"
+until_ok answers /readyz 200
+say "/healthz $(get /healthz)"
+say "/readyz $(get /readyz)"
+[ "$(files)" = '{"audio":"offline","clips":"offline","spectrums":"offline","pictures":"offline","copies":"available"}' ] ||
+    fail "missing media: $(files)"
+say "starts without its media folders and calls them offline"
+
+# A share that is there
+printf 'VIEWER_AUDIO=%s/shares/audio\n' "$work" >>"$work/.env"
+compose up --detach --wait 2>/dev/null
+[ "$(files | jq -r .audio)" = available ] || fail "present media: $(files)"
+
+# One writable folder, and no more rights than an ordinary user
+compose exec -T viewer python - <<'EOF'
+import os
+from pathlib import Path
+def writable(folder):
+    try:
+        (Path(folder) / "probe").touch()
+        (Path(folder) / "probe").unlink()
+    except OSError:
+        return False
+    return True
+assert os.getuid() == 10001
+places = ["/", "/tmp", "/opt/airsweeper", "/etc/airsweeper", "/data",
+    *(f"/media/{name}" for name in ("audio", "clips", "spectrums", "pictures"))]
+assert [place for place in places if writable(place)] == ["/data"]
+for line in Path("/proc/self/mountinfo").read_text().splitlines():
+    fields = line.split()
+    if not fields[4].startswith(("/proc", "/sys", "/dev")) and fields[5].split(",")[0] == "rw":
+        assert fields[4] in ("/data", "/etc/hosts", "/etc/hostname", "/etc/resolv.conf"), fields[4]
+status = dict(line.split(":\t") for line in Path("/proc/self/status").read_text().splitlines() if ":\t" in line)
+assert int(status["CapBnd"], 16) == 0 and status["NoNewPrivs"] == "1"
+EOF
+say "only the copies folder is writable"
+
+# The rights of the roles
+may() { docker exec -e PGPASSWORD="$secret" "$name-db" psql -X -q -h 127.0.0.1 -U "$1" -d postgres -v ON_ERROR_STOP=1 -c "$2" >/dev/null 2>&1; }
+for role in viewer_read viewer_edit; do
+    may "$role" 'SELECT * FROM radio.event' || fail "$role cannot read"
+    if may "$role" 'DELETE FROM radio.event'; then fail "$role can change the search copy"; fi
+    if may "$role" 'CREATE TABLE radio.extra()'; then fail "$role can add to the search copy"; fi
+done
+may viewer_edit 'CREATE TABLE viewer.example(a int); INSERT INTO viewer.example VALUES(1)' || fail "viewer_edit cannot write"
+may viewer_read 'SELECT * FROM viewer.example' || fail "viewer_read cannot read edits"
+if may viewer_read 'DELETE FROM viewer.example'; then fail "viewer_read can change edits"; fi
+say "each role has only its own rights"
+
+# A job that the container is stopped in, and killed in, runs to its end
+if docker run --rm --network none --entrypoint python "$image" -c 'import airsweeper.viewer.jobs' 2>/dev/null; then
+    cat >"$work/invented.py" <<'EOF'
+import asyncio
+from airsweeper.viewer import jobs
+@jobs.handler("invented")
+async def step(conn, job):
+    await asyncio.sleep(0.2)
+    job.progress += 1
+    return job.progress == 60
+EOF
+    package=$(docker run --rm --network none --entrypoint python "$image" -c 'import airsweeper.viewer as v; print(v.__path__[0])')
+    printf 'services: {viewer: {volumes: ["%s:%s/invented.py:ro"]}}\n' "$work/invented.py" "$package" >>"$work/compose.override.yml"
+    compose run --rm viewer viewer migrate --config /etc/airsweeper/viewer.toml >/dev/null 2>&1 || fail "viewer migrate"
+    compose up --detach --wait 2>/dev/null
+    sql -c "INSERT INTO viewer.job(kind,spec) VALUES('invented','{}')"
+    job() { sql -At -F ' ' -c "SELECT state,progress FROM viewer.job WHERE kind='invented'"; }
+    beyond() { [ "$(job | cut -d ' ' -f 2)" -gt "$1" ]; }
+    until_ok beyond 5
+    compose restart viewer 2>/dev/null
+    say "stopped in a job, which is now: $(job)"
+    beyond 59 && fail "the job ended before the restart"
+    until_ok beyond 25
+    compose kill viewer 2>/dev/null
+    say "killed in a job, which is now: $(job)"
+    beyond 59 && fail "the job ended before the kill"
+    compose up --detach --wait 2>/dev/null
+    until_ok beyond 59
+    [ "$(job)" = "done 60" ] || fail "the job is $(job)"
+    say "the job went on to its end: $(job)"
+else
+    say "NOT CHECKED: a restart during a job, because this image has no background jobs"
+fi
+
+# The database goes away, and then the container starts again without it
+docker stop "$name-db" >/dev/null
+answers /healthz 200 || fail "/healthz needs the database"
+answers /readyz 503 || fail "/readyz without a database"
+compose restart viewer 2>/dev/null
+until_ok answers /healthz 200
+answers /readyz 503 || fail "/readyz after a restart without a database"
+docker start "$name-db" >/dev/null
+until_ok answers /readyz 200
+say "outlives the database"
+
+# The password is only in its file
+container=$(compose ps --quiet viewer)
+{
+    docker inspect "$container"
+    docker logs "$container" 2>&1
+    docker top "$container"
+    docker image inspect "$image"
+    docker history --no-trunc "$image"
+    compose exec -T viewer sh -c 'cat /proc/[0-9]*/cmdline /proc/[0-9]*/environ 2>/dev/null | tr "\000" "\n"'
+} >"$work/public.txt"
+if grep -q -e "$secret" -e host=database -e viewer_read "$work/public.txt"; then fail "connection details leaked"; fi
+say "connection details stay in their files"
+say "passed"
