@@ -13,8 +13,6 @@ from airsweeper.viewer import jobs
 from airsweeper.viewer.edits import items, store
 from airsweeper.viewer.errors import Problem
 
-_GONE = "This item is not in the search copy now."
-_LATER = "It was changed later."
 _SLOT = "jsonb_build_array(d.kind,d.subject,d.source)::text"
 _ASKED = "jsonb_build_array(%(kind)s::text,%(subject)s::text,%(source)s::text)::text"
 
@@ -96,27 +94,16 @@ def _values(edit: store.Edit, about: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-async def _changed_later(
-    conn: AsyncConnection,
-    edit: store.Edit,
-    about: Mapping[str, Any],
-    selection: UUID,
-    found: Mapping[int, int],
-) -> set[int]:
-    """The places whose value is neither the expected nor the new one. Needs the lock."""
-    if not store.KINDS[edit.kind].guarded:
-        return set()
+async def _expected(
+    conn: AsyncConnection, edit: store.Edit, about: Mapping[str, Any], selection: UUID, places: list
+) -> dict[int, Any]:
+    """The value that the owner saw at each place: the one given, or the one in the frozen list."""
     rows = await conn.execute(
-        f"""SELECT s.place FROM unnest(%(places)s::bigint[],%(items)s::bigint[]) f(place,item)
-        JOIN viewer.selection_item s ON s.selection=%(selection)s AND s.place=f.place
-        LEFT JOIN viewer.edit e ON e.kind=%(kind)s AND e.subject=%(subject)s
-            AND e.source=%(source)s AND coalesce(e.item,0)=f.item
-        WHERE e.value IS DISTINCT FROM %(value)s::jsonb AND e.value IS DISTINCT FROM
-                CASE WHEN %(given)s THEN %(was)s::jsonb ELSE s.seen->{_ASKED} END""",
-        _values(edit, about)
-        | {"selection": selection, "places": list(found), "items": list(found.values())},
+        f"""SELECT place,CASE WHEN %(given)s THEN %(was)s::jsonb ELSE seen->{_ASKED} END
+        FROM viewer.selection_item WHERE selection=%(selection)s AND place=ANY(%(places)s)""",
+        _values(edit, about) | {"selection": selection, "places": places},
     )
-    return {place async for (place,) in rows}
+    return {place: value async for place, value in rows}
 
 
 async def retry(conn: AsyncConnection, public: UUID) -> UUID:
@@ -150,7 +137,7 @@ async def turn(conn: AsyncConnection, public: UUID, action: store.Action) -> UUI
 async def _turn_batch(
     conn: AsyncConnection, seq: int, action: store.Action, attempt: int, after: int = 0
 ) -> tuple[int, int]:
-    """store.turn(), on items whose place in the search copy is known to be right."""
+    """store.turn(), after following the items that have moved."""
     row = await (
         await conn.execute(
             """SELECT array_agg(DISTINCT item) FILTER (WHERE item IS NOT NULL),bool_or(kind='link')
@@ -190,24 +177,27 @@ async def _edit(conn: AsyncConnection, job: jobs.Job) -> bool:
     if not rows:
         return True
     known = await items.locate(conn, [(key, uid) for _, key, uid in rows])
-    row_of = {place: known[k, r][0] for place, k, r in rows if (k, r) in known}
-    found = {place: row_of[place] for place, k, r in rows if (k, r) in known and known[k, r][1]}
-    later = await _changed_later(conn, edit, row[0], row[2], found)
-    free = [number for place, number in found.items() if place not in later]
-    await store.put(conn, seq, edit, list(dict.fromkeys(free)))
+    places = [place for place, _, _ in rows]
+    saw = await _expected(conn, edit, row[0], row[2], places)
+    expect: dict[int | None, Any] = {
+        known[k, r]: saw[place] for place, k, r in rows if (k, r) in known
+    }
+    left = await store.write(conn, seq, edit, expect)
     await conn.execute(
-        "DELETE FROM viewer.failure WHERE change_set=%s AND place=ANY(%s)",
-        (seq, [place for place, _, _ in rows]),
+        "DELETE FROM viewer.failure WHERE change_set=%s AND place=ANY(%s)", (seq, places)
     )
+    failed = []
+    for place, key, uid in rows:
+        number = known.get((key, uid))
+        if number is None:
+            failed.append((seq, place, key, uid, None, store.GONE))
+        elif number in left:
+            failed.append((seq, place, key, uid, number, left[number].problem))
     async with conn.cursor() as cursor:
         await cursor.executemany(
             """INSERT INTO viewer.failure(change_set,place,key,recording,item,problem)
             VALUES(%s,%s,%s,%s,%s,%s)""",
-            [
-                (seq, place, k, r, row_of.get(place), _LATER if place in later else _GONE)
-                for place, k, r in rows
-                if place in later or place not in found
-            ],
+            failed,
         )
     job.progress += len(rows)
     job.place = rows[-1][0]

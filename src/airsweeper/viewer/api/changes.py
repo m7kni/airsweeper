@@ -97,8 +97,8 @@ async def _items(conn: AsyncConnection, edit: store.Edit, asked: dict[str, Any])
         wanted.append(await items.named(conn, one.get("key", ""), one.get("recording", "")))
     known = await items.locate(conn, list(dict.fromkeys(wanted)))
     if not known.keys() >= set(wanted):
-        raise Problem("no_item", "An item is not in the search copy any more.", 404, retry=True)
-    return list(dict.fromkeys(number for number, _ in known.values()))
+        raise Problem("no_item", store.GONE, 404, retry=True)
+    return list(dict.fromkeys(known.values()))
 
 
 async def history(request: Request) -> JSONResponse:

@@ -67,6 +67,7 @@ Undo works on each item, not on the change as a whole.
 - It removes only what that change added. An item that had the tag before keeps it.
 - It leaves an item alone if the same value was changed later. The history then says, for example, "8 of 9 undone". Undo the later change first, then try again.
 - Redo touches only the items that were undone.
+- It leaves an item alone if that item is not in the search copy now. Try again when it is back.
 
 The decoded original is never changed. A correction is stored beside it.
 
@@ -82,4 +83,4 @@ A job leaves a note or correction alone if somebody saved another one after the 
 
 A better decoder can place an item at a slightly different time, which gives it a new key. The worker looks for this after each load, and every edit, undo and redo checks its own items first. It moves the edits only if there is one item of the same type within a quarter of a second, on the same recording and frequency, and there was nothing similar close by before. The history shows the move, and you can undo it.
 
-Any other edit goes on the "Needs a look" list and stays as it is until you decide. An item whose recording is not loaded is left alone.
+Any other edit goes on the "Needs a look" list and stays as it is until you decide. An item that is not in the search copy cannot be edited in any other way, so an old page cannot change it. An item whose recording is not loaded is left alone.

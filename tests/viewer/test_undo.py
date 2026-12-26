@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 from typing import Any
+from uuid import UUID
 
+import pytest
 from starlette.testclient import TestClient
 
+from airsweeper.viewer import ids
 from airsweeper.viewer.edits import items
+from airsweeper.viewer.errors import Problem
 from tests.viewer.test_edits import World, change, nine, world
 
 pytest_plugins = ["tests.test_listen_search"]
@@ -143,18 +147,34 @@ def test_undo_follows_an_item_that_moved_without_an_edit(world: World) -> None:
     assert world.edits() == [("note", "", "mine", "invented 1")]
 
 
-def test_undo_on_an_item_that_is_gone_goes_on_the_list(world: World) -> None:
+GONE = "This item is not in the search copy now."
+
+
+def test_undo_and_redo_wait_for_an_item_that_is_gone(world: World) -> None:
     keys = nine(world)
     client = world.browser()
-    change(client, "note", "mine", keys[1])
-    removed = change(client, "note", None, keys[1], was="mine")
+    note = change(client, "note", "mine", keys[1])
+    batch = change(client, "tag", True, *keys, tag="wrong")
+    undone = change(client, "favourite", True, keys[1])
+    turn(client, undone, "undo")
     moved(world, "2", -1)
-    assert world.run(items.look) == []
-    assert turn(client, removed, "undo")["summary"] == "1 of 1 undone"
-    assert [(row["key"], row["edits"]) for row in world.run(items.look)] == [(keys[1], ["note"])]
+    before = world.edits()
+    held = turn(client, note, "undo")
+    assert (held["counts"]["undone"], held["retry"]) == (0, True)
+    assert [(row["item"]["key"], row["problem"]) for row in held["changes"]] == [(keys[1], GONE)]
+    assert turn(client, undone, "redo")["changes"][0]["problem"] == GONE
+    assert world.edits() == before
+
+    part = turn(client, batch, "undo")
+    assert (part["summary"], part["changes"][0]["problem"]) == ("8 of 9 undone", GONE)
+    moved(world, "3", 1)
+    assert turn(client, batch, "undo")["summary"] == "9 of 9 undone"
+    assert turn(client, note, "undo")["summary"] == "1 of 1 undone"
+    assert turn(client, undone, "redo")["counts"]["done"] == 1
+    assert world.edits() == [("favourite", "", True, "invented 1")]
 
 
-def test_redo_of_a_link_to_an_item_that_is_gone_goes_on_the_list(world: World) -> None:
+def test_redo_of_a_link_to_an_item_that_is_gone_waits(world: World) -> None:
     keys = nine(world)
     client = world.browser()
     change(client, "note", "mine", keys[1])
@@ -163,19 +183,56 @@ def test_redo_of_a_link_to_an_item_that_is_gone_goes_on_the_list(world: World) -
     link = client.get("/api/v1/changes").json()["changes"][0]
     turn(client, link, "undo")
     moved(world, "3", -1)
-    turn(client, link, "redo")
-    assert [row["edits"] for row in world.run(items.look)] == [["note"]]
+    assert turn(client, link, "redo")["changes"][0]["problem"] == GONE
+    assert [row["key"] for row in world.run(items.look)] == [keys[1]]
 
 
 def test_undo_while_the_search_copy_is_away(world: World) -> None:
     keys = nine(world)
     client = world.browser()
+    name = change(client, "name", "Example", subject="sensor::EX-101")
     change(client, "note", "mine", keys[1])
     removed = change(client, "note", None, keys[1], was="mine")
     world.pg.execute("DROP SCHEMA radio CASCADE")
-    turn(client, removed, "undo")
+    assert turn(client, removed, "undo")["changes"][0]["problem"] == GONE
+    # A name belongs to no item, so it does not need the search copy.
+    assert turn(client, name, "undo")["summary"] == "1 of 1 undone"
     world.pg.execute("CREATE SCHEMA radio")
     world.build()
     moved(world, "2", 1.05)
-    world.run(items.relink)
+    assert turn(client, removed, "undo")["summary"] == "1 of 1 undone"
     assert world.edits() == [("note", "", "mine", "invented 1")]
+
+
+def test_the_list_can_undo_and_remove_on_an_item_that_is_gone(world: World) -> None:
+    keys = nine(world)
+    client = world.browser()
+    change(client, "note", "first", keys[1])
+    second = change(client, "note", "second", keys[1], was="first")
+    batch = change(client, "tag", True, *keys, tag="wrong")
+    shown = client.get(f"/api/v1/changes/{second['id']}").json()["changes"][0]["item"]
+    where = ids.recording(shown["recording"])
+
+    def undo(made: dict[str, Any]) -> None:
+        world.run(lambda conn: items.undo(conn, keys[1], where, UUID(made["id"])))
+
+    def remove(was: Any) -> None:
+        world.run(lambda conn: items.remove(conn, keys[1], where, "note", was=was))
+
+    # While the item is there, the list has no say.
+    with pytest.raises(Problem, match="not on the list"):
+        undo(second)
+    moved(world, "2", -1)
+    undo(second)
+    undo(batch)
+    [listed] = world.run(items.look)
+    assert [(e["kind"], e["value"]) for e in listed["edits"]] == [("note", "first")]
+    assert len(world.tagged("wrong")) == 8
+    with pytest.raises(Problem, match="another window"):
+        remove("second")
+    remove("first")
+    assert world.run(items.look) == []
+    assert [row for row in world.edits() if row[0] == "note"] == []
+    # With no edit left it is off the list, and nothing can be written until the item is back.
+    with pytest.raises(Problem, match="not on the list"):
+        undo(second)

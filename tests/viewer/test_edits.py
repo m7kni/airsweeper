@@ -17,7 +17,8 @@ from airsweeper.config import load
 from airsweeper.harvest import leases, replica
 from airsweeper.viewer import create_app
 from airsweeper.viewer.db import Database
-from airsweeper.viewer.edits import items
+from airsweeper.viewer.edits import items, store
+from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.settings import Settings, resolve
 
 pytest_plugins = ["tests.test_listen_search"]
@@ -414,3 +415,69 @@ def test_a_moved_item_shows_its_note_before_the_worker_has_looked(world: World) 
     change(client, "note", "all", keys[1], was="both")
     assert world.edits() == [("note", "", "all", "invented 1")]
     assert world.run(items.look) == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "old", "new", "more"),
+    [
+        ("note", "mine", "stale", {}),
+        ("correction", "mine", "stale", {"subject": "text"}),
+        ("tag", True, True, {"tag": "wrong"}),
+        ("favourite", True, True, {}),
+    ],
+)
+def test_a_stale_page_cannot_write_on_an_item_that_is_gone(
+    world: World, kind: str, old: Any, new: Any, more: dict
+) -> None:
+    keys = nine(world)
+    client = world.browser()
+    change(client, kind, old, keys[1], **more)
+    world.load("nine", *((f"invented {n}", n) for n in range(9) if n != 1), version="2")
+    before, history = world.edits(), client.get("/api/v1/changes").json()
+    for value in (new, None):
+        for some in ([keys[1]], keys[:3]):
+            refused = change(client, kind, value, *some, status=404, was=old, **more)
+            assert refused["error"]["code"] == "no_item"
+    world.pg.execute("DROP SCHEMA radio CASCADE")
+    refused = change(client, kind, None, keys[1], status=404, was=old, **more)
+    assert refused["error"]["code"] == "no_item"
+    after = world.pg.execute("SELECT kind,value FROM viewer.edit").fetchall()
+    assert after == [(row[0], row[2]) for row in before]
+    assert client.get("/api/v1/changes").json() == history
+
+
+def test_the_lowest_writes_check_for_themselves(world: World) -> None:
+    """A caller that asks nothing first, as a later part of the viewer might."""
+    keys = nine(world)
+    client = world.browser()
+    for key in keys[:3]:
+        change(client, "note", "mine", key)
+    world.load("nine", *((f"invented {n}", n) for n in range(9) if n != 1), version="2")
+    change(client, "note", "newer", keys[2], was="mine")
+    number = dict(world.pg.execute("SELECT key,id FROM viewer.item").fetchall())
+    zero, gone, newer = (number[key] for key in keys[:3])
+
+    async def write(conn: Any) -> Any:
+        edit = store.Edit("note", "blind")
+        seq, _ = await store.new_set(conn, store.describe(edit), "hand")
+        return await store.write(conn, seq, edit, dict.fromkeys([zero, gone, newer], "mine"))
+
+    left = world.run(write)
+    assert left == {gone: store.Left(store.GONE, "mine"), newer: store.Left(store.LATER, "newer")}
+    values = world.pg.execute("SELECT item,value FROM viewer.edit").fetchall()
+    assert dict(values) == {zero: "blind", gone: "mine", newer: "newer"}
+
+    async def link(conn: Any) -> int:
+        place: dict[str, Any] = {
+            "recording": digest("nine")[:32],
+            "kind": "message",
+            "protocol": None,
+        }
+        place |= {"freq_hz": 1, "t": "2025-01-01T10:00:00Z", "sample": 1}
+        return await store.link(conn, [(zero, place, place | {"key": "f" * 64})], "hand")
+
+    assert world.run(link) == 0
+    # Saying "listed" is no way round either: this item is not on the list.
+    with pytest.raises(Problem, match="not in the search copy"):
+        remove = store.Edit("note", None)
+        world.run(lambda conn: store.save(conn, remove, [gone], "mine", listed=True))

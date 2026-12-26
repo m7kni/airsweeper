@@ -1,8 +1,8 @@
 """Which decoded item an edit belongs to, also after a better decoder has moved it.
 
-locate() answers one question for every write that names items: is this item in the search copy
-now, and under which key? reconcile() is the same check for items that already have a row, so undo,
-redo and the regular check after a load use it too. Neither trusts what an earlier check stored.
+locate() finds the row of an item under any key that it has had, and reconcile() follows items that
+have moved. They only help a write to reach the right item. Whether it may be written is checked by
+store.py in the write itself, so a caller that forgets this module changes nothing by mistake.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ from uuid import UUID
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
-from psycopg.types.json import Jsonb
 
 from airsweeper.viewer import ids, jobs
 from airsweeper.viewer.db import Database
@@ -34,18 +33,6 @@ _SAME = "e.uid=left({w}.key,32)::uuid AND e.event_key={w}.key"
 
 
 _WANTED = "unnest(%(keys)s::text[],%(recordings)s::uuid[]) w(key,recording)"
-
-
-async def _copy(conn: AsyncConnection) -> bool:
-    """Whether there is a search copy to look in. While it is rebuilt there may be none."""
-    row = await (
-        await conn.execute(
-            """SELECT EXISTS(SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-            WHERE n.nspname='radio' AND c.relname='event'
-                AND has_schema_privilege(n.oid,'USAGE') AND has_table_privilege(c.oid,'SELECT'))"""
-        )
-    ).fetchone()
-    return row == (True,)
 
 
 def _pairs(wanted: Sequence[tuple[str, UUID]]) -> dict[str, Any]:
@@ -68,15 +55,14 @@ async def _refresh(conn: AsyncConnection, wanted: Sequence[tuple[str, UUID]]) ->
 
 async def locate(
     conn: AsyncConnection, wanted: Sequence[tuple[str, UUID]]
-) -> dict[tuple[str, UUID], tuple[int, bool]]:
-    """Find the row in viewer.item for each (key, recording), and whether it is there now.
+) -> dict[tuple[str, UUID], int]:
+    """Find the row in viewer.item for each (key, recording).
 
     An old key leads to the item's present place. An item without a row gets one if it is in the
     search copy, and is left out if not.
     """
     await store.lock(conn)
-    there = await _copy(conn)
-    if there:
+    if await store.copy_there(conn):
         await _refresh(conn, wanted)
         await conn.execute(
             f"""INSERT INTO viewer.item(key,recording,kind,protocol,freq_hz,t,sample,event,alone)
@@ -87,24 +73,20 @@ async def locate(
             ON CONFLICT(key,recording) DO NOTHING""",
             _pairs(wanted),
         )
-    present = f"""EXISTS(SELECT FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
-        WHERE r.uid=i.recording AND {_SAME.format(w="i")})"""
     rows = await conn.execute(
-        f"""SELECT DISTINCT ON (w.key,w.recording) w.key,w.recording,i.id,
-            {present if there else "false"}
+        f"""SELECT DISTINCT ON (w.key,w.recording) w.key,w.recording,k.item
         FROM {_WANTED} JOIN viewer.known_key k ON k.key=w.key AND k.recording=w.recording
-        JOIN viewer.item i ON i.id=k.item
         ORDER BY w.key,w.recording,k.link IS NOT NULL,k.link DESC""",
         _pairs(wanted),
     )
-    return {(key, uid): (number, now) async for key, uid, number, now in rows}
+    return {(key, uid): number async for key, uid, number in rows}
 
 
 async def named(conn: AsyncConnection, key: str, within: str = "") -> tuple[str, UUID]:
     """The one item that a browser means, from the search copy or from an earlier edit."""
     ids.item(key)
     found: dict[str, Any] = {"items": [], "several": False}
-    if await _copy(conn):
+    if await store.copy_there(conn):
         found = await ids.find(conn, key, within)
     if found["several"]:
         raise Problem("several", "This key is in two recordings. Say which one.", 409)
@@ -135,21 +117,15 @@ def _place(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def _link(conn: AsyncConnection, links: list[tuple[int, dict, dict]], source: str) -> None:
-    seq, _ = await store.new_set(conn, {"kind": "link"}, source)
-    async with conn.cursor() as cursor:
-        await cursor.executemany(
-            """INSERT INTO viewer.change(change_set,kind,subject,source,item,before,after,result)
-            VALUES(%s,'link','',%s,%s,%s,%s,'done')""",
-            [(seq, source, item, Jsonb(old), Jsonb(new)) for item, old, new in links],
-        )
-    await store.move(conn, seq, None, "after")
+async def _link(conn: AsyncConnection, links: list[tuple[int, dict, dict]], source: str) -> int:
+    moved = await store.link(conn, links, source)
     # Note where the items are now, so that the next load can move them again.
     await conn.execute(
         f"""UPDATE viewer.item i SET event=e.id,alone={_ALONE}
         FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
         WHERE i.event=0 AND r.uid=i.recording AND {_SAME.format(w="i")}"""
     )
+    return moved
 
 
 async def reconcile(conn: AsyncConnection, numbers: Sequence[int]) -> None:
@@ -159,7 +135,7 @@ async def reconcile(conn: AsyncConnection, numbers: Sequence[int]) -> None:
     any other goes on the "Needs a look" list. An item whose recording is not loaded is left as it
     is: a rebuild may still be running.
     """
-    if not numbers or not await _copy(conn):
+    if not numbers or not await store.copy_there(conn):
         return
     async with conn.cursor(row_factory=dict_row) as cursor:
         # One statement, so that a load cannot commit between looking for the item and its like.
@@ -243,7 +219,7 @@ _checked: dict[str, tuple] = {}
 async def after_a_load(db: Database) -> None:
     """Look for moved items when the search copy has new rows or was rebuilt, and once an hour."""
     async with db.edit() as conn:
-        if not await _copy(conn):
+        if not await store.copy_there(conn):
             return
         # A rebuilt copy can end at the same number, but its table is then another file. A new
         # database server could repeat both, but not its start time. The hour covers a load that
@@ -266,10 +242,11 @@ async def after_a_load(db: Database) -> None:
 
 
 async def look(conn: AsyncConnection) -> list[dict[str, Any]]:
-    """The "Needs a look" list: edits whose item is not certain any more."""
+    """The "Needs a look" list: items that are not certain any more, with their edits."""
     async with conn.cursor(row_factory=dict_row) as cursor:
         await cursor.execute(
-            """SELECT i.*,array_agg(DISTINCT e.kind ORDER BY e.kind) AS edits
+            """SELECT i.*,jsonb_agg(jsonb_build_object('kind',e.kind,'subject',e.subject,
+                'source',e.source,'value',e.value) ORDER BY e.kind,e.subject,e.source) AS edits
             FROM viewer.item i JOIN viewer.edit e ON e.item=i.id
             WHERE i.state='look' GROUP BY i.id ORDER BY i.t DESC,i.id"""
         )
@@ -282,7 +259,7 @@ async def look(conn: AsyncConnection) -> list[dict[str, Any]]:
 async def _looked(conn: AsyncConnection, key: str, recording: UUID) -> dict[str, Any]:
     async with conn.cursor(row_factory=dict_row) as cursor:
         await cursor.execute(
-            "SELECT * FROM viewer.item WHERE key=%s AND recording=%s AND state='look'",
+            f"SELECT * FROM viewer.item i WHERE key=%s AND recording=%s AND {store.LISTED}",
             (key, recording),
         )
         if row := await cursor.fetchone():
@@ -297,11 +274,36 @@ async def keep(conn: AsyncConnection, key: str, recording: UUID) -> None:
     await conn.execute("UPDATE viewer.item SET state='kept',reason=NULL WHERE id=%s", (row["id"],))
 
 
+async def remove(
+    conn: AsyncConnection,
+    key: str,
+    recording: UUID,
+    kind: str,
+    subject: str = "",
+    source: str = "hand",
+    was: Any = None,
+) -> UUID:
+    """Remove one edit from an item on the list. "was" is the value that the list showed."""
+    await locate(conn, [(key, recording)])  # it may be back
+    row = await _looked(conn, key, recording)
+    edit = store.Edit(kind, None, subject, source)
+    return await store.save(conn, edit, [row["id"]], was, listed=True)
+
+
+async def undo(conn: AsyncConnection, key: str, recording: UUID, change: UUID) -> dict[str, Any]:
+    """Undo a change on one item on the list, and only there."""
+    await locate(conn, [(key, recording)])  # it may be back
+    row = await _looked(conn, key, recording)
+    seq, attempt, _ = await store.begin(conn, change, "undo", row["id"])
+    await store.turn(conn, seq, "undo", attempt, listed=row["id"])
+    return await store.details(conn, change, held=True)
+
+
 async def link(conn: AsyncConnection, key: str, recording: UUID, to: str, within: str = "") -> None:
     """Move the edits of an item on the list to the item that the owner chose."""
     await store.lock(conn)
     chosen = await named(conn, to, within)
-    if not await _copy(conn):
+    if not await store.copy_there(conn):
         raise Problem("no_item", "The search copy is not there now.", 503, retry=True)
     await _refresh(conn, [(key, recording), chosen])
     old = await _looked(conn, key, recording)
@@ -320,4 +322,5 @@ async def link(conn: AsyncConnection, key: str, recording: UUID, to: str, within
         raise Problem("no_item", "That item is not in the search copy now.", 404)
     if new["taken"]:
         raise Problem("has_edits", "That item has edits or history of its own.", 409)
-    await _link(conn, [(old["id"], _place(old), _place(new))], "hand")
+    if not await _link(conn, [(old["id"], _place(old), _place(new))], "hand"):
+        raise Problem("no_item", "That item is not in the search copy now.", 404, retry=True)

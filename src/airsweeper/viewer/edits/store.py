@@ -7,7 +7,7 @@ redone only on the value it started from. The same tag from the owner and from a
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
@@ -127,21 +127,99 @@ def describe(edit: Edit) -> dict[str, Any]:
     return {"kind": edit.kind, "subject": edit.subject, "value": edit.value}
 
 
-async def put(conn: AsyncConnection, seq: int, edit: Edit, items: Sequence[int | None]) -> None:
-    """Give one slot on each item its new value, and write the history. Needs the lock.
+GONE = "This item is not in the search copy now."
+LATER = "It was changed later."
+# On the "Needs a look" list: in doubt, and with an edit to decide about. "i" is viewer.item.
+LISTED = "(i.state='look' AND EXISTS(SELECT FROM viewer.edit x WHERE x.item=i.id))"
 
-    It replaces whatever is there. For a guarded kind the caller must first check, under the same
-    lock, that the value is the one its writer saw.
+
+async def copy_there(conn: AsyncConnection) -> bool:
+    """Whether there is a search copy to look in. While it is rebuilt there may be none."""
+    row = await (
+        await conn.execute(
+            """SELECT EXISTS(SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='radio' AND c.relname='event'
+                AND has_schema_privilege(n.oid,'USAGE') AND has_table_privilege(c.oid,'SELECT'))"""
+        )
+    ).fetchone()
+    return row == (True,)
+
+
+Place = tuple[str, UUID]  # the key and the recording of an item
+
+
+async def _there(conn: AsyncConnection, places: Collection[Place]) -> set[Place]:
+    """Which of these places hold an item in the search copy now."""
+    if not places or not await copy_there(conn):
+        return set()
+    rows = await conn.execute(
+        """SELECT w.key,w.recording FROM unnest(%s::text[],%s::uuid[]) w(key,recording)
+        JOIN radio.recording r ON r.uid=w.recording JOIN radio.event e
+            ON e.recording_id=r.id AND e.uid=left(w.key,32)::uuid AND e.event_key=w.key""",
+        ([key for key, _ in places], [uid for _, uid in places]),
+    )
+    return {(key, uid) async for key, uid in rows}
+
+
+@dataclass(frozen=True, slots=True)
+class Left:
+    """An item that a write left alone, and the value that it still has."""
+
+    problem: str
+    current: Any
+
+
+async def write(
+    conn: AsyncConnection,
+    seq: int,
+    edit: Edit,
+    expect: Mapping[int | None, Any],
+    *,
+    listed: bool = False,
+) -> dict[int | None, Left]:
+    """Give one slot on each item its new value, and write the history.
+
+    "expect" holds the value that the writer saw on each item. This is the only way to set a
+    value, and it makes every check itself, under the lock. An item is left alone, and returned,
+    if it is not in the search copy now or if its note, name or correction is another one by now.
+    "listed" also lets an edit be removed from a gone item that is on the "Needs a look" list.
     """
+    await lock(conn)
+    kind = KINDS[edit.kind]
     values = {
         "set": seq,
         "kind": edit.kind,
         "subject": edit.subject,
         "source": edit.source,
         "value": None if edit.value is None else Jsonb(edit.value),
-        "items": list(items),
+        "items": list(expect),
+        "expect": Jsonb(list(expect.values())),
     }
-    rows = await conn.execute(
+    rows = await (
+        await conn.execute(
+            f"""SELECT w.item,i.key,i.recording,coalesce({LISTED},false),e.value,
+                e.value IS DISTINCT FROM %(value)s::jsonb AND e.value IS DISTINCT FROM
+                    nullif(%(expect)s::jsonb->(w.place::int-1),'null')
+            FROM unnest(%(items)s::bigint[]) WITH ORDINALITY w(item,place)
+            LEFT JOIN viewer.item i ON i.id=w.item
+            LEFT JOIN viewer.edit e ON e.kind=%(kind)s AND e.subject=%(subject)s
+                AND e.source=%(source)s AND coalesce(e.item,0)=coalesce(w.item,0)
+            ORDER BY w.place""",
+            values,
+        )
+    ).fetchall()
+    there = await _there(conn, {(row[1], row[2]) for row in rows if row[1]})
+    left = {}
+    for item, key, recording, doubtful, current, later in rows:
+        may_remove = listed and doubtful and edit.value is None
+        if kind.on_item != (item is not None):
+            raise Problem("bad_items", "This kind of change does not fit what it is made on.")
+        if kind.on_item and (key, recording) not in there and not may_remove:
+            left[item] = Left(GONE, current)
+        elif kind.guarded and later:
+            left[item] = Left(LATER, current)
+    values["items"] = [item for item in expect if item not in left]
+    changed = await conn.execute(
         """INSERT INTO viewer.change(change_set,kind,subject,source,item,before,after,result)
         SELECT %(set)s,%(kind)s,%(subject)s,%(source)s,w.item,e.value,%(value)s::jsonb,
             CASE WHEN e.value IS NOT DISTINCT FROM %(value)s::jsonb THEN 'unchanged' ELSE 'done' END
@@ -152,7 +230,7 @@ async def put(conn: AsyncConnection, seq: int, edit: Edit, items: Sequence[int |
         values,
     )
     # Two keys of a frozen list can come to mean one item. It is changed once.
-    values["items"] = [item async for (item,) in rows]
+    values["items"] = [item async for (item,) in changed]
     if edit.value is None:
         await conn.execute(
             """DELETE FROM viewer.edit WHERE kind=%(kind)s AND subject=%(subject)s
@@ -160,37 +238,63 @@ async def put(conn: AsyncConnection, seq: int, edit: Edit, items: Sequence[int |
                 (SELECT coalesce(w,0) FROM unnest(%(items)s::bigint[]) w)""",
             values,
         )
-        return
-    await conn.execute(
-        """INSERT INTO viewer.edit(kind,subject,source,item,value)
-        SELECT %(kind)s,%(subject)s,%(source)s,w,%(value)s::jsonb FROM unnest(%(items)s::bigint[]) w
-        ON CONFLICT(kind,subject,source,(coalesce(item,0))) DO UPDATE
-        SET value=excluded.value,at=excluded.at WHERE edit.value<>excluded.value""",
-        values,
-    )
+    else:
+        await conn.execute(
+            """INSERT INTO viewer.edit(kind,subject,source,item,value)
+            SELECT %(kind)s,%(subject)s,%(source)s,w,%(value)s::jsonb
+            FROM unnest(%(items)s::bigint[]) w
+            ON CONFLICT(kind,subject,source,(coalesce(item,0))) DO UPDATE
+            SET value=excluded.value,at=excluded.at WHERE edit.value<>excluded.value""",
+            values,
+        )
+    return left
 
 
 async def save(
-    conn: AsyncConnection, edit: Edit, items: Sequence[int | None], was: Any = None
+    conn: AsyncConnection,
+    edit: Edit,
+    items: Sequence[int | None],
+    was: Any = None,
+    *,
+    listed: bool = False,
 ) -> UUID:
-    """One change to a few items at once. "was" is the value that the writer started from."""
+    """One change to a few items: all of them, or an error. "was" is what the writer started from."""
     await lock(conn)
-    if KINDS[edit.kind].guarded:
-        known = [None if value is None else Jsonb(value) for value in (was, edit.value)]
-        rows = await conn.execute(
-            """SELECT e.value FROM unnest(%s::bigint[]) w LEFT JOIN viewer.edit e
-            ON e.kind=%s AND e.subject=%s AND e.source=%s AND coalesce(e.item,0)=coalesce(w,0)
-            WHERE e.value IS DISTINCT FROM %s::jsonb AND e.value IS DISTINCT FROM %s::jsonb""",
-            (list(items), edit.kind, edit.subject, edit.source, *known),
-        )
-        if other := await rows.fetchone():
-            raise Outdated(edit.value, other[0])
     seq, public = await new_set(conn, describe(edit), edit.source)
-    await put(conn, seq, edit, items)
+    left = await write(conn, seq, edit, dict.fromkeys(items, was), listed=listed)
+    # The error ends the transaction, so nothing of this change stays.
+    if any(one.problem == GONE for one in left.values()):
+        raise Problem("no_item", GONE, 404, retry=True)
+    for one in left.values():
+        raise Outdated(edit.value, one.current)
     return public
 
 
-async def move(
+async def link(conn: AsyncConnection, links: Sequence[tuple[int, dict, dict]], source: str) -> int:
+    """Move items, given with their old and new place, and write the history. Return how many.
+
+    An item whose new place is not in the search copy now is left where it is.
+    """
+    await lock(conn)
+    there = await _there(conn, {_place(new) for _, _, new in links})
+    links = [one for one in links if _place(one[2]) in there]
+    if links:
+        seq, _ = await new_set(conn, {"kind": "link"}, source)
+        async with conn.cursor() as cursor:
+            await cursor.executemany(
+                """INSERT INTO viewer.change(change_set,kind,subject,source,item,before,after,result)
+                VALUES(%s,'link','',%s,%s,%s,%s,'done')""",
+                [(seq, source, item, Jsonb(old), Jsonb(new)) for item, old, new in links],
+            )
+        await _move(conn, seq, None, "after")
+    return len(links)
+
+
+def _place(value: dict[str, Any]) -> Place:
+    return value["key"], UUID(value["recording"])
+
+
+async def _move(
     conn: AsyncConnection, seq: int, only: list[int] | None, side: Literal["before", "after"]
 ) -> None:
     """Point the items of link changes at the place on one side of the change."""
@@ -215,13 +319,20 @@ Action = Literal["undo", "redo"]
 
 
 async def turn(
-    conn: AsyncConnection, seq: int, action: Action, attempt: int, after: int = 0
+    conn: AsyncConnection,
+    seq: int,
+    action: Action,
+    attempt: int,
+    after: int = 0,
+    listed: int | None = None,
 ) -> tuple[int, int]:
     """Undo or redo one batch of a set. Return how many changes were looked at, and the last one.
 
-    Needs the lock. A change that cannot be turned stays as it is and says why. Reconcile the items
-    first (see items.py), or a value could come back on a key that is gone.
+    Like write(), it makes every check itself. A change stays as it is and says why if a later one
+    is in force, or if its item is not in the search copy now. "listed" is the one item to undo
+    from the "Needs a look" list, where a gone item is allowed.
     """
+    await lock(conn)
     # The value it must find, the value it leaves, and the results before and after.
     found, left, old, new = (
         ("after", "before", "done", "undone")
@@ -230,7 +341,8 @@ async def turn(
     )
     rows = await (
         await conn.execute(
-            f"""SELECT c.id,
+            f"""SELECT c.id,c.kind,i.key,i.recording,c.{left},
+                c.item=%s AND {LISTED},
                 CASE WHEN c.kind='link' THEN (i.key,i.recording)
                     IS NOT DISTINCT FROM (c.{found}->>'key',(c.{found}->>'recording')::uuid)
                 ELSE e.value IS NOT DISTINCT FROM c.{found} END
@@ -242,14 +354,27 @@ async def turn(
             FROM viewer.change c LEFT JOIN viewer.item i ON i.id=c.item
             LEFT JOIN viewer.edit e ON e.kind=c.kind AND e.subject=c.subject
                 AND e.source=c.source AND coalesce(e.item,0)=coalesce(c.item,0)
-            WHERE c.change_set=%s AND c.result=%s AND c.id>%s ORDER BY c.id LIMIT %s""",
-            (seq, old, after, BATCH),
+            WHERE c.change_set=%s AND c.result=%s AND c.id>%s
+                AND (%s::bigint IS NULL OR c.item=%s) ORDER BY c.id LIMIT %s""",
+            (listed, seq, old, after, listed, listed, BATCH),
         )
     ).fetchall()
     if not rows:
         return 0, after
-    free = [number for number, ok in rows if ok]
-    values = {"free": free, "held": [number for number, ok in rows if not ok], "new": new}
+    # Where each item must be for the change to count: a redone link needs its target. An undone
+    # link needs nothing, because it puts the item back on the list.
+    needs: dict[int, Place] = {}
+    for number, kind, key, recording, value, doubtful, _ in rows:
+        if kind == "link" and action == "redo":
+            needs[number] = _place(value)
+        elif kind != "link" and key and not (doubtful and action == "undo"):
+            needs[number] = (key, recording)
+    there = await _there(conn, set(needs.values()))
+    gone = [number for number, place in needs.items() if place not in there]
+    later = [row[0] for row in rows if not row[-1] and row[0] not in set(gone)]
+    held = {*gone, *later}
+    free = [row[0] for row in rows if row[0] not in held]
+    values = {"free": free, "new": new}
     await conn.execute(
         f"""DELETE FROM viewer.edit e USING viewer.change c WHERE c.id=ANY(%(free)s)
         AND c.{left} IS NULL AND e.kind=c.kind AND e.subject=c.subject AND e.source=c.source
@@ -264,29 +389,35 @@ async def turn(
         SET value=excluded.value,at=excluded.at""",
         values,
     )
-    await move(conn, seq, free, left)
+    await _move(conn, seq, free, left)
     await conn.execute(
         "UPDATE viewer.change SET result=%(new)s,problem=NULL WHERE id=ANY(%(free)s)", values
     )
-    await conn.execute(
-        "UPDATE viewer.change SET problem='It was changed later.' WHERE id=ANY(%(held)s)", values
-    )
+    for problem, numbers in ((GONE, gone), (LATER, later)):
+        await conn.execute(
+            "UPDATE viewer.change SET problem=%s WHERE id=ANY(%s)", (problem, numbers)
+        )
     await conn.execute(
         "UPDATE viewer.attempt SET changed=changed+%s,remaining=remaining+%s WHERE id=%s",
-        (len(free), len(values["held"]), attempt),
+        (len(free), len(held), attempt),
     )
     return len(rows), rows[-1][0]
 
 
-async def begin(conn: AsyncConnection, public: UUID, action: Action) -> tuple[int, int, int]:
-    """Take the lock and note an attempt. Return the set, the attempt and the number of changes."""
+async def begin(
+    conn: AsyncConnection, public: UUID, action: Action, item: int | None = None
+) -> tuple[int, int, int]:
+    """Take the lock and note an attempt. Return the set, the attempt and the number of changes.
+
+    With "item", only the changes to that one count.
+    """
     await lock(conn)
     row = await (
         await conn.execute(
             """SELECT s.seq,(SELECT count(*) FROM viewer.change
-                WHERE change_set=s.seq AND result=%s),
+                WHERE change_set=s.seq AND result=%s AND (%s::bigint IS NULL OR item=%s)),
                 (SELECT state FROM viewer.job WHERE id=s.job) FROM viewer.change_set s WHERE s.id=%s""",
-            ("done" if action == "undo" else "undone", public),
+            ("done" if action == "undo" else "undone", item, item, public),
         )
     ).fetchone()
     if not row:
@@ -297,7 +428,9 @@ async def begin(conn: AsyncConnection, public: UUID, action: Action) -> tuple[in
     if not count:
         raise Problem("nothing_to_do", f"There is nothing left to {action}.", 409)
     await conn.execute(
-        "UPDATE viewer.change SET problem=NULL WHERE change_set=%s AND problem IS NOT NULL", (seq,)
+        """UPDATE viewer.change SET problem=NULL WHERE change_set=%s AND problem IS NOT NULL
+        AND (%s::bigint IS NULL OR item=%s)""",
+        (seq, item, item),
     )
     made = await (
         await conn.execute(
