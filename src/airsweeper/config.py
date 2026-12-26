@@ -41,6 +41,32 @@ class Web:
 
 
 @dataclass(frozen=True, slots=True)
+class FileRoot:
+    prefix: str = ""
+    folder: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class FileRoots:
+    audio: FileRoot = field(default_factory=FileRoot)
+    clips: FileRoot = field(default_factory=FileRoot)
+    spectrums: FileRoot = field(default_factory=FileRoot)
+    pictures: FileRoot = field(default_factory=FileRoot)
+
+
+@dataclass(frozen=True, slots=True)
+class Viewer:
+    listen: str = "127.0.0.1"
+    port: int = 8090
+    hosts: tuple[str, ...] = ()
+    read_dsn_file: str = ""
+    edit_dsn_file: str = ""
+    roots: FileRoots = field(default_factory=FileRoots)
+    copies: str = ""
+    live: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class Content:
     store_for: tuple[str, ...] = ()
 
@@ -80,6 +106,7 @@ class Config:
     storage: Storage = field(default_factory=Storage)
     analysis: AnalysisSettings = field(default_factory=AnalysisSettings)
     web: Web = field(default_factory=Web)
+    viewer: Viewer = field(default_factory=Viewer)
     content: Content = field(default_factory=Content)
     location: Location | None = None
     radios: tuple[Radio, ...] = ()

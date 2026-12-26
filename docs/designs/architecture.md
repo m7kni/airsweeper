@@ -7,6 +7,7 @@ design_status: built
 # airsweeper: architecture
 
 This page records the design of airsweeper. It is updated in the same change when the build departs from it.
+The separate server over the search copy has its own page, [the viewer's server](viewer.md).
 
 *   **Author:** Rob Knight
 *   **Status:** Approved by a non-interactive EGM pass (a panel of fresh-context design reviewers) on 22 December 2026

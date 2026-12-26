@@ -33,6 +33,9 @@ Telemetry = "telemetry.md"
 "Export calls" = "listen.md"
 
 [[site.nav]]
+Viewer = [{ "Set up the viewer" = "viewer/setup.md" }]
+
+[[site.nav]]
 Benchmark = "benchmark.md"
 
 [[site.nav]]
@@ -42,7 +45,7 @@ Benchmark = "benchmark.md"
 Extending = [{ "Add a detector" = "adding-a-detector.md" }, { "Country packs" = "country-packs.md" }]
 
 [[site.nav]]
-"Design records" = [{ Architecture = "designs/architecture.md" }]
+"Design records" = [{ Architecture = "designs/architecture.md" }, { "The viewer's server" = "designs/viewer.md" }]
 
 [[social]]
 icon = "fontawesome/brands/github"

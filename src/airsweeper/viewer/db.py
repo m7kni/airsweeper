@@ -1,0 +1,95 @@
+"""Two small connection pools: one that can only read, and one for edits."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+
+from psycopg import AsyncConnection, IsolationLevel, errors
+from psycopg_pool import AsyncConnectionPool
+
+from airsweeper.viewer.errors import Problem
+
+SCHEMA = 1  # the search_version this code reads
+READ_SECONDS = 10.0
+
+# Its warnings quote the server's address and user. /readyz reports the same fault without them.
+logging.getLogger("psycopg.pool").setLevel(logging.CRITICAL)
+
+
+async def _read_only(conn: AsyncConnection) -> None:
+    await conn.set_read_only(True)
+    await conn.set_isolation_level(IsolationLevel.REPEATABLE_READ)
+
+
+def _pool(dsn: str, size: int, configure=None) -> AsyncConnectionPool:
+    return AsyncConnectionPool(
+        dsn,
+        kwargs={"connect_timeout": 3},
+        min_size=0,
+        max_size=size,
+        timeout=4,
+        reconnect_timeout=10,  # keeps the wait between tries short after an outage
+        configure=configure,
+        check=AsyncConnectionPool.check_connection,
+        open=False,
+    )
+
+
+@asynccontextmanager
+async def _limited(pool: AsyncConnectionPool, seconds: float) -> AsyncGenerator[AsyncConnection]:
+    async with pool.connection() as conn:
+        await conn.execute(
+            """SELECT set_config('statement_timeout',%s,true),
+                set_config('search_path','radio,public',true),set_config('TimeZone','UTC',true)""",
+            (str(max(1, round(seconds * 1000))),),
+        )
+        yield conn
+
+
+class Database:
+    def __init__(self, read_dsn: str, edit_dsn: str = "") -> None:
+        self._read = _pool(read_dsn, 8, _read_only)
+        self._edit = _pool(edit_dsn, 2) if edit_dsn else None
+
+    async def open(self) -> None:
+        """Start without waiting, so that the viewer can say that the database is away."""
+        await self._read.open()
+        if self._edit:
+            await self._edit.open()
+
+    async def close(self) -> None:
+        await self._read.close()
+        if self._edit:
+            await self._edit.close()
+
+    @asynccontextmanager
+    async def read(self, seconds: float = READ_SECONDS) -> AsyncGenerator[AsyncConnection]:
+        """One read-only snapshot. Each statement may take this many seconds.
+
+        Cancelling the task that waits for a statement also stops it on the server.
+        """
+        async with _limited(self._read, seconds) as conn:
+            yield conn
+
+    @asynccontextmanager
+    async def edit(self, seconds: float = READ_SECONDS) -> AsyncGenerator[AsyncConnection]:
+        """One transaction, committed at the end and rolled back on an error."""
+        if not self._edit:
+            raise Problem("read_only", "Editing is not set up on this viewer.", 403)
+        async with _limited(self._edit, seconds) as conn:
+            yield conn
+
+    async def check(self) -> None:
+        """Raise unless the search database answers and has the schema this code reads."""
+        wrong = Problem("wrong_schema", "The search database has another schema version.", 503)
+        async with self.read(3) as conn:
+            try:
+                row = await (
+                    await conn.execute("SELECT max(version) FROM search_version")
+                ).fetchone()
+            except errors.UndefinedTable as error:
+                raise wrong from error
+        if row != (SCHEMA,):
+            raise wrong
