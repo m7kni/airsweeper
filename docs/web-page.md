@@ -16,6 +16,9 @@ When new results arrive, the view waits to refresh while you use the chart, have
 ![The spectrum view, with totals above a chart of all signals heard](images/spectrum.png)
 
 Below the chart, every signal is listed with its frequency, name, certainty, width, strength and band.
+Choose **Show more** to load further signals, including beyond 5000. If the list changes while you
+page through it, the page may return to the first page and tell you. A range with no recordings
+shows a message instead of a chart. If **From** is above **To**, correct the range.
 
 ![The list of signals with their names and how sure each name is](images/signals.png)
 
@@ -62,7 +65,7 @@ positions. Keep the server on loopback. Use only your own trusted harvest and pi
 you may lawfully read.
 
 Choose a separate output in a private folder outside the results. After a local harvest
-with retained data finishes, publish its Messages snapshot:
+with retained data finishes and its database is closed and checkpointed, publish its Messages snapshot:
 
 ```sh
 python -m airsweeper.web.message_feed local /private/export/harvest.db /private/page/messages.db
@@ -79,16 +82,23 @@ python -m airsweeper.web.message_feed shared INDEX.csv /private/page/messages.db
 Each run replaces the whole snapshot. Keep one publisher per file. Set `AIRSWEEPER_MESSAGES`
 to the output path in the environment of `airsweeper web`, then restart the server. Never
 point it at a live database. An older calls-only snapshot shows no reports. To enable the
-gallery, also set `AIRSWEEPER_PICTURES` to the private folder of saved satellite PNGs.
+gallery, set `SATDUMP_PICTURES` to a private folder when running the satellite harvest,
+then set `AIRSWEEPER_PICTURES` to that folder in the web server environment. The harvest
+needs SatDump and an explicit `packet-lrpt` or `packet-hrpt` channel. Only images with a
+run of at least three checked transfer frames are included.
 Use real paths without links. The server user must own the folders and files. Give only
 that user access (folders `0700`, files `0600`). Missing pictures leave the readings available.
-Unset both variables and restart to turn the view off.
+If a picture is unavailable, check its path and permissions. Pictures must be non-animated PNGs
+with the recorded dimensions, at most 33554432 bytes and 24000000 pixels. Unset
+`AIRSWEEPER_MESSAGES` and restart to turn the view off.
 
-Filter by exact protocol, UTC time (from inclusive, until exclusive) and frequency in Hz.
+Filter by exact protocol (case-insensitive), UTC time (from inclusive, until exclusive) and frequency in Hz.
 Messages shows up to 50 checked, clear reports and eight pictures, newest first. It includes
 selected readings from radiosondes, GEOSCAN satellite telemetry, ORBCOMM and Inmarsat-C
 signalling and LRPT or HRPT weather images. It omits free text, raw frames and reports
-without a recognised reader and check. Tests used generated reports and pictures only.
+without a recognised reader and check. Choose **Filter** again to read a refreshed snapshot.
+If the snapshot is unavailable, check its path, ownership and permissions and publish it
+again after the harvest finishes. Tests used generated reports and pictures only.
 
 ## What it knows
 
