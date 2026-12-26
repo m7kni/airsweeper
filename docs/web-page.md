@@ -35,6 +35,10 @@ recording and **Length (s)** as the duration to keep. **Download these samples**
 in a tar archive. The page starts with the whole recording where it fits, and says when it has
 shortened the length to fit the 100 MB cut limit. See [Settings](configuration.md) for who may download samples.
 
+With [Conversations](#conversations) set up, **Find calls in this recording interval** searches the
+UTC interval and frequency edges of that visit. The matches are candidates only. They do not identify
+a transmitter or show that a call came from the same recording.
+
 ## Recordings
 
 The list includes recordings even when nothing was found in them. If the list is cut off, it tells you how many

@@ -15,6 +15,7 @@ from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
 
 from airsweeper import listen_conversations, listen_enhance, listen_search, listen_store
+from airsweeper.config import Web
 
 PAGE = 12
 MESSAGE_LIMIT = 100
@@ -385,12 +386,17 @@ def _files(db, pg, key, root, query, *, shared=False, copies=None):
     return result
 
 
+def configured(web: Web) -> bool:
+    """Whether the operator explicitly selected a private store, without opening it."""
+    return bool(web.conversation_database or web.conversation_dsn_file)
+
+
 def routes(folder, web):
     """Search and play only when the operator explicitly selected a private store."""
     rendering = threading.Lock()
 
     def handle(request, *, status=False):
-        if not (web.conversation_database or web.conversation_dsn_file):
+        if not configured(web):
             return JSONResponse(
                 {
                     "error": "Set conversation_database or conversation_dsn_file under [web] to search calls."

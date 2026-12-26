@@ -370,7 +370,23 @@ function waterfallView(picture, initial, recording, current, marks = []) {
   }
 }
 
+function recordingCallFields(o) {
+  // Date only handles milliseconds. Parse the whole second in UTC, then keep the
+  // fractional part at the call store's microsecond precision.
+  const start = /^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)?$/.exec(o.start);
+  const base = start ? Date.parse(`${start[1]}T${start[2]}${start[4] || "Z"}`) : NaN;
+  if (!Number.isFinite(base) || !Number.isFinite(o.seconds) || o.seconds <= 0) return null;
+  const micros = Number((start[3] || "").slice(0, 6).padEnd(6, "0"));
+  const stamp = (us) => `${new Date(base + Math.floor(us / 1e6) * 1000).toISOString().slice(0, 19)}.${String(us % 1e6).padStart(6, "0")}Z`;
+  // Ceil the exclusive end to the next representable tick for sub-microsecond lengths.
+  // Shift the decimal before rounding so a binary multiplication cannot add a tick.
+  const [digits, exponent = "0"] = String(o.seconds).split("e");
+  const end = micros + Math.ceil(Number(`${digits}e${Number(exponent) + 6}`));
+  return { from: stamp(micros), to: stamp(end), low: mhz(Math.floor(o.low_hz), 6), high: mhz(Math.ceil(o.high_hz), 6) };
+}
+
 async function signal(mine, id) {
+  const capability = get("status").catch(() => null);
   const s = await get(`signals/${id}`);
   if (mine !== turn) return;
   const best = s.observations.reduce((a, b) => (b.snr_db > a.snr_db ? b : a), s.observations[0]);
@@ -381,11 +397,12 @@ async function signal(mine, id) {
     const name = `visit ${i + 1}: ${o.recording_name}, ${when(o.start)}`;
     const button = el("button", { type: "button", "aria-controls": "visit-waterfall", "aria-pressed": "false",
       "aria-label": `Show waterfall for ${name}`, onclick: () => showWaterfall(o) }, "Show waterfall");
-    return [o, { name, button }];
+    return [o, { name, button, search: el("p", { hidden: true }) }];
   }));
   const reading = (o) => el("details", { open: o === best }, el("summary", {}, `${when(o.start)}: `, o.type ? o.type.label : "unknown", ", ", o.certainty, `, ${o.snr_db} dB`, o.disputed ? ", disputed" : ""),
     el("p", {}, "Recording: ", el("a", { href: `#/recordings/${o.recording}` }, o.recording_name)),
     el("p", {}, visits.get(o).button),
+    visits.get(o).search,
     o.capped ? el("p", { class: "warning" }, "The detector was surer than this. It is experimental, so its names are shown as likely at most.") : null,
     o.examined ? null : el("p", { class: "warning" }, "There was not enough time to examine this one."),
     facts([["Edges", `${mhz(o.low_hz)} to ${mhz(o.high_hz)} MHz`], ["On air", `${Math.round(o.duty * 100)}% of the time, ${o.bursts} ${o.bursts === 1 ? "burst" : "bursts"}`], [o.type?.id === "hopping" ? "Channels" : "Teeth", o.teeth && o.teeth.length], ["Found by", o.found_by && capital(o.found_by)], ["Named by", o.named_by && capital(o.named_by)], ...measured(o.measurements)]),
@@ -408,6 +425,18 @@ async function signal(mine, id) {
       s.band_detail ? el("section", { class: "panel" }, el("h2", {}, "What the band plan says"), facts([["Band", s.band_detail.name], ["From", `${mhz(s.band_detail.low_hz)} MHz`], ["To", `${mhz(s.band_detail.high_hz)} MHz`], ["Expected", s.band_detail.types.map((t) => t.label).join(", ")], ["Channel spacing", s.band_detail.raster_hz ? width(s.band_detail.raster_hz) : ""], ["Channel", s.channel], ["Allocated to", s.allocated_to.join(", ")], ["Source", s.band_detail.source]])) : null,
       s.neighbours.length ? el("section", { class: "panel" }, el("h2", {}, "Close by"), table([["Frequency (MHz)", { num: true }], ["Name"], ["Certainty"]], s.neighbours.map((n) => ({ href: `#/signal/${n.id}`, cells: [el("a", { href: `#/signal/${n.id}` }, mhz(n.centre_hz)), label(n), level(n.certainty)] })))) : null)].filter(Boolean));
   if (best) showWaterfall(best);
+  capability.then((s) => {
+    if (mine !== turn || !s?.conversation_search) return;
+    for (const [o, { search }] of visits) {
+      const fields = recordingCallFields(o);
+      if (!fields) continue;
+      search.append(el("button", { type: "button", onclick: () => {
+        history.pushState({ calls: { fields, all: false, offset: 0, signal: id } }, "", "#/conversations");
+        route(true);
+      } }, "Find calls in this recording interval"));
+      search.hidden = false;
+    }
+  });
 
   async function showWaterfall(o) {
     if (mine !== turn) return;

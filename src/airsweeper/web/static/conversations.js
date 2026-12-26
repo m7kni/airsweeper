@@ -12,6 +12,8 @@ const speakerName = (part) => {
 export function conversations(view, el, get, current) {
   let request = 0;
   let pollTimer, appliedFilters;
+  const saved = history.state?.calls;
+  const signal = saved?.signal;
   const words = el("input", { name: "words", type: "search", placeholder: "Search transcripts and messages" });
   const controls = el("form", { class: "panel controls call-filters", role: "search", autocomplete: "off" },
     el("label", { class: "phrase" }, "Words", words),
@@ -19,8 +21,13 @@ export function conversations(view, el, get, current) {
       ["from", "From (UTC)", "datetime-local"], ["to", "Until (UTC)", "datetime-local"],
       ["low", "Low (MHz)", "number"], ["high", "High (MHz)", "number"],
       ["type", "Type", "text", "DMR, AM…"], ["group", "Talk group"], ["radio", "Radio ID"],
-    ].map(([name, caption, type = "text", placeholder]) => el("label", {}, caption,
-      el("input", { name, type, placeholder, step: type === "number" ? "any" : null, min: type === "number" ? "0" : null }))),
+    ].map(([name, caption, type = "text", placeholder]) => {
+      // A datetime-local input cannot hold the store's full microsecond precision.
+      const exactUtc = signal && type === "datetime-local";
+      return el("label", { class: exactUtc ? "exact-utc" : null }, caption,
+        el("input", { name, type: exactUtc ? "text" : type, placeholder: exactUtc ? "YYYY-MM-DDTHH:mm:ssZ" : placeholder,
+          step: type === "number" ? "any" : null, min: type === "number" ? "0" : null }));
+    }),
     el("button", { type: "submit", class: "primary" }, "Search"),
     el("button", { type: "reset" }, "Clear"));
   const toggle = el("button", { type: "button", class: "toggle-filters", "aria-expanded": "false", onclick() {
@@ -36,7 +43,6 @@ export function conversations(view, el, get, current) {
   const announcement = el("span", { role: "status" });
   const refresh = el("button", { type: "button", hidden: true, onclick: () => load(0, appliedFilters) }, "Refresh results");
   const update = el("div", {}, announcement, refresh);
-  const saved = history.state?.calls;
   if (saved) {
     for (const [name, value] of Object.entries(saved.fields)) controls.elements.namedItem(name).value = value;
     include.checked = saved.all;
@@ -46,8 +52,11 @@ export function conversations(view, el, get, current) {
   const list = el("div", { class: "call-list" });
   const detail = el("section", { class: "panel call-detail", "aria-label": "Selected conversation" });
   const heading = el("div", { class: "call-heading" }, el("h1", {}, "Conversations"), count);
+  const intro = [heading];
+  if (signal) intro.push(el("p", { class: "quiet" }, el("a", { href: `#/signal/${signal}` }, "Back to signal"),
+    " · Time and frequency matches are candidates only. They do not identify a transmitter or show that a call came from the same recording."));
   const layout = el("div", { class: "call-layout" }, list, detail);
-  view.replaceChildren(heading);
+  view.replaceChildren(...intro);
 
   function select(item, button, clicked, all, shared) {
     detail.querySelector("audio")?.pause();
@@ -143,6 +152,7 @@ export function conversations(view, el, get, current) {
   }
 
   async function load(offset = 0, filters = { fields: Object.fromEntries(new FormData(controls)), all: include.checked }) {
+    if (!current()) return;
     const token = ++request;
     clearTimeout(pollTimer);
     const { fields, all } = filters;
@@ -153,14 +163,14 @@ export function conversations(view, el, get, current) {
       const { items, more, feed, shared } = await get("conversations", { ...query, offset });
       if (!current() || token !== request) return;
       appliedFilters = filters;
-      history.replaceState({ ...history.state, calls: { fields, all, offset } }, "");
+      history.replaceState({ ...history.state, calls: { fields, all, offset, signal } }, "");
       if (feed) {
         showFeed(feed);
         showUpdate(false);
         words.placeholder = feed.transcripts ? "Search transcripts and messages" : "Search messages";
         watchFeed(token, feed);
       }
-      view.replaceChildren(heading, ...(feed ? [info, update] : []), controls, layout);
+      view.replaceChildren(...intro, ...(feed ? [info, update] : []), controls, layout);
       count.textContent = items.length ? `${offset + 1}–${offset + items.length} · Newest first` : "No matches";
       detail.hidden = !items.length;
       detail.querySelector("audio")?.pause();
@@ -187,8 +197,8 @@ export function conversations(view, el, get, current) {
       });
       list.append(el("div", { class: "panel" }, rows),
         el("div", { class: "call-heading" },
-          offset > 0 && el("button", { onclick: () => load(Math.max(0, offset - 12)) }, "Newer"),
-          more && el("button", { onclick: () => load(offset + items.length) }, "Older")));
+          offset > 0 && el("button", { onclick: () => load(Math.max(0, offset - 12), filters) }, "Newer"),
+          more && el("button", { onclick: () => load(offset + items.length, filters) }, "Older")));
       select(items[0], rows[0], false, all, shared);
     } catch (error) {
       if (!current() || token !== request) return;
@@ -198,16 +208,16 @@ export function conversations(view, el, get, current) {
       detail.replaceChildren();
       count.textContent = "";
       if (error.status === 404) {
-        view.replaceChildren(heading, el("section", { class: "panel" },
+        view.replaceChildren(...intro, el("section", { class: "panel" },
           el("h2", {}, "Conversations are not set up"),
           el("p", {}, "Connect a private call store to search and play recorded calls."),
           el("details", {}, el("summary", {}, "Set up the call store"),
             el("p", {}, "Set conversation_database or conversation_dsn_file under [web] in config.toml and restart the server.")),
           el("a", { href: "#/" }, "Back to Spectrum")));
       } else if (error.status === 400) {
-        view.replaceChildren(heading, controls, el("p", { role: "alert" }, error.message));
+        view.replaceChildren(...intro, controls, el("p", { role: "alert" }, error.message));
       } else {
-        view.replaceChildren(heading, el("section", { class: "panel", role: "alert" },
+        view.replaceChildren(...intro, el("section", { class: "panel", role: "alert" },
           el("p", {}, "The call store is unavailable."),
           el("button", { onclick: () => load(offset) }, "Retry")));
       }
