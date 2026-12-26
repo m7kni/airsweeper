@@ -42,7 +42,7 @@ longitude = 0.0
 
 [[radio]]                  # optional: see "Radios"
 label = "roof"             # letters, digits and hyphens
-driver = "airspy"          # or "rtlsdr", "synthetic"
+driver = "airspy"          # or "rtlsdr", "soapy" (bladeRF), "synthetic"
 serial = ""
 rate_hz = 0                # 0 is the best rate of the radio
 gain = "auto"              # or a number

@@ -10,7 +10,7 @@ from dataclasses import asdict
 from airsweeper.config import Config, Radio
 from airsweeper.sources.base import RadioInfo, Source, SourceError
 
-DRIVERS = ("airspy", "rtlsdr", "synthetic")
+DRIVERS = ("airspy", "rtlsdr", "soapy", "synthetic")
 # "run" tells its recorders what it found, because a radio that one of them holds cannot be asked again
 FOUND = "AIRSWEEPER_FOUND"
 
@@ -24,6 +24,10 @@ def open_source(radio: Radio) -> Source:
         from airsweeper.sources.rtlsdr import RtlSdr
 
         return RtlSdr(radio.serial)
+    if radio.driver == "soapy":
+        from airsweeper.sources.soapy import Soapy
+
+        return Soapy(radio.serial)
     if radio.driver == "synthetic":
         from airsweeper.sources.synthetic import Synthetic
 
@@ -31,20 +35,27 @@ def open_source(radio: Radio) -> Source:
     raise SourceError(f"unknown driver {radio.driver!r}; there is: {', '.join(DRIVERS)}")
 
 
-def discover() -> list[Radio]:
+def discover(problems: list[str] | None = None) -> list[Radio]:
     """Every radio that is plugged in, with labels that say nothing about its serial number."""
-    from airsweeper.sources import airspy, rtlsdr
+    from airsweeper.sources import airspy, rtlsdr, soapy
 
+    devices = [("airspy", airspy.serials()), ("rtlsdr", rtlsdr.serials())]
+    try:
+        devices.append(("soapy", soapy.serials()))
+    except SourceError as error:
+        # An optional module must not stop the native drivers. Doctor reports why it is absent.
+        if problems is not None:
+            problems.append(str(error))
     found = []
-    for driver, serials in (("airspy", airspy.serials()), ("rtlsdr", rtlsdr.serials())):
+    for driver, serials in devices:
         for index, serial in enumerate(serials, 1):
             label = driver if len(serials) == 1 else f"{driver}-{index}"
             found.append(Radio(label, driver, serial))
     return found
 
 
-def radios(config: Config) -> list[Radio]:
-    return list(config.radios) or discover()
+def radios(config: Config, problems: list[str] | None = None) -> list[Radio]:
+    return list(config.radios) or discover(problems)
 
 
 def share(everyone: Sequence[tuple[Radio, RadioInfo]]) -> None:

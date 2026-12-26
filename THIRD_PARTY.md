@@ -11,7 +11,8 @@ airsweeper runs these as separate programs, or loads them as separate libraries.
 | `rtl-433` | household sensors, remote controls, tyre sensors and meters | GPL-2.0-or-later |
 | `rtl-sdr`, `librtlsdr0` | RTL-SDR sticks | GPL-2.0-or-later |
 | `libairspy0` | Airspy R2 and Mini | BSD-3-Clause and GPL-2.0-or-later parts |
-| `libsoapysdr0.8` | needed by `rtl-433` | BSL-1.0 |
+| `libsoapysdr0.8` | bladeRF reception and `rtl-433` | BSL-1.0 |
+| `soapysdr0.8-module-bladerf`, `libbladerf2` | bladeRF module and host library | LGPL-2.1-or-later |
 | `libusb-1.0-0` | USB | LGPL-2.1-or-later |
 | `tini` | starts and stops the program properly | MIT |
 

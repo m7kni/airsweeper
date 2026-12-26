@@ -863,12 +863,14 @@ It reports known gaps even when the loss is too small to cause a retry.
 | --- | --- | --- | --- |
 | Airspy R2/Mini | libairspy (BSD) through ctypes | `airspy_rx` exits 0 after a short write and never reports dropped samples | a real R2 |
 | RTL-SDR | `rtl_sdr` as a subprocess; it reports no drops, so only the clock tells | librtlsdr is GPL, so it stays outside our process | none on hardware: marked experimental |
+| bladeRF | SoapySDR 0.8 C API through ctypes | receive only, with the Debian bladeRF module | generated IQ through a stand-in, untested on a real radio |
 | File | any SigMF recording | import, and re-running old data | tests in CI |
 | Synthetic | the generators in this repository | demo, tests, benchmark | tests in CI |
 
-SoapySDR would open many more radios. Its Python binding is built only for the system Python, so it needs a second
-Python and a helper process, and we have no such radio to test. It is left for after version 1, as one more source
-class.
+Debian's SoapySDR Python binding needs the system interpreter. The C API lets the recorder use the library already
+in the image without a second Python. Discovery selects only bladeRF, so the native drivers keep their radios.
+The module normalises its 12-bit samples to floating point. It reports an overflow on the next read without a
+count, so the recorder checks one extra sample and rejects the attempt on overflow.
 
 Gain is picked per radio and slice with short test captures at several settings: the lowest gain that is within 1 dB of
 the best signal-to-noise ratio without clipping. A fixed gain can be set in the configuration.
@@ -1091,7 +1093,7 @@ range and time that the file really holds.
 
 ### Storing samples
 
-New recordings are written as the radio gives them (Airspy 16-bit, RTL-SDR unsigned 8-bit). The archive step compresses
+New recordings are written as the radio gives them (Airspy 16-bit, RTL-SDR unsigned 8-bit, bladeRF 32-bit float). The archive step compresses
 them with zstd at level 1, in independent one-second frames with an index, so any second can be read without the rest.
 
 A 16-bit recording is also scaled to 8 bits when that loses almost nothing. The scale is chosen so that the quiet floor
@@ -1236,8 +1238,8 @@ were tried on them, with no details.
 ### Container
 
 One image, for amd64 and arm64, based on the Debian slim Python 3.15 image. It adds Debian's packages of rtl-sdr,
-libairspy, multimon-ng and rtl_433. Most are GPL, run as separate programs, and keep their own licences: the image
-carries the licence texts and a third-party list, and each release publishes the matching source packages. The image is
+libairspy, the SoapySDR bladeRF module and rtl_433. The GPL programs run separately. The image carries the licence
+texts and a third-party list, and each release publishes the matching source packages. The image is
 not described as MIT as a whole. It runs as a non-root user; the documentation shows how to pass a USB device.
 Dependencies that Debian does not package are left out of version 1.
 
@@ -1328,7 +1330,7 @@ wiki and Artemis have no open licence, so the page links to them and copies noth
 
 ## Future Improvements
 
-*   SoapySDR as a source, and detectors loaded from other packages.
+*   Additional SoapySDR modules and detectors loaded from other packages.
 *   Retuning by a known offset to tell receiver artefacts from real signals.
 *   Extra visits to slices where an earlier pass heard most.
 *   More country packs. Detectors for bands above 1766 MHz.
@@ -1492,7 +1494,7 @@ latitude = 0.0
 longitude = 0.0
 [[radio]]                # none listed: use every radio found
 label = "main"
-driver = "airspy"        # airspy or rtlsdr
+driver = "airspy"        # airspy, rtlsdr or soapy (bladeRF)
 serial = ""
 rate_hz = 0              # 0 means the driver's best
 gain = "auto"            # or a number

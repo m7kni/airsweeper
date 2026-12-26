@@ -10,9 +10,9 @@ RUN UV_PROJECT_ENVIRONMENT=/opt/airsweeper UV_PYTHON=/usr/local/bin/python UV_PY
 FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 LABEL org.opencontainers.image.source=https://github.com/rknightion/airsweeper \
       org.opencontainers.image.description="Sweeps radio spectrum and works out what every signal is"
-# rtl-sdr, libairspy and rtl_433 come from Debian and keep their own licences: see THIRD_PARTY.md
+# Debian radio packages keep their own licences: see THIRD_PARTY.md
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends libairspy0 rtl-433 rtl-sdr tini && \
+    apt-get install -y --no-install-recommends libairspy0 rtl-433 rtl-sdr soapysdr0.8-module-bladerf tini && \
     rm -rf /var/lib/apt/lists/* && \
     python -m pip uninstall -y --root-user-action=ignore pip && \
     install -d -o 10001 -g 10001 /data

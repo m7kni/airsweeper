@@ -137,7 +137,7 @@ image-sources tag="airsweeper:dev":
         apt-get update -qq >&2
         apt-get install -y -qq --no-install-recommends dpkg-dev >&2
         mkdir /tmp/sources && cd /tmp/sources
-        dpkg-query -W -f "\${source:Package}=\${source:Version}\n" rtl-433 rtl-sdr librtlsdr0 libairspy0 libsoapysdr0.8 libusb-1.0-0 tini |
+        dpkg-query -W -f "\${source:Package}=\${source:Version}\n" rtl-433 rtl-sdr librtlsdr0 libairspy0 libsoapysdr0.8 soapysdr0.8-module-bladerf libbladerf2 libusb-1.0-0 tini |
             sort -u | xargs apt-get source -qq --download-only >&2
         tar -c .' > dist/debian-sources.tar
     tar -tf dist/debian-sources.tar

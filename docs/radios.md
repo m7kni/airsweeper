@@ -11,11 +11,18 @@ reader: operator
 | Airspy R2 | `airspy` | 10 MS/s, 8 MHz used | against a stand-in for the driver library; not yet with a radio |
 | Airspy Mini | `airspy` | 6 MS/s, 4.8 MHz used | as above |
 | RTL-SDR | `rtlsdr` | 2.4 MS/s, 2 MHz used | against a stand-in for `rtl_sdr`; not yet with a radio |
+| bladeRF | `soapy` | 2 MS/s, 1.6 MHz used when available | experimental, generated samples through a stand-in, untested on a real radio |
 | None | `synthetic` | 2.4 MS/s | in CI, on every change |
 
 The rate is what each radio lists as its best. Set `rate_hz` to use another. It need not be a listed one: an Airspy Mini lists 6 and 3 MS/s, and has been seen to give 10 MS/s when asked. airsweeper measures the rate that arrives and stops with an error if it is more than 10% off. It needs recordings of about 10 seconds for that. In shorter ones it only finds larger errors.
 
-Both real drivers cover 24 MHz to 1,766 MHz. Other radios are not supported directly. You can still [import](operations.md#import-recordings) what other programs record as SigMF.
+Airspy and RTL-SDR cover 24 MHz to 1,766 MHz. For other unsupported radios, [import](operations.md#import-recordings) what other programs record as SigMF.
+
+## bladeRF
+
+The image includes the SoapySDR 0.8 bladeRF module only. It receives on channel zero. Run `airsweeper doctor` to see the tuning range and rate. If the radio is missing, check USB permissions for the container user and that the radio's programmable logic (FPGA) is ready. The image does not supply or flash firmware or FPGA images. Outside the container on Debian trixie, install `soapysdr0.8-module-bladerf`.
+
+The recorder saves floating-point samples, eight bytes per IQ pair. At 2 MS/s that needs 16 MB/s before compression. An overflow reports no exact count, so the recorder rejects that attempt rather than marking the recording as complete. The usual clock check still applies.
 
 ## Several radios
 
