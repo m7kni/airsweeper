@@ -290,6 +290,90 @@ def test_repeated_link_without_slot_does_not_hide_checked_group():
     assert len(listen_dmr.voice_calls([call], protected, tx)) == 1
 
 
+@pytest.fixture
+def protected_header():
+    from airsweeper.synth.dmr_data import signalling_call
+
+    iq = signalling_call(np.random.default_rng(5), private=True)
+    _, check, link = listen_dmr.read(iq, 48000)[0][0]
+    return check, link
+
+
+def test_repeated_protected_headers_stop_at_transmission_end(protected_header):
+    from airsweeper.listen.sync import Transmission
+
+    check, link = protected_header
+    rows = [(t, check, link) for t in (0.2, 0.08, 0.14, 0.26)]
+    [(event, fields)] = listen_dmr.voice_calls([], rows, Transmission(0, 10080, 0, "dmr"))
+    assert event.sample == 3840 and event.seconds == pytest.approx(0.13)
+    assert event.encrypted and event.wav is None and fields["parties"] == link["parties"]
+    [(later, _)] = listen_dmr.voice_calls([], rows, Transmission(10080, 48000, 10080, "dmr"))
+    assert later.sample == 12480 and later.seconds == 0.0275
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"slot": None},
+        {"colour": None},
+        {"source": 0},
+        {"destination": 0},
+        {"group": None},
+        {"type": "voice link terminator"},
+        {"kind": "voice", "slot_type": None},
+    ],
+)
+def test_repeated_protected_non_headers_or_incomplete_identity_stay_separate(
+    protected_header, change
+):
+    from airsweeper.listen.sync import Transmission
+
+    check, link = protected_header
+    rows = [(t, check, dict(link, **change)) for t in (0.1, 0.16)]
+    parts = listen_dmr.voice_calls([], rows, Transmission(0, 48000, 0, "dmr"))
+    assert [call.sample for call, _ in parts] == [4800, 7680]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"protected": False},
+        {"type": "voice link terminator"},
+        {"type": "privacy header"},
+        {"source": 2},
+        {"destination": 2},
+        {"slot": 2},
+        {"colour": 2},
+        {"group": False},
+    ],
+)
+def test_repeated_protected_headers_do_not_bridge_other_links(protected_header, change):
+    from airsweeper.listen.sync import Transmission
+
+    check, link = protected_header
+    rows = [(0.1, check, link), (0.22, check, link), (0.16, check, dict(link, **change))]
+    parts = listen_dmr.voice_calls([], rows, Transmission(0, 48000, 0, "dmr"))
+    assert sorted(call.sample for call, _ in parts) == (
+        [4800, 7680, 10560] if "protected" not in change else [4800, 10560]
+    )
+    assert all(call.seconds == 0.0275 for call, _ in parts)
+
+
+@pytest.mark.parametrize("encrypted", [False, None])
+def test_repeated_protected_headers_do_not_bridge_audio_or_one_second(
+    tmp_path, protected_header, encrypted
+):
+    from airsweeper.listen.decoder import Call
+    from airsweeper.listen.sync import Transmission
+
+    check, link = protected_header
+    rows = [(t, check, link) for t in (0.1, 0.5, 1.5)]
+    voice = Call(tmp_path / "audio.wav", 12000, 0.1, slot=1, encrypted=encrypted)
+    (audio, _), *parts = listen_dmr.voice_calls([voice], rows, Transmission(0, 96000, 0, "dmr"))
+    assert audio == voice
+    assert [call.sample for call, _ in parts] == [4800, 24000, 72000]
+
+
 def test_short_control_identifies_sites_only_after_all_checks():
     from airsweeper.synth.dmr_data import short_control
 

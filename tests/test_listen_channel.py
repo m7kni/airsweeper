@@ -207,6 +207,55 @@ with wave.open("calls/20010101_000000_TGT_0_SRC_0.wav","wb") as wav:
         ).fetchone()[0] == int(save_data)
 
 
+def test_repeated_protected_headers_count_once_but_keep_checked_packets(programs, capsys):
+    from airsweeper import cli
+    from airsweeper.synth.scene import write_scene
+
+    _tool(
+        programs,
+        "dsd-fme",
+        'from pathlib import Path\nPath("calls").mkdir()\nPath("events").touch()',
+    )
+    rng = np.random.default_rng(2)
+    idle = fourfsk.dmr_data(fourfsk.DATA_IDLE, fourfsk.IDLE, fourfsk.BS_DATA)
+    header = fourfsk.dmr_header(fourfsk.LC_HEADER, fourfsk.BS_DATA, 64)
+    slots = [idle, header, header, header, *fourfsk.dmr_superframe(rng, fourfsk.BS_VOICE), idle]
+    iq = fourfsk.dmr_iq(fourfsk.dmr_downlink(rng, slots, [idle] * len(slots)))
+    write_scene(programs / "recordings", "dmr", iq, HZ, RATE)
+    out = programs / "saved"
+    db = out / "listen.db"
+    args = [
+        "listen",
+        "440",
+        "--mode",
+        "dmr",
+        "--data",
+        str(programs),
+        "--out",
+        str(out),
+        "--database",
+        str(db),
+        "--save-data",
+    ]
+    assert cli.main(args) == 0
+    report = capsys.readouterr().out
+    with listen_store.run(db, {}) as (conn, _):
+        packets = conn.execute(
+            "select utc,json_extract(fields,'$.decoded.protected') from messages where passed=1 order by utc"
+        ).fetchall()
+        assert [flag for _, flag in packets] == [1, 1, 1, 0]
+        calls = conn.execute("select utc,seconds,encrypted,mp3,fields from calls").fetchall()
+        assert len(calls) == 1, report
+        utc, seconds, encrypted, mp3, fields = calls[0]
+        assert utc == packets[0][0] and seconds == pytest.approx(0.1475)
+        assert encrypted and mp3 is None and not list(out.glob("*.mp3"))
+        row = json.loads(fields)
+        assert row["time_basis"] == "link" and row["slot"] == 1 and row["group"] is True
+        assert row["colour"] == fourfsk.COLOUR and len(row["parties"]) == 2
+        assert row["source"] == str(fourfsk.SOURCE) and row["destination"] == str(fourfsk.TALKGROUP)
+    assert "0 calls saved, 1 encrypted calls skipped" in report
+
+
 def test_dmr_link_does_not_name_the_next_call_on_the_same_slot(tmp_path, cut, monkeypatch):
     from airsweeper import listen
     from airsweeper.listen.decoder import Call

@@ -25,6 +25,7 @@ class Part:
     end: int
     row: dict
     audio: list[tuple[Path, int, int]] = field(default_factory=list)
+    link_bounds: tuple[int, int] | None = None
 
 
 class Calls:
@@ -48,6 +49,10 @@ class Calls:
     def _close(self, key: tuple) -> None:
         part = self.open.pop(key)
         row = part.row
+        # Test each burst on the PCM clock, after all cores have contributed.
+        # A clipped or extended member disqualifies the entire header run.
+        if part.link_bounds is not None and part.link_bounds != (part.first, part.end):
+            row.pop("_link_run", None)
         if row.get("encrypted"):
             return
         with tempfile.TemporaryDirectory(dir=self.root) as tmp:
@@ -111,7 +116,8 @@ class Calls:
                     result.append(("calls", {**item, "file": ""}))
                 continue
             start = max(left, onset)
-            end = min(right, onset + round(item["seconds"] * RATE))
+            burst_end = onset + round(item["seconds"] * RATE)
+            end = min(right, burst_end)
             if end <= start:
                 continue
             self.present = True
@@ -138,7 +144,8 @@ class Calls:
                     row = {**item, "sample_offset": at, "utc": utc.isoformat(), "file": ""}
                     if link is not None:
                         row["previous_part_sample"] = link
-                    self.open[key] = Part(start, start, row)
+                    bounds = (onset, burst_end) if "_link_run" in item else None
+                    self.open[key] = Part(start, start, row, link_bounds=bounds)
                     result.append(("calls", row))
                 part = self.open[key]
                 until = min(end, part.first + MAX_SAMPLES)
