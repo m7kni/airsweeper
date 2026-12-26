@@ -215,7 +215,13 @@ def _parser() -> argparse.ArgumentParser:
         "--apply", action="store_true", help="save private results, otherwise estimate only"
     )
     add("web", "only serve the page")
-    add("viewer", "serve the viewer of a search database, which needs no data folder or radio")
+    command = add(
+        "viewer", "serve the viewer of a search database, which needs no data folder or radio"
+    )
+    command.add_argument(
+        "action", nargs="?", choices=("migrate", "backup", "restore"), help="look after its tables"
+    )
+    command.add_argument("path", nargs="?", type=Path, help="backup folder, or file to restore")
     command = add("demo", "try it with invented signals and no radio")
     command.add_argument("--seconds", type=float, default=6.0, help="length of each recording")
     command.add_argument("--no-web", action="store_true", help="stop after the analysis")
@@ -538,10 +544,19 @@ class App:
 
     def viewer(self) -> int:
         try:
-            from airsweeper.viewer import serve
+            from airsweeper.viewer import migrate, serve, settings
         except ModuleNotFoundError as error:
             raise Failure(f"the viewer needs the search extra: {error.name} is missing") from error
 
+        if self.args.action:
+            found = settings.resolve(self.config.viewer, self.config_path.parent)
+            try:
+                print(migrate.command(found, self.args.action, self.args.path))
+            except ConfigError:
+                raise
+            except (OSError, ValueError) as error:
+                raise Failure(str(error)) from error
+            return OK
         serve(self.config.viewer, self.config_path.parent)
         return OK
 

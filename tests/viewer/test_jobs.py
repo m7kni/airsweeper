@@ -1,0 +1,316 @@
+"""Bulk edits, restarts and two workers, with real worker processes. All rows are invented."""
+
+from __future__ import annotations
+
+import multiprocessing
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterator
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from starlette.testclient import TestClient
+
+from airsweeper.viewer import jobs, worker
+from airsweeper.viewer.edits import bulk, store
+from tests.viewer.test_edits import World, change, nine, world
+
+pytest_plugins = ["tests.test_listen_search"]
+__all__ = ["world"]
+
+MANY = 3 * store.BATCH + 7
+
+
+@pytest.fixture
+def start(world: World) -> Iterator[Callable]:
+    running = []
+
+    def run() -> Any:
+        context = multiprocessing.get_context("spawn")
+        process = context.Process(target=worker.main, args=(world.settings,))
+        process.start()
+        running.append(process)
+        return process
+
+    yield run
+    for process in running:
+        process.kill()
+        process.join(20)
+
+
+def many(world: World) -> None:
+    """Copy one loaded item many times, each with its own key."""
+    nine(world)
+    world.pg.execute(
+        """INSERT INTO radio.event(t,sample_start,freq_hz,uid,event_key,recording_id,protocol_id,
+            decoder_id,kind,checked)
+        SELECT t+n*interval '10 seconds',n,200000,left(k,32)::uuid,k,recording_id,protocol_id,
+            decoder_id,kind,checked
+        FROM (SELECT * FROM radio.event ORDER BY id LIMIT 1) e
+        CROSS JOIN LATERAL (SELECT n,md5('a'||n)||md5('b'||n) AS k FROM generate_series(1,%s) n) x""",
+        (MANY,),
+    )
+
+
+def begin(world: World, client: TestClient, where: Any = "e.freq_hz=200000") -> dict[str, Any]:
+    selection, count = world.run(lambda conn: bulk.freeze(conn, where))
+    body = {"kind": "tag", "tag": "wrong", "value": True, "selection": str(selection)}
+    reply = client.post("/api/v1/changes", json=body)
+    assert reply.status_code == 202, reply.text
+    return reply.json() | {"count": count}
+
+
+def until(client: TestClient, job: str, true: Callable[[dict], bool]) -> dict[str, Any]:
+    end = time.monotonic() + 40
+    while True:
+        found = client.get(f"/api/v1/jobs/{job}").json()
+        if true(found):
+            return found
+        assert time.monotonic() < end, f"gave up waiting: {found}"
+        time.sleep(0.02)
+
+
+def finished(job: dict) -> bool:
+    return job["state"] in ("done", "failed", "cancelled")
+
+
+def count(world: World, table: str) -> int:
+    return world.pg.execute(f"SELECT count(*) FROM viewer.{table}").fetchone()[0]
+
+
+def hold(world: World):
+    """Stop every edit until the end of the block, by taking the lock that each needs."""
+    transaction = world.pg.transaction()
+    transaction.__enter__()
+    world.pg.execute("SELECT pg_advisory_xact_lock(%s)", (store._LOCK,))
+    return transaction
+
+
+def test_a_bulk_edit_keeps_to_its_list(world: World, start: Callable) -> None:
+    nine(world)
+    client = world.browser()
+    made = begin(world, client, "e.freq_hz=100000")
+    assert made["count"] == 9
+    world.load("late", ("invented late", 40))
+    start()
+    job = until(client, made["job"], finished)
+    assert (job["state"], job["progress"], job["total"]) == ("done", 9, 9)
+    assert world.tagged("wrong") == [f"invented {n}" for n in range(9)]
+    shown = client.get(f"/api/v1/changes/{made['id']}").json()
+    assert (shown["summary"], shown["job"]) == ("9 of 9 changed", made["job"])
+
+
+def test_stop_in_the_middle_and_restart(world: World, start: Callable) -> None:
+    many(world)
+    client = world.browser()
+    made = begin(world, client)
+    first = start()
+    until(client, made["job"], lambda job: job["progress"] > 0)
+    held = hold(world)
+    first.kill()
+    first.join(20)
+    held.__exit__(None, None, None)
+    half = client.get(f"/api/v1/jobs/{made['job']}").json()
+    assert (half["state"], half["total"]) == ("running", MANY)
+    assert 0 < half["progress"] < MANY
+    assert count(world, "change") == count(world, "edit") == half["progress"]
+    assert client.post(f"/api/v1/changes/{made['id']}/undo", json={}).status_code == 409
+
+    world.pg.execute("UPDATE viewer.job SET lease=now()")  # as if its lease had run out
+    start()
+    job = until(client, made["job"], finished)
+    print(f"stopped at {half['progress']} of {MANY}, then {job['progress']} {job['state']}")
+    assert (job["state"], job["progress"]) == ("done", MANY)
+    assert count(world, "change") == count(world, "edit") == MANY
+    shown = client.get(f"/api/v1/changes/{made['id']}").json()
+    assert shown["summary"] == f"{MANY} of {MANY} changed"
+
+    # An undo of this size is a job too.
+    undo = client.post(f"/api/v1/changes/{made['id']}/undo", json={})
+    assert undo.status_code == 202
+    assert until(client, undo.json()["job"], finished)["progress"] == MANY
+    assert count(world, "edit") == 0
+    shown = client.get(f"/api/v1/changes/{made['id']}").json()
+    assert shown["summary"] == f"{MANY} of {MANY} undone"
+    assert shown["attempts"][0]["changed"] == MANY
+
+
+def test_a_polite_stop_gives_the_job_back(world: World, start: Callable) -> None:
+    many(world)
+    client = world.browser()
+    made = begin(world, client)
+    first = start()
+    until(client, made["job"], lambda job: job["progress"] > 0)
+    held = hold(world)
+    first.terminate()
+    time.sleep(0.5)
+    held.__exit__(None, None, None)
+    first.join(20)
+    assert first.exitcode == 0
+    assert client.get(f"/api/v1/jobs/{made['job']}").json()["state"] == "waiting"
+    start()
+    assert until(client, made["job"], finished)["progress"] == MANY
+    assert count(world, "change") == MANY
+
+
+def test_two_workers(world: World, start: Callable) -> None:
+    many(world)
+    client = world.browser()
+    start()
+    start()
+    made = [begin(world, client), begin(world, client, "e.freq_hz=100000")]
+    for one in made:
+        job = until(client, one["job"], finished)
+        assert (job["state"], job["progress"]) == ("done", one["count"])
+    assert count(world, "change") == MANY + 9
+
+
+def test_a_job_has_one_owner(world: World) -> None:
+    nine(world)
+    client = world.browser()
+    made = begin(world, client, "e.freq_hz=100000")
+    one, two = uuid4(), uuid4()
+    number = world.run(lambda conn: jobs.claim(conn, one, "quick"))
+    assert str(number) == made["job"]
+    assert world.run(lambda conn: jobs.claim(conn, two, "quick")) is None
+    assert world.run(lambda conn: jobs.claim(conn, two, "slow")) is None
+    world.pg.execute("UPDATE viewer.job SET lease=now()")
+    assert world.run(lambda conn: jobs.claim(conn, two, "quick")) == number
+    # The first worker wakes up late. It must not add anything.
+    assert world.run(lambda conn: jobs.step(conn, number, one)) is False
+    assert count(world, "change") == 0
+    assert world.run(lambda conn: jobs.step(conn, number, two)) is False
+    assert count(world, "change") == 9
+    assert client.get(f"/api/v1/jobs/{number}").json()["state"] == "done"
+
+
+def test_a_job_that_always_kills_its_worker_ends(world: World) -> None:
+    nine(world)
+    client = world.browser()
+    made = begin(world, client, "e.freq_hz=100000")
+    for _ in range(jobs.TRIES + 1):
+        world.run(lambda conn: jobs.claim(conn, uuid4(), "quick"))
+        world.pg.execute("UPDATE viewer.job SET lease=now()")
+    job = client.get(f"/api/v1/jobs/{made['job']}").json()
+    assert job["state"] == "failed" and job["error"]
+    assert world.run(lambda conn: jobs.claim(conn, uuid4(), "quick")) is None
+
+
+def test_a_broken_job_does_not_stop_the_next(world: World, start: Callable) -> None:
+    nine(world)
+    client = world.browser()
+    broken = world.run(lambda conn: jobs.add(conn, "edit", {"set": "not a number"}))
+    made = begin(world, client, "e.freq_hz=100000")
+    start()
+    assert until(client, str(broken), finished)["state"] == "failed"
+    assert until(client, made["job"], finished)["state"] == "done"
+
+
+def test_cancel(world: World, start: Callable) -> None:
+    many(world)
+    client = world.browser()
+    waiting = begin(world, client)
+    reply = client.post(f"/api/v1/jobs/{waiting['job']}/cancel", json={})
+    assert reply.json()["state"] == "cancelled"
+    made = begin(world, client)
+    start()
+    until(client, made["job"], lambda job: job["progress"] > 0)
+    client.post(f"/api/v1/jobs/{made['job']}/cancel", json={})
+    job = until(client, made["job"], finished)
+    assert job["state"] == "cancelled" and 0 < job["progress"] < MANY
+    done = job["progress"]
+    assert count(world, "edit") == done
+    # What it did is in the history and can be undone.
+    shown = client.get(f"/api/v1/changes/{made['id']}").json()
+    assert shown["summary"] == f"{done} of {MANY} changed"
+    undo = client.post(f"/api/v1/changes/{made['id']}/undo", json={}).json()
+    if undo.get("job"):
+        until(client, undo["job"], finished)
+    assert count(world, "edit") == 0
+    assert [one["id"] for one in client.get("/api/v1/jobs").json()["jobs"]][-1] == waiting["job"]
+
+
+def test_items_that_went_away_can_be_tried_again(world: World, start: Callable) -> None:
+    keys = nine(world)
+    client = world.browser()
+    made = begin(world, client, "e.freq_hz=100000")
+    world.load("nine", *((f"invented {n}", n) for n in range(7)), version="2")
+    start()
+    until(client, made["job"], finished)
+    shown = client.get(f"/api/v1/changes/{made['id']}").json()
+    assert (shown["summary"], shown["counts"]["failed"]) == ("7 of 9 changed", 2)
+    assert {row["key"] for row in shown["failures"]} == set(keys[7:])
+    change(client, "tag", None, keys[0], tag="wrong")
+
+    world.load("nine", *((f"invented {n}", n) for n in range(9)), version="3")
+    again = client.post(f"/api/v1/changes/{made['id']}/retry", json={}).json()
+    job = until(client, again["job"], finished)
+    assert (job["progress"], job["total"]) == (2, 2)
+    shown = client.get(f"/api/v1/changes/{made['id']}").json()
+    assert (shown["summary"], shown["counts"]["failed"]) == ("9 of 9 changed", 0)
+    assert world.tagged("wrong") == [f"invented {n}" for n in range(1, 9)]
+    assert client.post(f"/api/v1/changes/{made['id']}/retry", json={}).status_code == 409
+
+
+def test_the_command_keeps_a_worker(world: World) -> None:
+    nine(world)
+    client = world.browser()
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    with world.config.open("a") as config:
+        config.write(f"port = {port}\n")
+
+    def children(server: subprocess.Popen) -> list[int]:
+        found = subprocess.run(
+            ["pgrep", "-P", str(server.pid), "-f", "spawn_main"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return [int(line) for line in found.stdout.split()]
+
+    command = [sys.executable, "-m", "airsweeper.cli", "viewer", "--config", str(world.config)]
+    with subprocess.Popen(command) as server:
+        try:
+            made = begin(world, client, "e.freq_hz=100000")
+            assert until(client, made["job"], finished)["state"] == "done"
+            [old] = children(server)
+            os.kill(old, signal.SIGKILL)
+            again = begin(world, client, "e.freq_hz=100000")
+            assert until(client, again["job"], finished)["state"] == "done"
+            [new] = children(server)
+            assert new != old
+            # Even a server that cannot say goodbye must not leave its worker behind.
+            server.kill()
+            end = time.monotonic() + 20
+            while _alive(new):
+                assert time.monotonic() < end, "the worker outlived its server"
+                time.sleep(0.1)
+        finally:
+            server.kill()
+
+
+def _alive(number: int) -> bool:
+    found = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(number)], capture_output=True, text=True, check=False
+    )
+    return bool(found.stdout.strip()) and not found.stdout.startswith("Z")
+
+
+def test_the_worker_follows_a_load(world: World, start: Callable) -> None:
+    keys = nine(world)
+    client = world.browser()
+    change(client, "note", "moved", keys[1])
+    world.load("nine", *((f"invented {n}", n + 0.05) for n in range(9)), version="2")
+    start()
+    end = time.monotonic() + 30
+    while client.get("/api/v1/changes").json()["changes"][0]["source"] != "worker":
+        assert time.monotonic() < end, "the worker did not look"
+        time.sleep(0.1)
+    assert world.edits() == [("note", "", "moved", "invented 1")]

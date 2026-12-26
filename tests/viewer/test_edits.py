@@ -1,0 +1,375 @@
+"""Edits against a disposable database, mostly through HTTP. All rows are invented."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import pytest
+from starlette.testclient import TestClient
+
+from airsweeper import cli, listen_search, listen_store
+from airsweeper.config import load
+from airsweeper.harvest import leases, replica
+from airsweeper.viewer import create_app
+from airsweeper.viewer.db import Database
+from airsweeper.viewer.edits import items
+from airsweeper.viewer.settings import Settings, resolve
+
+pytest_plugins = ["tests.test_listen_search"]
+
+NAME = "sensor::EX-101"
+
+
+def digest(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+@dataclass
+class World:
+    """A search copy with invented messages, the two roles of the viewer, and its settings."""
+
+    pg: Any
+    folder: Path
+    config: Path
+    settings: Settings
+    clients: list[TestClient] = field(default_factory=list)
+
+    def build(self) -> None:
+        self.pg.execute(leases.SCHEMA, prepare=False)
+        replica.initialise(self.pg)
+        self.pg.execute(
+            """GRANT USAGE ON SCHEMA radio TO example_read,example_edit;
+            GRANT SELECT ON ALL TABLES IN SCHEMA radio TO example_read,example_edit"""
+        )
+
+    def load(self, name: str, *rows: tuple[str, float], version: str = "1") -> dict[str, str]:
+        """Load or replace one recording. A row is a text and its second. Return key by text."""
+        path = self.folder / f"{name}-{version}.db"
+        with listen_store.run(path, {}) as (db, run):
+            found = [
+                (
+                    "messages",
+                    {
+                        "mode": "example",
+                        "utc": f"2025-01-01T10:00:{second:09.6f}Z",
+                        "frequency_hz": 100000,
+                        "sample_offset": round(second * 1000),
+                        "passed": True,
+                        "check": "test",
+                        "decoded": {"text": text},
+                    },
+                )
+                for text, second in rows
+            ]
+            listen_store.insert(db, run, self.folder, found, {"path": name, "uid": digest(name)})
+        listen_search.sync(
+            self.pg,
+            path,
+            owner=digest("owner " + name),
+            part="events",
+            digest=digest(name + version),
+        )
+        return {text: key for text, key, _ in self.texts() if text in dict(rows)}
+
+    def texts(self) -> list[tuple[str, str, str]]:
+        return self.pg.execute(
+            """SELECT d.text,e.event_key,r.uid::text FROM radio.event e
+            JOIN radio.document d ON d.event_id=e.id JOIN radio.recording r ON r.id=e.recording_id
+            ORDER BY d.text"""
+        ).fetchall()
+
+    def browser(self) -> TestClient:
+        headers = {"origin": "http://localhost", "content-type": "application/json"}
+        client = TestClient(create_app(self.settings), "http://localhost", headers=headers)
+        client.__enter__()
+        self.clients.append(client)
+        return client
+
+    def run(self, work: Callable) -> Any:
+        """Call something that the viewer's later pages will call, on its edit connection."""
+
+        async def go() -> Any:
+            db = Database(self.settings.read_dsn, self.settings.edit_dsn)
+            await db.open()
+            try:
+                async with db.edit() as conn:
+                    return await work(conn)
+            finally:
+                await db.close()
+
+        return asyncio.run(go())
+
+    def edits(self) -> list[tuple]:
+        """Every current edit with the text of the item that its key leads to."""
+        return self.pg.execute(
+            """SELECT e.kind,coalesce(t.name,e.subject),e.value,d.text FROM viewer.edit e
+            LEFT JOIN viewer.item i ON i.id=e.item LEFT JOIN viewer.tag t ON t.id::text=e.subject
+            LEFT JOIN radio.recording r ON r.uid=i.recording
+            LEFT JOIN radio.event v ON v.event_key=i.key AND v.recording_id=r.id
+            LEFT JOIN radio.document d ON d.event_id=v.id ORDER BY 1,2,4"""
+        ).fetchall()
+
+    def tagged(self, name: str) -> list[str]:
+        return [row[3] for row in self.edits() if row[:2] == ("tag", name)]
+
+
+@pytest.fixture
+def world(postgres, tmp_path: Path) -> Iterator[World]:
+    pg, dsn = postgres
+    pg.execute("CREATE ROLE example_read LOGIN; CREATE ROLE example_edit LOGIN")
+    pg.execute("GRANT CREATE ON DATABASE postgres TO example_edit")
+    for name in ("read", "edit"):
+        path = tmp_path / f"{name}.dsn"
+        path.write_text(dsn.read_text().replace("user=postgres", f"user=example_{name}"))
+        path.chmod(0o600)
+    config = tmp_path / "viewer.toml"
+    config.write_text("[viewer]\nread_dsn_file='read.dsn'\nedit_dsn_file='edit.dsn'\n")
+    made = World(pg, tmp_path, config, resolve(load(config).viewer, tmp_path))
+    made.build()
+    assert cli.main(["viewer", "migrate", "--config", str(config)]) == cli.OK
+    yield made
+    for client in made.clients:
+        client.__exit__(None, None, None)
+
+
+def change(client: TestClient, kind: str, value: Any, *keys: str, status: int = 200, **more) -> Any:
+    body = {"kind": kind, "value": value, "items": [{"key": key} for key in keys], **more}
+    reply = client.post("/api/v1/changes", json=body)
+    assert reply.status_code == status, reply.text
+    return reply.json()
+
+
+def nine(world: World) -> list[str]:
+    keys = world.load("nine", *((f"invented {n}", n) for n in range(9)))
+    return [keys[f"invented {n}"] for n in range(9)]
+
+
+def test_migrate_twice(world: World, capsys: pytest.CaptureFixture[str]) -> None:
+    world.pg.execute("DROP SCHEMA viewer CASCADE")
+    assert cli.main(["viewer", "migrate", "--config", str(world.config)]) == cli.OK
+    assert capsys.readouterr().out == "added 0004_edits\n"
+    one = nine(world)[0]
+    change(world.browser(), "note", "hello", one)
+    assert cli.main(["viewer", "migrate", "--config", str(world.config)]) == cli.OK
+    assert capsys.readouterr().out == "the viewer's tables are up to date\n"
+    assert world.edits() == [("note", "", "hello", "invented 0")]
+    foreign = world.pg.execute(
+        """SELECT count(*),count(*) FILTER (WHERE confrelid::regclass::text NOT LIKE 'viewer.%')
+        FROM pg_constraint WHERE contype='f' AND connamespace='viewer'::regnamespace"""
+    ).fetchone()
+    assert foreign[0] > 0 and foreign[1] == 0
+
+
+def test_without_tables_or_edit_connection(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world.pg.execute("DROP SCHEMA viewer CASCADE")
+    reply = world.browser().get("/api/v1/changes")
+    assert (reply.status_code, reply.json()["error"]["code"]) == (503, "not_migrated")
+    world.config.write_text("[viewer]\nread_dsn_file='read.dsn'\n")
+    assert cli.main(["viewer", "migrate", "--config", str(world.config)]) == cli.USAGE
+    assert "edit_dsn_file" in capsys.readouterr().err
+
+
+def test_a_rebuild_keeps_every_edit(world: World) -> None:
+    keys = nine(world)
+    other = world.load("other", ("invented other", 30))["invented other"]
+    client = world.browser()
+    change(client, "tag", True, keys[2], other, tag="Wrong")
+    change(client, "note", "look here", other)
+    change(client, "favourite", True, keys[3])
+    change(client, "correction", "INVENTED 4", keys[4], subject="text")
+    change(client, "name", "Example meter", subject=NAME)
+    before = world.edits()
+    assert before == [
+        ("correction", "text", "INVENTED 4", "invented 4"),
+        ("favourite", "", True, "invented 3"),
+        ("name", NAME, "Example meter", None),
+        ("note", "", "look here", "invented other"),
+        ("tag", "Wrong", True, "invented 2"),
+        ("tag", "Wrong", True, "invented other"),
+    ]
+    history = client.get("/api/v1/changes").json()
+    old = world.pg.execute("SELECT min(id) FROM radio.event WHERE event_key=%s", (other,))
+    old_number = old.fetchone()
+
+    world.pg.execute("DROP SCHEMA radio CASCADE; CREATE SCHEMA radio")
+    world.build()
+    world.run(items.relink)  # an empty copy must not put anything in doubt
+    world.load("other", ("invented other", 30))
+    world.run(items.relink)
+    nine(world)
+    world.run(items.relink)
+
+    new = world.pg.execute("SELECT min(id) FROM radio.event WHERE event_key=%s", (other,))
+    assert new.fetchone() != old_number
+    assert world.edits() == before
+    assert world.run(items.look) == []
+    assert client.get("/api/v1/changes").json() == history
+    views = {
+        name: world.pg.execute(f"SELECT count(*) FROM viewer.{name}").fetchone()[0]
+        for name in ("item_tag", "note", "favourite", "name", "correction")
+    }
+    assert views == {"item_tag": 2, "note": 1, "favourite": 1, "name": 1, "correction": 1}
+
+
+def test_the_original_never_changes(world: World) -> None:
+    keys = nine(world)
+
+    def copy() -> list[tuple]:
+        return [
+            world.pg.execute(
+                f"SELECT count(*),md5(string_agg(x::text,'|' ORDER BY x::text)) FROM radio.{name} x"
+            ).fetchone()
+            for name in ("event", "document", "recording", "party", "event_party")
+        ]
+
+    before = copy()
+    client = world.browser()
+    made = change(client, "correction", {"text": ["corrected"]}, *keys, subject="fields")
+    change(client, "tag", True, *keys, tag="wrong")
+    assert client.post(f"/api/v1/changes/{made['id']}/undo", json={}).status_code == 200
+    assert client.post(f"/api/v1/changes/{made['id']}/redo", json={}).status_code == 200
+    change(client, "tag", None, *keys, tag="wrong")
+    world.run(items.relink)
+    assert copy() == before
+
+    denied = pytest.importorskip("psycopg").errors.InsufficientPrivilege
+    with pytest.raises(denied):
+        world.run(lambda conn: conn.execute("UPDATE radio.event SET freq_hz=1"))
+
+
+def test_two_browsers_edit_one_note(world: World) -> None:
+    key = nine(world)[0]
+    one, two = world.browser(), world.browser()
+    change(one, "note", "first", key)
+    change(one, "note", "from one", key, was="first")
+    refused = change(two, "note", "from two", key, was="first", status=409)["error"]
+    assert (refused["code"], refused["yours"], refused["current"]) == (
+        "changed_meanwhile",
+        "from two",
+        "from one",
+    )
+    assert world.edits() == [("note", "", "from one", "invented 0")]
+    # A browser that never saw the note cannot replace it either.
+    assert change(two, "note", "blind", key, status=409)["error"]["current"] == "from one"
+    change(two, "note", "both", key, was="from one")
+    # Nor can one that still shows a note which is gone.
+    change(one, "note", "  ", key, was="both")
+    assert world.edits() == []
+    assert change(two, "note", "late", key, was="both", status=409)["error"]["current"] is None
+    change(one, "name", "Meter", subject=NAME)
+    assert change(two, "name", "Other", subject=NAME, status=409)["error"]["current"] == "Meter"
+
+
+def test_history(world: World) -> None:
+    keys = nine(world)
+    one, two = world.browser(), world.browser()
+    for number in range(125):
+        change(one, "note", f"note {number}", keys[0], was=f"note {number - 1}" if number else None)
+    seen, after = [], ""
+    while after is not None:
+        page = two.get("/api/v1/changes", params={"limit": 50, "after": after}).json()
+        seen += page["changes"]
+        after = page["after"]
+    assert [row["edit"]["value"] for row in seen] == [f"note {n}" for n in range(124, -1, -1)]
+    shown = two.get(f"/api/v1/changes/{seen[0]['id']}").json()
+    assert shown == one.get(f"/api/v1/changes/{seen[0]['id']}").json()
+    assert shown["at"].endswith("Z") and shown["source"] == "hand"
+    [row] = shown["changes"]
+    assert (row["before"], row["after"], row["result"]) == ("note 123", "note 124", "done")
+    assert (row["item"]["key"], row["item"]["t"]) == (keys[0], "2025-01-01T10:00:00.000000Z")
+
+
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [
+        ({"kind": "example", "value": True}, "bad_kind"),
+        ({"kind": "tag", "tag": "a", "value": 1}, "bad_value"),
+        ({"kind": "tag", "tag": " ", "value": True}, "bad_subject"),
+        ({"kind": "note", "value": "a\0b"}, "bad_value"),
+        ({"kind": "correction", "subject": "text", "value": "a\0b"}, "bad_value"),
+        ({"kind": "correction", "value": "a"}, "bad_subject"),
+        ({"kind": "name", "subject": "EX-101", "value": "a"}, "bad_identity"),
+        ({"kind": "note"}, "bad_value"),
+        ({"kind": "note", "value": "a", "items": []}, "bad_items"),
+        ({"kind": "note", "value": "a", "items": [{"key": "f" * 64}]}, "no_item"),
+    ],
+)
+def test_refused_changes(world: World, body: dict, code: str) -> None:
+    body = {"items": [{"key": nine(world)[0]}]} | body
+    reply = world.browser().post("/api/v1/changes", json=body)
+    assert 400 <= reply.status_code < 500
+    assert reply.json()["error"]["code"] == code
+    assert world.edits() == []
+    assert world.pg.execute("SELECT count(*) FROM viewer.change_set").fetchone() == (0,)
+
+
+def test_reprocessing(world: World) -> None:
+    rows = [
+        ("clear", 1),
+        ("gone", 5),
+        ("split", 10),
+        ("crowd a", 20),
+        ("crowd b", 20.1),
+        ("same", 30),
+    ]
+    keys = world.load("again", *rows)
+    client = world.browser()
+    for text in ("clear", "gone", "split", "crowd a", "same"):
+        change(client, "note", f"on {text}", keys[text])
+    change(client, "tag", True, keys["clear"], tag="keep")
+    recording = client.get("/api/v1/changes").json()["changes"][0]["id"]
+    recording = client.get(f"/api/v1/changes/{recording}").json()["changes"][0]["item"]["recording"]
+
+    moved = world.load(
+        "again",
+        *[("clear", 1.05), ("split", 9.9), ("split two", 10.1), ("crowd b", 20.1), ("same", 30)],
+        version="2",
+    )
+    assert moved["clear"] != keys["clear"] and moved["same"] == keys["same"]
+    world.run(items.relink)
+    assert ("note", "", "on clear", "clear") in world.edits()
+    assert world.tagged("keep") == ["clear"]
+    assert ("note", "", "on same", "same") in world.edits()
+    listed = {row["key"]: row["reason"] for row in world.run(items.look)}
+    assert set(listed) == {keys["gone"], keys["split"], keys["crowd a"]}
+    assert len(set(listed.values())) == 3
+
+    newest = client.get("/api/v1/changes").json()["changes"][0]
+    assert (newest["source"], newest["edit"]) == ("worker", {"kind": "link"})
+    [link] = client.get(f"/api/v1/changes/{newest['id']}").json()["changes"]
+    assert (link["before"]["key"], link["after"]["key"]) == (keys["clear"], moved["clear"])
+
+    # The next load moves it again, and an exact match takes an item off the list.
+    third = world.load("again", ("clear", 1.1), ("gone", 5), ("split", 10.1), version="3")
+    world.run(items.relink)
+    assert third["clear"] != moved["clear"]
+    assert ("note", "", "on clear", "clear") in world.edits()
+    assert keys["gone"] not in {row["key"] for row in world.run(items.look)}
+
+    # The owner decides about the rest.
+    from airsweeper.viewer import ids
+
+    where = ids.recording(recording)
+    world.run(lambda conn: items.link(conn, keys["split"], where, third["split"]))
+    assert ("note", "", "on split", "split") in world.edits()
+    world.run(lambda conn: items.keep(conn, keys["crowd a"], where))
+    world.run(items.relink)
+    assert "on crowd a" in [row[2] for row in world.edits()]
+    assert {row["key"] for row in world.run(items.look)} == {keys["same"]}
+
+    # A link can be undone, and the worker does not make it again.
+    chosen = client.get("/api/v1/changes").json()["changes"][0]["id"]
+    assert (
+        client.post(f"/api/v1/changes/{chosen}/undo", json={}).json()["summary"] == "1 of 1 undone"
+    )
+    world.run(items.relink)
+    assert {row["key"] for row in world.run(items.look)} == {keys["same"], keys["split"]}
+    client.post(f"/api/v1/changes/{chosen}/redo", json={})
+    assert {row["key"] for row in world.run(items.look)} == {keys["same"]}
