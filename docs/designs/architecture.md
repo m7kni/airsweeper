@@ -1931,6 +1931,8 @@ back that recording and records load_error separately. Continue with the next on
 | Counts by hour, channel, type, kind, encryption and check. | `recording_activity`, `burst_activity` |
 
 The strength is measured for a whole window, so every burst in a window shares it.
+The ordinary importer has no `burst` table. It keeps faint observations in `event`
+and leaves their `evidence` unset, as it is for signals imported by an earlier release.
 A new event does not repeat in `fields` a value that has its own column. Rows from
 an earlier release still do. Calls keep all their fields for grouping.
 

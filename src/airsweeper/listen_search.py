@@ -46,8 +46,13 @@ def activity(command, delay=0):
         job.finish()
 
 
+# An unknown signal with no measured structure needs at least this much strength to count as real.
+STRONG_DB = 10
+
+
 def _sql(name):
-    return Path(__file__).with_name("listen_" + name + ".sql").read_text()
+    text = Path(__file__).with_name("listen_" + name + ".sql").read_text()
+    return text.replace("STRONG_DB", str(STRONG_DB))
 
 
 def initialise(pg):

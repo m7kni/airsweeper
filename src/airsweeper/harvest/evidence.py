@@ -8,10 +8,9 @@ from airsweeper import listen_search
 
 # Raise this when a loaded recording needs more rows. The next load tops it up.
 LOADER = 2
-STRONG_DB = 10
 # A null strength is not strong. Facts alone can describe a search that found nothing.
 SIGNAL = f"""(protocol<>'unknown' OR symbol_rate IS NOT NULL OR sync IS NOT NULL OR layout IS NOT NULL
- OR coalesce(json_extract(fields,'$.snr_db'),-999)>={STRONG_DB})"""
+ OR coalesce(json_extract(fields,'$.snr_db'),-999)>={listen_search.STRONG_DB})"""
 VIEWER = {
     "event_calls": "event(t) WHERE kind='call'",
     "event_messages": "event(t) WHERE kind='message'",

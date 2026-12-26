@@ -50,7 +50,8 @@ INSERT INTO signal_shape(event_id,group_id,modulation,symbol_rate,deviation_hz,s
  SELECT eid,g.id,s.modulation,s.symbol_rate,s.deviation_hz,s.sync,s.layout,(f->>'frame_bits')::int,
  (f->>'repeat_seconds')::real,(f->>'occupied_hz')::real,(f->>'line_hz')::real,
  CASE WHEN protocol<>'unknown' THEN 'named'
-  WHEN num_nonnulls(s.symbol_rate,s.sync,s.layout)>0 THEN 'structured' ELSE 'strong' END
+  WHEN num_nonnulls(s.symbol_rate,s.sync,s.layout)>0 THEN 'structured'
+  WHEN (f->>'snr_db')::float8>=STRONG_DB THEN 'strong' END  -- otherwise unset: faint, or strength unknown
  FROM ready CROSS JOIN LATERAL (SELECT coalesce(v->>'modulation',f->>'modulation') modulation,
    coalesce(v->>'symbol_rate',f->>'symbol_rate')::real symbol_rate,
    coalesce(v->>'deviation_hz',f->>'deviation_hz')::real deviation_hz,
