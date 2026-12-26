@@ -310,9 +310,18 @@ async function signal(mine, id) {
   const s = await get(`signals/${id}`);
   if (mine !== turn) return;
   const best = s.observations.reduce((a, b) => (b.snr_db > a.snr_db ? b : a), s.observations[0]);
-  const picture = el("div", { class: "chart" }, el("p", { class: "quiet" }, "Loading the waterfall"));
+  const picture = el("div", { class: "chart" });
+  const status = el("p", { class: "quiet", role: "status", "aria-atomic": "true" });
+  let request = 0, selected;
+  const visits = new Map(s.observations.map((o, i) => {
+    const name = `visit ${i + 1}: ${o.recording_name}, ${when(o.start)}`;
+    const button = el("button", { type: "button", "aria-controls": "visit-waterfall", "aria-pressed": "false",
+      "aria-label": `Show waterfall for ${name}`, onclick: () => showWaterfall(o) }, "Show waterfall");
+    return [o, { name, button }];
+  }));
   const reading = (o) => el("details", { open: o === best }, el("summary", {}, `${when(o.start)}: `, o.type ? o.type.label : "unknown", ", ", o.certainty, `, ${o.snr_db} dB`, o.disputed ? ", disputed" : ""),
     el("p", {}, "Recording: ", el("a", { href: `#/recordings/${o.recording}` }, o.recording_name)),
+    el("p", {}, visits.get(o).button),
     o.capped ? el("p", { class: "warning" }, "The detector was surer than this. It is experimental, so its names are shown as likely at most.") : null,
     o.examined ? null : el("p", { class: "warning" }, "There was not enough time to examine this one."),
     facts([["Edges", `${mhz(o.low_hz)} to ${mhz(o.high_hz)} MHz`], ["On air", `${Math.round(o.duty * 100)}% of the time, ${o.bursts} ${o.bursts === 1 ? "burst" : "bursts"}`], [o.type?.id === "hopping" ? "Channels" : "Teeth", o.teeth && o.teeth.length], ["Found by", o.found_by && capital(o.found_by)], ["Named by", o.named_by && capital(o.named_by)], ...measured(o.measurements)]),
@@ -326,18 +335,39 @@ async function signal(mine, id) {
     el("section", { class: "panel" }, el("p", {}, el("a", { href: "#/" }, "All signals")), el("h1", {}, `${mhz(s.centre_hz)} MHz: `, label(s)), el("p", { class: "quiet" }, s.description || "Nothing has recognised this signal. Signals that look alike are grouped, and its samples can be downloaded below."),
       facts([["Certainty", level(s.certainty, s.disputed)], ["What that means", MEANING[s.certainty]], ["Width", width(s.width_hz)], ["Best strength", `${s.best_snr_db} dB`], ["Found by", joined(s.found_by)], ["Named by", joined(s.named_by)], ["Doubt", s.suspect], ["Heard", `${s.visits}x`], ["First", when(s.first)], ["Last", when(s.last)], ["Band", s.band],
         ["Also heard as", s.also.map((a) => `${a.type.label} (${a.certainty}, ${a.visits}x)`).join(", ")], ["Group", s.group && el("a", { href: `#/unknown/${s.group}` }, "Signals like this one")]])),
-    el("section", { class: "panel" }, el("h2", {}, "Waterfall"), picture),
+    el("section", { class: "panel", id: "visit-waterfall", "aria-labelledby": "visit-waterfall-title" },
+      el("h2", { id: "visit-waterfall-title" }, "Waterfall"), status, picture),
     users.length ? el("section", { class: "panel" }, el("h2", {}, "Who might this be?"), el("p", { class: "quiet" }, `From the public licence register for this frequency, as of ${s.register_date}. A match by frequency proves nothing: many users share a channel.`),
       table([["Organisation"], ["Licence"], ["Frequency (MHz)", { num: true }], ["Distance", { num: true }]], users.map((u) => ({ cells: [u.name || "not published", u.licence, mhz(u.hz), u.km === null ? "" : `about ${u.km} km`] }))), el("p", { class: "quiet" }, "Contains information from the Ofcom Wireless Telegraphy Register, © Ofcom, licensed under the Open Government Licence v3.0.")) : null,
     el("section", { class: "panel" }, el("h2", {}, "Each time it was heard"), s.observations.map(reading)),
     el("div", { class: "two" },
       s.band_detail ? el("section", { class: "panel" }, el("h2", {}, "What the band plan says"), facts([["Band", s.band_detail.name], ["From", `${mhz(s.band_detail.low_hz)} MHz`], ["To", `${mhz(s.band_detail.high_hz)} MHz`], ["Expected", s.band_detail.types.map((t) => t.label).join(", ")], ["Channel spacing", s.band_detail.raster_hz ? width(s.band_detail.raster_hz) : ""], ["Channel", s.channel], ["Allocated to", s.allocated_to.join(", ")], ["Source", s.band_detail.source]])) : null,
       s.neighbours.length ? el("section", { class: "panel" }, el("h2", {}, "Close by"), table([["Frequency (MHz)", { num: true }], ["Name"], ["Certainty"]], s.neighbours.map((n) => ({ href: `#/signal/${n.id}`, cells: [el("a", { href: `#/signal/${n.id}` }, mhz(n.centre_hz)), label(n), level(n.certainty)] })))) : null)].filter(Boolean));
-  try {
-    const pad = Math.max(12000, 1.2 * s.width_hz);
-    const data = await get(`waterfall/${best.recording}`, { low: Math.max(1, Math.round(best.low_hz - pad)), high: Math.round(best.high_hz + pad) });
-    if (mine === turn) repaint = waterfall(picture, data, [best]);
-  } catch (error) { picture.replaceChildren(el("p", { class: "quiet" }, error.message)); }
+  if (best) showWaterfall(best);
+
+  async function showWaterfall(o) {
+    if (mine !== turn) return;
+    const call = ++request;
+    const current = () => mine === turn && call === request;
+    const { name, button } = visits.get(o);
+    selected?.setAttribute("aria-pressed", "false");
+    selected = button;
+    selected.setAttribute("aria-pressed", "true");
+    repaint = () => {};
+    picture.replaceChildren();
+    status.textContent = `Loading the waterfall for ${name}`;
+    try {
+      const pad = Math.max(12000, 1.2 * (o.high_hz - o.low_hz));
+      const data = await get(`waterfall/${o.recording}`, { low: Math.max(1, Math.round(o.low_hz - pad)), high: Math.round(o.high_hz + pad) });
+      if (!current()) return;
+      repaint = waterfall(picture, data, [o]);
+      status.textContent = `Showing ${name}`;
+    } catch (error) {
+      if (!current()) return;
+      picture.replaceChildren();
+      status.textContent = `Waterfall unavailable for ${name}. ${error.message}`;
+    }
+  }
 }
 
 // Unknown groups ----------------------------------------------------------------------------------------------------
