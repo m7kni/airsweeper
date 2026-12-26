@@ -11,6 +11,8 @@ airsweeper serves its own page, on port 8080 unless you change it. To look round
 ## Spectrum
 
 The first view charts everything heard, with a mark under the chart for each signal. Drag across the chart to look closer.
+Choose **Back** to undo a drag without clearing your filters. Typing new frequency bounds starts a new range history.
+When a band plan supplies names, they appear in a strip below the chart. Hover over a frequency to read a name that does not fit.
 When new results arrive, the view waits to refresh while you use the chart, have a control or link focused, or have scrolled down. It refreshes when you return to the top and leave the view idle.
 
 ![The spectrum view, with totals above a chart of all signals heard](images/spectrum.png)

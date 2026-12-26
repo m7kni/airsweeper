@@ -69,8 +69,9 @@ export class Spectrum {
 
   place(e) { return Math.min(this.right, Math.max(this.left, e.clientX - this.canvas.getBoundingClientRect().left)); }
 
-  draw(parts, spectra, signals) {
-    Object.assign(this, { parts, spectra, signals });
+  draw(parts, spectra, signals, bands = []) {
+    if (parts !== this.parts) this.tip.hidden = true;
+    Object.assign(this, { parts, spectra, signals, bands });
     this.canvas.hidden = !parts.length;
     if (!parts.length) {
       this.unselect();
@@ -78,8 +79,8 @@ export class Spectrum {
       this.marks = [];
       return;
     }
-    const height = 300;
-    const [pen, across] = sheet(this.canvas, height);
+    // Leave room below the signal marks so late band data does not move the plot or table.
+    const [pen, across] = sheet(this.canvas, 320);
     this.left = 34;
     this.right = across - 4;
     this.bottom = 218;
@@ -139,6 +140,26 @@ export class Spectrum {
       this.marks.push(mark);
       drawSignalMark(pen, mark);
     }
+    if (bands.length) for (const p of parts) this.bandStrip(pen, p);
+  }
+
+  bandStrip(pen, p) {
+    const px = (hz) => p.x + ((hz - p.low) / (p.high - p.low)) * p.w;
+    const background = css("--grid"), ink = css("--ink");
+    pen.textAlign = "center";
+    pen.textBaseline = "middle";
+    for (const band of this.bands) {
+      const low = Math.max(p.low, band.low_hz), high = Math.min(p.high, band.high_hz);
+      if (low >= high) continue;
+      const x = px(low), w = px(high) - x;
+      const inset = Math.min(0.5, w / 3);
+      pen.fillStyle = background;
+      pen.fillRect(x + inset, 300, w - 2 * inset, 18);
+      if (pen.measureText(band.name).width + 8 <= w) {
+        pen.fillStyle = ink;
+        pen.fillText(band.name, x + w / 2, 309);
+      }
+    }
   }
 
   labels(pen, p, count) {
@@ -160,8 +181,7 @@ export class Spectrum {
     }
   }
 
-  hz(x) {
-    const p = this.parts.find((q) => x <= q.x + q.w) || this.parts.at(-1);
+  hz(x, p = this.parts.find((q) => x <= q.x + q.w) || this.parts.at(-1)) {
     return p.low + (Math.min(p.w, Math.max(0, x - p.x)) / p.w) * (p.high - p.low);
   }
 
@@ -192,12 +212,16 @@ export class Spectrum {
   }
 
   reading(x) {
-    const hz = this.hz(x);
-    const i = this.parts.findIndex((p) => hz >= p.low && hz <= p.high);
-    const p = this.parts[i], s = this.spectra[i];
+    const i = this.parts.findIndex((p) => x >= p.x && x <= p.x + p.w);
+    if (i < 0) return ["Not recorded"];
+    const p = this.parts[i], s = this.spectra[i], hz = this.hz(x, p);
     const n = Math.min(s.top.length - 1, Math.floor(((hz - p.low) / (p.high - p.low)) * s.top.length));
-    if (s.top[n] === null) return [`${mhz(hz, 3)} MHz`, "not recorded"];
-    return [`${mhz(hz, 3)} MHz`, `highest ${s.top[n]} dB over the noise`, `mean ${s.mean[n]} dB`];
+    const lines = [`${mhz(hz, 3)} MHz`];
+    const band = this.bands.find((b) => hz >= b.low_hz && hz < b.high_hz);
+    if (band) lines.push(band.name);
+    if (s.top[n] === null) lines.push("not recorded");
+    else lines.push(`highest ${s.top[n]} dB over the noise`, `mean ${s.mean[n]} dB`);
+    return lines;
   }
 
   unselect() { this.from = undefined; this.box?.remove(); this.box = null; }
