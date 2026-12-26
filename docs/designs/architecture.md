@@ -1931,6 +1931,11 @@ back that recording and records load_error separately. Continue with the next on
 | Capture, reader settings, arithmetic and gate checks. | `recording.setup` |
 | Counts by hour, channel, type, kind, encryption and check. | `recording_activity`, `burst_activity` |
 
+`result`, `packet_checks` and `amateur_rejections` already hold totals by minute, so
+`reading.refused` adds up their windows, not their rows. A replay of saved windows
+(`from_cache`) repeats the same minutes and is left out. `burst_activity.seconds` is
+the time of the bursts, without the empty windows.
+
 The strength is measured for a whole window, so every burst in a window shares it.
 The ordinary importer has no `burst` table. It keeps faint observations in `event`
 and leaves their `evidence` unset, as it is for signals imported by an earlier release.
@@ -1952,8 +1957,8 @@ dedicated importer writes neither per event. Its event_uid index is unique on
 must use event_key because a replacement allocates new numeric ids. Preserve
 transcripts by event_key, restore matching eligible calls, keep absent transcripts
 hidden and retain embeddings by text hash. Rebuild conversations after replacement.
-The typed inserts in `listen_fill.sql` are shared. Count batches from ready,
-and skip global cleanup. Each load recounts only its own recording, then rebuilds the
+The typed inserts in `listen_fill.sql` are shared. Count batches from
+the recording's events, and skip global cleanup. Each load recounts only its own recording, then rebuilds the
 hours it touches in `activity_hour` from `recording_activity`. Until every recording
 is topped up, those hours count only the ones that are.
 

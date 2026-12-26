@@ -226,15 +226,18 @@ def _coverage(pg, db, source, rid, names, setup):
     }
 
     def grouped(path, table, keys, totals):
+        # Each source row is already a total. A later replay of saved windows adds rows of its
+        # own for the same minutes, and work and result still describe the direct read.
         if table not in tables:
             return {}
         size = keys.count(",") + 1
-        query = f"SELECT {keys},{totals} FROM {schema}.{table} WHERE path=? GROUP BY {keys}"
+        query = f"""SELECT {keys},{totals} FROM {schema}.{table}
+            WHERE path=? AND from_cache=0 GROUP BY {keys}"""
         return {tuple(row[:size]): tuple(row[size:]) for row in db.execute(query, (path,))}
 
     readings, minutes, levels, protected = [], [], {}, set()
     for path in _paths(db, schema, local):
-        refused = grouped(path, "amateur_rejections", "hz,width,decoder", "count(*)")
+        refused = grouped(path, "amateur_rejections", "hz,width,decoder", "sum(attempts)")
         checks = grouped(
             path, "packet_checks", "hz,width,decoder,minute", "sum(passed),sum(failed)"
         )
@@ -261,11 +264,12 @@ def _coverage(pg, db, source, rid, names, setup):
             )
             setup.setdefault("harvest", config)
         for row in db.execute(
-            f"""SELECT hz,width,decoder,minute,state,certainty,protocol,sampled,visits,peak_db,
-            checked_words,frames FROM {schema}.result WHERE path=?""",
+            # The writer starts a peak at -100, so that value means no window was measured.
+            f"""SELECT hz,width,decoder,minute,state,certainty,protocol,sampled,visits,
+            nullif(peak_db,-100),checked_words,frames FROM {schema}.result WHERE path=?""",
             (path,),
         ):
-            hz, width, name, minute, state, certainty, protocol, *counts = row
+            hz, width, name, minute, state, certainty, protocol, sampled, *counts = row
             if (hz, width, name) in decoders:
                 minutes.append(
                     (
@@ -277,6 +281,7 @@ def _coverage(pg, db, source, rid, names, setup):
                         state,
                         certainty,
                         names("protocol", protocol or None),
+                        bool(sampled),
                         *counts,
                         *checks.get((hz, width, name, minute), (None, None)),
                     )
@@ -363,7 +368,8 @@ def _summarise(pg, rid):
     pg.execute("DELETE FROM burst_activity WHERE recording_id=%s", (rid,))
     pg.execute(
         """INSERT INTO burst_activity SELECT recording_id,date_trunc('hour',t),freq_hz,
-        count(*) FILTER(WHERE NOT empty),count(*) FILTER(WHERE empty),coalesce(sum(seconds::float8),0),max(snr_db)
+        count(*) FILTER(WHERE NOT empty),count(*) FILTER(WHERE empty),
+        coalesce(sum(seconds::float8) FILTER(WHERE NOT empty),0),max(snr_db) FILTER(WHERE NOT empty)
         FROM burst WHERE recording_id=%s GROUP BY 1,2,3""",
         (rid,),
     )

@@ -23,17 +23,22 @@ CREATE INDEX burst_frequency ON burst(freq_hz,t);
 
 CREATE TABLE reading (                        -- which decoder searched which channel, found or not
   recording_id int NOT NULL REFERENCES recording ON DELETE CASCADE, freq_hz bigint NOT NULL, width_hz int NOT NULL,
-  decoder_id smallint NOT NULL REFERENCES decoder, generation int NOT NULL, reason text, refused int NOT NULL,
+  decoder_id smallint NOT NULL REFERENCES decoder, generation int NOT NULL, reason text,
+  refused int NOT NULL,                       -- windows the amateur checks turned away
   PRIMARY KEY(recording_id,freq_hz,width_hz,decoder_id));
 CREATE INDEX reading_decoder ON reading(decoder_id,freq_hz);
 CREATE TABLE reading_minute (
   recording_id int NOT NULL, freq_hz bigint NOT NULL, width_hz int NOT NULL, decoder_id smallint NOT NULL,
   minute int NOT NULL, state text NOT NULL, certainty text, protocol_id smallint REFERENCES protocol,
-  sampled bigint, visits int, peak_db real, checked_words int, frames int,
+  sampled boolean,                            -- picked at random to audit the energy gate
+  visits int,                                 -- windows searched
+  peak_db real, checked_words int, frames int,
   passed int, failed int,                     -- packet checks, when the reader reports them
   PRIMARY KEY(recording_id,freq_hz,width_hz,decoder_id,minute),
   FOREIGN KEY(recording_id,freq_hz,width_hz,decoder_id) REFERENCES reading ON DELETE CASCADE);
-CREATE TABLE channel_level (                  -- one point per searched window, seconds from the recording's start
+-- One point per searched window. Times are seconds from the recording's start. Noise is linear power.
+-- Mean and peak are dB above that noise.
+CREATE TABLE channel_level (
   recording_id int NOT NULL REFERENCES recording ON DELETE CASCADE, freq_hz bigint NOT NULL, width_hz int NOT NULL,
   first_s real[] NOT NULL, last_s real[] NOT NULL, noise real[] NOT NULL, mean real[] NOT NULL, peak real[] NOT NULL,
   PRIMARY KEY(recording_id,freq_hz,width_hz));
@@ -50,7 +55,8 @@ CREATE TABLE recording_activity (
 CREATE INDEX recording_activity_hour ON recording_activity(hour);
 CREATE TABLE burst_activity (
   recording_id int NOT NULL REFERENCES recording ON DELETE CASCADE, hour timestamptz NOT NULL, freq_hz bigint NOT NULL,
-  bursts int NOT NULL, empty int NOT NULL, seconds real NOT NULL, best_snr_db real,
+  bursts int NOT NULL, empty int NOT NULL,
+  seconds real NOT NULL, best_snr_db real,    -- of the bursts, not of the empty windows
   PRIMARY KEY(recording_id,hour,freq_hz));
 -- Totals from an earlier full scan cannot be adjusted by recording. They refill as recordings are topped up.
 DELETE FROM activity_hour;

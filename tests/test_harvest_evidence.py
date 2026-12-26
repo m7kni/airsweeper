@@ -207,14 +207,74 @@ def test_whole_recording_loads(finished):
     assert rows(pg, hourly) == counted
 
 
+def reseal(pg, folder):
+    """Accept a result again after a test has changed it."""
+    (folder / "manifest.json").unlink()
+    bundles.seal(folder)
+    digest = bundles.sha(folder / "manifest.json")
+    pg.execute("UPDATE radio.harvest_job SET digest=%s WHERE ordinal=1", (digest,))
+    return digest
+
+
+def test_source_totals(finished):
+    """One source row can stand for several windows, and a replay must not count them again."""
+    pg, act, folders = finished
+    with closing(sqlite3.connect(folders[0] / "harvest.db")) as db, db:
+        [work] = db.execute("SELECT path,hz,width,decoder FROM work LIMIT 1").fetchall()
+        match = "path=? AND hz=? AND width=? AND decoder=?"
+        db.execute(f"DELETE FROM result WHERE {match}", work)
+        db.executemany(
+            "INSERT INTO result VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            [
+                (*work, 0, "found", 1, 15, 12.5, "decoded", "made-up", 6, 4),
+                (*work, 1, "skipped", 0, 0, -100, "unknown", "", 0, 0),
+            ],
+        )
+        db.executemany(
+            "INSERT INTO amateur_rejections VALUES(?,?,?,?,?,?,'made-up',?,?)",
+            [
+                (*work, 0, 0, "short", 3),
+                (*work, 0, 0, "faint", 2),
+                (*work, 1, 0, "short", 2),
+                (*work, 1, 1, "short", 5),
+            ],
+        )
+        db.executemany(
+            "INSERT INTO packet_checks VALUES(?,?,?,?,?,?,?,?,?)",
+            [(*work, 0, 0, 6, 2, 4), (*work, 0, 1, 9, 3, 7)],
+        )
+        db.execute(
+            """INSERT INTO intervals SELECT path,hz,width,sample_offset+7,meta,
+            json_set(cut,'$.noise',0.5,'$.mean',2.5,'$.peak',4.5) FROM intervals LIMIT 1"""
+        )
+        points = db.execute("SELECT count(*) FROM intervals").fetchone()
+    reseal(pg, folders[0])
+    act("load")
+    [(decoder,)] = rows(pg, "SELECT decoder_id FROM radio.reading WHERE refused>0")
+    assert rows(pg, "SELECT sum(refused)::int FROM radio.reading") == [(7,)]
+    assert rows(
+        pg,
+        f"""SELECT minute,state,sampled,visits,peak_db,checked_words,frames,passed,failed
+        FROM radio.reading_minute WHERE recording_id=1 AND decoder_id={decoder} ORDER BY 1""",
+    ) == [
+        (0, "found", True, 15, 12.5, 6, 4, 6, 2),
+        (1, "skipped", False, 0, None, 0, 0, None, None),
+    ]
+    levels = "FROM radio.channel_level WHERE recording_id=1"
+    assert rows(pg, f"SELECT sum(cardinality(noise))::int {levels}") == [points]
+    assert (0.5, 2.5, 4.5) in rows(pg, f"SELECT unnest(noise),unnest(mean),unnest(peak) {levels}")
+    # The empty window lasted a second, which is not time on the air.
+    assert rows(
+        pg,
+        "SELECT bursts,empty,round(seconds::numeric,3)::float8,best_snr_db FROM radio.burst_activity WHERE recording_id=1",
+    ) == [(2, 1, 0.05, 3)]
+
+
 def test_only_sealed_checks_load(finished):
     pg, act, folders = finished
     checks = folders[0] / "checks"
     (checks / "one.json").write_text('{"gate": "sealed"}')
-    (folders[0] / "manifest.json").unlink()
-    bundles.seal(folders[0])
-    digest = bundles.sha(folders[0] / "manifest.json")
-    pg.execute("UPDATE radio.harvest_job SET digest=%s WHERE ordinal=1", (digest,))
+    digest = reseal(pg, folders[0])
     (checks / "late.json").write_text('{"gate": "late"}')
     (folders[1] / "checks/late.json").write_text("not json")
     act("load")
