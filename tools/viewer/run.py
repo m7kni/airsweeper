@@ -31,6 +31,8 @@ from tests.viewer.data import servers
 WIDTH, HEIGHT = 1440, 900
 THEMES: tuple[Literal["light", "dark"], ...] = ("light", "dark")
 PATHS = ("check", "keyboard")
+CHANGED = "ERR_NETWORK_CHANGED"
+TRIES = 5  # for a run that was cut off by CHANGED, and for no other failure
 # Playwright's own click also sends trusted pointer events. Enter on a button does not.
 NOTE_POINTER = """addEventListener('pointerdown', () => { window.pointerUsed = true; }, true)"""
 
@@ -54,6 +56,10 @@ def names() -> list[str]:
     return sorted(p.stem.removeprefix("check_") for p in Path(__file__).parent.glob("check_*.py"))
 
 
+class NetworkChanged(Exception):
+    """Chromium drops every request when any container on this machine starts or stops."""
+
+
 def _refuse(*_: Any, **__: Any) -> None:
     raise AssertionError("a check must use the real API, so page.route is not allowed")
 
@@ -72,10 +78,15 @@ def _watch(page: Page, url: str) -> list[str]:
         if response.status >= 400 and response.url not in expected:
             faults.append(f"{response.status} for {urlsplit(response.url).path}")
 
+    def failed(request: Request) -> None:
+        if request.failure != "net::ERR_ABORTED":  # the page itself may drop a request
+            faults.append(f"{request.failure} for {urlsplit(request.url).path}")
+
     expected: set[str] = {url + "favicon.ico"}
     page.on("pageerror", lambda error: faults.append(f"page error: {error}"))
     page.on("request", asked)
     page.on("response", answered)
+    page.on("requestfailed", failed)
     for target in (page, page.context):
         for name in ("route", "route_from_har", "route_web_socket"):
             setattr(target, name, _refuse)
@@ -93,9 +104,17 @@ def _run(work: Callable, path: str, browser: Browser, viewer: Viewer, shot: Path
         faults = _watch(page, viewer.url)
         try:
             work(page, viewer)
+        except Exception as error:
+            if any(CHANGED in fault for fault in faults):
+                raise NetworkChanged from error
+            for fault in faults:  # often the reason
+                error.add_note(f"also: {fault}")
+            raise
         finally:
             if shot:
                 page.screenshot(path=shot, full_page=True)
+        if any(CHANGED in fault for fault in faults):
+            raise NetworkChanged
         assert not faults, "; ".join(faults)
         if path == "keyboard":
             assert not page.evaluate("window.pointerUsed"), "the keyboard path used the pointer"
@@ -134,13 +153,21 @@ def main(arguments: list[str] | None = None) -> int:
                     title = f"{name} {theme} {path}"
                     shot = options.shots and options.shots / f"{title.replace(' ', '-')}.png"
                     try:
-                        with (
-                            servers.copy(dsn, "one_run") as own,
-                            servers.connect(own) as pg,
-                            servers.viewer(folder, servers.as_reader(own)) as url,
-                        ):
-                            pg.execute("SET search_path=radio,public")
-                            _run(getattr(module, path), path, browser, Viewer(url, theme, pg), shot)
+                        for attempt in range(1, TRIES + 1):
+                            try:
+                                with (
+                                    servers.copy(dsn, "one_run") as own,
+                                    servers.connect(own) as pg,
+                                    servers.viewer(folder, servers.as_reader(own)) as url,
+                                ):
+                                    pg.execute("SET search_path=radio,public")
+                                    viewer = Viewer(url, theme, pg)
+                                    _run(getattr(module, path), path, browser, viewer, shot)
+                                break
+                            except NetworkChanged:
+                                print("again  ", title, "because this machine's network changed")
+                                if attempt == TRIES:
+                                    raise
                         print("passed ", title, flush=True)
                     except Exception:  # noqa: BLE001 - report every check, then fail at the end
                         failed += 1

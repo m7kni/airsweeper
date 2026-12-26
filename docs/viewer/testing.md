@@ -82,6 +82,8 @@ Both run at 1440 px in light and in dark. Each of the four runs has its own copy
 
 A run fails if the page raises an error, a request fails, or the page asks another site for something. `page.route` is refused, so that no check can fake the API. In `keyboard`, a click or any other pointer press fails the run.
 
+Chromium drops its requests when a container starts or stops on the same machine. A run that was cut off like this is repeated, and the output says so. No other failure is repeated.
+
 ## Time the queries at full size
 
 ```sh

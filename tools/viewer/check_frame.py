@@ -74,16 +74,17 @@ def keyboard(page: Page, viewer: Viewer) -> None:
         return
     page.goto(viewer.url)
     _arrived(page, "Home")
-    viewer.tab_to(
-        page, _menu(page).get_by_text("Calls", exact=True).locator("xpath=ancestor-or-self::a")
-    )
+    calls = _menu(page).get_by_text("Calls", exact=True).locator("xpath=ancestor-or-self::a")
+    viewer.tab_to(page, calls)
     page.keyboard.press("Enter")
     _arrived(page, "Calls")
+    calls.focus()
     page.keyboard.press("?")
-    dialog = page.get_by_role("dialog")
-    expect(dialog).to_be_visible()
+    expect(page.get_by_role("dialog")).to_be_visible()
     page.keyboard.press("Escape")
-    expect(dialog).to_have_count(0)
+    # The page takes a closed dialog out a moment later, and gives the focus back as it does so.
+    expect(page.locator("dialog")).to_have_count(0)
+    expect(calls).to_be_focused()
     page.keyboard.press("/")
     page.keyboard.type("blue kettle")
     page.keyboard.press("Enter")
