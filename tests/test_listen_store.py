@@ -794,6 +794,46 @@ def test_checked_dmr_position_sources(tmp_path):
         ] == [("dmr-lip", "USBD CRC-16"), ("dmr-udt", "UDT CRC-16")]
 
 
+@pytest.mark.parametrize("packet_first", [True, False])
+def test_voice_and_packet_readers_keep_one_dmr_fix_with_its_sender(tmp_path, packet_first):
+    place = {"latitude": 1.25, "longitude": -2.5}
+    heard = {
+        "utc": "2025-01-01T00:00:05Z",
+        "sample_offset": 5000,
+        "frequency_hz": 440000000,
+        "mode": "dmr-lrrp",
+        "passed": True,
+        "check": "example",
+        **place,
+        "decoded": {**place, "colour": 1, "source": 7, "speed_kmh": 36.0, "course_deg": 90},
+    }
+    # The voice program gives only the start of the transmission and no radio.
+    plain = {
+        "utc": "2025-01-01T00:00:01Z",
+        "frequency_hz": 440000000,
+        "mode": "dmr-lrrp",
+        "passed": True,
+        "check": "example",
+        **place,
+    }
+    beside = dict(heard, frequency_hz=440012500)
+    later = dict(heard, utc="2025-01-01T00:01:05Z", sample_offset=65000)
+    other = dict(plain, latitude=1.5)
+    rows = [heard, plain] if packet_first else [plain, heard]
+    with listen_store.run(tmp_path / "db", {}) as (db, run):
+        for row in (*rows, beside, later, other):
+            listen_store.write(db, run, tmp_path, [("positions", row)], {"path": "test"})
+        saved = db.execute(
+            """select p.latitude,p.speed,p.course,json_extract(m.fields,'$.decoded.source'),m.utc
+            from positions p join messages m on m.id=p.message order by p.latitude,m.utc"""
+        ).fetchall()
+    assert [tuple(row)[:4] for row in saved] == [
+        (1.25, 36.0, 90.0, 7),
+        (1.25, 36.0, 90.0, 7),
+        (1.5, None, None, None),
+    ]
+
+
 def test_changed_window_preserves_shared_rows_and_rollback(tmp_path):
     from airsweeper import listen_store as store
 

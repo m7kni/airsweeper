@@ -385,6 +385,34 @@ def call_index(source, destination) -> int:
     return 1 + int(_key("pair", str(source or ""), str(destination or ""))[:15], 16)
 
 
+def _same_dmr_fix(db, rec, hz, protocol, utc, row, data, key) -> bool:
+    """Keep one row for a fix that the voice and packet readers both decoded.
+
+    Only the packet reader knows the sender, colour code and burst time, so its row stays.
+    It can also hear one burst on two neighbouring channels. A radio that reports the same
+    place again later is a new row."""
+    # A position is either the whole row or its decoded part.
+    colour, source = (
+        f"coalesce(json_extract(m.fields,'$.decoded.{name}'),json_extract(m.fields,'$.{name}'))"
+        for name in ("colour", "source")
+    )
+    same = """SELECT m.id FROM messages m JOIN positions p ON p.message=m.id
+        WHERE m.recording=? AND m.protocol=? AND abs(m.frequency_hz-?)<=12500 AND m.event_key<>?
+        AND abs(p.latitude-?)<1e-5 AND abs(p.longitude-?)<1e-5"""
+    values = (rec, protocol, hz, key, row["latitude"], row["longitude"])
+    if data.get("colour") is None:
+        return bool(db.execute(f"{same} AND {colour} IS NOT NULL LIMIT 1", values).fetchone())
+    db.execute(f"DELETE FROM messages WHERE id IN ({same} AND {colour} IS NULL)", values)
+    at, near = datetime.fromisoformat(utc), timedelta(milliseconds=20)
+    times = [_stamp(v.isoformat()) for v in (at - near, at + near)]
+    return bool(
+        db.execute(
+            f"{same} AND m.utc BETWEEN ? AND ? AND {source} IS ? LIMIT 1",
+            (*values, *times, data.get("source")),
+        ).fetchone()
+    )
+
+
 def _item(
     db: sqlite3.Connection,
     run_id: int,
@@ -552,6 +580,12 @@ def _item(
         ).fetchone()
         if existing:
             return existing[0]
+    if (
+        kind == "positions"
+        and protocol.startswith("dmr-")
+        and _same_dmr_fix(db, rec, hz, protocol, utc, row, data, key)
+    ):
+        return
     saved = db.execute(
         """INSERT INTO messages(event_key,run,recording,utc,frequency_hz,protocol,variant,frame_type,check_kind,passed,snr,encrypted,text,fields,raw,decoder,version)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,coalesce(?,(SELECT version FROM runs WHERE id=?)))
@@ -595,9 +629,9 @@ def _item(
                 call,
                 row["latitude"],
                 row["longitude"],
-                data.get("altitude"),
-                data.get("speed"),
-                data.get("course"),
+                data.get("altitude", data.get("altitude_m")),
+                data.get("speed", data.get("speed_kmh")),
+                data.get("course", data.get("course_deg")),
                 protocol,
             ),
         )
@@ -788,6 +822,7 @@ POSITION_CHECKS = {
     "dmr-gps": "embedded link control sum",
     "dmr-udt": "UDT CRC-16",
     "dmr-lip": "USBD CRC-16",
+    "dmr-hytera": "DMR CRC32",
 }
 
 

@@ -606,7 +606,14 @@ def decode_channel(
                                 if fix.sample < 4 * RATE:
                                     position(fix, at)
                 for fix in fixes:
-                    position(fix, tx.onset)
+                    # The packet reader already saved this fix with its sender and time.
+                    if not database or not any(
+                        fields.get("position_format") == fix.protocol
+                        and abs(fields["latitude"] - fix.latitude) < 1e-5
+                        and abs(fields["longitude"] - fix.longitude) < 1e-5
+                        for _, _, fields in dmr_rows or ()
+                    ):
+                        position(fix, tx.onset)
                 if data_only:
                     continue
                 parts = (
