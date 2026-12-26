@@ -126,20 +126,23 @@ image-test tag="airsweeper:dev":
             tests/detectors/test_sensors.py tests/test_listen_home.py tests/test_listen_sensors.py tests/test_listen_devices.py
     '
 
-# Fetch the Debian source packages of the programs in an image, for a release
+# Fetch the source of the programs in an image, for a release
 [group('release')]
 image-sources tag="airsweeper:dev":
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p dist
-    docker run --rm --user root --entrypoint bash {{ tag }} -euo pipefail -c '
+    # FFmpeg is built from its own release, which the Dockerfile names with its checksum
+    read -r sum url < <(sed -n 's/^ADD --checksum=sha256:\([0-9a-f]*\) \(https:[^ ]*\) .*/\1 \2/p' Dockerfile)
+    docker run --rm --user root --env sum="$sum" --env url="$url" --entrypoint bash {{ tag }} -euo pipefail -c '
         sed -i "s/^Types: deb$/Types: deb deb-src/" /etc/apt/sources.list.d/debian.sources
         apt-get update -qq >&2
-        apt-get install -y -qq --no-install-recommends dpkg-dev >&2
+        apt-get install -y -qq --no-install-recommends curl dpkg-dev >&2
         mkdir /tmp/sources && cd /tmp/sources
-        dpkg-query -W -f "\${source:Package}=\${source:Version}\n" rtl-433 rtl-sdr librtlsdr0 libairspy0 libsoapysdr0.8 soapysdr0.8-module-bladerf libbladerf2 libusb-1.0-0 tini ffmpeg \
-            $(apt-cache depends --recurse --installed --important ffmpeg | grep "^[a-z]" | xargs dpkg-query -W -f "\${Package}\n" 2>/dev/null) |
+        dpkg-query -W -f "\${source:Package}=\${source:Version}\n" rtl-433 rtl-sdr librtlsdr0 libairspy0 libsoapysdr0.8 soapysdr0.8-module-bladerf libbladerf2 libusb-1.0-0 libmp3lame0 tini |
             sort -u | xargs apt-get source -qq --download-only >&2
+        curl -fsSLO "$url"
+        echo "$sum  ${url##*/}" | sha256sum -c >&2
         tar -c .' > dist/debian-sources.tar
     tar -tf dist/debian-sources.tar
 

@@ -38,16 +38,61 @@ until_ok() {
 }
 
 # What is in the image
-docker run --rm --network none --entrypoint python "$image" -c '
-import os, subprocess
+docker run --rm -i --network none --entrypoint python "$image" - <<'EOF'
+import os, subprocess, tempfile, wave
+from pathlib import Path
+import numpy as np
+from scipy.io import wavfile
 import psycopg, psycopg_pool, opentelemetry.sdk, opentelemetry.exporter.otlp.proto.http
 assert os.getuid() and os.getgid(), "the image runs as root"
-made = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=duration=1",
-    "-c:a", "libmp3lame", "-f", "mp3", "pipe:1"], check=True, capture_output=True).stdout
-heard = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", "pipe:0", "-f", "s16le", "pipe:1"],
-    input=made, check=True, capture_output=True).stdout
-assert len(heard) > 80000, "FFmpeg lost the sound"
-'
+os.chdir(tempfile.mkdtemp())
+RATE = 16000
+tone = 0.5 * np.sin(2 * np.pi * 440 * np.arange(3 * RATE) / RATE)
+raw = (tone * 32767).astype("<i2").tobytes()
+PCM = ["-ar", str(RATE), "-ac", "1", "-f", "s16le"]
+def ffmpeg(*args, data=None):
+    done = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", *args], input=data, capture_output=True)
+    assert not done.returncode, f"FFmpeg failed: {args} {done.stderr.decode()}"
+    return done.stdout
+def heard(sound, seconds, what):
+    """The length, and that nearly all of the sound is still the tone."""
+    x = np.frombuffer(sound, "<i2").astype(float)
+    assert abs(len(x) / RATE - seconds) < 0.15, f"{what} lasts {len(x) / RATE} s"
+    power = np.abs(np.fft.rfft(x * np.hanning(len(x)))) ** 2
+    near = np.abs(np.fft.rfftfreq(len(x), 1 / RATE) - 440) < 10
+    assert power[near].sum() > 0.99 * power.sum(), f"{what} is not the tone"
+    return np.sqrt(np.mean(x**2))
+# Out and in again, through pipes and through files
+for name, codec in (("mp3", "libmp3lame"), ("flac", "flac"), ("wav", "pcm_s16le")):
+    piped = ffmpeg(*PCM, "-i", "pipe:0", "-c:a", codec, "-f", name, "pipe:1", data=raw)
+    heard(ffmpeg("-f", name, "-i", "pipe:0", *PCM, "pipe:1", data=piped), 3, f"piped {name}")
+    ffmpeg(*PCM, "-i", "pipe:0", f"tone.{name}", data=raw)
+    heard(ffmpeg("-i", f"tone.{name}", *PCM, "pipe:1"), 3, name)
+ffmpeg("-i", "tone.wav", "-c:a", "aac", "-b:a", "32k", "-f", "adts", "tone.aac")
+frames = Path("tone.aac").read_bytes()
+assert frames[0] == 0xFF and frames[1] & 0xF6 == 0xF0 and len(frames) > 5000, "no AAC frames"
+# Every kind of sample in a WAV file
+kinds = {"u8": (tone * 127 + 128).astype("u1"), "s32": (tone * 2**31).astype("<i4"), "f32": tone.astype("<f4")}
+for name, samples in kinds.items():
+    wavfile.write(f"{name}.wav", RATE, samples)
+with wave.open("s24.wav", "wb") as out:
+    out.setparams((1, 3, RATE, 0, "NONE", ""))
+    out.writeframes((tone * 2**31).astype("<i4").view("u1").reshape(-1, 4)[:, 1:].tobytes())
+for name in (*kinds, "s24"):
+    heard(ffmpeg("-i", f"{name}.wav", *PCM, "pipe:1"), 3, name)
+# The filters
+plain = heard(raw, 3, "the tone")
+half = heard(ffmpeg("-i", "tone.wav", "-af", "volume=0.5", *PCM, "pipe:1"), 3, "volume")
+assert abs(half / plain - 0.5) < 0.01, "volume"
+loud = heard(ffmpeg("-i", "tone.wav", "-af", "loudnorm=I=-30:TP=-2", *PCM, "pipe:1"), 3, "loudnorm")
+assert loud < 0.5 * plain, "loudnorm"
+graph = "[0:a]atrim=1:2,asetpts=N/SR/TB[a];[1:a]aresample=8000,aresample=16000[b];[a][b]concat=n=2:v=0:a=1"
+heard(ffmpeg("-i", "tone.flac", "-i", "tone.mp3", "-filter_complex", graph, *PCM, "pipe:1"), 4, "trim and concat")
+# Nothing that brings another licence or reaches the network
+assert b"Lesser General Public" in ffmpeg("-L"), "FFmpeg is not LGPL"
+listed = subprocess.run(["ffmpeg", "-hide_banner", "-protocols"], capture_output=True, text=True).stdout
+assert {line.strip() for line in listed.splitlines()[1:]} == {"Input:", "Output:", "file", "pipe"}, listed
+EOF
 docker run --rm -i --network none --read-only --entrypoint python "$image" - <<'EOF'
 import http.server, os, subprocess, threading
 seen = set()
