@@ -1453,14 +1453,11 @@ def summarise_headers(events, rate):
         if len(indices) != count:
             continue
         indices.sort(key=lambda i: output[i][1]["sample_offset"])
-        first, last = output[indices[0]][1], output[indices[-1]][1]
-        if "length_samples" in last:
-            # A harvest core may have clipped or extended a burst.
-            length = round(seconds * rate)
-            span = last["sample_offset"] + last["length_samples"] - first["sample_offset"]
-            if abs(span - length) > 1:
-                continue
-            first.update(duration_s=seconds, length_samples=length)
+        first = output[indices[0]][1]
+        if "length_samples" in first:
+            # Harvest has checked each burst in PCM ticks. Report the original
+            # header span, not the distance between rounded audio endpoints.
+            first.update(duration_s=seconds, length_samples=round(seconds * rate))
         first["seconds"] = seconds
         merged.update(indices[1:])
     return [event for i, event in enumerate(output) if i not in merged]
