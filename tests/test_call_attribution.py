@@ -21,6 +21,54 @@ from airsweeper.synth.scene import mix
 HZ = 440_000_000
 
 
+@pytest.mark.parametrize("shift,length", [(-1, 29496), (0, 29500), (1, 29504)])
+def test_protected_header_assembly_uses_burst_ticks(tmp_path, monkeypatch, shift, length):
+    from airsweeper import listen_dmr
+    from airsweeper.synth.dmr_data import signalling_call
+
+    meta = Meta("demo", "cf32_le", 200000, HZ, 200000, "2026-01-01T00:00:00Z", "demo")
+    spans = (Span(0, 1),)
+    iq = signalling_call(np.random.default_rng(5), private=True)[:RATE]
+    channel = Channel(Candidate(HZ, HZ - 5000, HZ + 5000, HZ, 10, 0, 1, spans), RATE, iq, spans, 0)
+    _, check, link = listen_dmr.read(iq, RATE)[0][0]
+    headers = [(n / RATE, check, link) for n in (4800, 7680, 10560 + shift)]
+    monkeypatch.setattr(listen_dmr, "read", lambda *a, **kw: (headers, (3, 0)))
+    monkeypatch.setattr(listen, "decode", lambda *_: ([], []))
+    monkeypatch.setattr(listen, "transmissions", lambda *_: [Transmission(0, RATE, 0, "dmr")])
+    batch = list(events.voice(meta, channel, "dmr", tmp_path, tmp_path / meta.file, pcm=True))
+
+    def assemble(first=0, stop=200000, extra=()):
+        calls = Calls(meta, tmp_path)
+        rows = calls.feed([*batch, *extra], first, stop)
+        calls.finish()
+        return [row for kind, row in rows if kind == "calls"]
+
+    def summaries(rows):
+        result = listen_dmr.summarise_headers([("calls", row) for row in rows], meta.rate_hz)
+        return [row for _, row in result]
+
+    bursts = assemble()
+    assert [(r["sample_offset"], r["length_samples"]) for r in bursts] == [
+        (20000, 5500),
+        (32000, 5500),
+        (44000, 5500),
+    ]
+    assert len(summaries(assemble(first=20025))) == 3
+    assert len(summaries(assemble(stop=49475))) == 3
+    assert len(summaries(bursts[:2])) == 2
+    # An extra tick on the middle burst does not move either outer endpoint.
+    extension = dict(bursts[1], sample_offset=37500, seconds=0.000125)
+    extension.pop("_link_run")
+    extended = assemble(extra=[("calls", extension)])
+    assert extended[1]["length_samples"] == 5525
+    assert len(summaries(extended)) == 3
+    saved = summaries(bursts)
+    assert len(saved) == 1
+    assert saved[0]["length_samples"] == length
+    assert saved[0]["seconds"] == saved[0]["duration_s"] == (7080 + shift) / RATE
+    assert saved[0]["encrypted"] and not saved[0]["file"] and "_link_run" not in saved[0]
+
+
 @pytest.mark.parametrize("mode", ["dmr", "nxdn48"])
 @pytest.mark.parametrize("verdict", ["ambiguous", "unique", "late", "both"])
 def test_untimed_event(tmp_path, monkeypatch, mode, verdict):
