@@ -1576,11 +1576,14 @@ Foreign keys are on. Ids are never used twice. JSON columns hold objects with th
 ### JSON interface
 
 All are `GET`. Errors are `{"error": "<text>"}` with 400 for a bad parameter, 403 for a refused host or cut, 404 for an
-unknown id and 409 while another cut runs.
+unknown id and 409 while another cut runs. Messages also returns 404 when disabled or a picture is unavailable,
+and 503 when its snapshot is unavailable.
 
 | Path | Parameters | Returns |
 | --- | --- | --- |
-| `/api/status` | | version, synthetic, parts (from `status`), recordings by state, disk used and free, current pass and slices done |
+| `/api/status` | | version, synthetic, parts (from `status`), recordings by state, disk used and free, current pass and slices done; `messages: true` when the Messages snapshot is configured |
+| `/api/messages` | `type`, `from`, `to`, `low`, `high` | selected reports and picture references from the private [Messages snapshot](../web-page.md#messages) |
+| `/api/messages/pictures/{name}` | | the referenced satellite picture as PNG |
 | `/api/signals` | `low`, `high`, `type`, `certainty`, `kind`, `group`, `found`, `basis`, `sort`, `limit` (500, at most 5,000), `offset`, `prefix` | total and signal rows with label, family, kind, band and "also heard as"; with `prefix=1`, ordered-id checks for joining pages |
 | `/api/signals/{id}` | | the signal, its observations with measurements and evidence, covering recordings, neighbours, band and channel, possible users, and content for the types switched on |
 | `/api/groups` | `limit`, `offset` | unknown groups with size, signature and signal ids |

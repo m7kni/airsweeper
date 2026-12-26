@@ -108,5 +108,7 @@ When the disk reaches its limit, recording pauses. Nothing is deleted unless `de
 | --- | --- |
 | `AIRSWEEPER_DATA` | the data folder. The container uses `/data` |
 | `AIRSWEEPER_LISTEN` | the address of the page, instead of `listen` |
+| `AIRSWEEPER_MESSAGES` | private Messages snapshot, absolute or relative to the data folder. Unset by default. See [Messages](web-page.md#messages). |
+| `AIRSWEEPER_PICTURES` | private satellite picture folder, absolute or relative to the data folder. Unset by default. See [Messages](web-page.md#messages). |
 
-`--data`, `--config` and `--country` on the command line win over both.
+`--data` on the command line overrides `AIRSWEEPER_DATA`.
