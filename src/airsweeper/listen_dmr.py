@@ -1369,16 +1369,118 @@ def _voice_metadata(call, links):
         source=str(link["source"]),
         talkgroup=str(link["destination"]),
         slot=call.slot or link["slot"],
-        code=call.code or f"CC {link['colour']:02d}",
+        code=call.code or (f"CC {link['colour']:02d}" if link["colour"] is not None else ""),
     ), extra
 
 
-def voice_calls(decoded, rows, tx, privacy=()):
-    """Assign each checked indication to at most one call on the recording clock."""
+def _repeat_key(link):
+    # Embedded voice links also carry the header label. They are not repeats
+    # of a data burst. Neither a privacy indication nor a terminator can join.
+    if (
+        link["type"] != "voice link header"
+        or link.get("kind", "data") != "data"
+        or link.get("slot_type", 1) != 1
+        or link.get("slot") not in (1, 2)
+        or link.get("colour") is None
+        or link.get("group") is None
+        or link.get("source") in (None, "", 0, "0")
+        or link.get("destination") in (None, "", 0, "0")
+    ):
+        return None
+    return (
+        link["slot"],
+        link["colour"],
+        link["source"],
+        link["destination"],
+        link["group"],
+        link.get("service_options"),
+        link.get("frame_hex"),
+    )
+
+
+def _header_runs(timeline):
+    run = []
+    previous, last = None, 0
+    for sample, entry in sorted(timeline.items()):
+        if entry is None or entry[1] != previous or sample - last >= RATE:
+            if len(run) > 1:
+                yield run
+            run = []
+        if entry is not None:
+            index, previous = entry
+            last = sample
+            run.append(index)
+    if len(run) > 1:
+        yield run
+
+
+def _combine_headers(separate, timeline, defer):
+    """Extend only metadata rows, never the intervals used to attribute audio."""
+    from dataclasses import replace
+
+    merged = set()
+    for run in _header_runs(timeline):
+        first, fields = separate[run[0]]
+        last, _ = separate[run[-1]]
+        seconds = (last.sample - first.sample + round(last.seconds * RATE)) / RATE
+        if defer is not None:
+            # Harvest still needs individual bursts for core ownership, audio
+            # joins and observation coverage. Mark the run for its writer.
+            for i in run:
+                separate[i][1]["_link_run"] = (defer, first.sample, len(run), seconds)
+        else:
+            separate[run[0]] = replace(first, seconds=seconds), fields
+            merged.update(run[1:])
+    return [part for i, part in enumerate(separate) if i not in merged]
+
+
+def summarise_headers(events, rate):
+    """Summarise complete runs after audio, coverage and range selection are final."""
+    runs = {}
+    output = list(events)
+    for i, (kind, row) in enumerate(output):
+        if kind != "calls" or "_link_run" not in row:
+            continue
+        row = row.copy()
+        marker = tuple(row.pop("_link_run"))
+        output[i] = kind, row
+        if row.get("time_basis") == "link" and row.get("encrypted") and not row.get("file"):
+            runs.setdefault(marker, []).append(i)
+    if not runs:
+        return output
+    merged = set()
+    for (_, _, count, seconds), indices in runs.items():
+        if len(indices) != count:
+            continue
+        indices.sort(key=lambda i: output[i][1]["sample_offset"])
+        first, last = output[indices[0]][1], output[indices[-1]][1]
+        if "length_samples" in last:
+            # A harvest core may have clipped or extended a burst.
+            length = round(seconds * rate)
+            span = last["sample_offset"] + last["length_samples"] - first["sample_offset"]
+            if abs(span - length) > 1:
+                continue
+            first.update(duration_s=seconds, length_samples=length)
+        first["seconds"] = seconds
+        merged.update(indices[1:])
+    return [event for i, event in enumerate(output) if i not in merged]
+
+
+def voice_calls(decoded, rows, tx, privacy=(), *, defer_until_store=None):
+    """Assign each checked indication to at most one call on the recording clock.
+
+    Pass the cut's first sample to defer summaries until the writer has finished
+    with individual burst timings. Otherwise return the call list directly.
+    """
     from airsweeper.listen.decoder import Call
 
     assigned = [[] for _ in decoded]
     separate = []
+    # Every checked link and decoded call boundary interrupts a run unless
+    # there is exactly one unowned, fully identified header at that sample.
+    timeline = {}
+    for call in decoded:
+        timeline[call.sample] = timeline[call.sample + round(call.seconds * RATE)] = None
 
     def assign(delay, link, candidates):
         sample = round(delay * RATE)
@@ -1389,6 +1491,8 @@ def voice_calls(decoded, rows, tx, privacy=()):
             for i, call in enumerate(candidates)
             if call.basis != "range" and _can_take_link(call, sample, link)
         ]
+        unique = sample not in timeline
+        timeline[sample] = None
         if len(owners) == 1:
             assigned[owners[0]].append(link)
         elif link["type"] == "privacy header" or link["protected"]:
@@ -1399,6 +1503,8 @@ def voice_calls(decoded, rows, tx, privacy=()):
             event = Call(
                 None, sample, seconds, link["slot"], code=code, encrypted=True, basis="link"
             )
+            if unique and not owners and (key := _repeat_key(link)):
+                timeline[sample] = len(separate), key
             separate.append(_voice_metadata(event, [link]))
 
     # A checked clear link can supply a missing colour or destination.
@@ -1424,4 +1530,4 @@ def voice_calls(decoded, rows, tx, privacy=()):
             assign(delay, link, candidates)
     return [
         _voice_metadata(call, links) for call, links in zip(decoded, assigned, strict=True)
-    ] + separate
+    ] + _combine_headers(separate, timeline, defer_until_store)

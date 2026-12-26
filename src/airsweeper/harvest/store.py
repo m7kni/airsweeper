@@ -480,6 +480,12 @@ def finish(
                     selected = [
                         event for event in events if start <= event[1]["sample_offset"] < stop
                     ]
+                    if request.decoder in ("listen-dmr", "listen-auto"):
+                        from airsweeper import listen_dmr
+
+                        summaries = listen_dmr.summarise_headers(selected, m.rate_hz)
+                        written += len(selected) - len(summaries)
+                        selected = summaries
                     written += listen_store.replace(
                         db,
                         run_id,

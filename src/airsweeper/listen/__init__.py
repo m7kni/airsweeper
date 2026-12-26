@@ -610,13 +610,17 @@ def decode_channel(
                 if data_only:
                     continue
                 parts = (
-                    listen_dmr.voice_calls(decoded, dmr_rows, tx, privacy)
+                    listen_dmr.voice_calls(
+                        decoded, dmr_rows, tx, privacy, defer_until_store=cut.first
+                    )
                     if tx.mode == "dmr"
                     else [(call, {}) for call in decoded]
                 )
                 for call, metadata in parts:
                     if not database:
-                        metadata = {k: v for k, v in metadata.items() if k in FIELDS}
+                        metadata = {
+                            k: v for k, v in metadata.items() if k in FIELDS or k == "_link_run"
+                        }
                     when = start_utc + timedelta(seconds=call.sample / fs)
                     status = "audio"
                     if call.encrypted:
@@ -731,6 +735,11 @@ def decode_channel(
                     "file": "",
                 }
             )
+    # Keep original burst levels and audio file numbering. Harvest stages WAVs
+    # and still needs the individual bursts until it has pruned observations.
+    if codec != "wav" and any("_link_run" in row for row in calls):
+        parts = listen_dmr.summarise_headers([("calls", row) for row in calls], cut.rate)
+        batch.calls = [row for _, row in parts]
     return batch
 
 
