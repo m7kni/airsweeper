@@ -80,7 +80,7 @@ def keyboard(page: Page, viewer: Viewer) -> None:
 
 Both run at 1440 px in light and in dark. Each of the four runs has its own copy of the database, its own server and a new browser profile, so a check may change data.
 
-A run fails if the page raises an error, a request fails, or the page asks another site for something. `page.route` is refused, so that no check can fake the API. In `keyboard`, a click or any other pointer press fails the run.
+A run fails if the page raises an error, a request fails, or the page asks another site for something. `page.route` is refused, so that no check can fake the API. In `keyboard`, a click, a hover or any other pointer use fails the run, also when the page has changed since. `just viewer-check-pointer` tests that rule. New tabs that a check opens are watched in the same way.
 
 Chromium drops its requests when a container starts or stops on the same machine. A run that was cut off like this is repeated, and the output says so. No other failure is repeated.
 
@@ -91,8 +91,8 @@ just viewer-scale --cpus 16 --memory 32
 just viewer-scale "one frequency" --rows 5000000
 ```
 
-This makes 70 million rows, about 99% of them control frames, and needs about 80 GB of disk where Docker keeps its data. Start it by hand, on a large machine. Hosted CI does not run it.
+This makes 70 million rows, about 99% of them control frames, and needs about 80 GB of disk where Docker keeps its data. Start it by hand, on a large machine. Hosted CI does not run it. The run stops if any row lacks its recording, type, decoder or identity, because the viewer's joins would hide such rows.
 
-It times each named query through the viewer's own code. The cold time is one run after PostgreSQL's memory and the file cache of this database are emptied. The warm times are the median and the 95th percentile of 20 runs. A warm 95th percentile above the target is a miss, and the plans of its statements are printed at the end. A miss does not make the command fail, because the run only measures.
+It times each named query through the viewer's own code. The cold time is one run after PostgreSQL's memory and the file cache of this database are emptied. The warm times are the median and the 95th percentile of 20 runs, or of fewer for a query that uses up its 30 seconds. The output then says how many. A warm 95th percentile above the target is a miss, and the plans of its statements are printed at the end. A miss does not make the command fail, because the run only measures.
 
 To time another query, add it to `QUERIES` in `tools/viewer/scale.py` with its target.

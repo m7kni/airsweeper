@@ -105,6 +105,8 @@ def _ready(url: str, process: subprocess.Popen) -> None:
         try:
             with urlopen(url + "readyz", timeout=5) as reply:
                 assert json.load(reply), "the viewer sent an empty answer"
+                if process.poll() is not None:
+                    raise RuntimeError("another program answers on the viewer's port")
                 return
         except (URLError, ConnectionError, TimeoutError) as error:
             if process.poll() is not None or time.monotonic() > end:

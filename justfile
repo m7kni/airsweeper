@@ -70,6 +70,11 @@ check-spectrum-bands:
 viewer-check *ARGS:
     uv run --locked --with playwright==1.66.1 python -m tools.viewer.run {{ ARGS }}
 
+# Prove that a keyboard check fails when it used the pointer
+[group('check')]
+viewer-check-pointer:
+    uv run --locked --with playwright==1.66.1 python -m pytest -q -n 0 tests/viewer/test_pointer.py
+
 # Time the viewer's queries on 70 million invented rows (by hand: needs about 80 GB of disk)
 [group('check')]
 viewer-scale *ARGS:

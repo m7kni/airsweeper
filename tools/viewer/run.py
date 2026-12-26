@@ -3,7 +3,7 @@
 Each file tools/viewer/check_NAME.py is one check. It needs two functions, and nothing lists it:
 
     def check(page, viewer):      the ordinary path. Any input is allowed
-    def keyboard(page, viewer):   the same job with page.keyboard only. A pointer press fails it
+    def keyboard(page, viewer):   the same job with page.keyboard only. Any pointer use fails it
 
 Both run at 1440 px in light and in dark, each time with a new database copy, server and browser
 profile. A page error, a failed request or a request to another site fails the check.
@@ -23,7 +23,15 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import psycopg
-from playwright.sync_api import Browser, Locator, Page, Request, Response, sync_playwright
+from playwright.sync_api import (
+    Browser,
+    BrowserContext,
+    Locator,
+    Page,
+    Request,
+    Response,
+    sync_playwright,
+)
 
 from tests.viewer import data
 from tests.viewer.data import servers
@@ -33,8 +41,10 @@ THEMES: tuple[Literal["light", "dark"], ...] = ("light", "dark")
 PATHS = ("check", "keyboard")
 CHANGED = "ERR_NETWORK_CHANGED"
 TRIES = 5  # for a run that was cut off by CHANGED, and for no other failure
-# Playwright's own click also sends trusted pointer events. Enter on a button does not.
-NOTE_POINTER = """addEventListener('pointerdown', () => { window.pointerUsed = true; }, true)"""
+# Playwright's own click and hover send trusted pointer events. Enter on a button does not.
+# The note is kept here and not in the page, because a navigation throws the page's state away.
+NOTE_POINTER = """for (const type of ['pointerdown', 'pointermove', 'wheel'])
+  addEventListener(type, (event) => { if (event.isTrusted) window.notePointer(type); }, true)"""
 
 
 @dataclass(frozen=True)
@@ -64,13 +74,13 @@ def _refuse(*_: Any, **__: Any) -> None:
     raise AssertionError("a check must use the real API, so page.route is not allowed")
 
 
-def _watch(page: Page, url: str) -> list[str]:
-    """Collect what goes wrong behind the page's back."""
+def _watch(context: BrowserContext, url: str) -> list[str]:
+    """Collect what goes wrong behind the back of every page, one that the check opens included."""
     faults: list[str] = []
     home = urlsplit(url).netloc
 
-    def asked(request: Request) -> None:
-        address = urlsplit(request.url)
+    def visited(link: str) -> None:
+        address = urlsplit(link)
         if address.scheme in ("http", "https", "ws", "wss") and address.netloc != home:
             faults.append(f"a request to another site: {address.netloc}")
 
@@ -83,13 +93,21 @@ def _watch(page: Page, url: str) -> list[str]:
             faults.append(f"{request.failure} for {urlsplit(request.url).path}")
 
     expected: set[str] = {url + "favicon.ico"}
-    page.on("pageerror", lambda error: faults.append(f"page error: {error}"))
-    page.on("request", asked)
-    page.on("response", answered)
-    page.on("requestfailed", failed)
-    for target in (page, page.context):
+
+    def refuse_fakes(target: BrowserContext | Page) -> None:
         for name in ("route", "route_from_har", "route_web_socket"):
             setattr(target, name, _refuse)
+
+    def opened(page: Page) -> None:
+        page.on("websocket", lambda socket: visited(socket.url))
+        refuse_fakes(page)
+
+    context.on("weberror", lambda error: faults.append(f"page error: {error.error}"))
+    context.on("request", lambda request: visited(request.url))
+    context.on("response", answered)
+    context.on("requestfailed", failed)
+    context.on("page", opened)
+    refuse_fakes(context)
     return faults
 
 
@@ -98,10 +116,12 @@ def _run(work: Callable, path: str, browser: Browser, viewer: Viewer, shot: Path
         viewport={"width": WIDTH, "height": HEIGHT}, color_scheme=viewer.theme
     )
     try:
+        pointer: list[str] = []
+        context.expose_function("notePointer", pointer.append)
         context.add_init_script(NOTE_POINTER)
+        context.set_default_timeout(5000)
+        faults = _watch(context, viewer.url)
         page = context.new_page()
-        page.set_default_timeout(5000)
-        faults = _watch(page, viewer.url)
         try:
             work(page, viewer)
         except Exception as error:
@@ -113,11 +133,11 @@ def _run(work: Callable, path: str, browser: Browser, viewer: Viewer, shot: Path
         finally:
             if shot:
                 page.screenshot(path=shot, full_page=True)
+        page.wait_for_timeout(100)  # events arrive only while Playwright waits
         if any(CHANGED in fault for fault in faults):
             raise NetworkChanged
         assert not faults, "; ".join(faults)
-        if path == "keyboard":
-            assert not page.evaluate("window.pointerUsed"), "the keyboard path used the pointer"
+        assert path != "keyboard" or not pointer, f"the keyboard path used the pointer: {pointer}"
     finally:
         context.close()
 

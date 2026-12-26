@@ -60,13 +60,14 @@ def check(page: Page, viewer: Viewer) -> None:
     assert page.evaluate("fetch('/api/v1/health').then(r => r.json())")["database"]["state"] == (
         "ready"
     )
-    for name in MENU:
+    _arrived(page, "Home")
+    for name in [*MENU[1:], "Home"]:  # Home last, because the page starts there
         _menu(page).get_by_text(name, exact=True).click()
         _arrived(page, name)
     page.go_back()
-    _arrived(page, MENU[-2])
+    _arrived(page, MENU[-1])
     page.reload()
-    _arrived(page, MENU[-2])
+    _arrived(page, MENU[-1])
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:

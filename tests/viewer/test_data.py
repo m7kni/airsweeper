@@ -80,6 +80,9 @@ def test_awkward_cases(evening: str) -> None:
         ).fetchall()
         assert len({receiver for _, receiver, *_ in spans}) == 2
         assert any(a[1] != b[1] and a[2] < b[2] < a[3] for a in spans for b in spans)
+        outside = """NOT EXISTS(SELECT FROM radio.recording r WHERE r.id=e.recording_id
+            AND e.t>=r.start AND e.t<r.start+r.seconds*interval '1 second')"""
+        assert not _count(pg, outside)
         copies = pg.execute("""SELECT count(DISTINCT e.recording_id) FROM radio.document d
             JOIN radio.event e ON e.id=d.event_id WHERE d.text='Heard twice 0'""").fetchone()
         assert copies == (2,)
