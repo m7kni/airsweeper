@@ -1,0 +1,154 @@
+"""Run the viewer's browser checks against the real command, database and invented data.
+
+Each file tools/viewer/check_NAME.py is one check. It needs two functions, and nothing lists it:
+
+    def check(page, viewer):      the ordinary path. Any input is allowed
+    def keyboard(page, viewer):   the same job with page.keyboard only. A pointer press fails it
+
+Both run at 1440 px in light and in dark, each time with a new database copy, server and browser
+profile. A page error, a failed request or a request to another site fails the check.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import sys
+import traceback
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any, Literal
+from urllib.parse import urlsplit
+
+import psycopg
+from playwright.sync_api import Browser, Locator, Page, Request, Response, sync_playwright
+
+from tests.viewer import data
+from tests.viewer.data import servers
+
+WIDTH, HEIGHT = 1440, 900
+THEMES: tuple[Literal["light", "dark"], ...] = ("light", "dark")
+PATHS = ("check", "keyboard")
+# Playwright's own click also sends trusted pointer events. Enter on a button does not.
+NOTE_POINTER = """addEventListener('pointerdown', () => { window.pointerUsed = true; }, true)"""
+
+
+@dataclass(frozen=True)
+class Viewer:
+    url: str  # ends in a slash
+    theme: Literal["light", "dark"]
+    pg: psycopg.Connection  # this run's own database, to compare with what the page shows
+
+    def tab_to(self, page: Page, target: Locator, most: int = 100) -> None:
+        """Press Tab until the target has the focus, as someone without a mouse would."""
+        for _ in range(most):
+            page.keyboard.press("Tab")
+            if target.evaluate("node => node === document.activeElement"):
+                return
+        raise AssertionError(f"Tab does not reach {target}")
+
+
+def names() -> list[str]:
+    return sorted(p.stem.removeprefix("check_") for p in Path(__file__).parent.glob("check_*.py"))
+
+
+def _refuse(*_: Any, **__: Any) -> None:
+    raise AssertionError("a check must use the real API, so page.route is not allowed")
+
+
+def _watch(page: Page, url: str) -> list[str]:
+    """Collect what goes wrong behind the page's back."""
+    faults: list[str] = []
+    home = urlsplit(url).netloc
+
+    def asked(request: Request) -> None:
+        address = urlsplit(request.url)
+        if address.scheme in ("http", "https", "ws", "wss") and address.netloc != home:
+            faults.append(f"a request to another site: {address.netloc}")
+
+    def answered(response: Response) -> None:
+        if response.status >= 400 and response.url not in expected:
+            faults.append(f"{response.status} for {urlsplit(response.url).path}")
+
+    expected: set[str] = {url + "favicon.ico"}
+    page.on("pageerror", lambda error: faults.append(f"page error: {error}"))
+    page.on("request", asked)
+    page.on("response", answered)
+    for target in (page, page.context):
+        for name in ("route", "route_from_har", "route_web_socket"):
+            setattr(target, name, _refuse)
+    return faults
+
+
+def _run(work: Callable, path: str, browser: Browser, viewer: Viewer, shot: Path | None) -> None:
+    context = browser.new_context(
+        viewport={"width": WIDTH, "height": HEIGHT}, color_scheme=viewer.theme
+    )
+    try:
+        context.add_init_script(NOTE_POINTER)
+        page = context.new_page()
+        page.set_default_timeout(5000)
+        faults = _watch(page, viewer.url)
+        try:
+            work(page, viewer)
+        finally:
+            if shot:
+                page.screenshot(path=shot, full_page=True)
+        assert not faults, "; ".join(faults)
+        if path == "keyboard":
+            assert not page.evaluate("window.pointerUsed"), "the keyboard path used the pointer"
+    finally:
+        context.close()
+
+
+def main(arguments: list[str] | None = None) -> int:
+    known = names()
+    parser = argparse.ArgumentParser(prog="just viewer-check", description="Run browser checks.")
+    parser.add_argument("name", nargs="*", help=f"one of: {', '.join(known)}. All without a name")
+    parser.add_argument("--shots", type=Path, metavar="FOLDER", help="keep a picture of each run")
+    options = parser.parse_args(arguments)
+    if unknown := set(options.name) - set(known):
+        parser.error(f"no check called {', '.join(sorted(unknown))}; there is {', '.join(known)}")
+    if options.shots:
+        options.shots.mkdir(parents=True, exist_ok=True)
+    modules = {n: importlib.import_module(f"tools.viewer.check_{n}") for n in options.name or known}
+    for name, module in modules.items():
+        if missing := [path for path in PATHS if not hasattr(module, path)]:
+            parser.error(f"check_{name}.py has no function {' or '.join(missing)}")
+    failed = 0
+    with (
+        TemporaryDirectory() as scratch,
+        servers.paradedb() as (_, dsn),
+        sync_playwright() as playwright,
+        playwright.chromium.launch() as browser,
+    ):
+        folder = Path(scratch)
+        with servers.connect(dsn) as pg:
+            data.fill(pg, folder)
+            servers.reader(pg, dsn)
+        for name, module in modules.items():
+            for theme in THEMES:
+                for path in PATHS:
+                    title = f"{name} {theme} {path}"
+                    shot = options.shots and options.shots / f"{title.replace(' ', '-')}.png"
+                    try:
+                        with (
+                            servers.copy(dsn, "one_run") as own,
+                            servers.connect(own) as pg,
+                            servers.viewer(folder, servers.as_reader(own)) as url,
+                        ):
+                            pg.execute("SET search_path=radio,public")
+                            _run(getattr(module, path), path, browser, Viewer(url, theme, pg), shot)
+                        print("passed ", title, flush=True)
+                    except Exception:  # noqa: BLE001 - report every check, then fail at the end
+                        failed += 1
+                        print("FAILED ", title, flush=True)
+                        traceback.print_exc()
+    print(f"{failed} of {len(modules) * len(THEMES) * len(PATHS)} runs failed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
