@@ -140,7 +140,7 @@ def beside(settings: Settings) -> Generator[None]:
             process.join()
             if stopping.wait(5):
                 return
-            _say("starting again", RuntimeError())
+            print("viewer worker: it stopped, so it is starting again", file=sys.stderr, flush=True)
             process = context.Process(target=main, args=(settings,), daemon=True)
             process.start()
 
