@@ -33,6 +33,19 @@ conversation_dsn_file = "" # or a file with a PostgreSQL connection string, not 
 conversation_audio = ""    # folder of the MP3 files, if not beside the database
 conversation_copies = ""   # optional private copies for a shared harvest
 
+[viewer]                   # optional: see "Set up the viewer"
+listen = "127.0.0.1"
+port = 8090
+hosts = []                 # host names, besides IP addresses, that the viewer answers to
+read_dsn_file = ""         # file with a PostgreSQL connection string that can only read
+edit_dsn_file = ""         # another for edits; empty turns editing off
+copies = ""                # folder for cleaned copies and exports
+live = ""                  # address of a live radio service
+
+[viewer.roots.audio]       # also clips, spectrums and pictures
+prefix = "/old/audio"      # how these paths start in the database
+folder = "/mnt/audio"      # where the same files are on this machine
+
 [content]
 store_for = []             # types whose messages are stored: read "Law and privacy" first
 
@@ -78,6 +91,17 @@ The following settings use the table names shown above. There is no default loca
 | `web.conversation_dsn_file` | `""` | PostgreSQL connection file for conversation search. Choose this or `web.conversation_database`. |
 | `web.conversation_audio` | `""` | Directory containing conversation MP3s. See [conversation search](listen.md#search-and-play-conversations). |
 | `web.conversation_copies` | `""` | Private directory for [shared listening copies](web-page.md#browse-a-shared-harvest), absolute or relative to the data folder. |
+| `viewer.listen` | `127.0.0.1` | Viewer listen address. See [Set up the viewer](viewer/setup.md). |
+| `viewer.port` | `8090` | Viewer port. |
+| `viewer.hosts` | `[]` | Additional host names accepted by the viewer. |
+| `viewer.read_dsn_file` | `""` | PostgreSQL connection file for reading. The viewer does not start without it. |
+| `viewer.edit_dsn_file` | `""` | PostgreSQL connection file for edits. Empty turns editing off. Not used yet. |
+| `viewer.roots.audio` | none | `prefix` and `folder` of the audio files. Not used yet. |
+| `viewer.roots.clips` | none | The same for signal clips. Not used yet. |
+| `viewer.roots.spectrums` | none | The same for spectrums. Not used yet. |
+| `viewer.roots.pictures` | none | The same for pictures. Not used yet. |
+| `viewer.copies` | `""` | Folder for cleaned copies and exports. Not used yet. |
+| `viewer.live` | `""` | Address of a live radio service. Not used yet. |
 | `content.store_for` | `[]` | Types whose messages may be stored. |
 | `location.latitude` | required | Latitude used to sort the licence register. |
 | `location.longitude` | required | Longitude used to sort the licence register. |
@@ -94,6 +118,8 @@ The following settings use the table names shown above. There is no default loca
 | `pass.visits` | `1` | Number of visits. |
 | `pass.gain` | `""` | Empty uses the radio gain; otherwise automatic or numeric gain. |
 
+Paths under `viewer` are absolute, or relative to the folder of the settings file.
+
 When the disk reaches its limit, recording pauses. Nothing is deleted unless `delete_oldest` is on.
 
 **Downloads from the page.** By default only a browser on the same computer can download a piece of a recording. In a container, airsweeper cannot tell your browser from another computer, so it refuses every download there. Set `share_samples = true` if only you can reach the port, as with the `compose.yml` that comes with airsweeper, or use `airsweeper cut`.
@@ -107,7 +133,7 @@ When the disk reaches its limit, recording pauses. Nothing is deleted unless `de
 | Variable | Meaning |
 | --- | --- |
 | `AIRSWEEPER_DATA` | the data folder. The container uses `/data` |
-| `AIRSWEEPER_LISTEN` | the address of the page, instead of `listen` |
+| `AIRSWEEPER_LISTEN` | the address of the page or the viewer, instead of `listen` |
 | `AIRSWEEPER_MESSAGES` | private Messages snapshot, absolute or relative to the data folder. Unset by default. See [Messages](web-page.md#messages). |
 | `AIRSWEEPER_PICTURES` | private satellite picture folder, absolute or relative to the data folder. Unset by default. See [Messages](web-page.md#messages). |
 
