@@ -39,7 +39,7 @@ export function link(screen, { filters = {}, tab, sort, item } = {}) {
 export function parse(hash) {
   const [, path, query] = /^#?\/?([^?]*)\??(.*)$/s.exec(hash);
   const params = new URLSearchParams(query);
-  const filters = {};
+  const filters = Object.create(null); // a filter may be called "constructor"
   for (const [name, value] of params) {
     if (value && !RESERVED.includes(name)) (filters[name] ??= []).push(value);
   }
@@ -63,5 +63,5 @@ export function parse(hash) {
 export const change = (address, { filters, ...rest }) => ({
   ...address,
   ...rest,
-  filters: { ...address.filters, ...filters },
+  filters: Object.assign(Object.create(null), address.filters, filters),
 });

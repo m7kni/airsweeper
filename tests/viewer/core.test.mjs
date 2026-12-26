@@ -138,7 +138,7 @@ test("a link keeps every filter, the sort, the tab and the open item", () => {
     tab: "list", sort: "-t", item: { key: "ab12", rec: "cd34" },
   };
   const found = parse(link("search", address));
-  assert.deepEqual(found, {
+  assert.deepEqual({ ...found, filters: { ...found.filters } }, {
     ...address,
     filters: {
       kind: ["message", "call"], check: ["failed"], encrypted: ["false"], live: ["true"], strength: ["0"],
@@ -151,10 +151,22 @@ test("a link keeps every filter, the sort, the tab and the open item", () => {
 test("moving a result to another screen changes only what is named", () => {
   const messages = parse("#/messages?check=failed&kind=pager&kind=text&sort=t&item=ab12");
   const search = parse(link("search", change(messages, { item: undefined, filters: { q: "pump" } })));
-  assert.deepEqual(search.filters, { check: ["failed"], kind: ["pager", "text"], q: ["pump"] });
+  assert.deepEqual({ ...search.filters }, { check: ["failed"], kind: ["pager", "text"], q: ["pump"] });
   assert.equal(search.sort, "t");
   assert.equal(search.item, undefined);
   assert.deepEqual(change(messages, { filters: { check: [] } }).filters.kind, ["pager", "text"]);
+});
+
+test("a filter may have the name of something every object has", () => {
+  for (const name of ["constructor", "toString", "hasOwnProperty", "__proto__"]) {
+    const address = `#/search?${name}=example&${name}=second&q=pump`;
+    const found = parse(address);
+    assert.deepEqual(Object.entries(found.filters), [[name, ["example", "second"]], ["q", ["pump"]]]);
+    assert.equal(link("search", found), address);
+    assert.equal(link("search", change(found, { filters: { q: "" } })), `#/search?${name}=example&${name}=second`);
+  }
+  const { filters } = change(parse("#/search?q=pump"), { filters: { check: "failed" } });
+  assert.equal(filters.constructor, undefined);
 });
 
 test("a filter that a link cannot hold is an error, not a loss", () => {

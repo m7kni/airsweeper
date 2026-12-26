@@ -28,11 +28,13 @@ const MENU = [
 const QUICK = [["home", "Home", "home"], ["search", "Search", "search"], ["calls", "Calls", "call"], ["live", "Live", "live"]];
 // Screens that are reached from another one, and the menu entry they belong to.
 const UNDER = {
+  __proto__: null, // the screen comes from the address, so it may be called "constructor"
   coverage: "search", identity: "search", following: "home", devices: "messages", packets: "messages",
   measure: "workbench", compare: "workbench", unusual: "analysis", rules: "tags",
 };
 // Tabs that lead to more than one screen: [label, screen, tab].
 const TABS = {
+  __proto__: null,
   messages: ["Kind of data", [["Messages", "messages"], ["Sensors", "devices", "sensors"], ["Meters", "devices", "meters"], ["Packets", "packets"]]],
   tags: ["What to manage", [["Tags", "tags"], ["Names", "tags", "names"], ["Corrections", "tags", "corrections"], ["Automatic rules", "rules"], ["History", "tags", "history"]]],
 };

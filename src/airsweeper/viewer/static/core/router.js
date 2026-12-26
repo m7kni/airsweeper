@@ -66,9 +66,18 @@ function arrive() {
   else opened(id, hash);
 }
 
+function read(hash) {
+  try {
+    return parse(hash);
+  } catch (error) {
+    console.error(error);
+    return { screen: "", filters: {}, unreadable: true };
+  }
+}
+
 function replaced(hash) {
   const before = link(current.address.screen, { ...current.address, item: undefined });
-  const address = parse(hash);
+  const address = read(hash);
   Object.assign(current, { hash, address });
   const same = before === link(address.screen, { ...address, item: undefined });
   options.changed(address, { opened: same });
@@ -85,7 +94,7 @@ function opened(id, hash) {
   const old = kept.get(id);
   const back = old?.hash === hash;
   if (old && !back) drop(old);
-  current = back ? old : { id, hash, address: parse(hash), view: h("div") };
+  current = back ? old : { id, hash, address: read(hash), view: h("div") };
   kept.delete(id);
   kept.set(id, current); // the newest is last
   if (kept.size > KEEP) drop(kept.values().next().value);
@@ -134,6 +143,8 @@ async function render(entry, arrived = false) {
   }
   if (signal.aborted) return;
   const at = entry.address;
+  if (at.unreadable) failed = new Error("the address cannot be read");
+  const advice = at.unreadable ? "This address cannot be read. Check it, or choose a page from the menu." : "This page did not load. Reload it to try again.";
   const head = (sub, right) => options.head(at, entry.screen?.title || "Not found", sub, right);
   entry.ctx = { ...at, address: at, signal, go, head, reload: () => render(entry) };
   redraw(() => {
@@ -143,7 +154,7 @@ async function render(entry, arrived = false) {
       fill(view, entry.screen, entry.ctx);
     } catch (error) {
       console.error(error);
-      view.replaceChildren(...head(), message("error", { text: "This page did not load. Reload it to try again." }));
+      view.replaceChildren(...head(), message("error", { text: advice }));
     }
   });
   if (entry !== current) return;

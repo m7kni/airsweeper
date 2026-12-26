@@ -55,6 +55,7 @@ export const badge = (label, { icon: picture, tone = "" } = {}) =>
   h("span", { class: `badge ${tone}`.trim() }, picture && icon(picture), label);
 
 export const CHECKS = {
+  __proto__: null, // the state comes from the server
   passed: () => badge("Check passed", { icon: "check", tone: "good" }),
   failed: () => badge("Check failed", { icon: "warn", tone: "bad" }),
   none: () => badge("No check"),

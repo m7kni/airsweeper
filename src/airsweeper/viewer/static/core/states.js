@@ -6,6 +6,7 @@ import { icon } from "./icons.js";
 import { anchor, button } from "./parts.js";
 
 const STATES = {
+  __proto__: null, // the kind may come from the server
   empty: ["search", "Nothing matched", "Try fewer words, or remove a filter."],
   "no-capture": ["gap", "Nothing was recorded then", "No radio was recording this time and band, so there is nothing to search."],
   indexing: ["clock", "Still being indexed", "Recordings from this period are still being read. More items will appear."],

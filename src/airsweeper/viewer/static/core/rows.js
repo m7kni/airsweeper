@@ -31,7 +31,7 @@ export const itemList = (rows) => h("ul", { class: "rows" }, rows);
 /** A heading that sorts by name, and by "-name" when chosen again. */
 function sorter({ label, name }) {
   const now = address();
-  const state = { [name]: "ascending", [`-${name}`]: "descending" }[now.sort];
+  const state = now.sort === name ? "ascending" : now.sort === `-${name}` ? "descending" : undefined;
   const sort = state === "ascending" ? `-${name}` : name;
   return h("th", { scope: "col", "aria-sort": state },
     h("a", { href: link(now.screen, change(now, { sort })), "data-name": `sort ${name}` }, label),
