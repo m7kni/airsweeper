@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Callable, Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import replace
 from pathlib import Path
+from threading import Lock
 
 from airsweeper import __version__, candidates, diagnostics, packs, survey
 from airsweeper.catalogue import Analysis, Observed
@@ -20,6 +24,13 @@ from airsweeper.survey import Survey, make_survey
 from airsweeper.taxonomy import Taxonomy, load
 
 type Step = Callable[[str], None]
+
+# A second set of temporary arrays costs too much on small batches and wide channels.
+PARALLEL_BATCH_BYTES = 128 * 2**20
+PARALLEL_SAMPLES = 1_000_000
+HELPER_DETECTORS = frozenset(
+    {"burst-formats", "fourfsk", "packet-fec", "sondes", "srd", "telemetry"}
+)
 
 
 def prepare(folder: Path, meta: Meta, lossless: bool) -> Meta:
@@ -48,6 +59,7 @@ class Examiner:
         deadline: float = float("inf"),
         *,
         plan: packs.BandPlan | None = None,
+        serial: bool = False,
     ) -> None:
         self.reader = reader
         self.plan = plan if plan is not None else packs.bandplan(country)
@@ -64,12 +76,23 @@ class Examiner:
         ]
         self.step = step
         self.deadline = deadline
+        # A program using preexec_fn must not start with a helper thread alive.
+        # Slice detectors finish before the pool exists.
+        self.parallel = (
+            not serial
+            and (os.process_cpu_count() or 1) > 1
+            and not any(d.needs for d in self.detectors if d.scope == "channel")
+        )
+        self._lock = Lock()
         self.errors: set[str] = set()
         self.context = Context(reader.meta.centre_hz, reader.meta.rate_hz, reader.meta.seconds)
 
-    def ask(self, detector: Detector, subject: Channel | SliceSubject) -> list[Finding]:
+    def ask(
+        self, detector: Detector, subject: Channel | SliceSubject, *, parallel: bool = False
+    ) -> list[Finding]:
         """Run one detector. Whatever goes wrong is recorded as an error, without its text."""
-        self.step(f"detector:{detector.name}")
+        if not parallel:
+            self.step(f"detector:{detector.name}")
         found: list[Finding] = []
         active = diagnostics.current()
         began = time.monotonic() if active else 0.0
@@ -79,24 +102,62 @@ class Examiner:
                 kept = check(item, detector.types, detector.facts, self.store_for, self.taxonomy)
                 found.append(Finding(detector.name, detector.version, kept))
                 if active and kept.certainty == Certainty.DECODED:
-                    active.checks[kept.type] += 1
-                    active.checking[kept.type] = active.checking.get(kept.type, 0) + (
-                        time.monotonic() - verifying
-                    )
+                    with self._lock:
+                        active.checks[kept.type] += 1
+                        active.checking[kept.type] = active.checking.get(kept.type, 0) + (
+                            time.monotonic() - verifying
+                        )
         except ToolError as error:
             diagnostics.failure(error)
-            self.errors.add(f"{detector.name}: {error}")
+            with self._lock:
+                self.errors.add(f"{detector.name}: {error}")
             found.append(Finding(detector.name, detector.version, error=str(error)))
         except Exception as error:  # noqa: BLE001 - one detector must not end the analysis
             # the text of an exception may hold part of a message, so only its kind is kept
             diagnostics.failure(error)
-            self.errors.add(f"{detector.name}: {type(error).__name__}")
+            with self._lock:
+                self.errors.add(f"{detector.name}: {type(error).__name__}")
             found.append(Finding(detector.name, detector.version, error=type(error).__name__))
         if active:
-            active.decoding[detector.name] = active.decoding.get(detector.name, 0) + (
-                time.monotonic() - began
-            )
+            with self._lock:
+                active.decoding[detector.name] = active.decoding.get(detector.name, 0) + (
+                    time.monotonic() - began
+                )
         return found
+
+    def _channel(
+        self, channel: Channel, batch_bytes: int, pool: ThreadPoolExecutor
+    ) -> list[Finding]:
+        wanted = [d for d in self.detectors if d.scope == "channel" and d.wants(channel.candidate)]
+        if (
+            not self.parallel
+            or batch_bytes < PARALLEL_BATCH_BYTES
+            or channel.iq.size > PARALLEL_SAMPLES
+            or len(wanted) <= len(HELPER_DETECTORS)
+            or not any(d.name in HELPER_DETECTORS for d in wanted)
+        ):
+            return [item for d in wanted for item in self.ask(d, channel)]
+
+        # Prime the shared cached properties (active_iq includes active and envelope).
+        # Only the caller uses the mutable audio and line caches.
+        self.step("parallel")
+        _ = channel.active_iq, channel.phase_step_hz, channel.pieces
+        pending = {
+            d.name: pool.submit(copy_context().run, self.ask, d, channel, parallel=True)
+            for d in wanted
+            if d.name in HELPER_DETECTORS
+        }
+        # Only the caller writes progress, and only as a detector finishes.
+        # A stalled helper therefore still trips the parent's timeout.
+        found: dict[str, list[Finding]] = {}
+        for detector in wanted:
+            if detector.name not in pending:
+                found[detector.name] = self.ask(detector, channel, parallel=True)
+                self.step("parallel")
+        for name, future in pending.items():
+            found[name] = future.result()
+            self.step("parallel")
+        return [item for d in wanted for item in found[d.name]]
 
     def slice_step(
         self, survey: Survey, found: list[Candidate]
@@ -215,20 +276,19 @@ class Examiner:
             self.step("measure")
             measured[c.id] = self._measure_wide(made, c)
             examined.add(c.id)
-        channels = Channeliser(self.reader, made).run(narrow)
+        bank = Channeliser(self.reader, made)
         self.step("channels")
-        for channel in channels:
-            c = channel.candidate
-            for detector in self.detectors:
-                if detector.scope == "channel" and detector.wants(c):
-                    findings.setdefault(c.id, []).extend(self.ask(detector, channel))
-            self.step("measure")
-            measured[c.id] = channel.measurements
-            examined.add(c.id)
-            if time.monotonic() > self.deadline:
-                diagnostics.log("skip", "TimeLimit")
-                break
-            self.step("channels")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            for channel in bank.run(narrow):
+                c = channel.candidate
+                findings.setdefault(c.id, []).extend(self._channel(channel, bank.batch_bytes, pool))
+                self.step("measure")
+                measured[c.id] = channel.measurements
+                examined.add(c.id)
+                if time.monotonic() > self.deadline:
+                    diagnostics.log("skip", "TimeLimit")
+                    break
+                self.step("channels")
         made.bursts = None
         inside |= self._explained(found, findings)
         self.step("naming")

@@ -267,6 +267,7 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--recording", type=int, required=True)
     command.add_argument("--limit", type=float, required=True)
     command.add_argument("--off", action="append", default=[])
+    command.add_argument("--serial", action="store_true")
     return parser
 
 
@@ -808,6 +809,7 @@ class App:
             args.limit,
             args.off,
             self.config,
+            serial=args.serial,
         )
         return OK
 

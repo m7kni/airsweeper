@@ -79,7 +79,7 @@ def heard(channel: Channel, seconds: float, shortest_s: float) -> Heard:
     rate = channel.rate_hz
     pad = round(0.0015 * rate)
     on = channel.active[1:] & channel.active[:-1]
-    edges = np.flatnonzero(np.diff(np.concatenate([[0], on.view(np.int8), [0]])))
+    edges = np.flatnonzero(np.diff(on, prepend=False, append=False))
     left = round(seconds * rate)
     parts, stretches, position, last = [], [], 0, 0
     for start, stop in edges.reshape(-1, 2).tolist():

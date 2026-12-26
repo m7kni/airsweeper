@@ -78,6 +78,24 @@ def _follow(
     return met, last, count
 
 
+def _four_bursts(
+    nearest: NDArray[np.int8], column: NDArray, first: NDArray, gap: NDArray
+) -> tuple[NDArray, Floats, Floats]:
+    """Keep pairs followed immediately by two more bursts, then fit the interval."""
+    # The first step of _follow corrects the position but keeps the integer gap.
+    # A miss on that step rules out the pair, so only look up survivors again.
+    rows = nearest.shape[1]
+    third = first + 2 * gap
+    offset = nearest[column, np.minimum(third, rows - 1)]
+    good = (third < rows) & (offset != 9)
+    fourth = third[good] + offset[good] + gap[good]
+    column, first = column[good], first[good]
+    offset = nearest[column, np.minimum(fourth, rows - 1)]
+    good = (fourth < rows) & (offset != 9)
+    start = first[good].astype(float)
+    return column[good], start, (fourth[good] + offset[good] - start) / 3
+
+
 def _search(means: NDArray[np.float32], row_s: float, trials: int) -> list[tuple]:
     """Trains in a map whose rows are half a box apart: (chance, column, interval, rows of the bursts, expected)."""
     rows, columns = means.shape
@@ -101,14 +119,7 @@ def _search(means: NDArray[np.float32], row_s: float, trials: int) -> list[tuple
         part = picked[start : start + block]
         gap = part[:, pairs[:, 1]] - part[:, pairs[:, 0]]
         c, p = np.nonzero((gap >= shortest) & (gap <= longest))
-        first = part[c, pairs[p, 0]].astype(float)
-        interval = gap[c, p].astype(float)
-        c = c + start
-        # two more bursts must follow at once, which few chance pairs manage
-        met, last, count = _follow(nearest, c, first + interval, interval, 2, 1)
-        good = met == 2
-        c, first = c[good], first[good]
-        interval = (last[good] - first) / (count[good] + 1)
+        c, first, interval = _four_bursts(nearest, c + start, part[c, pairs[p, 0]], gap[c, p])
         if not c.size:
             continue
         steps = int(rows / shortest) + 1

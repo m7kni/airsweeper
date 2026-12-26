@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from airsweeper.detectors.cellular import find_tones
 from airsweeper.model import Certainty
 from airsweeper.synth import generators
 from airsweeper.synth.base import IQ, Generator, fm, speech, unit
@@ -50,6 +51,18 @@ def test_every_tone_is_followed_by_a_synchronisation_burst() -> None:
     # five tones in each 235.4 ms, so 20 to 22 in a second
     assert 20 <= float(found.facts["tones"]) <= 22
     assert found.facts["sync_bursts"] == found.facts["tones"]
+
+
+def test_only_tones_in_the_loud_half_of_a_beacon_count() -> None:
+    iq = gsm(np.random.default_rng(123), 1)
+    iq[: iq.size // 2] *= 0.01
+    tones = find_tones(iq, GSM_HZ)
+    assert tones is not None
+    # Five frequency correction bursts per 235.4 ms, a quarter bit rate above centre.
+    assert 10 <= tones.times.size <= 11
+    assert np.all(tones.times >= 0.5)
+    assert tones.hz == pytest.approx(67_708, abs=1000)
+    assert tones.share > 0.6
 
 
 @pytest.mark.parametrize("offset", [-4000, 4000])

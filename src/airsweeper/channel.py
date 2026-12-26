@@ -346,6 +346,7 @@ class Channeliser:
     def __init__(self, reader: Reader, survey: Survey) -> None:
         self.reader = reader
         self.survey = survey
+        self.batch_bytes = 0  # IQ allocated together for the current batch
         self.rate = reader.meta.rate_hz
         self.quantum = self.rate // math.gcd(self.rate, BASE)
         self.count = 20 * fft.next_fast_len(max(1, round(50_000 / self.quantum)))
@@ -399,8 +400,10 @@ class Channeliser:
     def _batch(self, jobs: list[_Job]) -> Iterator[Channel]:
         hop = self.count - 2 * self.guard
         total = self.reader.meta.samples
+        self.batch_bytes = 0
         for job in jobs:
             job.out = np.zeros(sum(b - a for a, b in job.segments), np.complex64)
+            self.batch_bytes += job.out.nbytes
         block = 0
         while block * hop * self.quantum < total:
             first = block * hop  # in quanta; this block gives output from here to first + hop

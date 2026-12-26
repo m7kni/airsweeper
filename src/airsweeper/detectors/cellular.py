@@ -138,9 +138,13 @@ def find_tones(x: Samples, rate_hz: float) -> Tones | None:
     reach = round(100_000 / step)
     # the carrier lies 67.7 kHz below the tone
     around = ndimage.uniform_filter1d(power, 2 * reach + 1, axis=1, mode="wrap") * (2 * reach + 1)
+    del power
     around = np.roll(around, round(TONE_HZ / step), axis=1)
     loud = around > 0.3 * np.percentile(around.max(axis=1), 90)
-    share = np.where(loud, line / np.maximum(around, 1e-30), 0)
+    # Each matrix can occupy tens of MiB on a wide channel.
+    np.maximum(around, 1e-30, out=around)
+    share = np.divide(line, around, out=line)
+    share[~loud] = 0
     best = np.argmax(share, axis=1)
     top = share[np.arange(rows), best]
     hit = (top > 0.6) & (top < 1.6)
