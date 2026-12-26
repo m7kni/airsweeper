@@ -178,8 +178,8 @@ def _readings(mode, data, variant, position):
     if "frame" in raw:
         fields["frame"] = raw["frame"]
     for key, unit in listen_sondes.UNITS.items():
-        if key in raw:
-            fields[f"{key} {unit}"] = raw[key]
+        if (value := raw.get(key)) is not None:
+            fields[f"{key} {unit}"] = value
     return fields
 
 
