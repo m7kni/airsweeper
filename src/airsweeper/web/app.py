@@ -74,9 +74,12 @@ def _same_machine(request: Request) -> bool:
 class Guard:
     """Refuses names that were not configured, which stops other web sites from reading the page."""
 
-    def __init__(self, app: ASGIApp, hosts: tuple[str, ...]) -> None:
+    def __init__(self, app: ASGIApp, hosts: tuple[str, ...], refused: Any = None) -> None:
         self.app = app
         self.hosts = {host.lower() for host in hosts} | LOCAL
+        self.refused = refused or {
+            "error": "this host name is not allowed; add it to [web] hosts in config.toml"
+        }
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -84,10 +87,7 @@ class Guard:
             return
         name = host_name(Request(scope).headers.get("host", ""))
         if name not in self.hosts and not _is_address(name):
-            refused = {
-                "error": "this host name is not allowed; add it to [web] hosts in config.toml"
-            }
-            await JSONResponse(refused, 403)(scope, receive, send)
+            await JSONResponse(self.refused, 403)(scope, receive, send)
             return
 
         async def with_headers(message: Any) -> None:
