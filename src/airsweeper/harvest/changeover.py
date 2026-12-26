@@ -208,6 +208,12 @@ def _publish(pg, cfg, plan, previous, i, legacy, revert, snapshots):
                     digest=overlay.fingerprint(layers),
                     part="events",
                     layers=inputs,
+                    # The frozen store is one database and has no files beside it.
+                    sidecars=replica.sidecars(
+                        source[3]
+                        for source, layer in zip(inputs, layers, strict=True)
+                        if layer["legacy"] is None
+                    ),
                 )
         pg.execute("DELETE FROM radio.harvest_winner WHERE plan=%s AND ordinal=%s", (plan, i))
         with pg.cursor() as cur:

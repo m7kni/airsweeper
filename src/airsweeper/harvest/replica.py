@@ -103,10 +103,16 @@ def _jobs(pg, plan, ordinal):
         yield row
 
 
-def _sidecars(folder):
-    """The small files beside the database, already checked against the manifest."""
-    checks = [json.loads(p.read_bytes()) for p in sorted((folder / "checks").glob("*.json"))]
-    data = {"arithmetic": json.loads((folder / "manifest.json").read_bytes())["arithmetic"]}
+def sidecars(folders):
+    """The small files beside each database, already checked against its manifest.
+
+    Arithmetic comes from the first folder, like the other settings of a moved recording.
+    """
+    data, checks = {}, []
+    for folder in folders:
+        manifest = json.loads((folder / "manifest.json").read_bytes())
+        data.setdefault("arithmetic", manifest["arithmetic"])
+        checks += [json.loads(p.read_bytes()) for p in sorted((folder / "checks").glob("*.json"))]
     return {**data, "checks": checks} if checks else data
 
 
@@ -166,7 +172,7 @@ def consume(pg, cfg, plan, legacy, load, ordinal=None):
                         owner=key,
                         part="events",
                         digest=digest,
-                        sidecars=_sidecars(folder) if rid is None else None,
+                        sidecars=sidecars([folder] if rid is None else []),
                     )
                     pg.execute(
                         """UPDATE radio.harvest_job SET loaded=coalesce(loaded,clock_timestamp()),
