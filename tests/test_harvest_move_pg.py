@@ -150,6 +150,11 @@ def test_switch_and_revert(postgres, tmp_path, capsys, monkeypatch):
         "SELECT count(*) FROM radio.event WHERE event_key=%s", (old_key,)
     ).fetchone() == (1,)
     assert pg.execute("SELECT count(*) FROM radio.call").fetchone() == (2,)
+    # The kept reader and the replacement both show where they searched.
+    assert pg.execute(
+        """SELECT array_agg(name ORDER BY name) FROM radio.reading
+        JOIN radio.decoder ON decoder.id=decoder_id GROUP BY recording_id"""
+    ).fetchall() == [(["listen-am", "observe"],), (["listen-am", "observe"],)]
     seed = tmp_path / "seed.db"
     legacy = root / "legacy"
     legacy.mkdir(mode=0o700)
@@ -185,7 +190,8 @@ def test_switch_and_revert(postgres, tmp_path, capsys, monkeypatch):
         assert db.execute("SELECT event_key,mp3 FROM calls").fetchall() == [(old_key, audio)]
     assert pg.execute("SELECT event_key FROM radio.event").fetchall() == [(old_key,)]
     bundles.verify(original, digest)
-    assert not pg.execute("SELECT 1 FROM radio.activity_hour").fetchone()
+    # The withdrawn recording leaves the hourly counts, and the kept one stays counted.
+    assert pg.execute("SELECT sum(events) FROM radio.activity_hour").fetchone() == (1,)
 
 
 def empty_reader(work, token):

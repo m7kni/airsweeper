@@ -17,10 +17,20 @@ CREATE TEMP TABLE ready ON COMMIT DROP AS
 INSERT INTO event(id,t,sample_start,freq_hz,uid,event_key,recording_id,seconds,bandwidth_hz,snr_db,level_db,
   protocol_id,decoder_id,kind,checked,encrypted,frame_type,fields,raw) OVERRIDING SYSTEM VALUE
  SELECT eid,t,(v->>'sample_offset')::bigint,hz,uid,event_key,rid,
- coalesce((v->>'seconds')::real,(f->>'duration_s')::real),(f->>'width_hz')::real,
- coalesce((v->>'snr')::real,(f->>'snr_db')::real),(f->>'level_db')::real,pid,did,kind,
+ coalesce(v->>'seconds',v->>'duration_s',f->>'duration_s')::real,coalesce(v->>'width_hz',f->>'width_hz')::real,
+ coalesce((v->>'snr')::real,(f->>'snr_db')::real),coalesce(v->>'level_db',f->>'level_db')::real,pid,did,kind,
  (CASE v->>'passed' WHEN '1' THEN 'passed' WHEN '0' THEN 'failed' ELSE 'none' END)::check_state,
- coalesce((v->>'encrypted')::boolean,false),v->>'frame_type',f,decode(v->>'raw','hex') FROM ready;
+ coalesce((v->>'encrypted')::boolean,false),v->>'frame_type',
+ -- Drop what this row already holds in a column. Conversations read a call's own fields, so those stay whole.
+ CASE WHEN kind='call' THEN f ELSE nullif(
+   (CASE WHEN lower(f#>>'{decoded,frame_hex}')=v->>'raw' THEN f#-'{decoded,frame_hex}' ELSE f END)
+   -ARRAY['utc','frequency_hz','mode','decoder','decoder_version','sample_offset','width_hz','level_db']
+   -CASE WHEN coalesce((v->>'snr')::real=(f->>'snr_db')::real,true) THEN ARRAY['snr_db'] ELSE '{}' END
+   -CASE WHEN coalesce((v->>'seconds')::real=(f->>'duration_s')::real,true) THEN ARRAY['duration_s'] ELSE '{}' END
+   -CASE WHEN v->>'passed' IS NOT NULL THEN ARRAY['passed'] ELSE '{}' END
+   -CASE WHEN kind='signal' THEN ARRAY['modulation','symbol_rate','deviation_hz','occupied_hz','line_hz','sync',
+     'layout','group_id','frame_bits','repeat_seconds','length_samples'] ELSE '{}' END,'{}') END,
+ decode(v->>'raw','hex') FROM ready;
 INSERT INTO document(event_id,t,freq_hz,protocol_id,text,text_hash)
  SELECT eid,t,hz,pid,v->>'text',substr(encode(sha256(convert_to(v->>'text','UTF8')),'hex'),1,32)::uuid
  FROM ready WHERE nullif(trim(v->>'text'),'') IS NOT NULL AND v->>'encrypted'='0';
@@ -32,11 +42,20 @@ INSERT INTO call SELECT eid,coalesce(v->>'status','unknown'),(v->>'slot')::small
  CASE WHEN lower(protocol)='dmr' THEN
    coalesce(f->>'colour',substring(f->>'code' FROM '^CC ([0-9]|1[0-5])$'))::smallint
  END,v->>'mp3',(v->>'seconds')::real FROM ready WHERE kind='call';
-INSERT INTO signal_group(label) SELECT DISTINCT f->>'group_id' FROM ready
- WHERE f->>'group_id' IS NOT NULL ON CONFLICT DO NOTHING;
-INSERT INTO signal_shape SELECT eid,g.id,f->>'modulation',(f->>'symbol_rate')::real,
- (f->>'deviation_hz')::real,f->>'sync',(f->>'frame_bits')::int,(f->>'repeat_seconds')::real,f
- FROM ready LEFT JOIN signal_group g ON g.label=f->>'group_id' WHERE kind='signal';
+-- An observation's own columns outlast its JSON, where a later reader can clear a value.
+INSERT INTO signal_group(label) SELECT DISTINCT coalesce(v->>'group_id',f->>'group_id') FROM ready
+ WHERE coalesce(v->>'group_id',f->>'group_id') IS NOT NULL ON CONFLICT DO NOTHING;
+INSERT INTO signal_shape(event_id,group_id,modulation,symbol_rate,deviation_hz,sync,layout,frame_bits,
+  repeat_seconds,occupied_hz,line_hz,evidence)
+ SELECT eid,g.id,s.modulation,s.symbol_rate,s.deviation_hz,s.sync,s.layout,(f->>'frame_bits')::int,
+ (f->>'repeat_seconds')::real,(f->>'occupied_hz')::real,(f->>'line_hz')::real,
+ CASE WHEN protocol<>'unknown' THEN 'named'
+  WHEN num_nonnulls(s.symbol_rate,s.sync,s.layout)>0 THEN 'structured' ELSE 'strong' END
+ FROM ready CROSS JOIN LATERAL (SELECT coalesce(v->>'modulation',f->>'modulation') modulation,
+   coalesce(v->>'symbol_rate',f->>'symbol_rate')::real symbol_rate,
+   coalesce(v->>'deviation_hz',f->>'deviation_hz')::real deviation_hz,
+   coalesce(v->>'sync',f->>'sync') sync,coalesce(v->>'layout',f->>'layout') layout) s
+ LEFT JOIN signal_group g ON g.label=coalesce(v->>'group_id',f->>'group_id') WHERE kind='signal';
 CREATE TEMP TABLE people ON COMMIT DROP AS
  SELECT DISTINCT eid,t,x->>'scheme' scheme,x->>'value' value,x->>'role' role FROM ready,
  jsonb_array_elements(f->'parties') x;
