@@ -607,11 +607,15 @@ def decode_channel(
                                     position(fix, at)
                 for fix in fixes:
                     # The packet reader already saved this fix with its sender and time.
+                    # It has a window in place of a time if no burst could be matched to it.
+                    first = (tx.onset + fix.sample) / RATE - 1
+                    last = first + (fix.window or 0) + 2
                     if not database or not any(
-                        fields.get("position_format") == fix.protocol
+                        first <= delay <= last
+                        and fields.get("position_format") == fix.protocol
                         and abs(fields["latitude"] - fix.latitude) < 1e-5
                         and abs(fields["longitude"] - fix.longitude) < 1e-5
-                        for _, _, fields in dmr_rows or ()
+                        for delay, _, fields in dmr_rows or ()
                     ):
                         position(fix, tx.onset)
                 if data_only:

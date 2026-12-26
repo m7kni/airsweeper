@@ -814,6 +814,8 @@ def test_voice_and_packet_readers_keep_one_dmr_fix_with_its_sender(tmp_path, pac
         "mode": "dmr-lrrp",
         "passed": True,
         "check": "example",
+        "time_basis": "range",
+        "time_window_s": 6.0,
         **place,
     }
     beside = dict(heard, frequency_hz=440012500)
@@ -832,6 +834,32 @@ def test_voice_and_packet_readers_keep_one_dmr_fix_with_its_sender(tmp_path, pac
         (1.25, 36.0, 90.0, 7),
         (1.5, None, None, None),
     ]
+
+
+@pytest.mark.parametrize("packet_first", [True, False])
+def test_a_parked_radio_keeps_reports_from_separate_transmissions(tmp_path, packet_first):
+    place = {"latitude": 1.25, "longitude": -2.5}
+    row = {
+        "frequency_hz": 440000000,
+        "mode": "dmr-lrrp",
+        "passed": True,
+        "check": "example",
+        **place,
+    }
+    heard = {
+        **row,
+        "utc": "2025-01-01T00:00:05Z",
+        "sample_offset": 5000,
+        "decoded": {**place, "colour": 1, "source": 7},
+    }
+    window = {"time_basis": "range", "time_window_s": 6.0}
+    hour_later = {**row, **window, "utc": "2025-01-01T01:00:01Z"}
+    just_before = {**row, **window, "utc": "2024-12-31T23:59:50Z"}
+    rows = [heard, hour_later, just_before]
+    with listen_store.run(tmp_path / "db", {}) as (db, run):
+        for item in rows if packet_first else rows[::-1]:
+            listen_store.write(db, run, tmp_path, [("positions", item)], {"path": "test"})
+        assert db.execute("select count(*) from positions").fetchone()[0] == 3
 
 
 def test_changed_window_preserves_shared_rows_and_rollback(tmp_path):

@@ -389,21 +389,33 @@ def _same_dmr_fix(db, rec, hz, protocol, utc, row, data, key) -> bool:
     """Keep one row for a fix that the voice and packet readers both decoded.
 
     Only the packet reader knows the sender, colour code and burst time, so its row stays.
-    It can also hear one burst on two neighbouring channels. A radio that reports the same
-    place again later is a new row."""
+    The voice reader gives a burst time, or the transmission's start and its length in
+    time_window_s. A fix outside that is another report from the same place. The packet
+    reader can also hear one burst on two neighbouring channels."""
     # A position is either the whole row or its decoded part.
-    colour, source = (
+    colour, source, window = (
         f"coalesce(json_extract(m.fields,'$.decoded.{name}'),json_extract(m.fields,'$.{name}'))"
-        for name in ("colour", "source")
+        for name in ("colour", "source", "time_window_s")
     )
-    same = """SELECT m.id FROM messages m JOIN positions p ON p.message=m.id
+    same = f"""SELECT m.id,m.utc,{window} FROM messages m JOIN positions p ON p.message=m.id
         WHERE m.recording=? AND m.protocol=? AND abs(m.frequency_hz-?)<=12500 AND m.event_key<>?
         AND abs(p.latitude-?)<1e-5 AND abs(p.longitude-?)<1e-5"""
     values = (rec, protocol, hz, key, row["latitude"], row["longitude"])
+    at = datetime.fromisoformat(utc)
+
+    def shared(burst, onset, seconds):
+        # The two readers time a report by different bursts of it.
+        return -1 <= (burst - onset).total_seconds() <= (seconds or 0) + 1
+
     if data.get("colour") is None:
-        return bool(db.execute(f"{same} AND {colour} IS NOT NULL LIMIT 1", values).fetchone())
-    db.execute(f"DELETE FROM messages WHERE id IN ({same} AND {colour} IS NULL)", values)
-    at, near = datetime.fromisoformat(utc), timedelta(milliseconds=20)
+        return any(
+            shared(datetime.fromisoformat(when), at, row.get("time_window_s"))
+            for _, when, _ in db.execute(f"{same} AND {colour} IS NOT NULL", values)
+        )
+    for ident, when, seconds in db.execute(f"{same} AND {colour} IS NULL", values).fetchall():
+        if shared(at, datetime.fromisoformat(when), seconds):
+            db.execute("DELETE FROM messages WHERE id=?", (ident,))
+    near = timedelta(milliseconds=20)
     times = [_stamp(v.isoformat()) for v in (at - near, at + near)]
     return bool(
         db.execute(
@@ -823,6 +835,7 @@ POSITION_CHECKS = {
     "dmr-udt": "UDT CRC-16",
     "dmr-lip": "USBD CRC-16",
     "dmr-hytera": "DMR CRC32",
+    "dmr-locn": "DMR CRC32",
 }
 
 
