@@ -227,6 +227,7 @@ def create_app(folder: Folder, config: Config) -> Starlette:
     from airsweeper.web import messages
 
     message_routes, options = messages.routes(folder)
+    options["conversation_search"] = conversations.configured(config.web)
     routes = [
         *conversations.routes(folder, config.web),
         *message_routes,

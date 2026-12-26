@@ -50,6 +50,11 @@ test-search:
 check-waterfall:
     uv run --locked --with playwright==1.66.1 python -m tools.check_waterfall
 
+# Prove the recording-to-call search in headless Chromium
+[group('check')]
+check-recording-calls:
+    uv run --locked --with playwright==1.66.1 python -m tools.check_recording_calls
+
 # Everything that must pass before a commit
 [group('check')]
 check: fmt-check lint typecheck test leak
