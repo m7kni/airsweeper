@@ -45,6 +45,11 @@ test-search:
         tests/test_harvest_cluster.py tests/test_listen_automatic.py \
         tests/test_harvest_move_pg.py tests/test_harvest_move_repair.py
 
+# Prove the waterfalls in headless Chromium (install Playwright's Chromium first)
+[group('check')]
+check-waterfall:
+    uv run --locked --with playwright==1.66.1 python -m tools.check_waterfall
+
 # Everything that must pass before a commit
 [group('check')]
 check: fmt-check lint typecheck test leak

@@ -25,7 +25,8 @@ shows a message instead of a chart. If **From** is above **To**, correct the ran
 ## One signal
 
 Select a signal to see what it is, how it was found, what its name rests on and its waterfall.
-Each observation links to its recording.
+The strongest observation is shown first. Choose **Show waterfall** on another visit to inspect it instead.
+Each observation also links to its recording.
 
 ![The page of a DMR signal, with its facts above a waterfall](images/signal.png)
 
@@ -40,6 +41,12 @@ The list includes recordings even when nothing was found in them. If the list is
 recordings it shows and how many there are in total. Links from observations still open recordings outside the list.
 
 ![The list of recordings with their ranges, lengths and counts of signals](images/recordings.png)
+
+## Inspect a waterfall
+
+On either page, lower the ceiling to make a weak burst brighter, or raise the floor to hide background noise.
+**Reset scale** restores the original colours. Drag across the waterfall to ask for finer frequency detail where
+available. **Reset zoom** restores the original range. Neither change alters the recordings or the samples you can download.
 
 ## Conversations
 
