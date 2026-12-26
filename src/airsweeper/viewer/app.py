@@ -1,0 +1,133 @@
+"""The server: who may ask, what a write must carry, and when to stop work."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import uvicorn
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.requests import Request
+from starlette.routing import Mount, Route
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from airsweeper.config import Viewer
+from airsweeper.viewer import api
+from airsweeper.viewer.api.health import healthz, readyz
+from airsweeper.viewer.db import Database
+from airsweeper.viewer.errors import HANDLERS, Problem
+from airsweeper.viewer.settings import Settings, resolve
+from airsweeper.web.app import Guard
+
+_READS = ("GET", "HEAD")
+_FOREIGN_HOST = Problem(
+    "host_not_allowed", "This host name is not allowed. Add it to hosts under [viewer].", 403
+)
+
+
+class WriteCheck:
+    """There is no login, so a write must prove that it came from the viewer's own page."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["method"] not in _READS:
+            headers = Request(scope).headers
+            origin = urlsplit(headers.get("origin", ""))
+            problem = None
+            if origin.scheme not in ("http", "https") or origin.netloc != headers.get("host"):
+                problem = Problem("foreign_origin", "A change must come from the viewer.", 403)
+            elif (
+                headers.get("content-type", "").split(";")[0].strip().lower() != "application/json"
+            ):
+                problem = Problem("not_json", "A change must be sent as JSON.", 415)
+            if problem:
+                await problem.reply()(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+class StopWhenDropped:
+    """Cancels a read when the browser goes away before the reply starts, and its query with it.
+
+    A write runs to its end. Once a reply has started, the reply itself watches the connection.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] not in _READS:
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def dropped() -> None:
+            while (await receive())["type"] != "http.disconnect":
+                pass
+
+        async def note(message: Any) -> None:
+            nonlocal started
+            started = True
+            watch.cancel()
+            await send(message)
+
+        watch = asyncio.create_task(dropped())
+        work = asyncio.ensure_future(self.app(scope, receive, note))
+        try:
+            await asyncio.wait((watch, work), return_when=asyncio.FIRST_COMPLETED)
+            if started or work.done():
+                await work
+        finally:
+            watch.cancel()
+            work.cancel()
+            await asyncio.gather(watch, work, return_exceptions=True)
+
+
+def create_app(settings: Settings) -> ASGIApp:
+    """Handlers find the pools at request.app.state.db and the settings at .settings."""
+
+    @asynccontextmanager
+    async def lifespan(app: Starlette) -> AsyncGenerator[None]:
+        app.state.settings = settings
+        app.state.db = Database(settings.read_dsn, settings.edit_dsn)
+        await app.state.db.open()
+        try:
+            yield
+        finally:
+            await app.state.db.close()
+
+    app = Starlette(
+        routes=[
+            Route("/healthz", healthz),
+            Route("/readyz", readyz),
+            Mount(api.PREFIX, routes=api.discover()),
+        ],
+        middleware=[Middleware(WriteCheck), Middleware(StopWhenDropped)],
+        exception_handlers=HANDLERS,
+        lifespan=lifespan,
+    )
+    # Outermost, so that error replies carry its headers too.
+    return Guard(app, settings.hosts, refused=_FOREIGN_HOST.body)
+
+
+def serve(viewer: Viewer, base: Path) -> None:
+    settings = resolve(viewer, base)
+    listen = os.environ.get("AIRSWEEPER_LISTEN") or settings.listen
+    shown = "127.0.0.1" if listen in ("0.0.0.0", "::") else listen
+    print(f"the viewer is at http://{shown}:{settings.port}/", flush=True)
+    uvicorn.run(
+        create_app(settings),
+        host=listen,
+        port=settings.port,
+        log_level="warning",
+        access_log=False,
+        server_header=False,
+    )

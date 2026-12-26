@@ -1,0 +1,64 @@
+---
+kind: design
+reader: contributor
+design_status: built
+---
+
+# The viewer's server
+
+This page records the design of the viewer's server. To run it, see [Set up the viewer](../viewer/setup.md).
+
+`airsweeper viewer` is a separate command from `airsweeper web`. The page of `web` shows a data folder and its catalogue. The viewer shows the PostgreSQL search copy, and needs neither.
+
+## Add a route
+
+Add a file to `src/airsweeper/viewer/api/` with a `routes` list. It is served under `/api/v1` and described in `/api/v1/openapi.json` with no edit elsewhere. The first line of each handler's docstring is its summary there.
+
+```python
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from airsweeper.viewer import paging
+
+
+async def newest(request: Request) -> JSONResponse:
+    """List the newest items."""
+    async with request.app.state.db.read() as conn:
+        page = await paging.page(conn, request.query_params.get("after"), columns="e.freq_hz")
+    return JSONResponse({"items": page.items, "after": page.after, "marker": page.marker})
+
+
+routes = [Route("/newest", newest)]
+```
+
+Fields may be added to a reply. Changing or removing one needs `/api/v2`.
+
+## Reads and writes
+
+- `db.read()` gives one read-only snapshot with a time limit for each statement. `db.edit()` gives one transaction from a second pool, which exists only when an edit connection is set.
+- When a browser drops a read before the reply starts, the server cancels the handler. The driver then cancels the query. A write runs to its end.
+- There is no login. A write needs the content type `application/json` and an `Origin` that matches the `Host` header. The host name check and the security headers are those of the `web` page.
+- Raise `Problem` for an error. Every error reply is `{"error": {"code", "message", "retry"}}`. The database driver's own text is never sent.
+
+## Public identifiers
+
+`viewer/ids.py` defines them. A database row number can change on a reload, so no reply holds one.
+
+| Thing | Identifier |
+| --- | --- |
+| Item | `event_key`, 64 hexadecimal digits. The first 32 are its short key |
+| Recording | `uid`, 32 hexadecimal digits |
+| Identity | `scheme:network:value`, each part percent-encoded. The network is empty where it is not known |
+
+One key can exist in two recordings. `ids.find` then returns both items with `several` set to true.
+
+## Pages
+
+A list runs from newest to oldest, by time, then short key, then recording. The next page starts after the last item, so items with the same time are neither repeated nor lost.
+
+The first page also fixes a marker, the highest event number at that moment. Later pages leave out higher numbers, and `paging.arrivals` counts them. The marker is a row number, so it is encrypted inside the page token. The key lasts as long as the process. After a restart an old token gets the error `list_expired`.
+
+The marker is safe because loads commit in number order. Every loader takes the same transaction lock before it draws event numbers, and holds it until it commits. A new loader must do the same. `tests/viewer/test_paging.py` runs two loads at once to prove it.
+
+Loading a recording again replaces its rows. Its items then leave an open list and count as new arrivals.
