@@ -385,19 +385,20 @@ def call_index(source, destination) -> int:
     return 1 + int(_key("pair", str(source or ""), str(destination or ""))[:15], 16)
 
 
-def _same_dmr_fix(db, rec, hz, protocol, utc, row, data, key) -> bool:
-    """Keep one row for a fix that the voice and packet readers both decoded.
+def _same_dmr_fix(db, rec, hz, protocol, utc, row, data, key) -> str | None:
+    """Return the event key of the row that already holds this fix, if there is one.
 
     Only the packet reader knows the sender, colour code and burst time, so its row stays.
     The voice reader gives a burst time, or the transmission's start and its length in
     time_window_s. A fix outside that is another report from the same place. The packet
-    reader can also hear one burst on two neighbouring channels."""
+    reader can also hear one burst on two neighbouring channels. Every listen window that
+    decoded the fix owns the row that stays."""
     # A position is either the whole row or its decoded part.
     colour, source, window = (
         f"coalesce(json_extract(m.fields,'$.decoded.{name}'),json_extract(m.fields,'$.{name}'))"
         for name in ("colour", "source", "time_window_s")
     )
-    same = f"""SELECT m.id,m.utc,{window} FROM messages m JOIN positions p ON p.message=m.id
+    same = f"""SELECT m.event_key,m.utc,{window} FROM messages m JOIN positions p ON p.message=m.id
         WHERE m.recording=? AND m.protocol=? AND abs(m.frequency_hz-?)<=12500 AND m.event_key<>?
         AND abs(p.latitude-?)<1e-5 AND abs(p.longitude-?)<1e-5"""
     values = (rec, protocol, hz, key, row["latitude"], row["longitude"])
@@ -408,21 +409,30 @@ def _same_dmr_fix(db, rec, hz, protocol, utc, row, data, key) -> bool:
         return -1 <= (burst - onset).total_seconds() <= (seconds or 0) + 1
 
     if data.get("colour") is None:
-        return any(
-            shared(datetime.fromisoformat(when), at, row.get("time_window_s"))
-            for _, when, _ in db.execute(f"{same} AND {colour} IS NOT NULL", values)
-        )
-    for ident, when, seconds in db.execute(f"{same} AND {colour} IS NULL", values).fetchall():
-        if shared(at, datetime.fromisoformat(when), seconds):
-            db.execute("DELETE FROM messages WHERE id=?", (ident,))
+        for kept, when, _ in db.execute(f"{same} AND {colour} IS NOT NULL", values):
+            if shared(datetime.fromisoformat(when), at, row.get("time_window_s")):
+                return kept
+        return None
     near = timedelta(milliseconds=20)
     times = [_stamp(v.isoformat()) for v in (at - near, at + near)]
-    return bool(
-        db.execute(
-            f"{same} AND m.utc BETWEEN ? AND ? AND {source} IS ? LIMIT 1",
-            (*values, *times, data.get("source")),
-        ).fetchone()
-    )
+    found = db.execute(
+        f"{same} AND m.utc BETWEEN ? AND ? AND {source} IS ? LIMIT 1",
+        (*values, *times, data.get("source")),
+    ).fetchone()
+    kept = found[0] if found else None
+    owned = db.execute("SELECT 1 FROM sqlite_master WHERE name='listen_rows'").fetchone()
+    for old, when, seconds in db.execute(f"{same} AND {colour} IS NULL", values).fetchall():
+        if not shared(at, datetime.fromisoformat(when), seconds):
+            continue
+        if owned:
+            db.execute(
+                """INSERT OR IGNORE INTO listen_rows SELECT checkpoint,kind,? FROM listen_rows
+                WHERE kind='messages' AND event_key=?""",
+                (kept or key, old),
+            )
+            db.execute("DELETE FROM listen_rows WHERE kind='messages' AND event_key=?", (old,))
+        db.execute("DELETE FROM messages WHERE event_key=?", (old,))
+    return kept
 
 
 def _item(
@@ -595,9 +605,9 @@ def _item(
     if (
         kind == "positions"
         and protocol.startswith("dmr-")
-        and _same_dmr_fix(db, rec, hz, protocol, utc, row, data, key)
+        and (kept := _same_dmr_fix(db, rec, hz, protocol, utc, row, data, key))
     ):
-        return
+        return kept
     saved = db.execute(
         """INSERT INTO messages(event_key,run,recording,utc,frequency_hz,protocol,variant,frame_type,check_kind,passed,snr,encrypted,text,fields,raw,decoder,version)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,coalesce(?,(SELECT version FROM runs WHERE id=?)))

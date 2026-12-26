@@ -862,6 +862,51 @@ def test_a_parked_radio_keeps_reports_from_separate_transmissions(tmp_path, pack
         assert db.execute("select count(*) from positions").fetchone()[0] == 3
 
 
+@pytest.mark.parametrize("kinds", [("packet", "voice"), ("voice", "packet"), ("packet", "beside")])
+@pytest.mark.parametrize("replaced", ["a", "b"])
+def test_neighbouring_windows_both_own_their_shared_dmr_fix(tmp_path, kinds, replaced):
+    place = {"format": "dmr-lrrp", "latitude": 1.25, "longitude": -2.5}
+    packet = {
+        **place,
+        "utc": "2025-01-01T00:00:05Z",
+        "sample_offset": 5000,
+        "frequency_hz": 440000000,
+        "colour": 1,
+        "source": 7,
+    }
+    rows = {
+        "packet": packet,
+        "beside": {**packet, "frequency_hz": 440012500},
+        "voice": {
+            **place,
+            "utc": "2025-01-01T00:00:01Z",
+            "frequency_hz": 440000000,
+            "time_basis": "range",
+            "time_window_s": 6.0,
+        },
+    }
+    with listen_store.run(tmp_path / "db", {}) as state:
+
+        def save(checkpoint, *positions):
+            batch = {"calls": [], "positions": list(positions), "messages": []}
+            listen_store.save_batch(state, tmp_path, {"path": "made-up"}, checkpoint, batch)
+
+        def count():
+            return [
+                state[0].execute(f"select count(*) from {table}").fetchone()[0]
+                for table in ("positions", "messages")
+            ]
+
+        for window, kind in zip("ab", kinds, strict=True):
+            save(f"window:{window}:v1", rows[kind])
+        assert count() == [1, 1]
+        # The other window's saved result still holds the fix.
+        save(f"window:{replaced}:v2")
+        assert count() == [1, 1]
+        save(f"window:{'b' if replaced == 'a' else 'a'}:v2")
+        assert count() == [0, 0]
+
+
 def test_changed_window_preserves_shared_rows_and_rollback(tmp_path):
     from airsweeper import listen_store as store
 

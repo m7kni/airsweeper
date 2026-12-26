@@ -1422,7 +1422,7 @@ def _payload(header, pdu, extended=None):
             return None
         data = pdu[:-4]
     if fmt == 1:
-        # TS 102 361-1 clause 8.2.2.3: one flag for each block of the packet being answered.
+        # The response packet clause of TS 102 361-1: one flag for each block being answered.
         return {"message_check": "CRC-32", "block_flags_hex": data.hex()}
     nbits = len(data) * 8 - padding
     if nbits < (80 if motorola else 0):
