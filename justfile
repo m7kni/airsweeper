@@ -55,6 +55,11 @@ check-waterfall:
 check-recording-calls:
     uv run --locked --with playwright==1.66.1 python -m tools.check_recording_calls
 
+# Prove table filtering and CSV downloads in headless Chromium
+[group('check')]
+check-table-filters:
+    uv run --locked --with playwright==1.66.1 python -m tools.check_table_filters
+
 # Everything that must pass before a commit
 [group('check')]
 check: fmt-check lint typecheck test leak
