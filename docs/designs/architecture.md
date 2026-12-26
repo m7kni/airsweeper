@@ -1914,8 +1914,31 @@ the authenticated manifest before opening SQLite immutable. This works across
 mounts that map user IDs. Keep snapshots local, closed and owned by the loader.
 Recheck the winning digest and hold under a job row lock. In that transaction
 `listen_search.sync(pg, path, recording=..., owner=..., part="events", digest=...)`
-imports only calls and messages and commits the loaded mark. Failure rolls back
-that recording and records load_error separately. Continue with the next one.
+imports everything the recording holds and commits the loaded mark. Failure rolls
+back that recording and records load_error separately. Continue with the next one.
+
+`harvest/evidence.py` loads what lies beyond calls and messages. Its tables are in
+`listen_harvest.sql`, and each row belongs to one recording.
+
+| Rows | Table |
+| --- | --- |
+| Unidentified signals that a detector named, that have measured structure, or that reach 10 dB. `signal_shape.evidence` says which. | `event` with kind `signal`, and `signal_shape` |
+| Fainter energy, and windows where no burst stood out (`empty`). Uncertain, so kept apart. | `burst` |
+| Each channel and decoder searched, and its result by minute with packet checks. | `reading`, `reading_minute` |
+| Noise, mean and peak level of every searched window, as one array per channel. | `channel_level` |
+| Sample ranges kept as metadata only. | `metadata_range` |
+| Capture, reader settings, arithmetic and gate checks. | `recording.setup` |
+| Counts by hour, channel, type, kind, encryption and check. | `recording_activity`, `burst_activity` |
+
+The strength is measured for a whole window, so every burst in a window shares it.
+A new event does not repeat in `fields` a value that has its own column. Rows from
+an earlier release still do. Calls keep all their fields for grouping.
+
+`harvest_source.loader` holds the loader version. After any new results, `load` tops
+up each recording with an older version. It adds the missing rows in one transaction
+and leaves the call, message and transcript rows alone. A failed top-up keeps the
+recording as it was, and the next load tries again. An older release can still load
+into the same database. A trigger marks what it replaces for another top-up.
 
 The source key hashes UTF-8 `recording:PLAN:ORDINAL` or `clips:PLAN:SQLITE_ID`
 with SHA-256. The job's attempt and the directory never enter that key.
@@ -1927,8 +1950,9 @@ must use event_key because a replacement allocates new numeric ids. Preserve
 transcripts by event_key, restore matching eligible calls, keep absent transcripts
 hidden and retain embeddings by text hash. Rebuild conversations after replacement.
 The typed inserts in `listen_fill.sql` are shared. Count batches from ready,
-skip global cleanup and defer hourly activity until finalisation. Observations
-remain in the immutable results.
+and skip global cleanup. Each load recounts only its own recording, then rebuilds the
+hours it touches in `activity_hour` from `recording_activity`. Until every recording
+is topped up, those hours count only the ones that are.
 
 ### Operator commands
 
@@ -1958,10 +1982,11 @@ after resuming. Do not run two supervisors with the same label or spool.
 | `allow-load [--node NAME]` | Seeded plan. Remove the load hold. |
 | `audit --ordinal N [--legacy DB]` | Idle compatible node. Repeat another node's accepted job or compare a closed old store offline. A mismatch drains and holds the producer for investigation. |
 | `verify [--legacy DB] [--ordinal N]` | Completed results. Check accepted digests. Supply the frozen snapshot for inherited rows. |
-| `load [--legacy DB] [--ordinal N]` | Load eligible completed results, inherited ones first. Supply the frozen snapshot for them. |
+| `load [--legacy DB] [--ordinal N]` | Load eligible completed results, inherited ones first, then top up those an earlier release loaded. Supply the frozen snapshot for inherited ones. |
 | `load --clips DB` | Closed single-machine clip store. Import each recording under its own source key. |
 | `conversations` | At any point after seed. Rebuild call groups on the partial replica. |
-| `finalise [--legacy DB] [--clips DB]` | Once loaded. Check per-recording calls and messages against all supplied sources, build hourly counts and regroup. |
+| `indexes` | At any point after the first load. Build the missing viewer indexes without blocking loads. Run it again after an interruption. |
+| `finalise [--legacy DB] [--clips DB]` | Once loaded and topped up. Check per-recording calls, messages and signals against all supplied sources, build hourly counts and regroup. |
 
 Schedule load every five minutes and conversations hourly. A long load also
 regroups between recordings after an hour. Telemetry keeps the existing names
