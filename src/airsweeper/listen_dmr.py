@@ -1176,7 +1176,13 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
     _finish_data(iq, rate, data_after, packets)
     earlier = {}
     for packet in packets:
-        _assemble(packet, lambda t: _read_again(iq, rate, data_after, t), earlier)
+        try:
+            _assemble(packet, lambda t: _read_again(iq, rate, data_after, t), earlier)
+        except (ArithmeticError, LookupError, TypeError, ValueError) as error:
+            # The air decides every length here. One odd packet must not cost the whole cut.
+            packet.header.update(
+                payload_state="incomplete", payload_reason=f"reader error: {type(error).__name__}"
+            )
     for _, _, fields in rows:
         for key in ("slot", "source", "destination", "group"):
             fields.setdefault(key, None)
@@ -1388,7 +1394,9 @@ def _compressed(data):
         elif name == "destination":
             result["undecoded"] = f"UDP port identifier {index}"
     if "undecoded" not in result:
-        result.update(applications.udp(result["destination_port"], data[offset:]))
+        result.update(
+            applications.udp(result["destination_port"], data[offset:], result.get("source_port"))
+        )
     return result
 
 
@@ -1396,6 +1404,7 @@ def _payload(header, pdu, extended=None):
     from airsweeper.listen.positions import packet_crc
 
     fmt = header["packet_format"]
+    padding = header.get("padding_bits", 0)
     sap = extended[0] >> 4 if extended else header["sap"]
     motorola = bool(extended) and extended[:1] == b"\x1f" and extended[1] == 16
     if fmt == 0:
@@ -1407,15 +1416,16 @@ def _payload(header, pdu, extended=None):
             # Measured on air: the sum starts at octet 3 of the extended header. That is seven
             # octets there and an even number after it, so the last octet has no pair and is
             # left out. It must be fill, or have passed the CRC-9 of a confirmed block.
-            if not packet_crc(pdu[3:-5] + pdu[-4:]) or not (
-                header["padding_bits"] >= 8 or fmt == 3
-            ):
+            if not packet_crc(pdu[3:-5] + pdu[-4:]) or not (padding >= 8 or fmt == 3):
                 return None
         elif not packet_crc(pdu):
             return None
         data = pdu[:-4]
-    nbits = len(data) * 8 - header["padding_bits"]
-    if nbits < 0:
+    if fmt == 1:
+        # TS 102 361-1 clause 8.2.2.3: one flag for each block of the packet being answered.
+        return {"message_check": "CRC-32", "block_flags_hex": data.hex()}
+    nbits = len(data) * 8 - padding
+    if nbits < (80 if motorola else 0):
         return None
     data = data[: (nbits + 7) // 8]
     if motorola:
@@ -1514,7 +1524,11 @@ def _payload(header, pdu, extended=None):
                         udp_length=length, udp_checksum=int.from_bytes(data[ihl + 6 : ihl + 8])
                     )
                     result.update(
-                        applications.udp(result["destination_port"], data[ihl + 8 : total])
+                        applications.udp(
+                            result["destination_port"],
+                            data[ihl + 8 : total],
+                            result["source_port"],
+                        )
                     )
     else:
         result["undecoded"] = f"service {sap}"

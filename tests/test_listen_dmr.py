@@ -790,3 +790,108 @@ def test_application_documents_from_made_up_bytes():
     short = data.lip(lip)
     assert (short["latitude"], short["longitude"]) == (11.25, -22.5) and short["course_deg"] == 90
     assert "latitude" not in data.lip((7 << 24).to_bytes(10))
+
+
+def test_a_response_with_block_flags_does_not_stop_the_cut():
+    from airsweeper.synth.dmr_data import packet
+
+    rng = np.random.default_rng(8)
+    flags = bytes([0, 0, 0, 0, 0, 0, 0, 5])
+    text = packet(rng, service=(5016, "after".encode("utf-16-be"), True))
+    answer, after = [
+        d for _, _, d in listen_dmr.read(np.r_[packet(rng, answer=flags), text], 48000)[0]
+    ]
+    assert answer["type"] == "response" and answer["payload_state"] == "complete"
+    assert answer["block_flags_hex"] == flags.hex() and answer["message_check"] == "CRC-32"
+    assert after["text"] == "after"
+    [(_, _, broken)] = listen_dmr.read(packet(rng, answer=flags, damage="message"), 48000)[0]
+    assert broken["payload_state"] == "incomplete" and "block_flags_hex" not in broken
+
+
+def test_one_odd_packet_keeps_the_rest_of_the_cut(monkeypatch):
+    from airsweeper.synth.dmr_data import packet
+
+    rng = np.random.default_rng(8)
+    parts = [packet(rng, service=(5016, t.encode("utf-16-be"), True)) for t in ("odd", "next")]
+    payload = listen_dmr._payload
+
+    def fail(header, pdu, extended=None):
+        if "odd".encode("utf-16-be") in pdu:
+            raise IndexError
+        return payload(header, pdu, extended)
+
+    monkeypatch.setattr(listen_dmr, "_payload", fail)
+    odd, following = [d for _, _, d in listen_dmr.read(np.concatenate(parts), 48000)[0]]
+    assert odd["payload_state"] == "incomplete" and "IndexError" in odd["payload_reason"]
+    assert odd["source"] == 1 and "text" not in odd and following["text"] == "next"
+
+
+def test_a_motorola_message_shorter_than_its_fill_is_refused():
+    from airsweeper.synth.base import crc
+
+    head = bytes([31, 16, 2, 1, 17, 0, 7, 13, 0, 0])
+    swapped = np.frombuffer(head[3:] + bytes(7), np.uint8).reshape(-1, 2)[:, ::-1]
+    check = crc(np.unpackbits(swapped), 0x04C11DB7, 32).to_bytes(4, "little")
+    pdu = head + bytes(8) + check
+    header = {"packet_format": 2, "sap": 9, "padding_bits": 64}
+    assert listen_dmr._payload(dict(header), pdu, head)["payload_bits"] == 0
+    # The fill reaches back into the header.
+    assert listen_dmr._payload(dict(header, padding_bits=100), pdu, head) is None
+
+
+# Report documents: answer to one request, triggered, unsolicited. The last two need no request.
+@pytest.mark.parametrize(
+    ("document", "action"),
+    [
+        (7, "immediate location report"),
+        (13, "triggered location report"),
+        (19, "unsolicited location report"),
+    ],
+)
+@pytest.mark.parametrize("route", ["IP", "compressed", "answer to another port", "Motorola"])
+def test_location_reports_are_read_by_every_route(document, action, route):
+    from airsweeper.synth.dmr_data import packet
+
+    place = bytes([0x10, 0, 0, 0, 0xF0, 0, 0, 0])
+    speeds = bytes([0x6C, 20, 64, 0x56, 135])
+    shapes = {
+        7: bytes([0x51]) + place + bytes([5, 0]),
+        13: bytes([0x66]) + place,
+        19: bytes([0x6A]) + place + bytes([0x81, 0, 64, 3, 0]),
+    }
+    body = shapes[document] + speeds
+    if document != 19:
+        body = bytes([0x23, 9]) + body
+    message = bytes([document, len(body)]) + body
+    options = {"service": (4001, message, False)}
+    if route == "compressed":
+        # Port identifiers of zero put both ports in the compressed header.
+        ports = (4001).to_bytes(2) * 2
+        options = {"service": (None, bytes([0, 1, 0x11, 0, 0]) + ports + message, True)}
+    elif route == "answer to another port":
+        options = {
+            "service": (None, bytes([0, 1, 0x11, 0, 0, 0x0F, 0xA1, 0xC0, 0]) + message, True)
+        }
+    elif route == "Motorola":
+        head, rest = _motorola(17, message)
+        options = {"service": (None, rest, False), "extended": head}
+    air = packet(np.random.default_rng(8), 8, confirmed=True, **options)
+    fields = listen_dmr.read(air, 48000)[0][0][2]
+    assert fields["action"] == action and "undecoded" not in fields
+    assert (fields["latitude"], fields["longitude"]) == (11.25, -22.5)
+    assert fields["speed_kmh"] == 73.8 and fields["course_deg"] == 270
+    assert fields["source"] == 1 and fields["position_format"] == "dmr-lrrp"
+    assert fields.get("altitude_m") == (128.5 if document == 19 else None)
+
+
+def test_text_location_in_a_motorola_header():
+    from airsweeper import listen_dmr_data as data
+
+    record = b"A040506030231N1015.0000W02030.0000"
+    head, rest = _motorola(1, b"?" + record + b"#")
+    fix = data.mnis(head, rest)
+    assert (fix["latitude"], fix["longitude"]) == (10.25, -20.5)
+    assert fix["position_format"] == "dmr-locn" and "speed_kmh" not in fix
+    assert fix["fix_time"] == "2031-02-03T04:05:06+00:00"
+    head, rest = _motorola(1, LRRP_FIX)
+    assert data.mnis(head, rest)["position_format"] == "dmr-lrrp"

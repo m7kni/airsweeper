@@ -39,10 +39,11 @@ LRRP_TYPES = {
 _LRRP_REQUESTS = {4, 5, 8, 9, 14, 15, 20}
 # Bytes of a fixed field, "u" for a variable integer, "f" for a variable fraction.
 _LRRP_QUERY = {
-    **dict.fromkeys((0x33, 0x34, 0x50, 0x51, 0x52, 0x53, 0x54, 0x57, 0x62, 0x64), 0),
+    **dict.fromkeys((0x33, 0x34, 0x3A, 0x40, 0x50, 0x51, 0x52, 0x53), 0),
+    **dict.fromkeys((0x54, 0x57, 0x62, 0x64), 0),
     **dict.fromkeys((0x66, 0x69, 0x74, 0x76), 0),
     **dict.fromkeys((0x61, 0x73), 1),
-    **dict.fromkeys((0x31, 0x3F, 0x42, 0x4A, 0x55, 0x5F, 0x67, 0x71, 0x78), "u"),
+    **dict.fromkeys((0x31, 0x3F, 0x42, 0x44, 0x4A, 0x55, 0x5F, 0x67, 0x71, 0x78), "u"),
     **dict.fromkeys((0x56, 0x60, 0x68, 0x72), "f"),
 }
 LRRP_RESULTS = {
@@ -311,9 +312,11 @@ def hytera(data: bytes) -> dict:
 def _utf16(data: bytes) -> str | None:
     """Little endian text without its subject line break or trailing nulls."""
     try:
-        return data.decode("utf-16-le").rstrip("\0").removeprefix("\r\n") or None
+        text = data.decode("utf-16-le").rstrip("\0").removeprefix("\r\n")
     except UnicodeDecodeError:
         return None
+    # The databases cannot store a null inside text.
+    return None if "\0" in text else text or None
 
 
 ARS_ACTIONS = {
@@ -395,8 +398,20 @@ def tms(data: bytes) -> dict:
     return result
 
 
+_LOCN = re.compile(rb"A(\d{6})(\d{6})([NS])(\d{4}\.\d{4})([EW])(\d{5}\.\d{4})")
+
+
+def locn(data: bytes) -> dict:
+    """Motorola's text location, as DSD-FME reads it. Fields after the place are not known."""
+    match = _LOCN.search(data)
+    # Six blanks stand for the speed and course that the shared record would have next.
+    if match and (fix := gps_text(match[0] + b" " * 6)):
+        return {"application": "LOCN", **fix, "position_format": "dmr-locn"}
+    return lrrp(data)
+
+
 # The application octet of a Motorola MNIS header.
-MNIS = {1: ("LRRP", lrrp), 17: ("LRRP", lrrp), 51: ("ARS", ars)}
+MNIS = {1: ("LOCN", locn), 17: ("LRRP", lrrp), 51: ("ARS", ars)}
 
 
 def mnis(header: bytes, data: bytes) -> dict:
@@ -426,8 +441,15 @@ _PORTS = {
 }
 
 
-def udp(port, data: bytes) -> dict:
-    """A named service on its own port. Anything else says so and keeps its raw blocks."""
+_READ_PORTS = {4001, 4005, 4007, 5007, 5016, 5017, 3002, 3003, 3004}
+
+
+def udp(port, data: bytes, source=None) -> dict:
+    """A named service on its own port. Anything else says so and keeps its raw blocks.
+
+    A radio answers from the service's port, whatever port the server asked from."""
+    if port not in _READ_PORTS and source in _READ_PORTS:
+        port = source
     if port == 4001:
         return lrrp(data)
     if port == 4005:
@@ -445,6 +467,8 @@ def udp(port, data: bytes) -> dict:
         try:
             text = data.decode("utf-16-be").rstrip("\0")
         except UnicodeDecodeError:
+            text = "\0"
+        if "\0" in text:
             return {"undecoded": "text encoding"}
         return {"application": "ETSI text", **({"text": text} if text else {})}
     name = _PORTS.get(port)

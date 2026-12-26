@@ -54,6 +54,7 @@ def packet(
     udt=False,
     protected=False,
     service=None,
+    answer=None,
     extended=None,
     only=None,
     lost=(),
@@ -63,7 +64,8 @@ def packet(
     """One packet. An extended header is sent as given and never encrypts the made-up data.
 
     Bursts count from 1 after the first header. A lost one is noise, a blurred one has a
-    wrong symbol and one without sync keeps its data. Give only to send a retry of blocks."""
+    wrong symbol and one without sync keeps its data. Give only to send a retry of blocks.
+    An answer is the block flags of a response packet."""
     size = {7: 12, 8: 18, 10: 24}[kind] - 2 * confirmed
     if udt:
         values = (int(protected), 1, 0, 1, 4, 1, 2, 3, 4, 5, 6, 7, 8, 1)
@@ -74,6 +76,10 @@ def packet(
         check = crc(np.unpackbits(np.frombuffer(data, np.uint8)), 0x1021, 16) ^ 0xFFFF
         body = data + check.to_bytes(2)
         header = bytes([0, 5, 0, 0, 2, 0, 0, 1, 0, 0])
+    elif answer:
+        header = bytes([1, 64, 0, 0, 2, 0, 0, 1, (len(answer) + 4) // size, 128])
+        swapped = np.frombuffer(answer, np.uint8).reshape(-1, 2)[:, ::-1]
+        body = answer + crc(np.unpackbits(swapped), 0x04C11DB7, 32).to_bytes(4, "little")
     else:
         text = b"synthetic message"
         if service:

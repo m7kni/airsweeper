@@ -151,14 +151,22 @@ packet heard in the same cut. The message CRC decides in every case.
 An extended header can follow the first one. If it signals encryption, the row keeps
 the radios, block count, algorithm and key number, and no content. Motorola’s other
 extended header (MNIS) names an application in place of an IP header. Its message CRC
-starts at the fourth octet of that header. No published description says so. It was
-measured on real packets in one recording and then confirmed on two others. ARS over
-MNIS, LRRP requests and the encryption headers were checked on real recordings. Location reports,
-text, Hytera formats, LIP over UDP and joined retries have only been tested on
-made-up transmissions, as have all three coding rates in both delivery modes.
+starts at the fourth octet of that header. The open decoders do not describe this. It was
+measured on real packets in one recording and then confirmed on others. ARS over
+MNIS, LRRP requests, one response with block flags and the encryption headers were
+checked on real recordings. Location reports, text, Hytera formats, LIP over UDP and
+joined retries have only been tested on made-up transmissions, as have all three coding
+rates in both delivery modes.
 
-When the voice and packet readers both find the same position in a recording, the
-database keeps the packet reader’s row, because it names the radio.
+LRRP reports are read whether they answer one request, follow a trigger or come
+unasked. They can arrive over IP, compressed UDP or MNIS. The reader takes the place,
+accuracy, altitude, time, horizontal and vertical speed, and heading. A response packet
+keeps its block flags as sent.
+
+When the voice and packet readers both find the same position in one transmission, the
+database keeps the packet reader’s row, because it names the radio. The same place
+reported again at another time is a new row.
+
 The reader also handles selected Tier III and Connect Plus grants, registration,
 status, call alerts, radio checks, Hytera XPT activity and UDP text services.
 It keeps the network indices in compressed IP headers. Their local mappings
