@@ -1746,6 +1746,61 @@ def test_dmr_encrypted_keeps_only_call_metadata(tmp_path: Path, duration: float)
                 assert not list((dest / "intervals").glob("*.sigmf-data.zst"))
 
 
+def test_repeated_protected_headers_leave_energy_in_the_gap(tmp_path, monkeypatch):
+    import json
+
+    import numpy as np
+
+    from airsweeper import listen, listen_dmr
+    from airsweeper.harvest import decode, events, parse, store
+    from airsweeper.listen.sync import Transmission
+    from airsweeper.synth.dmr_data import signalling_call
+
+    meta, reader = record(tmp_path, [], seconds=1, centre_hz=CENTRE, rate_hz=200000)
+    reader.close()
+    path = (tmp_path / meta.file).with_suffix(".sigmf-meta")
+    iq = signalling_call(np.random.default_rng(5), private=True)
+    _, check, link = listen_dmr.read(iq, 48000)[0][0]
+    headers = [(t, check, link) for t in (0.1, 0.16, 0.22)]
+    monkeypatch.setattr(listen_dmr, "read", lambda *a, **kw: (headers, (3, 0)))
+    monkeypatch.setattr(listen, "decode", lambda *_: ([], []))
+    monkeypatch.setattr(
+        listen, "transmissions", lambda iq, mode: [Transmission(0, len(iq), 0, "dmr")]
+    )
+    dest = tmp_path / "saved"
+    with store.connect(dest, {}) as (db, ident):
+        plan = parse([f"{ACTIVE}:15000:listen-dmr"])
+        job = store.claim(
+            db, path, plan, 0, False, False, dest, True, False, ("listen-dmr",), 1000000
+        )
+        assert job
+        result = decode.scan(job, None)
+        assert not result[1]
+        signals = decode.Result()
+        for offset in (22000, 28000, 34000):
+            signals.output.append(
+                (
+                    "observations",
+                    {
+                        "frequency_hz": ACTIVE,
+                        "sample_offset": offset,
+                        "length_samples": 200,
+                        "timing": "energy",
+                        "mode": "unknown",
+                    },
+                )
+            )
+        events.remove_covered([signals, *result[0].values()], meta.rate_hz)
+        assert [row["sample_offset"] for _, row in signals.output] == [28000]
+        store.finish(db, ident, job, *result)
+        rows = db.execute("select seconds,mp3,fields from calls where encrypted=1").fetchall()
+        assert len(rows) == 1
+        seconds, audio, fields = rows[0]
+        assert seconds == pytest.approx(0.1475) and audio is None
+        assert json.loads(fields)["length_samples"] == 29500
+        assert db.execute("select count(*) from messages where passed=1").fetchone()[0] == 3
+
+
 @pytest.fixture
 def call_codec(monkeypatch):
     """Always check joined PCM, and exercise the real encoder wherever installed."""
