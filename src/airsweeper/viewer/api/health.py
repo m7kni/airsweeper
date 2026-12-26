@@ -9,6 +9,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from airsweeper.viewer import storage
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
 
@@ -31,7 +32,9 @@ async def health(request: Request) -> JSONResponse:
         state = "ready"
     except Problem, psycopg.Error:
         state = "unavailable"
-    return JSONResponse({"database": {"state": state, "checked": stamp(datetime.now(UTC))}})
+    database = {"state": state, "checked": stamp(datetime.now(UTC))}
+    files = await storage.report(request.app.state.settings)
+    return JSONResponse({"database": database, "files": files})
 
 
 routes = [Route("/health", health)]
