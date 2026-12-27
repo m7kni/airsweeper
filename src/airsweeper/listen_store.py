@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TextIO
 
-from airsweeper.listen_metadata import normalise
+from airsweeper.listen_metadata import names_radio, normalise, same_dmr_report
 
 
 def _stamp(value: str) -> str:
@@ -385,6 +385,53 @@ def call_index(source, destination) -> int:
     return 1 + int(_key("pair", str(source or ""), str(destination or ""))[:15], 16)
 
 
+def _same_dmr_fix(db, rec, hz, protocol, utc, typed, key) -> str | None:
+    """Return the event key of the row that already holds this fix, if there is one.
+
+    A packet row takes the place of a voice row, because only it names the radio. Every listen
+    window that decoded the fix owns the row that stays."""
+
+    def report(fields, utc, hz):
+        row = {**fields, **fields.get("decoded", {})}
+        at = datetime.fromisoformat(utc).timestamp()
+        return {**row, "protocol": protocol, "frequency_hz": hz, "at": at}
+
+    new = report(typed, utc, hz)
+    when = datetime.fromisoformat(utc)
+    window = "coalesce(json_extract(m.fields,'$.decoded.time_window_s'),json_extract(m.fields,'$.time_window_s'))"
+    rows = db.execute(
+        f"""SELECT m.event_key,m.fields,m.utc,m.frequency_hz FROM messages m
+        JOIN positions p ON p.message=m.id
+        WHERE m.recording=? AND m.protocol=? AND abs(m.frequency_hz-?)<=12500 AND m.event_key<>?
+        AND abs(p.latitude-?)<1e-5 AND abs(p.longitude-?)<1e-5
+        AND m.utc<=? AND (m.utc>=? OR {window} IS NOT NULL)""",
+        (
+            *(rec, protocol, hz, key, new["latitude"], new["longitude"]),
+            _stamp((when + timedelta(seconds=(new.get("time_window_s") or 0) + 2)).isoformat()),
+            _stamp((when - timedelta(seconds=2)).isoformat()),
+        ),
+    ).fetchall()
+    kept, voice = None, []
+    for old, fields, *place in rows:
+        row = report(json.loads(fields), *place)
+        if same_dmr_report(new, row):
+            if names_radio(row):
+                kept = kept or old
+            else:
+                voice.append(old)
+    owned = db.execute("SELECT 1 FROM sqlite_master WHERE name='listen_rows'").fetchone()
+    for old in voice:
+        if owned:
+            db.execute(
+                """INSERT OR IGNORE INTO listen_rows SELECT checkpoint,kind,? FROM listen_rows
+                WHERE kind='messages' AND event_key=?""",
+                (kept or key, old),
+            )
+            db.execute("DELETE FROM listen_rows WHERE kind='messages' AND event_key=?", (old,))
+        db.execute("DELETE FROM messages WHERE event_key=?", (old,))
+    return kept
+
+
 def _item(
     db: sqlite3.Connection,
     run_id: int,
@@ -552,6 +599,12 @@ def _item(
         ).fetchone()
         if existing:
             return existing[0]
+    if (
+        kind == "positions"
+        and protocol.startswith("dmr-")
+        and (kept := _same_dmr_fix(db, rec, hz, protocol, utc, json.loads(fields), key))
+    ):
+        return kept
     saved = db.execute(
         """INSERT INTO messages(event_key,run,recording,utc,frequency_hz,protocol,variant,frame_type,check_kind,passed,snr,encrypted,text,fields,raw,decoder,version)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,coalesce(?,(SELECT version FROM runs WHERE id=?)))
@@ -595,9 +648,9 @@ def _item(
                 call,
                 row["latitude"],
                 row["longitude"],
-                data.get("altitude"),
-                data.get("speed"),
-                data.get("course"),
+                data.get("altitude", data.get("altitude_m")),
+                data.get("speed", data.get("speed_kmh")),
+                data.get("course", data.get("course_deg")),
                 protocol,
             ),
         )
@@ -788,6 +841,8 @@ POSITION_CHECKS = {
     "dmr-gps": "embedded link control sum",
     "dmr-udt": "UDT CRC-16",
     "dmr-lip": "USBD CRC-16",
+    "dmr-hytera": "DMR CRC32",
+    "dmr-locn": "DMR CRC32",
 }
 
 

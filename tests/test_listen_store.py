@@ -794,6 +794,195 @@ def test_checked_dmr_position_sources(tmp_path):
         ] == [("dmr-lip", "USBD CRC-16"), ("dmr-udt", "UDT CRC-16")]
 
 
+@pytest.mark.parametrize("packet_first", [True, False])
+def test_voice_and_packet_readers_keep_one_dmr_fix_with_its_sender(tmp_path, packet_first):
+    place = {"latitude": 1.25, "longitude": -2.5}
+    heard = {
+        "utc": "2025-01-01T00:00:05Z",
+        "sample_offset": 5000,
+        "frequency_hz": 440000000,
+        "mode": "dmr-lrrp",
+        "passed": True,
+        "check": "example",
+        **place,
+        "decoded": {**place, "colour": 1, "source": 7, "speed_kmh": 36.0, "course_deg": 90},
+    }
+    # The voice program gives only the start of the transmission and no radio.
+    plain = {
+        "utc": "2025-01-01T00:00:01Z",
+        "frequency_hz": 440000000,
+        "mode": "dmr-lrrp",
+        "passed": True,
+        "check": "example",
+        "time_basis": "range",
+        "time_window_s": 6.0,
+        **place,
+    }
+    beside = dict(heard, frequency_hz=440012500)
+    later = dict(heard, utc="2025-01-01T00:01:05Z", sample_offset=65000)
+    other = dict(plain, latitude=1.5)
+    rows = [heard, plain] if packet_first else [plain, heard]
+    with listen_store.run(tmp_path / "db", {}) as (db, run):
+        for row in (*rows, beside, later, other):
+            listen_store.write(db, run, tmp_path, [("positions", row)], {"path": "test"})
+        saved = db.execute(
+            """select p.latitude,p.speed,p.course,json_extract(m.fields,'$.decoded.source'),m.utc
+            from positions p join messages m on m.id=p.message order by p.latitude,m.utc"""
+        ).fetchall()
+    assert [tuple(row)[:4] for row in saved] == [
+        (1.25, 36.0, 90.0, 7),
+        (1.25, 36.0, 90.0, 7),
+        (1.5, None, None, None),
+    ]
+
+
+@pytest.mark.parametrize("packet_first", [True, False])
+def test_a_parked_radio_keeps_reports_from_separate_transmissions(tmp_path, packet_first):
+    place = {"latitude": 1.25, "longitude": -2.5}
+    row = {
+        "frequency_hz": 440000000,
+        "mode": "dmr-lrrp",
+        "passed": True,
+        "check": "example",
+        **place,
+    }
+    heard = {
+        **row,
+        "utc": "2025-01-01T00:00:05Z",
+        "sample_offset": 5000,
+        "decoded": {**place, "colour": 1, "source": 7},
+    }
+    window = {"time_basis": "range", "time_window_s": 6.0}
+    hour_later = {**row, **window, "utc": "2025-01-01T01:00:01Z"}
+    just_before = {**row, **window, "utc": "2024-12-31T23:59:50Z"}
+    rows = [heard, hour_later, just_before]
+    with listen_store.run(tmp_path / "db", {}) as (db, run):
+        for item in rows if packet_first else rows[::-1]:
+            listen_store.write(db, run, tmp_path, [("positions", item)], {"path": "test"})
+        assert db.execute("select count(*) from positions").fetchone()[0] == 3
+
+
+_PACKET = {
+    "utc": "2025-01-01T00:00:05Z",
+    "sample_offset": 5000,
+    "frequency_hz": 440000000,
+    "format": "dmr-lrrp",
+    "latitude": 1.25,
+    "longitude": -2.5,
+    "colour": 1,
+    "slot": 1,
+    "source": 7,
+    "destination": 9,
+    "request_id": "01",
+    "fix_time": "2025-01-01T00:00:04Z",
+    "speed_kmh": 36.0,
+}
+# The voice program gives the place and the transmission, from 1 s to 7 s here.
+_VOICE = {k: _PACKET[k] for k in ("frequency_hz", "format", "latitude", "longitude")} | {
+    "utc": "2025-01-01T00:00:01Z",
+    "time_basis": "range",
+    "time_window_s": 6.0,
+}
+_BESIDE = {"frequency_hz": 440012500}
+
+
+@pytest.mark.parametrize(
+    ("first", "change", "same"),
+    [
+        (_PACKET, _BESIDE, True),
+        (_PACKET, _BESIDE | {"utc": "2025-01-01T00:00:05.015Z", "sample_offset": 5015}, True),
+        (_PACKET, _BESIDE | {"utc": "2025-01-01T00:00:05.060Z", "sample_offset": 5060}, False),
+        (_PACKET, {"frequency_hz": 440025000}, False),
+        *(
+            (_PACKET, _BESIDE | change, False)
+            for change in (
+                {"colour": 2},
+                {"slot": 2},
+                {"slot": None},
+                {"source": 8},
+                {"destination": 10},
+                {"request_id": "02"},
+                {"fix_time": "2025-01-01T00:00:03Z"},
+                {"speed_kmh": 37.0},
+                {"frame_hex": "01"},
+                {"format": "dmr-gps"},
+                {"latitude": 1.2501},
+            )
+        ),
+        (_VOICE, _PACKET, True),
+        (_VOICE, _PACKET | _BESIDE, False),
+        (_VOICE, _PACKET | {"utc": "2025-01-01T00:00:09Z"}, False),
+        (_VOICE, _PACKET | {"format": "dmr-gps"}, False),
+        (_VOICE | {"speed_kmh": 37.0}, _PACKET, False),
+        (_VOICE | {"utc": _PACKET["utc"], "time_window_s": None}, _PACKET, True),
+        (_VOICE, {"utc": "2025-01-01T00:00:02Z"}, False),
+    ],
+)
+@pytest.mark.parametrize("swap", [False, True])
+def test_only_one_transmission_makes_one_dmr_position(tmp_path, first, change, same, swap):
+    rows = [first, {**first, **change}][:: -1 if swap else 1]
+    with listen_store.run(tmp_path / "db", {}) as state:
+        for window, row in zip("ab", rows, strict=True):
+            batch = {"calls": [], "positions": [row], "messages": []}
+            listen_store.save_batch(
+                state, tmp_path, {"path": "made-up"}, f"window:{window}:v1", batch
+            )
+        saved = state[0].execute(
+            "select m.fields from positions p join messages m on m.id=p.message"
+        )
+        saved = [json.loads(row[0]) for row in saved]
+        owners = state[0].execute("select count(distinct checkpoint) from listen_rows").fetchone()
+    assert len(saved) == (1 if same else 2)
+    assert owners[0] == 2
+    if same:
+        assert saved[0]["source"] == 7
+
+
+@pytest.mark.parametrize("kinds", [("packet", "voice"), ("voice", "packet"), ("packet", "beside")])
+@pytest.mark.parametrize("replaced", ["a", "b"])
+def test_neighbouring_windows_both_own_their_shared_dmr_fix(tmp_path, kinds, replaced):
+    place = {"format": "dmr-lrrp", "latitude": 1.25, "longitude": -2.5}
+    packet = {
+        **place,
+        "utc": "2025-01-01T00:00:05Z",
+        "sample_offset": 5000,
+        "frequency_hz": 440000000,
+        "colour": 1,
+        "source": 7,
+    }
+    rows = {
+        "packet": packet,
+        "beside": {**packet, "frequency_hz": 440012500},
+        "voice": {
+            **place,
+            "utc": "2025-01-01T00:00:01Z",
+            "frequency_hz": 440000000,
+            "time_basis": "range",
+            "time_window_s": 6.0,
+        },
+    }
+    with listen_store.run(tmp_path / "db", {}) as state:
+
+        def save(checkpoint, *positions):
+            batch = {"calls": [], "positions": list(positions), "messages": []}
+            listen_store.save_batch(state, tmp_path, {"path": "made-up"}, checkpoint, batch)
+
+        def count():
+            return [
+                state[0].execute(f"select count(*) from {table}").fetchone()[0]
+                for table in ("positions", "messages")
+            ]
+
+        for window, kind in zip("ab", kinds, strict=True):
+            save(f"window:{window}:v1", rows[kind])
+        assert count() == [1, 1]
+        # The other window's saved result still holds the fix.
+        save(f"window:{replaced}:v2")
+        assert count() == [1, 1]
+        save(f"window:{'b' if replaced == 'a' else 'a'}:v2")
+        assert count() == [0, 0]
+
+
 def test_changed_window_preserves_shared_rows_and_rollback(tmp_path):
     from airsweeper import listen_store as store
 
