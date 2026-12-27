@@ -16,14 +16,13 @@ from airsweeper import diagnostics
 from airsweeper.analyse import running
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config, PassPlan, Radio
-from airsweeper.plan import BACKLOG, BYTES, Slice, parts, slices
+from airsweeper.plan import BACKLOG, BYTES, GAIN_TEST_S, Slice, parts, slices
 from airsweeper.sigmf import DTYPES, FULL_SCALE, Meta, recording_name, sync_folder, write_meta
 from airsweeper.sources.base import Capture, RadioInfo, Source, SourceError
 from airsweeper.storage import Folder, lacks_room, remove_oldest
 
 TRIES = 3
 MAX_LOSS_SHARE = 0.001
-GAIN_TEST_S = 0.4
 CLIPPED = 1e-4
 
 
@@ -117,26 +116,25 @@ class Recorder:
                     if key in self.catalogue.recorded(pass_id):
                         diagnostics.log("skip", "AlreadyDone")
                         continue
-                    self._wait_for_room(item, seconds)
+                    self._wait_for_room(
+                        item, seconds if item.centre_hz in gains else item.capture_seconds(seconds)
+                    )
                     where = f"{plan.name}: {at} of {total}, {item.centre_hz / 1e6:.3f} MHz"
                     self._status("recording", where)
-                    if item.centre_hz not in gains:
-                        gains[item.centre_hz] = self._gain(plan, item)
                     with (
                         diagnostics.operation(None, diagnostics.token()),
                         diagnostics.phase("capture"),
                     ):
-                        self._one(plan, pass_id, item, visit, part, seconds, gains[item.centre_hz])
+                        self._one(plan, pass_id, item, visit, part, seconds, gains)
                     if on_recorded is not None:
                         on_recorded(at, total)
         expected = len(everything) * plan.visits * len(lengths)
         if len(self.catalogue.recorded(pass_id)) >= expected:
             self.catalogue.finish_pass(pass_id)
 
-    def _gain(self, plan: PassPlan, item: Slice) -> float:
-        wanted = plan.gain if plan.gain != "" else self.radio.gain
-        if isinstance(wanted, int | float):
-            return float(wanted)
+    def _gain(self, item: Slice) -> float:
+        if isinstance(item.gain, int | float):
+            return float(item.gain)
         path = self.folder.recordings / f"gain_{self.radio.label}.part"
         try:
             return choose_gain(self.source, self.info, item, path)
@@ -169,7 +167,7 @@ class Recorder:
         visit: int,
         part: int,
         seconds: float,
-        gain: float,
+        gains: dict[int, float],
     ) -> None:
         wanted = round(seconds * item.rate_hz)
         best: tuple[Capture, Path] | None = None
@@ -177,7 +175,12 @@ class Recorder:
         for attempt in range(TRIES):
             path = base / f"try{attempt}_{self.radio.label}.part"
             try:
-                got = self.source.capture(item.centre_hz, item.rate_hz, seconds, gain, path)
+                # A gain probe can overflow too. Keep a completed choice across retries and visits.
+                if item.centre_hz not in gains:
+                    gains[item.centre_hz] = self._gain(item)
+                got = self.source.capture(
+                    item.centre_hz, item.rate_hz, seconds, gains[item.centre_hz], path
+                )
             except SourceError as error:
                 path.unlink(missing_ok=True)
                 self._status("retrying", str(error))
@@ -214,7 +217,7 @@ class Recorder:
             file=f"{name}.sigmf-data",
             radio=self.radio.label,
             usable_hz=item.usable_hz,
-            gain=gain,
+            gain=got.gain if got.gain is not None else gains[item.centre_hz],
             dropped=got.dropped,
             gaps=got.gaps,
             pass_name=plan.name,

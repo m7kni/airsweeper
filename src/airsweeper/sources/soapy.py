@@ -89,6 +89,7 @@ def _bind(lib: CDLL) -> None:
     bind("Device_getGainRange", _Range, *channel)
     bind("Device_setGainMode", c_int, *channel, c.c_bool)
     bind("Device_setGain", c_int, *channel, c_double)
+    bind("Device_getGain", c_double, *channel)
     bind("Device_setFrequency", c_int, *channel, c_double, POINTER(_Args))
     bind("Device_setSampleRate", c_int, *channel, c_double)
     bind("Device_getSampleRate", c_double, *channel)
@@ -237,10 +238,16 @@ class Soapy:
         _check(lib.SoapySDRDevice_setFrequency(*channel, centre_hz, None), "tune")
         _check(lib.SoapySDRDevice_setGainMode(*channel, False), "select manual gain")
         _check(lib.SoapySDRDevice_setGain(*channel, gain), "set gain")
+        # SoapyBladeRF rounds to whole dB, and the available gain depends on tuning.
+        applied = lib.SoapySDRDevice_getGain(*channel)
+        if not math.isfinite(applied):
+            raise SourceError("SoapySDR could not read the bladeRF gain")
         with path.open("wb") as out, self._stream() as stream:
-            return self._receive(stream, rate_hz, seconds, out)
+            return self._receive(stream, rate_hz, seconds, applied, out)
 
-    def _receive(self, stream: int, rate: int, seconds: float, out: BinaryIO) -> Capture:
+    def _receive(
+        self, stream: int, rate: int, seconds: float, gain: float, out: BinaryIO
+    ) -> Capture:
         iq = np.empty(65536, dtype=np.complex64)
         buffer = c_void_p(iq.ctypes.data)
         flags, stamp = c_int(), c_longlong()
@@ -287,4 +294,4 @@ class Soapy:
         if writer.problem:
             raise writer.problem
         dropped, gaps = pace.finish()
-        return Capture(kept, dropped, start, elapsed, gaps)
+        return Capture(kept, dropped, start, elapsed, gaps, gain=gain)

@@ -1,4 +1,5 @@
 /* Minimal SoapySDR 0.8 C boundary for the CLI tests. IQ comes from airsweeper.synth. */
+#include <math.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +13,7 @@ static Args found[] = {{2, keys, values}, {2, keys, second}};
 static char *modules[] = {"/modules/libbladeRFSupport.so"};
 static int device, stream, quiet;
 static double rate;
+double gain;
 size_t offset;
 int opened, active, streams, allocated, attempts;
 float *iq;
@@ -51,7 +53,8 @@ Args SoapySDRDevice_getHardwareInfo(void *d) {
 void SoapySDRKwargs_clear(Args *p) { allocated--; }
 int SoapySDRDevice_unmake(void *d) { if (d == &device && !streams) opened--; return 0; }
 Range *SoapySDRDevice_getFrequencyRange(void *d, int dir, size_t ch, size_t *n) {
-    static Range band = {40000000, 300000000, 1};
+    static Range band = {40000000, 0, 1};
+    band.maximum = fault("wide") ? 3000000000.0 : 300000000;
     *n = d == &device && dir == 1 && !ch && !fault("range");
     allocated++;
     return &band;
@@ -70,7 +73,14 @@ int SoapySDRDevice_setFrequency(void *d, int dir, size_t ch, double hz, Args *ar
     return dir != 1 || ch || args || hz != 50050000;
 }
 int SoapySDRDevice_setGainMode(void *d, int dir, size_t ch, bool automatic) { return automatic; }
-int SoapySDRDevice_setGain(void *d, int dir, size_t ch, double db) { return db != 12; }
+int SoapySDRDevice_setGain(void *d, int dir, size_t ch, double db) {
+    if (dir != 1 || ch || db < 0 || db > 25) return -2;
+    gain = round(db);
+    return 0;
+}
+double SoapySDRDevice_getGain(void *d, int dir, size_t ch) {
+    return fault("gain") || dir != 1 || ch ? NAN : gain;
+}
 void *SoapySDRDevice_setupStream(void *d, int dir, const char *fmt, size_t *ch, size_t n, Args *args) {
     if (d != &device || dir != 1 || strcmp(fmt, "CF32") || n != 1 || !ch || *ch || args) return NULL;
     streams++;

@@ -12,11 +12,14 @@ import pytest
 
 from airsweeper import sources
 from airsweeper.cli import main
-from airsweeper.config import Radio
+from airsweeper.config import PassPlan, Radio
+from airsweeper.plan import slices
 from airsweeper.sigmf import read_meta
 from airsweeper.sources import SourceError, airspy, base, rtlsdr
 from airsweeper.storage import Folder
+from airsweeper.supervise import Supervisor
 from airsweeper.synth.scene import mix
+from airsweeper.taxonomy import load
 
 
 @pytest.fixture
@@ -43,6 +46,46 @@ def library(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[c.CDLL]
     yield lib
     for name in ("allocated", "active", "streams", "opened"):
         assert c.c_int.in_dll(lib, name).value == 0, name
+
+
+@pytest.mark.parametrize("command", ["plan", "run"])
+def test_bladerf_disk_estimate(
+    library: c.CDLL,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    command: str,
+) -> None:
+    Folder(tmp_path).config.write_text("""[storage]
+reserve_gb = 0.0
+[[pass]]
+name = "sample"
+ranges_mhz = [[50.0, 50.1]]
+seconds = 1.0
+""")
+    monkeypatch.setenv(sources.FOUND, "[]")
+    monkeypatch.setattr(Supervisor, "run", lambda _: 0)
+    assert main([command, "--data", str(tmp_path)]) == 0
+    # One channel at two million pairs of floats per second. Allow no compression saving.
+    output = capfd.readouterr().out
+    assert "16 MB to 16 MB" in output
+    assert "64 MB more" in output
+
+
+def test_registry_does_not_assume_a_fixed_tuning_range(
+    library: c.CDLL, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEST_SOAPY_FAULT", "wide")
+    radio = Radio("test", "soapy")
+    planned = slices(PassPlan("dect", ((1880, 1900),)), [(radio, sources.describe(radio))])
+    assert any(1_880_000_000 <= item.centre_hz <= 1_900_000_000 for item in planned)
+    reasons = {key: item.reason for key, item in load().items() if item.recognition == "none"}
+    assert reasons["dect"]
+    assert not {
+        key: reason
+        for key, reason in reasons.items()
+        if "tuning range of the supported radios" in reason or "radios cannot tune" in reason
+    }
 
 
 def test_doctor_and_record_bladerf(
@@ -76,6 +119,7 @@ gain = 12.0
         50_050_000,
     )
     assert meta.dropped is None and meta.gaps == ()
+    assert meta.gain == 12
     assert "standin" not in path.read_text()
     expected = mix([], 50_050_000, 2_000_000, 0.1500005, np.random.default_rng(7))
     assert (folder.recordings / meta.file).read_bytes() == expected[100_000:-1].astype(
@@ -83,7 +127,38 @@ gain = 12.0
     ).tobytes()
 
 
-@pytest.mark.parametrize("fault", ["timeout", "abrupt", "overflow", "rate", "activate"])
+@pytest.mark.parametrize("gain", ["12.8", '"auto"'])
+def test_record_uses_the_applied_gain_after_a_retry(
+    library: c.CDLL, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gain: str
+) -> None:
+    folder = Folder(tmp_path)
+    folder.config.write_text(f"""[storage]
+reserve_gb = 0.0
+[[radio]]
+label = "test"
+driver = "soapy"
+rate_hz = 1_000_000
+gain = {gain}
+[[pass]]
+name = "sample"
+ranges_mhz = [[50.0, 50.1]]
+seconds = 0.4
+""")
+    iq = mix([], 50_050_000, 1_000_000, 0.450001, np.random.default_rng(9))
+    c.c_void_p.in_dll(library, "iq").value = iq.ctypes.data
+    c.c_size_t.in_dll(library, "samples").value = iq.size
+    monkeypatch.setenv("TEST_SOAPY_FAULT", "retry")
+    assert main(["record", "--data", str(tmp_path)]) == 0
+    (path,) = folder.recordings.glob("*.sigmf-meta")
+    meta = read_meta(path)
+    assert (meta.rate_hz, meta.samples) == (1_000_000, 400_000)
+    assert meta.gain == c.c_double.in_dll(library, "gain").value
+    if gain == "12.8":
+        assert meta.gain == 13
+    assert not list(folder.recordings.glob("*.part"))
+
+
+@pytest.mark.parametrize("fault", ["timeout", "abrupt", "overflow", "rate", "gain", "activate"])
 def test_bad_stream_is_not_a_clean_recording(
     library: c.CDLL, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
