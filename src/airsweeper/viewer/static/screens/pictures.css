@@ -1,0 +1,33 @@
+.picture-selected { display: grid; gap: 12px; }
+.picture-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.picture-controls label { display: grid; gap: 3px; }
+.picture-controls .picture-toggle { display: flex; align-items: center; gap: 6px; min-height: 34px; }
+.picture-runs { display: grid; gap: 12px; }
+.picture-runs.comparing { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.picture-run { min-width: 0; padding: 12px; background: var(--page); border: 1px solid var(--grid); border-radius: 8px; }
+.picture-run h3 { margin: 0 0 8px; }
+.picture-run-body { display: grid; grid-template-columns: minmax(0, max-content) minmax(10rem, 1fr); align-items: start; gap: 16px; }
+.comparing .picture-run-body { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.picture-run figcaption { overflow-wrap: anywhere; }
+.picture-run dl { display: grid; gap: 5px; margin-bottom: 8px; }
+.comparing .picture-run dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.picture-run dt { color: var(--ink-2); font-size: 13px; }
+.picture-run dd { font-variant-numeric: tabular-nums; }
+.picture-image { width: fit-content; max-width: 100%; position: relative; }
+.picture-image img { display: block; width: auto; height: auto; max-width: 100%; max-height: 46vh; border-radius: 6px; }
+.comparing .picture-image img { max-height: 36vh; }
+.picture-mark, .picture-lines { display: none; }
+.marking .picture-image:not(:has(img[hidden])) .picture-mark {
+  position: absolute; display: block; width: 100%; height: 9px; transform: translateY(-50%);
+  background: repeating-linear-gradient(90deg, #fbb31566 0 8px, #301e2466 8px 16px);
+  border-block: 1px solid #fbb315; z-index: 1;
+}
+.marking .picture-mark:hover { background: #fbb315b3; z-index: 2; }
+.marking .picture-lines { display: block; max-height: 9rem; overflow: auto; padding: 5px 5px 5px 0; }
+.picture-lines ul { display: flex; flex-wrap: wrap; gap: 2px 10px; }
+.picture-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 10px; margin: 10px 0; }
+.picture-cards .card { margin: 0; min-width: 0; }
+.picture-cards a { display: grid; gap: 5px; }
+.picture-cards a[aria-current] { font-weight: 650; }
+.picture-cards img { display: block; width: 100%; height: 105px; object-fit: contain; border-radius: 6px; background: var(--page); }
+.picture-unavailable { padding: 12px; }

@@ -18,6 +18,9 @@ from airsweeper.viewer.api.summary import _name, _open, _rows
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.ids import Identity
 from airsweeper.viewer.paging import stamp
+from airsweeper.viewer.query.filter import Filter, Who
+from airsweeper.viewer.query.match import Match, Person, Term
+from airsweeper.viewer.query.walk import Clock, Place, walk
 from airsweeper.viewer.refresh.identities import WHAT
 
 # The voice and packet readers can give the same system different protocol names.
@@ -148,7 +151,7 @@ def _scope(request: Request, *, frames: bool = False) -> tuple[LiteralString, di
                 pair.append(f"pair.{name}=({person})")
             else:
                 conditions.append(
-                    f"EXISTS(SELECT FROM event_party x WHERE x.event_id=e.id AND x.party_id=({person}))"
+                    f"EXISTS(SELECT FROM event_party x WHERE x.event_id=e.id AND x.party_id=({person}) OFFSET 0)"
                 )
     if pair:
         directed = " AND ".join(pair)
@@ -169,6 +172,70 @@ def _person(row: dict[str, Any]) -> dict[str, Any]:
     return {"id": str(Identity(row["scheme"], row["value"])), "value": row["value"]}
 
 
+async def _window(
+    conn: AsyncConnection,
+    request: Request,
+    where: LiteralString,
+    values: dict[str, Any],
+    limit: int,
+) -> dict[str, Any]:
+    """Use the search time and identity indexes before joining parties or decoding activity.
+
+    A sparse search can run out of time before filling a page. Continue where the walk
+    stopped, even if it found no matches. The marker freezes imports, not event times.
+    """
+    after = request.query_params.get("after")
+    marker = request.query_params.get("marker")
+    start = paging._open(after) if after else None
+    if marker:
+        number = paging._open(marker).marker
+        if start and start.marker != number:
+            raise Problem("bad_filter", "Continue from the same list.")
+    elif start:
+        number = start.marker
+    else:
+        [top] = await _rows(conn, "SELECT coalesce(max(id),0) AS id FROM event", {})
+        number = top["id"]
+    given = Filter(start=values.get("from"), end=values.get("to"), routine=True)
+    match = Match(given, number, {**values, "marker": number})
+    match.add(f"e.id<=%(marker)s AND ({where})")
+    # Every matching event must have this link. Prefer a handset to a potentially busy
+    # group. The full predicate still checks roles, ambiguous directions and other filters.
+    for key in ("radio", "sender", "recipient", "group"):
+        if scheme := values.get(f"{key}_scheme"):
+            value = values[f"{key}_value"]
+            parties = await _rows(
+                conn,
+                "SELECT id FROM party WHERE scheme=%(scheme)s AND value=%(value)s",
+                {"scheme": scheme, "value": value},
+            )
+            if parties:
+                person = Person(parties[0]["id"], None, scheme, value, None)
+                match.terms.append(Term(Who(id=person.id), [person]))
+            else:
+                match.nothing = True
+            break
+    place = Place(start.t, start.uid, start.recording) if start else None
+    # Leave time in the first second for ranking or fetching item detail.
+    found = await walk(conn, match, place, limit + 1, Clock(0.65))
+    rows = found.rows[:limit]
+    edge = rows[-1].place if len(found.rows) > limit else found.place
+    if edge and edge == place:
+        raise Problem("too_busy", "Could not search further. Choose a shorter time range.", 503)
+    values["ids"] = [row.event for row in rows]
+    return {
+        "after": paging._seal(paging._Place(number, *edge)) if edge else None,
+        "marker": paging._seal(paging._Place(number)),
+        "searched_back_to": stamp(edge.t) if edge else None,
+    }
+
+
+# Index lookups only, even for a densely populated window. Do not let the planner turn a
+# bounded list into a scan of every event when estimating the cost of the subsequent joins.
+_SELECTED: LiteralString = """unnest(%(ids)s::bigint[]) ids(id) CROSS JOIN LATERAL
+    (SELECT * FROM event WHERE id=ids.id OFFSET 0) e"""
+
+
 async def items(request: Request) -> JSONResponse:
     """Page through frames or a timeline, keeping the list still across new loads."""
     frames = request.query_params.get("view", "frames")
@@ -179,12 +246,19 @@ async def items(request: Request) -> JSONResponse:
     if not 1 <= size <= 100:
         raise Problem("bad_number", "A page can hold between 1 and 100 items.")
     async with _read(request) as conn:
-        page = await paging.page(conn, request.query_params.get("after"), limit=size, where=where,
-            params=values, columns=f"""(SELECT name FROM protocol WHERE id=e.protocol_id) AS protocol,
+        page = await _window(conn, request, where, values, size)
+        rows = await _rows(
+            conn,
+            f"""SELECT e.event_key AS key,r.uid AS recording,e.t,
+            (SELECT name FROM protocol WHERE id=e.protocol_id) AS protocol,
             e.kind::text AS kind,e.freq_hz,e.frame_type,e.encrypted,{_SLOT} AS slot,
-            {_ACTIVITY} AS activity,{_PARTIES} AS people""")  # fmt: skip
+            {_ACTIVITY} AS activity,{_PARTIES} AS people FROM {_SELECTED}
+            JOIN recording r ON r.id=e.recording_id ORDER BY e.t DESC,e.uid DESC,r.uid DESC""",
+            values,
+        )
         people = []
-        for row in page.items:
+        for row in rows:
+            row["recording"] = row["recording"].hex
             roles = row.pop("people") or []
             row["system"] = _PROTOCOLS[row.pop("protocol")]
             for name, needed in (
@@ -195,10 +269,10 @@ async def items(request: Request) -> JSONResponse:
                 row[name] = [found[key] for key in sorted(found)]
                 people.extend(row[name])
         await _name(conn, people)
-        later = await paging.arrivals(conn, page.marker, where=where, params=values)
-    return JSONResponse(
-        {"items": page.items, "after": page.after, "marker": page.marker, "arrivals": later}
-    )
+        later = {"count": 0, "state": "exact"}
+        if request.query_params.get("after") or request.query_params.get("marker"):
+            later = await paging.arrivals(conn, page["marker"], where=where, params=values)
+    return JSONResponse({**page, "items": rows, "arrivals": later})
 
 
 async def _rank(
@@ -264,39 +338,24 @@ async def summary(request: Request) -> JSONResponse:
     values["most"] = 7 if view == "overview" else (None if asked.get("all") == "yes" else 40)
     values["systems"] = Jsonb(_PROTOCOLS)
     async with _read(request) as conn:
-        marker = asked.get("marker")
-        if marker:
-            values["marker"] = paging._open(marker).marker
-        else:
-            [top] = await _rows(conn, "SELECT coalesce(max(id),0) AS id FROM event", {})
-            values["marker"] = top["id"]
-            marker = paging._seal(paging._Place(top["id"]))
-        where = f"({where}) AND e.id<=%(marker)s"
+        page = await _window(conn, request, where, values, paging.COUNTED)
         scoped = f"""WITH scoped AS (SELECT e.id,e.t,e.freq_hz,e.kind,e.encrypted,
-            %(systems)s::jsonb->>p.name AS system FROM event e JOIN protocol p ON p.id=e.protocol_id
-            WHERE {where})"""
+            %(systems)s::jsonb->>p.name AS system FROM {_SELECTED} JOIN protocol p ON p.id=e.protocol_id)"""
         found: dict[str, Any]
         if view in ("frames", "timeline"):
-            if view == "frames":
-                breakdown = await _rows(
-                    conn,
-                    f"""SELECT {_FRAME} AS label,count(*) AS events
-                    FROM event e WHERE {where} GROUP BY 1 ORDER BY events DESC,1""",
-                    values,
-                )
-            else:
-                breakdown = await _rows(
-                    conn,
-                    f"""SELECT {_ACTIVITY} AS label,count(*) AS events
-                    FROM event e WHERE {where} GROUP BY 1 ORDER BY events DESC,1""",
-                    values,
-                )
-            found = {"breakdown": breakdown, "events": sum(row["events"] for row in breakdown)}
+            label = _FRAME if view == "frames" else _ACTIVITY
+            breakdown = await _rows(
+                conn,
+                f"""SELECT {label} AS label,count(*) AS events
+                FROM {_SELECTED} GROUP BY 1 ORDER BY events DESC,1""",
+                values,
+            )
+            found = {"breakdown": breakdown}
         elif view == "overview":
             [totals] = await _rows(
                 conn,
-                f"""{scoped} SELECT count(*) AS events,
-                count(*) FILTER (WHERE kind='frame') AS frames,count(DISTINCT system) AS systems
+                f"""{scoped} SELECT count(*) FILTER (WHERE kind='frame') AS frames,
+                count(DISTINCT system) AS systems
                 FROM scoped""",
                 values,
             )
@@ -306,7 +365,13 @@ async def summary(request: Request) -> JSONResponse:
         else:
             found = await _rank(conn, scoped, values, view)
     return JSONResponse(
-        {**found, "marker": marker, "count_state": "exact", "as_of": stamp(datetime.now(UTC))}
+        {
+            **found,
+            **page,
+            "events": len(values["ids"]),
+            "count_state": "at least" if page["after"] else "exact",
+            "as_of": stamp(datetime.now(UTC)),
+        }
     )
 
 
