@@ -808,6 +808,20 @@ association is only likely. A search window, the rounding margin above or
 a chain of links through other bursts cannot supply a check. Replacing a
 checked interval withdraws its old associations.
 
+For narrow `observe` cuts, the worker can also keep evidence from the
+individual burst in `facts.fragment`. A whole DMR base data sync fits
+in five milliseconds. It says nothing about the slot type without the
+symbols on either side. FLEX needs its mode, sync and frame information.
+The respective packet readers use the same fragment checks on leftover
+energy. Neither path creates a message from a fragment.
+
+For timing measurements, request a separate narrow cut for each carrier.
+A line in the power can be a beat between carriers. A line in frequency
+changes can be a harmonic. The worker records them separately under
+`facts.periodicity` and leaves the symbol rate open. Even a steady carrier
+with a power ripple tied to the recording clock gets only a likely
+explanation under `facts.clock`. These measurements use synthetic tests.
+
 When a checked packet takes the place of a burst on a predicted track,
 a signal replay still needs the adjacent cuts for Doppler correction.
 It reads the pass as context and writes only the selected samples.

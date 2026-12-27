@@ -145,6 +145,25 @@ def build(name: str) -> str:
         Path(slices.__file__),
         Path(__file__).with_name("stream.py"),
     ]
+    if name in {"observe", "telemetry-4fsk"}:
+        folder = Path(listen.__file__).parent
+        files.extend(
+            (
+                folder / "periodicity.py",
+                folder.parent / "listen_paging.py",
+                folder.parent / "detectors" / "sample_clock.py",
+            )
+        )
+    if name in {"observe", "packet-dmr", "packet-flex"}:
+        folder = Path(listen.__file__).parent
+        files.extend(
+            (
+                folder / "fragments.py",
+                folder.parent / "listen_dmr.py",
+                folder.parent / "detectors" / "paging.py",
+                folder.parent / "detectors" / "fourfsk.py",
+            )
+        )
     if name in signalling.MODULES:
         files.extend([Path(signalling.__file__), Path(signalling.MODULES[name].__file__)])
     elif name in PACKETS:

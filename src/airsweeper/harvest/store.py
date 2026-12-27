@@ -499,15 +499,23 @@ def finish(
                     for event in value.output
                 ]
                 if prior:
-                    for kind, item in events:
-                        if (
-                            kind == "observations"
-                            and item.get("timing") == "energy"
-                            and item["mode"] == "unknown"
-                        ):
-                            item.setdefault("facts", {}).setdefault(
-                                "association", None
-                            )  # clear on JSON merge
+                    # The shared writer merges JSON. A new measurement must
+                    # replace a previous one in full, including absent keys.
+                    db.executemany(
+                        """UPDATE observations SET fields=json_remove(fields,
+                        '$.facts.association','$.facts.fragment','$.facts.clock','$.facts.periodicity')
+                        WHERE recording=? AND frequency_hz=? AND sample_offset=?
+                        AND protocol='unknown' AND json_extract(fields,'$.timing')='energy'
+                        AND json_extract(fields,'$.facts')<>'{}'""",
+                        (
+                            (prior[0], item["frequency_hz"], item["sample_offset"])
+                            for kind, item in events
+                            if kind == "observations"
+                            and item.get("mode") == "unknown"
+                            and item.get("timing") in {"window", "energy"}
+                            and "event_index" not in item
+                        ),
+                    )
                 cuts = [c for c in work.saved if (c["hz"], c["width"]) == identity[1:3]]
                 bounds = ranges(cuts, m.rate_hz) if work.saved else [(0, 2**63 - 1)]
                 if request.reason:
