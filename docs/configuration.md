@@ -113,6 +113,7 @@ The following settings use the table names shown above. There is no default loca
 | `viewer.roots.pictures` | none | The same for pictures. Not used yet. |
 | `viewer.copies` | `""` | Private folder for cleaned copies and exports. |
 | `viewer.export_limit_bytes` | `17179869184` | Total bytes for [finished exports](viewer/export.md#limits), including their row records. Must be positive. |
+| `viewer.map_file` | `""` | Local PMTiles archive for the offline [map](viewer/map.md). |
 | `viewer.cleaner` | `[]` | The Python program and the model file that make cleaned copies. Empty turns cleaning off. |
 | `viewer.live` | `""` | Address of a live radio service. See [Use live radio](viewer/live.md). |
 | `live.listen` | `127.0.0.1` | Listen address of the live service. `AIRSWEEPER_LISTEN` overrides it. |
