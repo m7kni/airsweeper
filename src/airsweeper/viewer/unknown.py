@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, LiteralString
 from uuid import UUID
 
 from airsweeper.viewer import content
 from airsweeper.viewer.edits import store
 from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.names import title
 
 STEP = "unknown"
 FEATURES = (
@@ -46,9 +47,13 @@ MEMBERS = f"""SELECT u.* FROM viewer_derived.unknown_signal u
     WHERE d.kind='signal_group' AND d.value=to_jsonb(%(group)s::text) AND u.family IS NOT NULL"""
 
 
-def _condition(name: str, text: str) -> Callable[[Any], bool]:
-    if name == "modulation":
-        return lambda value: value.casefold() == text.casefold()
+def members(explained: bool) -> LiteralString:
+    """Use the same membership for review, reference selection and bulk edits."""
+    return MEMBERS if explained else f"SELECT * FROM ({MEMBERS}) m WHERE checked_key IS NULL"
+
+
+def bounds(text: str) -> tuple[float, float]:
+    """Inclusive limits shared by the grouped and chronological lists."""
     try:
         first, sep, last = text.partition("..")
         low, high = float(first), float(last if sep else first)
@@ -56,6 +61,13 @@ def _condition(name: str, text: str) -> Callable[[Any], bool]:
             raise ValueError
     except (ValueError, OverflowError) as exc:
         raise Problem("bad_range", "Use a number or an increasing range such as 10..30.") from exc
+    return low, high
+
+
+def _condition(name: str, text: str) -> Callable[[Any], bool]:
+    if name == "modulation":
+        return lambda value: value.casefold() == text.casefold()
+    low, high = bounds(text)
     return lambda value: low <= value <= high
 
 
@@ -81,4 +93,11 @@ def measurements(row: dict, reference: dict | None) -> dict[str, Any]:
             if value is not None and other is not None:
                 difference[name] = value == other if name == "modulation" else value - other
         values["difference"] = difference
+    if row.get("checked_key"):
+        protocol = row["checked_protocol"]
+        values["overlap"] = {
+            "key": row["checked_key"],
+            "protocol": protocol,
+            "title": title(protocol),
+        }
     return values

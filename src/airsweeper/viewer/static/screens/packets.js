@@ -3,18 +3,19 @@ import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { h } from "../core/dom.js";
 import { count } from "../core/format.js";
-import { anchor, badge, CHECKS, field } from "../core/parts.js";
+import { anchor, badge, button, CHECKS, field } from "../core/parts.js";
 import { table } from "../core/rows.js";
 import { message, region } from "../core/states.js";
 import { full, zoneLabel } from "../core/time.js";
 
-const LABELS = { type: "Type", symbol_rate: "Symbol rate", variant: "Variant", address: "Address", path: "Path", check: "Check", from: "From", to: "Until" };
+const LABELS = { type: "Type", symbol_rate: "Symbol rate", tolerance: "Within (Bd)", variant: "Variant", address: "Address", path: "Path", check: "Check", from: "From", to: "Until" };
 const CHECK = { passed: "Passed", failed: "Failed", none: "No check" };
 
 function controls(ctx, types, filters) {
   const submit = (event) => {
     event.preventDefault();
     const given = Object.fromEntries(new FormData(event.currentTarget));
+    if (!given.symbol_rate) delete given.tolerance;
     ctx.go(link("packets", { filters: { from: filters.from, to: filters.to, ...given } }));
   };
   const choices = types.map(({ type, title }) => [type, title]);
@@ -22,6 +23,8 @@ function controls(ctx, types, filters) {
   return h("form", { class: "controls card packet-filters", role: "search", "aria-label": "Filter packets", on: { submit } },
     field("Type", { name: "type", options: [["", "Any"], ...choices], value: filters.type }),
     field("Symbol rate (Bd)", { name: "symbol_rate", type: "number", step: "any", value: filters.symbol_rate }),
+    field("Within (Bd)", { name: "tolerance", type: "number", min: "0", step: "any", hint: "0 for exact",
+      value: filters.tolerance ?? (filters.symbol_rate ? "0" : "0.5") }),
     field("Variant", { name: "variant", value: filters.variant }),
     field("Address", { name: "address", value: filters.address }),
     field("Path", { name: "path", value: filters.path, hint: "One exact hop" }),
@@ -37,11 +40,17 @@ function payload(check) {
     : badge("Present · Not verified", { icon: "q" });
 }
 
+function rate(value) {
+  if (value === null) return "Not known";
+  if (Number.isInteger(value) || value < 1) return `${value} Bd`;
+  return h("details", {}, h("summary", {}, `${Math.round(value)} Bd`), `${value} Bd`);
+}
+
 function rows(items) {
   return table({ label: "Packets", rows: items, item: (r) => ({ key: r.key, rec: r.recording }), columns: [
     { label: `Time (${zoneLabel()})`, cell: (r) => full(r.t) },
     { label: "Type", cell: (r) => [r.title, r.encrypted && h("span", { class: "packet-encrypted" }, badge("Encrypted", { icon: "lock" }))] },
-    { label: "Symbol rate", num: true, cell: (r) => r.symbol_rate === null ? "Not known" : `${r.symbol_rate} Bd` },
+    { label: "Symbol rate", num: true, cell: (r) => rate(r.symbol_rate) },
     { label: "Variant", cell: (r) => r.variant || "Not known" },
     { label: "Address", cell: (r) => r.address || "Not known" },
     { label: "Path", cell: (r) => r.path_hidden ? "Not shown" : r.path.join(" → ") || "Not known" },
@@ -51,13 +60,19 @@ function rows(items) {
 }
 
 function total(filters, signal) {
-  const p = h("p", { class: "quiet", role: "status" }, "Counting packets…");
-  get("/packets/count", filters, signal).then(({ count: n, complete }) => {
-    p.textContent = complete ? `${count(n)} ${n === 1 ? "packet" : "packets"}`
-      : n ? `At least ${count(n)} packets` : "Packet count incomplete";
-  }).catch(() => {
-    if (!signal.aborted) p.textContent = "The packet count could not be read.";
-  });
+  const p = h("p", { class: "quiet", role: "status" });
+  async function load() {
+    p.textContent = "Counting packets…";
+    try {
+      const { count: n, complete } = await get("/packets/count", filters, signal);
+      const amount = `${count(n)} ${n === 1 ? "packet" : "packets"}`;
+      p.textContent = complete ? amount : n ? `At least ${amount}` : "Packet count incomplete";
+    } catch {
+      if (!signal.aborted) p.replaceChildren("The packet count could not be read. ",
+        button("Retry count", load, { cls: "small" }));
+    }
+  }
+  load();
   return p;
 }
 

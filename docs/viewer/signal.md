@@ -16,7 +16,11 @@ Every reply names its `source`: `stored` or `raw`.
 
 For an existing harvest, run `python -m airsweeper.harvest.cluster NODE.json indexes` as the loader to build the time index for faint energy. Replace `NODE.json` with your node configuration. Stop the old viewer and worker before running `airsweeper viewer migrate`. The migration releases the space used by the old copy of faint bursts and keeps clear signals and membership changes. Start the updated viewer and worker together.
 
-Filters apply to a bounded page. Follow `after` even for an empty page until it is null. A group can appear on several pages. Open it with `group` to see all its members, not just those matching the filters. Each difference compares a measured value with the newest burst. Missing values give no evidence of agreement. The viewer uses the recorded group label when available. Otherwise it groups by frequency, modulation and rounded symbol rate or width. This suggests a likeness, not a signal type.
+Clear signals and faint energy run newest first. Filters apply to a bounded page. Follow `after` even for an empty page until it is null.
+
+Use `view=groups` for one card per group. The viewer ranks the matching readings across all pages. A measured repeat period or separate bursts come first, then a clear pattern, higher peak strength and more matching readings. Open **Latest measurements** for the precise values. Select the modulation to filter by it. Open a card with `group` to compare all its members with the newest reading, including members outside the filters.
+
+The viewer keeps a recorded signature. For unlabelled signals it starts with frequency, modulation and rounded symbol rate or width. Some harvest labels include the tuning itself. For these and unlabelled signals it also compares readings in the same recording. They must be less than 3,125 Hz apart, overlap for at least half the shorter burst and agree on measured shape. Missing measurements give no evidence of agreement. Each match is direct, so small steps cannot lead to another channel. The worker revisits existing groups after migration.
 
 `view=moves` compares each recording with its last load, using the item key and recording. Rebuilding the derived tables starts a fresh baseline. Hand moves and names belong to [edit history](edits-and-backup.md), so rebuilding does not erase them. A preview freezes the members for a one-off edit. A rule instead uses search conditions and can include signals outside the group.
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -16,11 +17,17 @@ from airsweeper.viewer import ids, refresh, unknown
 from airsweeper.viewer.api.changes import body, tables
 from airsweeper.viewer.edits import bulk
 from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
 
 _PAGE = 50
 _ORDER = " ORDER BY t DESC,key DESC,recording DESC"
 _SIGNALS = "viewer_derived.unknown_signal"
+
+# As in Follows, check the whole set including equal-sized swaps. Include the
+# ordering time so saved page boundaries are safe to reuse after a reload.
+_MEMBERSHIP = """SELECT concat(count(*),':',bit_xor(hashtextextended(
+    key||recording::text||t::text,0))) FROM ({}) members"""
 
 _FAINT = """SELECT r.uid recording,b.uid::text key,b.t,NULL family,
     CASE WHEN b.freq_hz>0 THEN b.freq_hz END freq_hz,
@@ -85,6 +92,49 @@ async def _faint(conn: AsyncConnection, args: dict) -> list[dict]:
     )
 
 
+async def _groups(conn: AsyncConnection, params: Mapping[str, str]) -> list[dict]:
+    """Rank matching members after hand moves. Fetch the latest example for each card."""
+    args: dict[str, Any] = {}
+    tests = ["u.family IS NOT NULL"]
+    if params.get("explained") != "1":
+        tests.append("u.checked_key IS NULL")
+    for name in unknown.FEATURES:
+        if not (text := params.get(name)):
+            continue
+        if name == "modulation":
+            args[name] = text
+            tests.append("lower(modulation)=lower(%(modulation)s)")
+        else:
+            args[name], args[name + "_max"] = unknown.bounds(text)
+            tests.append(f"{name} BETWEEN %({name})s AND %({name}_max)s")
+    where = ""
+    if after := params.get("after"):
+        args["after"] = unknown.group(after)
+        rank = "repeating,structured,coalesce(best_snr_db,'-Infinity'),members,chosen"
+        where = f"WHERE ({rank})<(SELECT {rank} FROM ranked WHERE chosen=%(after)s)"
+    order = "ORDER BY repeating DESC,structured DESC,best_snr_db DESC NULLS LAST,members DESC,chosen DESC"
+    return await _read(
+        conn,
+        f"""WITH matched AS NOT MATERIALIZED (
+        SELECT u.*,coalesce(m.target,u.family) chosen FROM {_SIGNALS} u LEFT JOIN (
+            SELECT i.key,i.recording,(d.value#>>'{{}}')::uuid target
+            FROM viewer.edit d JOIN viewer.item i ON i.id=d.item WHERE d.kind='signal_group'
+        ) m USING(key,recording) WHERE {" AND ".join(tests)}
+    ), ranked AS (
+        SELECT chosen,count(*) members,max(t) latest,max(snr_db) best_snr_db,
+            bool_or(pattern) structured,
+            bool_or(repeat_seconds IS NOT NULL) OR coalesce(min(date_part('epoch',t)+seconds)
+                <=max(date_part('epoch',t)),false) repeating
+        FROM matched GROUP BY chosen
+    )
+    SELECT example.*,p.members,p.best_snr_db,p.structured,p.repeating
+    FROM (SELECT * FROM ranked {where} {order} LIMIT {_PAGE + 1}) p
+    CROSS JOIN LATERAL (SELECT m.* FROM matched m WHERE m.t=p.latest AND m.chosen=p.chosen
+        ORDER BY key DESC,recording DESC LIMIT 1) example {order}""",
+        args,
+    )
+
+
 async def _names(conn: AsyncConnection, groups: set[str]) -> dict:
     rows = await conn.execute(
         "SELECT subject,value FROM viewer.edit WHERE kind='group_name' AND subject=ANY(%s)",
@@ -94,38 +144,57 @@ async def _names(conn: AsyncConnection, groups: set[str]) -> dict:
 
 
 async def index(request: Request) -> JSONResponse:
-    """Newest first, in bounded slices, even for a rare filter. Follow after until null.
+    """Rank whole groups or list readings newest first. Follow after until null.
 
     group opens every member with the newest as reference. moves shows the last replacement
     per recording. faint returns only non-empty energy bursts, without item keys or families.
+    explained=1 includes clear readings that overlap a checked signal. Counts cover all clear readings.
     """
     params = request.query_params
     mode = params.get("view", "clear")
     group = unknown.group(params["group"]) if "group" in params else None
-    if mode not in ("clear", "faint", "moves") or (mode == "faint" and group):
-        raise Problem("bad_view", "Choose clear signals, faint energy or membership changes.")
+    if mode not in ("clear", "faint", "moves", "groups") or (mode in ("faint", "groups") and group):
+        raise Problem(
+            "bad_view", "Choose groups, clear signals, faint energy or membership changes."
+        )
     args: dict[str, Any] = {"group": group}
-    where = _cursor(params.get("after", ""), args, moves=mode == "moves")
+    where = _cursor(
+        params.get("after", "") if mode != "groups" else "", args, moves=mode == "moves"
+    )
     order = _ORDER + (",joined DESC" if mode == "moves" else "")
     test = unknown.matches(params)
     reference = None
+    include = params.get("explained") == "1"
+    explained = []
     async with tables(request.app.state.db.read()) as conn:
-        if mode == "moves":
-            source = "viewer_derived.unknown_move"
-            if group:
-                where += " AND family=%(group)s"
-        elif group:
-            source = f"({unknown.MEMBERS}) members"
-            refs = await _read(conn, f"SELECT * FROM {source}{_ORDER} LIMIT 1", args)
-            if refs:
-                reference = refs[0]
+        if mode in ("clear", "groups"):
+            counts = await conn.execute("""SELECT checked_protocol,count(*)
+                FROM viewer_derived.unknown_signal WHERE checked_protocol IS NOT NULL
+                GROUP BY checked_protocol ORDER BY count(*) DESC,checked_protocol""")
+            explained = [{"protocol": p, "title": title(p), "count": n} async for p, n in counts]
+        if mode == "faint":
+            rows = await _faint(conn, args)
+        elif mode == "groups":
+            rows = await _groups(conn, params)
         else:
             source = _SIGNALS
-            where += " AND family IS NOT NULL"
-        sql = f"SELECT * FROM {source} WHERE {where}{order} LIMIT {_PAGE + 1}"
-        if mode == "clear" and not group:
-            sql = f"SELECT u.*,coalesce({unknown.CHOICE},family) AS chosen FROM ({sql}) u{_ORDER}"
-        rows = await _faint(conn, args) if mode == "faint" else await _read(conn, sql, args)
+            if mode == "moves":
+                source = "viewer_derived.unknown_move"
+                if group:
+                    where += " AND family=%(group)s"
+            elif group:
+                source = f"({unknown.members(include)}) members"
+                refs = await _read(conn, f"SELECT * FROM {source}{_ORDER} LIMIT 1", args)
+                if refs:
+                    reference = refs[0]
+            elif not include:
+                where += " AND checked_key IS NULL"
+            sql = f"SELECT * FROM {source} WHERE {where}{order} LIMIT {_PAGE + 1}"
+            if mode == "clear" and not group:
+                sql = (
+                    f"SELECT u.*,coalesce({unknown.CHOICE},family) AS chosen FROM ({sql}) u{_ORDER}"
+                )
+            rows = await _read(conn, sql, args)
         items = []
         for row in rows[:_PAGE]:
             item = _place(row)
@@ -133,6 +202,11 @@ async def index(request: Request) -> JSONResponse:
                 item["group"] = group or str(row.get("chosen", row["family"]))
             if mode == "moves":
                 item["joined"] = row["joined"]
+            elif mode == "groups":
+                item.update(unknown.measurements(row, None))
+                item.update(
+                    {key: row[key] for key in ("members", "best_snr_db", "structured", "repeating")}
+                )
             elif test(row):
                 item.update(unknown.measurements(row, reference))
             else:
@@ -142,16 +216,25 @@ async def index(request: Request) -> JSONResponse:
             conn, {i["group"] for i in items if "group" in i} | ({group} if group else set())
         )
         state = await refresh.status(conn, "" if mode == "faint" else unknown.STEP)
+        if mode == "clear" and group:
+            membership = await (
+                await conn.execute(_MEMBERSHIP.format(unknown.members(include)), args)
+            ).fetchone()
+            assert membership
+            state.update(membership=membership[0], members=int(membership[0].split(":")[0]))
     after = None
     if len(rows) > _PAGE:
         last = rows[_PAGE - 1]
         after = "|".join((stamp(last["t"]), last["key"], last["recording"].hex))
-        if mode == "moves":
+        if mode == "groups":
+            after = str(last["chosen"])
+        elif mode == "moves":
             after += "|1" if last["joined"] else "|0"
     return JSONResponse(
         state
         | {
             "items": items,
+            "explained": explained,
             "names": names,
             "after": after,
             "through": stamp(rows[:_PAGE][-1]["t"]) if rows else None,
@@ -166,6 +249,7 @@ async def index(request: Request) -> JSONResponse:
 async def preview(request: Request) -> JSONResponse:
     """Freeze a whole family minus omissions for a tag or merge, or the omissions for a split."""
     asked = await body(request)
+    members = unknown.members(asked.get("explained") is True)
     source = unknown.group(asked.get("group"))
     action = asked.get("action")
     if action not in ("split", "merge", "tag"):
@@ -188,22 +272,41 @@ async def preview(request: Request) -> JSONResponse:
         if action == "merge":
             target = unknown.group(asked.get("target"))
             if target == source or not await _read(
-                conn, f"SELECT FROM ({unknown.MEMBERS}) m LIMIT 1", {"group": target}
+                conn, f"SELECT FROM ({members}) m LIMIT 1", {"group": target}
             ):
                 raise Problem("bad_group", "Choose a different group with members.")
         keys = [key for key, _ in places]
         recordings = [rec for _, rec in places]
-        args = {"group": source, "keys": keys, "recordings": recordings, "split": action == "split"}
+        args: dict[str, Any] = {
+            "group": source,
+            "keys": keys,
+            "recordings": recordings,
+            "split": action == "split",
+        }
+        # Older callers have no saved review. For a reviewed group the check and
+        # freeze must share a snapshot even if a refresh commits during preview.
+        checked = "membership" in asked
+        if checked:
+            args["membership"] = str(asked["membership"])
+        check = f"AND ({_MEMBERSHIP.format(members)})=%(membership)s" if checked else ""
         selected, total = await bulk.freeze(
             conn,
             f"""e.kind='signal' AND e.protocol_id=(SELECT id FROM radio.protocol WHERE name='unknown')
+            {check}
             AND EXISTS(
-            SELECT FROM ({unknown.MEMBERS}) m
+            SELECT FROM ({members}) m
             WHERE e.uid=left(m.key,32)::uuid AND e.event_key=m.key AND r.uid=m.recording
             AND %(split)s=EXISTS(SELECT FROM unnest(%(keys)s::text[],%(recordings)s::uuid[]) w(key,recording)
                 WHERE w.key=m.key AND w.recording=m.recording))""",
             args,
         )
+        expected = total + len(places)
+        if checked and (
+            not total or (action != "split" and not args["membership"].startswith(f"{expected}:"))
+        ):
+            raise Problem(
+                "members_changed", "The group has changed. Review its members again.", 409
+            )
         if not total or (action == "split" and total != len(places)):
             raise Problem("empty_group", "Check the current members and choose again.", 409)
     return JSONResponse({"selection": str(selected), "items": total, "target": target})

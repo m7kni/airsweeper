@@ -433,6 +433,36 @@ def test_a_filter_means_a_conversation_with_such_a_call(
     assert [card["matching"] for card in cards] == fits
 
 
+def test_first_count_uses_the_call_list_at_its_marker(world: World) -> None:
+    """New ungrouped calls count once, without looking up each event to get its time."""
+    world.pg.execute("ALTER ROLE example_read IN DATABASE one_test SET lock_timeout='300ms'")
+    client = world.browser()
+    before = len(groups(world))
+    marker = client.get(LIST, params={"limit": 1}).json()["marker"]
+    late = Recording("ungrouped", "EX-Receiver-1", calls._at(23, 30), calls.CHANNEL)
+    late.add("calls", "nfm", 5, 6, seconds=3, status="audio", file="ex-later.mp3")
+    load(world, late)
+    latest = client.get(LIST, params={"limit": 1}).json()["marker"]
+    with world.pg.transaction():
+        world.pg.execute("LOCK radio.event IN ACCESS EXCLUSIVE MODE")
+        for edge, wanted in ((marker, before), (latest, before + 1)):
+            params = {"filter": '{"kinds":["call"]}', "marker": edge}
+            reply = client.get(f"{LIST}/count", params=params)
+            assert reply.json() == {"count": wanted, "state": "exact", "after": None}
+
+
+def test_count_can_finish_when_the_call_list_is_busy(world: World, client: TestClient) -> None:
+    """A timeout in the quick count must leave the snapshot usable for the ordinary walk."""
+    wanted = len(groups(world))
+    marker = client.get(LIST, params={"limit": 1}).json()["marker"]
+    with world.pg.transaction():
+        world.pg.execute("LOCK radio.call IN ACCESS EXCLUSIVE MODE")
+        result = client.get(f"{LIST}/count", params={"marker": marker}).json()
+    if result.get("after"):
+        result = client.get(f"{LIST}/count", params={"after": result["after"]}).json()
+    assert result == {"count": wanted, "state": "exact", "after": None}
+
+
 def test_paging_holds_while_calls_arrive(world: World, client: TestClient) -> None:
     catch_up(world)
     before = groups(world)

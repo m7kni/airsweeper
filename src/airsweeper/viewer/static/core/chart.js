@@ -81,27 +81,33 @@ export function heat({ label, columns: names, rows, unit = "items", x = "When" }
 }
 
 /**
- * Readings over time. points: [{x, y, href, breakBefore}] in order of x. breakBefore or a step
- * longer than gap breaks the line. dots: show points alone. showX and showY turn
- * a number into words. small: no scale, for a card.
+ * Readings in time order. An optional high draws a range without joining gaps.
+ * breakBefore or a step longer than gap breaks the line. A point's open function
+ * handles ordinary clicks and Enter while its href still works in a new tab.
  */
-export function line({ label, points, gap = Infinity, dots, small, showX = String, showY = (y) => y.toFixed(1), x = "Time", y = "Value" }) {
-  const rows = points.map((p) => [showX(p.x), p.href ? h("a", { href: p.href }, showY(p.y)) : showY(p.y)]);
+export function line({ label, points, from, to, gap = Infinity, dots, small, showX = String, showY = (y) => y.toFixed(1), x = "Time", y = "Value" }) {
+  const value = (p) => p.text ?? showY(p.y);
+  const rows = points.map((p) => [showX(p.x), p.href ? h("a", { href: p.href, on: { click(event) {
+    if (!p.open || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    p.open(event.currentTarget);
+  } } }, value(p)) : value(p)]);
   const table = h("details", { class: "tbl" }, h("summary", {}, "Show as a table"),
     h("div", { class: "scroll" }, h("table", {},
       h("thead", {}, h("tr", {}, h("th", { scope: "col" }, x), h("th", { scope: "col" }, y))),
       h("tbody", {}, rows.map(([a, b]) => h("tr", {}, h("td", {}, a), h("td", { class: "num" }, b)))))));
   if (!points.length) return figure(label, "line", h("p", { class: "quiet" }, "No readings."), table);
 
-  const ys = points.map((p) => p.y);
+  const ys = points.flatMap((p) => [p.y, p.high ?? p.y]);
   const [min, max] = [Math.min(...ys), Math.max(...ys)];
   const pad = (max - min || 1) * 0.08;
-  const [low, high, first, last] = [min - pad, max + pad, points[0].x, points.at(-1).x];
+  const [low, high, first, last] = [min - pad, max + pad, from ?? points[0].x, to ?? points.at(-1).x];
   const left = (p) => (last === first ? 500 : ((p.x - first) / (last - first)) * 1000);
   const down = (p) => 200 - ((p.y - low) / (high - low)) * 200;
   const at = (p, i, start) => `${start ? "M" : "L"}${left(p).toFixed(1)} ${down(p).toFixed(1)}`;
   // A point with a gap on both sides is a path of no length. The round line end draws it as a dot.
   const path = points.map((p, i) => {
+    if (p.high !== undefined) return at(p, i, true) + `V${down({ y: p.high }).toFixed(1)}`;
     const start = dots || i === 0 || p.breakBefore || p.x - points[i - 1].x > gap;
     const next = points[i + 1];
     const alone = start && (dots || !next || next.breakBefore || next.x - p.x > gap);
@@ -112,7 +118,7 @@ export function line({ label, points, gap = Infinity, dots, small, showX = Strin
   const dot = h("span", { class: "dotm", hidden: true });
   const plot = h("div", { class: "plot" },
     svg("svg", { viewBox: "0 0 1000 200", preserveAspectRatio: "none", "aria-hidden": "true" }, svg("path", { d: path, class: dots ? "dots" : undefined })), cross, dot);
-  let now = -1;
+  let now = 0;
   const show = (i) => {
     now = Math.max(0, Math.min(points.length - 1, i));
     const p = points[now];
@@ -120,7 +126,7 @@ export function line({ label, points, gap = Infinity, dots, small, showX = Strin
     cross.hidden = dot.hidden = false;
     cross.style.left = dot.style.left = percent(left(p), 1000);
     dot.style.top = percent(down(p), 200);
-    const text = `${showX(p.x)}\n${showY(p.y)}`;
+    const text = `${showX(p.x)}\n${value(p)}`;
     drawing.setAttribute("aria-valuetext", text);
     drawing.setAttribute("aria-valuenow", now + 1);
     showTip(text, r.left + (left(p) / 1000) * r.width, r.top + (down(p) / 200) * r.height);
@@ -135,8 +141,9 @@ export function line({ label, points, gap = Infinity, dots, small, showX = Strin
     return points.reduce((best, p, i) => (Math.abs(left(p) - want) < Math.abs(left(points[best]) - want) ? i : best), 0);
   };
   const press = () => {
-    const point = points[Math.max(now, 0)];
-    if (point.href) location.hash = point.href;
+    const point = points[now];
+    if (point.open) point.open(drawing);
+    else if (point.href) location.hash = point.href;
   };
   const keys = (event) => {
     const by = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
@@ -147,8 +154,8 @@ export function line({ label, points, gap = Infinity, dots, small, showX = Strin
   };
   const drawing = h("div", {
     "data-line": true, tabindex: "0", role: "slider", "aria-label": `${label}. Lowest ${showY(min)}, highest ${showY(max)}. Left and right arrow keys read the values.`,
-    "aria-valuemin": 1, "aria-valuemax": points.length, "aria-valuenow": 1, "aria-valuetext": `${showX(points[0].x)}, ${showY(points[0].y)}`,
-    on: { keydown: keys, pointermove: (e) => show(nearest(e)), pointerleave: hide, blur: hide, click: press },
+    "aria-valuemin": 1, "aria-valuemax": points.length, "aria-valuenow": 1, "aria-valuetext": `${showX(points[0].x)}, ${value(points[0])}`,
+    on: { keydown: keys, pointermove: (e) => show(nearest(e)), pointerleave: hide, blur: hide, click: (e) => { show(nearest(e)); press(); } },
   },
   h("div", { class: "cols" }, !small && h("div", { class: "yax" }, [high, (low + high) / 2, low].map((v) => h("span", {}, showY(v)))), plot),
   !small && h("div", { class: "xax ends" }, [first, (first + last) / 2, last].map((v) => h("span", {}, showX(v)))));

@@ -14,6 +14,15 @@ _BATCH: LiteralString = "e.protocol_id IN (SELECT id FROM protocol WHERE name='p
 _DOCUMENT: LiteralString = (
     "EXISTS (SELECT FROM document d WHERE d.event_id=e.id AND d.part='message')"
 )
+# listen_store._item takes frame_type from the reader's type. listen_fill.sql keeps
+# that field in place too. Ask the JSON index for all possible text headers at once,
+# then let _DMR decide. The reader can put the fields at either level.
+_HEADER = """@.type == "text" || @.type == "defined short data" || @.type == "UDT" ||
+    @.application == "Hytera text" || @.application == "ETSI text" ||
+    @.application == "Vertex text" || @.application == "TMS" """
+HEADERS = f"""fields IS NOT NULL AND fields @@
+    '({_HEADER.replace("@", "$")} || {_HEADER.replace("@", "$.decoded")})'"""
+
 # Only headers that name a text format, or a reader that identified a text service. An
 # unidentified packet with missing blocks might be a fix, a registration or something else.
 _DMR: LiteralString = """e.protocol_id IN (SELECT id FROM protocol WHERE name IN ('dmr','dmr-data'))

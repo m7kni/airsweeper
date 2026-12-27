@@ -28,6 +28,7 @@ from psycopg import AsyncConnection, errors
 
 from airsweeper.viewer.query import tunings
 from airsweeper.viewer.query.match import Match
+from airsweeper.viewer.query.message import HEADERS
 
 NIL = UUID(int=0)
 FIRST = timedelta(hours=1)  # the first stretch of the big table
@@ -138,12 +139,17 @@ class Items:
         before, values = _before(place, "e", "e.uid", "r.uid")
         conditions = " AND ".join([*self.match.received, "e.t>=%(_low)s", before])
         # Each kind apart, because the loader has an index by time for each of the rare ones.
-        parts = [
-            f"""(SELECT e.t,e.uid,r.uid AS recording,e.id FROM event e JOIN recording r ON r.id=e.recording_id
-            WHERE {f"e.kind='{kind}' AND " if kind else ""}{conditions}
-            ORDER BY e.t DESC,e.uid DESC,r.uid DESC LIMIT %(_want)s)"""
-            for kind in self.match.kinds or ("",)
-        ]
+        parts = []
+        for kind in self.match.kinds or ("",):
+            source = "event"
+            if kind == "frame" and self.match.filter.message_group == "messages":
+                # Keep the time limit outside the header lookup. Otherwise ORDER BY
+                # can start with every frame in the hour and check its JSON in turn.
+                source = f"(SELECT * FROM event WHERE kind='frame' AND {HEADERS} OFFSET 0)"
+            parts.append(f"""(SELECT e.t,e.uid,r.uid AS recording,e.id FROM {source} e
+                JOIN recording r ON r.id=e.recording_id
+                WHERE {f"e.kind='{kind}' AND " if kind else ""}{conditions}
+                ORDER BY e.t DESC,e.uid DESC,r.uid DESC LIMIT %(_want)s)""")
         query = f"SELECT * FROM ({' UNION ALL '.join(parts)}) x ORDER BY 1 DESC,2 DESC,3 DESC LIMIT %(_want)s"
         begun = time.monotonic()
         try:
@@ -391,6 +397,9 @@ async def walk(
         return Found([], None, stretch)
     first, floor = edges
     at: Place | None = place or first
+    messages = match.filter.message_group == "messages"
+    if messages and not place:
+        stretch = timedelta(days=1)  # long gaps between texts, even in busy recordings
     sources = await tables(conn, match, floor, stretch)
     if not sources:
         return Found([], None, stretch)
@@ -402,6 +411,8 @@ async def walk(
         # A page of copies may hold only a handful of transmissions. Avoid one round
         # trip per tuning at its tail, and keep the extra lookups for counts bounded.
         batch = min(1000, max(100, want - len(rows))) if transmissions else want - len(rows)
+        if messages:
+            batch = max(400, batch)  # allow for several tunings of each message
         for source in sources:
             some, end = await source.step(conn, at, batch, clock)
             seen |= {(row.uid, row.recording): row for row in some}
@@ -462,6 +473,8 @@ async def candidates(conn: AsyncConnection, match: Match) -> str:
         if not parts:
             return "FALSE"
         return by_number.format(" UNION ".join(parts))
+    if match.filter.message_group == "messages":
+        return f"(e.kind='message' OR (e.kind='frame' AND {HEADERS}))"
     if match.corrected:
         chosen = f"({' OR '.join(match.corrected)})"
         plain = " AND ".join(match.received)
