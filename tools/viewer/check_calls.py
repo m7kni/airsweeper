@@ -319,6 +319,12 @@ def check(page: Page, viewer: Viewer) -> None:
 def a_file_that_went(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     """The row still names a file. The page says what is wrong with that call, and plays the other."""
     early = key["ex-night-early.mp3"]
+    page.get_by_role("button", name="Clear the queue and close the player").click()
+    page.locator("#panel").get_by_role("button", name="Add to queue").click()
+    # This viewer has no model, and these calls are analogue.
+    expect(page.get_by_role("region", name="Player")).to_contain_text(
+        "Cleaned sound is not available. Cleaning is not set up on this viewer."
+    )
     assert viewer.audio
     (viewer.audio / "ex-night-early.mp3").unlink()
     viewer.expected.add(f"404 for /api/v1/items/{early}/audio")
@@ -328,10 +334,6 @@ def a_file_that_went(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     )
     expect(line(page, early).locator(".badge.bad")).to_be_visible()
     expect(talk(page).locator(".badge.bad")).to_have_count(1)
-    # This viewer has no model, and these calls are analogue.
-    expect(page.get_by_role("region", name="Player")).to_contain_text(
-        "Cleaned sound is not available. Cleaning is not set up on this viewer."
-    )
 
 
 def a_player_takes_over(page: Page, key: dict[str, str]) -> None:
