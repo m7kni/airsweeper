@@ -19,9 +19,7 @@ import psycopg
 from psycopg import AsyncConnection
 from psycopg.rows import class_row, dict_row
 
-from airsweeper.viewer import ids, refresh
-from airsweeper.viewer.content import ENCRYPTED as _SECRET
-from airsweeper.viewer.content import MARKED as _MARKED
+from airsweeper.viewer import content, ids, refresh
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.media import hidden
@@ -256,7 +254,7 @@ async def _hidden(
     rows = await conn.execute(
         f"""SELECT e.id,e.freq_hz,
             coalesce(e.sample_start,round(extract(epoch FROM e.t-r.start)*%(rate)s))::bigint,
-            e.seconds::float8,{_SECRET},e.kind='call',coalesce(p.name,''),coalesce(e.frame_type,''),
+            e.seconds::float8,{content.ENCRYPTED},e.kind='call',coalesce(p.name,''),coalesce(e.frame_type,''),
             coalesce(c.slot::text,e.fields->'decoded'->>'slot'),e.fields->>'source',
             e.fields->>'destination',{_KIND}
         FROM (SELECT e.id FROM event e
@@ -265,7 +263,7 @@ async def _hidden(
                     AND e.freq_hz BETWEEN %(freq)s-%(reach)s AND %(freq)s+%(reach)s
             UNION ALL SELECT e.id FROM event e
                 WHERE e.recording_id=(SELECT id FROM recording WHERE uid=%(recording)s)
-                    AND e.kind<>'call' AND {_MARKED}
+                    AND e.kind<>'call' AND {content.MARKED}
                     AND e.freq_hz BETWEEN %(freq)s-%(carrier)s AND %(freq)s+%(carrier)s
             UNION SELECT e.id FROM unnest(%(kinds)s::text[],%(protocols)s::text[],%(places)s::bigint[])
                     g(kind,protocol,freq_hz)
@@ -384,7 +382,7 @@ async def for_item(conn: AsyncConnection, key: str, recording: str = "") -> Foun
     where = ids.recording(item["recording"])
     rows = await conn.execute(
         f"""SELECT e.freq_hz,e.sample_start,extract(epoch FROM e.t-r.start)::float8,
-            coalesce(e.seconds,0)::float8,{_KIND},coalesce(p.name,''),{_SECRET},e.id
+            coalesce(e.seconds,0)::float8,{_KIND},coalesce(p.name,''),{content.ENCRYPTED},e.id
         FROM event e JOIN recording r ON r.id=e.recording_id LEFT JOIN protocol p ON p.id=e.protocol_id
         LEFT JOIN call c ON c.event_id=e.id WHERE e.uid=%s AND e.event_key=%s AND r.uid=%s""",
         (item["key"][:32], item["key"], where),
