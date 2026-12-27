@@ -9,6 +9,7 @@ from airsweeper.viewer.openapi.schema import (
     I,
     N,
     S,
+    Schema,
     T,
     arr,
     either,
@@ -124,36 +125,52 @@ _PART = {
 }
 _COPY = {"recording": REC, "copy": enum("original", "cleaned") | {"default": "original"}}
 _AUDIO = "/items/{key}/audio"
-_GET = op(
-    BINARY,
-    query=_COPY,
-    headers=_HEADERS,
-    media="audio/mpeg",
-    responses={
-        "206": response(BINARY, "audio/mpeg", _HEADERS | _PART, "One byte range"),
-        "416": response(
-            ref("Error"),
-            description="Range starts beyond the end or asks for the last zero bytes.",
-            headers={"Content-Range": {"schema": S, "description": "bytes */size"}},
-        ),
+_RANGE_HEADERS = [
+    {
+        "in": "header",
+        "name": "Range",
+        "schema": S,
+        "description": "One of bytes=a-b, bytes=a- or bytes=-n. Invalid or multiple ranges give the whole file.",
     },
-)
-_GET["parameters"].extend(
-    [
-        {
-            "in": "header",
-            "name": "Range",
-            "schema": S,
-            "description": "One of bytes=a-b, bytes=a- or bytes=-n. Invalid or multiple ranges give the whole file.",
+    {
+        "in": "header",
+        "name": "If-Range",
+        "schema": S,
+        "description": "Send the exact ETag. A mismatch gives the whole file.",
+    },
+]
+
+
+def audio(path: str, *, query: Schema | None = None, wav: bool = False) -> Schema:
+    """The same byte ranges apply to stored calls and the current listening question."""
+    get = op(
+        BINARY,
+        query=query,
+        headers=_HEADERS,
+        media="audio/mpeg",
+        responses={
+            "206": response(BINARY, "audio/mpeg", _HEADERS | _PART, "One byte range"),
+            "416": response(
+                ref("Error"),
+                description="Range starts beyond the end or asks for the last zero bytes.",
+                headers={"Content-Range": {"schema": S, "description": "bytes */size"}},
+            ),
         },
-        {
-            "in": "header",
-            "name": "If-Range",
-            "schema": S,
-            "description": "Send the exact ETag. A mismatch gives the whole file.",
-        },
-    ]
-)
+    )
+    get["parameters"].extend(_RANGE_HEADERS)
+    head = op(
+        BINARY,
+        query=query,
+        headers=_HEADERS,
+        media="audio/mpeg",
+        description="Headers for the whole file. Ignores Range.",
+    )
+    if wav:
+        for reply in (get["responses"]["200"], get["responses"]["206"], head["responses"]["200"]):
+            reply["content"]["audio/wav"] = {"schema": BINARY}
+    return {f"GET {path}": get, f"HEAD {path}": head}
+
+
 OPERATIONS = {
     "GET /healthz": op(obj(status=enum("ok"))),
     "GET /readyz": op(
@@ -186,14 +203,7 @@ OPERATIONS = {
             )
         )
     ),
-    f"GET {_AUDIO}": _GET,
-    f"HEAD {_AUDIO}": op(
-        BINARY,
-        query=_COPY,
-        headers=_HEADERS,
-        media="audio/mpeg",
-        description="Headers for the whole file. Ignores Range.",
-    ),
+    **audio(_AUDIO, query=_COPY),
     f"GET {_AUDIO}/state": op(ref("AudioState"), query={"recording": REC}),
     f"POST {_AUDIO}/cleaned": op(ref("AudioState"), query={"recording": REC}),
 }

@@ -25,6 +25,7 @@ MENU = [
     "Analysis",
     "Live radio",
     "Tags and rules",
+    "Listening tests",
 ]
 
 
