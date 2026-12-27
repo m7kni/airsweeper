@@ -5,13 +5,16 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from airsweeper.examine import Examiner
-from airsweeper.model import Certainty
+from airsweeper.model import Certainty, Evidence
+from airsweeper.naming import name
 from airsweeper.sigmf import Reader
 from airsweeper.synth import generators
 from airsweeper.synth.base import Generator, tdma
 from airsweeper.synth.scene import Placement, mix, write_scene
+from airsweeper.taxonomy import load
 from tests.harness import analyse
 
 CENTRE = 433_000_000
@@ -22,6 +25,73 @@ def test_centre_spike_only_at_the_centre() -> None:
     placed = [Placement(carrier, CENTRE, 25.0), Placement(carrier, CENTRE + 90_000, 25.0)]
     found = analyse(placed, CENTRE, 2.0, detectors=["artefacts"])
     assert [o.named.type for o in found] == ["centre-spike", None]
+
+
+@pytest.mark.parametrize("rate_hz", [2_400_000, 3_000_000, 6_000_000])
+@pytest.mark.parametrize(
+    ("kind", "hz", "detector", "expected"),
+    [
+        ("ils", 109_900_000, "ils", "ils"),
+        ("dpmr", 446_100_000, "fourfsk", "dpmr"),
+        ("rtty", 28_080_000, "rtty", "rtty"),
+        ("am-voice", 130_500_000, "am-voice", "am-voice"),
+        ("nfm-voice", 446_100_000, "nfm-voice", "nfm-voice"),
+        ("carrier", CENTRE, "artefacts", "centre-spike"),
+    ],
+)
+def test_centre_spike_requires_unmodulated_line(
+    kind: str, hz: int, detector: str, expected: str, rate_hz: int
+) -> None:
+    make = generators()[kind]
+    found = analyse(
+        [Placement(make, hz, 25.0)],
+        hz,
+        max(2.0, make.min_seconds),
+        rate_hz=rate_hz,
+        detectors=["artefacts", detector],
+    )
+    assert [o.named.type for o in found] == [expected], "wrong name at the recording centre"
+    spikes = [
+        f.evidence
+        for o in found
+        for f in o.findings
+        if f.evidence and f.evidence.type == "centre-spike"
+    ]
+    assert bool(spikes) == (kind == "carrier")
+
+
+def test_centre_spike_is_more_specific_than_carrier(tmp_path: Path) -> None:
+    carrier = generators()["carrier"]
+    rate = 6_000_000
+    iq = mix([Placement(carrier, CENTRE, 25.0)], CENTRE, rate, 2.0, np.random.default_rng(1))
+    meta = write_scene(tmp_path, "centre", iq, CENTRE, rate)
+    with Reader(tmp_path, meta) as reader:
+        found = Examiner(reader, only=["artefacts", "carrier"]).run().observations
+    assert [o.named.type for o in found] == ["centre-spike"], "bare carrier hid the centre spike"
+
+
+def test_centre_spike_width_does_not_grow_with_survey_bins() -> None:
+    carrier = generators()["carrier"]
+    placed = [
+        Placement(carrier, CENTRE, 55.0),
+        Placement(carrier, CENTRE - 4700, 35.0),
+        Placement(carrier, CENTRE + 4700, 35.0),
+    ]
+    found = analyse(placed, CENTRE, 0.6, rate_hz=7_000_000, detectors=["artefacts"])
+    middle = min(found, key=lambda o: abs(o.candidate.centre_hz - CENTRE))
+    assert middle.named.type is None, "a wide candidate is not a centre spike"
+
+
+@pytest.mark.parametrize(
+    ("certainty", "expected"),
+    [(Certainty.LIKELY, "centre-spike"), (Certainty.MEASURED, "ils")],
+)
+def test_centre_spike_with_stored_signal_evidence(certainty: Certainty, expected: str) -> None:
+    named = name(
+        [Evidence("centre-spike", Certainty.MEASURED, 1.0), Evidence("ils", certainty, 0.5)],
+        load().uncapped(),
+    )
+    assert (named.type, named.disputed) == (expected, False)
 
 
 def test_image_switches_with_its_original(tmp_path: Path) -> None:
