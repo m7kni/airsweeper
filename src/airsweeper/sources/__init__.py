@@ -39,9 +39,12 @@ class Locked:
             self.held.close()
 
 
-def open_source(radio: Radio, *, live: bool = False) -> Locked:
-    """The only way to open a radio. A planned use takes it from a live one, never the other way round."""
-    held = lock.Live(radio) if live else lock.Planned(radio)
+def open_source(radio: Radio, *, live: lock.Live | None = None) -> Locked:
+    """The only way to open a radio. A planned use takes it from a live one, never the other way round.
+
+    A live user brings the lock, because the parent process holds it too. See airsweeper.live.guard.
+    """
+    held = live or lock.Planned(radio)
     try:
         return Locked(_driver(radio), held)
     except BaseException:

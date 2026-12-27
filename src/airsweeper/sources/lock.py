@@ -6,6 +6,9 @@ gets a radio only while nobody claims it, and must look at wanted() all the time
 
 Every lock is a flock, which the kernel drops with the process that holds it, so nothing is left behind after a crash.
 A claim is a file of its own, locked before it gets its name. A live user holds the radio's one ".live" file.
+
+The programs that a live user starts inherit that lock. So it is free only when all of them are gone, and it leads
+to each of them, whoever started it.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import asdict
 from pathlib import Path
+from typing import Self
 from uuid import uuid4
 
 from airsweeper.config import Radio
@@ -172,22 +176,127 @@ def _free(handle: int) -> bool:
     return True
 
 
-def clear(key: str, patience: float = GRACE_S) -> bool:
-    """Wait until no live user has the radio. After that long, stop the process that has it."""
+def _numbers(folder: Path) -> list[int]:
+    try:
+        return [int(name) for name in os.listdir(folder) if name.isdigit()]
+    except OSError:
+        return []
+
+
+def _over(pid: int, state: str) -> bool:
+    # A process whose first thread has ended can still have others, and with them its radio.
+    return state in "ZX" and len(_numbers(Path(f"/proc/{pid}/task"))) < 2
+
+
+def below(top: int) -> list[int]:
+    """Every process that this one started, and that they started, and so on. Empty without /proc."""
+    children: dict[int, list[tuple[int, str]]] = {}
+    for pid in _numbers(Path("/proc")):
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text(errors="replace")
+        except OSError:
+            continue
+        state, parent = stat.rpartition(")")[2].split()[:2]
+        children.setdefault(int(parent), []).append((pid, state))
+    found, look = [], [top]
+    while look:
+        for pid, state in children.get(look.pop(), ()):
+            look.append(pid)
+            if not _over(pid, state):
+                found.append(pid)
+    return found
+
+
+def _holders(handle: int, name: str) -> list[int]:
+    """Every process that shares the live lock on this open file, as the kernel says. Empty without /proc."""
+    ours, found = os.fstat(handle), []
+    for pid in _numbers(Path("/proc")):
+        for number in _numbers(Path(f"/proc/{pid}/fd")) if pid != os.getpid() else ():
+            with suppress(OSError):
+                file = Path(f"/proc/{pid}/fd/{number}")
+                # by name first, because a look at a file on a lost network disk would never return
+                if os.path.basename(os.readlink(file)) != name:
+                    continue
+                if not os.path.samestat(file.stat(), ours):
+                    continue
+                locks = Path(f"/proc/{pid}/fdinfo/{number}").read_text()
+                if any("FLOCK" in line and "WRITE" in line for line in locks.splitlines()):
+                    found.append(pid)
+                    break
+    return found
+
+
+def kill(pids: Sequence[int]) -> None:
+    for pid in pids:
+        with suppress(OSError):
+            os.kill(pid, signal.SIGKILL)
+
+
+def _kill_group(pid: int) -> None:
+    """A process, and its group when it leads one."""
+    with suppress(OSError):
+        if os.getpgid(pid) == pid:
+            os.killpg(pid, signal.SIGKILL)
+    kill([pid])
+
+
+def end(pid: int, seconds: float = 1.0) -> None:
+    """Stop a guard (see airsweeper.live.guard) and all that is below it. The guard goes last, as it has the lock."""
+    same, limit = _alive(pid), time.monotonic() + seconds
+    while same and time.monotonic() < limit:
+        if under := below(pid):
+            kill(under)
+        else:
+            _kill_group(pid)
+        time.sleep(0.03)
+        if _alive(pid) != same or _ended(pid):
+            return
+    _kill_group(pid)
+
+
+def _ended(pid: int) -> bool:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(errors="replace")
+    except OSError:
+        return True
+    return _over(pid, stat.rpartition(")")[2].split()[0])
+
+
+def _stop(handle: int, name: str) -> set[int]:
+    """One attempt to stop whoever has the live lock. Returns who that was."""
+    holder, stopped = _holder(handle), set()
+    pid, same = holder.get("pid"), holder.get("same")
+    if isinstance(pid, int) and pid > 1 and pid != os.getpid() and same and same == _alive(pid):
+        stopped = {pid, *below(pid)}
+        end(pid, 0.3)
+    # Whatever is left has lost its guard, or the guard is one that cannot be told apart from another process.
+    left = _holders(handle, name)
+    kill(left)
+    return stopped | set(left)
+
+
+def clear(key: str, patience: float = GRACE_S, *, of: int | None = None) -> bool:
+    """Wait until no live user has the radio. After that long, stop every process that has it.
+
+    With "of", only what the guard with that number has left behind.
+    """
     try:
         handle = os.open(folder() / f"{key}.live", os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
     except FileNotFoundError:
         return True
     try:
+        stopped: set[int] = set()
         for seconds, stop in ((patience, False), (1.0, True)):
-            if stop:
-                holder = _holder(handle)
-                pid, same = holder.get("pid"), holder.get("same")
-                if isinstance(pid, int) and pid > 1 and same and same == _alive(pid):
-                    with suppress(OSError):
-                        os.kill(pid, signal.SIGKILL)
             limit = time.monotonic() + seconds
-            while not (free := _free(handle)) and time.monotonic() < limit:
+            # A process that was stopped can lose the lock a moment before its radio, so its end counts too.
+            while (
+                not (free := _free(handle) and all(map(_ended, stopped)))
+                and time.monotonic() < limit
+            ):
+                if of is not None and _holder(handle).get("pid") != of:
+                    return True  # somebody else has it by now
+                if stop:
+                    stopped |= _stop(handle, f"{key}.live")
                 time.sleep(0.02)
             if free:
                 return True
@@ -242,23 +351,33 @@ class Live:
                 if names
                 else "this radio is not plugged in"
             )
-        self._key = names[0]
+        self.key = names[0]
+        self._owner: dict[str, object] = {"pid": os.getpid(), "same": _alive(os.getpid())}
         try:
             _make()
-            self._handle = _open(folder() / f"{self._key}.live")
+            self.handle = _open(folder() / f"{self.key}.live")
         except OSError as error:
             raise Refused(f"the radio lock cannot be used: {error.strerror}") from error
         try:
             self._take()
         except BaseException:
-            os.close(self._handle)
+            os.close(self.handle)
             raise
+
+    @classmethod
+    def inherited(cls, key: str, handle: int) -> Self:
+        """The lock that the parent process took and still has. The parent stays its owner."""
+        held = cls.__new__(cls)
+        held.key, held.handle = key, handle
+        said = _holder(handle)
+        held._owner = {name: said.get(name) for name in ("pid", "same")}
+        return held
 
     def _take(self) -> None:
         limit = time.monotonic() + 0.5  # somebody may be looking at it
         while True:
             try:
-                fcntl.flock(self._handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(self.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError as error:
                 if time.monotonic() > limit:
@@ -268,16 +387,14 @@ class Live:
                 raise Refused(f"the radio lock cannot be used: {error.strerror}") from error
         try:
             # Looked at after taking the lock. A plan does it the other way round, so one of the two sees the other.
-            if _due(self._key):
+            if _due(self.key):
                 raise Refused("a planned recording has this radio")
             self._say(None)
         except OSError as error:
             raise Refused(f"the radio lock cannot be used: {error.strerror}") from error
 
     def _say(self, info: RadioInfo | None) -> None:
-        pid = os.getpid()
-        said = {"pid": pid, "same": _alive(pid), "info": asdict(info) if info else None}
-        _write(self._handle, said)
+        _write(self.handle, self._owner | {"info": asdict(info) if info else None})
 
     def publish(self, info: RadioInfo) -> None:
         """Say what the radio can do, so that a plan for another radio need not open this one."""
@@ -286,12 +403,12 @@ class Live:
     def wanted(self) -> bool:
         """Whether the radio must be given up now."""
         try:
-            return _due(self._key)
+            return _due(self.key)
         except OSError:
             return True
 
     def close(self) -> None:
-        os.close(self._handle)
+        os.close(self.handle)
 
 
 def published(radio: Radio) -> RadioInfo | None:

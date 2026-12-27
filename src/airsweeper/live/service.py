@@ -22,6 +22,7 @@ from airsweeper.sources import lock
 from airsweeper.sources.base import RadioInfo
 from airsweeper.storage import Folder
 
+GUARD = (sys.executable, "-m", "airsweeper.live.guard")  # before the command, whichever that is
 COMMAND = (sys.executable, "-m", "airsweeper.live.radio")
 ANSWER_S = 10.0  # for a radio process to answer
 HANGS_S = 2.5  # for it to end when it should
@@ -226,10 +227,12 @@ class Station:
         self._due_since = 0.0
         self._opened = asyncio.get_running_loop().create_future()
         self._child = await asyncio.create_subprocess_exec(
+            *GUARD,
             *self.service.command,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             limit=1 << 20,
+            start_new_session=True,
         )
         self._reader = asyncio.create_task(self._read(self._child))
         await self._send(asdict(self.radio))
@@ -275,9 +278,19 @@ class Station:
         child, reader = self._child, self._reader
         if child and reader:
             self.fault = why
-            with suppress(ProcessLookupError):
-                child.kill()
+            await self._end(child)
             await asyncio.shield(reader)
+
+    async def _end(self, child: asyncio.subprocess.Process) -> None:
+        if child.returncode is None:
+            await asyncio.to_thread(lock.end, child.pid)
+
+    async def _sweep(self, child: asyncio.subprocess.Process) -> None:
+        """A guard that was killed could not stop what is below it."""
+        if child.returncode is not None and child.returncode < 0:
+            for key in self.keys:
+                with suppress(OSError):
+                    await asyncio.to_thread(lock.clear, key, 0, of=child.pid)
 
     async def _read(self, child: asyncio.subprocess.Process) -> None:
         """Everything that the process says, until it ends in whatever way."""
@@ -294,9 +307,9 @@ class Station:
                 else:
                     self._heard(Message(kind, head, data))
         except asyncio.IncompleteReadError, ValueError, KeyError:
-            with suppress(ProcessLookupError):
-                child.kill()
+            await self._end(child)
         await child.wait()
+        await self._sweep(child)
         asked = why in ("released", "closed", "nobody listens")
         why = why or self.fault or "the process that held the radio ended"
         self._child = self._reader = None
@@ -362,6 +375,9 @@ class Station:
             self._keys_at = now
             self.keys = await asyncio.to_thread(lock.keys, self.radio)
         self._look()
+        if self._child:
+            # What a killed guard left can keep the pipe open, and the reader would wait for its end.
+            await self._sweep(self._child)
         if self._child:
             if self.due:
                 self._due_since = self._due_since or now

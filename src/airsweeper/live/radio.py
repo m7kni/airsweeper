@@ -1,4 +1,4 @@
-"""The process that holds one radio for live use. The service starts one for each radio that is in use.
+"""The process that holds one radio for live use. The service starts one, below a guard, for each radio in use.
 
 It is a process of its own so that a driver that hangs can be stopped, which gives the radio back. It reads commands
 as JSON lines, and answers with JSON lines that may have bytes behind them. It ends when a plan wants the radio, when
@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from airsweeper.config import Radio
-from airsweeper.live import dsp
+from airsweeper.live import dsp, guard
 from airsweeper.plan import BYTES, reach
 from airsweeper.sources import Locked, SourceError, lock, open_source
 from airsweeper.sources.base import Capture
@@ -368,15 +368,11 @@ def main() -> None:
     # A stop reaches the service, which then says what to do. A signal here would only cut a recording short.
     for number in (signal.SIGINT, signal.SIGTERM):
         signal.signal(number, signal.SIG_IGN)
-    typed = b""
-    while not typed.endswith(b"\n"):  # one byte at a time, so that no command is swallowed
-        typed += os.read(0, 1) or b"\n"
-    radio = Radio(**json.loads(typed))
+    radio, held = guard.given()
     code = 0
     try:
-        source = open_source(radio, live=True)
-        assert isinstance(source.held, lock.Live)
-        session = Session(radio, source, source.held)
+        source = open_source(radio, live=held)
+        session = Session(radio, source, held)
         session.say("open", info=asdict(session.info))
         session.run()
     except SourceError as error:
@@ -385,7 +381,7 @@ def main() -> None:
         code = 1
     except BrokenPipeError:
         code = 1
-    # A driver's thread that hangs must not keep the process, and with it the radio.
+    # A driver's thread that hangs must not keep the process. The guard then stops what the driver started.
     os._exit(code)
 
 

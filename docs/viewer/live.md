@@ -49,7 +49,7 @@ It is tested with simulated radios only. Do the [test with a real radio](#test-i
 | --- | --- |
 | The recording was announced with `--at` | A live user is warned `warning_s` seconds before, 60 by default. The radio is given up 2 seconds before the start |
 | The recording starts without notice | The live user loses the radio at once and sees why. There is no warning, because waiting would delay the plan |
-| The live process does not let go | The recording waits 5 seconds, stops that process and starts |
+| The live process does not let go | The recording waits 5 seconds, stops that process with every program that it started, and starts |
 | The lock folder cannot be used | The recording starts anyway and says so. Live use is refused |
 
 To announce a recording, start the command early and say when it must begin:
@@ -106,6 +106,15 @@ All of them go through `open_source()` in `src/airsweeper/sources/`, which takes
 | `airsweeper run` | Briefly at the start, then one `record` for each radio |
 | `airsweeper plan`, `airsweeper doctor` | Briefly, to read what it can do |
 | `airsweeper live` | While somebody listens or records |
+
+The live service holds a radio in a process below a guard. The guard stops every program below it, whatever ended that process, and lets go of the lock last. Some drivers can only be stopped this way:
+
+| Driver | Where the radio is held | When it hangs |
+| --- | --- | --- |
+| `rtlsdr` | In another program, `rtl_sdr` | That program is killed |
+| `airspy`, `soapy` | In a library inside the process | The process is killed, as there is no other way |
+
+On Linux nothing is left behind, even when the service or the guard is killed. When both are killed at once, a driver's program can stay until the next planned recording stops it. On macOS a program that left the process group can stay, and nothing finds it. A planned recording in another container cannot see these processes. It then relies on the live service to let go.
 
 `listen`, `harvest`, `analyse` and the detectors read files. `demo` uses an invented radio. Looking for connected radios lists them without receiving.
 

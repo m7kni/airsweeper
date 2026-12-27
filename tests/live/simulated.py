@@ -2,7 +2,9 @@
 
 python -m tests.live.simulated COMMAND ... runs an airsweeper command with these radios behind the "synthetic" driver.
 Each radio is opened by one process at a time, like a real one. A file SERIAL.fault in the folder SIMULATED makes it
-fail: "unplug" and "hang" give no more samples and never return, "late" does not start to give any.
+fail: "unplug" and "hang" give no more samples and never return, "late" does not start to give any. "silent" and "stray"
+are for live use only: the driver starts a real program that has the radio, gives nothing and ignores SIGTERM. A stray
+one also leaves the process group.
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ from __future__ import annotations
 import fcntl
 import os
 import resource
+import subprocess
 import sys
 import time
 from datetime import UTC, datetime
@@ -28,6 +31,7 @@ RATE = 256_000
 VOICE_HZ = 100_000_000  # narrow FM with a tone of 1 kHz
 AIR_HZ = 100_050_000  # AM with a tone of 1 kHz
 BLOCK_S = 0.02
+LIVE: list[bool] = []  # not empty in the process that has a radio for live use
 
 
 def waves(centre_hz: int, first: int, count: int) -> np.ndarray:
@@ -65,6 +69,8 @@ class Simulated:
     def capture(
         self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
     ) -> Capture:
+        if LIVE and (kind := self._fault()) in ("silent", "stray"):
+            self._program(kind == "stray")
         wanted, done, step = round(seconds * RATE), 0, round(BLOCK_S * RATE)
         start = datetime.now(UTC)
         while self._fault() == "late":
@@ -81,6 +87,25 @@ class Simulated:
                 time.sleep(max(0.0, began + done / RATE - time.monotonic()))
         return Capture(done, 0, start, time.monotonic() - began)
 
+    def _program(self, stray: bool) -> None:
+        """Like the driver of the RTL-SDR: it waits for a program, and stops it when it gets the chance."""
+        process = subprocess.Popen(
+            ["/bin/sh", "-c", "trap '' TERM INT HUP; exec sleep 600"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            pass_fds=(self._usb.fileno(),),  # the radio is busy until this program is gone too
+            start_new_session=stray,
+        )
+        try:
+            (self._folder / f"{self._serial}.child").write_text(str(process.pid))
+            assert process.stdout
+            process.stdout.read(1)
+        finally:
+            process.kill()
+            process.wait()
+        raise SourceError("the program gave no samples")
+
     def close(self) -> None:
         self._usb.close()
 
@@ -95,7 +120,8 @@ def main() -> None:
     if command == "radio":
         if limit := os.environ.get("SIMULATED_FILE_LIMIT"):
             resource.setrlimit(resource.RLIMIT_FSIZE, (int(limit), int(limit)))
-        holder.STALL_S = 1.0
+        LIVE.append(True)
+        holder.STALL_S = float(os.environ.get("SIMULATED_STALL_S", "1"))
         holder.main()
     elif command == "live":
         folder = Folder(Path(rest[0]))

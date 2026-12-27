@@ -53,6 +53,18 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
+def _read(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except OSError:
+        return b""
+
+
+def alive(pid: int) -> bool:
+    stat = _read(Path(f"/proc/{pid}/stat"))
+    return bool(stat) and stat.rpartition(b")")[2].split()[0] not in (b"Z", b"X")
+
+
 @dataclass
 class Bench:
     root: Path
@@ -139,6 +151,21 @@ class Bench:
             process.wait()
             if process.stdout:
                 process.stdout.close()
+        for path in (self.root / "usb").glob("*.child"):  # what a driver started and nobody stopped
+            pid = int(path.read_text())
+            if alive(pid):
+                os.kill(pid, signal.SIGKILL)
+
+    def radio_process(self) -> int:
+        """The process that reads the one radio in live use."""
+        [found] = [
+            int(path.parent.name)
+            for path in Path("/proc").glob("[0-9]*/cmdline")
+            if _read(path).endswith(b"\0radio\0")
+            and b"airsweeper.live.guard" not in _read(path)
+            and f"SIMULATED={self.root / 'usb'}\0".encode() in _read(path.with_name("environ"))
+        ]
+        return found
 
     # the service
 
