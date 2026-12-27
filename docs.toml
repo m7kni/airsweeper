@@ -37,6 +37,7 @@ Viewer = [
     { "Set up the viewer" = "viewer/setup.md" },
     { "Deploy the viewer" = "viewer/deploy.md" },
     { "Edits and backup" = "viewer/edits-and-backup.md" },
+    { "Everyday tasks" = "viewer/everyday-tasks.md" },
     { "Search in the viewer" = "viewer/search.md" },
     { "Search coverage and meaning" = "viewer/search-coverage.md" },
     { "Compare receptions" = "viewer/receptions.md" },
