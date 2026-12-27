@@ -39,15 +39,31 @@ WHY = {
 _TEXTS = (
     ("encrypted", True, r"carrier of a TETRA network that encrypts its traffic"),
     ("encrypted", False, r"encrypted|inside an encrypted call|TETRA slot in use for traffic.*"),
+    ("encrypted", False, r"the same call was also read as encrypted"),
     ("excluded", True, r"format not wanted: .*|digital TV band: spectrum only"),
     ("excluded", True, r".* band|.* channels?|Mode S|Mode S and ADS-B"),
     ("too_weak", False, r"under \S+ dB over noise"),
     ("sampled", False, r"busy channel: .*"),
 )
+# The short codes beside the texts, in sets that have them.
+_SHORT = {
+    "encrypted": ("encrypted", False),
+    "encrypted-twin": ("encrypted", False),
+    "encrypted-time": ("encrypted", False),
+    "tetra-slot": ("encrypted", False),
+    "tetra-carrier": ("encrypted", True),
+    "format": ("excluded", True),
+    "band": ("excluded", True),
+    "weak": ("too_weak", False),
+    "busy": ("sampled", False),
+    "outside": ("other", False),
+}
 
 
-def meaning(detail: str) -> tuple[str, bool]:
+def meaning(detail: str, short: str | None = None) -> tuple[str, bool]:
     """The code for a reason in a clip set, and whether it rules out all items it is given for."""
+    if short in _SHORT:
+        return _SHORT[short]
     for code, always, text in _TEXTS:
         if re.fullmatch(text, detail):
             return code, always
@@ -150,12 +166,20 @@ async def _look(
     known: _Set,
 ) -> Found:
     rows = await conn.execute(
-        """SELECT detail,sum(items) FROM viewer_derived.clip_skip
-        WHERE set_id=%s AND freq_hz=%s AND kind=%s AND protocol=%s GROUP BY 1 ORDER BY 2 DESC,1""",
+        """SELECT detail,short,sum(items) FROM viewer_derived.clip_skip
+        WHERE set_id=%s AND freq_hz=%s AND kind=%s AND protocol=%s
+        GROUP BY 1,2 ORDER BY 3 DESC,1,2""",
         (known.id, freq_hz, kind, protocol),
     )
     # A plain "encrypted" was said of other items: an encrypted one never gets here.
-    skips = [meaning(detail) async for detail, _ in rows if detail != "encrypted"]
+    given = [row[:2] async for row in rows if "encrypted" not in row[:2]]
+    skips = [meaning(*one) for one in given]
+    # One of the calls here is encrypted, although it was read as clear too. The set does not say
+    # which. A clear one has a clip with all of it, so a clip with a part may belong to the other.
+    twin = any(
+        short == "encrypted-twin" or detail == "the same call was also read as encrypted"
+        for detail, short in given
+    )
     if never := [code for code, always in skips if always]:
         return Found(why=list(dict.fromkeys(never)))
     async with conn.cursor(row_factory=class_row(Clip)) as cursor:
@@ -169,6 +193,7 @@ async def _look(
             WHERE c.set_id=%(set)s AND c.first<%(stop)s AND c.first>=%(first)s-%(longest)s
                 AND c.first+c.samples>%(first)s AND abs(c.centre_hz-%(freq)s)<=c.width_hz/2
                 AND coalesce(c.kept && int8range(%(first)s,%(stop)s),true)
+                AND (NOT %(twin)s OR c.first<=%(first)s AND c.first+c.samples>=%(stop)s)
             ORDER BY whole DESC,
                 least(c.first+c.samples,%(stop)s)-greatest(c.first,%(first)s) DESC,c.width_hz,c.key
             LIMIT %(most)s""",
@@ -179,10 +204,13 @@ async def _look(
                 "longest": known.longest,
                 "freq": freq_hz,
                 "most": MOST,
+                "twin": twin,
             },
         )
         if clips := await cursor.fetchall():
             return Found(clips)
+    if twin:
+        return Found(why=["encrypted"])
     return Found(why=list(dict.fromkeys(code for code, _ in skips)) or ["other"])
 
 

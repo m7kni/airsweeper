@@ -2,6 +2,7 @@
 -- An entry stays when its file has gone, so that the viewer can say what is missing.
 CREATE TABLE clip_set (                       -- the newest finished set of one recording of a harvest
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, plan text NOT NULL, ordinal int NOT NULL,
+  uid uuid,                                   -- the recording as the set names it, if it does
   recording uuid,                             -- none until the recording has been in the search copy
   published boolean NOT NULL DEFAULT false,   -- the recording in the search copy comes from this plan
   attempt bigint, seal text, sealed bigint,   -- the manifest that was read: its digest, and its time in nanoseconds
@@ -32,7 +33,7 @@ CREATE INDEX clip_fault ON clip(set_id) WHERE state<>'available';
 
 CREATE TABLE clip_skip (                      -- why items have no clip: counts, not single items
   set_id bigint NOT NULL REFERENCES clip_set ON DELETE CASCADE, kind text NOT NULL, protocol text NOT NULL,
-  freq_hz bigint NOT NULL, detail text NOT NULL, items bigint NOT NULL);
+  freq_hz bigint NOT NULL, detail text NOT NULL, short text, items bigint NOT NULL);
 CREATE INDEX clip_skip_place ON clip_skip(set_id,freq_hz);
 
 CREATE TABLE spectrum (

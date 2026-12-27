@@ -23,7 +23,7 @@ Set [`viewer.roots.clips`](../configuration.md) to the folder that holds the pla
 <folder>/removed.json          optional
 ```
 
-- `plan` is the 64-digit name of a plan of a [shared harvest](../listen.md), and `ordinal` is the number of the recording in it, from 1. This is how the viewer finds the recording. `attempt` is the number of the harvest result that the set was made from.
+- `plan` is the 64-digit name of a plan of a [shared harvest](../listen.md), and `ordinal` is the number of the recording in it, from 1. The viewer finds the recording by `recording_uid` in `clips.db`, or else by these two. `attempt` is the number of the harvest result that the set was made from.
 - Names of plans and keys are 64 lower-case hexadecimal digits. Numbers have no leading zero.
 - Write a set under another name, such as `3.partial`, with `manifest.json` last. Then rename the folder. A folder without a manifest is ignored.
 - If a recording has several attempts with a manifest, the highest number counts. Its clips replace those of an earlier attempt.
@@ -42,10 +42,10 @@ The viewer reads these tables and columns. Others may exist. `source` means the 
 
 | Table | Columns |
 | --- | --- |
-| `info` | `key` and `value`, which is JSON. Needed: `plan`, `ordinal`, `attempt`, `source_start`, `source_centre_hz`, `source_rate_hz`, `source_samples` |
-| `clip` | `key`, `centre_hz`, `flat_width_hz` (the usable width around the centre), `rate_hz`, `samples` (in the clip), `source_first` and `source_samples` (in the recording), `start_utc`, `scale`, `bytes`, `sha256` |
-| `clip_item` | `clip` and `protocol`. Used only to find clips that can be partly silent |
-| `skipped` | `kind` (`call`, `message` or `observation`), `protocol`, `frequency_hz`, `reason`, `items` (how many) |
+| `info` | `key` and `value`, which is JSON. Needed: `plan`, `ordinal`, `attempt`, `source_start`, `source_centre_hz`, `source_rate_hz`, `source_samples`. Optional: `recording_uid` |
+| `clip` | `key`, `centre_hz`, `flat_width_hz` (the usable width around the centre), `rate_hz`, `samples` (in the clip), `source_first` and `source_samples` (in the recording), `start_utc`, `scale`, `bytes`, `sha256`. Optional: `partly_silent` (0 or 1) |
+| `clip_item` | `clip` and `protocol`. Used only in sets without `partly_silent` |
+| `skipped` | `kind` (`call`, `message` or `observation`), `protocol`, `frequency_hz`, `reason`, `items` (how many). Optional: `code` |
 
 Times are ISO 8601 with a time zone. A set can have no clips at all.
 
@@ -53,13 +53,15 @@ The viewer does not use the item keys in `clip_item`. A better decoder can give 
 
 ### Reasons
 
-| Text in `reason` | The viewer says |
-| --- | --- |
-| `encrypted`, `inside an encrypted call`, `carrier of a TETRA network that encrypts its traffic`, `TETRA slot in use for traffic`, or that text with more after it | `encrypted` |
-| `format not wanted: NAME`, `digital TV band: spectrum only`, or a text that ends in `band`, `channel` or `channels`, or `Mode S`, or `Mode S and ADS-B` | `excluded` |
-| `under NUMBER dB over noise` | `too_weak` |
-| `busy channel: TEXT` | `sampled` |
-| Anything else, or no reason | `other` |
+`code` counts if the viewer knows it. Otherwise the text does.
+
+| `code` | Text in `reason` | The viewer says |
+| --- | --- | --- |
+| `encrypted`, `encrypted-twin`, `encrypted-time`, `tetra-carrier`, `tetra-slot` | `encrypted`, `the same call was also read as encrypted`, `inside an encrypted call`, `carrier of a TETRA network that encrypts its traffic`, `TETRA slot in use for traffic`, or that text with more after it | `encrypted` |
+| `format`, `band` | `format not wanted: NAME`, `digital TV band: spectrum only`, or a text that ends in `band`, `channel` or `channels`, or `Mode S`, or `Mode S and ADS-B` | `excluded` |
+| `weak` | `under NUMBER dB over noise` | `too_weak` |
+| `busy` | `busy channel: TEXT` | `sampled` |
+| `outside`, or anything else | Anything else, or no reason | `other` |
 
 Three more come from the set as a whole.
 
@@ -69,13 +71,13 @@ Three more come from the set as a whole.
 | `original_removed` | There is no set, and `removed.json` lists the recording |
 | `unreadable` | There is a set, but it does not match its manifest or this page |
 
-An encrypted call and an excluded type never get a clip, also when a wide clip of another signal covers them.
+An encrypted call and an excluded type never get a clip, also when a wide clip of another signal covers them. With `encrypted-twin`, one of the calls of that type on that frequency was read as clear and as encrypted. A call there gets a clip only if the clip holds all of it.
 
 ## Clips
 
 The samples are 16-bit little-endian I and Q in turn, one zstd frame for each second. The original value is the stored value divided by `scale`. Only the usable width is flat.
 
-The sidecar is standard SigMF. The viewer reads one field of it, and only for clips with an item of type `tetra`. `airsweeper:kept_samples` lists `[first, count]` pairs in samples of the clip. Everything outside them is stored as silence, so an item there has no clip.
+The sidecar is standard SigMF. The viewer reads one field of it, and only for clips marked `partly_silent`. In a set without that column, it does so for clips with an item of type `tetra`. `airsweeper:kept_samples` lists `[first, count]` pairs in samples of the clip. Everything outside them is stored as silence, so an item there has no clip.
 
 ## Spectrum
 
@@ -83,6 +85,7 @@ The sidecar is standard SigMF. The viewer reads one field of it, and only for cl
 
 - Each level has `bins`, `rows`, `bin_hz`, `row_seconds` and `planes` (`mean`, `peak`). The first level is the finest.
 - Each tile is `[level, plane, row, column, offset, length, rows]`. `offset` and `length` are bytes in `tiles.bin`. More values may follow.
+- `tile_digests` is optional. It has the first 32 digits of the SHA-256 digest of each tile, as stored, in the order of `tiles`. A program that reads one tile can check it without the rest of the file.
 
 ## removed.json
 

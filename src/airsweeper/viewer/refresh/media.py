@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import psycopg
 from psycopg import AsyncConnection
@@ -40,9 +41,10 @@ _PATIENCE = 30.0
 _MOST_INDEX = 4 << 30
 _MOST_TILES = 1 << 40
 _MOST_COUNT = 1 << 53
-MASKED = "tetra"  # only clips with items of this type can be partly silent
+MASKED = "tetra"  # in sets without a mark, only clips with items of this type can be partly silent
 
 _DIGEST = re.compile("[0-9a-f]{64}")
+_SHORT_DIGEST = re.compile("[0-9a-f]{32}")
 _NUMBER = re.compile("0|[1-9][0-9]{0,17}")
 _lane = files.Lane(_PATIENCE)
 
@@ -274,7 +276,24 @@ def _kept(data: bytearray, clip: dict[str, Any], rate_hz: int) -> str | None:
     return "{" + ",".join(ranges) + "}"
 
 
-def _table(path: Path, seal: _Seal, manifest: dict[str, str]) -> tuple[dict, list, list, set]:
+def _uid(value: Any) -> UUID | None:
+    """The identity that the search copy gives a recording, from the name in its result."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value:
+        raise ValueError
+    # listen_search.sync does the same.
+    name = value if _DIGEST.fullmatch(value) else hashlib.sha256(value.encode()).hexdigest()
+    return UUID(hex=name[:32])
+
+
+def _optional(db: sqlite3.Connection, table: str, column: str) -> str:
+    """A column that older sets do not have, or NULL in its place."""
+    there = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+    return column if column in there else "NULL"
+
+
+def _table(path: Path, seal: _Seal, manifest: dict[str, str]) -> tuple[dict, list, list, dict]:
     """What clips.db says, checked against the folder it was in and the manifest."""
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro&immutable=1", uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
@@ -285,16 +304,20 @@ def _table(path: Path, seal: _Seal, manifest: dict[str, str]) -> tuple[dict, lis
             str(seal.attempt),
         ):
             raise ValueError
-        clips = []
+        clips, silent = [], {}
         for row in db.execute(
-            """SELECT key,centre_hz,flat_width_hz,rate_hz,samples,source_first,source_samples,
-            start_utc,scale,bytes,sha256 FROM clip ORDER BY source_first,key"""
+            f"""SELECT key,centre_hz,flat_width_hz,rate_hz,samples,source_first,source_samples,
+            start_utc,scale,bytes,sha256,{_optional(db, "clip", "partly_silent")}
+            FROM clip ORDER BY source_first,key"""
         ):
-            key, centre, width, rate, stored, first, samples, start, scale, size, digest = row
+            key, centre, width, rate, stored, first, samples, start, scale, size, digest, part = row
+            if part not in (None, 0, 1):
+                raise ValueError
             if not isinstance(key, str) or not _DIGEST.fullmatch(key):
                 raise ValueError
             if manifest[f"clips/{key}.sigmf-data.zst"] != digest:
                 raise ValueError
+            silent[key] = part
             clips.append(
                 {
                     "key": key,
@@ -313,19 +336,27 @@ def _table(path: Path, seal: _Seal, manifest: dict[str, str]) -> tuple[dict, lis
                 }
             )
         skips = [
-            (str(kind), str(protocol or ""), _whole(freq), str(reason)[:200], _whole(items))
-            for kind, protocol, freq, reason, items in db.execute(
-                "SELECT kind,protocol,frequency_hz,reason,items FROM skipped"
+            (
+                *(str(kind), str(protocol or ""), _whole(freq), str(reason)[:200]),
+                *(None if short is None else str(short)[:40], _whole(items)),
+            )
+            for kind, protocol, freq, reason, short, items in db.execute(
+                f"""SELECT kind,protocol,frequency_hz,reason,{_optional(db, "skipped", "code")},items
+                FROM skipped"""
             )
         ]
-        masked = db.execute("SELECT DISTINCT clip FROM clip_item WHERE protocol=?", (MASKED,))
+        # Without the mark, the sidecar has to say it.
+        for (key,) in db.execute("SELECT DISTINCT clip FROM clip_item WHERE protocol=?", (MASKED,)):
+            if silent.get(key, 0) is None:
+                silent[key] = -1
         kept = {
             "start": _moment(info["source_start"]),
             "centre_hz": _whole(info["source_centre_hz"]),
             "rate_hz": _whole(info["source_rate_hz"], 1),
             "samples": _whole(info["source_samples"]),
+            "uid": _uid(info.get("recording_uid")),
         }
-        return kept, clips, skips, {key for (key,) in masked}
+        return kept, clips, skips, silent
 
 
 def _picture(data: bytearray, tiles: int, info: dict[str, Any]) -> dict[str, Any]:
@@ -348,6 +379,10 @@ def _picture(data: bytearray, tiles: int, info: dict[str, Any]) -> dict[str, Any
     for level, _, _, _, offset, length, _, *_ in index["tiles"]:
         if _whole(level) >= len(levels) or _whole(offset) + _whole(length, 1) > tiles:
             raise ValueError
+    if (digests := index.get("tile_digests")) is not None and (
+        len(digests) != len(index["tiles"]) or not all(map(_SHORT_DIGEST.fullmatch, digests))
+    ):
+        raise ValueError
     finest = index["levels"][0] if levels else {"rows": 0, "row_seconds": 0.0}
     half = info["rate_hz"] / 2
     return {
@@ -375,7 +410,7 @@ def _read(root: Path, seal: _Seal, before: str | None, step: Step) -> _Contents 
             path = Path(scratch, "clips.db")
             with path.open("wb") as copy:
                 _listed(root, folder, manifest, "clips.db", step, copy.write, _MOST_INDEX)
-            info, clips, skips, masked = _table(path, seal, manifest)
+            info, clips, skips, silent = _table(path, seal, manifest)
         written = _files(root, (*folder, "spectrum"), step)
         index = bytearray()
         index_bytes = _listed(root, folder, manifest, "spectrum/index.json", step, index.extend)
@@ -395,7 +430,7 @@ def _read(root: Path, seal: _Seal, before: str | None, step: Step) -> _Contents 
             clip["state"], clip["seen"] = _compare(
                 root, (*folder, "clips"), _clip_files(clip), listing, seal.sealed, 0, step
             )
-            if clip["key"] in masked:
+            if silent[clip["key"]]:
                 clip["kept"] = "{}"  # nothing is known to be there until the sidecar says so
                 side = bytearray()
                 name = f"clips/{clip['key']}.sigmf-meta"
@@ -407,6 +442,8 @@ def _read(root: Path, seal: _Seal, before: str | None, step: Step) -> _Contents 
                     clip["state"] = "missing" if _gone(problem) else "changed"
                     continue
                 clip["kept"] = _kept(side, clip, info["rate_hz"])
+                if clip["kept"] is None and silent[clip["key"]] == 1:
+                    raise ValueError
     except (
         ValueError,
         KeyError,
@@ -440,19 +477,23 @@ async def link(conn: AsyncConnection) -> None:
         conn, "SELECT has_table_privilege('radio.harvest_move','SELECT')"
     ):
         moved = "SELECT plan,previous FROM radio.harvest_move WHERE phase='accepted'"
-    for table in ("clip_set", "original_removed"):
+    # The name in the set comes first. "published" still says whose results are shown.
+    for table, own in (("clip_set", "s.uid"), ("original_removed", "NULL::uuid")):
         await conn.execute(
             f"""WITH moved AS ({moved}), names AS (
-                SELECT s.plan,s.ordinal,{_key("s.plan")} AS source FROM viewer_derived.{table} s
-                UNION ALL SELECT s.plan,s.ordinal,{_key("m.previous")}
+                SELECT s.plan,s.ordinal,{own} AS own,{_key("s.plan")} AS source
+                FROM viewer_derived.{table} s
+                UNION ALL SELECT s.plan,s.ordinal,{own},{_key("m.previous")}
                 FROM viewer_derived.{table} s JOIN moved m USING(plan)),
-            now AS (SELECT n.plan,n.ordinal,min(r.uid::text)::uuid AS uid FROM names n
+            now AS (SELECT n.plan,n.ordinal,min(r.uid::text)::uuid AS uid,
+                    min(o.uid::text)::uuid AS own FROM names n
+                LEFT JOIN radio.recording o ON o.uid=n.own
                 LEFT JOIN radio.harvest_source h USING(source)
                 LEFT JOIN radio.recording r ON r.id=h.recording_id GROUP BY 1,2)
             UPDATE viewer_derived.{table} s
-            SET recording=coalesce(n.uid,s.recording),published=n.uid IS NOT NULL FROM now n
+            SET recording=coalesce(n.own,n.uid,s.recording),published=n.uid IS NOT NULL FROM now n
             WHERE n.plan=s.plan AND n.ordinal=s.ordinal AND (s.recording,s.published)
-                IS DISTINCT FROM (coalesce(n.uid,s.recording),n.uid IS NOT NULL)""".encode()
+                IS DISTINCT FROM (coalesce(n.own,n.uid,s.recording),n.uid IS NOT NULL)""".encode()
         )
 
 
@@ -491,11 +532,11 @@ async def _write(db: Database, seal: _Seal, contents: _Contents | str) -> None:
             return
         number = await refresh._value(
             conn,
-            """INSERT INTO viewer_derived.clip_set(plan,ordinal,attempt,seal,sealed,stamp,start,
+            """INSERT INTO viewer_derived.clip_set(plan,ordinal,uid,attempt,seal,sealed,stamp,start,
                 centre_hz,rate_hz,samples,clips,longest,state,looked)
-            VALUES(%(plan)s,%(ordinal)s,%(attempt)s,%(seal)s,%(sealed)s,%(stamp)s,%(start)s,
+            VALUES(%(plan)s,%(ordinal)s,%(uid)s,%(attempt)s,%(seal)s,%(sealed)s,%(stamp)s,%(start)s,
                 %(centre_hz)s,%(rate_hz)s,%(samples)s,%(clips)s,%(longest)s,'available',now())
-            ON CONFLICT(plan,ordinal) DO UPDATE SET attempt=excluded.attempt,seal=excluded.seal,
+            ON CONFLICT(plan,ordinal) DO UPDATE SET uid=excluded.uid,attempt=excluded.attempt,seal=excluded.seal,
                 sealed=excluded.sealed,stamp=excluded.stamp,start=excluded.start,
                 centre_hz=excluded.centre_hz,rate_hz=excluded.rate_hz,samples=excluded.samples,
                 clips=excluded.clips,longest=excluded.longest,state=excluded.state,

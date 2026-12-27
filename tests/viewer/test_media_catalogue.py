@@ -116,6 +116,7 @@ class Shelf:
     world: World
     root: Path
     keys: dict[str, str] = field(default_factory=dict)
+    digests: list[str] | None = None
     beside: tuple = ()  # more values after those of a tile that the format names
 
     def place(self, ordinal: int = 1, attempt: int = 1, plan: str = PLAN) -> Path:
@@ -206,6 +207,7 @@ class Shelf:
             "samples": LENGTH,
             "source": "/invented/one.iq",
             "gaps": [],
+            **({} if self.digests is None else {"tile_digests": self.digests}),
         }
         (folder / "index.json").write_text(json.dumps(index))
 
@@ -445,11 +447,108 @@ def test_why_there_is_no_clip(shelf: Shelf) -> None:
         ("Mode S and ADS-B", "excluded"),
         ("under 6 dB over noise", "too_weak"),
         ("outside the recording", "other"),
+        ("the same call was also read as encrypted", "encrypted"),
         ("a reason of next year", "other"),
     ],
 )
 def test_reasons_in_the_format(detail: str, code: str) -> None:
     assert catalogue.meaning(detail)[0] == code
+    assert catalogue.meaning(detail, "a code of next year")[0] == code
+
+
+@pytest.mark.parametrize(
+    ("short", "code", "always"),
+    [
+        *((short, "encrypted", False) for short in ("encrypted", "encrypted-twin")),
+        *((short, "encrypted", False) for short in ("encrypted-time", "tetra-slot")),
+        ("tetra-carrier", "encrypted", True),
+        ("format", "excluded", True),
+        ("band", "excluded", True),
+        ("weak", "too_weak", False),
+        ("busy", "sampled", False),
+        ("outside", "other", False),
+    ],
+)
+def test_a_known_code_counts_more_than_the_text(short: str, code: str, always: bool) -> None:
+    assert catalogue.meaning("a text of next year", short) == (code, always)
+
+
+def newer(silent: dict[str, int] | None = None, codes: dict[str, str] | None = None) -> Callable:
+    """Add the columns that newer sets have."""
+
+    def change(db: sqlite3.Connection) -> None:
+        db.execute("alter table clip add column partly_silent integer")
+        db.execute("alter table skipped add column code text")
+        db.execute("update clip set partly_silent=0")
+        for key, mark in (silent or {}).items():
+            db.execute("update clip set partly_silent=? where key=?", (mark, key))
+        for reason, code in (codes or {}).items():
+            db.execute("update skipped set code=? where reason=?", (code, reason))
+
+    return change
+
+
+def test_a_set_names_its_recording(shelf: Shelf) -> None:
+    # The results are loaded under another plan, so the plan and number do not lead there.
+    shelf.load(message(20), plan=NEXT_PLAN)
+    shelf.write([Made(19, 3)])
+    assert shelf.read()
+    assert shelf.item(CENTRE, 20).why == ["waiting"]
+    shelf.write([Made(19, 3)], attempt=2, info={"recording_uid": digest("recording 1")})
+    assert shelf.read()
+    assert len(shelf.item(CENTRE, 20).clips) == 1
+    # A name that is not in the search copy leaves the plan and number to decide.
+    shelf.load(message(20), ordinal=2)
+    shelf.write([Made(19, 3)], ordinal=2, info={"recording_uid": digest("recording 9")})
+    assert shelf.read()
+    assert len(shelf.item(CENTRE, 20).clips) == 1
+    shelf.write([], ordinal=3, info={"recording_uid": 5})
+    assert shelf.read()
+    assert shelf.health()["sets_refused"] == 1
+
+
+def test_the_mark_says_which_clips_are_partly_silent(shelf: Shelf) -> None:
+    shelf.load(message(20), message(23), message(20, BUSY))
+    masked = Made(
+        19, 10, kept=[[16_000, 24_000]]
+    )  # not of the type that is looked at without a mark
+    full = Made(19, 10, centre=BUSY, protocol="tetra", kept=[[0, 1]])  # must not be looked at
+    key = lambda clip: digest(f"{19 * RATE} {clip.centre} {clip.width} {clip.seconds}")
+    shelf.write([masked, full], spoil=newer({key(masked): 1}))
+    assert shelf.read()
+    assert [clip.key for clip in shelf.item(CENTRE, 20).clips] == [masked.key]
+    assert shelf.item(CENTRE, 23).why == ["other"]
+    assert len(shelf.item(BUSY, 20).clips) == 1
+    shelf.write([Made(19, 10)], attempt=2, spoil=newer({key(masked): 1}))  # its sidecar disagrees
+    assert shelf.read()
+    assert shelf.health()["sets_refused"] == 1
+
+
+def test_a_call_that_was_also_read_as_encrypted(shelf: Shelf) -> None:
+    clear = {"seconds": 5, "status": "ok"}
+    calls = (("a", "calls", "dmr", SECRET, second, clear) for second in (10, 30))
+    shelf.load(*calls)
+    text = "a text of next year"
+    shelf.write(
+        [Made(9, 7, centre=SECRET), Made(33, 6, centre=SECRET)],  # the second holds only an end
+        skipped=(("call", "dmr", SECRET, text, 1),),
+        spoil=newer(codes={text: "encrypted-twin"}),
+    )
+    assert shelf.read()
+    assert [clip.whole for clip in shelf.item(SECRET, 10).clips] == [True]
+    assert shelf.item(SECRET, 30) == catalogue.Found(why=["encrypted"])
+
+
+def test_tile_digests(shelf: Shelf) -> None:
+    index = lambda folder: json.loads((folder / "spectrum/index.json").read_text())
+    folder = shelf.write([])
+    count = len(index(folder)["tiles"])
+    shelf.digests = [digest(str(n))[:32] for n in range(count)]
+    shelf.write([], ordinal=2)
+    shelf.digests = shelf.digests[1:]
+    shelf.write([], ordinal=3)
+    assert shelf.read()
+    assert (shelf.health()["spectrums"], shelf.health()["sets_refused"]) == (2, 1)
 
 
 def test_silence_is_not_a_signal(shelf: Shelf) -> None:
