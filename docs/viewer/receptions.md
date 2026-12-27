@@ -20,3 +20,13 @@ Open the other recording from the panel to inspect its details. The panel shows 
 - Select **Reset choice** to go back to the automatic match.
 
 The choice applies to this set of items, even after the calls are grouped again. It changes neither the source recordings nor which calls belong to a conversation. If another recording changes the set, check it again. [Export results](export.md) keeps the links between matched receptions.
+
+## Compare two periods
+
+In **Analysis**, set the dates and times in the zone shown above the form. **Evening** sets the start date’s range to 18:00 until midnight. Use the same times with different receivers to compare their coverage. To compare adjacent bands, enter ranges in MHz such as `150..151` and `151..152`. Only the second includes 151 MHz. Choose **Compare**.
+
+Open a bar to see its receptions in [Search](search.md). Each row counts a shared transmission once, even if the preferred copy falls outside the row. If copies straddle an hour boundary, both hours count the transmission but the period total counts it once. When clocks go back, the two hours have separate rows and links.
+
+A zero means the viewer found no matching items during recorded time. **Not recorded** means it found neither coverage nor items. For a band, rates use time recorded in any part of it. For a channel, they use time recorded on that frequency. A gap measures elapsed time between matching calls, not proof that the channel was silent. Open it to inspect the calls on either side.
+
+Choose shorter periods or add search filters if there is too much activity. The viewer asks you to narrow the comparison rather than charting only the first page.

@@ -190,6 +190,9 @@ export default {
       ...(older ? [note("Nothing was recorded last night. This is the newest night with a recording.")] : []),
       h("div", { class: "two" },
         h("div", {}, card(day === last ? "Last night" : `The night of ${date(from)}`, lastNight(when), missing(when)),
+          h("section", { class: "card" }, h("h2", {}, "Following"),
+            h("p", {}, "Check new calls and late imports since you last marked them as seen."),
+            anchor("Open Following", link("following"), { cls: "btn small" })),
           card("Heard for the first time", first(when)), card("What can be reached", parts(ctx))),
         h("div", {}, counts.node)));
   },
