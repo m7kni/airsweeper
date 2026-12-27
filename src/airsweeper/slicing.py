@@ -29,11 +29,12 @@ class FixedChannel:
 MODE_S = FixedChannel("Mode S", 1_090_000_000, 700_000)
 UAT = FixedChannel("UAT", 978_000_000, 600_000, filter_hz=700_000)
 DME_MHZ = range(960, 1216)
+DME_MARGIN_HZ = 200_000
 
 
 def dme_channels(centre_hz: int, usable_hz: int) -> range:
     """DME centres in whole MHz with 200 kHz of usable spectrum on either side."""
-    room = usable_hz // 2 - 200_000
+    room = usable_hz // 2 - DME_MARGIN_HZ
     first = max(DME_MHZ.start, math.ceil((centre_hz - room) / 1e6))
     stop = min(DME_MHZ.stop, (centre_hz + room) // 1_000_000 + 1)
     return range(first, stop)

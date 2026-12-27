@@ -1,22 +1,153 @@
 """Exercise slice coverage through planning, generated IQ and the CLI."""
 
+import json
+from contextlib import closing
 from dataclasses import replace
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from airsweeper.catalogue import Catalogue
 from airsweeper.cli import main
-from airsweeper.config import PassPlan, Radio
+from airsweeper.config import ConfigError, PassPlan, Radio
 from airsweeper.examine import Examiner
 from airsweeper.plan import needs, slices
 from airsweeper.sigmf import Reader
 from airsweeper.sources.base import RadioInfo
+from airsweeper.storage import Folder
 from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement, mix, write_scene
 
 RADIO = Radio("test", "synthetic", gain=0)
 INFO = RadioInfo("synthetic", 24_000_000, 1_766_000_000, (10_000_000,), 0.8, (0,), "ci16_le")
+
+
+@pytest.mark.parametrize(
+    ("rate", "share"),
+    [(10_000_000, 0.8), (6_000_000, 0.8), (2_400_000, 0.83), (2_000_000, 0.8), (1_750_000, 0.8)],
+)
+def test_aviation_pass_covers_every_requested_channel(rate: int, share: float) -> None:
+    radios = [(replace(RADIO, rate_hz=rate), replace(INFO, usable=share))]
+    for start, stop in ((24, 1216), (959.95, 1215.01), (960.15, 1216), (977.99, 1090.01)):
+        plan = PassPlan("air", ((start, stop),), aviation=True)
+        made = slices(plan, radios)
+        assert made == slices(plan, radios)
+        assert len({s.centre_hz for s in made}) == len(made)
+        edges = sorted(
+            (s.centre_hz - s.usable_hz // 2, s.centre_hz + s.usable_hz // 2) for s in made
+        )
+        assert edges[0][0] <= start * 1e6 and edges[-1][1] >= stop * 1e6
+        assert all(left[1] - right[0] >= 100_000 for left, right in pairwise(edges))
+        for mhz, margin in [(978, 600_000), (1090, 700_000)] + [
+            (f, 200_000) for f in range(960, 1216) if start <= f < stop
+        ]:
+            hz = mhz * 1_000_000
+            assert any(a <= hz - margin and hz + margin <= b for a, b in edges), (start, mhz)
+
+
+def test_dme_boundary_moves_only_on_request_and_saves_a_recording() -> None:
+    radios = [(replace(RADIO, rate_hz=2_000_000), INFO)]
+    plan = PassPlan("aviation", ((1000.5, 1003.35),))
+    warnings: list[str] = []
+    ordinary = slices(plan, radios, warn=warnings.append)
+    assert [s.centre_hz for s in ordinary] == [1_001_300_000, 1_002_675_000]
+    assert len(warnings) == 1 and "1 DME channel" in warnings[0] and "1002" in warnings[0]
+    warnings.clear()
+    first, second = slices(replace(plan, aviation=True), radios, warn=warnings.append)
+    assert second.centre_hz - first.centre_hz <= 1_500_000
+    assert second.centre_hz - 800_000 <= 1_001_800_000
+    assert second.centre_hz + 800_000 >= 1_003_350_000
+    assert not warnings
+
+
+def test_dme_gaps_on_a_second_radio_share_recordings_and_count_towards_cost() -> None:
+    # The first radio takes the whole range. The second can fit exactly three channels per slice.
+    second = replace(RADIO, label="second", rate_hz=3_000_000, low_hz=1_000_000_000)
+    radios = [(RADIO, INFO), (second, INFO)]
+    plan = PassPlan("air", ((999.8, 1006),), seconds=65, visits=2, gain=12, aviation=True)
+    made = slices(plan, radios)
+    assert [(s.centre_hz, s.gain) for s in made if s.radio == "second"] == [
+        (1_001_000_000, 12),
+        (1_004_000_000, 12),
+    ]
+    total = needs([plan], radios)
+    assert (total.slices, total.recordings) == (3, 12)
+    assert total.hours == pytest.approx(2 * 2 * (65 + 3) / 3600)
+    ordinary = needs([replace(plan, aviation=False)], radios)
+    assert total.low_bytes == pytest.approx(ordinary.low_bytes * 1.6)
+    assert total.high_bytes == pytest.approx(ordinary.high_bytes * 1.6)
+
+
+def test_dme_exact_fit_and_narrow_radio_count_only_requested_channels() -> None:
+    plan = PassPlan("air", ((959.8, 961), (1214.9, 1216.1)), aviation=True)
+    warnings: list[str] = []
+    narrow = replace(RADIO, label="narrow", rate_hz=499_999)
+    exact = replace(RADIO, rate_hz=500_000)
+    made = slices(plan, [(narrow, INFO), (exact, INFO)], warn=warnings.append)
+    assert {960_000_000, 1_215_000_000} <= {s.centre_hz for s in made if s.radio == "test"}
+    assert len(warnings) == 1
+    assert "narrow" in warnings[0] and "2 DME channels" in warnings[0] and "400 kHz" in warnings[0]
+
+
+def test_dme_and_uat_share_a_tuning_only_with_the_full_uat_margin() -> None:
+    other = replace(RADIO, label="second", rate_hz=3_500_000)
+    plan = PassPlan("air", ((976, 979),), aviation=True)
+    made = slices(plan, [(RADIO, INFO), (other, INFO)])
+    # With 2.8 MHz usable, only 977.2 includes both 975.8 and 978.6 MHz.
+    assert [s.centre_hz for s in made if s.radio == "second"] == [977_200_000]
+
+
+def test_dme_overlapping_ranges_share_a_resume_key() -> None:
+    plan = PassPlan("air", ((1002.99, 1003.01), (1003, 1003.02)), aviation=True)
+    made = slices(plan, [(replace(RADIO, rate_hz=500_000), INFO)])
+    assert [s.centre_hz for s in made] == [1_003_000_000]
+    with pytest.raises(ConfigError, match="1 DME channel"):
+        slices(plan, [(replace(RADIO, rate_hz=250_000), INFO)])
+
+
+def test_record_reuses_an_old_pass_only_when_aviation_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("AIRSWEEPER_FOUND", raising=False)
+    monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
+    config = tmp_path / "config.toml"
+    settings = """[storage]
+reserve_gb = 0
+[[radio]]
+label = "test"
+driver = "synthetic"
+rate_hz = 1_000_000
+gain = 0
+[[pass]]
+name = "air"
+ranges_mhz = [[1003, 1003.55]]
+seconds = 0.05
+"""
+    folder = Folder(tmp_path)
+    folder.make()
+    old = {
+        "name": "air",
+        "ranges_mhz": [[1003.0, 1003.55]],
+        "seconds": 0.05,
+        "visits": 1,
+        "gain": "",
+    }
+    with closing(Catalogue(folder.catalogue)) as catalogue:
+        previous = catalogue.open_pass(
+            "air", json.dumps({"pass": old, "slices": 1}, sort_keys=True)
+        )
+        # Both passes cost one slice. Only the setting distinguishes them at restart.
+        config.write_text(settings + "aviation = true\n")
+        assert main(["record", "--data", str(tmp_path)]) == 0
+        (aviation,) = catalogue.rows("SELECT pass, centre_hz FROM recording")
+        assert aviation["pass"] != previous
+        assert abs(aviation["centre_hz"] - 1_003_000_000) <= 215_000
+        config.write_text(settings)
+        assert main(["record", "--data", str(tmp_path)]) == 0
+        assert catalogue.recorded(previous) == {("test", 1_003_275_000, 0, 0)}
+        assert all(row["finished"] for row in catalogue.rows("SELECT finished FROM pass"))
 
 
 @pytest.mark.parametrize("rate", [10_000_000, 6_000_000, 2_400_000, 2_000_000, 1_750_000])

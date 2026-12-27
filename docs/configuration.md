@@ -138,6 +138,7 @@ The following settings use the table names shown above. There is no default loca
 | `pass.seconds` | `10.0` | Seconds per slice. |
 | `pass.visits` | `1` | Number of visits. |
 | `pass.gain` | `""` | Empty uses the radio gain; otherwise automatic or numeric gain. |
+| `pass.aviation` | `false` | Adjust slices and add recordings where needed to cover [DME channels](#aviation-passes). |
 
 Paths under `viewer` are absolute, or relative to the folder of the settings file.
 
@@ -148,6 +149,31 @@ When the disk reaches its limit, recording pauses. Nothing is deleted unless `de
 **8-bit samples.** Where the noise is high enough that 8 bits lose nothing that matters, a recording is stored in 8 bits, at less than half the size. The scale is stored with it. Set `lossless = true` to keep all 16 bits.
 
 **Location.** It stays in this file. It is used on your own computer to sort the licence register, and is never sent anywhere or written into a recording.
+
+## Aviation passes
+
+Every pass checks UAT at 978 MHz and Mode S at 1090 MHz when you include those
+frequencies. An ordinary pass also reports how many distance measuring equipment
+(DME) channels each radio would miss at slice edges. To cover those channels,
+set `aviation = true` in the relevant `[[pass]]` table. The name alone has no effect.
+
+```toml
+[[pass]]
+name = "air"
+ranges_mhz = [[960, 1216]]
+aviation = true
+```
+
+The example includes all 256 whole MHz channels from 960 to 1215 MHz. The upper
+end of a range is excluded. Each radio needs at least 400 kHz of usable width
+to give a channel in its range 200 kHz on each side in one recording. With
+less, the planner reports how many it misses. At 200 kHz or below, planning
+stops because the slices cannot advance with the required overlap.
+
+Run `airsweeper plan` before recording. Moving slice boundaries can close gaps
+without extra recordings. Any extra slices take time and disk space on every
+visit, and the estimates include them. Changing `aviation` starts a separate
+pass. Leave it off to resume an ordinary sweep.
 
 ## Environment
 

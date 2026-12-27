@@ -7,10 +7,11 @@ from dataclasses import dataclass
 
 from airsweeper.config import ConfigError, PassPlan, Radio
 from airsweeper.sigmf import DTYPES
-from airsweeper.slicing import DME_MHZ, MODE_S, UAT, dme_channels
+from airsweeper.slicing import DME_MARGIN_HZ, DME_MHZ, MODE_S, UAT, dme_channels
 from airsweeper.sources.base import RadioInfo
 
 OVERLAP_HZ = 100_000
+MHZ = 1_000_000
 LONGEST_S = 60.0
 GAIN_TEST_S = 0.4
 BYTES = {name: 2 * dtype.itemsize for name, dtype in DTYPES.items()}
@@ -54,6 +55,46 @@ def planned_rate(radio: Radio, info: RadioInfo) -> int:
     return radio.rate_hz or info.rates[0]
 
 
+def _shift_for_dme(centre: int, place: int, half: int, low: int, high: int) -> int:
+    """Use the slack at the end, then pull back only far enough to cover a split channel."""
+    room = half - DME_MARGIN_HZ
+    if room < 0:
+        return centre
+    # The last slice can move up so long as its lower edge still reaches place.
+    last = (high - 1) // MHZ
+    if centre + half >= high and last in DME_MHZ and last * MHZ >= low:
+        centre = max(centre, min(place + half, last * MHZ - room))
+    # The preceding slice ends at place + OVERLAP_HZ. Skip an exact fit there
+    # so even a 400 kHz slice advances when the channel fills it completely.
+    first = (place + OVERLAP_HZ - DME_MARGIN_HZ) // MHZ + 1
+    if first in DME_MHZ and low <= first * MHZ < high:
+        centre = min(centre, first * MHZ + room)
+    return centre
+
+
+def _packed_centres(gaps: Mapping[int, int], usable: int) -> list[int]:
+    """One tuning per maximal group of channels that fit together, lowest first."""
+    # Each channel permits an interval of tunings. Once the next interval
+    # misses their intersection, no single recording can include it as well.
+    groups: list[tuple[int, int]] = []
+    for hz, margin in sorted(gaps.items()):
+        room = usable // 2 - margin
+        if groups and hz - room <= groups[-1][1]:
+            left, right = groups[-1]
+            groups[-1] = max(left, hz - room), min(right, hz + room)
+        else:
+            groups.append((hz - room, hz + room))
+    return [(left + right) // 2 for left, right in groups]
+
+
+def _requested_dme(ranges: Sequence[tuple[int, int]], low: int, high: int) -> set[int]:
+    return {
+        mhz
+        for mhz in DME_MHZ
+        if low <= mhz * MHZ < high and any(a <= mhz * MHZ < b for a, b in ranges)
+    }
+
+
 def slices(
     plan: PassPlan,
     radios: Sequence[tuple[Radio, RadioInfo]],
@@ -87,29 +128,41 @@ def slices(
             turn += 1
             rate = planned_rate(radio, info)
             usable = round(rate * info.usable)
+            bottom, limit = reach(radio, info)
             if usable <= 2 * OVERLAP_HZ:  # the next slice would not start above this one
+                missed = len(_requested_dme(ranges, bottom, limit))
+                noun = "channel" if missed == 1 else "channels"
+                detail = f". It misses {missed} DME {noun}" if missed else ""
                 raise ConfigError(
-                    f"{radio.label}: rate_hz {rate} is too low; a slice would be {usable / 1e3:.0f} kHz wide and must be over {2 * OVERLAP_HZ / 1e3:.0f} kHz"
+                    f"{radio.label}: rate_hz {rate} is too low. A slice would be "
+                    f"{usable / 1e3:g} kHz wide and must be over {2 * OVERLAP_HZ / 1e3:g} kHz{detail}"
                 )
             # the last one sits in the middle of what is left, and none is tuned past the end of its radio
-            centre = min(place + usable // 2, (place + high) // 2, reach(radio, info)[1])
+            centre = min(place + usable // 2, (place + high) // 2, limit)
+            if plan.aviation:
+                centre = _shift_for_dme(
+                    centre, place, usable // 2, max(low, bottom), min(high, limit)
+                )
             gain = plan.gain if plan.gain != "" else radio.gain
             out.append(Slice(radio.label, centre, rate, usable, gain))
             top = centre + usable // 2
             if top >= high:
                 break
             place = top - OVERLAP_HZ
-    # Preserve the ordinary tiling and its round-robin order. A detector reading one
-    # recording cannot join the two halves of a transmission across a slice boundary.
+    if plan.aviation:
+        # Adjacent ranges can shift to the same tuning. It has only one resume key.
+        out = list(dict.fromkeys(out))
+    # A detector cannot join the halves of a channel recorded by different radios.
     for radio, info in radios:
         low, high = reach(radio, info)
-        requested = [(max(low, a), min(high, b)) for a, b in ranges]
         rate = planned_rate(radio, info)
         usable = round(rate * info.usable)
+        gain = plan.gain if plan.gain != "" else radio.gain
         mine = [s for s in out if s.radio == radio.label]
+        gaps: dict[int, int] = {}
         for channel in (UAT, MODE_S):
             hz = channel.hz
-            if not any(a <= hz < b for a, b in requested):
+            if not (low <= hz < high and any(a <= hz < b for a, b in ranges)):
                 continue
             if not channel.fits(hz, usable, rate):
                 if warn:
@@ -120,20 +173,32 @@ def slices(
                         f"warning: {plan.name}, {radio.label}: {channel.name} at {hz / 1e6:g} MHz {reason}"
                     )
             elif not any(channel.fits(s.centre_hz, usable, rate) for s in mine):
-                gain = plan.gain if plan.gain != "" else radio.gain
-                extra = Slice(radio.label, hz, rate, usable, gain)
-                mine.append(extra)
-                out.append(extra)
-        if warn:
-            missing = {
-                mhz for mhz in DME_MHZ if any(a <= mhz * 1_000_000 < b for a, b in requested)
-            }
+                if plan.aviation:
+                    gaps[hz] = channel.margin_hz
+                else:
+                    extra = Slice(radio.label, hz, rate, usable, gain)
+                    mine.append(extra)
+                    out.append(extra)
+        if plan.aviation or warn:
+            missing = _requested_dme(ranges, low, high)
             for item in mine:
                 missing.difference_update(dme_channels(item.centre_hz, usable))
-            if missing:
+            if plan.aviation and usable >= 2 * DME_MARGIN_HZ:
+                for mhz in missing:
+                    # UAT and Mode S need more room at the same centre.
+                    gaps.setdefault(mhz * MHZ, DME_MARGIN_HZ)
+                for centre in _packed_centres(gaps, usable):
+                    out.append(Slice(radio.label, centre, rate, usable, gain))
+            elif missing and warn:
+                noun = "channel" if len(missing) == 1 else "channels"
+                reason = (
+                    "The radio needs at least 400 kHz of usable width"
+                    if usable < 2 * DME_MARGIN_HZ
+                    else "Each needs 200 kHz on both sides in one slice"
+                )
                 warn(
-                    f"warning: {plan.name}, {radio.label}: {len(missing)} DME channel(s) lack "
-                    f"200 kHz on each side in one slice, including {min(missing)} MHz"
+                    f"warning: {plan.name}, {radio.label} misses {len(missing)} DME {noun}, "
+                    f"including {min(missing)} MHz. {reason}"
                 )
     return out
 

@@ -113,6 +113,7 @@ class PassPlan:
     seconds: float = 10.0
     visits: int = 1
     gain: str | float = ""
+    aviation: bool = False
 
 
 DEFAULT_PASSES = (PassPlan("quick", seconds=10.0), PassPlan("dwell", seconds=60.0))

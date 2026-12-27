@@ -102,7 +102,10 @@ class Recorder:
     def _pass(self, plan: PassPlan, on_recorded: Callable[[int, int], None] | None) -> None:
         # Under "run" the supervisor already printed the coverage warnings.
         everything = slices(plan, self.everyone, warn=None if shared() else self.say)
-        settings = json.dumps({"pass": asdict(plan), "slices": len(everything)}, sort_keys=True)
+        options = asdict(plan)
+        if not plan.aviation:
+            del options["aviation"]  # Match unfinished passes from before this option existed.
+        settings = json.dumps({"pass": options, "slices": len(everything)}, sort_keys=True)
         pass_id = self.catalogue.open_pass(plan.name, settings)
         mine = [item for item in everything if item.radio == self.radio.label]
         lengths = parts(plan.seconds)
