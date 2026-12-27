@@ -230,12 +230,27 @@ function toggle() {
   if (!current) return;
   if (wanted) hold();
   else if (ended) open(queue[0]);
-  else if (loaded) {
+  else if (loaded) resume();
+  else open(current, { from: place });
+}
+
+/** Go on with the sound that is here. Since then the call can have gone or turned out to be encrypted. */
+async function resume() {
+  const { signal } = run;
+  try {
+    const why = await learn(current, true);
+    if (signal.aborted || wanted) return;
+    if (why) {
+      skip(why);
+      return;
+    }
     wanted = true;
     message = "";
     sound();
     changed();
-  } else open(current, { from: place });
+  } catch (error) {
+    if (!signal.aborted) hold(problemWords(error));
+  }
 }
 
 function skip(why) {
@@ -702,9 +717,8 @@ export default {
     audio.addEventListener("pause", () => loaded && wanted && audio.paused && !audio.ended && !audio.error && hold());
     audio.addEventListener("play", () => { // a key of the keyboard can start it without this page
       if (!loaded || wanted || audio.paused) return;
-      wanted = true;
-      other?.pause();
-      changed();
+      audio.pause();
+      toggle();
     });
     document.addEventListener("viewer:play", (event) => {
       event.preventDefault();

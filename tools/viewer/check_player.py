@@ -472,6 +472,21 @@ def never_encrypted(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     says(page, "The end of the queue. 1 call could not be played.")
     assert not asked
     viewer.pg.execute("UPDATE event SET encrypted=false WHERE event_key=%s", (key["one"],))
+    # And when it was only paused, so that its sound is still in the page.
+    for by in ("the button", "a key of the keyboard for sound"):
+        play(page, where(viewer, key["one"]))
+        reaches(page, 0.1)
+        press(page, "Pause")
+        at = place(page)
+        viewer.pg.execute("UPDATE event SET encrypted=true WHERE event_key=%s", (key["one"],))
+        if by == "the button":
+            press(page, "Resume")
+        else:
+            page.evaluate(f"{AUDIO}.play().catch(() => {{}})")
+        says(page, "The end of the queue. 1 call could not be played.")
+        assert not page.evaluate(f"{AUDIO}.hasAttribute('src')"), by
+        assert at < 1, by
+        viewer.pg.execute("UPDATE event SET encrypted=false WHERE event_key=%s", (key["one"],))
 
 
 def a_file_that_went(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
