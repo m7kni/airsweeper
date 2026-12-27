@@ -28,6 +28,7 @@ from airsweeper.harvest import leases, replica
 from airsweeper.viewer import ids, migrate, paging, refresh
 from airsweeper.viewer.api import summary
 from airsweeper.viewer.db import Database
+from airsweeper.viewer.query import parse, search
 from airsweeper.viewer.refresh import search_items
 from tests.viewer.data import servers
 
@@ -137,38 +138,29 @@ async def _activity(conn: AsyncConnection) -> None:
     ).fetchall()
 
 
-def _by_words(target_ms: int, where: str, **params: Any) -> Query:
-    """The newest page, chosen in the search rows and only then read from the items."""
+def _search(typed: str, *, place: str = "", target_ms: int = 1000) -> Query:
+    """One page of the search service: its first, or the one after a place found before."""
 
     async def run(conn: AsyncConnection) -> None:
-        rows = await conn.execute(
-            f"""SELECT e.event_key,r.uid,e.t FROM (SELECT recording,uid FROM viewer_derived.search_item s
-                WHERE s.event<=(SELECT max(id) FROM event) AND {where}
-                ORDER BY s.t DESC,s.uid DESC,s.recording DESC LIMIT 101) s
-            JOIN recording r ON r.uid=s.recording
-            JOIN event e ON e.recording_id=r.id AND e.uid=s.uid
-            ORDER BY e.t DESC,e.uid DESC,r.uid DESC""".encode(),
-            params,
-        )
-        assert await rows.fetchall()
+        after = _places[f"{place} of {typed}"] if place else None
+        found = await search.page(conn, parse(typed)[0], after)
+        assert found["items"] or found["complete"] or found["searched_back_to"]
 
     return Query(target_ms, run)
 
 
-async def _by_party(conn: AsyncConnection) -> None:
-    """The newest page of a quiet identity, from the loader's own index by identity and time."""
-    rows = await conn.execute(
-        """SELECT e.event_key,r.uid,e.t FROM (SELECT event_id FROM event_party
-            WHERE party_id=(SELECT id FROM party WHERE scheme='example-radio' AND value='EX-101')
-            ORDER BY t DESC FETCH FIRST 101 ROWS WITH TIES) x
-        JOIN event e ON e.id=x.event_id JOIN recording r ON r.id=e.recording_id
-        ORDER BY e.t DESC,e.uid DESC,r.uid DESC LIMIT 101"""
-    )
-    assert await rows.fetchall()
+def _count(typed: str, *, routine: bool = False) -> Query:
+    async def run(conn: AsyncConnection) -> None:
+        await search.count(conn, parse(typed)[0], routine=routine)
+
+    return Query(1000, run)
+
+
+async def _uses(conn: AsyncConnection) -> None:
+    assert (await search.identities(conn, parse("id:EX-TG1")[0]))["identities"]
 
 
 DAY = datetime(2025, 1, 20, tzinfo=UTC), datetime(2025, 1, 21, tzinfo=UTC)
-_WHO = "s.who @> ARRAY[(SELECT id FROM viewer_derived.identity WHERE scheme=%(scheme)s AND value=%(value)s)]"
 
 
 def _summary(target_ms: int, work: Callable[..., Awaitable[Any]], *values: Any) -> Query:
@@ -213,14 +205,41 @@ QUERIES: dict[str, Query] = {
     "identities, one day": _summary(300, summary.identities, DAY),
     "channels": _summary(300, summary.channels),
     "age of a summary": _summary(300, refresh.status, "parties"),
-    "words, by search rows": _by_words(200, "s.text &&& %(words)s", words="kettle"),
-    "identity, calls only, by search rows": _by_words(
-        500, f"{_WHO} AND s.kind='call'", scheme="example-group", value="EX-TG150"
+    # The search service, which gives up looking after 0.8 s and says how far it got.
+    "search: everything": _search(""),
+    "search: everything, page 2": _search("", place="page 2"),
+    "search: everything, page 200": _search("", place="page 200"),
+    "search: with routine frames": _search("routine:yes"),
+    "search: words": _search("kettle"),
+    "search: words, page 2": _search("kettle", place="page 2"),
+    "search: words, page 200": _search("kettle", place="page 200"),
+    "search: a phrase in one type": _search('"blue kettle" type:example-3'),
+    "search: a call sign": _search("EX-TG1"),
+    "search: busy identity": _search("id:EX-TG1"),
+    "search: busy identity with frames": _search("id:EX-TG1 routine:yes"),
+    "search: busy identity with frames, page 200": _search(
+        "id:EX-TG1 routine:yes", place="page 200"
     ),
-    "busy identity, calls only, by search rows": _by_words(
-        500, f"{_WHO} AND s.kind='call'", scheme="example-group", value="EX-TG1"
-    ),
-    "quiet identity, by its own index": Query(100, _by_party),
+    "search: identity, calls only": _search("id:EX-TG150 kind:call"),
+    "search: quiet identity": _search("id:EX-101 routine:yes"),
+    "search: one frequency": _search(f"freq:{400_000_000 + 12_500 * 500}"),
+    "search: a band": _search("freq:402..403"),
+    "search: one type": _search("type:example-3"),
+    "search: failed messages": _search("kind:message check:failed"),
+    "search: encrypted": _search("encrypted:yes"),
+    "search: strength 30 dB or more": _search("snr>=30 routine:yes"),
+    "search: decoder field": _search("opcode:4321 routine:yes"),
+    "search: nothing fits": _search("width>1MHz"),
+    "search: nothing fits, frames too": _search("width>1MHz routine:yes"),
+    "search: many tagged items": _search("tag:many"),
+    "count: everything": _count(""),
+    "count: routine frames left out": _count("", routine=True),
+    "count: words": _count("kettle"),
+    "count: busy identity": _count("id:EX-TG1"),
+    "count: its routine frames": _count("id:EX-TG1", routine=True),
+    "count: a band": _count("freq:402..403 routine:yes"),
+    "count: nothing fits, frames too": _count("width>1MHz routine:yes"),
+    "identity by role and kind": Query(1000, _uses),
 }
 
 
@@ -297,6 +316,17 @@ def build(dsn: str, rows: int, workers: int) -> None:
             (SELECT 100.0*count(*) FILTER (WHERE kind='frame')/count(*) FROM event)""").fetchone()
         assert size
         note(f"ready: {size[1]:,} rows, {size[2]:.1f}% control frames, {size[0]}")
+
+
+EDITED = """
+INSERT INTO viewer.tag(name) VALUES('many');
+INSERT INTO viewer.item(key,recording,kind,protocol,freq_hz,t,sample,event,alone)
+  SELECT e.event_key,r.uid,e.kind::text,'example',e.freq_hz,e.t,e.sample_start,e.id,true
+  FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
+  WHERE e.kind='call' ORDER BY e.t DESC LIMIT 20000;
+INSERT INTO viewer.edit(item,kind,subject,source,value)
+  SELECT i.id,'tag',t.id::text,'hand','true' FROM viewer.item i,viewer.tag t;
+"""
 
 
 async def summarise(dsn: str) -> None:
@@ -409,6 +439,15 @@ async def _find_places(dsn: str) -> None:
                 page = await paging.page(conn, page.after)
             assert page.after, "too few rows for 200 pages"
             _places["page 200"] = page.after
+            for typed in ("", "kettle", "id:EX-TG1 routine:yes"):
+                after = None
+                for number in range(2, 201):
+                    found = await search.page(conn, parse(typed)[0], after, seconds=60)
+                    after = found["after"]
+                    if not after:
+                        break  # a small run has fewer pages, and times the last one
+                    for name in ("page 2", "page 200") if number == 2 else ("page 200",):
+                        _places[f"{name} of {typed}"] = after
     finally:
         await db.close()
 
@@ -422,7 +461,7 @@ async def measure(container: str, dsn: str, chosen: list[str], repeat: int) -> l
     """Print a line for each query. Returns the names that missed."""
     await _find_places(dsn)
     show = lambda ms: f"{'over ' + str(round(LIMIT_S)) + ' s' if ms is None else f'{ms:.1f}':>10}"
-    print(f"\n{'milliseconds':42}{'target':>8}{'cold':>10}{'warm':>10}{'warm 95%':>10}")
+    print(f"\n{'milliseconds':46}{'target':>8}{'cold':>10}{'warm':>10}{'warm 95%':>10}")
     missed = []
     for name in chosen:
         query = QUERIES[name]
@@ -445,7 +484,7 @@ async def measure(container: str, dsn: str, chosen: list[str], repeat: int) -> l
         mark = "  MISS" if miss else ""
         if len(warm) < repeat:
             mark += f"  (only {len(warm)} warm runs in {round(WARM_BUDGET_S)} s)"
-        print(f"{name:42}{query.target_ms:8}{show(cold)}{''.join(shown)}{mark}", flush=True)
+        print(f"{name:46}{query.target_ms:8}{show(cold)}{''.join(shown)}{mark}", flush=True)
         if miss:
             missed.append(name)
     return missed
@@ -479,6 +518,7 @@ def main() -> None:
         with servers.connect(dsn) as pg, pg.transaction():
             for group in migrate.SCHEMAS:
                 migrate.apply(pg, group)
+            pg.execute(EDITED, prepare=False)
         asyncio.run(summarise(dsn))
         missed = asyncio.run(
             measure(container, dsn, options.query or list(QUERIES), options.repeat)
