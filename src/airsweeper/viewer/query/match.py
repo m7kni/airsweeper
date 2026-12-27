@@ -71,6 +71,7 @@ class Term:
 
     asked: Word | Who
     people: list[Person]
+    called: set[str] = field(default_factory=set)  # identities whose name from the owner has it
     columns: dict[str, str] = field(default_factory=dict)  # SQL over s, by place
 
     @property
@@ -191,9 +192,13 @@ def _whole(text: str) -> str:
 def _columns(match: Match, word: Word, mode: str) -> dict[str, str]:
     """How each place of a search row is asked for this word."""
     places = [word.place] if word.place else list(COLUMNS)
-    text = match.value(word.text)
     letters = word.text.isalpha()
-    if mode == "fuzzy" and letters and len(word.text) >= 4:
+    fuzzy = mode == "fuzzy" and letters and len(word.text) >= 4
+    if not fuzzy:
+        # A name is looked up in the edits, which are never behind.
+        places = [place for place in places if place != "name"]
+    text = match.value(word.text)
+    if fuzzy:
         # A number or a call sign is never fuzzy: one digit more is another radio.
         distance = 2 if len(word.text) >= 8 else 1
         # Two letters that changed places count as one mistake.
@@ -212,46 +217,60 @@ def _columns(match: Match, word: Word, mode: str) -> dict[str, str]:
     return found
 
 
+async def names(conn: AsyncConnection) -> dict[str, str]:
+    """The owner's names by identity, from the edits themselves, so that none is an old one."""
+    rows = await conn.execute("SELECT identity,name FROM viewer.name ORDER BY at")
+    found = {}
+    async for text, name in rows:
+        try:
+            who = ids.Identity.parse(text)
+        except Problem:
+            continue  # what is stored there is not checked by the database
+        if not who.network:
+            found[str(who)] = name
+    return found
+
+
 async def _people(conn: AsyncConnection, terms: list[Term]) -> None:
     """Find every identity that a term means. Equal numbers on two systems are two identities."""
     values: set[str] = set()
-    names: dict[str, str] = {}  # the pattern of each word that can be in a name
+    named = await names(conn)
     for term in terms:
         match term.asked:
             case Who(id=full, value=value):
                 values.add((ids.Identity.parse(full).value if full else value).lower())
-            case Word(text=text, place=place) if place in ("", "name"):
-                names[text] = _whole(text)
+            case Word(text=text, place=place):
+                if place in ("", "name"):
+                    exact = re.compile(
+                        rf"(?<![^\W_]){r'\s+'.join(map(re.escape, text.split()))}(?![^\W_])",
+                        re.IGNORECASE,
+                    )
+                    term.called = {who for who, name in named.items() if exact.search(name)}
                 if not place:
                     values.add(text.lower())
-    if not values and not names:
+    called = [ids.Identity.parse(who) for term in terms for who in term.called]
+    if not values and not called:
         return
     rows = await conn.execute(
-        """SELECT p.id,i.id,p.scheme,p.value,i.name,ARRAY(SELECT word FROM
-            unnest(%(words)s::text[],%(patterns)s::text[]) w(word,pattern) WHERE i.name~*pattern)
-        FROM party p LEFT JOIN viewer_derived.identity i ON i.scheme=p.scheme AND i.value=p.value
-        WHERE lower(p.value)=ANY(%(values)s) OR i.name~*ANY(%(patterns)s::text[])
-        ORDER BY p.scheme,p.value""",
-        {"values": list(values), "words": list(names), "patterns": list(names.values())},
+        """SELECT p.id,i.id,p.scheme,p.value FROM party p
+        LEFT JOIN viewer_derived.identity i ON i.scheme=p.scheme AND i.value=p.value
+        WHERE lower(p.value)=ANY(%s) OR (p.scheme,p.value) IN
+            (SELECT * FROM unnest(%s::text[],%s::text[])) ORDER BY p.scheme,p.value""",
+        (list(values), [one.scheme for one in called], [one.value for one in called]),
     )
-    found: list[Person] = []
-    called: dict[str, set[int]] = {}  # who has this word in the name that the owner gave
-    for *person, words in await rows.fetchall():
-        found.append(Person(*person))
-        for word in words:
-            called.setdefault(word, set()).add(person[0])
+    found = [
+        Person(*row, named.get(str(ids.Identity(row[2], row[3])))) for row in await rows.fetchall()
+    ]
     for term in terms:
         match term.asked:
             case Who(id=full) if full:
                 term.people = [one for one in found if one.id == full]
             case Who(value=value):
                 term.people = [one for one in found if one.value.lower() == value.lower()]
-            case Word(text=text, place=place) if place in ("", "name"):
+            case Word(text=text, place=place):
+                same = "" if place else text.lower()
                 term.people = [
-                    one
-                    for one in found
-                    if (not place and one.value.lower() == text.lower())
-                    or one.party in called.get(text, ())
+                    one for one in found if one.value.lower() == same or one.id in term.called
                 ]
 
 
@@ -405,7 +424,11 @@ async def _terms(conn: AsyncConnection, match: Match) -> None:
             match.hints.append(in_row)
             continue
         term.columns = _columns(match, term.asked, given.mode)
-        if term.people:
+        if not term.columns:
+            match.nothing |= not term.people
+            match.add(_PARTY.format(named, ""))
+            match.hints.append(in_row)
+        elif term.people:
             match.add(f"({_PARTY.format(named, '')} OR {_ROW.format(term.words)})")
             match.hints.append(f"({term.words} OR {in_row})")
         else:

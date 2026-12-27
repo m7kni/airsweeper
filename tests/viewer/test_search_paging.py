@@ -132,6 +132,29 @@ def test_an_edit_is_found_at_once_and_after_an_undo(world: World, client: Any) -
     assert ask(client, q="fresh")["items"] == []
 
 
+def test_a_name_is_found_at_once_and_an_old_one_is_not(world: World, client: Any) -> None:
+    group = "dmr-group::EX-TG9"
+    calls = places(ask(client, q=f"id:{group}")["items"])
+    change(client, "name", "Harbour crew", subject=group)
+    try:
+        # Neither the search rows nor the worker's copy of the names know it yet.
+        for q in ("harbour name:crew", 'name:"harbour crew"', "Harbour crew kind:call"):
+            found = ask(client, q=q)["items"]
+            assert places(found) == calls, q
+            assert found[0]["matched"][0]["in"] == ["name"]
+            names = {one["id"]: one["name"] for one in found[0]["identities"]}
+            assert names[group] == "Harbour crew"
+        [shown] = ask(client, "/identities", q="harbour")["identities"]
+        assert shown["name"] == "Harbour crew"
+        follow_edits(world)
+        change(client, "name", "Mill crew", subject=group, was="Harbour crew")
+        assert ask(client, q="name:harbour")["items"] == []
+        assert places(ask(client, q="name:mill")["items"]) == calls
+    finally:
+        change(client, "name", None, subject=group, was="Mill crew")
+        follow_edits(world)
+
+
 def test_a_place_belongs_to_one_search(client: Any) -> None:
     after = ask(client, q="kettle", limit=2)["after"]
     ask(client, q="kettle", limit=5, after=after)

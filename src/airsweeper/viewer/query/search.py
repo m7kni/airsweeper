@@ -178,13 +178,13 @@ async def _items(conn: AsyncConnection, match: Match, events: list[int]) -> list
         f"""SELECT e.event_key AS key,r.uid AS recording,e.t,e.kind::text AS kind,
             coalesce(p.name,'') AS type,p.title,e.freq_hz,e.seconds,e.snr_db,e.checked::text AS checked,
             e.encrypted,e.frame_type,r.radio AS receiver,left(coalesce(s.text,s.transcript),{_SNIPPET}) AS text,
-            coalesce(s.tags,'{{}}') AS tags,
+            ARRAY(SELECT DISTINCT g.name FROM viewer.item_tag g
+                WHERE g.key=e.event_key AND g.recording=r.uid ORDER BY 1) AS tags,
             ARRAY[{",".join(marks) or "NULL"}]::text[] AS marks,
             ARRAY[{",".join(corrected) or "NULL"}]::boolean[] AS corrected,
             (SELECT jsonb_agg(jsonb_build_object('party',x.party_id,'role',x.role,'scheme',q.scheme,
-                'value',q.value,'name',i.name) ORDER BY x.role,q.scheme,q.value)
+                'value',q.value) ORDER BY x.role,q.scheme,q.value)
                 FROM event_party x JOIN party q ON q.id=x.party_id
-                LEFT JOIN viewer_derived.identity i ON i.scheme=q.scheme AND i.value=q.value
                 WHERE x.event_id=e.id) AS who
         FROM event e JOIN recording r ON r.id=e.recording_id LEFT JOIN protocol p ON p.id=e.protocol_id
         LEFT JOIN viewer_derived.search_item s ON s.recording=r.uid AND s.uid=e.uid
@@ -192,29 +192,30 @@ async def _items(conn: AsyncConnection, match: Match, events: list[int]) -> list
         WHERE e.id=ANY(%(_events)s) ORDER BY e.t DESC,e.uid DESC,r.uid DESC""",
         match.params | {"_events": events},
     )
-    return [_public(match, row) for row in rows]
+    named = await matching.names(conn)
+    return [_public(match, row, named) for row in rows]
 
 
-def _public(match: Match, row: dict[str, Any]) -> dict[str, Any]:
+def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[str, Any]:
     who, marks, corrected = row.pop("who") or [], iter(row.pop("marks")), row.pop("corrected")
     roles = match.filter.roles
     matched: list[dict[str, Any]] = []
     for term in match.terms:
         places = [place for place in [next(marks) for _ in term.columns] if place]
         parties = {one.party for one in term.people}
-        named = [
+        here = [
             one
             for one in who
             if one["party"] in parties
             and (isinstance(term.asked, Word) or not roles or one["role"] in roles)
         ]
         found: dict[str, Any] = {"asked": _asked(term), "in": places}
-        if named:
-            found["in"] = ["identity", *places]
-            found["identities"] = [
-                {"id": str(Identity(one["scheme"], one["value"])), "role": one["role"]}
-                for one in named
-            ]
+        if here:
+            shown = [(str(Identity(one["scheme"], one["value"])), one["role"]) for one in here]
+            by_name = any(one in term.called for one, _ in shown)
+            by_value = any(one not in term.called for one, _ in shown)
+            found["in"] = [*["identity"] * by_value, *["name"] * by_name, *places]
+            found["identities"] = [{"id": one, "role": role} for one, role in shown]
         matched.append(found)
     for part, changed in zip(match.filter.fields, corrected, strict=False):
         matched.append(
@@ -225,7 +226,7 @@ def _public(match: Match, row: dict[str, Any]) -> dict[str, Any]:
             "id": str(Identity(one["scheme"], one["value"])),
             "scheme": one["scheme"],
             "value": one["value"],
-            "name": one["name"],
+            "name": named.get(str(Identity(one["scheme"], one["value"]))),
             "role": one["role"],
         }
         for one in who
