@@ -1,1 +1,245 @@
-export default { title: "Calls and conversations" };
+// Calls: the shared result list with only calls in it, and the filters that calls have. A result opens
+// beside the list with its whole conversation, which panel/conversation.js draws and plays.
+import { change, link } from "../core/address.js";
+import { get } from "../core/api.js";
+import { h } from "../core/dom.js";
+import { redraw } from "../core/focus.js";
+import { conversations } from "../core/conversations.js";
+import { button, choice, field } from "../core/parts.js";
+import { firstPage, resultList } from "../core/results.js";
+import { ticks, times } from "./search.js";
+
+const CALLS = { kind: "call" };
+const STATUS = [["", "Any"], ["audio", "Decoded"], ["encrypted-skip", "Encrypted, not decoded"], ["failed", "Decoding failed"]];
+const COLOURS = Array.from({ length: 16 }, (_, code) => [String(code), String(code)]);
+
+const views = new WeakMap(); // the list of each view, for leave() and resume()
+let handed; // the first page that was asked for before the address changed: {href, reply}
+
+const one = (filters, name) => filters[name]?.[0] ?? "";
+
+/** A list to choose one value from. A value of the address that is not in it is shown too. */
+function pick(label, name, options, filters, open) {
+  const value = one(filters, name);
+  const every = options.some(([v]) => v === value) ? options : [...options, [value, value]];
+  return field(label, { name, id: `c-${name}`, value, options: every, on: { change: ({ target }) => open((now) => ({ ...now, [name]: target.value })) } });
+}
+
+function form(submit, ...parts) {
+  const problem = h("p", { class: "problem", role: "alert", hidden: true });
+  const say = (text) => {
+    problem.textContent = text;
+    problem.hidden = !text;
+  };
+  const send = (event) => {
+    event.preventDefault();
+    say("");
+    submit(new FormData(event.target), say);
+  };
+  return h("form", { on: { submit: send } }, parts, problem);
+}
+
+function lengths(filters, open) {
+  const [, low = "", high = ""] = /^([\d.]*)\.\.([\d.]*)$/.exec(one(filters, "length")) || [];
+  const edge = (name, label, value) =>
+    h("input", { name, id: `c-${name}`, inputmode: "decimal", placeholder: label, "aria-label": `Length ${label.toLowerCase()}, in seconds`, autocomplete: "off", value });
+  return form((data, say) => {
+    const [from, to] = ["shortest", "longest"].map((name) => data.get(name).trim().replace(",", "."));
+    if ([from, to].some((text) => text && !/^\d+(\.\d+)?$/.test(text))) return say("Write the length as a number of seconds.");
+    if (from && to && Number(from) >= Number(to)) return say("The first length must be the shorter one.");
+    return open((now) => ({ ...now, length: from || to ? `${from}..${to}` : "" }));
+  }, h("fieldset", {}, h("legend", {}, "Length (seconds)"),
+    h("div", { class: "pair" }, edge("shortest", "From", low), edge("longest", "Below", high), h("button", { class: "btn small", id: "c-length" }, "Set"))));
+}
+
+/** A talkgroup or a radio, by its number or its name. One number on two systems is two, so it asks. */
+function person(label, name, open, signal) {
+  const suggestions = h("datalist", { id: `c-${name}-list` });
+  const found = h("div", { class: "found" });
+  const system = (id) => decodeURIComponent(id.split(":")[0]);
+  const words = (who) => (who.name ? `${who.name} (${who.value})` : who.value);
+  const use = (who) => open((now) => ({ ...now, id: [...(now.id || []).filter((id) => system(id) !== who.scheme), who.id] }));
+  let asked; // {text, say} until its answer is here
+  let stop;
+  async function look() {
+    stop?.abort();
+    if (!asked) return;
+    stop = new AbortController();
+    const mine = AbortSignal.any([stop.signal, signal]);
+    const { text, say } = asked;
+    try {
+      const reply = await get("/calls/choices", { [name]: text }, mine);
+      if (mine.aborted) return;
+      asked = undefined;
+      const all = reply[`${name}s`];
+      if (all.length === 1) use(all[0]);
+      else if (all.length) found.replaceChildren(...all.map((who) => button(`${words(who)} on ${who.scheme}`, () => use(who), { cls: "link" })));
+      else say(`No call has a ${name} called ${text}.${reply.loading ? " Some recordings are still being read." : ""}`);
+    } catch (error) {
+      if (mine.aborted) return;
+      asked = undefined;
+      say(error.retry === undefined ? "This did not work. Try again." : error.message);
+    }
+  }
+  const node = form((data, say) => {
+    const text = data.get(name).trim();
+    found.replaceChildren();
+    asked = text ? { text, say } : undefined;
+    look();
+  }, h("fieldset", {}, h("legend", {}, label),
+    h("div", { class: "pair" },
+      h("input", { name, id: `c-${name}`, list: suggestions.id, "aria-label": `${label}, number or name`, autocomplete: "off" }),
+      h("button", { class: "btn small", id: `c-${name}-set`, "aria-label": `Set the ${name}` }, "Set")), suggestions, found));
+  const suggest = (list) => suggestions.replaceChildren(...list.map((who) => h("option", { value: who.value }, words(who))));
+  return { node, suggest, leave: () => stop?.abort(), resume: look };
+}
+
+function render(view, ctx) {
+  const { filters } = ctx.address;
+  const typed = (filters.q || []).join(" ").trim();
+  const each = ctx.address.tab === "calls"; // one row for each call. Without it, one card for each conversation
+  const of = each ? undefined : conversations(Object.keys(filters).some((name) => name !== "mode"));
+  let next = filters; // what is asked for now, so that a second quick change adds to it
+  let nextTab = ctx.address.tab;
+  let asking; // stops the request for a page that was not opened yet
+  let state = "here"; // "asking" for a page that was not opened yet; "gone" when it was opened
+
+  const problem = h("p", { class: "problem", id: "q-problem", role: "alert", hidden: true });
+  const box = h("input", { id: "q", name: "q", type: "search", value: typed, autocomplete: "off", spellcheck: "false", "aria-describedby": "q-problem", placeholder: "Words that were said, names, IDs" });
+  const wrong = (error) => {
+    problem.textContent = error.message;
+    problem.hidden = false;
+    box.setAttribute("aria-invalid", "true");
+  };
+
+  /** Ask first and change the address then, so that a mistake keeps the results that are here. */
+  function open(update, tab = nextTab) {
+    const wanted = update(next);
+    const q = String(wanted.q ?? "") === String(next.q ?? "") ? box.value.trim() : String(wanted.q ?? "");
+    next = { ...wanted, q: q ? [q] : [] };
+    nextTab = tab || undefined;
+    ask();
+  }
+
+  /** Ask for the first page of "next". */
+  async function ask() {
+    asking?.abort();
+    asking = new AbortController();
+    const signal = AbortSignal.any([asking.signal, ctx.signal]);
+    state = "asking";
+    const q = one(next, "q");
+    const to = (given, tab) => link("calls", { ...change(ctx.address, { item: undefined }), filters: given, tab });
+    const href = to(next, nextTab);
+    problem.hidden = true;
+    box.removeAttribute("aria-invalid");
+    const reply = (async () => firstPage({ ...next, ...CALLS }, signal, nextTab === "calls" ? undefined : conversations()))();
+    try {
+      await reply;
+    } catch (error) {
+      if (signal.aborted) return;
+      // Only the text is wrong, so all else is as it was.
+      if (error.status === 400 && !error.suggest && to({ ...next, q: "" }, nextTab) === to({ ...filters, q: "" }, ctx.address.tab)) {
+        next = filters;
+        state = "here";
+        wrong(error);
+        return;
+      }
+    }
+    if (signal.aborted) return;
+    handed = { href, reply };
+    state = "gone";
+    ctx.go(href, { replace: q === typed && nextTab === ctx.address.tab && href !== location.hash });
+  }
+
+  const mine = handed?.href === location.hash ? handed.reply : undefined;
+  handed = undefined;
+  mine?.catch(() => {}); // the list tells about it
+  let choices; // the types, talkgroups and radios that there are, once they are here
+  let done; // the reply that they came after. What was stopped or failed is asked for again
+  let types;
+  let people = [];
+  const drawTypes = (list) => redraw(() => types.replaceChildren(ticks("Type", "type", list.map(({ type, title }) => [type, title]), filters, open)));
+  function offer() {
+    if (choices) drawTypes(choices.types);
+    else if (filters.type) drawTypes([]); // what is chosen shows before the choices are here
+    people[0].suggest(choices?.talkgroups || []);
+    people[1].suggest(choices?.radios || []);
+  }
+  async function choose(reply, signal) {
+    if (done === reply) return;
+    try {
+      choices = await get("/calls/choices", {}, signal);
+      done = reply;
+      offer();
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error.retry === undefined) console.error(error);
+      redraw(() => types.replaceChildren(h("p", { class: "quiet small" }, "The types did not load. "), button("Load the types", () => choose(reply, signal), { cls: "link" })));
+    }
+  }
+  const list = resultList(ctx, {
+    fixed: CALLS, first: mine, open, refused: wrong, of,
+    answered: choose, // the choices come after the rows
+  });
+  const submit = (event) => {
+    event.preventDefault();
+    open((now) => now);
+  };
+  const secret = { true: "yes", false: "no" }[one(filters, "encrypted")];
+  const side = h("div", { class: "filters", role: "group", "aria-label": "Filters" });
+  function controls() {
+    types = h("div");
+    people = [person("Talkgroup", "talkgroup", open, ctx.signal), person("Radio", "radio", open, ctx.signal)];
+    side.replaceChildren(
+      times(filters, open),
+      ...people.map((one_) => one_.node),
+      pick("Status", "field.status", STATUS, filters, open),
+      pick("Encrypted", "encrypted", [["", "Any"], ["yes", "Only encrypted"], ["no", "Not encrypted"]], secret ? { encrypted: [secret] } : filters, open),
+      ticks("Sound", "has", [["audio", "Has sound"]], filters, open),
+      lengths(filters, open),
+      pick("Slot", "field.slot", [["", "Any"], ["1", "1"], ["2", "2"]], filters, open),
+      pick("Colour code", "field.colour", [["", "Any"], ...COLOURS], filters, open),
+      types);
+    offer();
+  }
+  controls();
+  view.append(...ctx.head("Calls close together on one channel are one conversation. Open a call to see all of it."),
+    h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search the calls"), box, h("button", { class: "btn main" }, "Search")),
+    problem,
+    h("div", { class: "sbar" },
+      choice("What to list", [["", "Conversations"], ["calls", "Calls"]], each ? "calls" : "", (tab) => open((now) => now, tab)),
+      h("span", { class: "quiet small" }, each ? "Every call on its own." : "One card for each conversation with a call that fits.")),
+    h("div", { class: "split" },
+      side,
+      h("section", { "aria-label": "Results" }, list.node)));
+
+  views.set(view, {
+    leave() {
+      asking?.abort();
+      for (const one_ of people) one_.leave();
+      list.pause();
+    },
+    /** Everything goes on where it was, so the page is the same as for someone who never left. */
+    resume() {
+      if (state === "gone") {
+        // Another page was opened from here. This is the one before it, in its boxes too.
+        state = "here";
+        next = filters;
+        nextTab = ctx.address.tab;
+        box.value = typed;
+        redraw(controls);
+      }
+      for (const one_ of people) one_.resume();
+      list.resume();
+      if (state === "asking") ask();
+    },
+  });
+}
+
+export default {
+  title: "Calls and conversations",
+  styles: true,
+  render,
+  leave: (view) => views.get(view)?.leave(),
+  resume: (view) => views.get(view)?.resume(),
+};

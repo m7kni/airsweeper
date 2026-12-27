@@ -1,1 +1,70 @@
-export default null;
+// Tag the selected rows, or every match of the list as it was shown.
+import { edit } from "../core/dialog.js";
+import { h } from "../core/dom.js";
+import { apply, publicItem, put } from "../core/editing.js";
+import { count } from "../core/format.js";
+import { field } from "../core/parts.js";
+import { describe, question } from "../core/results.js";
+import { address } from "../core/router.js";
+import { command } from "../core/shortcuts.js";
+import { toast } from "../core/toast.js";
+
+const words = (n) => `${count(n)} ${n === 1 ? "item" : "items"}`;
+let freezing = false;
+
+function filtersInUse(filters) {
+  const list = Object.entries(filters).flatMap(([name, values]) => [values].flat().map((value) =>
+    h("li", {}, name === "q" ? `Search: ${value}` : describe(name, value))));
+  return [h("p", {}, "Filters in use"), list.length ? h("ul", {}, list) : h("p", { class: "quiet" }, "No filters set.")];
+}
+
+async function run({ items, address, marker, freeze }) {
+  if (freezing) return;
+  const many = !items || items.length > 1;
+  let target = { items: items?.map(publicItem) };
+  let n = items?.length;
+  if (many) {
+    const start = location.hash;
+    freezing = true;
+    try {
+      const { selection, items: frozen } = await (items
+        ? put("/edits/selection", target)
+        : put(freeze || "/search/freeze", { ...question(address.filters), marker }));
+      if (start !== location.hash) return;
+      if (!frozen) { toast("No matching items are left to tag."); return; }
+      target = { selection };
+      n = frozen;
+    } catch (error) {
+      toast(error.message);
+      return;
+    } finally {
+      freezing = false;
+    }
+  }
+  const progress = h("div", { role: "status", class: "quiet" });
+  edit({
+    title: many ? `Tag ${words(n)}` : "Add a tag",
+    body: [
+      many && [h("p", {}, `Only these ${words(n)} will change.`), filtersInUse(address.filters)],
+      field("Tag", { name: "tag", required: true, maxlength: 40 }),
+      progress,
+    ],
+    save: "Add tag",
+    onSave: ({ tag }) => {
+      if (many) progress.textContent = `0 of ${count(n)} checked`;
+      return apply({ kind: "tag", tag, value: true, ...target }, progress);
+    },
+  });
+}
+
+command("tag", () => {
+  const at = address();
+  if (at.item) run({ items: [at.item], address: at });
+});
+
+export default {
+  icon: "tag",
+  applies: ({ items, marker }) => Boolean(items?.length || marker),
+  label: ({ count }) => count === 1 ? "Tag" : count === null ? "Tag all matches" : `Tag ${words(count)}`,
+  run,
+};

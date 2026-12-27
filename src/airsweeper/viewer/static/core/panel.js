@@ -60,8 +60,8 @@ function draw(item) {
     return replies.get(key);
   };
   const close = button("", closePanel, { cls: "icon", icon: "x", aria: "Close details" });
-  const top = h("div", { class: "p-top" }, h("span", { class: "p-type" }, "Details"), close);
-  const heading = h("h2", { tabindex: "-1" }, "Item");
+  const top = h("div", { class: "p-top" }, h("span", { class: "p-type" }), close);
+  const heading = h("h2", { tabindex: "-1" }, "Details");
   const head = ({ icon: picture, dashed, type, title, buttons = [] }) => {
     const mine = h("span", { class: dashed ? "fi dashed" : "fi" }, icon(picture));
     top.replaceChildren(mine, h("span", { class: "p-type" }, type), ...buttons, close);
@@ -77,7 +77,8 @@ function draw(item) {
 export function showPanel({ item }, { opened, again } = {}) {
   const box = $("#panel");
   const rows = $$("#view [data-key]");
-  for (const el of rows) el.classList.toggle("open", el.dataset.key === item?.key);
+  const holds = (el, one) => (el.dataset.keys?.split(" ") || [el.dataset.key]).includes(one?.key);
+  for (const el of rows) el.classList.toggle("open", holds(el, item));
   const before = shown;
   const same = item?.key === before?.key && item?.rec === before?.rec;
   if (same && !again) return;
@@ -94,7 +95,7 @@ export function showPanel({ item }, { opened, again } = {}) {
   }
   box.replaceChildren();
   if (!opened) return;
-  const opener = rows.map((el) => el.dataset.key === before.key && $("[data-open]", el)).find(Boolean);
+  const opener = rows.map((el) => holds(el, before) && $("[data-open]", el)).find(Boolean);
   if (opener) opener.focus({ preventScroll: true });
   else restore(from);
 }

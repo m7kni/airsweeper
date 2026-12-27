@@ -32,6 +32,7 @@ from starlette.routing import Route
 
 from airsweeper.viewer import content, ids, refresh
 from airsweeper.viewer.api.changes import tables
+from airsweeper.viewer.api.pictures import availability as picture_state
 from airsweeper.viewer.api.signal import _signals
 from airsweeper.viewer.api.summary import _name, _public
 from airsweeper.viewer.edits.store import copy_there
@@ -75,8 +76,6 @@ _GROUP = {name: group for group, names in _CHECKS.items() for name in names.spli
 # A decoder names an identity in these too. The identity itself is listed with its role.
 _WHO = """address destination destination_id group id receiver sender source source_id talkgroup
     target"""
-_STORED_PLACES = ("file", "recording")  # names of files, and only the server needs them
-_FILE = "It names a stored file."
 
 _ENCRYPTED = "This {} is encrypted, so its content was not kept and there is nothing to play."
 _STATES = {
@@ -213,12 +212,7 @@ class _Item:
             ((), {k: v for k, v in fields.items() if k not in inner}),
             *((() if name == "decoded" else (name,), level) for name, level in inner.items()),
         ]
-        # The whole place, and the name of the file if it looks like one.
-        told = [level.get(name) for _, level in self.levels for name in _STORED_PLACES]
-        told = [row["path"], row["mp3"], *told]
-        places = [place for place in told if place and isinstance(place, str)]
-        names = [name for place in places if "." in (name := place.rsplit("/", 1)[-1])]
-        self.places = [place for place in places if "/" in place] + names
+        self.places = content.stored_places(row["path"], row["mp3"], fields)
 
     def claim(self, names: str, value: Any) -> None:
         """Note that this value is shown, under any of these names that a decoder may use."""
@@ -253,11 +247,11 @@ class _Item:
         """
         names = [name.lower() for name in path]
         if isinstance(value, str) and (
-            self._names_file(value) or any(name in _STORED_PLACES for name in names)
+            self._names_file(value) or any(name in content.STORED_FIELDS for name in names)
         ):
-            return _FILE
+            return content.STORED
         if any(self._names_file(name) for name in path):
-            return _FILE
+            return content.STORED
         if allowed is None or not self.row["encrypted"] or content.shows(path, value, allowed):
             return None
         if any(name == "raw" or name.endswith(("_hex", "_raw")) for name in names):
@@ -345,7 +339,11 @@ class _Item:
         seen: list[tuple[str, str]] = []
         for path, level in self.levels:
             for name, value in level.items():
-                if name in _STORED_PLACES or name.startswith("_") or self._covered(name, value):
+                if (
+                    name.lower() in content.STORED_FIELDS
+                    or name.startswith("_")
+                    or self._covered(name, value)
+                ):
                     continue
                 twin = (name, json.dumps(value, sort_keys=True))
                 if twin in seen:
@@ -356,21 +354,39 @@ class _Item:
         return rest, checks
 
 
+def known_length(
+    kind: str,
+    seconds: float | None,
+    encrypted: bool,
+    timing: Any,
+    basis: Any,
+    metadata_only: Any,
+    window: Any,
+) -> float | None:
+    """Distinguish an item's measured length from the window in which it was found."""
+    if kind == "call":
+        return None if encrypted and basis in ("range", "elapsed") else seconds
+    if timing not in _MEASURED or metadata_only or (basis and _same(seconds, window)):
+        return None
+    return seconds
+
+
 def _length(item: _Item) -> list[Part]:
     """The length, or that it is not known. A searched window is never given as a length."""
     row = item.row
     seconds = row["seconds"]
-    timing, basis = item.value("timing"), item.value("time_basis")
-    if item.kind == "call":
-        known = not (row["encrypted"] and basis in ("range", "elapsed"))
-    else:
-        known = timing in _MEASURED and not item.value("metadata_only")
-        known = known and not (basis and _same(seconds, item.value("time_window_s")))
+    measured = known_length(
+        item.kind,
+        seconds,
+        row["encrypted"],
+        item.value("timing"),
+        item.value("time_basis"),
+        item.value("metadata_only"),
+        item.value("time_window_s"),
+    )
     item.claim("seconds duration_s time_window_s", seconds)
-    found: list[Part] = [
-        {"name": "seconds", "label": "Length", "value": seconds if known else None, "as": "length"}
-    ]
-    if not known:
+    found: list[Part] = [{"name": "seconds", "label": "Length", "value": measured, "as": "length"}]
+    if measured is None:
         found += _part("window", "Searched window", seconds, **{"as": "seconds"})
     if not _same(seconds, row["audio_seconds"]):
         found += _part(
@@ -710,10 +726,10 @@ def _transcripts(item: _Item) -> list[dict[str, Any]]:
     found = item.more["transcripts"] or joined
     for one in found:
         if one["text"] and item.hidden((), one["text"]):
-            one["text"] = _FILE
+            one["text"] = content.STORED
         # The program that failed may name any file, and not only the stored one.
         if one.get("failure") and _placeless(one["failure"]) is None:
-            one["failure"] = _FILE
+            one["failure"] = content.STORED
     return found
 
 
@@ -891,7 +907,7 @@ async def media(request: Request) -> JSONResponse:
             "bytes": _bytes(row),
             "samples": samples,
             "spectrum": spectrum,
-            "pictures": {"state": "never", "message": "No picture belongs to this item."},
+            "pictures": await picture_state(request, recording, key),
         }
     )
 

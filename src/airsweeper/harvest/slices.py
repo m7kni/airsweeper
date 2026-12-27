@@ -272,6 +272,8 @@ def recut(path: Path, packed: dict, replay: ReplayReads | None = None) -> Channe
         raise ValueError("incomplete recording range")
     times = (Span(packed["start"], packed["stop"]),)
     candidate = replace(ch.candidate, spans=times, peak_db=packed["peak"], snr_db=packed["mean"])
-    result = Channel(candidate, ch.rate_hz, iq, times, packed["noise"])
+    result = Channel(
+        candidate, ch.rate_hz, iq, times, packed["noise"], noise_density=packed.get("noise_density")
+    )
     quantise(result)
     return result

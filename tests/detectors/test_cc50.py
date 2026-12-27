@@ -53,6 +53,16 @@ def test_controls(rate: int) -> None:
     assert not count((x * np.exp(0.75j * np.pi * np.arange(len(x)))).astype("c8"), rate)
 
 
+@pytest.mark.parametrize("offset_hz", [-12000, 12000])
+def test_offset_centre(offset_hz: int) -> None:
+    rate = 400000
+    rotation = np.exp(2j * np.pi * offset_hz * np.arange(rate) / rate)
+    bad = make(np.random.default_rng(182), 1, bad=True)
+    assert count((bad * rotation).astype("c8"), rate) == 0
+    good = make(np.random.default_rng(182), 1)
+    assert count((good * rotation).astype("c8"), rate) == 5
+
+
 def test_adjacent_frame_count() -> None:
     frame = np.trim_zeros(make(np.random.default_rng(7), 0.1))
     x = np.pad(np.tile(frame, 2), 12000)

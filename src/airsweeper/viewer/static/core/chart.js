@@ -81,8 +81,8 @@ export function heat({ label, columns: names, rows, unit = "items", x = "When" }
 }
 
 /**
- * Readings over time. points: [{x, y, href}] in order of x. gap: a longer step than this breaks the
- * line. dots: show the points alone, for a few readings that do not make a line. showX and showY turn
+ * Readings over time. points: [{x, y, href, breakBefore}] in order of x. breakBefore or a step
+ * longer than gap breaks the line. dots: show points alone. showX and showY turn
  * a number into words. small: no scale, for a card.
  */
 export function line({ label, points, gap = Infinity, dots, small, showX = String, showY = (y) => y.toFixed(1), x = "Time", y = "Value" }) {
@@ -102,8 +102,9 @@ export function line({ label, points, gap = Infinity, dots, small, showX = Strin
   const at = (p, i, start) => `${start ? "M" : "L"}${left(p).toFixed(1)} ${down(p).toFixed(1)}`;
   // A point with a gap on both sides is a path of no length. The round line end draws it as a dot.
   const path = points.map((p, i) => {
-    const start = dots || i === 0 || p.x - points[i - 1].x > gap;
-    const alone = start && (dots || i + 1 === points.length || points[i + 1].x - p.x > gap);
+    const start = dots || i === 0 || p.breakBefore || p.x - points[i - 1].x > gap;
+    const next = points[i + 1];
+    const alone = start && (dots || !next || next.breakBefore || next.x - p.x > gap);
     return at(p, i, start) + (alone ? "h0" : "");
   }).join("");
 
@@ -134,7 +135,8 @@ export function line({ label, points, gap = Infinity, dots, small, showX = Strin
     return points.reduce((best, p, i) => (Math.abs(left(p) - want) < Math.abs(left(points[best]) - want) ? i : best), 0);
   };
   const press = () => {
-    if (points[now]?.href) location.hash = points[now].href;
+    const point = points[Math.max(now, 0)];
+    if (point.href) location.hash = point.href;
   };
   const keys = (event) => {
     const by = { ArrowLeft: -1, ArrowRight: 1 }[event.key];

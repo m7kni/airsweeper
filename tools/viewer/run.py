@@ -16,9 +16,12 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import os
+import subprocess
 import sys
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -29,6 +32,7 @@ import psycopg
 from playwright.sync_api import (
     Browser,
     BrowserContext,
+    BrowserType,
     Locator,
     Page,
     Request,
@@ -42,8 +46,6 @@ from tests.viewer.data import servers
 WIDTH, HEIGHT = 1440, 900
 THEMES: tuple[Literal["light", "dark"], ...] = ("light", "dark")
 PATHS = ("check", "keyboard")
-CHANGED = "ERR_NETWORK_CHANGED"
-TRIES = 5  # for a run that was cut off by CHANGED, and for no other failure
 # Playwright's own click and hover send trusted pointer events. Enter on a button does not.
 # The note is kept here and not in the page, because a navigation throws the page's state away.
 NOTE_POINTER = """for (const type of ['pointerdown', 'pointermove', 'wheel'])
@@ -56,6 +58,7 @@ class Viewer:
     theme: Literal["light", "dark"]
     pg: psycopg.Connection  # this run's own database, to compare with what the page shows
     expected: set[str] = field(default_factory=set)  # errors a check asks for: "504 for /api/v1/x"
+    audio: Path | None = None  # the folder of stored sound, for a check that sets SOUND = True
 
     def tab_to(self, page: Page, target: Locator, most: int = 100) -> None:
         """Press Tab until the target has the focus, as someone without a mouse would."""
@@ -66,12 +69,33 @@ class Viewer:
         raise AssertionError(f"Tab does not reach {target}")
 
 
+def _settings(module: Any, folder: Path, pg: psycopg.Connection) -> str:
+    """A check may prepare its own database and local media before the viewer starts."""
+    if prepare := getattr(module, "viewer_settings", None):
+        return prepare(folder, pg)
+    return ""
+
+
 def names() -> list[str]:
     return sorted(p.stem.removeprefix("check_") for p in Path(__file__).parent.glob("check_*.py"))
 
 
-class NetworkChanged(Exception):
-    """Chromium drops every request when any container on this machine starts or stops."""
+@contextmanager
+def launch(chromium: BrowserType, *, args: list[str] | None = None) -> Generator[Browser]:
+    """Keep Linux bridge notifications out of this browser, not the server or test process."""
+    with TemporaryDirectory() as scratch:
+        env: dict[str, str | float] = dict(os.environ)
+        if sys.platform == "linux":
+            library = Path(scratch) / "loopback.so"
+            if any(c in str(library) for c in " :"):
+                raise ValueError("LD_PRELOAD needs a temporary path without spaces or colons")
+            source = Path(__file__).with_name("loopback.c")
+            subprocess.run(
+                ["cc", "-shared", "-fPIC", source, "-o", library, "-ldl"], check=True, timeout=30
+            )
+            env["LD_PRELOAD"] = f"{library} {env.get('LD_PRELOAD', '')}".rstrip()
+        with chromium.launch(env=env, args=args) as browser:
+            yield browser
 
 
 def _refuse(*_: Any, **__: Any) -> None:
@@ -130,8 +154,6 @@ def _run(work: Callable, path: str, browser: Browser, viewer: Viewer, shot: Path
         try:
             work(page, viewer)
         except Exception as error:
-            if any(CHANGED in fault for fault in faults):
-                raise NetworkChanged from error
             for fault in faults:  # often the reason
                 error.add_note(f"also: {fault}")
             raise
@@ -139,8 +161,6 @@ def _run(work: Callable, path: str, browser: Browser, viewer: Viewer, shot: Path
             if shot:
                 page.screenshot(path=shot, full_page=True)
         page.wait_for_timeout(100)  # events arrive only while Playwright waits
-        if any(CHANGED in fault for fault in faults):
-            raise NetworkChanged
         assert not faults, "; ".join(faults)
         assert path != "keyboard" or not pointer, f"the keyboard path used the pointer: {pointer}"
     finally:
@@ -166,40 +186,39 @@ def main(arguments: list[str] | None = None) -> int:
         TemporaryDirectory() as scratch,
         servers.paradedb() as (_, dsn),
         sync_playwright() as playwright,
-        playwright.chromium.launch() as browser,
+        launch(playwright.chromium) as browser,
     ):
         folder = Path(scratch)
         with servers.connect(dsn) as pg:
             data.fill(pg, folder)
             servers.reader(pg, dsn)
+        (folder / "audio").mkdir()
         for name, module in modules.items():
+            audio = folder / "audio" if getattr(module, "SOUND", False) else None
+            place = f"[viewer.roots.audio]\nprefix = '{data.AUDIO}'\nfolder = '{audio}'\n"
+            sound = place if audio else ""
             for theme in THEMES:
                 for path in PATHS:
                     title = f"{name} {theme} {path}"
                     shot = options.shots and options.shots / f"{title.replace(' ', '-')}.png"
                     try:
-                        for attempt in range(1, TRIES + 1):
-                            try:
-                                edits = getattr(module, "EDITS", False)
-                                with (
-                                    TemporaryDirectory(dir=folder) as copies,  # has mode 700
-                                    servers.copy(dsn, "one_run") as own,
-                                    servers.connect(own) as pg,
-                                    servers.viewer(
-                                        folder,
-                                        servers.as_reader(own),
-                                        edit=own if edits else None,
-                                        copies=Path(copies) if edits else None,
-                                    ) as url,
-                                ):
-                                    pg.execute("SET search_path=radio,public")
-                                    viewer = Viewer(url, theme, pg)
-                                    _run(getattr(module, path), path, browser, viewer, shot)
-                                break
-                            except NetworkChanged:
-                                print("again  ", title, "because this machine's network changed")
-                                if attempt == TRIES:
-                                    raise
+                        edits = getattr(module, "EDITS", False)
+                        with (
+                            TemporaryDirectory(dir=folder) as copies,  # has mode 700
+                            servers.copy(dsn, "one_run") as own,
+                            servers.connect(own) as pg,
+                        ):
+                            pg.execute("SET search_path=radio,public")
+                            more = _settings(module, folder, pg)
+                            with servers.viewer(
+                                folder,
+                                servers.as_reader(own),
+                                more + sound,
+                                edit=own if edits else None,
+                                copies=Path(copies) if edits else None,
+                            ) as url:
+                                viewer = Viewer(url, theme, pg, audio=audio)
+                                _run(getattr(module, path), path, browser, viewer, shot)
                         print("passed ", title, flush=True)
                     except Exception:  # noqa: BLE001 - report every check, then fail at the end
                         failed += 1

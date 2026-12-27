@@ -1,0 +1,275 @@
+"""The trunked viewer against the real search copy, with only invented rows."""
+
+from __future__ import annotations
+
+from collections import Counter
+from datetime import timedelta
+from typing import Any
+
+from starlette.testclient import TestClient
+
+from tests.viewer import data
+from tests.viewer.data import trunked
+from tests.viewer.test_edits import World, world
+
+pytest_plugins = ["tests.test_listen_search"]
+__all__ = ["world"]
+DATES = {"from": trunked.START.isoformat(), "to": trunked.END.isoformat()}
+GROUP = {**DATES, "group": trunked.GROUP}
+
+
+def ask(client: TestClient, path: str, **params: Any) -> dict[str, Any]:
+    reply = client.get(f"/api/v1/trunked/{path}", params=params)
+    assert reply.status_code == 200, reply.text
+    return reply.json()
+
+
+def _pages_and_arrivals(world: World, client: TestClient) -> None:
+    group = """FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
+        JOIN radio.event_party x ON x.event_id=e.id JOIN radio.party p ON p.id=x.party_id
+        WHERE p.scheme='dmr-group' AND p.value='EX-Group' AND x.role='group'
+        AND e.kind='frame' AND e.t>=%s AND e.t<%s"""
+    where = (trunked.START, trunked.END)
+    wanted = world.pg.execute(
+        f"SELECT e.event_key,r.uid {group} ORDER BY e.t DESC,e.uid DESC,r.uid DESC".encode(), where
+    ).fetchall()
+    breakdown = dict(
+        world.pg.execute(f"SELECT e.frame_type,count(*) {group} GROUP BY 1".encode(), where)
+    )
+    assert len(wanted) == sum(breakdown.values()) == 133
+    got = ask(client, "items", **GROUP, limit=13)
+    marker = got["marker"]
+    summary = ask(client, "summary", view="frames", **GROUP, marker=marker)
+    assert summary["count_state"] == "exact" and summary["events"] == 133
+    assert {a["label"]: a["events"] for a in summary["breakdown"]} == breakdown
+
+    late = trunked.recording("ex-late-trunked")
+    for at in (7, 350):  # one before the page boundary and one after it
+        late.heard("dmr", at, decoded={"type": "late control", **trunked.GROUP_FIELDS})
+    late.heard("dmr", 9, decoded={"type": "late control", "source": "EX-Unrelated"})
+    trunked.install(world.pg, world.folder, late, replica=True)
+    assert ask(client, "arrivals", **GROUP, marker=marker) == {"count": 2, "state": "exact"}
+    assert ask(client, "summary", view="frames", **GROUP, marker=marker)["events"] == 133
+
+    seen = [(row["key"], row["recording"]) for row in got["items"]]
+    while got["after"]:
+        got = ask(client, "items", **GROUP, after=got["after"], limit=13)
+        assert got["marker"] == marker and got["arrivals"]["count"] == 2
+        seen.extend((row["key"], row["recording"]) for row in got["items"])
+        assert len(seen) <= 133
+    assert seen == [(key, rec.hex) for key, rec in wanted]
+    assert len({key for key, _ in seen}) == 133
+    assert ask(client, "summary", view="frames", **GROUP)["events"] == 135
+
+    # A repeated public key and timestamp are allowed on different recordings. The third
+    # element of the cursor must keep the second recording reachable with a one-item page.
+    world.pg.execute("""WITH twin AS (SELECT e.* FROM radio.event e WHERE e.event_key=%s)
+        INSERT INTO radio.event(t,freq_hz,uid,event_key,recording_id,protocol_id,decoder_id,kind,checked,frame_type,fields)
+        SELECT t,freq_hz,twin.uid,event_key,(SELECT max(id) FROM radio.recording),
+            protocol_id,decoder_id,kind,checked,'twin test',fields FROM twin""", (seen[0][0],))  # fmt: skip
+    world.pg.execute(
+        "UPDATE radio.event SET frame_type='twin test' WHERE event_key=%s", (seen[0][0],)
+    )
+    got = ask(client, "items", **DATES, frame="twin test", limit=1)
+    following = ask(client, "items", **DATES, frame="twin test", limit=1, after=got["after"])
+    first, second = got["items"][0], following["items"][0]
+    assert first["key"] == second["key"] == seen[0][0]
+    assert first["t"] == second["t"] and first["recording"] > second["recording"]
+    assert following["after"] is None
+
+
+def _scope_and_timelines(world: World, client: TestClient) -> None:
+    channels = ask(client, "summary", view="channels", **DATES)
+    assert channels["total"] == 71 and len(channels["rows"]) == 40
+    expanded = ask(client, "summary", view="channels", all="yes", **DATES)
+    assert len({(r["freq_hz"], r["system"]) for r in expanded["rows"]}) == 71
+    overview = ask(client, "summary", view="overview", **DATES)
+    assert overview["systems"] == 4 and overview["channels"]["total"] == 71
+    assert ask(client, "summary", view="frames", group=trunked.GROUP)["events"] == 134
+
+    cut = trunked.START + timedelta(seconds=65)
+    chosen = {**DATES, "from": cut.isoformat(), "radio": trunked.RADIO, "slot": "2"}
+    [expected] = world.pg.execute(
+        """SELECT count(*) FROM radio.event e
+        WHERE e.kind='frame' AND e.t>=%s AND e.t<%s AND e.fields#>>'{decoded,slot}'='2'
+        AND e.fields#>>'{decoded,source}'='EX-Handset'""",
+        (cut, trunked.END),
+    ).fetchone()
+    found = ask(client, "summary", view="frames", **chosen)
+    assert found["events"] == expected == 51
+    assert sum(r["events"] for r in found["breakdown"]) == expected
+    [channel] = ask(client, "summary", view="channels", **chosen)["rows"]
+    assert (channel["frames"], channel["calls"], channel["events"]) == (expected, 1, expected + 1)
+    assert ask(client, "summary", view="groups", **chosen)["rows"][0]["frames"] == expected
+    assert ask(client, "summary", view="handsets", **chosen)["rows"][0]["frames"] == expected
+    assert ask(client, "summary", view="overview", **chosen)["frames"] == expected
+    pairs = ask(client, "summary", view="pairs", **chosen)
+    assert sum(r["events"] for r in pairs["rows"] if r["kind"] == "frame") == expected
+
+    for system, extra, n in (
+        ("DMR", {"network": 72, "site": 6, "opcode": 3, "service": "test service", "colour": 4, "protection": "false"}, 133),
+        ("NXDN", {"network": 19}, 1), ("TETRA", {"network": "1:2", "site": 3, "colour": 7}, 1),
+        ("MPT 1327", {"network": 27}, 1),
+    ):  # fmt: skip
+        assert ask(client, "summary", view="frames", **DATES, system=system, **extra)["events"] == n
+        assert (
+            ask(
+                client,
+                "summary",
+                view="frames",
+                **DATES,
+                system=system,
+                **(extra | {"network": 9999}),
+            )["events"]
+            == 0
+        )
+    for field in ("site", "opcode", "service", "colour", "protection"):
+        assert (
+            ask(client, "summary", view="frames", **GROUP, **{field: "not a match"})["events"] == 0
+        )
+
+    timeline = ask(client, "items", view="timeline", **GROUP)
+    assert any(row["encrypted"] and row["activity"] == "call" for row in timeline["items"])
+    assert {"call", "grant", "registration", "control"} <= {
+        row["activity"] for row in timeline["items"]
+    }
+    assert trunked.HIDDEN not in str(timeline)
+    assert all(
+        {"key", "recording"} <= row.keys() and not ({"raw", "text", "fields", "id"} & row.keys())
+        for row in timeline["items"]
+    )
+    assert ask(client, "summary", view="timeline", **GROUP, protection="true")["events"] == 1
+    handset = ask(client, "summary", view="timeline", **DATES, radio=trunked.RADIO)
+    assert {r["label"]: r["events"] for r in handset["breakdown"]} == {
+        "grant": 45,
+        "registration": 44,
+        "control": 44,
+        "text": 3,
+        "call": 2,
+        "status": 1,
+        "position": 1,
+    }
+
+    named = ask(client, "summary", view="pairs", kind="message", **DATES)
+    assert Counter((r["from"]["id"], r["to"]["id"]) for r in named["rows"]) == {
+        (trunked.RADIO, trunked.PEER): 1,
+        (trunked.PEER, trunked.RADIO): 1,
+    }
+    for r in named["rows"]:
+        assert r["events"] == 1 and r["kind"] == "message" and r["first"] == r["last"]
+        assert ask(client, "summary", view="timeline", kind="message", **DATES,
+            sender=r["from"]["id"], recipient=r["to"]["id"])["events"] == 1  # fmt: skip
+
+
+def test_trunked_scope_and_frozen_pages(world: World) -> None:
+    trunked.fill(world.pg, world.folder, replica=True)
+    client = world.browser()
+    _scope_and_timelines(world, client)
+    _pages_and_arrivals(world, client)
+    bad = client.get("/api/v1/trunked/summary", params={"raw": "something"})
+    assert bad.status_code == 400 and bad.json()["error"]["code"] == "bad_filter"
+
+
+def test_trunked_busy_history(world: World) -> None:
+    """Each ranking and breakdown covers one bounded, repeatable stretch of history."""
+    made = trunked.recording("ex-busy")
+    made.heard("dmr", 0, decoded={"type": "early", "slot": 1, **trunked.GROUP_FIELDS})
+    trunked.install(world.pg, world.folder, made, replica=True)
+    world.pg.execute("""WITH original AS (SELECT * FROM radio.event), copies AS (
+        INSERT INTO radio.event(t,freq_hz,uid,event_key,recording_id,protocol_id,decoder_id,
+            kind,checked,frame_type,fields)
+        SELECT t+(n/3)*interval '1 millisecond',freq_hz,left(k,32)::uuid,k,recording_id,
+            protocol_id,decoder_id,kind,checked,'busy',fields FROM original,
+            (SELECT n,encode(sha256(int8send(n)),'hex') k FROM generate_series(1,20004) n) numbers
+        RETURNING id,t)
+        INSERT INTO radio.event_party SELECT c.id,x.party_id,x.role,c.t
+        FROM copies c CROSS JOIN radio.event_party x""")
+    world.pg.execute("ANALYSE radio.event; ANALYSE radio.event_party")
+    client = world.browser()
+    first = ask(client, "summary", view="overview")
+    assert first["events"] == 10_000, "overview must not rank the whole history"
+    assert first["count_state"] == "at least" and first["after"]
+    assert first["frames"] == 10_000
+    for view in ("channels", "groups", "handsets", "pairs"):
+        part = ask(client, "summary", view=view)
+        assert part["after"] == first["after"]
+        assert part["rows"][0]["events"] == 10_000
+    tail = ask(client, "summary", view="frames", **GROUP, slot=1)
+    assert tail["breakdown"] == [{"label": "busy", "events": 10_000}]
+    late = trunked.recording("ex-new-busy")
+    late.heard("dmr", 0, decoded={"type": "arrival", "slot": 1, **trunked.GROUP_FIELDS})
+    trunked.install(world.pg, world.folder, late, replica=True)
+    for expected in (10_000, 5):
+        tail = ask(client, "summary", view="frames", **GROUP, slot=1, after=tail["after"])
+        assert tail["events"] == expected
+    assert not tail["after"] and tail["marker"] == first["marker"]
+    assert {r["label"]: r["events"] for r in tail["breakdown"]} == {"busy": 4, "early": 1}
+    assert ask(client, "summary", view="timeline", radio=trunked.RADIO)["events"] == 10_000
+    fresh = ask(client, "summary", view="frames", frame="early")
+    assert fresh["events"] == 1 and fresh["count_state"] == "exact"
+    mixed = client.get(
+        "/api/v1/trunked/summary", params={"after": first["after"], "marker": fresh["marker"]}
+    )
+    assert mixed.status_code == 400 and mixed.json()["error"]["code"] == "bad_filter"
+    assert client.get("/api/v1/trunked/summary?after=expired").status_code == 410
+
+
+def test_trunked_half_open_dates(world: World) -> None:
+    made = trunked.recording("ex-boundaries")
+    for t in (0, 1, 2):
+        made.heard("dmr", t, decoded={"type": "control", "slot": 1, **trunked.GROUP_FIELDS})
+    trunked.install(world.pg, world.folder, made, replica=True)
+    span = {
+        "from": (trunked.START + timedelta(seconds=1)).isoformat(),
+        "to": (trunked.START + timedelta(seconds=2)).isoformat(),
+    }
+    found = ask(world.browser(), "items", **span)
+    assert len(found["items"]) == 1
+    assert found["items"][0]["t"] == "2025-01-05T00:00:01.000000Z"
+    assert found["items"][0]["freq_hz"] == data.TRUNKED
+
+
+def test_trunked_nxdn_voice_uses_both_stored_protocols(world: World) -> None:
+    made = trunked.recording("ex-nxdn-voice")
+    for channel, mode in enumerate(("dmr", "nxdn48", "nxdn96")):
+        made.add("calls", mode, 10 + channel, channel, source="EX-Radio", destination="EX-Group",
+            seconds=3, status="audio")  # fmt: skip
+    trunked.install(world.pg, world.folder, made, replica=True)
+    stored = dict(
+        world.pg.execute("""SELECT p.name,e.event_key FROM radio.event e
+        JOIN radio.protocol p ON p.id=e.protocol_id WHERE e.kind='call'""")
+    )
+    assert stored.keys() == {"dmr", "nxdn48", "nxdn96"}
+    nxdn_keys = {stored["nxdn48"], stored["nxdn96"]}
+    client = world.browser()
+
+    overview = ask(client, "summary", view="overview")
+    assert overview["events"] == 3, "unfiltered trunked counts must include both NXDN voice modes"
+    assert overview["systems"] == 2
+    timeline = ask(client, "items", view="timeline")
+    assert {row["key"]: row["system"] for row in timeline["items"]} == {
+        stored["dmr"]: "DMR",
+        stored["nxdn48"]: "NXDN",
+        stored["nxdn96"]: "NXDN",
+    }
+
+    scoped = ask(client, "summary", view="channels", system="NXDN")
+    assert scoped["total"] == 2
+    assert {(row["system"], row["freq_hz"], row["calls"]) for row in scoped["rows"]} == {
+        ("NXDN", data.TRUNKED + 12_500, 1),
+        ("NXDN", data.TRUNKED + 25_000, 1),
+    }
+    timeline = ask(client, "items", view="timeline", system="NXDN")
+    assert {row["key"] for row in timeline["items"]} == nxdn_keys
+
+    # The importer gives voice identities their mode as a scheme. Leave the public IDs distinct.
+    for view, suffix, value in (("handsets", "radio", "EX-Radio"), ("groups", "group", "EX-Group")):
+        ranked = ask(client, "summary", view=view, system="NXDN")
+        assert {row["who"]["id"]: row["calls"] for row in ranked["rows"]} == {
+            f"nxdn48-{suffix}::{value}": 1,
+            f"nxdn96-{suffix}::{value}": 1,
+        }
+    for mode in ("nxdn48", "nxdn96"):
+        radio = f"{mode}-radio::EX-Radio"
+        result = ask(client, "items", view="timeline", system="NXDN", radio=radio)
+        assert [row["key"] for row in result["items"]] == [stored[mode]]

@@ -38,7 +38,11 @@ loss fails for either floor.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | AM voice | 8% (100%) | 18% (100%) | 98% (100%) | 98% (100%) | 100% (100%) | 100% (100%) | measured | 0.0% |
 | Narrow FM voice | 0% (100%) | 8% (100%) | 100% (100%) | 100% (100%) | 100% (100%) | 100% (100%) | measured | 0.4% |
-| Single-sideband voice | 0% (100%) | 0% (100%) | 0% (100%) | 0% (100%) | 88% (100%) | 100% (100%) | likely | 0.0% |
+| Single-sideband voice | 0% (100%) | 0% (100%) | 82% (100%) | 95% (100%) | 95% (100%) | 100% (100%) | likely | - |
+
+Single-sideband voice was rerun on its own after correcting the passband noise estimate, with 40 trials per
+level. No single-sideband voice name appeared in 144 scenes with no signal. Wrong names on other types were
+not measured in this rerun.
 
 ## aviation
 

@@ -731,7 +731,9 @@ def restore(folder: Path, packed: dict) -> Channel:
     c = Candidate(
         0, hz - width // 2, hz - width // 2 + width, hz, packed["mean"], packed["peak"], 1, spans
     )
-    return Channel(c, packed["rate"], iq, spans, packed["noise"])
+    return Channel(
+        c, packed["rate"], iq, spans, packed["noise"], noise_density=packed.get("noise_density")
+    )
 
 
 def pack(root: Path, meta: Meta, channel: Channel, encoded: tuple, limit: int) -> dict:
@@ -751,6 +753,7 @@ def pack(root: Path, meta: Meta, channel: Channel, encoded: tuple, limit: int) -
         "stop": channel.times[-1].stop,
         "rate": channel.rate_hz,
         "noise": channel.noise_power,
+        "noise_density": channel.noise_density,
         "hz": c.centre_hz,
         "width": c.width_hz,
         "mean": c.snr_db,

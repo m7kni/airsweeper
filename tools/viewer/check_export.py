@@ -38,13 +38,13 @@ def keys(download: Download) -> list[str]:
     return [row["key"] for row in read(download)]
 
 
-def ask(page: Page, button: str, format_: str) -> None:
+def ask(page: Page, button: str, format_: str, matches: int = MANY) -> None:
     page.get_by_role("button", name=button, exact=True).click()
     dialog = page.get_by_role("dialog", name=button)
     dialog.get_by_label("Format").select_option(format_)
     dialog.get_by_role("button", name="Export", exact=True).click()
     if button == EVERY:  # the exact number is only known now
-        said = f"There are {MANY:,} matches. Press Export again to export them."
+        said = f"There are {matches:,} matches. Press Export again to export them."
         expect(dialog.get_by_role("alert")).to_have_text(said, timeout=15_000)
         dialog.get_by_role("button", name="Export", exact=True).click()
     expect(dialog).to_have_count(0)
@@ -54,10 +54,10 @@ def card(page: Page, text: str = "") -> Locator:
     return page.locator("#exports article").filter(has_text=text)
 
 
-def fetch(page: Page, button: str, format_: str) -> Download:
+def fetch(page: Page, button: str, format_: str, matches: int = MANY) -> Download:
     """Export, and get the file that the page downloads by itself when it is done."""
     with page.expect_download(timeout=20_000) as waiting:
-        ask(page, button, format_)
+        ask(page, button, format_, matches)
     return waiting.value
 
 
@@ -114,12 +114,24 @@ def check(page: Page, viewer: Viewer) -> None:
     visit(page, viewer, link.removeprefix(viewer.url))
     settled(page)
     expect(page.locator(f'#view .rows [data-key="{wanted[0]}"]')).to_have_count(1)
+    calls(page, viewer)
     refused(page, viewer)
     interrupted(page, viewer)
     for broken in BROKEN:
         unsaved(page, viewer, broken)
     failure(page, viewer)
     narrow(page, viewer)
+
+
+def calls(page: Page, viewer: Viewer) -> None:
+    """From a list of conversations the file has their calls, one row each, without the copies."""
+    copies = "SELECT call FROM conversation_members WHERE copy_of IS NOT NULL"
+    wanted = stored(viewer, f"e.kind='call' AND e.id NOT IN ({copies})")
+    visit(page, viewer, "#/calls")
+    settled(page)
+    assert sorted(keys(fetch(page, EVERY, "json", len(wanted)))) == sorted(wanted)
+    card(page).get_by_role("button", name="Dismiss").click()
+    expect(page.locator("#exports")).to_have_count(0)
 
 
 def refused(page: Page, viewer: Viewer) -> None:

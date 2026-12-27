@@ -23,6 +23,7 @@ import { change, link } from "./address.js";
 import { ApiError, get } from "./api.js";
 import { edit } from "./dialog.js";
 import { h, styles } from "./dom.js";
+import { editEvents } from "./editing.js";
 import { redraw } from "./focus.js";
 import { count, hz, mhz, roleName, seconds } from "./format.js";
 import { icon } from "./icons.js";
@@ -30,6 +31,7 @@ import { anchor, badge, button, check, CHECKS, chip, field, note } from "./parts
 import { itemList, itemRow, table, tableRow } from "./rows.js";
 import { message } from "./states.js";
 import { date, full, time, zone } from "./time.js";
+import { playButton } from "../panel/conversation.js";
 
 const PAGE = 50;
 const LOOK_AGAIN = 30_000; // for new arrivals
@@ -47,7 +49,7 @@ const PLACES = ["text", "said", "note", "name", "place", "correction"];
 export const KINDS = { __proto__: null, call: "Calls", message: "Messages", signal: "Unknown signals", frame: "Routine frames" };
 export const STATES = { __proto__: null, passed: "Check passed", failed: "Check failed", none: "No check" };
 export const MESSAGE_GROUPS = { __proto__: null, messages: "Messages", pages: "Pages without text", batches: "Batch checks" };
-export const HAS = { __proto__: null, audio: "Sound", note: "Note", tag: "Tag", favourite: "Favourite", correction: "Correction" };
+export const HAS = { __proto__: null, audio: "Sound", note: "Note", tag: "Tag", favourite: "Favourite", correction: "Correction", position: "Position" };
 const NAMES = {
   __proto__: null, type: "Type", receiver: "Receiver", recording: "Recording", decoder: "Decoder", frame: "Frame type",
   modulation: "Modulation", signal_group: "Group of signals", role: "Role", tag: "Tag", snr: "Strength", level: "Level",
@@ -58,7 +60,6 @@ const FOUND_IN = { __proto__: null, said: "transcript", name: "name", field: "fi
 
 export const many = (n, [one, more]) => `${count(n)} ${n === 1 ? one : more}`;
 export const kindCount = (n, kind) => many(n, ONE[kind] || [kind, kind]);
-const items = (n) => many(n, ["item", "items"]);
 
 const values = (value) => [value].flat().filter((one) => one !== undefined && one !== null && one !== "").map(String);
 const refuse = (text) => {
@@ -103,7 +104,18 @@ export function question(filters) {
   return { q: values(filters.q).join(" ").trim(), filter: JSON.stringify(made), mode, zone: zone() };
 }
 
-export const firstPage = (filters, signal) => get("/search", { ...question(filters), limit: PAGE }, signal);
+/**
+ * What a list holds. path: the service with the pages, "/count" and "/arrivals". one: the words for
+ * one and for several. row(row, extra): the element. fresh: what the notice of new ones says.
+ * title(row): its name for a screen reader. picks(row): the items that an action gets for it.
+ * freeze: where an action writes down every match, with question() and the marker of the target.
+ */
+const ITEMS = {
+  path: "/search", one: ["item", "items"], fresh: ["new item", "new items"], freeze: "/search/freeze",
+  row: (row, extra) => asRow(row, extra), title: (row) => title(row), picks: (row) => [{ key: row.key, rec: row.recording }],
+};
+
+export const firstPage = (filters, signal, { path } = ITEMS) => get(path, { ...question(filters), limit: PAGE }, signal);
 
 const titles = new Map(); // the plain names of types, as the service gave them
 const typeName = (type) => titles.get(type) || type;
@@ -173,7 +185,7 @@ function title(row) {
 }
 
 /** Why a row fits: each part of the search with the places where it was found. */
-function reasons(row) {
+export function reasons(row) {
   return row.matched.filter((one) => one.in.length).map((one) => {
     const roles = (one.identities || []).map(({ id, role }) => `${roleName(role, decodeURIComponent(id.split(":")[0]))} on ${decodeURIComponent(id.split(":")[0])}`);
     const places = one.in.filter((place) => place !== "identity").map((place) => FOUND_IN[place] || place);
@@ -202,19 +214,20 @@ export function asRow(row, extra) {
     time: time(row.t),
     day: date(row.t),
     strength: row.snr_db ?? undefined,
+    after: row.kind === "call" && !row.encrypted && playButton({ key: row.key, rec: row.recording }, title(row).slice(0, 60)),
     ...extra,
   });
 }
 
-const COUNTS = {
+const COUNTS = (one, items = (n) => many(n, one)) => ({
   __proto__: null,
   pending: () => [icon("clock"), "Counting"],
   working: (n) => [icon("clock"), `${count(n)} so far, still counting`],
-  "at least": (n) => `${count(n)}+ items`,
+  "at least": (n) => `${count(n)}+ ${one[1]}`,
   stale: (n) => [items(n), badge("More may appear", { icon: "clock" })],
   exact: items,
   failed: () => "Not counted",
-};
+});
 
 /** Resolves after ms, or at once when the signal stops. */
 const rest = (ms, signal) =>
@@ -233,12 +246,14 @@ const rest = (ms, signal) =>
  * refused(error): told when the search itself is wrong, to say so beside the box.
  * answered(reply, signal): told about the first page, once its rows are drawn, and again each time
  *   the list goes on after pause(), because that stopped the signal and all that was asked with it.
+ * of: what the list holds, such as conversations. Without it, items.
  *
  * Call pause() from the screen's leave() and resume() from its resume(). A list that was thrown away
  * stops on its own.
  */
-export function resultList(ctx, { fixed = {}, first, open, refused, answered, endpoint = "/search", grid } = {}) {
+export function resultList(ctx, { fixed = {}, first, open, refused, answered, of = ITEMS, endpoint = of.path, grid } = {}) {
   styles("screens/search.css");
+  const counts = COUNTS(of.one);
   const address = change(ctx.address, { item: undefined, filters: fixed });
   const { filters } = address;
   const to = (screen, next) => link(screen, { ...address, tab: undefined, filters: next });
@@ -264,6 +279,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, en
   const picks = new Map();
   let run; // the present search: how far it is, and what it said
   let live; // what is going on for it now; stopped by pause()
+  let needsRefresh = false; // an edit can change which items match even while this list is paused
 
   const begin = () => ({
     after: undefined, shown: 0, want: PAGE, held: false, back: null, behind: false, loading: false, empty: null, reply: null, trouble: null,
@@ -313,10 +329,10 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, en
     // Counting again cannot help a list from before a restart of the viewer. Its foot offers to load it again.
     const again = (name, aria) => run[name].state === "failed" && run.trouble?.code !== "list_expired" &&
       button("Count again", () => { run[name] = { state: "pending" }; tally(); }, { cls: "link", name: `count again: ${name}`, aria });
-    redraw(() => total.replaceChildren(...[COUNTS[state](n), again("count")].flat().filter(Boolean)));
+    redraw(() => total.replaceChildren(...[counts[state](n), again("count")].flat().filter(Boolean)));
     total.dataset.state = state;
     const left = run.routine;
-    const words = left.count > 0 && left.state in COUNTS && left.state !== "failed" && left.state !== "pending";
+    const words = left.count > 0 && left.state in counts && left.state !== "failed" && left.state !== "pending";
     const more = left.state === "at least" ? "+" : "";
     redraw(() => hidden.replaceChildren(...(words
       ? [`${count(left.count)}${more} routine ${left.count === 1 ? "frame" : "frames"} hidden`, button("Show them", () => show((now) => ({ ...now, routine: "yes" })), { cls: "link", name: "show routine frames" })]
@@ -327,19 +343,24 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, en
 
   /** What an action gets. The marker lets it freeze the very list that is on the page. */
   function target() {
-    if (picks.size) return { items: [...picks.values()], count: picks.size, address };
-    return { items: null, count: run.count.state === "exact" ? run.count.count : null, address, marker: run.reply?.marker };
+    if (picks.size) {
+      const items = [...picks.values()].flat();
+      return { items, count: items.length, address };
+    }
+    // Only a list of items knows how many items all its matches are.
+    const known = of === ITEMS && run.count.state === "exact";
+    return { items: null, count: known ? run.count.count : null, address, marker: run.reply?.marker, freeze: of.freeze };
   }
 
   function drawPicks() {
     const box = all.querySelector("input");
     box.checked = picks.size > 0 && picks.size === run.shown;
     box.indeterminate = picks.size > 0 && picks.size < run.shown;
-    all.querySelector("span").textContent = picks.size ? `${count(picks.size)} selected` : `Select all ${count(run.shown)} shown`;
+    all.querySelector("span").textContent = picks.size ? `${count(picks.size)} selected${of.picked ? of.picked(target().count) : ""}` : `Select all ${count(run.shown)} shown`;
     all.hidden = !run.shown;
     const given = target();
     const buttons = run.shown ? actionButtons(given) : [];
-    const words = given.items ? "With the selected items" : given.count === null ? "With every match, however many" : `With all ${items(given.count)}`;
+    const words = given.items ? "With the selected items" : given.count === null ? "With every match, however many" : `With all ${many(given.count, of.one)}`;
     redraw(() => acts.replaceChildren(h("span", { class: "quiet small" }, words), ...buttons));
     acts.hidden = !buttons.length;
   }
@@ -348,7 +369,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, en
     picks.clear();
     for (const box of rows.querySelectorAll(".pick input")) {
       if (box.checked !== on) box.checked = on;
-      if (on) picks.set(box.value, box.item);
+      if (on) picks.set(box.value, box.items);
     }
     drawPicks();
   }
@@ -356,10 +377,10 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, en
   function pickBox(row) {
     const id = `${row.key} ${row.recording}`; // one key can be in two recordings
     const box = h("input", {
-      type: "checkbox", value: id, "aria-label": `Select: ${title(row).slice(0, 60)}`, "data-name": "select",
-      on: { change: () => { if (box.checked) picks.set(id, box.item); else picks.delete(id); drawPicks(); } },
+      type: "checkbox", value: id, "aria-label": `Select: ${of.title(row).slice(0, 60)}`, "data-name": "select",
+      on: { change: () => { if (box.checked) picks.set(id, box.items); else picks.delete(id); drawPicks(); } },
     });
-    box.item = { key: row.key, rec: row.recording };
+    box.items = of.picks(row);
     return h("label", { class: "pick" }, box);
   }
 
@@ -431,7 +452,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, en
     }
     const made = reply.items.map((row) => grid
       ? tableRow(row, columns, { key: row.key, rec: row.recording })
-      : asRow(row, { before: pickBox(row) }));
+      : of.row(row, { before: pickBox(row) }));
     rows.append(...made);
     if (run.asked && made.length) made[0].querySelector("[data-open]").focus({ preventScroll: true });
     if (made.length) run.asked = false;
@@ -453,7 +474,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, en
         const early = first;
         first = undefined;
         const { reply: known, after } = run;
-        const reply = await (early || get(endpoint, { ...question(filters), after, limit: known ? run.want - run.shown : PAGE }, signal));
+        const reply = await (early || (known ? get(endpoint, { ...question(filters), after, limit: run.want - run.shown }, signal) : firstPage(filters, signal, { path: endpoint })));
         if (signal.aborted) return;
         took(reply);
         if (!known) answered?.(reply, signal);
@@ -497,7 +518,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, en
     while (waits()) {
       let found;
       try {
-        found = await get("/search/count", { ...question(filters), ...extra, after: run[name].after, marker: run.reply.marker }, mine.signal);
+        found = await get(name === "routine" ? "/search/count" : `${of.path}/count`, { ...question(filters), ...extra, after: run[name].after, marker: run.reply.marker }, mine.signal);
       } catch (error) {
         if (mine.signal.aborted) return;
         if (error.retry === undefined) console.error(error);
@@ -530,8 +551,8 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, en
       }
       let words = run.news;
       try {
-        const { count: n, state } = await get("/search/arrivals", { ...question(filters), marker: run.reply.marker }, mine.signal);
-        if (n) words = state === "exact" ? many(n, ["new item", "new items"]) : `${count(n)}+ new items`;
+        const { count: n, state } = await get(`${of.path}/arrivals`, { ...question(filters), marker: run.reply.marker }, mine.signal);
+        if (n) words = state === "exact" ? many(n, of.fresh) : `${count(n)}+ ${of.fresh[1]}`;
       } catch (error) {
         if (mine.signal.aborted) return;
         if (error.code === "list_expired") words = "This list is from before a restart";
@@ -551,6 +572,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, en
 
   function resume() {
     if (live || ctx.signal.aborted) return;
+    if (needsRefresh) resetList();
     const stop = new AbortController();
     live = { stop, signal: stop.signal, counting: new Set() };
     if (run.reply) answered?.(run.reply, live.signal);
@@ -561,17 +583,31 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, en
     }
   }
 
-  function reload() {
-    pause();
+  function resetList() {
+    if (needsRefresh) {
+      needsRefresh = false;
+      first = undefined;
+      picks.clear();
+      redraw(() => rows.replaceChildren());
+    }
     run = begin();
     news.replaceChildren();
     node.setAttribute("aria-busy", "true");
     if (!rows.children.length) bar.hidden = true;
     drawChips();
     drawCounts();
+  }
+
+  function reload() {
+    pause();
+    resetList();
     resume();
   }
 
+  editEvents.addEventListener("edited", () => {
+    needsRefresh = true;
+    if (live && node.isConnected) reload();
+  }, { signal: ctx.signal });
   ctx.signal.addEventListener("abort", pause);
   reload();
   return { node, pause, resume, reload };

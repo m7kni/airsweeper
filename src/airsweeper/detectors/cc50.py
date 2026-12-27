@@ -13,7 +13,7 @@ from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import fft, ndimage
+from scipy import fft, ndimage, signal
 
 from airsweeper.channel import Channel
 from airsweeper.detectors.base import Context
@@ -21,19 +21,41 @@ from airsweeper.detectors.srd import _cc_fast, _Frame
 from airsweeper.model import Candidate, Certainty, Evidence, Fact
 
 RATE = 50000
+SPACING_TOLERANCE_HZ = 150
 
 
-def _packets(x: NDArray, fs: int) -> Iterator[_Frame]:
+def _offset_peaks(p: NDArray, fs: int, height: float) -> NDArray | None:
+    # Allow the pair to shift together, but keep the candidate centre between
+    # the tones. Pair actual peaks and give only the strongest pair a CRC trial.
+    edge = round(len(p) * RATE / fs)
+    bins = np.arange(-edge, edge + 1)
+    peaks = bins[signal.find_peaks(p[bins], height=height)[0]]
+    low, high = peaks[peaks < 0], peaks[peaks > 0]
+    spacing = (high - low[:, None]) * fs / len(p)
+    i, j = np.nonzero(abs(spacing - RATE) <= SPACING_TOLERANCE_HZ)
+    if not i.size:
+        return None
+    pairs = np.array([low[i], high[j]])
+    return pairs[:, p[pairs].min(axis=0).argmax()]
+
+
+def _packets(x: NDArray, fs: int, *, offset_tolerant: bool = False) -> Iterator[_Frame]:
     size = fft.next_fast_len(8 * len(x))
     p = abs(fft.fft(x, size))
-    centre = round(size * RATE / (2 * fs))
-    radius = centre // 3
-    peaks = np.array([j - radius + p[j - radius : j + radius].argmax() for j in (-centre, centre)])
+    min_power = 0.025 * len(x) * np.vdot(x, x).real
+    if offset_tolerant:
+        peaks = _offset_peaks(p, fs, np.sqrt(min_power))
+        if peaks is None:
+            return
+    else:
+        # Tuned packet readers still look only around the requested centre.
+        centre = round(size * RATE / (2 * fs))
+        radius = centre // 3
+        peaks = np.array(
+            [j - radius + p[j - radius : j + radius].argmax() for j in (-centre, centre)]
+        )
     freq = peaks * fs / size
-    if (
-        abs(freq[1] - freq[0] - RATE) > 150
-        or min(p[peaks]) ** 2 < 0.025 * len(x) * np.vdot(x, x).real
-    ):
+    if abs(freq[1] - freq[0] - RATE) > SPACING_TOLERANCE_HZ or min(p[peaks]) ** 2 < min_power:
         return
     # At modulation index one both tones return to the same relative
     # phase at each boundary. Project onto both and integrate over a symbol.
@@ -64,7 +86,7 @@ def _ranges(x, fs):
 
 class Cc50:
     name = "cc50"
-    version = 1
+    version = 2
     types = ("cc-50000",)
     scope: Literal["channel"] = "channel"
     needs = ()
@@ -85,7 +107,7 @@ class Cc50:
                 continue
             for a, b in _ranges(x, fs):
                 tried += 1
-                checked += sum(1 for _ in _packets(x[a:b], fs))
+                checked += sum(1 for _ in _packets(x[a:b], fs, offset_tolerant=True))
                 if tried >= 32:
                     break
             if tried >= 32:

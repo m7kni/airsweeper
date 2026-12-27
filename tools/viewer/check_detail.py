@@ -25,7 +25,7 @@ from tests.viewer.test_edits import digest
 from tests.viewer.test_media_catalogue import CENTRE, FAINT, SECRET, message
 from tests.viewer.test_signal import HIDDEN, Bench, Cut
 from tools.viewer.check_search import prepare, rows, settled, shown
-from tools.viewer.run import CHANGED, HEIGHT, TRIES, WIDTH, Viewer
+from tools.viewer.run import HEIGHT, WIDTH, Viewer, launch
 
 # A name that leads here. As on a home network, the browser then has no clipboard API.
 HOME = "192.0.2.10"
@@ -98,7 +98,10 @@ def _addressed(page: Page, viewer: Viewer, direct: list[tuple[str, str]]) -> Non
     """The panel, the rows and the identities have one name for whom an item was for."""
     for item in direct:
         panel = _open(page, viewer.url, item)
-        expect(panel.locator("dl").first.locator("dt")).to_have_text(["Sender", "Recipient"])
+        about = panel.locator(
+            "section:not(:has(.conversation)) dl"
+        ).first  # not why calls are together
+        expect(about.locator("dt")).to_have_text(["Sender", "Recipient"])
         expect(panel.get_by_text("Receiver", exact=True)).to_have_count(0)
     pager = viewer.pg.execute("SELECT min(value) FROM party WHERE scheme='pocsag'").fetchone()
     assert pager
@@ -158,7 +161,8 @@ def _complete(page: Page, panel: Locator, item: tuple[str, str]) -> None:
     assert len(parts) > 12
     for label, value in parts:
         assert value in text, f"{label}: {value} is not shown"
-    lines = panel.locator("dt").count()
+    # The conversation has a reply of its own, and check_calls.py looks at it.
+    lines = panel.locator("dt").count() - panel.locator(".conversation dt").count()
     # The key, and each identity, has a line too. So have the five states, and each empty check.
     empty = panel.get_by_text("not given by the decoder").count()
     shown = len([one for one in parts if one[0]])
@@ -195,34 +199,34 @@ def _state(panel: Locator, label: str) -> Locator:
 
 
 def _apart(browser: Browser, work: Callable[[Page], None], blocked: bool = False) -> None:
-    """Run work in a browser profile of its own, and again if this machine's network changed."""
-    for attempt in range(1, TRIES + 1):
-        context = browser.new_context(viewport={"width": WIDTH, "height": HEIGHT})
+    """Run work once in a browser profile of its own."""
+    with browser.new_context(viewport={"width": WIDTH, "height": HEIGHT}) as context:
         lost: list[str] = []
-        context.on("requestfailed", lambda request, lost=lost: lost.append(request.failure or ""))
+        context.on(
+            "requestfailed", lambda request: lost.append(request.failure or "unknown failure")
+        )
         context.set_default_timeout(5000)
         if blocked:
             context.add_init_script("document.execCommand = () => false")
         try:
             work(context.new_page())
-            return
-        except Exception:
-            if attempt == TRIES or not any(CHANGED in one for one in lost):
-                raise
-        finally:
-            context.close()
+        except Exception as error:
+            for fault in lost:
+                error.add_note(f"also: {fault}")
+            raise
+        # A navigation or download may abort the page's own request, as in the main runner.
+        faults = [fault for fault in lost if fault != "net::ERR_ABORTED"]
+        assert not faults, "; ".join(faults)
 
 
 def _copying(page: Page, viewer: Viewer, item: tuple[str, str]) -> None:
     """On a plain home network address: allowed, then blocked."""
     running = page.context.browser
     assert running
-    browser = running.browser_type.launch(args=[f"--host-resolver-rules=MAP {HOME} 127.0.0.1"])
-    try:
+    args = [f"--host-resolver-rules=MAP {HOME} 127.0.0.1"]
+    with launch(running.browser_type, args=args) as browser:
         _apart(browser, lambda other: _copy(other, viewer, item, blocked=False))
         _apart(browser, lambda other: _copy(other, viewer, item, blocked=True), blocked=True)
-    finally:
-        browser.close()
 
 
 def _copy(page: Page, viewer: Viewer, item: tuple[str, str], *, blocked: bool) -> None:
@@ -431,7 +435,8 @@ def check(page: Page, viewer: Viewer) -> None:
     panel = _open(page, viewer.url, encrypted)
     expect(panel.locator(".note-box")).to_contain_text("encrypted")
     expect(panel.locator("section").first).to_contain_text("EX-TG9")
-    expect(panel.get_by_text("length unknown")).to_be_visible()
+    # The line of the conversation says so too, among other words.
+    expect(panel.get_by_text("length unknown", exact=True)).to_be_visible()
     expect(panel.locator(".start")).to_be_visible()
     _complete(page, panel, encrypted)
     expect(panel.get_by_role("button", name="Play")).to_have_count(0)
@@ -459,7 +464,7 @@ def check(page: Page, viewer: Viewer) -> None:
     page.goto(f"{viewer.url}#/calls?item={twice[0]}")
     panel = page.locator("#panel")
     expect(panel).to_contain_text("more than one recording")
-    panel.get_by_role("link", name="EX-Receiver-2").click()
+    panel.get_by_role("button", name="EX-Receiver-2").click()
     expect(panel.locator("h2")).to_have_text("Heard twice 1")
     assert page.url.endswith(f"rec={other_one[1]}")
 
@@ -484,7 +489,8 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     prepare(viewer)
     panel = _open(page, viewer.url, message)
     for name in ("All other fields", "Header"):
-        viewer.tab_to(page, panel.locator("summary", has_text=name))
+        # The panel comes after the list, where each row has three places to stop.
+        viewer.tab_to(page, panel.locator("summary", has_text=name), most=300)
         page.keyboard.press("Enter")
     viewer.tab_to(page, panel.get_by_role("button", name="Find items with Length 12"))
     page.keyboard.press("Enter")

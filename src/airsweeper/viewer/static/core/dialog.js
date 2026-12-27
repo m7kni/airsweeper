@@ -5,6 +5,15 @@ import { button } from "./parts.js";
 import { toast } from "./toast.js";
 
 let number = 0;
+const boxes = new Set(); // what is open
+
+/** Another page takes the place of the one under the dialogs, so they would act on the wrong one. */
+export function closeDialogs() {
+  for (const box of boxes) {
+    box.close();
+    box.remove(); // at once, because "close" comes later, and the focus then belongs to the new page
+  }
+}
 
 function open(title, body, footer, { tag = "div", on } = {}) {
   const place = mark();
@@ -17,10 +26,13 @@ function open(title, body, footer, { tag = "div", on } = {}) {
     h("div", { class: "dlg-b" }, body),
     footer && h("div", { class: "dlg-f" }, footer(close))));
   box.addEventListener("close", () => {
+    boxes.delete(box);
+    if (!box.isConnected) return;
     box.remove();
     restore(place);
   });
   document.body.append(box);
+  boxes.add(box);
   box.showModal();
   return box;
 }
