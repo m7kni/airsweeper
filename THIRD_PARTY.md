@@ -4,7 +4,7 @@ airsweeper itself is under the MIT licence (`LICENSE`). The container image also
 
 ## Programs in the image
 
-airsweeper runs these as separate programs, or loads them as separate libraries. They are unmodified Debian packages. Their licence texts are in the image under `/usr/share/doc/<package>/copyright`.
+airsweeper runs these as separate programs, or loads them as separate libraries. Apart from FFmpeg, they are unmodified Debian packages. Their licence texts are in the image under `/usr/share/doc/<package>/copyright`.
 
 | Package | Used for | Licence |
 | --- | --- | --- |
@@ -14,15 +14,24 @@ airsweeper runs these as separate programs, or loads them as separate libraries.
 | `libsoapysdr0.8` | bladeRF reception and `rtl-433` | BSL-1.0 |
 | `soapysdr0.8-module-bladerf`, `libbladerf2` | bladeRF module and host library | LGPL-2.1-or-later |
 | `libusb-1.0-0` | USB | LGPL-2.1-or-later |
+| `libmp3lame0` | MP3 encoder, loaded by FFmpeg | LGPL-2.0-or-later |
 | `tini` | starts and stops the program properly | MIT |
+
+`ffmpeg` is built from the unmodified source of the [FFmpeg](https://ffmpeg.org/) release that the `Dockerfile` names. It reads and writes sound files only: MP3, FLAC and WAV, and it can write AAC. It has no video codecs, no network access and none of FFmpeg's GPL or nonfree parts, so it is under LGPL-2.1-or-later. The `Dockerfile` holds the build options, and the licence text is in `/usr/share/doc/ffmpeg/`.
 
 The base is the official Python image on Debian 13, with Debian's own packages and licences.
 
-Every release has the file `debian-sources.tar` attached: the Debian source packages of the rows above, in the versions that the image holds.
+Every release has the file `debian-sources.tar` attached: the Debian source packages of the rows above and the FFmpeg source, in the versions that the image holds.
 
 ## Python packages in the image
 
-NumPy and SciPy (BSD-3-Clause, with bundled OpenBLAS and parts of the GCC runtime), Starlette, Uvicorn and Click (BSD-3-Clause), AnyIO and h11 (MIT), idna (BSD-3-Clause), Pillow (MIT-CMU), and Python itself (PSF licence). Each carries its licence text in its `dist-info` folder.
+NumPy and SciPy (BSD-3-Clause, with bundled OpenBLAS and parts of the GCC runtime), Starlette, Uvicorn and Click (BSD-3-Clause), AnyIO and h11 (MIT), idna (BSD-3-Clause), Pillow (MIT-CMU), and Python itself (PSF licence).
+
+For PostgreSQL: Psycopg with its pool (LGPL-3.0-only). Its binary package bundles libpq (PostgreSQL licence), OpenSSL (Apache-2.0), OpenLDAP, Cyrus SASL and MIT Kerberos under permissive licences, and libcrypt and libkeyutils (LGPL-2.1-or-later). They are unmodified, and their source is on the [Python Package Index](https://pypi.org/project/psycopg/). For counting tokens: tiktoken (MIT) and regex (Apache-2.0 and CNRI-Python).
+
+For telemetry: OpenTelemetry and googleapis-common-protos (Apache-2.0) and protobuf (BSD-3-Clause). The two groups share Requests (Apache-2.0), urllib3 and charset-normalizer (MIT), certifi (MPL-2.0) and typing_extensions (PSF-2.0).
+
+Each carries its licence text in its `dist-info` folder.
 
 ## Optional noise reduction
 
@@ -44,7 +53,7 @@ Detectors were written from published standards and descriptions. Where a value 
 
 ## Optional offline voice tools
 
-These run separately on the operator's machine. The image includes none of their binaries or libraries.
+These run separately on the operator's machine. The image includes none of their binaries or libraries, apart from LAME and its own small build of FFmpeg, both described above.
 
 The optional Linux launcher source in `tools/dsd-pool.cpp` is ISC. The local build links it
 with the operator's own DSD-FME objects. Some revisions include both GPL-2.0-only D-STAR files
@@ -65,7 +74,7 @@ and GPL-3.0-or-later error correction in `src/fec.c`. No combined binary is dist
 | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) and [RS](https://github.com/rs1729/RS) | Separate radiosonde decoders | GPL-3.0 |
 | [LAME](https://lame.sourceforge.io/) | MP3 encoder used by FFmpeg | LGPL |
 
-A copyright licence alone does not establish permission to use patented technology in every jurisdiction. The operator chooses and installs the decoder and codec builds after checking the applicable rights. The public image makes no assumption about patent expiry.
+A copyright licence alone does not establish permission to use patented technology in every jurisdiction. Apart from FFmpeg and LAME in the image, the operator chooses and installs the decoder and codec builds after checking the applicable rights. The public image makes no assumption about patent expiry.
 
 Wire formats follow the references in the four-level FSK and HDLC detectors, the [M17 specification](https://spec.m17project.org/files/M17_spec.pdf), and the [APRS specification](https://www.aprs.org/doc/APRS101.PDF). For interoperability the reader also uses the published X2 sync patterns and output formats of dsd-fme and the YSF report format documented by [YSFGateway](https://github.com/g4klx/YSFClients/blob/master/YSFGateway/GPS.cpp) (GPL-2.0 or later). No source from those projects is included.
 

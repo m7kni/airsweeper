@@ -728,6 +728,130 @@ def test_restored_edits_replace_the_ones_in_the_rows(world: World) -> None:
     assert (find(world, "older"), find(world, "other")) == (["invented 0"], ["invented 2"])
 
 
+def undo(client: Any, made: dict[str, Any]) -> None:
+    reply = client.post(f"/api/v1/changes/{made['id']}/undo", json={})
+    assert reply.status_code < 300, reply.text
+
+
+@pytest.mark.parametrize("place", ["_items", "_names"])
+def test_an_undo_in_the_middle_of_a_look_at_the_edits(
+    world: World, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    keys = nine(world)
+    client = world.browser()
+    first = change(client, "tag", True, keys[0], tag="early")
+    second = change(client, "tag", True, keys[1], tag="meanwhile")
+    catch_up(world)
+    follow_edits(world)
+    assert (find(world, "early"), find(world, "meanwhile")) == (["invented 0"], ["invented 1"])
+    undo(client, first)
+    inner, did = getattr(search_items, place), []
+
+    async def interrupted(*given: Any) -> None:
+        await inner(*given)
+        if not did:
+            did.append(place)
+            undo(client, second)
+            change(client, "tag", True, keys[2], tag="newer")
+
+    monkeypatch.setattr(search_items, place, interrupted)
+    follow_edits(world)
+    follow_edits(world)
+    assert did
+    assert (find(world, "early"), find(world, "meanwhile")) == ([], [])
+    assert find(world, "newer") == ["invented 2"]
+
+
+def restore(world: World, saved: Path) -> None:
+    world.pg.execute("DROP SCHEMA viewer CASCADE")
+    backup.restore(world.settings.edit_dsn, saved)
+    with world.pg.transaction():
+        world.pg.execute("GRANT USAGE ON SCHEMA viewer TO example_read")
+        world.pg.execute("GRANT SELECT ON ALL TABLES IN SCHEMA viewer TO example_read")
+
+
+@pytest.mark.parametrize("notice", [follow_edits, catch_up])
+def test_names_go_when_a_backup_without_edits_is_restored(
+    world: World, evening_in: list, notice: Callable[[World], None]
+) -> None:
+    saved = backup.write(world.settings.edit_dsn, world.folder)
+    client = world.browser()
+    group = "dmr-group::EX-TG7"
+    change(client, "name", "Tower crew", subject=group)
+    catch_up(world)
+    follow_edits(world)
+    assert find(world, "crew")
+
+    def shown() -> list[str | None]:
+        found = get(client, "identities", 200, **WHOLE, identity=group)["identities"]
+        pairs = get(client, "pairs", 200, **WHOLE, identity=group)["pairs"]
+        return [found[0]["identity"]["name"], *{row["to"]["name"] for row in pairs}]
+
+    assert set(shown()) == {"Tower crew"}
+    restore(world, saved)
+    assert set(shown()) == {None}  # also before the worker has looked
+    load(world, next(one for one in evening_in if one.name == "trunk"), "2")
+    notice(world)
+    kept = "SELECT count(*) FROM viewer_derived.identity WHERE name IS NOT NULL"
+    assert world.pg.execute(kept).fetchone() == (0,)
+    catch_up(world)
+    assert find(world, "crew") == []
+    check(world)
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_a_restore_that_takes_back_only_an_undo(world: World, again: bool) -> None:
+    keys = nine(world)
+    client = world.browser()
+    first = change(client, "tag", True, keys[0], tag="early")
+    second = change(client, "tag", True, keys[1], tag="later")
+    saved = backup.write(world.settings.edit_dsn, world.folder)
+    undo(client, first)
+    catch_up(world)
+    follow_edits(world)
+    assert (find(world, "early"), find(world, "later")) == ([], ["invented 1"])
+    restore(world, saved)
+    if again:  # another undo gets the number of the one that is no longer there
+        undo(client, second)
+    follow_edits(world)
+    catch_up(world)
+    assert find(world, "early") == ["invented 0"]
+    assert find(world, "later") == ([] if again else ["invented 1"])
+
+
+def test_an_edited_recording_goes_before_it_was_read(world: World, evening_in: list) -> None:
+    [(key,)] = world.pg.execute(
+        """SELECT event_key FROM radio.event e JOIN radio.harvest_source h USING(recording_id)
+        WHERE h.source=%s AND e.kind='message' ORDER BY id LIMIT 1""",
+        (digest("owner late"),),
+    )
+    change(world.browser(), "tag", True, key, tag="soon gone")
+    follow_edits(world)
+    assert len(rows(world, "search_item")) == 1
+    remove(world, "late")
+    catch_up(world)
+    check(world)
+
+
+def test_a_load_while_a_step_fails_is_not_put_aside(
+    world: World, evening_in: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trunk = next(one for one in evening_in if one.name == "trunk")
+    inner, did = refresh._STEPS["parties"], []
+
+    async def broken(conn: Any, recording: UUID) -> None:
+        if recording == UUID(hex=trunk.source["uid"][:32]) and not did:
+            did.append(recording)
+            load(world, trunk, "2")
+            raise ValueError
+        await inner(conn, recording)
+
+    monkeypatch.setitem(refresh._STEPS, "parties", broken)
+    catch_up(world)
+    assert did
+    check(world)
+
+
 def test_identities_and_pairs_by_day(world: World, evening_in: list) -> None:
     catch_up(world)
     client = world.browser()

@@ -190,8 +190,18 @@ def _values(span: Span, zone: str | None, who: Identity | None, limit: int) -> d
 
 def _public(row: dict[str, Any], prefix: str = "") -> dict[str, Any]:
     scheme, value = row.pop(prefix + "scheme"), row.pop(prefix + "value")
-    name = row.pop(prefix + "name")
-    return {"id": str(Identity(scheme, value)), "scheme": scheme, "value": value, "name": name}
+    return {"id": str(Identity(scheme, value)), "scheme": scheme, "value": value, "name": None}
+
+
+async def _name(conn: AsyncConnection, shown: list[dict[str, Any]]) -> None:
+    """Add the owner's names from the edits themselves, so that none is older than the last edit."""
+    rows = await conn.execute(
+        "SELECT identity,name FROM viewer.name WHERE identity=ANY(%s) ORDER BY at",
+        ([one["id"] for one in shown],),
+    )
+    names = dict(await rows.fetchall())
+    for one in shown:
+        one["name"] = names.get(one["id"])
 
 
 async def identities(
@@ -205,7 +215,7 @@ async def identities(
     only: LiteralString = f"AND identity={_IDENTITY}" if who else ""
     rows = await _rows(
         conn,
-        f"""SELECT f.day,i.scheme,i.value,i.name,f.first,f.last,f.uses FROM (
+        f"""SELECT f.day,i.scheme,i.value,f.first,f.last,f.uses FROM (
             SELECT day,identity,sum(events) AS events,min(first) AS first,max(last) AS last,
                 jsonb_agg(jsonb_build_object('role',role,'kind',kind,'events',events)
                     ORDER BY events DESC,role,kind) AS uses
@@ -217,7 +227,9 @@ async def identities(
         JOIN viewer_derived.identity i ON i.id=f.identity ORDER BY f.day DESC,f.events DESC,i.id""",
         _values(span, zone, who, limit),
     )
-    return [{"identity": _public(row), **row} for row in rows]
+    found = [{"identity": _public(row), **row} for row in rows]
+    await _name(conn, [row["identity"] for row in found])
+    return found
 
 
 async def pairs(
@@ -231,8 +243,8 @@ async def pairs(
     only: LiteralString = f"AND {_IDENTITY} IN (sender,receiver)" if who else ""
     rows = await _rows(
         conn,
-        f"""SELECT f.day,a.scheme AS a_scheme,a.value AS a_value,a.name AS a_name,
-            b.scheme AS b_scheme,b.value AS b_value,b.name AS b_name,f.events,f.calls,f.first,f.last
+        f"""SELECT f.day,a.scheme AS a_scheme,a.value AS a_value,
+            b.scheme AS b_scheme,b.value AS b_value,f.events,f.calls,f.first,f.last
         FROM (SELECT {_DAY} AS day,sender,receiver,sum(events)::bigint AS events,
                 coalesce(sum(events) FILTER (WHERE kind='call'),0)::bigint AS calls,
                 min(first_t) AS first,max(last_t) AS last
@@ -243,7 +255,9 @@ async def pairs(
         ORDER BY f.day DESC,f.events DESC,a.id,b.id""",
         _values(span, zone, who, limit),
     )
-    return [{"from": _public(row, "a_"), "to": _public(row, "b_"), **row} for row in rows]
+    found = [{"from": _public(row, "a_"), "to": _public(row, "b_"), **row} for row in rows]
+    await _name(conn, [row[side] for row in found for side in ("from", "to")])
+    return found
 
 
 def _reply(state: dict[str, Any], name: str, rows: list[Any], limit: int) -> JSONResponse:
