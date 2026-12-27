@@ -45,8 +45,18 @@ def taxonomy(monkeypatch: pytest.MonkeyPatch) -> Taxonomy:
         ("comb-steady", "Steady comb", "interference"),
         ("invented-interference", "Other interference", "interference"),
         ("centre-spike", "Centre spike", "artefact"),
+        ("carrier", "Bare carrier", "interference"),
+        ("image", "Receiver image", "artefact"),
+        ("lora", "LoRa", "signal"),
     ):
         types[key] = SignalType(key, label, "fixture", kind, "Synthetic evidence.")
+    types["data"] = SignalType("data", "Data", "fixture", "signal", "", general=True)
+    types["invented-timing"] = SignalType(
+        "invented-timing", "Invented timing", "fixture", "signal", "", timing=True
+    )
+    types["meshcore"] = SignalType(
+        "meshcore", "MeshCore", "fixture", "signal", "", parent="lora", settings=True
+    )
     quality = {key: Quality(experimental=key == "invented-experimental") for key in types}
     table = Taxonomy(types, quality)
     monkeypatch.setattr(merge, "load", lambda: table)
@@ -230,3 +240,75 @@ def test_centre_spike_is_not_a_rival_of_measured_modulation(
         "a discarded centre spike must not appear as a rival of measured modulation"
     )
     assert detail["also"] == listed["also"]
+
+
+@pytest.mark.parametrize("exact", [True, False], ids=["with-lora", "without-lora"])
+def test_general_rival_requires_unexplained_evidence(
+    tmp_path: Path, taxonomy: Taxonomy, exact: bool
+) -> None:
+    teeth = (CENTRE - 2000, CENTRE, CENTRE + 2000)
+    said = [Evidence("comb-steady", MEASURED, 0.9, {"teeth": 3}), Evidence("data", MEASURED, 1)]
+    if exact:
+        said.append(Evidence("lora", MEASURED, 0.5))
+    listed, detail = describe_visit(tmp_path, taxonomy, teeth, *said)
+    observation = detail["observations"][0]
+    assert listed["type"]["id"] == observation["type"]["id"] == "comb-steady"
+    assert observation["disputed"]
+    assert any(e["type"]["id"] == "data" for e in observation["evidence"])
+    assert [[a["type"]["id"] for a in s["also"]] for s in (listed, detail)] == [
+        ["lora"] if exact else ["data"]
+    ] * 2, "a general reading explained by another signal must not appear as a rival"
+
+
+@pytest.mark.parametrize(
+    ("readings", "winner", "disputed", "other"),
+    [
+        pytest.param(
+            [
+                ("am-voice", MEASURED, 0.9),
+                ("nfm-voice", MEASURED, 0.8),
+                ("carrier", MEASURED, 0.99),
+                ("invented-timing", MEASURED, 0.99),
+            ],
+            ("am-voice", "measured"),
+            True,
+            ["nfm-voice"],
+            id="carrier-and-timing",
+        ),
+        pytest.param(
+            [("am-voice", DECODED, 1), ("nfm-voice", MEASURED, 0.8), ("image", MEASURED, 0.7)],
+            ("image", "measured"),
+            False,
+            [],
+            id="measured-image",
+        ),
+        pytest.param(
+            [("lora", MEASURED, 0.9), ("meshcore", MEASURED, 0.8)],
+            ("meshcore", "measured"),
+            False,
+            ["lora"],
+            id="related-tie",
+        ),
+        pytest.param(
+            [("lora", MEASURED, 0.9), ("meshcore", LIKELY, 0.8), ("am-voice", MEASURED, 0.6)],
+            ("meshcore", "likely"),
+            True,
+            ["lora", "am-voice"],
+            id="settings-win-at-parent-rank",
+        ),
+    ],
+)
+def test_rival_selection_preserves_naming_rules(
+    tmp_path: Path,
+    taxonomy: Taxonomy,
+    readings: list[tuple[str, Certainty, float]],
+    winner: tuple[str, str],
+    disputed: bool,
+    other: list[str],
+) -> None:
+    listed, detail = describe_visit(tmp_path, taxonomy, (), *(Evidence(*item) for item in readings))
+    for signal in (listed, detail, detail["observations"][0]):
+        assert (signal["type"]["id"], signal["certainty"]) == winner
+        assert signal["disputed"] is disputed
+    assert detail["also"] == listed["also"]
+    assert [a["type"]["id"] for a in listed["also"]] == other
