@@ -14,6 +14,7 @@
 //   from to     a moment with its zone      encrypted routine    yes or no
 //   text said note name place correction    a word in that place
 //   field.NAME  a decoder's own field, such as field.opcode=4
+//   message_group    messages, pages (address only), or batches
 // A name that is not here is an error on the page, because leaving it out would show too much.
 //
 // A row opens its item through core/rows.js, as {key, rec}. The detail panel follows the address.
@@ -26,7 +27,7 @@ import { redraw } from "./focus.js";
 import { count, hz, mhz, roleName, seconds } from "./format.js";
 import { icon } from "./icons.js";
 import { anchor, badge, button, check, CHECKS, chip, field, note } from "./parts.js";
-import { itemList, itemRow } from "./rows.js";
+import { itemList, itemRow, table, tableRow } from "./rows.js";
 import { message } from "./states.js";
 import { date, full, time, zone } from "./time.js";
 
@@ -45,6 +46,7 @@ const PLACES = ["text", "said", "note", "name", "place", "correction"];
 // Words for the values. The maps have no prototype, because a value may be called "constructor".
 export const KINDS = { __proto__: null, call: "Calls", message: "Messages", signal: "Unknown signals", frame: "Routine frames" };
 export const STATES = { __proto__: null, passed: "Check passed", failed: "Check failed", none: "No check" };
+export const MESSAGE_GROUPS = { __proto__: null, messages: "Messages", pages: "Pages without text", batches: "Batch checks" };
 export const HAS = { __proto__: null, audio: "Sound", note: "Note", tag: "Tag", favourite: "Favourite", correction: "Correction" };
 const NAMES = {
   __proto__: null, type: "Type", receiver: "Receiver", recording: "Recording", decoder: "Decoder", frame: "Frame type",
@@ -90,7 +92,7 @@ export function question(filters) {
       else if (PLACES.includes(name)) add("words", { text: value, place: name });
       else if (name === "freq") add("frequencies", frequency(value));
       else if (name === "id") add("identities", value.split(":").length === 3 ? { id: value } : { value });
-      else if (name === "from" || name === "to") once(name, name, value);
+      else if (name === "from" || name === "to" || name === "message_group") once(name, name, value);
       else if (name === "encrypted" || name === "routine") {
         once(name, name, Object.hasOwn(FLAGS, value) ? FLAGS[value] : refuse(`The filter ${name} is yes or no.`));
       } else if (name.startsWith("field.")) add("fields", { name: name.slice(6), value });
@@ -111,6 +113,7 @@ const near = (tolerance) => (tolerance ? `, ${hz(tolerance)} on both sides` : ",
 /** A filter of an address in words, for its chip. */
 export function describe(name, value) {
   if (name === "kind") return KINDS[value] || value;
+  if (name === "message_group") return MESSAGE_GROUPS[value] || value;
   if (name === "check") return STATES[value] || value;
   if (name === "type") return `Type: ${typeName(value)}`;
   if (name === "role") return `Role: ${roleName(value)}`;
@@ -222,6 +225,8 @@ const rest = (ms, signal) =>
 
 /**
  * fixed: filters that the screen itself sets, such as {kind: "message"}.
+ * endpoint: a Search-compatible address for rows; counts and arrivals still use Search.
+ * grid: {label, columns} for a table instead of the two-line result list.
  * first: a promise of the first page, if it was already asked for with firstPage().
  * open(update): what to do when the filters change here. update(filters) returns the new ones, so
  *   that two quick changes add up. Without it the address changes.
@@ -232,7 +237,7 @@ const rest = (ms, signal) =>
  * Call pause() from the screen's leave() and resume() from its resume(). A list that was thrown away
  * stops on its own.
  */
-export function resultList(ctx, { fixed = {}, first, open, refused, answered } = {}) {
+export function resultList(ctx, { fixed = {}, first, open, refused, answered, endpoint = "/search", grid } = {}) {
   styles("screens/search.css");
   const address = change(ctx.address, { item: undefined, filters: fixed });
   const { filters } = address;
@@ -250,9 +255,11 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered } =
     h("div", { class: "line" }, total, hidden,
       ctx.address.screen !== "search" && anchor("Open in Search", to("search", filters), { cls: "btn small" })),
     h("div", { class: "line" }, all, news), acts);
-  const rows = itemList([]);
+  const columns = grid && [...grid.columns, { label: "Select", cell: pickBox }];
+  const list = grid ? table({ label: grid.label, columns, rows: [] }) : itemList([]);
+  const rows = grid ? list.querySelector("tbody") : list;
   const foot = h("div", { class: "foot" });
-  const node = h("div", { class: "results" }, chips, notes, bar, rows, foot);
+  const node = h("div", { class: "results" }, chips, notes, bar, list, foot);
 
   const picks = new Map();
   let run; // the present search: how far it is, and what it said
@@ -414,7 +421,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered } =
     if (!run.reply) {
       run.reply = reply;
       for (const [type, name] of Object.entries(reply.titles)) titles.set(type, name);
-      if (reply.filter.routine || reply.filter.kinds) run.routine = { state: "exact", count: 0 };
+      if (reply.filter.routine || reply.filter.kinds || reply.filter.message_group) run.routine = { state: "exact", count: 0 };
       picks.clear();
       redraw(() => rows.replaceChildren());
       node.removeAttribute("aria-busy");
@@ -422,7 +429,9 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered } =
       drawChips();
       notes.replaceChildren(...reply.notes.map((text) => note(text)));
     }
-    const made = reply.items.map((row) => asRow(row, { before: pickBox(row) }));
+    const made = reply.items.map((row) => grid
+      ? tableRow(row, columns, { key: row.key, rec: row.recording })
+      : asRow(row, { before: pickBox(row) }));
     rows.append(...made);
     if (run.asked && made.length) made[0].querySelector("[data-open]").focus({ preventScroll: true });
     if (made.length) run.asked = false;
@@ -444,7 +453,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered } =
         const early = first;
         first = undefined;
         const { reply: known, after } = run;
-        const reply = await (early || (known ? get("/search", { ...question(filters), after, limit: run.want - run.shown }, signal) : firstPage(filters, signal)));
+        const reply = await (early || get(endpoint, { ...question(filters), after, limit: known ? run.want - run.shown : PAGE }, signal));
         if (signal.aborted) return;
         took(reply);
         if (!known) answered?.(reply, signal);

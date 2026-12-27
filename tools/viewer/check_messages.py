@@ -1,0 +1,162 @@
+"""The Messages lists, their filters and the places a selected message can lead."""
+
+import re
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import parse_qs, urlsplit
+
+from playwright.sync_api import Page, expect
+
+from tests.viewer.data import messages
+from tools.viewer.check_search import count, prepare, settled, visit
+from tools.viewer.run import Viewer
+
+PAGERS = "#/messages?type=pocsag&to=2025-10-27T00:00Z"
+FILTERS = ("Address", "Function", "Speed (baud)", "Certainty", "Corrected bits")
+
+
+def places(page: Page) -> list[tuple[str, str]]:
+    """Read the shown keys and recordings from the same selection that a bulk action receives."""
+    return [tuple(value.split(" ")) for value in page.locator("#view .pick input").evaluate_all(
+        "boxes => boxes.map(box => box.value)"
+    )]  # fmt: skip
+
+
+def listed(page: Page, number: int) -> list[tuple[str, str]]:
+    settled(page)
+    expect(count(page)).to_have_text(f"{number} {'item' if number == 1 else 'items'}")
+    expect(page.get_by_text("That is everything.", exact=True)).to_be_visible()
+    found = places(page)
+    assert len(found) == number
+    return found
+
+
+def apply(page: Page, **inputs: str) -> None:
+    form = page.get_by_role("form", name="Filter messages")
+    for label, value in inputs.items():
+        control = form.get_by_label(label, exact=True)
+        if label == "Check":
+            control.select_option(value)
+        else:
+            control.fill(value)
+    form.get_by_role("button", name="Apply filters").click()
+
+
+def failed_set(page: Page, viewer: Viewer) -> None:
+    visit(page, viewer, PAGERS)
+    settled(page)
+    expect(count(page)).to_have_text("330 items")
+    apply(page, Check="failed")
+    failed = listed(page, 15)
+    expected = viewer.pg.execute(
+        """SELECT e.event_key,r.uid FROM event e JOIN recording r ON r.id=e.recording_id
+        JOIN protocol p ON p.id=e.protocol_id JOIN document d ON d.event_id=e.id
+        WHERE p.name='pocsag' AND e.checked='failed' AND e.t<'2025-10-27T00:00Z'
+        ORDER BY e.t DESC,e.uid DESC,r.uid DESC"""
+    )
+    assert failed == [(key, rec.hex) for key, rec in expected]
+    page.get_by_role("link", name="Open in Search").click()
+    expect(page.get_by_role("heading", name="Search", level=1)).to_be_visible()
+    assert listed(page, 15) == failed, "Open in Search did not preserve the exact failed set"
+
+
+def pager_filters(page: Page, viewer: Viewer, recording: str, keys: dict[int, str]) -> None:
+    start = f"#/messages?recording={recording}&type=pocsag"
+    visit(page, viewer, start)
+    assert listed(page, 6) == [(keys[i], recording) for i in range(6, 0, -1)]
+    for check, ids in (("passed", (6, 5, 4, 3)), ("none", (2,)), ("failed", (1,))):
+        apply(page, Check=check)
+        assert listed(page, len(ids)) == [(keys[i], recording) for i in ids]
+    on = dict(zip(FILTERS, map(str, messages.PAGER.values()), strict=True))
+    for offset, (label, value) in enumerate(on.items(), 2):
+        apply(page, **({"Check": ""} | dict.fromkeys(FILTERS, "") | {label: value}))
+        assert listed(page, 5) == [(keys[i], recording) for i in range(6, 0, -1) if i != offset]
+    apply(page, Check="failed", **on)
+    picked = listed(page, 1)
+    page.get_by_role("link", name="Open in Search").click()
+    retained = parse_qs(urlsplit(page.url).fragment.partition("?")[2])
+    assert {
+        f"field.{name}": [str(value)] for name, value in messages.PAGER.items()
+    }.items() <= retained.items()
+    assert listed(page, 1) == picked == [(keys[1], recording)]
+
+
+def other_lists(page: Page, viewer: Viewer, recording: str, keys: dict[int, str]) -> None:
+    visit(page, viewer, f"#/messages?recording={recording}")
+    assert listed(page, 8) == [(keys[i], recording) for i in (10, 9, 6, 5, 4, 3, 2, 1)]
+    table = page.get_by_role("table", name="Messages", exact=True)
+    incomplete = table.locator(f"tr[data-key='{keys[10]}']")
+    for value in ("EX-M04", "EX-M05", "Incomplete", "No text assembled", "Header check passed"):
+        expect(incomplete.get_by_text(value, exact=True)).to_be_visible()
+    expect(table.get_by_text("Windmill ready", exact=True)).to_be_visible()
+    nav = page.get_by_role("navigation", name="Message lists")
+    nav.get_by_role("link", name="Pages without text").click()
+    pages = [(keys[i], recording) for i in (14, 7)]
+    assert listed(page, 2) == pages
+    expect(page.get_by_role("table").get_by_text("No text", exact=True)).to_have_count(2)
+    page.get_by_role("link", name="Open in Search").click()
+    assert listed(page, 2) == pages
+    page.go_back()
+    nav.get_by_role("link", name="Batch checks").click()
+    assert listed(page, 1) == [(keys[8], recording)]
+    expect(page.get_by_role("table").get_by_text("Check passed", exact=True)).to_be_visible()
+    page.get_by_role("link", name="Open in Search").click()
+    assert listed(page, 1) == [(keys[8], recording)]
+
+
+def detail_and_links(page: Page, viewer: Viewer, recording: str, key: str) -> None:
+    visit(page, viewer, f"#/messages?recording={recording}&check=failed")
+    assert listed(page, 1) == [(key, recording)]
+    row = page.locator(f"#view tr[data-key='{key}']")
+    row.get_by_role("button").click()
+    row.get_by_role("link", name="View signal").click()
+    screen, _, params = urlsplit(page.url).fragment.partition("?")
+    assert screen == "/workbench" and parse_qs(params) == {"recording": [recording], "key": [key]}
+    expect(page.get_by_role("heading", name="Signal workbench", level=1)).to_be_visible()
+    page.go_back()
+    panel = page.get_by_role("complementary", name="Details")
+    correction = panel.get_by_role("table").filter(has_text=messages.CORRECTED)
+    expect(correction.get_by_text(messages.ORIGINAL, exact=True)).to_be_visible()
+    expect(correction.get_by_text(messages.CORRECTED, exact=True)).to_be_visible()
+    activity = panel.get_by_role("link", name=re.compile("^All activity of EX-P01 on pocsag"))
+    activity.click()
+    expect(page.get_by_role("heading", name="EX-P01", exact=True)).to_be_visible()
+    assert parse_qs(urlsplit(page.url).fragment.partition("?")[2]) == {"id": ["pocsag::EX-P01"]}
+    page.go_back()  # leave the new screen and open message visible for both theme screenshots
+    expect(correction.get_by_text(messages.CORRECTED, exact=True)).to_be_visible()
+
+
+def check(page: Page, viewer: Viewer) -> None:
+    with TemporaryDirectory() as folder:
+        recording, keys = messages.load(viewer.pg, Path(folder))
+    prepare(viewer)
+    messages.correct(viewer.pg, keys[1])
+    failed_set(page, viewer)
+    pager_filters(page, viewer, recording, keys)
+    other_lists(page, viewer, recording, keys)
+    detail_and_links(page, viewer, recording, keys[1])
+
+
+def keyboard(page: Page, viewer: Viewer) -> None:
+    prepare(viewer)
+    visit(page, viewer, PAGERS)
+    settled(page)
+    check = page.get_by_label("Check", exact=True)
+    viewer.tab_to(page, check)
+    page.keyboard.press("End")
+    page.keyboard.press("ArrowUp")
+    apply_ = page.get_by_role("button", name="Apply filters")
+    viewer.tab_to(page, apply_)
+    page.keyboard.press("Enter")
+    failed = listed(page, 15)
+    search = page.get_by_role("link", name="Open in Search")
+    viewer.tab_to(page, search)
+    page.keyboard.press("Enter")
+    assert listed(page, 15) == failed
+    page.go_back()
+    row = page.get_by_role("table", name="Messages", exact=True).locator("[data-open]").first
+    viewer.tab_to(page, row)
+    page.keyboard.press("Enter")
+    expect(
+        page.get_by_role("complementary", name="Details").get_by_role("heading", level=2)
+    ).not_to_have_text("Item")

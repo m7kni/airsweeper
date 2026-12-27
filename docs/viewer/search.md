@@ -58,6 +58,16 @@ All are under `/api/v1` and take `q` (the text), `filter` (the JSON form), `mode
 | `GET /search/fields` | The names for the box and the fields of each type |
 | `POST /search/freeze` | Writes a fixed list for a bulk edit or an export, and gives its exact size |
 
+### Messages and batch checks
+
+`GET /messages` adds message previews and the handset payload state to the same paged list.
+It defaults to `message_group: "messages"` in the JSON filter. Use `"pages"` for pager addresses
+without text or `"batches"` for checks of whole batches. A checked batch does not establish a
+message. A passed check on an incomplete handset text can cover only the header.
+
+Use the returned filter and marker with `/search/count`. Open in Search keeps the group and
+all the other filters. The original text and any owner correction stay side by side in item details.
+
 ### Unfinished answers
 
 A search looks for at most 0.8 seconds. If that is not enough, `complete` is false, `searched_back_to` says how far back it looked, and `after` goes on from there. The page can be short or empty then.

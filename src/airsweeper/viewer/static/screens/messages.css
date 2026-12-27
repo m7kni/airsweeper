@@ -1,0 +1,14 @@
+.message-list .message-controls { gap: 10px 14px; }
+.message-controls fieldset { display: flex; flex-wrap: wrap; gap: 8px 10px; min-width: 0; padding: 5px 10px 8px; }
+.message-controls fieldset .fld { width: 8rem; }
+.message-controls fieldset input { width: 100%; }
+.message-controls > .fld, .message-controls > button { margin-bottom: 8px; }
+.message-list tr.open > td { background: var(--wash); }
+.message-list table.wide { min-width: 0; }
+.message-list th, .message-list td { padding-inline: 9px; }
+.message-time { white-space: nowrap; }
+.message-time time { display: grid; text-align: left; }
+.message-words { min-width: 12rem; width: 35%; overflow-wrap: anywhere; }
+.message-state, .message-signal { display: block; }
+.message-list tr:not(.open) .message-signal { display: none; }
+.message-preview { white-space: pre-line; }
