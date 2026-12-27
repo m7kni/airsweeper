@@ -23,7 +23,7 @@ from airsweeper.viewer.refresh.identities import WHAT
 # The voice and packet readers can give the same system different protocol names.
 _SYSTEMS = {
     "DMR": ("dmr", "dmr-lrrp", "dmr-tier3"),
-    "NXDN": ("nxdn", "nxdn-data"),
+    "NXDN": ("nxdn", "nxdn-data", "nxdn48", "nxdn96"),
     "TETRA": ("tetra", "tetra-data"),
     "MPT 1327": ("mpt", "mpt1327"),
     "P25": ("p25", "p25p1", "p25p2", "p25-data", "p25-control"),
@@ -31,10 +31,11 @@ _SYSTEMS = {
     "SmartNet": ("smartnet",),
 }
 _PROTOCOLS = {protocol: system for system, protocols in _SYSTEMS.items() for protocol in protocols}
-_GROUP: LiteralString = """p.scheme IN ('dmr-group','nxdn-group','p25-group','tetra-group',
-    'mpt-group','idas-group','edacs-group','smartnet-group')"""
-_RADIO: LiteralString = """p.scheme IN ('dmr-radio','nxdn-radio','p25-radio','tetra-ssi','tetra-tsi',
-    'mpt-radio','idas-radio','edacs-radio','smartnet-radio')"""
+# Voice calls keep the stored mode in their identity schemes too.
+_GROUP: LiteralString = """p.scheme IN ('dmr-group','nxdn-group','nxdn48-group','nxdn96-group',
+    'p25-group','tetra-group','mpt-group','idas-group','edacs-group','smartnet-group')"""
+_RADIO: LiteralString = """p.scheme IN ('dmr-radio','nxdn-radio','nxdn48-radio','nxdn96-radio',
+    'p25-radio','tetra-ssi','tetra-tsi','mpt-radio','idas-radio','edacs-radio','smartnet-radio')"""
 _WHO: LiteralString = f"({_GROUP} OR {_RADIO})"
 _SEND: LiteralString = f"x.role IN ('sender','source') AND {_RADIO}"
 _RECEIVE: LiteralString = "x.role IN ('receiver','destination','group')"
