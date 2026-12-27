@@ -31,6 +31,7 @@ class _Group:
     width: float = 0.0
     low: int = 0
     high: int = 0
+    wide_limit: float = float("inf")
 
     def add(self, row: sqlite3.Row) -> None:
         self.observations.append(row)
@@ -66,11 +67,47 @@ def _elsewhere(row: sqlite3.Row, group: _Group) -> bool:
     return shared < 0.5 * min(group.high - group.low, row["high_hz"] - row["low_hz"])
 
 
+def _wide_piece(row: sqlite3.Row, group: _Group, general: bool) -> bool:
+    """Whether measured pieces of the same type meet across slices."""
+    if row["certainty"] < Certainty.MEASURED or row["low_hz"] > group.high + WIDE_GAP_HZ:
+        return False
+    for prior in reversed(group.observations):
+        if prior["type"] != row["type"] or prior["certainty"] < Certainty.MEASURED:
+            continue
+        if row["low_hz"] > prior["high_hz"] + WIDE_GAP_HZ:
+            continue
+        if not general and row["low_hz"] < prior["high_hz"]:
+            return True
+        # A small gap alone could be the guard band between complete channels.
+        if (
+            prior["slice_high"] < row["slice_high"]
+            and prior["slice_low"] < row["slice_low"]
+            and abs(prior["high_hz"] - prior["slice_high"]) <= WIDE_GAP_HZ
+            and abs(row["low_hz"] - row["slice_low"]) <= WIDE_GAP_HZ
+        ):
+            return True
+    return False
+
+
 def cluster(rows: list[sqlite3.Row], taxonomy: Taxonomy) -> list[_Group]:
     narrow: list[_Group] = []
-    wide: dict[str, list[_Group]] = {}
+    wide: list[_Group] = []
     combs: list[tuple[str, float, _Group]] = []
-    for row in sorted(rows, key=lambda r: (r["centre_hz"], r["start"], r["id"])):
+
+    def by_frequency(
+        row: sqlite3.Row,
+    ) -> tuple[int, str, tuple[int, int, str, int] | tuple[()], int]:
+        kind = row["type"]
+        spec = taxonomy.get(kind) if kind else None
+        # Simultaneous wide visits can disagree about the width or name. Their ids reflect storage order.
+        shape = (
+            (row["low_hz"], row["high_hz"], spec.id, -row["certainty"])
+            if spec and spec.wide
+            else ()
+        )
+        return row["centre_hz"], row["start"], shape, row["id"]
+
+    for row in sorted(rows, key=by_frequency):
         kind = row["type"]
         if row["teeth"] and len(json.loads(row["teeth"])) > 2:
             spacing = _spacing(row)
@@ -84,19 +121,30 @@ def cluster(rows: list[sqlite3.Row], taxonomy: Taxonomy) -> list[_Group]:
                 combs.append((kind, spacing, _Group()))
                 combs[-1][2].add(row)
             continue
-        if kind and taxonomy[kind].wide and row["certainty"] >= Certainty.MEASURED:
-            limit = 1.15 * (taxonomy[kind].widths_hz or (0, 10_000_000))[1]
-            for group in wide.setdefault(kind, []):
-                low, high = min(group.low, row["low_hz"]), max(group.high, row["high_hz"])
-                touching = row["low_hz"] <= group.high + WIDE_GAP_HZ
-                if touching and high - low <= limit:
-                    group.add(row)
-                    break
-            else:
-                wide[kind].append(_Group())
-                wide[kind][-1].add(row)
-            continue
         centre, width = row["centre_hz"], row["high_hz"] - row["low_hz"]
+        if kind and taxonomy[kind].wide:
+            spec = taxonomy[kind]
+            limit = 1.15 * (spec.widths_hz or (0, 10_000_000))[1]
+            match: tuple[bool, float, _Group] | None = None
+            for group in wide:
+                low, high = min(group.low, row["low_hz"]), max(group.high, row["high_hz"])
+                if high - low > min(limit, group.wide_limit):
+                    continue
+                away = abs(centre - group.centre)
+                # A different name can still describe the same span, not the one next to it.
+                coincident = away < 0.5 * max(width, group.width)
+                if not coincident and not _wide_piece(row, group, spec.general):
+                    continue
+                if match is None or (not coincident, away) < match[:2]:
+                    match = (not coincident, away, group)
+            if match is None:
+                group = _Group()
+                wide.append(group)
+            else:
+                group = match[2]
+            group.add(row)
+            group.wide_limit = min(group.wide_limit, limit)
+            continue
         # same() uses the smaller width, so this observation alone bounds its reach.
         reach = max(NEAR_HZ, NEAR_SHARE * max(width, 1.0))
         teeth = bool(row["teeth"])
@@ -116,7 +164,7 @@ def cluster(rows: list[sqlite3.Row], taxonomy: Taxonomy) -> list[_Group]:
         else:
             narrow.append(_Group())
             narrow[-1].add(row)
-    return narrow + [g for groups in wide.values() for g in groups] + [g for _, _, g in combs]
+    return narrow + wide + [g for _, _, g in combs]
 
 
 def _parents(db: sqlite3.Connection, taxonomy: Taxonomy) -> dict[int, int]:
@@ -134,10 +182,19 @@ def _parents(db: sqlite3.Connection, taxonomy: Taxonomy) -> dict[int, int]:
     return found
 
 
+def _settings_parent(kind: str, taxonomy: Taxonomy) -> str | None:
+    spec = taxonomy[kind]
+    return spec.parent if spec.settings else None
+
+
+def _parent_certainty(row: sqlite3.Row, parents: dict[int, int]) -> int:
+    return max(row["certainty"], parents.get(row["id"], 0))
+
+
 def _types(
     group: _Group, taxonomy: Taxonomy, parents: dict[int, int]
-) -> list[tuple[str, int, int, str]]:
-    """(type, certainty, visits, last heard), best first.
+) -> tuple[list[tuple[str, int, int, str]], bool]:
+    """(type, certainty, visits, last heard), best first, and whether the winning rank is disputed.
 
     Likely names count only when nothing better was heard. A visit named by its settings is a visit of the parent too,
     so the parent competes with all that is known of it, and gives its place to that name if it wins.
@@ -147,9 +204,9 @@ def _types(
         if row["type"] is None:
             continue
         heard = [(row["type"], row["certainty"])]
-        parent = taxonomy[row["type"]].parent
-        if parent and taxonomy[row["type"]].settings:
-            heard.append((parent, max(row["certainty"], parents.get(row["id"], 0))))
+        parent = _settings_parent(row["type"], taxonomy)
+        if parent:
+            heard.append((parent, _parent_certainty(row, parents)))
         for kind, sure in heard:
             certainty, visits, last = seen.get(kind, (0, set(), ""))
             visits.add(row["recording"])
@@ -161,18 +218,37 @@ def _types(
         key=lambda item: (-item[1], -len(item[2]), item[0]),
     )
     if not ranked:
-        return []
+        return [], False
     main = shown_as(ranked[0][0], [item[0] for item in ranked], taxonomy)
     ranked.sort(key=lambda item: item[0] != main)
-    return [(kind, certainty, len(visits), last) for kind, certainty, visits, last in ranked]
+
+    # A settings name displays its own certainty, but wins (and can be disputed) at its parent's rank.
+    winner = _settings_parent(main, taxonomy) or main
+    top, visits, _ = seen[winner]
+    disputed = any(
+        sure == top
+        and len(heard_in) == len(visits)
+        and not taxonomy.related(winner, _settings_parent(kind, taxonomy) or kind)
+        for kind, sure, heard_in, _ in ranked
+    ) or any(
+        row["disputed"]
+        and (
+            (row["type"] == winner and row["certainty"] == top)
+            or (main != winner and row["type"] == main and _parent_certainty(row, parents) == top)
+        )
+        for row in group.observations
+    )
+    types = [(kind, certainty, len(visits), last) for kind, certainty, visits, last in ranked]
+    return types, disputed
 
 
 def recompute(db: sqlite3.Connection) -> None:
     taxonomy = load()
     rows = db.execute(
         "SELECT o.id, o.recording, o.signal, o.low_hz, o.high_hz, o.centre_hz, o.snr_db, o.type,"
-        " o.certainty, o.disputed, o.teeth, r.start FROM observation o"
-        " JOIN recording r ON r.id = o.recording WHERE o.inside = 0"
+        " o.certainty, o.disputed, o.teeth, r.start,"
+        " r.centre_hz - r.usable_hz / 2.0 AS slice_low, r.centre_hz + r.usable_hz / 2.0 AS slice_high"
+        " FROM observation o JOIN recording r ON r.id = o.recording WHERE o.inside = 0"
     ).fetchall()
     old = {
         row["id"]: row
@@ -184,7 +260,7 @@ def recompute(db: sqlite3.Connection) -> None:
     db.execute("DELETE FROM unknown_group")
     by_place = sorted(old.values(), key=lambda row: row["centre_hz"])
     for group in cluster(rows, taxonomy):
-        types = _types(group, taxonomy, parents)
+        types, disputed = _types(group, taxonomy, parents)
         before = Counter(
             row["signal"] for row in group.observations if row["signal"] in free
         ).most_common(1)
@@ -192,19 +268,17 @@ def recompute(db: sqlite3.Connection) -> None:
         first = min(row["start"] for row in group.observations)
         last = max(row["start"] for row in group.observations)
         main = types[0] if types else (None, 0, 0, "")
-        names = {main[0]}
-        if main[0] and taxonomy[main[0]].settings:  # it stands for its parent, disputes included
-            names.add(taxonomy[main[0]].parent)
+        wide = _is_wide(group, taxonomy)
         values = (
-            round(group.centre) if not _is_wide(group, taxonomy) else (group.low + group.high) // 2,
-            round(group.width) if not _is_wide(group, taxonomy) else group.high - group.low,
+            (group.low + group.high) // 2 if wide else round(group.centre),
+            group.high - group.low if wide else round(group.width),
             main[0],
             main[1],
             first,
             last,
             len({row["recording"] for row in group.observations}),
             max(row["snr_db"] for row in group.observations),
-            int(any(r["disputed"] for r in group.observations if r["type"] in names)),
+            int(disputed),
         )
         if signal is None:
             signal = db.execute(
@@ -233,8 +307,7 @@ def recompute(db: sqlite3.Connection) -> None:
 
 
 def _is_wide(group: _Group, taxonomy: Taxonomy) -> bool:
-    kind = group.observations[0]["type"]
-    return bool(kind and taxonomy[kind].wide)
+    return any(row["type"] and taxonomy[row["type"]].wide for row in group.observations)
 
 
 def _match(group: _Group, by_place: list[sqlite3.Row], free: set[int]) -> int | None:
