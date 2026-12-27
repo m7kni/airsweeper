@@ -205,7 +205,12 @@ def test_trunked_busy_history(world: World) -> None:
     assert not tail["after"] and tail["marker"] == first["marker"]
     assert {r["label"]: r["events"] for r in tail["breakdown"]} == {"busy": 4, "early": 1}
     assert ask(client, "summary", view="timeline", radio=trunked.RADIO)["events"] == 10_000
-    assert ask(client, "summary", view="frames", frame="early")["events"] == 1
+    fresh = ask(client, "summary", view="frames", frame="early")
+    assert fresh["events"] == 1 and fresh["count_state"] == "exact"
+    mixed = client.get(
+        "/api/v1/trunked/summary", params={"after": first["after"], "marker": fresh["marker"]}
+    )
+    assert mixed.status_code == 400 and mixed.json()["error"]["code"] == "bad_filter"
     assert client.get("/api/v1/trunked/summary?after=expired").status_code == 410
 
 
