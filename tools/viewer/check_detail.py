@@ -25,7 +25,7 @@ from tests.viewer.test_edits import digest
 from tests.viewer.test_media_catalogue import CENTRE, FAINT, SECRET, message
 from tests.viewer.test_signal import HIDDEN, Bench, Cut
 from tools.viewer.check_search import prepare, rows, settled, shown
-from tools.viewer.run import CHANGED, HEIGHT, TRIES, WIDTH, Viewer
+from tools.viewer.run import HEIGHT, WIDTH, Viewer, launch
 
 # A name that leads here. As on a home network, the browser then has no clipboard API.
 HOME = "192.0.2.10"
@@ -195,34 +195,34 @@ def _state(panel: Locator, label: str) -> Locator:
 
 
 def _apart(browser: Browser, work: Callable[[Page], None], blocked: bool = False) -> None:
-    """Run work in a browser profile of its own, and again if this machine's network changed."""
-    for attempt in range(1, TRIES + 1):
-        context = browser.new_context(viewport={"width": WIDTH, "height": HEIGHT})
+    """Run work once in a browser profile of its own."""
+    with browser.new_context(viewport={"width": WIDTH, "height": HEIGHT}) as context:
         lost: list[str] = []
-        context.on("requestfailed", lambda request, lost=lost: lost.append(request.failure or ""))
+        context.on(
+            "requestfailed", lambda request: lost.append(request.failure or "unknown failure")
+        )
         context.set_default_timeout(5000)
         if blocked:
             context.add_init_script("document.execCommand = () => false")
         try:
             work(context.new_page())
-            return
-        except Exception:
-            if attempt == TRIES or not any(CHANGED in one for one in lost):
-                raise
-        finally:
-            context.close()
+        except Exception as error:
+            for fault in lost:
+                error.add_note(f"also: {fault}")
+            raise
+        # A navigation or download may abort the page's own request, as in the main runner.
+        faults = [fault for fault in lost if fault != "net::ERR_ABORTED"]
+        assert not faults, "; ".join(faults)
 
 
 def _copying(page: Page, viewer: Viewer, item: tuple[str, str]) -> None:
     """On a plain home network address: allowed, then blocked."""
     running = page.context.browser
     assert running
-    browser = running.browser_type.launch(args=[f"--host-resolver-rules=MAP {HOME} 127.0.0.1"])
-    try:
+    args = [f"--host-resolver-rules=MAP {HOME} 127.0.0.1"]
+    with launch(running.browser_type, args=args) as browser:
         _apart(browser, lambda other: _copy(other, viewer, item, blocked=False))
         _apart(browser, lambda other: _copy(other, viewer, item, blocked=True), blocked=True)
-    finally:
-        browser.close()
 
 
 def _copy(page: Page, viewer: Viewer, item: tuple[str, str], *, blocked: bool) -> None:
