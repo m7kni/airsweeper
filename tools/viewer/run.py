@@ -16,7 +16,7 @@ import importlib
 import sys
 import traceback
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Literal
@@ -52,6 +52,7 @@ class Viewer:
     url: str  # ends in a slash
     theme: Literal["light", "dark"]
     pg: psycopg.Connection  # this run's own database, to compare with what the page shows
+    expected: set[str] = field(default_factory=set)  # errors a check asks for: "504 for /api/v1/x"
 
     def tab_to(self, page: Page, target: Locator, most: int = 100) -> None:
         """Press Tab until the target has the focus, as someone without a mouse would."""
@@ -74,7 +75,7 @@ def _refuse(*_: Any, **__: Any) -> None:
     raise AssertionError("a check must use the real API, so page.route is not allowed")
 
 
-def _watch(context: BrowserContext, url: str) -> list[str]:
+def _watch(context: BrowserContext, url: str, wanted: set[str]) -> list[str]:
     """Collect what goes wrong behind the back of every page, one that the check opens included."""
     faults: list[str] = []
     home = urlsplit(url).netloc
@@ -85,8 +86,9 @@ def _watch(context: BrowserContext, url: str) -> list[str]:
             faults.append(f"a request to another site: {address.netloc}")
 
     def answered(response: Response) -> None:
-        if response.status >= 400 and response.url not in expected:
-            faults.append(f"{response.status} for {urlsplit(response.url).path}")
+        fault = f"{response.status} for {urlsplit(response.url).path}"
+        if response.status >= 400 and response.url not in expected and fault not in wanted:
+            faults.append(fault)
 
     def failed(request: Request) -> None:
         if request.failure != "net::ERR_ABORTED":  # the page itself may drop a request
@@ -120,7 +122,7 @@ def _run(work: Callable, path: str, browser: Browser, viewer: Viewer, shot: Path
         context.expose_function("notePointer", pointer.append)
         context.add_init_script(NOTE_POINTER)
         context.set_default_timeout(5000)
-        faults = _watch(context, viewer.url)
+        faults = _watch(context, viewer.url, viewer.expected)
         page = context.new_page()
         try:
             work(page, viewer)
