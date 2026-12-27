@@ -127,6 +127,63 @@ def test_large_quote_and_listener_totals(world, browser):
         catch_up(world)
 
 
+def test_coverage_visits_each_edited_event_once(world, browser, monkeypatch):
+    """A second event lookup used to repeat the recording stamp scan for every edit."""
+    client, _ = browser
+    recording = data.Recording("edited", "EX-Receiver-2", NOON, data.PAGER)
+    for i in range(1500):
+        decoded = {"type": "state"} if i % 5 == 0 else {"text": "Invented message"}
+        recording.heard("example", 100 + i, decoded=decoded)
+    load(world, recording)
+    pg = world.pg
+    try:
+        catch_up(world)
+        db = client.app.app.state.db
+        read = db.read
+        work = []
+
+        async def visited(conn):
+            row = await (
+                await conn.execute("""SELECT seq_tup_read+idx_tup_fetch
+                FROM pg_stat_xact_user_tables WHERE schemaname='radio' AND relname='event'""")
+            ).fetchone()
+            return row[0]
+
+        @asynccontextmanager
+        async def measure(*args, **kwargs):
+            async with read(*args, **kwargs) as conn:
+                before = await visited(conn)
+                yield conn
+                work.append(await visited(conn) - before)
+
+        monkeypatch.setattr(db, "read", measure)
+        report = lambda: {
+            r["field"]: r
+            for r in client.get(BASE + "coverage").json()["rows"]
+            if r["day"] == "2025-10-27"
+        }
+        before = report()
+        pg.execute("""WITH added AS (
+            INSERT INTO viewer.item(key,recording,kind,protocol,freq_hz,t,sample,event,alone)
+            SELECT e.event_key,r.uid,e.kind::text,'example',e.freq_hz,e.t,e.sample_start,e.id,true
+            FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id WHERE r.radio='EX-Receiver-2'
+            RETURNING id)
+            INSERT INTO viewer.edit(item,kind,subject,source,value)
+            SELECT id,'note','','hand','\"Invented note\"' FROM added""")
+        after = report()
+        assert after["Note"]["ready"] == 1500
+        assert after["Identity"]["possible"] == before["Identity"]["possible"] + 300
+        assert after["Identity"]["waiting"] == 300
+        assert work[1] - work[0] <= 1500, "coverage reread edited events"
+    finally:
+        pg.execute("""DELETE FROM viewer.edit d USING viewer.item i,radio.recording r
+            WHERE d.item=i.id AND i.recording=r.uid AND r.radio='EX-Receiver-2'""")
+        pg.execute("""DELETE FROM viewer.item i USING radio.recording r
+            WHERE i.recording=r.uid AND r.radio='EX-Receiver-2'""")
+        remove(world, recording.name)
+        catch_up(world)
+
+
 def test_summaries_follow_edits_and_independent_readings(world, browser):
     client, _ = browser
     report = lambda: client.get(BASE + "coverage").json()
