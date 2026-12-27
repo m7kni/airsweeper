@@ -94,7 +94,11 @@ Items that nothing marks as encrypted hide nothing.
 
 The samples are 16-bit little-endian I and Q in turn, one zstd frame for each second. The original value is the stored value divided by `scale`. Only the usable width is flat.
 
-The sidecar is standard SigMF. The viewer reads one field of it, and only for clips marked `partly_silent`. In a set without that column, it does so for clips with an item of type `tetra`. `airsweeper:kept_samples` lists `[first, count]` pairs in samples of the clip. Everything outside them is stored as silence, so an item there has no clip.
+A frame holds at most 16,777,216 samples and says in its header how long it is.
+
+The sidecar is standard SigMF. To list a set, the viewer reads one field of it, and only for clips marked `partly_silent`. In a set without that column, it does so for clips with an item of type `tetra`. `airsweeper:kept_samples` lists `[first, count]` pairs in samples of the clip. Everything outside them is stored as silence, so an item there has no clip.
+
+To [draw or send a clip](signal.md), the viewer also reads `airsweeper:full_scale`, the largest original value that the receiver can give. Without it, levels have no fixed reference.
 
 ## Spectrum
 
@@ -102,7 +106,9 @@ The sidecar is standard SigMF. The viewer reads one field of it, and only for cl
 
 - Each level has `bins`, `rows`, `bin_hz`, `row_seconds` and `planes` (`mean`, `peak`). The first level is the finest.
 - Each tile is `[level, plane, row, column, offset, length, rows]`. `offset` and `length` are bytes in `tiles.bin`. More values may follow.
-- `tile_digests` is optional. It has the first 32 digits of the SHA-256 digest of each tile, as stored, in the order of `tiles`. A program that reads one tile can check it without the rest of the file.
+- `tile` is the number of rows and columns of a full tile. A tile is zlib data with one byte for each value, row by row. The level in dB of full scale is `db_low` + `db_step` × value.
+- `window` is the window of the transforms, `hann` if it is not there. `gaps` is optional and lists `[second, samples]` for each place where the recording lost samples.
+- `tile_digests` is optional, but without it the viewer does not show the spectrum. It has the first 32 digits of the SHA-256 digest of each tile, as stored, in the order of `tiles`. A program that reads one tile can check it without the rest of the file.
 
 ## removed.json
 

@@ -1,0 +1,104 @@
+---
+description: Addresses of the airsweeper viewer for stored spectrums, spectra and traces drawn from raw clips, and SigMF downloads.
+kind: reference
+reader: integrator
+---
+
+# Spectrums and raw clips
+
+The viewer has two sources for a picture of the signal. The stored spectrum covers a whole recording at a fixed resolution. A raw clip holds the samples of a short stretch, so it can be drawn again with other settings. Both come from the [clip sets](clip-format.md) in `viewer.roots.clips`.
+
+Every reply names its `source`: `stored` or `raw`.
+
+## Places
+
+A place is an item, or a frequency and a range of a recording. The same addresses exist below both.
+
+| Start of the address | Settings |
+| --- | --- |
+| `/api/v1/items/KEY/` | `recording` if the key is in more than one. `first` and `samples` for a part, or else the whole clip counts |
+| `/api/v1/recordings/UID/` | `frequency` in Hz, `first` and `samples`. All three are needed |
+
+`first` and `samples` count samples of the recording from its start.
+
+| End of the address | Answer |
+| --- | --- |
+| `clips` | The raw clips of the place, the best first, or `why` there is none |
+| `redraw` | A spectrum |
+| `trace` | Strength, frequency and phase over time |
+| `clip.sigmf-data`, `clip.sigmf-meta` | The clip as a pair of SigMF files |
+
+`clip=ID` picks one of the clips in the list. The ID comes from the content. If a newer clip has taken its place, the answer is `clip_changed`, so two requests with one ID never mix two clips.
+
+An unknown setting is an error.
+
+## Redraw
+
+| Setting | Limits | Without it |
+| --- | --- | --- |
+| `low`, `high` | Hz, inside the usable width of the clip | The usable width |
+| `size` | A power of two from 64 to 65536 | At most 1024 |
+| `overlap` | 0 to 0.95 | 0.5, or 0 for a very long clip |
+| `window` | `hann`, `hamming`, `blackman` or `rectangular` | `hann` |
+| `average` | 1 to 4096 transforms for each row | As many as give at most 1024 rows |
+| `level_low`, `level_high` | -200 to 20 dB, 10 dB or more apart | -150 and 0 |
+
+A picture has at most 2,097,152 values, and at most 67,108,864 samples go through its transforms. An overlap counts samples again. Beyond that the answer is `too_much`.
+
+| Field | Meaning |
+| --- | --- |
+| `values` | One byte for each value in base64, row by row. Rows are time, columns are frequency |
+| `level_low`, `level_step` | The level in dB is `level_low` + `level_step` × value |
+| `reference` | `full_scale`: a line at full scale of the receiver has 0 dB. `original_value`: the set does not say what full scale is, so 0 dB is a line with amplitude 1 |
+| `low_hz`, `bin_hz` | The middle of the first column, and the distance between columns |
+| `first_row_second`, `row_seconds` | The middle of the first row in seconds of the recording, and the distance between rows |
+| `resolution_hz` | How wide a pure line looks, which depends on the window |
+| `resolution_seconds` | How much time one row looks at |
+| `first`, `samples`, `start`, `seconds` | What the picture really covers |
+| `whole` | `false` if the clip holds only a part of what was asked for |
+| `silent` | Parts that were stored as silence |
+
+A range that is shorter than one transform grows to one.
+
+## Without a raw clip
+
+`redraw` and `trace` then give the stored spectrum of the place in the same fields, with `"source": "stored"` and its own resolution. `why` lists the reasons, each with a `code` and a `message`.
+
+| Code | Meaning |
+| --- | --- |
+| `outside` | There is a clip, but it does not reach this time or frequency |
+| `file_missing`, `folder_missing`, `file_changed`, `file_unreadable`, `file_refused`, `bad_format` | The files of the clip cannot be used |
+| Others | See [the reasons of a clip set](clip-format.md#reasons) |
+
+If there is no stored spectrum either, `source` is `null`.
+
+## Trace
+
+`width` is the width of the channel in Hz around the frequency of the place, and `points` is from 1 to 4096. The three lists `strength_db`, `frequency_hz` and `phase_radians` come from the same filtered samples of one clip. The phase is that against a steady carrier on `centre_hz`. A value is `null` where the clip is silent. A trace covers at most 4,194,304 samples of the clip.
+
+## Stored spectrum
+
+| Address | Answer |
+| --- | --- |
+| `/api/v1/recordings/UID/spectrum` | The levels, the scale, the size of a tile and the gaps in the recording |
+| `/api/v1/recordings/UID/spectrum/LEVEL/PLANE/ROW/COLUMN` | One tile, with one byte for each value. The header `signal` holds its fields as JSON |
+
+Rows and columns count tiles from 0. A tile is compared with its own digest, so only its bytes are read. A set without `tile_digests` gets the answer `spectrum_unchecked`.
+
+## SigMF files
+
+Save both files under the names that the viewer gives them. The samples are not compressed.
+
+The metadata holds the facts of the clip and what the decoders read when it was made. What you wrote about its items is only in `airsweeper:owner_notes`: notes, tags, favourites and corrections, each with the key of its item and its place in the clip. A stored path is never included.
+
+## What is never shown
+
+A clip is wider than the channel that it was made for. The viewer shows or sends it only if nothing in its whole band is [encrypted](clip-format.md#encrypted-samples) or [left out by frequency](clip-format.md#left-out-by-frequency). One such channel rules out the whole clip. A clip that holds only the open control slots of a TETRA carrier is shown for the control messages in it.
+
+The stored spectrum has levels and no samples. It covers all frequencies, also those of encrypted calls.
+
+## When the viewer is busy
+
+Two requests draw or check a clip at a time. Others wait up to four seconds and then get `signal_busy`. Tiles do not wait for them. A request that is dropped stops its work.
+
+The first use of a clip reads all of it to compare its digest. Later ones read and check only the seconds they need.
