@@ -56,7 +56,13 @@ def fetch(page: Page, button: str, format_: str) -> Download:
 
 
 def many(viewer: Viewer) -> None:
-    """Enough items to look at an export while it is written."""
+    """Enough items to look at an export while it is written, and a pause in each of its steps."""
+    viewer.pg.execute(
+        """CREATE FUNCTION public.slowly() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN PERFORM pg_sleep(0.4); RETURN new; END $$;
+        CREATE TRIGGER slowly BEFORE UPDATE OF progress ON viewer.job
+            FOR EACH ROW EXECUTE FUNCTION public.slowly()"""
+    )
     viewer.pg.execute(
         """INSERT INTO event(t,sample_start,freq_hz,uid,event_key,recording_id,protocol_id,
             decoder_id,kind,checked,fields)
