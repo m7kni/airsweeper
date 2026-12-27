@@ -1,0 +1,13 @@
+.rule-body { max-width: 76rem; }
+.rule-layout { display: grid; grid-template-columns: minmax(23rem, 5fr) minmax(0, 6fr); gap: 1rem; align-items: start; }
+.rule-editor fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
+.rule-editor fieldset, .rule-preview { display: grid; gap: 1rem; }
+.rule-fields { display: grid; grid-template-columns: 1fr 1fr; gap: .8rem; }
+.rule-body :is(h2, p, ul) { margin: 0; overflow-wrap: anywhere; }
+.rule-body .acts:empty { display: none; }
+.rule-body .rule-list { padding: 0; margin-top: 1rem; }
+.rule-list li { display: flex; align-items: center; gap: 1rem; padding: .75rem 1rem; }
+.rule-list b { margin-right: auto; overflow-wrap: anywhere; }
+.rule-items { max-height: 19rem; overflow: auto; }
+.rule-items li { padding: .55rem 0; }
+.rule-body li + li { border-top: 1px solid var(--grid); }

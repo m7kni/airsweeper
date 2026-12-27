@@ -192,6 +192,46 @@ def test_an_encrypted_call_has_details_only(world: World, client: TestClient) ->
     assert (call["slot"], call["colour"], call["seconds"]) == (2, 5, 9)
 
 
+@pytest.mark.parametrize("fields", [{"protected": True}, {"decoded": {"protected": True}}])
+def test_a_field_can_say_that_a_call_is_encrypted(
+    world: World, client: TestClient, fields: dict[str, Any]
+) -> None:
+    """The words were found before the decoder said so. Neither the panel nor the card has them."""
+    three = keys(world)["ex-lamp-three.mp3"]
+    catch_up(world)
+    assert calls.WORDS in str(ask(client, three)) and "lantern" in str(listed(client))
+    world.pg.execute(
+        "UPDATE radio.event SET fields=%s WHERE event_key=%s", (json.dumps(fields), three)
+    )
+    found = ask(client, three)
+    [call] = [call for call in found["calls"] if call["key"] == three]
+    assert call["encrypted"] and call["audio"] == "encrypted"
+    assert call["transcript"] == {"state": "not_possible", "text": None, "model": None}
+    assert "lantern" not in str(found) and "lantern" not in str(listed(client))
+
+
+@pytest.mark.parametrize("name", ["ex-lamp-three.mp3", "/invented/ex-lamp-three.mp3"])
+def test_words_do_not_name_a_stored_file(world: World, client: TestClient, name: str) -> None:
+    three = keys(world)["ex-lamp-three.mp3"]
+    world.pg.execute(
+        "UPDATE radio.transcript SET text=%s WHERE event_key=%s", (f"play {name} now", three)
+    )
+    found = ask(client, three)
+    [call] = [call for call in found["calls"] if call["key"] == three]
+    assert call["transcript"]["text"] == "It names a stored file."
+    assert name not in str(found)
+    # The timed parts can say so too, whatever the whole text says.
+    part = {"start": 0, "end": 1, "text": f"play {name}"}
+    world.pg.execute(
+        "UPDATE radio.transcript SET text='play it now',segments=%s WHERE event_key=%s",
+        (Jsonb([part]), three),
+    )
+    found = ask(client, three)
+    [call] = [call for call in found["calls"] if call["key"] == three]
+    assert call["transcript"]["text"] == "It names a stored file."
+    assert "segments" not in call["transcript"] and name not in str(found)
+
+
 def test_calls_without_a_conversation(world: World, client: TestClient) -> None:
     failed = ask(client, keys(world)["failed"])
     assert failed["grouping"] is None and len(failed["calls"]) == 1

@@ -1,0 +1,7 @@
+#panel .redecode .interval { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 8px 0; }
+#panel .redecode label { display: grid; gap: 4px; font-size: 13px; color: var(--ink-2); }
+#panel .redecode :is(input, select) { min-width: 0; width: 100%; }
+#panel .redecode table { width: 100%; table-layout: fixed; margin-bottom: 10px; }
+#panel .redecode :is(td, th) { padding: 5px; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+#panel .redecode .different td:last-child { background: var(--wash); border-left: 2px solid var(--s1); }
+#panel .redecode .acts { margin-top: 10px; }

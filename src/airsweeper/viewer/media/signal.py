@@ -128,6 +128,7 @@ class Where:
     first: int | None = None  # samples of the recording. Without them, an item means its whole clip
     samples: int = 0
     clip: str = ""
+    message_types: tuple[str, ...] = ()  # optionally restrict both listing and download
 
 
 @dataclass(frozen=True, slots=True)
@@ -330,6 +331,14 @@ async def _find(conn: AsyncConnection, where: Where) -> _Place:
         [item] = (await ids.find(conn, where.item, where.recording))["items"]
         known = await catalogue._set(conn, ids.recording(item["recording"]))
         asked = await _item(conn, item, 1 if isinstance(known, str) else known.rate_hz)
+        if where.message_types and (
+            asked.kind != "message" or asked.protocol not in where.message_types
+        ):
+            why = {
+                "code": "unsupported_type",
+                "message": "This reader does not support this type of item.",
+            }
+            return _Place(asked, None, [], [why])
     else:
         assert where.first is not None
         uid = ids.recording(where.recording)

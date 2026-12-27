@@ -19,7 +19,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from airsweeper import listen_conversations
-from airsweeper.viewer import files, ids, refresh
+from airsweeper.viewer import content, files, ids, refresh
 from airsweeper.viewer.api.search import _filter, _limit, frozen
 from airsweeper.viewer.api.summary import _open, _public
 from airsweeper.viewer.errors import Problem
@@ -49,7 +49,7 @@ _CALLS = """WITH line AS ({line})
         l.before IS NOT NULL AND l.before<>coalesce(l.copy_of,l.call) AS joined,
         o.event_key AS copy_of,e.event_key AS key,r.uid AS recording,e.t,e.seconds,e.freq_hz,
         p.name AS type,p.title,c.status,c.slot,c.colour,c.mp3 IS NOT NULL AS stored,
-        e.encrypted OR c.status LIKE 'encrypted%%' AS encrypted,r.radio AS receiver,
+        {encrypted} AS encrypted,r.radio AS receiver,r.path,c.mp3,e.fields,
         (SELECT d.text FROM document d WHERE d.event_id=e.id AND d.part='transcript') AS joined_text,
         (SELECT jsonb_agg(jsonb_build_object('role',x.role,'scheme',q.scheme,'value',q.value)
             ORDER BY x.role,q.scheme,q.value) FROM event_party x JOIN party q ON q.id=x.party_id
@@ -58,7 +58,9 @@ _CALLS = """WITH line AS ({line})
     JOIN recording r ON r.id=e.recording_id LEFT JOIN protocol p ON p.id=e.protocol_id
     LEFT JOIN event o ON o.id=l.copy_of
     WHERE l.n BETWEEN (SELECT n FROM line WHERE call=%(id)s)+%(low)s
-        AND (SELECT n FROM line WHERE call=%(id)s)+%(high)s ORDER BY l.n"""
+        AND (SELECT n FROM line WHERE call=%(id)s)+%(high)s ORDER BY l.n""".replace(
+    "{encrypted}", content.ENCRYPTED
+)
 _HEARD = """SELECT v.event_id,v.model,v.state,v.text,v.segments FROM call_transcript v
     LEFT JOIN transcript t ON t.event_key=v.event_key AND t.model=v.model
     WHERE v.event_id=ANY(%(ids)s) ORDER BY t.priority,v.model"""
@@ -105,11 +107,18 @@ def _said(row: Row, readings: list[Row]) -> Row:
     """The transcript, or why there is none. One reading is enough, whatever the other models did."""
     if row["encrypted"]:
         return {"state": "not_possible", "text": None, "model": None}
-    for one in readings:
-        if one["state"] == "done":
-            return {name: one[name] for name in ("state", "text", "model", "segments")}
-    if text := row["joined_text"]:  # from a load that kept no models
-        return {"state": "done", "text": text, "model": None}
+    names_ = ("text", "model", "segments")
+    done = [{name: one[name] for name in names_} for one in readings if one["state"] == "done"]
+    if row["joined_text"]:  # from a load that kept no models
+        done.append({"text": row["joined_text"], "model": None})
+    if done:
+        found = done[0]
+        # The timed parts hold the same words, so they go together.
+        words = f"{found['text']} {found.get('segments')}"
+        places = content.stored_places(row["path"], row["mp3"], row["fields"])
+        if any(place in words for place in places):
+            found = {"text": content.STORED, "model": found["model"]}
+        return {"state": "done", **found}
     states = {one["state"] for one in readings}
     for state in ("waiting", "no speech", "failed"):
         if state in states:
