@@ -677,6 +677,78 @@ def test_a_call_that_was_cut_beside_an_encrypted_one(shelf: Shelf) -> None:
     assert shelf.item(SECRET, 40) == catalogue.Found(why=["encrypted"])
 
 
+EXCLUDED = [
+    ("call", "dmr", "digital TV band: spectrum only"),
+    ("message", "example", "format not wanted: example"),
+    ("observation", "unknown", "an invented band"),
+    ("observation", "example", "format not wanted: example"),
+]
+
+
+@pytest.mark.parametrize("aside", [0, 6_250, -6_250])
+@pytest.mark.parametrize("skip", EXCLUDED)
+def test_an_exclusion_holds_for_all_that_is_on_the_frequency(
+    shelf: Shelf, skip: tuple, aside: int
+) -> None:
+    """Whatever the set said it of, an item and a stretch get the same answer."""
+    kind, protocol, text = skip
+    shelf.load(("a", "calls", "dmr", SECRET, 20, {"seconds": 2, "status": "ok"}))
+    wide = Made(18, 6, centre=SECRET + 20_000, width=60_000.0, rate=80_000)
+    shelf.write([wide], skipped=((kind, protocol, SECRET + aside, text, 1),))
+    assert shelf.read()
+    assert stretch(shelf, 20, 2) == catalogue.Found(why=["excluded"])
+    assert stretch(shelf, 50) == catalogue.Found(why=["excluded"])
+    assert shelf.item(SECRET, 20) == catalogue.Found(why=["excluded"])
+
+
+@pytest.mark.parametrize("protocol", ["unknown", "tetra"])
+def test_a_carrier_that_encrypts_rules_out_what_is_not_decoded(shelf: Shelf, protocol: str) -> None:
+    shelf.load(
+        ("a", "messages", "tetra", SECRET, 20, {}),
+        ("b", "observations", "unknown", SECRET, 22, {"duration_s": 0.5, "snr_db": 25.0}),
+    )
+    text = "carrier of a TETRA network that encrypts its traffic"
+    clip = Made(18, 6, centre=SECRET)
+    shelf.write([clip], skipped=(("observation", protocol, SECRET, text, 1),))
+    assert shelf.read()
+    assert stretch(shelf, 20) == catalogue.Found(why=["encrypted"])
+    assert shelf.item(SECRET, 22) == catalogue.Found(why=["encrypted"])
+    # Its open control messages have clips.
+    assert [found.key for found in shelf.item(SECRET, 20).clips] == [clip.key]
+
+
+def test_a_stretch_with_an_item_that_was_left_out(shelf: Shelf) -> None:
+    """The set left out one of the signals as encrypted. Nothing else says why."""
+    signal = {"duration_s": 6, "snr_db": 25.0}
+    shelf.load(
+        ("a", "observations", "example", SECRET, 10, signal),
+        ("b", "observations", "example", SECRET, 30, signal),
+        message(50, SECRET),
+    )
+    clips = [Made(9, 8, centre=SECRET), Made(33, 9, centre=SECRET), Made(49, 3, centre=SECRET)]
+    skip = ("observation", "example", SECRET, "inside an encrypted call", 1)
+    shelf.write(clips, skipped=(skip,))
+    assert shelf.read()
+    first, _, last = (clip.key for clip in clips)
+    assert [clip.key for clip in shelf.item(SECRET, 10).clips] == [first]
+    assert [clip.key for clip in stretch(shelf, 10, 6).clips] == [first]
+    assert shelf.item(SECRET, 30) == catalogue.Found(why=["encrypted"])
+    assert stretch(shelf, 30, 6) == catalogue.Found(why=["encrypted"])
+    assert stretch(shelf, 34) == catalogue.Found(why=["encrypted"])  # its clip holds the stretch
+    assert stretch(shelf, 41, 3) == catalogue.Found(why=["encrypted"])  # it may be one itself
+    assert [clip.key for clip in stretch(shelf, 50).clips] == [last]
+
+
+def test_a_stretch_has_the_reason_of_any_item_there(shelf: Shelf) -> None:
+    busy = ("message", "example", SECRET, "busy channel: outside the kept sample", 7)
+    weak = ("observation", "unknown", SECRET, "under 9 dB over noise", 3)
+    shelf.write([], skipped=(weak, busy))
+    shelf.load(message(20, SECRET))
+    assert shelf.read()
+    assert stretch(shelf, 20).why == ["sampled", "too_weak"]
+    assert shelf.item(SECRET, 20).why == ["sampled"]
+
+
 def test_no_clip_with_an_encrypted_sample_is_given_out(shelf: Shelf) -> None:
     """Random calls and clips on many channels, against a model that looks at each half second."""
     chance = random.Random(26)
@@ -697,8 +769,16 @@ def test_no_clip_with_an_encrypted_sample_is_given_out(shelf: Shelf) -> None:
             silent = chance.randint(0, seconds - 1) if chance.random() < 0.4 else 0
             kept = [[silent * 16_000, (seconds - silent) * 16_000]] if silent else None
             clips.append(Made(start, seconds, centre=hz, protocol="tetra", kept=kept))
+    skips, out = [], set()
+    for hz in channels[::3]:  # said of any kind of item, on the frequency or beside it
+        kind, protocol, text = chance.choice(EXCLUDED)
+        aside = chance.choice((0, 2_500, -6_250, 6_250, 6_251, -6_251))
+        skips.append((kind, protocol, hz + aside, text, 1))
+        if abs(aside) <= 6_250:
+            out.add(hz)
+    assert 0 < len(out) < len(skips)
     shelf.load(*calls)
-    shelf.write(clips)
+    shelf.write(clips, skipped=tuple(skips))
     assert shelf.read()
     heard = shelf.world.pg.execute(
         """SELECT freq_hz,sample_start/%s,seconds,encrypted,c.slot,fields->>'source',event_key
@@ -729,8 +809,13 @@ def test_no_clip_with_an_encrypted_sample_is_given_out(shelf: Shelf) -> None:
             }
         clean = {key for key, samples in holds.items() if not samples & dark}
 
-        def check(found: catalogue.Found, wanted: set[float], holds=holds, clean=clean) -> None:
+        def check(
+            found: catalogue.Found, wanted: set[float], holds=holds, clean=clean, hz=hz
+        ) -> None:
             nonlocal offered, refused
+            if hz in out:
+                assert found == catalogue.Found(why=["excluded"])
+                return
             touching = {key for key, samples in holds.items() if samples & wanted}
             assert {clip.key for clip in found.clips} == touching & clean
             assert all(clip.whole == (wanted <= holds[clip.key]) for clip in found.clips)
@@ -746,7 +831,16 @@ def test_no_clip_with_an_encrypted_sample_is_given_out(shelf: Shelf) -> None:
             check(shelf.ask(first), {at for at in halves if start <= at < start + 4})
         for start, long, _, _, _, key in here:
             found = shelf.ask(lambda conn, key=key: catalogue.for_item(conn, key))
-            if key in bad:
+            same = lambda conn, start=start, long=long, hz=hz: catalogue.at(
+                conn, shelf.recording(), hz, start * RATE, round(long * RATE)
+            )
+            # An encrypted call has no clip, but in its time a clear one can have its own.
+            check(shelf.ask(same), {at for at in halves if start <= at < start + long})
+            assert key in bad or shelf.ask(same) == found
+            if key in bad and hz in out:  # either is true
+                assert found.why in (["encrypted"], ["excluded"])
+                assert not found.clips
+            elif key in bad:
                 assert found == catalogue.Found(why=["encrypted"])
             else:
                 check(found, {at for at in halves if start <= at < start + long})
