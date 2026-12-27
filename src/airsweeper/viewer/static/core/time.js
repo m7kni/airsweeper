@@ -59,7 +59,7 @@ export function day(date) {
 export const dateOf = (t) => new Date(wall(ms(t))).toISOString().slice(0, 10);
 
 /** Such as "BST". It says which side of a clock change a time is on. */
-export const zoneName = (t) => part(format("name", { timeZoneName: "short" }), ms(t), "timeZoneName");
+export const zoneName = (t) => part(format("name", { timeZoneName: "short" }), ms(t), "timeZoneName").replace(/^GMT\+0$/, "GMT");
 
 const clock = (t) => new Date(wall(t)).toISOString().slice(11, 19);
 
