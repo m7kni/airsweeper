@@ -120,6 +120,7 @@ def _say(what: str, error: Exception) -> None:
 def main(settings: Settings) -> None:
     """Work until the process is told to stop or its parent has gone."""
     _discover()
+    jobs.settings = settings
     asyncio.run(_Lanes(settings).all())
 
 

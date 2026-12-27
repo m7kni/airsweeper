@@ -1,0 +1,139 @@
+---
+description: The files of a clip set, with raw clips, a stored spectrum and an index, and what the airsweeper viewer reads from them.
+kind: reference
+reader: integrator
+---
+
+# Clip sets
+
+A clip set holds the useful parts of one recording: short raw clips, a spectrum of the whole recording, and the reasons why other items have no clip. This page describes the files that the viewer reads. airsweeper has no command that makes them.
+
+Set [`viewer.roots.clips`](../configuration.md) to the folder that holds the plans. The viewer's worker then lists the sets every five minutes and reads the new ones, the newest first. It needs an [edit connection](edits-and-backup.md), because it keeps what it finds in its own tables.
+
+## Folders
+
+```text
+<folder>/<plan>/<ordinal>/<attempt>/
+  manifest.json                digests of all other files
+  clips.db                     the index, a SQLite file
+  clips/<key>.sigmf-data.zst   samples
+  clips/<key>.sigmf-meta       SigMF sidecar
+  spectrum/index.json          levels, scale and the place of each tile
+  spectrum/tiles.bin           tiles
+<folder>/removed.json          optional
+```
+
+- `plan` is the 64-digit name of a plan of a [shared harvest](../listen.md), and `ordinal` is the number of the recording in it, from 1. The viewer finds the recording by `recording_uid` in `clips.db`, or else by these two. `attempt` is the number of the harvest result that the set was made from.
+- Names of plans and keys are 64 lower-case hexadecimal digits. Numbers have no leading zero.
+- Write a set under another name, such as `3.partial`, with `manifest.json` last. Then rename the folder. A folder without a manifest is ignored.
+- If a recording has several attempts with a manifest, the highest number counts. Its clips replace those of an earlier attempt.
+
+## manifest.json
+
+```json
+{"files": {"clips.db": "<sha256>", "spectrum/index.json": "<sha256>"}}
+```
+
+It lists every file by its path in the set, with a SHA-256 digest in lower case. The viewer uses `clips.db`, `index.json` and `tiles.bin` only if their digests match.
+
+## clips.db
+
+The viewer reads these tables and columns. Others may exist. `source` means the original recording.
+
+| Table | Columns |
+| --- | --- |
+| `info` | `key` and `value`, which is JSON. Needed: `plan`, `ordinal`, `attempt`, `source_start`, `source_centre_hz`, `source_rate_hz`, `source_samples`. Optional: `recording_uid` |
+| `clip` | `key`, `centre_hz`, `flat_width_hz` (the usable width around the centre), `rate_hz`, `samples` (in the clip), `source_first` and `source_samples` (in the recording), `start_utc`, `scale`, `bytes`, `sha256`. Optional: `partly_silent` (0 or 1) |
+| `clip_item` | `clip` and `protocol`. Used only in sets without `partly_silent` |
+| `skipped` | `kind` (`call`, `message` or `observation`), `protocol`, `frequency_hz`, `reason`, `items` (how many). Optional: `code` |
+
+Times are ISO 8601 with a time zone. A set can have no clips at all.
+
+The viewer does not use the item keys in `clip_item`. A better decoder can give a transmission another key, so an item is matched by recording, frequency and samples.
+
+### Reasons
+
+`code` counts if the viewer knows it. Otherwise the text does.
+
+| `code` | Text in `reason` | The viewer says |
+| --- | --- | --- |
+| `encrypted`, `encrypted-twin`, `encrypted-time`, `tetra-carrier`, `tetra-slot` | `encrypted`, `the same call was also read as encrypted`, `inside an encrypted call`, `carrier of a TETRA network that encrypts its traffic`, `TETRA slot in use for traffic`, or that text with more after it | `encrypted` |
+| `format`, `band` | `format not wanted: NAME`, `digital TV band: spectrum only`, or a text that ends in `band`, `channel` or `channels`, or `Mode S`, or `Mode S and ADS-B` | `excluded` |
+| `weak` | `under NUMBER dB over noise` | `too_weak` |
+| `busy` | `busy channel: TEXT` | `sampled` |
+| `outside`, or anything else | Anything else, or no reason | `other` |
+
+Three more come from the set as a whole.
+
+| The viewer says | Meaning |
+| --- | --- |
+| `waiting` | There is no set for the recording yet |
+| `original_removed` | There is no set, and `removed.json` lists the recording |
+| `unreadable` | There is a set, but it does not match its manifest or this page |
+
+### Left out by frequency
+
+The viewer offers no clip for anything on a frequency, or up to 6.25 kHz beside it, for which a set gives a reason that means `excluded`. The `kind` and `protocol` of that reason do not matter, and a wide clip of another signal does not count.
+
+The reason `tetra-carrier` rules out what is not decoded on that frequency. The open control messages there have clips.
+
+### Encrypted samples
+
+The viewer works out which samples of a channel are encrypted, and offers no clip that holds one of them, wherever it is in the clip. A part stored as silence does not count.
+
+- An encrypted call, or a message with a protected body, hides all samples from its start to its end. This includes the same signal read at another tuning, up to 6.25 kHz away.
+- A clear call uncovers the samples it is on the air in, but only if it is a signal of its own: in the other DMR slot, or on another carrier. So a clip can hold both slots while the clear call lasts.
+- A call that was read as clear and as encrypted is encrypted. That is a clear call at the same time as an encrypted one, between the same two parties, up to 12.5 kHz away.
+- A set counts the items that it leaves out as encrypted, but does not name them. So a call of the same type on that frequency, or an item like the one asked for, counts as encrypted if no clip holds all of it and no encrypted sample is within 3 seconds of it. Nearer than that, the clip was cut because of those samples. A stretch of a recording that is no item counts as encrypted too if it overlaps such an item, or may be one itself.
+- An item without a sample position uses its time.
+- An item without a length hides as much as it could fill. A single DMR burst hides 60 ms. Any other DMR message hides 7.68 s, because a packet has a header and up to 127 blocks, 60 ms apart. For everything else nothing says when it ends, so it hides the rest of the recording.
+
+Items that nothing marks as encrypted hide nothing.
+
+## Clips
+
+The samples are 16-bit little-endian I and Q in turn, one zstd frame for each second. The original value is the stored value divided by `scale`. Only the usable width is flat.
+
+A frame holds at most 16,777,216 samples and says in its header how long it is. A clip has at most 65,536 frames.
+
+The sidecar is standard SigMF. To list a set, the viewer reads one field of it, and only for clips marked `partly_silent`. In a set without that column, it does so for clips with an item of type `tetra`. `airsweeper:kept_samples` lists `[first, count]` pairs in samples of the clip. Everything outside them is stored as silence, so an item there has no clip.
+
+To [draw or send a clip](signal.md), the viewer also reads `airsweeper:full_scale`, the largest original value that the receiver can give. Without it, levels have no fixed reference.
+
+## Spectrum
+
+`index.json` has `"version": 1`, `rate_hz`, `centre_hz`, `levels` and `tiles`. The spectrum covers the full rate of the recording, from its start.
+
+- Each level has `bins`, `rows`, `bin_hz`, `row_seconds` and `planes` (`mean`, `peak`). The first level is the finest.
+- Each tile is `[level, plane, row, column, offset, length, rows]`. `offset` and `length` are bytes in `tiles.bin`. More values may follow.
+- `bin_hz` and `row_seconds` are at least 0.000000001, and `db_step` is above 0 and at most 10. There is at least one level. An index that claims more rows and columns than it has tiles for gives no picture.
+- `tile` is the number of rows and columns of a full tile. A tile is zlib data with one byte for each value, row by row. The level in dB of full scale is `db_low` + `db_step` × value.
+- `window` is the window of the transforms, `hann` if it is not there. `gaps` is optional and lists `[second, samples]` for each place where the recording lost samples.
+- `tile_digests` is optional, but without it the viewer does not show the spectrum. It has the first 32 digits of the SHA-256 digest of each tile, as stored, in the order of `tiles`. A program that reads one tile can check it without the rest of the file.
+
+## removed.json
+
+An optional list of recordings whose original has been deleted, by plan.
+
+```json
+{"<plan>": [4, 17]}
+```
+
+If this file goes or has another layout, the viewer keeps the last list. To take a recording off, write a list without it.
+
+## Files that go or change
+
+The viewer looks at the files of each set once a day, and once an hour after a fault. It never deletes an entry because a file has gone. The entry then says `missing` or `changed`, and `available` again when the file is back.
+
+A clip counts as changed if its size differs. If its time is later than that of the manifest, its bytes are compared with the digest too. Damage that changes neither size nor time is not seen here, so a program that reads a clip must check its digest.
+
+`/api/v1/health` gives the totals under `clips`.
+
+| Field | Meaning |
+| --- | --- |
+| `spectrums`, `clips` | How many are in the catalogue, with those that are missing |
+| `sets_missing`, `sets_changed` | Sets whose folder has gone, or whose manifest was replaced by one that cannot be used |
+| `sets_refused` | Sets that could not be read. They are tried again after ten minutes |
+| `clips_missing`, `clips_changed`, `spectrums_damaged` | Single files, in sets that are there |
+
+If the storage does not answer or its folder is empty, nothing changes. The state of the folder is under `files`.

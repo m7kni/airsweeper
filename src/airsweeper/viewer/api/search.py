@@ -75,13 +75,16 @@ async def show(request: Request) -> JSONResponse:
 
 
 async def show_count(request: Request) -> JSONResponse:
-    """Count the items that match. With "routine", count the routine frames that are left out."""
+    """Count the items that match. With "routine", count the routine frames that are left out.
+
+    With the "marker" of a page, the count is of the list which that page began.
+    """
     given, _ = _filter(request.query_params)
     async with tables(request.app.state.db.read()) as conn:
         await _there(conn)
-        after = request.query_params.get("after")
+        after, listed = (request.query_params.get(name) for name in ("after", "marker"))
         routine = "routine" in request.query_params
-        return JSONResponse(await search.count(conn, given, after, routine=routine))
+        return JSONResponse(await search.count(conn, given, after, listed=listed, routine=routine))
 
 
 async def show_identities(request: Request) -> JSONResponse:

@@ -67,6 +67,7 @@ def test_protected_header_assembly_uses_burst_ticks(tmp_path, monkeypatch, shift
     assert saved[0]["length_samples"] == length
     assert saved[0]["seconds"] == saved[0]["duration_s"] == (7080 + shift) / RATE
     assert saved[0]["encrypted"] and not saved[0]["file"] and "_link_run" not in saved[0]
+    assert saved[0]["burst"] is True  # one row of bursts and no call, whatever its length
 
 
 @pytest.mark.parametrize("mode", ["dmr", "nxdn48"])
@@ -114,6 +115,7 @@ def test_untimed_event(tmp_path, monkeypatch, mode, verdict):
         first = list(events.voice(meta, channel, mode, tmp_path, path, pcm=True))
     if repeated:
         assert [row["encrypted"] for _, row in first] == [None, None, True]
+    assert {row.get("burst") for _, row in first} == {False if mode == "dmr" else None}
     calls = Calls(meta, tmp_path)
     rows = calls.feed(first, 0, RATE // 2)
     rows.extend(calls.feed(batch, RATE // 2, 2 * RATE))

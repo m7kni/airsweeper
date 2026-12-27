@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 from urllib.parse import quote, unquote
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Locator, Page, expect
 
 from airsweeper import listen_search, listen_store
@@ -35,6 +36,169 @@ new MutationObserver(() => {
   const last = window.seen.at(-1);
   if (last?.state !== state || last?.keys.join() !== keys.join()) window.seen.push({ keys, state });
 }).observe(document, { subtree: true, childList: true, attributes: true })"""
+
+# A check can hold the next request of a kind, or lose or expire it: window.hold[name] is a promise of "go", "fail" or "expired". What is not lost goes to the
+# real service, and an expired one carries a place that the service itself refuses.
+HOLD = """const real = window.fetch;
+window.hold = {};
+window.open_ = { count: 0, routine: 0, page: 0, identities: 0, choices: 0, arrivals: 0 }; // requests without an answer, the held ones too
+window.going = 0; // those that are not held
+window.fetch = async (url, options = {}) => {
+  const to = new URL(url, location.href);
+  const name = to.pathname.endsWith('/search/count') ? (to.searchParams.has('routine') ? 'routine' : 'count')
+    : { search: 'page', identities: 'identities', arrivals: 'arrivals', counts: 'choices' }[to.pathname.split('/').at(-1)];
+  if (!name) return real(url, options);
+  const { signal } = options;
+  const stopped = new Promise((_, stop) => signal?.addEventListener('abort', () => stop(signal.reason), { once: true }));
+  stopped.catch(() => {});
+  window.open_[name]++;
+  let how = 'go';
+  try {
+    if (window.hold[name]) {
+      how = await Promise.race([window.hold[name], stopped]);
+      delete window.hold[name];
+    }
+    window.going++;
+    try {
+      if (how === 'fail') throw new TypeError('the network is gone');
+      if (how === 'expired') to.searchParams.set(name === 'page' ? 'after' : 'marker', 'abc');
+      return await real(to, options);
+    } finally {
+      window.going--;
+    }
+  } finally {
+    window.open_[name]--;
+  }
+}"""
+WAIT = """{
+  const held = new Promise((go) => { window.letGo = () => go('go'); });
+  window.hold = { count: held, routine: held };
+}"""
+HOLD_THESE = """(names) => {
+  const held = new Promise((go) => { window.letGo = go; });
+  window.hold = Object.fromEntries(names.map((name) => [name, held]));
+}"""
+# All that a reader can see or has set on the screen.
+STATE = """() => {
+  const view = document.querySelector('#view');
+  const all = (query, read) => [...view.querySelectorAll(query)].map(read);
+  return {
+    address: location.hash,
+    text: view.innerText,
+    boxes: all('input', (one) => [one.id || one.value, one.type === 'checkbox' ? one.checked : one.value]),
+    pressed: all('[aria-pressed=true]', (one) => one.textContent),
+    wrong: all('[aria-invalid]', (one) => one.id),
+    busy: all('[aria-busy]', (one) => one.className),
+    keys: all('.rows [data-key]', (one) => one.dataset.key),
+  };
+}"""
+# Until no request is open but the held ones.
+QUIET = """async () => {
+  for (let still = 0, i = 0; still < 8; i++) {
+    if (i > 2000) throw new Error('never quiet');
+    await new Promise((done) => setTimeout(done, 5));
+    still = window.going ? 0 : still + 1;
+  }
+}"""
+# Every order and outcome of the two counts, with everything that a reader can do between them.
+COUNTS = """async (wanted) => {
+  const at = (path) => import(new URL(path, location.origin).href);
+  const [{ resultList }, { parse }] = await Promise.all(['/core/results.js', '/core/address.js'].map(at));
+  const place = document.querySelector('#view > div');
+  const problems = [];
+  let list, view, said;
+  const open = (fixed = {}) => {
+    view?.abort();
+    view = new AbortController();
+    list = resultList({ address: parse('#/messages'), signal: view.signal, go() {} }, { fixed });
+    place.replaceChildren(list.node);
+  };
+  const press = (...names) => {
+    const found = [...list.node.querySelectorAll('button')].filter((one) => names.includes(one.textContent.trim()));
+    for (const one of found) if (one.isConnected) one.click();
+    return found.length;
+  };
+  const state = (name) => list.node.querySelector(name === 'count' ? '.count' : '.hidden-count').dataset.state;
+  // Quiet: every request that is still open is one that this check holds.
+  const quiet = async () => {
+    for (let still = 0, i = 0; still < 3; i++) {
+      if (i > 2000) throw new Error(`never quiet: ${said}`);
+      await new Promise((done) => setTimeout(done, 5));
+      still = window.going ? 0 : still + 1;
+    }
+  };
+  const check = (when) => {
+    for (const name of ['count', 'routine']) {
+      if (['pending', 'working'].includes(state(name)) && !window.open_[name] && !window.open_.page) {
+        problems.push(`${said}: ${name} is ${state(name)} ${when}, and nothing was asked`);
+      }
+    }
+  };
+  const more = async (how) => {
+    window.hold.page = Promise.resolve(how);
+    press('Show more');
+    await quiet();
+    delete window.hold.page;
+  };
+  const leave = async () => {
+    list.pause();
+    await quiet();
+    list.resume();
+  };
+  const between = {
+    nothing() {},
+    'count again': () => press('Count again'),
+    'count again twice': async () => { press('Count again'); await quiet(); press('Count again'); },
+    'load more': () => more('go'),
+    'load more, which fails': () => more('fail'),
+    'load more, which has expired': () => more('expired'),
+    'leave and come back': leave,
+    'load more, which fails, then leave and come back': async () => { await more('fail'); await leave(); },
+    'load again': () => list.reload(),
+    'new search': () => open({ kind: 'message' }),
+  };
+  let ran = 0;
+  for (const order of [['count', 'routine'], ['routine', 'count']]) {
+    for (const one of ['go', 'fail', 'expired']) for (const two of ['go', 'fail', 'expired']) {
+      for (const [name, act] of Object.entries(between)) {
+        said = `${order[0]} ${one}, ${name}, ${order[1]} ${two}`;
+        const answer = {};
+        window.hold = Object.fromEntries(order.map((which) => [which, new Promise((go) => { answer[which] = go; })]));
+        open();
+        await quiet();
+        check('after the rows');
+        answer[order[0]](one);
+        await quiet();
+        check('after the first answer');
+        await act();
+        await quiet();
+        check('after the action');
+        answer[order[1]](two);
+        await quiet();
+        check('after both answers');
+        // Whatever happened, the page offers a way on, and that ends with both numbers.
+        window.hold = {};
+        for (let i = 0; i < 5 && press('Load the list again', 'Try again', 'Count again'); i++) await quiet();
+        check('at the end');
+        const text = (part) => list.node.querySelector(part).textContent;
+        const { count, routine } = name === 'new search' ? wanted.messages : wanted.all;
+        if (text('.count') !== `${count} items`) problems.push(`${said}: the count ends as ${text('.count')}`);
+        if (!text('.hidden-count').startsWith(routine)) problems.push(`${said}: the frames end as ${text('.hidden-count')}`);
+        ran++;
+      }
+    }
+  }
+  view.abort();
+  return { ran, problems };
+}"""
+# The five actions belong to other issues. Stand-ins show what the list tells every action.
+ACTIONS = """async () => {
+  const { setActions } = await import(new URL('/core/actions.js', location.origin).href);
+  const words = { tag: 'Tag', export: 'Export', map: 'Map', queue: 'Queue', rule: 'Make a rule for' };
+  window.given = [];
+  setActions(Object.entries(words).map(([name, word]) => [name, {
+    label: ({ count }) => `${word} ${count ?? "all matching"} items`, run: (target) => window.given.push(target) }]));
+}"""
 
 
 def prepare(viewer: Viewer) -> None:
@@ -318,6 +482,13 @@ def times(page: Page, viewer: Viewer) -> None:
     expect(dialog).to_be_hidden()
     expect(count(page)).to_have_text(f"{len(inside)} items")
     assert everything(page) == inside
+    # An address can name another zone. 23:00 at +05:00 is 19:00 in London, so before 19:30.
+    visit(page, viewer, f"#/search?from={quote('2025-10-25T23:00:00+05:00')}")
+    settled(page)
+    page.get_by_role("button", name="Choose a time range").click()
+    dialog.get_by_label("Before").fill("2025-10-25T19:30")
+    dialog.get_by_label("Before").press("Enter")
+    expect(dialog).to_be_hidden()
     # No receiver was on for one hour, which is not the same as nothing found.
     empty = data.EMPTY_HOUR + timedelta(minutes=10)
     span = (
@@ -507,6 +678,10 @@ def restarted_viewer(page: Page, viewer: Viewer) -> None:
                 other.goto(url + "#/search?type=pocsag")
                 settled(other)
                 before = shown(other)
+                counting = own.new_page()
+                counting.add_init_script(HOLD + ";" + WAIT)
+                counting.goto(url + "#/search?type=pocsag")
+                expect(rows(counting)).to_have_count(50)
             command = [
                 sys.executable,
                 "-m",
@@ -523,6 +698,12 @@ def restarted_viewer(page: Page, viewer: Viewer) -> None:
                 assert shown(other) == before, "the rows went away"
                 other.get_by_role("button", name="Load the list again").click()
                 assert everything(other) == stored(viewer, f"{ORDINARY} AND p.name='pocsag'")
+                counting.evaluate("window.letGo()")
+                expired = counting.get_by_role("heading", name="This list has expired")
+                expect(expired).to_be_visible()
+                assert shown(counting) == before
+                counting.get_by_role("button", name="Load the list again").click()
+                settled(counting)
             finally:
                 again.terminate()
                 again.wait(10)
@@ -551,17 +732,279 @@ def arrivals(page: Page, viewer: Viewer) -> None:
     expect(news).to_be_empty()
 
 
+def numbers_of_this_list(page: Page, viewer: Viewer) -> None:
+    """What arrives after the first page is in no number and in no action."""
+    visit(page, viewer)
+    settled(page)
+    page.evaluate(ACTIONS)
+    page.evaluate(WAIT)
+    messages = stored(viewer, "e.kind='message'")
+    page.get_by_role("checkbox", name="Messages", exact=True).check()
+    expect(page).to_have_url(re.compile("kind=message"))
+    expect(rows(page)).to_have_count(50)
+    assert len(messages) > 50, "the list must be too short to count itself"
+    settled(page, "pending")
+    arrive(viewer, "before the count", "Too late: one", "Too late: two")
+    page.evaluate("window.letGo()")
+    settled(page)
+    expect(count(page)).to_have_text(f"{len(messages)} items")
+    arrive(viewer, "before the action", "Too late: three")
+    acts = page.get_by_role("group", name="Do something with the items")
+    acts.get_by_role("button", name=f"Tag {len(messages)} items").click()
+    [given] = page.evaluate("window.given")
+    assert (given["items"], given["count"]) == (None, len(messages))
+    # The marker that the action gets has all three behind it, so it stands for the same items.
+    ask = """async (marker) => (await fetch('/api/v1/search/arrivals?' + new URLSearchParams(
+        { marker, filter: JSON.stringify({ kinds: ['message'] }) }))).json()"""
+    assert page.evaluate(ask, given["marker"]) == {"count": 3, "state": "exact"}
+    assert everything(page) == messages
+    expect(count(page)).to_have_text(f"{len(messages)} items")
+    catch_up(viewer)
+
+
+def every_state_of_two_counts(page: Page, viewer: Viewer) -> None:
+    """No count may wait for an answer that nobody asked for, whatever happened before."""
+    expired = {f"410 for {SEARCH}", f"410 for {SEARCH}/count"}
+    viewer.expected.update(expired)
+    visit(page, viewer, "#/messages")
+    page.get_by_text("Not built yet.").wait_for()
+    ordinary, frames = len(stored(viewer, ORDINARY)), len(stored(viewer, "NOT " + ORDINARY))
+    wanted = {
+        "all": {"count": f"{ordinary:,}", "routine": f"{frames:,} routine frames hidden"},
+        "messages": {"count": f"{len(stored(viewer, "e.kind='message'")):,}", "routine": ""},
+    }
+    found = page.evaluate(COUNTS, wanted)
+    assert found["ran"] == 2 * 3 * 3 * 10
+    problems = found["problems"]
+    assert not problems, f"{len(problems)} problems:\n" + "\n".join(problems[:30])
+    viewer.expected.difference_update(expired)
+
+
+def leave(page: Page) -> None:
+    page.evaluate("location.hash = '#/messages'")
+    page.get_by_text("Not built yet.").wait_for()
+
+
+def come_back(page: Page) -> None:
+    page.evaluate("history.back()")
+    expect(page.get_by_role("heading", name="Search", level=1)).to_be_visible()
+
+
+def left_and_back(page: Page, viewer: Viewer) -> None:
+    """Leaving while any one request is open, and coming back, gives the page of who never left."""
+    messages = page.get_by_role("checkbox", name="Messages", exact=True)
+    calls = page.get_by_role("checkbox", name="Calls", exact=True)
+    more = page.get_by_role("button", name="Show more")
+
+    def text_and_filter() -> None:
+        box(page).fill("EX-TG7 EX-101")
+        calls.check()
+
+    # What is done once the page is there, and the requests that are held.
+    cases: dict[str, tuple[Callable[[], Any] | None, tuple[str, ...]]] = {
+        "the first rows": (None, ("page",)),
+        "the count": (None, ("count",)),
+        "the count of routine frames": (None, ("routine",)),
+        "the identities": (None, ("identities",)),
+        "the types and receivers": (None, ("choices",)),
+        "all but the rows": (None, ("count", "routine", "identities", "choices")),
+        "further rows": (more.click, ("page",)),
+        "a search by a filter": (messages.check, ("page",)),
+        "a search by text": (lambda: search(page, "EX-101"), ("page",)),
+        "a search by both": (text_and_filter, ("page",)),
+        "the answer to a mistake": (lambda: search(page, 'EX-TG7 "wool'), ("page",)),
+        "text that was not sent": (lambda: box(page).fill("half a wo"), ()),
+    }
+    wrong = f"400 for {SEARCH}"
+    viewer.expected.add(wrong)
+    problems = []
+
+    def start(names: tuple[str, ...]) -> None:
+        """Nothing is kept from the case before, the lists of types and receivers included."""
+        visit(page, viewer, "#/messages")
+        page.get_by_text("Not built yet.").wait_for()
+        page.evaluate(HOLD_THESE, names)
+        page.evaluate("location.hash = '#/search?q=EX-TG7'")
+        expect(page.get_by_role("heading", name="Search", level=1)).to_be_visible()
+
+    def ready() -> None:
+        settled(page)
+        expect(page.locator(".who").first).to_be_visible()
+        expect(page.locator("#f-receiver-EX-Receiver-1")).to_be_visible()
+        page.evaluate(QUIET)
+
+    def same(case: str, wanted: dict[str, Any]) -> None:
+        for _ in range(60):
+            page.evaluate(QUIET)
+            found = page.evaluate(STATE)
+            if found == wanted:
+                return
+            page.wait_for_timeout(50)
+        lines = [
+            {
+                f"{name}: {one}"
+                for name in state
+                for one in (
+                    state[name].splitlines() if isinstance(state[name], str) else state[name]
+                )
+            }
+            for state in (found, wanted)
+        ]
+        problems.append(f"{case}: more {lines[0] - lines[1]}, missing {lines[1] - lines[0]}")
+
+    for name, (act, held) in cases.items():
+        start(())
+        ready()
+        assert more.is_visible(), "the list is too short for further rows"
+        if act:
+            before = page.evaluate(STATE)
+            act()
+            wait_for(page, lambda old=before: page.evaluate(STATE) != old, "nothing changed")
+            page.evaluate(QUIET)
+            page.wait_for_timeout(300)
+        page.evaluate(QUIET)
+        never_left = page.evaluate(STATE)
+        for times_left, answered in ((1, "away"), (1, "back"), (2, "back")):
+            start(() if act else held)
+            if act:
+                ready()
+                page.evaluate(HOLD_THESE, held)
+                act()
+            for one in held:
+                wait_for(
+                    page, lambda one=one: page.evaluate("(n) => window.open_[n]", one) > 0, one
+                )
+            page.evaluate(QUIET)
+            for _ in range(times_left):
+                leave(page)
+                if answered == "away":
+                    page.evaluate("window.letGo('go')")
+                    page.evaluate(QUIET)
+                come_back(page)
+                page.evaluate(QUIET)
+            page.evaluate("window.letGo('go')")
+            same(f"{name}, left {times_left}, answered when {answered}", never_left)
+
+    # A mistake stops the list for a moment too, and the identities go on after it.
+    start(())
+    ready()
+    search(page, 'EX-TG7 "wool')
+    expect(page.locator("#q-problem")).to_be_visible()
+    page.evaluate(QUIET)
+    never_held = page.evaluate(STATE)
+    start(("identities",))
+    settled(page)
+    search(page, 'EX-TG7 "wool')
+    expect(page.locator("#q-problem")).to_be_visible()
+    page.evaluate("window.letGo('go')")
+    same("a mistake while the identities are asked for", never_held)
+    viewer.expected.remove(wrong)
+
+    # Back from a search by text and filter shows the search before, in its boxes too.
+    start(())
+    ready()
+    before = page.evaluate(STATE)
+    text_and_filter()
+    expect(page).to_have_url(re.compile("kind=call"))
+    settled(page)
+    page.evaluate("history.back()")
+    expect(page).not_to_have_url(re.compile("kind=call"))
+    same("Back from a search by both", before)
+
+    # A dialog belongs to the page under it. Its Save would change the address of the next one.
+    dialog = page.get_by_role("dialog", name="Choose a time range")
+    page.get_by_role("button", name="Choose a time range").click()
+    expect(dialog).to_be_visible()
+    leave(page)
+    page.evaluate(QUIET)
+    if dialog.count():
+        problems.append("a dialog stayed over another screen")
+        page.keyboard.press("Escape")
+    come_back(page)
+    same("Back to a page that had a dialog", before)
+
+    # Identities that failed can be asked for again.
+    start(("identities",))
+    settled(page)
+    page.evaluate("window.letGo('fail')")
+    again = page.get_by_role("button", name="Load the identities")
+    try:
+        again.click()
+        same("identities that failed", before)
+    except PlaywrightError:
+        problems.append("identities that failed: no button")
+    assert not problems, f"{len(problems)} problems:\n" + "\n".join(one[:900] for one in problems)
+
+
+def news_after_coming_back(page: Page, viewer: Viewer) -> None:
+    """The look for new items goes on when the reader comes back, and does not start all over."""
+    page.clock.install()
+    visit(page, viewer)
+    settled(page)
+    page.evaluate(QUIET)
+    before, news = page.evaluate(STATE)["keys"], page.locator(".news")
+    arrive(viewer, "news one", "Just now: one")
+    page.evaluate(HOLD_THESE, ["arrivals"])
+    page.clock.fast_forward(31_000)
+    wait_for(page, lambda: page.evaluate("window.open_.arrivals") > 0, "nobody looked")
+    leave(page)
+    page.evaluate("window.letGo('go')")
+    come_back(page)
+    expect(news).to_contain_text("1 new item")
+    # The time also passes while another screen is open.
+    leave(page)
+    arrive(viewer, "news two", "Just now: two")
+    page.clock.fast_forward(31_000)
+    come_back(page)
+    expect(news).to_contain_text("2 new items")
+    # Before that time nobody asks again, and what was said stays.
+    leave(page)
+    arrive(viewer, "news three", "Just now: three")
+    come_back(page)
+    page.evaluate(QUIET)
+    expect(news).to_contain_text("2 new items")
+    assert page.evaluate(STATE)["keys"] == before
+    settled(page)
+    catch_up(viewer)
+
+
+def resized(page: Page, viewer: Viewer) -> None:
+    """The filters can be reached at every width, whichever width the page was opened at."""
+    size = page.viewport_size
+    assert size
+    width = lambda pixels: page.set_viewport_size({"width": pixels, "height": size["height"]})
+    summary = page.locator(".filters > summary")
+    calls = page.get_by_role("checkbox", name="Calls", exact=True)
+    for first in (800, 1200):
+        width(first)
+        visit(page, viewer)
+        settled(page)
+        for pixels, opened in ((800, False), (1200, False), (900, True), (901, False), (800, True)):
+            width(pixels)
+            if pixels > 900:
+                expect(calls).to_be_visible()
+                expect(summary).to_be_hidden()
+                continue
+            expect(calls).to_be_hidden()
+            expect(summary).to_be_visible()
+            if opened:
+                summary.click()
+                expect(calls).to_be_visible()
+    # A box that has the focus is not closed under the reader's hands.
+    width(1200)
+    tag = page.get_by_role("textbox", name="Name of a tag")
+    tag.fill("wea")
+    width(800)
+    expect(summary).to_be_visible()
+    expect(tag).to_be_focused()
+    expect(tag).to_have_value("wea")
+    page.set_viewport_size(size)
+
+
 def how_many(page: Page, viewer: Viewer) -> None:
-    """The five actions belong to other issues. Stand-ins show what the list tells every action."""
     visit(page, viewer, "#/search?type=pocsag&kind=message&check=failed")
     settled(page)
-    page.evaluate("""async () => {
-      const { setActions } = await import(new URL('/core/actions.js', location.origin).href);
-      const words = { tag: 'Tag', export: 'Export', map: 'Map', queue: 'Queue', rule: 'Make a rule for' };
-      window.given = [];
-      setActions(Object.entries(words).map(([name, word]) => [name, {
-        label: ({ count }) => `${word} ${count ?? "all matching"} items`, run: (target) => window.given.push(target) }]));
-    }""")
+    page.evaluate(ACTIONS)
     page.get_by_role("checkbox", name="Select all").check()
     page.get_by_role("checkbox", name="15 selected").uncheck()
     acts = page.get_by_role("group", name="Do something with the items")
@@ -644,6 +1087,7 @@ def states_of_the_count(page: Page, viewer: Viewer) -> None:
 def check(page: Page, viewer: Viewer) -> None:
     prepare(viewer)
     page.add_init_script(WATCH)
+    page.add_init_script(HOLD)
     for part in (
         rows_before_counts,
         copied_frequency,
@@ -658,6 +1102,11 @@ def check(page: Page, viewer: Viewer) -> None:
         how_many,
         restarted_viewer,
         arrivals,
+        numbers_of_this_list,
+        every_state_of_two_counts,
+        left_and_back,
+        news_after_coming_back,
+        resized,
         times,
         states_of_the_count,  # last, because it adds ten thousand items
     ):

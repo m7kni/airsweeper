@@ -13,7 +13,7 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends gcc libc6-dev libmp3lame-dev make nasm xz-utils
 # Renovate offers new releases (see renovate.json), but the checksum needs a hand: check the release's .asc signature with
 # the key on https://ffmpeg.org/download.html, then put its checksum here. "just image-sources" reads this line too.
-ADD --checksum=sha256:8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz /ffmpeg.tar.xz
+ADD --checksum=sha256:1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433 https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz /ffmpeg.tar.xz
 WORKDIR /ffmpeg
 # LGPL only, and no network. The adts and aac parts are for "listen --format aac".
 RUN tar -xJf /ffmpeg.tar.xz --strip-components=1 && \
