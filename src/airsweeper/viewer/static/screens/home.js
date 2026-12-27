@@ -11,7 +11,7 @@ import { ago, date, dateOf, full, moment, time } from "../core/time.js";
 import { gapState, isProblem, jobState, length, LOADING, moments, parts, recordingLink, recordings as amount, recordingState } from "./recordings.js";
 
 const HOUR = 3600e3;
-const DAYS = 10; // the most days with recordings only by day that Home passes over
+const NIGHTS = 10; // how many nights Home looks at to find one with a recording
 const EACH = 8; // problems of one kind that are listed one by one
 const KINDS = [["call", "Calls"], ["message", "Messages"], ["signal", "Unknown signals"]];
 
@@ -29,17 +29,15 @@ function night(given) {
 
 /** Last night, or the newest night with a recording if nothing was recorded since. */
 async function newestNight(signal) {
-  const { last, to } = night();
-  let before = to;
+  const newest = async (span) => (await get("/recordings", { ...span, limit: 1 }, signal)).recordings[0];
+  const { last } = night();
   try {
-    for (let i = 0; i < DAYS; i += 1) {
-      const [one] = (await get("/recordings", { to: before, limit: 1 }, signal)).recordings;
-      if (!one) break;
-      const end = Date.parse(one.end || one.start);
-      let own = night(dateOf(end)); // no later than last night
-      if (Date.parse(own.from) >= end) own = night(shift(own.day, -1));
-      if (Date.parse(one.start) < Date.parse(own.to)) return own.day;
-      before = own.to; // it was made by day, so look before it
+    for (let day = last, i = 0; i < NIGHTS; i += 1) {
+      const { from, to } = night(day);
+      if (await newest({ from, to })) return day;
+      const before = await newest({ to: from });
+      if (!before) break;
+      day = [dateOf(before.start), shift(day, -1)].sort()[0]; // a gap can be long
     }
   } catch (error) {
     if (signal.aborted) throw error; // otherwise the parts of the page say what is wrong

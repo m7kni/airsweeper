@@ -134,6 +134,14 @@ def _newest_night(page: Page, viewer: Viewer) -> None:
     page.goto(viewer.url + "#/recordings")
     page.goto(viewer.url + "#/home")
     expect(_card(page, "The night of Sat 25 Oct 2025")).to_be_visible()
+    viewer.pg.execute(  # it began before one of those, and went on into the night
+        """INSERT INTO recording(uid,path,radio,start,seconds,centre_hz,rate)
+        VALUES(%s,'/invented/long','EX-Receiver-2','2025-10-28T09:00Z',36000,150000000,2400000)""",
+        ("0" * 31 + "9",),
+    )
+    page.goto(viewer.url + "#/recordings")
+    page.goto(viewer.url + "#/home")
+    expect(_card(page, "The night of Tue 28 Oct 2025")).to_be_visible()
     viewer.pg.execute(
         """INSERT INTO recording(uid,path,radio,start,seconds,centre_hz,rate)
         VALUES(%s,'/invented/now','EX-Receiver-1',date_trunc('day',now())-interval '1 hour',600,150000000,2400000)""",
