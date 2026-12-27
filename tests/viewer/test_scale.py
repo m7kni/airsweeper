@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 from contextlib import nullcontext
+from pathlib import Path
+from threading import Event
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -38,6 +41,67 @@ def test_the_last_rows_of_a_full_run_have_a_recording() -> None:
 def test_the_95th_percentile_is_not_the_slowest_of_20() -> None:
     assert scale.high([float(ms) for ms in range(1, 21)]) == 19
     assert scale.high([7.0]) == 7
+
+
+@pytest.mark.parametrize("initial", [False, True])
+def test_deferred_summary_failure_stops_scale(
+    initial: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A fresh stamp can clear a deferred failure before the final check sees it."""
+    pg = MagicMock()
+    sizes = MagicMock()
+    sizes.fetchone.return_value = (1, "1 kB")
+    result = MagicMock()
+    pg.execute.side_effect = lambda sql, *args: sizes if isinstance(sql, bytes) else result
+    monkeypatch.setattr(servers, "connect", lambda _: nullcontext(pg))
+    db = MagicMock(open=AsyncMock(), close=AsyncMock())
+    monkeypatch.setattr(scale, "Database", lambda *_: db)
+    monkeypatch.setattr(scale.screens, "Database", lambda *_: db)
+    stop = Event()
+    refreshes = 0
+
+    async def refresh(*args: object) -> bool:
+        nonlocal refreshes
+        refreshes += 1
+        if refreshes == 1:
+            result.fetchone.return_value = ("example-step",)
+        else:
+            result.fetchone.return_value = None
+            stop.set()
+        return True
+
+    monkeypatch.setattr(scale.refresh, "refresh", refresh)
+    with pytest.raises(AssertionError, match="screen summaries failed"):
+        if initial:
+            monkeypatch.setattr(scale.search_items, "transcripts", AsyncMock())
+            asyncio.run(scale.summarise("", mixed=True))
+        else:
+            load = scale.screens.Load(tmp_path)
+            sync = MagicMock(return_value=(1024, 1024, 0))
+            monkeypatch.setattr(scale.screens.listen_search, "sync", sync)
+            result.fetchall.return_value = [(1024,)]
+            asyncio.run(load._work("", Event(), stop))
+    assert refreshes == 1
+
+
+@pytest.mark.parametrize("refresh_start", [4.0, 1.5])
+def test_scale_requires_both_warm_phases(
+    refresh_start: float, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """All GETs overlap work, but either no GET sees refresh or only the cold GET sees import."""
+    load = scale.screens.Load(tmp_path)
+
+    async def work(dsn: str, started: Event, stop: Event):
+        started.set()
+        stop.wait(5)
+        return [(0.0, refresh_start)], [(refresh_start, 5.0)]
+
+    monkeypatch.setattr(load, "_work", work)
+    with (
+        pytest.raises(AssertionError, match="missing load overlap"),
+        load.during("", "map") as gets,
+    ):
+        gets.extend([(0.5, 1.0), (2.0, 2.5), (3.0, 3.5)])
 
 
 def test_screen_defaults_exclude_missing_routes(
