@@ -39,10 +39,11 @@ port = 8090
 hosts = []                 # host names, besides IP addresses, that the viewer answers to
 read_dsn_file = ""         # file with a PostgreSQL connection string that can only read
 edit_dsn_file = ""         # another for edits; empty turns editing off
-copies = ""                # folder for cleaned copies and exports
+copies = ""                # private folder for cleaned copies
+cleaner = []               # Python and model for cleaned copies, see "Give the viewer its files"
 live = ""                  # address of a live radio service
 
-[viewer.roots.audio]       # also clips, spectrums and pictures
+[viewer.roots.audio]       # also older_audio, clips, spectrums and pictures
 prefix = "/old/audio"      # how these paths start in the database
 folder = "/mnt/audio"      # where the same files are on this machine
 
@@ -96,11 +97,13 @@ The following settings use the table names shown above. There is no default loca
 | `viewer.hosts` | `[]` | Additional host names accepted by the viewer. |
 | `viewer.read_dsn_file` | `""` | PostgreSQL connection file for reading. The viewer does not start without it. |
 | `viewer.edit_dsn_file` | `""` | PostgreSQL connection file for edits. Empty turns editing off. See [Edits and backup](viewer/edits-and-backup.md). |
-| `viewer.roots.audio` | none | `prefix` and `folder` of the audio files. Health reports whether the folder can be read. |
-| `viewer.roots.clips` | none | The same for signal clips. |
-| `viewer.roots.spectrums` | none | The same for spectrums. |
-| `viewer.roots.pictures` | none | The same for pictures. |
-| `viewer.copies` | `""` | Folder for cleaned copies and exports. Health reports whether it can be written. |
+| `viewer.roots.audio` | none | `prefix` and `folder` of the audio files. See [Give the viewer its files](viewer/files.md). |
+| `viewer.roots.older_audio` | none | The same for a second place that audio was stored in. |
+| `viewer.roots.clips` | none | The same for signal clips. Not used yet. |
+| `viewer.roots.spectrums` | none | The same for spectrums. Not used yet. |
+| `viewer.roots.pictures` | none | The same for pictures. Not used yet. |
+| `viewer.copies` | `""` | Private folder for cleaned copies. |
+| `viewer.cleaner` | `[]` | The Python program and the model file that make cleaned copies. Empty turns cleaning off. |
 | `viewer.live` | `""` | Address of a live radio service. Not used yet. |
 | `content.store_for` | `[]` | Types whose messages may be stored. |
 | `location.latitude` | required | Latitude used to sort the licence register. |

@@ -38,6 +38,7 @@ Viewer = [
     { "Deploy the viewer" = "viewer/deploy.md" },
     { "Edits and backup" = "viewer/edits-and-backup.md" },
     { "Test the viewer" = "viewer/testing.md" },
+    { "Give the viewer its files" = "viewer/files.md" },
 ]
 
 [[site.nav]]

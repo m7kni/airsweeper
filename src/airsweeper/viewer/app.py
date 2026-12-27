@@ -23,6 +23,7 @@ from airsweeper.viewer import api, worker
 from airsweeper.viewer.api.health import healthz, readyz
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import HANDLERS, Problem
+from airsweeper.viewer.files import Files
 from airsweeper.viewer.settings import Settings, resolve
 from airsweeper.web.app import Guard
 
@@ -100,9 +101,11 @@ def create_app(settings: Settings) -> ASGIApp:
         app.state.settings = settings
         app.state.db = Database(settings.read_dsn, settings.edit_dsn)
         await app.state.db.open()
+        app.state.files = Files(settings, app.state.db)
         try:
             yield
         finally:
+            await app.state.files.close()
             await app.state.db.close()
 
     app = Starlette(
