@@ -3,6 +3,7 @@ import { change, link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { edit } from "../core/dialog.js";
 import { h } from "../core/dom.js";
+import { saveSearch } from "../core/editing.js";
 import { redraw } from "../core/focus.js";
 import { roleName } from "../core/format.js";
 import { anchor, button, check, choice, field } from "../core/parts.js";
@@ -318,7 +319,7 @@ function render(view, ctx) {
   const choosing = h("details", { class: "filters", open: !narrow.matches }, summary, controls());
   // A wide window has no button for them, so there they are open. A box in use is never closed.
   narrow.addEventListener("change", () => (choosing.open = !narrow.matches || choosing.contains(document.activeElement)), { signal: ctx.signal });
-  view.append(...ctx.head(),
+  view.append(...ctx.head(undefined, button("Save this search", () => saveSearch(ctx.address), { icon: "plus" })),
     h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search"), box, h("button", { class: "btn main" }, "Search")),
     problem,
     h("div", { class: "sbar" },

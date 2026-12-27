@@ -68,6 +68,7 @@ KINDS = {
     "note": Kind(True, True, _nothing, _text),
     "correction": Kind(True, True, _needed, lambda value: value),
     "name": Kind(False, True, lambda subject: str(Identity.parse(subject)), _text),
+    "saved_search": Kind(False, True, _needed, lambda value: value),
 }
 
 
@@ -495,7 +496,13 @@ async def history(
 
 
 async def details(
-    conn: AsyncConnection, public: UUID, *, held: bool = False, skip: int = 0, limit: int = 100
+    conn: AsyncConnection,
+    public: UUID,
+    *,
+    held: bool = False,
+    skip: int = 0,
+    failure_skip: int = 0,
+    limit: int = 100,
 ) -> dict[str, Any]:
     """One change with each item's value before and after, and its result."""
     sets, _ = await history(conn, only=public)
@@ -516,8 +523,8 @@ async def details(
             JOIN viewer.change_set s ON s.seq=f.change_set
             LEFT JOIN viewer.edit e ON e.kind=s.edit->>'kind' AND e.subject=s.edit->>'subject'
                 AND e.source=s.source AND coalesce(e.item,0)=f.item
-            WHERE s.id=%s ORDER BY f.place LIMIT %s""",
-            (public, limit),
+            WHERE s.id=%s ORDER BY f.place OFFSET %s LIMIT %s""",
+            (public, failure_skip, limit),
         )
         failed = await cursor.fetchall()
     changes = []

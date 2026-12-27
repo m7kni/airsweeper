@@ -66,6 +66,8 @@ async def make(request: Request) -> JSONResponse:
     """
     asked = await body(request)
     kind = asked.get("kind")
+    if kind == "saved_search":
+        raise Problem("bad_kind", "Use the saved searches address to change a saved search.")
     if "value" not in asked:
         raise Problem("bad_value", "Say what the new value is. Use null to remove it.")
     async with tables(request.app.state.db.edit()) as conn:
@@ -120,6 +122,7 @@ async def details(request: Request) -> JSONResponse:
                 request.path_params["id"],
                 held="held" in request.query_params,
                 skip=_number(request, "skip", 0, 999_999_999),
+                failure_skip=_number(request, "failure_skip", 0, 999_999_999),
                 limit=_number(request, "limit", 100, 500),
             )
         )

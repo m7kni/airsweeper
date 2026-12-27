@@ -22,6 +22,7 @@ import { change, link } from "./address.js";
 import { ApiError, get } from "./api.js";
 import { edit } from "./dialog.js";
 import { h, styles } from "./dom.js";
+import { editEvents } from "./editing.js";
 import { redraw } from "./focus.js";
 import { count, hz, mhz, roleName, seconds } from "./format.js";
 import { icon } from "./icons.js";
@@ -563,6 +564,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered } =
     resume();
   }
 
+  editEvents.addEventListener("edited", () => { if (live && node.isConnected) reload(); }, { signal: ctx.signal });
   ctx.signal.addEventListener("abort", pause);
   reload();
   return { node, pause, resume, reload };
