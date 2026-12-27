@@ -40,7 +40,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
 from airsweeper import listen_conversations
-from airsweeper.viewer import jobs, refresh
+from airsweeper.viewer import content, jobs, refresh
 from airsweeper.viewer import settings as config
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import Problem
@@ -89,11 +89,6 @@ COLUMNS = tuple(
 )
 
 _PLACES = frozenset(("file", "recording"))  # decoder fields that name a stored file
-# Decoder fields that can hold what an encrypted item says.
-_CONTENT = re.compile(
-    r"(.*_)?(text|said|transcript|message|payload|hex|bits|bytes)(_?\d+)?"
-    r"|(body|data|msg|raw|raw_msg|frame|info|section)(_?\d+)?"
-)
 
 _HERE = """WITH listed AS MATERIALIZED (
         SELECT place,key,recording FROM viewer.selection_item
@@ -114,7 +109,7 @@ _HERE = """WITH listed AS MATERIALIZED (
 _READ = """SELECT h.place,h.listed,h.listed_in,h.moved,e.id IS NOT NULL AS present,e.event_key AS key,
         e.t,e.seconds,e.kind::text AS kind,p.name AS type,p.title,p.family,e.frame_type,e.freq_hz,
         e.bandwidth_hz,e.snr_db,e.level_db,e.checked::text AS checked,
-        e.encrypted OR coalesce(c.status,'') LIKE 'encrypted%%' AS encrypted,e.sample_start,
+        {encrypted} AS encrypted,e.sample_start,
         e.fields,encode(e.raw,'hex') AS raw,
         c.event_id IS NOT NULL AS called,c.status,c.slot,c.colour,c.mp3,c.audio_seconds,
         r.uid AS recording,r.path,r.radio,r.stage,r.start,r.seconds AS recording_seconds,
@@ -185,7 +180,8 @@ async def _query(conn: AsyncConnection) -> str:
     runs = "radio.import_run" in there and sources
     drawn = {"viewer_derived.spectrum", "viewer_derived.clip_set"} <= there
     return _HERE + (
-        _READ.replace("{transcripts}", _TRANSCRIPTS if "radio.transcript" in there else "NULL")
+        _READ.replace("{encrypted}", content.ENCRYPTED)
+        .replace("{transcripts}", _TRANSCRIPTS if "radio.transcript" in there else "NULL")
         .replace("{conversation}", _CONVERSATION if grouped else "NULL")
         .replace("{runs}", _RUNS.replace("{sources}", " UNION ".join(sources)) if runs else "NULL")
         .replace("{spectrum}", _SPECTRUM if drawn else "false")
@@ -233,15 +229,21 @@ def _clean(value: Any, places: re.Pattern[str] | None) -> Any:
     return None if isinstance(value, float) and not math.isfinite(value) else value
 
 
-def _fields(value: Any, encrypted: bool) -> Any:
+def _fields(value: Any, encrypted: bool, path: tuple[str, ...] = ()) -> Any:
     """Every field of the decoder, apart from names of files and what an encrypted item says."""
     if isinstance(value, dict):
         return {
-            name: _fields(one, encrypted)
+            name: _fields(one, encrypted, (*path, name))
             for name, one in value.items()
-            if name not in _PLACES and not (encrypted and _CONTENT.fullmatch(name.lower()))
+            if name not in _PLACES and (not encrypted or content.shows((*path, name), one))
         }
-    return [_fields(one, encrypted) for one in value] if isinstance(value, list) else value
+    if isinstance(value, list):
+        return [
+            _fields(one, encrypted, path)
+            for one in value
+            if not encrypted or content.shows(path, one)
+        ]
+    return None if encrypted and not content.shows(path, value) else value
 
 
 def _placeless(value: Any) -> Any:
@@ -281,15 +283,16 @@ def _original(found: dict[str, Any], field: str) -> Any:
 
 
 def _corrections(found: dict[str, Any], given: dict[str, Any]) -> dict[str, Any]:
-    return {
-        field: {
-            "original": _original(found, field),
-            "corrected": one["value"],
-            "at": _time(one["at"]),
-        }
-        for field, one in given.items()
-        if not (found["encrypted"] and any(map(_CONTENT.fullmatch, field.lower().split("."))))
-    }
+    hidden, made = found["encrypted"], {}
+    for field, one in given.items():
+        path = tuple(field.removeprefix("field.").split("."))
+        if not hidden or content.shows(path, one["value"]):
+            made[field] = {
+                "original": _fields(_original(found, field), hidden, path),
+                "corrected": _fields(one["value"], hidden, path),
+                "at": _time(one["at"]),
+            }
+    return made
 
 
 def _links(row: dict[str, Any], base: str) -> dict[str, str | None]:
@@ -316,9 +319,9 @@ def _row(
         found |= {"state": "moved", "moved_to": row["key"]}
     hidden = row["encrypted"]
     kind = row["type"] or ""
-    texts = {} if hidden else row["texts"] or {}
+    texts = row["texts"] or {}
     joined = texts.pop("transcript", None)
-    heard = None if hidden else row["transcripts"]
+    heard = row["transcripts"]
     if joined and not heard:  # an earlier release kept one text for all models
         heard = {"all": {"state": "done", "text": joined}}
     talk = row["conversation"]
@@ -358,20 +361,23 @@ def _row(
                 "of": _who(one["scheme"], one["whose"], named),
             }
             for name, one in (row["measurements"] or {}).items()
-        }
-        if not hidden
-        else {},
+        },
         "texts": texts,
         "transcripts": heard or {},
         "call": {name: row[name] for name in ("status", "slot", "colour", "audio_seconds")}
         if row["called"]
         else None,
         "conversation": talk,
-        "signal": {**row["signal"], "group": row["group_label"], "group_note": row["group_note"]}
+        "signal": {
+            **row["signal"],
+            "detail": _fields(row["signal"]["detail"], hidden, ("detail",)),
+            "group": row["group_label"],
+            "group_note": row["group_note"],
+        }
         if row["signal"]
         else None,
         "fields": _fields(row["fields"], hidden),
-        "raw_hex": None if hidden else row["raw"],
+        "raw_hex": row["raw"],
         "tags": row["tags"],
         "favourite": row["favourite"],
         "note": row["note"],
@@ -396,6 +402,8 @@ def _row(
             ],
         },
     }
+    if hidden:
+        found = content.without(found)
     found["corrections"] = _corrections(found, row["corrections"] or {})
     return _clean(found, _stored(row, prefixes)) | {"links": _links(row, base)}
 
@@ -791,7 +799,7 @@ async def ready(conn: AsyncConnection, settings: Settings, number: UUID) -> dict
         await conn.execute(
             f"""{_HERE} SELECT EXISTS(SELECT FROM here h JOIN event e ON e.id=h.id
             LEFT JOIN call c ON c.event_id=e.id
-            WHERE (e.encrypted OR coalesce(c.status,'') LIKE 'encrypted%%')
+            WHERE {content.ENCRYPTED}
                 AND get_byte(%(without)s::bytea,h.place::int-1)=0)""",
             {
                 "selection": row["spec"]["selection"],

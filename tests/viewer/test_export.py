@@ -27,7 +27,7 @@ from airsweeper.viewer import export, jobs
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.edits import items as edits
 from airsweeper.viewer.settings import resolve
-from tests.viewer import data
+from tests.viewer import data, secret
 from tests.viewer.test_edits import World, change, digest, world
 from tests.viewer.test_jobs import finished, start, until
 from tests.viewer.test_search import catch_up
@@ -331,6 +331,62 @@ def test_an_encrypted_item_gives_none_of_its_content(exports: Exports) -> None:
     # Only the status says it here, as for a call whose encryption was found later.
     pg.execute("UPDATE radio.event SET encrypted=false WHERE encrypted")
     assert "SECRET" not in exports.write("json", items)
+
+
+def test_an_encrypted_item_of_any_kind_with_every_field(exports: Exports) -> None:
+    pg, items = exports.world.pg, exports.items("e.kind='message' AND e.checked='passed'")[:4]
+    for item, kind in zip(items, secret.KINDS, strict=True):
+        secret.fill(pg, item["key"], kind)
+        for subject in ("something_new", "decoded.status", "field.text"):
+            change(exports.client, "correction", "SAID by the owner", item["key"], subject=subject)
+        change(exports.client, "correction", "EX-2", item["key"], subject="source")
+    rows = exports.rows(f"e.event_key IN ({','.join(repr(one['key']) for one in items)})")
+    assert sorted(row["kind"] for row in rows) == sorted(secret.KINDS)
+    for row in rows:
+        shown = secret.told(row["fields"])
+        secret.check(secret.told(row), json.dumps(row))
+        for name in secret.OPEN - {"service", "protected"}:
+            for place in ("top", "decoded", "facts"):
+                assert f"<{place} {name}>" in shown, name
+        assert {"<open in open>", "<open list>"} <= shown
+        assert row["fields"]["parties"] == [
+            {"scheme": "example", "role": "sender", "value": "EX-1"}
+        ]
+        assert row["corrections"].keys() == {"source"}
+        assert row["call"]["status"] == "encrypted" and row["signal"]["symbol_rate"] == 4800
+        assert row["encrypted"] and row["time"] and row["freq_hz"] and row["identities"]
+        assert not any(row[name] for name in ("texts", "transcripts", "measurements", "position"))
+        # The panel withholds the same fields, by the same rule.
+        panel = exports.client.get(f"/api/v1/items/{row['key']}").json()
+        secret.check(secret.told(panel), json.dumps(panel))
+        assert {one for one in secret.told(panel) if one.startswith("<top")} == {
+            one for one in shown if one.startswith("<top")
+        }
+    text = exports.write("csv", items)
+    secret.check(secret.told(text), text)
+
+
+def test_a_protected_body_is_encrypted_too(exports: Exports) -> None:
+    """Such a message is not marked in its column, but its fields say so."""
+    pg = exports.world.pg
+    items = exports.items("e.kind='message' AND e.checked='passed'")[:2]
+    clear = exports.ask(format="json", items=items)
+    exports.claim()
+    assert "invented secret" not in exports.finish(clear)
+    say = """UPDATE radio.event SET fields='{"decoded":{"protected":true,"slot":1,
+        "text":"invented secret","measurements":[{"name":"x","unit":"y","value":77.125}]}}'
+        WHERE event_key=%s"""
+    pg.execute(say, (items[0]["key"],))
+    # The file that was written before has the content, so it is not given out any more.
+    reply = exports.client.get(f"/api/v1/exports/{clear['id']}/file")
+    assert (reply.status_code, reply.json()["error"]["code"]) == (410, "now_encrypted")
+    # A new one leaves the content out, and finish() gets it.
+    rows = json.loads(exports.write("json", items))["items"]
+    row = next(row for row in rows if row["key"] == items[0]["key"])
+    assert row["encrypted"]
+    assert row["fields"] == {"decoded": {"protected": True, "slot": 1}} and row["texts"] == {}
+    panel = exports.client.get(f"/api/v1/items/{items[0]['key']}").json()
+    assert panel["encrypted"] and "invented secret" not in json.dumps(panel)
 
 
 def test_an_item_that_turns_out_encrypted_closes_the_file(exports: Exports) -> None:

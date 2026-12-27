@@ -24,7 +24,7 @@ If the page has stopped counting, or the list has changed, the dialog first says
 - The list is fixed when you press **Export**. Items that arrive later are not added.
 - What a row says is read when it is written. So a tag that you add during an export can be in it.
 - `state` is `present` for an ordinary row. It is `moved` if the item has a new key since the list was made, and `moved_to` is that key. It is `gone` if the item is no longer there. Such a row has only its key and its recording.
-- For an encrypted item there is no text, transcript, raw data, position or measurement, and no link to sound or samples. The other facts, such as its time and frequency, are there.
+- An encrypted item has only what everybody can hear of it: its identities, times, frequency, strength, network, type, and how it was encrypted and checked. There is no text, transcript, raw data, position, measurement or status message, and no link to sound or samples. A decoder field that the viewer does not know as harmless is left out too. The side panel follows the same rule.
 - No file has the place of a stored file. In a text it is replaced by `[stored file]`.
 - Sound and samples are links. They work for as long as the viewer has the same address and the item.
 
