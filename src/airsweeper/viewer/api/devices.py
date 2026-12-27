@@ -38,8 +38,18 @@ _ONE_READING = totals.ONE_READING
 
 # Choose a page before combining its recording totals. Reading filters select the devices
 # and the measured rows but never change their reception counts or last heard report.
-_PAGE = """WITH page AS (
-    SELECT DISTINCT scheme,device FROM viewer_derived.device_total
+_CURRENT = "WITH counts AS NOT MATERIALIZED (SELECT * FROM viewer_derived.device_total),"
+# Only compute the missing totals once. Inline the union so the page and both lateral
+# lookups can still use the device index. Withdrawn recordings have no replacement rows.
+_DURING = f"""WITH fresh AS MATERIALIZED (
+    SELECT d.* FROM unnest(%(changed)s::uuid[]) AS changed(uid)
+    CROSS JOIN LATERAL ({totals.for_recording("changed.uid")}) d
+), counts AS NOT MATERIALIZED (
+    SELECT * FROM viewer_derived.device_total WHERE recording<>ALL(%(changed)s::uuid[])
+    UNION ALL SELECT * FROM fresh
+),"""
+_PAGE = """page AS (
+    SELECT DISTINCT scheme,device FROM counts
     WHERE meters=%(meters)s AND measured=%(only_matching)s
         AND (%(after_scheme)s::text IS NULL OR (scheme,device)>(%(after_scheme)s,%(after_device)s))
         AND (%(name)s::text IS NULL OR name=%(name)s)
@@ -50,11 +60,11 @@ SELECT p.scheme,p.device AS value,h.n AS receptions,to_jsonb(h) AS last_heard,
     CASE WHEN h.name IS NOT NULL THEN to_jsonb(h) END AS heard_value,
     coalesce(m.n,0) AS readings,to_jsonb(m) AS last_measured
 FROM page p CROSS JOIN LATERAL (
-    SELECT d.*,sum(reports) OVER ()::bigint AS n FROM viewer_derived.device_total d
+    SELECT d.*,sum(reports) OVER ()::bigint AS n FROM counts d
     WHERE meters=%(meters)s AND NOT measured AND (scheme,device)=(p.scheme,p.device)
     ORDER BY t DESC,key DESC,recording DESC LIMIT 1
 ) h LEFT JOIN LATERAL (
-    SELECT d.*,sum(reports) OVER ()::bigint AS n FROM viewer_derived.device_total d
+    SELECT d.*,sum(reports) OVER ()::bigint AS n FROM counts d
     WHERE meters=%(meters)s AND measured AND (scheme,device)=(p.scheme,p.device)
         AND (%(name)s::text IS NULL OR name=%(name)s)
         AND (%(unit)s::text IS NULL OR unit=%(unit)s)
@@ -211,16 +221,27 @@ async def devices(request: Request) -> JSONResponse:
     }
     async with request.app.state.db.read() as conn:
         await _there(conn)
-        # The stamp check and the list share one repeatable-read snapshot. A plain search
-        # copy, a load in progress or a time range needs an exact count from the reports.
-        current = (
+        # Compare the actual loads, not the harvest queue, in the list's read snapshot.
+        # Include deletions and failed refreshes even when a retry is not yet due.
+        query = f"{_DEVICES} {_DEVICE_LIST}"
+        if (
             not who
             and not values["start"]
             and not values["end"]
             and await refresh.existing(conn, "viewer_derived.device_total")
-            and not (await refresh.status(conn, totals.STEP))["loading"]
-        )
-        rows = await _all(conn, _PAGE if current else f"{_DEVICES} {_DEVICE_LIST}", values)
+        ):
+            changed = await _all(
+                conn,
+                f"""SELECT recording FROM ({await refresh._stamps(conn)}) s
+                FULL JOIN (SELECT * FROM viewer_derived.loaded WHERE step=%(step)s) l USING(recording)
+                WHERE s.stamp IS DISTINCT FROM l.stamp""",
+                {"step": totals.STEP},
+            )
+            if changed:
+                await conn.execute("SET LOCAL jit=off")
+                values["changed"] = [row["recording"] for row in changed]
+            query = f"{_DURING if changed else _CURRENT} {_PAGE}"
+        rows = await _all(conn, query, values)
         recent, points = [], []
         if who and rows:
             recent = await _all(conn, f"{_DEVICES} {_RECENT}", values)
