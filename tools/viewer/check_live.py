@@ -205,7 +205,7 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         expect(duration).to_have_value("120")
 
         # A status change elsewhere must not interrupt an edit on A.
-        mode = page.get_by_label("Mode", exact=True)
+        mode = page.get_by_role("combobox", name="Mode", exact=True)
         viewer.tab_to(page, freq)
         page.keyboard.press("ControlOrMeta+a")
         page.keyboard.type("100.25")
