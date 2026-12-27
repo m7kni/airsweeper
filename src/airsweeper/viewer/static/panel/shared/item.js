@@ -51,20 +51,30 @@ const WRITE = {
   dbfs: (v) => `${v} dBFS`,
 };
 
-export function words({ value, says, unit, as }) {
+const baud = ({ name, value, unit }) => name === "symbol_rate" && Number.isFinite(value) && (!unit || unit === "a second" || unit === "Bd");
+
+export function words(part) {
+  const { value, says, unit, as } = part;
   if (says) return says.toLowerCase().startsWith(String(value)) ? says : `${says} (${value})`;
   if (WRITE[as]) return WRITE[as](value);
+  if (baud(part)) return `${value} Bd`;
   if (typeof value === "boolean") return value ? "yes" : "no";
   return unit ? `${value} ${unit}` : String(value);
 }
 
+function rounded(part) {
+  const { value, as } = part;
+  if (as === "db" || as === "dbfs") return words({ ...part, value: Number(value.toFixed(1)) });
+  if (baud(part)) return words({ ...part, value: Math.round(value) });
+}
+
 /** The value of a part. Choosing one that the search can find adds it as a filter. */
-export function show(part) {
+export function show(part, brief) {
   if (part.hidden) return h("span", { class: "quiet" }, part.hidden);
   if (part.as === "length" && part.value === null) {
     return h("span", { class: "length" }, h("i", { class: "start", "aria-hidden": "true" }), "length unknown");
   }
-  const text = words(part);
+  const text = brief ?? words(part);
   const exact = String(part.value) === text ? undefined : String(part.value);
   const cut = short(text);
   if (!part.find || cut !== text) {
@@ -79,9 +89,10 @@ export function show(part) {
 
 export const line = (label, ...value) => h("div", {}, h("dt", {}, label), h("dd", {}, value));
 
-/** Parts as names and values. A part with others inside it opens as a tree. */
-export function lines(parts) {
+/** Keep the exact values behind a disclosure and in the original search filters. */
+export function lines(parts, explain) {
   const made = [];
+  const exact = [];
   let list;
   for (const part of parts) {
     if (part.parts) {
@@ -91,7 +102,10 @@ export function lines(parts) {
       continue;
     }
     if (!list) made.push((list = h("dl")));
-    list.append(line(part.label, show(part)));
+    const brief = !part.hidden ? explain?.(part) ?? rounded(part) : undefined;
+    if (brief && brief !== words(part)) exact.push(h("li", {}, part.label, " ", h("code", {}, words(part))));
+    list.append(line(part.label, show(part, brief)));
   }
+  if (exact.length) made.push(h("details", {}, h("summary", {}, "Technical detail"), h("ul", {}, exact)));
   return made;
 }

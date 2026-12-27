@@ -283,6 +283,27 @@ def test_a_tile_reads_only_its_own_bytes(bench: Bench, monkeypatch: pytest.Monke
     assert bench.failed(bench.get(f"{base}/0/mean/1/2", 404)) == "folder_missing"
 
 
+def test_a_spectrum_with_gap_durations_in_seconds(bench: Bench) -> None:
+    bench.load(message(20))
+    bench.huge = {"gaps": [[2, 0.125], [11, 1.0]]}
+    bench.set()
+    path = f"/recordings/{bench.recording().hex}/spectrum"
+    assert bench.get(path).json()["gaps"] == [
+        {"second": 2, "samples": RATE // 8},
+        {"second": 11, "samples": RATE},
+    ]
+    assert bench.get(path + "/0/mean/0/0").content == bench.cells[0, "mean"][:256, :256].tobytes()
+
+
+@pytest.mark.parametrize("lost", [-0.25, 1e300, "0.125", True])
+def test_an_invalid_gap_length_is_refused(bench: Bench, lost: object) -> None:
+    bench.load(message(20))
+    bench.huge = {"gaps": [[2, lost]]}
+    bench.set()
+    path = f"/recordings/{bench.recording().hex}/spectrum"
+    assert bench.failed(bench.get(path, 500)) == "bad_format"
+
+
 def test_a_spectrum_that_cannot_be_checked_or_is_not_there(bench: Bench) -> None:
     bench.load(message(20))
     path = f"/recordings/{bench.recording().hex}/spectrum"
