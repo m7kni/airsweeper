@@ -277,6 +277,48 @@ def test_every_table_equals_a_direct_count(world: World, evening_in: list) -> No
     }
 
 
+def test_workbench_uses_only_current_groups(world: World) -> None:
+    made = frames_for_many()
+    load(world, made)
+    world.pg.execute("ALTER ROLE example_read SET lock_timeout='300ms'")
+    client = world.browser()
+    target = f"/api/v1/recordings/{made.source['uid'][:32]}/overlay"
+
+    def view(mode: str = "density", first: float = 0, stop: float = 3600) -> list:
+        reply = client.get(
+            target,
+            params={
+                "low": made.centre - 1000,
+                "high": made.centre + 1000,
+                "first": first,
+                "stop": stop,
+                "mode": mode,
+            },
+        )
+        assert reply.status_code == 200, reply.text
+        rows = reply.json()
+        return sorted(rows["cells"]) if mode == "density" else rows["items"]
+
+    direct = view()
+    cut = view("density", 2, 5)
+    items = view("items", 2, 5)
+    assert direct == [[32, 0, 7]]
+    assert len(items) == 3 and sum(cell[2] for cell in cut) == 3
+    catch_up(world)
+    # Even a cold, inaccessible events table must not hold up a fresh density plot.
+    with world.pg.transaction():
+        world.pg.execute("LOCK radio.event IN ACCESS EXCLUSIVE MODE")
+        assert view() == direct
+        assert view("density", 2, 5) == cut
+    assert view("items", 2, 5) == items
+
+    made.rows = made.rows[:1]
+    load(world, made, "2")
+    assert view() == [[32, 0, 1]]  # load committed before the worker
+    catch_up(world)
+    assert view() == [[32, 0, 1]]
+
+
 def test_a_table_that_may_not_be_read_is_not_empty(world: World, evening_in: list) -> None:
     """A missing right must show, and not look like no faint bursts or no loading."""
     client = world.browser()

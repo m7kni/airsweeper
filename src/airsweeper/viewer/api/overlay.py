@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 from typing import Any
+from uuid import UUID
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
@@ -21,12 +22,11 @@ from airsweeper.viewer.db import READ_SECONDS
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
+from airsweeper.viewer.refresh import overlay as bins
 
-_COLS, _ROWS = 64, 96
+_COLS = 64
 _MOST = 250
-# Prefer the recording sample clock, which is also the clock of the spectrum and clips.
-_AT = "coalesce(e.sample_start/r.rate::float8,extract(epoch FROM e.t-r.start)::float8)"
-_SHAPE = f"""e.id,e.event_key AS key,{_AT} AS second,e.freq_hz,e.seconds,e.bandwidth_hz,
+_SHAPE = f"""e.id,e.event_key AS key,{bins.AT} AS second,e.freq_hz,e.seconds,e.bandwidth_hz,
     e.kind::text AS kind,e.checked::text AS checked,{content.ENCRYPTED} AS encrypted,
     p.name AS type,p.title,e.fields->'timing' AS timing,e.fields->'time_basis' AS basis,
     e.fields->'metadata_only' AS metadata_only,e.fields->'time_window_s' AS window_seconds,
@@ -147,7 +147,7 @@ def _window(request: Request) -> dict[str, Any]:
         "value": who.value if who else None,
         "network": who.network if who else "",
         "nx": _COLS,
-        "ny": _ROWS,
+        "ny": bins.ROWS,
     }
 
 
@@ -177,8 +177,35 @@ async def _identities(conn: AsyncConnection, numbers: list[int]) -> dict[int, li
     return result
 
 
+# The outer query still checks each overlap and its public duration. Use the
+# widest reach in a group only to rule out items that cannot touch the view.
+_GROUPS = """FROM viewer_derived.overlay b LEFT JOIN protocol p ON p.id=b.protocol_id
+    WHERE b.recording=%(uid)s AND b.first_s<%(stop)s
+        AND (%(frames)s<>'hide' OR NOT b.frame)
+        AND (%(type)s::text IS NULL OR p.name=%(type)s)
+        AND (%(check)s::text IS NULL OR b.checked=%(check)s)"""
+_NEAR = f"""FROM (SELECT unnest(b.ids) AS id {_GROUPS}
+        AND (b.last_s>=%(first)s OR b.end_s>%(first)s)
+        AND b.freq_hz+b.half_hz >= %(low)s AND b.freq_hz-b.half_hz < %(high)s) candidates
+    CROSS JOIN LATERAL (SELECT * FROM event WHERE id=candidates.id OFFSET 0) e
+    JOIN recording r ON r.id=e.recording_id LEFT JOIN protocol p ON p.id=e.protocol_id"""
+
+
+async def _current(conn: AsyncConnection, uid: UUID) -> bool:
+    """Use groups only for the exact load in this read-only snapshot."""
+    if not await refresh.existing(conn, "viewer_derived.overlay"):
+        return False
+    row = await (
+        await conn.execute(
+            "SELECT stamp FROM viewer_derived.loaded WHERE recording=%s AND step=%s",
+            (uid, bins.STEP),
+        )
+    ).fetchone()
+    return bool(row and row[0] and row[0] == await refresh._stamp(conn, uid))
+
+
 async def _visible_items(
-    conn: AsyncConnection, values: dict[str, Any]
+    conn: AsyncConnection, values: dict[str, Any], current: bool
 ) -> list[dict[str, Any]] | None:
     """Count only visible marks against the cap, without buffering all possible overlaps."""
     items: dict[int, dict[str, Any]] = {}
@@ -191,7 +218,7 @@ async def _visible_items(
             # The database can find candidate overlaps using the stored duration. Some of those
             # durations are search windows. Apply the panel's length rule before counting marks.
             await cursor.execute(
-                f"""WITH near AS (SELECT {_SHAPE} {_FROM}
+                f"""WITH near AS (SELECT {_SHAPE} {_NEAR if current else _FROM}
                     LEFT JOIN call c ON c.event_id=e.id {_FILTERS}
                     AND e.freq_hz+greatest(0,e.bandwidth_hz::float8)/2 >= %(low)s
                     AND e.freq_hz-greatest(0,e.bandwidth_hz::float8)/2 < %(high)s)
@@ -226,14 +253,27 @@ async def overlay(request: Request) -> JSONResponse:
     _only(request, "first", "stop", "low", "high", "mode", "type", "check", "id", "frames")
     values = _window(request)
     async with _open(request) as conn:
-        if values["mode"] == "items" and (items := await _visible_items(conn, values)) is not None:
-            return JSONResponse({"mode": "items", "items": items})
+        current = await _current(conn, values["uid"])
+        if values["mode"] == "items":
+            items = await _visible_items(conn, values, current)
+            if items is not None:
+                return JSONResponse({"mode": "items", "items": items})
+        starts = f"""SELECT {bins.AT} AS second,e.freq_hz,p.name,p.title,1 AS n {_FROM} {_FILTERS}
+            AND e.freq_hz >= %(low)s AND e.freq_hz < %(high)s"""
+        if current and not values["scheme"]:
+            # A group entirely in one row counts once with its full weight. At a new
+            # zoom boundary, expand only groups crossing a row or a viewport edge.
+            starts = f"""SELECT second,freq_hz,name,title,CASE WHEN whole THEN events ELSE 1 END AS n
+                FROM (SELECT b.*,p.name,p.title,b.first_s>=%(first)s AND b.last_s<%(stop)s AND
+                        floor((b.first_s-%(first)s)/(%(stop)s-%(first)s)*%(ny)s)=
+                        floor((b.last_s-%(first)s)/(%(stop)s-%(first)s)*%(ny)s) AS whole
+                    {_GROUPS} AND b.last_s>=%(first)s
+                    AND b.freq_hz >= %(low)s AND b.freq_hz < %(high)s) part
+                CROSS JOIN LATERAL unnest(CASE WHEN whole THEN ARRAY[first_s] ELSE starts END) u(second)"""
         cells = await _rows(
             conn,
-            f"""WITH starts AS (
-                SELECT {_AT} AS second,e.freq_hz,p.name,p.title {_FROM} {_FILTERS}
-                AND e.freq_hz >= %(low)s AND e.freq_hz < %(high)s)
-            SELECT g.x,g.y,g.name,g.title,count(*) AS count FROM starts
+            f"""WITH starts AS ({starts})
+            SELECT g.x,g.y,g.name,g.title,sum(n) AS count FROM starts
             CROSS JOIN LATERAL (SELECT
                 least(%(nx)s-1,floor((freq_hz-%(low)s)/(%(high)s-%(low)s)*%(nx)s)::int) AS x,
                 least(%(ny)s-1,floor((second-%(first)s)/(%(stop)s-%(first)s)*%(ny)s)::int) AS y,
@@ -246,7 +286,7 @@ async def overlay(request: Request) -> JSONResponse:
         {
             "mode": "density",
             "columns": _COLS,
-            "rows": _ROWS,
+            "rows": bins.ROWS,
             "cells": [[r["x"], r["y"], r["count"]] for r in cells if r["x"] is not None],
             "types": [
                 [r["name"], r["title"] or title(r["name"])]

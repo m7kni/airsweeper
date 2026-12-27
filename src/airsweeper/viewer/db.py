@@ -27,7 +27,7 @@ def _pool(dsn: str, size: int, configure=None) -> AsyncConnectionPool:
     return AsyncConnectionPool(
         dsn,
         kwargs={"connect_timeout": 3},
-        min_size=0,
+        min_size=1 if configure else 0,  # start the first read connection in the background
         max_size=size,
         timeout=4,
         reconnect_timeout=10,  # keeps the wait between tries short after an outage
@@ -42,7 +42,8 @@ async def _limited(pool: AsyncConnectionPool, seconds: float) -> AsyncGenerator[
     async with pool.connection() as conn:
         await conn.execute(
             """SELECT set_config('statement_timeout',%s,true),
-                set_config('search_path','radio,public',true),set_config('TimeZone','UTC',true)""",
+                set_config('search_path','radio,public',true),set_config('TimeZone','UTC',true),
+                set_config('jit','off',true)""",
             (str(max(1, round(seconds * 1000))),),
         )
         yield conn
