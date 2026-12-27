@@ -338,7 +338,8 @@ def check(page: Page, viewer: Viewer) -> None:
     panel = _open(page, viewer.url, encrypted)
     expect(panel.locator(".note-box")).to_contain_text("encrypted")
     expect(panel.locator("section").first).to_contain_text("EX-TG9")
-    expect(panel.get_by_text("length unknown")).to_be_visible()
+    # The line of the conversation says so too, among other words.
+    expect(panel.get_by_text("length unknown", exact=True)).to_be_visible()
     expect(panel.locator(".start")).to_be_visible()
     _complete(page, panel, encrypted)
     expect(panel.get_by_role("button", name="Play")).to_have_count(0)
@@ -390,7 +391,8 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     prepare(viewer)
     panel = _open(page, viewer.url, message)
     for name in ("All other fields", "Header"):
-        viewer.tab_to(page, panel.locator("summary", has_text=name))
+        # The panel comes after the list, where each row has three places to stop.
+        viewer.tab_to(page, panel.locator("summary", has_text=name), most=300)
         page.keyboard.press("Enter")
     viewer.tab_to(page, panel.get_by_role("button", name="Find items with Length 12"))
     page.keyboard.press("Enter")

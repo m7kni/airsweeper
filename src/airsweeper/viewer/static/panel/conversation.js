@@ -6,9 +6,9 @@
 import { get } from "../core/api.js";
 import { h, styles } from "../core/dom.js";
 import { redraw } from "../core/focus.js";
-import { count, mhz, seconds } from "../core/format.js";
+import { count, seconds } from "../core/format.js";
 import { icon } from "../core/icons.js";
-import { badge, button, facts } from "../core/parts.js";
+import { badge, button } from "../core/parts.js";
 import { question } from "../core/results.js";
 import { address, openItem } from "../core/router.js";
 import { date, dateOf, full, time } from "../core/time.js";
@@ -51,7 +51,7 @@ export const playButton = (item, title) =>
     if (same(shown?.item, item)) return shown.play();
     wanted = item;
     return openItem(item);
-  }, { cls: "small", icon: "play", name: "play conversation", aria: `Play conversation: ${title}` });
+  }, { cls: "small play-all", icon: "play", name: "play conversation", tip: "Play conversation", aria: `Play conversation: ${title}` });
 
 /** The time range of the search on this screen, which may also be in what was typed. */
 function search() {
@@ -78,11 +78,11 @@ function reasons({ grouping, total, calls }) {
   return h("details", {}, h("summary", {}, "Why these calls are together"),
     h("p", {}, total === 1 ? "No other call was close enough to join this one." : REASONS[reason] || reason),
     uncertain && total > 1 && h("p", {}, "This is a guess. A pause can also be the end of one conversation and the start of another."),
-    facts([
+    h("ul", { class: "plain" }, [
       ["Grouped by", reason],
-      ["Longest pause", limit === null ? "Not known for this version" : seconds(limit)],
+      ["Longest pause", limit === null ? "not known for this version" : seconds(limit)],
       ["Rule version", String(version)],
-    ]));
+    ].map(([name, value]) => h("li", {}, `${name}: ${value}`))));
 }
 
 export default {
@@ -223,8 +223,7 @@ export default {
     const [first] = found.calls;
     const facts_ = [
       `${count(found.total - found.copies)} ${found.total - found.copies === 1 ? "call" : "calls"}`,
-      found.copies && `${count(found.copies)} ${found.copies === 1 ? "copy" : "copies"}`, first.title, mhz(first.freq_hz),
-      called(first.to), first.slot && `slot ${first.slot}`, first.colour !== null && `colour code ${first.colour}`,
+      found.copies && `${count(found.copies)} ${found.copies === 1 ? "copy" : "copies"}`, first.title, called(first.to),
     ].filter(Boolean);
     if (start) whole();
     return h("div", { class: "conversation" },

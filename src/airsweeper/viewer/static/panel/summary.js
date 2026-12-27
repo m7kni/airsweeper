@@ -60,11 +60,13 @@ export default {
       type: found.type, title: heading(found),
     });
     return h("div", {},
+      kind === "call" && h("h3", {}, "This call"),
       found.moved && note("A newer decoder gave this item a new key. This is where it is now."),
       encrypted && note(found.reason),
       // A short text is the heading already.
       texts.filter((one, i) => i > 0 || one.text.length > LONG || one.text.includes("\n")).map((one) => h("p", { class: "text" }, one.text)),
-      transcripts.length > 0 && [h("h3", {}, "What was said"), h("p", { class: "quiet small" }, "Automatic, and may contain mistakes."), transcripts.map(said)],
+      // The conversation above shows the words of a call. Here is what each of several models heard.
+      transcripts.length > (kind === "call" ? 1 : 0) && [h("h3", {}, "What was said"), h("p", { class: "quiet small" }, "Automatic, and may contain mistakes."), transcripts.map(said)],
       corrections.length > 0 && corrected(corrections),
       identities.length > 0 && people(identities),
       lines([...found.heard, ...found.call, ...found.signal]),

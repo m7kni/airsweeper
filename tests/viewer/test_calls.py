@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Iterator
 from pathlib import Path
@@ -271,3 +272,211 @@ def test_the_groups_and_radios_of_calls(world: World, client: TestClient) -> Non
         client.get(path, params={"radio": "EX-301"}).json()["radios"][0]["id"]
         == "dmr-radio::EX-301"
     )
+
+
+LIST = "/api/v1/calls/conversations"
+
+
+def listed(client: TestClient, limit: int = 50, **more: Any) -> list[dict[str, Any]]:
+    """Every card, page by page."""
+    cards, after = [], None
+    while True:
+        asked = more | {"limit": limit} | ({"after": after} if after else {})
+        reply = client.get(LIST, params=asked)
+        assert reply.status_code == 200, reply.text
+        page = reply.json()
+        assert len(page["items"]) <= limit
+        cards += page["items"]
+        after = page["after"]
+        if not after:
+            return cards
+
+
+def members(card: dict[str, Any]) -> set[str]:
+    return {one["key"] for one in card["members"]}
+
+
+def groups(world: World, where: str = "true") -> list[set[str]]:
+    """The calls of each conversation with a call that fits, newest such call first, copies left out."""
+    rows = world.pg.execute(
+        f"""SELECT array_agg(e.event_key) FILTER (WHERE m.copy_of IS NULL),max(e.t) FILTER (WHERE {where}) AS newest
+        FROM radio.event e LEFT JOIN radio.conversation_members m ON m.call=e.id JOIN radio.call c ON c.event_id=e.id
+        GROUP BY coalesce(m.conversation,e.id::text) HAVING bool_or({where}) ORDER BY newest DESC""".encode()
+    )
+    return [set(keys) for keys, _ in rows]
+
+
+@pytest.mark.parametrize("limit", [1, 2, 50])
+def test_a_conversation_is_listed_once(world: World, client: TestClient, limit: int) -> None:
+    catch_up(world)
+    key = keys(world)
+    cards = listed(client, limit)
+    assert [members(card) for card in cards] == groups(world)
+    main = next(card for card in cards if key["ex-lamp-three.mp3"] in members(card))
+    assert (main["calls"], main["matching"], len(main["members"])) == (4, 4, 4)
+    assert key["ex-lamp-copy.mp3"] not in members(main) or key["ex-lamp-two.mp3"] not in members(
+        main
+    )
+    assert [who["value"] for who in main["speakers"]] == ["EX-301", "EX-302"]
+    assert (main["to"]["value"], main["freq_hz"], main["type"]) == (
+        calls.GROUP,
+        calls.CHANNEL,
+        "dmr",
+    )
+    assert main["start"].startswith("2025-07-10T16:59:50")
+    assert round(main["seconds"], 1) == 21  # from 50 s to the end of the call at 67 s
+    assert main["first_words"] == calls.WORDS and main["found"] is None and main["sound"]
+    # Only what a page needs: no number of a row and no folder.
+    assert "/invented" not in str(cards) and "event" not in str(cards)
+
+
+@pytest.mark.parametrize(
+    ("asked", "where"),
+    [
+        ({"identities": [{"id": "dmr-radio::EX-301"}]}, "e.id IN (SELECT x.event_id FROM radio.event_party x JOIN radio.party p ON p.id=x.party_id WHERE p.value='EX-301')"),
+        ({"fields": [{"name": "status", "value": "failed"}]}, "c.status='failed'"),
+        ({"encrypted": True}, "e.encrypted"),
+        ({"seconds": {"low": 8, "high": 9}}, "e.seconds>=8 AND e.seconds<9"),
+        ({"to": "2025-07-10T17:00:00Z"}, "e.t<'2025-07-10T17:00:00Z'"),
+    ],
+)  # fmt: skip
+def test_a_filter_means_a_conversation_with_such_a_call(
+    world: World, client: TestClient, asked: dict[str, Any], where: str
+) -> None:
+    catch_up(world)
+    wanted = groups(world, where)
+    assert wanted
+    cards = listed(client, 1, filter=json.dumps(asked))
+    assert [members(card) for card in cards] == wanted
+    count = client.get(f"{LIST}/count", params={"filter": json.dumps(asked)}).json()
+    assert (count["count"], count["state"]) == (len(wanted), "exact")
+    fits = [
+        number
+        for (number,) in world.pg.execute(
+            f"""SELECT count(DISTINCT coalesce(m.copy_of,e.id)) FROM radio.event e JOIN radio.call c ON c.event_id=e.id
+            LEFT JOIN radio.conversation_members m ON m.call=e.id WHERE {where}
+            GROUP BY coalesce(m.conversation,e.id::text) ORDER BY max(e.t) DESC""".encode()
+        )
+    ]
+    assert [card["matching"] for card in cards] == fits
+
+
+def test_paging_holds_while_calls_arrive(world: World, client: TestClient) -> None:
+    catch_up(world)
+    before = groups(world)
+    first = client.get(LIST, params={"limit": 1}).json()
+    assert members(first["items"][0]) == before[0]
+    # The last conversation gets a new call that is newer than all, and everything is grouped again.
+    late = Recording("later", "EX-Receiver-1", calls._at(23, 30), calls.CHANNEL)
+    late.add("calls", "nfm", 5, 6, seconds=3, status="audio", file="ex-later.mp3")
+    load(world, late)
+    more = Recording("more", "EX-Receiver-1", calls._at(16, 59), calls.CHANNEL)
+    more.add("calls", "dmr", **calls.lamp(45, "zero", source="EX-303"))
+    load(world, more)
+    group(world)
+    catch_up(world)
+    seen, after = [members(first["items"][0])], first["after"]
+    while after:
+        page = client.get(LIST, params={"limit": 1, "after": after}).json()
+        seen += [members(card) for card in page["items"]]
+        after = page["after"]
+    key = keys(world)
+    new = {key["ex-later.mp3"], key["ex-lamp-zero.mp3"]}
+    assert [one - new for one in seen] == before, "a conversation came twice, moved or went"
+    assert any(key["ex-lamp-zero.mp3"] in one for one in seen)
+    marker = {"marker": first["marker"]}
+    assert client.get(f"{LIST}/arrivals", params=marker).json() == {"count": 2, "state": "exact"}
+    assert client.get(f"{LIST}/count", params=marker).json()["count"] == len(before)
+    assert [members(card) for card in listed(client, 1)] == groups(world)
+
+
+def test_a_new_call_does_not_move_a_card_that_is_still_to_come(
+    world: World, client: TestClient
+) -> None:
+    """The older conversation goes on after the first page. It keeps its place in this list."""
+    catch_up(world)
+    first = client.get(LIST, params={"limit": 1}).json()
+    more = Recording("more", "EX-Receiver-1", calls._at(16, 59), calls.CHANNEL)
+    more.add("calls", "dmr", **calls.lamp(73, "five", source="EX-301"))
+    load(world, more)
+    group(world)
+    catch_up(world)
+    rest = []
+    after = first["after"]
+    while after:
+        page = client.get(LIST, params={"limit": 1, "after": after}).json()
+        rest += page["items"]
+        after = page["after"]
+    key = keys(world)
+    main = [card for card in rest if key["ex-lamp-three.mp3"] in members(card)]
+    assert len(main) == 1 and main[0]["calls"] == 5 and main[0]["matching"] == 4
+
+
+def test_a_match_in_a_copy_shows_its_words(world: World, client: TestClient) -> None:
+    key = keys(world)
+    three, two = key["ex-lamp-three.mp3"], key["ex-lamp-two.mp3"]
+    conversation = ask(client, three)
+    [copy] = [call for call in conversation["calls"] if call["copy_of"]]
+    assert copy["copy_of"] in (two, key["ex-lamp-copy.mp3"])
+    world.pg.execute(
+        """INSERT INTO radio.transcript(event_key,model,version,state,text,attempts,priority,settings,
+            run_started,source,digest)
+        VALUES(%s,'model-a','1','done',%s,1,1,'{}',now(),'example','example')""",
+        (copy["key"], "so " * 80 + "the copper kettle is on"),
+    )
+    catch_up(world)
+    [card] = listed(client, q="copper")
+    assert card["key"] == copy["key"] and copy["key"] not in members(card)
+    assert (card["calls"], card["matching"]) == (4, 1)
+    start, end = card["found"]["at"]
+    assert card["found"]["text"][start:end] == "copper"
+    assert card["found"]["text"].startswith("…") and card["found"]["text"].endswith("kettle is on")
+    mine = next(call for call in ask(client, copy["key"])["calls"] if call["key"] == copy["key"])
+    assert mine["copy_of"] and "copper kettle" in mine["transcript"]["text"]
+
+
+def test_an_encrypted_conversation_has_details_only(world: World, client: TestClient) -> None:
+    world.pg.execute(
+        """INSERT INTO radio.transcript(event_key,model,version,state,text,attempts,priority,settings,
+            run_started,source,digest)
+        VALUES(%s,'model-a','1','done','a hidden saucepan',1,1,'{}',now(),'example','example')""",
+        (keys(world)["encrypted-skip"],),
+    )
+    catch_up(world)
+    [card] = listed(client, filter='{"encrypted":true}')
+    assert card["encrypted"] and not card["sound"]
+    assert card["first_words"] is None and card["found"] is None
+    assert (card["speakers"][0]["value"], card["to"]["value"]) == ("EX-303", "EX-TG-Shut")
+    found = listed(client, q="saucepan")
+    assert "hidden" not in str(found)
+
+
+def test_all_calls_of_the_matches_can_be_frozen(world: World, client: TestClient) -> None:
+    catch_up(world)
+    first = client.get(LIST, params={"q": "lantern"}).json()
+    [card] = first["items"]
+    made = client.post(f"{LIST}/freeze", json={"q": "lantern", "marker": first["marker"]})
+    assert made.status_code == 200, made.text
+    assert made.json()["items"] == card["calls"] == 4
+    everything = client.post(f"{LIST}/freeze", json={}).json()["items"]
+    assert everything == sum(len(one) for one in groups(world))
+
+
+def test_a_long_conversation_is_one_card(world: World, client: TestClient) -> None:
+    load(world, calls.long())
+    group(world)
+    catch_up(world)
+    cards = listed(client, 1)
+    assert [members(card) for card in cards] == groups(world)
+    assert max(card["calls"] for card in cards) == 450
+
+
+def test_the_list_before_the_first_grouping(world: World, client: TestClient) -> None:
+    world.pg.execute("DROP TABLE radio.conversation_members,radio.conversations CASCADE")
+    catch_up(world)
+    cards = listed(client, 2)
+    assert {(card["calls"], card["matching"]) for card in cards} == {(1, 1)}
+    assert len({card["key"] for card in cards}) == len(cards) == len(keys(world))
+    assert client.get(f"{LIST}/count").json()["count"] == len(cards)
+    wrong = client.get(LIST, params={"filter": '{"kinds":["message"]}'})
+    assert (wrong.status_code, wrong.json()["error"]["code"]) == (400, "bad_filter")

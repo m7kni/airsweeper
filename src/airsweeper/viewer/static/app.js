@@ -38,7 +38,7 @@ const TABS = {
   messages: ["Kind of data", [["Messages", "messages"], ["Sensors", "devices", "sensors"], ["Meters", "devices", "meters"], ["Packets", "packets"]]],
   tags: ["What to manage", [["Tags", "tags"], ["Names", "tags", "names"], ["Corrections", "tags", "corrections"], ["Automatic rules", "rules"], ["History", "tags", "history"]]],
 };
-const SECTIONS = ["summary", "checks", "edits", "conversation", "identities", "copies", "fields", "raw", "source", "redecode"];
+const SECTIONS = ["conversation", "summary", "checks", "edits", "identities", "copies", "fields", "raw", "source", "redecode"];
 const ACTIONS = ["tag", "queue", "map", "export", "rule", "follow", "compare", "bookmark"];
 const BARS = { "recording-strip": "#strip", player: "#player", meaning: null };
 

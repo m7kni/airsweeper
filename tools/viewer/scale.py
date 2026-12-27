@@ -24,11 +24,12 @@ import psycopg
 from psycopg import AsyncConnection
 from psycopg.conninfo import make_conninfo
 
+from airsweeper import listen_conversations
 from airsweeper.harvest import leases, replica
 from airsweeper.viewer import ids, migrate, paging, refresh
 from airsweeper.viewer.api import summary
 from airsweeper.viewer.db import Database
-from airsweeper.viewer.query import parse, search
+from airsweeper.viewer.query import conversations, parse, search
 from airsweeper.viewer.refresh import search_items
 from tests.viewer.data import servers
 
@@ -86,6 +87,9 @@ INSERT INTO document(event_id,t,freq_hz,protocol_id,text,text_hash)
     ||' to EX-Hall '||c%%500 body FROM part WHERE kind='message') x;
 INSERT INTO call(event_id,status,slot,colour,audio_seconds)
   SELECT i,'ok',1+b%%2,b%%16,1+c%%12 FROM part WHERE kind='call';
+INSERT INTO document(event_id,part,t,freq_hz,protocol_id,text,text_hash)
+  SELECT i,'transcript',t,400000000+12500*(40+b%%1000),1+c%%8,body,md5(body)::uuid FROM (SELECT *,
+    'Call '||i||': the lantern is at EX-Mill '||c%%500 body FROM part WHERE kind='call' AND b%%10 IN (1,2,3)) x;
 INSERT INTO signal_shape(event_id,modulation,symbol_rate) SELECT i,'fsk',1200 FROM part
   WHERE kind='signal';
 DROP TABLE part;
@@ -101,6 +105,21 @@ INSERT INTO recording_activity SELECT recording_id,date_trunc('hour',t),freq_hz,
 INSERT INTO burst_activity SELECT recording_id,hour,freq_hz,20,1,1,4 FROM recording_activity
   GROUP BY 1,2,3;
 INSERT INTO batch SELECT recording_id,1,'example',now(),sum(events) FROM recording_activity GROUP BY 1;
+"""
+
+# The calls in turn, whatever their channel, because only the shape counts here: most conversations
+# have one call, some have up to 40, and one in 2,000 has 1,000. Every ninth call is a copy.
+CONVERSATIONS = """
+DELETE FROM conversations;
+CREATE TEMP TABLE member AS WITH size AS (SELECT n,CASE WHEN n%2000=7 THEN 1000 WHEN n%5=0 THEN 2+n%39
+      ELSE 1 END AS calls FROM generate_series(1,400000) n),
+    slot AS (SELECT n,k,row_number() OVER (ORDER BY n,k) AS place FROM size,generate_series(1,calls) k)
+  SELECT s.n,s.k,c.* FROM slot s JOIN (SELECT id,event_key,t,seconds,row_number() OVER (ORDER BY t,event_key) AS place
+    FROM event WHERE kind='call') c USING(place);
+INSERT INTO conversations SELECT 'example '||n,3,'group',1,min(t),max(t+seconds*interval '1 second') FROM member GROUP BY n;
+INSERT INTO conversation_members SELECT 'example '||n,k-1,id,
+  CASE WHEN k%9=0 THEN lag(id) OVER (PARTITION BY n ORDER BY k) END,'EX-'||id%6,1 FROM member;
+DROP TABLE member;
 """
 
 
@@ -154,6 +173,28 @@ def _count(typed: str, *, routine: bool = False) -> Query:
         await search.count(conn, parse(typed)[0], routine=routine)
 
     return Query(1000, run)
+
+
+def _talk(typed: str, *, place: str = "") -> Query:
+    """One page of conversations, as the calls screen asks for it."""
+
+    async def run(conn: AsyncConnection) -> None:
+        after = _places[f"{place} of conversations {typed}"] if place else None
+        found = await conversations.page(conn, parse(typed)[0], after)
+        assert found["items"] or found["complete"] or found["searched_back_to"]
+
+    return Query(1000, run)
+
+
+def _talks(typed: str) -> Query:
+    async def run(conn: AsyncConnection) -> None:
+        await conversations.count(conn, parse(typed)[0])
+
+    return Query(1000, run)
+
+
+async def _new_talk(conn: AsyncConnection) -> None:
+    assert (await conversations.arrivals(conn, parse("")[0], _places["marker"]))["count"]
 
 
 async def _uses(conn: AsyncConnection) -> None:
@@ -241,6 +282,22 @@ QUERIES: dict[str, Query] = {
     "count: a band": _count("freq:402..403 routine:yes"),
     "count: nothing fits, frames too": _count("width>1MHz routine:yes"),
     "identity by role and kind": Query(1000, _uses),
+    # Conversations, which stop looking after 0.8 s too.
+    "conversations: everything": _talk(""),
+    "conversations: everything, page 2": _talk("", place="page 2"),
+    "conversations: everything, page 200": _talk("", place="page 200"),
+    "conversations: words": _talk("lantern"),
+    "conversations: words, page 200": _talk("lantern", place="page 200"),
+    "conversations: rare words": _talk('"EX-Mill 321"'),
+    "conversations: busy group": _talk("id:EX-TG1"),
+    "conversations: quiet radio": _talk("id:EX-101"),
+    "conversations: encrypted": _talk("encrypted:yes"),
+    "conversations: one frequency": _talk(f"freq:{400_000_000 + 12_500 * 500}"),
+    "conversations: slot and colour": _talk("slot:1 colour:4"),
+    "conversations: nothing fits": _talk("width>1MHz"),
+    "conversations: count": _talks(""),
+    "conversations: count of words": _talks("lantern"),
+    "conversations: new calls": Query(1000, _new_talk),
 }
 
 
@@ -308,6 +365,10 @@ def build(dsn: str, rows: int, workers: int) -> None:
             pg.execute(definition)
             note(f"index {name}")
         pg.execute(FINISH, prepare=False)
+        with pg.transaction():
+            listen_conversations.rebuild(pg, replica=True)
+            pg.execute(CONVERSATIONS, prepare=False)
+        note("conversations")
         verify(pg)
         pg.execute("VACUUM (ANALYZE)")
         pg.execute("CHECKPOINT")
@@ -455,6 +516,15 @@ async def _find_places(dsn: str) -> None:
                         break  # a small run has fewer pages, and times the last one
                     for name in ("page 2", "page 200") if number == 2 else ("page 200",):
                         _places[f"{name} of {typed}"] = after
+            for typed in ("", "lantern"):
+                after = None
+                for number in range(2, 201):
+                    found = await conversations.page(conn, parse(typed)[0], after, seconds=60)
+                    after = found["after"]
+                    if not after:
+                        break
+                    for name in ("page 2", "page 200") if number == 2 else ("page 200",):
+                        _places[f"{name} of conversations {typed}"] = after
     finally:
         await db.close()
 

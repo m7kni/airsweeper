@@ -2,16 +2,30 @@
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from playwright.sync_api import Locator, Page, expect
 
 from airsweeper import listen_conversations, listen_search, listen_store
+from airsweeper.viewer.db import Database
+from airsweeper.viewer.refresh import search_items
 from tests.viewer import data
 from tests.viewer.data import calls
-from tools.viewer.check_search import catch_up, count, prepare, rows, settled, shown, stored, visit
+from tools.viewer.check_search import (
+    catch_up,
+    count,
+    everything,
+    prepare,
+    rows,
+    settled,
+    shown,
+    stored,
+    visit,
+)
 from tools.viewer.run import Viewer
 
 SOUND = True  # run.py gives the viewer a folder for stored sound
@@ -58,7 +72,134 @@ def begin(page: Page, viewer: Viewer) -> dict[str, str]:
     page.clock.set_fixed_time(calls.DAY)
     visit(page, viewer, "#/calls")
     settled(page)
+    expect(count(page)).to_contain_text("conversations")
     return key
+
+
+def cards(page: Page) -> Locator:
+    return page.locator("#view .rows .conv")
+
+
+def card(page: Page, key: str) -> Locator:
+    """The card of the conversation that has this call."""
+    return page.locator(f"#view .rows .conv[data-keys~='{key}']")
+
+
+def conversations(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
+    """One card for each conversation, with who, where, when, how long, how many and the words."""
+    [(every,)] = viewer.pg.execute(
+        """SELECT count(DISTINCT coalesce(m.conversation,e.event_key)) FROM event e
+        LEFT JOIN conversation_members m ON m.call=e.id WHERE e.kind='call'"""
+    ).fetchall()
+    expect(count(page)).to_have_text(f"{every} conversations")
+    whole = everything(page)
+    assert len(whole) == len(set(whole)) == every, "a conversation is there twice or not at all"
+    three = key["ex-lamp-three.mp3"]
+    main = card(page, three)
+    expect(main).to_have_count(1)
+    expect(main.locator(".row-title")).to_have_text("EX-301 and EX-302")
+    for words in (calls.GROUP, "451.000 MHz", "4 calls", "17:59:50", "Thu 10 Jul", f"First words: {calls.WORDS}"):  # fmt: skip
+        expect(main).to_contain_text(words)
+    shut = card(page, key["encrypted-skip"])
+    expect(shut).to_contain_text("EX-303")
+    expect(shut).to_contain_text("Encrypted")
+    expect(shut.locator(".words")).to_have_count(0)
+    expect(shut.get_by_role("button", name="Play conversation:")).to_have_count(0)
+
+    # Selecting a card selects its calls, without the copy.
+    main.get_by_role("checkbox").check()
+    expect(page.locator(".rbar .ck")).to_have_text("1 selected, 4 calls")
+    main.get_by_role("checkbox").uncheck()
+
+    # A search: the card says how many of its calls fit, and marks the words.
+    page.get_by_role("searchbox", name="Search the calls").fill("lantern")
+    page.get_by_role("searchbox", name="Search the calls").press("Enter")
+    expect(count(page)).to_have_text("1 conversation")
+    expect(main).to_contain_text("1 of 4 calls matches")
+    expect(main.locator("mark")).to_have_text("lantern")
+    main.get_by_role("button", name="Play conversation:").click()
+    is_whole(page, key)
+    expect(status(page)).to_have_text("The end of the conversation.", timeout=15_000)
+    expect(main).to_have_class("row conv open")
+    line(page, key["ex-lamp-one.mp3"]).get_by_role("button", name="EX-301").click()
+    expect(line(page, key["ex-lamp-one.mp3"])).to_have_attribute("aria-current", "true")
+    expect(main).to_have_class("row conv open")
+    one_panel(page)
+
+    # The choice is in the address and keeps the search. A new visit shows the same.
+    switch = page.get_by_role("group", name="What to list")
+    expect(switch.get_by_role("button", name="Conversations")).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    switch.get_by_role("button", name="Calls").click()
+    expect(count(page)).to_have_text("1 item")
+    assert shown(page) == [three]
+    assert "tab=calls" in page.url and "q=lantern" in page.url
+    page.reload()
+    expect(count(page)).to_have_text("1 item")
+    page.get_by_role("group", name="What to list").get_by_role(
+        "button", name="Conversations"
+    ).click()
+    expect(count(page)).to_have_text("1 conversation")
+    assert "tab=" not in page.url
+
+
+def one_panel(page: Page) -> None:
+    """The item's facts and its conversation are one panel under one heading."""
+    panel = page.locator("#panel")
+    expect(panel.locator("h2")).to_have_count(1)
+    expect(panel.locator("h2")).to_have_text(f"EX-301 to {calls.GROUP}")
+    expect(panel.locator("h3").first).to_have_text("Conversation")
+    expect(panel.get_by_role("heading", name="This call")).to_be_visible()
+    expect(panel.get_by_text("Item", exact=True)).to_have_count(0)
+
+
+def words_of_a_copy(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
+    """A search that finds a copy shows the words on that copy."""
+    copy = key["ex-lamp-copy.mp3"]
+    viewer.pg.execute(
+        """INSERT INTO transcript(event_key,model,version,state,text,attempts,priority,settings,
+            run_started,source,digest)
+        VALUES(%s,'model-a','1','done','the copper kettle is on',1,1,'{}',now(),'example','example')""",
+        (copy,),
+    )
+
+    catch_up(viewer)  # with the long conversation
+
+    async def follow() -> None:  # the worker does this each minute
+        db = Database(viewer.pg.info.dsn, viewer.pg.info.dsn)
+        await db.open()
+        try:
+            await search_items.transcripts(db)
+        finally:
+            await db.close()
+
+    with ThreadPoolExecutor(1) as other:  # Playwright has an event loop in this thread
+        other.submit(lambda: asyncio.run(follow())).result(60)
+    visit(page, viewer, "#/calls?q=copper")
+    expect(count(page)).to_have_text("1 conversation")
+    expect(cards(page)).to_contain_text("First words: the copper kettle is on")
+    expect(cards(page).locator("mark")).to_have_text("copper")
+    rows(page).first.click()
+    mine = line(page, copy)
+    expect(mine).to_have_attribute("aria-current", "true")
+    expect(mine).to_contain_text("the copper kettle is on")
+    expect(mine).to_contain_text("Copy: the same call, heard by EX-Receiver-2")
+
+
+def room_for_words(page: Page, viewer: Viewer) -> None:
+    """With the panel open, the Play button is a picture with a name, and the title has two lines."""
+    for tab in ("", "?tab=calls"):
+        visit(page, viewer, f"#/calls{tab}")
+        settled(page)
+        play = page.get_by_role("button", name="Play conversation:").first
+        expect(play.locator("span")).to_be_visible()
+        rows(page).first.click()
+        expect(page.locator("#panel h2")).to_be_visible()
+        expect(play.locator("span")).to_be_hidden()
+        expect(play).to_have_attribute("data-tip", "Play conversation")
+        box = play.bounding_box()
+        assert box and box["width"] < 50
 
 
 def talk(page: Page) -> Locator:
@@ -128,6 +269,10 @@ def evening(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
 
 def check(page: Page, viewer: Viewer) -> None:
     key = begin(page, viewer)
+    conversations(page, viewer, key)
+    room_for_words(page, viewer)
+    visit(page, viewer, "#/calls?tab=calls")
+    settled(page)
     asked: list[str] = []
     page.on("request", lambda one: asked.append(one.url) if "/audio?" in one.url else None)
     three = key["ex-lamp-three.mp3"]
@@ -154,8 +299,8 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(reason.get_by_text("Rule version")).to_be_hidden()
     why.click()
     expect(reason).to_contain_text("They are calls to one talkgroup")
-    expect(reason).to_contain_text("Longest pause3.0 s")
-    expect(reason).to_contain_text(f"Rule version{listen_conversations.VERSION}")
+    expect(reason).to_contain_text("Longest pause: 3.0 s")
+    expect(reason).to_contain_text(f"Rule version: {listen_conversations.VERSION}")
 
     a_player_takes_over(page, key)
     links(page, viewer, key)
@@ -164,6 +309,7 @@ def check(page: Page, viewer: Viewer) -> None:
     secret(page, viewer, key)
     filters(page, viewer)
     a_long_one(page, viewer)
+    words_of_a_copy(page, viewer, key)
     # Search has the same button.
     visit(page, viewer, "#/search?q=lantern")
     page.get_by_role("button", name="Play conversation:").click()
@@ -255,7 +401,7 @@ def a_long_one(page: Page, viewer: Viewer) -> None:
 
 def secret(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     """An encrypted call is listed. It has details, and nothing to play or read."""
-    visit(page, viewer, "#/calls?field.status=encrypted-skip&from=2025-07-10T00:00Z")
+    visit(page, viewer, "#/calls?tab=calls&field.status=encrypted-skip&from=2025-07-10T00:00Z")
     settled(page)
     assert shown(page) == [key["encrypted-skip"]]
     expect(page.get_by_role("button", name="Play conversation:")).to_have_count(0)
@@ -263,7 +409,7 @@ def secret(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     mine = line(page, key["encrypted-skip"])
     expect(mine).to_contain_text("Encrypted, details only")
     expect(mine).to_contain_text("EX-303")
-    expect(page.locator(".conversation")).to_contain_text("colour code 5")
+    expect(page.locator("#panel dl > div", has_text="Colour code")).to_contain_text("5")
     expect(page.locator(".conversation").get_by_role("button", name="Play")).to_have_count(0)
     expect(page.locator(".conversation .said")).to_have_count(0)
 
@@ -271,20 +417,20 @@ def secret(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
 def filters(page: Page, viewer: Viewer) -> None:
     party = """EXISTS(SELECT FROM event_party x JOIN party q ON q.id=x.party_id
         WHERE x.event_id=e.id AND q.value='{}')"""
-    visit(page, viewer, "#/calls")
+    visit(page, viewer, "#/calls?tab=calls")
     settled(page)
-    everything = stored(viewer, CALL)
-    expect(count(page)).to_have_text(f"{len(everything)} items")
+    all_calls = stored(viewer, CALL)
+    expect(count(page)).to_have_text(f"{len(all_calls)} items")
     side = page.get_by_role("group", name="Filters")
 
     def expects(where: str) -> None:
         inside = stored(viewer, f"{CALL} AND {where}")
-        assert 0 < len(inside) < len(everything), where
+        assert 0 < len(inside) < len(all_calls), where
         expect(count(page)).to_have_text(f"{len(inside)} item{'s' if len(inside) > 1 else ''}")
         assert shown(page) == inside[:50], where
         page.get_by_role("button", name="Clear all").click()
         expect(page.locator(".active")).to_be_hidden()
-        expect(count(page)).to_have_text(f"{len(everything)} items")
+        expect(count(page)).to_have_text(f"{len(all_calls)} items")
 
     for label, value, where in (
         ("Status", "failed", IN_CALLS.format("c.status='failed'")),
@@ -322,6 +468,11 @@ def filters(page: Page, viewer: Viewer) -> None:
 
 def keyboard(page: Page, viewer: Viewer) -> None:
     key = begin(page, viewer)
+    switch = page.get_by_role("group", name="What to list")
+    viewer.tab_to(page, switch.get_by_role("button", name="Calls"))
+    page.keyboard.press("Enter")
+    settled(page)
+    assert "tab=calls" in page.url
     viewer.tab_to(page, page.get_by_role("button", name="Yesterday evening"))
     page.keyboard.press("Enter")
     expect(page.locator(".active")).to_contain_text("From")

@@ -4,7 +4,8 @@ import { change, link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { h } from "../core/dom.js";
 import { redraw } from "../core/focus.js";
-import { button, field } from "../core/parts.js";
+import { conversations } from "../core/conversations.js";
+import { button, choice, field } from "../core/parts.js";
 import { firstPage, resultList } from "../core/results.js";
 import { ticks, times } from "./search.js";
 
@@ -82,6 +83,8 @@ function person(label, name, open, signal) {
 function render(view, ctx) {
   const { filters } = ctx.address;
   const typed = (filters.q || []).join(" ").trim();
+  const each = ctx.address.tab === "calls"; // one row for each call. Without it, one card for each conversation
+  const of = each ? undefined : conversations(Object.keys(filters).some((name) => name !== "mode"));
   let next = filters; // what is asked for now, so that a second quick change adds to it
   let asking;
 
@@ -104,7 +107,7 @@ function render(view, ctx) {
     const href = link("calls", { ...change(ctx.address, { item: undefined }), filters: next });
     problem.hidden = true;
     box.removeAttribute("aria-invalid");
-    const reply = (async () => firstPage({ ...next, ...CALLS }, AbortSignal.any([signal, ctx.signal])))();
+    const reply = (async () => firstPage({ ...next, ...CALLS }, AbortSignal.any([signal, ctx.signal]), of))();
     try {
       await reply;
     } catch (error) {
@@ -128,7 +131,7 @@ function render(view, ctx) {
   const talkgroup = person("Talkgroup", "talkgroup", open, ctx.signal);
   const radio = person("Radio", "radio", open, ctx.signal);
   const list = resultList(ctx, {
-    fixed: CALLS, first: mine, open, refused: wrong,
+    fixed: CALLS, first: mine, open, refused: wrong, of,
     async answered(_, signal) { // the choices come after the rows
       try {
         const reply = await get("/calls/choices", {}, signal);
@@ -149,6 +152,9 @@ function render(view, ctx) {
   view.append(...ctx.head("Calls close together on one channel are one conversation. Open a call to see all of it."),
     h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search the calls"), box, h("button", { class: "btn main" }, "Search")),
     problem,
+    h("div", { class: "sbar" },
+      choice("What to list", [["", "Conversations"], ["calls", "Calls"]], each ? "calls" : "", (tab) => ctx.go(link("calls", change(ctx.address, { tab: tab || undefined, item: undefined })))),
+      h("span", { class: "quiet small" }, each ? "Every call on its own." : "One card for each conversation with a call that fits.")),
     h("div", { class: "split" },
       h("div", { class: "filters", role: "group", "aria-label": "Filters" },
         times(filters, open),

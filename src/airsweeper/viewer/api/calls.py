@@ -20,11 +20,12 @@ from starlette.routing import Route
 
 from airsweeper import listen_conversations
 from airsweeper.viewer import files, ids, refresh
-from airsweeper.viewer.api.search import _filter
+from airsweeper.viewer.api.search import _filter, _limit, frozen
 from airsweeper.viewer.api.summary import _open, _public
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
+from airsweeper.viewer.query import conversations
 from airsweeper.viewer.query.match import names
 from airsweeper.viewer.refresh import summaries
 
@@ -285,7 +286,48 @@ async def choices(request: Request) -> JSONResponse:
     return JSONResponse(found)
 
 
+async def show_page(request: Request) -> JSONResponse:
+    """Find conversations with a call that fits, newest such call first. The search is as for items."""
+    given, read = _filter(request.query_params)
+    async with _open(request) as conn:
+        found = await conversations.page(
+            conn, given, request.query_params.get("after"), _limit(request)
+        )
+    for one in found["items"]:
+        one["title"] = one["title"] or title(one["type"])
+    titles = {name: title(name) for name in given.types}
+    return JSONResponse({"read": read, "filter": given.json(), "titles": titles, **found})
+
+
+async def show_count(request: Request) -> JSONResponse:
+    """Count the conversations with a call that fits. With "marker", as they were for that page."""
+    given, _ = _filter(request.query_params)
+    async with _open(request) as conn:
+        asked = request.query_params
+        found = await conversations.count(
+            conn, given, asked.get("after"), listed=asked.get("marker")
+        )
+    return JSONResponse(found)
+
+
+async def show_arrivals(request: Request) -> JSONResponse:
+    """Count the conversations that got a call that fits since a page. Give its "marker"."""
+    given, _ = _filter(request.query_params)
+    async with _open(request) as conn:
+        asked = request.query_params.get("marker", "")
+        return JSONResponse(await conversations.arrivals(conn, given, asked))
+
+
+async def freeze(request: Request) -> JSONResponse:
+    """Freeze every call of the conversations that fit into a fixed list, without the copies."""
+    return await frozen(request, conversations.freeze)
+
+
 routes = [
+    Route("/calls/conversations", show_page),
+    Route("/calls/conversations/count", show_count),
+    Route("/calls/conversations/arrivals", show_arrivals),
+    Route("/calls/conversations/freeze", freeze, methods=["POST"]),
     Route("/items/{key}/conversation", show),
     Route("/calls/choices", choices),
 ]

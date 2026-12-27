@@ -6,7 +6,7 @@ import { icon } from "./icons.js";
 import { address, isOpen, openItem } from "./router.js";
 
 const opener = (item) => ({ type: "button", "data-open": true, on: { click: () => openItem(item) } });
-const row = ({ key }, cls = "") => ({ class: `${cls} ${isOpen(key) ? "open" : ""}`.trim() || undefined, "data-key": key });
+const row = ({ key }, cls = "", keys = [key]) => ({ class: `${cls.trim()} ${keys.some(isOpen) ? "open" : ""}`.trim() || undefined, "data-key": key });
 
 const bar = (strength) =>
   h("span", { class: "str", "data-tip": `${strength} dB above the noise` },
@@ -15,14 +15,15 @@ const bar = (strength) =>
 /**
  * item: {key, rec}. icon: a name from icons.js. dashed: true for an unknown signal. sub: short texts
  * or elements. time and day: what to show at the end. strength: dB above the noise. before and
- * after: elements beside the row, such as a tick box and a Play button.
+ * after: elements beside the row, such as a tick box and a Play button. more: elements under the rest.
+ * keys: the row also stands for these items, so it is marked while one of them is open.
  */
-export const itemRow = ({ item, icon: picture, dashed, title, sub = [], time, day, strength, before, after }) =>
-  h("li", row(item, "row"), before,
+export const itemRow = ({ item, icon: picture, dashed, title, sub = [], time, day, strength, before, after, more, cls = "", keys }) =>
+  h("li", { ...row(item, `row ${cls}`, keys), "data-keys": keys?.join(" ") }, before,
     h("button", { class: "row-main", ...opener(item) },
       h("span", { class: dashed ? "fi dashed" : "fi" }, icon(picture)),
       h("span", { class: "row-text" }, h("span", { class: "row-title" }, title),
-        h("span", { class: "row-sub" }, sub.map((part) => (typeof part === "string" ? h("span", {}, part) : part)))),
+        h("span", { class: "row-sub" }, sub.map((part) => (typeof part === "string" ? h("span", {}, part) : part))), more),
       h("span", { class: "row-end" }, h("time", {}, time), h("small", {}, day), Number.isFinite(strength) && bar(strength))),
     after);
 
