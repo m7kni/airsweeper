@@ -1,0 +1,237 @@
+"""The live service over HTTP. Only the viewer talks to it, never a browser."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import struct
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from typing import Any
+
+import uvicorn
+from starlette.applications import Starlette
+from starlette.exceptions import HTTPException
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response, StreamingResponse
+from starlette.routing import Route
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from airsweeper.config import Config
+from airsweeper.live.records import shown
+from airsweeper.live.service import COMMAND, Refused, Service
+from airsweeper.storage import Folder
+from airsweeper.web.app import Guard
+
+CALLER = "x-airsweeper-viewer"
+BODY = 4096
+
+
+def _refusal(code: str, message: str, status: int) -> JSONResponse:
+    return JSONResponse({"error": {"code": code, "message": message, "retry": False}}, status)
+
+
+class ViewerOnly:
+    """Refuses browsers. A page cannot send this header to another server without asking, and nobody says yes."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and CALLER not in Request(scope).headers:
+            reply = _refusal(
+                "viewer_only", "Use the viewer. This address is not for browsers.", 403
+            )
+            await reply(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+async def _body(request: Request, *allowed: str) -> dict[str, Any]:
+    raw = b""
+    async for piece in request.stream():
+        raw += piece
+        if len(raw) > BODY:
+            raise Refused("too_large", "That is too much.", 413)
+    try:
+        found = json.loads(raw or b"{}")
+    except ValueError as error:
+        raise Refused("not_json", "Send JSON.", 400) from error
+    if not isinstance(found, dict) or set(found) - set(allowed):
+        raise Refused("unknown_field", f"Send only: {', '.join(allowed) or 'nothing'}.", 400)
+    return found
+
+
+def _number(body: dict[str, Any], name: str, low: float, high: float) -> float | None:
+    value = body.get(name)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int | float) or not low <= value <= high:
+        raise Refused("bad_value", f"{name} must be a number from {low:g} to {high:g}.", 400)
+    return value
+
+
+def _service(request: Request) -> Service:
+    return request.app.state.service
+
+
+async def status(request: Request) -> JSONResponse:
+    service = _service(request)
+    return JSONResponse(
+        {
+            "radios": [station.status() for station in service.stations.values()],
+            "recordings": [shown(one) for one in service.records.newest(20)],
+            "warning_s": service.config.live.warning_s,
+            "longest_s": service.config.live.longest_s,
+        }
+    )
+
+
+async def tune(request: Request) -> JSONResponse:
+    station = _service(request).station(request.path_params["radio"])
+    body = await _body(request, "hz", "mode", "gain")
+    hz = _number(body, "hz", 1, 1e11)
+    if hz is None or not isinstance(body.get("mode"), str):
+        raise Refused("bad_value", "Give hz and mode.", 400)
+    gain = _number(body, "gain", -200, 200)
+    return JSONResponse(await station.tune(round(hz), body["mode"], gain))
+
+
+async def release(request: Request) -> JSONResponse:
+    station = _service(request).station(request.path_params["radio"])
+    await _body(request)
+    await station.release()
+    return JSONResponse(station.status())
+
+
+async def record(request: Request) -> JSONResponse:
+    service = _service(request)
+    station = service.station(request.path_params["radio"])
+    longest = service.config.live.longest_s
+    seconds = _number(await _body(request, "seconds"), "seconds", 1, longest)
+    one = await station.record(float(seconds or longest))
+    return JSONResponse(
+        {"recording": shown(one), "next_planned": station.status()["next_planned"]}, 201
+    )
+
+
+async def _with_processing(service: Service, name: str) -> dict[str, Any]:
+    one = service.find(name)
+    return {
+        "recording": shown(one)
+        | {"processing": await asyncio.to_thread(service.records.processing, one)}
+    }
+
+
+async def recording(request: Request) -> JSONResponse:
+    return JSONResponse(await _with_processing(_service(request), request.path_params["id"]))
+
+
+async def stop(request: Request) -> JSONResponse:
+    service = _service(request)
+    await _body(request)
+    one = await service.stop(request.path_params["id"])
+    return JSONResponse(await _with_processing(service, one.id))
+
+
+async def events(request: Request) -> Response:
+    """Status, spectrum and warnings, for as long as somebody reads them."""
+    station = _service(request).station(request.path_params["radio"])
+
+    async def lines() -> AsyncIterator[bytes]:
+        with station.hearing("status", "spectrum", "warning", "released") as queue:
+            yield _event("status", station.status())
+            while True:
+                if message := await queue.get():
+                    yield _event(message.kind, message.head)
+
+    return StreamingResponse(lines(), media_type="text/event-stream")
+
+
+def _event(kind: str, head: dict[str, Any]) -> bytes:
+    return f"event: {kind}\ndata: {json.dumps(head)}\n\n".encode()
+
+
+def _wav(rate: int) -> bytes:
+    """A header for sound without an end."""
+    form = struct.pack("<4sIHHIIHH", b"fmt ", 16, 1, 1, rate, 2 * rate, 2, 16)
+    return b"RIFF\xff\xff\xff\xffWAVE" + form + b"data\xff\xff\xff\xff"
+
+
+async def sound(request: Request) -> Response:
+    station = _service(request).station(request.path_params["radio"])
+    if not station.facts:
+        raise Refused("not_tuned", "Tune the radio first.")
+    rate = station.facts["sound_hz"]
+
+    async def pieces() -> AsyncIterator[bytes]:
+        with station.hearing("sound") as queue:
+            yield _wav(rate)
+            while message := await queue.get():
+                yield message.data
+
+    return StreamingResponse(pieces(), media_type="audio/wav")
+
+
+async def _refused(_: Request, error: Exception) -> JSONResponse:
+    assert isinstance(error, Refused)
+    return _refusal(error.code, str(error), error.status)
+
+
+async def _http(_: Request, error: Exception) -> JSONResponse:
+    assert isinstance(error, HTTPException)
+    return _refusal("refused", "There is nothing like that here.", error.status_code)
+
+
+def create_app(
+    folder: Folder,
+    config: Config,
+    command: tuple[str, ...] = COMMAND,
+    ready: Callable[[Service], None] | None = None,
+) -> ASGIApp:
+    @asynccontextmanager
+    async def lifespan(app: Starlette) -> AsyncGenerator[None]:
+        service = app.state.service = Service(folder, config, command)
+        await service.start()
+        if ready:
+            ready(service)
+        try:
+            yield
+        finally:
+            await service.end()
+
+    radio = "/v1/radios/{radio}"
+    app = Starlette(
+        routes=[
+            Route("/v1/status", status),
+            Route(f"{radio}/events", events),
+            Route(f"{radio}/sound", sound),
+            Route(f"{radio}/tune", tune, methods=["POST"]),
+            Route(f"{radio}/release", release, methods=["POST"]),
+            Route(f"{radio}/record", record, methods=["POST"]),
+            Route("/v1/recordings/{id}", recording),
+            Route("/v1/recordings/{id}/stop", stop, methods=["POST"]),
+        ],
+        exception_handlers={Refused: _refused, HTTPException: _http},
+        lifespan=lifespan,
+    )
+    return Guard(ViewerOnly(app), config.live.hosts)
+
+
+def serve(folder: Folder, config: Config, command: tuple[str, ...] = COMMAND) -> None:
+    from airsweeper.live.service import check
+
+    check(config)
+    listen = os.environ.get("AIRSWEEPER_LISTEN") or config.live.listen
+    print(f"the live service listens on port {config.live.port}", flush=True)
+    uvicorn.run(
+        create_app(folder, config, command),
+        host=listen,
+        port=config.live.port,
+        http="h11",  # the viewer speaks HTTP/1.0, which this server answers without chunks
+        log_level="warning",
+        access_log=False,
+        server_header=False,
+        timeout_graceful_shutdown=2,
+    )

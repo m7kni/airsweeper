@@ -40,6 +40,8 @@ Viewer = [
     { "Search in the viewer" = "viewer/search.md" },
     { "Test the viewer" = "viewer/testing.md" },
     { "Give the viewer its files" = "viewer/files.md" },
+    { "Clip sets" = "viewer/clip-format.md" },
+    { "Use live radio" = "viewer/live.md" },
 ]
 
 [[site.nav]]
