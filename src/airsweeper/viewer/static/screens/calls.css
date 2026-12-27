@@ -1,0 +1,22 @@
+/* The filters of the calls screen, and the conversation in the panel of every screen. */
+.filters .fld { margin-bottom: 10px; }
+.filters form .fld { margin-bottom: 4px; }
+.filters .found { display: grid; justify-items: start; }
+
+.talk { display: grid; margin: 8px 0; }
+.talk > li { display: flex; gap: 6px; align-items: flex-start; padding: 5px 4px; border-left: 3px solid transparent; }
+.talk > .mine { background: var(--wash); border-left-color: var(--s1); }
+.talk > .now .btn.icon { color: var(--link); }
+.talk > .now .line > .btn { font-weight: 640; }
+.talk > .copy { padding-left: 18px; }
+.talk .btn.icon { width: 30px; min-height: 30px; }
+.talk .btn.off { cursor: default; color: var(--ink-2); }
+.talk .line { display: grid; justify-items: start; min-width: 0; gap: 2px; }
+.talk .line > .btn { text-align: left; white-space: normal; font-size: 13px; }
+.talk .badge { white-space: normal; }
+.talk > .join { padding: 0 0 0 18px; font-size: 12px; color: var(--ink-2); border-left: 3px solid var(--grid); margin-left: 16px; }
+.talk > .guess { border-left-style: dashed; border-left-color: var(--axis); }
+.talk > .day { font-size: 13px; font-weight: 640; padding-top: 8px; }
+.talk > .edge { justify-content: center; border: 0; border-top: 2px solid var(--s2); margin: 8px 0 4px; font-size: 13px; font-weight: 640; }
+.conversation .acts { margin: 8px 0; }
+.conversation audio { width: 100%; margin-top: 8px; }

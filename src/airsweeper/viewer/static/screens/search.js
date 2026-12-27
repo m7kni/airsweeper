@@ -53,7 +53,7 @@ function askTimes(filters, open) {
 }
 
 /** Tick boxes for one filter. list holds [value, label]. What is chosen is always among them. */
-function ticks(legend, name, list, filters, open) {
+export function ticks(legend, name, list, filters, open) {
   const chosen = filters[name] || [];
   const every = [...list, ...chosen.filter((value) => !list.some(([v]) => v === value)).map((value) => [value, value])];
   const box = ([value, label]) =>
@@ -326,7 +326,11 @@ function render(view, ctx) {
   const summary = h("summary", {}, number ? `Filters (${number})` : "Filters");
   const choosing = h("details", { class: "filters", open: !narrow.matches }, summary, controls());
   // A wide window has no button for them, so there they are open. A box in use is never closed.
-  narrow.addEventListener("change", () => (choosing.open = !narrow.matches || choosing.contains(document.activeElement)), { signal: ctx.signal });
+  narrow.addEventListener("change", () => {
+    // A quick resize can leave focus on the summary, not a field being edited.
+    const active = document.activeElement;
+    choosing.open = !narrow.matches || (active !== summary && choosing.contains(active));
+  }, { signal: ctx.signal });
   view.append(...ctx.head(undefined, button("Save this search", () => saveSearch(ctx.address), { icon: "plus" })),
     h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search"), box, h("button", { class: "btn main" }, "Search")),
     problem,
@@ -337,7 +341,6 @@ function render(view, ctx) {
 
   views.set(view, {
     leave() {
-      document.querySelector("dialog[open]")?.close(); // it would act on this page from another one
       asking?.abort();
       list.pause();
     },
