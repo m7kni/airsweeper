@@ -18,7 +18,7 @@ from playwright.sync_api import Page, expect
 from airsweeper.live.app import _wav
 from tests.viewer.data import calls
 from tools.viewer.check_calls import keys, load
-from tools.viewer.check_player import AUDIO, play, reaches, tone, where
+from tools.viewer.check_player import play, reaches, tone, where
 from tools.viewer.check_search import prepare, settled
 from tools.viewer.run import Viewer
 
@@ -175,7 +175,7 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         reaches(page, 0.1)
         press("Listen")
         expect(page.get_by_text("Hearing A", exact=True)).to_be_visible()
-        page.wait_for_function(f"{AUDIO}.paused")
+        expect(page.locator("#player audio")).to_have_js_property("paused", True)
         press("Record A")
         strip = page.get_by_role("region", name="Live recordings")
         expect(strip).to_contain_text("100.125 MHz NFM")
@@ -220,7 +220,7 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         resume = page.get_by_role("region", name="Player").get_by_role("button", name="Resume")
         viewer.tab_to(page, resume)
         page.keyboard.press("Enter")
-        page.wait_for_function(f"!{AUDIO}.paused")
+        expect(page.locator("#player audio")).to_have_js_property("paused", False)
         press("Listen")
         expect(page.get_by_text("Hearing A", exact=True)).to_be_visible()
         press("Record A")
