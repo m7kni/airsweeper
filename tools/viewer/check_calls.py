@@ -556,11 +556,17 @@ def left_and_back(page: Page, viewer: Viewer) -> None:
 
 
 def a_sound_ends_with_its_page(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
-    """Leaving stops the sound, also before all calls are loaded. Coming back does not start it."""
+    """The panel's own sound stops with it, also before all calls are loaded. Coming back does not start it.
+
+    The panel plays by itself only without the player of the whole page, whose sound goes on.
+    """
     visit(page, viewer, f"#/calls?item={key['ex-lamp-three.mp3']}")
     expect(line(page, key["ex-lamp-three.mp3"])).to_be_visible()
     page.evaluate(
         "window.sounds = []; document.addEventListener('play', (event) => window.sounds.push(event.target), true)"
+    )
+    page.evaluate(
+        "document.addEventListener('viewer:play', (event) => event.stopImmediatePropagation(), { capture: true, once: true })"
     )
     page.get_by_role("button", name="Play conversation", exact=True).click()
     wait_for(page, lambda: page.evaluate("window.sounds.length") > 0, "no sound")
@@ -571,6 +577,13 @@ def a_sound_ends_with_its_page(page: Page, viewer: Viewer, key: dict[str, str]) 
     expect(line(page, key["ex-lamp-three.mp3"])).to_be_visible()
     page.wait_for_timeout(1000)
     assert page.evaluate("window.sounds.length") == number
+    # The player of the whole page goes on.
+    page.get_by_role("button", name="Play conversation", exact=True).click()
+    wait_for(page, lambda: page.evaluate("window.sounds.length") > number, "no sound")
+    check_search.leave(page)
+    assert not page.evaluate("window.sounds.at(-1).paused")
+    come_back(page)
+    page.get_by_role("button", name="Clear the queue and close the player").click()
     # The long one loads the rest first, and the reader leaves meanwhile.
     middle = keys(viewer)["ex-long-225.mp3"]
     visit(page, viewer, f"#/calls?item={middle}")
