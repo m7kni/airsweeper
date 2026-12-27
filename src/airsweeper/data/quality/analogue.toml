@@ -18,8 +18,8 @@ crosscheck = ""
 
 [ssb-voice]
 experimental = false
-weak = true
-floor = 0.32
+weak = false
+floor = 0.82
 false_limit = 0.01
 tested = "synthetic"
 crosscheck = ""

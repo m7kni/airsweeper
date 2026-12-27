@@ -34,7 +34,10 @@ def channel_rate(width_hz: float, recording_rate: int) -> int:
 
 
 class Channel:
-    """One candidate, moved to 0 Hz and filtered. iq may join several times on air; see times."""
+    """One candidate, moved to 0 Hz and filtered. iq may join several times on air; see times.
+
+    noise_power is integrated over the passband; noise_density is the floor per Hz.
+    """
 
     def __init__(
         self,
@@ -44,12 +47,16 @@ class Channel:
         times: tuple[Span, ...],
         noise_power: float,
         centre_hz: float | None = None,
+        *,
+        noise_density: float | None = None,
     ) -> None:
         self.candidate = candidate
         self.rate_hz = rate_hz
         self.iq = iq
         self.times = times
         self.noise_power = noise_power
+        # Without a passband density, keep the old full-rate approximation.
+        self.noise_density = noise_power / rate_hz if noise_density is None else noise_density
         self.centre_hz = candidate.centre_hz if centre_hz is None else centre_hz
         self._lines: dict[str, tuple[NDArray[np.float64], float]] = {}
         self._audio_cache: dict[str, tuple[float, NDArray[np.float32]]] = {}
@@ -172,8 +179,9 @@ def _to_rate(values: NDArray, from_hz: float, to_hz: float) -> NDArray:
     return signal.resample_poly(values, round(to_hz) // whole, round(from_hz) // whole)
 
 
-def _occupied(channel: Channel, rate_hz: float, noise: float) -> tuple[float, float]:
+def _occupied(channel: Channel) -> tuple[float, float]:
     """Width that holds 99% of the power, and the share of power within 40 Hz of the strongest line."""
+    rate_hz = channel.rate_hz
     size = 2 ** max(8, round(np.log2(rate_hz / 20)))
     count = channel.iq.size // size
     whole = channel.active[: count * size].reshape(count, size).mean(axis=1) > 0.9
@@ -187,7 +195,7 @@ def _occupied(channel: Channel, rate_hz: float, noise: float) -> tuple[float, fl
         iq = channel.active_iq if channel.active_iq.size >= 64 else channel.iq
         size = min(iq.size, size)
         _, power = signal.welch(iq, rate_hz, nperseg=size, return_onesided=False, detrend=False)
-    density = noise / rate_hz
+    density = channel.noise_density
     power = np.fft.fftshift(power)
     power = np.where(power > 2 * density, power - density, 0)
     total = float(power.sum())
@@ -212,7 +220,7 @@ def measure(channel: Channel) -> Measurements:
     mean = max(float(envelope.mean()), 1e-12)
     # noise alone makes the envelope wobble; take that part out
     wobble = max(0.0, float(envelope.var()) - noise / 2) / mean**2
-    occupied, carrier = _occupied(channel, channel.rate_hz, noise)
+    occupied, carrier = _occupied(channel)
     smooth = max(1, round(channel.rate_hz / max(8 * occupied, 8000)))
     if full and smooth == 1:
         step = channel.phase_step_hz
@@ -469,4 +477,5 @@ class Channeliser:
             times=tuple(Span(a / job.rate, b / job.rate) for a, b in job.segments),
             noise_power=density * width,
             centre_hz=self.centre + job.tune_bin * self.rate / self.tune_size,
+            noise_density=density,
         )
