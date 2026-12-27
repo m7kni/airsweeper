@@ -36,7 +36,7 @@ def keyboard_run() -> Iterator[Callable]:
     with (
         ThreadingHTTPServer(("127.0.0.1", 0), _Pages) as server,
         playwright.sync_playwright() as started,
-        started.chromium.launch() as browser,
+        run.launch(started) as browser,
     ):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         viewer: Any = run.Viewer(f"http://127.0.0.1:{server.server_port}/", "light", database)
@@ -46,12 +46,7 @@ def keyboard_run() -> Iterator[Callable]:
                 page.goto(viewer.url)
                 work(page)
 
-            for _ in range(run.TRIES):
-                try:
-                    return run._run(path, "keyboard", browser, viewer, None)
-                except run.NetworkChanged:
-                    continue
-            pytest.fail("this machine's network keeps changing")
+            run._run(path, "keyboard", browser, viewer, None)
 
         yield go
         server.shutdown()
