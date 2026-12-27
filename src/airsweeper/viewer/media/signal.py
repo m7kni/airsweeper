@@ -1,0 +1,1351 @@
+"""Stored spectrum tiles, spectra and traces that are drawn from raw clips, and clips as SigMF files.
+
+The catalogue finds a clip for one channel, but a clip is wider than that. So _cleared asks the
+catalogue about every channel in the clip, and refuses the clip if one of them would be refused.
+Only _cleared makes a Cleared, and nothing here reads a sample or a sidecar without one.
+
+Every byte is compared with a digest that goes back to the manifest of the set before it is used:
+a tile with its own, and a clip once as a whole. That first reading also gives a digest for each
+second of the clip, so later ones read only the seconds they need.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import math
+import os
+import re
+import stat
+import zlib
+from collections import OrderedDict
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Generator, Iterator
+from compression import zstd
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
+from psycopg import AsyncConnection
+from psycopg.rows import dict_row
+from scipy import fft
+
+from airsweeper.viewer import files, ids, refresh
+from airsweeper.viewer.db import Database
+from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.files import Space, Step
+from airsweeper.viewer.media import catalogue, hidden
+from airsweeper.viewer.media.catalogue import WHY, Clip, Spectrum
+from airsweeper.viewer.paging import stamp
+from airsweeper.viewer.settings import Settings
+
+SIZES = tuple(2**n for n in range(6, 17))
+WINDOWS = ("hann", "hamming", "blackman", "rectangular")
+MOST_OVERLAP = 0.95
+MOST_AVERAGE = 4096
+LEVELS = (-200.0, 20.0)  # dB. The least and the most that a level range may hold
+LEAST_RANGE = 10.0  # dB
+MOST_POINTS = 4096  # of a trace
+
+MOST_CELLS = 1 << 21  # of one picture, with one byte each
+_ROWS = 1024  # of a picture whose average is not given
+_MOST_WORK = 1 << 26  # samples that go through a transform for one picture. An overlap counts again
+_MOST_TRACE = 1 << 22  # samples of one trace, which are in memory together
+_MOST_SECOND = 1 << 24  # samples of one zstd frame
+_MOST_FRAME = 80 << 20  # bytes of one zstd frame
+_MOST_CLIP = 1 << 40
+_BATCH = 1 << 19  # samples between two looks at whether the request is still there
+_DRAWN_AT_ONCE = 2
+_TURN_SECONDS = 4.0
+_CLEAR_SECONDS = 5.0
+_PATIENCE = 3.0  # for work that also computes
+_KEPT_INDEXES, _KEPT_CLIPS = 16, 512
+_BASE = 1 << 53  # larger than any sample number
+
+# Why there is no picture from raw samples, beside the reasons of the catalogue.
+_OUTSIDE = {"code": "outside", "message": "The raw clip does not reach this time or frequency."}
+_FILE = ("file_missing", "folder_missing", "file_changed", "file_unreadable", "file_refused")
+_LOST = {*_FILE, "bad_format"}
+
+
+def _bad_format() -> Problem:
+    return Problem("bad_format", "This file does not have the documented format.", 500)
+
+
+def _why(code: str) -> dict[str, str]:
+    return {"code": code, "message": WHY[code]}
+
+
+def _said(problem: Problem) -> dict[str, str]:
+    error = problem.body["error"]
+    return {"code": str(error["code"]), "message": str(error["message"])}
+
+
+def held(size: int) -> Space:
+    """Memory for a reply, from the same share as audio. It is given back when nothing uses it."""
+    try:
+        return Space(size)
+    except Problem:
+        raise _busy() from None
+
+
+def _busy() -> Problem:
+    message = "Too many spectra or clips are being made or sent. Try again."
+    return Problem("signal_busy", message, 503, retry=True)
+
+
+def _state(state: str) -> None:
+    """Refuse a file that the catalogue knows to be gone or changed."""
+    if state == "missing":
+        raise Problem("file_missing", "The file is no longer there.", 404)
+    if state != "available":
+        raise files._changed()
+
+
+# What a caller asks for
+
+
+@dataclass(frozen=True, slots=True)
+class Where:
+    """An item, or a stretch of a recording on one frequency. "clip" picks one of several clips."""
+
+    recording: str
+    item: str = ""
+    freq_hz: int = 0
+    first: int | None = None  # samples of the recording. Without them, an item means its whole clip
+    samples: int = 0
+    clip: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class View:
+    """How to draw. None leaves the choice to the server."""
+
+    low_hz: float | None = None
+    high_hz: float | None = None
+    size: int | None = None
+    overlap: float | None = None
+    window: str = "hann"
+    average: int | None = None
+    level_low: float = -150.0
+    level_high: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.size is not None and self.size not in SIZES:
+            sizes = f"{SIZES[0]} to {SIZES[-1]}"
+            raise Problem("bad_size", f"The transform size is a power of two from {sizes}.")
+        if self.overlap is not None and not 0 <= self.overlap <= MOST_OVERLAP:
+            raise Problem("bad_overlap", f"The overlap is from 0 to {MOST_OVERLAP}.")
+        if self.window not in WINDOWS:
+            raise Problem("bad_window", f"The window is one of {', '.join(WINDOWS)}.")
+        if self.average is not None and not 1 <= self.average <= MOST_AVERAGE:
+            raise Problem("bad_average", f"The average is from 1 to {MOST_AVERAGE} transforms.")
+        low, high = LEVELS
+        if not (low <= self.level_low and self.level_high <= high) or (
+            self.level_high - self.level_low < LEAST_RANGE
+        ):
+            message = f"The level range is within {low:g} to {high:g} dB and {LEAST_RANGE:g} dB or more wide."
+            raise Problem("bad_levels", message)
+        if None not in (self.low_hz, self.high_hz) and self.low_hz >= self.high_hz:  # ty: ignore[unsupported-operator]
+            raise Problem("bad_frequencies", "The lower frequency must be below the upper one.")
+
+
+# Which clips may be shown
+
+
+@dataclass(frozen=True, slots=True)
+class Cleared:
+    """A clip of which every sample may be shown. Only _cleared makes one."""
+
+    clip: Clip
+    recording: UUID
+    set_id: int
+    source_rate: int
+    source_centre: int
+    source_start: datetime
+    kept: tuple[hidden.Range, ...] | None  # samples of the recording that are not silence
+
+    @property
+    def id(self) -> str:
+        """Its public name. It comes from the content, so it says nothing about the place."""
+        return self.clip.sha256[:32]
+
+    def second(self, sample: float) -> float:
+        """The second of the recording at which a sample of the clip was heard."""
+        return self.clip.first / self.source_rate + sample / self.clip.rate_hz
+
+    def inside(self, first: int, stop: int) -> tuple[int, int]:
+        """Samples of the recording as samples of the clip, as far as it reaches."""
+        a = (first - self.clip.first) * self.clip.rate_hz // self.source_rate
+        b = -((self.clip.first - stop) * self.clip.rate_hz // self.source_rate)
+        return max(0, a), min(self.clip.stored, b)
+
+    def flat(self) -> tuple[float, float]:
+        half = min(self.clip.width_hz, self.clip.rate_hz) / 2
+        return self.clip.centre_hz - half, self.clip.centre_hz + half
+
+    def silent(self, first: int, stop: int) -> list[hidden.Range]:
+        """The samples of the clip in a range of it that were stored as silence."""
+        if self.kept is None:
+            return []
+        there = hidden.union(self.inside(a, b) for a, b in self.kept)
+        return hidden._less((first, stop), there)
+
+    def public(self) -> dict[str, Any]:
+        clip = self.clip
+        return {
+            "clip": self.id,
+            "recording": self.recording.hex,
+            "first": clip.first,
+            "samples": clip.samples,
+            "start": stamp(clip.start),
+            "seconds": clip.stored / clip.rate_hz,
+            "centre_hz": clip.centre_hz,
+            "usable_hz": clip.width_hz,
+            "rate_hz": clip.rate_hz,
+            "bytes": 4 * clip.stored,
+            "partly_silent": self.kept is not None,
+            "whole": clip.whole,
+            "state": clip.state,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class _Place:
+    """What was asked for, once the search copy has been read."""
+
+    asked: catalogue._Asked
+    known: catalogue._Set | None
+    clips: list[Cleared]
+    why: list[dict[str, str]]
+    all: bool = False  # the whole clip is wanted, not only the range in "asked"
+
+
+async def _channels(conn: AsyncConnection, known: catalogue._Set, one: Cleared) -> list[int]:
+    """The frequencies in a clip at which the answer of the catalogue can differ.
+
+    It looks at what lies up to hidden.CARRIER away. So between two frequencies that are at that
+    distance from something, the answer stays the same, and a look on both sides of each is enough.
+    """
+    half = one.clip.rate_hz // 2 + 1  # beyond the usable width there are samples too
+    low, high = one.clip.centre_hz - half, one.clip.centre_hz + half
+    rows = await conn.execute(
+        """SELECT DISTINCT freq_hz,detail,short FROM viewer_derived.clip_skip
+        WHERE set_id=%s AND freq_hz BETWEEN %s AND %s""",
+        (known.id, low - hidden.CARRIER, high + hidden.CARRIER),
+    )
+    found = {
+        freq
+        async for freq, detail, short in rows
+        if catalogue.meaning(detail, short)[0] in ("encrypted", "excluded")
+    }
+    rows = await conn.execute(
+        f"""SELECT DISTINCT e.freq_hz,{catalogue._SECRET} FROM event e
+        LEFT JOIN call c ON c.event_id=e.id
+        WHERE e.recording_id=(SELECT id FROM recording WHERE uid=%(recording)s)
+            AND e.freq_hz BETWEEN %(low)s AND %(high)s AND (e.kind='call' OR {catalogue._MARKED})""",
+        {"recording": one.recording, "low": low - hidden.REACH, "high": high + hidden.REACH},
+    )
+    heard = await rows.fetchall()
+    found |= {freq for freq, secret in heard if secret}
+    found |= {freq for freq, _ in heard if any(abs(freq - f) <= hidden.REACH for f in found)}
+    if not found:
+        return [one.clip.centre_hz]
+    steps = (0, *(sign * (hidden.CARRIER + more) for sign in (1, -1) for more in (0, 1)))
+    near = {freq + step for freq in found for step in steps}
+    return sorted({one.clip.centre_hz, low, high} | {freq for freq in near if low < freq < high})
+
+
+async def _cleared(
+    conn: AsyncConnection, known: catalogue._Set, asked: catalogue._Asked, clip: Clip
+) -> Cleared | str:
+    """The clip, if the catalogue would give out its samples on every channel in it, or why not."""
+    rows = await conn.execute(
+        """SELECT s.rate_hz,s.centre_hz,s.start,c.kept FROM viewer_derived.clip c
+        JOIN viewer_derived.clip_set s ON s.id=c.set_id WHERE c.set_id=%s AND c.key=%s""",
+        (known.id, clip.key),
+    )
+    row = await rows.fetchone()
+    assert row, "both statements read one snapshot"
+    *about, kept = row
+    if kept is not None:
+        kept = tuple((part.lower, part.upper) for part in kept)
+    one = Cleared(clip, asked.recording, known.id, *about, kept)
+    stop = clip.first + clip.samples
+    holds = kept if kept is not None else ((clip.first, stop),)
+    whole = catalogue._Asked(
+        asked.recording, clip.centre_hz, clip.first, stop, "observation", "unknown"
+    )
+    for freq in await _channels(conn, known, one):
+        # The open control of a network that encrypts has a clip with silence in all other slots.
+        # The catalogue gives it out for a control message, but not for a stretch. So on the
+        # carrier of the message, which is wider than one channel, the question is about the message.
+        own = asked.id is not None and kept is not None
+        own = own and abs(freq - asked.freq_hz) <= 2 * hidden.CARRIER
+        this = replace(asked if own else whole, freq_hz=freq)
+        skips = await catalogue._skips(conn, known, this)
+        if never := [skip.code for skip in skips if skip.rules_out(this)]:
+            return never[0]
+        ranges, secret = await catalogue._hidden(conn, known, this, skips)
+        if secret or any(a < last and b > first for a, b in ranges for first, last in holds):
+            return "encrypted"
+    return one
+
+
+async def _item(conn: AsyncConnection, item: dict[str, str], rate: int) -> catalogue._Asked:
+    """An item in samples of its recording, as catalogue.for_item sees it."""
+    rows = await conn.execute(
+        f"""SELECT r.uid,e.freq_hz,e.sample_start,extract(epoch FROM e.t-r.start)::float8,
+            coalesce(e.seconds,0)::float8,{catalogue._KIND},coalesce(p.name,''),e.id
+        FROM event e JOIN recording r ON r.id=e.recording_id LEFT JOIN protocol p ON p.id=e.protocol_id
+        WHERE e.uid=%s AND e.event_key=%s AND r.uid=%s""",
+        (item["key"][:32], item["key"], ids.recording(item["recording"])),
+    )
+    row = await rows.fetchone()
+    assert row, "both statements read one snapshot"
+    uid, freq, first, second, seconds, kind, protocol, number = row
+    if first is None:
+        first = round(second * rate)
+    stop = first + max(1, round(seconds * rate))
+    return catalogue._Asked(uid, freq, first, stop, kind, protocol, number)
+
+
+async def _find(conn: AsyncConnection, where: Where) -> _Place:
+    """The clips of an item or a stretch that may be shown, the best first, or why there is none."""
+    if where.item:
+        found = await catalogue.for_item(conn, where.item, where.recording)
+        [item] = (await ids.find(conn, where.item, where.recording))["items"]
+        known = await catalogue._set(conn, ids.recording(item["recording"]))
+        asked = await _item(conn, item, 1 if isinstance(known, str) else known.rate_hz)
+    else:
+        assert where.first is not None
+        uid = ids.recording(where.recording)
+        found = await catalogue.at(conn, uid, where.freq_hz, where.first, where.samples)
+        known = await catalogue._set(conn, uid)
+        stop = where.first + where.samples
+        asked = catalogue._Asked(uid, where.freq_hz, where.first, stop, "observation", "unknown")
+    if isinstance(known, str):
+        return _Place(asked, None, [], [_why(code) for code in found.why])
+    clips, why = [], list(found.why)
+    try:
+        async with asyncio.timeout(_CLEAR_SECONDS):
+            for clip in found.clips:
+                one = await _cleared(conn, known, asked, clip)
+                if isinstance(one, Cleared):
+                    clips.append(one)
+                elif one not in why:
+                    why.append(one)
+    except TimeoutError:
+        message = "It could not be made sure in time that this may be shown."
+        raise Problem("signal_unsure", message, 503, retry=True) from None
+    whole = bool(where.item) and where.first is None
+    if where.first is not None:  # a part of an item's clip
+        asked = replace(asked, first=where.first, stop=where.first + where.samples)
+    return _Place(asked, known, clips, [] if clips else [_why(code) for code in why], whole)
+
+
+def _pick(place: _Place, where: Where) -> Cleared | None:
+    """The clip that was named, or else the best one that is there."""
+    if where.clip:
+        for one in place.clips:
+            if one.id == where.clip:
+                return one
+        if place.clips:
+            message = "This clip is not the one for this place any more. Read the list again."
+            raise Problem("clip_changed", message, 409)
+        return None
+    return next((one for one in place.clips if one.clip.state == "available"), None) or next(
+        iter(place.clips), None
+    )
+
+
+# Reading
+
+
+@dataclass(frozen=True, slots=True)
+class _Tile:
+    offset: int
+    length: int
+    rows: int
+    digest: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Index:
+    """What spectrum/index.json says."""
+
+    tile: int
+    low: float
+    step: float
+    window: str
+    gaps: tuple[tuple[float, int], ...]
+    levels: tuple[dict[str, Any], ...]
+    tiles: dict[tuple[int, str, int, int], _Tile]
+    centre_hz: float
+    rate_hz: int
+
+    def shape(self, level: int, column: int) -> int:
+        """How many columns a tile has."""
+        return min(self.tile, self.levels[level]["bins"] - column * self.tile)
+
+    def lowest(self, level: int) -> float:
+        """The frequency in the middle of the first column. A wider column joins several fine ones."""
+        fine, wide = self.levels[0]["bin_hz"], self.levels[level]["bin_hz"]
+        return self.centre_hz - self.rate_hz / 2 + (wide - fine) / 2
+
+    def finest(self, level: int) -> dict[str, float]:
+        """The spacing and the real resolution of a level."""
+        one = self.levels[level]
+        noise = _noise_bins(self.window) * self.levels[0]["bin_hz"]
+        return {
+            "bin_hz": one["bin_hz"],
+            "resolution_hz": max(one["bin_hz"], noise),
+            "row_seconds": one["row_seconds"],
+            "resolution_seconds": one["row_seconds"],
+        }
+
+
+def _window(name: str, size: int) -> np.ndarray:
+    turn = 2 * np.pi * np.arange(size) / size
+    if name == "hann":
+        found = 0.5 - 0.5 * np.cos(turn)
+    elif name == "hamming":
+        found = 0.54 - 0.46 * np.cos(turn)
+    elif name == "blackman":
+        found = 0.42 - 0.5 * np.cos(turn) + 0.08 * np.cos(2 * turn)
+    else:
+        found = np.ones(size)
+    return found.astype(np.float32)
+
+
+def _noise_bins(name: str) -> float:
+    """How wide the window makes a line, in bins: its equivalent noise bandwidth."""
+    window = _window(name, 1024).astype(np.float64)
+    return float(len(window) * np.sum(window**2) / np.sum(window) ** 2)
+
+
+def _json(data: bytearray) -> Any:
+    try:
+        return json.loads(data)
+    except ValueError, RecursionError:
+        raise _bad_format() from None
+
+
+def _whole(value: Any, least: int = 0, most: int = _BASE) -> int:
+    if type(value) is not int or not least <= value <= most:
+        raise _bad_format()
+    return value
+
+
+def _real(value: Any, least: float = -math.inf) -> float:
+    if type(value) not in (int, float) or not math.isfinite(value) or value <= least:
+        raise _bad_format()
+    return float(value)
+
+
+def _all(root: Path, parts: tuple[str, ...], digest: str, step: Step) -> bytearray:
+    """A small file as a whole, if it is the one that the manifest listed."""
+    data = bytearray()
+    files._scan(root, parts, files.MOST_MANIFEST, step, data.extend)
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise files._changed()
+    return data
+
+
+def _spectrum_folder(found: Spectrum) -> tuple[str, ...]:
+    return found.plan, str(found.ordinal), str(found.attempt), "spectrum"
+
+
+def _read_index(root: Path, found: Spectrum, step: Step) -> _Index:
+    parts = (*_spectrum_folder(found), "index.json")
+    index = _json(_all(root, parts, found.index_sha256, step))
+    try:
+        if index.get("tile_digests") is None:
+            message = "The tiles of this spectrum have no digests, so they cannot be checked."
+            raise Problem("spectrum_unchecked", message, 409)
+        tile = _whole(index["tile"], 16, 1024)
+        levels = tuple(
+            {
+                "bins": _whole(level["bins"], 1),
+                "rows": _whole(level["rows"]),
+                "bin_hz": _real(level["bin_hz"], 0),
+                "row_seconds": _real(level["row_seconds"], 0),
+                "planes": [str(plane) for plane in level["planes"]],
+            }
+            for level in index["levels"]
+        )
+        tiles = {}
+        for one, digest in zip(index["tiles"], index["tile_digests"], strict=True):
+            level, plane, row, column, offset, length, rows, *_ = one
+            _whole(level, 0, len(levels) - 1)
+            _whole(column, 0, (levels[level]["bins"] - 1) // tile)
+            tiles[level, str(plane), _whole(row), column] = _Tile(
+                _whole(offset),
+                _whole(length, 1, 2 * tile * tile + 1024),
+                _whole(rows, 1, tile),
+                digest,
+            )
+            if not re.fullmatch("[0-9a-f]{32}", digest):
+                raise _bad_format()
+        gaps = tuple((_real(at), _whole(lost)) for at, lost in index.get("gaps") or ())
+        window = index.get("window", "hann")
+        if window not in WINDOWS:
+            raise _bad_format()
+        return _Index(
+            tile,
+            _real(index["db_low"]),
+            _real(index["db_step"], 0),
+            window,
+            gaps,
+            levels,
+            tiles,
+            _real(index["centre_hz"]),
+            _whole(index["rate_hz"], 1),
+        )
+    except KeyError, TypeError, ValueError, AttributeError, IndexError:
+        raise _bad_format() from None
+
+
+def _part(file: int, offset: int, length: int, digest: str, step: Step) -> bytes:
+    """A piece of a file, if it is still the one that was listed."""
+    data = bytearray()
+    while len(data) < length:
+        step()
+        part = os.pread(file, min(files.CHUNK, length - len(data)), offset + len(data))
+        if not part:
+            raise files._changed()
+        data += part
+    if hashlib.sha256(data).hexdigest()[: len(digest)] != digest:
+        raise files._changed()
+    return bytes(data)
+
+
+class _Opened:
+    """A regular file of the share, open for reading pieces of it."""
+
+    def __init__(self, root: Path, parts: tuple[str, ...], step: Step) -> None:
+        self.file = files._open(root, parts, step)
+        if not stat.S_ISREG(os.fstat(self.file).st_mode):
+            os.close(self.file)
+            raise files._refused()
+
+    def __enter__(self) -> int:
+        return self.file
+
+    def __exit__(self, *_: object) -> None:
+        os.close(self.file)
+
+
+def _read_tiles(
+    root: Path,
+    found: Spectrum,
+    index: _Index,
+    wanted: list[tuple[int, str, int, int]],
+    step: Step,
+) -> list[np.ndarray]:
+    """Single tiles. Only their own bytes are read."""
+    out = []
+    with _Opened(root, (*_spectrum_folder(found), "tiles.bin"), step) as file:
+        for place in wanted:
+            one = index.tiles.get(place)
+            if not one:
+                raise Problem("no_tile", "There is no such tile in this spectrum.", 404)
+            body = _part(file, one.offset, one.length, one.digest, step)
+            columns = index.shape(place[0], place[3])
+            size = one.rows * columns
+            reader = zlib.decompressobj()
+            try:
+                values = reader.decompress(body, size + 1)
+            except zlib.error:
+                raise _bad_format() from None
+            if len(values) != size or not reader.eof:
+                raise _bad_format()
+            out.append(np.frombuffer(values, np.uint8).reshape(one.rows, columns))
+    return out
+
+
+@dataclass(frozen=True, slots=True)
+class _Frame:
+    """One zstd frame of a clip: about a second of it."""
+
+    offset: int
+    length: int
+    first: int
+    samples: int
+    digest: str
+
+
+def _data(clip: Clip) -> tuple[str, ...]:
+    return *clip.folder, f"{clip.key}.sigmf-data.zst"
+
+
+def _measure(root: Path, one: Cleared, step: Step) -> tuple[_Frame, ...]:
+    """Read a whole clip once, compare it with its digest, and note where each second is."""
+    clip = one.clip
+    whole, held, found = hashlib.sha256(), bytearray(), []
+    offset = first = 0
+
+    def begin(size: int) -> None:
+        if size != clip.bytes:
+            raise files._changed()
+
+    def take(part: bytes) -> None:
+        nonlocal offset, first
+        whole.update(part)
+        held.extend(part)
+        while held:
+            try:
+                size = zstd.get_frame_size(held)
+                length = zstd.get_frame_info(held).decompressed_size
+            except zstd.ZstdError:  # the rest of it is still to come, or it is no frame at all
+                if len(held) > _MOST_FRAME:
+                    raise _bad_format() from None
+                return
+            if not length or length % 4 or length > 4 * _MOST_SECOND:
+                raise _bad_format()
+            frame = hashlib.sha256(memoryview(held)[:size]).hexdigest()
+            found.append(_Frame(offset, size, first, length // 4, frame))
+            offset += size
+            first += length // 4
+            del held[:size]
+
+    files._scan(root, _data(clip), _MOST_CLIP, step, take, begin)
+    if whole.hexdigest() != clip.sha256:
+        raise files._changed()
+    if held or first != clip.stored:
+        raise _bad_format()
+    return tuple(found)
+
+
+def _seconds(
+    root: Path, one: Cleared, frames: tuple[_Frame, ...], first: int, stop: int, step: Step
+) -> Generator[bytes]:
+    """The stored samples of a range, a second or less at a time."""
+    with _Opened(root, _data(one.clip), step) as file:
+        for frame in frames:
+            if frame.first >= stop or frame.first + frame.samples <= first:
+                continue
+            body = _part(file, frame.offset, frame.length, frame.digest, step)
+            step()
+            try:
+                values = zstd.decompress(body)
+            except zstd.ZstdError:
+                raise _bad_format() from None
+            if len(values) != 4 * frame.samples:
+                raise _bad_format()
+            yield values[4 * max(0, first - frame.first) : 4 * (stop - frame.first)]
+
+
+@dataclass(frozen=True, slots=True)
+class _Raw:
+    """A clip that is ready to be drawn from."""
+
+    one: Cleared
+    frames: tuple[_Frame, ...]
+    full_scale: float | None  # in values of the original, if the sidecar says it
+
+    def samples(self, root: Path, first: int, stop: int, step: Step) -> Iterator[np.ndarray]:
+        """Samples as parts of full scale, or in values of the original where that is not known."""
+        unit = np.float32(1 / (self.one.clip.scale * (self.full_scale or 1.0)))
+        for values in _seconds(root, self.one, self.frames, first, stop, step):
+            for at in range(0, len(values), 4 * _BATCH):
+                part = np.frombuffer(values[at : at + 4 * _BATCH], "<i2").astype(np.float32)
+                part *= unit
+                yield part.view(np.complex64)
+
+    @property
+    def reference(self) -> str:
+        return "full_scale" if self.full_scale else "original_value"
+
+
+def _side(root: Path, one: Cleared, step: Step) -> dict[str, Any]:
+    parts = (*one.clip.folder, f"{one.clip.key}.sigmf-meta")
+    side = _json(_all(root, parts, one.clip.meta_sha256, step))
+    if not isinstance(side, dict) or not isinstance(side.get("global"), dict):
+        raise _bad_format()
+    return side
+
+
+def _full_scale(side: dict[str, Any]) -> float | None:
+    value = side["global"].get("airsweeper:full_scale")
+    return None if value is None else _real(value, 0)
+
+
+# Drawing
+
+
+def _values(cells: np.ndarray) -> str:
+    return base64.b64encode(cells.tobytes()).decode()
+
+
+def _draw(root: Path, raw: _Raw, view: View, first: int, stop: int, step: Step) -> dict[str, Any]:
+    """A spectrum of a range of the clip, in samples of the clip."""
+    one, clip = raw.one, raw.one.clip
+    length = stop - first
+    size = view.size or max(
+        SIZES[0], min(1024, 1 << max(0, math.isqrt(max(1, length)).bit_length()))
+    )
+    if clip.stored < size:
+        message = "The clip is shorter than one transform. Choose a smaller size."
+        raise Problem("size_too_large", message)
+    # A transform needs its full length, so a short range grows by its surroundings in the clip.
+    if length < size:
+        first = min(max(0, first - (size - length) // 2), clip.stored - size)
+        length = size
+    overlap = view.overlap
+    if overlap is None:  # half, or none where that would be too much
+        overlap = 0.5 if 2 * length <= _MOST_WORK else 0.0
+    hop = max(1, round(size * (1 - overlap)))
+    count = 1 + -((size - length) // hop)
+    if first + size + (count - 1) * hop > clip.stored:  # so that the end of the clip is in it
+        first = max(0, clip.stored - size - (count - 1) * hop)
+        count = 1 + (clip.stored - first - size) // hop
+    if count * size > _MOST_WORK:
+        message = "That is too much for one picture. Choose less time or less overlap."
+        raise Problem("too_much", message)
+
+    spacing = clip.rate_hz / size
+    flat = one.flat()
+    low = max(flat[0], view.low_hz if view.low_hz is not None else -math.inf)
+    high = min(flat[1], view.high_hz if view.high_hz is not None else math.inf)
+    lowest = max(-(size // 2), math.ceil((low - clip.centre_hz) / spacing))
+    highest = min(size // 2 - 1, math.floor((high - clip.centre_hz) / spacing))
+    if highest < lowest:  # a band between two columns shows the nearer one
+        lowest = highest = min(size // 2 - 1, round(((low + high) / 2 - clip.centre_hz) / spacing))
+    columns = highest - lowest + 1
+    fewest = max(1, -(-count // max(1, min(_ROWS, MOST_CELLS // columns))))
+    average = view.average or min(MOST_AVERAGE, fewest)
+    rows = -(-count // average)
+    if rows * columns > MOST_CELLS:
+        message = "That is too much for one picture. Choose a larger average, less time or a narrower band."
+        raise Problem("too_much", message)
+
+    window = _window(view.window, size)
+    power = np.zeros((rows, columns), np.float32)
+    chosen = np.arange(lowest, highest + 1) % size
+    done, held = 0, np.empty(0, np.complex64)
+    for part in raw.samples(root, first, first + size + (count - 1) * hop, step):
+        held = np.concatenate([held, part])
+        ready = 0 if held.size < size else 1 + (held.size - size) // hop
+        for start in range(0, ready, max(1, _BATCH // size)):
+            step()
+            these = np.arange(start, min(ready, start + max(1, _BATCH // size)))
+            pieces = sliding_window_view(held, size)[these * hop] * window
+            found = fft.fft(pieces, axis=1, overwrite_x=True)[:, chosen]
+            np.add.at(power, (done + these) // average, found.real**2 + found.imag**2)
+        done += ready
+        held = held[ready * hop :].copy()
+    if done != count:
+        raise _bad_format()
+    each = np.full(rows, average, np.float32)
+    each[-1] = count - (rows - 1) * average
+    power /= each[:, None] * np.float32(np.sum(window, dtype=np.float64) ** 2)
+    level = 10 * np.log10(power + np.float32(1e-30))
+    unit = (view.level_high - view.level_low) / 255
+    cells = np.clip(np.rint((level - view.level_low) / unit), 0, 255).astype(np.uint8)
+    end = first + size + (count - 1) * hop
+    span = size + (min(average, count) - 1) * hop
+    return {
+        "source": "raw",
+        "why": [],
+        "clip": one.id,
+        **_range(one, first, end),
+        "rows": rows,
+        "columns": columns,
+        "low_hz": clip.centre_hz + lowest * spacing,
+        "bin_hz": spacing,
+        "resolution_hz": spacing * _noise_bins(view.window),
+        "first_row_second": one.second(first + span / 2),
+        "row_seconds": average * hop / clip.rate_hz,
+        "resolution_seconds": span / clip.rate_hz,
+        "reference": raw.reference,
+        "level_low": view.level_low,
+        "level_step": unit,
+        "plane": "mean",
+        "settings": {
+            "size": size,
+            "overlap": 1 - hop / size,
+            "window": view.window,
+            "average": average,
+        },
+        "silent": [_range(one, a, b) for a, b in one.silent(first, end)],
+        "values": _values(cells),
+    }
+
+
+def _range(one: Cleared, first: int, stop: int) -> dict[str, Any]:
+    """A range of a clip, in samples of the recording and as time."""
+    rate = one.source_rate
+    a = one.clip.first + first * rate // one.clip.rate_hz
+    b = one.clip.first - (-stop * rate // one.clip.rate_hz)
+    start = one.source_start + timedelta(seconds=one.second(first))
+    seconds = (stop - first) / one.clip.rate_hz
+    return {"first": a, "samples": b - a, "start": stamp(start), "seconds": seconds}
+
+
+def _trace(
+    root: Path, raw: _Raw, freq: float, width: float | None, points: int,
+    first: int, stop: int, step: Step,
+) -> dict[str, Any]:  # fmt: skip
+    """Strength, frequency and phase of one channel, all from the same filtered samples."""
+    one, clip = raw.one, raw.one.clip
+    low, high = one.flat()
+    most = 2 * min(freq - low, high - freq)
+    width = most if width is None else width
+    if not clip.rate_hz / _MOST_TRACE < width <= most:
+        message = f"The width must be above 0 and at most {max(0, most):g} Hz here."
+        raise Problem("bad_width", message)
+    if stop - first > _MOST_TRACE:
+        raise Problem("too_much", "That is too much for one trace. Choose less time.")
+    # The filter needs some samples on both sides.
+    beside = min(math.ceil(8 * clip.rate_hz / width), _MOST_TRACE // 4)
+    begin, end = max(0, first - beside), min(clip.stored, stop + beside)
+    held = np.concatenate(list(raw.samples(root, begin, end, step)))
+    step()
+    places = np.arange(begin, end, dtype=np.float64)
+    shift = (clip.centre_hz - freq) / clip.rate_hz
+    held *= np.exp(2j * np.pi * np.remainder(shift * places, 1.0)).astype(np.complex64)
+    del places
+    step()
+    size = fft.next_fast_len(held.size + 2 * beside)
+    found = fft.fft(held, size, overwrite_x=True)
+    step()
+    away = np.abs(np.fft.fftfreq(size, 1 / clip.rate_hz))
+    # Level over most of the width, and nothing beyond it.
+    slope = np.clip((away / (width / 2) - 0.8) / 0.2, 0, 1)
+    found *= (0.5 + 0.5 * np.cos(np.pi * slope)).astype(np.float32)
+    del away, slope
+    step()
+    held = fft.ifft(found, overwrite_x=True)[first - begin : stop - begin]
+    del found
+    step()
+    there = np.ones(held.size, bool)
+    for a, b in one.silent(first, stop):
+        there[a - first : b - first] = False
+    points = min(points, held.size)
+    edges = np.linspace(0, held.size, points + 1).astype(np.int64)
+    middle = (edges[:-1] + edges[1:]) // 2
+    known = np.add.reduceat(there, edges[:-1], dtype=np.int64)
+    strength = np.add.reduceat((held.real**2 + held.imag**2) * there, edges[:-1], dtype=np.float64)
+    step()
+    turns = np.zeros(held.size, np.complex64)
+    turns[1:] = held[1:] * held[:-1].conj() * (there[1:] & there[:-1])
+    turn = np.add.reduceat(turns, edges[:-1], dtype=np.complex128)
+    del turns
+    step()
+    phase = np.unwrap(np.angle(held).astype(np.float64))[middle]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        level = 10 * np.log10(strength / known)
+    seen = (known > 0) & np.isfinite(level)
+    steady = seen & (np.abs(turn) > 0)
+    listed = lambda values, good, digits: [
+        round(float(value), digits) if fine else None
+        for value, fine in zip(values, good, strict=True)
+    ]
+    each = held.size / points / clip.rate_hz
+    return {
+        "source": "raw",
+        "why": [],
+        "clip": one.id,
+        **_range(one, first, stop),
+        "centre_hz": freq,
+        "width_hz": width,
+        "points": points,
+        "first_point_second": one.second(first) + each / 2,
+        "point_seconds": each,
+        "resolution_seconds": max(each, 1 / width),
+        "resolution_hz": width,
+        "reference": raw.reference,
+        "strength_db": listed(level, seen, 2),
+        "frequency_hz": listed(freq + np.angle(turn) * clip.rate_hz / (2 * np.pi), steady, 3),
+        "phase_radians": listed(phase, seen & there[middle], 4),
+        "silent": [_range(one, a, b) for a, b in one.silent(first, stop)],
+    }
+
+
+def _stored_part(
+    root: Path, found: Spectrum, index: _Index, asked: catalogue._Asked, view: View, rate: int,
+    step: Step,
+) -> dict[str, Any]:  # fmt: skip
+    """The stored spectrum around a place, in the finest level that one picture can hold."""
+    start, stop = asked.first / rate, asked.stop / rate
+    fine = index.levels[0]
+    bottom, top = index.centre_hz - index.rate_hz / 2, index.centre_hz + index.rate_hz / 2
+    beside = max(12_500.0, 32 * fine["bin_hz"])
+    low, high = view.low_hz, view.high_hz
+    if low is None:
+        low = asked.freq_hz - beside if high is None else high - 2 * beside
+    if high is None:
+        high = asked.freq_hz + beside if view.low_hz is None else low + 2 * beside
+    low, high = max(bottom, low), min(top, high)
+    if low >= high or start >= found.seconds or stop <= 0:
+        message = "The recording does not reach this time or frequency."
+        raise Problem("outside_recording", message, 404)
+    for number, level in enumerate(index.levels):  # noqa: B007 - the last one is used if none fits
+        row = min(level["rows"] - 1, max(0, math.floor(start / level["row_seconds"])))
+        rows = min(level["rows"], max(row + 1, math.ceil(stop / level["row_seconds"])))
+        column = max(0, math.floor((low - bottom) / level["bin_hz"]))
+        columns = min(level["bins"], max(column + 1, math.ceil((high - bottom) / level["bin_hz"])))
+        if rows - row <= _ROWS and (rows - row) * (columns - column) <= MOST_CELLS // 2:
+            break
+    if row < 0 or rows <= row or columns <= column:
+        raise _bad_format()
+    cells = np.zeros((rows - row, columns - column), np.uint8)
+    size = index.tile
+    wanted = [
+        (number, "mean", r, c)
+        for r in range(row // size, (rows - 1) // size + 1)
+        for c in range(column // size, (columns - 1) // size + 1)
+    ]
+    for (_, _, r, c), tile in zip(
+        wanted, _read_tiles(root, found, index, wanted, step), strict=True
+    ):
+        a, b = r * size, c * size
+        part = tile[max(0, row - a) : rows - a, max(0, column - b) : columns - b]
+        if part.shape[0] != min(rows, a + size) - max(row, a):
+            raise _bad_format()
+        y, x = max(0, a - row), max(0, b - column)
+        cells[y : y + part.shape[0], x : x + part.shape[1]] = part
+    each = level["row_seconds"]
+    first = round(row * each * rate)
+    return {
+        "source": "stored",
+        "clip": None,
+        "first": first,
+        "samples": round(rows * each * rate) - first,
+        "start": stamp(found.start + timedelta(seconds=row * each)),
+        "seconds": (rows - row) * each,
+        "rows": rows - row,
+        "columns": columns - column,
+        "low_hz": index.lowest(number) + column * level["bin_hz"],
+        "first_row_second": (row + 0.5) * each,
+        **index.finest(number),
+        "reference": "full_scale",
+        "level_low": index.low,
+        "level_step": index.step,
+        "level": number,
+        "plane": "mean",
+        "settings": None,
+        "silent": [],
+        "values": _values(cells),
+    }
+
+
+# Downloads
+
+
+# What a sidecar says about the clip and its recording, and may be passed on. It also holds the
+# stored path of the recording, so a field that is not listed here is left out.
+_TEXT = ("core:hw", "core:recorder", "core:author", "core:license", "airsweeper:radio")
+_NUMBERS = ("airsweeper:gain", "airsweeper:full_scale", "airsweeper:requantised")
+_NOTE_TEXT = ("core:label", "airsweeper:kind", "airsweeper:event_key")
+
+
+def _is_number(value: Any) -> bool:
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _is_text(value: Any) -> bool:
+    return isinstance(value, str) and len(value) <= 200 and not re.search(r"[/\\]", value)
+
+
+def _annotations(side: dict[str, Any], stored: int) -> list[dict[str, Any]]:
+    """What the decoders read, as it was when the clip was made."""
+    out = []
+    for note in side.get("annotations") or ():
+        if not isinstance(note, dict):
+            raise _bad_format()
+        first = _whole(note.get("core:sample_start"), 0, stored)
+        one: dict[str, Any] = {"core:sample_start": first}
+        if "core:sample_count" in note:
+            one["core:sample_count"] = _whole(note["core:sample_count"], 0, stored - first)
+        edges = {name: note.get(name) for name in ("core:freq_lower_edge", "core:freq_upper_edge")}
+        if all(map(_is_number, edges.values())):
+            one |= edges
+        one |= {name: note[name] for name in _NOTE_TEXT if _is_text(note.get(name))}
+        if _is_number(note.get("airsweeper:snr_db")):
+            one["airsweeper:snr_db"] = note["airsweeper:snr_db"]
+        out.append(one)
+    return sorted(out, key=lambda one: one["core:sample_start"])
+
+
+def _sigmf(
+    one: Cleared, side: dict[str, Any], sha512: str, notes: list[dict[str, Any]]
+) -> dict[str, Any]:
+    clip, given = one.clip, side["global"]
+    if given.get("core:datatype") != "ci16_le" or given.get("core:sample_rate") != clip.rate_hz:
+        raise _bad_format()
+    kept = []
+    if one.kept is not None:
+        silent = one.silent(0, clip.stored)
+        kept = [[a, b - a] for a, b in hidden._less((0, clip.stored), silent)]
+    original = {
+        **{name: given[name] for name in _TEXT if _is_text(given.get(name))},
+        **{name: given[name] for name in _NUMBERS if _is_number(given.get(name))},
+        "airsweeper:usable_hz": clip.width_hz,
+        "airsweeper:scale": clip.scale,
+        "airsweeper:recording": one.recording.hex,
+        "airsweeper:source_rate": one.source_rate,
+        "airsweeper:source_centre_hz": one.source_centre,
+        "airsweeper:source_start": stamp(one.source_start),
+        "airsweeper:source_first": clip.first,
+        "airsweeper:source_samples": clip.samples,
+        **({} if one.kept is None else {"airsweeper:kept_samples": kept}),
+    }
+    return {
+        "global": {
+            "core:datatype": "ci16_le",
+            "core:sample_rate": clip.rate_hz,
+            "core:version": "1.2.0",
+            "core:num_channels": 1,
+            "core:sha512": sha512,
+            "core:description": "Raw clip. Original value = stored value / airsweeper:scale. "
+            "What the owner wrote is only in airsweeper:owner_notes.",
+            "core:extensions": [{"name": "airsweeper", "version": "1.0.0", "optional": True}],
+            **original,
+            "airsweeper:owner_notes": notes,
+        },
+        "captures": [
+            {
+                "core:sample_start": 0,
+                "core:frequency": clip.centre_hz,
+                "core:datetime": stamp(clip.start),
+            }
+        ],
+        "annotations": _annotations(side, clip.stored),
+    }
+
+
+async def _notes(conn: AsyncConnection, one: Cleared) -> list[dict[str, Any]]:
+    """What the owner wrote about items in a clip. Nothing of it is mixed with what was decoded."""
+    if not await refresh.existing(conn, "viewer.note"):
+        return []
+    low, high = one.flat()
+    async with conn.cursor(row_factory=dict_row) as cursor:
+        await cursor.execute(
+            """SELECT i.key,i.freq_hz,e.seconds::float8 AS seconds,
+                coalesce(i.sample,round(extract(epoch FROM i.t-%(start)s)*%(rate)s))::bigint AS first,
+                n.text AS note,f.key IS NOT NULL AS favourite,
+                (SELECT array_agg(DISTINCT t.name ORDER BY t.name) FROM viewer.item_tag t
+                    WHERE t.key=i.key AND t.recording=i.recording) AS tags,
+                (SELECT jsonb_object_agg(c.field,c.value) FROM viewer.correction c
+                    WHERE c.key=i.key AND c.recording=i.recording) AS corrections
+            FROM viewer.item i
+            LEFT JOIN recording r ON r.uid=i.recording
+            LEFT JOIN event e ON e.recording_id=r.id AND e.uid=left(i.key,32)::uuid AND e.event_key=i.key
+            LEFT JOIN viewer.note n ON n.key=i.key AND n.recording=i.recording
+            LEFT JOIN viewer.favourite f ON f.key=i.key AND f.recording=i.recording
+            WHERE i.recording=%(recording)s AND i.freq_hz BETWEEN %(low)s AND %(high)s
+            ORDER BY first,i.key""",
+            {
+                "recording": one.recording,
+                "low": math.ceil(low),
+                "high": math.floor(high),
+                "start": one.source_start,
+                "rate": one.source_rate,
+            },
+        )
+        rows = await cursor.fetchall()
+    out = []
+    for row in rows:
+        stop = row["first"] + max(1, round((row["seconds"] or 0) * one.source_rate))
+        first, last = one.inside(row["first"], stop)
+        said = {
+            name: row[name] for name in ("note", "favourite", "tags", "corrections") if row[name]
+        }
+        if said and first < last:
+            about = {"event_key": row["key"], "frequency_hz": row["freq_hz"]}
+            # Without a known length there is only a start.
+            count = {"sample_count": last - first} if row["seconds"] else {}
+            out.append({**about, "sample_start": first, **count, **said})
+    return out
+
+
+@dataclass(frozen=True, slots=True)
+class Download:
+    name: str
+    size: int
+    body: AsyncIterator[bytes]
+
+
+@dataclass(frozen=True, slots=True)
+class Tile:
+    data: bytes
+    about: dict[str, Any]
+
+
+class Signals:
+    """Everything of this module that a route may call. One of these serves the whole viewer."""
+
+    def __init__(self, settings: Settings, db: Database) -> None:
+        self._db = db
+        self._root = settings.roots.get("clips")
+        # Three sets of threads, so that a tile does not wait for a drawing or a slow download.
+        self._quick, self._heavy, self._sent = (
+            files.Lane(),
+            files.Lane(_PATIENCE),
+            files.Lane(_PATIENCE),
+        )
+        self._turns = asyncio.Semaphore(_DRAWN_AT_ONCE)
+        self._indexes: OrderedDict[str, _Index] = OrderedDict()
+        self._frames: OrderedDict[str, tuple[_Frame, ...]] = OrderedDict()
+
+    @property
+    def _folder(self) -> Path:
+        if not self._root:
+            message = "No folder for clips and spectrums is set up on this viewer."
+            raise Problem("no_folder", message, 404)
+        return self._root.folder
+
+    @asynccontextmanager
+    async def _turn(self) -> AsyncGenerator[None]:
+        """Only a few requests may compute at a time. The others wait a little."""
+        try:
+            async with asyncio.timeout(_TURN_SECONDS):
+                await self._turns.acquire()
+        except TimeoutError:
+            raise _busy() from None
+        try:
+            yield
+        finally:
+            self._turns.release()
+
+    # The stored spectrum
+
+    async def _picture(self, recording: UUID) -> Spectrum:
+        async with self._db.read() as conn:
+            found = await catalogue.spectrum(conn, recording)
+            known = None if found else await catalogue._set(conn, recording)
+        if not found:
+            code = known if isinstance(known, str) else "unreadable"
+            raise Problem(code, WHY[code], 404)
+        _state(found.state)
+        return found
+
+    async def _index(self, lane: files.Lane, found: Spectrum) -> _Index:
+        if found.index_sha256 not in self._indexes:
+            root = self._folder
+            index = await lane.run(lambda step: _read_index(root, found, step))
+            _keep(self._indexes, found.index_sha256, index, _KEPT_INDEXES)
+        self._indexes.move_to_end(found.index_sha256)
+        return self._indexes[found.index_sha256]
+
+    async def spectrum(self, recording: UUID) -> dict[str, Any]:
+        """What the stored spectrum of a recording has: its levels, scale and tiles."""
+        found = await self._picture(recording)
+        index = await self._index(self._quick, found)
+        return {
+            "source": "stored",
+            "recording": recording.hex,
+            "start": stamp(found.start),
+            "seconds": found.seconds,
+            "centre_hz": index.centre_hz,
+            "rate_hz": index.rate_hz,
+            "tile": index.tile,
+            "reference": "full_scale",
+            "level_low": index.low,
+            "level_step": index.step,
+            "window": index.window,
+            "gaps": [{"second": at, "samples": lost} for at, lost in index.gaps],
+            "levels": [
+                {
+                    **{name: level[name] for name in ("bins", "rows", "planes")},
+                    "low_hz": index.lowest(number),
+                    **index.finest(number),
+                }
+                for number, level in enumerate(index.levels)
+            ],
+        }
+
+    async def tile(self, recording: UUID, level: int, plane: str, row: int, column: int) -> Tile:
+        """One tile, one byte for each value, row by row."""
+        found, root = await self._picture(recording), self._folder
+        index = await self._index(self._quick, found)
+        place = level, plane, row, column
+        [cells] = await self._quick.run(lambda step: _read_tiles(root, found, index, [place], step))
+        rows, columns = cells.shape
+        fine = index.finest(level)
+        first = row * index.tile
+        about = {
+            "source": "stored",
+            "rows": rows,
+            "columns": columns,
+            "low_hz": index.lowest(level) + column * index.tile * fine["bin_hz"],
+            "first_row_second": (first + 0.5) * fine["row_seconds"],
+            **fine,
+            "reference": "full_scale",
+            "level_low": index.low,
+            "level_step": index.step,
+        }
+        return Tile(cells.tobytes(), about)
+
+    # Raw clips
+
+    async def clips(self, where: Where) -> dict[str, Any]:
+        """Every clip that holds an item or a stretch and may be shown, the best first."""
+        async with self._turn(), self._db.read() as conn:
+            place = await _find(conn, where)
+        return {"clips": [one.public() for one in place.clips], "why": place.why}
+
+    async def _raw(self, one: Cleared, step_lane: files.Lane) -> _Raw:
+        """Get a clip ready. The first time, all of it is read and compared with its digest."""
+        _state(one.clip.state)
+        root, digest = self._folder, one.clip.sha256
+        side = await step_lane.run(lambda step: _side(root, one, step))
+        frames = self._frames.get(digest)
+        if frames is None:
+            frames = await step_lane.run(lambda step: _measure(root, one, step))
+            _keep(self._frames, digest, frames, _KEPT_CLIPS)
+        self._frames.move_to_end(digest)
+        return _Raw(one, frames, _full_scale(side))
+
+    async def _show(
+        self,
+        where: Where,
+        view: View,
+        draw: Callable[[_Raw, int, int, int, Step], dict[str, Any]],
+    ) -> bytes:
+        """Run draw(clip, channel, first, stop, step), or give the stored spectrum of the place and why."""
+        root = self._folder
+        async with self._turn():
+            async with self._db.read() as conn:
+                place = await _find(conn, where)
+            why, one, asked = place.why, _pick(place, where), place.asked
+            if one:
+                first, stop = one.inside(asked.first, asked.stop)
+                if place.all:
+                    first, stop = 0, one.clip.stored
+                low, high = one.flat()
+                misses = (view.low_hz is not None and view.low_hz >= high) or (
+                    view.high_hz is not None and view.high_hz <= low
+                )
+                if first >= stop or misses:
+                    why = [_OUTSIDE]
+                else:
+                    try:
+                        raw = await self._raw(one, self._heavy)
+                        whole = place.all or (
+                            asked.first >= one.clip.first
+                            and asked.stop <= one.clip.first + one.clip.samples
+                        )
+                        for edge in (view.low_hz, view.high_hz):
+                            whole = whole and (edge is None or low <= edge <= high)
+                        text = await self._heavy.run(
+                            lambda step: _text(
+                                {**draw(raw, asked.freq_hz, first, stop, step), "whole": whole}
+                            )
+                        )
+                        return text
+                    except Problem as problem:
+                        if files._code(problem) not in _LOST:
+                            raise
+                        why = [_said(problem)]
+            assert why
+            known = place.known
+            try:
+                found = await self._picture(asked.recording)
+                index = await self._index(self._heavy, found)
+                assert known
+                text = await self._heavy.run(
+                    lambda step: _text(
+                        {
+                            "why": why,
+                            "whole": True,
+                            **_stored_part(root, found, index, asked, view, known.rate_hz, step),
+                        }
+                    )
+                )
+            except Problem as problem:
+                if problem.body["error"]["retry"]:
+                    raise
+                said = _said(problem)
+                text = _text({"source": None, "why": why if said in why else [*why, said]})
+            return text
+
+    async def redraw(self, where: Where, view: View) -> bytes:
+        """A spectrum from raw samples. Without a clip, the stored one and the reason."""
+        root = self._folder
+        return await self._show(
+            where, view, lambda raw, _, first, stop, step: _draw(root, raw, view, first, stop, step)
+        )
+
+    async def trace(self, where: Where, width: float | None, points: int) -> bytes:
+        """Strength, frequency and phase over time. Without a clip, the stored spectrum."""
+        if not 1 <= points <= MOST_POINTS:
+            raise Problem("bad_points", f"A trace has from 1 to {MOST_POINTS} points.")
+        root = self._folder
+        return await self._show(
+            where,
+            View(),
+            lambda raw, freq, first, stop, step: _trace(
+                root, raw, freq, width, points, first, stop, step
+            ),
+        )
+
+    async def _download(
+        self, where: Where, notes: bool = False
+    ) -> tuple[_Raw, list[dict[str, Any]]]:
+        async with self._db.read() as conn:
+            place = await _find(conn, where)
+            one = _pick(place, where)
+            said = await _notes(conn, one) if one and notes else []
+        if not one:
+            [first, *_] = place.why
+            status = 403 if first["code"] in ("encrypted", "excluded") else 404
+            raise Problem(first["code"], first["message"], status)
+        return await self._raw(one, self._heavy), said
+
+    async def data(self, where: Where) -> Download:
+        """The samples of a clip as a SigMF data file. They are sent second by second."""
+        root = self._folder
+        async with self._turn():
+            raw, _ = await self._download(where)
+        one, largest = raw.one, max(frame.samples for frame in raw.frames)
+
+        space = held(8 * largest)
+
+        def second(frame: _Frame) -> Callable[[Step], bytes]:
+            stop = frame.first + frame.samples
+            return lambda step: b"".join(_seconds(root, one, (frame,), frame.first, stop, step))
+
+        # A file that has gone since it was measured must be noticed before the reply starts.
+        start = await self._sent.run(second(raw.frames[0]))
+
+        # It keeps the memory of one second for as long as it lasts.
+        async def body(_space: Space) -> AsyncIterator[bytes]:
+            yield start
+            for frame in raw.frames[1:]:
+                yield await self._sent.run(second(frame))
+
+        return Download(f"airsweeper-{one.id}.sigmf-data", 4 * one.clip.stored, body(space))
+
+    async def meta(self, where: Where) -> tuple[str, bytes]:
+        """The metadata that goes with the samples, with the owner's notes in a field of their own."""
+        root = self._folder
+        async with self._turn():
+            raw, notes = await self._download(where, notes=True)
+
+            def work(step: Step) -> bytes:
+                digest = hashlib.sha512()
+                for part in _seconds(root, raw.one, raw.frames, 0, raw.one.clip.stored, step):
+                    digest.update(part)
+                side = _side(root, raw.one, step)
+                return _text(_sigmf(raw.one, side, digest.hexdigest(), notes))
+
+            return f"airsweeper-{raw.one.id}.sigmf-meta", await self._heavy.run(work)
+
+
+def _keep[T](store: OrderedDict[str, T], key: str, value: T, most: int) -> None:
+    store[key] = value
+    while len(store) > most:
+        store.popitem(last=False)
+
+
+def _text(reply: dict[str, Any]) -> bytes:
+    return json.dumps(reply, allow_nan=False, separators=(",", ":")).encode()
