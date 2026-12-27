@@ -389,30 +389,27 @@ def copied_frequency(page: Page, viewer: Viewer) -> None:
 
 
 def same_items_elsewhere(page: Page, viewer: Viewer) -> None:
-    """The messages screen is not built yet, so the shared list is put on it, as that screen will."""
-    visit(page, viewer, "#/messages?type=pocsag")
-    page.get_by_text("Not built yet.").wait_for()
-    mount = """async () => {
-      const at = (path) => import(new URL(path, location.origin).href);
-      const [{ resultList }, { parse }, { go }] = await Promise.all(
-        ['/core/results.js', '/core/address.js', '/core/router.js'].map(at));
-      const address = parse(location.hash);
-      const ctx = { address, signal: new AbortController().signal, go };
-      document.querySelector('#view > div').replaceChildren(resultList(ctx, { fixed: { kind: 'message' } }).node);
-    }"""
-    page.evaluate(mount)
+    """The real Messages screen hands exactly its filtered items over to Search."""
+    visit(page, viewer, "#/messages?type=pocsag&kind=message")
     settled(page)
     expect(count(page)).to_have_text(f"{data.EXPECTED['pager messages']} items")
-    page.goto(viewer.url + "#/messages?type=pocsag&check=failed")
-    page.evaluate(mount)
+    filters = page.get_by_role("form", name="Filter messages")
+    filters.get_by_role("combobox", name="Check").select_option("failed")
+    filters.get_by_role("button", name="Apply filters").click()
+    expect(count(page)).to_have_text(f"{data.EXPECTED['pager messages that failed']} items")
     settled(page)
-    before = everything(page)
+    expect(page.get_by_text("That is everything.", exact=True)).to_be_visible()
+    table = page.get_by_role("table", name="Messages", exact=True)
+    before = table.locator("tbody tr[data-key]").evaluate_all(
+        "rows => rows.map(r => r.dataset.key)"
+    )
     failed = "p.name='pocsag' AND e.kind='message' AND e.checked='failed'"
     assert len(before) == data.EXPECTED["pager messages that failed"]
     assert before == stored(viewer, failed)
     page.get_by_role("link", name="Open in Search").click()
     expect(page.get_by_role("heading", name="Search", level=1)).to_be_visible()
     assert everything(page) == before, "the link to Search lost a filter"
+    assert "message_group=messages" in page.url
     for name in ("Messages", "Check failed"):
         expect(page.get_by_role("checkbox", name=name, exact=True)).to_be_checked()
 
