@@ -32,6 +32,7 @@ from starlette.routing import Route
 
 from airsweeper.viewer import ids, refresh
 from airsweeper.viewer.api.changes import tables
+from airsweeper.viewer.api.pictures import availability as picture_state
 from airsweeper.viewer.api.signal import _signals
 from airsweeper.viewer.api.summary import _name, _public
 from airsweeper.viewer.edits.store import copy_there
@@ -75,7 +76,7 @@ _GROUP = {name: group for group, names in _CHECKS.items() for name in names.spli
 # A decoder names an identity in these too. The identity itself is listed with its role.
 _WHO = """address destination destination_id group id receiver sender source source_id talkgroup
     target"""
-_STORED_PLACES = ("file", "recording")  # names of files, and only the server needs them
+_STORED_PLACES = ("file", "recording", "image")  # names of files, and only the server needs them
 _WORDS = ("text", "transcript")  # never shown for an encrypted item, nor any bytes
 _FILE = "It names a stored file."
 
@@ -872,7 +873,7 @@ async def media(request: Request) -> JSONResponse:
             "bytes": _bytes(row),
             "samples": samples,
             "spectrum": spectrum,
-            "pictures": {"state": "never", "message": "No picture belongs to this item."},
+            "pictures": await picture_state(request, recording, key),
         }
     )
 
