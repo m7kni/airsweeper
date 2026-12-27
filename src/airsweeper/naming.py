@@ -19,6 +19,8 @@ from airsweeper.taxonomy import Taxonomy
 
 NO_MODULATION = "carrier"  # a bare carrier loses to measured evidence
 
+type _Reading = tuple[Certainty, float, bool]  # effective certainty, score, capped
+
 
 @dataclass(frozen=True, slots=True)
 class Named:
@@ -89,9 +91,7 @@ def bandplan_evidence(
     return None, hint
 
 
-def _better(
-    best: Mapping[str, tuple[Certainty, float, bool]], general: str, exact: str, taxonomy: Taxonomy
-) -> bool:
+def _better(best: Mapping[str, _Reading], general: str, exact: str, taxonomy: Taxonomy) -> bool:
     """Whether an exact type explains away a general one, such as FSK or OFDM."""
     if taxonomy[exact].general or taxonomy[exact].kind != "signal":
         return False
@@ -110,15 +110,17 @@ def shown_as(winner: str, ranked: Iterable[str], taxonomy: Taxonomy) -> str:
     return next(mine, winner)
 
 
-def name(evidence: Iterable[Evidence], taxonomy: Taxonomy, hint: str | None = None) -> Named:
-    """Pick the name: measured image first, then certainty, interference, ancestry and score."""
-    best: dict[str, tuple[Certainty, float, bool]] = {}
+def _eligible(
+    evidence: Iterable[Evidence], taxonomy: Taxonomy
+) -> tuple[dict[str, _Reading], set[str]]:
+    """Keep evidence that can name the observation, with experimental caps applied."""
+    best: dict[str, _Reading] = {}
     decoded: set[str] = set()
     modulated = False
     for item in evidence:
         if item.type == "image" and item.certainty == Certainty.MEASURED:
             # The receiver copied the waveform, so even a valid decode can be a copy.
-            return Named(item.type, item.certainty, basis=taxonomy[item.type].told_by or None)
+            return {item.type: (item.certainty, item.score, False)}, set()
         signal = taxonomy[item.type]
         if item.certainty >= Certainty.MEASURED and signal.kind == "signal" and not signal.timing:
             modulated = True
@@ -130,8 +132,6 @@ def name(evidence: Iterable[Evidence], taxonomy: Taxonomy, hint: str | None = No
         entry = (certainty, item.score, capped)
         if item.type not in best or entry[:2] > best[item.type][:2]:
             best[item.type] = entry
-    if not best:
-        return Named(None, Certainty.UNKNOWN, hint=hint)
     if modulated:
         # Even a capped measurement contradicts a centre spike, which is an unmodulated line.
         best.pop("centre-spike", None)
@@ -148,6 +148,15 @@ def name(evidence: Iterable[Evidence], taxonomy: Taxonomy, hint: str | None = No
     for key in [k for k in best if taxonomy[k].general]:
         if any(_better(best, key, other, taxonomy) for other in best if other != key):
             del best[key]
+    return best, decoded
+
+
+def _decision(
+    evidence: Iterable[Evidence], taxonomy: Taxonomy, hint: str | None = None
+) -> tuple[Named, dict[str, Certainty]]:
+    best, decoded = _eligible(evidence, taxonomy)
+    if not best:
+        return Named(None, Certainty.UNKNOWN, hint=hint), {}
     top = max(entry[0] for entry in best.values())
     pool = {key: entry for key, entry in best.items() if entry[0] == top}
     not_signals = {key for key in pool if taxonomy[key].kind != "signal"}
@@ -155,13 +164,48 @@ def name(evidence: Iterable[Evidence], taxonomy: Taxonomy, hint: str | None = No
         key for key in pool if not any(key in taxonomy.ancestors(other) for other in pool)
     }
     winner = max(running, key=lambda key: (pool[key][1], key))
-    disputed = any(not taxonomy.related(key, winner) for key in pool)
+    rivals = {key: top for key in pool if not taxonomy.related(key, winner)}
     ranked = sorted(best, key=lambda key: (best[key][:2], key), reverse=True)
     winner = shown_as(winner, ranked, taxonomy)
     basis = taxonomy[winner].told_by
     if winner in decoded and basis != "decoder":
         basis = "checksum"
-    return Named(winner, best[winner][0], disputed, None, best[winner][2], basis or None)
+    return Named(
+        winner, best[winner][0], bool(rivals), None, best[winner][2], basis or None
+    ), rivals
+
+
+def name(evidence: Iterable[Evidence], taxonomy: Taxonomy, hint: str | None = None) -> Named:
+    """Pick the name: measured image first, then certainty, interference, ancestry and score."""
+    return _decision(evidence, taxonomy, hint)[0]
+
+
+def _on_candidate(evidence: list[Evidence], individual: bool, taxonomy: Taxonomy) -> list[Evidence]:
+    # A comb is measured across the slice. Its aggregate keeps that name,
+    # but it cannot disprove modulation measured on an individual tooth.
+    if individual and any(
+        e.certainty >= Certainty.MEASURED and taxonomy[e.type].kind == "signal" for e in evidence
+    ):
+        return [
+            e
+            for e in evidence
+            if not (taxonomy[e.type].kind == "interference" and "teeth" in e.facts)
+        ]
+    return evidence
+
+
+def disputed_rivals(
+    evidence: list[Evidence], taxonomy: Taxonomy, *, individual: bool, shown: tuple[str | None, int]
+) -> dict[str, Certainty]:
+    """Recover measured rivals from stored evidence without renaming the observation."""
+    named, rivals = _decision(_on_candidate(evidence, individual, taxonomy), taxonomy)
+    # An old name can outlive the detector or quality table that gave it. Do not
+    # attach rivals for a different decision made with today's taxonomy.
+    if (named.type, named.certainty) != shown:
+        return {}
+    return {
+        kind: certainty for kind, certainty in rivals.items() if certainty >= Certainty.MEASURED
+    }
 
 
 def from_findings(
@@ -171,17 +215,11 @@ def from_findings(
     plan: BandPlan,
     taxonomy: Taxonomy,
 ) -> Named:
-    evidence = [finding.evidence for finding in findings if finding.evidence]
-    # A comb is measured across the slice. Its aggregate keeps that name,
-    # but it cannot disprove modulation measured on an individual tooth.
-    if not candidate.teeth and any(
-        e.certainty >= Certainty.MEASURED and taxonomy[e.type].kind == "signal" for e in evidence
-    ):
-        evidence = [
-            e
-            for e in evidence
-            if not (taxonomy[e.type].kind == "interference" and "teeth" in e.facts)
-        ]
+    evidence = _on_candidate(
+        [finding.evidence for finding in findings if finding.evidence],
+        not candidate.teeth,
+        taxonomy,
+    )
     expected, hint = bandplan_evidence(candidate, measurements, plan, taxonomy)
     if expected and not evidence:  # what was heard counts for more than what is allowed there
         return replace(name([expected], taxonomy, hint), basis="band-plan")

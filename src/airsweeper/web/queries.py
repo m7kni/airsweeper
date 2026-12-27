@@ -16,8 +16,8 @@ from airsweeper import __version__, packs, reference
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config
 from airsweeper.detectors import detectors, missing_programs
-from airsweeper.model import FOUND_BY, NAMED_BY, Certainty
-from airsweeper.naming import NO_MODULATION
+from airsweeper.model import FOUND_BY, NAMED_BY, Certainty, Evidence
+from airsweeper.naming import disputed_rivals
 from airsweeper.quiet import slices
 from airsweeper.receiver import Suspect
 from airsweeper.sigmf import RecordingError, meta_path, read_meta
@@ -160,47 +160,35 @@ class Queries:
 
         known = load()
 
-        @cache
-        def rival_base(winner: str | None, other: str | None) -> str | None:
-            if not winner or not other or winner not in known or other not in known:
-                return None
-            if other == NO_MODULATION:
-                return None
-            shown, rival = known[winner], known[other]
-            base = shown.parent if shown.settings and shown.parent else winner
-            if known.experimental(base) or known.experimental(other) or known.related(base, other):
-                return None
-            if rival.timing or (
-                rival.general and not known[base].general and known[base].kind == "signal"
-            ):
-                return None
-            return base
+        def visit_rivals(winner: str | None, certainty: int, individual: int, findings: str) -> str:
+            # The catalogue writes findings in detector order. Only the teeth fact affects naming.
+            evidence = [
+                Evidence(kind, Certainty(level), score, {"teeth": True} if has_teeth else {})
+                for _, kind, level, score, has_teeth in sorted(json.loads(findings))
+                if kind in known
+            ]
+            return json.dumps(
+                disputed_rivals(
+                    evidence, known, individual=bool(individual), shown=(winner, certainty)
+                )
+            )
 
-        def type_kind(kind: str | None, needs_modulation: bool) -> str | None:
-            spec = known.get(kind) if kind else None
-            return spec.kind if spec and not (needs_modulation and spec.timing) else None
-
-        # Read only this page's evidence and count recordings in SQLite, not in the response.
+        # Batch this page's disputed visits and return one row per extra name and signal.
         # Keep these extra names out of signal_type, which also feeds receiver checks and filters.
-        db = self.catalogue.db
-        db.create_function("rival_base", 2, rival_base, deterministic=True)
-        db.create_function("type_kind", 2, type_kind, deterministic=True)
+        self.catalogue.db.create_function("visit_rivals", 4, visit_rivals, deterministic=True)
         for item in self._rows(
-            "SELECT o.signal, e.type, max(e.certainty) AS certainty, count(DISTINCT o.recording) AS visits"
+            "WITH visits AS (SELECT o.signal, o.recording, visit_rivals(o.type, o.certainty,"
+            " o.teeth IS NULL, json_group_array(json_array(e.id, e.type, e.certainty, e.score,"
+            " json_type(e.facts, '$.teeth') IS NOT NULL))) AS rivals"
             " FROM observation o JOIN evidence e ON e.observation = o.id"
-            f" WHERE o.signal IN ({marks}) AND o.inside = 0 AND o.disputed = 1 AND e.certainty >= ?"
-            " AND NOT EXISTS (SELECT 1 FROM signal_type h WHERE h.signal = o.signal AND h.type = e.type)"
-            " AND e.certainty = CASE rival_base(o.type, e.type) WHEN o.type THEN o.certainty ELSE"
-            " (SELECT max(p.certainty) FROM evidence p WHERE p.observation = o.id"
-            " AND p.type = rival_base(o.type, e.type)) END"
-            # Naming leaves the raw evidence in storage even when a signal on a tooth rules out
-            # the comb, or measured modulation rules out an unmodulated centre spike.
-            " AND NOT CASE WHEN e.type = 'centre-spike' OR (o.teeth IS NULL"
-            " AND type_kind(e.type, 0) = 'interference' AND json_type(e.facts, '$.teeth') IS NOT NULL)"
-            " THEN EXISTS (SELECT 1 FROM evidence m WHERE m.observation = o.id AND m.certainty >= ?"
-            " AND type_kind(m.type, e.type = 'centre-spike') = 'signal') ELSE 0 END"
-            " GROUP BY o.signal, e.type ORDER BY o.signal, certainty DESC, visits DESC, e.type",
-            [*ids, Certainty.MEASURED, Certainty.MEASURED],
+            f" WHERE o.signal IN ({marks}) AND o.inside = 0 AND o.disputed = 1 AND e.type IS NOT NULL"
+            " GROUP BY o.signal, o.id), extra AS ("
+            " SELECT v.signal, r.key AS type, max(r.value) AS certainty,"
+            " count(DISTINCT v.recording) AS visits FROM visits v CROSS JOIN json_each(v.rivals) r"
+            " GROUP BY v.signal, r.key)"
+            " SELECT x.* FROM extra x LEFT JOIN signal_type h ON h.signal = x.signal AND h.type = x.type"
+            " WHERE h.signal IS NULL ORDER BY x.signal, x.certainty DESC, x.visits DESC, x.type",
+            ids,
         ):
             heard.setdefault(item["signal"], []).append(item)
         return heard
