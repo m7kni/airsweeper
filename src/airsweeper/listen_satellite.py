@@ -5,6 +5,7 @@ from itertools import pairwise
 import numpy as np
 from scipy import ndimage
 
+from airsweeper.channel import percentile
 from airsweeper.detectors.satellite import Beacon406
 from airsweeper.model import Certainty
 
@@ -167,7 +168,7 @@ def read(iq, rate, mode):
     if len(iq) < rate * 0.4:
         return
     power = ndimage.uniform_filter1d(abs(iq) ** 2, round(0.004 * rate))
-    floor = float(np.percentile(power, 10))
+    floor = float(percentile(power, 10))
     peak = float(power.max())
     if peak < max(1e-12, 1.5 * floor):
         return

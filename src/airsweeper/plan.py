@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from airsweeper.config import ConfigError, PassPlan, Radio
 from airsweeper.sigmf import DTYPES
+from airsweeper.slicing import DME_MHZ, MODE_S, UAT, dme_channels
 from airsweeper.sources.base import RadioInfo
 
 OVERLAP_HZ = 100_000
@@ -53,7 +54,12 @@ def planned_rate(radio: Radio, info: RadioInfo) -> int:
     return radio.rate_hz or info.rates[0]
 
 
-def slices(plan: PassPlan, radios: Sequence[tuple[Radio, RadioInfo]]) -> list[Slice]:
+def slices(
+    plan: PassPlan,
+    radios: Sequence[tuple[Radio, RadioInfo]],
+    *,
+    warn: Callable[[str], None] | None = None,
+) -> list[Slice]:
     """Cover the ranges of a pass from the bottom up, dealing slices in turn to the radios that reach them."""
     if not radios:
         return []
@@ -93,6 +99,41 @@ def slices(plan: PassPlan, radios: Sequence[tuple[Radio, RadioInfo]]) -> list[Sl
             if top >= high:
                 break
             place = top - OVERLAP_HZ
+    # Preserve the ordinary tiling and its round-robin order. A detector reading one
+    # recording cannot join the two halves of a transmission across a slice boundary.
+    for radio, info in radios:
+        low, high = reach(radio, info)
+        requested = [(max(low, a), min(high, b)) for a, b in ranges]
+        rate = planned_rate(radio, info)
+        usable = round(rate * info.usable)
+        mine = [s for s in out if s.radio == radio.label]
+        for channel in (UAT, MODE_S):
+            hz = channel.hz
+            if not any(a <= hz < b for a, b in requested):
+                continue
+            if not channel.fits(hz, usable, rate):
+                if warn:
+                    reason = f"needs {2 * channel.margin_hz / 1e6:g} MHz of usable width"
+                    if rate <= 2 * channel.filter_hz:
+                        reason = f"needs a rate above {2 * channel.filter_hz / 1e6:g} MS/s"
+                    warn(
+                        f"warning: {plan.name}, {radio.label}: {channel.name} at {hz / 1e6:g} MHz {reason}"
+                    )
+            elif not any(channel.fits(s.centre_hz, usable, rate) for s in mine):
+                extra = Slice(radio.label, hz, rate, usable)
+                mine.append(extra)
+                out.append(extra)
+        if warn:
+            missing = {
+                mhz for mhz in DME_MHZ if any(a <= mhz * 1_000_000 < b for a, b in requested)
+            }
+            for item in mine:
+                missing.difference_update(dme_channels(item.centre_hz, usable))
+            if missing:
+                warn(
+                    f"warning: {plan.name}, {radio.label}: {len(missing)} DME channel(s) lack "
+                    f"200 kHz on each side in one slice, including {min(missing)} MHz"
+                )
     return out
 
 

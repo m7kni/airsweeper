@@ -45,9 +45,9 @@ class Example:
 
 - **Decoded** needs a checksum or an error-correcting code that noise passes less than once in a million recordings. A sync word alone is **measured** at best. What only fits is **likely**.
 - **Never look at the band plan.** A detector must find a signal where nobody expects it.
-- **Facts are measurements.** Only those declared in `facts` are kept. A call sign, address, number or position is never a fact. Message text goes in `content`, which is dropped unless the user asked for it.
+- **Facts are measurements.** Declare each fact in `facts` unless it is a shared field such as `carries` or `encrypted`. A call sign, address, number or position is never a fact. Message text goes in `content`, which is dropped unless the user asked for it.
 - **A type that only says when a signal is on air** gets `timing = true` in its types file. Any other type is then a better name.
-- **Say what a name rests on.** Each type has `told_by` in its types file, one of the words in `NAMED_BY` in `model.py`, such as `marker` or `rate`. The page shows it. When a checksum passes, the page says that instead.
+- **Say what a name rests on.** Each type has `told_by` in its types file, one of the words in `NAMED_BY` in `model.py`, such as `marker` or `rate`. The page shows it. Decoded results show `checksum` unless the basis is `decoder`.
 - **A type told from its parent only by its settings**, such as a network on LoRa, gets `settings = true` and is **likely**. Report the parent as well. The page then shows the network, as likely.
 - **Never log.**
 - **A program that fails is an error**, never "nothing heard". `context.run_tool` sees to that.
@@ -60,11 +60,14 @@ It returns samples for a number of seconds, with a mean power of 1 while on air.
 ## Measure it
 
 ```sh
-uv run airsweeper bench --family example
 just quality example
+just bench --family example --trials 4
 ```
 
-The first is what CI runs. The second writes the quality file. It runs in the container image, because rtl_433 changes the names that other types get, and a machine without it measures other figures than CI. `bench --update-quality` refuses to write anything when a program is missing. A type that is given wrongly in more than 1% of trials is marked experimental, and its name is then shown as "likely" at most. One that is right in fewer than 90% of trials at 15 dB is listed as "misses some".
+Write the quality file first. This runs in the image so the same outside programs are available as in CI.
+Then check the family with the short profile. CI checks all families in four shards. It uses four trials per level or at least eight for a low positive floor. Types needing over ten seconds run only in the full profile.
+
+`bench --update-quality` refuses to write anything when a program is missing. A type that is given wrongly in more than 1% of trials is marked experimental, and its name is then shown as "likely" at most. One that is right in fewer than 90% of trials at 15 dB is listed as "misses some".
 
 To try it among your own real signals, without printing anything about them:
 

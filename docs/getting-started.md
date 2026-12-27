@@ -21,7 +21,7 @@ On the page:
 - Drag across the chart to look closer. Click a signal in the list to see it.
 - A signal's own page shows a waterfall, its measurements, and what each detector said.
 - **Unknown** groups the signals that nothing recognised. The demo has one made-up system, heard twice, so that there is something to see.
-- **What it knows** lists every type, and the ones it knows of but cannot name yet.
+- **What it knows** lists the signal types the sweep can name and those it cannot yet recognise.
 
 Press Ctrl+C to stop. `--rm` removes the container with its results.
 
@@ -73,7 +73,7 @@ With nothing set, a sweep covers everything the radio reaches in two passes: 10 
 | First pass | 50 minutes, 27 to 60 GB | 3.3 hours, 38 GB |
 | Both passes | 4.7 hours, 190 to 420 GB | 19 hours, 260 GB |
 
-These come from `plan`, not from a stopwatch. To begin with less, name a range in the settings.
+These are rounded estimates from `plan`. To begin with less, name a range in the settings.
 
 ## Choose the settings
 
@@ -95,7 +95,7 @@ docker compose run --rm --no-deps -T --entrypoint sh airsweeper -c 'cat > /data/
 docker compose run --rm airsweeper plan
 ```
 
-[Every setting](configuration.md) has a default.
+You can omit whole tables. The [settings reference](configuration.md) marks the fields required when you include them.
 
 ## Sweep
 
@@ -104,7 +104,7 @@ docker compose up -d
 docker compose logs -f
 ```
 
-Open <http://localhost:8080>. Results show up as each recording is analysed. After the last pass the page stays up. To sweep again, use another name for the pass: a finished pass is not repeated.
+Open <http://localhost:8080>. Results show up as each recording is analysed. After the last pass the page stays up. Run `docker compose restart airsweeper` to sweep again. A matching unfinished pass resumes where it stopped. A finished pass starts again under the same name.
 
 The page has no login, so only this computer can open it. To open it from the rest of your home network, change `127.0.0.1:8080:8080` to `8080:8080` in `compose.yml`. Never put it on the internet.
 

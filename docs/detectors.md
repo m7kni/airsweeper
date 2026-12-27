@@ -33,7 +33,7 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | --- | --- | --- | --- | --- |
 | AM voice | good | real and synthetic recordings | - | Speech on an amplitude-modulated carrier, as aircraft use. |
 | Narrow FM voice | good | real and synthetic recordings | - | Speech on narrow FM, as used by walkie-talkies, business radio, boats and radio amateurs. |
-| Single-sideband voice | misses some | synthetic recordings | - | Speech with the carrier and one sideband removed, used by radio amateurs and on short wave. At 15 dB, noise made generated non-speech test signals appear wider than a voice channel. The detector does not give those cuts an SSB name on that evidence alone. |
+| Single-sideband voice | good | synthetic recordings | - | Speech with the carrier and one sideband removed, used by radio amateurs and on short wave. At 15 dB, noise made generated non-speech test signals appear wider than a voice channel. The detector does not give those cuts an SSB name on that evidence alone. |
 
 ## artefact
 
@@ -85,6 +85,12 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | GSM-R railway radio | good | synthetic recordings | - | The radio network of European railways. It is GSM in a band of its own. |
 | LTE (4G) | good | real and synthetic recordings | - | A fourth-generation (4G) mobile phone network. |
 | NR (5G) | good | synthetic recordings | - | A fifth-generation (5G) mobile phone network. |
+
+## dmr_short_lc
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| DMR short link control | experimental | synthetic recordings | - | A base station sent a checked control message across four bursts. This identifies DMR even when the traffic sync is missing. No message fields are retained. |
 
 ## dsc
 
@@ -193,6 +199,12 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | --- | --- | --- | --- | --- |
 | Long-range radar | good | synthetic recordings | - | Short, strong pulses from a radar that watches aircraft far away. |
 | Wireless microphone | good | synthetic recordings | - | A microphone or instrument on a stage or in a studio that sends its sound by radio. |
+
+## sample_clock
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| Suspected receiver clock line | experimental | synthetic recordings | - | A steady tone at one or three tenths of the sample rate from the recording centre. Its power also varies in step with the sample clock. The source is uncertain. |
 
 ## satellite
 

@@ -358,7 +358,7 @@ class App:
             raise ConfigError("no radio reaches any part of the planned ranges")
         swept = []
         for plan in passes:
-            planned = slices(plan, everyone)
+            planned = slices(plan, everyone, warn=print)
             print(
                 f"pass {plan.name}: {len(planned)} slices of {plan.seconds:g} s, {plan.visits} visit(s)"
             )

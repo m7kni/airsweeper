@@ -4,6 +4,7 @@ import numpy as np
 from scipy import ndimage
 
 from airsweeper import lora_body
+from airsweeper.channel import percentile
 from airsweeper.detectors import lora
 
 NAME = "listen_mesh"
@@ -20,7 +21,7 @@ def read(iq, rate, mode, *, owned=None):
     if len(iq) < rate * 0.002:
         return
     power = ndimage.uniform_filter1d(abs(iq) ** 2, max(3, rate // 3000))
-    floor = float(np.percentile(power, 10))
+    floor = float(percentile(power, 10))
     mask = power > max(2 * floor, float(power.max()) * 1e-4)
     edges = np.flatnonzero(np.diff(mask, prepend=False, append=False)).reshape(-1, 2)
     if not edges.size:

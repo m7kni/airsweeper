@@ -6,7 +6,7 @@ Sync and the slot code locate a burst. Neither validates its content.
 import binascii
 from dataclasses import dataclass, field
 from fractions import Fraction
-from functools import cache
+from functools import cache, lru_cache
 
 import numpy as np
 from scipy import signal
@@ -45,11 +45,30 @@ def _receive_filter():
     return signal.firwin(201, 6000, fs=RATE).astype(np.float32)
 
 
+@lru_cache(maxsize=4)
+def _rate_filter(scale):
+    # Match resample_poly's default filter for the reduced ratio. Short
+    # guard reads on either side of a cut use the same taps as the main read.
+    taps = signal.firwin(20 * scale + 1, 1 / scale, window=("kaiser", 5.0)).astype("f4")
+    taps.flags.writeable = False
+    return taps
+
+
+def resample_iq(iq, up, down):
+    """Apply a reduced voice-rate ratio to I and Q with identical real taps."""
+    x = np.ascontiguousarray(iq, dtype=np.complex64)
+    if up == down:
+        return x
+    columns = x.view(np.float32).reshape(-1, 2)
+    y = signal.resample_poly(columns, up, down, axis=0, window=_rate_filter(max(up, down)))
+    return y.view(np.complex64).ravel()
+
+
 def _discriminator(iq, fs):
     x = np.asarray(iq, np.complex64)
     if fs != RATE:
         r = Fraction(RATE / fs).limit_denominator(5000)
-        x = signal.resample_poly(x, r.numerator, r.denominator).astype(np.complex64)
+        x = resample_iq(x, r.numerator, r.denominator)
     x = signal.oaconvolve(x, _receive_filter(), mode="same")
     fm = np.angle(x[1:] * np.conj(x[:-1])) * (RATE / (2 * np.pi))
     return signal.oaconvolve(fm, np.ones(8) / 8, mode="same")
@@ -60,7 +79,9 @@ def _sync_templates():
     symbols = np.array([_symbols(v) for v in SYNCS.values()], dtype="f4")
     centred = symbols - symbols.mean(1, keepdims=True)
     denom = np.linalg.norm(centred, axis=1)
-    return symbols, centred, denom, (centred / denom[:, None]).T
+    unit = centred / denom[:, None]
+    # Each data sync is the negative of the preceding voice sync.
+    return symbols, centred, denom, unit.T, unit[::2].copy()
 
 
 def _hits(fm):
@@ -71,20 +92,26 @@ def _hits(fm):
     coarse = fm[::2].astype("f4", copy=False)
     w = np.lib.stride_tricks.sliding_window_view(coarse, 116)[:, ::5]
     fine = np.lib.stride_tricks.sliding_window_view(fm, 231)[:, ::10]
-    symbols, centred, denom, unit = _sync_templates()
+    symbols, centred, denom, unit, voice = _sync_templates()
 
     def candidates():
-        # Keep the 24-tap matrix hot. Carry the global index across blocks
-        # so that repeats and fine timing use exactly the original window.
-        for base in range(0, len(w), 4096):
-            x = np.ascontiguousarray(w[base : base + 4096])
+        # Screen both polarities together, with adjacent samples contiguous
+        # for each tap. Recheck possible hits in the original reduction order.
+        for base in range(0, len(w), 16384):
+            block = w[base : base + 16384]
+            taps = block.T.copy()
+            taps -= taps.mean(axis=0)
+            norm = np.sqrt(np.einsum("ij,ij->j", taps, taps))
+            # The FM samples are bounded by 24 kHz. Allow a full Hz for
+            # float32 rounding over 24 taps. This pass can only reject.
+            possible = np.flatnonzero((np.abs(voice @ taps) > 0.83 * norm - 1).any(axis=0))
+            if not possible.size:
+                continue
+            x = block[possible]
             x -= x.mean(1, keepdims=True)
             norm = np.sqrt(np.maximum(np.einsum("ij,ij->i", x, x), 1e-4))
-            matches = x @ unit > 0.83 * norm[:, None]
-            if not matches.any():
-                continue
-            idx, kind = np.nonzero(matches)
-            yield from zip(idx + base, kind, strict=True)
+            idx, kind = np.nonzero(x @ unit > 0.83 * norm[:, None])
+            yield from zip(possible[idx] + base, kind, strict=True)
 
     found = []
     last = {}

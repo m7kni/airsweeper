@@ -3,7 +3,7 @@
 import numpy as np
 from scipy import ndimage
 
-from airsweeper.channel import Channel
+from airsweeper.channel import Channel, percentile
 from airsweeper.detectors import srd
 from airsweeper.listen_bursts import spans as transmissions
 from airsweeper.model import Candidate, Span
@@ -31,7 +31,7 @@ def _telemetry_bursts(x, rate):
     if not count or len(x) < 0.085 * rate:
         return
     power = (abs(x[: count * step]) ** 2).reshape(count, step).mean(axis=1)
-    floor = np.percentile(power, 10)
+    floor = percentile(power, 10)
     # A clip can contain only the constant-envelope transmission.
     if floor:
         low, high = np.percentile(abs(x[::step]) ** 2, [10, 90])
@@ -67,9 +67,10 @@ def bursts(iq, rate, mode):
     spans = (Span(0, len(iq) / rate),)
     candidate = Candidate(0, -rate // 2, rate // 2, 0, 1, 1, 1, spans)
     x = np.asarray(iq, np.complex64)
-    noise = float(np.percentile(abs(x[:: max(1, rate // 10000)]) ** 2, 10))
+    power = abs(x[:: max(1, rate // 10000)]) ** 2
+    noise = float(percentile(power, 10))
     # A carrier filling the cut has no quiet samples to estimate its floor.
-    if noise and np.percentile(abs(x[:: max(1, rate // 10000)]) ** 2, 90) < 2 * noise:
+    if noise and percentile(power, 90) < 2 * noise:
         noise = 0.0
     limit = 0.25 * rate
     if mode == "paired-2400":

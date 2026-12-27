@@ -201,7 +201,9 @@ class PageJoin:
             start = max(0, len(channel.iq) - guard)
             seams.append((first + start, extra.iq[start : len(channel.iq) + guard]))
         for origin, seam in seams:
-            for t, check, d in listen_paging.read(seam, rate, mode)[0]:
+            start = max(first, self.stop) if extra is not None else origin
+            owned = start - origin, end - origin
+            for t, check, d in listen_paging.read(seam, rate, mode, owned=owned)[0]:
                 at = origin + round(t * rate)
                 if not check or at >= end or d["time_basis"] == "range":
                     continue
@@ -815,9 +817,13 @@ def _voice(
         source_samples=meta.samples or None,
     )
     factor = math.gcd(channel.rate_hz, rate)
-    iq = resample_poly(channel.iq, rate // factor, channel.rate_hz // factor).astype(
-        np.complex64, copy=False
-    )
+    up, down = rate // factor, channel.rate_hz // factor
+    if mode in {"dmr", "auto"} and channel.iq.dtype == np.complex64:
+        from airsweeper import listen_dmr
+
+        iq = listen_dmr.resample_iq(channel.iq, up, down)
+    else:
+        iq = resample_poly(channel.iq, up, down).astype(np.complex64, copy=False)
     with tempfile.TemporaryDirectory(dir=root) as staging:
         if pcm:
             batch = listen.decode_channel(cut, hz, iq, mode, codec="wav", work=Path(staging))

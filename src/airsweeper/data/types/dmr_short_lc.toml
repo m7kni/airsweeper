@@ -1,0 +1,6 @@
+[dmr-short-lc]
+label = "DMR short link control"
+kind = "signal"
+parent = "dmr"
+told_by = "checksum"
+description = "A base station sent a checked control message across four bursts. This identifies DMR even when the traffic sync is missing. No message fields are retained."

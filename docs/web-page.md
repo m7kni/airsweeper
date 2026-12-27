@@ -59,7 +59,7 @@ available. **Reset zoom** restores the original range. Neither change alters the
 
 ## Conversations
 
-This view groups calls that you exported with [`airsweeper listen`](listen.md). Search by words, time, frequency, type, talk group or radio ID. Each conversation shows its audio, any transcript and the messages sent during it. The demo does not fill this view.
+This view groups calls that you exported with [`airsweeper listen`](listen.md). Search by words, time, frequency, type, talk group or radio ID. The view lists up to 12 conversations per page and up to 100 checked clear messages per conversation. A later match can appear as an excerpt. Audio and transcripts appear where available for unencrypted calls. The demo does not fill this view.
 
 ![The conversations view, with a list of calls beside the transcript and messages of one](images/conversations.png)
 

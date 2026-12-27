@@ -6,9 +6,9 @@ reader: operator
 
 # airsweeper
 
-airsweeper records a wide stretch of radio spectrum, works out what every signal in it is, and shows the result on a web page.
+airsweeper scans radio spectrum and shows the signals it finds on a web page.
 
-Recording and analysis are separate. A recorder steps the radio across the spectrum and saves every sample. An analyser takes each recording, finds everything that stands out from the noise, and asks its detectors what each signal is. The page reads the results and changes nothing.
+The recorder saves samples as it tunes across the band. A separate analyser looks for signals above the noise and asks its detectors to identify them. You can inspect the results, including unknown signals, on the page.
 
 ## Where to go
 

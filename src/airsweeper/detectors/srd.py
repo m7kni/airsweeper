@@ -32,7 +32,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import fft, ndimage, signal
 
-from airsweeper.channel import Channel
+from airsweeper.channel import Channel, percentile
 from airsweeper.detectors.base import Context, SliceSubject
 from airsweeper.model import (
     Candidate,
@@ -196,7 +196,7 @@ def _bursts(
     if background:
         # A nearer transmitter can be louder than either tone. Measure the
         # quiet background instead, unless the burst fills the whole cut.
-        floor = float(np.percentile(power[:: max(1, round(rate / 2000))], 5))
+        floor = float(percentile(power[:: max(1, round(rate / 2000))], 5))
         threshold = min(threshold, 1.4 * max(floor, subject.noise_power))
     active = power > threshold
     for piece, time in zip(subject.pieces, subject.times, strict=True):
@@ -1194,7 +1194,7 @@ def _pulses(subject: Channel, smooth_s: float) -> tuple[Floats, Floats] | None:
         smooth = ndimage.uniform_filter1d(iq, size, mode="constant")
     power = np.abs(smooth) ** 2
     # the quietest quarter of noise lies below 0.288 of its mean
-    noise = min(subject.noise_power, float(np.percentile(power, 25)) / 0.288)
+    noise = min(subject.noise_power, float(percentile(power, 25)) / 0.288)
     strong = power[power > max(4 * noise, 0.25 * float(power.max()))]
     if strong.size < 0.002 * rate:
         return None

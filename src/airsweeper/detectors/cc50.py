@@ -15,7 +15,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import fft, ndimage, signal
 
-from airsweeper.channel import Channel
+from airsweeper.channel import Channel, percentile
 from airsweeper.detectors.base import Context
 from airsweeper.detectors.srd import _cc_fast, _Frame
 from airsweeper.model import Candidate, Certainty, Evidence, Fact
@@ -76,7 +76,7 @@ def _packets(x: NDArray, fs: int, *, offset_tolerant: bool = False) -> Iterator[
 def _ranges(x, fs):
     power = ndimage.uniform_filter1d(abs(x) ** 2, round(0.0001 * fs))
     peak = ndimage.maximum_filter1d(power, round(0.012 * fs))
-    mask = power > np.maximum(0.32 * peak, 2 * np.percentile(power, 10))
+    mask = power > np.maximum(0.32 * peak, 2 * percentile(power, 10))
     on = ndimage.maximum_filter1d(mask, round(0.00022 * fs))
     for a, b in np.flatnonzero(np.diff(np.r_[False, on, False])).reshape(-1, 2):
         if not 0.002 * fs < b - a < 0.045 * fs:

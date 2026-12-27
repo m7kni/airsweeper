@@ -14,7 +14,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import ndimage
 
-from airsweeper.channel import Channel
+from airsweeper.channel import Channel, percentile
 from airsweeper.detectors.base import Context
 from airsweeper.model import Candidate, Certainty, Evidence, Fact
 
@@ -59,7 +59,7 @@ def _headers(x: IQ, fs: int) -> Iterator[NDArray]:
     if fs < 200_000 or x.size < 0.005 * fs:
         return
     power = ndimage.uniform_filter1d(abs(x) ** 2, round(fs * 0.0001))
-    floor = np.percentile(power, 15)
+    floor = percentile(power, 15)
     # Use a rolling power estimate so that a strong burst cannot hide the next one.
     peak = ndimage.maximum_filter1d(power, round(fs * 0.019))
     mask = power > np.maximum(floor * 1.9, floor + 0.23 * (peak - floor))

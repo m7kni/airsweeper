@@ -23,15 +23,11 @@ from airsweeper.detectors.amateur import MORSE
 from airsweeper.detectors.base import Context, SliceSubject
 from airsweeper.detectors.reed_solomon import ReedSolomon
 from airsweeper.model import Candidate, Certainty, Evidence, Fact, Span, score_count, score_db
+from airsweeper.slicing import UAT, dme_channels
 from airsweeper.survey import Survey
 
 type Complex = NDArray[np.complex64]
 type Bits = NDArray[np.uint8]
-
-
-def _usable_hz(survey: Survey) -> tuple[float, float]:
-    part = survey.freqs[survey.usable]
-    return float(part[0]), float(part[-1])
 
 
 def _found(survey: Survey, centre_hz: float, width_hz: float, snr: float, duty: float) -> Candidate:
@@ -796,14 +792,12 @@ class Dme:
 
     def examine(self, subject: SliceSubject, context: Context) -> Iterable[Evidence]:
         survey = subject.survey
-        low, high = _usable_hz(survey)
-        first = max(960, int(np.ceil((low + 2e5) / 1e6)))
-        last = min(1215, int((high - 2e5) // 1e6))
-        if first > last:
+        channels = dme_channels(survey.centre_hz, survey.usable_hz)
+        if not channels:
             return
         chunks = min(self.CHUNKS, int(survey.seconds / self.CHUNK))
         starts = np.linspace(0, survey.seconds - self.CHUNK, max(1, chunks))
-        heard: dict[int, list[_Pulses]] = {mhz: [] for mhz in range(first, last + 1)}
+        heard: dict[int, list[_Pulses]] = {mhz: [] for mhz in channels}
         for start in starts.tolist():
             iq = subject.read(start, self.CHUNK)
             spectrum = fft.fft(iq, workers=1)
@@ -884,7 +878,7 @@ class Dme:
 
 # UAT ----------------------------------------------------------------------------------------------
 
-UAT_HZ = 978_000_000
+UAT_HZ = UAT.hz
 UAT_BAUD = 25e6 / 24
 UAT_SPS = 8
 UAT_AIR = 0xEACDDA4E2  # the ground's sync word is the same with every bit turned over
@@ -912,8 +906,7 @@ class Uat:
 
     def examine(self, subject: SliceSubject, context: Context) -> Iterable[Evidence]:
         survey = subject.survey
-        low, high = _usable_hz(survey)
-        if not low + 6e5 <= UAT_HZ <= high - 6e5:
+        if not UAT.fits(survey.centre_hz, survey.usable_hz, survey.rate_hz):
             return
         chunks = min(self.CHUNKS, int(survey.seconds / self.CHUNK))
         air = ground = 0
@@ -953,7 +946,7 @@ class Uat:
         offset = (UAT_HZ - subject.survey.centre_hz) / rate
         if offset:
             iq = iq * np.exp(-2j * np.pi * (offset * np.arange(iq.size) % 1.0)).astype(np.complex64)
-        taps = signal.firwin(round(rate / 40e3) | 1, 700e3, fs=rate).astype(np.float32)
+        taps = signal.firwin(round(rate / 40e3) | 1, UAT.filter_hz, fs=rate).astype(np.float32)
         iq = signal.oaconvolve(iq, taps, mode="same")
         power = ndimage.uniform_filter1d(np.abs(iq) ** 2, round(100e-6 * rate))
         busy = ndimage.maximum_filter1d(power > 2 * noise, round(200e-6 * rate) | 1)

@@ -1,10 +1,24 @@
 """FM and AM audio can be requested independently by detectors on a channel."""
 
 import numpy as np
+import pytest
+from scipy import signal
 
-from airsweeper.channel import Channel
+from airsweeper.channel import Channel, _line_power
 from airsweeper.model import Candidate, Span
 from airsweeper.synth.scene import mix
+
+
+@pytest.mark.parametrize(("size", "samples"), [(255, 255), (512, 2113), (32768, 225000)])
+def test_line_spectrum_matches_welch(size, samples):
+    # A short odd cut, an incomplete last frame and a cut spanning several batches.
+    rate = 50_000
+    iq = mix([], 0, rate, samples / rate, np.random.default_rng(3))
+    for values in (np.abs(iq) ** 2, np.angle(iq)):
+        frequencies, expected = signal.welch(values, rate, nperseg=size)
+        power, step = _line_power(values, rate, size)
+        assert step == frequencies[1]
+        np.testing.assert_array_equal(power, expected)
 
 
 def test_audio_requests_keep_their_own_samples() -> None:

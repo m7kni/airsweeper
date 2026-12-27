@@ -384,6 +384,23 @@ def test_harvest_joins_only_contiguous_cuts(speed, lookahead):
     assert not run(1)
 
 
+def test_pocsag_seam_preserves_addresses_in_the_owned_interval():
+    rate = paging.RATE
+    iq = mix([], 0, rate, 8, np.random.default_rng(42))
+    burst = paging.adjacent_pages()
+    for first in (rate, 4 * rate - rate // 2, 6 * rate):
+        iq[first : first + len(burst)] += burst
+
+    # Include a burst crossing the ownership boundary and one wholly on either side.
+    def addresses(rows):
+        return [(t, d["address"]) for t, check, d in rows if check and 4 <= t < 8]
+
+    full, _ = listen_paging.read(iq, rate, "pocsag")
+    seam, _ = listen_paging.read(iq, rate, "pocsag", owned=(4 * rate, 8 * rate))
+    assert any(t < 5 for t, _ in addresses(full)) and any(t > 6 for t, _ in addresses(full))
+    assert addresses(seam) == addresses(full)
+
+
 def test_competing_clocks_cannot_vote_by_page_count():
     earlier = {"address": 1, "function": 3, "at": 0.1, "text": "example", "corrected_bits": 0}
     other = dict(earlier, at=0.104, text="competing")

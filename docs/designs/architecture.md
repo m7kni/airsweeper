@@ -6,7 +6,7 @@ design_status: built
 
 # airsweeper: architecture
 
-This page records the design of airsweeper. It is updated in the same change when the build departs from it.
+This page records the design of airsweeper. See [Getting started](../getting-started.md) for the current workflow.
 The separate server over the search copy has its own page, [the viewer's server](viewer.md).
 
 *   **Author:** Rob Knight
@@ -28,8 +28,9 @@ A DMR decoder that times out gets one fresh attempt on either path, as described
 [what listen saves](../listen.md#what-it-saves).
 The adapter reports sample offsets on the 48 kHz channel clock. The exporter dates these from SigMF
 capture times and recorded gaps. Neither the catalogue nor a detector fact receives the exports.
-`listen.decode_channel` accepts a contiguous array at that same rate, except for mono
-broadcast FM at 240 kHz. Explicit analogue modes use the same bank and call writer.
+`listen.decode_channel` accepts a contiguous voice channel at 48 kHz, except for mono
+broadcast FM at 240 kHz. Device readers use their own rates or an explicit `channel_rate`.
+Analogue modes use the same bank and call writer.
 They run squelch, demodulation and tone measurements in process. The command passes a memory
 map. An offline worker can pass samples straight from a channel bank. Both get the same batch of
 calls, checked positions, messages and retry offsets. The caller publishes audio before saving the batch.
@@ -296,7 +297,7 @@ This profile assumes English. For speech of up to 30 seconds it compares a first
 a second at a slightly different speed. The lowest token probability in either reading sets
 the trust score. Longer speech and uncertain readings stay without text. The MP3 is unchanged.
 Only aggregate counts and timings go to job telemetry. Set the usual OTLP environment variables
-and install the telemetry extra to export them.
+and install the `otel` extra to export them.
 
 When conversation membership exists, the worker numbers speakers in transmission order
 within each conversation. It uses the source radio first. For analogue or anonymous calls
@@ -362,12 +363,14 @@ module. Neither runs in the recording or analysis process.
 
 ## Where the build differs
 
-The rest of this page is the design as approved. Version 0.1 differs from it as follows.
+The original proposal begins at [Overview](#overview). Its interface sketches, milestones and
+verification plans record the approved design. For current commands and limits see [Day to day](../operations.md)
+and [Settings](../configuration.md). The following notes describe departures from the original design.
 
 *   **Local band plans.** A local file replaces the selected pack's frequency ranges, not its reference tables.
     Local and bundled files use the same validation. The supervisor and analyser pass the selected file to their
     children, and the page loads it at startup.
-*   **Outside programs.** Only `rtl_433` is used. FLEX, the tone systems and the trunking channels have detectors of
+*   **Outside programs.** Sweep detectors use `rtl_433`. FLEX, the tone systems and the trunking channels have detectors of
     their own instead of going through multimon-ng, so the image does not carry it.
 *   **Sources.** There is no file source: `import` does that job. Each driver, not the survey, skips the first 50 ms after
     tuning.
@@ -675,7 +678,7 @@ are these:
 ### CUJ 5: Improve old results
 
 *   **Given**: recordings analysed by an older version.
-*   **When**: the user runs `airsweeper reanalyse`.
+*   **When**: the user queues recordings with `airsweeper reanalyse` and runs the analyser.
 *   **Then**: results are replaced from the kept samples. The radio is not needed.
 
 ## Technical Plan (Architecture)
@@ -699,12 +702,11 @@ Three kinds of process share one data folder. They do not call each other.
 ```
 
 *   **record** has one process per radio. It captures to `<name>.part`, checks the length and the dropped-sample count,
-    completes the recording as described under "Order of writing". It never imports analysis code.
+    completes the recording as described under "Order of writing". It leaves analysis to a separate process.
 *   **analyse** works through two kinds of job, each in its own **child process** with a memory limit and a time limit.
     When a child ends, all its memory is returned. If it is killed, only that recording is affected.
-    *   **prepare** makes the survey and archives the samples. Prepare children run beside the examine child, never
-        behind it: one per radio, up to the number of processor cores less one, and at least one. So raw samples do not
-        wait for examine. If prepare still cannot keep up, a radio pauses when three of its raw recordings are waiting,
+    *   **prepare** makes the survey and archives the samples. By default one preparer runs alongside one examiner.
+        If prepare still cannot keep up, a radio pauses when three of its raw recordings are waiting,
         and the page says so. This applies only while `analyse` is running; `record` alone stops only for disk space.
         `plan` counts those three.
     *   **examine** does everything else, from the archived file. It runs in one child.
@@ -922,14 +924,21 @@ seconds are several recordings. With several radios, each slice goes to a radio 
 that more than one radio covers are dealt out in turn, in frequency order, so each radio can work out its own share from
 the configuration.
 
+The planner then checks each radio for UAT at 978 MHz and Mode S at 1,090 MHz within its requested ranges.
+Each detector reads one recording. If no slice gives the channel 600 kHz or 700 kHz respectively on each side,
+the planner adds a centred slice for that radio when it can. These extra recordings count towards time and disk
+estimates. The commands warn when the receiver cannot cover a channel. They also report how many requested
+DME channels lack 200 kHz on each side in one slice. DME does not add extra recordings.
+
 Settings live in one file, `config.toml` in the data folder: the radios (a label, a driver, optional serial number,
 optional range), the passes, the country pack, storage limits, an optional location, and the `[content]` list. With no
 file, airsweeper uses every radio it finds, the default passes and the `generic` pack. While that pack is in use,
 `plan`, `run` and the page say so and name the command line and setting that choose another, such as `--country uk`.
 
 `airsweeper plan` prints the number of slices, hours, peak disk before compression, final disk, and memory. `run` prints
-the same and refuses to start if the disk cannot hold one recording above the free-space reserve. It warns if the whole
-plan will not fit. When the reserve or the size limit is reached, recording pauses, and starts again when 5% more space
+the same and requires space above the reserve for the estimated raw backlog and current writes across all radios.
+It warns if even the low final estimate plus that allowance exceeds the available space.
+When the reserve or the size limit is reached, recording pauses, and starts again when 5% more space
 is free. `airsweeper remove` deletes chosen recordings and keeps their results. Automatic deletion of the oldest samples
 exists only as an explicit setting.
 
@@ -979,9 +988,9 @@ Channels are examined in a fixed order: strongest first, but every fourth place 
 candidates already measured as interference go last. If the time limit is near, the rest are stored as "not examined"
 and the page shows the count. A repeat with a larger `analysis.time_factor` reaches them.
 
-**Re-analysis** has two forms. `reanalyse` does everything again from the samples, and makes the survey again only if
-the survey code's version has changed. `reanalyse --names` applies new naming rules or a new band plan to stored
-evidence and reads no samples. Both take a filter (frequency range, type, or date).
+**Re-analysis** has two forms. `reanalyse` queues selected finished or failed recordings for the analyser.
+It reuses an existing survey when the archive is indexed. `reanalyse --names` runs immediately across the
+whole catalogue, ignores filters and uses stored evidence without reading samples.
 
 ### Detectors
 
@@ -1027,8 +1036,8 @@ wide at 433 MHz, 1 MHz at 868 MHz, with automatic level), and turns output into 
 
 **Our own code comes first.** Sync words, cyclic-prefix lags, symbol rates and checksums are published for most digital
 types, and numpy and scipy are enough to test them. That keeps the core MIT, makes the result explainable, and works on
-amd64 and arm64. Each family has one main route. External programs run in the product only where they add types that we
-would not write: **rtl_433** (hundreds of sensors) and **multimon-ng** (FLEX and selective-calling variants). Others
+amd64 and arm64. The sweep calls **rtl_433** for sensors and checks FLEX and selective calling itself.
+Offline FLEX export uses **multimon-ng**. Other programs
 (dsdcc, readsb, direwolf) are used only in tests, to check our generators and detectors against code written by someone
 else.
 
@@ -1240,7 +1249,7 @@ from reaching the page through the user's browser. Raw samples hold whatever was
 connection from the same machine, unless `[web] share_samples = true`. The address of the connection decides, because
 anyone can write any `Host` header. In Docker that address can be the bridge for everybody, so there a cut always needs
 the setting. The documentation says not to open the port to a network that is not trusted. A cut is
-limited to 100 MB, one at a time. The page does not show the configured location.
+limited to an estimated 100 MB of samples, one at a time. The page does not show the configured location.
 
 ### Benchmark
 
@@ -1251,12 +1260,12 @@ bands (airband, business radio, 433 and 868 MHz). Each signal is made at several
 frequency error, timing, filtering and content. Scenes go through the whole analysis, not through single detectors.
 
 For each type and ratio the report gives: found at all, named correctly, level reached, wrong name, and how many times
-other things were given this name. "Named correctly" means the type itself or one of its children. It is written to
-`docs/benchmark.md`.
+other things were given this name. "Named correctly" means the type itself or one of its children. Use `--out FILE` to save the report.
 
 **The bar**, at 15 dB in the signal's own width: a detector that aims for `decoded` or `measured` is right in at least
 90% of trials, its type is given to other signals in at most 1% of trials, and it gives no `decoded` or `measured` name
-in a negative scene. A type that misses the bar is **experimental**. That status, the CI floor and the CI false-name
+in a negative scene. A false-name rate above 1% makes a type **experimental**. A success rate below 90%
+at 15 dB gives it a separate “misses some” mark. That status, the CI floor and the CI false-name
 limit for each type live in `data/quality/<family>.toml`, which ships with the program. The naming step reads it and
 caps evidence for an experimental type at `likely`. The page shows the cap on each affected visit. The signal summary
 explains the cap if it was applied to the name shown there.
@@ -1268,11 +1277,10 @@ explains the cap if it was applied to the name shown there.
     file, any negative scene yields a `decoded` or `measured` signal name, or `likely`
     signal names in negative scenes exceed 1 in 20 candidates. `bench --update-quality` writes both numbers for a new
     type from a measured run; the file is reviewed like code. A type without an entry fails.
-*   **Local profile**: `bench --background FOLDER` adds generated signals to the user's own recordings, so that real
+*   **Local profile**: `bench --profile local --background FOLDER` adds generated signals to the user's own recordings, so that real
     interference is part of the test. Only totals per type are printed. Its results are not published with small counts,
     because those could hint at what is on air locally.
-*   **Full profile**: 0 to 30 dB in 5 dB steps, 40 trials, and some scenes at 10 million samples a second. It runs
-    weekly and before a release, and writes the published table.
+*   The full profile tests 0, 5, 10, 15, 20 and 30 dB with 40 trials by default.
 
 A generator and a detector written by the same person can share a mistake. So where an independent decoder exists
 (multimon-ng, rtl_433, readsb, direwolf, dsdcc), a test feeds it our generated signal. The benchmark table says which
@@ -1347,7 +1355,7 @@ Dependencies that Debian does not package are left out of version 1.
     needed 16 bits. It takes 3.7 hours of listening, plus a few seconds a slice for tuning and gain tests. `plan` shows
     the range.
 *   **Failure**: power loss can lose the capture in progress and no finished recording. See "Order of writing".
-*   **Privacy**: no telemetry and no outbound network access, except the fetch command when the user runs it.
+*   By default the sweep stays local. Register downloads, configured telemetry, remote databases and explicit embedding requests can use the network.
 *   **Compatibility**: before 1.0 the catalogue may need a `reanalyse` after an upgrade. Recordings stay readable.
 
 ## Risks
@@ -1383,7 +1391,7 @@ wiki and Artemis have no open licence, so the page links to them and copies noth
 
 The work lands in phases. Each leaves `just check` green. From Phase 5 on the program runs end to end. All files are new
 except `README.md`, which is replaced. Python product modules are written relative to `src/airsweeper/`; every other
-path is relative to the repository root. Runtime dependencies are numpy, scipy, starlette and uvicorn. zstd comes from
+path is relative to the repository root. Runtime dependencies are NumPy, Pillow, SciPy, Starlette and Uvicorn. zstd comes from
 the standard library (`compression.zstd`, Python 3.14 and later; the project uses 3.15). Development dependencies are
 pytest, httpx, ruff and ty.
 
@@ -1394,7 +1402,7 @@ image` builds the image.
 `synth/<family>.py`, `data/types/<family>.toml`, `data/quality/<family>.toml` and `tests/detectors/test_<family>.py`. So
 a contributor adds up to five files and edits none.
 
-### Fixed interfaces
+### Proposed interfaces
 
 These names are frozen at the end of Phase 6, after five families have used them on synthetic and file sources. Until
 then a change is made in the same commit as every use. Candidate edges, centres, and a recording's centre and rate are
@@ -1402,7 +1410,7 @@ integers in Hz. Other frequencies and rates are floats in Hz. Times are seconds 
 are dB relative to full scale. A signal-to-noise ratio is signal power over noise power inside the candidate's own
 width.
 
-```python
+```text
 # model.py
 class Certainty(IntEnum): UNKNOWN = 0; LIKELY = 1; MEASURED = 2; DECODED = 3
 @dataclass(frozen=True)
@@ -1511,12 +1519,12 @@ local profile, and every change goes with a benchmark run.
 | Hopping | 5 or more channels with repeats at one interval (within 0.5%), or 12 or more bursts of about one length on 5 or more channels. For those bursts the cycle is the lag at which they return to their channel more often than if the channels were dealt out at random (Poisson). A channel must show in the even and in the odd cycles, and the channels must share slots. If there is no cycle, a shared clock is enough (Rayleigh test) |
 | Merge | centres within a quarter of the smaller width or 1.5 kHz, whichever is larger, and widths within a factor of two. Wide types join across slices when their edges meet within 200 kHz. Combs join when spacings agree within 0.5% |
 | Unknown groups | equal `levels` and `waveform`; width, burst length and deviation within a factor of 1.5; repeat within 1.2; envelope variation within 0.1; line within 1%. A value missing on both sides matches |
-| Gain | five settings spread over the radio's range, 0.4 seconds each; clipping under 1 in 10,000; the lowest within 1 dB of the best ratio on the 40 strongest bins; the middle setting if nothing is heard |
+| Gain | Try up to six settings across the radio's range for 0.4 seconds each. Stop at clipping above 1 in 10,000. Choose the lowest gain within 1 dB of the best ratio on the 40 strongest bins, or a middle setting for weak signals. |
 
 ### File formats
 
 ```toml
-# config.toml (every key, with its default)
+# config.toml (example with one radio and one pass)
 country = "generic"
 [storage]
 reserve_gb = 20          # free space always left
@@ -1563,7 +1571,9 @@ description = "Digital two-way radio with two time slots."
 widths_hz = [7000, 14000]    # smallest and largest
 waveform = ["constant_envelope"]
 wide = false
+```
 
+```toml
 # data/quality/fourfsk.toml (written by "bench --update-quality")
 [dmr]
 experimental = false
@@ -1571,7 +1581,9 @@ floor = 0.9                  # smallest share named correctly in the CI profile
 false_limit = 0.01
 tested = "synthetic"         # or "real" or "untested"
 crosscheck = "dsdcc"         # or ""
+```
 
+```toml
 # data/packs/uk/bandplan.toml
 [[band]]
 low_hz = 446000000
@@ -1587,10 +1599,14 @@ A recording is named `<UTC start as YYYYMMDDTHHMMSSmmmZ>_<centre in kHz>_<radio 
 SigMF fields plus `airsweeper:gain`, `airsweeper:scale` (stored = round(original × scale)), `airsweeper:scale_reason`,
 `airsweeper:dropped`, `airsweeper:gaps` (place in the file and samples missing there), `airsweeper:pass`, `airsweeper:file` (the sample file's name), `airsweeper:synthetic` and
 `airsweeper:removed`. The archive is a series of zstd frames of one second each; `airsweeper:frames` lists their byte
-offsets. `spectra/<name>.npz` holds `freqs`, `mean_db`, `floor_db`, `max_db` and `waterfall_db` as half-dB `uint8`, and
-the survey version.
+offsets. `spectra/<name>.npz` stores `version`, `numbers`, `mean_db`, `floor_db`, `max_db` and
+`waterfall`. The reader reconstructs frequencies and unpacks the waterfall at 1.5 steps per dB.
 
 ### Catalogue schema
+
+The original schema below predates the `analysis.errors` column and the index on `content.observation`.
+See the [current schema](https://github.com/rknightion/airsweeper/blob/main/src/airsweeper/schema.sql)
+and [version 4 migration](https://github.com/rknightion/airsweeper/blob/main/src/airsweeper/catalogue.py).
 
 ```sql
 PRAGMA user_version = 3;      -- raised by the numbered statements in CHANGES in catalogue.py
@@ -1632,7 +1648,7 @@ and 503 when its snapshot is unavailable.
 
 | Path | Parameters | Returns |
 | --- | --- | --- |
-| `/api/status` | | version, synthetic, parts (from `status`), recordings by state, disk used and free, current pass and slices done; `messages: true` when the Messages snapshot is configured |
+| `/api/status` | | version, synthetic, parts (from `status`), recordings by state, disk used and free, pass and recording counts; `messages: true` when the Messages snapshot is configured |
 | `/api/messages` | `type`, `from`, `to`, `low`, `high` | selected reports and picture references from the private [Messages snapshot](../web-page.md#messages) |
 | `/api/messages/pictures/{name}` | | the referenced satellite picture as PNG |
 | `/api/signals` | `low`, `high`, `type`, `certainty`, `kind`, `group`, `found`, `basis`, `sort`, `limit` (500, at most 5,000), `offset`, `prefix` | total and signal rows with label, family, kind, band and "also heard as"; with `prefix=1`, ordered-id checks for joining pages |
@@ -1645,8 +1661,8 @@ and 503 when its snapshot is unavailable.
 | `/api/quiet/{recording}` | | the slice of that recording: how many recordings were averaged, what was found, and the levels above which nothing else was |
 | `/api/spectrum` | `low`, `high`, `points` (2,000) | frequency, highest and mean level over the floor, by radio |
 | `/api/waterfall/{recording}` | `low`, `high`, `columns` (800) | rows of half-dB levels in base64, and the gaps in seconds |
-| `/api/detectors` | | per type: label, detector, available, experimental, tested, benchmark numbers |
-| `/api/cut` | `recording`, `low`, `high`, `start`, `seconds` | a tar with a SigMF pair, 100 MB at most |
+| `/api/detectors` | | per type: label, detectors, availability, recognition, reason, quality flags, test sources and number heard |
+| `/api/cut` | `recording`, `low`, `high`, `start`, `seconds` | a tar with a SigMF pair, up to 100 MB of estimated samples |
 
 The Spectrum list refreshes its whole prefix until it reaches the page limit. It then appends only when `prefix.before`
 for the new page matches `prefix.through` from the last page for the same filters and sort. The checks cover the order
@@ -1655,8 +1671,10 @@ is past the end, the list restarts at the first page. Each response uses one rea
 
 ### Commands
 
-Every command takes `--country PACK`, `--data FOLDER` (default `/data` in the image, else `./airsweeper-data`) and
-`--config FILE`. Exit code 0 is success, 1 a failure, 2 a usage or configuration error.
+The main commands share `--country PACK`, `--bandplan FILE`, `--data FOLDER` and `--config FILE`.
+The container uses `/data`. Elsewhere `--data` defaults to `AIRSWEEPER_DATA` or `./airsweeper-data`.
+Separate `listen` subcommands have their own parsers. Run `airsweeper --help` for the current list.
+Exit code 0 is success, 1 a failure, 2 a usage or configuration error.
 
 | Command | Options | Does |
 | --- | --- | --- |
@@ -1667,11 +1685,11 @@ Every command takes `--country PACK`, `--data FOLDER` (default `/data` in the im
 | `web` | | serves the page |
 | `demo` | `--seconds N` | makes or copies the synthetic recordings, analyses them, serves the page |
 | `import` | `PATH...`, `--move` | checks and copies SigMF recordings in |
-| `reanalyse` | `--names`, `--low`, `--high`, `--type`, `--since` | puts recordings back, or renames from stored evidence |
+| `reanalyse` | `--names`, `--low`, `--high`, `--type`, `--since` | queues recordings, or renames the whole catalogue from stored evidence |
 | `cut` | `--low`, `--high`, `--out`, `--start`, `--seconds` | writes that range from every recording that covers it |
 | `export` | `RECORDING`, `--out` | writes a standard, uncompressed SigMF pair |
 | `remove` | `--before DATE`, `--low`, `--high`, `--yes` | deletes samples and keeps results: metadata is marked removed first, then the row, then the file |
-| `detectors` | `--markdown` | lists types, detectors and status; writes `docs/detectors.md` |
+| `detectors` | `--markdown` | prints the type list or its Markdown reference to standard output |
 | `bench` | `--profile ci\|full\|local`, `--family`, `--background FOLDER`, `--update-quality`, `--out` | benchmark |
 | `fetch-register` | | downloads the current Ofcom file, applies the same filter as the bundled snapshot, and stores the result in `reference/`, where it replaces the snapshot |
 | `doctor` | | reports radios found, programs missing, disk speed and free space |
@@ -1739,14 +1757,14 @@ A type file is added with its detector, so the test that every type has a detect
 have `floor = -1`, which CI skips. After lanes merge, one run of `bench --update-quality` on the combined tree rewrites
 the quality files, because a new detector can change another type's false names.
 
-**Register lookup.** `reference.py build INPUT.csv OUTPUT` reads the columns frequency, station type, channel width, ERP
+**Register lookup.** The Python function `reference.build(source, target, dated)` reads the columns frequency, station type, channel width, ERP
 and its unit, antenna height, emission code, company, product description, latitude and longitude, and uses the surname
 and first-name columns only to drop rows. A company name is kept if one of its words, ignoring case and full stops, is:
 ltd, limited, plc, llp, cic, council, university, college, school, academy, nhs, trust, hospital, police, fire,
 ambulance, constabulary, authority, airport, port, harbour, railway, network, bbc, corporation, company, association,
 society, club, ministry, agency, department, government. `possible_users(centre_hz, type, location) -> list` returns at
-most 20 rows within 3 kHz (half a channel at 25 kHz spacing or more), nearest first when a location is set, then by
-emission that fits the type.
+most 20 rows within 3 kHz, or 12.5 kHz for widths of at least 25 kHz. Named entries come first, then matching
+emissions, then nearer sites when a location is set.
 
 ### Verification Plan
 

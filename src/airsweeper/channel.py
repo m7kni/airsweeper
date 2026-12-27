@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, lru_cache
 from typing import Literal
 
 import numpy as np
@@ -24,6 +24,19 @@ KEEP_S = 20.0  # at rates up to 50 kHz
 KEEP_SAMPLES = 4_000_000  # above that
 MEMORY = 512_000_000
 PAD_S = 0.02
+
+
+def percentile(values: NDArray, level: int) -> np.floating:
+    """Linear percentile of a sample vector without changing the order of the samples."""
+    if values.size < 2 or not 0 < level < 100:
+        return np.percentile(values, level)
+    rank = (values.size - 1) * (level / 100)
+    lower = int(rank)
+    # One partition puts the lower neighbour in place. The smallest
+    # remaining value is the upper neighbour, even when there are ties.
+    tail = np.partition(values, lower, axis=None)[lower:]
+    pair = np.array([tail[0], tail[1:].min()])
+    return np.quantile(pair, rank - lower)
 
 
 def channel_rate(width_hz: float, recording_rate: int) -> int:
@@ -58,7 +71,7 @@ class Channel:
         # Without a passband density, keep the old full-rate approximation.
         self.noise_density = noise_power / rate_hz if noise_density is None else noise_density
         self.centre_hz = candidate.centre_hz if centre_hz is None else centre_hz
-        self._lines: dict[str, tuple[NDArray[np.float64], float]] = {}
+        self._lines: dict[str, tuple[NDArray[np.float32], float]] = {}
         self._audio_cache: dict[str, tuple[float, NDArray[np.float32]]] = {}
 
     @property
@@ -88,7 +101,7 @@ class Channel:
         kernel = np.full(size, 1.0 / size, np.float32)
         power = signal.oaconvolve(self.envelope**2, kernel, mode="same")
         noise = max(self.noise_power, 1e-15)
-        top = float(np.percentile(power, 98))
+        top = float(percentile(power, 98))
         if top < 2.5 * noise:  # perhaps on air for less than 2% of the time
             count = min(power.size, max(1, round(self.rate_hz * 0.004)))
             top = float(np.partition(power, -count)[-count:].mean())
@@ -135,7 +148,7 @@ class Channel:
     def resampled(self, rate_hz: float) -> NDArray[np.complex64]:
         return _to_rate(self.iq, self.rate_hz, rate_hz)
 
-    def _spectrum(self, kind: str) -> tuple[NDArray[np.float64], float]:
+    def _spectrum(self, kind: str) -> tuple[NDArray[np.float32], float]:
         if kind not in self._lines:
             if kind == "envelope":
                 values = self.envelope**2
@@ -146,10 +159,8 @@ class Channel:
                 values = np.where(on, np.minimum(values, 4 * np.median(values)), 0)
             size = 2 ** max(8, min(16, int(np.log2(max(256, values.size // 4)))))
             size = min(size, values.size)
-            freqs, power = signal.welch(
-                values.astype(np.float32), self.rate_hz, nperseg=size, detrend="constant"
-            )
-            self._lines[kind] = (power + 1e-30, float(freqs[1]))
+            power, step = _line_power(values.astype(np.float32, copy=False), self.rate_hz, size)
+            self._lines[kind] = (power + 1e-30, step)
         return self._lines[kind]
 
     def line(self, kind: Literal["envelope", "transition"], hz: float, tol_hz: float) -> float:
@@ -170,6 +181,31 @@ class Channel:
     @cached_property
     def measurements(self) -> Measurements:
         return measure(self)
+
+
+@lru_cache(maxsize=16)
+def _line_window(rate: int, size: int):
+    """Welch's periodic Hann window, with the same power density scaling."""
+    plan = signal.ShortTimeFFT.from_window(
+        "hann", rate, size, size // 2, scale_to="psd", phase_shift=None
+    )
+    return plan.win, float(plan.f[1])
+
+
+def _line_power(values: NDArray[np.float32], rate: int, size: int):
+    """Batch complete, half-overlapping Welch frames without changing the mean's order."""
+    window, step = _line_window(rate, size)
+    frames = np.lib.stride_tricks.sliding_window_view(values, size)[:: size - size // 2]
+    power = np.empty((size // 2 + 1, len(frames)))
+    # Bound the temporary windowed samples and transforms even on a long recording.
+    block = max(1, 262_144 // size)
+    for first in range(0, len(frames), block):
+        batch = frames[first : first + block]
+        spectrum = fft.rfft((batch - batch.mean(axis=1, keepdims=True)) * window)
+        power[:, first : first + block] = (spectrum.real**2 + spectrum.imag**2).T
+    # Only DC and the Nyquist bin of an even transform have no negative partner.
+    power[1 : -1 if size % 2 == 0 else None] *= 2
+    return power.mean(axis=1).astype(np.float32), step
 
 
 def _to_rate(values: NDArray, from_hz: float, to_hz: float) -> NDArray:
@@ -240,7 +276,7 @@ def measure(channel: Channel) -> Measurements:
     weight = envelope[smooth:] > 0.5 * mean
     step = step[weight] if weight.any() else step
     middle = float(np.median(step))
-    deviation = float(np.percentile(np.abs(step - middle), 90))
+    deviation = float(percentile(np.abs(step - middle), 90))
     cv = float(np.sqrt(wobble))
     constant = cv < 0.25 and carrier < 0.9
     spans = channel.candidate.spans

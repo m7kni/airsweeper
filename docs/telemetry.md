@@ -68,13 +68,15 @@ Keep the collector private. Recording file names can contain a frequency, a time
 
 Metric names below are OpenTelemetry names. A Prometheus receiver can add unit and counter suffixes. Metrics have `radio.program` and `radio.role` attributes. Depending on the measurement they also have `radio.phase`, `radio.decoder`, `radio.outcome`, `radio.command` or `radio.slot`. The resource has `service.name`, `service.namespace`, `service.version` and `service.instance.id`. The instance is generated per process unless a valid `service.instance.id` is supplied in `OTEL_RESOURCE_ATTRIBUTES`, in which case the role is appended.
 
+Shared harvest can add `radio.node` to the resource and metrics. The wrapper makes one exception to withholding child output. A diagnostic matching one of five approved lines can appear verbatim in `radio.stderr`.
+
 | Metric | Meaning |
 | --- | --- |
 | `radio.job.paused` | Whether the job is paused. |
 | `radio.job.queue.oldest` | Age in seconds of the oldest waiting work. |
 | `radio.job.files.done`, `radio.job.files.open`, `radio.job.files.waiting` | File counts for completed, open and waiting work. Harvest includes open files in its waiting count. |
-| `radio.job.seconds.done`, `radio.job.seconds.waiting` | Input seconds processed and waiting. |
-| `radio.job.speed` | Input seconds processed per elapsed second. |
+| `radio.job.seconds.done`, `radio.job.seconds.waiting` | Normally input seconds. Shared harvest reports waiting plan cost. Search sync reports time since the SQLite database or its write-ahead log changed. |
+| `radio.job.speed` | Input seconds per elapsed second, or plan cost completed per second for shared harvest. |
 | `radio.job.input.wait` | Time waiting for input in seconds. |
 | `radio.job.finish.time` | Estimated finish time as a Unix timestamp in seconds. |
 | `radio.job.elapsed` | Elapsed seconds of the longest active job. |

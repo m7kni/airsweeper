@@ -3,6 +3,8 @@
 import numpy as np
 from scipy import signal
 
+from airsweeper.channel import percentile
+
 NAME = "listen_enocean"
 VERSION = 1
 MODES = ("enocean",)
@@ -60,7 +62,7 @@ def read(iq, rate, mode):
     # Suppress adjacent channels before thresholding the inverted OOK envelope.
     x = signal.oaconvolve(iq, signal.firwin(65, 105000, fs=RATE), "same")
     power = abs(x)
-    floor = float(np.percentile(power, 10))
+    floor = float(percentile(power, 10))
     peak = float(power.max())
     if peak < 2 * floor or not peak:
         return
