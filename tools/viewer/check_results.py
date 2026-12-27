@@ -97,13 +97,18 @@ def selection_targets(page: Page) -> None:
         assert min(size) >= 24, f"Undersized result checkbox: {size}"
 
     # The first exposed row must accept hits on both the input and its surrounding label.
-    assert boxes.evaluate_all("""boxes => {
+    miss = boxes.evaluate_all("""boxes => {
         const edge = document.querySelector('.rbar').getBoundingClientRect().bottom;
         const box = boxes.find(b => b.labels[0].getBoundingClientRect().top >= edge);
-        const label = box.labels[0];
-        return [box, label].every(target => {
+        for (const target of [box, box.labels[0]]) {
             const {left, right, top, bottom} = target.getBoundingClientRect();
-            return [left + 1, right - 1].every(x => [top + 1, bottom - 1].every(y =>
-                document.elementFromPoint(x, y) === target));
-        });
-    }"""), "Toolbar or adjacent control covers a result selection target"
+            for (const x of [left + 1, right - 1]) for (const y of [top + 1, bottom - 1]) {
+                const hit = document.elementFromPoint(x, y);
+                if (hit === target) continue;
+                const actual = hit ? hit.tagName + ' ' + (hit.dataset.name || hit.id || hit.className) : 'nothing';
+                return `Expected ${target.tagName} at (${x}, ${y}), hit ${actual}`;
+            }
+        }
+        return null;
+    }""")
+    assert miss is None, miss
