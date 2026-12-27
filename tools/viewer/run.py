@@ -43,6 +43,7 @@ from playwright.sync_api import (
 
 from tests.viewer import data
 from tests.viewer.data import servers
+from tools.viewer.audit import axe_source
 
 WIDTH, HEIGHT = 1440, 900
 THEMES: tuple[Literal["light", "dark"], ...] = ("light", "dark")
@@ -195,9 +196,12 @@ def _run(
         faults = _watch(context, viewer.url, viewer.expected)
         page = context.new_page()
         try:
-            work(page, viewer)
-            if axe:
-                _audit(page, axe)
+            # A check may run another browser profile against a differently configured viewer.
+            source = axe if axe is not None else axe_source.get()
+            with axe_source.set(source):
+                work(page, viewer)
+            if source:
+                _audit(page, source)
         except Exception as error:
             for fault in faults:  # often the reason
                 error.add_note(f"also: {fault}")
