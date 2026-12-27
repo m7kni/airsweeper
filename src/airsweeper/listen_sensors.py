@@ -15,7 +15,7 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.listen_srd import frames
 
 NAME = "listen_sensors"
-VERSION = 6
+VERSION = 7
 MODES = ("toyota-tpms", "sensor-rtl433", "tyre-rtl433", "telemetry-crc8", "eurochron")
 UNITS = {
     "C": "°C",
@@ -107,8 +107,21 @@ _NEED_BURSTS = {
 }
 
 
-def _corroborated(events, iq, rate, pad):
-    candidates = [(n, e) for n, e in enumerate(events) if e["model"] in _NEED_BURSTS]
+def _disputed_tyres(events):
+    # A single train can fit several tyre layouts, even with unequal
+    # checksum lengths. A repeat of that train cannot resolve the model.
+    readings = {}
+    for n, event in enumerate(events):
+        model = event["model"]
+        if "time" in event and sensors.table().get(model, ("", 0))[0] == "tyre":
+            readings.setdefault(sensors._start(event), {})[n] = model
+    return {n for group in readings.values() if len(set(group.values())) > 1 for n in group}
+
+
+def _corroborated(events, iq, rate, pad, disputed):
+    candidates = [
+        (n, e) for n, e in enumerate(events) if n not in disputed and e["model"] in _NEED_BURSTS
+    ]
     if not candidates:
         return set()
     cuts = list(spans(iq, rate))
@@ -215,14 +228,17 @@ def _external(iq, rate, model, *, native=False):
             continue
         accepted.append(event)
     confirmed = sensors.confirmed(accepted)
-    supported = _corroborated(confirmed, iq, rate, pad)
+    disputed = _disputed_tyres(confirmed)
+    supported = _corroborated(confirmed, iq, rate, pad, disputed)
     for n, event in enumerate(confirmed):
         bits = sensors.table().get(event["model"], ("", 0))[1]
         mic = event.get("mic")
         delay = max(0.0, sensors._start(event) - pad / rate)
         # Receiver frequency is a synthetic reference, never a device field.
         fields = {k: v for k, v in event.items() if k not in sensors.RECEPTION}
-        if event["model"] in _NEED_BURSTS and n not in supported:
+        if n in disputed:
+            fields["certainty"] = "disputed"
+        elif event["model"] in _NEED_BURSTS and n not in supported:
             fields["certainty"] = "unconfirmed"
         else:
             fields = typed(fields)

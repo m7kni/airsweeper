@@ -263,3 +263,29 @@ def test_tyre_with_strong_neighbour(direction):
     noise[rate // 10 : rate // 10 + len(target)] += target
     seen = read(noise)
     assert seen and all(data["model"] == "Renault" for data in seen)
+
+
+def test_conflicting_tyre_models_do_not_confirm_each_other(monkeypatch):
+    """The same pulse train can satisfy even the longer of two different checks."""
+    import json
+    from types import SimpleNamespace
+
+    rng = np.random.default_rng(3)
+    iq = np.zeros(sensors.RATE, np.complex64)
+    wave = sensors.tyre(rng)
+    start = sensors.RATE // 10
+    iq[start : start + len(wave)] = wave
+    rows = [
+        {"model": model, "mic": "CRC", "id": 8, "temperature_C": value, "time": t}
+        for t in (0.700, 0.75936, 0.81872)
+        for model, value in (("Renault", 24), ("Abarth-124Spider", 125))
+    ]
+    output = b"\n".join(json.dumps(r).encode() for r in rows)
+    monkeypatch.setattr(
+        listen_sensors, "run_program", lambda *a, **kw: SimpleNamespace(stdout=output)
+    )
+    seen = list(listen_sensors.read(iq, sensors.RATE, "sensor-rtl433"))
+    assert len(seen) == 6
+    for _, check, fields in seen:
+        assert check and fields["certainty"] == "disputed"
+        assert not fields.get("parties") and not fields.get("measurements")
