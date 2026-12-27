@@ -42,6 +42,8 @@ A bare field name works if no filter has that name. `field.` in front always mea
 - A strength below 30 dB needs a start time, because nearly every item is that weak. The error `need_time` suggests a range.
 - A transcript counts as what was said. The names of the speech models do not.
 - A correction by the owner is found by its value, both as a word and as the field that it corrects.
+- Names, tags, notes and corrections are always read from the owner's edits, in both modes. A new or changed one is found at once, and an old one is not. The search rows hold copies of some of them, but a search never uses those.
+- A routine frame gets its search row at the worker's next look after its first edit. Until then a search finds the frame by its identities and by the edit, but not by the words of its type.
 
 ## Addresses
 
@@ -83,9 +85,11 @@ A count has one of four states:
 
 `query/match.py` turns a filter into one SQL condition. That condition decides what fits, for pages, counts and frozen lists alike. `query/walk.py` only chooses where to look first:
 
-- Edits, for tags and the like.
+- Edits, for tags and the like, and for words that the owner wrote.
 - The loader's index by identity, when routine frames count too.
-- The search rows, for words and for identities without routine frames.
+- The search rows, for words in the item itself and for identities without routine frames.
 - The items themselves, one stretch of time after another. Each step grows or shrinks with the time that the last one took.
+
+An item can come from two of these, and the list then has it once.
 
 To add a filter, add it to `Filter` in `query/filter.py`, its condition in `query/match.py`, its name for the box in `query/parse.py`, and a case in `tests/viewer/test_search.py`. That test then checks it alone and together with every other filter.

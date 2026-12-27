@@ -6,6 +6,9 @@ the way, whichever table was read.
 
 A routine frame is a control frame. It is left out unless the filter asks for it. A frame with an
 edit of the owner is shown whenever the filter has words, an identity or an edit.
+
+What the owner wrote (names, tags, notes and corrections) is always read from the edits themselves.
+The search rows hold copies of it, which can be older than the last edit, so nothing here uses them.
 """
 
 from __future__ import annotations
@@ -13,8 +16,10 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
+from functools import cache
 from typing import Any
 
 from psycopg import AsyncConnection
@@ -22,21 +27,11 @@ from psycopg import AsyncConnection
 from airsweeper.viewer import ids
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
-from airsweeper.viewer.query.filter import Exactly, Field, Filter, Range, Who, Word
+from airsweeper.viewer.query.filter import PLACES, Exactly, Field, Filter, Range, Who, Word
 
 STRONG_DB = 30  # the loader keeps an index of items from this strength on
-# The columns of a search row, by the public name of the place.
-COLUMNS = {
-    "text": "text",
-    "said": "transcript",
-    "note": "note",
-    "name": "names",
-    "tag": "tags",
-    "type": "title",
-    "place": "place",
-    "correction": "corrected",
-}
-_ARRAYS = ("names", "tags", "corrected")
+# The columns of a search row that come from the item itself, by the public name of the place.
+COLUMNS = {"text": "text", "said": "transcript", "type": "title", "place": "place"}
 _EDITED = "EXISTS(SELECT FROM viewer.edit d WHERE d.item=v.id{})"
 _ITEM = "EXISTS(SELECT FROM viewer.item v WHERE v.recording=r.uid AND v.key=e.event_key AND {})"
 # As a value and not as EXISTS: with OR around it, the search extension cannot plan the latter.
@@ -67,16 +62,23 @@ class Person:
 
 @dataclass(slots=True)
 class Term:
-    """A word or an identity. An item fits if a column has the word or if it names a person."""
+    """A word or an identity. An item fits if its text or an edit has the word, or by a person."""
 
     asked: Word | Who
     people: list[Person]
     called: set[str] = field(default_factory=set)  # identities whose name from the owner has it
     columns: dict[str, str] = field(default_factory=dict)  # SQL over s, by place
+    edits: dict[str, str] = field(default_factory=dict)  # SQL over v (viewer.item), by place
 
     @property
     def words(self) -> str:
         return f"({' OR '.join(self.columns.values())})" if self.columns else ""
+
+    @property
+    def marks(self) -> dict[str, str]:
+        """SQL over e, r and s that says whether the word is in a place."""
+        found = self.columns | {place: _ITEM.format(sql) for place, sql in self.edits.items()}
+        return {place: found[place] for place in PLACES if place in found}
 
 
 @dataclass(slots=True)
@@ -91,6 +93,7 @@ class Match:
     hints: list[str] = field(default_factory=list)  # over s; can only leave out what cannot match
     edits: list[str] = field(default_factory=list)  # over v (viewer.item)
     corrected: list[str] = field(default_factory=list)  # over v, one for each decoder field
+    touched: list[str] = field(default_factory=list)  # over v; edits that can make an item fit
     kinds: tuple[str, ...] | None = None  # of the items to look at; None for every kind
     nothing: bool = False  # some part of the filter fits no item at all
     notes: list[str] = field(default_factory=list)
@@ -189,32 +192,102 @@ def _whole(text: str) -> str:
     return rf"(^|[^[:alnum:]]){r'\s+'.join(map(re.escape, text.split()))}($|[^[:alnum:]])"
 
 
+def _mistakes(word: Word, mode: str) -> int:
+    """How many wrong letters are allowed.
+
+    A number or a call sign is never fuzzy: one digit more is another radio.
+    """
+    if mode != "fuzzy" or not word.text.isalpha() or len(word.text) < 4:
+        return 0
+    return 2 if len(word.text) >= 8 else 1
+
+
+def _near(one: str, two: str, most: int) -> bool:
+    """Whether so few letters differ. Two that changed places count as one, as in the index."""
+    if abs(len(one) - len(two)) > most:
+        return False
+    before: list[int] = []
+    last = list(range(len(two) + 1))
+    for i, a in enumerate(one, 1):
+        row = [i]
+        for j, b in enumerate(two, 1):
+            best = min(last[j] + 1, row[j - 1] + 1, last[j - 1] + (a != b))
+            if i > 1 and j > 1 and a == two[j - 2] and b == one[i - 2]:
+                best = min(best, before[j - 2] + 1)
+            row.append(best)
+        before, last = last, row
+    return last[-1] <= most
+
+
+def _finder(word: Word, mode: str) -> Callable[[str], bool]:
+    """Whether a text of the owner has this word, by the same rules as the word index."""
+    if most := _mistakes(word, mode):
+        wanted = word.text.lower()
+        near = cache(lambda one: _near(one, wanted, most))  # the same words come again and again
+        return lambda text: any(map(near, re.findall(r"[^\W_]+", text.lower())))
+    # Between plain words any point or dash may stand. One that was typed must be there.
+    between = r"[\W_]+" if word.text.replace(" ", "").isalnum() else r"\s+"
+    whole = between.join(map(re.escape, word.text.split()))
+    exact = re.compile(rf"(?<![^\W_]){whole}(?![^\W_])", re.IGNORECASE)
+    return lambda text: bool(exact.search(text))
+
+
 def _columns(match: Match, word: Word, mode: str) -> dict[str, str]:
     """How each place of a search row is asked for this word."""
-    places = [word.place] if word.place else list(COLUMNS)
-    letters = word.text.isalpha()
-    fuzzy = mode == "fuzzy" and letters and len(word.text) >= 4
-    if not fuzzy:
-        # A name is looked up in the edits, which are never behind.
-        places = [place for place in places if place != "name"]
+    places = [place for place in COLUMNS if word.place in ("", place)]
+    if not places:
+        return {}
     text = match.value(word.text)
-    if fuzzy:
-        # A number or a call sign is never fuzzy: one digit more is another radio.
-        distance = 2 if len(word.text) >= 8 else 1
-        # Two letters that changed places count as one mistake.
-        near = f"{text}::pdb.fuzzy({distance},f,t)"
+    if most := _mistakes(word, mode):
+        near = f"{text}::pdb.fuzzy({most},f,t)"
         return {place: f"s.{COLUMNS[place]} &&& {near}" for place in places}
     found = {place: f"s.{COLUMNS[place]} ### {text}" for place in places}
     if word.text.replace(" ", "").isalnum():
         return found
     # The index drops points, slashes and dashes, so EX-10 would also find EX/10.
     exact = match.value(_whole(word.text))
-    for place, sql in found.items():
-        column = f"s.{COLUMNS[place]}"
-        if COLUMNS[place] in _ARRAYS:
-            column = f"array_to_string({column},chr(10))"
-        found[place] = f"({sql} AND {column} ~* {exact})"
-    return found
+    return {place: f"({sql} AND s.{COLUMNS[place]} ~* {exact})" for place, sql in found.items()}
+
+
+def _leaves(value: Any) -> list[str]:
+    """Every value inside a correction, as text."""
+    if isinstance(value, dict | list):
+        inner = value.values() if isinstance(value, dict) else value
+        return [text for one in inner for text in _leaves(one)]
+    if value is None:
+        return []
+    return [str(value).lower() if isinstance(value, bool) else str(value)]
+
+
+async def _written(conn: AsyncConnection, match: Match) -> None:
+    """Find the tags, notes and corrections that have each word, as they are now."""
+    wanted = [
+        (term, term.asked, _finder(term.asked, match.filter.mode))
+        for term in match.terms
+        if isinstance(term.asked, Word) and term.asked.place in ("", "tag", "note", "correction")
+    ]
+    if not wanted:
+        return
+    rows = await conn.execute(
+        """SELECT 'tag',id::text,name FROM viewer.tag
+        UNION ALL SELECT DISTINCT kind,value::text,NULL FROM viewer.edit
+            WHERE kind IN ('note','correction')"""
+    )
+    texts: list[tuple[str, str, list[str]]] = []
+    async for kind, stored, name in rows:
+        # Numbers stay as they were written: 1.50 is not 1.5 to a reader.
+        value = name if kind == "tag" else json.loads(stored, parse_float=str, parse_int=str)
+        texts.append((kind, stored, _leaves(value)))
+    for term, word, has in wanted:
+        found: dict[str, list[str]] = {}
+        for kind, stored, leaves in texts:
+            if word.place in ("", kind) and any(map(has, leaves)):
+                found.setdefault(kind, []).append(stored)
+        for kind, values in found.items():
+            column = "d.subject=ANY({}::text[])" if kind == "tag" else "d.value=ANY({}::jsonb[])"
+            term.edits[kind] = _EDITED.format(
+                f" AND d.kind='{kind}' AND {column.format(match.value(values))}"
+            )
 
 
 async def names(conn: AsyncConnection) -> dict[str, str]:
@@ -231,7 +304,7 @@ async def names(conn: AsyncConnection) -> dict[str, str]:
     return found
 
 
-async def _people(conn: AsyncConnection, terms: list[Term]) -> None:
+async def _people(conn: AsyncConnection, terms: list[Term], mode: str) -> None:
     """Find every identity that a term means. Equal numbers on two systems are two identities."""
     values: set[str] = set()
     named = await names(conn)
@@ -239,13 +312,10 @@ async def _people(conn: AsyncConnection, terms: list[Term]) -> None:
         match term.asked:
             case Who(id=full, value=value):
                 values.add((ids.Identity.parse(full).value if full else value).lower())
-            case Word(text=text, place=place):
+            case Word(text=text, place=place) as word:
                 if place in ("", "name"):
-                    exact = re.compile(
-                        rf"(?<![^\W_]){r'\s+'.join(map(re.escape, text.split()))}(?![^\W_])",
-                        re.IGNORECASE,
-                    )
-                    term.called = {who for who, name in named.items() if exact.search(name)}
+                    has = _finder(word, mode)
+                    term.called = {who for who, name in named.items() if has(name)}
                 if not place:
                     values.add(text.lower())
     called = [ids.Identity.parse(who) for term in terms for who in term.called]
@@ -408,12 +478,16 @@ async def _edits(conn: AsyncConnection, match: Match) -> None:
 async def _terms(conn: AsyncConnection, match: Match) -> None:
     given = match.filter
     match.terms = [Term(one, []) for one in (*given.identities, *given.words)]
-    await _people(conn, match.terms)
+    await _people(conn, match.terms, given.mode)
+    await _written(conn, match)
     role = f" AND x.role=ANY({match.value(list(given.roles))})" if given.roles else ""
     for term in match.terms:
         named = _numbers([one.party for one in term.people])
-        numbers = _numbers([one.number for one in term.people if one.number is not None])
-        in_row = f"s.who @@@ pdb.term_set(ARRAY[{numbers}]::bigint[])"
+        numbers = [one.number for one in term.people if one.number is not None]
+        # The word index refuses an empty set, and an identity gets its number from the worker.
+        in_row = (
+            f"s.who @@@ pdb.term_set(ARRAY[{_numbers(numbers)}]::bigint[])" if numbers else "FALSE"
+        )
         if isinstance(term.asked, Who):
             if not term.people:
                 match.nothing = True
@@ -423,16 +497,18 @@ async def _terms(conn: AsyncConnection, match: Match) -> None:
             match.hints.append(in_row)
             continue
         term.columns = _columns(match, term.asked, given.mode)
-        if not term.columns:
-            match.nothing |= not term.people
-            match.add(_PARTY.format(named, ""))
-            match.hints.append(in_row)
-        elif term.people:
-            match.add(f"({_PARTY.format(named, '')} OR {_ROW.format(term.words)})")
-            match.hints.append(f"({term.words} OR {in_row})")
-        else:
-            match.add(_ROW.format(term.words), proven=True)
-            match.hints.append(term.words)
+        ways = [_PARTY.format(named, "")] if term.people else []
+        ways += [_ROW.format(term.words)] if term.columns else []
+        ways += [_ITEM.format(sql) for sql in term.edits.values()]
+        match.nothing |= not ways
+        match.touched += term.edits.values()
+        # What a search row finds by its own text needs no second look.
+        match.add(
+            f"({' OR '.join(ways) or 'FALSE'})", proven=bool(term.columns and not term.people)
+        )
+        hints = [term.words] if term.columns else []
+        hints += [in_row] if term.people else []
+        match.hints.append(f"({' OR '.join(hints) or 'FALSE'})")
 
 
 def _kinds(match: Match, *, hidden: bool) -> None:
@@ -453,3 +529,10 @@ def _kinds(match: Match, *, hidden: bool) -> None:
     elif not given.routine:
         match.kinds = ("call", "message", "signal")
         match.add(f"(e.kind<>'frame' OR {edited})" if special else "e.kind<>'frame'")
+        if match.terms and all(term.people for term in match.terms):
+            # Its identities are enough, and the worker may not have made its search row yet.
+            match.touched.append(
+                f"""(v.kind='frame' AND {_EDITED.format("")} AND (SELECT s.event
+                    FROM viewer_derived.search_item s WHERE s.recording=v.recording
+                    AND s.uid=left(v.key,32)::uuid) IS DISTINCT FROM v.event)"""
+            )

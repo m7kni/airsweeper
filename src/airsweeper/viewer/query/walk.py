@@ -206,16 +206,29 @@ class Rows(_Smaller):
         )
 
 
+_OWNED = """viewer.item v JOIN recording r ON r.uid=v.recording
+    JOIN event e ON e.recording_id=r.id AND e.uid=left(v.key,32)::uuid AND e.event_key=v.key"""
+
+
 @dataclass(slots=True)
 class Edits(_Smaller):
     chosen: str = "TRUE"
 
     def propose(self, place: Place) -> tuple[str, dict[str, Any], str]:
-        uid = "left(v.key,32)::uuid"
-        before, values = _before(place, "v", uid, "v.recording")
+        before, values = _before(place, "w", "w.uid", "w.recording")
+        # The time that is kept with an edit is old if the recording was loaded again with another
+        # start. All its items then have new numbers, so its lowest one tells, and one look will do.
         return (
-            f"""SELECT v.t,{uid} AS uid,v.recording FROM viewer.item v WHERE {self.chosen} AND {before}
-            ORDER BY v.t DESC,2 DESC,v.recording DESC""",
+            f"""WITH v AS MATERIALIZED (SELECT v.t,v.key,v.recording,v.event
+                    FROM viewer.item v WHERE {self.chosen}),
+                same AS MATERIALIZED (SELECT recording FROM (SELECT recording,min(event) AS lowest
+                    FROM v GROUP BY 1) m WHERE (SELECT true FROM event o WHERE o.id=m.lowest)),
+                w AS (SELECT left(v.key,32)::uuid AS uid,v.recording,CASE WHEN same.recording IS NOT NULL
+                    THEN v.t ELSE (SELECT e.t FROM recording r JOIN event e ON e.recording_id=r.id
+                        AND e.uid=left(v.key,32)::uuid AND e.event_key=v.key WHERE r.uid=v.recording) END AS t
+                    FROM v LEFT JOIN same USING(recording))
+            SELECT w.t,w.uid,w.recording FROM w WHERE {before}
+            ORDER BY w.t DESC,w.uid DESC,w.recording DESC""",
             values,
             self.match.where,
         )
@@ -271,17 +284,34 @@ async def tables(
         return [Edits(match, chosen=" AND ".join(match.edits))]
     if match.terms:
         found: list[Table] = []
-        with_frames = match.kinds is None or "frame" in match.kinds
-        if any(term.columns for term in match.terms) or not with_frames:
+        by_row, parties = await _ways(conn, match)
+        if by_row:
             found.append(Rows(match))
-        if with_frames and all(term.people for term in match.terms):
-            groups = [[one.party for one in term.people] for term in match.terms]
-            found.append(Links(match, await _quietest(conn, groups)))
+        if parties:
+            found.append(Links(match, parties))
+        if match.touched:
+            found.append(Edits(match, chosen=f"({' OR '.join(match.touched)})"))
         return found
     found = [Items(match, floor, stretch)]
     if match.corrected:
         found.append(Edits(match, chosen=f"({' OR '.join(match.corrected)})"))
     return found
+
+
+async def _ways(conn: AsyncConnection, match: Match) -> tuple[bool, list[int]]:
+    """Whether to read the search rows, and the identities whose links to read."""
+    if not all(term.columns or term.people for term in match.terms):
+        return False, []  # only an edit can have one of the words
+    # The search rows do not have an identity that the worker has not numbered yet. It is new, so
+    # it has few items, and the loader's own index has them all.
+    new = any(one.number is None for term in match.terms for one in term.people)
+    with_frames = new or match.kinds is None or "frame" in match.kinds
+    by_row = any(term.columns for term in match.terms) or not with_frames
+    if not with_frames or not all(term.people for term in match.terms):
+        return by_row, []
+    return by_row, await _quietest(
+        conn, [[one.party for one in term.people] for term in match.terms]
+    )
 
 
 async def _quietest(conn: AsyncConnection, groups: list[list[int]]) -> list[int]:
@@ -305,11 +335,7 @@ async def bounds(conn: AsyncConnection, match: Match) -> tuple[Place, datetime] 
         return None
     given = match.filter
     last = row[1] + timedelta(microseconds=1)
-    # An edit can be a little older or newer than its item, so its own time is not cut off here.
-    top = last + timedelta(days=1) if match.edits else last
-    return Place(min(given.end or top, top) if not match.edits else top), max(
-        given.start or row[0], row[0]
-    )
+    return Place(min(given.end or last, last)), max(given.start or row[0], row[0])
 
 
 async def walk(
@@ -366,13 +392,16 @@ async def candidates(conn: AsyncConnection, match: Match) -> str:
         return by_edit.format(" AND ".join(match.edits))
     if match.terms:
         parts = []
-        with_frames = match.kinds is None or "frame" in match.kinds
-        if any(term.columns for term in match.terms) or not with_frames:
+        by_row, parties = await _ways(conn, match)
+        if by_row:
             parts.append(row.format(" AND ".join(match.hints)))
-        if with_frames and all(term.people for term in match.terms):
-            groups = [[one.party for one in term.people] for term in match.terms]
-            parties = ",".join(str(one) for one in await _quietest(conn, groups))
-            parts.append(f"SELECT event_id FROM event_party WHERE party_id IN ({parties})")
+        if parties:
+            numbers = ",".join(map(str, parties))
+            parts.append(f"SELECT event_id FROM event_party WHERE party_id IN ({numbers})")
+        if match.touched:
+            parts.append(f"SELECT e.id FROM {_OWNED} WHERE {' OR '.join(match.touched)}")
+        if not parts:
+            return "FALSE"
         return by_number.format(" UNION ".join(parts))
     if match.corrected:
         chosen = f"({' OR '.join(match.corrected)})"
