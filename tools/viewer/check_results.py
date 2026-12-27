@@ -65,7 +65,13 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     page.keyboard.press("j")
     page.keyboard.press("j")
     page.keyboard.press("Shift+Tab")
+    choice = page.locator(".pick input").nth(52)
+    expect(choice).to_be_focused()
+    expect(choice).to_have_accessible_name(
+        f"Select: {rows(page).nth(52).locator('.row-title').inner_text()}"
+    )
     page.keyboard.press("Space")
+    expect(choice).to_be_checked()
     page.keyboard.press("Tab")
     page.keyboard.press("Enter")
     expect(page.locator("#panel")).to_be_visible()
@@ -75,3 +81,29 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     expect(page.locator(".rows .open input")).to_be_checked()
     page.keyboard.press("Escape")
     expect(rows(page).nth(52)).to_be_focused()
+    expect(choice).to_be_checked()
+    expect(page.locator(".rbar .ck")).to_have_text("1 selected")
+    expect(page.get_by_role("button", name="Export 1 item", exact=True)).to_be_visible()
+    selection_targets(page)
+
+
+def selection_targets(page: Page) -> None:
+    # Check even the rows scrolled behind the toolbar, without moving focus or the viewport.
+    boxes = page.locator(".pick input")
+    sizes = boxes.evaluate_all(
+        "boxes => boxes.map(b => {const r = b.getBoundingClientRect(); return [r.width, r.height];})"
+    )
+    for size in sizes:
+        assert min(size) >= 24, f"Undersized result checkbox: {size}"
+
+    # The first exposed row must accept hits on both the input and its surrounding label.
+    assert boxes.evaluate_all("""boxes => {
+        const edge = document.querySelector('.rbar').getBoundingClientRect().bottom;
+        const box = boxes.find(b => b.labels[0].getBoundingClientRect().top >= edge);
+        const label = box.labels[0];
+        return [box, label].every(target => {
+            const {left, right, top, bottom} = target.getBoundingClientRect();
+            return [left + 1, right - 1].every(x => [top + 1, bottom - 1].every(y =>
+                document.elementFromPoint(x, y) === target));
+        });
+    }"""), "Toolbar or adjacent control covers a result selection target"
