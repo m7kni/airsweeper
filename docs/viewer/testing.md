@@ -97,6 +97,6 @@ It times each named query through the viewer's own code. The cold time is one ru
 
 Before the queries, the run makes the summaries and search rows through the viewer's own code. It prints how long that takes, and how long the worker needs later when nothing is new, when one recording is loaded again and when the busiest identity gets a name.
 
-The names that end in "by search rows" or "by its own index" read the same page as the plain ones, but start from another table. They show what a list gains from that.
+The names that start with "search:" or "count:" go through the search service. It stops looking after 0.8 seconds and says how far it got, so a time near that means an unfinished answer. The other lists go straight to the items, and show what the service gains.
 
 To time another query, add it to `QUERIES` in `tools/viewer/scale.py` with its target.
