@@ -1,0 +1,186 @@
+"""Open the trunked tabs and follow a talkgroup to the very last frame."""
+
+from __future__ import annotations
+
+import os
+from datetime import timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlencode
+
+from playwright.sync_api import Locator, Page, expect
+
+from tests.viewer.data import trunked
+from tools.viewer.check_search import prepare
+from tools.viewer.run import Viewer
+
+DATE = {"from": trunked.START.isoformat(), "to": trunked.END.isoformat()}
+
+
+def address(**filters: str) -> str:
+    return "#/trunked?" + urlencode(DATE | filters)
+
+
+def tabs(page: Page, name: str) -> Locator:
+    return page.get_by_role("navigation", name="Trunked radio views").get_by_role(
+        "link", name=name, exact=True
+    )
+
+
+def shot(page: Page, viewer: Viewer, tab: str) -> None:
+    # The runner's --shots captures the end. Keep the other tabs too when asked for a visual pass.
+    if output := os.environ.get("TRUNKED_TAB_SHOTS"):
+        page.screenshot(path=Path(output) / f"trunked-{viewer.theme}-{tab}.png")
+
+
+def initialise(viewer: Viewer) -> None:
+    with TemporaryDirectory() as scratch:
+        trunked.fill(viewer.pg, Path(scratch))
+    prepare(viewer)
+
+
+def _tabs(page: Page, viewer: Viewer) -> None:
+    expect(page.get_by_role("link", name="Channels 71")).to_be_visible()
+    shot(page, viewer, "overview")
+    tabs(page, "Channels").click()
+    channels = page.get_by_role("table", name="Trunked channels").locator("tbody tr")
+    expect(page.get_by_text("Top 40 of 71", exact=True)).to_be_visible()
+    expect(channels).to_have_count(40)
+    shot(page, viewer, "channels")
+    page.get_by_role("link", name="Show all", exact=True).click()
+    expect(channels).to_have_count(71)
+
+    tabs(page, "Talkgroups").click()
+    timeline = page.get_by_role("link", name="Timeline for EX-Group")
+    expect(timeline).to_be_visible()
+    shot(page, viewer, "talkgroups")
+    timeline.click()
+    activity = page.get_by_role("table", name="Activity timeline")
+    for title in ("Call", "Encrypted", "Grant", "Registration"):
+        expect(activity.get_by_text(title, exact=False).first).to_be_visible()
+    shot(page, viewer, "talkgroup-timeline")
+    page.go_back()
+
+    tabs(page, "Who talks to whom").click()
+    pairs = page.get_by_role("table", name="Directed pairs")
+    expect(pairs.get_by_role("row").nth(1)).to_contain_text("EX-Handset")
+    shot(page, viewer, "pairs")
+    pairs.get_by_role("link", name="1 item from EX-Peer to EX-Handset").click()
+    expect(page.locator("#trunk-total")).to_have_text("1 item")
+    expect(activity.get_by_text("Text", exact=True)).to_be_visible()
+    page.go_back()
+
+    tabs(page, "Handsets").click()
+    page.get_by_role("link", name="Timeline for EX-Handset").click()
+    counts = page.get_by_role("group", name="Activity counts")
+    for title in ("Registration (44)", "Status (1)", "Text (3)", "Location (1)", "Call (2)"):
+        expect(counts.get_by_text(title, exact=True)).to_be_visible()
+    shot(page, viewer, "handsets")
+
+
+def _paging(page: Page, viewer: Viewer) -> None:
+    page.goto(viewer.url + address(tab="frames", group=trunked.GROUP))
+    total = page.locator("#trunk-total")
+    expect(total).to_have_text("133 frames")
+    counts = page.get_by_role("group", name="Frame type counts")
+    expect(counts.get_by_role("link", name="channel grant (45)")).to_be_visible()
+    expect(counts.get_by_role("link", name="other control", exact=False)).to_have_count(0)
+    shot(page, viewer, "frames")
+
+    wanted = [key for (key,) in viewer.pg.execute("""SELECT e.event_key FROM event e
+        JOIN recording r ON r.id=e.recording_id
+        WHERE e.kind='frame' AND e.t>=%s AND e.t<%s AND e.fields#>>'{decoded,talkgroup}'='EX-Group'
+        ORDER BY e.t DESC,e.uid DESC,r.uid DESC""", (trunked.START, trunked.END))]  # fmt: skip
+    with TemporaryDirectory() as scratch:
+        late = trunked.recording("ex-browser-late")
+        late.heard("dmr", 7, decoded={"type": "late control", **trunked.GROUP_FIELDS})
+        trunked.install(viewer.pg, Path(scratch), late)
+    frame_rows = page.get_by_role("table", name="Frames", exact=True).locator("tbody tr")
+    more = page.get_by_role("button", name="Show more")
+    for n in (80, 120, 133):
+        more.click()
+        expect(frame_rows).to_have_count(n)
+    expect(more).to_be_hidden()
+    assert frame_rows.evaluate_all("rows => rows.map(row => row.dataset.key)") == wanted
+    expect(page.get_by_text("1 new frame arrived.", exact=False)).to_be_visible()
+    expect(total).to_have_text("133 frames")
+    one = frame_rows.last.get_by_role("link", name="Workbench")
+    [recording] = viewer.pg.execute(
+        "SELECT r.uid FROM event e JOIN recording r ON r.id=e.recording_id WHERE e.event_key=%s",
+        (wanted[-1],),
+    ).fetchone()
+    expect(one).to_have_attribute("href", f"#/workbench?recording={recording.hex}&key={wanted[-1]}")
+    one.click()
+    expect(page.get_by_role("heading", name="Signal workbench", level=1)).to_be_visible()
+    page.go_back()
+    expect(frame_rows).to_have_count(133)
+    page.get_by_role("button", name="Refresh list").click()
+    expect(total).to_have_text("134 frames")
+
+
+def _filters(page: Page, viewer: Viewer) -> None:
+    page.clock.set_fixed_time(trunked.START + timedelta(days=1))
+    page.goto(viewer.url + address(tab="frames", group=trunked.GROUP))
+    page.get_by_role("button", name="Last 7 days").click()
+    total = page.locator("#trunk-total")
+    expect(total).to_have_text("134 frames")
+    page.get_by_role("button", name="All dates").click()
+    expect(total).to_have_text("135 frames")
+    page.get_by_role("button", name="Choose a time range").click()
+    dialog = page.get_by_role("dialog", name="Choose a time range")
+    dialog.get_by_label("From").fill("2025-01-05T00:01")
+    dialog.get_by_label("Before").fill("2025-01-05T00:02")
+    dialog.get_by_role("button", name="Search").click()
+    expect(total).to_have_text("133 frames")
+    page.get_by_label("Radio identity").fill(trunked.RADIO)
+    page.get_by_label("Slot", exact=True).fill("2")
+    page.get_by_role("button", name="Apply filters").click()
+    expect(total).to_have_text("66 frames")
+    page.get_by_text("Signalling filters", exact=True).click()
+    page.get_by_label("System", exact=True).select_option("DMR")
+    for label, value in (
+        ("Network", "72"),
+        ("Site", "6"),
+        ("Opcode", "3"),
+        ("Service", "test service"),
+        ("Colour code", "4"),
+    ):
+        page.get_by_label(label, exact=True).fill(value)
+    page.get_by_label("Protection", exact=True).select_option("false")
+    page.get_by_role("button", name="Apply filters").click()
+    expect(page.get_by_role("button", name="Remove the filter Network: 72")).to_be_visible()
+    expect(total).to_have_text("66 frames")
+    page.get_by_label("Site", exact=True).fill("99")
+    page.get_by_role("button", name="Apply filters").click()
+    expect(page.get_by_text("No frames matched", exact=True)).to_be_visible()
+    expect(total).to_have_text("0 frames")
+
+
+def check(page: Page, viewer: Viewer) -> None:
+    initialise(viewer)
+    page.goto(viewer.url + address())
+    _tabs(page, viewer)
+    _paging(page, viewer)
+    _filters(page, viewer)
+
+
+def keyboard(page: Page, viewer: Viewer) -> None:
+    initialise(viewer)
+    page.goto(viewer.url + address())
+    viewer.tab_to(page, tabs(page, "Talkgroups"))
+    page.keyboard.press("Enter")
+    frames = page.get_by_role("link", name="Frames for EX-Group")
+    expect(frames).to_be_visible()
+    viewer.tab_to(page, frames)
+    page.keyboard.press("Enter")
+    grant = page.get_by_role("link", name="channel grant (45)")
+    expect(grant).to_be_visible()
+    viewer.tab_to(page, grant)
+    page.keyboard.press("Enter")
+    expect(page.locator("#trunk-total")).to_have_text("45 frames")
+    first = page.get_by_role("table", name="Frames", exact=True).locator("tbody button").first
+    viewer.tab_to(page, first)
+    page.keyboard.press("Enter")
+    panel = page.get_by_role("complementary", name="Details")
+    expect(panel).to_be_visible()
+    expect(panel.get_by_role("heading", name="EX-Handset to EX-Group", exact=True)).to_be_visible()

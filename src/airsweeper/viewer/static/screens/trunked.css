@@ -1,0 +1,19 @@
+.trunked .trunk-filters { margin-bottom: 12px; }
+.trunked .trunk-time { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-bottom: 12px; }
+.trunked .trunk-time fieldset { margin: 0; }
+.trunked .trunk-time .presets { display: flex; flex-wrap: wrap; gap: 8px; }
+.trunked .trunk-filters .controls { margin-bottom: 0; }
+.trunked .trunk-filters .fld { width: 145px; }
+.trunked .trunk-filters .fld:has(#trunk-radio) { width: 235px; }
+.trunked .trunk-filters .fld:has(#trunk-protection) { width: 200px; }
+.trunked .trunk-filters .fld:has(#trunk-slot) { width: 72px; }
+.trunked .trunk-filters details[open] .controls { padding: 3px 0 0; }
+.trunked .active, .trunked .trunk-breakdown, .trunked .trunk-news:not(:empty) { margin-bottom: 12px; }
+.trunked .trunk-breakdown p { margin: 4px 0 8px; }
+.trunked .trunk-rank { align-items: center; }
+.trunked .trunk-groups { list-style: none; padding: 0; }
+.trunked .trunk-stats dl { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.trunked .trunk-stats dl > div { display: block; border: 0; padding: 0; }
+.trunked .trunk-stats dd { font-weight: 640; }
+.trunked .trunk-activity { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.trunked .trunk-page { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 12px 0; }
