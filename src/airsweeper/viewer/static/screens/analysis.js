@@ -1,1 +1,163 @@
-export default { title: "Analysis" };
+// Analysis compares two ordinary Search filters. Each cell narrows one of them.
+import { link } from "../core/address.js";
+import { get } from "../core/api.js";
+import { h } from "../core/dom.js";
+import { mhz, seconds } from "../core/format.js";
+import { button, field, note } from "../core/parts.js";
+import { describe, megahertz, question, retype } from "../core/results.js";
+import { date, dateOf, day, full, moments, time, zone, zoneName } from "../core/time.js";
+
+const stamp = (t) => new Date(t).toISOString();
+const local = (t) => `${dateOf(t)}T${time(t).slice(0, 5)}`;
+const clock = (t) => `${time(t).slice(0, 5)} ${zoneName(t)}`;
+const rate = (n) => n === null ? "n/a" : n.toLocaleString("en-GB", { maximumFractionDigits: 2 });
+
+function evening(date) {
+  return [stamp(moments(`${date}T18:00`)[0]), stamp(day(date)[1])];
+}
+
+function moment(text, previous, end) {
+  if (previous && local(previous) === text) return previous;
+  const all = moments(text);
+  if (!all.length) throw new Error(`${text} does not exist in ${zone()}.`);
+  return stamp(all.at(end ? -1 : 0));
+}
+
+function band(text) {
+  if (!text) return "";
+  const edges = text.split("..");
+  if (edges.length > 2) throw new Error("Use two band edges, such as 150..151 MHz.");
+  return edges.map((v) => v ? megahertz(v) : "").join("..");
+}
+
+function controls(filters, { latest, receivers }, ctx, status) {
+  const { from, to, receiver, freq, secondFrom, secondTo, secondReceiver, secondFreq, independent, q, ...rest } = filters;
+  if ([from, to, secondFrom, secondTo].some((v) => v?.length > 1)) throw new Error("Give each time only once.");
+  const last = dateOf(latest || Date.now());
+  const ranges = [evening(dateOf(day(last)[0] - 1)), evening(last)];
+  const periods = [
+    { from: from?.[0] || ranges[0][0], to: to?.[0] || ranges[0][1], receiver, freq },
+    { from: secondFrom?.[0] || ranges[1][0], to: secondTo?.[0] || ranges[1][1],
+      receiver: secondReceiver || (independent ? undefined : receiver), freq: secondFreq || (independent ? undefined : freq) },
+  ];
+  const form = h("form", { class: "card periods" });
+  const options = [["", "All receivers"], ...receivers.map((v) => [v, v])];
+  const rows = periods.map((p, i) => {
+    const title = i ? "Second" : "First";
+    const when = (name, label) => field(label, { name: name + i, type: "datetime-local", required: true, value: local(p[name]) });
+    const simple = !p.freq || (p.freq.length === 1 && /^\d+(\.\.\d*)?$|^\.\.\d+$/.test(p.freq[0]));
+    const radios = !p.receiver || (p.receiver.length === 1 && receivers.includes(p.receiver[0]));
+    return h("fieldset", { class: "controls" }, h("legend", {}, title), when("from", "From"), when("to", "Before"),
+      button("Evening", () => {
+        const start = form.elements[`from${i}`];
+        if (!start.value) return start.reportValidity();
+        const [a, b] = evening(start.value.slice(0, 10));
+        start.value = local(a);
+        form.elements[`to${i}`].value = local(b);
+      }, { aria: `${title} evening`, tip: `18:00 to midnight in ${zone()}` }),
+      radios ? field("Receiver", { name: `receiver${i}`, options, value: p.receiver?.[0], disabled: receivers.length < 2 }) : p.receiver.join(", "),
+      simple ? field("Band in MHz", { name: `freq${i}`, placeholder: "All, e.g. 150..151", value: p.freq?.[0].split("..").map((v) => v && v / 1e6).join("..") }) : p.freq.map((v) => describe("freq", v)).join(", "));
+  });
+  function submit(event) {
+    event.preventDefault();
+    const value = (name) => form.elements[name]?.value.trim();
+    try {
+      const [a, b] = periods.map((p, i) => ({
+        from: moment(value(`from${i}`), p.from, false), to: moment(value(`to${i}`), p.to, true),
+        receiver: value(`receiver${i}`) ?? p.receiver, freq: value(`freq${i}`) === undefined ? p.freq : band(value(`freq${i}`)),
+      }));
+      ctx.go(link("analysis", { filters: { ...rest, q: value("q"), ...a, independent: true,
+        secondFrom: b.from, secondTo: b.to, secondReceiver: b.receiver, secondFreq: b.freq } }));
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  }
+  form.addEventListener("submit", submit);
+  form.append(...rows, h("div", { class: "acts" },
+    field("Search both periods", { name: "q", value: q?.join(" "), placeholder: "Words or filters, e.g. kind:call" }),
+    h("button", { class: "btn main" }, "Compare"),
+    receivers.length < 2 && h("small", { class: "quiet" }, receivers.length ? "Only one receiver recorded. Receiver comparison is off." : "No receivers recorded."),
+    Object.entries(rest).flatMap(([name, values]) => values.map((v) => h("span", { class: "tag" }, describe(name, v))))));
+  return { form, questions: periods.map((p) => ({ ...rest, q, ...p })) };
+}
+
+// Only remove typed clauses that the new, narrower filter already implies.
+// The parser reports character positions, even for a multi-word clause.
+function search({ filters, data }, cell) {
+  const next = { ...filters, from: cell.from, to: cell.to };
+  const narrowed = ["from", "to"];
+  if (cell.hz != null) {
+    next.freq = cell.hz;
+    narrowed.push("frequencies");
+  }
+  if (cell.seconds != null) {
+    next.kind = "call";
+    narrowed.push("kinds");
+  }
+  let q = question(filters).q;
+  let removed;
+  for (const part of data.read.slice().reverse()) {
+    if (removed !== part.at[0] && narrowed.some((key) => key in part.filter)) {
+      q = retype(q, part.at);
+      removed = part.at[0];
+    }
+  }
+  return link("search", { filters: { ...next, q } });
+}
+
+function chart(series, title, key, label, max) {
+  const cells = series.data[key];
+  if (!cells.length) return null;
+  const headers = [title, "Receptions", "Sent¹", "Covered", "Rec/h", "Sent/h"];
+  const rows = cells.map((cell) => {
+    const text = label(cell);
+    const covered = cell.covered_seconds;
+    const n = cell.receptions;
+    const bar = h("a", { class: "activity", href: search(series, cell), "aria-label": `${text}, ${n} receptions, open in Search` },
+      h("span", { class: "track", "aria-hidden": "true" }, h("span", { style: { width: `${100 * n / max}%` } })), n);
+    return h("tr", {}, h("th", { scope: "row" }, text), h("td", {}, !covered && !n ? "Not recorded" : bar),
+      [covered || n ? cell.transmissions : "n/a", covered ? seconds(covered) : "None", rate(cell.receptions_per_hour), rate(cell.transmissions_per_hour)].map((v) => h("td", {}, v)));
+  });
+  return h("table", { class: "num", "aria-label": `${series.title}: ${title}` },
+    h("thead", {}, h("tr", {}, headers.map((text) => h("th", { scope: "col" }, text)))), h("tbody", {}, rows));
+}
+
+function results(series, all) {
+  const { data, title } = series;
+  const { total, gaps } = data;
+  const table = (heading, key, label) => chart(series, heading, key, label, Math.max(1, ...all.flatMap((s) => s.data[key].map((c) => c.receptions))));
+  const heading = `${title} · ${date(total.from)} · ${clock(total.from)} to ${dateOf(total.from) !== dateOf(total.to) ? date(total.to) + " " : ""}${clock(total.to)}`;
+  return h("section", { class: "card period scroll" }, h("h2", {}, heading),
+    h("a", { href: search(series, total) }, `${total.receptions} receptions · ${total.transmissions} transmissions`),
+    h("p", { class: "quiet" }, `${seconds(total.covered_seconds)} covered · ${rate(total.receptions_per_hour)} receptions and ${rate(total.transmissions_per_hour)} transmissions per covered hour`),
+    total.frames > 0 && note(`${total.frames} raw frames count as receptions only.`),
+    table("Hour", "hours", (c) => `${data.days.length > 1 ? date(c.from) + " " : ""}${clock(c.from)}`),
+    table("Day", "days", (c) => date(c.from)), table("Busiest channels", "channels", (c) => mhz(c.hz)),
+    h("h3", {}, "Longest gaps between matching calls"),
+    gaps.length ? h("ul", {}, gaps.map((gap) => h("li", {}, h("a", { href: search(series, gap) }, `${seconds(gap.seconds)} · ${mhz(gap.hz)} · calls from ${full(gap.from)}`))))
+      : h("p", { class: "quiet" }, "No measurable gap on the same channel."));
+}
+
+async function render(view, ctx) {
+  const status = h("div", { role: "status" }, "Reading the recordings…");
+  view.append(...ctx.head(`Compare two periods in ${zone()}. Evening runs from 18:00 to midnight. Band and time ranges exclude the upper edge.`), status);
+  try {
+    const choices = await get("/analysis/choices", {}, ctx.signal);
+    const filters = { ...ctx.address.filters };
+    const { form, questions } = controls(filters, choices, ctx, status);
+    view.insertBefore(form, status);
+    const all = await Promise.all(questions.map(async (filters, i) => ({ filters, title: i ? "Second" : "First", data: await get("/analysis", question(filters), ctx.signal) })));
+    if (ctx.signal.aborted) return;
+    const partial = all.find((s) => !s.data.complete);
+    if (partial) return status.replaceChildren(note(`${partial.title}: ${partial.data.message}`));
+    const unequal = all[0].data.total.covered_seconds !== all[1].data.total.covered_seconds;
+    status.replaceChildren(h("span", { class: "quiet small" }, "Choose a count to open its receptions in Search. ¹ Sent counts distinct transmissions in each row. Rates use time recorded in any selected band, counting overlaps once."));
+    if (all.some((s) => s.data.loading)) view.append(note("The worker is still checking coverage and copies. These figures may change."));
+    if (unequal) view.append(note("Unequal coverage. Compare the rates per covered hour."));
+    view.append(h("div", { class: "comparisons" }, all.map((s) => results(s, all))));
+  } catch (error) {
+    if (!ctx.signal.aborted) status.replaceChildren(note(error.message));
+  }
+}
+
+export default { title: "Analysis", styles: true, render };

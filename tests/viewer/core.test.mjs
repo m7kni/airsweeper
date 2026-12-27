@@ -435,6 +435,27 @@ test("undo finds the last hand edit beyond the first history page", async (t) =>
   assert.match(notice.textContent, /There is nothing to undo/);
 });
 
+test("identity controls include their visible label in the accessible name", async () => {
+  const item = { key: "b".repeat(64), rec: "a".repeat(32) };
+  const identities = [
+    { id: "1", value: "EX-1", scheme: "dmr-radio", roles: ["source"], events: 3 },
+    { id: "2", value: "EX-2", scheme: "dmr-radio", roles: ["target"], events: 1, name: "Lamp" },
+  ];
+  const ctx = { load: async () => ({ ...item, identities, available: true, writable: true, tags: [] }) };
+  const mismatches = [];
+  for (const panel of ["identities", "edits"]) {
+    const section = await load(`panel/${panel}.js`);
+    const view = await section.default.render(item, ctx);
+    const actions = view.querySelectorAll(panel === "edits" ? "li button" : "li a");
+    assert.equal(actions.length, identities.length);
+    for (const action of actions) {
+      const name = action.getAttribute("aria-label");
+      if (!name?.includes(action.textContent)) mismatches.push(`${action.textContent} missing from ${name}`);
+    }
+  }
+  assert.deepEqual(mismatches, [], "visible identity labels missing from accessible names");
+});
+
 test("every screen, section and action loads", async () => {
   for (const folder of ["screens", "panel", "actions"]) {
     const files = readdirSync(new URL(folder, STATIC)).filter((name) => name.endsWith(".js"));
