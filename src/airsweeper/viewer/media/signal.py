@@ -1446,7 +1446,9 @@ class Signals:
 
         return Download(f"airsweeper-{one.id}.sigmf-data", 4 * one.clip.stored, body(space))
 
-    async def meta(self, where: Where) -> tuple[str, bytes]:
+    async def meta(
+        self, where: Where, *, annotation: Callable[[Cleared], dict[str, Any]] | None = None
+    ) -> tuple[str, bytes]:
         """The metadata that goes with the samples, with the owner's notes in a field of their own."""
         root = self._folder
         async with _one_of(self._turns):
@@ -1457,7 +1459,15 @@ class Signals:
                 for part in _seconds(root, raw.one, raw.frames, 0, raw.one.clip.stored, step):
                     digest.update(part)
                 side = _side(root, raw.one, step)
-                return _text(_sigmf(raw.one, side, digest.hexdigest(), notes))
+                meta = _sigmf(raw.one, side, digest.hexdigest(), notes)
+                if annotation:
+                    meta["global"]["core:description"] = (
+                        "Raw clip. Original value = stored value / airsweeper:scale. "
+                        "Includes the owner's bookmark as an annotation."
+                    )
+                    meta["annotations"].append(annotation(raw.one))
+                    meta["annotations"].sort(key=lambda one: one["core:sample_start"])
+                return _text(meta)
 
             return f"airsweeper-{raw.one.id}.sigmf-meta", await self._heavy.run(work)
 

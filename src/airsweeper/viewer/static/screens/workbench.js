@@ -156,6 +156,8 @@ function build(view, ctx, source) {
     if (one) move(one.area);
   }, { cls: "small" });
   rawButton.hidden = true;
+  const measure = anchor("Measure this range", "", { cls: "btn small" });
+  measure.hidden = true;
 
   function control(label, options, value, apply, extra) {
     return field(label, { options, value, "aria-label": label,
@@ -166,6 +168,7 @@ function build(view, ctx, source) {
     settings = { ...settings, [name]: Number(input.value) };
     const out = input.parentElement.querySelector("output");
     out.value = `${input.value}${name === "contrast" ? "" : " dB"}`;
+    if (name === "contrast" && raw && settingClip) setRaw(settingClip);
     colour();
   }
 
@@ -206,7 +209,7 @@ function build(view, ctx, source) {
       button("+", () => move(zoomView(area, 0.5)), { aria: "Zoom in" }),
       button("−", () => move(zoomView(area, 2)), { aria: "Zoom out" }),
       button("Everything", () => move(bounds))),
-    (item || range) && button(range ? "Back to the linked range" : "Back to the item", () => move(startView)), rawButton),
+    (item || range) && button(range ? "Back to the linked range" : "Back to the item", () => move(startView)), rawButton, measure),
   h("details", { class: "card wb-settings", open: true }, h("summary", {}, "Picture settings"),
     h("div", { class: "wb-controls" },
       control("Colours", palettes.map((name) => [name, name]), settings.palette, (palette) => { settings = { ...settings, palette }; colour(); }),
@@ -242,6 +245,13 @@ function build(view, ctx, source) {
 
   function setRaw(one, reason) {
     settingClip = one;
+    measure.hidden = !one;
+    if (one) {
+      const { first, samples: length } = samples(area, rate);
+      measure.href = link("measure", { filters: { recording, key: one.path === itemPath ? item.key : undefined,
+        first, samples: length, clip: one.id, frequency: one.filters.frequency,
+        low: Math.ceil(area.f0), high: Math.floor(area.f1), contrast: settings.contrast } });
+    }
     avg.querySelector("select").disabled = !one;
     rawReason.textContent = one ? "Averaging combines successive transforms of the raw samples." : reason || NO_RAW;
   }
@@ -440,6 +450,7 @@ function build(view, ctx, source) {
     flight = new AbortController();
     clipInfo = undefined;
     rawButton.hidden = true;
+    measure.hidden = true;
     raw = null;
     pieces = [];
     colour();

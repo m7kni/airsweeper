@@ -66,6 +66,8 @@ async def make(request: Request) -> JSONResponse:
     """
     asked = await body(request)
     kind = asked.get("kind")
+    if kind == "bookmark":
+        raise Problem("bad_kind", "Use the bookmarks address to save a measurement.")
     if kind == "saved_search":
         raise Problem("bad_kind", "Use the saved searches address to change a saved search.")
     if "value" not in asked:

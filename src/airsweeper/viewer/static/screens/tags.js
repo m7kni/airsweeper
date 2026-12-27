@@ -10,7 +10,7 @@ import { anchor, button, chip, field } from "../core/parts.js";
 import { message } from "../core/states.js";
 import { full } from "../core/time.js";
 
-const labels = { __proto__: null, tag: "Tag", name: "Name", note: "Note", correction: "Correction", favourite: "Favourite", link: "Link", saved_search: "Saved search" };
+const labels = { __proto__: null, tag: "Tag", name: "Name", note: "Note", correction: "Correction", favourite: "Favourite", link: "Link", saved_search: "Saved search", bookmark: "Bookmark" };
 const plural = (n, word) => `${count(n)} ${word}${n === 1 ? "" : "s"}`;
 const small = { cls: "small" };
 const table = (title, columns, rows) => h("div", { class: "card edit-table" },
@@ -110,7 +110,10 @@ function heading(one) {
 
 function actions(one, status) {
   const action = (text, how) => button(text, () => turn(one.id, how, status), { ...small, aria: `${text}: ${heading(one)}` });
-  return [one.counts.failed > 0 && action("Retry failed items", "retry"),
+  const saved = one.edit.kind === "bookmark" && one.counts.done > 0 && one.edit.value;
+  return [saved && anchor(saved.note.slice(0, 48) || "Open bookmark", link(saved.views.length === 2 ? "compare" : "measure",
+    { filters: { bookmark: one.edit.subject } }), { cls: "btn small" }),
+    one.counts.failed > 0 && action("Retry failed items", "retry"),
     one.counts.done > 0 && action("Undo", "undo"),
     one.counts.undone > 0 && action("Redo", "redo")];
 }

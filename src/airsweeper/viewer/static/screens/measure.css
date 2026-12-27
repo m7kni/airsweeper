@@ -1,0 +1,19 @@
+.ms-panel { margin: 12px 0; }
+.ms-labels, .ms-axis { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ms-labels h2, .ms-panel p { margin: 4px 0; }
+.ms-axis { font-size: 12px; font-variant-numeric: tabular-nums; }
+.ms-settings, .ms-save { align-items: end; margin: 8px 0; }
+.ms-settings .fld { width: 130px; }
+.ms-save .fld { flex: 1; min-width: 180px; }
+.ms-body { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; }
+.ms-inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; }
+.ms-inputs output { align-self: center; font-weight: 600; font-size: 14px; }
+.ms-plot { position: relative; height: clamp(216px, 27vh, 340px); margin: 5px 0; background: #121729; touch-action: none; }
+.ms-plot canvas, .ms-plot svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.ms-plot path { vector-effect: non-scaling-stroke; fill: none; stroke-width: 1.6; }
+.ms-wave { stroke: #b3fbfd; filter: drop-shadow(0 1px 1px #000); }
+.ms-divisions { stroke: #fff9; stroke-dasharray: 4 6; }
+.ms-time { cursor: ns-resize; stroke: white; }
+.ms-freq { cursor: ew-resize; stroke: #ffb85f; }
+.ms-time path:last-child, .ms-freq path:last-child { stroke-width: 2.5; filter: drop-shadow(0 0 2px #000); }
+.ms-plot .ms-hit { stroke: transparent; stroke-width: 14; }
