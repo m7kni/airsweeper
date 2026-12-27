@@ -490,6 +490,16 @@ def _spectrum_folder(found: Spectrum) -> tuple[str, ...]:
     return found.plan, str(found.ordinal), str(found.attempt), "spectrum"
 
 
+def _gap_samples(lost: Any, rate: int) -> int:
+    """Some version 1 writers copied decimal seconds instead of integer sample counts."""
+    if type(lost) is float:
+        seconds = _real(lost, 0)
+        if seconds > _BASE / rate:
+            raise _bad_format()
+        return _whole(round(seconds * rate), 1)
+    return _whole(lost)
+
+
 def _read_index(root: Path, found: Spectrum, step: Step) -> _Index:
     parts = (*_spectrum_folder(found), "index.json")
     index = _json(_all(root, parts, found.index_sha256, step))
@@ -525,7 +535,8 @@ def _read_index(root: Path, found: Spectrum, step: Step) -> _Index:
             )
             if not re.fullmatch("[0-9a-f]{32}", digest):
                 raise _bad_format()
-        gaps = tuple((_real(at), _whole(lost)) for at, lost in index.get("gaps") or ())
+        rate = _whole(index["rate_hz"], 1)
+        gaps = tuple((_real(at), _gap_samples(lost, rate)) for at, lost in index.get("gaps") or ())
         window = index.get("window", "hann")
         if window not in WINDOWS:
             raise _bad_format()
@@ -538,7 +549,7 @@ def _read_index(root: Path, found: Spectrum, step: Step) -> _Index:
             levels,
             tiles,
             _real(index["centre_hz"]),
-            _whole(index["rate_hz"], 1),
+            rate,
         )
     except KeyError, TypeError, ValueError, AttributeError, IndexError:
         raise _bad_format() from None

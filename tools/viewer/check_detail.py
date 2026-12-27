@@ -303,7 +303,7 @@ def _clips(page: Page, viewer: Viewer) -> None:
         (folder / "sets").mkdir()
         world: Any = SimpleNamespace(pg=viewer.pg, folder=folder, clients=[])
         bench = Bench(cast("Any", world), folder / "sets")
-        faint = {"duration_s": 0.5, "snr_db": 25.0}
+        faint = {"duration_s": 0.5, "snr_db": 25.125, "symbol_rate": 123.625}
         bench.load(
             message(20),
             ("faint", "observations", "unknown", FAINT, 20, faint),
@@ -338,10 +338,20 @@ def _stored(page: Page, url: str, bench: Bench, recording: str) -> None:
         _unfold(panel)
         return panel
 
-    panel = show(FAINT, 20)
+    panel = _open(page, url, (bench.keys[f"{FAINT} 20"], recording))
+    expect(_state(panel, "Strength").locator("dd")).to_have_text("25.1 dB")
+    expect(_state(panel, "Symbol rate").locator("dd")).to_have_text("124 Bd")
+    for value in ("25.125", "123.625", "structured"):
+        assert value not in panel.inner_text()
+    panel.locator("summary", has_text="Technical detail").click()
+    for value in ("25.125", "123.625", "structured"):
+        assert value in panel.inner_text()
+    _unfold(panel)
     expect(_state(panel, "Raw samples")).to_contain_text("Not kept")
     expect(_state(panel, "Raw samples")).to_contain_text("It was too weak.")
     panel = show(SECRET, 40)
+    expect(panel.locator("h2")).to_contain_text(panel.locator(".p-type").inner_text())
+    expect(panel.locator("h2")).to_contain_text(f"{SECRET / 1e6} MHz")
     expect(_state(panel, "Raw samples")).to_contain_text("Left out by policy")
     expect(_state(panel, "Raw samples")).to_contain_text("encrypted")
     expect(panel.get_by_role("button", name="SigMF")).to_have_count(0)

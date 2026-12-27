@@ -108,7 +108,7 @@ To [draw or send a clip](signal.md), the viewer also reads `airsweeper:full_scal
 - Each tile is `[level, plane, row, column, offset, length, rows]`. `offset` and `length` are bytes in `tiles.bin`. More values may follow.
 - `bin_hz` and `row_seconds` are at least 0.000000001, and `db_step` is above 0 and at most 10. There is at least one level. An index that claims more rows and columns than it has tiles for gives no picture.
 - `tile` is the number of rows and columns of a full tile. A tile is zlib data with one byte for each value, row by row. The level in dB of full scale is `db_low` + `db_step` × value.
-- `window` is the window of the transforms, `hann` if it is not there. `gaps` is optional and lists `[second, samples]` for each place where the recording lost samples.
+- `window` is the window of the transforms, `hann` if it is not there. `gaps` is optional and lists `[second, samples]` for each place where the recording lost samples. Write the sample count as a JSON integer. For compatibility with older sets, the viewer treats a floating-point length as a duration in seconds and converts it to the nearest sample at `rate_hz`.
 - `tile_digests` is optional, but without it the viewer does not show the spectrum. It has the first 32 digits of the SHA-256 digest of each tile, as stored, in the order of `tiles`. A program that reads one tile can check it without the rest of the file.
 
 ## removed.json
