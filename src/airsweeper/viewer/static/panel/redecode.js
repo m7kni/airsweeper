@@ -34,7 +34,8 @@ function compare(item, run, note) {
     h("table", { "aria-label": "Decode comparison" },
       h("thead", {}, h("tr", {}, ["Field", "Original", "Second"].map((title) => h("th", {}, title)))),
       h("tbody", {}, [...names].map((name) => {
-        const changed = (first[name] ?? null) !== (answer[name] ?? null);
+        const changed = name === "type" ? first.type?.toLowerCase() !== answer.type?.toLowerCase()
+          : (first[name] ?? null) !== (answer[name] ?? null);
         return h("tr", { class: changed ? "different" : "" }, h("th", { scope: "row" }, name.replaceAll("_", " ")),
           h("td", {}, first[name] ?? "–"), h("td", {}, changed && h("strong", { "aria-label": "Different" }, "≠ "), answer[name] ?? "–"));
       }))),
@@ -42,7 +43,8 @@ function compare(item, run, note) {
 }
 
 function form(item, path, state, signal) {
-  const start = number(0, 1900, 0), end = number(100, 2000, 2000), offset = number(-3000, 3000, 0);
+  const start = number(0, undefined, 0), end = number(100), offset = number(-3000, 3000, 0);
+  const description = h("p", { class: "quiet small" });
   const clip = choose(state.clips.map((id, i) => [id, `Clip ${i + 1} · ${id.slice(0, 8)}`]));
   const decoder = choose([["pocsag", "POCSAG"], ["flex", "FLEX"]]);
   const mode = choose([["normal", "Normal IQ"], ["inverted", "Inverted IQ"]]);
@@ -53,6 +55,15 @@ function form(item, path, state, signal) {
   let sound, timer;
   const stop = () => { sound?.close(); sound = null; };
   signal.addEventListener("abort", () => { clearTimeout(timer); stop(); }, { once: true });
+  const setClip = () => {
+    stop();
+    play.textContent = "New listen";
+    const { length_ms, rate_hz } = state.formats[clip.value];
+    start.max = length_ms - 100;
+    start.value = 0;
+    end.max = end.value = length_ms;
+    description.textContent = `Stored clip · ${length_ms} ms · ${rate_hz / 1000} kHz`;
+  };
   const listen = async () => {
     if (sound) { stop(); play.textContent = "New listen"; return; }
     const context = sound = new AudioContext();
@@ -112,16 +123,27 @@ function form(item, path, state, signal) {
     history.replaceChildren();
     result.replaceChildren();
     if (data.why) { box.replaceChildren(disabled(data.why)); return; }
-    const done = data.runs.filter((one) => one.answer);
+    state = data;
+    const done = data.runs.filter((one) => one.answer && one.input.clip === clip.value);
     if (!done.length) return;
     const select = choose(done.map((one, n) => [n, `${one.input.decoder.toUpperCase()} · ${new Date(one.made).toISOString()}`]));
     select.selectedIndex = Math.max(0, done.findIndex((one) => one.id === id));
     const draw = () => result.replaceChildren(...compare(item, done[select.value], note));
-    select.addEventListener("change", draw);
+    select.addEventListener("change", () => {
+      const { input } = done[select.value];
+      start.value = input.start_ms;
+      end.value = input.end_ms;
+      offset.value = input.offset_hz;
+      mode.value = input.mode;
+      decoder.value = input.decoder;
+      draw();
+    });
     if (done.length > 1) history.append(label("Recent readings (UTC)", select));
     draw();
   };
-  const box = h("div", { class: "redecode" }, h("p", { class: "quiet small" }, "Generated clip · 2 seconds · 48 kHz"),
+  clip.addEventListener("change", () => { setClip(); show(state); });
+  setClip();
+  const box = h("div", { class: "redecode" }, description,
     state.clips.length > 1 && label("Samples", clip),
     h("div", { class: "interval" }, label("Start (ms)", start), label("End (ms)", end), label("Offset (Hz)", offset)),
     h("div", { class: "interval" }, label("Decoder", decoder), label("Mode", mode), label("Listen", audio)),
@@ -138,6 +160,7 @@ export default {
     const found = await about(item, ctx);
     if (!found) return null;
     if (found.encrypted) return disabled(found.reason);
+    if (found.kind !== "message") return disabled("Choose a POCSAG or FLEX message.");
     const path = `/redecode/${found.recording}/${found.key}`;
     const state = await ctx.load(path, {});
     if (state.why) return disabled(state.why);

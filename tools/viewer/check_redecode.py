@@ -14,8 +14,8 @@ from playwright.sync_api import Page, expect
 from airsweeper.synth.paging import TEXT
 from tests.viewer.data import servers
 from tests.viewer.test_edits import World
-from tests.viewer.test_media_catalogue import CENTRE, digest, message
-from tests.viewer.test_redecode import Bench, generated
+from tests.viewer.test_media_catalogue import CENTRE, digest
+from tests.viewer.test_redecode import Bench, generated, page_item
 from tools.viewer.check_search import prepare
 from tools.viewer.run import Viewer, _run
 
@@ -29,13 +29,14 @@ def _try(page: Page, viewer: Viewer, *, keys: bool) -> None:
         settings = SimpleNamespace(read_dsn=dsn, edit_dsn=dsn)
         world = cast(World, SimpleNamespace(pg=viewer.pg, folder=folder, settings=settings))
         bench = Bench(world, root)
-        bench.load(message(20, name="First reading"), message(40), alone=True)
-        bench.write([generated()], info={"recording_uid": digest("recording 1")})
+        at = 30 if keys else 20
+        bench.load(page_item(at), page_item(40), alone=True)
+        bench.write([generated(shorter=keys)], info={"recording_uid": digest("recording 1")})
         prepare(viewer)
         with ThreadPoolExecutor(1) as other:
             assert other.submit(bench.read).result(60)
         rec = bench.recording().hex
-        key = bench.keys[f"{CENTRE} 20"]
+        key = bench.keys[f"{CENTRE} {at}"]
         other_key = bench.keys[f"{CENTRE} 40"]
 
         def open_section(on: Page, env: Viewer, who: str) -> None:
@@ -59,6 +60,7 @@ def _try(page: Page, viewer: Viewer, *, keys: bool) -> None:
                 on.goto("about:blank")
             open_section(on, env, key)
             launch = on.get_by_role("button", name="Run decoder")
+            expect(on.get_by_label("End (ms)")).to_have_value("1250" if keys else "2000")
             if keys:
                 env.tab_to(on, launch)
                 on.keyboard.press("Enter")
@@ -88,7 +90,7 @@ def _try(page: Page, viewer: Viewer, *, keys: bool) -> None:
             assert reply["corrections"][0]["corrected"] == TEXT
             table.scroll_into_view_if_needed()
 
-        options = "synthetic_redecode=true\n[viewer.roots.clips]\nprefix='/invented/sets'\nfolder='sets'\n"
+        options = "[viewer.roots.clips]\nprefix='/invented/sets'\nfolder='sets'\n"
         browser = page.context.browser
         assert browser
         path = "keyboard" if keys else "check"

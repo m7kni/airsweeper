@@ -1,4 +1,4 @@
-"""Compare readings of the local synthetic example. The original item is read-only."""
+"""Compare readings of one stored paging clip. The original item is read-only."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from airsweeper.viewer.api.signal import _signals
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.media.signal import Where
 
-_DISABLED = "Synthetic decoding needs an opted-in local viewer with editing on."
+_DISABLED = "Reading a clip again needs a local viewer with editing on."
 
 
 def _place(request: Request, clip: str = "") -> Where:
@@ -24,7 +24,7 @@ def _place(request: Request, clip: str = "") -> Where:
     if len(key) != 64:
         raise Problem("short_key", "Give the whole item key.")
     recording = ids.recording(request.path_params["recording"])
-    return Where(recording.hex, key, clip=clip)
+    return Where(recording.hex, key, clip=clip, message_types=redecode.READERS)
 
 
 async def history(request: Request) -> JSONResponse:
@@ -40,15 +40,20 @@ async def history(request: Request) -> JSONResponse:
             """SELECT j.id,j.spec,c.answer FROM viewer.clip_run c
              JOIN viewer.job j ON c.job=j.id WHERE recording=%s AND item_key=%s
              AND j.spec->>'clip'=ANY(%s) ORDER BY c.made DESC LIMIT 10""",
-            (ids.recording(where.recording), where.item, choices),
+            (ids.recording(where.recording), where.item, list(choices)),
         )
         runs = []
         for number, spec, answer in await rows.fetchall():
+            if not choices[spec["clip"]].items() <= spec.items():
+                continue
             shown = await jobs.show(conn, number)
             runs.append(
                 shown | {"input": spec, "answer": answer if shown["state"] == "done" else None}
             )
-        return JSONResponse({"clips": choices, "runs": runs}, headers={"cache-control": "no-store"})
+        return JSONResponse(
+            {"clips": list(choices), "formats": choices, "runs": runs},
+            headers={"cache-control": "no-store"},
+        )
 
 
 def _settings(asked: dict[str, Any], audio: bool) -> None:
@@ -60,10 +65,10 @@ def _settings(asked: dict[str, Any], audio: bool) -> None:
         or not isinstance(asked["clip"], str)
         or not re.fullmatch("[0-9a-f]{32}", asked["clip"])
         or any(type(asked[name]) is not int for name in ("start_ms", "end_ms", "offset_hz"))
-        or not 0 <= asked["start_ms"] <= asked["end_ms"] - 100 <= redecode.LENGTH - 100
+        or not 0 <= asked["start_ms"] <= asked["end_ms"] - 100 <= redecode.MAX_MS - 100
         or abs(asked["offset_hz"]) > 3000
         or asked["mode"] not in (("AM", "FM") if audio else ("normal", "inverted"))
-        or (not audio and asked["decoder"] not in ("pocsag", "flex"))
+        or (not audio and asked["decoder"] not in redecode.READERS)
     ):
         raise Problem(
             "bad_settings",
@@ -77,14 +82,16 @@ async def _start(request: Request, *, audio: bool) -> JSONResponse:
     asked = await body(request)
     _settings(asked, audio)
     where = _place(request, asked["clip"])
-    data = await redecode.samples(_signals(request), where)
+    signals = _signals(request)
+    shape = await redecode.select(signals, where, asked)
     if audio:
-        pcm = await asyncio.to_thread(redecode.listen, data, asked)
+        data = await redecode.samples(signals, where, shape)
+        pcm = await asyncio.to_thread(redecode.listen, data, asked | shape)
         return JSONResponse(
-            {"pcm": pcm, "rate": redecode.RATE, "mode": asked["mode"], "clip": where.clip},
+            {"pcm": pcm, "rate": shape["rate_hz"], "mode": asked["mode"], "clip": where.clip},
             headers={"cache-control": "no-store"},
         )
-    spec = asked | {"recording": where.recording, "key": where.item}
+    spec = asked | shape | {"recording": where.recording, "key": where.item}
     async with tables(request.app.state.db.edit()) as conn:
         number = await jobs.add(conn, redecode.KIND, spec, total=3)
         await conn.execute(
@@ -95,7 +102,7 @@ async def _start(request: Request, *, audio: bool) -> JSONResponse:
 
 
 async def make(request: Request) -> JSONResponse:
-    """Start a second decode of a generated clip."""
+    """Start a second decode of an authorised clip."""
     return await _start(request, audio=False)
 
 

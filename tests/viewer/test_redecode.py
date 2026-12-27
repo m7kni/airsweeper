@@ -68,10 +68,15 @@ def test_another_authorised_reading() -> None:
     assert answer["rate"] == 1200
 
 
-def generated() -> Cut:
-    iq = np.frombuffer(samples(), "<i2").astype(np.float32).view(np.complex64) / 16384
+def page_item(second: int, protocol: str = "pocsag") -> tuple:
+    return ("First reading", "messages", protocol, CENTRE, second, {"seconds": 1})
+
+
+def generated(*, shorter: bool = False) -> Cut:
+    data, rate, start = (second_samples(), 24_000, 30) if shorter else (samples(), paging.RATE, 20)
+    iq = np.frombuffer(data, "<i2").astype(np.float32).view(np.complex64) / 16384
     return Cut(
-        20, 2, rate=paging.RATE, wave=lambda t: iq[np.rint((t - 20) * paging.RATE).astype(int)]
+        start, len(iq) / rate, rate=rate, wave=lambda t: iq[np.rint((t - start) * rate).astype(int)]
     )
 
 
@@ -89,13 +94,15 @@ def test_crash_and_memory_exhaustion(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_read_cancel_and_reclassify(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
-    bench.load(message(20), message(40))
+    bench.load(page_item(20), page_item(40))
     bench.set(generated())
     key = bench.keys[f"{CENTRE} 20"]
     path = f"/api/v1/redecode/{bench.recording().hex}/{key}"
     store = bench.world
+    initial = store.settings
+    store.settings = replace(initial, edit_dsn="")
     assert store.browser().post(path, json={}).status_code == 403
-    store.settings = replace(store.settings, synthetic_redecode=True)
+    store.settings = initial
     monkeypatch.setattr(jobs, "settings", store.settings)
     client = store.browser()
     with monkeypatch.context() as patch:
@@ -130,35 +137,83 @@ def test_read_cancel_and_reclassify(bench: Bench, monkeypatch: pytest.MonkeyPatc
         assert not store.run(advance)
     good, stopped = client.get(path).json()["runs"]
     assert stopped["state"] == "cancelled" and stopped["answer"] is None
-    assert good["input"] == spec | {"recording": bench.recording().hex, "key": key}
+    assert good["input"] == spec | {
+        "recording": bench.recording().hex,
+        "key": key,
+        "rate_hz": 48000,
+        "length_ms": 2000,
+        "count": 96000,
+        "first": 1920000,
+        "centre_hz": CENTRE,
+    }
     assert good["answer"]["text"] == paging.TEXT and good["answer"]["version"] > 0
     assert paging.TEXT not in client.get("/api/v1/jobs").text
+    assert client.post(path, json=spec).status_code == 202
+    pending = store.run(lambda conn: jobs.claim(conn, worker, "slow"))
+    assert store.run(lambda conn: jobs.step(conn, pending, worker))
     store.pg.execute("UPDATE event SET encrypted=true WHERE event_key=%s", (key,))
+    with pytest.raises(Problem) as refused:
+        store.run(lambda conn: jobs.step(conn, pending, worker))
+    assert refused.value.status == 403
     assert paging.TEXT not in client.get(path).text
     assert client.post(path, json=spec).status_code == 403
     assert client.post(path + "/listen", json=interval | {"mode": "FM"}).status_code == 403
 
 
-def test_another_clip_with_the_same_shape_is_not_allowed(bench: Bench) -> None:
-    bench.load(message(20))
-    bench.set(Cut(20, 2, rate=paging.RATE))
-    bench.world.settings = replace(bench.world.settings, synthetic_redecode=True)
-    client = bench.world.browser()
-    path = f"/api/v1/redecode/{bench.recording().hex}/{bench.keys[f'{CENTRE} 20']}"
-    [clip] = client.get(path).json()["clips"]
-    reply = client.post(
-        path + "/listen",
-        json={"start_ms": 0, "end_ms": 2000, "offset_hz": 0, "clip": clip, "mode": "FM"},
+def test_only_authorised_stored_clips(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    bench.load(page_item(20), page_item(30, "flex"), message(40), page_item(45), page_item(50))
+    bench.set(
+        generated(),
+        generated(shorter=True),
+        Cut(40, 2, rate=48_000),
+        Cut(45, 2, rate=64_000),
+        Cut(50, 9, rate=24_000),
     )
-    assert reply.status_code == 403 and reply.json()["error"]["code"] == "not_example"
+    store = bench.world
+    monkeypatch.setattr(jobs, "settings", store.settings)
+    client = store.browser()
+
+    def path(at: int) -> str:
+        return f"/api/v1/redecode/{bench.recording().hex}/{bench.keys[f'{CENTRE} {at}']}"
+
+    [first] = client.get(path(20)).json()["clips"]
+    listed = client.get(path(30)).json()
+    [second] = listed["clips"]
+    assert listed["formats"][second]["length_ms"] == 1250
+    spec = {
+        "clip": second,
+        "start_ms": 0,
+        "end_ms": 1250,
+        "decoder": "pocsag",
+        "offset_hz": 0,
+        "mode": "normal",
+    }
+    assert client.post(path(30), json=spec | {"end_ms": 1251}).status_code == 400
+    assert client.post(path(30), json=spec | {"clip": first}).status_code == 403
+    for at in (40, 45, 50):
+        assert client.get(path(at)).json()["why"]
+        assert client.post(path(at), json=spec).status_code == 403
+    assert client.post(path(30), json=spec).status_code == 202
+    worker = uuid4()
+    number = store.run(lambda conn: jobs.claim(conn, worker, "slow"))
+    assert [store.run(lambda conn: jobs.step(conn, number, worker)) for _ in range(3)] == [
+        True,
+        True,
+        False,
+    ]
+    [run] = client.get(path(30)).json()["runs"]
+    assert run["input"]["rate_hz"] == 24_000 and run["answer"]["text"] == paging.TEXT
+    store.pg.execute(
+        "UPDATE event SET fields=fields || '{\"protected\":true}'::jsonb WHERE event_key=%s",
+        (bench.keys[f"{CENTRE} 30"],),
+    )
+    assert paging.TEXT not in client.get(path(30)).text
+    assert client.post(path(30), json=spec).status_code == 403
 
 
 def test_excluded_clip(bench: Bench) -> None:
-    bench.load(message(20))
-    bench.set(
-        generated(), skipped=(("message", "example", CENTRE, "format not wanted: example", 1),)
-    )
-    bench.world.settings = replace(bench.world.settings, synthetic_redecode=True)
+    bench.load(page_item(20))
+    bench.set(generated(), skipped=(("message", "pocsag", CENTRE, "format not wanted: pocsag", 1),))
     client = bench.world.browser()
     path = f"/api/v1/redecode/{bench.recording().hex}/{bench.keys[f'{CENTRE} 20']}"
     [(digest,)] = bench.world.pg.execute("SELECT sha256 FROM viewer_derived.clip").fetchall()

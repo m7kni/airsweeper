@@ -30,7 +30,6 @@ class Settings:
     copies: Path | None
     cleaner: tuple[Path, ...]  # the Python and the model for cleaned copies, or empty
     live: str
-    synthetic_redecode: bool = False
 
 
 def _dsn(name: str, value: str, base: Path) -> str:
@@ -101,5 +100,4 @@ def resolve(raw: Viewer, base: Path) -> Settings:
         copies=copies,
         cleaner=tuple(base / part for part in raw.cleaner),
         live=raw.live,
-        synthetic_redecode=raw.synthetic_redecode,
     )

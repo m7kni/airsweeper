@@ -1,17 +1,21 @@
 ---
-description: Compare a second reading of an invented paging clip with the first one.
+description: Read a stored paging clip again and compare the results without changing the original.
 kind: guide
 reader: operator
 ---
 
-# Decode a generated clip again
+# Decode a paging clip again
 
-This local demonstration is off by default. Run `just viewer-check redecode` with the [browser check tools](testing.md) to make a temporary search copy, clip set and viewer. The check uses generated samples, not a radio or a recording from the air.
+Use a local viewer on the loopback address with an [edit connection](edits-and-backup.md) and a [clip folder](files.md). Run `airsweeper viewer migrate` before starting the viewer. Wait for the worker to catalogue the clips. No decode or new listen starts automatically.
 
-For a separate test viewer, keep the listener on the loopback address, set `synthetic_redecode = true` under `[viewer]` and set up the [edit connection](edits-and-backup.md) and [clip folder](files.md). Run `airsweeper viewer migrate` before starting that viewer. Wait for the worker to catalogue the test set. No decode runs until you ask. Only the two-second paging example made by the test is accepted. The viewer compares every sample with the generator's output. A stored spectrum alone has no samples to decode.
+Open **Decode again** on a POCSAG or FLEX message. The viewer offers only clips that the item may download and that have no silenced sections. A stored spectrum alone has no samples to decode. Encrypted messages, protected bodies and excluded types are not eligible.
 
-Open an item's **Decode again** section. Choose the interval in milliseconds from the start of the clip, the tuning offset, the decoder and the polarity. **New listen** plays the interval in AM or FM without replacing any saved audio. **Cancel run** stops publication at the next job step. A reader already running can finish its bounded step first.
+Choose a clip between 100 milliseconds and 8 seconds, sampled at 16 to 48 kHz. Start and end are in whole milliseconds from the start of that clip. The controls initially cover all its complete milliseconds. Choose POCSAG or FLEX, normal or inverted IQ and an offset from the clip centre of at most 3000 Hz in either direction. **New listen** plays the interval in AM or FM without replacing saved audio.
+
+**Run decoder** queues one reading. **Cancel run** stops publication at the next job step. A reader already running can finish its bounded step first. Each run reads at most 384,000 complex samples. The decoder runs in its own process with limits of 1 GiB of address space, 6 seconds of CPU time and 10 seconds of elapsed time. No external service is needed.
 
 The table marks differences with ≠. A reader that found no checked message reports no match. A reader that stopped with an error reports a failure instead. **Adopt text as correction** saves an edit, not a change to the original message.
 
-The viewer keeps the clip reference, settings and reading with its jobs. The panel offers completed readings from the ten latest permitted attempts. The worker checks the clip again before reading it, and the panel checks permission again before showing a result. This example does not process whole recordings.
+The viewer keeps the clip reference, settings and reading with its jobs. The panel offers completed readings from the ten latest permitted attempts. The worker checks the clip again before reading it, and the panel checks permission again before showing a result.
+
+`just viewer-check redecode` tests the panel with two generated clips in a temporary viewer. It does not need received material or a radio.

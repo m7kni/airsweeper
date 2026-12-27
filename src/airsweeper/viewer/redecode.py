@@ -1,4 +1,4 @@
-"""Read one generated paging clip again, apart from the viewer and its worker."""
+"""Read one authorised paging clip again, apart from the viewer and its worker."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import base64
 import json
 import os
 import sys
-from functools import cache
 from typing import Any
 
 import numpy as np
@@ -20,65 +19,65 @@ from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.media.signal import Signals, Where
 from airsweeper.viewer.settings import Settings
 
-RATE = 48_000
-LENGTH = 2000
-KIND = "synthetic_clip"
+READERS = ("pocsag", "flex")
+MAX_MS = 8000
+MAX_RATE = 48_000
+KIND = "clip_decode"
 
 
 def enabled(settings: Settings) -> bool:
-    return (
-        settings.synthetic_redecode
-        and (os.environ.get("AIRSWEEPER_LISTEN") or settings.listen) in ("127.0.0.1", "::1")
-        and bool(settings.edit_dsn)
-    )
+    return (os.environ.get("AIRSWEEPER_LISTEN") or settings.listen) in (
+        "127.0.0.1",
+        "::1",
+    ) and bool(settings.edit_dsn)
 
 
-@cache
-def _example() -> bytes:
-    """Exact sample allow-list. No arbitrary clip, even in an opted-in viewer."""
-    from airsweeper.synth.paging import adjacent_pages
-
-    iq = adjacent_pages()
-    padded = np.pad(iq, (0, 2 * RATE - iq.size))
-    return np.rint(padded.view(np.float32) * 16384).astype("<i2").tobytes()
-
-
-async def available(signals: Signals, where: Where) -> tuple[list[str], str]:
+async def available(signals: Signals, where: Where) -> tuple[dict[str, dict[str, int]], str]:
     """Apply the same item and whole-clip checks as a SigMF download."""
     found = await signals.clips(where)
-    choices = [
-        one["clip"]
-        for one in found["clips"]
-        if one["state"] == "available"
-        and not one["partly_silent"]
-        and one["rate_hz"] == RATE
-        and one["bytes"] == 8 * RATE
-    ]
+    choices = {}
+    for one in found["clips"]:
+        rate = one["rate_hz"]
+        if one["state"] != "available" or one["partly_silent"] or not 16_000 <= rate <= MAX_RATE:
+            continue
+        count = one["bytes"] // 4
+        if 100 * rate <= count * 1000 <= MAX_MS * rate:
+            choices[one["clip"]] = {
+                "rate_hz": rate,
+                "length_ms": count * 1000 // rate,
+                "count": count,
+                "first": one["first"],
+                "centre_hz": one["centre_hz"],
+            }
     why = next(
         (e["message"] for e in found["why"]),
-        "Only the two-second generated paging example can be read again.",
+        "Choose an available paging clip without silenced parts, 100 ms to 8 seconds at 16 to 48 kHz.",
     )
     return choices, why
 
 
-async def samples(signals: Signals, where: Where) -> bytes:
+async def select(signals: Signals, where: Where, asked: dict[str, Any]) -> dict[str, int]:
     choices, why = await available(signals, where)
     if where.clip not in choices:
         raise Problem("clip_refused", why, 403)
+    shape = choices[where.clip]
+    if asked["end_ms"] > shape["length_ms"]:
+        raise Problem("bad_range", "The selected interval extends beyond the clip.")
+    return shape
+
+
+async def samples(signals: Signals, where: Where, shape: dict[str, int]) -> bytes:
     download = await signals.data(where)
-    if download.size != 8 * RATE:
+    if download.size != 4 * shape["count"]:
         raise Problem("clip_changed", "The clip has changed.", 409)
-    data = b"".join([part async for part in download.body])
-    if data != await asyncio.to_thread(_example):
-        raise Problem("not_example", "Only the generated paging example is allowed.", 403)
-    return data
+    return b"".join([part async for part in download.body])
 
 
 def _tuned(data: bytes, spec: dict[str, Any]) -> np.ndarray:
     iq = np.frombuffer(data, "<i2").astype(np.float32).view(np.complex64)
-    per_ms = RATE // 1000
-    part = iq[spec["start_ms"] * per_ms : spec["end_ms"] * per_ms]
-    phase = -2j * np.pi * spec["offset_hz"] * np.arange(part.size) / RATE
+    rate = spec["rate_hz"]
+    part = iq[spec["start_ms"] * rate // 1000 : spec["end_ms"] * rate // 1000]
+    phase = -2j * np.pi * spec["offset_hz"] * np.arange(part.size) / rate
     return (part * np.exp(phase)).astype(np.complex64)
 
 
@@ -88,7 +87,7 @@ def listen(data: bytes, spec: dict[str, Any]) -> str:
     if spec["mode"] == "FM":
         audio = np.angle(iq[1:] * iq[:-1].conj()) / np.pi
     else:
-        audio = np.abs(iq) / 16384
+        audio = np.abs(iq) / 32768
         audio -= audio.mean()
     return base64.b64encode((audio * 0.15).astype("<f4").tobytes()).decode("ascii")
 
@@ -108,12 +107,13 @@ def _read(data: bytes, spec: dict[str, Any]) -> dict[str, Any]:
     iq = _tuned(data, spec)
     if spec["mode"] == "inverted":
         iq = iq.conj()
-    seconds = len(iq) / RATE
+    rate = spec["rate_hz"]
+    seconds = len(iq) / rate
     times = (Span(0, seconds),)
     source = Candidate(1, -6000, 6000, 0, 0, 0, 1, times)
-    channel = Channel(source, RATE, iq, times, 0)
+    channel = Channel(source, rate, iq, times, 0)
     result: dict[str, Any] = {"version": reader.version, "checked": "no match"}
-    for hit in reader.examine(channel, Context(0, RATE, seconds)):
+    for hit in reader.examine(channel, Context(0, rate, seconds)):
         if hit.certainty == Certainty.DECODED:
             return (
                 result
@@ -139,14 +139,25 @@ print(json.dumps(_read(sys.stdin.buffer.read(), json.loads(sys.argv[1]))))
 
 async def decode(data: bytes, spec: dict[str, Any]) -> dict[str, Any]:
     """Run a bounded, single-threaded reader. A crash is not a negative reading."""
-    if data != await asyncio.to_thread(_example):
-        raise Problem("not_example", "Only the generated paging example is allowed.", 403)
+    spec = {"rate_hz": 48_000, **spec}
+    if (
+        not 16_000 <= spec["rate_hz"] <= MAX_RATE
+        or not 0 < len(data) <= 4 * spec["rate_hz"] * MAX_MS // 1000
+        or len(data) % 4
+    ):
+        raise Problem("unsupported_clip", "Unsupported clip length or sample rate.")
     child = await asyncio.create_subprocess_exec(
         sys.executable,
         "-I",
         "-c",
         _LIMITS + _CHILD,
-        json.dumps({k: v for k, v in spec.items() if k not in ("key", "recording", "clip")}),
+        json.dumps(
+            {
+                k: v
+                for k, v in spec.items()
+                if k in ("decoder", "mode", "start_ms", "end_ms", "offset_hz", "rate_hz")
+            }
+        ),
         env={"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
@@ -170,7 +181,7 @@ async def step(conn: AsyncConnection, job: jobs.Job) -> bool:
     """Keep the result out of the public jobs feed. Cancel before publishing even mid-read."""
     settings = jobs.settings
     if settings is None or not enabled(settings):
-        raise Problem("disabled", "Synthetic decoding is off.")
+        raise Problem("disabled", "Reading a clip again needs a local viewer with editing on.")
     # Each committed step releases the job lock so that a pending cancellation wins before
     # publication. The middle step may finish its bounded read, but its answer stays private.
     job.progress += 1
@@ -182,11 +193,15 @@ async def step(conn: AsyncConnection, job: jobs.Job) -> bool:
         return False
     if job.progress == 2:
         spec = job.spec
-        where = Where(spec["recording"], spec["key"], clip=spec["clip"])
+        where = Where(spec["recording"], spec["key"], clip=spec["clip"], message_types=READERS)
         db = Database(settings.read_dsn)
         await db.open()
         try:
-            data = await samples(Signals(settings, db), where)
+            signals = Signals(settings, db)
+            shape = await select(signals, where, spec)
+            if not shape.items() <= spec.items():
+                raise Problem("clip_changed", "The clip has changed.", 409)
+            data = await samples(signals, where, shape)
         finally:
             await db.close()
         answer = await decode(data, spec)
