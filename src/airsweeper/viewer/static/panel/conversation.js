@@ -2,13 +2,15 @@
 //
 // To play is one event on the document, "viewer:play", with detail {calls: [{key, rec, t, seconds,
 // who}], start}: the calls to play in order, and the index of the first one. A player that takes it
-// calls preventDefault(). Nobody does yet, so the plain player of the browser plays them here.
+// calls preventDefault(), as core/player.js does. If that did not load, the plain player of the browser
+// plays them here.
 import { get } from "../core/api.js";
 import { h, styles } from "../core/dom.js";
 import { redraw } from "../core/focus.js";
 import { count, seconds } from "../core/format.js";
 import { icon } from "../core/icons.js";
 import { badge, button } from "../core/parts.js";
+import { heard } from "../core/player.js";
 import { question } from "../core/results.js";
 import { address, openItem } from "../core/router.js";
 import { date, dateOf, full, time } from "../core/time.js";
@@ -209,9 +211,10 @@ export default {
 
     function line(call) {
       const audible = call.audio === "stored" && !call.copy_of;
-      const now = queue[at] === call;
+      const playing = heard(call);
+      const now = queue[at] === call || playing.now;
       const { transcript: said } = call;
-      const problem = broken.get(call.key);
+      const problem = broken.get(call.key) || playing.problem;
       const words = [called(call.speaker) || "Speaker not known", time(call.t), seconds(call.seconds)].join(", ");
       const spoken = said.state === "done" && h("span", { class: "said", "data-tip": said.model && `Automatic text by ${said.model}` }, said.text);
       const text = call.copy_of ? [call.key === mine && spoken, badge(`Copy: the same call, heard by ${call.receiver || "another receiver"}`)]
@@ -255,6 +258,7 @@ export default {
       player.removeAttribute("src");
       if (shown?.play === whole) shown = undefined;
     });
+    document.addEventListener("viewer:playing", draw, { signal });
     const whole = () => play();
     shown = { item, play: whole };
     draw();

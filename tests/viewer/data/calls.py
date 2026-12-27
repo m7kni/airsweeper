@@ -51,6 +51,17 @@ def recordings(*earlier: dict) -> list[Recording]:
     return [talk, copy, night]
 
 
+def tuned() -> Recording:
+    """Two transmissions of one conversation, each found at three tunings of the same signal."""
+    made = Recording("tuned", "EX-Receiver-1", _at(19), CHANNEL + 100_000)
+    for second, source, name in ((10, "EX-501", "first"), (16, "EX-502", "second")):
+        for step, snr in ((0, 9), (400, 21), (900, 12)):
+            row = {**_GROUP, "talkgroup": "EX-TG-Tuned", "seconds": 4, "snr_db": snr}
+            made.add("calls", "dmr", second, 4, source=source, file=f"ex-tuned-{name}-{step}.mp3",
+                     frequency_hz=CHANNEL + 100_000 + step, **row)  # fmt: skip
+    return made
+
+
 def long(number: int = 450, first: int = 10) -> Recording:
     """One conversation that is too long for one reply. Every call has 2 seconds, then a pause of 2."""
     made = Recording("long", "EX-Receiver-1", _at(20), CHANNEL)

@@ -61,7 +61,7 @@ _CALLS = """WITH line AS ({line})
         AND (SELECT n FROM line WHERE call=%(id)s)+%(high)s ORDER BY l.n""".replace(
     "{encrypted}", content.ENCRYPTED
 )
-_HEARD = """SELECT v.event_id,v.model,v.state,v.text FROM call_transcript v
+_HEARD = """SELECT v.event_id,v.model,v.state,v.text,v.segments FROM call_transcript v
     LEFT JOIN transcript t ON t.event_key=v.event_key AND t.model=v.model
     WHERE v.event_id=ANY(%(ids)s) ORDER BY t.priority,v.model"""
 
@@ -107,12 +107,16 @@ def _said(row: Row, readings: list[Row]) -> Row:
     """The transcript, or why there is none. One reading is enough, whatever the other models did."""
     if row["encrypted"]:
         return {"state": "not_possible", "text": None, "model": None}
-    done = [(one["text"], one["model"]) for one in readings if one["state"] == "done"]
+    names_ = ("text", "model", "segments")
+    done = [{name: one[name] for name in names_} for one in readings if one["state"] == "done"]
     if row["joined_text"]:  # from a load that kept no models
-        done.append((row["joined_text"], None))
+        done.append({"text": row["joined_text"], "model": None})
     if done:
-        text, model = done[0]
-        return {"state": "done", "text": content.words(row, text), "model": model}
+        found = done[0]
+        # The timed parts hold the same words, so they go together.
+        if content.words(row, f"{found['text']} {found.get('segments')}") == content.STORED:
+            found = {"text": content.STORED, "model": found["model"]}
+        return {"state": "done", **found}
     states = {one["state"] for one in readings}
     for state in ("waiting", "no speech", "failed"):
         if state in states:

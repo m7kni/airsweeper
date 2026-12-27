@@ -206,8 +206,8 @@ def test_list_without_transcripts_and_replacement(tmp_path):
     assert cli.main([*args, "--list", "--output", str(output)]) == 0
     rows = [json.loads(line) for line in output.read_text().splitlines()]
     assert [(r["speaker"], r["version"], r["gap_seconds"]) for r in rows] == [
-        ("left", 3, 0),
-        ("right", 3, 1),
+        ("left", 4, 0),
+        ("right", 4, 1),
     ]
     assert rows[0]["id"] == rows[1]["id"]
     with listen_store.run(tmp_path / "listen.db", {}) as (db, _), db:
@@ -306,3 +306,121 @@ def test_measure_all_gaps_then_regroup(tmp_path, capsys):
     assert _read(tmp_path) == [("channel", 1, "1,2,3"), ("channel", 1, "4")]
     with closing(sqlite3.connect(tmp_path / "listen.db")) as db:
         assert db.execute("select sum(total) from conversation_gaps").fetchone() == (2,)
+
+
+def _members(folder):
+    """Each conversation as its calls in order: the number of a call, or (number, copy of)."""
+    with closing(sqlite3.connect(folder / "listen.db")) as db:
+        found = {}
+        for group, call, copy in db.execute(
+            """SELECT m.conversation,m.call,m.copy_of FROM conversation_members m
+            JOIN conversations g ON g.id=m.conversation ORDER BY g.start_utc,g.id,m.ordinal"""
+        ):
+            found.setdefault(group, []).append((call, copy) if copy else call)
+        return list(found.values())
+
+
+HZ = 440000000
+TALK = {"source": "left", "talkgroup": "group", "group": True, "slot": 1, "seconds": 4}
+
+
+def test_one_transmission_at_several_tunings(tmp_path):
+    """The best one is the call. The next speaker joins, also at another of the tunings."""
+    args = _calls(
+        tmp_path,
+        (0, dict(TALK, frequency_hz=HZ - 100, snr_db=30)),  # clear, but its sound was not kept
+        (0, dict(TALK, frequency_hz=HZ, snr_db=9, file="a.mp3")),
+        (0, dict(TALK, frequency_hz=HZ + 800, snr_db=12, file="b.mp3")),
+        (0, dict(TALK, frequency_hz=HZ + 900, snr_db=20, seconds=2, file="c.mp3")),  # only a part
+        (6, dict(TALK, frequency_hz=HZ - 1200, source="right", file="d.mp3")),
+        (6, dict(TALK, frequency_hz=HZ + 300, source=None, snr_db=20, file="e.mp3")),
+    )
+    assert cli.main(args) == 0
+    [group] = _members(tmp_path)
+    assert sorted(map(str, group)) == sorted(map(str, [(1, 3), (2, 3), 3, (4, 3), 5, (6, 5)]))
+    out = tmp_path / "parts"
+    assert cli.main([*args, "--list", "--output", str(out)]) == 0
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    # The pause belongs to the transmission, whichever of its readings is listed first.
+    assert {(r["speaker"] or "right", r["gap_seconds"]) for r in rows} == {
+        ("left", 0),
+        ("right", 2),
+    }
+
+
+def test_a_reading_that_was_cut_loses_nothing(tmp_path):
+    part = {"mode": "nfm", "frequency_hz": HZ, "file": "a.mp3", "snr_db": 30}
+    whole = {"mode": "nfm", "frequency_hz": HZ + 500, "seconds": 10, "snr_db": 10}
+    args = _calls(
+        tmp_path,
+        (0, dict(whole, file="b.mp3")),
+        (0, dict(part, seconds=4)),
+        (6, dict(part, seconds=4)),
+        # The same without the sound of the long one: both parts are heard.
+        (30, dict(whole, seconds=10)),
+        (30, dict(part, seconds=4)),
+        (36, dict(part, seconds=4)),
+    )
+    assert cli.main(args) == 0
+    first, second = _members(tmp_path)
+    assert sorted(map(str, first)) == sorted(map(str, [1, (2, 1), (3, 1)]))
+    assert [one for one in second if isinstance(one, int)] == [5, 6]
+    assert [one[0] for one in second if not isinstance(one, int)] == [4]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"frequency_hz": HZ + 3125},
+        {"slot": 2},
+        {"mode": "nxdn96"},
+        {"recording": "b", "receiver": "a"},
+        {"source": "right"},
+        {"talkgroup": "another"},
+        {"call_id": "2", "system_id": "net"},
+        {"call_id": "1", "system_id": "another"},
+        {"talkgroup": None, "destination": "group", "group": False},
+        {"encrypted": True, "status": "encrypted-skip"},
+        {"utc": "2025-01-01T00:00:02.500Z"},  # less than half of the time is shared
+    ],
+)
+def test_what_is_not_the_same_transmission(tmp_path, other):
+    first = dict(TALK, frequency_hz=HZ, call_id="1", system_id="net")
+    args = _calls(tmp_path, (0, first), (0, first | {"frequency_hz": HZ + 100} | other))
+    assert cli.main(args) == 0
+    assert all(isinstance(one, int) for group in _members(tmp_path) for one in group)
+
+
+def test_small_steps_do_not_reach_the_next_channel(tmp_path):
+    """Readings all the way between two channels. Each belongs to one, and the two stay apart."""
+    steps = range(0, 6251, 1250)
+    args = _calls(
+        tmp_path,
+        *((0, {"mode": "nfm", "frequency_hz": HZ + n, "seconds": 4,
+               "snr_db": 30 if n in (0, 6250) else 5}) for n in steps),
+        (6, {"mode": "nfm", "frequency_hz": HZ, "seconds": 4}),
+        (6, {"mode": "nfm", "frequency_hz": HZ + 6250, "seconds": 4}),
+    )  # fmt: skip
+    assert cli.main(args) == 0
+    groups = [[one for one in group if isinstance(one, int)] for group in _members(tmp_path)]
+    assert sorted(groups) == [[1, 7], [6, 8]]
+    assert sum(len(group) for group in _members(tmp_path)) == 8
+
+
+def test_a_new_conversation_has_its_own_channel(tmp_path):
+    """What was heard long before on a tuning near by does not decide who belongs together."""
+    assert _heard(tmp_path, (0, 0), (30, 3000), (36, 5000)) == [[1], [2, 3]]
+
+
+def _heard(folder, *calls):
+    talks = ((n, {"mode": "nfm", "frequency_hz": HZ + hz, "seconds": 4}) for n, hz in calls)
+    assert cli.main(_calls(folder, *talks)) == 0
+    return _members(folder)
+
+
+def test_a_call_between_two_channels(tmp_path):
+    """When the nearest conversation is over, the other one near by may be over too, or not."""
+    for name, second, groups in ("over", 1, [[1], [2], [3]]), ("open", 24, [[1], [2, 3]]):
+        folder = tmp_path / name
+        folder.mkdir(0o700)
+        assert _heard(folder, (0, 0), (second, 4000), (30, 1900)) == groups

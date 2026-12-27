@@ -201,12 +201,13 @@ def test_sigterm(receiver):
     import subprocess
     import sys
 
+    # Short sleeps, because a signal just before signal.pause() is only handled after it.
     code = """from airsweeper import telemetry as t
-import signal
+import time
 t.init('example')
 job=t.start()
 print(job.token['traceId'],flush=True)
-signal.pause()
+while True: time.sleep(0.05)
 """
     with subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True) as proc:
         assert proc.stdout is not None

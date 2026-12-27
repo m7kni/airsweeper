@@ -370,7 +370,7 @@ For a failed stretch, `batch.retry` holds sample offsets from the start of the c
 
 ## Search and play conversations
 
-The private store groups calls after a successful listen, import, harvest or backfill. It uses call identifiers where available, then addressing, channel access and timing. A group without a network reference is an estimate. Grouping does not run the decoders again. An earlier call added later can change a conversation's identifier.
+The private store groups calls after a successful listen, import, harvest or backfill. It uses call identifiers where available, then addressing, channel access and timing. One transmission that was read at several tunings of a recording counts once: the best reading is the call, and the others are its copies. A group without a network reference is an estimate. Grouping does not run the decoders again. An earlier call added later can change a conversation's identifier.
 
 To inspect the groups, write JSON lines to a new private file. To rebuild them or examine and change the pause limits, use:
 

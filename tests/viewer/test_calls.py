@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from psycopg.types.json import Jsonb
 from starlette.testclient import TestClient
 
 from airsweeper import cli, listen_conversations
@@ -121,8 +122,14 @@ def test_order_gaps_copies_and_states(world: World, client: TestClient) -> None:
         "failed", "waiting", "waiting", "done", "not_possible",
     ]  # fmt: skip
     assert found["calls"][3]["transcript"] == {
-        "state": "done", "text": calls.WORDS, "model": "model-a",
+        "state": "done", "text": calls.WORDS, "model": "model-a", "segments": [],
     }  # fmt: skip
+    # The times of its parts, for a player that marks the words that are heard.
+    part = {"start": 0.2, "end": 1.5, "text": "bring the lantern", "confidence": None}
+    world.pg.execute(
+        "UPDATE radio.transcript SET segments=%s WHERE event_key=%s", (Jsonb([part]), three)
+    )
+    assert ask(client, three)["calls"][3]["transcript"]["segments"] == [part]
     # Only what a page needs: no number of a row and no folder.
     assert "/invented" not in str(found) and "event_id" not in str(found)
 
@@ -238,6 +245,16 @@ def test_words_do_not_name_a_stored_file(world: World, client: TestClient, name:
     [row] = [row for row in in_search(client) if row["key"] == three]
     assert row["text"] == "It names a stored file."
     assert name not in str(listed(client)) + str(in_search(client))
+    # The timed parts can say so too, whatever the whole text says.
+    part = {"start": 0, "end": 1, "text": f"play {name}"}
+    world.pg.execute(
+        "UPDATE radio.transcript SET text='play it now',segments=%s WHERE event_key=%s",
+        (Jsonb([part]), three),
+    )
+    found = ask(client, three)
+    [call] = [call for call in found["calls"] if call["key"] == three]
+    assert call["transcript"]["text"] == "It names a stored file."
+    assert "segments" not in call["transcript"] and name not in str(found)
 
 
 def test_calls_without_a_conversation(world: World, client: TestClient) -> None:
@@ -515,6 +532,22 @@ def test_all_calls_of_the_matches_can_be_frozen(world: World, client: TestClient
     assert made.json()["items"] == card["calls"] == 4
     everything = client.post(f"{LIST}/freeze", json={}).json()["items"]
     assert everything == sum(len(one) for one in groups(world))
+
+
+def test_one_transmission_at_several_tunings_is_one_call(world: World, client: TestClient) -> None:
+    load(world, calls.tuned())
+    group(world)
+    catch_up(world)
+    key = keys(world)
+    best = [key[f"ex-tuned-{name}-400.mp3"] for name in ("first", "second")]
+    [card] = [card for card in listed(client) if set(members(card)) & set(best)]
+    assert members(card) == set(best)
+    assert (card["calls"], len(card["speakers"])) == (2, 2)
+    found = ask(client, key["ex-tuned-second-900.mp3"])
+    assert (found["total"], found["copies"]) == (6, 4)
+    assert {call["copy_of"] for call in found["calls"]} == {None, *best}
+    joined = [round(call["joined"]["gap"], 2) for call in found["calls"] if call["joined"]]
+    assert joined == [2]  # one pause, however many readings there are
 
 
 def test_a_long_conversation_is_one_card(world: World, client: TestClient) -> None:

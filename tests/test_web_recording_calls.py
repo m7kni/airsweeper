@@ -86,9 +86,10 @@ def make_recording_calls(root: Path) -> Folder:
                         "utc": utc,
                         "seconds": 1,
                         "recording": "independent-marker",
+                        "source": f"EX-{number}",  # or they are one call at several tunings
                     },
                 )
-                for utc, hz in calls
+                for number, (utc, hz) in enumerate(calls)
             ],
         )
     listen_feed.publish(source, snapshot, snapshot.parent)
