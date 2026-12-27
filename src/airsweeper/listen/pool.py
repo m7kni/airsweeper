@@ -29,6 +29,7 @@ class _Worker:
             with server:
                 self.process = subprocess.Popen(
                     [self.path],
+                    env=diagnostics.decoder_env(vocoder=True),
                     stdin=server.fileno(),
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,

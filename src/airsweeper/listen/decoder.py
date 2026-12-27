@@ -15,7 +15,7 @@ from typing import Literal, Protocol
 import numpy as np
 from scipy import signal
 
-from airsweeper.diagnostics import run_program
+from airsweeper.diagnostics import decoder_env, run_program
 from airsweeper.listen import frames as speech
 from airsweeper.listen.bank import IQ, RATE
 from airsweeper.listen.positions import Fix, checked
@@ -61,12 +61,16 @@ class Decoder(Protocol):
 
 def run(command: list[str], folder: Path, seconds: float) -> None:
     # Decoder diagnostics may contain content. Never include them in errors.
+    program = Path(command[0]).name
+    env = decoder_env(vocoder=program in ("dsd-fme", "dsd-fme-neo"))
+    if program != "ffmpeg":
+        env.update(HOME=str(folder), XDG_CONFIG_HOME=str(folder))
     try:
         with (folder / "diagnostics").open("wb") as log:
             run_program(
                 command,
                 cwd=folder,
-                env={**os.environ, "HOME": str(folder), "XDG_CONFIG_HOME": str(folder)},
+                env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=log,
                 stderr=subprocess.STDOUT,
