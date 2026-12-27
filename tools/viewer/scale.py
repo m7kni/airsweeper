@@ -8,6 +8,8 @@ does not make the run fail, because this only measures.
 With --screens, time installed first-page GETs on a mix with 80% trunked frames. Missing
 pages are listed but not measured. Naming an unavailable page explicitly is an error.
 Each needs a warm p95 below 1 s and no timeouts, including the cold reading. No plans for GETs.
+Add --concurrent to measure during recording imports and refreshes, then again at rest.
+That proof fails on a missing screen, missing overlap or a miss in either pass.
 """
 
 from __future__ import annotations
@@ -17,11 +19,14 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from math import ceil
+from pathlib import Path
 from statistics import median
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import psycopg
@@ -590,7 +595,12 @@ async def measure(container: str, dsn: str, chosen: list[str], repeat: int) -> l
 
 
 def measure_screens(
-    container: str, dsn: str, chosen: list[str], repeat: int, frames: int
+    container: str,
+    dsn: str,
+    chosen: list[str],
+    repeat: int,
+    frames: int,
+    load: screens.Load | None = None,
 ) -> list[str]:
     """Run one endpoint at a time, with a fresh app and cold database for each first GET."""
     with servers.connect(dsn) as pg:
@@ -601,12 +611,13 @@ def measure_screens(
         cool(container, dsn)
         with screens.client(dsn) as viewer:
             viewer.get("/readyz").raise_for_status()
-            read = partial(screens.read, viewer, name, uid.hex, frames)
-            cold = read()
-            warm = []
-            end = time.monotonic() + WARM_BUDGET_S
-            while len(warm) < repeat and (not warm or time.monotonic() < end):
-                warm.append(read())
+            with load.during(dsn, name) if load else nullcontext() as gets:
+                read = partial(screens.read, viewer, name, uid.hex, frames, gets)
+                cold = read()
+                warm = []
+                end = time.monotonic() + WARM_BUDGET_S
+                while len(warm) < repeat and (not warm or time.monotonic() < end):
+                    warm.append(read())
         most = high(warm)
         timeouts = [cold, *warm].count(float("inf"))
         miss = timeouts or most >= 1000 or len(warm) < repeat
@@ -631,11 +642,16 @@ def main() -> None:
     parser.add_argument(
         "--screens", action="store_true", help=f"first pages: {', '.join(screens.PAGES)}"
     )
+    parser.add_argument(
+        "--concurrent", action="store_true", help="prove screens during and after loads"
+    )
     parser.add_argument("--rows", type=int, default=ROWS)
     parser.add_argument("--cpus", type=int, default=2, help="for the database and for filling it")
     parser.add_argument("--memory", type=int, default=16, metavar="GB", help="for the database")
     parser.add_argument("--repeat", type=int, default=20, help="warm runs of each query")
     options = parser.parse_args()
+    if options.concurrent and not options.screens:
+        parser.error("--concurrent requires --screens")
     available = screens.PAGES if options.screens else QUERIES
     chosen = options.query or list(available)
     if options.repeat < 1 or options.cpus < 1:
@@ -644,7 +660,7 @@ def main() -> None:
         parser.error(f"no query called {', '.join(sorted(unknown))}")
     if options.screens and (missing := screens.missing(chosen)):
         message = f"screen routes not installed: {', '.join(missing)}"
-        if options.query or len(missing) == len(chosen):
+        if options.concurrent or options.query or len(missing) == len(chosen):
             parser.error(message)
         print(f"Not measured, {message}", flush=True)
         chosen = [name for name in chosen if name not in missing]
@@ -670,6 +686,15 @@ def main() -> None:
             if options.screens:
                 pg.execute(screens.HISTORY, prepare=False)
         asyncio.run(summarise(dsn, mixed=options.screens))
+        during: list[str] = []
+        if options.concurrent:
+            print("\nDuring recording imports and refreshes", flush=True)
+            with TemporaryDirectory() as folder:
+                during = measure_screens(
+                    container, dsn, chosen, options.repeat, frames, screens.Load(Path(folder))
+                )
+            print(f"\n{len(during)} of {len(chosen)} queries missed during load")
+            print("\nAfter loads", flush=True)
         if options.screens:
             missed = measure_screens(container, dsn, chosen, options.repeat, frames)
         else:
@@ -677,6 +702,8 @@ def main() -> None:
             for name in missed:
                 print(f"\n--- {name}\n{asyncio.run(_plan(dsn, QUERIES[name]))}")
     print(f"\n{len(missed)} of {len(chosen)} queries missed their target")
+    if options.concurrent and (during or missed):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
