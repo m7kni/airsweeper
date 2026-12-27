@@ -468,9 +468,15 @@ def _key(plan: str) -> str:
 
 async def link(conn: AsyncConnection) -> None:
     """Say which recording each set belongs to. A recording that has gone keeps its set."""
-    there = await refresh.existing(conn, "radio.harvest_source", "radio.harvest_move")
-    if "radio.harvest_source" not in there:
+    there = await refresh.existing(
+        conn, "radio.recording", "radio.harvest_source", "radio.harvest_move"
+    )
+    if "radio.recording" not in there:
         return
+    # A search copy made by "listen sync" has no harvest tables. There only the set's own name counts.
+    source = "SELECT NULL::text AS source,NULL::int AS recording_id WHERE false"
+    if "radio.harvest_source" in there:
+        source = "SELECT source,recording_id FROM radio.harvest_source"
     # After a release move, the results of the new plan are kept under the name of the old one.
     moved = "SELECT NULL::text AS plan,NULL::text AS previous WHERE false"
     if "radio.harvest_move" in there and await refresh._value(
@@ -488,7 +494,7 @@ async def link(conn: AsyncConnection) -> None:
             now AS (SELECT n.plan,n.ordinal,min(r.uid::text)::uuid AS uid,
                     min(o.uid::text)::uuid AS own FROM names n
                 LEFT JOIN radio.recording o ON o.uid=n.own
-                LEFT JOIN radio.harvest_source h USING(source)
+                LEFT JOIN ({source}) h USING(source)
                 LEFT JOIN radio.recording r ON r.id=h.recording_id GROUP BY 1,2)
             UPDATE viewer_derived.{table} s
             SET recording=coalesce(n.own,n.uid,s.recording),published=n.uid IS NOT NULL FROM now n

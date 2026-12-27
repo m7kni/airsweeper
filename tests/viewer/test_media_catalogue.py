@@ -211,8 +211,18 @@ class Shelf:
         }
         (folder / "index.json").write_text(json.dumps(index))
 
-    def load(self, *rows: tuple, ordinal: int = 1, plan: str = PLAN, version: str = "1") -> None:
-        """Load a recording as a harvest does. A row is a name, kind, type, Hz, second and extras."""
+    def load(
+        self,
+        *rows: tuple,
+        ordinal: int = 1,
+        plan: str = PLAN,
+        version: str = "1",
+        alone: bool = False,
+    ) -> None:
+        """Load a recording as a harvest does, or alone as "listen sync" does.
+
+        A row is a name, kind, type, Hz, second and extras.
+        """
         path = self.world.folder / f"{plan[:4]}-{ordinal}-{version}.db"
         found = []
         for name, kind, mode, hz, second, *more in rows:
@@ -227,7 +237,10 @@ class Shelf:
             listen_store.insert(db, run, data.AUDIO, found, source)
         owner = digest(f"recording:{plan}:{ordinal}")
         sealed = digest(f"{plan}{ordinal}{version}")
-        listen_search.sync(self.world.pg, path, owner=owner, part="events", digest=sealed)
+        if alone:
+            listen_search.sync(self.world.pg, path)
+        else:
+            listen_search.sync(self.world.pg, path, owner=owner, part="events", digest=sealed)
         self.keys = dict(
             self.world.pg.execute(
                 """SELECT concat(e.freq_hz,' ',round(e.sample_start/r.rate)),e.event_key
@@ -507,6 +520,17 @@ def test_a_set_names_its_recording(shelf: Shelf) -> None:
     assert shelf.health()["sets_refused"] == 1
 
 
+def test_a_search_copy_without_harvest_tables(shelf: Shelf) -> None:
+    shelf.world.pg.execute("DROP TABLE radio.harvest_source CASCADE")
+    shelf.load(message(20), alone=True)
+    shelf.write([Made(19, 3)])
+    assert shelf.read()
+    assert shelf.item(CENTRE, 20).why == ["waiting"]  # nothing says which recording it is
+    shelf.write([Made(19, 3)], attempt=2, info={"recording_uid": digest("recording 1")})
+    assert shelf.read()
+    assert [clip.whole for clip in shelf.item(CENTRE, 20).clips] == [True]
+
+
 def test_the_mark_says_which_clips_are_partly_silent(shelf: Shelf) -> None:
     shelf.load(message(20), message(23), message(20, BUSY))
     masked = Made(
@@ -537,6 +561,62 @@ def test_a_call_that_was_also_read_as_encrypted(shelf: Shelf) -> None:
     assert shelf.read()
     assert [clip.whole for clip in shelf.item(SECRET, 10).clips] == [True]
     assert shelf.item(SECRET, 30) == catalogue.Found(why=["encrypted"])
+
+
+def stretch(shelf: Shelf, second: float, seconds: float = 1) -> catalogue.Found:
+    first, samples = round(second * RATE), round(seconds * RATE)
+    return shelf.ask(lambda conn: catalogue.at(conn, shelf.recording(), SECRET, first, samples))
+
+
+@pytest.mark.parametrize("short", ["encrypted-twin", "encrypted-time"])
+def test_a_partly_silent_clip_does_not_show_a_hidden_call(shelf: Shelf, short: str) -> None:
+    """The clip runs past both ends of each call, but it is silent in half of the second one."""
+    more = {"seconds": 4, "status": "ok"}
+    shelf.load(*(("a", "calls", "dmr", SECRET, second, more) for second in (10, 20)))
+    clip = Made(9, 17, centre=SECRET, kept=[[0, 6 * 16_000], [13 * 16_000, 4 * 16_000]])
+    key = digest(f"{9 * RATE} {SECRET} {clip.width} {clip.seconds}")
+    shelf.write(
+        [clip],
+        skipped=(("call", "dmr", SECRET, "a text of next year", 1),),
+        spoil=newer({key: 1}, {"a text of next year": short}),
+    )
+    assert shelf.read()
+    assert [found.whole for found in shelf.item(SECRET, 10).clips] == [True]
+    assert shelf.item(SECRET, 20) == catalogue.Found(why=["encrypted"])
+
+
+def test_a_stretch_in_a_call_that_was_read_both_ways(shelf: Shelf) -> None:
+    clear = {"seconds": 5, "status": "ok"}
+    hidden = {"seconds": 5, "encrypted": "yes", "status": "encrypted"}
+    shelf.load(
+        ("a", "calls", "dmr", SECRET, 10, clear),
+        ("b", "calls", "dmr", SECRET, 30, clear),
+        ("c", "calls", "dmr", SECRET, 45, clear),
+        ("d", "calls", "dmr", SECRET, 45, hidden),
+    )
+    text = "the same call was also read as encrypted"
+    clips = [Made(start, seconds, centre=SECRET) for start, seconds in ((9, 7), (33, 6), (44, 7))]
+    shelf.write(clips, skipped=(("call", "dmr", SECRET, text, 2),))
+    assert shelf.read()
+    assert [clip.whole for clip in stretch(shelf, 11).clips] == [True]
+    assert stretch(shelf, 33.5) == catalogue.Found(why=["encrypted"])  # its call began before it
+    assert stretch(shelf, 46) == catalogue.Found(why=["encrypted"])  # the clear one is no excuse
+    assert len(stretch(shelf, 37).clips) == 1  # no call is there
+
+
+def test_a_stretch_in_a_hidden_item_without_a_sample_or_in_a_message(shelf: Shelf) -> None:
+    hidden = {"seconds": 5, "encrypted": "yes", "status": "encrypted"}
+    shelf.load(
+        ("a", "calls", "dmr", SECRET, 10, hidden),
+        ("b", "messages", "dmr", SECRET, 30, {"seconds": 2, "protected": True}),
+    )
+    shelf.world.pg.execute("UPDATE radio.event SET sample_start=NULL WHERE kind='call'")
+    shelf.write([Made(9, 30, centre=SECRET)])
+    assert shelf.read()
+    assert stretch(shelf, 11) == catalogue.Found(why=["encrypted"])
+    # A message has no length in the search copy, so only its start is known.
+    assert stretch(shelf, 30) == catalogue.Found(why=["encrypted"])
+    assert len(stretch(shelf, 20).clips) == 1
 
 
 def test_tile_digests(shelf: Shelf) -> None:

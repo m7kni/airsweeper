@@ -71,7 +71,7 @@ Three more come from the set as a whole.
 | `original_removed` | There is no set, and `removed.json` lists the recording |
 | `unreadable` | There is a set, but it does not match its manifest or this page |
 
-An encrypted call and an excluded type never get a clip, also when a wide clip of another signal covers them. With `encrypted-twin`, one of the calls of that type on that frequency was read as clear and as encrypted. A call there gets a clip only if the clip holds all of it.
+An encrypted call and an excluded type never get a clip, also when a wide clip of another signal covers them. A set counts the items that it leaves out as encrypted, but does not name them. So another item of the same kind and type on that frequency gets a clip only if the clip holds all of it, with no part stored as silence.
 
 ## Clips
 

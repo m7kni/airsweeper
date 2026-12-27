@@ -35,11 +35,12 @@ WHY = {
     "unreadable": "The clips of this recording are there but cannot be used.",
     "other": "The clips were made without it.",
 }
+_TWIN = "the same call was also read as encrypted"
 # The texts in the format, and whether one holds for every item of that kind, type and frequency.
 _TEXTS = (
     ("encrypted", True, r"carrier of a TETRA network that encrypts its traffic"),
     ("encrypted", False, r"encrypted|inside an encrypted call|TETRA slot in use for traffic.*"),
-    ("encrypted", False, r"the same call was also read as encrypted"),
+    ("encrypted", False, _TWIN),
     ("excluded", True, r"format not wanted: .*|digital TV band: spectrum only"),
     ("excluded", True, r".* band|.* channels?|Mode S|Mode S and ADS-B"),
     ("too_weak", False, r"under \S+ dB over noise"),
@@ -155,6 +156,12 @@ async def _set(conn: AsyncConnection, recording: UUID) -> _Set | str:
     return "unreadable" if refused else "original_removed" if removed else "waiting"
 
 
+# An encrypted item of the search copy: a call, or a message with a protected body.
+_HIDDEN = """(e.encrypted OR coalesce(c.status LIKE 'encrypted%%',false)
+    OR coalesce(e.fields->>'protected',e.fields->'decoded'->>'protected','false')
+        NOT IN ('false','0',''))"""
+
+
 async def _look(
     conn: AsyncConnection,
     recording: UUID,
@@ -164,7 +171,9 @@ async def _look(
     kind: str,
     protocol: str,
     known: _Set,
+    hold: tuple[int, int] | None = None,
 ) -> Found:
+    """Find clips once the item itself is known to be clear. A clip must have all samples of "hold"."""
     rows = await conn.execute(
         """SELECT detail,short,sum(items) FROM viewer_derived.clip_skip
         WHERE set_id=%s AND freq_hz=%s AND kind=%s AND protocol=%s
@@ -174,14 +183,13 @@ async def _look(
     # A plain "encrypted" was said of other items: an encrypted one never gets here.
     given = [row[:2] async for row in rows if "encrypted" not in row[:2]]
     skips = [meaning(*one) for one in given]
-    # One of the calls here is encrypted, although it was read as clear too. The set does not say
-    # which. A clear one has a clip with all of it, so a clip with a part may belong to the other.
-    twin = any(
-        short == "encrypted-twin" or detail == "the same call was also read as encrypted"
-        for detail, short in given
-    )
     if never := [code for code, always in skips if always]:
         return Found(why=list(dict.fromkeys(never)))
+    # Some items here were left out as encrypted, and the set does not say which. A clear one has a
+    # clip with all of it, so a clip with only a part may touch one of the others.
+    if hold is None and any(code == "encrypted" for code, _ in skips):
+        hold = first, stop
+    held = hold or (first, stop)
     async with conn.cursor(row_factory=class_row(Clip)) as cursor:
         await cursor.execute(
             """SELECT s.plan,s.ordinal,s.attempt,c.key,c.first,c.samples,c.centre_hz,c.width_hz,
@@ -193,7 +201,8 @@ async def _look(
             WHERE c.set_id=%(set)s AND c.first<%(stop)s AND c.first>=%(first)s-%(longest)s
                 AND c.first+c.samples>%(first)s AND abs(c.centre_hz-%(freq)s)<=c.width_hz/2
                 AND coalesce(c.kept && int8range(%(first)s,%(stop)s),true)
-                AND (NOT %(twin)s OR c.first<=%(first)s AND c.first+c.samples>=%(stop)s)
+                AND (NOT %(strict)s OR c.first<=%(from)s AND c.first+c.samples>=%(to)s
+                    AND coalesce(c.kept @> int8range(%(from)s,%(to)s),true))
             ORDER BY whole DESC,
                 least(c.first+c.samples,%(stop)s)-greatest(c.first,%(first)s) DESC,c.width_hz,c.key
             LIMIT %(most)s""",
@@ -204,12 +213,14 @@ async def _look(
                 "longest": known.longest,
                 "freq": freq_hz,
                 "most": MOST,
-                "twin": twin,
+                "strict": hold is not None,
+                "from": held[0],
+                "to": held[1],
             },
         )
         if clips := await cursor.fetchall():
             return Found(clips)
-    if twin:
+    if hold:
         return Found(why=["encrypted"])
     return Found(why=list(dict.fromkeys(code for code, _ in skips)) or ["other"])
 
@@ -225,11 +236,8 @@ async def for_item(conn: AsyncConnection, key: str, recording: str = "") -> Foun
     [item] = found["items"]
     where = ids.recording(item["recording"])
     rows = await conn.execute(
-        """SELECT e.freq_hz,e.sample_start,extract(epoch FROM e.t-r.start)::float8,
-            coalesce(e.seconds,0)::float8,e.kind::text,coalesce(p.name,''),
-            e.encrypted OR coalesce(c.status LIKE 'encrypted%%',false)
-                OR coalesce(e.fields->>'protected',e.fields->'decoded'->>'protected','false')
-                    NOT IN ('false','0','')
+        f"""SELECT e.freq_hz,e.sample_start,extract(epoch FROM e.t-r.start)::float8,
+            coalesce(e.seconds,0)::float8,e.kind::text,coalesce(p.name,''),{_HIDDEN}
         FROM event e JOIN recording r ON r.id=e.recording_id LEFT JOIN protocol p ON p.id=e.protocol_id
         LEFT JOIN call c ON c.event_id=e.id WHERE e.uid=%s AND e.event_key=%s AND r.uid=%s""",
         (item["key"][:32], item["key"], where),
@@ -257,17 +265,25 @@ async def at(
     if isinstance(known, str):
         return Found(why=[known])
     stop = first + max(1, samples)
-    # The clips leave out encrypted calls, except where a clear call shares the channel.
+    # The clips leave out encrypted calls, except where a clear call shares the channel. A call
+    # that was read both ways is no such clear call, and the set only says that there is one.
     rows = await conn.execute(
-        """SELECT coalesce(bool_or(hidden),false) AND NOT coalesce(bool_or(NOT hidden),false) FROM (
-            SELECT e.encrypted OR coalesce(c.status LIKE 'encrypted%%',false) AS hidden
+        f"""SELECT coalesce(bool_or(hidden),false),min(a) FILTER (WHERE NOT hidden)::bigint,
+            max(b) FILTER (WHERE NOT hidden)::bigint,
+            EXISTS(SELECT FROM viewer_derived.clip_skip WHERE set_id=%(set)s AND freq_hz=%(freq)s
+                AND kind='call' AND (short='encrypted-twin' OR detail=%(twin)s))
+        FROM (SELECT hidden,a,a+greatest(1,round(seconds*%(rate)s)) AS b FROM (
+            SELECT {_HIDDEN} AS hidden,e.kind,coalesce(e.seconds,0)::float8 AS seconds,
+                coalesce(e.sample_start,round(extract(epoch FROM e.t-r.start)*%(rate)s))::float8 AS a
             FROM event e JOIN recording r ON r.id=e.recording_id LEFT JOIN call c ON c.event_id=e.id
-            WHERE r.uid=%(recording)s AND e.freq_hz=%(freq)s AND e.kind='call'
+            WHERE r.uid=%(recording)s AND e.freq_hz=%(freq)s
                 AND e.t>=r.start-interval '1 second'
-                AND e.t<=r.start+(%(stop)s::float8/%(rate)s+1)*interval '1 second'
-                AND e.sample_start<%(stop)s
-                AND e.sample_start+greatest(1,coalesce(e.seconds,0)*%(rate)s)>%(first)s) heard""",
+                AND e.t<=r.start+(%(stop)s::float8/%(rate)s+1)*interval '1 second') one
+            WHERE kind='call' OR hidden) heard
+        WHERE a<%(stop)s AND b>%(first)s""",
         {
+            "set": known.id,
+            "twin": _TWIN,
             "recording": recording,
             "freq": freq_hz,
             "first": first,
@@ -275,9 +291,14 @@ async def at(
             "rate": known.rate_hz,
         },
     )
-    if await rows.fetchone() == (True,):
+    row = await rows.fetchone()
+    assert row
+    hidden, start, end, twin = row
+    if hidden and (twin or start is None):
         return Found(why=["encrypted"])
-    return await _look(conn, recording, freq_hz, first, stop, "observation", "unknown", known)
+    # A clear call has a clip with all of it. One that was read both ways has not.
+    hold = (min(first, start), max(stop, end)) if twin and start is not None else None
+    return await _look(conn, recording, freq_hz, first, stop, "observation", "unknown", known, hold)
 
 
 async def spectrum(conn: AsyncConnection, recording: UUID) -> Spectrum | None:
