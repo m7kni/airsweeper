@@ -23,7 +23,7 @@ jobs:
     uses: rknightion/.github/.github/workflows/container-publish.yml@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
     with:
       release-tag: ${{ inputs.release_tag }}
-      image-licenses: MIT AND GPL-2.0-or-later AND GPL-3.0-or-later AND LGPL-2.1-or-later AND BSD-3-Clause AND BSL-1.0
+      image-licenses: MIT AND GPL-2.0-or-later AND GPL-3.0-or-later AND LGPL-2.0-or-later AND LGPL-2.1-or-later AND LGPL-3.0-only AND Apache-2.0 AND MPL-2.0 AND BSD-3-Clause AND BSL-1.0
       trivy-ignore-unfixed: true
   sources:
     name: attach the Debian source packages
