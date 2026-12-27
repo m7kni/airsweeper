@@ -6,9 +6,9 @@ reader: operator
 
 # Edits and backup
 
-The viewer keeps tags, favourites, notes, names, corrections and saved searches in its own PostgreSQL schema, `viewer`. You can drop and rebuild the search copy without losing them. They exist nowhere else, so back them up.
+The viewer keeps tags, favourites, notes, names, corrections, saved searches and automatic rules in its own PostgreSQL schema, `viewer`. You can drop and rebuild the search copy without losing them. They exist nowhere else, so back them up.
 
-Edit an item in its detail panel or tag a result list. Tags and rules has the History, Names, Corrections, Saved searches and Needs a look tabs. History, the Undo notice and the `u` shortcut use the same history. The addresses for clients are described in `/api/v1/openapi.json`.
+Edit an item in its detail panel or tag a result list. Tags and rules has the History, Names, Corrections, Automatic rules, Saved searches and Needs a look tabs. History, the Undo notice and the `u` shortcut use the same history. The addresses for clients are described in `/api/v1/openapi.json`.
 
 ## Set it up
 
@@ -72,6 +72,18 @@ Undo works on each item, not on the change as a whole.
 The decoded original is never changed. A correction is stored beside it.
 
 If two windows edit the same note, name or correction, the second save is refused. The reply holds both versions.
+
+## Automatic rules
+
+Try an exact or fuzzy search, then choose **Make a rule** with no individual items selected. Name it, choose a tag and preview it. The preview checks all current matches, not just the page you saw. Select a count to inspect its items. Changing a condition clears the preview. Save checks the rule version, conditions and the whole list again, including items on later pages. If they changed, preview again.
+
+A rule records its own tag even if another rule or a hand edit already supplied it. In the item panel each automatic tag shows its rule and version. Removing that copy tells the rule to leave that tag off this item, even after a rule change. Undo the removal in History to allow it again. To turn off a rule, edit it, clear **Apply this rule**, preview and save. Other sources keep their tags.
+
+Saving checks existing items in one transaction. Broad rules can hold up loads and edits, so narrow the search first. The worker checks each loaded recording after building its search rows. Its first pass checks existing recordings too. A run that changes nothing adds no history. Undoing a run affects its changes, not future loads. Undoing the save of a rule also undoes its definition, subject to the same checks for later edits.
+
+If one rule searches for a tag supplied by another, the worker follows the whole chain on each loaded recording. Rule names do not decide the order. A loop of rules cannot start itself or keep itself going after its original match disappears. As in Search, you can require several tags together but cannot exclude a tag with a minus sign.
+
+Preview counts items, not individual tag changes. After a partial undo, one item can have several old tags from the same rule. It appears once in the removal list. History records each tag separately so you can undo the run.
 
 ## Large changes
 

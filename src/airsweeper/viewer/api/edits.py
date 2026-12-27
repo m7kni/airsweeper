@@ -73,9 +73,12 @@ async def for_item(request: Request) -> JSONResponse:
         async with conn.cursor(row_factory=dict_row) as cursor:
             await cursor.execute(
                 """SELECT t.id::text AS id,t.name,bool_or(d.source='hand') AS manual,
-                bool_or(d.source<>'hand') AS automatic
-                FROM viewer.item_tag d JOIN viewer.tag t ON t.id=d.tag
-                WHERE d.key=%s AND d.recording=%s GROUP BY t.id ORDER BY lower(t.name)""",
+                bool_or(d.source<>'hand') AS automatic,
+                jsonb_agg(d.value || jsonb_build_object('id',d.source) ORDER BY d.source)
+                    FILTER (WHERE d.source<>'hand') AS rules
+                FROM viewer.item i JOIN viewer.edit d ON d.item=i.id AND d.kind='tag'
+                JOIN viewer.tag t ON t.id::text=d.subject
+                WHERE i.key=%s AND i.recording=%s GROUP BY t.id ORDER BY lower(t.name)""",
                 where,
             )
             tagged = await cursor.fetchall()

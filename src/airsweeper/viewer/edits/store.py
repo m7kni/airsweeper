@@ -84,7 +84,13 @@ class Edit:
             raise Problem("bad_kind", "There is no such kind of change.")
         kind = KINDS[self.kind]
         object.__setattr__(self, "subject", kind.subject(self.subject))
-        if self.value is not None:
+        # Rule tags carry their provenance in the value, so undo restores it too.
+        if self.kind == "tag" and self.source != "hand" and isinstance(self.value, dict):
+            UUID(self.source)
+            _needed(self.value["name"])
+            if not isinstance(self.value["version"], int):
+                raise Problem("bad_version", "A rule needs a version number.")
+        elif self.value is not None:
             object.__setattr__(self, "value", kind.value(self.value))
 
 
