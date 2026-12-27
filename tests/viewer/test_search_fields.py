@@ -20,7 +20,7 @@ def test_shared_field_policy(tmp_path: Path) -> None:
         world = made_world(tmp_path, pg, dsn)
         load(world, extra())
         pg.execute("""UPDATE radio.event SET fields=fields ||
-            '{"decoded":{"system":{"opcode":["violet"],"reading":["amber"]}}}'::jsonb
+            '{"decoded":{"status":"silver","system":{"opcode":["violet"],"reading":["amber"]}}}'::jsonb
             WHERE kind='call'""")
         first, second = [
             key
@@ -75,5 +75,9 @@ def test_shared_field_policy(tmp_path: Path) -> None:
                 check("correction:mint", first, second)
                 check("correction:peach", first)
                 check("ochre", first)
+                check("field.status:silver", first)
+                if mark is None:
+                    check("field.status:ok", first)
+                    check("field.status:encrypted", second)
         finally:
             client.__exit__(None, None, None)
