@@ -45,7 +45,7 @@ const PLACES = ["text", "said", "note", "name", "place", "correction"];
 // Words for the values. The maps have no prototype, because a value may be called "constructor".
 export const KINDS = { __proto__: null, call: "Calls", message: "Messages", signal: "Unknown signals", frame: "Routine frames" };
 export const STATES = { __proto__: null, passed: "Check passed", failed: "Check failed", none: "No check" };
-export const HAS = { __proto__: null, audio: "Sound", note: "Note", tag: "Tag", favourite: "Favourite", correction: "Correction" };
+export const HAS = { __proto__: null, audio: "Sound", note: "Note", tag: "Tag", favourite: "Favourite", correction: "Correction", position: "Position" };
 const NAMES = {
   __proto__: null, type: "Type", receiver: "Receiver", recording: "Recording", decoder: "Decoder", frame: "Frame type",
   modulation: "Modulation", signal_group: "Group of signals", role: "Role", tag: "Tag", snr: "Strength", level: "Level",

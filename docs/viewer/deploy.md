@@ -183,7 +183,7 @@ To turn it on, supply both in a folder of your own. They must be made for Linux 
     cleaner = ["/opt/listening/env/bin/python", "/opt/listening/dpdfnet2_8khz.onnx"]
     ```
 
-The original waits in `/tmp` while it is cleaned. That folder is in memory and holds 128 MiB, twice the largest call. To turn cleaning off again, remove the `cleaner` line. The copies that exist are then not offered.
+The original waits in `/tmp` while it is cleaned. That folder is in memory and holds up to 1 GiB. The index of a clip set (`clips.db`) is copied there too while it is read, so raise `tmpfs` if yours is larger. To turn cleaning off again, remove the `cleaner` line. The copies that exist are then not offered.
 
 ## Upgrade
 

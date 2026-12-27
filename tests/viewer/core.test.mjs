@@ -128,6 +128,41 @@ const { region } = await load("core/states.js");
 
 const settle = () => new Promise((done) => setTimeout(done));
 
+test("the workbench requests the linked sample interval", { timeout: 2500 }, async (t) => {
+  const { default: screen } = await load("screens/workbench.js");
+  const recording = "a".repeat(32), key = "b".repeat(64);
+  const address = parse(link("workbench", { filters: { recording, key, first: 25_000_000, samples: 32_000 } }));
+  const view = h("div");
+  document.body.append(view);
+  const make = document.createElement;
+  t.mock.method(document, "createElement", (tag) => {
+    const node = make(tag);
+    if (tag === "canvas") node.getContext = () => ({ clearRect() {} });
+    return node;
+  });
+  const rate = 2_400_000;
+  let requested;
+  const overlay = new Promise((resolve) => { requested = resolve; });
+  t.mock.method(globalThis, "fetch", async (path) => {
+    if (path.includes("/overlay-source?")) return Response.json({
+      recording, rate, seconds: 90, start: "2025-01-01T00:00:00Z", storage: false,
+      low_hz: 149_000_000, high_hz: 151_000_000,
+      item: { key, second: 24, freq_hz: 150_000_000, kind: "signal", title: "Example" },
+    });
+    requested(new URLSearchParams(path.split("?")[1]));
+    return Response.json({ mode: "items", items: [] });
+  });
+  try {
+    screen.render(view, { ...address, signal: new AbortController().signal, head: () => [] });
+    const params = await overlay;
+    assert.deepEqual(["first", "stop"].map((name) => Math.round(Number(params.get(name)) * rate)),
+      [25_000_000, 25_032_000], "workbench ignored the linked sample interval");
+  } finally {
+    screen.leave(view);
+    view.remove();
+  }
+});
+
 test("a link keeps every filter, the sort, the tab and the open item", () => {
   const address = {
     screen: "search",

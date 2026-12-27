@@ -359,21 +359,39 @@ class _Item:
         return rest, checks
 
 
+def known_length(
+    kind: str,
+    seconds: float | None,
+    encrypted: bool,
+    timing: Any,
+    basis: Any,
+    metadata_only: Any,
+    window: Any,
+) -> float | None:
+    """Distinguish an item's measured length from the window in which it was found."""
+    if kind == "call":
+        return None if encrypted and basis in ("range", "elapsed") else seconds
+    if timing not in _MEASURED or metadata_only or (basis and _same(seconds, window)):
+        return None
+    return seconds
+
+
 def _length(item: _Item) -> list[Part]:
     """The length, or that it is not known. A searched window is never given as a length."""
     row = item.row
     seconds = row["seconds"]
-    timing, basis = item.value("timing"), item.value("time_basis")
-    if item.kind == "call":
-        known = not (row["encrypted"] and basis in ("range", "elapsed"))
-    else:
-        known = timing in _MEASURED and not item.value("metadata_only")
-        known = known and not (basis and _same(seconds, item.value("time_window_s")))
+    measured = known_length(
+        item.kind,
+        seconds,
+        row["encrypted"],
+        item.value("timing"),
+        item.value("time_basis"),
+        item.value("metadata_only"),
+        item.value("time_window_s"),
+    )
     item.claim("seconds duration_s time_window_s", seconds)
-    found: list[Part] = [
-        {"name": "seconds", "label": "Length", "value": seconds if known else None, "as": "length"}
-    ]
-    if not known:
+    found: list[Part] = [{"name": "seconds", "label": "Length", "value": measured, "as": "length"}]
+    if measured is None:
         found += _part("window", "Searched window", seconds, **{"as": "seconds"})
     if not _same(seconds, row["audio_seconds"]):
         found += _part(

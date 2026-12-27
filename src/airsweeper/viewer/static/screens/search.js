@@ -5,13 +5,14 @@ import { edit } from "../core/dialog.js";
 import { h } from "../core/dom.js";
 import { redraw } from "../core/focus.js";
 import { roleName } from "../core/format.js";
+import { gaps, meaning } from "../core/meaning.js";
 import { anchor, button, check, choice, field } from "../core/parts.js";
 import { firstPage, HAS, kindCount, KINDS, megahertz, question, resultList, STATES } from "../core/results.js";
 import { dateOf, day, moment, moments, time, zoneLabel } from "../core/time.js";
 
 const HOUR = 3600e3;
 const SHOWN = 9; // choices of one filter before "More"
-const MODES = { exact: "Finds the words as typed.", fuzzy: "Also finds small spelling differences." };
+const MODES = { exact: "Finds the words as typed.", fuzzy: "Also finds small spelling differences.", meaning: "Likely matches. Your typed words are also sent after confirmation." };
 
 const views = new WeakMap(); // what leave() and resume() need, by view
 let handed; // the first page that was asked for before the address changed: {href, reply}
@@ -251,6 +252,11 @@ function render(view, ctx) {
     const others = (given) => link("search", { filters: { ...given, q: "" } });
     right();
     list.pause();
+    if (next.mode?.[0] === "meaning" || next.mode === "meaning") {
+      state = "gone";
+      ctx.go(href, { replace: q === typed && href !== location.hash });
+      return;
+    }
     section.setAttribute("aria-busy", "true");
     let reply;
     try {
@@ -282,16 +288,18 @@ function render(view, ctx) {
   let settled;
   const answered = new Promise((done) => (settled = done));
   const who = identities(filters, open);
-  const list = resultList(ctx, {
+  const warning = h("div", { role: "status" });
+  const mode = one(filters, "mode") || "exact";
+  const list = mode === "meaning" ? meaning(ctx, settled) : resultList(ctx, {
     first: mine, open,
     refused: (error) => wrong(error, typed),
     answered(reply, signal) {
       settled();
       who.load(reply, signal);
+      if (!reply.items.length && !reply.after && reply.filter.words) gaps(warning, reply.filter, signal);
     },
   });
-  const mode = one(filters, "mode") || "exact";
-  const section = h("section", { "aria-label": "Results" }, list.node);
+  const section = h("section", { "aria-label": "Results" }, warning, list.node);
   const submit = (event) => {
     event.preventDefault();
     open((now) => now);
@@ -322,8 +330,8 @@ function render(view, ctx) {
     h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search"), box, h("button", { class: "btn main" }, "Search")),
     problem,
     h("div", { class: "sbar" },
-      choice("How to match", [["exact", "Exact"], ["fuzzy", "Fuzzy"]], mode, (value) => open((now) => ({ ...now, mode: value === "exact" ? "" : value }))),
-      h("span", { class: "quiet small" }, MODES[mode])),
+      choice("How to match", [["exact", "Exact"], ["fuzzy", "Fuzzy"], ["meaning", "Meaning"]], mode, (value) => open((now) => ({ ...now, mode: value === "exact" ? "" : value }))),
+      h("span", { class: "quiet small" }, MODES[mode]), anchor("Search coverage", link("coverage", { filters }), { cls: "" })),
     h("div", { class: "split" }, choosing, section));
 
   views.set(view, {
