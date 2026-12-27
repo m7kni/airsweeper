@@ -271,6 +271,50 @@ def two_browsers(page: Page, second: Page, viewer: Viewer, item_url: str, keys: 
     expect(page.get_by_text("First browser", exact=True)).to_be_visible()
 
 
+def favourites_on_back(page: Page, viewer: Viewer, keys: bool) -> None:
+    press = activate(page, viewer, keys)
+    visit(page, viewer, f"{PAGERS}&check=failed")
+    settled(page)
+    panel = page.get_by_role("complementary", name="Details")
+    star = panel.get_by_role("button", name="Favourite", exact=True)
+    for index in range(2):
+        press(rows(page).nth(index))
+        expect(star).to_have_attribute("aria-pressed", "false")
+        press(star)
+        expect(star).to_have_attribute("aria-pressed", "true")
+        press(panel.get_by_role("button", name="Close details"))
+    wanted = page.locator("#view .rows [data-key]").nth(0).get_attribute("data-key")
+    undone = page.locator("#view .rows [data-key]").nth(1).get_attribute("data-key")
+
+    visit(page, viewer, f"{PAGERS}&check=failed&has=favourite")
+    total = page.locator("#view .count")
+    expect(total).to_have_text("2 items")
+    pick = page.locator(f'#view [data-key="{undone}"] .pick input')
+    press(pick)
+    expect(pick).to_be_checked()
+
+    manage = page.get_by_role("link", name="Tags and rules", exact=True).first
+    press(manage)
+    expect(page.get_by_role("heading", name="Tags and rules", level=1)).to_be_visible()
+    page.go_back()
+    expect(total).to_have_text("2 items")
+    expect(pick).to_be_checked()  # without an edit, Back keeps the list and its selection
+
+    press(manage)
+    press(page.get_by_role("link", name="History", exact=True))
+    press(page.get_by_role("button", name="Undo: Favourite", exact=True).first)
+    expect(page.locator("#toast")).to_contain_text("1 of 1 undone")
+    page.go_back()
+    expect(page.get_by_role("link", name="Tags", exact=True)).to_have_attribute(
+        "aria-current", "page"
+    )
+    page.go_back()
+    expect(total).to_have_text("1 item")
+    expect(pick).to_have_count(0)
+    expect(page.locator(f'#view [data-key="{wanted}"] .pick input')).not_to_be_checked()
+    expect(page.get_by_text("With the selected items", exact=True)).to_have_count(0)
+
+
 def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
     prepare(viewer)
     # The shared runner stays read-only. Only this run's private database gets a writer.
@@ -287,6 +331,7 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
                 profile(page, writable, keys) as writer,
                 profile(page, writable, keys, second=True) as second,
             ):
+                favourites_on_back(writer, writable, keys)
                 bulk_tag(writer, writable, keys)
                 partial_tag(writer, writable, keys)
                 save_search(writer, writable, keys)
