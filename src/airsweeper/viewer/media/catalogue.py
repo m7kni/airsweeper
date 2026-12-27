@@ -3,14 +3,14 @@
 refresh/media.py fills the tables. An item is matched by recording, frequency and samples, and not
 by its key, because a better decoder can give the same transmission another key.
 
-Clips are only given out by for_item and at, and both refuse encrypted calls and excluded types. A
-wide clip of something else can cover such an item, so finding a clip is not enough.
+Clips are only given out by _look, for for_item and at. It refuses excluded types, and every clip that
+holds encrypted samples of the channel, wherever they are in the clip. hidden.py says which those are.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -22,6 +22,7 @@ from psycopg.rows import class_row, dict_row
 from airsweeper.viewer import ids, refresh
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.media import hidden
 
 MOST = 100  # clips for one item. A long call on a sampled channel has many
 
@@ -35,12 +36,11 @@ WHY = {
     "unreadable": "The clips of this recording are there but cannot be used.",
     "other": "The clips were made without it.",
 }
-_TWIN = "the same call was also read as encrypted"
 # The texts in the format, and whether one holds for every item of that kind, type and frequency.
 _TEXTS = (
     ("encrypted", True, r"carrier of a TETRA network that encrypts its traffic"),
     ("encrypted", False, r"encrypted|inside an encrypted call|TETRA slot in use for traffic.*"),
-    ("encrypted", False, _TWIN),
+    ("encrypted", False, r"the same call was also read as encrypted"),
     ("excluded", True, r"format not wanted: .*|digital TV band: spectrum only"),
     ("excluded", True, r".* band|.* channels?|Mode S|Mode S and ADS-B"),
     ("too_weak", False, r"under \S+ dB over noise"),
@@ -157,70 +157,151 @@ async def _set(conn: AsyncConnection, recording: UUID) -> _Set | str:
 
 
 # An encrypted item of the search copy: a call, or a message with a protected body.
-_HIDDEN = """(e.encrypted OR coalesce(c.status LIKE 'encrypted%%',false)
-    OR coalesce(e.fields->>'protected',e.fields->'decoded'->>'protected','false')
-        NOT IN ('false','0',''))"""
+# Written so that the indexes of the search copy find such messages among millions of others.
+_MARKED = """(e.encrypted OR e.fields @> '{"protected":true}'
+    OR e.fields @> '{"decoded":{"protected":true}}')"""
+_SECRET = f"coalesce({_MARKED} OR c.status LIKE 'encrypted%%',false)"
 
 
-async def _look(
-    conn: AsyncConnection,
-    recording: UUID,
-    freq_hz: int,
-    first: int,
-    stop: int,
-    kind: str,
-    protocol: str,
-    known: _Set,
-    hold: tuple[int, int] | None = None,
-) -> Found:
-    """Find clips once the item itself is known to be clear. A clip must have all samples of "hold"."""
+@dataclass(frozen=True, slots=True)
+class _Asked:
+    """What a clip is wanted for: an item of the search copy, or a stretch, which has no id."""
+
+    recording: UUID
+    freq_hz: int
+    first: int
+    stop: int
+    kind: str
+    protocol: str
+    id: int | None = None
+
+
+async def _left_out(
+    conn: AsyncConnection, known: _Set, places: list[tuple[int, int, int]]
+) -> list[bool]:
+    """For each frequency and range, whether no clip around it holds all of it."""
+    rows = await conn.execute(
+        """SELECT NOT EXISTS(SELECT FROM viewer_derived.clip c WHERE c.set_id=%s
+                AND c.first>=g.first-%s AND c.first<=g.first AND c.first+c.samples>=g.stop
+                AND abs(c.centre_hz-g.freq)<=c.width_hz/2
+                AND coalesce(c.kept @> int8range(g.first,g.stop),true))
+        FROM unnest(%s::bigint[],%s::bigint[],%s::bigint[]) WITH ORDINALITY g(freq,first,stop,n)
+        ORDER BY g.n""",
+        (known.id, known.longest, *([one[n] for one in places] for n in range(3))),
+    )
+    return [row[0] async for row in rows]
+
+
+async def _hidden(
+    conn: AsyncConnection, known: _Set, asked: _Asked
+) -> tuple[list[hidden.Range], bool]:
+    """The encrypted samples of the channel, and whether what is asked for is encrypted itself.
+
+    media/hidden.py decides. Here is only what it decides from: the calls and the encrypted
+    messages of the search copy, and the kinds of items that the set left out as encrypted.
+    """
+    rows = await conn.execute(
+        f"""SELECT e.id,e.freq_hz,
+            coalesce(e.sample_start,round(extract(epoch FROM e.t-r.start)*%(rate)s))::bigint,
+            e.seconds::float8,{_SECRET},e.kind='call',coalesce(p.name,''),coalesce(e.frame_type,''),
+            coalesce(c.slot::text,e.fields->'decoded'->>'slot'),e.fields->>'source',
+            e.fields->>'destination'
+        FROM (SELECT e.id FROM event e
+                WHERE e.recording_id=(SELECT id FROM recording WHERE uid=%(recording)s)
+                    AND e.kind='call'
+                    AND e.freq_hz BETWEEN %(freq)s-%(reach)s AND %(freq)s+%(reach)s
+            UNION ALL SELECT e.id FROM event e
+                WHERE e.recording_id=(SELECT id FROM recording WHERE uid=%(recording)s)
+                    AND e.kind<>'call' AND {_MARKED}
+                    AND e.freq_hz BETWEEN %(freq)s-%(carrier)s AND %(freq)s+%(carrier)s) near
+        JOIN event e ON e.id=near.id JOIN recording r ON r.id=e.recording_id
+        LEFT JOIN call c ON c.event_id=e.id LEFT JOIN protocol p ON p.id=e.protocol_id""",
+        {
+            "rate": known.rate_hz,
+            "recording": asked.recording,
+            "freq": asked.freq_hz,
+            "reach": hidden.REACH,
+            "carrier": hidden.CARRIER,
+        },
+    )
+    heard, places = [], {}
+    async for id_, freq, first, seconds, secret, call, protocol, frame, *who in rows:
+        span = hidden.reach(first, seconds, known.rate_hz, call, protocol, frame)
+        heard.append(hidden.Heard(id_, freq, *span, secret, *who))
+        if call and not secret:
+            places[id_] = "call", protocol, freq
+    # Where the set left out items as encrypted, it does not say which. A clear one has a clip with
+    # all of it, so one without such a clip counts as encrypted.
+    rows = await conn.execute(
+        """SELECT DISTINCT kind,protocol,freq_hz,detail,short FROM viewer_derived.clip_skip
+        WHERE set_id=%s AND freq_hz BETWEEN %s AND %s""",
+        (known.id, asked.freq_hz - hidden.CARRIER, asked.freq_hz + hidden.CARRIER),
+    )
+    # A plain "encrypted" was said of items that the search copy has as encrypted too.
+    marked = {
+        tuple(place)
+        async for *place, detail, short in rows
+        if "encrypted" not in (detail, short) and meaning(detail, short)[0] == "encrypted"
+    }
+    doubtful = {
+        one.id: (one.freq_hz, one.first, one.stop) for one in heard if places.get(one.id) in marked
+    }
+    if (asked.kind, asked.protocol, asked.freq_hz) in marked:
+        doubtful[asked.id or 0] = asked.freq_hz, asked.first, asked.stop
+    if doubtful:
+        without = await _left_out(conn, known, list(doubtful.values()))
+        lost = {id_ for id_, one in zip(doubtful, without, strict=True) if one}
+        heard = [replace(one, encrypted=True) if one.id in lost else one for one in heard]
+        if (asked.id or 0) in lost:
+            return [], True
+    ranges, secret = hidden.hidden(heard, asked.freq_hz)
+    return ranges, asked.id in secret
+
+
+async def _look(conn: AsyncConnection, known: _Set, asked: _Asked) -> Found:
     rows = await conn.execute(
         """SELECT detail,short,sum(items) FROM viewer_derived.clip_skip
         WHERE set_id=%s AND freq_hz=%s AND kind=%s AND protocol=%s
         GROUP BY 1,2 ORDER BY 3 DESC,1,2""",
-        (known.id, freq_hz, kind, protocol),
+        (known.id, asked.freq_hz, asked.kind, asked.protocol),
     )
     # A plain "encrypted" was said of other items: an encrypted one never gets here.
-    given = [row[:2] async for row in rows if "encrypted" not in row[:2]]
-    skips = [meaning(*one) for one in given]
+    skips = [meaning(*row[:2]) async for row in rows if "encrypted" not in row[:2]]
     if never := [code for code, always in skips if always]:
         return Found(why=list(dict.fromkeys(never)))
-    # Some items here were left out as encrypted, and the set does not say which. A clear one has a
-    # clip with all of it, so a clip with only a part may touch one of the others.
-    if hold is None and any(code == "encrypted" for code, _ in skips):
-        hold = first, stop
-    held = hold or (first, stop)
-    async with conn.cursor(row_factory=class_row(Clip)) as cursor:
+    ranges, secret = await _hidden(conn, known, asked)
+    if secret:
+        return Found(why=["encrypted"])
+    async with conn.cursor(row_factory=dict_row) as cursor:
         await cursor.execute(
             """SELECT s.plan,s.ordinal,s.attempt,c.key,c.first,c.samples,c.centre_hz,c.width_hz,
                 c.rate_hz,c.stored,c.scale,c.start,c.bytes,c.sha256,c.meta_sha256,
                 CASE s.state WHEN 'available' THEN c.state ELSE s.state END AS state,
                 c.first<=%(first)s AND c.first+c.samples>=%(stop)s
-                    AND coalesce(c.kept @> int8range(%(first)s,%(stop)s),true) AS whole
+                    AND coalesce(c.kept @> int8range(%(first)s,%(stop)s),true) AS whole,
+                coalesce(c.kept,int8multirange(int8range(c.first,c.first+c.samples)))
+                    && %(hidden)s::int8multirange AS hides
             FROM viewer_derived.clip c JOIN viewer_derived.clip_set s ON s.id=c.set_id
             WHERE c.set_id=%(set)s AND c.first<%(stop)s AND c.first>=%(first)s-%(longest)s
                 AND c.first+c.samples>%(first)s AND abs(c.centre_hz-%(freq)s)<=c.width_hz/2
                 AND coalesce(c.kept && int8range(%(first)s,%(stop)s),true)
-                AND (NOT %(strict)s OR c.first<=%(from)s AND c.first+c.samples>=%(to)s
-                    AND coalesce(c.kept @> int8range(%(from)s,%(to)s),true))
-            ORDER BY whole DESC,
+            ORDER BY hides,whole DESC,
                 least(c.first+c.samples,%(stop)s)-greatest(c.first,%(first)s) DESC,c.width_hz,c.key
             LIMIT %(most)s""",
             {
                 "set": known.id,
-                "first": first,
-                "stop": stop,
+                "first": asked.first,
+                "stop": asked.stop,
                 "longest": known.longest,
-                "freq": freq_hz,
+                "freq": asked.freq_hz,
                 "most": MOST,
-                "strict": hold is not None,
-                "from": held[0],
-                "to": held[1],
+                "hidden": "{" + ",".join(f"[{first},{stop})" for first, stop in ranges) + "}",
             },
         )
-        if clips := await cursor.fetchall():
-            return Found(clips)
-    if hold:
+        found = await cursor.fetchall()
+    if clips := [Clip(**row) for row in found if not row.pop("hides")]:
+        return Found(clips)
+    if found or any(first < asked.stop and stop > asked.first for first, stop in ranges):
         return Found(why=["encrypted"])
     return Found(why=list(dict.fromkeys(code for code, _ in skips)) or ["other"])
 
@@ -237,14 +318,14 @@ async def for_item(conn: AsyncConnection, key: str, recording: str = "") -> Foun
     where = ids.recording(item["recording"])
     rows = await conn.execute(
         f"""SELECT e.freq_hz,e.sample_start,extract(epoch FROM e.t-r.start)::float8,
-            coalesce(e.seconds,0)::float8,e.kind::text,coalesce(p.name,''),{_HIDDEN}
+            coalesce(e.seconds,0)::float8,e.kind::text,coalesce(p.name,''),{_SECRET},e.id
         FROM event e JOIN recording r ON r.id=e.recording_id LEFT JOIN protocol p ON p.id=e.protocol_id
         LEFT JOIN call c ON c.event_id=e.id WHERE e.uid=%s AND e.event_key=%s AND r.uid=%s""",
         (item["key"][:32], item["key"], where),
     )
     row = await rows.fetchone()
     assert row, "both statements read one snapshot"
-    freq_hz, first, second, seconds, kind, protocol, encrypted = row
+    freq_hz, first, second, seconds, kind, protocol, encrypted, number = row
     if encrypted:
         return Found(why=["encrypted"])
     known = await _set(conn, where)
@@ -254,7 +335,7 @@ async def for_item(conn: AsyncConnection, key: str, recording: str = "") -> Foun
         first = round(second * known.rate_hz)
     stop = first + max(1, round(seconds * known.rate_hz))
     kind = {"call": "call", "signal": "observation"}.get(kind, "message")
-    return await _look(conn, where, freq_hz, first, stop, kind, protocol, known)
+    return await _look(conn, known, _Asked(where, freq_hz, first, stop, kind, protocol, number))
 
 
 async def at(
@@ -265,40 +346,8 @@ async def at(
     if isinstance(known, str):
         return Found(why=[known])
     stop = first + max(1, samples)
-    # The clips leave out encrypted calls, except where a clear call shares the channel. A call
-    # that was read both ways is no such clear call, and the set only says that there is one.
-    rows = await conn.execute(
-        f"""SELECT coalesce(bool_or(hidden),false),min(a) FILTER (WHERE NOT hidden)::bigint,
-            max(b) FILTER (WHERE NOT hidden)::bigint,
-            EXISTS(SELECT FROM viewer_derived.clip_skip WHERE set_id=%(set)s AND freq_hz=%(freq)s
-                AND kind='call' AND (short='encrypted-twin' OR detail=%(twin)s))
-        FROM (SELECT hidden,a,a+greatest(1,round(seconds*%(rate)s)) AS b FROM (
-            SELECT {_HIDDEN} AS hidden,e.kind,coalesce(e.seconds,0)::float8 AS seconds,
-                coalesce(e.sample_start,round(extract(epoch FROM e.t-r.start)*%(rate)s))::float8 AS a
-            FROM event e JOIN recording r ON r.id=e.recording_id LEFT JOIN call c ON c.event_id=e.id
-            WHERE r.uid=%(recording)s AND e.freq_hz=%(freq)s
-                AND e.t>=r.start-interval '1 second'
-                AND e.t<=r.start+(%(stop)s::float8/%(rate)s+1)*interval '1 second') one
-            WHERE kind='call' OR hidden) heard
-        WHERE a<%(stop)s AND b>%(first)s""",
-        {
-            "set": known.id,
-            "twin": _TWIN,
-            "recording": recording,
-            "freq": freq_hz,
-            "first": first,
-            "stop": stop,
-            "rate": known.rate_hz,
-        },
-    )
-    row = await rows.fetchone()
-    assert row
-    hidden, start, end, twin = row
-    if hidden and (twin or start is None):
-        return Found(why=["encrypted"])
-    # A clear call has a clip with all of it. One that was read both ways has not.
-    hold = (min(first, start), max(stop, end)) if twin and start is not None else None
-    return await _look(conn, recording, freq_hz, first, stop, "observation", "unknown", known, hold)
+    asked = _Asked(recording, freq_hz, first, stop, "observation", "unknown")
+    return await _look(conn, known, asked)
 
 
 async def spectrum(conn: AsyncConnection, recording: UUID) -> Spectrum | None:

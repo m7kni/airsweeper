@@ -71,7 +71,20 @@ Three more come from the set as a whole.
 | `original_removed` | There is no set, and `removed.json` lists the recording |
 | `unreadable` | There is a set, but it does not match its manifest or this page |
 
-An encrypted call and an excluded type never get a clip, also when a wide clip of another signal covers them. A set counts the items that it leaves out as encrypted, but does not name them. So another item of the same kind and type on that frequency gets a clip only if the clip holds all of it, with no part stored as silence.
+An excluded type never gets a clip, also when a wide clip of another signal covers it.
+
+### Encrypted samples
+
+The viewer works out which samples of a channel are encrypted, and offers no clip that holds one of them, wherever it is in the clip. A part stored as silence does not count.
+
+- An encrypted call, or a message with a protected body, hides all samples from its start to its end. This includes the same signal read at another tuning, up to 6.25 kHz away.
+- A clear call uncovers the samples it is on the air in, but only if it is a signal of its own: in the other DMR slot, or on another carrier. So a clip can hold both slots while the clear call lasts.
+- A call that was read as clear and as encrypted is encrypted. That is a clear call at the same time as an encrypted one, between the same two parties, up to 12.5 kHz away.
+- A set counts the items that it leaves out as encrypted, but does not name them. So a call of the same type on that frequency, or an item like the one asked for, counts as encrypted if no clip holds all of it.
+- An item without a sample position uses its time.
+- An item without a length hides as much as it could fill. A single DMR burst hides 60 ms. Any other DMR message hides 7.68 s, because a packet has a header and up to 127 blocks, 60 ms apart. For everything else nothing says when it ends, so it hides the rest of the recording.
+
+Items that nothing marks as encrypted hide nothing.
 
 ## Clips
 

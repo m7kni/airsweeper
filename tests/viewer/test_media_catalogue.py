@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import os
+import random
 import shutil
 import sqlite3
 import struct
@@ -401,7 +402,12 @@ def test_why_there_is_no_clip(shelf: Shelf) -> None:
         message(20, CENTRE + 200),
     )
     shelf.write(
-        [Made(10, 45, centre=SECRET, width=60_000.0, rate=80_000)],  # wide enough for four of them
+        [
+            Made(
+                10, 25, centre=SECRET, width=60_000.0, rate=80_000
+            ),  # wide enough for four of them
+            Made(39, 7, centre=SECRET),
+        ],
         skipped=(
             ("message", "example", BUSY, "busy channel: outside the kept sample", 7),
             ("observation", "unknown", FAINT, "under 9 dB over noise", 3),
@@ -422,7 +428,8 @@ def test_why_there_is_no_clip(shelf: Shelf) -> None:
         lambda conn: catalogue.at(conn, shelf.recording(), hz, second * RATE, RATE)
     )
     assert stretch(SECRET, 21) == catalogue.Found(why=["encrypted"])
-    assert len(stretch(SECRET, 30).clips) == 1
+    assert stretch(SECRET, 30) == catalogue.Found(why=["encrypted"])  # its clip holds the call
+    assert len(stretch(SECRET, 40).clips) == 1
     assert stretch(FAINT, 1).why == ["too_weak"]
 
     shelf.load(message(5), ordinal=2)
@@ -570,13 +577,13 @@ def stretch(shelf: Shelf, second: float, seconds: float = 1) -> catalogue.Found:
 
 @pytest.mark.parametrize("short", ["encrypted-twin", "encrypted-time"])
 def test_a_partly_silent_clip_does_not_show_a_hidden_call(shelf: Shelf, short: str) -> None:
-    """The clip runs past both ends of each call, but it is silent in half of the second one."""
+    """The second clip runs past both ends of its call, but it is silent in a part of it."""
     more = {"seconds": 4, "status": "ok"}
     shelf.load(*(("a", "calls", "dmr", SECRET, second, more) for second in (10, 20)))
-    clip = Made(9, 17, centre=SECRET, kept=[[0, 6 * 16_000], [13 * 16_000, 4 * 16_000]])
-    key = digest(f"{9 * RATE} {SECRET} {clip.width} {clip.seconds}")
+    clip = Made(19, 7, centre=SECRET, kept=[[0, 32_000], [3 * 16_000, 4 * 16_000]])
+    key = digest(f"{19 * RATE} {SECRET} {clip.width} {clip.seconds}")
     shelf.write(
-        [clip],
+        [Made(9, 6, centre=SECRET), clip],
         skipped=(("call", "dmr", SECRET, "a text of next year", 1),),
         spoil=newer({key: 1}, {"a text of next year": short}),
     )
@@ -601,7 +608,8 @@ def test_a_stretch_in_a_call_that_was_read_both_ways(shelf: Shelf) -> None:
     assert [clip.whole for clip in stretch(shelf, 11).clips] == [True]
     assert stretch(shelf, 33.5) == catalogue.Found(why=["encrypted"])  # its call began before it
     assert stretch(shelf, 46) == catalogue.Found(why=["encrypted"])  # the clear one is no excuse
-    assert len(stretch(shelf, 37).clips) == 1  # no call is there
+    # No call is there, but the clip that holds it has the end of one.
+    assert stretch(shelf, 37) == catalogue.Found(why=["encrypted"])
 
 
 def test_a_stretch_in_a_hidden_item_without_a_sample_or_in_a_message(shelf: Shelf) -> None:
@@ -611,12 +619,116 @@ def test_a_stretch_in_a_hidden_item_without_a_sample_or_in_a_message(shelf: Shel
         ("b", "messages", "dmr", SECRET, 30, {"seconds": 2, "protected": True}),
     )
     shelf.world.pg.execute("UPDATE radio.event SET sample_start=NULL WHERE kind='call'")
-    shelf.write([Made(9, 30, centre=SECRET)])
+    shelf.write([Made(start, 4, centre=SECRET) for start in (11, 16, 30, 33, 39)])
     assert shelf.read()
     assert stretch(shelf, 11) == catalogue.Found(why=["encrypted"])
-    # A message has no length in the search copy, so only its start is known.
+    # A message has no length in the search copy, so it may be as long as a packet can be.
     assert stretch(shelf, 30) == catalogue.Found(why=["encrypted"])
-    assert len(stretch(shelf, 20).clips) == 1
+    assert stretch(shelf, 36) == catalogue.Found(why=["encrypted"])
+    for second in (17, 40):
+        assert len(stretch(shelf, second).clips) == 1
+
+
+def test_a_clear_call_does_not_excuse_an_encrypted_one_beside_it(shelf: Shelf) -> None:
+    """A wide clip holds both. The stretch, and the clear call, are refused with it."""
+    shelf.load(
+        (
+            "a",
+            "calls",
+            "dmr",
+            SECRET,
+            10,
+            {"seconds": 5, "encrypted": "yes", "status": "encrypted"},
+        ),
+        ("b", "calls", "dmr", SECRET, 20, {"seconds": 5, "status": "ok"}),
+    )
+    shelf.write([Made(8, 20, centre=SECRET)])
+    assert shelf.read()
+    for first, seconds in ((8, 20), (10, 1), (21, 2), (26, 1)):
+        assert stretch(shelf, first, seconds) == catalogue.Found(why=["encrypted"])
+    assert shelf.item(SECRET, 20) == catalogue.Found(why=["encrypted"])
+    clean = Made(19, 7, centre=SECRET)
+    shelf.write([Made(8, 20, centre=SECRET), clean], attempt=2)
+    assert shelf.read()
+    assert [clip.key for clip in shelf.item(SECRET, 20).clips] == [clean.key]
+    assert [clip.key for clip in stretch(shelf, 8, 20).clips] == [clean.key]
+
+
+def test_no_clip_with_an_encrypted_sample_is_given_out(shelf: Shelf) -> None:
+    """Random calls and clips on many channels, against a model that looks at each half second."""
+    chance = random.Random(26)
+    calls, clips = [], []
+    channels = [SECRET + 100_000 * n for n in range(1, 31)]
+    for hz in channels:
+        for second in chance.sample(range(50), 5):
+            about = {"seconds": chance.randint(1, 8), "status": "ok"}
+            if chance.random() < 0.4:
+                about |= {"encrypted": "yes", "status": "encrypted"}
+            if chance.random() < 0.7:
+                about["slot"] = chance.choice((1, 2))
+            if chance.random() < 0.5:
+                about |= {"source": f"invented {chance.randrange(3)}", "destination": "all"}
+            calls.append(("a", "calls", "dmr", hz, second, about))
+        for start in chance.sample(range(55), 6):
+            seconds = chance.randint(1, min(12, 60 - start))
+            silent = chance.randint(0, seconds - 1) if chance.random() < 0.4 else 0
+            kept = [[silent * 16_000, (seconds - silent) * 16_000]] if silent else None
+            clips.append(Made(start, seconds, centre=hz, protocol="tetra", kept=kept))
+    shelf.load(*calls)
+    shelf.write(clips)
+    assert shelf.read()
+    heard = shelf.world.pg.execute(
+        """SELECT freq_hz,sample_start/%s,seconds,encrypted,c.slot,fields->>'source',event_key
+        FROM radio.event e JOIN radio.call c ON c.event_id=e.id""",
+        (RATE,),
+    ).fetchall()
+    offered = refused = 0
+    for hz in channels:
+        here = [row[1:] for row in heard if row[0] == hz]
+        bad = {row[-1] for row in here if row[2]}
+        for _ in here:  # what was read both ways, in as many steps as there are calls
+            for a, long, _, _, who, key in here:
+                for b, other, _, _, name, twin in here:
+                    if key in bad and who and who == name and a < b + other and b < a + long:
+                        bad.add(twin)
+        halves = [half / 2 for half in range(120)]
+        dark = set()
+        for at in halves:
+            now = [row for row in here if row[0] <= at < row[0] + row[1]]
+            clear = {row[3] for row in now if row[-1] not in bad} - {None}
+            if any(row[-1] in bad and not (row[3] and clear - {row[3]}) for row in now):
+                dark.add(at)
+        holds = {}
+        for clip in (clip for clip in clips if clip.centre == hz):
+            silent = clip.kept[0][0] / 16_000 if clip.kept else 0
+            holds[clip.key] = {
+                at for at in halves if clip.start + silent <= at < clip.start + clip.seconds
+            }
+        clean = {key for key, samples in holds.items() if not samples & dark}
+
+        def check(found: catalogue.Found, wanted: set[float], holds=holds, clean=clean) -> None:
+            nonlocal offered, refused
+            touching = {key for key, samples in holds.items() if samples & wanted}
+            assert {clip.key for clip in found.clips} == touching & clean
+            assert all(clip.whole == (wanted <= holds[clip.key]) for clip in found.clips)
+            if touching and not found.clips:
+                assert found.why == ["encrypted"]
+            offered += len(found.clips)
+            refused += len(touching - clean)
+
+        for start in range(0, 60, 4):
+            first = lambda conn, start=start, hz=hz: catalogue.at(
+                conn, shelf.recording(), hz, start * RATE, 4 * RATE
+            )
+            check(shelf.ask(first), {at for at in halves if start <= at < start + 4})
+        for start, long, _, _, _, key in here:
+            found = shelf.ask(lambda conn, key=key: catalogue.for_item(conn, key))
+            if key in bad:
+                assert found == catalogue.Found(why=["encrypted"])
+            else:
+                check(found, {at for at in halves if start <= at < start + long})
+    assert offered > 100
+    assert refused > 100
 
 
 def test_tile_digests(shelf: Shelf) -> None:
