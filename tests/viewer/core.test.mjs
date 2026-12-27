@@ -370,6 +370,36 @@ test("a paused result list is refreshed on return after an edit", async (t) => {
   }
 });
 
+test("undo finds the last hand edit beyond the first history page", async (t) => {
+  const { turn } = await load("core/editing.js");
+  const notice = h("div", { id: "toast" });
+  document.body.replaceChildren(notice);
+  // The service's regular history page contains only automatic or already undone changes.
+  const changes = Array.from({ length: 105 }, (_, i) => ({
+    id: `change-${i}`, source: i % 2 ? "hand" : "worker", counts: { done: i % 2 ? 0 : 1 },
+  }));
+  const last = { id: "last-hand-edit", source: "hand", counts: { done: 1 } };
+  changes.push(last);
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url === "/api/v1/changes/undo" && !last.counts.done) return Response.json({ id: null });
+    if (url === "/api/v1/changes/undo" || url === `/api/v1/changes/${last.id}/undo`) {
+      last.counts.done = 0;
+      return Response.json({ ...last, summary: "1 of 1 undone", attempts: [] });
+    }
+    const after = new URL(url, "http://localhost").searchParams.get("after");
+    const from = after ? changes.findIndex((one) => one.id === after) + 1 : 0;
+    const page = changes.slice(from, from + 100);
+    return Response.json({ changes: page, after: from + page.length < changes.length ? page.at(-1).id : null });
+  });
+  // The toast timer is unrelated to undo and would otherwise hold the test process open.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await turn(undefined, "undo");
+  assert.equal(last.counts.done, 0, "the shortcut missed a hand edit beyond the first history page");
+  assert.match(notice.textContent, /1 of 1 undone/);
+  await turn(undefined, "undo");
+  assert.match(notice.textContent, /There is nothing to undo/);
+});
+
 test("every screen, section and action loads", async () => {
   for (const folder of ["screens", "panel", "actions"]) {
     const files = readdirSync(new URL(folder, STATIC)).filter((name) => name.endsWith(".js"));

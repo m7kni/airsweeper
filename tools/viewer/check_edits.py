@@ -55,12 +55,14 @@ def shot(page: Page, viewer: Viewer, name: str, keyboard_only: bool) -> None:
         )
 
 
-def activate(page: Page, viewer: Viewer, keyboard_only: bool) -> Callable[[Locator], None]:
+def activate(
+    page: Page, viewer: Viewer, keyboard_only: bool, *, most: int = 200
+) -> Callable[[Locator], None]:
     def run(target: Locator) -> None:
         target.wait_for()
         if keyboard_only:
             if not target.evaluate("node => node === document.activeElement"):
-                viewer.tab_to(page, target, most=200)
+                viewer.tab_to(page, target, most=most)
             page.keyboard.press("Space" if target.get_attribute("type") == "checkbox" else "Enter")
         else:
             target.click()
@@ -271,6 +273,53 @@ def two_browsers(page: Page, second: Page, viewer: Viewer, item_url: str, keys: 
     expect(page.get_by_text("First browser", exact=True)).to_be_visible()
 
 
+def undo_older_change(page: Page, viewer: Viewer, keys: bool) -> None:
+    press = activate(page, viewer, keys, most=250)
+    visit(page, viewer, f"{PAGERS}&check=failed")
+    settled(page)
+    press(rows(page).first)
+    star = page.get_by_role("button", name="Favourite", exact=True)
+    press(star)
+    expect(star).to_have_attribute("aria-pressed", "true")
+
+    # History obscures the favourite with more than one API page of automatic or undone edits.
+    viewer.pg.execute(
+        """WITH made AS (
+            INSERT INTO viewer.change_set(edit,source)
+            SELECT jsonb_build_object('kind','name','subject','sensor::Example-'||n,'value','Example'),
+                CASE WHEN n%2=0 THEN 'hand' ELSE 'worker' END
+            FROM generate_series(1,105) n RETURNING seq,source,edit
+        ) INSERT INTO viewer.change(change_set,kind,subject,source,after,result)
+        SELECT seq,'name',edit->>'subject',source,edit->'value',
+            CASE WHEN source='hand' THEN 'undone' ELSE 'done' END FROM made"""
+    )
+    toast = page.locator("#toast")
+    press(toast.get_by_role("button", name="Undo"))
+    expect(toast).to_contain_text("1 of 1 undone")
+    expect(star).to_have_attribute("aria-pressed", "false")
+
+    press(page.get_by_role("link", name="Tags and rules", exact=True).first)
+    press(page.get_by_role("link", name="History", exact=True))
+    for _ in range(2):
+        press(page.get_by_role("button", name="Show older changes"))
+    press(page.get_by_role("link", name="Details: Favourite"))
+    redo = page.get_by_role("button", name="Redo: Favourite", exact=True)
+    undo = page.get_by_role("button", name="Undo: Favourite", exact=True)
+    press(redo)
+    expect(toast).to_contain_text("1 redone")
+    press(undo)
+    expect(toast).to_contain_text("1 of 1 undone")
+    press(redo)
+    expect(toast).to_contain_text("1 redone")
+    expect(undo).to_be_visible()
+    page.keyboard.press("u")
+    expect(toast).to_contain_text("1 of 1 undone")
+    expect(redo).to_be_visible()
+    assert viewer.pg.execute("SELECT count(*) FROM viewer.favourite").fetchone() == (0,)
+    page.keyboard.press("u")
+    expect(toast).to_contain_text("There is nothing to undo.")
+
+
 def favourites_on_back(page: Page, viewer: Viewer, keys: bool) -> None:
     press = activate(page, viewer, keys)
     visit(page, viewer, f"{PAGERS}&check=failed")
@@ -331,6 +380,7 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
                 profile(page, writable, keys) as writer,
                 profile(page, writable, keys, second=True) as second,
             ):
+                undo_older_change(writer, writable, keys)
                 favourites_on_back(writer, writable, keys)
                 bulk_tag(writer, writable, keys)
                 partial_tag(writer, writable, keys)
