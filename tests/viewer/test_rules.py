@@ -1,7 +1,13 @@
 """Automatic tags on invented old and new recordings, through the HTTP API and refresh."""
 
+import asyncio
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock
+from uuid import UUID
+
 from starlette.testclient import TestClient
 
+from airsweeper.viewer import rules
 from tests.viewer.test_edit_api import pair
 from tests.viewer.test_edits import World, change, world
 from tests.viewer.test_refresh import catch_up
@@ -27,6 +33,100 @@ def post(client: TestClient, path: str, draft: dict, status: int = 200) -> dict:
 def save(client: TestClient, draft: dict) -> dict:
     checked = post(client, "/preview", draft)
     return post(client, "/save", draft | {"id": checked["rule"]["id"], "token": checked["token"]})
+
+
+def test_preview_groups_restored_slots_across_cursor_batches() -> None:
+    # One public item with two earlier tag assignments. A fetch can end between them.
+    event = ("a" * 64, UUID(int=1), "message", datetime(2025, 1, 1, tzinfo=UTC), 100000, True)
+    rows = [
+        (*event, str(UUID(int=n)), {"name": "One", "version": n}, False, False, False)
+        for n in (1, 3)
+    ]
+    conn = MagicMock(execute=AsyncMock())
+    cursor = conn.cursor.return_value.__aenter__.return_value
+    cursor.execute = AsyncMock()
+    cursor.fetchmany = AsyncMock(side_effect=[[rows[0]], [rows[1]], []])
+    draft = {
+        "id": str(UUID(int=7)),
+        "name": "One",
+        "version": 4,
+        "tag": "Four",
+        "enabled": True,
+        "filter": {"kinds": ["message"]},
+    }
+    parts = asyncio.run(rules.evaluate(conn, draft, None))["lists"]
+    assert parts["add"]["count"] == 1
+    assert parts["remove"]["count"] == 1
+    assert [item["key"] for item in parts["add"]["items"]] == [event[0]]
+
+
+def test_load_resolves_tag_dependencies(world: World) -> None:
+    client = world.browser()
+    weather = save(client, DRAFT | {"tag": "Weather"})["rule"]
+    save(client, DRAFT | {"name": "Archive", "tag": "Filed", "search": {"q": "tag:weather"}})
+    save(client, DRAFT | {"name": "All", "tag": "Both", "search": {"q": "tag:Filed tag:Weather"}})
+    save(client, DRAFT | {"name": "Cycle", "tag": "Weather", "search": {"q": "tag:Filed"}})
+    save(client, DRAFT | {"name": "Self", "tag": "Alone", "search": {"q": "tag:Alone"}})
+    world.load("first", ("rain", 1), ("clear", 2))
+    catch_up(world)
+    assert world.tagged("Filed") == ["rain"]
+    assert world.tagged("Both") == ["rain"]
+    assert world.tagged("Weather") == ["rain", "rain"]
+    assert not world.tagged("Alone")
+    path = "/api/v1/changes"
+    first = client.get(path).json()
+    catch_up(world)
+    assert client.get(path).json() == first
+    save(
+        client,
+        DRAFT | {"id": weather["id"], "version": 1, "tag": "Weather", "search": {"q": "snow"}},
+    )
+    world.load("first", ("rain", 1), ("snow", 2), version="2")
+    catch_up(world)
+    assert world.tagged("Both") == ["snow"]
+    assert world.tagged("Filed") == ["snow"]
+    assert world.tagged("Weather") == ["snow", "snow"]
+    post(client, "/preview", DRAFT | {"search": {"q": "-tag:Weather"}}, 400)
+
+
+def test_partial_undo_with_multiple_owned_tags(world: World) -> None:
+    old = world.load("old", *((f"rain {n}", n) for n in range(45)))
+    catch_up(world)
+    client = world.browser()
+    source = save(client, DRAFT | {"tag": "First"})["rule"]["id"]
+    draft = DRAFT | {"id": source}
+    second = save(client, draft | {"tag": "Second", "version": 1})
+    save(client, draft | {"tag": "Third", "version": 2})
+    path = f"/api/v1/changes/{second['change']}/undo"
+    undo = client.post(path, json={})
+    assert undo.status_code == 200 and undo.json()["counts"]["held"] > 0
+    assert world.tagged("First") == world.tagged("Third") == sorted(old)
+    change(client, "tag", True, old["rain 0"], tag="First")
+    fourth = draft | {"tag": "Fourth", "version": 3}
+    preview = post(client, "/preview", fourth)
+    for group in ("add", "remove"):
+        part = preview["lists"][group]
+        assert part["count"] == 45
+        edge = part["items"][-1]
+        rest = post(
+            client,
+            "/preview",
+            fourth | {"token": preview["token"], "after": edge["key"] + edge["recording"]},
+        )
+        assert [item["key"] for item in part["items"] + rest["lists"][group]["items"]] == [
+            old[f"rain {n}"] for n in reversed(range(45))
+        ]
+    saved = save(client, fourth)
+    assert world.tagged("First") == ["rain 0"]
+    assert not world.tagged("Third")
+    assert world.tagged("Fourth") == sorted(old)
+    assert save(client, fourth | {"version": 4})["change"] is None
+    change_path = f"/api/v1/changes/{saved['change']}"
+    assert client.get(change_path).json()["counts"]["done"] == 3 * 45 + 1
+    assert client.post(change_path + "/undo", json={}).status_code == 200
+    assert world.tagged("First") == sorted([*old, "rain 0"])
+    assert world.tagged("Third") == sorted(old)
+    assert not world.tagged("Fourth")
 
 
 def test_search_preview_checks_more_than_the_count(world: World) -> None:
