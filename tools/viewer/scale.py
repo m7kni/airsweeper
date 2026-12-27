@@ -428,6 +428,9 @@ async def summarise(dsn: str, *, mixed: bool = False) -> None:
         begun = time.monotonic()
         await work()
         print(f"{time.monotonic() - begun:9.2f} s  {text}", flush=True)
+        if mixed:
+            with servers.connect(dsn) as pg:
+                screens.check_summaries(pg)
 
     async def again() -> None:
         assert await refresh.refresh(db, 3600)
@@ -466,10 +469,6 @@ async def summarise(dsn: str, *, mixed: bool = False) -> None:
             ).fetchone()
             assert row
             print(f"{row[0]:12,} rows in {table}, {row[1]}")
-        if mixed:
-            assert not pg.execute(
-                "SELECT step FROM viewer_derived.loaded WHERE failed IS NOT NULL LIMIT 1"
-            ).fetchone(), "screen summaries failed"
         pg.execute("VACUUM (ANALYZE)")
 
 

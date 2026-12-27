@@ -135,6 +135,14 @@ Span = tuple[float, float]
 _MESSAGES = 1024
 
 
+def check_summaries(pg: psycopg.Connection) -> None:
+    """A refresh can finish with a deferred step. The next batch could clear its failure."""
+    failed = pg.execute(
+        "SELECT step FROM viewer_derived.loaded WHERE failed IS NOT NULL LIMIT 1"
+    ).fetchone()
+    assert not failed, f"screen summaries failed: {failed[0]}"
+
+
 class Load:
     """Alternate two sealed versions so every sync replaces a real batch, never a no-op."""
 
@@ -172,9 +180,7 @@ class Load:
                     caught_up = await refresh.refresh(db, 3600)
                     updates.append((begin, time.perf_counter()))
                     assert caught_up, "refresh did not finish"
-                assert not pg.execute(
-                    "SELECT step FROM viewer_derived.loaded WHERE failed IS NOT NULL LIMIT 1"
-                ).fetchone(), "screen summaries failed during load"
+                    check_summaries(pg)
                 # The latest import has new event IDs. Stale search rows cannot match them.
                 [(indexed,)] = pg.execute(
                     """SELECT count(*) FROM harvest_source h
