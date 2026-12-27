@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import psycopg
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 
-from tests.viewer.data import pictures, servers
+from tests.viewer.data import RATE, pictures, servers
 from tools.viewer.run import Viewer
 
 
@@ -46,13 +47,40 @@ def _image(page: Page, run: str, version: str, key: str, view: str = "colour") -
     )
 
 
-def _workbench(page: Page, keys: dict[str, str]) -> None:
-    expect(page.get_by_role("heading", name="Signal workbench")).to_be_visible()
-    address, query = urlsplit(page.url).fragment.split("?", 1)
-    assert address == "/workbench"
-    params = parse_qs(query)
-    assert params["recording"] == [keys["recording"]] and params["key"] == [keys["1.1"]]
-    assert params["first"] == ["25000000"] and params["samples"] == ["32000"]
+def _workbench(
+    page: Page, keys: dict[str, str], follow: Callable[[], None], *, line: bool = False
+) -> None:
+    recording = keys["recording"]
+    first, samples = pictures.MARK["first"], pictures.MARK["samples"]
+    overlay = f"/api/v1/recordings/{recording}/overlay"
+    with page.expect_response(
+        lambda reply: urlsplit(reply.url).path == overlay, timeout=10_000
+    ) as seen:
+        follow()
+        expect(page.get_by_role("heading", name="Signal workbench")).to_be_visible()
+        address, query = urlsplit(page.url).fragment.split("?", 1)
+        assert address == "/workbench"
+        want = {"recording": [recording], "key": [keys["1.1"]]}
+        if line:
+            want |= {"first": [str(first)], "samples": [str(samples)]}
+        assert parse_qs(query) == want
+        expect(
+            page.get_by_role("group", name="Waterfall", exact=True),
+            "Picture link must open a working waterfall",
+        ).to_be_visible()
+    reply = seen.value
+    assert reply.ok, "Workbench did not load the recording's overlay"
+    if line:
+        asked = parse_qs(urlsplit(reply.url).query)
+        # The overlay API takes seconds, measured from the start of the recording.
+        bounds = [round(float(asked[name][0]) * RATE) for name in ("first", "stop")]
+        assert bounds == [first, first + samples], "Workbench did not request the marked samples"
+    else:
+        expect(page.get_by_role("table", name="Visible items")).to_contain_text("10 s")
+
+
+def _recording_link(page: Page) -> Locator:
+    return page.get_by_role("figure", name="First run").get_by_role("link", name="Open recording")
 
 
 def check(page: Page, viewer: Viewer) -> None:
@@ -78,12 +106,14 @@ def check(page: Page, viewer: Viewer) -> None:
     page.get_by_role("combobox", name="Compare with").select_option(keys["1.2"])
     _image(page, "First run", "1.1", keys["1.1"])
     _image(page, "Second run", "1.2", keys["1.2"])
+    _workbench(page, keys, _recording_link(page).click)
+    page.go_back()
+    _image(page, "Second run", "1.2", keys["1.2"])
     mark = page.locator(".picture-mark").first
     expect(mark).to_be_hidden()
     page.get_by_role("checkbox", name="Mark missing lines").check()
     expect(mark).to_be_visible()
-    mark.click()
-    _workbench(page, keys)
+    _workbench(page, keys, mark.click, line=True)
     page.go_back()
     _image(page, "Second run", "1.2", keys["1.2"])
 
@@ -108,8 +138,9 @@ def keyboard(page: Page, viewer: Viewer) -> None:
         "link", name="Line 144 in the recording"
     )
     viewer.tab_to(page, mark)
-    page.keyboard.press("Enter")
-    _workbench(page, keys)
+    _workbench(page, keys, lambda: page.keyboard.press("Enter"), line=True)
     page.go_back()
     _image(page, "Second run", "1.2", keys["1.2"])
+    viewer.tab_to(page, _recording_link(page))
+    _workbench(page, keys, lambda: page.keyboard.press("Enter"))
     page.keyboard.press("Control+Home")
