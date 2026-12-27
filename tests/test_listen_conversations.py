@@ -409,10 +409,18 @@ def test_small_steps_do_not_reach_the_next_channel(tmp_path):
 
 def test_a_new_conversation_has_its_own_channel(tmp_path):
     """What was heard long before on a tuning near by does not decide who belongs together."""
-    calls = (0, 0), (30, 3000), (36, 5000)
-    args = _calls(
-        tmp_path,
-        *((n, {"mode": "nfm", "frequency_hz": HZ + hz, "seconds": 4}) for n, hz in calls),
-    )
-    assert cli.main(args) == 0
-    assert _members(tmp_path) == [[1], [2, 3]]
+    assert _heard(tmp_path, (0, 0), (30, 3000), (36, 5000)) == [[1], [2, 3]]
+
+
+def _heard(folder, *calls):
+    talks = ((n, {"mode": "nfm", "frequency_hz": HZ + hz, "seconds": 4}) for n, hz in calls)
+    assert cli.main(_calls(folder, *talks)) == 0
+    return _members(folder)
+
+
+def test_a_call_between_two_channels(tmp_path):
+    """When the nearest conversation is over, the other one near by may be over too, or not."""
+    for name, second, groups in ("over", 1, [[1], [2], [3]]), ("open", 24, [[1], [2, 3]]):
+        folder = tmp_path / name
+        folder.mkdir(0o700)
+        assert _heard(folder, (0, 0), (second, 4000), (30, 1900)) == groups

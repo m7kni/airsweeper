@@ -261,8 +261,7 @@ def _groups(rows, limits, gaps):
 
     for p in _transmissions(map(_part, rows)):
         at = place(p)
-        channel = p.channel
-        if at in active:
+        while at in active:
             members, last, channel = active[at]
             gap = (p.start - max(other.end for other in last)).total_seconds()
             if gap < 0 and all(_copy(other, p) for other in last):
@@ -271,7 +270,7 @@ def _groups(rows, limits, gaps):
                 for item in last:
                     item.copy_of = None if item is best else best.call
                 members.append(p)
-                continue
+                break
             # Measure before splitting. A recording boundary can hide activity.
             if gap > 0 and any(
                 other.recording == p.recording and _near(other, p) for other in last
@@ -282,11 +281,12 @@ def _groups(rows, limits, gaps):
                 p.gap = gap
                 members.append(p)
                 active[at] = members, [p], channel
-                continue
+                break
             yield _all(members)
             del active[at]
-            at = place(p)  # the next one is known by a tuning of its own
-        active[at] = [p], [p], p.channel
+            at = place(p)  # another may be near, or the next one starts with its own tuning
+        else:
+            active[at] = [p], [p], p.channel
     for members, _, _ in active.values():
         yield _all(members)
 
