@@ -465,8 +465,7 @@ def left_and_back(page: Page, viewer: Viewer) -> None:
     viewer.expected.update(wrong)
 
     def start(address: str, held: tuple[str, ...]) -> None:
-        visit(page, viewer, "#/messages")
-        page.get_by_text("Not built yet.").wait_for()
+        check_search.land(page, viewer)
         page.evaluate(check_search.HOLD_THESE, held)
         page.evaluate("(to) => { location.hash = to; }", address)
         expect(page.get_by_role("heading", name="Calls and conversations")).to_be_visible()
@@ -526,7 +525,7 @@ def left_and_back(page: Page, viewer: Viewer) -> None:
                 if answered == "away":
                     page.evaluate("window.letGo('go')")
                     page.evaluate(check_search.QUIET)
-                    if not page.url.endswith("#/messages"):
+                    if not page.url.endswith(check_search.NOWHERE):
                         problems.append(f"{name}: it changed the address of the next screen")
                         break
                 come_back(page)
@@ -586,14 +585,14 @@ def a_dialog_ends_with_its_page(page: Page, viewer: Viewer) -> None:
     """It would act on the page under it, from another one. Every way to another screen closes it."""
     dialog = page.get_by_role("dialog")
     for screen, title in (("calls", "Calls and conversations"), ("search", "Search")):
-        visit(page, viewer, "#/messages")
+        check_search.land(page, viewer)
         page.evaluate(f"location.hash = '#/{screen}'")
         opener = page.get_by_role("button", name="Choose a time range")
         here = page.get_by_role("heading", name=title, level=1)
-        next_ = page.get_by_role("heading", name="Messages and data", level=1)
+        next_ = check_search.nowhere(page)
         for way, back in (
             ("history.back()", "history.forward()"),
-            ("location.hash = '#/messages'", "history.back()"),
+            (f"location.hash = '{check_search.NOWHERE}'", "history.back()"),
         ):
             opener.click()
             expect(dialog).to_be_visible()

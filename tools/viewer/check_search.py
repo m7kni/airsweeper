@@ -28,6 +28,7 @@ from tools.viewer.run import Viewer
 SEARCH = "/api/v1/search"
 ORDINARY = "e.kind<>'frame'"
 IN_LONDON = "Europe/London"
+NOWHERE = "#/nowhere"  # no screen has this address, so it stays quiet whatever is built
 # Everything that the list ever showed, with the state of the count at that moment.
 WATCH = """window.seen = [];
 new MutationObserver(() => {
@@ -303,6 +304,16 @@ def visit(page: Page, viewer: Viewer, hash_: str = "#/search") -> None:
     """Open an address as a new page, with nothing kept from the one before."""
     page.goto("about:blank")
     page.goto(viewer.url + hash_)
+
+
+def nowhere(page: Page) -> Locator:
+    return page.get_by_role("heading", name="Not found", level=1)
+
+
+def land(page: Page, viewer: Viewer) -> None:
+    """Open the viewer on a page that sends no requests."""
+    visit(page, viewer, NOWHERE)
+    nowhere(page).wait_for()
 
 
 def search(page: Page, text: str) -> None:
@@ -811,8 +822,7 @@ def every_state_of_two_counts(page: Page, viewer: Viewer) -> None:
     """No count may wait for an answer that nobody asked for, whatever happened before."""
     expired = {f"410 for {SEARCH}", f"410 for {SEARCH}/count"}
     viewer.expected.update(expired)
-    visit(page, viewer, "#/messages")
-    page.get_by_text("Not built yet.").wait_for()
+    land(page, viewer)
     ordinary, frames = len(stored(viewer, ORDINARY)), len(stored(viewer, "NOT " + ORDINARY))
     wanted = {
         "all": {"count": f"{ordinary:,}", "routine": f"{frames:,} routine frames hidden"},
@@ -826,8 +836,8 @@ def every_state_of_two_counts(page: Page, viewer: Viewer) -> None:
 
 
 def leave(page: Page) -> None:
-    page.evaluate("location.hash = '#/messages'")
-    page.get_by_text("Not built yet.").wait_for()
+    page.evaluate("(to) => { location.hash = to; }", NOWHERE)
+    nowhere(page).wait_for()
 
 
 def come_back(page: Page) -> None:
@@ -866,8 +876,7 @@ def left_and_back(page: Page, viewer: Viewer) -> None:
 
     def start(names: tuple[str, ...]) -> None:
         """Nothing is kept from the case before, the lists of types and receivers included."""
-        visit(page, viewer, "#/messages")
-        page.get_by_text("Not built yet.").wait_for()
+        land(page, viewer)
         page.evaluate(HOLD_THESE, names)
         page.evaluate("location.hash = '#/search?q=EX-TG7'")
         expect(page.get_by_role("heading", name="Search", level=1)).to_be_visible()
