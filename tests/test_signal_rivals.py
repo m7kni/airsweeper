@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import pytest
 from starlette.testclient import TestClient
@@ -12,7 +13,8 @@ from airsweeper import merge
 from airsweeper.catalogue import Analysis, Catalogue, Observed
 from airsweeper.config import Config
 from airsweeper.model import Candidate, Certainty, Evidence, Finding
-from airsweeper.naming import name
+from airsweeper.naming import from_findings, name
+from airsweeper.packs import BandPlan
 from airsweeper.sigmf import Meta
 from airsweeper.storage import Folder
 from airsweeper.taxonomy import Quality, SignalType, Taxonomy
@@ -37,7 +39,15 @@ def taxonomy(monkeypatch: pytest.MonkeyPatch) -> Taxonomy:
         key: SignalType(key, label, "fixture", "signal", "Synthetic evidence.")
         for key, label in kinds.items()
     }
-    quality = {key: Quality(experimental=key == "invented-experimental") for key in kinds}
+    for key, label, kind in (
+        ("am-voice", "AM voice", "signal"),
+        ("nfm-voice", "Narrow FM voice", "signal"),
+        ("comb-steady", "Steady comb", "interference"),
+        ("invented-interference", "Other interference", "interference"),
+        ("centre-spike", "Centre spike", "artefact"),
+    ):
+        types[key] = SignalType(key, label, "fixture", kind, "Synthetic evidence.")
+    quality = {key: Quality(experimental=key == "invented-experimental") for key in types}
     table = Taxonomy(types, quality)
     monkeypatch.setattr(merge, "load", lambda: table)
     monkeypatch.setattr(queries, "load", lambda: table)
@@ -134,3 +144,89 @@ def test_capped_decode_explains_the_summary_even_outside_visit_page(
     assert detail.get("capped") is True, "the summary must disclose the cap on its displayed name"
     assert ordinary["type"]["id"] == "invented-guess"
     assert ordinary["certainty"] == "likely" and ordinary.get("capped") is False
+
+
+def describe_visit(
+    root: Path, taxonomy: Taxonomy, teeth: tuple[int, ...], *said: Evidence
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    folder = Folder(root)
+    folder.make()
+    candidate = Candidate(0, CENTRE - 3000, CENTRE + 3000, CENTRE, 22, 22, 1, (), teeth=teeth)
+    findings = tuple(Finding("invented", 1, evidence) for evidence in said)
+    named = from_findings(candidate, None, findings, BandPlan("generic", ()), taxonomy)
+    with closing(Catalogue(folder.catalogue)) as catalogue:
+        visit(catalogue, 0, Observed(candidate, named, None, findings, examined=True))
+    with TestClient(create_app(folder, Config()), base_url="http://localhost") as client:
+        (listed,) = client.get("/api/signals").raise_for_status().json()["signals"]
+        detail = client.get(f"/api/signals/{listed['id']}").raise_for_status().json()
+    return listed, detail
+
+
+@pytest.mark.parametrize(
+    ("aggregate", "modulation", "comb_facts", "winner", "rivals"),
+    [
+        pytest.param(False, True, True, "nfm-voice", ["am-voice"], id="tooth"),
+        pytest.param(
+            True,
+            True,
+            True,
+            "invented-interference",
+            ["am-voice", "comb-steady", "nfm-voice"],
+            id="aggregate",
+        ),
+        pytest.param(
+            False,
+            True,
+            False,
+            "invented-interference",
+            ["am-voice", "comb-steady", "nfm-voice"],
+            id="no-teeth-fact",
+        ),
+        pytest.param(
+            False, False, True, "invented-interference", ["comb-steady"], id="no-modulation"
+        ),
+    ],
+)
+def test_comb_rival_respects_evidence_used_for_naming(
+    tmp_path: Path,
+    taxonomy: Taxonomy,
+    aggregate: bool,
+    modulation: bool,
+    comb_facts: bool,
+    winner: str,
+    rivals: list[str],
+) -> None:
+    teeth = (CENTRE - 2000, CENTRE, CENTRE + 2000) if aggregate else ()
+    comb = Evidence("comb-steady", MEASURED, 0.85, {"teeth": 3} if comb_facts else {})
+    said = [comb]
+    if modulation:
+        said += [Evidence("am-voice", MEASURED, 0.7), Evidence("nfm-voice", MEASURED, 0.8)]
+    if aggregate or not comb_facts or not modulation:
+        said.append(Evidence("invented-interference", MEASURED, 0.9))
+    listed, detail = describe_visit(tmp_path, taxonomy, teeth, *said)
+    observation = detail["observations"][0]
+    assert listed["type"]["id"] == observation["type"]["id"] == winner
+    assert observation["disputed"]
+    assert any(e["type"]["id"] == "comb-steady" for e in observation["evidence"])
+    assert [a["type"]["id"] for a in listed["also"]] == rivals, (
+        "a discarded comb must not appear as a rival of a modulated tooth"
+    )
+    assert detail["also"] == listed["also"]
+
+
+def test_centre_spike_is_not_a_rival_of_measured_modulation(
+    tmp_path: Path, taxonomy: Taxonomy
+) -> None:
+    listed, detail = describe_visit(
+        tmp_path,
+        taxonomy,
+        (),
+        Evidence("nfm-voice", MEASURED, 0.9),
+        Evidence("am-voice", MEASURED, 0.8),
+        Evidence("centre-spike", MEASURED, 0.9),
+    )
+    assert listed["type"]["id"] == "nfm-voice" and listed["disputed"]
+    assert [a["type"]["id"] for a in listed["also"]] == ["am-voice"], (
+        "a discarded centre spike must not appear as a rival of measured modulation"
+    )
+    assert detail["also"] == listed["also"]
