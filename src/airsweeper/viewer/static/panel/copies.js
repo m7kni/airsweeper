@@ -44,20 +44,25 @@ export default {
       }
     }
     const first = Math.min(...items.map((one) => Date.parse(one.t)));
-    const row = (one, index) => {
+    const recordings = [...new Set(items.map((one) => one.recording))];
+    const row = (one) => {
       const here = one.recording === source.recording && one.key === source.key;
-      const label = `Recording ${index + 1}`;
+      const name = found.recordings === 1 ? "Tuning" : `Recording ${recordings.indexOf(one.recording) + 1} ·`;
+      const label = `${name} ${mhz(one.freq_hz)}`;
       const delay = Date.parse(one.t) - first;
-      const heard = [one.receiver, full(one.t), delay > 0 && `${delay} ms later`, one.snr_db !== null && `${one.snr_db} dB`];
+      const heard = [one.receiver && `Receiver ${one.receiver}`, full(one.t), delay > 0 && `${delay} ms later`,
+        one.seconds !== null && seconds(one.seconds), one.snr_db !== null && `SNR ${one.snr_db} dB`,
+        one.level_db !== null && `${one.level_db} dBFS`];
       const other = link(address().screen, { ...address(), item: { key: one.key, rec: one.recording } });
       return h("div", {},
         h("div", { class: "acts" }, here ? h("strong", {}, `${label} (open)`) : anchor(label, other, { cls: "btn link" }),
           one.preferred && badge("Preferred", { icon: "check", tone: "good" }),
-          editable && (!one.preferred || !decided) && button("Prefer", () => save(ref(one)), { cls: "small", aria: `Prefer recording ${index + 1}` })),
+          editable && (!one.preferred || !decided) && button("Prefer", () => save(ref(one)), { cls: "small", aria: `Prefer ${name.toLowerCase()} ${mhz(one.freq_hz)}` })),
         h("p", { class: "small quiet" }, heard.filter(Boolean).join(" · ")));
     };
     return h("div", { role: "group", "aria-label": "Compare receptions" },
       h("strong", {}, `${receptions} reception${receptions === 1 ? "" : "s"}, ${transmissions} transmission${transmissions === 1 ? "" : "s"}`),
+      items.length > found.recordings && h("p", {}, `${items.length} tunings in ${found.recordings} recording${found.recordings === 1 ? "" : "s"}`),
       found.loading && h("p", { class: "quiet" }, "Still checking recordings. Counts may change."),
       items.length > 0 && [h("p", {}, decided ? badge(transmissions > 1 ? "Kept separate" : "Your choice") : badge(reason === "known" ? "Known copies" : "Likely copies"),
         " · ", WHY[reason], reason !== "known" && " Same type and frequency, within 0.1 seconds."),

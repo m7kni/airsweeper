@@ -3,7 +3,7 @@ import { get } from "../core/api.js";
 import { h, svg } from "../core/dom.js";
 import { count, mhz } from "../core/format.js";
 import { anchor, button, field, note } from "../core/parts.js";
-import { openItem } from "../core/router.js";
+import { openItem, rememberFilters } from "../core/router.js";
 import { full } from "../core/time.js";
 import { HEIGHT, WIDTH, axes, fitView, painter, palettes, panView, rawPicture, tileReader, zoomView } from "../core/waterfall.js";
 
@@ -21,7 +21,15 @@ function rangeText({ t0, t1, f0, f1 }) {
   return `${labelOffset(t0, digits)} to ${labelOffset(t1, digits)} · ${mhz(f0)} to ${mhz(f1)}`;
 }
 
-function linkedRange({ first, samples }, { seconds, rate }) {
+function linkedRange({ first, samples, low, high }, { seconds, rate, low_hz, high_hz }) {
+  const band = {};
+  if (low || high) {
+    if (low?.length !== 1 || high?.length !== 1 || !first
+        || !(low_hz <= +low[0] && +low[0] < +high[0] && +high[0] <= high_hz)) {
+      throw new Error("Give a frequency range inside this recording.");
+    }
+    Object.assign(band, { f0: +low[0], f1: +high[0] });
+  }
   if (first === undefined && samples === undefined) return null;
   // Match the decimal sample counts accepted by the clip endpoints. Never round a link to fit.
   const one = (values) => values?.length === 1 && /^\d{1,15}$/.test(values[0]);
@@ -30,7 +38,22 @@ function linkedRange({ first, samples }, { seconds, rate }) {
   }
   const start = Number(first[0]), stop = start + Number(samples[0]);
   if (stop > Math.round(seconds * rate)) throw new Error("That sample range is outside this recording.");
-  return { t0: start / rate, t1: stop / rate };
+  return { t0: start / rate, t1: stop / rate, ...band };
+}
+
+function pictureSettings(filters) {
+  const settings = { palette: "Viridis", contrast: 1, average: 1, floor: -115, ceiling: -55 };
+  for (const key of Object.keys(settings)) {
+    if (!filters[key]) continue;
+    if (filters[key].length !== 1) throw new Error("Give each picture setting once.");
+    settings[key] = key === "palette" ? filters[key][0] : Number(filters[key][0]);
+  }
+  const { palette, contrast, average, floor, ceiling } = settings;
+  if (!palettes.includes(palette) || ![1, 3, 5, 9].includes(average)
+      || !(contrast >= 0.4 && contrast <= 2.5 && Number.isInteger(contrast * 10))
+      || !Number.isInteger(floor) || floor < -150 || floor > -80
+      || !Number.isInteger(ceiling) || ceiling < -75 || ceiling > 0) throw new Error("Check the linked picture settings.");
+  return settings;
 }
 
 function around(item) {
@@ -130,9 +153,14 @@ function build(view, ctx, source) {
   const itemPath = item && `/items/${encodeURIComponent(item.key)}`;
   const bounds = { t0: 0, t1: source.seconds, f0: source.low_hz, f1: source.high_hz };
   const range = linkedRange(ctx.filters, source);
+  const linkedClip = ctx.filters.clip?.[0], frequency = Number(ctx.filters.frequency?.[0]);
+  if (linkedClip && (!range || ctx.filters.clip.length !== 1 || !/^[0-9a-f]{32}$/.test(linkedClip)
+      || (ctx.filters.frequency && (ctx.filters.frequency.length !== 1 || !Number.isSafeInteger(frequency) || frequency <= 0)))) {
+    throw new Error("Check the linked raw clip.");
+  }
   const startView = { ...(item ? fitView(around(item), bounds) : bounds), ...range };
   let area = startView, shown = blank(), marks = [], previousHits = "", settingClip;
-  let layers = { frames: "fold" }, settings = { palette: "Viridis", contrast: 1, average: 1, floor: -115, ceiling: -55 };
+  let layers = { frames: "fold" }, settings = pictureSettings(ctx.filters);
   let active, flight, timer, readTiles, metadata, metadataWork, mediaError = "", drag;
   let anchorClips = [], clipInfo, clipWork;
   const types = new Map(), people = new Set();
@@ -169,7 +197,6 @@ function build(view, ctx, source) {
     settings = { ...settings, [name]: Number(input.value) };
     const out = input.parentElement.querySelector("output");
     out.value = `${input.value}${name === "contrast" ? "" : " dB"}`;
-    if (name === "contrast" && raw && settingClip) setRaw(settingClip);
     colour();
   }
 
@@ -177,12 +204,12 @@ function build(view, ctx, source) {
     const output = h("output", {}, `${settings[name]}${name === "contrast" ? "" : " dB"}`);
     return h("label", { class: "fld" }, h("span", {}, label, " ", output), h("input", {
       type: "range", min, max, step, value: settings[name], "aria-label": label,
-      on: { input: (event) => adjust(name, event.target) },
+      on: { input: (event) => adjust(name, event.target), change: () => remember() },
     }));
   }
 
-  const avg = control("Averaging", [[1, "1 transform"], [3, "3 transforms"], [5, "5 transforms"], [9, "9 transforms"]], 1,
-    (n) => { settings = { ...settings, average: Number(n) }; update(false); }, { "aria-describedby": "wb-raw-reason", disabled: true });
+  const avg = control("Averaging", [[1, "1 transform"], [3, "3 transforms"], [5, "5 transforms"], [9, "9 transforms"]], settings.average,
+    (n) => { settings = { ...settings, average: Number(n) }; remember(); update(false); }, { "aria-describedby": "wb-raw-reason", disabled: true });
   const rawReason = h("p", { id: "wb-raw-reason", class: "quiet small" }, NO_RAW);
   const type = control("Type", [["", "All types"]], "", (type) => filter({ type }));
   const who = field("Identity", { name: "id", list: "wb-identities", placeholder: "scheme:network:value", on: {
@@ -213,7 +240,7 @@ function build(view, ctx, source) {
     (item || range) && button(range ? "Back to the linked range" : "Back to the item", () => move(startView)), rawButton, measure),
   h("details", { class: "card wb-settings", open: true }, h("summary", {}, "Picture settings"),
     h("div", { class: "wb-controls" },
-      control("Colours", palettes.map((name) => [name, name]), settings.palette, (palette) => { settings = { ...settings, palette }; colour(); }),
+      control("Colours", palettes.map((name) => [name, name]), settings.palette, (palette) => { settings = { ...settings, palette }; colour(); remember(); }),
       slider("Contrast", "contrast", 0.4, 2.5, 0.1), slider("Darkest", "floor", -150, -80, 1),
       slider("Brightest", "ceiling", -75, 0, 1), avg), rawReason),
   h("section", { class: "card wb-pane", "aria-label": "Signal picture" },
@@ -244,15 +271,19 @@ function build(view, ctx, source) {
     svgPlot.replaceChildren(...nodes);
   }
 
+  function remember(initial = false) {
+    const one = settingClip;
+    const { first, samples: length } = samples(area, rate);
+    const filters = { recording, key: !one || one.path === itemPath || one.filters.guard ? item?.key : undefined,
+      first, samples: length, clip: one?.id, frequency: one?.filters.frequency, ...settings };
+    if (!initial) rememberFilters(ctx, { ...filters, low: area.f0, high: area.f1 });
+    if (one) measure.href = link("measure", { filters: { ...filters, low: Math.ceil(area.f0), high: Math.floor(area.f1) } });
+  }
+
   function setRaw(one, reason) {
     settingClip = one;
     measure.hidden = !one;
-    if (one) {
-      const { first, samples: length } = samples(area, rate);
-      measure.href = link("measure", { filters: { recording, key: one.path === itemPath ? item.key : undefined,
-        first, samples: length, clip: one.id, frequency: one.filters.frequency,
-        low: Math.ceil(area.f0), high: Math.floor(area.f1), contrast: settings.contrast } });
-    }
+    if (one) remember(area === startView && !linkedClip);
     avg.querySelector("select").disabled = !one;
     rawReason.textContent = one ? "Averaging combines successive transforms of the raw samples." : reason || NO_RAW;
   }
@@ -348,6 +379,12 @@ function build(view, ctx, source) {
   }
 
   async function clipsForView(at, signal) {
+    if (linkedClip && frequency && at === startView) {
+      const { first, samples: length } = samples(at, rate);
+      const filters = { frequency, guard: item?.key };
+      const found = await get(`${path}/clips`, { ...filters, first, samples: length }, signal);
+      return regions(found, path, filters);
+    }
     // Use the item's policy around its burst, at the linked range, and in clips it offered.
     // Only a viewport that has moved away can look for different clips as a recording view.
     if (itemPath && (at === startView || showsItem(at, item) || (range && overlaps(at, startView))
@@ -420,7 +457,9 @@ function build(view, ctx, source) {
       const info = { ...await clipsForView(at, signal) };
       if (signal.aborted) return;
       renderClip(info);
-      const clip = info.areas.find((one) => !one.silent && fits(at, one.area));
+      const clip = info.areas.find((one) => !one.silent && fits(at, one.area)
+        && (at !== startView || !linkedClip || one.id === linkedClip));
+      if (at === startView && linkedClip && !clip && !info.why) info.why = "The linked raw clip no longer covers this view.";
       if (clip) {
         const { low, high } = scope(at);
         const inside = samples(at, rate);
@@ -511,6 +550,7 @@ function build(view, ctx, source) {
     if (Object.keys(fitted).every((name) => area[name] === fitted[name])) return;
     area = fitted;
     update(false);
+    if (!drag) remember();
   }
 
   function point(event) {
@@ -549,7 +589,8 @@ function build(view, ctx, source) {
     if (box && Math.abs(x - xx) > 5 && Math.abs(y - yy) > 5) {
       const { hz, second } = axes(area);
       move({ f0: hz(Math.min(x, xx)), f1: hz(Math.max(x, xx)), t0: second(Math.min(y, yy)), t1: second(Math.max(y, yy)) });
-    } else if (Math.hypot(x - xx, y - yy) <= 5) {
+    } else if (Math.hypot(x - xx, y - yy) > 5) remember();
+    else {
       choices("Items here", hit(xx, yy));
     }
     paintMarks();

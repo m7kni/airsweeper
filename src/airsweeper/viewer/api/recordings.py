@@ -30,6 +30,7 @@ from airsweeper.harvest.replica import SOURCE
 from airsweeper.viewer import content, files, ids, refresh
 from airsweeper.viewer.api.summary import _open
 from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
 
 STATES = ("heard", "silent", "unknown", "failed", "import_failed", "waiting", "media_missing")
@@ -343,8 +344,24 @@ def _place(text: str | None) -> Row:
         raise Problem("bad_place", "This place in the list cannot be read.") from None
 
 
-async def _page(request: Request, values: Row, limit: int) -> tuple[list[Row], list[Row], Row]:
-    """The next recordings, their plans and the age of the data, from one snapshot."""
+def _filters(request: Request) -> Row:
+    values: Row = {
+        "from": _moment(request, "from"),
+        "to": _moment(request, "to"),
+        **{n: _number(request, n) for n in ("min_seconds", "max_seconds", "low", "high", "rate")},
+        "receiver": request.query_params.get("receiver"),
+        "stage": request.query_params.get("stage"),
+        "state": _choice(request, STATES),
+    }
+    if values["from"] and values["to"] and values["from"] >= values["to"]:
+        raise Problem("bad_time", "The start must be before the end.")
+    for low, high, what in (("min_seconds", "max_seconds", "length"), ("low", "high", "centre")):
+        if values[low] is not None and values[high] is not None and values[low] > values[high]:
+            raise Problem("bad_number", f"The minimum {what} cannot exceed the maximum.")
+    return values
+
+
+def _where(values: Row) -> str:
     where = {
         "from": _FROM,
         "to": "start<%(to)s",
@@ -358,11 +375,17 @@ async def _page(request: Request, values: Row, limit: int) -> tuple[list[Row], l
         "state": "%(state)s=ANY(states)",
         "after_t": "(start,uid)<(%(after_t)s,%(after_uid)s)",
     }
-    chosen = " AND ".join(text for name, text in where.items() if values.get(name) is not None)
+    return (
+        " AND ".join(text for name, text in where.items() if values.get(name) is not None) or "true"
+    )
+
+
+async def _page(request: Request, values: Row, limit: int) -> tuple[list[Row], list[Row], Row]:
+    """The next recordings, their plans and the age of the data, from one snapshot."""
     async with _open(request) as conn:
         rows = await _rows(
             conn,
-            f"""SELECT * FROM {await _described(conn)} d WHERE {chosen or "true"}
+            f"""SELECT * FROM {await _described(conn)} d WHERE {_where(values)}
             ORDER BY start DESC,uid DESC LIMIT %(limit)s""",
             {**values, "limit": limit},
         )
@@ -377,17 +400,9 @@ async def show_list(request: Request) -> JSONResponse:
     can hold fewer than were asked for. "unchecked" counts recordings whose storage did not answer.
     """
     _only(request, *_FILTERS)
-    state, limit = _choice(request, STATES), _limit(request)
-    values = {
-        "from": _moment(request, "from"),
-        "to": _moment(request, "to"),
-        **{n: _number(request, n) for n in ("min_seconds", "max_seconds", "low", "high", "rate")},
-        "receiver": request.query_params.get("receiver"),
-        "stage": request.query_params.get("stage"),
-        "state": state,
-        **_place(request.query_params.get("after")),
-    }
-    looking = state == "media_missing"
+    limit = _limit(request)
+    values = _filters(request) | _place(request.query_params.get("after"))
+    looking = values["state"] == "media_missing"
     if looking:
         del values["state"]
     # The limit counts missing recordings. Check one normal page of candidates in
@@ -473,18 +488,28 @@ def _gaps(
 
 
 async def show_timeline(request: Request) -> JSONResponse:
-    """Show each receiver between "from" and "to": its recordings, gaps and overlaps."""
-    _only(request, "from", "to")
-    start, end = _span(request)
+    """Show each receiver between "from" and "to": its recordings, gaps and overlaps.
+
+    The list filters apply except for missing audio, which requires checking the files.
+    Only an unfiltered timeline shows gaps. A recording left out is not a gap.
+    """
+    _only(request, *(_FILTERS - {"limit", "after"}))
+    values = _filters(request)
+    start, end = values["from"], values["to"]
+    if not start or not end:
+        raise Problem("bad_time", "Give both a start and an end.")
     if end - start > _LONGEST:
         raise Problem("too_long", "A timeline holds 8 days at most.")
+    if values["state"] == "media_missing":
+        raise Problem("bad_state", "Only the list can check for missing audio files.")
+    filtered = bool(set(request.query_params) - {"from", "to"})
     async with _open(request) as conn:
         [clock] = await _rows(conn, "SELECT now() AS now")
         rows = await _rows(
             conn,
-            f"""SELECT * FROM {await _described(conn)} d WHERE start<%(end)s AND {_FROM}
+            f"""SELECT * FROM {await _described(conn)} d WHERE {_where(values)}
             ORDER BY start,uid LIMIT %(most)s""",
-            {"from": start, "end": end, "most": _SPANS + 1},
+            {**values, "most": _SPANS + 1},
         )
         lately = await _rows(
             conn,
@@ -495,7 +520,7 @@ async def show_timeline(request: Request) -> JSONResponse:
         plans = await _plans(conn, start, end)
         status = await refresh.status(conn)
         sure = not status["loading"]
-        if sure and (jobs := await _jobs(conn)):
+        if not filtered and sure and (jobs := await _jobs(conn)):
             [waiting] = await _rows(
                 conn, f"SELECT EXISTS(SELECT FROM {jobs} j WHERE loaded IS NULL)"
             )
@@ -508,11 +533,17 @@ async def show_timeline(request: Request) -> JSONResponse:
         spans[row["receiver"]].append(
             (max(start, row["start"]), min(end, _end(row) or row["start"]))
         )
-    known = {row["receiver"] for row in (*rows, *lately, *plans)}
+    known = {row["receiver"] for row in rows}
+    if not filtered:
+        known.update(row["receiver"] for row in (*lately, *plans))
     receivers = []
     for name in sorted(known, key=lambda name: (name is None, name or "")):
         own = [plan for plan in plans if plan["receiver"] == name]
-        gaps = _gaps(_joined(spans[name]), start, until, own, sure) if until > start else []
+        gaps = (
+            _gaps(_joined(spans[name]), start, until, own, sure)
+            if not filtered and until > start
+            else []
+        )
         receivers.append({"receiver": name, "gaps": gaps})
     overlaps = _joined((span for each in spans.values() for span in each), least=2)
     return JSONResponse(
@@ -524,6 +555,7 @@ async def show_timeline(request: Request) -> JSONResponse:
             "receivers": receivers,
             "recordings": [_public(row, plans) for row in rows],
             "overlaps": [{name: stamp(at) for name, at in span.items()} for span in overlaps],
+            "filtered": filtered,
             "more": more,
         }
     )
@@ -625,6 +657,14 @@ def _minutes(found: Iterable[int], seconds: float | None) -> list[list[float]]:
     return out
 
 
+def _decoder(name: str) -> str:
+    if name.startswith("listen-"):
+        return f"Listen for {title(name[7:])}"
+    if name.startswith("packet-"):
+        return f"Read {title(name[7:])} packets"
+    return title(name)
+
+
 async def _decoders(conn: AsyncConnection, row: Row) -> list[Row]:
     readings: LiteralString = """(SELECT NULL::smallint AS decoder_id,0 AS channels,
         NULL::int[] AS searched,NULL::int[] AS found WHERE false)"""
@@ -653,6 +693,7 @@ async def _decoders(conn: AsyncConnection, row: Row) -> list[Row]:
         out.append(
             {
                 **{name: one[name] for name in ("name", "version", "rows", "channels")},
+                "title": _decoder(one["name"]),
                 "searched": spans if known else None,
                 "searched_seconds": sum(b - a for a, b in spans) if known else None,
                 "found": _minutes(one["found"] or (), row["seconds"]) if known else None,

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import re
+
 from playwright.sync_api import Page, expect
 
-from tools.viewer.check_calls import begin
+from tests.viewer.data import calls
+from tools.viewer.check_calls import begin, load
 from tools.viewer.check_search import prepare, visit
 from tools.viewer.run import Viewer
 
@@ -13,6 +16,7 @@ SOUND = True
 
 
 def check(page: Page, viewer: Viewer) -> None:
+    load(viewer, calls.tuned())
     keys = begin(page, viewer)
     [(copy, recording)] = viewer.pg.execute(
         """SELECT e.event_key,r.uid FROM conversation_members m
@@ -35,6 +39,13 @@ def check(page: Page, viewer: Viewer) -> None:
         copy,
         keys["ex-lamp-three.mp3"],
     ]
+    visit(page, viewer, f"#/calls?item={keys['ex-tuned-first-400.mp3']}")
+    expect(box).to_contain_text("1 reception, 1 transmission")
+    expect(box).to_contain_text("3 tunings in 1 recording")
+    box.get_by_role("link", name="451.1009 MHz").click()
+    expect(page).to_have_url(re.compile(keys["ex-tuned-first-900.mp3"]))
+    box.get_by_role("button", name="Prefer tuning 451.1009 MHz").click()
+    expect(box).to_contain_text("Your choice")
     box.scroll_into_view_if_needed()
 
 

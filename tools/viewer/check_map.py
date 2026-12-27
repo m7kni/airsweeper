@@ -1,12 +1,18 @@
 """Map and List against the real API. The runner fails on any request to another site."""
 
+import gzip
+import math
 import re
+import struct
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from playwright.sync_api import Locator, Page, expect
 
+from airsweeper import listen_search, listen_store
+from tests.viewer import data
 from tests.viewer.data import positions as made
 from tools.viewer.check_search import prepare, rows
 from tools.viewer.run import Viewer
@@ -17,9 +23,58 @@ _FILTERS = {
 }  # fmt: skip
 
 
+def _archive() -> bytes:
+    # One MVT earth polygon, a rectangle from (0, 0) to (932, 4096). Its east edge
+    # runs through the second unknown sender in the position fixture, to within a pixel.
+    tile = gzip.compress(
+        bytes.fromhex(
+            "1a 1d 78 02 0a 05 65 61 72 74 68 12 12 18 03 22 0e "
+            "09 00 00 1a c8 0e 00 00 80 40 c7 0e 00 0f"
+        )
+    )
+    # One directory entry for z14, column 8192, row 8191, with one copy at offset zero.
+    root = gzip.compress(bytes.fromhex("01 aa d5 aa 95 01 01") + bytes([len(tile), 1]))
+    meta = gzip.compress(b'{"vector_layers":[{"id":"earth","fields":{}}]}')
+    header = bytearray(127)
+    start = len(header) + len(root)
+    header[:8] = b"PMTiles\x03"
+    struct.pack_into("<4Q", header, 8, len(header), len(root), start, len(meta))
+    struct.pack_into("<4Q", header, 40, start + len(meta), 0, start + len(meta), len(tile))
+    struct.pack_into("<3Q", header, 72, 1, 1, 1)
+    header[96:102] = bytes([1, 2, 2, 1, 14, 14])  # clustered, gzip twice, MVT, zoom range
+    struct.pack_into("<iiB", header, 110, 220000, 220000, 14)
+    return bytes(header) + root + meta + tile
+
+
+_map_file: Path
+
+
+def viewer_settings(folder: Path, pg) -> str:
+    global _map_file
+    _map_file = folder / "invented.pmtiles"
+    _map_file.write_bytes(_archive())
+    return "map_file = 'invented.pmtiles'\n"
+
+
 def _start(page: Page, viewer: Viewer) -> Locator:
     with TemporaryDirectory() as folder:
         made.load(viewer.pg, Path(folder))
+        # Two pairs at opposite ends of a diagonal, plus one close neighbour.
+        near = data.Recording("near", made.RECEIVER, datetime(2025, 2, 1, tzinfo=UTC), data.TRUNKED)
+        for second, offset in enumerate((0, 0, 5, 100, 100), 1):
+            near.add(
+                "positions",
+                made.MODE,
+                second,
+                passed=True,
+                check="example",
+                latitude=offset / 10000,
+                longitude=offset / 10000,
+            )
+        path = Path(folder) / "near.db"
+        with listen_store.run(path, {}) as (db, run):
+            listen_store.insert(db, run, data.AUDIO, near.rows, near.source)
+        listen_search.sync(viewer.pg, path)
     prepare(viewer)
     page.goto(viewer.url + "#/search?" + urlencode(_FILTERS))
     expect(rows(page)).to_have_count(7)
@@ -48,14 +103,125 @@ def _open(page: Page, run, opener: Locator, viewer: Viewer) -> None:
     expect(page.get_by_role("complementary", name="Details")).to_be_visible()
 
 
+def _centre(node: Locator) -> tuple[float, float]:
+    box = node.bounding_box()
+    assert box
+    return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+
+def _move(page: Page, grid: Locator, unknown: Locator) -> None:
+    grid.scroll_into_view_if_needed()
+    anchor, coast = unknown.first, unknown.last
+    before = _centre(coast)
+    fixed = _centre(anchor)
+
+    def aligned() -> None:
+        # Sample the land and sea either side of the point, independently of the drawn markers.
+        pixels = grid.locator("canvas").evaluate(
+            """(canvas, point) => {
+            const x = Math.round(point - canvas.getBoundingClientRect().left);
+            const sample = dx => [...canvas.getContext("2d").getImageData(x + dx, canvas.height / 2, 1, 1).data];
+            return [sample(-4), sample(4)];
+        }""",
+            _centre(coast)[0],
+        )
+        land, sea = pixels
+        assert land[3] == sea[3] == 255 and land[:3] != sea[:3], pixels
+
+    aligned()
+    page.mouse.move(*fixed)
+    page.mouse.wheel(0, -120)
+    page.wait_for_function(
+        "([node, x]) => node.getBoundingClientRect().right < x",
+        arg=[coast.element_handle(), before[0]],
+    )
+    assert abs(_centre(coast)[0] - fixed[0]) > 1.2 * abs(before[0] - fixed[0])
+    assert math.dist(_centre(anchor), fixed) < 1
+    aligned()
+
+    left, top = _centre(grid)
+    page.mouse.move(left - 150, top)
+    page.mouse.down()
+    page.mouse.move(left - 90, top - 30, steps=4)
+    page.mouse.up()
+    page.wait_for_function(
+        "([node, x]) => node.getBoundingClientRect().left > x + 40",
+        arg=[anchor.element_handle(), fixed[0]],
+    )
+    assert math.dist(_centre(anchor), (fixed[0] + 60, fixed[1] - 30)) < 1
+    aligned()
+    page.get_by_role("button", name="Fit points").click()
+    page.wait_for_function(
+        "([node, x]) => node.getBoundingClientRect().left < x",
+        arg=[coast.element_handle(), before[0]],
+    )
+    assert math.dist(_centre(coast), before) < 1
+    aligned()
+
+
+def _crowded(page: Page, viewer: Viewer, activate, keyboard: bool) -> None:
+    query = urlencode({**_FILTERS, "from": "2025-02-01T00:00:00Z", "to": "2025-02-02T00:00:00Z"})
+    with page.expect_response(lambda r: urlsplit(r.url).path == "/api/v1/positions") as reply:
+        page.goto(viewer.url + "#/map?" + query)
+    points = reply.value.json()["points"]
+    assert len(points) == 5
+    grid = page.get_by_role("region", name=re.compile("^Position grid"))
+    pins = grid.get_by_role("button")
+    three = grid.get_by_role("button", name="Show 3 nearby reports")
+    pair = grid.get_by_role("button", name="Show 2 nearby reports")
+    expect(pins).to_have_count(2)
+    expect(three).to_have_text("3")
+    expect(pair).to_have_text("2")
+    if keyboard:
+        viewer.tab_to(page, grid)
+        page.keyboard.press("=")
+    else:
+        for width in (1500, 1724):
+            page.set_viewport_size({"width": width, "height": 900})
+            # Measure both points in the same frame, after the resize observer has run.
+            a, b = pins.evaluate_all("""nodes => new Promise(done =>
+                requestAnimationFrame(() => requestAnimationFrame(() =>
+                    done(nodes.map(n => n.getBoundingClientRect().toJSON())))))""")
+            assert abs(abs(b["x"] - a["x"]) - abs(b["y"] - a["y"])) < 1, (a, b)
+        page.get_by_role("button", name="Zoom in").click()
+    # The neighbour splits away, while the coincident reports can still be reached.
+    expect(grid.get_by_role("button", name=re.compile("^Open point:"))).to_be_in_viewport()
+    expect(pair).to_be_in_viewport()
+    activate(page.get_by_role("button", name="Fit points"))
+    expect(three).to_be_in_viewport()
+    activate(three)
+    box = page.get_by_role("dialog", name="3 nearby reports")
+    packets = box.get_by_role("listitem")
+    expect(packets).to_have_count(3)
+    page.keyboard.press("Escape")
+    expect(three).to_be_focused()
+    activate(three)
+    _open(page, activate, packets.last.get_by_role("button"), viewer)
+    assert parse_qs(urlsplit(page.url).fragment.partition("?")[2])["item"] == [points[-1]["key"]]
+    expect(box).not_to_be_visible()
+    page.keyboard.press("Escape")
+    expect(three).to_be_focused()
+
+
 def check(page: Page, viewer: Viewer) -> None:
-    _start(page, viewer).click()
+    opener = _start(page, viewer)
+    with page.expect_response(
+        lambda r: (
+            r.url.endswith("/map.pmtiles")
+            and r.request.headers.get("range", "").startswith("bytes=0-")
+        )
+    ) as header:
+        opener.click()
+    assert header.value.status == 206
+    assert header.value.headers["content-range"].startswith("bytes 0-")
     _kept(page)
     grid = page.get_by_role("region", name=re.compile("^Position grid"))
     dots = grid.get_by_role("button", name=re.compile("^Open point:"))
     unknown = grid.get_by_role("button", name=re.compile("^Open point: Unknown sender"))
     expect(dots).to_have_count(7)
     expect(unknown).to_have_count(2)
+    expect(grid.get_by_text(re.compile("OpenStreetMap"))).to_be_visible()
+    _move(page, grid, unknown)
     # Two line segments, each for one sender. Neither draws across the gap or the unknowns.
     lines = grid.locator("svg line")
     expect(lines).to_have_count(2)
@@ -81,8 +247,14 @@ def check(page: Page, viewer: Viewer) -> None:
     heard = page.get_by_role("status").filter(has_text="Point ")
     expect(heard).to_contain_text("Point 1 of 2")
     earlier = heard.inner_text()
+    # The selected station starts on the oldest point. Zoom should keep that point fixed.
+    oldest = _centre(dots.last)
+    page.get_by_role("button", name="Zoom in").click()
+    expect(dots).to_have_count(1)
+    assert math.dist(oldest, _centre(dots.first)) < 1
     step.click()
     expect(heard).to_contain_text("Point 2 of 2")
+    expect(dots.first).to_be_in_viewport()
     assert earlier.rsplit(": ", 1)[1] < heard.inner_text().rsplit(": ", 1)[1]
     expect(step).to_be_disabled()
     page.get_by_role("link", name="List", exact=True).click()
@@ -93,6 +265,7 @@ def check(page: Page, viewer: Viewer) -> None:
     _kept(page)
     station.select_option("")
     expect(dots).to_have_count(7)
+    _crowded(page, viewer, lambda node: node.click(), False)
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
@@ -102,7 +275,12 @@ def keyboard(page: Page, viewer: Viewer) -> None:
         viewer.tab_to(page, node)
         page.keyboard.press("Enter")
 
-    enter(button)
+    _map_file.unlink()  # the optional archive has gone since the server started
+    with page.expect_response(lambda r: r.url.endswith("/map.pmtiles")) as missing:
+        enter(button)
+    assert missing.value.status == 204
+    expect(page.get_by_role("button", name=re.compile("^Open point:"))).to_have_count(7)
+    expect(page.get_by_text(re.compile("OpenStreetMap"))).not_to_be_visible()
     _kept(page)
     enter(page.get_by_role("link", name="List", exact=True))
     _kept(page)
@@ -118,3 +296,4 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     _open(page, enter, table.get_by_role("button").first, viewer)
     enter(page.get_by_role("button", name="Close details"))
     expect(table).to_be_visible()
+    _crowded(page, viewer, enter, True)

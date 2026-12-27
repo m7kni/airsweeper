@@ -65,14 +65,17 @@ async def show(request: Request) -> JSONResponse:
         state = await refresh.status(conn, STEP)
     first = rows[0] if rows else {}
     raw = item["kind"] == "frame"
+    recordings = len({row["recording"] for row in rows}) or 1
+    separate = first.get("separate")
     return JSONResponse(
         {
             **state,
             "available": True,
             "editable": bool(request.app.state.settings.edit_dsn),
             "raw": raw,
-            "receptions": len(rows) or 1,
-            "transmissions": None if raw else len(rows) if first.get("separate") else 1,
+            "recordings": recordings,
+            "receptions": len(rows) if separate else recordings,
+            "transmissions": None if raw else len(rows) if separate else 1,
             "reason": first.get("reason"),
             "decided": first.get("decided", False),
             "covered_seconds": covered,
@@ -82,7 +85,10 @@ async def show(request: Request) -> JSONResponse:
                     **_ref(row),
                     "t": stamp(row["t"]),
                     "receiver": row["receiver"],
+                    "freq_hz": row["freq_hz"],
+                    "seconds": row["seconds"],
                     "snr_db": row["snr_db"],
+                    "level_db": row["level_db"],
                     "preferred": bool(row["preferred"]),
                 }
                 for row in rows

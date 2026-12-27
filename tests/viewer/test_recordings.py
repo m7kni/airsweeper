@@ -261,6 +261,34 @@ def test_filters_and_pages(night: Night) -> None:
         assert night.get("", 400, **query)["error"]["code"] == code, query
 
 
+def test_filtered_timeline(night: Night) -> None:
+    wanted = night.record("wanted", 0, centre=data.PAGER)
+    night.record("near", 10, centre=data.PAGER + 1000)  # same band, different centre
+    night.record("short", 20, minutes=1)
+    night.record("other", 30, receiver=TWO)
+    night.plan(ONE, 0, 40)
+    filters = {
+        "from": at(0),
+        "to": at(40),
+        "receiver": ONE,
+        "low": data.PAGER,
+        "high": data.PAGER,
+        "min_seconds": 300,
+    }
+    timeline = night.get("/timeline", 200, **filters)
+    assert [r["recording"] for r in timeline["recordings"]] == [wanted]
+    assert not any(row["gaps"] for row in timeline["receivers"])  # filtered out is not missing
+    assert night.get("/timeline", 200, **filters, state="heard")["recordings"] == []
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [{"from": at(1), "to": at(0)}, {"min_seconds": 10, "max_seconds": 2}, {"low": 2, "high": 1}],
+)
+def test_impossible_ranges(night: Night, bounds: dict[str, Any]) -> None:
+    night.get("", 400, **bounds)
+
+
 def test_plans_gaps_and_overlaps(night: Night) -> None:
     night.plan(ONE, 0, 60)
     night.plan(ONE, 60, 90, None)

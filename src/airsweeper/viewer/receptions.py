@@ -50,7 +50,8 @@ _LINKS = """WITH wanted(id) AS MATERIALIZED ({targets}),known AS ({known}),
     pairs AS ({members}
         SELECT n.call,n.peer,l.original,n.evidence AS reason FROM neighbours n JOIN likely l USING(call)),
     identified AS (
-        SELECT p.*,e.event_key AS key,r.uid AS recording,r.radio AS receiver,e.t,e.snr_db,
+        SELECT p.*,e.event_key AS key,r.uid AS recording,r.radio AS receiver,
+            e.t,e.freq_hz,e.seconds,e.snr_db,e.level_db,
             e.event_key||r.uid::text AS ref FROM pairs p JOIN event e ON e.id=p.peer
         JOIN recording r ON r.id=e.recording_id),
     grouped AS (

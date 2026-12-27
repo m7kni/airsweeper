@@ -113,6 +113,8 @@ The stored spectrum has levels and no samples. It covers all frequencies, also t
 
 ## Workbench
 
+The address keeps your zoom and picture settings. **Measure this range** and **Workbench** carry the sample interval and frequency bounds between screens. The viewer checks that the requested clip still covers the range and can still be shown.
+
 Links to one item carry its public key and recording, so they survive a reload and do not pick a different reception. A link can also give `first` and `samples` to open an exact interval on the recording clock, such as a missing picture line. These counts select the view; they do not grant access to raw samples. The overlay uses the recording sample clock like the tiles, with a time offset only when the copy has no start sample. Full views count starts in time and frequency cells. Detailed views show a box only when the length is known. Folding groups routine frames on the same channel into display marks without claiming their bytes match.
 
 The raw outlines are a bounded sample of the clips in the view, not an inventory. The clip policy checks them before they are drawn. A raw redraw checks again and only replaces the stored picture when it covers the view. A stored picture cannot be used to recover samples.
@@ -125,7 +127,9 @@ Open a complete raw clip in the workbench and choose **Measure this range**. You
 
 Count the symbols yourself. Entering the count divides the selected interval equally. The estimate divides that count by elapsed time. The displayed margin allows one trace resolution interval at each end. It cannot account for a wrong count. If those intervals overlap, shorten the view to see whether the trace can show finer detail.
 
-The offset is in milliseconds from each clip's start. A comparison can match that offset, the frequency width in Hz and the contrast. A lock starts from A, then **Apply** on either side changes both. The span and cursors remain independent. Shorten a span before increasing its offset if it already reaches the end of the clip.
+The offset is in milliseconds from each clip's start. You can lock the offset, span, frequency width and contrast separately. A lock starts from A, then **Apply** on either side changes both. If a range would run past either clip, shorten the span or reduce the offset. Each side keeps its own cursors. SigMF downloads contain the whole clip.
+
+Use **Current view** to share applied settings, cursors and counts. **Source pair** opens the original two signals with fresh settings. Only a saved bookmark includes your note and has a **Permanent link**.
 
 ## Bookmarks
 
