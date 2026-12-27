@@ -1,4 +1,4 @@
-"""What an encrypted item may show. The only place that decides it, for the item panel and exports.
+"""What an item may show, in the detail panel, exports and picture gallery.
 
 An encrypted item says when, where on the dial, how strong, from whom to whom and of what type it
 was. These are the names of what may be shown, and everything else is withheld. So a field that a
@@ -10,7 +10,7 @@ encrypted. Readings, positions, words, status codes, bytes and whatever is made 
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 # A message can also have only a protected body. The fields of the decoder say so, and not the
@@ -56,8 +56,19 @@ PARTS = frozenset(
     fields corrections tags favourite note
     """.split()  # noqa: SIM905
 )
+STORED_FIELDS = frozenset(("file", "recording", "image"))
 _PARTY = frozenset(("scheme", "value", "role"))
 _AROUND = ("decoded", "facts")  # a decoder's fields can lie in one of these
+
+
+def stored_names(fields: Any) -> Iterator[str]:
+    """The stored file references of an item, even if repeated under another field later."""
+    if isinstance(fields, dict):
+        for level in (fields, *(fields.get(name) for name in _AROUND)):
+            if isinstance(level, dict):
+                for name, value in level.items():
+                    if name.lower() in STORED_FIELDS and isinstance(value, str) and value:
+                        yield value
 
 
 def shows(path: Sequence[str], value: Any, allowed: frozenset[str] = FIELDS) -> bool:
