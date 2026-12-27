@@ -60,7 +60,6 @@ If you drop the `radio` schema to rebuild the search copy, its grants go with it
     ```sh
     VIEWER_IMAGE=ghcr.io/rknightion/airsweeper:<version>
     VIEWER_AUDIO=/mnt/share/audio
-    VIEWER_COPIES=/mnt/share/viewer-copies
     ```
 
 3. Write `config/viewer.toml`. The folders are those inside the container, so they stay the same on every machine. Each `prefix` is how those paths start in the database. Leave out the media that you do not have.
@@ -91,6 +90,8 @@ If you drop the `radio` schema to rebuild the search copy, its grants go with it
     sudo chmod 600 config/read.dsn config/edit.dsn
     sudo chmod 700 copies
     ```
+
+    To keep the copies in another folder, set `VIEWER_COPIES` in `.env`. Create that folder, and give it the same owner and mode.
 
 6. Create the viewer's own tables. You can run this again at any time: it adds only what is missing.
 
