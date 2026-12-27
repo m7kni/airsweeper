@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from airsweeper.config import PassPlan, Radio
+from airsweeper.config import ConfigError, PassPlan, Radio
+from airsweeper.sigmf import DTYPES
 from airsweeper.sources.base import RadioInfo
 
 OVERLAP_HZ = 100_000
 LONGEST_S = 60.0
-BYTES = {"ci16_le": 4, "cu8": 2, "ci8": 2, "cf32_le": 8}
+GAIN_TEST_S = 0.4
+BYTES = {name: 2 * dtype.itemsize for name, dtype in DTYPES.items()}
 COMPRESSED = {"ci16_le": 0.68, "cu8": 0.85, "ci8": 0.6}  # share that is left after zstd
 SURVEY_BYTES_PER_S = 90_000
 BACKLOG = 3  # raw recordings that may wait for each radio
@@ -25,6 +27,11 @@ class Slice:
     centre_hz: int
     rate_hz: int
     usable_hz: int
+    gain: str | float = "auto"
+
+    def capture_seconds(self, seconds: float) -> float:
+        """The probe and the recording use the same space, one after the other."""
+        return max(seconds, GAIN_TEST_S) if self.gain == "auto" else seconds
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,12 +82,13 @@ def slices(plan: PassPlan, radios: Sequence[tuple[Radio, RadioInfo]]) -> list[Sl
             rate = planned_rate(radio, info)
             usable = round(rate * info.usable)
             if usable <= 2 * OVERLAP_HZ:  # the next slice would not start above this one
-                raise ValueError(
+                raise ConfigError(
                     f"{radio.label}: rate_hz {rate} is too low; a slice would be {usable / 1e3:.0f} kHz wide and must be over {2 * OVERLAP_HZ / 1e3:.0f} kHz"
                 )
             # the last one sits in the middle of what is left, and none is tuned past the end of its radio
             centre = min(place + usable // 2, (place + high) // 2, reach(radio, info)[1])
-            out.append(Slice(radio.label, centre, rate, usable))
+            gain = plan.gain if plan.gain != "" else radio.gain
+            out.append(Slice(radio.label, centre, rate, usable, gain))
             top = centre + usable // 2
             if top >= high:
                 break
@@ -92,7 +100,7 @@ def parts(seconds: float) -> list[float]:
     """A long stay on one slice becomes several recordings."""
     whole = int(seconds // LONGEST_S)
     rest = seconds - whole * LONGEST_S
-    return [LONGEST_S] * whole + ([rest] if rest >= 1 or not whole else [])
+    return [LONGEST_S] * whole + ([rest] if rest > 0 else [])
 
 
 def needs(
@@ -100,23 +108,30 @@ def needs(
 ) -> Needs:
     formats: Mapping[str, str] = {radio.label: info.format for radio, info in radios}
     count = recordings = 0
-    low = high = waiting = 0.0
+    low = high = 0.0
     time_of: dict[str, float] = dict.fromkeys(formats, 0.0)
     biggest: dict[str, float] = dict.fromkeys(formats, 0.0)
+    writing: dict[str, float] = dict.fromkeys(formats, 0.0)
     for plan in passes:
         for item in slices(plan, radios):
             format_ = formats[item.radio]
             samples = item.rate_hz * plan.seconds * plan.visits
             raw = samples * BYTES[format_]
             extra = SURVEY_BYTES_PER_S * item.rate_hz / 1e7 * plan.seconds * plan.visits
-            high += raw * COMPRESSED[format_] + extra
+            # Budget the raw size for formats without a measured saving, including bladeRF floats.
+            stored = raw * COMPRESSED.get(format_, 1.0)
+            high += stored + extra
             small = format_ == "ci16_le" and not lossless
-            low += (samples * 2 * COMPRESSED["ci8"] if small else raw * COMPRESSED[format_]) + extra
+            low += (samples * BYTES["ci8"] * COMPRESSED["ci8"] if small else stored) + extra
             count += 1
             recordings += plan.visits * len(parts(plan.seconds))
             time_of[item.radio] += plan.visits * (plan.seconds + OVERHEAD_S)
-            longest = min(plan.seconds, LONGEST_S) * item.rate_hz * BYTES[format_]
-            biggest[item.radio] = max(biggest[item.radio], longest)
-    waiting = sum(biggest.values()) * (BACKLOG + 1)
+            longest = min(plan.seconds, LONGEST_S)
+            per_second = item.rate_hz * BYTES[format_]
+            biggest[item.radio] = max(biggest[item.radio], longest * per_second)
+            writing[item.radio] = max(
+                writing[item.radio], item.capture_seconds(longest) * per_second
+            )
+    waiting = sum(biggest.values()) * BACKLOG + sum(writing.values())
     hours = max(time_of.values(), default=0.0) / 3600
     return Needs(count, recordings, hours, low, high, waiting, MEMORY_MB)

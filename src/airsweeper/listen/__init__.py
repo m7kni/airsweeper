@@ -568,8 +568,10 @@ def decode_channel(
             }
         )
 
+    regions = None
     if (previous is None or upgrade) and mode in ("auto", "aprs"):
-        for start, stop in stretches(iq):
+        regions = list(stretches(iq))
+        for start, stop in regions:
             for fix in aprs(iq[start:stop]):
                 position(fix, start)
     if mode == "aprs":
@@ -577,8 +579,13 @@ def decode_channel(
     decoder = decoder or Dsd()
     fs = analogue.rate(mode)
     analogue_mode = mode in analogue.PROFILES
-    intervals = analogue.intervals if analogue_mode else transmissions
-    for tx in intervals(iq, mode):
+    if analogue_mode:
+        intervals = analogue.intervals(iq, mode)
+    elif regions is not None:
+        intervals = transmissions(iq, mode, regions)
+    else:
+        intervals = transmissions(iq, mode)
+    for tx in intervals:
         data_only = previous is not None and tx.first not in previous.retry
         if data_only and not upgrade:
             continue
@@ -592,6 +599,9 @@ def decode_channel(
                 if analogue_mode:
                     decoded, details = analogue.render(folder, tx, iq)
                     fixes = []
+                elif tx.mode == "dmr" and tx.first == 0 and tx.stop == iq.size:
+                    # Only a whole-cut transmission shares the packet reader's filter edges.
+                    decoded, fixes = decode(decoder, folder, tx, iq, dmr_rows)
                 else:
                     decoded, fixes = decode(decoder, folder, tx, iq)
                 if (

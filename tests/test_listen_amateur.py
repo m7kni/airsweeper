@@ -72,11 +72,13 @@ def test_weak_slot_to_store(tmp_path, monkeypatch):
     from tests.test_listen import _tool
 
     monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("EXAMPLE_PARENT", "parent only")
     x = amateur.ft8(np.random.default_rng(3), 15)
     _tool(
         tmp_path,
         "jt9",
-        """import sys,wave
+        """import os,sys,wave
+assert "EXAMPLE_PARENT" not in os.environ and os.environ["OMP_NUM_THREADS"] == "1"
 assert sys.argv[1]=='-8' and sys.argv[-1]=='260101_000000.wav'
 with wave.open(sys.argv[-1]) as f:
     assert f.getframerate()==12000 and f.getnframes()==180000
@@ -161,12 +163,14 @@ def test_benchmark_modem(tmp_path, monkeypatch):
     from tests.test_listen import _tool
 
     monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("EXAMPLE_PARENT", "parent only")
     x = amateur.psk31(np.random.default_rng(1), 12)[::2].copy()
     _tool(
         tmp_path,
         "fldigi-benchmark",
-        """import sys,wave
+        """import os,sys,wave
 from pathlib import Path
+assert "EXAMPLE_PARENT" not in os.environ and os.path.samefile(os.environ["HOME"], ".")
 if '--version' in sys.argv:
     print('fldigi 4.2.10')
 else:
@@ -188,10 +192,12 @@ def test_ardop_checked_payload(tmp_path, monkeypatch):
     from tests.test_listen import _tool
 
     monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("EXAMPLE_PARENT", "parent only")
     _tool(
         tmp_path,
         "ardopcf",
-        """import sys
+        """import os,sys
+assert "EXAMPLE_PARENT" not in os.environ and os.path.samefile(os.environ["HOME"], ".")
 assert '--decodewav' in sys.argv
 for result in ('FAIL','PASS'):
     print('[DecodeFrame] Frame: 4FSK.500.100.E Decode '+result+',  Quality= 100,  RS fixed 0 (of 8 max).')
@@ -285,6 +291,7 @@ def test_js8_adapter(tmp_path, monkeypatch):
     from tests.test_listen import _tool
 
     monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("EXAMPLE_PARENT", "parent only")
     _tool(
         tmp_path,
         "js8",
@@ -296,7 +303,8 @@ print('000000 -10  0.0 1500 A  aabbccddeeff         2')
     _tool(
         tmp_path,
         "python3",
-        """import sys,json
+        """import os,sys,json
+assert "EXAMPLE_PARENT" not in os.environ
 assert 'aabbccddeeff' in sys.stdin.readline()
 print(json.dumps(dict(text="TEST",frame_hex="00"*9,thread=2,variant="Js8FrameData")))
 """,
@@ -317,16 +325,25 @@ def test_datv_tables(tmp_path, monkeypatch):
         broken[i] ^= 1
         assert _programme(bytes(broken)) is None
     monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("EXAMPLE_PARENT", "parent only")
     _tool(
         tmp_path,
         "leandvb",
-        f"""import sys
+        f"""import os,sys
+assert "EXAMPLE_PARENT" not in os.environ
 assert sys.argv[1:]==["--f32","-f","250000","--sr","125000","--cr","1/2"]
 assert len(sys.stdin.buffer.read())==250000*8
 sys.stdout.buffer.write({pat + pmt!r})
 """,
     )
-    _tool(tmp_path, "ffmpeg", "import sys\nsys.stdout.buffer.write(bytes(320*240*3))")
+    _tool(
+        tmp_path,
+        "ffmpeg",
+        """import os,sys
+assert "EXAMPLE_PARENT" not in os.environ
+sys.stdout.buffer.write(bytes(320*240*3))
+""",
+    )
     [row] = _decode(tmp_path, np.zeros(250000, dtype="c8"), "datv-dvbs-125", 250000).messages
     assert row["decoded"]["tracks"] == [{"pid": 256, "stream_type": 2}]
     assert (tmp_path / row["decoded"]["file"]).is_file()

@@ -188,6 +188,19 @@ def test_flex_ambiguous_route_keeps_range():
     assert all("at" not in row for row in pages)
 
 
+@pytest.mark.parametrize("ratio", [0.9895, 1.0, 1.0105])
+def test_marginal_clock_keeps_its_exact_fit(ratio):
+    # A clock just above 10% of the total, near the ends of the search
+    # band. An eighth-rate transform wraps here and the last group is short.
+    nominal = 1 / 8
+    t = np.arange(4099)
+    power = (1 + 0.22 * np.cos(2 * np.pi * nominal * ratio * t)).astype("f4")
+    fit = listen_paging.spectral_peak(power, nominal)
+    assert fit[0] == pytest.approx(ratio, abs=0.00001)
+    assert 0.10 < fit[1] < 0.12
+    assert listen_paging.spectral_peak(power, nominal, minimum=0.10) == fit
+
+
 @pytest.mark.parametrize("length", [12, 42])
 def test_clock_changes_only_inside_the_burst(length, monkeypatch):
     # A two second active span ending four seconds into the final block.
@@ -235,8 +248,10 @@ def test_adjacent_addresses_and_checked_body(errors, monkeypatch):
             assert fields["corrected_bits"] == errors + 1
 
 
-def test_flex_only_its_own_checked_phase(monkeypatch):
+@pytest.mark.parametrize("has_good_phase", [False, True])
+def test_flex_only_its_own_checked_phase(monkeypatch, has_good_phase):
     def external(command, **kwargs):
+        assert set(kwargs["env"]) == {"PATH"}
         lines = [
             b"FLEX_NEXT|time|1600/4|00.000.A|0001|S|ALN|flags|damaged",
             b"FLEX_NEXT|1600/4|00.000.A|BCH|POS|0:87|1:0|2:0|U:1",
@@ -244,12 +259,17 @@ def test_flex_only_its_own_checked_phase(monkeypatch):
             b"FLEX_NEXT|1600/4|00.000.B|BCH|POS|0:86|1:1|2:1|U:0",
             b"FLEX_NEXT|time|1600/4|00.001.B|0003|S|ALN|flags|unproved",
         ]
+        if not has_good_phase:
+            del lines[2:4]
         return subprocess.CompletedProcess(command, 0, b"\n".join(lines))
 
     monkeypatch.setattr(listen_paging.subprocess, "run", external)
     rows, counts = listen_paging.read(
         paging.make_flex(np.random.default_rng(1), 4), paging.RATE, "flex"
     )
+    if not has_good_phase:
+        assert not rows and counts == (87, 1)
+        return
     assert counts == (175, 1)
     [(_, check, data)] = rows
     assert check and data["text"] == "good"

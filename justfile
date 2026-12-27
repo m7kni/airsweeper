@@ -33,24 +33,23 @@ typecheck:
 
 # Run the tests
 [group('check')]
-test:
+test: test-leak
     OPENBLAS_NUM_THREADS=1 uv run --locked python -m pytest -q -n auto
+
+# Exercise the leak scanner with the standard library alone
+[group('check')]
+test-leak:
     python3 -m unittest discover -s bin -p 'test_leak_scan.py'
+
+# Run one share of the ordinary tests in CI. The database jobs own the remaining files.
+[group('check')]
+test-share share:
+    TEST_PARADEDB=0 OPENBLAS_NUM_THREADS=1 uv run --locked python -m tests.shares {{ quote(share) }} -n auto --maxschedchunk=4
 
 # Run the ParadeDB tests with Docker and FFmpeg: all files, or a share such as 2/4
 [group('check')]
 test-search share="1/1":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    share={{ quote(share) }}
-    [[ "$share" =~ ^([1-9])/([1-9])$ ]] && ((BASH_REMATCH[1] <= BASH_REMATCH[2])) || { echo "share must look like 2/4" >&2; exit 2; }
-    mapfile -t files < <({
-        printf 'tests/%s.py\n' test_listen_search test_leases test_harvest_cluster test_listen_automatic \
-            test_harvest_move_pg test_harvest_move_repair test_harvest_evidence test_harvest_copies
-        find tests/viewer -name 'test_*.py' | LC_ALL=C sort
-    } | awk -v part="${share%/*}" -v parts="${share#*/}" 'NR % parts == part % parts')
-    printf '%s\n' "${files[@]}"
-    TEST_PARADEDB=1 OPENBLAS_NUM_THREADS=1 uv run --locked --extra search python -m pytest -q -n 0 "${files[@]}"
+    TEST_PARADEDB=1 OPENBLAS_NUM_THREADS=1 uv run --locked --extra search python -m tests.shares {{ quote(share) }} -n 2 --dist loadfile
 
 # Prove the waterfalls in headless Chromium (install Playwright's Chromium first)
 [group('check')]
@@ -153,6 +152,11 @@ image-test tag="airsweeper:dev":
             tests/detectors/test_sensors.py tests/test_listen_home.py tests/test_listen_sensors.py tests/test_listen_devices.py
     '
     tools/viewer/image_smoke.sh {{ tag }}
+
+# Prove the demo and the installed tools in separate containers on the same image
+[group('build')]
+[parallel]
+image-check tag: (image-demo tag) (image-test tag)
 
 # Fetch the source of the programs in an image, for a release
 [group('release')]

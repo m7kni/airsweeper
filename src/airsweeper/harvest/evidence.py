@@ -12,6 +12,7 @@ LOADER = 2
 SIGNAL = f"""(protocol<>'unknown' OR symbol_rate IS NOT NULL OR sync IS NOT NULL OR layout IS NOT NULL
  OR coalesce(json_extract(fields,'$.snr_db'),-999)>={listen_search.STRONG_DB})"""
 VIEWER = {
+    "burst_page": "burst(t,uid) WHERE NOT empty",
     "event_calls": "event(t) WHERE kind='call'",
     "event_call_key": "event(event_key) WHERE kind='call'",
     "event_messages": "event(t) WHERE kind='message'",

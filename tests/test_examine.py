@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import threading
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
@@ -65,6 +66,14 @@ def test_a_program_is_told_only_the_name_of_its_input() -> None:
         run_tool(["echo", "{input}"], b"", "_433.920M_250k.cs16", 5)
         == b"input_433.920M_250k.cs16\n"
     )
+
+
+def test_detector_program_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EXAMPLE_PARENT", "parent only")
+    script = """import os
+print(os.path.samefile(os.environ["HOME"], "."), "EXAMPLE_PARENT" in os.environ)
+"""
+    assert run_tool([sys.executable, "-c", script], b"", ".dat", 5) == b"True False\n"
 
 
 def test_a_failed_program_is_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

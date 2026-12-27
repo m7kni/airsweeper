@@ -103,6 +103,18 @@ async def recording(request: Request) -> JSONResponse:
     return JSONResponse(await _live(request).ask("GET", f"/recordings/{_name(request, 'id')}"))
 
 
+async def saved(request: Request) -> JSONResponse:
+    """Find the public recording keys of the parts already imported for this live pass."""
+    name = _name(request, "id")
+    async with request.app.state.db.read() as conn:
+        rows = await conn.execute(
+            """SELECT uid FROM radio.recording
+               WHERE setup->'capture'->>'pass_name' = %s ORDER BY start, uid""",
+            (name,),
+        )
+        return JSONResponse({"recordings": [uid.hex async for (uid,) in rows]})
+
+
 async def stop(request: Request) -> JSONResponse:
     """Stop one recording by its identifier and say which it was."""
     return await _pass(request, f"/recordings/{_name(request, 'id')}/stop")
@@ -117,5 +129,6 @@ routes = [
     Route(f"{_RADIO}/release", release, methods=["POST"]),
     Route(f"{_RADIO}/record", record, methods=["POST"]),
     Route("/live/recordings/{id}", recording),
+    Route("/live/recordings/{id}/saved", saved),
     Route("/live/recordings/{id}/stop", stop, methods=["POST"]),
 ]

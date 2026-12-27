@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import socket
 import sys
 import threading
 import time
-from collections.abc import Generator, Iterator
+from collections.abc import AsyncIterator, Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+import httpx
 import pytest
 import uvicorn
 from starlette.testclient import TestClient
@@ -106,6 +108,7 @@ folder = "/mnt/audio"
         ("[viewer.roots.audio]\nfolder = 'x'", "both prefix and folder"),
         ("live = 'radio.example'", "viewer.live"),
         ("port = 0", "viewer.port"),
+        ("export_limit_bytes = 0", "viewer.export_limit_bytes"),
         ("edit_dsn_file = 'missing'", "edit_dsn_file"),
     ],
 )
@@ -180,6 +183,35 @@ def test_writes(client: TestClient, headers: dict, status: int, code: str | None
     reply = client.post("/api/v1/invented", content='{"a": 1}', headers=headers)
     assert reply.status_code == status
     assert reply.json() == {"a": 1} if code is None else reply.json()["error"]["code"] == code
+
+
+def test_write_limit(client: TestClient) -> None:
+    headers = {"origin": "http://localhost", "content-type": "application/json"}
+    limit = 2 * 1024 * 1024
+    body = b"{" + b" " * (limit - 2) + b"}"
+    reply = client.post("/api/v1/changes", content=body + b" ", headers=headers)
+    assert (reply.status_code, reply.json()["error"]["code"]) == (413, "too_large")
+
+    async def pieces(extra: bool) -> AsyncIterator[bytes]:
+        yield body[: limit // 2]
+        yield body[limit // 2 :]
+        if extra:
+            yield b" "
+            pytest.fail("The viewer kept reading after the limit.")
+
+    async def send() -> httpx.Response:
+        transport = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://localhost", headers=headers
+        ) as browser:
+            accepted = await browser.post("/api/v1/invented", content=pieces(False))
+            assert (accepted.status_code, accepted.json()) == (200, {})
+            # Undo takes no arguments, so its handler never asks for the body.
+            return await browser.post("/api/v1/changes/undo", content=pieces(True))
+
+    streamed = asyncio.run(send())
+    assert (streamed.status_code, streamed.json()["error"]["code"]) == (413, "too_large")
+    assert HEADERS.items() <= dict(streamed.headers).items()
 
 
 @pytest.mark.parametrize(

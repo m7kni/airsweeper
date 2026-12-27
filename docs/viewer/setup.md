@@ -6,7 +6,7 @@ reader: operator
 
 # Set up the viewer
 
-`airsweeper viewer` serves an API over a PostgreSQL [search copy](../listen.md). It needs no data folder, catalogue or radio. It also serves the viewer's page at `/`, whose screens are not built yet.
+`airsweeper viewer` serves the viewer at `/` and an API over a PostgreSQL [search copy](../listen.md). To browse saved results you need the database, but no data folder, catalogue or radio.
 
 ## Before you start
 
@@ -19,14 +19,9 @@ reader: operator
 
 ## Start it
 
-1. Write the connection string to a file, such as `read.dsn`. Only the user that runs the viewer may be able to read it.
+1. Create `read.dsn` with mode `600`, owned by the user that runs the viewer. Write the read-only PostgreSQL connection string into it. The viewer refuses a file that others can read.
 
-    ```sh
-    echo "host=database.example dbname=search user=viewer_read password=<password>" > read.dsn
-    chmod 600 read.dsn
-    ```
-
-2. Write `viewer.toml` beside it. The [settings page](../configuration.md) lists every `viewer` setting.
+2. Write `viewer.toml` beside it. See [Configuration](../configuration.md) for the port and other settings.
 
     ```toml
     [viewer]
@@ -54,4 +49,14 @@ curl http://127.0.0.1:8090/readyz
 
 If `/readyz` says `database_unavailable`, check the connection file and that the database is running. If it says `wrong_schema`, the search copy is missing or belongs to another version of airsweeper.
 
-To follow a saved channel, talkgroup or radio down to its frames, see [Trunked radio](trunked.md).
+## Browse saved results
+
+Open `http://127.0.0.1:8090/` in a desktop browser. Under **Messages and data**, choose **Sensors** or **Meters** to compare devices and open their readings. Choose **Packets** to inspect individual packets and their checks. To see all the roles of [one radio or device](identities.md), open its identity instead. To follow a saved channel or talkgroup down to its frames, see [Trunked radio](trunked.md).
+
+The settings above are read-only. Even with [live radio](live.md) off and no [media folders](files.md), you can search saved calls and inspect their details. To play stored audio, give the viewer access to the files.
+
+## Start the background worker
+
+Follow [Edits and backup](edits-and-backup.md#set-it-up) to add `edit_dsn_file`, create the tables and restart the viewer. This enables editing and starts the worker alongside the server.
+
+On its first pass the worker reads existing recordings to build summaries and the word index. A successful `/readyz` does not mean this work has finished. If results say **Still being indexed**, check [Search coverage](search-coverage.md) and choose **Refresh coverage** before drawing conclusions from an empty search.

@@ -10,6 +10,8 @@ Run `listen` only on recordings you have authority to decode. It saves speech, i
 
 Install airsweeper on the computer holding the recordings. For digital voice install [dsd-fme](https://github.com/lwvmobile/dsd-fme) with support for per-call WAV files, its event journal and Codec2 for M17. Install [FFmpeg](https://ffmpeg.org/) with the libmp3lame encoder for MP3 or the AAC encoder for AAC. Check the [licences and patent notice](https://github.com/rknightion/airsweeper/blob/main/THIRD_PARTY.md) before installing. These are separate programs on your PATH. The standard container omits them. APRS works without either program.
 
+External radio decoders use your `PATH` and the settings supplied for that decoder. Install their libraries where the system can find them without extra shell variables. The standalone and pooled voice readers still accept `AIRSWEEPER_VOCODER=legacy`.
+
 For Yaesu System Fusion, install `dsd-neo` on PATH to retain short voice
 fragments that `dsd-fme` can miss. Both automatic and explicit Fusion replay
 prefer this executable, including when a DSD-FME pool is configured. If it

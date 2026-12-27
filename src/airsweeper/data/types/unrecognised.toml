@@ -6,7 +6,7 @@ kind = "signal"
 parent = "data"
 recognition = "none"
 description = "Aircraft data link on short wave."
-reason = "The supported radios cannot tune to HFDL channels below 24 MHz."
+reason = "The sweep does not check for HFDL frame patterns."
 
 [navtex]
 label = "NAVTEX"
@@ -14,7 +14,7 @@ kind = "signal"
 parent = "data"
 recognition = "none"
 description = "Safety messages for ships at 518 kHz and 490 kHz."
-reason = "It is below the tuning range of the supported radios."
+reason = "The sweep does not check for NAVTEX signalling."
 
 [drm]
 label = "DRM"
@@ -22,7 +22,7 @@ kind = "signal"
 parent = "digital-broadcast"
 recognition = "none"
 description = "Digital radio on long, medium and short wave and at VHF."
-reason = "The radios cannot tune below 24 MHz. In range, the sweep does not check the DRM frame pattern."
+reason = "The sweep does not check the DRM frame pattern."
 
 [wspr]
 label = "WSPR"
@@ -110,7 +110,7 @@ kind = "signal"
 parent = "digital-voice"
 recognition = "none"
 description = "Cordless phones and baby monitors at 1,880 to 1,900 MHz."
-reason = "It is above the tuning range of the supported radios."
+reason = "The sweep does not check the timing of DECT bursts."
 
 [cordless-analogue]
 label = "Analogue cordless phone"
@@ -246,7 +246,7 @@ kind = "signal"
 parent = "mobile-network"
 recognition = "none"
 description = "The same system as GSM, on a higher band."
-reason = "The base station downlink is above the tuning range of the supported radios."
+reason = "The sweep reports GSM on this band without a separate name for the band."
 
 [dvb-s]
 label = "DVB-S and DVB-S2"
@@ -294,7 +294,7 @@ kind = "signal"
 parent = "data"
 recognition = "none"
 description = "Wireless networks at 2.4, 5 and 6 GHz."
-reason = "It is above the tuning range of the supported radios."
+reason = "The sweep does not check for Wi-Fi packet preambles."
 
 [bluetooth]
 label = "Bluetooth"
@@ -302,7 +302,7 @@ kind = "signal"
 parent = "data"
 recognition = "none"
 description = "Short links at 2.4 GHz."
-reason = "It is above the tuning range of the supported radios."
+reason = "The sweep does not check for Bluetooth packets."
 
 [zigbee]
 label = "Zigbee and Thread"
@@ -310,7 +310,7 @@ kind = "signal"
 parent = "short-range-device"
 recognition = "none"
 description = "Smart home networks at 2.4 GHz. Smart meters near 868 MHz are a type of their own."
-reason = "The 2.4 GHz channels are above the tuning range of the supported radios."
+reason = "The smart meter check does not cover Zigbee or Thread at 2.4 GHz."
 
 [homematic]
 label = "Homematic, EnOcean and similar"
@@ -366,7 +366,7 @@ kind = "signal"
 parent = "aviation"
 recognition = "none"
 description = "Morse beacons on medium wave."
-reason = "It is below the tuning range of the supported radios."
+reason = "A Morse signal alone does not identify a navigation beacon."
 
 [vdl4]
 label = "VDL mode 4"

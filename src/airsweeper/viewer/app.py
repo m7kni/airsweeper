@@ -6,6 +6,7 @@ import asyncio
 import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -16,7 +17,7 @@ from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from airsweeper.config import Viewer
 from airsweeper.viewer import api, worker
@@ -28,6 +29,7 @@ from airsweeper.viewer.settings import Settings, resolve
 from airsweeper.web.app import Guard
 
 _READS = ("GET", "HEAD")
+_MAX_BODY = 2 * 1024 * 1024
 _FOREIGN_HOST = Problem(
     "host_not_allowed", "This host name is not allowed. Add it to hosts under [viewer].", 403
 )
@@ -53,7 +55,36 @@ class WriteCheck:
             if problem:
                 await problem.reply()(scope, receive, send)
                 return
+            await self._write(scope, receive, send)
+            return
         await self.app(scope, receive, send)
+
+    async def _write(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Check the whole write before acting, even for commands that take no arguments."""
+        body = BytesIO()
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            piece = message.get("body", b"")
+            if body.tell() + len(piece) > _MAX_BODY:
+                problem = Problem("too_large", "Send at most 2 MiB in one request.", 413)
+                await problem.reply()(scope, receive, send)
+                return
+            body.write(piece)
+            if not message.get("more_body"):
+                break
+
+        sent = False
+
+        async def replay() -> Message:
+            nonlocal sent
+            if sent:
+                return await receive()
+            sent = True
+            return {"type": "http.request", "body": body.getvalue()}
+
+        await self.app(scope, replay, send)
 
 
 class StopWhenDropped:

@@ -291,6 +291,30 @@ Path(sys.argv[-1]).write_bytes(b"encoded")
     return tmp_path
 
 
+def test_voice_program_settings(tmp_path, monkeypatch):
+    from airsweeper.listen.decoder import run
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("AIRSWEEPER_VOCODER", "legacy")
+    monkeypatch.setenv("EXAMPLE_PARENT", "parent only")
+    for program in ("dsd-fme-neo", "ffmpeg"):
+        _tool(
+            tmp_path,
+            program,
+            """import json, os
+print(json.dumps(["EXAMPLE_PARENT" in os.environ, os.getenv("AIRSWEEPER_VOCODER"),
+                  os.getenv("HOME") == os.getcwd(), os.getenv("XDG_CONFIG_HOME") == os.getcwd()]))
+""",
+        )
+        run([program], tmp_path, 1)
+        inherited, vocoder, home, config = json.loads((tmp_path / "diagnostics").read_text())
+        assert not inherited
+        if program == "dsd-fme-neo":
+            assert (vocoder, home, config) == ("legacy", True, True)
+        else:
+            assert vocoder is None
+
+
 def test_cli_both_slots_two_frequencies_and_cleanup(programs):
     folder = Folder(programs)
     gen = replace(generators()["dmr"], make=f.make_dmr_base)

@@ -16,6 +16,7 @@ from scipy.io import wavfile
 from airsweeper.channel import Channel
 from airsweeper.detectors import amateur
 from airsweeper.detectors.base import Context
+from airsweeper.diagnostics import decoder_env
 from airsweeper.listen_devices import FAMILIES, FLDIGI
 from airsweeper.listen_readers import ReaderError
 from airsweeper.model import Candidate, Span
@@ -150,7 +151,7 @@ def _fldigi(iq, rate, mode):
                 return subprocess.run(
                     ["fldigi-benchmark", *args],
                     cwd=folder,
-                    env={**os.environ, "HOME": folder},
+                    env=decoder_env(HOME=folder),
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
                     timeout=25,
@@ -218,7 +219,7 @@ def _run(audio, slot, mode, hz):
                 capture_output=True,
                 timeout=45,
                 check=True,
-                env={**os.environ, "OMP_NUM_THREADS": "1"},
+                env=decoder_env(OMP_NUM_THREADS="1"),
             )
         except OSError, subprocess.SubprocessError:
             raise ReaderError("WSJT-X decoder failed") from None
@@ -245,6 +246,7 @@ def _js8(line):
     try:
         result = subprocess.run(
             ["python3", "-I", "-c", _JS8_PARSE],
+            env=decoder_env(),
             input=line.encode("ascii"),
             capture_output=True,
             timeout=8,
@@ -411,7 +413,7 @@ def _offline(sound, fs, args):
                 capture_output=True,
                 timeout=60,
                 check=True,
-                env={**os.environ, "HOME": folder},
+                env=decoder_env(HOME=folder),
             )
         except OSError, subprocess.SubprocessError:
             raise ReaderError("offline packet decoder failed") from None
@@ -916,6 +918,7 @@ def _datv(iq, rate, mode, work):
         try:
             stream = subprocess.run(
                 args,
+                env=decoder_env(),
                 input=x.astype("=c8", copy=False).tobytes(),
                 capture_output=True,
                 timeout=30,
@@ -957,7 +960,7 @@ def _datv(iq, rate, mode, work):
         ]
         try:
             image = subprocess.run(
-                video, input=stream, capture_output=True, timeout=10, check=True
+                video, input=stream, env=decoder_env(), capture_output=True, timeout=10, check=True
             ).stdout
         except OSError, subprocess.SubprocessError:
             item["preview_error"] = "FFmpeg could not extract video"

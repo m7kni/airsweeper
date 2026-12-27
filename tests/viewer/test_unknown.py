@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from datetime import UTC, datetime
 
+from airsweeper.viewer import migrate
 from tests.viewer import data
 from tests.viewer.test_edits import World, change, world
 from tests.viewer.test_jobs import finished, start, until
@@ -159,3 +160,54 @@ def test_pages_and_invalid_measurements(world: World) -> None:
             break
         params["after"] = page["after"]
     assert len(set(keys)) == len(keys) == 120
+
+
+def test_faint_pages(world: World) -> None:
+    load(world, faint())
+    load(world, family(size=1))
+    # Tie both time and key at the page boundary. The recording breaks the tie.
+    world.pg.execute("INSERT INTO radio.modulation(name) VALUES ('fsk') ON CONFLICT DO NOTHING")
+    world.pg.execute("""INSERT INTO radio.burst(uid,t,sample_start,freq_hz,recording_id,
+        seconds,bandwidth_hz,snr_db,decoder_id,empty,modulation_id)
+        SELECT lpad(i::text,32,'0')::uuid,'2025-11-01',i,1000000,r.id,'NaN',-1,4,1,false,m.id
+        FROM radio.recording r CROSS JOIN generate_series(1,52) i
+        CROSS JOIN (SELECT id FROM radio.modulation WHERE name='fsk') m
+        WHERE i<52 OR r.id=(SELECT min(id) FROM radio.recording)""")
+    catch_up(world)
+    client = world.browser()
+    expected = world.pg.execute("""SELECT b.uid,r.uid FROM radio.burst b
+        JOIN radio.recording r ON b.recording_id=r.id WHERE NOT b.empty
+        ORDER BY b.t DESC,b.uid DESC,r.uid DESC""").fetchall()
+    assert len(expected) == 108
+    assert expected[49][0] == expected[50][0]
+    params = {"view": "faint"}
+    found = []
+    while True:
+        page = client.get(URL, params=params).json()
+        found.extend((i["uid"], i["recording"]) for i in page["items"])
+        if not page["after"]:
+            break
+        params["after"] = page["after"]
+    assert found == [(uid.hex, rec.hex) for uid, rec in expected]
+    filtered = client.get(URL, params={"view": "faint", "modulation": "FSK"}).json()
+    assert filtered["items"][0]["seconds"] is None
+    blank = client.get(URL, params={"view": "faint", "bandwidth_hz": "0..9000"}).json()
+    assert blank["items"] == [] and blank["after"] == filtered["after"]
+    assert world.pg.execute("SELECT count(*) FROM viewer_derived.unknown_signal").fetchone() == (2,)
+    world.pg.execute("DROP TABLE radio.burst")
+    assert client.get(URL, params={"view": "faint"}).json()["items"] == []
+
+
+def test_upgrade_faint_copy(world: World) -> None:
+    with world.pg.transaction():
+        world.pg.execute("DROP SCHEMA viewer_derived CASCADE")
+        migrate.apply(world.pg, "derived", ["0006_summaries", "0033_groups"])
+        world.pg.execute("""INSERT INTO unknown_signal(recording,key,t,family)
+            VALUES (gen_random_uuid(),'clear',now(),gen_random_uuid()),
+                   (gen_random_uuid(),'faint',now(),NULL);
+            INSERT INTO unknown_move SELECT recording,key,t,family,true FROM unknown_signal
+                WHERE family IS NOT NULL""")
+        migrate.apply(world.pg, "derived")
+        assert world.pg.execute("SELECT key FROM unknown_signal").fetchall() == [("clear",)]
+        assert world.pg.execute("SELECT key FROM unknown_move").fetchall() == [("clear",)]
+        assert world.pg.execute("SELECT to_regclass('unknown_faint')").fetchone() == (None,)

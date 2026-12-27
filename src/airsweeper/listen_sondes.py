@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 from scipy.signal import resample_poly
 
+from airsweeper.diagnostics import decoder_env
 from airsweeper.listen_readers import ReaderError
 
 NAME = "listen_sondes"
@@ -91,6 +92,7 @@ def read(iq, rate, mode):
     try:
         output = subprocess.run(
             [executable, *flags, "--json"],
+            env=decoder_env(),
             input=data.getvalue(),
             capture_output=True,
             timeout=90,

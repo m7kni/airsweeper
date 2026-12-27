@@ -692,6 +692,66 @@ def test_a_file_is_kept_for_a_day(exports: Exports) -> None:
     assert left == [(77,), (88,)]
 
 
+def test_finished_exports_keep_the_newest_that_fit(
+    exports: Exports, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    items = exports.items()[:3]
+
+    def finish(format_: str) -> dict[str, Any]:
+        made = exports.ask(format=format_, items=items)
+        exports.claim()
+        exports.finish(made)
+        return exports.show(made)
+
+    old, middle = finish("csv"), finish("json")
+    # Two identical JSON exports and their one-byte-per-item records fit exactly.
+    limit = 2 * (middle["bytes"] + len(items))
+    world = exports.world
+    original = world.config.read_text()
+
+    def budget(size: int) -> None:
+        world.config.write_text(
+            original.replace("[viewer]", f"[viewer]\nexport_limit_bytes={size}")
+        )
+        monkeypatch.setattr(jobs, "settings", resolve(load(world.config).viewer, world.folder))
+
+    budget(limit)
+    last = finish("json")
+    assert exports.show(old)["state"] == "expired"
+    assert exports.client.get(old["file"]).status_code == 410
+    assert not list(exports.folder.glob(f"{old['id']}.*"))
+    for kept in (middle, last):
+        assert exports.client.get(kept["file"]).status_code == 200
+
+    # Apply a lower setting even without a new export. Leave the running one alone.
+    running = exports.ask(format="json", items=items)
+    exports.claim()
+    assert exports.step(running)
+    budget(limit - 1)
+    exports.tidy()
+    assert exports.show(middle)["file"] is None
+    assert not list(exports.folder.glob(f"{middle['id']}.*"))
+    assert exports.client.get(last["file"]).status_code == 200
+    exports.finish(running)
+    assert exports.show(last)["state"] == "expired"
+
+
+def test_one_export_must_fit_by_itself(exports: Exports, monkeypatch: pytest.MonkeyPatch) -> None:
+    one = exports.items()[:1]
+    made = exports.ask(format="json", items=one)
+    exports.claim()
+    exports.finish(made)
+    kept = exports.show(made)
+    limit = kept["bytes"] + 1
+    monkeypatch.setattr(jobs, "settings", replace(exports.world.settings, export_limit_bytes=limit))
+    bigger = exports.ask(format="json", items=exports.items()[:2])
+    exports.claim()
+    with pytest.raises(export.Problem, match="limit for finished exports"):
+        while exports.step(bigger):
+            pass
+    assert exports.client.get(kept["file"]).status_code == 200
+
+
 def test_what_cannot_be_exported(exports: Exports, monkeypatch: pytest.MonkeyPatch) -> None:
     one = exports.items()[:1]
     code = lambda status, **body: exports.ask(status, **body)["error"]["code"]

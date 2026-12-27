@@ -113,7 +113,7 @@ def test_dense_positions_bound_event_lookups_and_keep_ties(world: World) -> None
     dense = replace(old, rows=[])
     for i in range(2400):
         dense.add("positions", made.MODE, i, passed=True, check="example", decoded={},
-                  longitude=(i % 10) / 1000, latitude=(i % 20) / 1000)  # fmt: skip
+                  longitude=(i % 10) / 1000, latitude=i / 1000)  # fmt: skip
     load(world, dense)
     pg = world.pg
     pg.execute("SET search_path=radio,public")
@@ -148,6 +148,34 @@ def test_dense_positions_bound_event_lookups_and_keep_ties(world: World) -> None
         seen.extend(p["key"] for p in page["points"])
         after = {"after": page["after"]}
     assert seen == expected
+
+
+def test_one_report_at_several_tunings_is_one_point(world: World) -> None:
+    old, _, _ = made.recordings()
+    twice = replace(old, rows=[])
+
+    def heard(second: float, hz: int, snr: float, place: int = 1) -> None:
+        twice.add("positions", made.MODE, second, passed=True, check="example", snr_db=snr,
+                  decoded={}, frequency_hz=twice.centre + hz, longitude=place / 1000,
+                  latitude=place / 1000)  # fmt: skip
+
+    for step in range(60):
+        heard(10, step * 20, 30 + (step == 40))  # one report. The clearest is not the first one
+    heard(10.8, 0, 10)  # sent again
+    heard(10, 5000, 10)  # the next channel
+    heard(10, 0, 10, place=2)
+    load(world, twice)
+    client = world.browser()
+    reply = _get(client, "positions", limit=50)
+    assert reply["complete"] and reply["empty"] is None
+    assert len(reply["points"]) == 4
+    best = _get(client, "search", q="has:position snr>=31")["items"]
+    assert [_pair(one) for one in best] == [
+        _pair(p) for p in reply["points"] if p["key"] == best[0]["key"]
+    ]
+    # A filter for one tuning still finds it.
+    given = {"frequencies": [{"low": twice.centre + 1170, "high": twice.centre + 1190}]}
+    assert len(_get(client, "positions", filter=json.dumps(given))["points"]) == 1
 
 
 def test_position_filter_and_trails(world: World) -> None:

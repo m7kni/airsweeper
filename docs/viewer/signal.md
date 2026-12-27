@@ -14,6 +14,8 @@ Every reply names its `source`: `stored` or `raw`.
 
 `/api/v1/unknown` lists clear unidentified signals. Run `airsweeper viewer migrate` with your viewer configuration and let the worker index the recordings first. While `loading` is true you may see only part of the list. The separate `view=faint` lists energy bursts from the harvest, not empty windows or items you can tag.
 
+For an existing harvest, run `python -m airsweeper.harvest.cluster NODE.json indexes` as the loader to build the time index for faint energy. Replace `NODE.json` with your node configuration. Stop the old viewer and worker before running `airsweeper viewer migrate`. The migration releases the space used by the old copy of faint bursts and keeps clear signals and membership changes. Start the updated viewer and worker together.
+
 Filters apply to a bounded page. Follow `after` even for an empty page until it is null. A group can appear on several pages. Open it with `group` to see all its members, not just those matching the filters. Each difference compares a measured value with the newest burst. Missing values give no evidence of agreement. The viewer uses the recorded group label when available. Otherwise it groups by frequency, modulation and rounded symbol rate or width. This suggests a likeness, not a signal type.
 
 `view=moves` compares each recording with its last load, using the item key and recording. Rebuilding the derived tables starts a fresh baseline. Hand moves and names belong to [edit history](edits-and-backup.md), so rebuilding does not erase them. A preview freezes the members for a one-off edit. A rule instead uses search conditions and can include signals outside the group.

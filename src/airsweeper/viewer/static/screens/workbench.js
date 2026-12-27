@@ -60,6 +60,7 @@ function samples({ t0, t1, f0, f1 }, rate) {
 
 function label(item) {
   const kind = item.kind === "frame" ? "control" : item.kind;
+  if (kind === "signal" && /\bsignal$/i.test(item.title)) return item.title;
   return item.total ? `${item.total} ${item.title} control frames` : `${item.title} ${kind}`;
 }
 
@@ -279,7 +280,7 @@ function build(view, ctx, source) {
     paintMarks();
     if (shown.mode === "density") {
       const total = count(shown.cells.reduce((sum, cell) => sum + cell[2], 0));
-      overlayState.textContent = `${total} item starts in this view. Zoom in for individual items.`;
+      overlayState.textContent = shown.cells.length ? `${total} item starts in this view. Zoom in for individual items.` : "No items in this view.";
       list.replaceChildren();
       return;
     }
@@ -370,6 +371,37 @@ function build(view, ctx, source) {
     }
   }
 
+  function unavailable(reason, signal) {
+    message.textContent = reason === rawReason.textContent ? "" : reason;
+    if (!rawButton.hidden) {
+      message.append(" Use Open raw clip to see the retained samples.");
+      return;
+    }
+    const feedback = h("span", { role: "status" });
+    const find = button("Find another spectrum", async () => {
+      find.disabled = true;
+      feedback.textContent = "Checking recent recordings…";
+      try {
+        const { recordings } = await get("/recordings", { limit: 5 }, signal);
+        for (const row of recordings) {
+          if (row.recording === recording || !row.seconds || !row.rate) continue;
+          try {
+            await get(`/recordings/${row.recording}/spectrum`, {}, signal);
+          } catch (error) {
+            if (signal.aborted || error.retry) throw error;
+            continue;
+          }
+          if (!signal.aborted) ctx.go(link("workbench", { filters: { recording: row.recording } }));
+          return;
+        }
+        feedback.textContent = "No other spectrum was available in the latest five recordings.";
+      } catch (error) {
+        if (!signal.aborted) feedback.textContent = error.message;
+      } finally { find.disabled = false; }
+    }, { cls: "small" });
+    message.append(" ", find, " ", anchor("Choose a recording", link("workbench"), { cls: "link" }), " ", feedback);
+  }
+
   async function spectrum(at, signal) {
     if (!source.storage) return;
     try {
@@ -380,7 +412,10 @@ function build(view, ctx, source) {
           metadata = found;
           readTiles = tileReader(`${path}/spectrum`, found);
           mediaError = "";
-        }).catch((error) => { if (!lifetime.aborted) mediaError = error.message; });
+        }).catch((error) => {
+          if (!lifetime.aborted) mediaError = error.code === "bad_format"
+            ? "The stored spectrum has an incompatible file format." : error.message;
+        });
       }
       const info = { ...await clipsForView(at, signal) };
       if (signal.aborted) return;
@@ -420,12 +455,12 @@ function build(view, ctx, source) {
         const found = await readTiles(at, signal, (one) => { pieces.push(one); picture(one, at, settings); });
         if (signal.aborted) return;
         spectrumState.textContent = found ? SOURCE.stored : SOURCE.none;
-        message.textContent = [found ? "Fixed resolution from stored tiles." : "No stored tiles fit this view.", info.why].filter(Boolean).join(" ");
-      } else message.textContent = [mediaError, info.why].filter(Boolean).join(" ");
+        message.textContent = found ? "Fixed resolution from stored tiles." : "No stored tiles fit this view.";
+      } else unavailable(mediaError, signal);
     } catch (error) {
       if (!signal.aborted) {
-        setRaw(null, error.message);
-        message.textContent = error.message;
+        setRaw(null, clipInfo?.why);
+        unavailable(error.message, signal);
       }
     }
   }
@@ -457,7 +492,7 @@ function build(view, ctx, source) {
     // Keep the averaging control usable while redrawing the same verified clip.
     if (!settingClip || !fits(area, settingClip.area)) setRaw(null, source.storage ? NO_RAW : NO_STORE);
     spectrumState.textContent = SOURCE.none;
-    message.textContent = source.storage ? "Loading the spectrum…" : NO_STORE;
+    message.textContent = source.storage ? "Loading the spectrum…" : "";
     windowText.textContent = rangeText(area);
     scaleF.replaceChildren(...ticks((part) => h("span", {}, (axes(area).hz(WIDTH * part) / 1e6).toFixed(5))));
     const digits = precision(area.t1 - area.t0);

@@ -44,6 +44,14 @@ It is tested with simulated radios only. Do the [test with a real radio](#test-i
 !!! warning "There is no login"
     The service refuses browsers, but any program that can reach the port can use the radios. Let only the viewer reach it.
 
+## Listen and record in the viewer
+
+With no service set up, **Live radio** links to saved items instead. The rest of the viewer works without a radio.
+
+Choose a radio, enter the frequency in MHz, choose the mode and press **Tune**. **Listen** pauses the saved player. Selecting another radio changes the controls, not what you hear. Leaving the screen stops live sound but not a recording.
+
+Set the duration in seconds and press **Record** on the tuned radio. The viewer offers one recording at a time. Use the strip above any screen to stop that particular recording, even if the selected radio is busy. If the link fails, wait for the service to confirm the outcome. **Processing** shows the state of each part and links to its items as they arrive in the search copy.
+
 ## What a planned recording does
 
 | Situation | What happens |
@@ -94,6 +102,7 @@ The others start with `/api/v1/live` as well. A change is a `POST` with JSON.
 | `POST /radios/{radio}/record` | `seconds`, up to `longest_s` |
 | `POST /radios/{radio}/release` | Gives the radio back |
 | `GET /recordings/{id}` | How it ended, and how far its processing is |
+| `GET /recordings/{id}/saved` | Public keys of the parts in the viewer's search copy |
 | `POST /recordings/{id}/stop` | Stops this recording only, and says which it was |
 
 While a radio records, another channel can be chosen inside what it receives already. Anything else would spoil the recording and is refused with the reason.

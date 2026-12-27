@@ -55,6 +55,9 @@ class FileRoots:
     pictures: FileRoot = field(default_factory=FileRoot)
 
 
+EXPORT_LIMIT_BYTES = 16 << 30
+
+
 @dataclass(frozen=True, slots=True)
 class Viewer:
     listen: str = "127.0.0.1"
@@ -66,6 +69,7 @@ class Viewer:
     copies: str = ""
     cleaner: tuple[str, ...] = ()
     live: str = ""
+    export_limit_bytes: int = EXPORT_LIMIT_BYTES
 
 
 @dataclass(frozen=True, slots=True)

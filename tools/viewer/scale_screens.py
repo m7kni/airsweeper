@@ -2,12 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
+from collections.abc import Generator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from hashlib import sha256
+from pathlib import Path
+from threading import Condition, Event
 from typing import TYPE_CHECKING, Any
 
 import psycopg
 
+from airsweeper import listen_search, listen_store
+from airsweeper.viewer import refresh
 from airsweeper.viewer.api import PREFIX, discover
+from airsweeper.viewer.db import Database
+from tests.viewer import data
+from tests.viewer.data import servers
 
 if TYPE_CHECKING:
     from starlette.testclient import TestClient
@@ -118,13 +131,158 @@ def client(dsn: str) -> TestClient:
     return TestClient(create_app(settings), "http://localhost")
 
 
-def read(viewer: TestClient, name: str, uid: str, frames: int) -> float:
+Span = tuple[float, float]
+_MESSAGES = 1024
+
+
+def check_summaries(pg: psycopg.Connection) -> None:
+    """A refresh can finish with a deferred step. The next batch could clear its failure."""
+    failed = pg.execute(
+        "SELECT step FROM viewer_derived.loaded WHERE failed IS NOT NULL LIMIT 1"
+    ).fetchone()
+    assert not failed, f"screen summaries failed: {failed[0]}"
+
+
+class Load:
+    """Alternate two sealed versions so every sync replaces a real batch, never a no-op."""
+
+    def __init__(self, folder: Path) -> None:
+        self._changed = Condition()
+        self._active = ""
+        self.versions = []
+        self.number = 0
+        for version in range(2):
+            made = data.Recording("scale", "EX-Load", datetime(2025, 1, 15, tzinfo=UTC), data.PAGER)
+            for i in range(_MESSAGES):
+                made.heard("pocsag", i * 3, decoded={"text": f"Test batch {version} message {i}"})
+            path = folder / f"batch-{version}.db"
+            with listen_store.run(path, {}) as (store, run):
+                listen_store.insert(store, run, data.AUDIO, made.rows, made.source)
+            self.versions.append((path, sha256(path.read_bytes()).hexdigest()))
+            self.owner = made.source["uid"]
+
+    def _signal(self, phase: str) -> None:
+        with self._changed:
+            self._active = phase
+            self._changed.notify_all()
+
+    @contextmanager
+    def _phase(
+        self, phase: str, spans: list[Span], started: Event | None = None
+    ) -> Generator[None]:
+        """Signal the reader, but measure only the work, not the notification."""
+        self._signal(phase)
+        if started is not None:
+            started.set()
+        begin = time.perf_counter()
+        try:
+            yield
+        finally:
+            spans.append((begin, time.perf_counter()))
+            self._signal("")
+
+    def wait_for_warm(self, index: int, repeat: int, deadline: float) -> None:
+        """Start the two halves in different phases. Between them either phase suffices."""
+        # With just one warm request the cold GET covers import, the warm one refresh.
+        if index == repeat // 2:
+            wanted = ("refresh",)
+        elif index == 0:
+            wanted = ("import",)
+        else:
+            wanted = ("import", "refresh")
+        with self._changed:
+            ready = self._changed.wait_for(
+                lambda: self._active == "done" or self._active in wanted,
+                timeout=deadline - time.monotonic(),
+            )
+            if not ready or time.monotonic() >= deadline:
+                raise TimeoutError("warm budget exhausted waiting for load phase")
+            if self._active == "done":
+                raise RuntimeError("load ended before warm GET")
+
+    async def _work(self, dsn: str, started: Event, stop: Event) -> tuple[list[Span], list[Span]]:
+        loads, updates = [], []
+        db = Database(dsn, dsn)
+        await db.open()
+        try:
+            with servers.connect(dsn) as pg:
+                pg.execute("SET search_path=radio,public")
+                while not stop.is_set():
+                    path, digest = self.versions[self.number % 2]
+                    with self._phase("import", loads, started):
+                        _, written, _ = listen_search.sync(
+                            pg, path, owner=self.owner, part="events", digest=digest
+                        )
+                    assert written == _MESSAGES, f"import wrote {written} messages"
+                    self.number += 1
+                    with self._phase("refresh", updates):
+                        caught_up = await refresh.refresh(db, 3600)
+                    assert caught_up, "refresh did not finish"
+                    check_summaries(pg)
+                # The latest import has new event IDs. Stale search rows cannot match them.
+                [(indexed,)] = pg.execute(
+                    """SELECT count(*) FROM harvest_source h
+                    JOIN recording r ON r.id=h.recording_id JOIN event e ON e.recording_id=r.id
+                    JOIN viewer_derived.search_item s ON s.recording=r.uid AND s.event=e.id
+                    WHERE h.source=%s""",
+                    (self.owner,),
+                ).fetchall()
+                assert indexed == _MESSAGES, f"refresh indexed {indexed} messages"
+        finally:
+            await db.close()
+        return loads, updates
+
+    @contextmanager
+    def during(self, dsn: str, name: str) -> Generator[list[Span]]:
+        """Bracket only the GETs, never cache eviction. Join and surface worker failures."""
+        started, stop = Event(), Event()
+        gets: list[Span] = []
+        with ThreadPoolExecutor(1) as pool:
+            worker = pool.submit(asyncio.run, self._work(dsn, started, stop))
+            worker.add_done_callback(lambda _: self._signal("done"))
+            worker.add_done_callback(lambda _: started.set())
+            try:
+                if not started.wait(60):
+                    raise TimeoutError("load did not start")
+                if worker.done():
+                    worker.result()
+                yield gets
+            finally:
+                stop.set()
+                loads, updates = worker.result()
+
+        def overlaps(spans: list[Span]) -> set[int]:
+            return {i for i, (a, b) in enumerate(gets) if any(a < y and b > x for x, y in spans)}
+
+        importing, refreshing = overlaps(loads), overlaps(updates)
+        warm_imports, warm_refreshes = importing - {0}, refreshing - {0}
+        print(
+            f"  {name}: imports={len(loads)} x {_MESSAGES} messages, refreshes={len(updates)}; "
+            f"GETs overlapping import {len(importing)}, refresh {len(refreshing)}, "
+            f"either {len(importing | refreshing)}/{len(gets)}; "
+            f"warm import {len(warm_imports)}, warm refresh {len(warm_refreshes)}",
+            flush=True,
+        )
+        assert (
+            0 in importing
+            and warm_refreshes
+            and (warm_imports or len(gets) == 2)
+            and len(importing | refreshing) == len(gets)
+        ), f"{name}: missing load overlap"
+
+
+def read(
+    viewer: TestClient, name: str, uid: str, frames: int, gets: list[Span] | None = None
+) -> float:
     """Time the whole GET, not the proof that the response contained useful data."""
     path, field = PAGES[name]
     url = PREFIX + path.format(uid=uid)
     start = time.perf_counter()
     reply = viewer.get(url)
-    elapsed = (time.perf_counter() - start) * 1000
+    finish = time.perf_counter()
+    if gets is not None:
+        gets.append((start, finish))
+    elapsed = (finish - start) * 1000
     if reply.status_code == 504:
         return float("inf")
     reply.raise_for_status()

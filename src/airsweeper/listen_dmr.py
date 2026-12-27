@@ -6,6 +6,7 @@ Sync and the slot code locate a burst. Neither validates its content.
 import binascii
 from dataclasses import dataclass, field
 from fractions import Fraction
+from functools import cache
 
 import numpy as np
 from scipy import signal
@@ -39,34 +40,50 @@ def _symbols(word):
     )
 
 
+@cache
+def _receive_filter():
+    return signal.firwin(201, 6000, fs=RATE).astype(np.float32)
+
+
 def _discriminator(iq, fs):
     x = np.asarray(iq, np.complex64)
     if fs != RATE:
         r = Fraction(RATE / fs).limit_denominator(5000)
         x = signal.resample_poly(x, r.numerator, r.denominator).astype(np.complex64)
-    x = signal.oaconvolve(x, signal.firwin(201, 6000, fs=RATE).astype(np.float32), mode="same")
+    x = signal.oaconvolve(x, _receive_filter(), mode="same")
     fm = np.angle(x[1:] * np.conj(x[:-1])) * (RATE / (2 * np.pi))
     return signal.oaconvolve(fm, np.ones(8) / 8, mode="same")
+
+
+@cache
+def _sync_templates():
+    symbols = np.array([_symbols(v) for v in SYNCS.values()], dtype="f4")
+    centred = symbols - symbols.mean(1, keepdims=True)
+    denom = np.linalg.norm(centred, axis=1)
+    return symbols, centred, denom, (centred / denom[:, None]).T
 
 
 def _hits(fm):
     """Screen centred correlations at half-symbol fractions before fine timing."""
     if len(fm) < 240:
         return []
-    w = np.lib.stride_tricks.sliding_window_view(fm, 231)[::2, ::10]
-    symbols = np.array([_symbols(v) for v in SYNCS.values()], dtype="f4")
-    centred = symbols - symbols.mean(1, keepdims=True)
-    denom = np.linalg.norm(centred, axis=1)
-    unit = (centred / denom[:, None]).T
+    # Convert each screening sample once, not once per overlapping sync word.
+    coarse = fm[::2].astype("f4", copy=False)
+    w = np.lib.stride_tricks.sliding_window_view(coarse, 116)[:, ::5]
+    fine = np.lib.stride_tricks.sliding_window_view(fm, 231)[:, ::10]
+    symbols, centred, denom, unit = _sync_templates()
 
     def candidates():
         # Keep the 24-tap matrix hot. Carry the global index across blocks
         # so that repeats and fine timing use exactly the original window.
         for base in range(0, len(w), 4096):
-            x = np.ascontiguousarray(w[base : base + 4096], dtype="f4")
+            x = np.ascontiguousarray(w[base : base + 4096])
             x -= x.mean(1, keepdims=True)
             norm = np.sqrt(np.maximum(np.einsum("ij,ij->i", x, x), 1e-4))
-            idx, kind = np.nonzero(x @ unit > 0.83 * norm[:, None])
+            matches = x @ unit > 0.83 * norm[:, None]
+            if not matches.any():
+                continue
+            idx, kind = np.nonzero(matches)
             yield from zip(idx + base, kind, strict=True)
 
     found = []
@@ -76,7 +93,7 @@ def _hits(fm):
             continue
         p = symbols[k]
         start = max(0, at * 2 - 1)
-        m = np.lib.stride_tricks.sliding_window_view(fm[start : start + 241], 231)[:, ::10]
+        m = fine[start : start + 11]
         means = m.mean(1)
         dev = m - means[:, None]
         dot = dev @ centred[k]

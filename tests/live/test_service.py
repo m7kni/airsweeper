@@ -75,10 +75,11 @@ def test_a_plan_without_notice_still_wins(bench: Bench) -> None:
 def test_a_live_process_that_is_stuck_cannot_hold_up_a_plan(bench: Bench) -> None:
     service = bench.start()
     bench.tune("a", VOICE_HZ)
-    stuck = child_of(bench)
-    # neither the service nor its process can react any more
+    guard = child_of(bench)
+    # The guard leads its own group. Its radio can still see the plan and release
+    # normally if we stop only the guard.
     service.send_signal(signal.SIGSTOP)
-    os.kill(stuck, signal.SIGSTOP)
+    os.killpg(guard, signal.SIGSTOP)
     began = time.time()
     plan = bench.record()
     assert plan.wait(40) == 0, plan.stdout and plan.stdout.read()

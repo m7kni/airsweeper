@@ -10,7 +10,6 @@ import asyncio
 import os
 import re
 import stat
-import time
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
@@ -28,7 +27,7 @@ from starlette.routing import Route
 
 from airsweeper.harvest.evidence import LOADER
 from airsweeper.harvest.replica import SOURCE
-from airsweeper.viewer import files, ids, refresh
+from airsweeper.viewer import content, files, ids, refresh
 from airsweeper.viewer.api.summary import _open
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
@@ -40,7 +39,6 @@ _LONGEST = timedelta(days=8)  # of one timeline
 _SPANS = 2000  # recordings on one timeline
 _RECENT = timedelta(days=7)  # a receiver that recorded this lately belongs on a timeline
 _BREAK = timedelta(seconds=1)  # a shorter pause between two recordings is not a gap
-_CHECKING = 4.0  # seconds that one reply may look for files
 _FILTERS = frozenset(
     (
         *("from", "to", "min_seconds", "max_seconds", "low", "high", "rate", "receiver"),
@@ -264,14 +262,14 @@ async def _media(request: Request, uids: list[UUID]) -> dict[str, Row]:
     async with _open(request) as conn:
         rows = await _rows(
             conn,
-            """WITH wanted AS MATERIALIZED (SELECT id,uid,start,
+            f"""WITH wanted AS MATERIALIZED (SELECT id,uid,start,
                     start+coalesce(seconds,86400)*interval '1 second' AS stop
                 FROM radio.recording WHERE uid=ANY(%(uids)s))
             SELECT w.uid,c.mp3 FROM radio.event e JOIN wanted w ON w.id=e.recording_id
             JOIN radio.call c ON c.event_id=e.id JOIN radio.protocol p ON p.id=e.protocol_id
             WHERE e.kind='call' AND e.t>=(SELECT min(start) FROM wanted)-interval '1 hour'
                 AND e.t<=(SELECT max(stop) FROM wanted)+interval '1 hour'
-                AND NOT e.encrypted AND c.status NOT LIKE 'encrypted%%' AND c.mp3<>''
+                AND NOT {content.ENCRYPTED} AND c.mp3<>''
                 AND p.name=ANY(%(audible)s)""",
             {"uids": uids, "audible": sorted(files.AUDIBLE)},
         )
@@ -392,31 +390,27 @@ async def show_list(request: Request) -> JSONResponse:
     looking = state == "media_missing"
     if looking:
         del values["state"]
-    began, unchecked = time.monotonic(), 0
+    # The limit counts missing recordings. Check one normal page of candidates in
+    # one go, even for Home's short list. Continue after the last one considered.
+    size = _MOST if looking else limit
+    rows, plans, status = await _page(request, values, size + 1)
+    more, rows = len(rows) > size, rows[:size]
+    media = await _media(request, [row["uid"] for row in rows]) if looking and rows else {}
     found: list[Row] = []
-    while True:
-        rows, plans, status = await _page(request, values, limit + 1)
-        more, rows = len(rows) > limit, rows[:limit]
-        shown = [_public(row, plans) for row in rows]
-        if looking and rows:
-            media = await _media(request, [row["uid"] for row in rows])
-            for row in shown:
-                row["media"] = media[row["recording"]]
-                if row["media"]["state"] == "media_missing":
-                    row["states"] = [*row["states"], "media_missing"]
-                elif row["media"]["state"] not in ("none", "available"):
-                    unchecked += 1
-            shown = [row for row in shown if "media_missing" in row["states"]]
-        room = limit - len(found)
-        last = rows[-1] if rows else None
-        if len(shown) > room:
-            more, shown = True, shown[:room]
-            last = next(row for row in rows if row["uid"].hex == shown[-1]["recording"])
-        found += shown
-        if last:
-            values |= {"after_t": last["start"], "after_uid": last["uid"]}
-        if not looking or not more or len(found) >= limit or time.monotonic() - began > _CHECKING:
+    last, unchecked = None, 0
+    for row in rows:
+        if len(found) == limit:
+            more = True
             break
+        last = row
+        shown = _public(row, plans)
+        if looking:
+            shown["media"] = media[shown["recording"]]
+            if shown["media"]["state"] != "media_missing":
+                unchecked += shown["media"]["state"] not in ("none", "available")
+                continue
+            shown["states"].append("media_missing")
+        found.append(shown)
     after = f"{stamp(last['start'])}_{last['uid'].hex}" if more and last else None
     return JSONResponse({**status, "recordings": found, "after": after, "unchecked": unchecked})
 
@@ -641,7 +635,8 @@ async def _decoders(conn: AsyncConnection, row: Row) -> list[Row]:
             LEFT JOIN (SELECT decoder_id,
                 array_agg(DISTINCT minute) FILTER (WHERE state IN ('empty','found')) AS searched,
                 array_agg(DISTINCT minute) FILTER (WHERE state='found') AS found
-                FROM radio.reading_minute WHERE recording_id=%(id)s GROUP BY 1) m USING(decoder_id))"""
+                FROM radio.reading_minute WHERE recording_id=%(id)s AND state IN ('empty','found')
+                GROUP BY 1) m USING(decoder_id))"""
     rows = await _rows(
         conn,
         f"""SELECT d.name,d.version,coalesce(b.rows,0) AS rows,q.channels,q.searched,q.found

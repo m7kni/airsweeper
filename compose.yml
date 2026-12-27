@@ -3,6 +3,12 @@ services:
   airsweeper:
     image: ghcr.io/rknightion/airsweeper:latest
     restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp:mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      AIRSWEEPER_LOCKS: /data/locks
     ports:
       # The page has no login. This makes it visible on this computer only.
       # Use "8080:8080" to reach it from the rest of your home network.
