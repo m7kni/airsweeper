@@ -192,10 +192,12 @@ The original waits in `/tmp` while it is cleaned. That folder is in memory and h
 1. [Back up](#back-up) the edits.
 2. Read the release notes.
 3. Write down the present `VIEWER_IMAGE`, then put the new release there.
-4. Fetch it, bring its tables up to date, start it and check it.
+4. For an existing harvest, check the [index for faint energy](signal.md#unknown-signals) before migrating. Follow the [loader steps](#after-a-large-load-or-an-upgrade) before the first refresh.
+5. Fetch the image. Stop the old viewer and its worker before changing the tables, then start the new pair together.
 
     ```sh
     docker compose pull
+    docker compose stop viewer
     docker compose run --rm viewer viewer migrate --config /etc/airsweeper/viewer.toml
     docker compose up --detach --wait
     curl http://127.0.0.1:8090/readyz
@@ -249,7 +251,9 @@ curl -fsS "$api/summary/counts?$span"
 
 ## Roll back
 
-Put the earlier release in `VIEWER_IMAGE` and run `docker compose up --detach --wait`. The settings, connection files and folders stay as they are. The tables of the newer release stay too, and the earlier one ignores what it does not know. If `/readyz` then says `wrong_schema`, the search copy has already moved on: go forward again, or rebuild the search copy with the earlier release.
+Check that the earlier worker can still write to the derived tables. After migration `0061_unknown`, do not restart a worker that copies faint bursts into the unknown signal table. The table now requires a family for every row. Keep the matching viewer and worker running, or move forward to a compatible release.
+
+For a compatible rollback, put the earlier release in `VIEWER_IMAGE` and run `docker compose up --detach --wait`. The settings, connection files and folders stay as they are. If `/readyz` then says `wrong_schema`, the search copy has already moved on: go forward again, or rebuild the search copy with the earlier release.
 
 [Restore](#back-up) the edits only if they are damaged. A restore loses every edit made since the backup.
 

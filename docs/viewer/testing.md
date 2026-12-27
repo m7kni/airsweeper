@@ -50,7 +50,7 @@ A test that only reads takes the `evening` fixture, which is the connection stri
 
 ```sh
 just test-search        # every file
-just test-search 2/4    # the second of four shares, as in CI
+just test-search 2/3    # the second of three database shares in CI
 ```
 
 ## Check a screen in a browser
