@@ -2,16 +2,28 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import re
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
 from playwright.sync_api import Browser, Locator, Page, expect
 
 from airsweeper.viewer import migrate
+from airsweeper.viewer.db import Database
+from airsweeper.viewer.refresh import media
 from tests.viewer.data import servers
+from tests.viewer.test_edits import digest
+from tests.viewer.test_media_catalogue import CENTRE, FAINT, SECRET, message
+from tests.viewer.test_signal import HIDDEN, Bench, Cut
 from tools.viewer.check_search import prepare, rows, settled, shown
 from tools.viewer.run import CHANGED, HEIGHT, TRIES, WIDTH, Viewer
 
@@ -84,7 +96,10 @@ def _addressed(page: Page, viewer: Viewer, direct: list[tuple[str, str]]) -> Non
     """The panel, the rows and the identities have one name for whom an item was for."""
     for item in direct:
         panel = _open(page, viewer.url, item)
-        expect(panel.locator("dl").first.locator("dt")).to_have_text(["Sender", "Recipient"])
+        about = panel.locator(
+            "section:not(:has(.conversation)) dl"
+        ).first  # not why calls are together
+        expect(about.locator("dt")).to_have_text(["Sender", "Recipient"])
         expect(panel.get_by_text("Receiver", exact=True)).to_have_count(0)
     pager = viewer.pg.execute("SELECT min(value) FROM party WHERE scheme='pocsag'").fetchone()
     assert pager
@@ -144,7 +159,8 @@ def _complete(page: Page, panel: Locator, item: tuple[str, str]) -> None:
     assert len(parts) > 12
     for label, value in parts:
         assert value in text, f"{label}: {value} is not shown"
-    lines = panel.locator("dt").count()
+    # The conversation has a reply of its own, and check_calls.py looks at it.
+    lines = panel.locator("dt").count() - panel.locator(".conversation dt").count()
     # The key, and each identity, has a line too. So have the five states, and each empty check.
     empty = panel.get_by_text("not given by the decoder").count()
     shown = len([one for one in parts if one[0]])
@@ -276,6 +292,83 @@ def _from_rows(page: Page, viewer: Viewer) -> None:
     first()
 
 
+def _clips(page: Page, viewer: Viewer) -> None:
+    """A viewer with a folder of clips: the state of each, and the pair of files from the panel."""
+    browser = page.context.browser
+    assert browser
+    with TemporaryDirectory() as name:
+        folder = Path(name)
+        (folder / "sets").mkdir()
+        world: Any = SimpleNamespace(pg=viewer.pg, folder=folder, clients=[])
+        bench = Bench(cast("Any", world), folder / "sets")
+        faint = {"duration_s": 0.5, "snr_db": 25.0}
+        bench.load(
+            message(20),
+            ("faint", "observations", "unknown", FAINT, 20, faint),
+            ("secret", "calls", "dmr", SECRET, 40, HIDDEN),
+            alone=True,
+        )
+        cut = Cut(19, 3)
+        weak = ("observation", "unknown", FAINT, "under 9 dB over noise", 1)
+        uid = digest("recording 1")
+        bench.write([cut], skipped=(weak,), info={"recording_uid": uid})
+
+        async def read() -> bool:
+            db = Database(viewer.pg.info.dsn, viewer.pg.info.dsn)
+            await db.open()
+            try:
+                return await media.catch_up(db, bench.root)
+            finally:
+                await db.close()
+
+        with ThreadPoolExecutor(1) as other:  # Playwright has an event loop in this thread
+            assert other.submit(lambda: asyncio.run(read())).result(90)
+        viewer.pg.execute("SET search_path=radio,public")
+        roots = "[viewer.roots.clips]\nprefix='/invented/sets'\nfolder='sets'\n"
+        reader = servers.as_reader(viewer.pg.info.dsn)
+        with servers.viewer(folder, reader, roots) as url:
+            _apart(browser, lambda fresh: _stored(fresh, url, bench, uid[:32]))
+
+
+def _stored(page: Page, url: str, bench: Bench, recording: str) -> None:
+    def show(hz: int, second: int) -> Locator:
+        panel = _open(page, url, (bench.keys[f"{hz} {second}"], recording))
+        _unfold(panel)
+        return panel
+
+    panel = show(FAINT, 20)
+    expect(_state(panel, "Raw samples")).to_contain_text("Not kept")
+    expect(_state(panel, "Raw samples")).to_contain_text("It was too weak.")
+    panel = show(SECRET, 40)
+    expect(_state(panel, "Raw samples")).to_contain_text("Left out by policy")
+    expect(_state(panel, "Raw samples")).to_contain_text("encrypted")
+    expect(panel.get_by_role("button", name="SigMF")).to_have_count(0)
+
+    panel = show(CENTRE, 20)
+    samples = _state(panel, "Raw samples")
+    expect(samples).to_contain_text("Available")
+    expect(samples).to_contain_text("3.0 s, 12.0 kHz wide, 192,000 bytes")
+    expect(_state(panel, "Stored spectrum")).to_contain_text("Available")
+    files = {}
+    for what in ("samples", "metadata"):
+        with page.expect_download() as wait:
+            samples.get_by_role("button", name=f"Download {what}").click()
+        files[what] = wait.value.suggested_filename, wait.value.path().read_bytes()
+        expect(samples.get_by_role("status")).to_contain_text("The download has started")
+    (data, body), (meta, side) = files["samples"], files["metadata"]
+    assert re.fullmatch(r"airsweeper-[0-9a-f]{32}\.sigmf-data", data), data
+    assert meta == data.replace("sigmf-data", "sigmf-meta")
+    assert len(body) == 192_000
+    assert json.loads(side)["global"]["core:sha512"] == hashlib.sha512(body).hexdigest()
+
+    # The file goes while the panel is open. The panel says so, and the page stays.
+    [path] = bench.root.glob("*/*/*/clips/*.sigmf-data.zst")
+    path.unlink()
+    samples.get_by_role("button", name="Download samples").click()
+    expect(samples.get_by_role("status")).to_contain_text("Not downloaded. The file is no longer")
+    expect(samples.get_by_role("button", name="Download samples")).to_be_enabled()
+
+
 def check(page: Page, viewer: Viewer) -> None:
     message = _message(viewer)
     direct = _direct(viewer)
@@ -353,6 +446,7 @@ def check(page: Page, viewer: Viewer) -> None:
         _complete(page, _open(page, viewer.url, item), item)
 
     _from_rows(page, viewer)
+    _clips(page, viewer)
 
     # One key in two recordings: the owner chooses, and the address then says which.
     twice = _pick(viewer, "d.text='Heard twice 0' AND r.radio='EX-Receiver-1'")
@@ -366,7 +460,7 @@ def check(page: Page, viewer: Viewer) -> None:
     page.goto(f"{viewer.url}#/calls?item={twice[0]}")
     panel = page.locator("#panel")
     expect(panel).to_contain_text("more than one recording")
-    panel.get_by_role("link", name="EX-Receiver-2").click()
+    panel.get_by_role("button", name="EX-Receiver-2").click()
     expect(panel.locator("h2")).to_have_text("Heard twice 1")
     assert page.url.endswith(f"rec={other_one[1]}")
 

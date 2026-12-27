@@ -176,6 +176,11 @@ def main(arguments: list[str] | None = None) -> int:
         for name, module in modules.items():
             audio = folder / "audio" if getattr(module, "SOUND", False) else None
             copies = folder / "copies" if getattr(module, "COPIES", False) else None
+            more = ""
+            if copies:  # there is no model, so a new copy cannot be made
+                more += f"copies = '{copies}'\ncleaner = ['{sys.executable}', 'no-model']\n"
+            if audio:
+                more += f"[viewer.roots.audio]\nprefix = '{data.AUDIO}'\nfolder = '{audio}'\n"
             for theme in THEMES:
                 for path in PATHS:
                     title = f"{name} {theme} {path}"
@@ -186,9 +191,7 @@ def main(arguments: list[str] | None = None) -> int:
                                 with (
                                     servers.copy(dsn, "one_run") as own,
                                     servers.connect(own) as pg,
-                                    servers.viewer(
-                                        folder, servers.as_reader(own), audio, copies
-                                    ) as url,
+                                    servers.viewer(folder, servers.as_reader(own), more) as url,
                                 ):
                                     pg.execute("SET search_path=radio,public")
                                     viewer = Viewer(url, theme, pg, audio=audio, copies=copies)

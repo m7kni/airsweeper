@@ -304,8 +304,8 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(reason.get_by_text("Rule version")).to_be_hidden()
     why.click()
     expect(reason).to_contain_text("They are calls to one talkgroup")
-    expect(reason).to_contain_text("Longest pause: 3.0 s")
-    expect(reason).to_contain_text(f"Rule version: {listen_conversations.VERSION}")
+    expect(reason).to_contain_text("Longest pause3.0 s")
+    expect(reason).to_contain_text(f"Rule version{listen_conversations.VERSION}")
 
     a_player_takes_over(page, key)
     links(page, viewer, key)

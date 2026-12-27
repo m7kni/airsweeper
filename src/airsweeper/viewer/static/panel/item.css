@@ -8,6 +8,7 @@
 #panel .said { margin-bottom: 8px; }
 #panel .corrected { margin-bottom: 10px; }
 #panel .corrected :is(th, td) { padding: 6px 8px 6px 0; }
+#panel .clip { margin: 6px 0; }
 #panel .length { display: inline-flex; align-items: center; gap: 6px; }
 /* The start is known and the end is not: one edge, and a line that fades out. */
 #panel .start { width: 34px; height: 12px; border-left: 3px solid var(--s1); background: linear-gradient(90deg, var(--s1), transparent) 0 50% / 100% 2px no-repeat; }
