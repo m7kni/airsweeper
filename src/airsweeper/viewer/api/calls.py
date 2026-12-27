@@ -59,7 +59,7 @@ _CALLS = """WITH line AS ({line})
     LEFT JOIN event o ON o.id=l.copy_of
     WHERE l.n BETWEEN (SELECT n FROM line WHERE call=%(id)s)+%(low)s
         AND (SELECT n FROM line WHERE call=%(id)s)+%(high)s ORDER BY l.n"""
-_HEARD = """SELECT v.event_id,v.model,v.state,v.text FROM call_transcript v
+_HEARD = """SELECT v.event_id,v.model,v.state,v.text,v.segments FROM call_transcript v
     LEFT JOIN transcript t ON t.event_key=v.event_key AND t.model=v.model
     WHERE v.event_id=ANY(%(ids)s) ORDER BY t.priority,v.model"""
 
@@ -107,7 +107,7 @@ def _said(row: Row, readings: list[Row]) -> Row:
         return {"state": "not_possible", "text": None, "model": None}
     for one in readings:
         if one["state"] == "done":
-            return {"state": "done", "text": one["text"], "model": one["model"]}
+            return {name: one[name] for name in ("state", "text", "model", "segments")}
     if text := row["joined_text"]:  # from a load that kept no models
         return {"state": "done", "text": text, "model": None}
     states = {one["state"] for one in readings}

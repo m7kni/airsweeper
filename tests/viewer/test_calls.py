@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from psycopg.types.json import Jsonb
 from starlette.testclient import TestClient
 
 from airsweeper import cli, listen_conversations
@@ -110,8 +111,14 @@ def test_order_gaps_copies_and_states(world: World, client: TestClient) -> None:
         "failed", "waiting", "waiting", "done", "not_possible",
     ]  # fmt: skip
     assert found["calls"][3]["transcript"] == {
-        "state": "done", "text": calls.WORDS, "model": "model-a",
+        "state": "done", "text": calls.WORDS, "model": "model-a", "segments": [],
     }  # fmt: skip
+    # The times of its parts, for a player that marks the words that are heard.
+    part = {"start": 0.2, "end": 1.5, "text": "bring the lantern", "confidence": None}
+    world.pg.execute(
+        "UPDATE radio.transcript SET segments=%s WHERE event_key=%s", (Jsonb([part]), three)
+    )
+    assert ask(client, three)["calls"][3]["transcript"]["segments"] == [part]
     # Only what a page needs: no number of a row and no folder.
     assert "/invented" not in str(found) and "event_id" not in str(found)
 
