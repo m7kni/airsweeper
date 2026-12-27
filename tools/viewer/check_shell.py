@@ -5,8 +5,9 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from playwright.sync_api import Page, expect
 
 from tests.viewer.data import devices
-from tools.viewer.check_search import prepare, rows
-from tools.viewer.run import Viewer
+from tools.viewer.audit import axe_source
+from tools.viewer.check_search import held, prepare, rows
+from tools.viewer.run import Viewer, _audit
 
 
 def check(page: Page, viewer: Viewer) -> None:
@@ -41,8 +42,20 @@ def check(page: Page, viewer: Viewer) -> None:
         theme,
     ), actual
     expect(page.locator("html")).to_have_attribute("data-theme", theme)
-    other.locator("#zone").select_option("Europe/London")
-    expect(page.locator("#zone")).to_have_value("Europe/London")
+    results = page.locator(".message-list .results")
+    expect(results).not_to_have_attribute("aria-busy", "true")
+    # Keep the real query in flight so the audit also sees the loading state.
+    with held(viewer):
+        other.locator("#zone").select_option("Europe/London")
+        expect(page.locator("#zone")).to_have_value("Europe/London")
+        expect(results).to_have_attribute("aria-busy", "true")
+        expect(results.get_by_role("columnheader").first).to_be_visible()
+        expect(results.get_by_role("status").filter(has_text="Loading")).to_be_visible()
+        if source := axe_source.get():
+            _audit(page, source)
+        expect(results).to_have_attribute("aria-busy", "true")
+    expect(results).not_to_have_attribute("aria-busy", "true")
+    expect(results.get_by_role("columnheader").first).to_be_visible()
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
