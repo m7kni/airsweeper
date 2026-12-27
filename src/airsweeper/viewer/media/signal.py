@@ -129,6 +129,7 @@ class Where:
     samples: int = 0
     clip: str = ""
     message_types: tuple[str, ...] = ()  # optionally restrict both listing and download
+    guard: str = ""  # item policy for a saved stretch, not the source of its coordinates
 
 
 @dataclass(frozen=True, slots=True)
@@ -342,10 +343,20 @@ async def _find(conn: AsyncConnection, where: Where) -> _Place:
     else:
         assert where.first is not None
         uid = ids.recording(where.recording)
-        found = await catalogue.at(conn, uid, where.freq_hz, where.first, where.samples)
-        known = await catalogue._set(conn, uid)
         stop = where.first + where.samples
         asked = catalogue._Asked(uid, where.freq_hz, where.first, stop, "observation", "unknown")
+        denied = []
+        if where.guard:
+            # A fresh decode may no longer overlap the saved cut. Only absence of coverage
+            # is harmless. Honour every policy refusal in the same snapshot as the range.
+            current = await catalogue.for_item(conn, where.guard, where.recording)
+            denied = [code for code in current.why if code not in ("other", "sampled", "too_weak")]
+        found = (
+            catalogue.Found(why=denied)
+            if denied
+            else await catalogue.at(conn, uid, where.freq_hz, where.first, where.samples)
+        )
+        known = await catalogue._set(conn, uid)
     if isinstance(known, str):
         return _Place(asked, None, [], [_why(code) for code in found.why])
     clips, why = [], list(found.why)
@@ -1455,7 +1466,9 @@ class Signals:
 
         return Download(f"airsweeper-{one.id}.sigmf-data", 4 * one.clip.stored, body(space))
 
-    async def meta(self, where: Where) -> tuple[str, bytes]:
+    async def meta(
+        self, where: Where, *, annotation: Callable[[Cleared], dict[str, Any]] | None = None
+    ) -> tuple[str, bytes]:
         """The metadata that goes with the samples, with the owner's notes in a field of their own."""
         root = self._folder
         async with _one_of(self._turns):
@@ -1466,7 +1479,15 @@ class Signals:
                 for part in _seconds(root, raw.one, raw.frames, 0, raw.one.clip.stored, step):
                     digest.update(part)
                 side = _side(root, raw.one, step)
-                return _text(_sigmf(raw.one, side, digest.hexdigest(), notes))
+                meta = _sigmf(raw.one, side, digest.hexdigest(), notes)
+                if annotation:
+                    meta["global"]["core:description"] = (
+                        "Raw clip. Original value = stored value / airsweeper:scale. "
+                        "Includes the owner's bookmark as an annotation."
+                    )
+                    meta["annotations"].append(annotation(raw.one))
+                    meta["annotations"].sort(key=lambda one: one["core:sample_start"])
+                return _text(meta)
 
             return f"airsweeper-{raw.one.id}.sigmf-meta", await self._heavy.run(work)
 

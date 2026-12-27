@@ -1,0 +1,267 @@
+"""Measure an alternating invented carrier through the real clip server and share a bookmark."""
+
+from __future__ import annotations
+
+import json
+import os
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
+from urllib.parse import parse_qs, urlsplit
+
+import numpy as np
+from playwright.sync_api import Page, expect
+from sigmf import sigmffile
+
+from airsweeper.synth.base import fm
+from airsweeper.viewer.edits import items
+from tests.viewer.data import servers
+from tests.viewer.test_edits import World
+from tests.viewer.test_signal import CENTRE, RATE, Bench, Cut, digest, message, tone
+from tools.viewer.check_search import prepare
+from tools.viewer.run import Viewer, _run
+
+if TYPE_CHECKING:
+    from airsweeper.viewer.settings import Settings
+
+
+FIRST = 20 * RATE
+
+
+def _keyed(t: np.ndarray) -> np.ndarray:
+    # Twenty samples per symbol at the stored rate. The recording clock runs four times faster.
+    frequency = np.where(np.arange(len(t)) // 20 % 2, 1800.0, -1800.0)
+    return 0.002 * fm(frequency, 24000)
+
+
+def _input(page: Page, viewer: Viewer, name: str, value: int | str) -> None:
+    target = page.get_by_label(name, exact=True)
+    viewer.tab_to(page, target)
+    page.keyboard.press("ControlOrMeta+a")
+    page.keyboard.type(str(value))
+    expect(target).to_have_value(str(value))
+
+
+def _keys(page: Page, viewer: Viewer, rec: str, key: str) -> None:
+    with page.expect_response(lambda r: "/trace?" in r.url) as seen:
+        page.goto(f"{viewer.url}#/workbench?key={key}&recording={rec}&first={FIRST}&samples=1920")
+        target = page.get_by_role("link", name="Measure this range")
+        expect(target).to_be_visible()
+        viewer.tab_to(page, target)
+        page.keyboard.press("Enter")
+    trace = seen.value.json()
+    assert (trace["first"], trace["samples"]) == (FIRST, 1920)
+    # Read the edges from the returned frequency trace, not a hard-coded elapsed time.
+    high = [f is not None and f > CENTRE for f in trace["frequency_hz"]]
+    edges = [i for i in range(1, len(high)) if high[i] != high[i - 1]]
+    assert len(edges) == 23
+    start, stop = [FIRST + round(edges[i] * trace["point_seconds"] * RATE) for i in (3, 19)]
+    symbols = page.get_by_label("Symbols", exact=True)
+    result = page.get_by_label("Rate estimate")
+    expect(symbols).to_have_value("")
+    expect(result).to_have_text("")
+    _input(page, viewer, "Start sample", start)
+    _input(page, viewer, "Stop sample", stop - 1)
+    page.keyboard.press("ArrowUp")
+    expect(page.get_by_label("Stop sample")).to_have_value(str(stop))
+    _input(page, viewer, "Lower Hz", CENTRE - 2500)
+    _input(page, viewer, "Upper Hz", CENTRE + 2500)
+    expect(result).to_have_text("")
+    _input(page, viewer, "Symbols", 16)
+    estimate = float(result.inner_text().split()[1])
+    uncertainty = int(result.inner_text().split("±")[1].rstrip(")"))
+    assert abs(estimate - 1200) <= uncertainty <= 16
+    positions = page.locator(".ms-divisions").evaluate(
+        "p => p.getAttribute('d').split('M').slice(1).map(line => parseFloat(line.split(' ')[1]))"
+    )
+    assert len(positions) == 17 and positions[0] < positions[-1]
+    np.testing.assert_allclose(positions, np.linspace(positions[0], positions[-1], 17))
+    _input(page, viewer, "Bookmark note", "Alternating levels")
+    viewer.tab_to(page, page.get_by_role("button", name="Save bookmark"))
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("link", name="Permanent link")).to_be_visible()
+    page.reload()
+    expect(symbols).to_have_value("16")
+    expect(page.get_by_label("Start sample")).to_have_value(str(start))
+    expect(page.get_by_label("Stop sample")).to_have_value(str(stop))
+    expect(page.get_by_label("Bookmark note")).to_have_value("Alternating levels")
+    assert float(result.inner_text().split()[1]) == estimate
+
+
+def _compare(page: Page, viewer: Viewer, rec: str, keys: list[str]) -> None:
+    for side, key in zip("AB", keys, strict=True):
+        page.goto(f"{viewer.url}#/home?item={key}&rec={rec}")
+        page.get_by_role("button", name="Pin for comparison").click()
+        page.get_by_role("button", name=f"Pin {side}", exact=True).click()
+    a, b = [page.get_by_role("region", name=f"Signal {side}") for side in "AB"]
+    expect(a.get_by_label("Start sample")).to_have_value(str(FIRST))
+    expect(b.get_by_label("Start sample")).to_have_value(str(25 * RATE))
+    b.get_by_label("Span (ms)").fill("28")
+    b.get_by_role("button", name="Apply").click()
+    expect(b.get_by_label("Stop sample")).to_have_value(str(25 * RATE + 2688))
+    # A rejected span must not change either measurement.
+    a.get_by_label("Offset (ms)").fill("10")
+    a.get_by_role("button", name="Apply").click()
+    expect(a.get_by_label("Start sample")).to_have_value(str(FIRST))
+    expect(b.get_by_label("Start sample")).to_have_value(str(25 * RATE))
+    a.get_by_label("Offset (ms)").fill("0")
+    a.get_by_role("button", name="Apply").click()
+    for label in ("Time offset", "Frequency scale", "Contrast"):
+        page.get_by_role("checkbox", name=f"{label}: independent").check()
+    a.get_by_label("Offset (ms)").fill("1")
+    a.get_by_label("Span (ms)").fill("18")
+    a.get_by_label("Width (Hz)").fill("8000")
+    a.get_by_label("Contrast").fill("1.5")
+    a.get_by_role("button", name="Apply").click()
+    expect(b.get_by_label("Offset (ms)")).to_have_value("1")
+    expect(b.get_by_label("Width (Hz)")).to_have_value("8000")
+    expect(b.get_by_label("Contrast")).to_have_value("1.5")
+    expect(b.get_by_label("Start sample")).to_have_value(str(25 * RATE + 96))
+    expect(a.get_by_label("Start sample")).to_have_value(str(FIRST + 96))
+    box = a.locator("canvas").bounding_box()
+    assert box
+    for x, y, dx, dy in (
+        (0.25, 0, 0, 0.1),
+        (0.25, 1, 0, -0.1),
+        (0, 0.5, 0.15, 0),
+        (1, 0.5, -0.15, 0),
+    ):
+        page.mouse.move(
+            box["x"] + max(2, min(box["width"] - 2, x * box["width"])),
+            box["y"] + max(2, min(box["height"] - 2, y * box["height"])),
+        )
+        page.mouse.down()
+        page.mouse.move(box["x"] + (x + dx) * box["width"], box["y"] + (y + dy) * box["height"])
+        page.mouse.up()
+    assert (
+        FIRST + 96
+        < int(a.get_by_label("Start sample").input_value())
+        < int(a.get_by_label("Stop sample").input_value())
+        < FIRST + 1824
+    )
+    assert (
+        CENTRE - 4000
+        < int(a.get_by_label("Lower Hz").input_value())
+        < int(a.get_by_label("Upper Hz").input_value())
+        < CENTRE + 4000
+    )
+    a.get_by_label("Symbols").fill("13")
+    expect(b.get_by_label("Symbols")).to_have_value("")
+    page.get_by_label("Bookmark note").fill("Two carriers")
+    page.get_by_role("button", name="Save bookmark").click()
+    expect(page.get_by_role("link", name="Permanent link")).to_be_visible()
+    expect(a.get_by_label("Symbols")).to_have_value("13")
+    expect(b.get_by_label("Start sample")).to_have_value(str(25 * RATE + 96))
+
+
+def _run_signal(page: Page, viewer: Viewer, keyboard: bool) -> None:
+    browser = page.context.browser
+    assert browser
+    prepare(viewer)
+    with TemporaryDirectory() as temp:
+        folder = Path(temp)
+        dsn = viewer.pg.info.dsn
+        settings = SimpleNamespace(read_dsn=dsn, edit_dsn=dsn)
+        world = World(viewer.pg, folder, folder / "viewer.toml", cast("Settings", settings))
+        bench = Bench(world, folder / "sets")
+        bench.load(message(20, seconds=0.02), message(25, seconds=0.02), alone=True)
+        bench.write(
+            [
+                Cut(20, 0.04, rate=24000, wave=_keyed),
+                Cut(25, 0.03, rate=24000, wave=tone(800, -60)),
+            ],
+            info={"recording_uid": digest("recording 1")},
+        )
+        with ThreadPoolExecutor(1) as pool:
+            assert pool.submit(bench.read).result(90)
+        rec = bench.recording().hex
+        keys = [bench.keys[f"{CENTRE} {n}"] for n in (20, 25)]
+        page.goto(f"{viewer.url}#/measure?key={keys[0]}&recording={rec}")
+        expect(page.get_by_text("Measuring needs", exact=False)).to_be_visible()
+        roots = "[viewer.roots.clips]\nprefix='/invented/sets'\nfolder='sets'\n"
+        with servers.viewer(folder, servers.as_reader(dsn), roots, edit=dsn) as url:
+            configured = Viewer(url, viewer.theme, viewer.pg)
+            links = []
+
+            def first(other: Page, env: Viewer) -> None:
+                if keyboard:
+                    _keys(other, env, rec, keys[0])
+                else:
+                    _compare(other, env, rec, keys)
+                links.append(other.url)
+
+            def second(other: Page, env: Viewer) -> None:
+                reads = []
+                other.on("request", lambda request: reads.append(urlsplit(request.url)))
+                other.goto(links[0])
+                a = other.get_by_role("region", name="Signal A")
+                expect(a.get_by_label("Symbols")).to_have_value("16" if keyboard else "13")
+                other.reload()
+                expect(a.get_by_label("Symbols")).to_have_value("16" if keyboard else "13")
+                for i, side in enumerate(
+                    [a] if keyboard else [a, other.get_by_role("region", name="Signal B")]
+                ):
+                    href = side.get_by_role("link", name="Workbench").get_attribute("href")
+                    assert href and f"key={moved[i]}" in href and f"recording={rec}" in href
+                    for label in ("SigMF samples", "SigMF metadata"):
+                        href = side.get_by_role("link", name=label).get_attribute("href")
+                        assert href and parse_qs(urlsplit(href).query)["guard"] == [moved[i]]
+                    for name in ("clips", "redraw", "trace"):
+                        assert any(
+                            r.path == f"/api/v1/recordings/{rec}/{name}"
+                            and parse_qs(r.query).get("guard") == [moved[i]]
+                            for r in reads
+                        )
+                if keyboard:
+                    return
+                b = other.get_by_role("region", name="Signal B")
+                expect(b.get_by_label("Contrast")).to_have_value("1.5")
+                expect(b.get_by_label("Start sample")).to_have_value(str(25 * RATE + 96))
+                expect(other.get_by_role("checkbox", name="Time offset: locked")).to_be_checked()
+                with other.expect_download() as data:
+                    b.get_by_role("link", name="SigMF samples").click()
+                with other.expect_download() as downloaded:
+                    other.get_by_role("link", name="Saved B").click()
+                for file in (data.value, downloaded.value):
+                    file.save_as(folder / file.suggested_filename)
+                pair = sigmffile.fromfile(str(folder / downloaded.value.suggested_filename))
+                pair.validate()
+                assert pair.sample_count == 720
+                meta = json.loads(downloaded.value.path().read_bytes())
+                [mark] = meta["annotations"]
+                assert mark["core:comment"] == "Two carriers"
+                assert (mark["core:sample_start"], mark["core:sample_count"]) == (24, 672)
+                assert mark["core:freq_lower_edge"] == CENTRE - 4000
+                assert "airsweeper:file" not in meta["global"]
+                other.goto(f"{env.url}#/tags?tab=history")
+                other.get_by_role("link", name="Two carriers").click()
+                expect(other).to_have_url(links[0])
+                expect(b.get_by_label("Start sample")).to_have_value(str(25 * RATE + 96))
+
+            name = "measure" if keyboard else "compare"
+            path = "keyboard" if keyboard else "check"
+            folder_name = os.getenv("MEASURE_SHOTS")
+            shot = Path(folder_name) / f"{name}-{viewer.theme}.png" if folder_name else None
+            _run(first, path, browser, configured, None)
+            # Both new decodes start beyond the retained cuts. Reopen the original address.
+            moved = [digest(f"later {key}") for key in keys]
+            with viewer.pg.transaction():
+                for old, new in zip(keys, moved, strict=True):
+                    viewer.pg.execute(
+                        """UPDATE radio.event SET t=t+interval '100 milliseconds',
+                        sample_start=sample_start+%s,uid=%s,event_key=%s WHERE event_key=%s""",
+                        (RATE // 10, new[:32], new, old),
+                    )
+            with ThreadPoolExecutor(1) as pool:
+                pool.submit(world.run, items.relink).result(90)
+            _run(second, path, browser, configured, shot)
+
+
+def keyboard(page: Page, viewer: Viewer) -> None:
+    _run_signal(page, viewer, True)
+
+
+def check(page: Page, viewer: Viewer) -> None:
+    _run_signal(page, viewer, False)

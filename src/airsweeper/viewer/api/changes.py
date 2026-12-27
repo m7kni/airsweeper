@@ -70,6 +70,8 @@ async def make(request: Request) -> JSONResponse:
         raise Problem("bad_kind", "Change automatic tags through Automatic rules.")
     if kind == "saved_search":
         raise Problem("bad_kind", "Use the saved searches address to change a saved search.")
+    if kind == "bookmark":
+        raise Problem("bad_kind", "Use the bookmarks address to save a measurement.")
     if "value" not in asked:
         raise Problem("bad_value", "Say what the new value is. Use null to remove it.")
     async with tables(request.app.state.db.edit()) as conn:

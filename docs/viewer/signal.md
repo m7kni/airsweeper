@@ -115,7 +115,25 @@ Links to one item carry its public key and recording, so they survive a reload a
 
 The raw outlines are a bounded sample of the clips in the view, not an inventory. The clip policy checks them before they are drawn. A raw redraw checks again and only replaces the stored picture when it covers the view. A stored picture cannot be used to recover samples.
 
-[The waterfall core](../../src/airsweeper/viewer/static/core/waterfall.js) maps between plot and recording coordinates and paints a picture at its own resolution. Measurement and comparison can use that mapping and the existing sample endpoints. They should not infer a measured length, rate or available clip from a display mark.
+[The waterfall core](../../src/airsweeper/viewer/static/core/waterfall.js) maps between plot and recording coordinates and paints a picture at its own resolution. A display mark is not evidence of a measured length, a symbol rate or a retained clip.
+
+## Measure and compare
+
+Open a complete raw clip in the workbench and choose **Measure this range**. You can also start from one result or pin two results as A and B. Time runs down the picture. Drag the lines or type the recording sample numbers and frequencies. The stop sample is the first one outside the interval.
+
+Count the symbols yourself. Entering the count divides the selected interval equally. The estimate divides that count by elapsed time. The displayed margin allows one trace resolution interval at each end. It cannot account for a wrong count. If those intervals overlap, shorten the view to see whether the trace can show finer detail.
+
+The offset is in milliseconds from each clip's start. A comparison can match that offset, the frequency width in Hz and the contrast. A lock starts from A, then **Apply** on either side changes both. The span and cursors remain independent. Shorten a span before increasing its offset if it already reaches the end of the clip.
+
+## Bookmarks
+
+**Save bookmark** writes a snapshot to the viewer's edit history. Keep the permanent link or reopen it from History. Saving again makes a new link. A fresh decode can move the item link but not the recorded sample bounds. A bookmark does not keep the samples alive or override a later restriction on the clip.
+
+For a saved view, the recording, frequency and sample range locate the clip even when a new decode no longer overlaps it. On the recording addresses, `guard=KEY` adds the current item's access checks to the checks on the range. Include it on every request for an item bookmark, including downloads. It never changes the sample range or grants access.
+
+`POST /api/v1/bookmarks` saves the note, locks and one or two views. `GET /api/v1/bookmarks/ID` reads them. Each view keeps its recording, optional item key, clip identifier, sample and frequency bounds, cursors, contrast and optional symbol count. This uses the [existing edit connection and backup](edits-and-backup.md).
+
+To include the saved selection, pair the SigMF samples with the annotated metadata for that side, `GET /api/v1/bookmarks/ID/SIDE/clip.sigmf-meta`, where `SIDE` is `A` or `B`. The added annotation carries the bookmark identifier and note. It uses the downloaded clip's sample clock, rounding outwards to cover the selection. Ordinary SigMF metadata does not include the bookmark.
 
 ## When the viewer is busy
 

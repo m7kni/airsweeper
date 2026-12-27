@@ -69,6 +69,7 @@ KINDS = {
     "correction": Kind(True, True, _needed, lambda value: value),
     "name": Kind(False, True, lambda subject: str(Identity.parse(subject)), _text),
     "saved_search": Kind(False, True, _needed, lambda value: value),
+    "bookmark": Kind(False, True, _needed, lambda value: value),
 }
 
 
