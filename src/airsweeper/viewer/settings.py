@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import time
+from contextlib import suppress
 from dataclasses import dataclass, fields
 from pathlib import Path
+from threading import Thread
 from urllib.parse import urlsplit
 
 from airsweeper.config import ConfigError, Viewer
@@ -39,6 +42,32 @@ def _dsn(name: str, value: str, base: Path) -> str:
         raise ConfigError(message) from error
 
 
+def _overlapping(copies: Path, roots: dict[str, Root]) -> str | None:
+    """The root that holds the copies folder or lies in it, with every link followed.
+
+    A share that does not answer must not stop the start, so each root gets one second in a thread
+    of its own. viewer.files compares again before each use.
+    """
+    found: list[str] = []
+
+    def compare(name: str, folder: Path) -> None:
+        with suppress(OSError):
+            mine, other = copies.resolve(), folder.resolve()
+            if mine.is_relative_to(other) or other.is_relative_to(mine):
+                found.append(name)
+
+    threads = [
+        Thread(target=compare, args=(name, root.folder), daemon=True)
+        for name, root in roots.items()
+    ]
+    for thread in threads:
+        thread.start()
+    end = time.monotonic() + 1
+    for thread in threads:
+        thread.join(max(0, end - time.monotonic()))
+    return min(found, default=None)
+
+
 def resolve(raw: Viewer, base: Path) -> Settings:
     """Check the table. Relative paths start at the folder of the settings file."""
     if not raw.read_dsn_file:
@@ -52,6 +81,9 @@ def resolve(raw: Viewer, base: Path) -> Settings:
             raise ConfigError(f"viewer.roots.{field.name} needs both prefix and folder")
         if root.folder:
             roots[field.name] = Root(root.prefix, base / root.folder)
+    copies = base / raw.copies if raw.copies else None
+    if copies and (inside := _overlapping(copies, roots)):
+        raise ConfigError(f"viewer.copies and viewer.roots.{inside} must be separate folders")
     if len(raw.cleaner) not in (0, 2):
         raise ConfigError("viewer.cleaner needs a Python program and a model file")
     if raw.live:
@@ -65,7 +97,7 @@ def resolve(raw: Viewer, base: Path) -> Settings:
         read_dsn=_dsn("read_dsn_file", raw.read_dsn_file, base),
         edit_dsn=_dsn("edit_dsn_file", raw.edit_dsn_file, base) if raw.edit_dsn_file else "",
         roots=roots,
-        copies=base / raw.copies if raw.copies else None,
+        copies=copies,
         cleaner=tuple(base / part for part in raw.cleaner),
         live=raw.live,
     )

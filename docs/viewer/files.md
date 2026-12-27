@@ -48,6 +48,7 @@ Add `recording=UID` if the same key is in more than one recording.
 | `storage_offline` | The folder has not answered for a second | Check the file server, then try again |
 | `storage_missing` | The folder is not there or is empty | Check that the share is mounted |
 | `storage_busy` | Too many reads are waiting for this folder | Try again |
+| `audio_busy` | The replies that are being sent hold 256 MiB of audio together | Close some players, then try again |
 | `folder_missing` | The storage works, but the folder of this file has gone | Look for a moved or deleted result |
 | `file_missing` | The folder is there, but the file has gone | The same |
 | `file_unreadable` | The file is empty, larger than 64 MiB or not readable for the viewer's user | Check its permissions |
@@ -62,7 +63,7 @@ Add `recording=UID` if the same key is in more than one recording.
 The original is always the default. A cleaned copy has less noise, and can also lose speech, so compare the two. Only analogue calls can have one.
 
 1. Set up the model and its Python as for [`listen enhance`](../listen.md).
-2. Make a folder that only the viewer's user can open, outside the audio folders.
+2. Make a folder that only the viewer's user can open, outside every folder under `viewer.roots`. Links are followed before the folders are compared, and the viewer does not start if one holds the other.
 
     ```sh
     mkdir -m 700 copies
@@ -75,4 +76,4 @@ The original is always the default. A cleaned copy has less noise, and can also 
     cleaner = ["/opt/listening/bin/python", "/opt/listening/dpdfnet2_8khz.onnx"]
     ```
 
-Each copy is made once, when someone asks for it. It belongs to the sound and not to its place, so it stays valid if the audio folder moves.
+Each copy is made once, when someone asks for it. One call is cleaned at a time and three more can wait. Beyond that the answer is `cleaning_busy`, and you can ask again later. It belongs to the sound and not to its place, so it stays valid if the audio folder moves.

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import re
+from collections.abc import AsyncIterator
 
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from airsweeper.viewer.errors import Problem
-from airsweeper.viewer.files import Audio
+from airsweeper.viewer.files import CHUNK, Audio
 
 
 def _which(request: Request) -> tuple[str, str]:
@@ -18,7 +19,7 @@ def _which(request: Request) -> tuple[str, str]:
 
 def _range(request: Request, audio: Audio) -> tuple[int, int] | None:
     """The first and last byte asked for. None means the whole file, as for several ranges."""
-    size = len(audio.data)
+    size = audio.size
     asked = re.fullmatch(r"bytes=([0-9]{0,18})-([0-9]{0,18})", request.headers.get("range", ""))
     if not asked or asked[0] == "bytes=-" or request.method != "GET":
         return None
@@ -36,6 +37,12 @@ def _range(request: Request, audio: Audio) -> tuple[int, int] | None:
     return start, stop
 
 
+async def _pieces(audio: Audio, start: int, end: int) -> AsyncIterator[bytes]:
+    """Send piece by piece, so that a slow player keeps the audio here, where it is counted."""
+    for at in range(start, end, CHUNK):
+        yield bytes(memoryview(audio.data)[at : min(end, at + CHUNK)])
+
+
 async def audio(request: Request) -> Response:
     """Play a call. The original is the default, and copy=cleaned asks for the cleaned copy."""
     copy = request.query_params.get("copy", "original")
@@ -43,18 +50,20 @@ async def audio(request: Request) -> Response:
         raise Problem("bad_copy", "The copy is original or cleaned.")
     found = await request.app.state.files.audio(*_which(request), cleaned=copy == "cleaned")
     headers = {"accept-ranges": "bytes", "etag": f'"{found.digest}"'}
-    size = len(found.data)
+    size = found.size
     try:
         part = _range(request, found)
     except Problem as problem:
         reply = problem.reply()
         reply.headers["content-range"] = f"bytes */{size}"
         return reply
-    if part is None:
-        return Response(found.data, headers=headers, media_type="audio/mpeg")
-    start, stop = part
-    headers["content-range"] = f"bytes {start}-{stop}/{size}"
-    return Response(found.data[start : stop + 1], 206, headers, "audio/mpeg")
+    start, stop = part or (0, size - 1)
+    if part:
+        headers["content-range"] = f"bytes {start}-{stop}/{size}"
+    headers["content-length"] = str(stop + 1 - start)
+    end = start if request.method == "HEAD" else stop + 1
+    body = _pieces(found, start, end)
+    return StreamingResponse(body, 206 if part else 200, headers, "audio/mpeg")
 
 
 async def state(request: Request) -> JSONResponse:

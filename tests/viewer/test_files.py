@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import tracemalloc
 from collections.abc import Callable, Generator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -384,13 +385,14 @@ def test_a_share_that_hangs(shop: Shop, monkeypatch: pytest.MonkeyPatch, kind: s
 
 CLEANER = """#!{python}
 # Stands in for a Python with the model packages. The rest is the real "listen enhance" program.
-import runpy, sys, time
+import os, runpy, sys, time
 from types import SimpleNamespace
 import numpy
 def write(name, audio, rate, **_):
     open(name, "wb").write(b"clean " + audio.tobytes())
     open({log!r}, "a").write("made ")
-    time.sleep(0.3)
+    while os.path.exists({log!r} + ".wait"):
+        time.sleep(0.05)
 read = lambda stream, dtype: (numpy.frombuffer(stream.read(), "u1"), 8000)
 sys.modules["soundfile"] = SimpleNamespace(read=read, write=write)
 sys.modules["dpdfnet"] = SimpleNamespace(enhance=lambda audio, *_, **__: audio)
@@ -399,9 +401,9 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 """
 
 
-def test_the_cleaned_copy_is_made_once(
-    postgres, tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.fixture
+def cleaner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The settings for a program that waits while the file "log.wait" exists."""
     program, log, copies = tmp_path / "python", tmp_path / "log", tmp_path / "copies"
     program.write_text(CLEANER.format(python=sys.executable, log=str(log)))
     program.chmod(0o700)
@@ -409,9 +411,14 @@ def test_the_cleaned_copy_is_made_once(
     monkeypatch.setattr(listen_enhance, "SIZE", 5)
     monkeypatch.setattr(listen_enhance, "SHA256", hashlib.sha256(b"model").hexdigest())
     copies.mkdir(mode=0o700)
-    text = "copies = 'copies'\ncleaner = ['python', 'model']" + SETTINGS
+    return "copies = 'copies'\ncleaner = ['python', 'model']" + SETTINGS
 
-    for shop in _shop(postgres, tmp_path, caplog, text):
+
+def test_the_cleaned_copy_is_made_once(
+    postgres, tmp_path: Path, caplog: pytest.LogCaptureFixture, cleaner: str
+) -> None:
+    log, copies = tmp_path / "log", tmp_path / "copies"
+    for shop in _shop(postgres, tmp_path, caplog, cleaner):
         path = shop.sealed(1)
         key = shop.call(path, "marine-fm")
         cleaned = lambda key=key, shop=shop: shop.get(key, "/state").json()["cleaned"]["state"]
@@ -447,3 +454,114 @@ def test_the_cleaned_copy_is_made_once(
         foreign = shop.http.post(f"/api/v1/items/{key}/audio/cleaned", json={})
         assert foreign.json()["error"]["code"] == "foreign_origin"
         assert log.read_text() == "made "
+
+
+def _until(true: Callable[[], object], seconds: float = 10) -> None:
+    end = time.monotonic() + seconds
+    while not true():
+        assert time.monotonic() < end, "gave up waiting"
+        time.sleep(0.05)
+
+
+def test_a_queue_for_cleaning_holds_no_audio(
+    postgres, tmp_path: Path, caplog: pytest.LogCaptureFixture, cleaner: str
+) -> None:
+    size = 8 << 20
+    log, wait = tmp_path / "log", tmp_path / "log.wait"
+    wait.touch()
+    for shop in _shop(postgres, tmp_path, caplog, cleaner):
+        paths = [shop.sealed(i, data=bytes([i]) * size) for i in range(1, 7)]
+        keys = [shop.call(path, "nfm") for path in paths]
+        with ThreadPoolExecutor(20) as pool:
+            tracemalloc.start()
+            try:
+                running = pool.submit(shop.clean, keys[0])
+                _until(log.exists)
+                before = tracemalloc.get_traced_memory()[0]
+                same = [pool.submit(shop.clean, key) for key in (keys[0], keys[0][:32]) * 3]
+                queued = [pool.submit(shop.clean, key) for key in keys[1:4]]
+                time.sleep(1.5)
+                assert tracemalloc.get_traced_memory()[0] - before < size
+            finally:
+                tracemalloc.stop()
+                wait.unlink(missing_ok=True)
+            replies = [job.result() for job in (running, *same, *queued)]
+        assert {r.json()["cleaned"]["state"] for r in replies} == {"available"}
+        assert log.read_text() == "made " * 4
+
+        # Past the limit the answer comes at once, and the place is free again afterwards.
+        wait.touch()
+        more = [shop.call(shop.sealed(i, data=bytes([i]) * 9), "nfm") for i in range(11, 16)]
+        with ThreadPoolExecutor(20) as pool:
+            try:
+                queued = [pool.submit(shop.clean, key) for key in more[:4]]
+                _until(lambda: log.read_text() == "made " * 5)
+                time.sleep(0.5)
+                error = shop.clean(more[4]).json()["error"]
+                assert (error["code"], error["retry"]) == ("cleaning_busy", True)
+                # The calls become encrypted while three of them wait.
+                shop.pg.execute("UPDATE radio.event SET encrypted=true")
+            finally:
+                wait.unlink(missing_ok=True)
+            replies = [job.result().json() for job in queued]
+        assert log.read_text() == "made " * 5
+        assert sum("error" in r and r["error"]["code"] == "encrypted" for r in replies) == 3
+        shop.pg.execute("UPDATE radio.event SET encrypted=false")
+        assert shop.clean(more[4]).json()["cleaned"]["state"] == "available"
+
+
+def test_slow_players_cannot_fill_the_memory(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
+    size = 16 << 20  # more than the sockets hold
+    monkeypatch.setattr(files, "MOST_HELD", 2 * size)
+    key = shop.call(shop.sealed(1, data=b"x" * size))
+    address = httpx.URL(shop.origin)
+    asked = f"GET /api/v1/items/{key}/audio HTTP/1.1\r\nHost: localhost\r\n\r\n".encode()
+    players = [socket.create_connection((address.host, address.port or 80)) for _ in range(2)]
+    try:
+        for player in players:
+            player.sendall(asked)
+            assert player.recv(12) == b"HTTP/1.1 200"
+        reply = shop.get(key)
+        assert (reply.status_code, reply.json()["error"]["code"]) == (503, "audio_busy")
+        assert shop.get(key, "/state").json()["original"]["state"] == "available"
+    finally:
+        for player in players:
+            player.close()
+    _until(lambda: shop.get(key).status_code == 200)
+    for _ in range(5):  # a finished or failed reply gives its space back
+        assert shop.get(key).content == b"x" * size
+
+
+def test_copies_inside_a_linked_folder(
+    postgres, tmp_path: Path, caplog: pytest.LogCaptureFixture, cleaner: str
+) -> None:
+    real, other = tmp_path / "real", tmp_path / "other"
+    other.mkdir()
+    (real / "copies").mkdir(parents=True, mode=0o700)
+    (tmp_path / "share").symlink_to(real)
+    inside = cleaner.replace("'copies'", "'real/copies'")
+    with pytest.raises(ConfigError, match=r"copies.*roots\.audio"):
+        settings(tmp_path, inside)
+    around = "copies = '.'" + SETTINGS
+    with pytest.raises(ConfigError, match="separate"):
+        settings(tmp_path, around)
+
+    # The link is moved after the start.
+    (tmp_path / "share").unlink()
+    (tmp_path / "share").symlink_to(other)
+    for shop in _shop(postgres, tmp_path, caplog, inside):
+        key = shop.call(f"{STORED}/older/old.mp3", "nfm")
+        assert shop.get(key, "/state").json()["cleaned"]["state"] == "not_made"
+        (tmp_path / "share").unlink()
+        (tmp_path / "share").symlink_to(real)
+        assert shop.get(key, "/state").json()["cleaned"]["state"] == "copies_not_private"
+        assert shop.clean(key).json()["error"]["code"] == "copies_not_private"
+        assert not list((real / "copies").iterdir())
+
+
+def test_a_silent_share_does_not_stop_the_start(tmp_path: Path) -> None:
+    (tmp_path / "share").mkdir()
+    with _silent_mount(tmp_path / "share"):
+        started = time.monotonic()
+        settings(tmp_path, "copies = 'copies'" + SETTINGS.replace('"share"', '"share/below"'))
+        assert time.monotonic() - started < 3

@@ -105,6 +105,7 @@ def create_app(settings: Settings) -> ASGIApp:
         try:
             yield
         finally:
+            await app.state.files.close()
             await app.state.db.close()
 
     app = Starlette(

@@ -40,7 +40,9 @@ THREADS = 8  # for each folder. A thread that hangs keeps its place until the sh
 CHUNK = 256 << 10
 MOST_AUDIO = 64 << 20
 MOST_MANIFEST = 16 << 20
+MOST_HELD = 256 << 20  # audio in memory for all replies together, until each has been sent
 CLEAN_SECONDS = 300
+MOST_CLEANS = 4  # different calls being cleaned or waiting for it. One runs at a time
 
 ANALOGUE = frozenset(
     (
@@ -96,6 +98,29 @@ def _changed() -> Problem:
 
 def _code(problem: Problem) -> str:
     return str(problem.body["error"]["code"])
+
+
+class Space:
+    """The share of MOST_HELD that one audio takes. It is given back when nothing uses the audio."""
+
+    _lock = threading.RLock()  # the collector may run __del__ while this thread holds it
+    _held = 0
+
+    def __init__(self, size: int) -> None:
+        self._size = 0
+        with Space._lock:
+            if Space._held + size > MOST_HELD:
+                message = "Too much audio is being sent at once."
+                raise Problem("audio_busy", message, 503, retry=True)
+            Space._held += size
+            self._size = size
+
+    def free(self) -> None:
+        with Space._lock:
+            Space._held -= self._size
+            self._size = 0
+
+    __del__ = free
 
 
 class _Dropped(Exception):
@@ -227,7 +252,15 @@ def _open(root: Path, parts: tuple[str, ...], step: Step) -> int:
         os.close(top)
 
 
-def _read(root: Path, parts: tuple[str, ...], most: int, step: Step) -> bytes:
+def _scan(
+    root: Path,
+    parts: tuple[str, ...],
+    most: int,
+    step: Step,
+    take: Callable[[bytes], object],
+    begin: Callable[[int], object] = lambda size: None,
+) -> int:
+    """Pass a file on in pieces, after begin(size). Gives its size. Nothing is kept here."""
     file = _open(root, parts, step)
     try:
         step()
@@ -236,16 +269,18 @@ def _read(root: Path, parts: tuple[str, ...], most: int, step: Step) -> bytes:
             raise _refused()
         if not 0 < info.st_size <= most:
             raise _unreadable()
-        data = bytearray()
-        while len(data) <= info.st_size:
+        begin(info.st_size)
+        size = 0
+        while size <= info.st_size:
             step()
             part = os.read(file, CHUNK)
             if not part:
                 break
-            data += part
-        if len(data) != info.st_size:
+            size += len(part)
+            take(part)
+        if size != info.st_size:
             raise _changed()  # somebody is writing it
-        return bytes(data)
+        return size
     finally:
         os.close(file)
 
@@ -262,7 +297,8 @@ def _listed(root: Path, parts: tuple[str, ...], sealed: bool, step: Step) -> str
         return None
     folder = parts[:-2]
     try:
-        data = _read(root, (*folder, "manifest.json"), MOST_MANIFEST, step)
+        data = bytearray()
+        _scan(root, (*folder, "manifest.json"), MOST_MANIFEST, step, data.extend)
     except Problem as problem:
         if _code(problem) != "file_missing":
             raise
@@ -279,14 +315,62 @@ def _listed(root: Path, parts: tuple[str, ...], sealed: bool, step: Step) -> str
 
 
 @dataclass(frozen=True, slots=True)
-class Audio:
-    data: bytes
+class Checked:
+    """What a file was when it was read. Its bytes are not kept, so this may wait for anything."""
+
+    size: int
     digest: str
-    checked: bool  # the bytes match the manifest that was sealed with them
+    listed: bool  # the bytes match the manifest that was sealed with them
+
+
+@dataclass(frozen=True, slots=True)
+class Audio(Checked):
+    """Audio on its way to a player. Keep this object until the last byte has been sent."""
+
+    data: bytearray
+    space: Space
+
+
+def _check(
+    root: Path,
+    parts: tuple[str, ...],
+    listed: str | None,
+    step: Step,
+    take: Callable[[bytes], object] = lambda part: None,
+    begin: Callable[[int], object] = lambda size: None,
+) -> Checked:
+    digest = hashlib.sha256()
+
+    def both(part: bytes) -> None:
+        digest.update(part)
+        take(part)
+
+    size = _scan(root, parts, MOST_AUDIO, step, both, begin)
+    if listed not in (None, digest.hexdigest()):
+        raise _changed()
+    return Checked(size, digest.hexdigest(), listed is not None)
+
+
+def _load(root: Path, parts: tuple[str, ...], listed: str | None, step: Step) -> Audio:
+    """The same with the bytes, once there is space for them."""
+    data = bytearray()
+    spaces: list[Space] = []
+    try:
+        found = _check(
+            root, parts, listed, step, data.extend, lambda size: spaces.append(Space(size))
+        )
+    except BaseException:
+        data.clear()
+        for space in spaces:  # the error may keep this frame for a while
+            space.free()
+        raise
+    return Audio(found.size, found.digest, found.listed, data, spaces[0])
 
 
 @dataclass(frozen=True, slots=True)
 class _Call:
+    key: str
+    recording: str
     protocol: str
     path: str
 
@@ -297,6 +381,13 @@ class Files:
         self._db = db
         self._lanes = {name: Lane() for name in (*settings.roots, "copies")}
         self._cleaning = asyncio.Lock()
+        self._cleans: dict[_Call, asyncio.Task[None]] = {}
+
+    async def close(self) -> None:
+        """Stop cleaning. A copy that is not finished leaves nothing behind."""
+        for job in self._cleans.values():
+            job.cancel()
+        await asyncio.gather(*self._cleans.values(), return_exceptions=True)
 
     async def _call(self, key: str, recording: str) -> _Call:
         """The one gate to stored audio. It reads the item again for every request."""
@@ -327,7 +418,7 @@ class Files:
             raise Problem("left_out", "Audio of this type is not kept or played.", 403)
         if not path:
             raise Problem("not_stored", "No audio was stored for this call.", 404)
-        return _Call(protocol, path)
+        return _Call(item["key"], item["recording"], protocol, path)
 
     def _place(self, path: str) -> tuple[str, Root, tuple[str, ...]]:
         """Turn a stored path into a root and the names below it, without touching a file."""
@@ -348,29 +439,27 @@ class Files:
             raise _refused()
         return name, root, parts
 
-    async def _original(self, call: _Call) -> Audio:
+    async def _original[T](
+        self, call: _Call, read: Callable[[Path, tuple[str, ...], str | None, Step], T]
+    ) -> T:
+        """Run read(root, names, listed digest, step) on the file of this call."""
         name, root, parts = self._place(call.path)
         # A harvest writes PLAN/NUMBER/ATTEMPT/audio/FILE.
         sealed = bool(re.search(r"/[0-9a-f]{64}/[0-9]+/[0-9]+/audio/[^/]+$", call.path))
 
-        def work(step: Step) -> Audio:
-            listed = _listed(root.folder, parts, sealed, step)
-            data = _read(root.folder, parts, MOST_AUDIO, step)
-            digest = hashlib.sha256(data).hexdigest()
-            if listed not in (None, digest):
-                raise _changed()
-            return Audio(data, digest, listed is not None)
+        def work(step: Step) -> T:
+            return read(root.folder, parts, _listed(root.folder, parts, sealed, step), step)
 
         return await self._lanes[name].run(work)
 
     async def audio(self, key: str, recording: str = "", *, cleaned: bool = False) -> Audio:
         """The original audio of a call, or the cleaned copy that was made from it."""
         call = await self._call(key, recording)
-        original = await self._original(call)
         if not cleaned:
-            return original
+            return await self._original(call, _load)
         self._cleanable(call)
-        copy = await self._copy(original.digest)
+        original = await self._original(call, _check)
+        copy = await self._copy(original.digest, _load)
         if not copy:
             raise Problem("not_cleaned", "No cleaned copy has been made yet.", 404)
         return copy
@@ -380,19 +469,19 @@ class Files:
         call = None
         try:
             call = await self._call(key, recording)
-            original = await self._original(call)
+            original = await self._original(call, _check)
         except Problem as problem:
             if call is None and _code(problem) in ("no_item", "several_items"):
                 raise
             state = _state(problem)
             return {"original": state, "cleaned": state}
-        state = {"state": "available", "checked": original.checked, "bytes": len(original.data)}
+        state = {"state": "available", "checked": original.listed, "bytes": original.size}
         try:
             self._cleanable(call)
-            copy = await self._copy(original.digest)
+            copy = await self._copy(original.digest, _check)
         except Problem as problem:
             return {"original": state, "cleaned": _state(problem)}
-        cleaned = {"state": "available", "bytes": len(copy.data)} if copy else {"state": "not_made"}
+        cleaned = {"state": "available", "bytes": copy.size} if copy else {"state": "not_made"}
         return {"original": state, "cleaned": cleaned}
 
     def _cleanable(self, call: _Call) -> tuple[Path, ...]:
@@ -408,81 +497,123 @@ class Files:
         # By content and model, so that a moved folder keeps its copies and new audio gets a new one.
         return Path(listen_enhance.SHA256, digest)
 
-    async def _copy(self, digest: str) -> Audio | None:
-        def work(step: Step) -> Audio | None:
-            step()
-            private = self._private()
-            step()
+    async def _copy[T](
+        self, digest: str, read: Callable[[Path, tuple[str, ...], str | None, Step], T]
+    ) -> T | None:
+        """Run read on the cleaned copy of the audio with this digest, if there is one."""
+
+        def work(private: Path, step: Step) -> T | None:
             path = listen_enhance.listening_copy(self._copy_name(digest), private)
-            if path is None:
-                return None
-            data = _read(private, (path.name,), MOST_AUDIO, step)
-            return Audio(data, hashlib.sha256(data).hexdigest(), False)
+            return read(private, (path.name,), None, step) if path else None
 
-        return await self._lanes["copies"].run(work)
+        return await self._in_copies(work)
 
-    def _private(self) -> Path:
-        folder = self._settings.copies
-        assert folder
-        for name in ("audio", "older_audio"):
-            if root := self._settings.roots.get(name):
+    async def _in_copies[T](self, work: Callable[[Path, Step], T]) -> T:
+        """Run work(folder, step) once the copies folder is known to be private and separate."""
+        copies = self._settings.copies
+        assert copies
+        roots = [name for name in ("audio", "older_audio") if name in self._settings.roots]
+
+        async def real(name: str) -> Path:
+            def resolve(step: Step) -> Path:
+                step()
+                return self._settings.roots[name].folder.resolve()
+
+            return await self._lanes[name].run(resolve)
+
+        # A folder in the settings may be a link, and only its real place can be compared. Each is
+        # resolved in its own threads. If one does not answer, nothing is known, so this stops.
+        places = await asyncio.gather(*(real(name) for name in roots))
+
+        def checked(step: Step) -> T:
+            step()
+            folder = copies
+            for place in places:
                 try:
-                    folder = listen_enhance.private_copies(folder, root.folder)
+                    folder = listen_enhance.private_copies(copies, place)
                 except FileNotFoundError:
                     raise _not_mounted() from None
                 except ValueError:
                     message = "The folder for cleaned copies must be private and separate."
                     raise Problem("copies_not_private", message, 500) from None
-        return folder
+            step()
+            return work(folder, step)
+
+        return await self._lanes["copies"].run(checked)
 
     async def clean(self, key: str, recording: str = "") -> None:
-        """Make the cleaned copy with "listen enhance", unless there is one."""
+        """Make the cleaned copy with "listen enhance", unless there is one.
+
+        A request joins the job of the same call. No audio is read before a job is admitted, and a
+        waiting job holds none.
+        """
         call = await self._call(key, recording)
-        python, model = self._cleanable(call)
-        original = await self._original(call)
+        self._cleanable(call)
+        job = self._cleans.get(call)
+        if not job:
+            if len(self._cleans) >= MOST_CLEANS:
+                message = "Other calls are being cleaned. Try again when they are done."
+                raise Problem("cleaning_busy", message, 503, retry=True)
+            job = asyncio.create_task(self._clean(call))
+            self._cleans[call] = job
+
+            def ended(job: asyncio.Task[None]) -> None:
+                del self._cleans[call]
+                if not job.cancelled():
+                    job.exception()  # seen, also when every request has gone
+
+            job.add_done_callback(ended)
+        await asyncio.shield(job)
+
+    async def _clean(self, call: _Call) -> None:
+        async with self._cleaning:
+            call = await self._call(call.key, call.recording)  # it may have changed in the queue
+            python, model = self._cleanable(call)
+            with tempfile.TemporaryDirectory() as scratch:
+                await self._make(call, Path(scratch, "original.mp3"), python, model)
+
+    async def _make(self, call: _Call, source: Path, python: Path, model: Path) -> None:
+        # The program reads checked bytes from this machine, never from the share.
+        def spool(root: Path, parts: tuple[str, ...], listed: str | None, step: Step) -> Checked:
+            with source.open("xb") as stream:
+                return _check(root, parts, listed, step, stream.write)
+
+        original = await self._original(call, spool)
         failed = Problem("cleaning_failed", "The cleaned copy could not be made.", 500)
 
-        def prepare(step: Step) -> Path:
-            step()
-            folder = self._private()
-            step()
+        def prepare(folder: Path, step: Step) -> Path:
             try:
                 listen_enhance._model(model, False)
             except OSError, ValueError:
                 raise failed from None
             return listen_enhance._copy_path(self._copy_name(original.digest), folder)
 
-        async with self._cleaning:  # one at a time, and a second request finds the first one's copy
-            if await self._copy(original.digest):
-                return
-            target = await self._lanes["copies"].run(prepare)
-            with tempfile.TemporaryDirectory() as scratch:
-                # The program reads checked bytes from this machine, never from the share.
-                source = Path(scratch, "original.mp3")
-                source.write_bytes(original.data)
-                try:
-                    process = await asyncio.create_subprocess_exec(
-                        python,
-                        "-I",
-                        listen_enhance.__file__,
-                        model,
-                        stdin=asyncio.subprocess.PIPE,
-                        stdout=asyncio.subprocess.DEVNULL,
-                        stderr=asyncio.subprocess.DEVNULL,  # its messages can hold paths
-                    )
-                except OSError:
-                    raise failed from None
-                try:
-                    async with asyncio.timeout(CLEAN_SECONDS):
-                        await process.communicate(json.dumps([[str(source), str(target)]]).encode())
-                except OSError:  # a time limit is one too. The copy below decides
-                    pass
-                finally:
-                    if process.returncode is None:
-                        process.kill()
-                        await process.wait()
-            if not await self._copy(original.digest):
-                raise failed
+        if await self._copy(original.digest, _check):
+            return
+        target = await self._in_copies(prepare)
+        try:
+            process = await asyncio.create_subprocess_exec(
+                python,
+                "-I",
+                listen_enhance.__file__,
+                model,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,  # its messages can hold paths
+            )
+        except OSError:
+            raise failed from None
+        try:
+            async with asyncio.timeout(CLEAN_SECONDS):
+                await process.communicate(json.dumps([[str(source), str(target)]]).encode())
+        except OSError:  # a time limit is one too. The copy below decides
+            pass
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+        if not await self._copy(original.digest, _check):
+            raise failed
 
     async def states(self) -> dict[str, Any]:
         """Whether each folder in the settings answers, all asked at the same time."""
