@@ -45,6 +45,16 @@ def test_supplement_only_the_radios_that_need_and_can_tune_it() -> None:
     ]
 
 
+@pytest.mark.parametrize(("of_pass", "expected"), [("", 28.0), (12.0, 12.0), ("auto", "auto")])
+def test_the_extra_slices_use_the_gain_of_the_pass_or_radio(
+    of_pass: str | float, expected: str | float
+) -> None:
+    plan = PassPlan("test", ((24, 1216),), gain=of_pass)
+    made = slices(plan, [(replace(RADIO, gain=28.0), INFO)])
+    assert made[-1].centre_hz == 1_090_000_000
+    assert {s.gain for s in made} == {expected}
+
+
 @pytest.mark.parametrize(
     ("kind", "detector", "mhz", "rate"),
     [

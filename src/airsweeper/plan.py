@@ -120,7 +120,8 @@ def slices(
                         f"warning: {plan.name}, {radio.label}: {channel.name} at {hz / 1e6:g} MHz {reason}"
                     )
             elif not any(channel.fits(s.centre_hz, usable, rate) for s in mine):
-                extra = Slice(radio.label, hz, rate, usable)
+                gain = plan.gain if plan.gain != "" else radio.gain
+                extra = Slice(radio.label, hz, rate, usable, gain)
                 mine.append(extra)
                 out.append(extra)
         if warn:
