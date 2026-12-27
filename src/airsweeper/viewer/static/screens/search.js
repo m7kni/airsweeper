@@ -44,7 +44,7 @@ function askTimes(filters, open) {
     save: "Search",
     onSave({ from, to }) {
       const next = { from: read("from", from, (all) => all[0]), to: read("to", to, (all) => all.at(-1)) };
-      if (next.from && next.to && next.from >= next.to) throw new Error("The start must be before the end.");
+      if (next.from && next.to && Date.parse(next.from) >= Date.parse(next.to)) throw new Error("The start must be before the end.");
       open((now_) => ({ ...now_, ...next }));
     },
   });
@@ -158,8 +158,12 @@ export function times(filters, open) {
 /** The identities that the words mean. One number on two systems is two, and each can be taken alone. */
 function identities(filters, open) {
   const box = h("div");
-  async function load({ also_identities: also, filter }, signal) {
+  let done; // the reply whose identities are here. One that was stopped or failed is asked for again
+  async function load(reply, signal) {
+    if (done === reply) return;
+    const { also_identities: also, filter } = reply;
     const parts = [];
+    let failed = false;
     if (also.length) {
       parts.push(h("fieldset", {}, h("legend", {}, "Also an identity"),
         also.map((id) => button(`${name(id)} on ${system(id)}`, () => open(() => ({ id: [id] })), { cls: "link", aria: `Search for the identity ${name(id)} on ${system(id)}` }))));
@@ -174,10 +178,13 @@ function identities(filters, open) {
       } catch (error) {
         if (signal.aborted) return;
         if (error.retry === undefined) console.error(error);
-        parts.push(h("p", { class: "quiet small" }, "The identities did not load."));
+        failed = true;
+        parts.push(h("p", { class: "quiet small" }, "The identities did not load. "), button("Load the identities", () => load(reply, signal), { cls: "link" }));
       }
     }
-    if (!signal.aborted) redraw(() => box.replaceChildren(...parts));
+    if (signal.aborted) return;
+    if (!failed) done = reply;
+    redraw(() => box.replaceChildren(...parts));
   }
   const name = (id) => decodeURIComponent(id.split(":")[2]);
   const system = (id) => decodeURIComponent(id.split(":")[0]);
@@ -196,6 +203,7 @@ function render(view, ctx) {
   const typed = (filters.q || []).join(" ").trim();
   let asking; // stops the request for a search that was not opened yet
   let next = filters; // that search, or this one. A second quick change adds to it
+  let state = "here"; // "asking" for a search that was not opened yet; "gone" when it was opened
 
   const problem = h("p", { class: "problem", id: "q-problem", role: "alert", hidden: true });
   const box = h("input", {
@@ -223,14 +231,21 @@ function render(view, ctx) {
    * results that are on the page. The search that runs now stops at once, and goes on only after a
    * mistake. update(filters) returns the new filters.
    */
-  async function open(update) {
-    asking?.abort();
-    asking = new AbortController();
-    const { signal } = asking;
+  function open(update) {
     const wanted = update(next);
     // What was typed counts too, unless this very change is about the text.
     const q = String(wanted.q ?? "") === String(next.q ?? "") ? box.value.trim() : String(wanted.q ?? "");
     next = { ...wanted, q: q ? [q] : [] };
+    ask();
+  }
+
+  /** Ask for the first page of "next". */
+  async function ask() {
+    asking?.abort();
+    asking = new AbortController();
+    const { signal } = asking;
+    state = "asking";
+    const q = one(next, "q");
     const href = link("search", { ...change(ctx.address, { item: undefined }), filters: next });
     const others = (given) => link("search", { filters: { ...given, q: "" } });
     right();
@@ -244,6 +259,7 @@ function render(view, ctx) {
       if (signal.aborted || ctx.signal.aborted) return;
       if (error.status === 400 && !error.suggest && others(next) === others(filters)) {
         next = filters;
+        state = "here";
         section.removeAttribute("aria-busy");
         wrong(error, q);
         list.resume();
@@ -253,6 +269,7 @@ function render(view, ctx) {
     }
     if (signal.aborted || ctx.signal.aborted) return;
     handed = { href, reply };
+    state = "gone";
     // Back leads to the text before, and not to each change of a filter. The same address again
     // draws this view again.
     ctx.go(href, { replace: q === typed && href !== location.hash });
@@ -281,7 +298,7 @@ function render(view, ctx) {
   const keep = (name) => filters[name] || [];
   const number = Object.entries(filters).filter(([name]) => name !== "q" && name !== "mode").flatMap(([, list_]) => list_).length;
   const narrow = matchMedia("(max-width: 900px)"); // as in search.css, where only then the filters can close
-  const choosing = h("details", { class: "filters", open: !narrow.matches }, h("summary", {}, number ? `Filters (${number})` : "Filters"),
+  const controls = () => [
     who.box,
     times(filters, open),
     ticks("Kind", "kind", Object.entries(KINDS), filters, open),
@@ -294,7 +311,10 @@ function render(view, ctx) {
     check("Include routine frames", {
       id: "f-routine", checked: keep("routine").some((v) => v === "yes" || v === "true"),
       on: { change: ({ target }) => open((now) => ({ ...now, routine: target.checked ? "yes" : "" })) },
-    }));
+    }),
+  ];
+  const summary = h("summary", {}, number ? `Filters (${number})` : "Filters");
+  const choosing = h("details", { class: "filters", open: !narrow.matches }, summary, controls());
   // A wide window has no button for them, so there they are open. A box in use is never closed.
   narrow.addEventListener("change", () => (choosing.open = !narrow.matches || choosing.contains(document.activeElement)), { signal: ctx.signal });
   view.append(...ctx.head(),
@@ -307,14 +327,24 @@ function render(view, ctx) {
 
   views.set(view, {
     leave() {
+      document.querySelector("dialog[open]")?.close(); // it would act on this page from another one
       asking?.abort();
       list.pause();
     },
+    /** Everything goes on where it was, so the page is the same as for someone who never left. */
     resume() {
-      // Another text may have been typed here before this page was left.
-      box.value = typed;
-      next = filters;
-      section.removeAttribute("aria-busy");
+      if (state === "asking") {
+        ask();
+        return;
+      }
+      if (state === "gone") {
+        // Another search was opened from here. This page is the one before it, in its boxes too.
+        state = "here";
+        next = filters;
+        box.value = typed;
+        section.removeAttribute("aria-busy");
+        redraw(() => choosing.replaceChildren(summary, ...controls()));
+      }
       list.resume();
     },
   });
