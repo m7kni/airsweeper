@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
@@ -46,24 +47,22 @@ async def show(request: Request) -> JSONResponse:
         return JSONResponse(await export.show(conn, request.path_params["id"]))
 
 
-async def file(request: Request) -> Response:
-    """Download a finished export."""
+async def _ready(request: Request) -> dict[str, Any]:
+    """What a download needs, or the reason why it may not start."""
     async with tables(request.app.state.db.read(_CHECK_SECONDS)) as conn:
-        found = await export.ready(conn, request.path_params["id"])
-    settings = request.app.state.settings
+        return await export.ready(conn, request.app.state.settings, request.path_params["id"])
 
-    def size() -> int:
-        return path.lstat().st_size
 
-    path = await asyncio.to_thread(
-        export.path, settings, request.path_params["id"], found["format"]
-    )
-    try:
-        whole = await asyncio.to_thread(size) == found["bytes"]
-    except OSError:
-        raise Problem("no_file", "The file of this export is no longer there.", 410) from None
-    if not whole:
-        raise Problem("file_changed", "The file of this export was changed.", 409)
+async def check(request: Request) -> JSONResponse:
+    """Say whether a download may start now. A page can show the reason if it may not."""
+    return JSONResponse(await _ready(request))
+
+
+async def file(request: Request) -> Response:
+    """Download a finished export. This makes the same check itself, just before it starts."""
+    found = await _ready(request)
+    settings, number = request.app.state.settings, request.path_params["id"]
+    path = await asyncio.to_thread(export.path, settings, number, found["format"])
     return FileResponse(
         path,
         media_type=export.FORMATS[found["format"]],
@@ -75,5 +74,6 @@ async def file(request: Request) -> Response:
 routes = [
     Route("/exports", make, methods=["POST"]),
     Route("/exports/{id:uuid}", show),
+    Route("/exports/{id:uuid}/check", check),
     Route("/exports/{id:uuid}/file", file),
 ]

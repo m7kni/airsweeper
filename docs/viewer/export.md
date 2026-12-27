@@ -28,7 +28,9 @@ If the page has stopped counting, or the list has changed, the dialog first says
 - No file has the place of a stored file. In a text it is replaced by `[stored file]`.
 - Sound and samples are links. They work for as long as the viewer has the same address and the item.
 
-If you cancel an export, or if it fails, the card says how many rows were written. There is then no file to download. A file is also refused if one of its items has turned out to be encrypted since. Export the items again.
+If you cancel an export, or if it fails, the card says how many rows were written. There is then no file to download.
+
+The viewer checks a file each time that a download starts. If an item whose content is in the file has turned out to be encrypted since, the file is not given out, and the card says so. Export the items again. The new file leaves out what that item says. An item that has only gone from the viewer does not stop a download.
 
 ## Limits
 
@@ -119,4 +121,4 @@ rows = [dict(zip(map(plain, header), map(plain, row))) for row in rows]
 
 ## For a program
 
-`POST /api/v1/exports` takes `format` and either the `selection` of a [frozen list](search.md) or `items`, up to 10,000 pairs of `key` and `recording`. `GET /api/v1/exports/ID` says how far it is. `file` in the reply is the address of the file, and it is `null` until the file is whole. `POST /api/v1/jobs/ID/cancel` stops it.
+`POST /api/v1/exports` takes `format` and either the `selection` of a [frozen list](search.md) or `items`, up to 10,000 pairs of `key` and `recording`. `GET /api/v1/exports/ID` says how far it is. `file` in the reply is the address of the file, and it is `null` until the file is whole. `GET /api/v1/exports/ID/check` says whether a download may start now, or why not. The download makes the same check. `POST /api/v1/jobs/ID/cancel` stops it.

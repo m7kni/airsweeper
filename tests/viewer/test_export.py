@@ -344,6 +344,58 @@ def test_an_item_that_turns_out_encrypted_closes_the_file(exports: Exports) -> N
     assert (reply.status_code, reply.json()["error"]["code"]) == (410, "now_encrypted")
 
 
+def test_an_item_that_goes_does_not_hide_one_that_turns_out_encrypted(exports: Exports) -> None:
+    pg = exports.world.pg
+    made = exports.ask(format="json", items=exports.items("e.kind='call'"))
+    exports.claim()
+    exports.finish(made)
+    address = f"/api/v1/exports/{made['id']}"
+    # One less that was withheld, and one less that was not: neither is a reason to refuse.
+    for which in ("encrypted", "NOT encrypted"):
+        pg.execute(
+            f"""DELETE FROM radio.event WHERE id=(SELECT max(id) FROM radio.event
+            WHERE kind='call' AND {which})"""
+        )
+        assert exports.client.get(f"{address}/file").status_code == 200
+    # Now as many are encrypted as when the file was written, but not the same ones.
+    pg.execute(
+        """UPDATE radio.event SET encrypted=true WHERE id=(SELECT min(id) FROM radio.event
+        WHERE kind='call' AND NOT encrypted)"""
+    )
+    assert pg.execute("SELECT count(*) FROM radio.event WHERE encrypted").fetchone() == (6,)
+    reply = exports.client.get(f"{address}/file")
+    assert reply.status_code == 410, "the file was given out"
+    assert reply.json()["error"]["code"] == "now_encrypted"
+    assert "Export the items again" in reply.json()["error"]["message"]
+    assert exports.client.head(f"{address}/file").status_code == 410
+    assert exports.client.get(f"{address}/check").json() == reply.json()
+
+
+def test_a_row_without_content_is_no_reason_to_refuse(exports: Exports) -> None:
+    """An item that was gone when its row was written, and comes back encrypted."""
+    pg = exports.world.pg
+    items = exports.items("p.name='pocsag'")[:20]
+    made = exports.ask(format="csv", items=items)
+    new = "f" * 64
+    change = "UPDATE radio.event SET event_key=%s,uid=left(%s,32)::uuid WHERE event_key=%s"
+    pg.execute(change, (new, new, items[3]["key"]))
+    exports.claim()
+    assert "gone" in exports.finish(made)
+    pg.execute(change, (items[3]["key"], items[3]["key"], new))
+    pg.execute("UPDATE radio.event SET encrypted=true WHERE event_key=%s", (items[3]["key"],))
+    address = f"/api/v1/exports/{made['id']}/check"
+    assert exports.client.get(address).json() == exports.show(made)
+    pg.execute("UPDATE radio.event SET encrypted=true WHERE event_key=%s", (items[4]["key"],))
+    assert exports.client.get(address).status_code == 410
+    # Without the notes of what was withheld nobody can tell, so the file stays here.
+    pg.execute("UPDATE radio.event SET encrypted=false WHERE event_key=%s", (items[4]["key"],))
+    (notes,) = exports.folder.glob("*.withheld")
+    notes.write_bytes(notes.read_bytes()[:-1])
+    assert exports.client.get(address).json()["error"]["code"] == "file_changed"
+    notes.unlink()
+    assert exports.client.get(address).json()["error"]["code"] == "no_file"
+
+
 def test_no_stored_place_and_no_row_number(exports: Exports) -> None:
     pg = exports.world.pg
     pg.execute(
@@ -500,7 +552,7 @@ def test_a_file_is_kept_for_a_day(exports: Exports) -> None:
     exports.claim()
     exports.finish(made)
     exports.tidy()
-    assert [path.suffix for path in exports.folder.iterdir()] == [".csv"]
+    assert {path.suffix for path in exports.folder.iterdir()} == {".csv", ".withheld"}
     exports.world.pg.execute("UPDATE viewer.job SET finished=finished-interval '25 hours'")
     found = exports.show(made)
     assert (found["state"], found["file"]) == ("expired", None)
@@ -768,9 +820,9 @@ def test_memory_stays_steady(exports: Exports, start: Callable, format_: str) ->
     pg, many = exports.world.pg, int(os.getenv("EXPORT_ROWS", "30000"))
     pg.execute(
         """INSERT INTO radio.event(t,sample_start,freq_hz,uid,event_key,recording_id,protocol_id,
-            decoder_id,kind,checked,fields)
+            decoder_id,kind,checked,encrypted,fields)
         SELECT t+n*interval '1 second',n,200000,left(k,32)::uuid,k,recording_id,protocol_id,
-            decoder_id,kind,checked,jsonb_build_object('n',n,'words',repeat('invented ',20))
+            decoder_id,kind,checked,n%%10=0,jsonb_build_object('n',n,'words',repeat('invented ',20))
         FROM (SELECT * FROM radio.event ORDER BY id LIMIT 1) e
         CROSS JOIN LATERAL (SELECT n,md5('a'||n)||md5('b'||n) AS k FROM generate_series(1,%s) n) x""",
         (many,),
@@ -802,9 +854,15 @@ def test_memory_stays_steady(exports: Exports, start: Callable, format_: str) ->
     )
     assert late < early + 60
     began = time.monotonic()
-    reply = exports.client.head(found["file"])  # with the check that no item is encrypted now
-    print(f"the file can be fetched after {time.monotonic() - began:.1f} s")
+    reply = exports.client.head(found["file"])
     assert int(reply.headers["content-length"]) == found["bytes"]
+    allowed = time.monotonic() - began
+    # The item in the last place, so that the check has to look at all the others.
+    pg.execute("UPDATE radio.event SET encrypted=true WHERE freq_hz=200000 AND sample_start=1")
+    began = time.monotonic()
+    assert exports.client.head(found["file"]).status_code == 410
+    refused = time.monotonic() - began
+    print(f"the check takes {allowed:.1f} s to allow the file and {refused:.1f} s to refuse it")
     path = exports.folder / f"{made['id']}.{format_}"
     with path.open(newline="") as file:
         if format_ == "csv":

@@ -98,7 +98,7 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(card(page)).to_have_count(2)
     expect(card(page, "The file has 5 rows")).to_have_count(1)
     with page.expect_download() as again:
-        card(page, "15 items").get_by_role("link", name="Download").click()
+        card(page, "15 items").get_by_role("button", name="Download").click()
     assert keys(again.value) == wanted
     for text in ("15 items", "5 items as CSV"):
         card(page, text).get_by_role("button", name="Dismiss").click()
@@ -108,9 +108,31 @@ def check(page: Page, viewer: Viewer) -> None:
     visit(page, viewer, link.removeprefix(viewer.url))
     settled(page)
     expect(page.locator(f'#view .rows [data-key="{wanted[0]}"]')).to_have_count(1)
+    refused(page, viewer)
     interrupted(page, viewer)
     failure(page, viewer)
     narrow(page, viewer)
+
+
+def refused(page: Page, viewer: Viewer) -> None:
+    """The page says why a file is not given out, and a new export works."""
+    visit(page, viewer, "#/search?type=pocsag&check=failed")
+    settled(page)
+    first = read(fetch(page, "Export 15 matches", "json"))
+    viewer.pg.execute("UPDATE event SET encrypted=true WHERE event_key=%s", (first[4]["key"],))
+    number = card(page).get_attribute("data-id")
+    viewer.expected.add(f"410 for /api/v1/exports/{number}/check")
+    card(page).get_by_role("button", name="Download").click()
+    said = card(page).get_by_role("status")
+    expect(said).to_contain_text("has turned out to be encrypted since it was written")
+    expect(said).to_contain_text("Export the items again.")
+    expect(card(page).get_by_role("button", name="Download")).to_have_count(0)
+    expect(card(page).get_by_role("button", name="Dismiss")).to_be_focused()
+    again = read(fetch(page, "Export 15 matches", "json"))
+    assert [row["key"] for row in again] == [row["key"] for row in first]
+    assert first[4]["texts"] and not again[4]["texts"]
+    while card(page).count():
+        card(page).first.get_by_role("button", name="Dismiss").click()
 
 
 def interrupted(page: Page, viewer: Viewer) -> None:
@@ -135,7 +157,7 @@ def interrupted(page: Page, viewer: Viewer) -> None:
         re.compile(r"The export was stopped\. [\d,]+ of 12,000 rows were written")
     )
     expect(said).to_be_visible(timeout=15_000)
-    expect(one.get_by_role("link", name="Download")).to_have_count(0)
+    expect(one.get_by_role("button", name="Download")).to_have_count(0)
     one.get_by_role("button", name="Dismiss").click()
 
 
@@ -152,7 +174,7 @@ def failure(page: Page, viewer: Viewer) -> None:
             )
         )
     ).to_be_visible(timeout=60_000)
-    expect(one.get_by_role("link", name="Download")).to_have_count(0)
+    expect(one.get_by_role("button", name="Download")).to_have_count(0)
     page.reload()
     expect(one.get_by_text("The export failed")).to_be_visible()
 

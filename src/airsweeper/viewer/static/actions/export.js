@@ -8,7 +8,7 @@ import { ApiError, get, send } from "../core/api.js";
 import { edit } from "../core/dialog.js";
 import { $, h, styles } from "../core/dom.js";
 import { count } from "../core/format.js";
-import { anchor, button, field } from "../core/parts.js";
+import { button, field } from "../core/parts.js";
 import { many, question } from "../core/results.js";
 
 const KEY = "airsweeper-exports"; // the exports that this browser shows, shared by its tabs
@@ -90,6 +90,31 @@ async function cancel(id, pressed) {
   }
 }
 
+/** Fetch the file, or say on the card why it is not given out. */
+async function download(id, pressed) {
+  const card = cards.get(id);
+  if (!card || pressed.disabled) return;
+  const had = pressed === document.activeElement; // a disabled button loses the focus
+  pressed.disabled = true;
+  card.rows.textContent = "Checking the file.";
+  let refused = false;
+  try {
+    const { file } = await get(`/exports/${id}/check`);
+    card.text.textContent = card.said;
+    card.text.classList.remove("problem");
+    const link = h("a", { href: file, download: true });
+    link.click(); // the server checks again before it sends anything
+  } catch (error) {
+    card.text.textContent = error.message;
+    card.text.classList.add("problem");
+    refused = error.status === 410; // for good. Any other trouble may pass
+  }
+  card.rows.textContent = "";
+  pressed.disabled = false;
+  if (refused) pressed.remove();
+  if (had && cards.has(id)) card.acts.firstElementChild.focus();
+}
+
 function draw(id, found) {
   const card = cards.get(id);
   if (!card) return;
@@ -102,11 +127,11 @@ function draw(id, found) {
   card.state = state;
   const had = card.acts.contains(document.activeElement);
   // Only a change of the state is read out, and not each step.
-  card.text.textContent = found.message ||
+  card.said = found.message ||
     { waiting: "It waits for its turn.", running: "It is being written.", done: `The file has ${many(n, ["row", "rows"])}. It is kept for a day.` }[state];
+  card.text.textContent = card.said;
   card.text.classList.toggle("problem", state === "failed" || state === "expired");
-  const done = found.file && anchor("Download", `/api/v1/exports/${id}/file`, { cls: "btn small main", icon: "down" });
-  if (done) done.setAttribute("download", "");
+  const done = found.file && button("Download", (event) => download(id, event.currentTarget), { cls: "small main", icon: "down" });
   card.acts.replaceChildren(...(OVER.includes(state)
     ? [done, button("Dismiss", () => dismiss(id), { cls: "small", aria: `Dismiss the export of ${items(n)}` })].filter(Boolean)
     : [button("Cancel", (event) => cancel(id, event.currentTarget), { cls: "small", aria: `Cancel the export of ${items(n)}` })]));

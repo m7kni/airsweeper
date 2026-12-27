@@ -7,6 +7,10 @@ Everything passes _row(), so no caller can skip its rules: nothing of the conten
 item, no stored place and no row number of the database. Audio and samples are links to the
 services that check who may have them, never bytes.
 
+An item can turn out to be encrypted after its row was written. So a third file, with one byte for
+each place of the list, says which rows were written without content. A download starts only if no
+other item of the list is encrypted now. It does not matter which items have gone meanwhile.
+
 A job reads the rows in batches. JSON is written as it is read. The columns of a CSV file are only
 known at the end, so its rows wait in a file beside it and are written in a second pass. The sizes
 are saved with the job, and each step first cuts the files back to them. So a worker that died in a
@@ -486,6 +490,11 @@ def path(settings: Settings, number: UUID, format_: str) -> Path:
     return folder(settings) / f"{number}.{format_}"
 
 
+def withheld(settings: Settings, number: UUID) -> Path:
+    """The file with a byte for each place of the list: 1 if the row was written without content."""
+    return folder(settings) / f"{number}.withheld"
+
+
 def _put(place: Path, size: int, data: bytes) -> int:
     """Write after the first "size" bytes, which were saved with the job. Gives the new size."""
     if size + len(data) > MOST_BYTES:
@@ -532,7 +541,7 @@ async def _export(conn: AsyncConnection, job: jobs.Job) -> bool:
     if done.exists():  # the step that ended the file was not saved
         await _disk(os.replace, done, part)
     # "size" and "waiting" are the sizes of the two files, and "read" how far the second pass is.
-    at = job.result or {"size": 0, "waiting": 0, "read": 0, "columns": [], "encrypted": 0}
+    at = job.result or {"size": 0, "waiting": 0, "read": 0, "columns": []}
     job.result = at
     if spec["format"] == "json":
         ended = await _write_json(conn, job, at, part)
@@ -544,11 +553,11 @@ async def _export(conn: AsyncConnection, job: jobs.Job) -> bool:
     if ended:
         # The name of a whole file comes last of all.
         await _disk(os.replace, part, done)
-        job.result = {"size": at["size"], "encrypted": at["encrypted"]}
+        job.result = {"size": at["size"]}
     return ended
 
 
-async def _next(conn: AsyncConnection, job: jobs.Job, at: dict[str, Any]) -> list[dict[str, Any]]:
+async def _next(conn: AsyncConnection, job: jobs.Job) -> list[dict[str, Any]]:
     """The next items of the list, and nothing after the last one."""
     assert jobs.settings
     await conn.execute("SET LOCAL jit=off")
@@ -558,12 +567,17 @@ async def _next(conn: AsyncConnection, job: jobs.Job, at: dict[str, Any]) -> lis
     async with conn.cursor(row_factory=dict_row) as cursor:
         await cursor.execute((await _query(conn)).encode(), values)
         found = await cursor.fetchall()
-    job.progress += len(found)
-    if found:
-        job.place = found[-1]["place"]
-    elif job.progress != job.spec["items"]:
+    # The places count from 1 without a gap, and the file of withheld() relies on it.
+    places = [row["place"] for row in found]
+    if places != list(range(job.progress + 1, job.progress + 1 + len(found))) or (
+        not found and job.progress != job.spec["items"]
+    ):
         raise Problem("list_changed", "The fixed list of this export is not whole any more.")
-    at["encrypted"] += sum(bool(row["encrypted"]) for row in found)
+    if found:
+        without = bytes(not row["present"] or row["encrypted"] for row in found)
+        await _disk(_put, withheld(jobs.settings, job.id), job.progress, without)
+        job.place = places[-1]
+    job.progress += len(found)
     base = job.spec["base"]
     # In a thread, so that the quick jobs beside this one go on.
     return await asyncio.to_thread(lambda: [_row(row, base, named, prefixes) for row in found])
@@ -575,7 +589,7 @@ def _json(value: Any) -> str:
 
 async def _write_json(conn: AsyncConnection, job: jobs.Job, at: dict[str, Any], part: Path) -> bool:
     first = not job.progress
-    found = await _next(conn, job, at)
+    found = await _next(conn, job)
     text = ",\n".join(map(_json, found))
     if first:
         about = {"version": 1, "made": stamp(datetime.now(UTC)), "items": job.spec["items"]}
@@ -591,7 +605,7 @@ async def _write_json(conn: AsyncConnection, job: jobs.Job, at: dict[str, Any], 
 async def _write_waiting(
     conn: AsyncConnection, job: jobs.Job, at: dict[str, Any], rows: Path
 ) -> None:
-    found = await _next(conn, job, at)
+    found = await _next(conn, job)
     if not found:
         at["listed"] = True
         at["columns"] = [*COLUMNS, *sorted(at["columns"])]
@@ -738,7 +752,7 @@ async def show(conn: AsyncConnection, number: UUID) -> dict[str, Any]:
     }
 
 
-async def ready(conn: AsyncConnection, number: UUID) -> dict[str, Any]:
+async def ready(conn: AsyncConnection, settings: Settings, number: UUID) -> dict[str, Any]:
     """show() for a file that may be sent now, or the reason why not."""
     found = await show(conn, number)
     if found["state"] in ("waiting", "running"):
@@ -747,17 +761,31 @@ async def ready(conn: AsyncConnection, number: UUID) -> dict[str, Any]:
         raise Problem("no_file", str(found["message"]), 410)
     row = await _found(conn, number)
     # An item can turn out to be encrypted after it was written, for example by a better decoder.
+    try:
+        without = await asyncio.to_thread(withheld(settings, number).read_bytes)
+        size = (await asyncio.to_thread(path(settings, number, found["format"]).lstat)).st_size
+    except OSError:
+        raise Problem("no_file", "The file of this export is no longer there.", 410) from None
+    if size != found["bytes"] or len(without) != found["items"]:
+        raise Problem("file_changed", "The file of this export was changed.", 409)
+    await conn.execute("SET LOCAL jit=off")
     now = await (
         await conn.execute(
-            f"""{_HERE} SELECT count(*) FROM here h JOIN event e ON e.id=h.id
+            f"""{_HERE} SELECT EXISTS(SELECT FROM here h JOIN event e ON e.id=h.id
             LEFT JOIN call c ON c.event_id=e.id
-            WHERE e.encrypted OR coalesce(c.status,'') LIKE 'encrypted%%'""",
-            {"selection": row["spec"]["selection"], "after": 0, "most": MOST_ITEMS},
+            WHERE (e.encrypted OR coalesce(c.status,'') LIKE 'encrypted%%')
+                AND get_byte(%(without)s::bytea,h.place::int-1)=0)""",
+            {
+                "selection": row["spec"]["selection"],
+                "after": 0,
+                "most": MOST_ITEMS,
+                "without": without,
+            },
         )
     ).fetchone()
     assert now
-    if now[0] > row["result"]["encrypted"]:
-        message = "An item of this file has turned out to be encrypted. Export the items again."
+    if now[0]:
+        message = "An item in this file has turned out to be encrypted since it was written, so the file is not given out. Export the items again. The new file leaves out what that item says."
         raise Problem("now_encrypted", message, 410)
     return found
 
