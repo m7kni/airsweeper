@@ -1,1 +1,74 @@
-export default null;
+// What the item is, who it is from and what it says.
+import { change, link } from "../core/address.js";
+import { h } from "../core/dom.js";
+import { roleName } from "../core/format.js";
+import { anchor, note } from "../core/parts.js";
+import { address } from "../core/router.js";
+import { date, full, time } from "../core/time.js";
+import { about, line, lines, show, words } from "./shared/item.js";
+
+const KINDS = { __proto__: null, call: ["Call", "call"], message: ["Message", "msg"], frame: ["Control frame", "packet"], signal: ["Signal", "q"] };
+const FROM = ["sender", "source", "device"];
+const LONG = 90;
+
+const called = (who) => who.name || who.value;
+const role = (who) => roleName(who.role, who.scheme).replace(/^./, (first) => first.toUpperCase());
+
+function heading({ kind, identities, texts, heard }) {
+  const [text] = texts;
+  if (text) return text.text.length > LONG ? `${text.text.slice(0, LONG)}…` : text.text;
+  const from = identities.find((who) => FROM.includes(who.role));
+  const to = identities.find((who) => !FROM.includes(who.role));
+  if (from && to) return `${called(from)} to ${called(to)}`;
+  if (from || to) return called(from || to);
+  return `${KINDS[kind]?.[0] || kind} at ${time(heard[0].value)}`;
+}
+
+function choose(item, { items }) {
+  const to = (one) => link(address().screen, change(address(), { item: { key: one.key, rec: one.recording } }));
+  return [h("p", {}, "This key is in more than one recording. Choose one."),
+    h("ul", { class: "plain" }, items.map((one) =>
+      h("li", {}, anchor(`${date(one.t)}, ${time(one.t)}, ${one.receiver || "receiver not known"}`, to(one), { cls: "" }))))];
+}
+
+const plain = (value) => (value === null ? h("span", { class: "quiet" }, "nothing stored") : typeof value === "object" ? h("code", {}, JSON.stringify(value)) : words({ value }));
+
+const corrected = (list) => [
+  h("h3", {}, "Your corrections"),
+  h("table", { class: "corrected" },
+    h("thead", {}, h("tr", {}, ["Field", "The decoder said", "Corrected to"].map((text) => h("th", { scope: "col" }, text)))),
+    h("tbody", {}, list.map((one) => h("tr", {}, h("th", { scope: "row" }, one.label),
+      h("td", {}, plain(one.original)), h("td", { "data-tip": `Changed ${full(one.at)}` }, plain(one.corrected)))))),
+];
+
+const said = (one) => h("div", { class: "said" },
+  one.model && h("p", { class: "quiet small" }, `${one.model}, version ${one.version}${one.language ? `, ${one.language}` : ""}`),
+  h("p", {}, one.text ?? (one.state === "failed" ? `This model failed: ${one.failure}` : "This model heard no speech.")));
+
+const people = (list) => h("dl", {}, list.map((who) => {
+  const more = [who.name && who.value, who.scheme].filter(Boolean).join(", ");
+  return line(role(who), show({ label: role(who), value: called(who), find: who.find }), h("small", { class: "quiet" }, ` ${more}`));
+}));
+
+export default {
+  async render(item, ctx) {
+    const found = await about(item, ctx);
+    if (!found) return h("div", {}, choose(item, await ctx.load(`/items/${encodeURIComponent(item.key)}`, { recording: item.rec })));
+    const { kind, encrypted, texts, transcripts, corrections, identities } = found;
+    ctx.head({
+      icon: encrypted ? "lock" : KINDS[kind]?.[1] || "q", dashed: kind === "signal",
+      type: found.type, title: heading(found),
+    });
+    return h("div", {},
+      found.moved && note("A newer decoder gave this item a new key. This is where it is now."),
+      encrypted && note(found.reason),
+      // A short text is the heading already.
+      texts.filter((one, i) => i > 0 || one.text.length > LONG || one.text.includes("\n")).map((one) => h("p", { class: "text" }, one.text)),
+      transcripts.length > 0 && [h("h3", {}, "What was said"), h("p", { class: "quiet small" }, "Automatic, and may contain mistakes."), transcripts.map(said)],
+      corrections.length > 0 && corrected(corrections),
+      identities.length > 0 && people(identities),
+      lines([...found.heard, ...found.call, ...found.signal]),
+      found.readings.length > 0 && [h("h3", {}, "Readings"), lines(found.readings)],
+      found.position.length > 0 && [h("h3", {}, "Position"), lines(found.position)]);
+  },
+};
