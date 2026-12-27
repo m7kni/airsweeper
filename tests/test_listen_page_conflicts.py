@@ -79,6 +79,42 @@ def test_prefer_fewer_repairs_across_tunings_without_voting(tmp_path):
     assert not out.read_text()
 
 
+def test_other_carrier_cannot_split_a_slot(tmp_path):
+    rows = project(
+        tmp_path,
+        [
+            page(0, 450000000, 7, "tree", 0),
+            page(4000, 440000000, 8, "pear", 2),
+            page(6000, 440000000, 8, "plum", 0),
+        ],
+    )
+    assert "certainty" not in rows[0][1]["decoded"]
+    assert rows[4000][0]["text"] is None
+    assert rows[4000][1]["decoded"]["certainty"] == "alternative"
+    assert rows[6000][1]["decoded"]["certainty"] == "preferred"
+    out = tmp_path / "filtered"
+    args = ["listen", "query", "--database", str(tmp_path / "listen.db"), "--mhz", "440"]
+    assert cli.main([*args, "--words", "pear", "--output", str(out)]) == 0
+    assert not out.read_text()
+
+
+def test_nearby_readings_cannot_chain_across_carriers_or_slots(tmp_path):
+    rows = project(
+        tmp_path,
+        [
+            page(0, 439995000, 7, "tree", 0),
+            page(20000, 440000000, 8, "pear", 2),
+            page(24000, 440005000, 8, "plum", 1),
+            page(25000, 440009000, 9, "lime", 0),
+            page(26000, 440000000, 8, "kiwi", 0),
+        ],
+    )
+    assert rows[20000][1]["decoded"]["certainty"] == "alternative"
+    assert rows[24000][1]["decoded"]["certainty"] == "preferred"
+    for at in (0, 25000, 26000):
+        assert "certainty" not in rows[at][1]["decoded"]
+
+
 def test_disputed_addresses_are_visible_without_confirmed_parties(tmp_path):
     failed = page(75000, 440000000, 17, None, 1)
     failed.update(passed=False, check=None)

@@ -1,6 +1,8 @@
 """Resolve checked POCSAG readings without changing the underlying evidence."""
 
 import json
+from collections import deque
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import groupby
 
@@ -34,6 +36,14 @@ def decisions(slot: list[dict]) -> dict:
     return {key: "preferred" if key in best else "alternative" for key in variants}
 
 
+@dataclass
+class _Window:
+    start: datetime
+    low: int
+    high: int
+    pages: list[tuple[int, dict]]
+
+
 def conflicts(db) -> dict[int, str]:
     """Return only changed labels. Compare across cuts before filtering or paging."""
     rows = db.execute("""SELECT id,recording,utc,frequency_hz,json_extract(fields,'$.decoded')
@@ -50,29 +60,27 @@ def conflicts(db) -> dict[int, str]:
             ):
                 yield (rec, data["speed"]), datetime.fromisoformat(utc), hz, mid, data
 
-    def resolve(window):
-        # Anchor each group at its lowest frequency. Two overlapping
-        # pairs are not evidence that the two outer tunings agree.
-        group = []
-        for row in sorted(window, key=lambda r: r[2]):
-            if group and row[2] - group[0][2] > SPAN_HZ:
-                mark(group)
-                group = []
-            group.append(row)
-        mark(group)
-
-    def mark(group):
-        if len(group) > 1 and (labels := decisions([r[4] for r in group])):
-            result.update((r[3], labels[reading(r[4])]) for r in group)
+    def mark(window):
+        if len(window.pages) > 1 and (labels := decisions([data for _, data in window.pages])):
+            result.update((mid, labels[reading(data)]) for mid, data in window.pages)
 
     for _, rows_at_speed in groupby(checked(), key=lambda r: r[0]):
-        window = []
-        for row in rows_at_speed:
-            if window and row[1] - window[0][1] > SLOT:
-                resolve(window)
-                window = []
-            window.append(row)
-        resolve(window)
+        # Each carrier has its own first address time. The query orders
+        # arrivals by time, so windows expire in the order they opened.
+        windows: deque[_Window] = deque()
+        for _, at, hz, mid, data in rows_at_speed:
+            while windows and at - windows[0].start > SLOT:
+                mark(windows.popleft())
+            for window in windows:
+                low, high = min(window.low, hz), max(window.high, hz)
+                if high - low <= SPAN_HZ:
+                    window.low, window.high = low, high
+                    window.pages.append((mid, data))
+                    break
+            else:
+                windows.append(_Window(at, hz, hz, [(mid, data)]))
+        for window in windows:
+            mark(window)
     return result
 
 
