@@ -186,7 +186,23 @@ function render(view, ctx) {
     open((now) => now);
   };
   const secret = { true: "yes", false: "no" }[one(filters, "encrypted")];
-  const side = h("div", { class: "filters", role: "group", "aria-label": "Filters" });
+  const side = h("div", { class: "filters call-filters", role: "group", "aria-label": "Filters" });
+  // Keep a single page scrollbar. A taller filter list must scroll past the header
+  // normally so its last controls can be reached even with the player open.
+  const bars = ["top", "strip", "player"].map((id) => document.getElementById(id));
+  function fit() {
+    if (!side.isConnected) return;
+    const room = document.documentElement.clientHeight - bars.reduce((n, bar) => n + bar.offsetHeight, 0);
+    const fits = side.offsetHeight <= room;
+    if (fits === side.classList.contains("fits")) return;
+    side.classList.toggle("fits", fits);
+    const focused = document.activeElement;
+    if (side.contains(focused)) focused.scrollIntoView({ block: "nearest" });
+  }
+  const size = new ResizeObserver(fit);
+  for (const element of [side, ...bars]) size.observe(element);
+  window.addEventListener("resize", fit, { signal: ctx.signal });
+  ctx.signal.addEventListener("abort", () => size.disconnect(), { once: true });
   function controls() {
     types = h("div");
     people = [person("Talkgroup", "talkgroup", open, ctx.signal), person("Radio", "radio", open, ctx.signal)];
