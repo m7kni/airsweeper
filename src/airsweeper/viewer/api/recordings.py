@@ -59,6 +59,10 @@ def _only(request: Request, *known: str) -> None:
         raise Problem("bad_filter", "Give each filter for recordings only once.")
 
 
+# One that ended just as the time begins is not in it.
+_FROM = "(start>=%(from)s OR start+coalesce(seconds,0)*interval '1 second'>%(from)s)"
+
+
 def _moment(request: Request, name: str) -> datetime | None:
     text = request.query_params.get(name)
     if text is None:
@@ -344,7 +348,7 @@ def _place(text: str | None) -> Row:
 async def _page(request: Request, values: Row, limit: int) -> tuple[list[Row], list[Row], Row]:
     """The next recordings, their plans and the age of the data, from one snapshot."""
     where = {
-        "from": "start+coalesce(seconds,0)*interval '1 second'>=%(from)s",
+        "from": _FROM,
         "to": "start<%(to)s",
         "min_seconds": "seconds>=%(min_seconds)s",
         "max_seconds": "seconds<=%(max_seconds)s",
@@ -484,10 +488,9 @@ async def show_timeline(request: Request) -> JSONResponse:
         [clock] = await _rows(conn, "SELECT now() AS now")
         rows = await _rows(
             conn,
-            f"""SELECT * FROM {await _described(conn)} d WHERE start<%(end)s
-                AND start+coalesce(seconds,0)*interval '1 second'>=%(start)s
+            f"""SELECT * FROM {await _described(conn)} d WHERE start<%(end)s AND {_FROM}
             ORDER BY start,uid LIMIT %(most)s""",
-            {"start": start, "end": end, "most": _SPANS + 1},
+            {"from": start, "end": end, "most": _SPANS + 1},
         )
         lately = await _rows(
             conn,

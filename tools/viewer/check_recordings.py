@@ -96,6 +96,42 @@ def _number(viewer: Viewer, kind: str) -> str:
     return f"{number:,}"
 
 
+def _edges(page: Page, viewer: Viewer) -> None:
+    """Only the part of a recording that lies in the night counts. This night has 14 hours."""
+    for name, start, seconds in (
+        ("2", "2025-10-20T16:00Z", 16 * 3600),  # an hour too long on both sides
+        ("3", "2025-10-20T16:30Z", 1800),  # it ends as the night begins
+        ("4", "2025-10-22T16:00Z", 5400),
+        ("5", "2025-10-23T06:30Z", 7200),
+    ):
+        viewer.pg.execute(
+            """INSERT INTO recording(uid,path,radio,start,seconds,centre_hz,rate)
+            VALUES(%s,%s,'EX-Receiver-1',%s,%s,150000000,2400000)""",
+            ("0" * 31 + name, "/invented/" + name, start, seconds),
+        )
+    for day, words in (
+        ("2025-10-20", "1 recording, 14 h 0 min covered."),
+        ("2025-10-22", "2 recordings, 1 h 0 min covered."),
+    ):
+        page.goto(viewer.url + "#/home?night=" + day)
+        expect(page.get_by_text(words)).to_be_visible()
+
+
+def _no_schedule(page: Page, viewer: Viewer) -> None:
+    """The Planned column needs a schedule. Without one, the page says so once."""
+    page.goto(viewer.url + "#/recordings?" + NIGHT)
+    table = page.get_by_role("table", name="Recordings", exact=True)
+    planned = table.get_by_role("columnheader", name="Planned")
+    expect(planned).to_have_count(1)
+    viewer.pg.execute("DELETE FROM viewer_derived.plan")
+    page.reload()
+    expect(page.locator(".tl-gap.unknown")).not_to_have_count(0)
+    expect(table).to_be_visible()
+    expect(planned).to_have_count(0)
+    page.get_by_text("gaps and overlaps as a table").click()
+    expect(page.get_by_text("schedule unknown")).to_have_count(1)
+
+
 def check(page: Page, viewer: Viewer) -> None:
     _prepare(viewer)
     page.goto(viewer.url + HOME)
@@ -172,6 +208,9 @@ def check(page: Page, viewer: Viewer) -> None:
     searched = page.get_by_role("table", name="Decoders").get_by_role("row").nth(1)
     expect(searched).to_contain_text("example-quiet")
     expect(searched).to_contain_text("0:00 to 10:00")
+
+    _edges(page, viewer)
+    _no_schedule(page, viewer)
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:

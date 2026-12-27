@@ -51,8 +51,10 @@ function problems(when, timeline, jobs) {
 
 const lines = (list) => h("ul", { class: "plain problems" }, list.map((line) => h("li", {}, line)));
 
-function covered(timeline) {
-  const spans = timeline.recordings.filter((one) => one.end).map((one) => [Date.parse(one.start), Date.parse(one.end)]);
+/** The parts of the recordings that lie in the night. Time that several of them cover counts once. */
+function covered({ from, to, recordings }) {
+  const spans = recordings.filter((one) => one.end)
+    .map((one) => [Math.max(Date.parse(one.start), Date.parse(from)), Math.min(Date.parse(one.end), Date.parse(to))]);
   let [end, total] = [-Infinity, 0];
   for (const [a, b] of spans) {
     total += Math.max(0, b - Math.max(a, end));
@@ -77,7 +79,7 @@ function lastNight(when) {
       return h("div", {},
         recordings.length
           ? h("p", {}, h("a", { href: all }, `${count(recordings.length)}${timeline.more ? "+" : ""} ${recordings.length === 1 ? "recording" : "recordings"}`),
-            `, ${length(covered(timeline).seconds)} covered.`, silent > 0 && ` ${count(silent)} searched with nothing found.`)
+            `, ${timeline.more ? "at least " : ""}${length(covered(timeline).seconds)} covered.`, silent > 0 && ` ${count(silent)} searched with nothing found.`)
           : h("p", {}, "No recording is known for this night.", newest && [" The newest one started ", h("a", { href: recordingLink(newest.recording) }, full(newest.start)), "."]),
         unknown && h("p", { class: "quiet small" }, "The schedule is unknown for some of the time without a recording. ", h("a", { href: all }, "See the gaps")),
         out.length ? lines(out) : h("p", { class: "quiet" }, timeline.loading ? "No problem is known so far." : "No problem is known in these recordings."),
@@ -154,7 +156,8 @@ export default {
     view.append(
       ...ctx.head(moments(from, to), h("div", { class: "acts" }, anchor("Earlier night", go(-1), { cls: "btn small" }), day < last && anchor("Later night", go(1), { cls: "btn small" }))),
       h("div", { class: "two" },
-        h("div", {}, card(day === last ? "Last night" : `The night of ${date(from)}`, lastNight(when), missing(when)), card("What can be reached", parts(ctx))),
-        h("div", {}, counts.node, card("Heard for the first time", first(when)))));
+        h("div", {}, card(day === last ? "Last night" : `The night of ${date(from)}`, lastNight(when), missing(when)),
+          card("Heard for the first time", first(when)), card("What can be reached", parts(ctx))),
+        h("div", {}, counts.node)));
   },
 };

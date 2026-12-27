@@ -120,7 +120,11 @@ const KEY = [
   ["tl-over", "Overlap"],
 ];
 
-function drawTimeline(data) {
+/** "said" is true when the list says that no schedule is known. Then the gaps need not repeat it. */
+function drawTimeline(data, said) {
+  const plain = said && !data.recordings.some(({ plan }) => plan.state !== "unknown")
+    && !data.receivers.some(({ gaps }) => gaps.some(({ state }) => state !== "unknown"));
+  const word = (state) => (plain ? "No recording" : (GAP[state] || [state])[0]);
   const span = [Date.parse(data.from), Date.parse(data.to)];
   const look = ({ states }) => (states.includes("failed") || states.includes("import_failed") ? "bad"
     : ["waiting", "heard"].find((state) => states.includes(state)) || "silent");
@@ -129,7 +133,7 @@ function drawTimeline(data) {
     const tip = `${full(one.start)}\n${length(one.seconds)}, ${words}`;
     return mark(`tl-rec ${look(one)}`, one.start, one.end || one.start, span, tip, recordingLink(one.recording));
   };
-  const gap = (one) => mark(`tl-gap ${one.state}`, one.start, one.end, span, `${(GAP[one.state] || [one.state])[0]}\n${moments(one.start, one.end)}`);
+  const gap = (one) => mark(`tl-gap ${one.state}`, one.start, one.end, span, `${word(one.state)}\n${moments(one.start, one.end)}`);
   const lanes = data.receivers.map(({ receiver, gaps }) => {
     const own = lines(data.recordings.filter((one) => one.receiver === receiver));
     if (!own.length) own.push([]);
@@ -144,7 +148,7 @@ function drawTimeline(data) {
   const all = [...data.recordings.map((one) => `tl-rec ${look(one)}`),
     ...data.receivers.flatMap(({ gaps }) => gaps.map((one) => `tl-gap ${one.state}`)), ...data.overlaps.map(() => "tl-over")];
   const key = h("div", { class: "tl-key" }, KEY.filter(([cls]) => all.includes(cls)).map(([cls, words]) =>
-    h("span", {}, h("i", { class: cls, "aria-hidden": "true" }), words)));
+    h("span", {}, h("i", { class: cls, "aria-hidden": "true" }), cls === "tl-gap unknown" ? word("unknown") : words)));
   const middle = new Date((span[0] + span[1]) / 2);
   const axis = h("div", { class: "tl-row" }, h("span"), h("div", { class: "xax ends tl-axis" },
     [data.from, middle, data.to].map((t) => h("span", {}, `${date(t)}, ${time(t).slice(0, 5)}`))));
@@ -157,19 +161,19 @@ function drawTimeline(data) {
     data.more && note("There are more recordings than one timeline can hold. Choose a shorter time."),
     h("details", { class: "tbl" }, h("summary", {}, `Show ${count(list.length)} gaps and overlaps as a table`),
       table({ label: "Gaps and overlaps", rows: list, columns: [
-        { label: "What", cell: (r) => (r.overlap ? badge("Overlap") : gapState(r.state)) },
+        { label: "What", cell: (r) => (r.overlap ? badge("Overlap") : plain ? badge(word(r.state), { icon: "gap" }) : gapState(r.state)) },
         { label: "Receiver", cell: (r) => (r.overlap ? "" : r.receiver || "Unknown") },
         { label: "Time", cell: (r) => moments(r.start, r.end) },
         { label: "Length", num: true, cell: (r) => between(r.start, r.end) },
-        { label: "Planned band", cell: (r) => (r.plan ? band(r.plan) : "") },
-      ] })),
+        !plain && { label: "Planned band", cell: (r) => (r.plan ? band(r.plan) : "") },
+      ].filter(Boolean) })),
   ];
 }
 
-function timeline(ctx, from, to) {
+function timeline(ctx, from, to, said) {
   const part = region({ ...ctx, address: { ...ctx.address, filters: {} } }, {
     load: (signal) => get("/recordings/timeline", { from, to }, signal),
-    show: (data) => (data.receivers.length ? h("div", {}, drawTimeline(data))
+    show: (data) => (data.receivers.length ? h("div", {}, drawTimeline(data, said))
       : h("p", { class: "quiet" }, "Nothing was recorded near this time, and the schedule is unknown.")),
   });
   part.reload();
@@ -236,6 +240,7 @@ function form(ctx, choices) {
     h("button", { type: "submit", class: "btn main" }, "Search"));
 }
 
+const scheduled = (rows) => rows.some(({ plan }) => plan.state !== "unknown");
 const planned = ({ state, start, end }) =>
   (state === "planned" ? moments(start, end) : state === "not_planned" ? "Nothing planned" : "Schedule unknown");
 
@@ -275,6 +280,7 @@ function listed(ctx, first) {
     };
     box.replaceChildren(h("div", {},
       page.unchecked > 0 && note(`The files of ${recordings(page.unchecked)} could not be checked, so this list may be too short.`),
+      rows.length > 0 && !scheduled(rows) && h("p", { class: "quiet" }, "Schedule unknown for these recordings, so it is not known what was planned."),
       table({ label: "Recordings", rows, columns: [
         { label: "Start", cell: (r) => h("a", { href: recordingLink(r.recording) }, full(r.start)) },
         { label: "Length", num: true, cell: (r) => length(r.seconds) },
@@ -284,8 +290,8 @@ function listed(ctx, first) {
         { label: "Stage", cell: (r) => r.stage || "" },
         { label: "State", cell: (r) => cells.get(r.recording) },
         { label: "Rows copied", num: true, cell: (r) => count(r.rows) },
-        { label: "Planned", cell: (r) => planned(r.plan) },
-      ] }),
+        scheduled(rows) && { label: "Planned", cell: (r) => planned(r.plan) },
+      ].filter(Boolean) }),
       page.after ? h("div", { class: "center" }, button("Show more", more, { name: "more" })) : ""));
     files(page.recordings);
   }
@@ -306,7 +312,7 @@ function list(view, ctx) {
       const start = from || (end && new Date(Date.parse(end) - 24 * HOUR).toISOString());
       return h("div", {},
         page.loading && note(LOADING),
-        start && Date.parse(start) < Date.parse(end) && timeline(ctx, start, end),
+        start && Date.parse(start) < Date.parse(end) && timeline(ctx, start, end, newest && !scheduled(page.recordings)),
         newest || page.after ? listed(ctx, page)
           : message("empty", { title: "No recording matched", text: page.unchecked ? "The storage of some recordings cannot be used now, so their files could not be checked." : "Remove a filter, or choose another time." }));
     },
