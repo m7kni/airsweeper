@@ -44,6 +44,30 @@ def test_second_reading_of_generated_clip() -> None:
         assert "text" not in bad
 
 
+def second_samples() -> bytes:
+    # A different transmission, shorter and stored at half the sample rate.
+    iq = paging.adjacent_pages(address_errors=1)[::2].copy()
+    padded = np.pad(iq, (0, 30_000 - len(iq)))
+    return np.rint(padded.view("f4") * 8192).astype("<i2").tobytes()
+
+
+def test_another_authorised_reading() -> None:
+    from airsweeper.viewer import redecode
+
+    spec = {
+        "start_ms": 0,
+        "end_ms": 1250,
+        "offset_hz": 0,
+        "mode": "normal",
+        "decoder": "pocsag",
+        "rate_hz": 24_000,
+    }
+    answer = asyncio.run(redecode.decode(second_samples(), spec))
+    assert answer["checked"] == "passed"
+    assert answer["text"] == paging.TEXT
+    assert answer["rate"] == 1200
+
+
 def generated() -> Cut:
     iq = np.frombuffer(samples(), "<i2").astype(np.float32).view(np.complex64) / 16384
     return Cut(
