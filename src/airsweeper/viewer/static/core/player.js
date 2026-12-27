@@ -1,1 +1,737 @@
-export default null;
+// The one player of the viewer, in the bar at the bottom, with its queue. It stays while screens change.
+//
+// To play: the event "viewer:play" on the document, with detail {calls: [{key, rec, t, seconds, who}],
+// start}. To add calls: add([{key, rec}]). "viewer:playing" says that heard(call) may have changed.
+//
+// Other sound, such as live radio, needs no event: it must be an audio element in the page. When one
+// starts, this player pauses, and when it stops, this player offers to go on. When this player starts,
+// it pauses that element. It never asks the server for anything about a radio or a recording.
+//
+// open() is the one way to a call, and load() the one place that gives the sound its address. open()
+// asks the server about the call first, and the server decides again whether the call may be heard.
+import { encode } from "./address.js";
+import { get, send } from "./api.js";
+import { inform } from "./dialog.js";
+import { $, $$, h, styles } from "./dom.js";
+import { redraw } from "./focus.js";
+import { count, mhz, seconds } from "./format.js";
+import { icon } from "./icons.js";
+import { badge, button, field } from "./parts.js";
+import { openItem } from "./router.js";
+import { keep, settings } from "./settings.js";
+import { command } from "./shortcuts.js";
+import { date, time } from "./time.js";
+import { toast } from "./toast.js";
+
+const LIST = "airsweeper-viewer-queue"; // both are for this tab only, so two tabs do not mix
+const PLACE = "airsweeper-viewer-place";
+const SPEEDS = [0.75, 1, 1.25, 1.5, 2, 3];
+const LOOK_AHEAD = 20; // files to look for when the queue is opened. Each one is read by the server
+const BIG = 8 << 20; // bytes of a file that is searched for silence
+const RATE = 8000; // samples a second for that
+const SILENCE = 0.7; // seconds. A shorter pause belongs to the speech
+const EDGE = 0.15; // seconds of it to keep on each side
+const NO_SOUND = {
+  __proto__: null, // the state comes from the server
+  encrypted: "It is encrypted, so only its details are kept.",
+  left_out: "Sound of this type is not kept.",
+  not_stored: "No sound was stored for it.",
+};
+
+let queue = []; // {id, key, rec, info, problem}. info is what the server said about the call
+let current; // the entry that plays, or would play
+let wanted = false; // it shall be heard now, also while it still loads
+let ended = false;
+let loaded = false; // the audio element has the current entry, and not only its place
+let place = 0; // where to start it when it is not loaded
+let copy = "original"; // what is loaded
+let states; // whether the original and the cleaned copy of the current call can be played
+let gaps = []; // its silent parts, as [start, end]
+let message = "";
+let run = new AbortController(); // everything that is going on for the current call
+let other; // an audio element of another part of the page that can be heard
+let interrupted = false; // it stopped this player
+let told = "";
+let number = 0;
+let audio;
+let bar;
+let list; // the open queue
+
+const nameOf = ({ key, rec, recording = rec }) => `${key} ${recording}`;
+const itemOf = ({ key, rec, info }) => ({ key: info?.key ?? key, rec: info?.recording ?? rec });
+const entry = ({ key, rec = "" }, info) => ({ id: `queue-${++number}`, key, rec, info, problem: "" });
+const at = () => queue.indexOf(current);
+const now = () => (loaded ? audio.currentTime : place);
+const plural = (n) => `${count(n)} ${n === 1 ? "call" : "calls"}`;
+const path = (one, end) => `/items/${encodeURIComponent(itemOf(one).key)}/${end}`;
+
+function clock(s) {
+  const whole = Math.floor(s || 0);
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+}
+
+function title({ info }) {
+  if (!info) return "Call";
+  return `${info.speaker?.name || info.speaker?.value || "Speaker not known"}, ${time(info.t)}`;
+}
+
+// ---- What the server knows about a call
+
+const known = new Map(); // by key and recording
+const asking = new Map();
+
+async function ask(one) {
+  let found;
+  try {
+    found = await get(`/items/${encodeURIComponent(one.key)}/conversation`, { recording: one.rec });
+  } catch (error) {
+    if (error.retry !== false) throw error;
+    return { missing: error.message }; // not kept, because it can come back
+  }
+  // One reply tells about the calls around it too, so a whole conversation needs one request.
+  for (const call of found.calls || []) known.set(nameOf(call), call);
+  if (found.several) return { missing: "It is in more than one recording." };
+  const call = found.calls.find((each) => nameOf(each) === nameOf(found));
+  if (!call) return { missing: "Only calls have sound." };
+  known.set(nameOf(one), call); // it may have had another key before a better decoder moved it
+  return call;
+}
+
+/** Find out about this entry. Returns why it cannot be played, or nothing. fresh: ask again. */
+async function learn(one, fresh = false) {
+  const name = nameOf(one);
+  let call = fresh ? undefined : known.get(name);
+  if (!call) {
+    if (!asking.has(name)) asking.set(name, ask(one).finally(() => asking.delete(name)));
+    call = await asking.get(name);
+  }
+  if (!call.missing) one.info = call;
+  one.problem = call.missing || (call.audio === "stored" ? "" : NO_SOUND[call.audio] || "It has no sound.");
+  return one.problem;
+}
+
+// ---- Playing
+
+function stop() {
+  run.abort();
+  run = new AbortController();
+  loaded = false;
+  gaps = [];
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.load(); // gives the old sound back
+}
+
+const problemWords = (error) => (error.retry === undefined ? "The sound could not be loaded." : error.message);
+
+/** Go to this entry. Everything that plays comes through here. */
+async function open(one, { from = 0, play = true, says = "" } = {}) {
+  const same = one === current;
+  stop();
+  const { signal } = run;
+  if (!same) states = undefined;
+  one.problem = "";
+  current = one;
+  place = from;
+  wanted = play;
+  ended = false;
+  message = says;
+  interrupted = false;
+  changed();
+  try {
+    const why = await learn(one, play); // it can have moved, gone or turned out to be encrypted
+    if (signal.aborted) return;
+    if (!play) {
+      changed();
+      if (!why) await look(one, signal);
+    } else if (why) skip(why);
+    else if (settings.cleaned) await loadCleaned(one, signal);
+    else {
+      load("original");
+      await look(one, signal);
+    }
+  } catch (error) {
+    if (signal.aborted) return;
+    if (error.retry === undefined) console.error(error);
+    if (play && !loaded) hold(problemWords(error));
+  }
+}
+
+/** Which of the two sounds there are, for the choice between them. */
+async function look(one, signal) {
+  const found = await get(path(one, "audio/state"), { recording: itemOf(one).rec }, signal);
+  if (signal.aborted) return;
+  states = found;
+  draw();
+}
+
+async function loadCleaned(one, signal) {
+  message = "Getting the cleaned sound.";
+  draw();
+  await look(one, signal);
+  if (signal.aborted) return;
+  if (states.original.state === "available" && states.cleaned.state === "not_made") {
+    message = "Making the cleaned sound. This can take some minutes.";
+    draw();
+    const made = await clean(one, signal);
+    if (signal.aborted) return;
+    states = made;
+  }
+  if (states.cleaned.state === "available") load("cleaned");
+  else load("original", `This is the original. ${states.cleaned.message || ""}`.trim());
+}
+
+async function clean(one, signal) {
+  while (!signal.aborted) {
+    try {
+      return await send("POST", `${path(one, "audio/cleaned")}?${encode({ recording: itemOf(one).rec })}`);
+    } catch (error) {
+      // It goes on at the server, and the next request joins it. The server has a time limit.
+      if (error.code !== "too_slow") return { ...states, cleaned: { state: "failed", message: problemWords(error) } };
+    }
+  }
+  return states;
+}
+
+function load(kind, says = "") {
+  const { key, rec } = itemOf(current);
+  copy = kind;
+  message = says;
+  loaded = true;
+  audio.src = `/api/v1/items/${encodeURIComponent(key)}/audio?${encode({ recording: rec, copy: kind === "cleaned" ? kind : undefined })}`;
+  audio.currentTime = place;
+  sound();
+  findSilence();
+  changed();
+}
+
+/** The one place that starts the sound. */
+function sound() {
+  other?.pause();
+  interrupted = false;
+  audio.defaultPlaybackRate = audio.playbackRate = speed();
+  audio.play().catch((error) => {
+    // A missing file is told by the error event, and a new source stops the play before it.
+    if (error.name === "NotAllowedError") hold("Press Play to start.");
+  });
+}
+
+/** Stop and keep the place. */
+function hold(says = "") {
+  place = now();
+  wanted = false;
+  message = says;
+  if (loaded && !audio.error) audio.pause();
+  else stop();
+  changed();
+}
+
+function toggle() {
+  if (!current) return;
+  if (wanted) hold();
+  else if (ended) open(queue[0]);
+  else if (loaded) {
+    wanted = true;
+    message = "";
+    sound();
+    changed();
+  } else open(current, { from: place });
+}
+
+function skip(why) {
+  current.problem = why;
+  toast(`Skipped: ${title(current)}. ${why}`);
+  next();
+}
+
+function next() {
+  const after = queue[at() + 1];
+  if (after) open(after);
+  else finish();
+}
+
+function finish() {
+  stop();
+  wanted = false;
+  ended = true;
+  place = 0;
+  const bad = queue.filter((one) => one.problem).length;
+  message = `The end of the queue.${bad ? ` ${plural(bad)} could not be played.` : ""}`;
+  changed();
+}
+
+/** The sound did not come. A file that has gone is skipped. Storage that is away is not: all would be. */
+async function failed() {
+  const { signal } = run;
+  const one = current;
+  place = now();
+  try {
+    await look(one, signal);
+    if (signal.aborted) return;
+    const { original, cleaned } = states;
+    if (original.retry) hold(original.message);
+    else if (original.state !== "available") skip(original.message);
+    else if (copy === "cleaned") load("original", `This is the original. ${cleaned.message || "The cleaned sound did not play."}`);
+    else skip("The sound did not play.");
+  } catch (error) {
+    if (signal.aborted) return;
+    if (error.retry === false) skip(error.message);
+    else hold(problemWords(error));
+  }
+}
+
+// ---- Silence
+
+/** The silent parts, as [start, end] in seconds. Silent means far below the loudest part. */
+export function silentParts(samples, rate) {
+  const size = Math.round(rate / 50);
+  const levels = [];
+  for (let from = 0; from < samples.length; from += size) {
+    const part = samples.subarray(from, from + size);
+    levels.push(Math.sqrt(part.reduce((sum, v) => sum + v * v, 0) / part.length));
+  }
+  const loudest = levels.reduce((a, b) => Math.max(a, b), 0);
+  if (loudest < 0.001) return []; // all of it is silent, and then nothing tells what to leave out
+  const parts = [];
+  let start = null;
+  for (let i = 0; i <= levels.length; i++) {
+    const silent = i < levels.length && levels[i] < loudest / 20;
+    if (silent) start ??= i;
+    else if (start !== null) {
+      const [from, to] = [(start * size) / rate, Math.min(samples.length, i * size) / rate];
+      const edges = [from + (start ? EDGE : 0), to - (i < levels.length ? EDGE : 0)];
+      if (to - from >= SILENCE) parts.push(edges);
+      start = null;
+    }
+  }
+  return parts;
+}
+
+async function findSilence() {
+  gaps = [];
+  if (!settings.silence || !loaded) return;
+  const { signal } = run;
+  try {
+    const reply = await fetch(audio.src, { signal });
+    if (!reply.ok) return; // the audio element says why
+    if (Number(reply.headers.get("content-length")) > BIG) {
+      await reply.body.cancel();
+      message ||= "This call is too long to look for silence.";
+    } else {
+      const made = await new OfflineAudioContext(1, 1, RATE).decodeAudioData(await reply.arrayBuffer());
+      if (!signal.aborted && settings.silence) gaps = silentParts(made.getChannelData(0), made.sampleRate);
+    }
+  } catch {
+    if (!signal.aborted) message ||= "Silence is not skipped in this call.";
+  }
+  if (!signal.aborted) draw();
+}
+
+function moved() {
+  if (!loaded) return;
+  const t = audio.currentTime;
+  const gap = wanted && gaps.find(([from, to]) => t >= from && t < to - 0.05);
+  if (gap) audio.currentTime = gap[1];
+  keepPlace();
+  drawPlace();
+}
+
+// ---- Choices
+
+const speed = () => (SPEEDS.includes(settings.speed) ? settings.speed : 1);
+
+function choose(cleaned) {
+  keep({ cleaned });
+  if (loaded && copy === (cleaned ? "cleaned" : "original")) draw();
+  else if (current && !ended) open(current, { from: now(), play: wanted });
+  else draw();
+}
+
+// ---- The queue
+
+/** Put something else in the place of the queue. Undo brings the old one back, stopped. */
+function swap(calls, says) {
+  const old = { queue, current, ended, from: now() };
+  queue = calls;
+  if (!says) return;
+  toast(says, { label: "Undo", run: () => {
+    queue = old.queue;
+    open(old.current, { from: old.ended ? 0 : old.from, play: false });
+  } });
+}
+
+function close() {
+  swap([], "The queue was cleared.");
+  stop();
+  current = undefined;
+  wanted = false;
+  changed();
+}
+
+function playAll({ calls, start = 0 }) {
+  if (!calls.length) return;
+  const made = calls.map((one) => entry(one, { t: one.t, seconds: one.seconds, speaker: { value: one.who } }));
+  const lost = !ended && queue.some((one) => !made.some((each) => nameOf(itemOf(each)) === nameOf(itemOf(one))));
+  swap(made, lost && "This took the place of your queue.");
+  open(made[start] || made[0]);
+}
+
+function move(one, to) {
+  queue.splice(queue.indexOf(one), 1);
+  queue.splice(to, 0, one);
+  changed();
+}
+
+function playNext(one) {
+  if (ended) {
+    move(one, queue.length);
+    open(one, { play: false });
+    return;
+  }
+  const from = queue.indexOf(one);
+  move(one, from < at() ? at() : at() + 1);
+}
+
+function remove(one) {
+  const from = queue.indexOf(one);
+  queue.splice(from, 1);
+  if (one === current) {
+    if (!queue.length) {
+      stop();
+      current = undefined;
+      wanted = false;
+    } else if (queue[from] && !ended) open(queue[from], { play: wanted });
+    else {
+      current = queue.at(-1);
+      finish();
+    }
+  }
+  changed();
+  if (list) ($$("[data-name=remove]", list)[Math.min(from, queue.length - 1)] || $("button", list.closest("dialog"))).focus();
+}
+
+const queued = (one) => queue.find((each) => nameOf(itemOf(each)) === nameOf(itemOf(one)));
+
+function append(calls) {
+  const idle = !current || ended;
+  queue.push(...calls);
+  if (idle && calls.length) open(calls[0], { play: false });
+  else changed();
+}
+
+/** Add calls to the end of the queue, in time order. It asks about those that are in it already. */
+export async function add(items) {
+  let made = items.map((one) => entry(one));
+  try {
+    for (const one of made) await learn(one);
+  } catch (error) {
+    toast(`Nothing was added. ${problemWords(error)}`);
+    return;
+  }
+  const without = made.filter((one) => one.problem);
+  made = [...new Map(made.filter((one) => !one.problem).map((one) => [nameOf(itemOf(one)), one])).values()];
+  made.sort((a, b) => Date.parse(a.info.t) - Date.parse(b.info.t));
+  const left = without.length ? ` ${without.length === 1 ? `One was left out. ${without[0].problem}` : `${plural(without.length)} without sound were left out.`}` : "";
+  const say = (n) => toast(`${n ? `Added ${plural(n)} to the queue.` : "Nothing was added."}${left}`);
+  const twice = made.filter(queued);
+  if (!twice.length) {
+    append(made);
+    say(made.length);
+    return;
+  }
+  const answer = (label, act, main) => button(label, () => {
+    box.close();
+    act();
+  }, { cls: main ? "main" : "" });
+  const fresh = () => made.filter((one) => !queued(one)); // the queue can change while this is open
+  const leave = () => {
+    const more = fresh();
+    append(more);
+    say(more.length);
+  };
+  const again = () => {
+    append(made);
+    say(made.length);
+  };
+  const end = () => {
+    queue = queue.filter((one) => one === current || !made.some((each) => nameOf(itemOf(each)) === nameOf(itemOf(one))));
+    append(made);
+    toast(`Moved to the end of the queue.${left}`);
+  };
+  const which = made.length === 1 ? `${title(made[0])} is in the queue already.` : `${count(twice.length)} of these ${plural(made.length)} ${twice.length === 1 ? "is" : "are"} in the queue already.`;
+  const first = answer(made.length > twice.length ? "Add only the others" : "Leave it as it is", leave, true);
+  const box = inform("Already in the queue", h("p", {}, which),
+    h("div", { class: "acts" }, first, answer("Add again", again), answer("Move to the end", end)));
+  first.focus();
+}
+
+// ---- What other parts can see
+
+/** Whether this call, {key, recording}, is the one that plays, and why it could not be played. */
+export function heard(call) {
+  const mine = (one) => nameOf(itemOf(one)) === nameOf(call);
+  return { now: Boolean(current) && !ended && mine(current), problem: queue.find((one) => one.problem && mine(one))?.problem };
+}
+
+function keepPlace() {
+  try {
+    sessionStorage.setItem(PLACE, JSON.stringify({ at: at(), from: now(), ended }));
+  } catch {
+    // It cannot be resumed after a reload.
+  }
+}
+
+function changed() {
+  try {
+    sessionStorage.setItem(LIST, JSON.stringify(queue.map(({ key, rec }) => ({ key, rec }))));
+  } catch {
+    // The same.
+  }
+  keepPlace();
+  draw();
+  drawQueue();
+  const tells = JSON.stringify([ended, current?.id, queue.map((one) => [one.id, one.problem])]);
+  if (tells === told) return;
+  told = tells;
+  document.dispatchEvent(new CustomEvent("viewer:playing"));
+}
+
+function restore() {
+  try {
+    const calls = JSON.parse(sessionStorage.getItem(LIST)) || [];
+    const { at: index, from, ended: over } = JSON.parse(sessionStorage.getItem(PLACE)) || {};
+    queue = calls.filter(({ key, rec }) => typeof key === "string" && typeof rec === "string").map((one) => entry(one));
+    const one = queue[index] || queue[0];
+    if (!one) return;
+    const start = !over && from > 0 ? Number(from) : 0;
+    open(one, { from: start, play: false, says: over ? "" : `Stopped when the page was loaded again. Resume at ${clock(start)}.` });
+  } catch {
+    queue = []; // it was damaged
+  }
+}
+
+// ---- The bar
+
+/** A button that stays in reach of the keyboard when it does nothing, so that the focus is not lost. */
+function act(label, press, { off, ...more } = {}) {
+  const made = button(label, () => made.getAttribute("aria-disabled") !== "true" && press(), more);
+  turn(made, !off);
+  return made;
+}
+const turn = (made, on) => made.setAttribute("aria-disabled", String(!on));
+
+function build(box) {
+  const part = {
+    prev: act("", () => open(queue[at() - 1]), { cls: "icon", icon: "prev", aria: "Previous call" }),
+    play: h("button", { type: "button", class: "btn icon main", id: "player-play", on: { click: toggle } }),
+    next: act("", next, { cls: "icon", icon: "next", aria: "Next call" }),
+    title: h("button", { type: "button", class: "player-title", "data-tip": "Open this call", on: { click: () => openItem(itemOf(current)) } }),
+    says: h("p", { class: "small quiet", role: "status" }),
+    seek: h("input", { type: "range", min: "0", step: "0.01", "aria-label": "Place in the call", on: { input: ({ target }) => {
+      if (loaded) audio.currentTime = target.value;
+      place = Number(target.value);
+      keepPlace();
+      drawPlace();
+    } } }),
+    time: h("span", { class: "num small" }),
+    speed: field("Speed", { value: speed(), options: SPEEDS.map((v) => [v, `${v}×`]), on: { change: ({ target }) => {
+      keep({ speed: Number(target.value) });
+      audio.defaultPlaybackRate = audio.playbackRate = speed();
+    } } }),
+    silence: button("Skip silence", () => {
+      keep({ silence: !settings.silence });
+      findSilence();
+      draw();
+    }, { cls: "small", pressed: settings.silence }),
+    original: button("Original", () => choose(false), { cls: "small" }),
+    cleaned: act("Cleaned", () => choose(true), { cls: "small" }),
+    why: h("p", { class: "small quiet", id: "player-why" }),
+    count: button("Queue", showQueue, { cls: "small", name: "queue" }),
+    close: button("", close, { cls: "icon", icon: "x", aria: "Clear the queue and close the player" }),
+    words: h("p", { class: "player-words", tabindex: "0", role: "group", "aria-label": "Words of this call" }),
+  };
+  part.cleaned.setAttribute("aria-describedby", "player-why");
+  box.append(audio, part.prev, part.play, part.next, h("div", { class: "player-what" }, part.title, part.says),
+    part.seek, part.time, part.speed, part.silence,
+    h("div", { class: "seg", role: "group", "aria-label": "Sound" }, part.original, part.cleaned), part.count, part.close,
+    h("div", { class: "player-more" }, part.words, part.why));
+  return { box, ...part };
+}
+
+function draw() {
+  bar.box.hidden = !current;
+  command("play", current && toggle);
+  if (!current) return;
+  const label = wanted ? "Pause" : ended ? "Play from the start" : now() > 0 ? "Resume" : "Play";
+  if (bar.play.getAttribute("aria-label") !== label) {
+    bar.play.setAttribute("aria-label", label);
+    bar.play.dataset.tip = label;
+    bar.play.replaceChildren(icon(wanted ? "pause" : "play"));
+  }
+  const n = `${count(at() + 1)} of ${count(queue.length)}`;
+  turn(bar.prev, at() > 0);
+  turn(bar.next, at() < queue.length - 1);
+  bar.title.textContent = title(current);
+  const says = message || `${wanted ? loaded ? "Playing" : "Loading" : "Paused"} ${n}`;
+  if (bar.says.textContent !== says) bar.says.textContent = says;
+  $("span", bar.count).textContent = `Queue: ${n}`;
+  bar.silence.setAttribute("aria-pressed", String(Boolean(settings.silence)));
+  const mine = loaded ? copy : settings.cleaned ? "cleaned" : "original";
+  for (const name of ["original", "cleaned"]) bar[name].setAttribute("aria-pressed", String(name === mine));
+  const can = !states || ["available", "not_made"].includes(states.cleaned.state);
+  turn(bar.cleaned, can);
+  const why = can ? "" : `Cleaned sound is not available. ${states.cleaned.message}`;
+  bar.why.textContent = message.includes(states?.cleaned.message) ? "" : why;
+  drawWords();
+  drawPlace();
+}
+
+/** The parts of the text with their times, or null when they are not known for all of it. */
+function timed({ segments }) {
+  const good = segments?.length && segments.every(({ start, end }, i) =>
+    Number.isFinite(start) && Number.isFinite(end) && start < end && (!i || start >= segments[i - 1].start));
+  return good ? segments : null;
+}
+
+function drawWords() {
+  const said = current.info?.transcript;
+  const show = said?.state === "done" && !current.info.encrypted;
+  bar.words.hidden = !show;
+  if (bar.said === said) return;
+  bar.said = said;
+  bar.parts = show && timed(said) || [];
+  bar.words.replaceChildren(...(bar.parts.length ? bar.parts.flatMap(({ text }) => [h("span", {}, text), " "]) : [show ? said.text : ""]));
+}
+
+function drawPlace() {
+  const t = now();
+  const length = loaded && Number.isFinite(audio.duration) ? audio.duration : current.info?.seconds || 0;
+  bar.seek.max = Math.max(length, t);
+  bar.seek.value = t;
+  bar.seek.setAttribute("aria-valuetext", `${clock(t)} of ${clock(length)}`);
+  bar.time.textContent = `${clock(t)} / ${clock(length)}`;
+  const line = ended || !t ? -1 : bar.parts.findLastIndex(({ start, end }) => t >= start && t < end);
+  $$("span", bar.words).forEach((part, i) => {
+    if ((i === line) === part.hasAttribute("aria-current")) return;
+    if (i !== line) {
+      part.removeAttribute("aria-current");
+      return;
+    }
+    part.setAttribute("aria-current", "true");
+    bar.words.scrollTop = part.offsetTop - bar.words.offsetTop;
+  });
+}
+
+// ---- The queue as a list
+
+function row(one) {
+  const { info } = one;
+  const mine = one === current;
+  const i = queue.indexOf(one);
+  const name = title(one);
+  const playing = mine && wanted;
+  const old = i < at() || ended;
+  const press = mine && !ended ? toggle : () => open(one);
+  const verb = playing ? "Pause" : mine && !ended ? now() > 0 ? "Resume" : "Play" : old ? "Play again" : "Play now";
+  const source = info?.key && [info.receiver && `heard by ${info.receiver}`, info.freq_hz !== null && mhz(info.freq_hz), info.title].filter(Boolean).join(", ");
+  return h("li", { "data-key": one.id, "aria-current": mine && !ended && "true" },
+    button("", press, { cls: "icon", icon: playing ? "pause" : "play", name: "play", aria: `${verb}: ${name}`, tip: verb }),
+    h("div", { class: "line" }, h("b", {}, name),
+      h("span", { class: "quiet small" }, [info?.t && date(info.t), info && seconds(info.seconds), source].filter(Boolean).join(", ")),
+      one.problem && badge(`No sound: ${one.problem}`, { icon: "warn", tone: "bad" }),
+      info?.copy_of && badge("Copy of a call that another receiver heard too", { icon: "call" }),
+      queue.some((each) => each !== one && nameOf(itemOf(each)) === nameOf(itemOf(one))) && badge("In the queue more than once", { icon: "warn" })),
+    h("div", { class: "queue-acts" },
+      act("Play next", () => playNext(one), { cls: "small", name: "next", aria: `Play next: ${name}`, off: mine }),
+      act("Up", () => move(one, i - 1), { cls: "small", name: "up", aria: `Move up: ${name}`, off: i === 0 }),
+      act("Down", () => move(one, i + 1), { cls: "small", name: "down", aria: `Move down: ${name}`, off: i === queue.length - 1 }),
+      button("Remove", () => remove(one), { cls: "small", name: "remove", aria: `Remove: ${name}` })));
+}
+
+function drawQueue() {
+  if (!list) return;
+  redraw(() => list.replaceChildren(...(queue.length ? queue.map(row) : [h("li", { class: "quiet" }, "The queue is empty.")])));
+}
+
+function showQueue() {
+  list = h("ol", { class: "queue", "aria-label": "Calls in the queue" });
+  const box = inform("Queue", list);
+  box.classList.add("wide");
+  const closed = new AbortController();
+  box.addEventListener("close", () => {
+    list = undefined;
+    closed.abort();
+  });
+  drawQueue();
+  fillQueue(closed.signal);
+}
+
+/** Say who each call is from, and look whether the next files are still there. */
+async function fillQueue(signal) {
+  const ahead = queue.slice(Math.max(0, at()), at() + LOOK_AHEAD);
+  try {
+    for (const one of [...queue]) {
+      if (signal.aborted) return;
+      if (one.info?.key || !queue.includes(one)) continue;
+      await learn(one);
+      drawQueue();
+    }
+    for (const one of ahead) {
+      if (one.problem || (one === current && loaded)) continue;
+      const { original } = await get(path(one, "audio/state"), { recording: itemOf(one).rec }, signal);
+      if (original.state === "available" || original.retry) continue;
+      one.problem = original.message;
+      drawQueue();
+    }
+  } catch (error) {
+    if (!signal.aborted) toast(`The queue is not complete. ${problemWords(error)}`);
+  }
+}
+
+export default {
+  start(box) {
+    styles("core/player.css");
+    audio = h("audio", { preload: "auto" });
+    bar = build(box);
+    bar.parts = [];
+    audio.addEventListener("timeupdate", moved);
+    audio.addEventListener("durationchange", () => current && drawPlace());
+    // An event can come late, when the next call is there already. So each looks at how it is now.
+    audio.addEventListener("ended", () => loaded && audio.ended && next());
+    audio.addEventListener("error", () => loaded && audio.error && failed());
+    audio.addEventListener("pause", () => loaded && wanted && audio.paused && !audio.ended && !audio.error && hold());
+    audio.addEventListener("play", () => { // a key of the keyboard can start it without this page
+      if (!loaded || wanted || audio.paused) return;
+      wanted = true;
+      other?.pause();
+      changed();
+    });
+    document.addEventListener("viewer:play", (event) => {
+      event.preventDefault();
+      playAll(event.detail);
+    });
+    document.addEventListener("play", ({ target }) => {
+      if (target === audio || target === other) return;
+      other = target;
+      if (wanted) {
+        hold("Paused, because other sound is playing.");
+        interrupted = true;
+      }
+      const gone = () => {
+        if (other !== target) return;
+        other = undefined;
+        if (!interrupted) return;
+        interrupted = false;
+        message = `The other sound has stopped. Resume at ${clock(now())}.`;
+        draw();
+        toast("The other sound has stopped.", { label: "Resume", run: () => wanted || toggle() });
+      };
+      for (const type of ["pause", "error", "emptied"]) target.addEventListener(type, gone, { once: true });
+    }, true); // these events do not bubble
+    $("#zone").addEventListener("change", () => {
+      draw();
+      drawQueue();
+    });
+    restore();
+  },
+};
