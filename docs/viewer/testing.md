@@ -96,6 +96,14 @@ This makes 70 million rows, about 99% of them control frames, and needs about 80
 
 It times each named query through the viewer's own code. The cold time is one run after PostgreSQL's memory and the file cache of this database are emptied. The warm times are the median and the 95th percentile of 20 runs, or of fewer for a query that uses up its 30 seconds. The output then says how many. A warm 95th percentile above the target is a miss, and the plans of its statements are printed at the end. A miss does not make the command fail, because the run only measures.
 
+For a pass or fail result, use `--screens --concurrent` instead of timing named queries. This tests first API pages during recording imports and refreshes, then again at rest. It does not time browser rendering.
+
+```sh
+just viewer-scale --screens --concurrent --rows 70000000 --cpus 8 --memory 24 --repeat 20
+```
+
+In both passes, each page needs all 20 warm readings with the 95th percentile below 1 second. A timeout fails the run even on the cold request. The command also fails if a page is missing or the warm requests under load do not overlap both imports and refreshes.
+
 Before the queries, the run makes the summaries and search rows through the viewer's own code. It prints how long that takes, and how long the worker needs later when nothing is new, when one recording is loaded again and when the busiest identity gets a name.
 
 The names that start with "search:" or "count:" go through the search service. It stops looking after 0.8 seconds and says how far it got, so a time near that means an unfinished answer. The other lists go straight to the items, and show what the service gains.
