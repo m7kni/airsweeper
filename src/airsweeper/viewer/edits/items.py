@@ -134,13 +134,18 @@ async def reconcile(conn: AsyncConnection, numbers: Sequence[int]) -> None:
     An item that is there is linked. One that moved is followed if there is one clear match, and
     any other goes on the "Needs a look" list. An item whose recording is not loaded is left as it
     is: a rebuild may still be running.
+
+    A match must not have been there beside the item at the last check, so every check stores
+    whether the item is alone. If a neighbour came and the item went since then, the rows are the
+    same as after a move, and it counts as one. The history shows it, and it can be undone.
     """
     if not numbers or not await store.copy_there(conn):
         return
     async with conn.cursor(row_factory=dict_row) as cursor:
         # One statement, so that a load cannot commit between looking for the item and its like.
         await cursor.execute(
-            f"""SELECT i.*,r.id AS loaded,e.id AS found,e.id IS NOT NULL AND {_ALONE} AS lonely,
+            f"""SELECT i.*,r.id AS loaded,e.id AS found,e.t AS now,
+                e.id IS NOT NULL AND {_ALONE} AS lonely,
                 near.number,near.key AS near_key,near.t AS near_t,near.sample AS near_sample,
                 near.taken
             FROM viewer.item i
@@ -163,8 +168,11 @@ async def reconcile(conn: AsyncConnection, numbers: Sequence[int]) -> None:
     claims = Counter((row["near_key"], row["recording"]) for row in rows if row["near_key"])
     for row in rows:
         if row["found"]:
-            if row["state"] != "linked" or row["found"] != row["event"]:
-                seen.append((row["found"], row["lonely"], row["id"]))
+            # A neighbour can come or go while the item keeps its row, and a corrected start of the
+            # recording changes the time but not the key. A later match trusts what is stored here.
+            now = (row["found"], row["lonely"], row["now"])
+            if row["state"] != "linked" or now != (row["event"], row["alone"], row["t"]):
+                seen.append((*now, row["id"]))
         elif row["loaded"] and row["state"] == "linked":
             if not row["number"]:
                 reason = "Nothing like it is there now."
@@ -187,7 +195,8 @@ async def reconcile(conn: AsyncConnection, numbers: Sequence[int]) -> None:
     async with conn.cursor() as cursor:
         if seen:
             await cursor.executemany(
-                "UPDATE viewer.item SET state='linked',reason=NULL,event=%s,alone=%s WHERE id=%s",
+                """UPDATE viewer.item SET state='linked',reason=NULL,event=%s,alone=%s,t=%s
+                WHERE id=%s""",
                 seen,
             )
         if doubtful:

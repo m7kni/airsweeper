@@ -81,6 +81,8 @@ A job leaves a note or correction alone if somebody saved another one after the 
 
 ## When an item moves
 
-A better decoder can place an item at a slightly different time, which gives it a new key. The worker looks for this after each load, and every edit, undo and redo checks its own items first. It moves the edits only if there is one item of the same type within a quarter of a second, on the same recording and frequency, and there was nothing similar close by before. The history shows the move, and you can undo it.
+A better decoder can place an item at a slightly different time, which gives it a new key. The worker looks for this after each load, and every edit, undo and redo checks its own items first. It moves the edits only if there is one item of the same type within a quarter of a second, on the same recording and frequency, and at the last check there was nothing similar close by. The history shows the move, and you can undo it.
+
+The worker checks within about a minute of a load. If a similar item appears and the edited one goes away between two checks, the viewer cannot tell this from a move, so the edits follow.
 
 Any other edit goes on the "Needs a look" list and stays as it is until you decide. An item that is not in the search copy cannot be edited in any other way, so an old page cannot change it. An item whose recording is not loaded is left alone.
