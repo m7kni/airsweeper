@@ -7,6 +7,8 @@ services:
     # The owner of the connection files and of the copies folder.
     user: ${VIEWER_USER:-10001:10001}
     read_only: true
+    # Temporary files, in memory. One call of up to 64 MiB is written here while it is cleaned.
+    tmpfs: ["/tmp:size=128m"]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
@@ -21,12 +23,13 @@ services:
     volumes:
       # viewer.toml and the private connection files
       - {type: bind, source: ./config, target: /etc/airsweeper, read_only: true}
-      # Docker makes an empty folder where one of these is missing. The viewer calls it offline.
+      # Docker makes an empty folder where one of these is missing. The viewer calls it storage_missing.
       - {type: bind, source: "${VIEWER_AUDIO:-./media/audio}", target: /media/audio, read_only: true}
+      - {type: bind, source: "${VIEWER_OLDER_AUDIO:-./media/older_audio}", target: /media/older_audio, read_only: true}
       - {type: bind, source: "${VIEWER_CLIPS:-./media/clips}", target: /media/clips, read_only: true}
       - {type: bind, source: "${VIEWER_SPECTRUMS:-./media/spectrums}", target: /media/spectrums, read_only: true}
       - {type: bind, source: "${VIEWER_PICTURES:-./media/pictures}", target: /media/pictures, read_only: true}
-      # Cleaned copies and exports: the only folder that the container can write to
+      # Cleaned copies and exports: the only folder on disk that the container can write to
       - {type: bind, source: "${VIEWER_COPIES:-./copies}", target: /data}
     healthcheck:
       # Only the process. A database that is away must not mark the container as broken.

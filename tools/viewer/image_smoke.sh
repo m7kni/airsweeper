@@ -119,10 +119,12 @@ docker run -d --name "$name-db" --network "$name" --network-alias database \
 until_ok docker exec "$name-db" pg_isready -h 127.0.0.1 -U postgres
 sql -c 'CREATE EXTENSION IF NOT EXISTS vector' -c 'CREATE EXTENSION IF NOT EXISTS pg_search' \
     -c 'CREATE EXTENSION IF NOT EXISTS postgis' -c 'CREATE SCHEMA radio' 2>/dev/null
-mkdir "$work/config" "$work/copies" "$work/shares" "$work/shares/audio"
-touch "$work/shares/audio/example.mp3"
+mkdir "$work/config" "$work/copies" "$work/shares" "$work/shares/audio" "$work/shares/older"
+docker run --rm --network none --entrypoint ffmpeg "$image" -v error -f s16le -ar 8000 -ac 1 -i /dev/zero -t 2 \
+    -f mp3 pipe:1 >"$work/shares/audio/example.mp3"
+cp "$work/shares/audio/example.mp3" "$work/shares/older/example.mp3"
 printf 'host=database user=postgres dbname=postgres password=%s' "$secret" >"$work/config/load.dsn"
-as_root 'chown -R 10001:10001 /work/config /work/copies; chmod 600 /work/config/load.dsn'
+as_root 'chown -R 10001:10001 /work/config /work/copies; chmod 600 /work/config/load.dsn; chmod 700 /work/copies'
 docker run --rm -i --network "$name" --volume "$work/config:/config" --entrypoint python "$image" - <<'EOF'
 import subprocess, tempfile
 from pathlib import Path
@@ -130,11 +132,14 @@ from airsweeper import listen_store
 folder = Path(tempfile.mkdtemp())
 row = {"mode": "example", "utc": "2025-01-01T00:00:00Z", "frequency_hz": 100000, "sample_offset": 10}
 message = dict(row, passed=True, check="test", decoded={"text": "Invented message"}, decoder_version="test")
+call = dict(row, mode="nfm", status="audio", seconds=2)
 with listen_store.run(folder / "listen.db", {}) as (db, run):
-    listen_store.insert(db, run, folder, [("messages", message)], {"path": "example", "uid": "example"})
+    listen_store.insert(db, run, folder, [("messages", message), ("calls", call)], {"path": "example", "uid": "example"})
 subprocess.run(["airsweeper", "listen", "sync", "--dsn-file", "/config/load.dsn",
     "--database", folder / "listen.db"], check=True, stdout=subprocess.DEVNULL)
 EOF
+sql -c "UPDATE radio.call SET mp3='/old/audio/example.mp3'"
+call=$(sql -At -c 'SELECT event_key FROM radio.event JOIN radio.call ON event_id=id')
 
 # The roles, exactly as the guide makes them
 awk '/^```sql$/ {inside = 1; next} /^```$/ {inside = 0} inside' "$here/docs/viewer/deploy.md" | sql >/dev/null
@@ -150,6 +155,7 @@ read_dsn_file = "read.dsn"
 edit_dsn_file = "edit.dsn"
 copies = "/data"
 roots.audio = {prefix = "/old/audio", folder = "/media/audio"}
+roots.older_audio = {prefix = "/old/first", folder = "/media/older_audio"}
 roots.clips = {prefix = "/old/clips", folder = "/media/clips"}
 roots.spectrums = {prefix = "/old/spectrums", folder = "/media/spectrums"}
 roots.pictures = {prefix = "/old/pictures", folder = "/media/pictures"}
@@ -168,18 +174,35 @@ answers /healthz 200 || fail "/healthz"
 until_ok answers /readyz 200
 say "/healthz $(get /healthz)"
 say "/readyz $(get /readyz)"
-[ "$(files)" = '{"audio":"offline","clips":"offline","spectrums":"offline","pictures":"offline","copies":"available"}' ] ||
-    fail "missing media: $(files)"
-say "starts without its media folders and calls them offline"
+missing=$(files | jq -c 'to_entries | map(select(.value == "storage_missing").key) | sort')
+[ "$missing" = '["audio","clips","older_audio","pictures","spectrums"]' ] || fail "missing media: $(files)"
+[ "$(files | jq -r .copies)" = available ] || fail "copies: $(files)"
+heard() { get "/api/v1/items/$call/audio/state" | jq -r ".$1.state"; }
+[ "$(heard original)" = storage_missing ] || fail "a call without its folder: $(heard original)"
+say "starts without its media folders and calls them storage_missing"
 
 # A share that is there
-printf 'VIEWER_AUDIO=%s/shares/audio\n' "$work" >>"$work/.env"
+printf 'VIEWER_AUDIO=%s/shares/audio\nVIEWER_OLDER_AUDIO=%s/shares/older\n' "$work" "$work" >>"$work/.env"
 compose up --detach --wait 2>/dev/null
-[ "$(files | jq -r .audio)" = available ] || fail "present media: $(files)"
+[ "$(files | jq -c '[.audio, .older_audio]')" = '["available","available"]' ] || fail "present media: $(files)"
+for place in audio first; do
+    sql -c "UPDATE radio.call SET mp3='/old/$place/example.mp3'"
+    get "/api/v1/items/$call/audio" | cmp - "$work/shares/audio/example.mp3" || fail "a call in $place does not play"
+done
+say "plays a call from both audio folders"
 
-# One writable folder, and no more rights than an ordinary user
+# The image has no model, so cleaning is off. It says so, and the rest does not need it.
+[ "$(heard original) $(heard cleaned)" = "available cleaning_off" ] || fail "state: $(heard original) $(heard cleaned)"
+origin="http://$(compose port viewer 8090)"
+answer=$(get "/api/v1/items/$call/audio/cleaned" --request POST --header "origin: $origin" --json '{}' --write-out ' %{http_code}')
+[ "${answer##* }" = 409 ] && [[ "$answer" = *'"cleaning_off"'*"Cleaning is not set up on this viewer."* ]] || fail "cleaning: $answer"
+answers /readyz 200 || fail "/readyz without a cleaner"
+answers "/api/v1/items/$call/audio" 200 || fail "audio without a cleaner"
+say "says that cleaning is off, and works without it"
+
+# One writable folder on disk and one in memory, and no more rights than an ordinary user
 compose exec -T viewer python - <<'EOF'
-import os
+import os, tempfile
 from pathlib import Path
 def writable(folder):
     try:
@@ -190,16 +213,20 @@ def writable(folder):
     return True
 assert os.getuid() == 10001
 places = ["/", "/tmp", "/opt/airsweeper", "/etc/airsweeper", "/data",
-    *(f"/media/{name}" for name in ("audio", "clips", "spectrums", "pictures"))]
-assert [place for place in places if writable(place)] == ["/data"]
+    *(f"/media/{name}" for name in ("audio", "older_audio", "clips", "spectrums", "pictures"))]
+assert [place for place in places if writable(place)] == ["/tmp", "/data"]
+with tempfile.TemporaryDirectory() as scratch:  # as large as the largest call that is cleaned
+    assert Path(scratch, "original.mp3").write_bytes(bytes(64 << 20)) == 64 << 20
 for line in Path("/proc/self/mountinfo").read_text().splitlines():
     fields = line.split()
+    if fields[4] == "/tmp":
+        assert fields[fields.index("-") + 1] == "tmpfs", "/tmp is on disk"
     if not fields[4].startswith(("/proc", "/sys", "/dev")) and fields[5].split(",")[0] == "rw":
-        assert fields[4] in ("/data", "/etc/hosts", "/etc/hostname", "/etc/resolv.conf"), fields[4]
+        assert fields[4] in ("/data", "/tmp", "/etc/hosts", "/etc/hostname", "/etc/resolv.conf"), fields[4]
 status = dict(line.split(":\t") for line in Path("/proc/self/status").read_text().splitlines() if ":\t" in line)
 assert int(status["CapBnd"], 16) == 0 and status["NoNewPrivs"] == "1"
 EOF
-say "only the copies folder is writable"
+say "only the copies folder and a temporary folder in memory are writable"
 
 # The rights of the roles
 may() { docker exec -e PGPASSWORD="$secret" "$name-db" psql -X -q -h 127.0.0.1 -U "$1" -d postgres -v ON_ERROR_STOP=1 -c "$2" >/dev/null 2>&1; }

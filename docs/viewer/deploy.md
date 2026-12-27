@@ -76,6 +76,8 @@ If you drop the `radio` schema to rebuild the search copy, its grants go with it
     folder = "/media/audio"
     ```
 
+    If calls were also stored in a second place, set `VIEWER_OLDER_AUDIO` in `.env` and add `[viewer.roots.older_audio]` with the folder `/media/older_audio`. [Give the viewer its files](files.md) explains the prefixes.
+
 4. Write one connection string to `config/read.dsn` and one to `config/edit.dsn`. Use an editor, so that the password does not stay in your shell history.
 
     ```text
@@ -109,8 +111,8 @@ If you drop the `radio` schema to rebuild the search copy, its grants go with it
 | `VIEWER_IMAGE` | required | Image and release |
 | `VIEWER_USER` | `10001:10001` | User and group that own the connection files and can read the media. Never use `0` |
 | `VIEWER_ADDRESS` | `127.0.0.1:8090` | Address and port on this machine |
-| `VIEWER_AUDIO`, `VIEWER_CLIPS`, `VIEWER_SPECTRUMS`, `VIEWER_PICTURES` | a folder in `media/` | Media folders, mounted read-only |
-| `VIEWER_COPIES` | `copies/` | Cleaned copies and exports, the only folder the container can write to |
+| `VIEWER_AUDIO`, `VIEWER_OLDER_AUDIO`, `VIEWER_CLIPS`, `VIEWER_SPECTRUMS`, `VIEWER_PICTURES` | a folder in `media/` | Media folders, mounted read-only |
+| `VIEWER_COPIES` | `copies/` | Cleaned copies and exports, the only folder on disk the container can write to. It must be outside the media folders |
 
 If the browser uses a name to reach the viewer, add that name to `hosts` in `viewer.toml`. The viewer refuses any other name. To export telemetry, put `OTEL_EXPORTER_OTLP_ENDPOINT` in `telemetry.env`. See [Telemetry](../telemetry.md).
 
@@ -137,10 +139,50 @@ curl http://127.0.0.1:8090/api/v1/health
 | `/readyz` says `ready` | The database answers and has the right schema |
 | `/readyz` says `database_unavailable` | Check `read.dsn`, the network and the database |
 | `/readyz` says `wrong_schema` | The search copy is missing, belongs to another release, or `viewer_read` has no rights on it |
-| A folder is `offline` in `/api/v1/health` | The folder is missing, empty or unreadable, or the share did not answer |
+| A folder is `storage_missing` in `/api/v1/health` | The folder is not there or is empty. Check that the share is mounted, and the path in `.env` |
+| A folder is `storage_offline` | The share did not answer within a second |
+| A folder has another state | See [why a call does not play](files.md#why-a-call-does-not-play) |
 | The container restarts, and its log names a setting | Correct that line of `viewer.toml`, or the owner and mode of the connection file |
 
 The viewer starts without its media, and an absent share does not affect `/readyz`. If you mount a share after the container started, run `docker compose restart` so that the container sees it.
+
+## Cleaned copies
+
+Cleaning is off. The image has neither the model nor the Python packages that make a [cleaned copy](files.md#cleaned-copies) of an analogue call. The viewer then answers `cleaning_off` with "Cleaning is not set up on this viewer.", and everything else works, the original audio included.
+
+To turn it on, supply both in a folder of your own. They must be made for Linux and for the processor of this machine, so make them in a container, in the folder of `compose.yml`:
+
+1. Install Python and the packages, then fetch the model. The second command prints the model's licence and checks the download. Use the image from `.env`.
+
+    ```sh
+    mkdir listening
+    docker run --rm --volume "$PWD/listening:/opt/listening" --env UV_PYTHON_INSTALL_DIR=/opt/listening/python \
+        ghcr.io/astral-sh/uv:0.14.0-trixie-slim sh -ec '
+            uv venv --python 3.12 /opt/listening/env
+            uv pip install --python /opt/listening/env/bin/python dpdfnet==0.6.0 soundfile==0.14.0'
+    docker run --rm --user root --volume "$PWD/listening:/opt/listening" ghcr.io/rknightion/airsweeper:<version> \
+        listen enhance --fetch --model /opt/listening/dpdfnet2_8khz.onnx
+    sudo chown -R 10001:10001 listening
+    ```
+
+2. Mount the folder in `compose.override.yml`. Its place in the container must stay the same, because the environment holds full paths. One of the packages keeps compiled code, and does not start without a folder for it.
+
+    ```yaml
+    services:
+      viewer:
+        environment:
+          NUMBA_CACHE_DIR: /tmp/numba
+        volumes:
+          - {type: bind, source: ./listening, target: /opt/listening, read_only: true}
+    ```
+
+3. Name both under `[viewer]` in `config/viewer.toml`, then run `docker compose up --detach --wait --force-recreate`.
+
+    ```toml
+    cleaner = ["/opt/listening/env/bin/python", "/opt/listening/dpdfnet2_8khz.onnx"]
+    ```
+
+The original waits in `/tmp` while it is cleaned. That folder is in memory and holds 128 MiB, twice the largest call. To turn cleaning off again, remove the `cleaner` line. The copies that exist are then not offered.
 
 ## Upgrade
 
@@ -171,9 +213,9 @@ Put the earlier release in `VIEWER_IMAGE` and run `docker compose up --detach --
 | Schema `viewer` | Yes. It is the only home of your edits |
 | `compose.yml`, `.env` and `config/` | Yes, in a private place. The connection files hold passwords |
 | Schemas `radio` and `viewer_derived` | No. They can be made again |
-| The copies folder | Only the exports that you want to keep |
+| The copies folder | Only the exports that you want to keep. Cleaned copies can be made again |
 
-The command below writes one dated file to the copies folder, the only folder the container can write to. The viewer may keep running. Copy the file to another disk.
+The command below writes one dated file to the copies folder, the only folder on disk the container can write to. The viewer may keep running. Copy the file to another disk.
 
 ```sh
 docker compose run --rm viewer viewer backup /data --config /etc/airsweeper/viewer.toml
