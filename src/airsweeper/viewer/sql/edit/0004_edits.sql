@@ -3,7 +3,7 @@
 CREATE TABLE item (                           -- one decoded item that has, or had, an edit
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, key text NOT NULL, recording uuid NOT NULL,
   kind text NOT NULL, protocol text, freq_hz bigint NOT NULL, t timestamptz NOT NULL, sample bigint,
-  alone boolean NOT NULL,                     -- nothing like it was close by, so a near match can be trusted
+  alone boolean NOT NULL,                     -- nothing like it was close by at the last check, so a new near match can be trusted
   event bigint NOT NULL,                      -- its last row number in the search copy, only to notice a reload
   state text NOT NULL DEFAULT 'linked' CHECK (state IN ('linked','look','kept')), reason text,
   UNIQUE (key,recording));

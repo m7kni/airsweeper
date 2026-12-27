@@ -401,6 +401,79 @@ def test_a_rebuild_with_the_same_numbers_is_noticed(world: World) -> None:
     assert world.edits() == [("note", "", "moved", "invented 1")]
 
 
+# Orders of loads and checks around an edited item A. B and C are like it and 0.1 s and 0.2 s later.
+# "+B" and "-A" change single rows, so the others keep their row numbers. "-A+B" is one load, and
+# "=AB" is a load that replaces all rows. ">" makes all times one second later. "edit" is another edit of A, which checks it as well.
+@pytest.mark.parametrize(
+    ("steps", "place", "state"),
+    [
+        # B was seen beside A, so it is not A.
+        ("=A note +B check -A check", "A", "look"),
+        ("=A note +B edit -A check", "A", "look"),
+        ("=A note =AB check =B check", "A", "look"),
+        ("=A note =AB check -A check", "A", "look"),
+        ("=A note +B check check -A check", "A", "look"),
+        ("=AB note -A check", "A", "look"),
+        ("=AB note check =B check", "A", "look"),
+        # B came as A went.
+        ("=A note -A+B check", "B", "linked"),
+        ("=A note =B check", "B", "linked"),
+        # Nobody looked in between. The rows are the same as after a move, so it counts as one.
+        ("=A note +B -A check", "B", "linked"),
+        ("=A note =AB =B check", "B", "linked"),
+        # A was seen to be gone before B came.
+        ("=A note -A check +B check", "A", "look"),
+        # B went away again, so A is alone once more.
+        ("=A note +B check -B check -A+C check", "C", "linked"),
+        ("=AB note -B check -A+C check", "C", "linked"),
+        # The same after a move.
+        ("=A note -A+B check -B+C check", "C", "linked"),
+        ("=A note -A+B check +C check -B check", "B", "look"),
+        # The recording's start was corrected, so all times changed. D is where A was before that.
+        ("=A note > check -A+B check", "B", "linked"),
+        ("=A note > check -A+D check", "A", "look"),
+        # A comes back.
+        ("=A note +B check -A check +A check", "A", "linked"),
+    ],
+)
+def test_the_order_of_loads_and_checks(world: World, steps: str, place: str, state: str) -> None:
+    client = world.browser()
+    seconds = {"A": 1.0, "B": 1.1, "C": 1.2, "D": 0.0, "far": 30.0}
+    keys: dict[str, str] = {}
+    for number, step in enumerate(steps.split()):
+        if step == "check":
+            world.run(items.relink)
+        elif step == "note":
+            change(client, "note", "mine", keys["A"])
+        elif step == "edit":
+            change(client, "favourite", True, keys["A"])
+        elif step == ">":
+            world.pg.execute("UPDATE radio.event SET t=t+interval '1 second'")
+        elif step.startswith("="):
+            rows = [(name, seconds[name]) for name in (*step[1:], "far")]
+            keys |= world.load("order", *rows, version=str(number))
+        else:
+            with world.pg.transaction():
+                for sign, name in zip(step[::2], step[1::2], strict=True):
+                    key = keys.setdefault(name, digest(name))
+                    if sign == "-":
+                        world.pg.execute("DELETE FROM radio.event WHERE event_key=%s", (key,))
+                        continue
+                    world.pg.execute(
+                        """INSERT INTO radio.event(t,sample_start,freq_hz,uid,event_key,
+                            recording_id,protocol_id,decoder_id,kind,checked)
+                        SELECT t+%(by)s*interval '1 second',sample_start,freq_hz,
+                            left(%(key)s,32)::uuid,%(key)s,recording_id,protocol_id,decoder_id,
+                            kind,checked
+                        FROM radio.event WHERE event_key=%(far)s""",
+                        {"by": seconds[name] - seconds["far"], "key": key, "far": keys["far"]},
+                    )
+    assert world.pg.execute(
+        """SELECT i.key,i.state,e.value FROM viewer.edit e JOIN viewer.item i ON i.id=e.item
+        WHERE e.kind='note'"""
+    ).fetchall() == [(keys[place], state, "mine")]
+
+
 def test_a_moved_item_shows_its_note_before_the_worker_has_looked(world: World) -> None:
     keys = nine(world)
     client = world.browser()
