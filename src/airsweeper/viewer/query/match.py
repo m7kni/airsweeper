@@ -505,6 +505,9 @@ async def compile(
     await _edits(conn, match)
     await _terms(conn, match)
     _kinds(match, hidden=hidden)
+    if "audio" in given.has:
+        match.nothing |= match.kinds is not None and "call" not in match.kinds
+        match.kinds = ("call",)
     return match
 
 

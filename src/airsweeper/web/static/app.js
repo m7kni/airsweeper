@@ -136,8 +136,8 @@ const row = (s) => ({
 // Spectrum and list ------------------------------------------------------------------------------------------------
 
 const maxPage = 5000;
-const clearFilters = { low: 0, high: 0, type: "", kind: "", certainty: "", found: "", basis: "", limit: 200, text: "" };
-const shown = { ...clearFilters, sort: "frequency", radio: "", gaps: false };
+const clearFilters = { low: 0, high: 0, type: "", kind: "", certainty: "", found: "", basis: "", radio: "", limit: 200, text: "" };
+const shown = { ...clearFilters, sort: "frequency", gaps: false };
 const rangeHistory = [];
 function clearOverviewFilters(overrides) {
   rangeHistory.length = 0;
@@ -145,6 +145,21 @@ function clearOverviewFilters(overrides) {
 }
 
 const overviewData = (status = get("status")) => Promise.all([status, get("slices"), get("detectors")]);
+
+function spectrumLevels({ points, radios }, radio) {
+  const top = Array(points).fill(null), mean = Array(points).fill(null);
+  for (const r of radios) {
+    if (radio && r.radio !== radio) continue;
+    // Keep the mean from the same radio as the highest peak at each frequency.
+    r.max_db.forEach((value, i) => {
+      if (value !== null && (top[i] === null || value > top[i])) {
+        top[i] = value;
+        mean[i] = r.mean_db[i];
+      }
+    });
+  }
+  return { top, mean };
+}
 
 async function overview(mine, _id, prepared) {
   const [status, slices, types] = await (prepared ?? overviewData());
@@ -207,8 +222,7 @@ async function overview(mine, _id, prepared) {
   const choice = (name, options) => el("select", { onchange: (e) => { shown[name] = e.target.value; fill(); } }, options.map(([v, t]) => el("option", { value: v, selected: shown[name] === v }, t)));
   const heard = types.types.filter((t) => t.heard).sort((a, b) => a.label.localeCompare(b.label));
   const radios = [...new Set(slices.slices.map((s) => s.radio))];
-  if (!radios.includes(shown.radio)) shown.radio = radios[0];
-  const covered = stretches(slices.slices, 0, 0, true).reduce((sum, p) => sum + p.high - p.low, 0);
+  if (radios.length === 1 || !radios.includes(shown.radio)) shown.radio = "";
   const controls = el("div", { class: "controls" },
     el("label", {}, "From (MHz)", low), el("label", {}, "To (MHz)", high),
     el("label", {}, "Type", choice("type", [["", "All types"], ["unknown", "Unknown"], ["weak", "Too weak to name"], ...heard.map((t) => [t.id, t.label])])),
@@ -216,13 +230,14 @@ async function overview(mine, _id, prepared) {
     el("label", {}, "At least", choice("certainty", [["", "Any certainty"], ["likely", "Likely"], ["measured", "Measured"], ["decoded", "Decoded"]])),
     el("label", {}, "Found by", choice("found", [["", "Any method"], ...methods(status.methods.found)])),
     el("label", {}, "Named by", choice("basis", [["", "Any method"], ...methods(status.methods.named)])),
-    radios.length > 1 ? el("label", {}, "Radio", choice("radio", radios.map((r) => [r, r]))) : null,
+    radios.length > 1 ? el("label", {}, "Radio", choice("radio", [["", "All radios"], ...radios.map((r) => [r, r])])) : null,
     back, el("button", { onclick: () => { clearOverviewFilters(); route(); } }, "Show everything"));
   view.replaceChildren(
     tiles(status),
     el("section", { class: "panel" }, heading, el("p", { class: "quiet" }, "Highest level heard, in dB over the noise. Drag across the chart to look closer. Frequencies that were not recorded are left out."), controls, refreshError, chart,
       el("ul", { class: "legend" }, el("li", {}, categoryMark("named"), "Named signal"), el("li", {}, categoryMark("unknown"), "Unknown"), el("li", {}, categoryMark("interference"), "Interference and receiver artefacts"))),
-    el("section", { class: "panel" }, el("div", { class: "controls" }, filter, download), count, list));
+    el("section", { class: "panel" }, el("div", { class: "controls" }, filter, download),
+      radios.length > 1 && el("p", { class: "quiet" }, "Radio selects signals heard by that radio. Names, strengths and visit counts include all radios."), count, list));
 
   async function fill(target = shown.limit, previous) {
     if (mine !== turn) return;
@@ -232,9 +247,10 @@ async function overview(mine, _id, prepared) {
     try {
       low.value = shown.low ? mhz(shown.low, 3) : "";
       high.value = shown.high ? mhz(shown.high, 3) : "";
-      const { radio, gaps, text, ...query } = shown;
-      const own = slices.slices.filter((s) => s.radio === radio);
+      const { gaps, text, ...query } = shown;
+      const own = slices.slices.filter((s) => !query.radio || s.radio === query.radio);
       const all = stretches(own, query.low, query.high, true);
+      const covered = stretches(own, 0, 0, true).reduce((sum, p) => sum + p.high - p.low, 0);
       const span = all.length ? all.at(-1).high - all[0].low : 0;
       const parts = stretches(own, query.low, query.high, covered < 0.6 * span || gaps);
       const inverted = query.low && query.high && query.low > query.high;
@@ -261,7 +277,7 @@ async function overview(mine, _id, prepared) {
         found = await page(0);
         if (mine !== turn || call !== fill.count) return;
       }
-      const levels = spectra.map((s) => { const r = s.radios.find((x) => x.radio === radio); const none = Array(s.points).fill(null); return { top: r?.max_db || none, mean: r?.mean_db || none }; });
+      const levels = spectra.map((s) => spectrumLevels(s, query.radio));
       const signals = offset ? [...previous.signals, ...found.signals] : found.signals;
       if (parts.length) {
         heading.textContent = query.low || query.high ? `${mhz(parts[0].low, 2)} to ${mhz(parts.at(-1).high, 2)} MHz` : "Everything heard";
@@ -458,6 +474,18 @@ function recordingCallFields(o) {
   return { from: stamp(micros), to: stamp(end), low: mhz(Math.floor(o.low_hz), 6), high: mhz(Math.ceil(o.high_hz), 6) };
 }
 
+function captureFacts(recording) {
+  const { gain, dropped, rate_hz, clip, error, turned_off, errors } = recording;
+  return [
+    ["Gain", gain],
+    ["Samples lost", dropped == null ? "not checked" : dropped ? `${dropped} (${lasting(dropped / rate_hz)})` : "none"],
+    ["Clipped", clip == null ? "" : clip > 0 && clip < 0.00001 ? "<0.001%" : `${(100 * clip).toFixed(3)}%`],
+    ["Problem", error],
+    ["Detectors turned off", turned_off?.join(", ")],
+    ["Detectors that failed", errors?.join("; ")],
+  ];
+}
+
 async function signal(mine, id) {
   const capability = get("status").catch(() => null);
   const s = await get(`signals/${id}`);
@@ -472,8 +500,9 @@ async function signal(mine, id) {
       "aria-label": `Show waterfall for ${name}`, onclick: () => showWaterfall(o) }, "Show waterfall");
     return [o, { name, button, search: el("p", { hidden: true }) }];
   }));
-  const reading = (o) => el("details", { open: o === best }, el("summary", {}, `${when(o.start)}: `, o.type ? o.type.label : "unknown", ", ", o.certainty, `, ${o.snr_db} dB`, o.disputed ? ", disputed" : ""),
+  const reading = (o) => el("details", { open: o === best }, el("summary", {}, `${when(o.start)}: `, o.radio && `${o.radio}, `, o.type ? o.type.label : "unknown", ", ", o.certainty, `, ${o.snr_db} dB`, o.disputed ? ", disputed" : ""),
     el("p", {}, "Recording: ", el("a", { href: `#/recordings/${o.recording}` }, o.recording_name)),
+    facts(captureFacts(o)),
     el("p", {}, visits.get(o).button),
     visits.get(o).search,
     o.capped ? el("p", { class: "warning" }, "The detector was surer than this. It is experimental, so its names are shown as likely at most.") : null,
@@ -569,8 +598,8 @@ async function recordings(mine, id) {
     const picture = el("div", {}, el("div", { class: "chart" }, el("p", { class: "quiet" }, "Loading the waterfall"))), quiet = el("div");
     if (mine !== turn) return;
     view.replaceChildren(el("section", { class: "panel" }, el("p", {}, el("a", { href: "#/recordings" }, "All recordings")), el("h1", {}, `${mhz(low, 2)} to ${mhz(high, 2)} MHz`),
-      facts([["Recorded", when(one.start)], ["Length", `${one.seconds.toFixed(1)} s`], ["Radio", one.radio], ["Gain", one.gain === null ? "" : String(one.gain)], ["Samples lost", one.dropped === null ? "not checked" : one.dropped ? `${one.dropped} (${lasting(one.dropped / one.rate_hz)})` : "none"], ["Clipped", one.clip === null ? "" : `${(100 * one.clip).toFixed(3)}%`],
-        ["State", one.state], ["Problem", one.error], ["Not examined", one.not_examined ? String(one.not_examined) : ""], ["Detectors turned off", one.turned_off.join(", ")], ["Detectors that failed", one.errors.join("; ")], ["Stored as", `${one.format}, ${bytes(one.bytes)}`], ["Samples", one.samples_kept ? "kept" : "removed"], ["Analysed by", one.code_version && `airsweeper ${one.code_version}`]])),
+      facts([["Recorded", when(one.start)], ["Length", `${one.seconds.toFixed(1)} s`], ["Radio", one.radio], ...captureFacts(one),
+        ["State", one.state], ["Not examined", one.not_examined ? String(one.not_examined) : ""], ["Stored as", `${one.format}, ${bytes(one.bytes)}`], ["Samples", one.samples_kept ? "kept" : "removed"], ["Analysed by", one.code_version && `airsweeper ${one.code_version}`]])),
       el("section", { class: "panel" }, picture), el("section", { class: "panel" }, el("h2", {}, "Heard in this range"), quiet, table(HEAD, found.signals.map(row))));
     get(`quiet/${id}`).then((q) => {
       const from = q.recordings === 1 ? "one recording" : `the average of ${q.recordings} recordings`;

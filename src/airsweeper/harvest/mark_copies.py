@@ -1,4 +1,4 @@
-"""Mark loaded calls that are readings of an encrypted call, as copies.py decides.
+"""Correct stored readings of an encrypted call, or confirm clear DMR copies with --clear.
 
 Results from before that rule hold such a call as clear, with its audio. They are sealed, so the
 correction is made in the search database only. It says what it would change unless --apply is
@@ -46,9 +46,10 @@ READINGS = """SELECT e.id,e.event_key,{loaded},p.name,e.freq_hz,
   coalesce((e.fields->>'seconds')::float8,e.seconds,c.audio_seconds,0),nullif(c.slot,0),
   coalesce(e.fields->>'source',''),coalesce(e.fields->>'destination',''),e.fields->>'time_basis',
   (e.fields->>'headers')::int,(e.fields->>'burst')::boolean,(e.fields->>'previous_part_sample')::float8/r.rate,
-  c.mp3 IS NOT NULL,e.encrypted
+  c.mp3 IS NOT NULL,e.encrypted,c.colour,e.fields->'group',e.fields->>'privacy_evidence',
+  e.fields->'encrypted'='null'::jsonb AND NOT e.fields ? 'privacy_evidence'
   FROM event e JOIN call c ON c.event_id=e.id JOIN recording r ON r.id=e.recording_id
-  JOIN protocol p ON p.id=e.protocol_id {marks} WHERE r.uid=%s ORDER BY e.id"""
+  JOIN protocol p ON p.id=e.protocol_id {marks} WHERE r.uid=%s AND e.kind='call' ORDER BY e.id"""
 
 
 def _there(pg):
@@ -83,10 +84,48 @@ def _marked(pg, recording):
     ).fetchall()
 
 
-def _changed(pg, recording):
+def _clear(pg, recording, undo):
+    # The database flag is an encryption veto. False includes unknown, so
+    # only the reader's explicit JSON false is evidence for another copy.
+    query = READINGS.format(
+        loaded="CASE WHEN e.encrypted OR c.status='encrypted-skip' "
+        "OR e.fields->'encrypted'='true'::jsonb THEN true "
+        "WHEN e.fields->'encrypted'='false'::jsonb THEN false END",
+        marks="AND p.name='dmr'",
+    )
+    rows = pg.execute(query, (recording,)).fetchall()
+    readings = [copies.Reading(*row[2:14], *row[16:19]) for row in rows]
+    if undo:
+        places = {i for i, one in enumerate(readings) if one.evidence == "stored clear copy"}
+    else:
+        places = copies.clear_copies(readings, copies.twins(readings))
+    return [
+        (row[0], row[1], row[6], row[14])
+        for i, row in enumerate(rows)
+        if i in places and (undo or row[19])
+    ]
+
+
+def _set_clear(pg, calls, undo):
+    # Restore only the explicit null that this command replaced. The veto,
+    # call, transcripts, audio and hourly counts do not change.
+    pg.execute(
+        """UPDATE event SET fields=(fields-'privacy_evidence') || %s::jsonb
+        WHERE id=ANY(%s::bigint[])""",
+        (
+            '{"encrypted":null}'
+            if undo
+            else '{"encrypted":false,"privacy_evidence":"stored clear copy"}',
+            [call for call, *_ in calls],
+        ),
+    )
+
+
+def _changed(pg, recording, clear):
     """The counts by hour, and what tells the viewer that a recording has new contents."""
     for (rid,) in pg.execute("SELECT id FROM recording WHERE uid=%s", (recording,)).fetchall():
-        evidence._summarise(pg, rid)
+        if not clear:
+            evidence._summarise(pg, rid)
         pg.execute("UPDATE batch SET copied=clock_timestamp() WHERE recording_id=%s", (rid,))
 
 
@@ -110,17 +149,17 @@ def _unmark(pg, recording, calls):
     )
 
 
-def correct(pg, *, apply=False, undo=False, recording=None):
+def correct(pg, *, apply=False, undo=False, recording=None, clear=False):
     """Return the calls to change, or that were changed, by recording. Each one commits alone."""
     pg.execute("SET search_path=radio,public")
     if not pg.execute("SELECT to_regclass('radio.harvest_source')").fetchone()[0]:
         raise PlanError("this is not a search database of the shared harvest")
-    if apply:
+    if apply and not clear:
         replica.initialise(pg)
     done = {}
-    if undo and not _there(pg):
+    if undo and not clear and not _there(pg):
         return done
-    if apply and not undo:
+    if apply and not undo and not clear:
         with pg.transaction():
             pg.execute("SELECT pg_advisory_xact_lock(119323301)")
             if not _there(pg):
@@ -133,17 +172,25 @@ def correct(pg, *, apply=False, undo=False, recording=None):
           WHERE e.recording_id=r.id AND e.kind='call' AND e.encrypted)"""
     )
     look, change = (_marked, _unmark) if undo else (_found, _mark)
+    if clear:
+        source = """SELECT DISTINCT r.uid FROM event e JOIN recording r ON r.id=e.recording_id
+          JOIN protocol p ON p.id=e.protocol_id WHERE e.kind='call' AND p.name='dmr'"""
     for (uid,) in pg.execute(f"SELECT * FROM ({source}) s(uid) ORDER BY uid").fetchall():
         if recording not in (None, uid):
             continue
         with pg.transaction():
             if apply:  # a load of this recording is either finished or not begun
                 pg.execute("SELECT pg_advisory_xact_lock(119323301)")
-            if calls := look(pg, uid):
-                done[uid] = calls
-                if apply:
+            calls = _clear(pg, uid, undo) if clear else look(pg, uid)
+            if not calls:
+                continue
+            done[uid] = calls
+            if apply:
+                if clear:
+                    _set_clear(pg, calls, undo)
+                else:
                     change(pg, uid, calls)
-                    _changed(pg, uid)
+                _changed(pg, uid, clear)
     return done
 
 
@@ -154,14 +201,19 @@ def command(argv=None):
     parser.add_argument("settings", type=Path, help="Path to the node settings JSON file.")
     parser.add_argument("--apply", action="store_true", help="Make the change. Otherwise list it.")
     parser.add_argument("--undo", action="store_true", help="Put marked calls back as loaded.")
+    parser.add_argument(
+        "--clear", action="store_true", help="Only confirm unknown DMR copies as clear."
+    )
     parser.add_argument("--recording", type=UUID, help="Only this recording, by its uid.")
     args = parser.parse_args(argv)
     cfg = cluster.settings(args.settings)
     with cluster.connect(cfg) as pg:
         if not args.apply:
             pg.execute("SET default_transaction_read_only=on")
-        done = correct(pg, apply=args.apply, undo=args.undo, recording=args.recording)
-        if args.apply and done:
+        done = correct(
+            pg, apply=args.apply, undo=args.undo, recording=args.recording, clear=args.clear
+        )
+        if args.apply and done and not args.clear:
             replica.refresh(pg, None)  # call groups hold the audio and the state of their calls
     totals = defaultdict(float)
     for uid, calls in done.items():

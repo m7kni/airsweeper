@@ -152,6 +152,8 @@ def what_it_says(page: Page, viewer: Viewer) -> None:
 def dates(page: Page, viewer: Viewer) -> None:
     def numbers() -> list[Any]:
         settled(page)
+        # The list can finish before the separate count of hidden routine frames.
+        expect(page.locator(".hidden-count")).to_have_attribute("data-state", "exact")
         expect(total(page)).to_be_visible()
         expect(page.locator(".numbers")).not_to_have_attribute("aria-busy", "true")
         return [

@@ -107,8 +107,8 @@ bench-busy *ARGS:
 
 # Measure a family of detectors in the image, which has rtl_433 as CI does, and write its quality file
 [group('check')]
+[script("bash")]
 quality family: image
-    #!/usr/bin/env bash
     set -euo pipefail
     data=/opt/airsweeper/lib/python3.15/site-packages/airsweeper/data/quality
     docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/src/airsweeper/data/quality:$data" airsweeper:dev \
@@ -131,15 +131,15 @@ image:
 
 # Run the demo in the image and check that every expected signal is found
 [group('build')]
+[script("bash")]
 image-demo tag="airsweeper:dev":
-    #!/usr/bin/env bash
     set -euo pipefail
     docker run --rm {{ tag }} demo --no-web --check
 
 # Run the tests that need rtl_433 inside the image, then the viewer from the image beside a database
 [group('build')]
+[script("bash")]
 image-test tag="airsweeper:dev":
-    #!/usr/bin/env bash
     set -euo pipefail
     docker run --rm --user root --volume "$PWD/tests:/work/tests:ro" --workdir /work --entrypoint bash {{ tag }} -ec '
         if ! command -v rtl_433 >/dev/null; then
@@ -160,8 +160,8 @@ image-check tag: (image-demo tag) (image-test tag)
 
 # Fetch the source of the programs in an image, for a release
 [group('release')]
+[script("bash")]
 image-sources tag="airsweeper:dev":
-    #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p dist
     # FFmpeg is built from its own release, which the Dockerfile names with its checksum
@@ -180,8 +180,8 @@ image-sources tag="airsweeper:dev":
 
 # Install the leak-gate git hooks
 [group('dev')]
+[script("bash")]
 hooks:
-    #!/usr/bin/env bash
     set -euo pipefail
     if [ -n "$(git config --get core.hooksPath || true)" ]; then echo "core.hooksPath is set; unset it" >&2; exit 1; fi
     dir="$(git rev-parse --git-path hooks)"
@@ -190,8 +190,8 @@ hooks:
 
 # Scan the tree and the history for things that must not be public
 [group('check')]
+[script("bash")]
 leak:
-    #!/usr/bin/env bash
     set -euo pipefail
     if [ -n "$(git config --get core.hooksPath || true)" ]; then echo "core.hooksPath is set; unset it" >&2; exit 1; fi
     dir="$(git rev-parse --git-path hooks)"

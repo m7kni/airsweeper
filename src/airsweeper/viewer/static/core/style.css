@@ -185,7 +185,8 @@ code { font: 12px ui-monospace, Menlo, monospace; }
 .row { display: flex; align-items: center; gap: 4px; border-top: 1px solid var(--grid); min-width: 0; }
 .row:first-child { border: 0; }
 .row.open, tr.open { background: var(--wash); }
-.pick { padding: 12px 4px 12px 8px; display: flex; }
+.pick { padding: 8.5px 2px 8.5px 3px; display: flex; }
+.pick input[type=checkbox] { width: 24px; height: 24px; }
 .row-main {
   all: unset; box-sizing: border-box; cursor: pointer; display: flex; gap: 12px; align-items: center;
   flex: 1; min-width: 0; padding: 9px 8px; border-radius: 6px;

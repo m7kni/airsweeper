@@ -433,6 +433,36 @@ def test_a_filter_means_a_conversation_with_such_a_call(
     assert [card["matching"] for card in cards] == fits
 
 
+def test_first_count_uses_the_call_list_at_its_marker(world: World) -> None:
+    """New ungrouped calls count once, without looking up each event to get its time."""
+    world.pg.execute("ALTER ROLE example_read IN DATABASE one_test SET lock_timeout='300ms'")
+    client = world.browser()
+    before = len(groups(world))
+    marker = client.get(LIST, params={"limit": 1}).json()["marker"]
+    late = Recording("ungrouped", "EX-Receiver-1", calls._at(23, 30), calls.CHANNEL)
+    late.add("calls", "nfm", 5, 6, seconds=3, status="audio", file="ex-later.mp3")
+    load(world, late)
+    latest = client.get(LIST, params={"limit": 1}).json()["marker"]
+    with world.pg.transaction():
+        world.pg.execute("LOCK radio.event IN ACCESS EXCLUSIVE MODE")
+        for edge, wanted in ((marker, before), (latest, before + 1)):
+            params = {"filter": '{"kinds":["call"]}', "marker": edge}
+            reply = client.get(f"{LIST}/count", params=params)
+            assert reply.json() == {"count": wanted, "state": "exact", "after": None}
+
+
+def test_count_can_finish_when_the_call_list_is_busy(world: World, client: TestClient) -> None:
+    """A timeout in the quick count must leave the snapshot usable for the ordinary walk."""
+    wanted = len(groups(world))
+    marker = client.get(LIST, params={"limit": 1}).json()["marker"]
+    with world.pg.transaction():
+        world.pg.execute("LOCK radio.call IN ACCESS EXCLUSIVE MODE")
+        result = client.get(f"{LIST}/count", params={"marker": marker}).json()
+    if result.get("after"):
+        result = client.get(f"{LIST}/count", params={"after": result["after"]}).json()
+    assert result == {"count": wanted, "state": "exact", "after": None}
+
+
 def test_paging_holds_while_calls_arrive(world: World, client: TestClient) -> None:
     catch_up(world)
     before = groups(world)
@@ -548,6 +578,51 @@ def test_one_transmission_at_several_tunings_is_one_call(world: World, client: T
     assert {call["copy_of"] for call in found["calls"]} == {None, *best}
     joined = [round(call["joined"]["gap"], 2) for call in found["calls"] if call["joined"]]
     assert joined == [2]  # one pause, however many readings there are
+
+
+def test_other_tunings_can_support_different_words(world: World, client: TestClient) -> None:
+    load(world, calls.tuned())
+    group(world)
+    key = keys(world)
+    calls.tuned_words(world.pg, key)
+    lead = key["ex-tuned-first-400.mp3"]
+
+    def readings():
+        return {c["key"]: c["transcript"] for c in ask(client, lead)["calls"]}
+
+    said = readings()
+    assert said[lead]["text"] == "Polish the bell."
+    alternative = said[lead]["alternative"]
+    assert alternative["text"].casefold().rstrip(".") == "polish the bowl"
+    assert (alternative["agreeing"], alternative["tunings"]) == (2, 3)
+    assert all("alternative" not in v for k, v in said.items() if k != lead)
+
+    # Another model version is not another tuning of the same reading.
+    peer = key["ex-tuned-first-900.mp3"]
+    world.pg.execute("UPDATE radio.transcript SET version='2' WHERE event_key=%s", (peer,))
+    assert "alternative" not in readings()[lead]
+    world.pg.execute("UPDATE radio.transcript SET version='1' WHERE event_key=%s", (peer,))
+
+    # A partial clip from another tuning can be a copy without covering this whole turn.
+    world.pg.execute(
+        "UPDATE radio.call SET audio_seconds=1 WHERE mp3 LIKE '%ex-tuned-first-900.mp3'"
+    )
+    assert "alternative" not in readings()[lead]
+
+
+def test_an_alternative_cannot_name_the_leads_file(world: World, client: TestClient) -> None:
+    load(world, calls.tuned())
+    group(world)
+    key = keys(world)
+    calls.tuned_words(world.pg, key)
+    lead = key["ex-tuned-first-400.mp3"]
+    world.pg.execute(
+        "UPDATE radio.transcript SET text='play ex-tuned-first-400.mp3' WHERE event_key IN (%s,%s)",
+        (key["ex-tuned-first-0.mp3"], key["ex-tuned-first-900.mp3"]),
+    )
+    first = next(c for c in ask(client, lead)["calls"] if c["key"] == lead)
+    assert first["transcript"]["text"] == "Polish the bell."
+    assert "alternative" not in first["transcript"]
 
 
 def test_a_long_conversation_is_one_card(world: World, client: TestClient) -> None:

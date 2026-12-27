@@ -21,6 +21,7 @@ from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query.filter import Filter, Who
 from airsweeper.viewer.query.match import Match, Person, Term
 from airsweeper.viewer.query.walk import Clock, Place, walk
+from airsweeper.viewer.refresh import trunked as hours
 from airsweeper.viewer.refresh.identities import WHAT
 
 # The voice and packet readers can give the same system different protocol names.
@@ -198,7 +199,7 @@ async def _window(
         number = top["id"]
     given = Filter(start=values.get("from"), end=values.get("to"), routine=True)
     match = Match(given, number, {**values, "marker": number})
-    match.add(f"e.id<=%(marker)s AND ({where})")
+    match.add(hours.one(f"e.id<=%(marker)s AND ({where})"))
     # Every matching event must have this link. Prefer a handset to a potentially busy
     # group. The full predicate still checks roles, ambiguous directions and other filters.
     for key in ("radio", "sender", "recipient", "group"):
@@ -271,7 +272,9 @@ async def items(request: Request) -> JSONResponse:
         await _name(conn, people)
         later = {"count": 0, "state": "exact"}
         if request.query_params.get("after") or request.query_params.get("marker"):
-            later = await paging.arrivals(conn, page["marker"], where=where, params=values)
+            later = await paging.arrivals(
+                conn, page["marker"], where=hours.one(where), params=values
+            )
     return JSONResponse({**page, "items": rows, "arrivals": later})
 
 
@@ -383,7 +386,10 @@ async def arrivals(request: Request) -> JSONResponse:
     where, values = _scope(request, frames=view == "frames")
     async with _read(request) as conn:
         found = await paging.arrivals(
-            conn, request.query_params.get("marker", ""), where=where, params=values
+            conn,
+            request.query_params.get("marker", ""),
+            where=hours.one(where),
+            params=values,
         )
     return JSONResponse(found)
 

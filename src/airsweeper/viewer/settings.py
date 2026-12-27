@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import time
 from contextlib import suppress
 from dataclasses import dataclass, fields
+from decimal import InvalidOperation
 from pathlib import Path
 from threading import Thread
 from urllib.parse import urlsplit
 
+from airsweeper import listen_embed
 from airsweeper.config import EXPORT_LIMIT_BYTES, ConfigError, Viewer
 from airsweeper.listen_search import private
 
@@ -32,6 +35,7 @@ class Settings:
     live: str
     export_limit_bytes: int = EXPORT_LIMIT_BYTES
     map_file: Path | None = None
+    embedding: dict | None = None
 
 
 def _dsn(name: str, value: str, base: Path) -> str:
@@ -94,6 +98,29 @@ def resolve(raw: Viewer, base: Path) -> Settings:
         address = urlsplit(raw.live)
         if address.scheme not in ("http", "https") or not address.hostname:
             raise ConfigError("viewer.live must be an http or https address")
+    embedding = None
+    if raw.embedding_file:
+        message = "viewer.embedding_file needs private, keyless settings for meaning search"
+        try:
+            embedding = json.loads(private(base / raw.embedding_file))
+            if (
+                not isinstance(embedding, dict)
+                or embedding.get("viewer") is not True
+                or set(embedding)
+                - {
+                    "address",
+                    "model",
+                    "dimensions",
+                    "price_per_million",
+                    "tokens_per_day",
+                    "encoding",
+                    "viewer",
+                }
+            ):
+                raise ConfigError(message)
+            listen_embed.validate(embedding)
+        except (OSError, TypeError, KeyError, ValueError, InvalidOperation) as error:
+            raise ConfigError(message) from error
     return Settings(
         listen=raw.listen,
         port=raw.port,
@@ -106,4 +133,5 @@ def resolve(raw: Viewer, base: Path) -> Settings:
         live=raw.live,
         export_limit_bytes=raw.export_limit_bytes,
         map_file=base / raw.map_file if raw.map_file else None,
+        embedding=embedding,
     )

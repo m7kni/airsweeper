@@ -1,4 +1,4 @@
-"""Read stored calls with neither the live service nor any file folders configured.
+"""Browse every screen with neither the live service nor any file folders configured.
 
 check_export covers downloads with a private output folder but no media share.
 Here even that folder is absent, and the viewer only has read access.
@@ -6,15 +6,107 @@ Here even that folder is absent, and the viewer only has read access.
 
 from __future__ import annotations
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
 from playwright.sync_api import Page, expect
 
+from tests.viewer.data import devices, pictures
+from tools.viewer.check_devices import SPARSE
 from tools.viewer.check_edits import activate
+from tools.viewer.check_recordings import HOME, NIGHT
 from tools.viewer.check_search import count, prepare, rows, settled, shown, stored, visit
 from tools.viewer.run import Viewer
 
 
+def signals(page: Page, viewer: Viewer, keys: bool, fixture: pictures.Fixture) -> None:
+    # Only image requests for these known missing files should return Unavailable.
+    viewer.expected.update(f"503 for {fixture.url(version)}/image" for version in pictures.GOOD)
+    rec = fixture.recording
+    choice = f"recording={rec}&key={fixture.keys['1.1']}"
+    visit(page, viewer, f"#/pictures?{choice}")
+    selected = page.get_by_role("figure", name="Selected run")
+    expect(selected.get_by_text("Picture unavailable.", exact=False)).to_be_visible()
+    expect(selected).to_contain_text("30 checked frames")
+    activate(page, viewer, keys)(selected.get_by_role("link", name="Open recording"))
+    expect(page.get_by_role("table", name="Visible items")).to_contain_text("10 s")
+    expect(page.get_by_text("No clip storage is set up.", exact=False)).to_be_visible()
+    expect(page.get_by_label("Averaging")).to_be_disabled()
+
+    pair = f"{choice}&second={rec}&other={fixture.keys['2.0']}"
+    for route in (f"#/measure?{choice}", f"#/compare?{pair}"):
+        visit(page, viewer, route)
+        expect(page.get_by_text("Measuring needs a retained raw clip", exact=False)).to_be_visible()
+        expect(page.get_by_role("link", name="Open workbench")).to_have_attribute(
+            "href", "#/workbench"
+        )
+
+
+def data_tabs(page: Page, viewer: Viewer, keys: bool) -> None:
+    press = activate(page, viewer, keys)
+    visit(page, viewer, "#/messages?type=pocsag")
+    settled(page)
+    expect(count(page)).to_have_text("330 items")
+    tabs = page.get_by_role("navigation", name="Kind of data")
+    press(tabs.get_by_role("link", name="Sensors"))
+    expect(page.get_by_role("link", name=SPARSE, exact=True)).to_be_visible()
+    press(tabs.get_by_role("link", name="Meters"))
+    expect(page.get_by_text("12 receptions, 0 readings", exact=True)).to_be_visible()
+    press(tabs.get_by_role("link", name="Packets"))
+    expect(page.get_by_role("row").filter(has_text="EX06")).to_contain_text("EX07")
+
+
+def browse(page: Page, viewer: Viewer, keys: bool) -> None:
+    visit(page, viewer, HOME)
+    expect(
+        page.get_by_text("The audio files of 1 recording could not be checked", exact=False)
+    ).to_be_visible()
+    activate(page, viewer, keys)(page.get_by_role("link", name="Open Following"))
+    expect(page.get_by_role("link", name="EX-101", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Queue unheard calls")).to_be_disabled()
+    visit(page, viewer, f"#/recordings?{NIGHT}")
+    expect(page.get_by_role("table", name="Recordings", exact=True)).to_contain_text(
+        "EX-Receiver-2"
+    )
+    visit(page, viewer, "#/live")
+    expect(page.get_by_text("No live radio service is set up.")).to_be_visible()
+    expect(page.get_by_role("link", name="Search saved items")).to_have_attribute(
+        "href", "#/search"
+    )
+    visit(page, viewer, "#/coverage")
+    expect(page.get_by_role("table", name="Exact and fuzzy search")).to_be_visible()
+    expect(page.get_by_role("button", name="Send batch for indexing")).to_be_disabled()
+    visit(page, viewer, "#/identity?id=dmr-radio::EX-101")
+    settled(page)
+    expect(count(page)).to_have_text("8 items")
+    visit(page, viewer, "#/trunked")
+    expect(page.get_by_role("link", name="Frames 159")).to_be_visible()
+    visit(page, viewer, "#/map")
+    expect(page.get_by_text("12 positions on this page")).to_be_visible()
+    visit(page, viewer, "#/unknown")
+    expect(
+        page.get_by_role("listitem").filter(has_text="Symbols/s1200").get_by_role("link")
+    ).to_be_visible()
+    visit(page, viewer, "#/analysis?from=2025-10-25T22:00Z&to=2025-10-26T02:00Z&type=pocsag")
+    hours = page.get_by_role("table", name="Hour").first
+    for zone in ("BST", "GMT"):
+        expect(hours.get_by_role("link", name=f"01:00 {zone}")).to_be_visible()
+    visit(page, viewer, "#/unusual?date=2025-10-25")
+    expect(page.get_by_text("not enough matching coverage", exact=False)).to_be_visible()
+
+
 def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
+    with TemporaryDirectory() as folder:
+        devices.fill(viewer.pg, Path(folder))
+        fixture = pictures.load(viewer.pg, Path(folder))
     prepare(viewer)
+    # A saved follow predates the loss of the share. The viewer itself stays read-only.
+    viewer.pg.execute("""INSERT INTO viewer.follow(id,name,filters,revision)
+        VALUES (gen_random_uuid(),'Example group',
+            '{"identities":[{"id":"dmr-group::EX-TG8"}]}',gen_random_uuid())""")
+    browse(page, viewer, keys)
+    data_tabs(page, viewer, keys)
+    signals(page, viewer, keys, fixture)
     press = activate(page, viewer, keys)
     visit(page, viewer, "#/tags")
     expect(page.get_by_text("No tags yet", exact=True)).to_be_visible()
@@ -46,6 +138,13 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
     for label in ("Raw samples", "Stored spectrum"):
         part = panel.locator("dl > div", has=page.get_by_text(label, exact=True))
         expect(part).to_contain_text("No folder for clips and spectrums")
+
+    # Test the actual hit target after opening details. A click would scroll it first.
+    radio = page.get_by_role("button", name="Set the radio", exact=True)
+    assert radio.evaluate("""button => {
+        const {left, top, width, height} = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+    }"""), "The Radio filter button is obscured after opening Stored data"
 
 
 def check(page: Page, viewer: Viewer) -> None:

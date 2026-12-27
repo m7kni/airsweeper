@@ -1,4 +1,4 @@
-"""Which readings are of an encrypted call. The only place that decides it.
+"""Which readings are of the same call. The only place that decides it.
 
 The harvest reads one signal at several tunings, and the encryption flag is not decoded at each of
 them. Readings of one call are found by what one radio can do: a radio sends to one target, in one
@@ -27,7 +27,7 @@ UNKNOWN = frozenset({"", "0", "none", "unknown"})
 
 @dataclass(frozen=True, slots=True)
 class Reading:
-    encrypted: bool
+    encrypted: bool | None
     protocol: str
     freq_hz: int
     start: float  # seconds from the start of the recording
@@ -39,6 +39,9 @@ class Reading:
     headers: int | None = None  # how many the speech decoder counted in its call
     single: bool | None = None  # the reader's "burst". An earlier release does not say
     previous: float | None = None  # where the part before it starts, if a very long call was split
+    colour: int | None = None
+    group: bool | None = None
+    evidence: str | None = None
 
     @property
     def stop(self) -> float:
@@ -50,7 +53,7 @@ class Reading:
 
         Only such a row has the basis "range", and it never has speech of its own.
         """
-        return self.encrypted and self.basis == "range"
+        return bool(self.encrypted) and self.basis == "range"
 
     @property
     def burst(self) -> bool:
@@ -71,7 +74,7 @@ def reading(row: dict, rate: int) -> Reading:
     """A row of the harvest, before it is stored."""
     previous = row.get("previous_part_sample")
     return Reading(
-        bool(row.get("encrypted")),
+        row.get("encrypted"),
         row["mode"],
         row["frequency_hz"],
         row["sample_offset"] / rate,
@@ -83,6 +86,9 @@ def reading(row: dict, rate: int) -> Reading:
         row.get("headers"),
         row.get("burst"),
         None if previous is None else previous / rate,
+        row.get("colour"),
+        row.get("group"),
+        row.get("privacy_evidence"),
     )
 
 
@@ -120,14 +126,55 @@ def _signalled(mark: Reading, call: Reading) -> bool:
     return _same(mark, call)
 
 
-def twins(readings: Iterable[Reading]) -> set[int]:
-    """The places of the readings that are stored as clear, and are of an encrypted call."""
+def _identified(readings: Iterable[Reading]):
     known: dict[tuple[str, str, str], list[tuple[int, Reading]]] = defaultdict(list)
     for place, one in enumerate(readings):
         if one.source.lower() not in UNKNOWN and one.target.lower() not in UNKNOWN:
             known[one.protocol, one.source, one.target].append((place, one))
+    return known.values()
+
+
+def clear_copies(readings: Sequence[Reading], blocked: set[int]) -> set[int]:
+    """Only a direct, identified DMR copy can confirm clear. Never chain a correction."""
+    found = set()
+    for group in _identified(readings):
+        donors = [
+            one
+            for i, one in group
+            if i not in blocked
+            and one.protocol == "dmr"
+            and one.encrypted is False
+            and one.evidence not in ("clear copy", "stored clear copy")
+        ]
+        if not donors:
+            continue
+        loose = [mark for _, mark in group if mark.window or mark.burst]
+        for i, one in group:
+            if (
+                i in blocked
+                or one.encrypted is not None
+                or one.slot not in (1, 2)
+                or one.colour is None
+                or any(_signalled(mark, one) for mark in loose)
+            ):
+                continue
+            kinds = {
+                other.group
+                for other in donors
+                if one.slot == other.slot
+                and one.colour == other.colour
+                and one.freq_hz != other.freq_hz
+                and _same(one, other)
+            }
+            if len(kinds) == 1 and (one.group is None or one.group in kinds):
+                found.add(i)
+    return found
+
+
+def twins(readings: Iterable[Reading]) -> set[int]:
+    """The places of the readings that are stored as clear, and are of an encrypted call."""
     found: set[int] = set()
-    for group in known.values():
+    for group in _identified(readings):
         if any(one.encrypted for _, one in group) and not all(one.encrypted for _, one in group):
             found |= _twins(group)
     return found

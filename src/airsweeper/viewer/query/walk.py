@@ -26,7 +26,9 @@ from uuid import UUID
 
 from psycopg import AsyncConnection, errors
 
+from airsweeper.viewer.query import tunings
 from airsweeper.viewer.query.match import Match
+from airsweeper.viewer.query.message import HEADERS
 
 NIL = UUID(int=0)
 FIRST = timedelta(hours=1)  # the first stretch of the big table
@@ -137,12 +139,17 @@ class Items:
         before, values = _before(place, "e", "e.uid", "r.uid")
         conditions = " AND ".join([*self.match.received, "e.t>=%(_low)s", before])
         # Each kind apart, because the loader has an index by time for each of the rare ones.
-        parts = [
-            f"""(SELECT e.t,e.uid,r.uid AS recording,e.id FROM event e JOIN recording r ON r.id=e.recording_id
-            WHERE {f"e.kind='{kind}' AND " if kind else ""}{conditions}
-            ORDER BY e.t DESC,e.uid DESC,r.uid DESC LIMIT %(_want)s)"""
-            for kind in self.match.kinds or ("",)
-        ]
+        parts = []
+        for kind in self.match.kinds or ("",):
+            source = "event"
+            if kind == "frame" and self.match.filter.message_group == "messages":
+                # Keep the time limit outside the header lookup. Otherwise ORDER BY
+                # can start with every frame in the hour and check its JSON in turn.
+                source = f"(SELECT * FROM event WHERE kind='frame' AND {HEADERS} OFFSET 0)"
+            parts.append(f"""(SELECT e.t,e.uid,r.uid AS recording,e.id FROM {source} e
+                JOIN recording r ON r.id=e.recording_id
+                WHERE {f"e.kind='{kind}' AND " if kind else ""}{conditions}
+                ORDER BY e.t DESC,e.uid DESC,r.uid DESC LIMIT %(_want)s)""")
         query = f"SELECT * FROM ({' UNION ALL '.join(parts)}) x ORDER BY 1 DESC,2 DESC,3 DESC LIMIT %(_want)s"
         begun = time.monotonic()
         try:
@@ -381,6 +388,8 @@ async def walk(
     want: int,
     clock: Clock,
     stretch: timedelta = FIRST,
+    *,
+    transmissions: bool = False,
 ) -> Found:
     """Up to "want" matching items after this place, or from the newest one on."""
     edges = await bounds(conn, match)
@@ -388,21 +397,46 @@ async def walk(
         return Found([], None, stretch)
     first, floor = edges
     at: Place | None = place or first
+    messages = match.filter.message_group == "messages"
+    if messages and not place:
+        stretch = timedelta(days=1)  # long gaps between texts, even in busy recordings
     sources = await tables(conn, match, floor, stretch)
     if not sources:
         return Found([], None, stretch)
     rows: list[Row] = []
     while at and len(rows) < want and clock.left > 0.05:
+        previous = at
         seen: dict[tuple[UUID, UUID], Row] = {}
         ends: list[Place] = []
+        # A page of copies may hold only a handful of transmissions. Avoid one round
+        # trip per tuning at its tail, and keep the extra lookups for counts bounded.
+        batch = min(1000, max(100, want - len(rows))) if transmissions else want - len(rows)
+        if messages:
+            batch = max(400, batch)  # allow for several tunings of each message
         for source in sources:
-            some, end = await source.step(conn, at, want - len(rows), clock)
+            some, end = await source.step(conn, at, batch, clock)
             seen |= {(row.uid, row.recording): row for row in some}
             if end:
                 ends.append(end)
         # Only down to here has every table been read.
         at = max(ends) if ends else None
         fresh = sorted((row for row in seen.values() if not at or row.place >= at), reverse=True)
+        if transmissions and fresh:
+            if len(fresh) > batch:
+                fresh = fresh[:batch]
+                at = fresh[-1].place
+            # Include earlier pages and later steps when deciding which tuning wins.
+            try:
+                async with clock.limit(conn):
+                    query = await tunings.others(
+                        conn, match, "SELECT unnest(%(_events)s::bigint[])"
+                    )
+                    values = match.params | {"_events": [one.event for one in fresh]}
+                    omitted = {one for (one,) in await _rows(conn, query, values)}
+            except errors.QueryCanceled:
+                at = previous
+                break
+            fresh = [one for one in fresh if one.event not in omitted]
         rows += fresh
     if len(rows) > want:
         rows = rows[:want]
@@ -439,6 +473,8 @@ async def candidates(conn: AsyncConnection, match: Match) -> str:
         if not parts:
             return "FALSE"
         return by_number.format(" UNION ".join(parts))
+    if match.filter.message_group == "messages":
+        return f"(e.kind='message' OR (e.kind='frame' AND {HEADERS}))"
     if match.corrected:
         chosen = f"({' OR '.join(match.corrected)})"
         plain = " AND ".join(match.received)

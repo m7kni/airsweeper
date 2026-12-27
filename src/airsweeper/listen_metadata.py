@@ -4,12 +4,16 @@ import math
 
 
 def _parties(data, protocol, kind):
+    mode = protocol.lower().replace("_", "-")
+
     def party(key, scheme, role):
         value = data.get(key)
+        # DSD uses zero for an unknown call address. Keep the field but infer no party.
+        if kind == "calls" and mode in ("dmr", "nxdn48", "nxdn96") and value in (0, "0"):
+            return
         if type(value) in (str, int) and str(value).strip() and value != "unknown":
             yield {"scheme": scheme, "role": role, "value": str(value)}
 
-    mode = protocol.lower().replace("_", "-")
     if mode.startswith(("dmr", "p25", "nxdn")):
         family = mode.split("-")[0]
         yield from party("source", family + "-radio", "sender")

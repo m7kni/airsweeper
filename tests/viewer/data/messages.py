@@ -23,7 +23,10 @@ def load(pg: psycopg.Connection, folder: Path) -> tuple[str, dict[int, str]]:
     made = data.Recording(
         "example-messages", "EX-Receiver-4", datetime(2025, 10, 28, 12, tzinfo=UTC), data.PAGER
     )
-    made.heard("pocsag", 1, False, decoded={**PAGER, "text": ORIGINAL})
+    for hz, snr in ((data.PAGER, 26), (data.PAGER + 200, 8)):
+        made.heard(
+            "pocsag", 1, False, frequency_hz=hz, snr_db=snr, decoded={**PAGER, "text": ORIGINAL}
+        )
     for second, (name, value) in enumerate(VARIANTS.items(), 2):
         made.heard(
             "pocsag", second, None if second == 2 else True,
@@ -56,20 +59,25 @@ def load(pg: psycopg.Connection, folder: Path) -> tuple[str, dict[int, str]]:
     recording = made.source["uid"][:32]
     rows = pg.execute(
         """SELECT e.sample_start,e.event_key FROM event e JOIN recording r ON r.id=e.recording_id
-        WHERE r.uid=%s""",
-        (recording,),
+        WHERE r.uid=%s AND e.freq_hz=%s""",
+        (recording, data.PAGER),
     )
     return recording, {sample // data.RATE: key for sample, key in rows}
 
 
+NOTE = "Check the weaker reading"
+
+
 def correct(pg: psycopg.Connection, key: str) -> None:
-    """Seed one owner edit for the browser, which connects with the read role only."""
+    """Correct the stronger reading and leave a note on its copy."""
     pg.execute(
         """WITH chosen AS (INSERT INTO viewer.item(key,recording,kind,protocol,freq_hz,t,sample,alone,event)
             SELECT e.event_key,r.uid,e.kind::text,p.name,e.freq_hz,e.t,e.sample_start,true,e.id
             FROM event e JOIN recording r ON r.id=e.recording_id JOIN protocol p ON p.id=e.protocol_id
-            WHERE e.event_key=%s RETURNING id)
+            WHERE (e.recording_id,e.t)=(SELECT recording_id,t FROM event WHERE event_key=%s)
+            RETURNING id,key)
         INSERT INTO viewer.edit(item,kind,subject,source,value)
-        SELECT id,'correction','text','owner',to_jsonb(%s::text) FROM chosen""",
-        (key, CORRECTED),
+        SELECT id,'correction','text','owner',to_jsonb(%s::text) FROM chosen WHERE key=%s
+        UNION ALL SELECT id,'note','','hand',to_jsonb(%s::text) FROM chosen WHERE key<>%s""",
+        (key, CORRECTED, key, NOTE, key),
     )

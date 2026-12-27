@@ -20,12 +20,27 @@ let sections = [];
 let shown;
 let stop;
 let from;
+let conversation;
 
 /** list holds [name, section], in the order to show them. */
 export const setSections = (list) => (sections = list.filter(([, section]) => section));
 
 export function closePanel() {
   if (shown) openItem(undefined);
+}
+
+/** Only the player's title asks to jump to a turn, even when this panel is already open. */
+export async function openCall(item) {
+  openItem(item);
+  const focus = document.activeElement;
+  const body = await conversation;
+  if (!body?.isConnected || focus !== document.activeElement) return;
+  const turn = $("[data-call][aria-current]", body);
+  if (!turn) return;
+  const copies = turn.closest("details");
+  if (copies) copies.open = true;
+  $(".line button", turn).focus({ preventScroll: true });
+  turn.scrollIntoView({ block: "center" });
 }
 
 function wrap(name, { title, fold }, body) {
@@ -46,8 +61,10 @@ function place([name, section], item, ctx) {
       body = h("p", { class: "problem" }, known ? error.message : "This part did not load.");
     }
     if (body && !ctx.signal.aborted) redraw(() => box.replaceChildren(wrap(name, section, body)));
+    return body;
   };
-  fill();
+  const ready = fill();
+  if (name === "conversation") conversation = ready;
   return box;
 }
 
@@ -67,9 +84,11 @@ function draw(item) {
     top.replaceChildren(mine, h("span", { class: "p-type" }, type), ...buttons, close);
     heading.textContent = title;
   };
-  const actions = actionButtons({ items: [item], count: 1, address: address() });
-  $("#panel").replaceChildren(top, heading, ...(actions.length ? [h("div", { class: "acts" }, actions)] : []));
-  if (sections.length) $("#panel").append(...sections.map((section) => place(section, item, { signal, load, head })));
+  const target = { items: [item], count: 1, address: address() };
+  const actions = h("div", { class: "acts" }, actionButtons({ ...target, playable: false }));
+  const canQueue = () => redraw(() => actions.replaceChildren(...actionButtons({ ...target, playable: true })));
+  $("#panel").replaceChildren(top, heading, actions);
+  if (sections.length) $("#panel").append(...sections.map((section) => place(section, item, { signal, load, head, canQueue })));
   else $("#panel").append(h("p", { class: "quiet" }, "Not built yet."));
 }
 

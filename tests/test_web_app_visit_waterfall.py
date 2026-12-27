@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -35,14 +36,53 @@ def make_visit_recordings(root: Path) -> Folder:
             (("strong-visit", HZ, 1200, 30, 2.0), ("weak-visit", HZ + 900, 1700, 15, 3.0)), 1
         ):
             start = f"2000-01-0{visit}T12:00:00Z"
-            iq = mix([Placement(carrier, hz, snr)], HZ, rate, seconds, np.random.default_rng(visit))
-            meta = write_scene(folder.recordings, name, iq, HZ, rate, start=start)
+            # Both radios cover the same range. Each also heard a carrier the other missed.
+            private = HZ + visit * 20_000
+            iq = mix(
+                [Placement(carrier, hz, snr), Placement(carrier, private, 20)],
+                HZ,
+                rate,
+                seconds,
+                np.random.default_rng(visit),
+            )
+            meta = write_scene(
+                folder.recordings, name, iq, HZ, rate, start=start, radio=f"test-{visit}"
+            )
             with Reader(folder.recordings, meta) as reader:
                 make_survey(reader, burst_map=False).save(survey_path(root, name))
             candidate = Candidate(0, hz - half, hz + half, hz, snr, snr, 1, (Span(0, seconds),))
             heard = Observed(candidate, Named("carrier", Certainty.MEASURED), None, (), True)
-            db.store(db.add_recording(meta, 0), Analysis("fixture", 1, 1, -90, 0, 0, (), (heard,)))
+            extra = Candidate(1, private - 100, private + 100, private, 20, 20, 1, ())
+            analysis = Analysis(
+                "fixture", 1, 1, -90, 0, 0, (), (heard, replace(heard, candidate=extra))
+            )
+            if visit == 2:
+                meta = replace(meta, gain=12, dropped=128)
+                analysis = replace(
+                    analysis, clip=0.025, turned_off=("probe",), errors=("reader: failed",)
+                )
+            db.store(db.add_recording(meta, 0), analysis)
     return folder
+
+
+def test_signals_heard_by_radio(tmp_path: Path) -> None:
+    folder = make_visit_recordings(tmp_path)
+    with TestClient(create_app(folder, Config()), base_url="http://localhost") as client:
+
+        def signals(**params):
+            return client.get("/api/signals", params=params).json()
+
+        common, first, second = signals()["signals"]
+        assert [first["centre_hz"], second["centre_hz"]] == [HZ + 20_000, HZ + 40_000]
+        assert signals(radio="test-1") == {"total": 2, "signals": [common, first]}
+        assert signals(radio="test-2") == {"total": 2, "signals": [common, second]}
+        assert signals(radio="missing") == {"total": 0, "signals": []}
+        page = signals(radio="test-2", offset=1, limit=1, prefix=1)
+        assert page["signals"] == [second]
+        assert (
+            page["prefix"]["before"]
+            == signals(radio="test-2", limit=1, prefix=1)["prefix"]["through"]
+        )
 
 
 def test_web_app_visit_waterfall(tmp_path: Path) -> None:

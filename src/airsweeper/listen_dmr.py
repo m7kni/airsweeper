@@ -15,7 +15,7 @@ from airsweeper import listen_dmr_data as applications
 from airsweeper.detectors import fourfsk as radio
 
 NAME = "dmr-data"
-VERSION = 7
+VERSION = 8
 RATE = 48_000
 SPS = 10  # 4800 symbols/s
 DATA_LOOKAHEAD = 8.25  # At most 127 blocks, each up to 64 ms from the last, plus the burst tail.
@@ -138,9 +138,10 @@ def _hits(fm):
 
 
 def _embedded(dibits):
-    """Require a full B through E sequence, four matching EMB codes and valid LC."""
+    """Require B through E in order, four matching EMB codes and valid LC."""
     parts: list[radio.Ints] = []
     colour = None
+    corrected = False
     for step, lcss in enumerate((1, 3, 3, 2, 0), 1):
         middle = dibits(288 * step, 24)
         if len(middle) != 24:
@@ -150,15 +151,20 @@ def _embedded(dibits):
         if not distance and word & 4 and word & 3 == lcss:
             # An exact privacy indication vetoes audio even if the LC is incomplete.
             return word >> 3, None, step
-        if step == 5 or distance or word & 7 != lcss or colour not in (None, word >> 3):
+        # QR(16,7,6) uniquely corrects two bits. A zero PI bit alone says
+        # nothing about voice privacy. Require the full checked service options.
+        if step == 5 or distance > 2 or word & 7 != lcss or colour not in (None, word >> 3):
             # Keep looking for privacy even after a damaged fragment.
             continue
         colour = word >> 3
+        corrected |= distance > 0
         parts.append(bits[8:40])
     if len(parts) != 4:
         return None
     lc = radio._embedded_control(parts)
     if lc is None or lc[0] & 192 or (lc[1] and tuple(lc[:2]) not in _VENDOR_LINKS):
+        return None
+    if corrected and radio._is_private(lc) is None:
         return None
     return colour, bytes(lc.astype(np.uint8)), 0
 
@@ -402,10 +408,13 @@ def _bursts(x, fs):
             code = 0
             for v in np.r_[dibits(-5, 5), dibits(24, 5)]:
                 code = code * 4 + int(v)
-            if radio.golay_20_8().nearest(code)[1] == 0:
-                attrs["colour"] = code >> 16
-                attrs["slot_check"] = "pass"
-                attrs["slot_type"] = (code >> 12) & 15
+            word, distance = radio.golay_20_8().nearest(code)
+            # Golay(20,8,8) corrects three bits. Only use a repair for PI
+            # and full LC, which still have to pass their own CRC or RS check.
+            if not distance or (distance <= 3 and word & 15 in (0, 1, 2)):
+                attrs["colour"] = word >> 4
+                attrs["slot_check"] = "corrected" if distance else "pass"
+                attrs["slot_type"] = word & 15
                 if j >= 540 and j + 780 < len(fm):
                     bits = np.r_[dibits(-54, 49), dibits(29, 49)]
                     yield j, attrs, bits
@@ -847,7 +856,7 @@ def _finish_data(iq, rate, after, packets):
     origin = (len(iq) - len(tail)) / rate
     for j, attrs, bits in _bursts(np.concatenate([tail, after[: round(rate * need)]]), rate):
         t = origin + j / RATE
-        if t >= end and attrs["slot_type"] != -1:
+        if t >= end and attrs["slot_type"] != -1 and attrs.get("slot_check") != "corrected":
             _record(packets, t, attrs["colour"], attrs["slot_type"], bits)
 
 
@@ -1068,6 +1077,7 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                             at,
                             {
                                 "type": "privacy header",
+                                "kind": "voice",
                                 "protected": True,
                                 "slot": key[0],
                                 "colour": key[1],
@@ -1075,8 +1085,12 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                         )
                     )
                 continue
-            _record(packets, t, key[1], kind, dibits)
-            previous_control = controls.pop(key, None)
+            # A repaired slot is only a candidate until its payload checks
+            # out. It must not break a packet or a control block in progress.
+            repaired = attrs.get("slot_check") == "corrected"
+            if not repaired:
+                _record(packets, t, key[1], kind, dibits)
+            previous_control = None if repaired else controls.pop(key, None)
             if kind == 5 and previous_control:
                 previous, header, blocks = previous_control
                 if abs(t - previous - 0.06) > 0.004 or len(blocks) >= 3:
@@ -1120,7 +1134,7 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                 if kind is None:
                     raw = dibits
                 else:
-                    if kind == 2:
+                    if kind == 2 and not repaired:
                         calls.pop(key, None)
                         aliases.pop(key, None)
                     air = np.unpackbits(dibits[:, None], axis=1)[:, -2:].ravel()
@@ -1130,7 +1144,7 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                     if kind == 2:
                         info[72:] ^= np.tile(np.unpackbits(np.array([15], dtype="u1")), 3)
                     control = radio._header_control(info)
-                    if control is None:
+                    if control is None or (repaired and radio._is_private(control) is None):
                         continue
                     raw = bytes(control.astype(np.uint8))
                     check = "slot Golay, BPTC and RS(12,9)"
@@ -1604,15 +1618,25 @@ def matches_identity(call, link):
     return identified or bool(call.slot and slot)
 
 
+def _privacy_evidence(link):
+    if link["type"] == "privacy header":
+        return "EMB indication" if link.get("kind") == "voice" else "PI header"
+    if link["type"] == "voice link terminator":
+        return "terminator LC"
+    return "embedded LC" if link.get("kind") == "voice" else "voice LC header"
+
+
 def _voice_metadata(call, links):
     from dataclasses import replace
 
-    if call.encrypted or any(
-        link["type"] == "privacy header" or link["protected"] for link in links
-    ):
-        call = replace(call, encrypted=True, wav=None)
     colour = call.code.removeprefix("CC ")
     extra = {"colour": int(colour) if colour.isdecimal() else None, "group": None}
+    protected = next(
+        (link for link in links if link["type"] == "privacy header" or link["protected"]), None
+    )
+    if call.encrypted or protected:
+        extra["privacy_evidence"] = _privacy_evidence(protected) if protected else "decoder event"
+        call = replace(call, encrypted=True, wav=None)
     matches = {
         (
             call.slot or link["slot"],
@@ -1638,9 +1662,11 @@ def _voice_metadata(call, links):
         return call, extra
     link = next(iter(matches.values()))
     extra.update({k: link[k] for k in ("colour", "group", "parties")})
+    if not call.encrypted and link.get("service_options") is not None:
+        extra["privacy_evidence"] = _privacy_evidence(link)
+        call = replace(call, encrypted=False)
     return replace(
         call,
-        encrypted=bool(call.encrypted),
         source=str(link["source"]),
         talkgroup=str(link["destination"]),
         slot=call.slot or link["slot"],

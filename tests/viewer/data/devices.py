@@ -41,6 +41,15 @@ def _rows() -> list[Recording]:
     for i, r in enumerate(shifts[:4]):
         heard(r, 60, i * 5)  # four points over exactly six hours, including a measured zero
     heard(second, 90, 52, unit="F")
+    # Same display value as the first sensor, but another model with two readings per frame.
+    first.heard(
+        "sensor-rtl433", 180,
+        parties=[{"scheme": "rtl433/EX-Dual", "value": "EX-Sparse", "role": "device"}],
+        measurements=[
+            {"name": "humidity", "unit": "%", "value": 30},
+            {"name": "temperature", "unit": "C", "value": 0},
+        ],
+    )  # fmt: skip
     for i, r in enumerate((first, fourth, last)):
         for j in range(2):
             heard(r, 300 + 90 * j, 2 * i + j, name="EX-Long")

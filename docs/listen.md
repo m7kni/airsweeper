@@ -124,6 +124,13 @@ An untimed decoder event needs a known source and destination and one
 matching WAV. The reader also checks the event’s slot and colour code
 where available.
 
+The DMR call field `privacy_evidence` names the checked link, indication or
+copy that decided the verdict. A complete voice superframe can carry a
+checked link after late entry. The privacy header is optional, so its absence
+alone leaves the state unknown. The harvest can also confirm clear from a
+directly overlapping copy with matching parties, slot and colour. Another
+transmission in the same conversation cannot settle it.
+
 ## Read DMR data without exporting voice
 
 For recordings you may decode, run
@@ -417,7 +424,7 @@ The first command processes pending calls and exits. The watcher checks every 15
 
 An alternative uses a local OpenAI-compatible transcription server. Set `endpoint`, `model`, `version`, `verifier` and `verifier_version` under `[speech]`. The two model names must differ. The endpoint must be numeric loopback HTTP with a port and path. Both readings must agree before text is accepted. Watching this profile also requires `[gpu]` with a shared `lock` path and `nvidia-smi`; the worker defers when the card has less than 6144 MiB free.
 
-For automatic search readings, use `python`, `directory`, `version` and optional `batch_size` under `[speech]`, plus `[speech.airband]` with `endpoint`, `model` and `version`, and `[gpu]` with `lock`. The default batch size is 24, with a maximum of 32. The separate Python 3.12 GPU environment and pinned dependencies are listed in [the batch worker](https://github.com/rknightion/airsweeper/blob/main/src/airsweeper/cohere_batch.py). Cohere reads every eligible call and the local airband server also reads `airband-am` and `military-am` by default. These readings are not verified. Each model and version has its own row in `automatic_transcripts`; change the version when weights change. Search shows their model names and warns that the text may contain mistakes. Search sync copies each model's reading with its state and settings, and joins them into one searchable text per call, marked as automatic; embeddings use messages, not transcripts.
+For automatic search readings, use `python`, `directory`, `version` and optional `batch_size` under `[speech]`, plus `[speech.airband]` with `endpoint`, `model` and `version`, and `[gpu]` with `lock`. The default batch size is 24, with a maximum of 32. The separate Python 3.12 GPU environment and pinned dependencies are listed in [the batch worker](https://github.com/rknightion/airsweeper/blob/main/src/airsweeper/cohere_batch.py). Cohere reads every eligible call and the local airband server also reads `airband-am` and `military-am` by default. These readings are not verified. Each model and version has its own row in `automatic_transcripts`; change the version when weights change. Search shows their model names and warns that the text may contain mistakes. Search sync copies each model's reading with its state and settings, and joins them into one searchable text per call, marked as automatic; the optional embedding sender can read individual transcripts when you enable speech.
 
 For a verified GPU profile, use `python`, `directory`, `version`, `parakeet` and `verifier_version` under `[speech]`, plus the GPU `lock`. Install the `speech` extra for the CPU verifier. This profile compares two Cohere readings with Parakeet and withholds text unless `minimum` is set above zero and at most one. Measure that threshold on labelled local calls before relying on it. The default batch size is 16, with a maximum of 32, and calls over 30 seconds remain unclear.
 
@@ -457,6 +464,8 @@ airsweeper listen embed --dsn-file writer.dsn --settings embedding.json
 
 The first command reads a snapshot of a version 2 SQLite store. Repeat `--database` to add another store. Use the same local paths on each pass. Replacing a store at its path removes events which have disappeared from every source. Moving the source database creates a second import source. The MP3 paths refer to the recorder's disk. Audio stays there.
 
+On an existing copy run the second command with `--prepare` once as the loader to upgrade the tables without sending text. Older token reservations are valued at $0.13 per million.
+
 The second command estimates the number of distinct texts, tokens and cost without sending text. It needs only PostgreSQL and a settings file. Here is a local example with an illustrative price per million input tokens.
 
 ```json
@@ -471,7 +480,7 @@ The second command estimates the number of distinct texts, tokens and cost witho
 }
 ```
 
-Only use `--execute` if you intend to send the selected text to that server. The command appends `/embeddings` to the address. It sends no metadata with the text. It selects checked, clear messages and skips position reports. A conservative English filter excludes digits, codes, routing marks and most abbreviations. It misses some prose and cannot guarantee anonymity. Use an approved endpoint. The command reserves tokens against a shared UTC daily cap before each request. A failed request can consume the reservation. Distinct texts share a vector within one model and dimension. The similarity index covers 1024 dimensions.
+Only use `--execute` if you intend to send the selected text to that server. The command appends `/embeddings` to the address. It sends no metadata with the text. It sends plain sentences from checked, clear messages, including numbers. With [transcripts enabled](viewer/search-coverage.md), short English sentences may qualify even when digital call privacy is unknown. Text can include names, addresses and health details. Use an approved endpoint. The command reserves tokens against a shared UTC daily cap and a $10 lifetime limit before each request. A failed request keeps its reservation. A text already reserved is never sent automatically again. Keep the budget, send records and vectors when rebuilding the search copy. Distinct texts share a vector within one model and dimension. The similarity index covers 1024 dimensions.
 
 For a service, add `--loop 300` to either command to wait five minutes between passes. Include the `otel` extra for optional job telemetry. Preload the chosen tokenizer in the image with the same writable `TIKTOKEN_CACHE_DIR` at build and run time. Mount the login and settings files at run time. Neither command needs a radio. The embedding service needs no access to recordings or the SQLite folder.
 

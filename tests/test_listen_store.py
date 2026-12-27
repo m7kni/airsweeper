@@ -118,6 +118,33 @@ def test_import_and_query(tmp_path):
     assert cli.main(args) == 1
 
 
+@pytest.mark.parametrize(
+    ("mode", "source", "destination", "expected"),
+    [
+        ("dmr", "0", "0", []),
+        ("nxdn48", 0, 7, [{"scheme": "nxdn48-group", "role": "group", "value": "7"}]),
+        ("nxdn96", "5", "0", [{"scheme": "nxdn96-radio", "role": "sender", "value": "5"}]),
+    ],
+)
+def test_import_call_with_unknown_address(tmp_path, mode, source, destination, expected):
+    path = tmp_path / "listen.db"
+    row = {
+        "recording": "generated",
+        "mode": mode,
+        "frequency_hz": 440000000,
+        "utc": "2025-01-01T00:00:00Z",
+        "source": source,
+        "destination": destination,
+    }
+    (tmp_path / "calls.jsonl").write_text(json.dumps(row) + "\n")
+    assert cli.main(["listen", "import", "--database", str(path), str(tmp_path)]) == 0
+    with closing(sqlite3.connect(path)) as db:
+        (fields,) = db.execute("SELECT fields FROM calls").fetchone()
+    data = json.loads(fields)
+    assert (data["source"], data["destination"]) == (source, destination)
+    assert data.get("parties", []) == expected
+
+
 def test_reject_unchecked_and_public(tmp_path):
     path = tmp_path / "private" / "listen.db"
     row = {

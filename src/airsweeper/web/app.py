@@ -147,6 +147,7 @@ def create_app(folder: Folder, config: Config) -> Starlette:
             group=int(_number(r, "group")),
             found=_word(r, "found", tuple(FOUND_BY)),
             basis=_word(r, "basis", tuple(NAMED_BY)),
+            radio=_word(r, "radio"),
             sort=_word(r, "sort", tuple(SORTS)) or "frequency",
             limit=int(_number(r, "limit", 500, 5000)),
             offset=int(_number(r, "offset")),

@@ -53,12 +53,24 @@ function lengths(filters, open) {
 }
 
 /** A talkgroup or a radio, by its number or its name. One number on two systems is two, so it asks. */
-function person(label, name, open, signal) {
+function person(label, name, filters, open, signal) {
   const suggestions = h("datalist", { id: `c-${name}-list` });
   const found = h("div", { class: "found" });
-  const system = (id) => decodeURIComponent(id.split(":")[0]);
+  // The saved choice need not be in the short list of the busiest groups or radios.
+  const role = name === "talkgroup" ? "-group" : "-radio";
+  const matches = (id) => id.split(":")[0].endsWith(role);
+  const current = filters.id?.findLast(matches);
+  let value = "";
+  if (current) {
+    try {
+      value = decodeURIComponent(current.split(":")[2] || "");
+    } catch {
+      // The list reports a malformed address.
+    }
+  }
   const words = (who) => (who.name ? `${who.name} (${who.value})` : who.value);
-  const use = (who) => open((now) => ({ ...now, id: [...(now.id || []).filter((id) => system(id) !== who.scheme), who.id] }));
+  const system = (who) => `${words(who)} on ${who.scheme.replace(/-(radio|group)$/, "").toUpperCase()}`;
+  const use = (who) => open((now) => ({ ...now, id: [...(now.id || []).filter((id) => !matches(id)), who.id] }));
   let asked; // {text, say} until its answer is here
   let stop;
   async function look() {
@@ -73,7 +85,7 @@ function person(label, name, open, signal) {
       asked = undefined;
       const all = reply[`${name}s`];
       if (all.length === 1) use(all[0]);
-      else if (all.length) found.replaceChildren(...all.map((who) => button(`${words(who)} on ${who.scheme}`, () => use(who), { cls: "link" })));
+      else if (all.length) found.replaceChildren(...all.map((who) => button(system(who), () => use(who), { cls: "link" })));
       else say(`No call has a ${name} called ${text}.${reply.loading ? " Some recordings are still being read." : ""}`);
     } catch (error) {
       if (mine.aborted) return;
@@ -88,9 +100,9 @@ function person(label, name, open, signal) {
     look();
   }, h("fieldset", {}, h("legend", {}, label),
     h("div", { class: "pair" },
-      h("input", { name, id: `c-${name}`, list: suggestions.id, "aria-label": `${label}, number or name`, autocomplete: "off" }),
+      h("input", { name, value, id: `c-${name}`, list: suggestions.id, "aria-label": `${label}, number or name`, autocomplete: "off" }),
       h("button", { class: "btn small", id: `c-${name}-set`, "aria-label": `Set the ${name}` }, "Set")), suggestions, found));
-  const suggest = (list) => suggestions.replaceChildren(...list.map((who) => h("option", { value: who.value }, words(who))));
+  const suggest = (list) => suggestions.replaceChildren(...list.map((who) => h("option", { value: who.value }, system(who))));
   return { node, suggest, leave: () => stop?.abort(), resume: look };
 }
 
@@ -186,10 +198,26 @@ function render(view, ctx) {
     open((now) => now);
   };
   const secret = { true: "yes", false: "no" }[one(filters, "encrypted")];
-  const side = h("div", { class: "filters", role: "group", "aria-label": "Filters" });
+  const side = h("div", { class: "filters call-filters", role: "group", "aria-label": "Filters" });
+  // Keep a single page scrollbar. A taller filter list must scroll past the header
+  // normally so its last controls can be reached even with the player open.
+  const bars = ["top", "strip", "player"].map((id) => document.getElementById(id));
+  function fit() {
+    if (!side.isConnected) return;
+    const room = document.documentElement.clientHeight - bars.reduce((n, bar) => n + bar.offsetHeight, 0);
+    const fits = side.offsetHeight <= room;
+    if (fits === side.classList.contains("fits")) return;
+    side.classList.toggle("fits", fits);
+    const focused = document.activeElement;
+    if (side.contains(focused)) focused.scrollIntoView({ block: "nearest" });
+  }
+  const size = new ResizeObserver(fit);
+  for (const element of [side, ...bars]) size.observe(element);
+  window.addEventListener("resize", fit, { signal: ctx.signal });
+  ctx.signal.addEventListener("abort", () => size.disconnect(), { once: true });
   function controls() {
     types = h("div");
-    people = [person("Talkgroup", "talkgroup", open, ctx.signal), person("Radio", "radio", open, ctx.signal)];
+    people = [person("Talkgroup", "talkgroup", filters, open, ctx.signal), person("Radio", "radio", filters, open, ctx.signal)];
     side.replaceChildren(
       times(filters, open),
       ...people.map((one_) => one_.node),

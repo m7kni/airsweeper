@@ -1,0 +1,133 @@
+"""One search result per transmission, through the real importer, viewer and export worker."""
+
+import json
+
+import pytest
+
+from airsweeper.viewer import jobs
+from airsweeper.viewer.query import search
+from tests.viewer.data import Recording, calls
+from tests.viewer.test_calls import group
+from tests.viewer.test_edits import World, change, world
+from tests.viewer.test_export import Exports, exports
+from tests.viewer.test_refresh import catch_up, load
+from tests.viewer.test_search import ask, everything, total
+
+pytest_plugins = ["tests.test_listen_search"]
+__all__ = ["exports", "world"]
+
+
+def test_matching_tunings(exports: Exports) -> None:
+    client, store = exports.client, exports.world
+    made = Recording("tunings", "EX-T", calls.SIX, calls.CHANNEL)
+    recording = made.source["uid"][:32]
+    wanted = {"recordings": [recording]}
+    marker = ask(client, filter=wanted)["marker"]
+    text = {"text": "Turn the handle", "address": "EX-300", "function": 2}
+    for offset, strength in ((0, 14), (200, 35), (400, 17)):
+        made.heard("pocsag", 10, snr_db=strength, frequency_hz=made.centre + offset, decoded=text)
+    made.heard("pocsag", 10, channel=1, decoded=text)
+    made.heard("pocsag", 10, frequency_hz=made.centre + 600, decoded=text | {"address": "EX-301"})
+    made.heard("pocsag", 11, decoded=text)
+    load(store, made)
+    catch_up(store)
+    rows = everything(client, filter=wanted)
+    assert rows[0]["freq_hz"] == made.centre
+    assert sorted(r["freq_hz"] - made.centre for r in rows[1:]) == [200, 600, 12500]
+    assert ask(client, "/arrivals", marker=marker, filter=wanted)["count"] == 4
+    assert total(client, filter=wanted, marker=marker)["count"] == 0
+    assert total(client, filter=wanted)["count"] == 4
+    assert total(client, q="id:pocsag::EX-300")["count"] == 3
+    [identity] = ask(client, "/identities", q="id:pocsag::EX-300")["identities"]
+    assert [use["events"] for use in identity["uses"]] == [3]
+    assert [r["key"] for r in everything(client, q="text:handle")] == [r["key"] for r in rows]
+    seen, after = [], {}
+    for _ in range(10):
+        page = client.get(
+            "/api/v1/messages", params={"filter": json.dumps(wanted), "limit": 1, **after}
+        ).json()
+        seen.extend(page["items"])
+        if not page["after"]:
+            break
+        after = {"after": page["after"]}
+    assert page["after"] is None
+    assert [r["key"] for r in seen] == [r["key"] for r in rows]
+    assert total(client, filter=page["filter"])["count"] == 4
+    frozen = client.post("/api/v1/search/freeze", json={"filter": page["filter"]}).json()
+    assert frozen["items"] == 4
+    job = exports.ask(format="json", selection=frozen["selection"])
+    exports.claim()
+    assert [r["key"] for r in json.loads(exports.finish(job))["items"]] == [r["key"] for r in rows]
+
+    body = {"kind": "tag", "value": True, "tag": "Shown", "selection": frozen["selection"]}
+    assert client.post("/api/v1/changes", json=body).status_code == 202
+    task = store.run(lambda conn: jobs.claim(conn, exports.worker, "quick"))
+    assert task
+    store.run(lambda conn: jobs.step(conn, task, exports.worker))
+    assert [r["key"] for r in everything(client, q="tag:Shown")] == [r["key"] for r in rows]
+
+    [weak] = everything(client, filter=wanted | {"frequencies": [{"hz": made.centre + 400}]})
+    change(client, "tag", True, weak["key"], tag="Keep")
+    change(client, "note", "Spindle", weak["key"])
+    change(client, "favourite", True, weak["key"])
+    for q in ("tag:Keep", "note:Spindle", "has:favourite"):
+        assert [r["key"] for r in everything(client, q=q)] == [weak["key"]]
+    best = next(r for r in rows if r["snr_db"] == 35)
+    detail = client.get(f"/api/v1/items/{best['key']}", params={"recording": recording}).json()
+    copies = detail["copies"]
+    assert {one["freq_hz"] - made.centre for one in copies} == {0, 400}
+    edited = next(one for one in copies if one["key"] == weak["key"])
+    assert edited["tags"] == ["Keep"] and edited["note"] and edited["favourite"]
+
+
+def test_grouped_calls(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    made = calls.tuned()
+    load(world, made)
+    catch_up(world)
+    group(world)
+    client = world.browser()
+    rows = everything(client, q="kind:call")
+    assert [one["snr_db"] for one in rows] == [21, 21]
+    assert total(client, q="kind:call")["count"] == 2
+    # Sound has an exact total even when the list is too long to count by walking it.
+    monkeypatch.setattr(search, "COUNTED", 1)
+    assert ask(client, "/count", q="has:audio") == {"count": 2, "state": "exact", "after": None}
+    assert ask(client, "/count", q="has:audio", routine="")["count"] == 0
+    assert [
+        one["snr_db"]
+        for one in everything(client, filter={"frequencies": [{"hz": made.centre + 900}]})
+    ] == [12, 12]
+
+
+def test_pager_frames_and_named_signals(world: World) -> None:
+    made = Recording("frames", "EX-T", calls.SIX, calls.CHANNEL)
+    for step, passed in ((0, False), (100, True)):
+        hz = made.centre + step
+        made.heard(
+            "pocsag", 7, passed, frequency_hz=hz, decoded={"address": "EX-5", "type": "tone"}
+        )
+        made.add("observations", "example", 8, frequency_hz=hz, snr_db=10 + step / 10)
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    for given in ({"message_group": "pages"}, {"kinds": ["signal"]}, {"kinds": ["frame"]}):
+        assert [r["freq_hz"] for r in everything(client, filter=given)] == [made.centre + 100]
+        assert total(client, filter=given)["count"] == 1
+    assert total(client, routine="")["count"] == 1
+
+
+def test_message_candidates_include_handset_headers_before_refresh(world: World) -> None:
+    made = Recording("headers", "EX-T", calls.SIX, calls.CHANNEL)
+    made.heard("dmr-data", 1, decoded={"type": "text"})
+    made.heard("dmr", 2, application="TMS", message_type=0)
+    made.heard("dmr", 3, decoded={"type": "defined short data", "defined_format": 4})
+    made.heard("dmr", 4, decoded={"type": "UDT", "udt_format": 3})
+    made.heard("dmr", 5, decoded={"type": "UDT", "udt_format": 5})
+    made.heard("dmr", 6, application="TMS", acknowledgement=True)
+    load(world, made)
+    client = world.browser()
+    page = client.get("/api/v1/messages").json()
+    assert [r["t"][17:19] for r in page["items"]] == ["04", "03", "02", "01"]
+    assert total(client, filter=page["filter"])["count"] == 4
+    frozen = client.post("/api/v1/search/freeze", json={"filter": page["filter"]}).json()
+    assert frozen["items"] == 4

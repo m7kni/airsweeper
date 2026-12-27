@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, errors
 from psycopg.rows import dict_row
 
 from airsweeper.viewer import content, paging, refresh
@@ -19,6 +19,7 @@ from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.ids import Identity
 from airsweeper.viewer.paging import COUNTED, stamp
 from airsweeper.viewer.query import match as matching
+from airsweeper.viewer.query import tunings
 from airsweeper.viewer.query.filter import Field, Filter, Word
 from airsweeper.viewer.query.match import Match, Person
 from airsweeper.viewer.query.walk import FIRST, Clock, Place, candidates, walk
@@ -113,6 +114,7 @@ async def page(
         limit + 1,
         clock,
         token.stretch if token else FIRST,
+        transmissions=project is None,
     )
     rows, place = found.rows, found.place
     if len(rows) > limit:
@@ -120,13 +122,12 @@ async def page(
         place = rows[-1].place
     following = _Token(marker, place, found.stretch).seal("page", given) if place else None
     behind, state = await _age(conn, match)
-    empty, captured = None, True
+    # Later loads are outside the marker of this list and cannot make its count stale.
+    if not after and project is None and not behind:
+        behind, state = await _behind(conn, "tunings")
+    empty, last = None, None
     if not rows and not after and not place:
-        captured = await _captured(conn, given)
-        if behind or state["loading"]:
-            empty = "indexing"
-        else:
-            empty = "no_matches" if captured else "no_capture"
+        empty, last = await _empty(conn, match, behind)
     return {
         "items": await (project or _items)(conn, match, [row.event for row in rows]),
         "after": following,
@@ -134,23 +135,31 @@ async def page(
         "complete": place is None,
         "searched_back_to": stamp(place.t) if place else None,
         "empty": empty,
-        "captured": captured,
+        "captured": empty != "no_capture",
+        "last_recorded": last,
         "notes": match.notes,
         "indexing": behind,
         **state,
     }
 
 
-async def _captured(conn: AsyncConnection, given: Filter) -> bool:
-    """Whether any receiver that the filter allows was recording at all in its time."""
-    return await _value(
+async def _empty(conn: AsyncConnection, match: Match, behind: bool) -> tuple[str, str | None]:
+    """Only a pending word index in the requested capture can hide a match."""
+    given = match.filter
+    waiting = "false"
+    if behind and match.terms and not match.nothing:
+        waiting = f"""r.uid IN (SELECT s.recording FROM ({await refresh._stamps(conn)}) s
+            LEFT JOIN viewer_derived.loaded l ON l.recording=s.recording AND l.step='search'
+            WHERE l.stamp IS DISTINCT FROM s.stamp)"""
+    [row] = await _dicts(
         conn,
-        """SELECT EXISTS(SELECT FROM recording r
-        WHERE (%(end)s::timestamptz IS NULL OR r.start<%(end)s)
-            AND (%(start)s::timestamptz IS NULL
-                OR r.start+coalesce(r.seconds,0)*interval '1 second'>=%(start)s)
-            AND (%(receivers)s::text[]='{}' OR r.radio=ANY(%(receivers)s))
-            AND (%(recordings)s::uuid[]='{}' OR r.uid=ANY(%(recordings)s)))""",
+        f"""SELECT max(r.start) AS last, bool_or(during) AS captured, bool_or(during AND {waiting}) AS pending
+        FROM recording r CROSS JOIN LATERAL (SELECT
+            (%(end)s::timestamptz IS NULL OR r.start<%(end)s)
+            AND (%(start)s::timestamptz IS NULL OR r.start>=%(start)s
+                OR r.start+r.seconds*interval '1 second'>%(start)s) AS during) span
+        WHERE (%(receivers)s::text[]='{{}}' OR r.radio=ANY(%(receivers)s))
+            AND (%(recordings)s::uuid[]='{{}}' OR r.uid=ANY(%(recordings)s))""",
         {
             "start": given.start,
             "end": given.end,
@@ -158,6 +167,9 @@ async def _captured(conn: AsyncConnection, given: Filter) -> bool:
             "recordings": list(given.recordings),
         },
     )
+    if not row["captured"]:
+        return "no_capture", stamp(row["last"]) if row["last"] else None
+    return ("indexing" if row["pending"] else "no_matches"), None
 
 
 def _asked(term: matching.Term) -> str:
@@ -273,17 +285,26 @@ def _hours(start: datetime | None, end: datetime | None) -> tuple[str, str, dict
 
 
 async def _uses(
-    conn: AsyncConnection, people: list[Person], given: Filter
+    conn: AsyncConnection, people: list[Person], given: Filter, *, grouped: bool = False
 ) -> dict[int, list[dict[str, Any]]]:
     """How often each identity is named in this time, by role and kind."""
     whole, rest, values = _hours(given.start, given.end)
+    discount = ""
+    if grouped:
+        targets = "SELECT event_id FROM event_party WHERE party_id=ANY(%(_parties)s)"
+        readings = await tunings.readings(conn, targets, None)
+        discount = f"""UNION ALL SELECT x.party_id,x.role,g.kind,1-count(*) FROM ({readings}) g
+            JOIN event_party x ON x.event_id=g.id WHERE x.party_id=ANY(%(_parties)s)
+            AND (%(_start)s::timestamptz IS NULL OR x.t>=%(_start)s)
+            AND (%(_end)s::timestamptz IS NULL OR x.t<%(_end)s)
+            GROUP BY 1,2,3,g.recording,g.best HAVING count(*)>1"""
     rows = await _dicts(
         conn,
         f"""SELECT party,role,kind,sum(events)::bigint AS events FROM (
             SELECT n.party,h.role,h.kind,h.events FROM unnest(%(_parties)s::bigint[],%(_numbers)s::bigint[])
                 n(party,number) JOIN viewer_derived.party_hour h ON h.identity=n.number WHERE {whole}
             UNION ALL SELECT x.party_id,x.role,e.kind::text,1 FROM event_party x JOIN event e ON e.id=x.event_id
-            WHERE x.party_id=ANY(%(_parties)s) AND ({rest.replace("(t", "(x.t").replace("AND t", "AND x.t")})) f
+            WHERE x.party_id=ANY(%(_parties)s) AND ({rest.replace("(t", "(x.t").replace("AND t", "AND x.t")}) {discount}) f
         GROUP BY 1,2,3 ORDER BY 1,4 DESC,2,3""",
         values
         | {"_parties": [one.party for one in people], "_numbers": [one.number for one in people]},
@@ -307,6 +328,10 @@ async def _summed(conn: AsyncConnection, match: Match) -> int | None:
     given = match.filter
     if match.nothing:
         return 0
+    # Audio is attached only to calls. The usual adjustment below removes later
+    # arrivals and other tunings, including when only a copy has sound.
+    if given.has == ("audio",) and given.json().keys() <= {"kinds", "has", "routine"}:
+        return await _value(conn, "SELECT count(*) FROM call WHERE mp3 IS NOT NULL")
     if not _only(given, *_BY_HOUR) or not await refresh.existing(conn, "radio.recording_activity"):
         return None
     # The totals have the same columns as an item, so the same condition fits both.
@@ -376,16 +401,36 @@ async def _total(
     conn: AsyncConnection, match: Match, clock: Clock, token: _Token | None, purpose: str
 ) -> dict[str, Any]:
     assert match.marker is not None
+    if match.nothing:
+        return {"count": 0, "state": "exact", "after": None}
     if not token:
         exact = await _summed(conn, match)
         if exact is None:
             exact = await _named(conn, match)
         if exact is not None:
-            # The totals hold everything that is loaded, so what came after the marker is taken off.
+            # Summaries count raw readings. Subtract raw arrivals first, then only
+            # extra readings that match within the original page's marker.
             marker = paging._seal(paging._Place(match.marker))
-            later = await arrivals(conn, match.filter, marker, routine=purpose == "routine")
+            later = await arrivals(
+                conn, match.filter, marker, routine=purpose == "routine", raw=True
+            )
             if later["state"] == "exact":
-                return {"count": exact - later["count"], "state": "exact", "after": None}
+                try:
+                    async with clock.limit(conn):
+                        query = await tunings.readings(conn, "", match)
+                        copies = await _value(
+                            conn,
+                            f"""SELECT coalesce(sum(n-1),0)::bigint FROM (
+                            SELECT count(*) n FROM ({query}) g WHERE fits GROUP BY best,recording) sets""",
+                            match.params,
+                        )
+                    return {
+                        "count": exact - later["count"] - copies,
+                        "state": "exact",
+                        "after": None,
+                    }
+                except errors.QueryCanceled:
+                    pass  # count in steps instead
     counted = token.counted if token else 0
     found = await walk(
         conn,
@@ -394,6 +439,7 @@ async def _total(
         COUNTED + 1 - counted,
         clock,
         token.stretch if token else FIRST,
+        transmissions=True,
     )
     counted += len(found.rows)
     if counted > COUNTED:
@@ -447,8 +493,8 @@ async def identities(conn: AsyncConnection, given: Filter, most: int = 20) -> di
     match = await matching.compile(conn, given)
     people = {one.party: one for term in match.terms for one in term.people}
     shown = list(people.values())[:most]
-    uses = await _uses(conn, shown, given) if shown else {}
     behind, state = await _behind(conn, summaries.PARTIES)
+    uses = await _uses(conn, shown, given, grouped=not behind) if shown else {}
     return {
         "identities": [
             {
@@ -477,12 +523,16 @@ async def same_number(conn: AsyncConnection, numbers: list[str]) -> list[str]:
 
 
 async def arrivals(
-    conn: AsyncConnection, given: Filter, marker: str, *, routine: bool = False
+    conn: AsyncConnection, given: Filter, marker: str, *, routine: bool = False, raw: bool = False
 ) -> dict[str, Any]:
     """How many matching items, or routine frames left out, were loaded after the first page."""
     await conn.execute("SET LOCAL jit=off")
     match = await matching.compile(conn, given, hidden=routine)
-    return await paging.arrivals(conn, marker, where=match.where or "TRUE", params=match.params)  # ty: ignore[invalid-argument-type]
+    where = match.where or "TRUE"
+    if not raw:
+        omitted = await tunings.others(conn, match, "SELECT id FROM event WHERE id>%(_marker)s")
+        where += f" AND e.id NOT IN ({omitted})"
+    return await paging.arrivals(conn, marker, where=where, params=match.params)  # ty: ignore[invalid-argument-type]
 
 
 async def freeze(
@@ -495,4 +545,5 @@ async def freeze(
     await conn.execute("SET LOCAL jit=off")
     match = await matching.compile(conn, given, paging._open(marker).marker if marker else None)
     where = f"{match.where or 'TRUE'} AND {await candidates(conn, match)}"
+    where += f" AND e.id NOT IN ({await tunings.others(conn, match)})"
     return await bulk.freeze(conn, where, match.params)  # ty: ignore[invalid-argument-type]
