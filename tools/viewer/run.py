@@ -54,6 +54,7 @@ class Viewer:
     pg: psycopg.Connection  # this run's own database, to compare with what the page shows
     expected: set[str] = field(default_factory=set)  # errors a check asks for: "504 for /api/v1/x"
     audio: Path | None = None  # the folder of stored sound, for a check that sets SOUND = True
+    copies: Path | None = None  # the folder of cleaned sound, for a check that sets COPIES = True
 
     def tab_to(self, page: Page, target: Locator, most: int = 100) -> None:
         """Press Tab until the target has the focus, as someone without a mouse would."""
@@ -171,8 +172,10 @@ def main(arguments: list[str] | None = None) -> int:
             data.fill(pg, folder)
             servers.reader(pg, dsn)
         (folder / "audio").mkdir()
+        (folder / "copies").mkdir(mode=0o700)
         for name, module in modules.items():
             audio = folder / "audio" if getattr(module, "SOUND", False) else None
+            copies = folder / "copies" if getattr(module, "COPIES", False) else None
             for theme in THEMES:
                 for path in PATHS:
                     title = f"{name} {theme} {path}"
@@ -183,10 +186,12 @@ def main(arguments: list[str] | None = None) -> int:
                                 with (
                                     servers.copy(dsn, "one_run") as own,
                                     servers.connect(own) as pg,
-                                    servers.viewer(folder, servers.as_reader(own), audio) as url,
+                                    servers.viewer(
+                                        folder, servers.as_reader(own), audio, copies
+                                    ) as url,
                                 ):
                                     pg.execute("SET search_path=radio,public")
-                                    viewer = Viewer(url, theme, pg, audio=audio)
+                                    viewer = Viewer(url, theme, pg, audio=audio, copies=copies)
                                     _run(getattr(module, path), path, browser, viewer, shot)
                                 break
                             except NetworkChanged:

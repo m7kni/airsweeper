@@ -117,10 +117,13 @@ def _ready(url: str, process: subprocess.Popen) -> None:
 
 
 @contextmanager
-def viewer(folder: Path, dsn: str, audio: Path | None = None) -> Generator[str]:
+def viewer(
+    folder: Path, dsn: str, audio: Path | None = None, copies: Path | None = None
+) -> Generator[str]:
     """Run "airsweeper viewer" on a free port. Gives its address, which ends in a slash.
 
     "audio" is the folder with the files that the invented rows name, for a test that needs sound.
+    "copies" is the folder of cleaned copies. There is no model, so a new copy cannot be made.
     """
     secret = folder / "read.dsn"
     secret.write_text(dsn)
@@ -129,6 +132,8 @@ def viewer(folder: Path, dsn: str, audio: Path | None = None) -> Generator[str]:
         port = free.getsockname()[1]
     config = folder / "viewer.toml"
     text = f"[viewer]\nport = {port}\nread_dsn_file = 'read.dsn'\n"
+    if copies:
+        text += f"copies = '{copies}'\ncleaner = ['{sys.executable}', 'no-model']\n"
     if audio:
         text += f"[viewer.roots.audio]\nprefix = '{AUDIO}'\nfolder = '{audio}'\n"
     config.write_text(text)

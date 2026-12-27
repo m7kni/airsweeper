@@ -119,7 +119,7 @@ def conversations(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     expect(main.locator("mark")).to_have_text("lantern")
     main.get_by_role("button", name="Play conversation:").click()
     is_whole(page, key)
-    expect(status(page)).to_have_text("The end of the conversation.", timeout=15_000)
+    expect(status(page)).to_have_text("The end of the queue.", timeout=15_000)
     expect(main).to_have_class("row conv open")
     line(page, key["ex-lamp-one.mp3"]).get_by_role("button", name="EX-301").click()
     expect(line(page, key["ex-lamp-one.mp3"])).to_have_attribute("aria-current", "true")
@@ -215,7 +215,7 @@ def order(page: Page) -> list[str]:
 
 
 def status(page: Page) -> Locator:
-    return page.locator(".conversation [role=status]")
+    return page.get_by_role("region", name="Player").get_by_role("status")
 
 
 def is_whole(page: Page, key: dict[str, str]) -> None:
@@ -289,7 +289,7 @@ def check(page: Page, viewer: Viewer) -> None:
     page.get_by_role("button", name="Play conversation:").click()
     is_whole(page, key)
     has_edge(page, key)
-    expect(status(page)).to_have_text("The end of the conversation.", timeout=15_000)
+    expect(status(page)).to_have_text("The end of the queue.", timeout=15_000)
     # In order, without the copy, and without the call that has no sound.
     heard = [one.split("/items/")[1].split("/")[0] for one in asked]
     assert list(dict.fromkeys(heard)) == [key[f"ex-lamp-{n}.mp3"] for n in ("one", "two", "three")]
@@ -323,16 +323,22 @@ def a_file_that_went(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     (viewer.audio / "ex-night-early.mp3").unlink()
     viewer.expected.add(f"404 for /api/v1/items/{early}/audio")
     page.get_by_role("button", name="Play conversation", exact=True).click()
-    expect(status(page)).to_have_text("The end. Some calls could not be played.", timeout=15_000)
+    expect(status(page)).to_have_text(
+        "The end of the queue. 1 call could not be played.", timeout=15_000
+    )
     expect(line(page, early).locator(".badge.bad")).to_be_visible()
     expect(talk(page).locator(".badge.bad")).to_have_count(1)
+    # This viewer has no model, and these calls are analogue.
+    expect(page.get_by_role("region", name="Player")).to_contain_text(
+        "Cleaned sound is not available. Cleaning is not set up on this viewer."
+    )
 
 
 def a_player_takes_over(page: Page, key: dict[str, str]) -> None:
     """The next player needs only one event."""
     page.evaluate(
         """() => document.addEventListener('viewer:play', (event) => {
-            event.preventDefault(); window.played = event.detail; }, { once: true })"""
+            event.stopImmediatePropagation(); event.preventDefault(); window.played = event.detail; }, { capture: true, once: true })"""
     )
     line(page, key["ex-lamp-three.mp3"]).get_by_role("button", name="Play from the call").click()
     played = page.evaluate("window.played")
@@ -390,7 +396,7 @@ def a_long_one(page: Page, viewer: Viewer) -> None:
     every.insert(0, keys(viewer)["ex-long-0.mp3"])
     page.evaluate(
         """() => document.addEventListener('viewer:play', (event) => {
-            event.preventDefault(); window.played = event.detail; }, { once: true })"""
+            event.stopImmediatePropagation(); event.preventDefault(); window.played = event.detail; }, { capture: true, once: true })"""
     )
     page.get_by_role("button", name="Play conversation", exact=True).click()
     expect(line(page, every[0])).to_be_attached()
@@ -486,7 +492,7 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     page.keyboard.press("Enter")
     is_whole(page, key)
     has_edge(page, key)
-    expect(status(page)).to_have_text("The end of the conversation.", timeout=15_000)
+    expect(status(page)).to_have_text("The end of the queue.", timeout=15_000)
     viewer.tab_to(page, page.locator(".conversation summary"))
     page.keyboard.press("Enter")
     expect(page.locator(".conversation details")).to_contain_text("They are calls to one talkgroup")
