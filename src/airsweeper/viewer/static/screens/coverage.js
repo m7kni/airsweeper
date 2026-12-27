@@ -4,7 +4,7 @@ import { h } from "../core/dom.js";
 import { estimate } from "../core/meaning.js";
 import { anchor, button, check, field, note } from "../core/parts.js";
 
-function table(title, rows) {
+function table(title, rows, loading) {
   const headings = ["Date (UTC)", "Field", "Model", "Possible", "Searchable", "Waiting", "Failed", "Last update (UTC)"];
   return h("section", { class: "card scroll" }, h("h2", {}, title),
     rows.length ? h("table", { "aria-label": title },
@@ -12,7 +12,7 @@ function table(title, rows) {
       h("tbody", {}, rows.map((r) => h("tr", {},
         [r.day, r.field, r.model, r.possible, r.ready, r.waiting, r.failed,
           r.updated ? new Date(r.updated).toISOString().slice(0, 19).replace("T", " ") : "Not yet"].map((v) => h("td", {}, v))))))
-      : h("p", { class: "quiet" }, "No eligible text with these settings."));
+      : h("p", { class: "quiet" }, loading ? "Waiting for the coverage totals." : "No eligible text with these settings."));
 }
 
 function choices(data, run, changed) {
@@ -38,8 +38,8 @@ function summary(data, run, filters) {
   return h("section", { class: "card" }, h("h2", {}, `Search by meaning is ${enabled ? "on" : "off"}`),
     h("p", {}, `Local simulation: ${data.model}. Only checked message prose${speech ? " and automatic transcript prose" : ""} from ${allowed.join(", ") || "no types"}. No encrypted items or positions.`),
     note("Your typed words also go to the stand-in when you confirm a meaning search. Nothing goes to an outside service."),
-    h("h3", {}, `Next batch: ${preview.count} distinct passages`),
-    h("p", { class: "quiet" }, estimate(preview, data)),
+    h("h3", {}, data.loading ? "Estimate pending" : `Next batch: ${preview.count} distinct passages`),
+    !data.loading && h("p", { class: "quiet" }, estimate(preview, data)),
     h("div", { class: "acts" }, button("Send batch for indexing", () => run("index", { quote: preview.quote }), { cls: "main", disabled: !enabled || !editable || !preview.count }),
       anchor("Back to search", link("search", { filters }))));
 }
@@ -59,11 +59,15 @@ function render(view, ctx) {
         batch.querySelector("button").disabled = true;
         status.textContent = "Unsaved changes. Save to refresh the estimate.";
       };
-      content.replaceChildren(h("div", { class: "two" }, batch, choices(data, run, changed)),
-        table("Exact and fuzzy search", data.rows), table("Meaning search", data.preview.rows),
+      content.replaceChildren(...(data.loading ? [note(`Coverage is incomplete. ${data.counted} of ${data.recordings} recordings counted, ${data.failures} failed. Waiting for the viewer worker. `,
+        button("Refresh coverage", () => run()))] : []),
+        h("div", { class: "two" }, batch, choices(data, run, changed)),
+        ...(data.as_of ? [h("p", { class: "quiet" }, `Oldest recording count: ${new Date(data.as_of).toISOString()}. Speech changes can take a worker pass to appear.`)] : []),
+        table("Exact and fuzzy search", data.rows, data.loading), table("Meaning search", data.preview.rows, data.loading),
         ...(data.replica ? [h("section", { class: "card" }, h("h2", {}, "Separate listener index"),
           h("p", {}, `${data.replica.tokens} tokens reserved today (UTC). The viewer does not use this allowance.`),
-          data.replica.models.map((model) => h("p", {}, `${model.name} (${model.dimensions} dimensions): ${model.texts} texts`)))] : []));
+          data.replica.as_of && h("small", { class: "quiet" }, data.replica.as_of === "pending" ? "Waiting for the viewer worker." : `Counted ${new Date(data.replica.as_of).toISOString()}.`),
+          data.replica.models.map((model) => h("p", {}, `${model.name} (${model.dimensions} dimensions): ${model.texts ?? "Pending"} texts`)))] : []));
     } catch (error) {
       if (!ctx.signal.aborted) status.replaceChildren(note(error.message, " ", button("Refresh coverage", () => run())));
     } finally {

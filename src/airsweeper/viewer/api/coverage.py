@@ -8,51 +8,49 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from airsweeper.viewer import content, meaning, refresh
+from airsweeper.viewer import meaning, refresh
 from airsweeper.viewer.api.changes import body, tables
 from airsweeper.viewer.api.items import _placeless
 from airsweeper.viewer.api.search import _filter
 from airsweeper.viewer.query import Filter
-from airsweeper.viewer.refresh import search_items
+from airsweeper.viewer.refresh import coverage as counts
 
-_JOIN = """FROM event e JOIN recording r ON e.recording_id=r.id LEFT JOIN call c ON c.event_id=e.id
-    LEFT JOIN viewer_derived.search_item s ON s.recording=r.uid AND s.uid=e.uid AND s.event=e.id AND s.t=e.t"""
+# Start at the active edits, not the history. The pair of short keys is indexed;
+# confirm the full key before counting anything, including after a reload.
+_EDITED = """edited AS MATERIALIZED (SELECT i.id AS item,i.recording,e.*
+    FROM (SELECT DISTINCT item FROM viewer.edit WHERE item IS NOT NULL) d
+    JOIN viewer.item i ON d.item=i.id JOIN recording r ON i.recording=r.uid
+    CROSS JOIN LATERAL (SELECT id,t,uid,kind,protocol_id,encrypted,fields FROM event
+        WHERE recording_id=r.id AND uid=left(i.key,32)::uuid AND event_key=i.key OFFSET 0) e)"""
+_NAMES = """SELECT e.t::date AS day,'Name' AS field,'Edits' AS model,true AS ready,false AS failed,false AS waiting,max(n.at) AS updated
+    FROM viewer.name n JOIN party p ON n.identity=p.scheme||'::'||p.value
+    JOIN event_party ep ON ep.party_id=p.id JOIN event e ON ep.event_id=e.id GROUP BY e.id"""
+_NAMED = """SELECT day,'Name','Edits',sum(items),sum(items),0,0,max(updated) FROM (
+    SELECT a.recording,a.day,a.parties,a.items,max(n.at) updated FROM viewer.name n
+    JOIN party p ON p.scheme=split_part(n.identity,'::',1) AND p.value=substr(n.identity,length(p.scheme)+3)
+        AND n.identity=p.scheme||'::'||p.value
+    CROSS JOIN LATERAL (SELECT * FROM viewer_derived.coverage_parties WHERE parties @> ARRAY[p.id] OFFSET 0) a
+    JOIN valid v ON a.recording=v.recording GROUP BY a.recording,a.day,a.parties,a.items) z GROUP BY day"""
 
 
-async def _fields(conn: AsyncConnection) -> list[dict[str, Any]]:
-    # A missing field is a gap, not necessarily a job in the queue. Count current edits
-    # directly, as query.match does, not the refresh worker's possibly older copies.
-    models = ""
-    if await refresh.existing(conn, "radio.call_transcript"):
-        # The copy decides which calls can be transcribed. A finished reading can
-        # still be waiting for the viewer's word index.
-        models = f"""UNION ALL SELECT e.t::date,'Speech',t.model,
-            t.state='done' AND strpos(s.transcript,t.text)>0,
-            t.state='failed', t.state='waiting' OR (t.state='done' AND coalesce(strpos(s.transcript,t.text),0)=0),t.loaded
-            {_JOIN} JOIN radio.call_transcript t ON t.event_id=e.id
-            WHERE t.state<>'not allowed' AND NOT {content.ENCRYPTED}"""
-    sql = f"""WITH worth AS ({search_items._WORTH} UNION {search_items._EDITED}), fields AS (
-        SELECT e.t::date AS day,v.field,'Words' AS model,v.ready,
-            l.failed IS NOT NULL AND s.id IS NULL AS failed,
-            l.failed IS NULL AND s.id IS NULL AS waiting,l.at AS updated
-        {_JOIN} LEFT JOIN viewer_derived.loaded l ON l.recording=r.uid AND l.step='search'
-        CROSS JOIN LATERAL (VALUES
-            ('Message',e.kind='message' AND NOT {content.ENCRYPTED},s.text<>''),
-            ('Transcript',e.kind='call' AND NOT {content.ENCRYPTED},s.transcript<>''),
-            ('Type',e.protocol_id IS NOT NULL,s.title<>''),
-            ('Place',NOT {content.ENCRYPTED},s.place<>''),('Identity',true,cardinality(s.identities)>0)
-        ) v(field,possible,ready) WHERE v.possible AND e.id IN (SELECT id FROM worth)
+async def _fields(conn: AsyncConnection, summary: bool) -> list[dict[str, Any]]:
+    # A missing field is a gap, not necessarily a job in the queue. The edit itself
+    # is searchable straight away. Its new word row might still be waiting.
+    extra = f"""{counts.words(edited=True)} AND NOT coalesce({counts.WORTH},false)
         UNION ALL SELECT e.t::date,initcap(d.kind),'Edits',true,false,false,max(d.at)
-        FROM viewer.edit d JOIN viewer.item i ON d.item=i.id JOIN recording r ON i.recording=r.uid
-        JOIN event e ON e.recording_id=r.id AND i.key=e.event_key
-        WHERE d.kind IN ('note','tag','correction') GROUP BY e.id,d.kind
-        UNION ALL SELECT e.t::date,'Name','Edits',true,false,false,max(n.at)
-        FROM viewer.name n JOIN party p ON n.identity=p.scheme||'::'||p.value
-        JOIN event_party ep ON ep.party_id=p.id JOIN event e ON ep.event_id=e.id GROUP BY e.id
-        {models})
-        SELECT day::text,field,model,count(*) possible,count(*) FILTER(WHERE ready) ready,
-            count(*) FILTER(WHERE failed) failed,count(*) FILTER(WHERE waiting) waiting,
-            max(updated)::text updated FROM fields GROUP BY day,field,model ORDER BY day DESC,field,model"""
+        FROM edited e JOIN viewer.edit d USING(item) WHERE d.kind IN ('note','tag','correction')
+        GROUP BY e.id,e.t::date,d.kind"""
+    stored = ""
+    if summary:
+        stored = f"""UNION ALL SELECT day,field,model,possible,ready,failed,waiting,updated
+            FROM viewer_derived.coverage_field JOIN valid USING(recording)
+            UNION ALL {_NAMED}"""
+    else:
+        extra += f" UNION ALL {_NAMES} UNION ALL {await counts.fields(conn, '')}"
+    sql = f"""{await counts.current(conn)}, {_EDITED}, fields AS ({extra}), totals AS ({counts.COUNTS} {stored})
+        SELECT day::text,field,model,sum(possible)::bigint possible,sum(ready)::bigint ready,
+            sum(failed)::bigint failed,sum(waiting)::bigint waiting,max(updated)::text updated
+        FROM totals GROUP BY day,field,model ORDER BY day DESC,field,model"""
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(sql.encode())
         rows = await cur.fetchall()
@@ -61,40 +59,58 @@ async def _fields(conn: AsyncConnection) -> list[dict[str, Any]]:
         return rows
 
 
+async def _replica(conn: AsyncConnection) -> dict[str, Any] | None:
+    if (
+        len(
+            await refresh.existing(conn, "radio.budget", "radio.embedding_model", "radio.embedding")
+        )
+        != 3
+    ):
+        return None
+    as_of = None
+    if await (await conn.execute("SELECT 1 FROM embedding OFFSET 1000 LIMIT 1")).fetchone():
+        stamp = await (
+            await conn.execute("SELECT counted::text FROM viewer_derived.coverage_model LIMIT 1")
+        ).fetchone()
+        as_of = stamp[0] if stamp else "pending"
+        totals = "viewer_derived.coverage_model"
+    else:
+        totals = "(SELECT model,count(*) texts FROM embedding GROUP BY model)"
+    models = await conn.execute(
+        f"""SELECT m.name,m.dimensions,coalesce(i.texts,0) FROM embedding_model m
+        LEFT JOIN {totals} i ON i.model=m.id ORDER BY m.name,m.dimensions""".encode()
+    )
+    reserved = await (
+        await conn.execute("SELECT tokens FROM budget WHERE day=current_date")
+    ).fetchone()
+    return {
+        "as_of": as_of,
+        "models": [
+            {
+                "name": _placeless(name) or "Unnamed model",
+                "dimensions": dimensions,
+                "texts": count if as_of != "pending" else None,
+            }
+            async for name, dimensions, count in models
+        ],
+        "tokens": reserved[0] if reserved else 0,
+    }
+
+
 async def coverage(request: Request) -> JSONResponse:
     """Show the gaps in text search and the cost of the next local batch."""
     async with tables(request.app.state.db.read()) as conn:
+        # Compiling the field counts can take as long as the indexed reads.
+        await conn.execute("SET LOCAL jit=off")
         options = await meaning.settings(conn)
-        preview, _ = await meaning.plan(conn, options)
-        rows = await _fields(conn)
-        replica = None
-        if (
-            len(
-                await refresh.existing(
-                    conn, "radio.budget", "radio.embedding_model", "radio.embedding"
-                )
-            )
-            == 3
-        ):
-            models = await conn.execute("""SELECT m.name,m.dimensions,count(i.model) FROM embedding_model m
-                LEFT JOIN embedding i ON i.model=m.id GROUP BY m.id ORDER BY m.name,m.dimensions""")
-            reserved = await (
-                await conn.execute("SELECT tokens FROM budget WHERE day=current_date")
-            ).fetchone()
-            replica = {
-                "models": [
-                    {
-                        "name": _placeless(name) or "Unnamed model",
-                        "dimensions": dimensions,
-                        "texts": count,
-                    }
-                    async for name, dimensions, count in models
-                ],
-                "tokens": reserved[0] if reserved else 0,
-            }
+        status = await counts.status(conn)
+        preview, _ = await meaning.plan(conn, options, status=status)
+        rows = await _fields(conn, status["summary"])
+        replica = await _replica(conn)
     return JSONResponse(
         {
             **options,
+            **status,
             "editable": bool(request.app.state.settings.edit_dsn),
             "preview": preview,
             "replica": replica,
@@ -107,14 +123,23 @@ async def gaps(request: Request) -> JSONResponse:
     """How many messages and calls in this period have any searchable text?"""
     period = Filter.read(dict(request.query_params))
     async with tables(request.app.state.db.read()) as conn:
+        status = await counts.status(conn)
+        if status["loading"]:
+            return JSONResponse({"loading": True})
+        if status["summary"]:
+            sql = f"""{await counts.current(conn)}, span AS (SELECT coalesce(%(start)s::timestamptz,'-infinity') lo,
+                coalesce(%(end)s::timestamptz,'infinity') hi), slices AS (
+                SELECT ready,CASE WHEN hour>=lo AND hour+interval '1 hour'<=hi THEN items
+                ELSE (SELECT count(*) FROM unnest(times) t WHERE t>=lo AND t<hi) END n
+                FROM viewer_derived.coverage_gap JOIN valid USING(recording),span
+                WHERE hour<hi AND hour+interval '1 hour'>lo)
+                SELECT coalesce(sum(n),0)::bigint,coalesce(sum(n) FILTER(WHERE ready),0)::bigint FROM slices"""
+        else:
+            sql = f"""{await counts.current(conn)} SELECT count(*),count(*) FILTER(WHERE {counts.TEXT}) {counts.JOIN}
+                WHERE e.kind IN ('message','call') AND (%(start)s::timestamptz IS NULL OR e.t>=%(start)s)
+                AND (%(end)s::timestamptz IS NULL OR e.t<%(end)s)"""
         row = await (
-            await conn.execute(
-                f"""SELECT count(*),count(*) FILTER(WHERE NOT {content.ENCRYPTED} AND
-            CASE WHEN e.kind='call' THEN s.transcript<>'' ELSE s.text<>'' END) {_JOIN}
-            WHERE e.kind IN ('message','call') AND (%(start)s::timestamptz IS NULL OR e.t>=%(start)s)
-            AND (%(end)s::timestamptz IS NULL OR e.t<%(end)s)""",
-                {"start": period.start, "end": period.end},
-            )
+            await conn.execute(sql.encode(), {"start": period.start, "end": period.end})
         ).fetchone()
         assert row is not None
     return JSONResponse({"possible": row[0], "ready": row[1]})
