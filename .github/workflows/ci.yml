@@ -16,10 +16,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false, fetch-depth: 0}
-      - uses: rknightion/.github/.github/actions/setup-just@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+      - uses: rknightion/.github/.github/actions/setup-just@3d77032df47706a708540206e0ed9b9fabe2661a # v1.68.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
-      - uses: rknightion/.github/.github/actions/setup-uv@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+      - uses: rknightion/.github/.github/actions/setup-uv@3d77032df47706a708540206e0ed9b9fabe2661a # v1.68.1
       - name: Install FFmpeg
         run: |
           sudo apt-get update
@@ -35,10 +35,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - uses: rknightion/.github/.github/actions/setup-just@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+      - uses: rknightion/.github/.github/actions/setup-just@3d77032df47706a708540206e0ed9b9fabe2661a # v1.68.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
-      - uses: rknightion/.github/.github/actions/setup-uv@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+      - uses: rknightion/.github/.github/actions/setup-uv@3d77032df47706a708540206e0ed9b9fabe2661a # v1.68.1
       - name: Install FFmpeg
         run: |
           sudo apt-get update
@@ -89,7 +89,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - uses: rknightion/.github/.github/actions/setup-just@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+      - uses: rknightion/.github/.github/actions/setup-just@3d77032df47706a708540206e0ed9b9fabe2661a # v1.68.1
       - run: docker build --tag airsweeper:ci .
       - run: just image-demo airsweeper:ci
       - run: just image-test airsweeper:ci
@@ -113,22 +113,22 @@ jobs:
           python3 bin/leak-scan --path . --public-only
   secret-scan:
     permissions: {contents: read}
-    uses: rknightion/.github/.github/workflows/secret-scan.yml@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+    uses: rknightion/.github/.github/workflows/secret-scan.yml@3d77032df47706a708540206e0ed9b9fabe2661a # v1.68.1
   actionlint:
     if: ${{ github.event_name == 'pull_request' }}
     permissions: {contents: read}
-    uses: rknightion/.github/.github/workflows/actionlint.yml@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+    uses: rknightion/.github/.github/workflows/actionlint.yml@3d77032df47706a708540206e0ed9b9fabe2661a # v1.68.1
   privacy-sweep:
     if: ${{ github.event_name == 'pull_request' }}
     permissions: {contents: read}
-    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@3d77032df47706a708540206e0ed9b9fabe2661a # v1.68.1
   dependency-review:
     if: ${{ github.event_name == 'pull_request' }}
     permissions: {contents: read, pull-requests: write}
-    uses: rknightion/.github/.github/workflows/dependency-review.yml@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+    uses: rknightion/.github/.github/workflows/dependency-review.yml@3d77032df47706a708540206e0ed9b9fabe2661a # v1.68.1
   zizmor:
     permissions: {security-events: write, contents: read, actions: read}
-    uses: rknightion/.github/.github/workflows/zizmor.yml@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
+    uses: rknightion/.github/.github/workflows/zizmor.yml@3d77032df47706a708540206e0ed9b9fabe2661a # v1.68.1
   ci-success:
     if: ${{ always() }}
     needs: [check, search-integration, viewer-browser, bench, image, history-scans, secret-scan, actionlint, privacy-sweep, dependency-review, zizmor]
