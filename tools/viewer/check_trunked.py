@@ -105,10 +105,12 @@ def _paging(page: Page, viewer: Viewer) -> None:
     expect(page.get_by_text("1 new frame arrived.", exact=False)).to_be_visible()
     expect(total).to_have_text("133 frames")
     one = frame_rows.last.get_by_role("link", name="Workbench")
-    [recording] = viewer.pg.execute(
+    found = viewer.pg.execute(
         "SELECT r.uid FROM event e JOIN recording r ON r.id=e.recording_id WHERE e.event_key=%s",
         (wanted[-1],),
     ).fetchone()
+    assert found is not None
+    [recording] = found
     expect(one).to_have_attribute("href", f"#/workbench?recording={recording.hex}&key={wanted[-1]}")
     one.click()
     expect(page.get_by_role("heading", name="Signal workbench", level=1)).to_be_visible()
@@ -156,12 +158,34 @@ def _filters(page: Page, viewer: Viewer) -> None:
     expect(total).to_have_text("0 frames")
 
 
+def _busy(page: Page, viewer: Viewer) -> None:
+    viewer.pg.execute("""INSERT INTO event(t,freq_hz,uid,event_key,recording_id,protocol_id,
+        decoder_id,kind,checked,frame_type)
+        SELECT t+n*interval '1 millisecond',freq_hz,left(k,32)::uuid,k,recording_id,
+            protocol_id,decoder_id,kind,checked,'busy'
+        FROM (SELECT * FROM event WHERE frame_type='channel grant' LIMIT 1) original,
+            (SELECT n,encode(sha256(int8send(n)),'hex') k FROM generate_series(1,10001) n) numbers""")
+    page.goto(viewer.url + address(tab="channels", frame="busy"))
+    channels = page.get_by_role("table", name="Trunked channels")
+    expect(channels).to_contain_text("10,000")
+    shot(page, viewer, "busy-channels")
+    page.get_by_role("button", name="Older activity").click()
+    expect(channels.get_by_role("row").nth(1).get_by_role("cell").nth(4)).to_have_text("1")
+    tabs(page, "Frames").click()
+    total = page.locator("#trunk-total")
+    expect(total).to_contain_text("At least 10,000 frames")
+    shot(page, viewer, "busy-frames")
+    page.get_by_role("button", name="Count further").click()
+    expect(total).to_have_text("10,001 frames")
+
+
 def check(page: Page, viewer: Viewer) -> None:
     initialise(viewer)
     page.goto(viewer.url + address())
     _tabs(page, viewer)
     _paging(page, viewer)
     _filters(page, viewer)
+    _busy(page, viewer)
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:

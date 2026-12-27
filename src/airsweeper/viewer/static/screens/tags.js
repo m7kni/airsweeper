@@ -1,1 +1,201 @@
-export default { title: "Tags and rules" };
+// Tags, names, corrections and their history. Automatic rules have their own screen.
+import { link } from "../core/address.js";
+import { get, send } from "../core/api.js";
+import { edit } from "../core/dialog.js";
+import { h } from "../core/dom.js";
+import { askName, edited, editEvents, historyLink, itemLink, notice, publicItem, put, turn } from "../core/editing.js";
+import { redraw } from "../core/focus.js";
+import { count, mhz } from "../core/format.js";
+import { anchor, button, chip, field } from "../core/parts.js";
+import { message } from "../core/states.js";
+import { full } from "../core/time.js";
+
+const labels = { __proto__: null, tag: "Tag", name: "Name", note: "Note", correction: "Correction", favourite: "Favourite", link: "Link", saved_search: "Saved search" };
+const plural = (n, word) => `${count(n)} ${word}${n === 1 ? "" : "s"}`;
+const small = { cls: "small" };
+const table = (title, columns, rows) => h("div", { class: "card edit-table" },
+  h("table", { "aria-label": title },
+    h("thead", {}, h("tr", {}, columns.map((text) => h("th", { scope: "col" }, text)))),
+    h("tbody", {}, rows.map((cells) => h("tr", {}, cells.map((cell) => h("td", {}, cell)))))));
+const empty = (title, text) => message("empty", { title, text });
+const when = ({ t, freq_hz }) => `${full(t)}, ${mhz(freq_hz)}`;
+const savedLink = (id) => link("tags", { tab: "saved", filters: { saved: id } });
+const part = (id, key, text) => anchor(text, historyLink(id), { cls: "btn small", aria: `${text}: ${key}` });
+
+async function tags(_, signal) {
+  const list = (await get("/edits/tags", {}, signal)).tags;
+  return list.length ? h("ul", { class: "plain card edit-list" }, list.map((one) => h("li", {},
+    chip(one.name, { href: link("search", { filters: { tag: one.name, routine: "yes" } }) }),
+    h("span", { class: "quiet" }, plural(one.items, "item")))))
+    : empty("No tags yet", "Open an item and press T, or tag a list of results.");
+}
+
+async function names(_, signal) {
+  const list = (await get("/edits/names", {}, signal)).names;
+  return list.length ? table("Names", ["Name", "Identity", "Kind", ""], list.map((who) => [
+    who.name, anchor(who.value, link("identity", { filters: { id: who.id } }), { cls: "", aria: `All activity of ${who.value} on ${who.scheme}` }),
+    [who.scheme, who.network && ` (${who.network})`], button("Rename", () => askName(who), { cls: "link", aria: `Rename ${who.value} on ${who.scheme}` }),
+  ])) : empty("No names yet", "Open an item to name one of its identities.");
+}
+
+async function corrections(_, signal) {
+  const { items } = await get("/edits/corrections", {}, signal);
+  return items.length ? h("ul", { class: "plain card edit-list" }, items.map((one) => h("li", {},
+    h("b", {}, when(one)), h("span", { class: "quiet" }, plural(one.count, "correction")),
+    anchor("Open item", link("search", { item: { key: one.key, rec: one.recording } }), small),
+    one.kind === "signal" && anchor("See signal", itemLink(one), small))))
+    : empty("No corrections yet", "Open an item and choose Correct. The decoded original is kept.");
+}
+
+function chooseLink(one, save) {
+  edit({
+    title: "Link edits to another item",
+    body: [
+      h("p", { class: "quiet" }, "Use the public key and recording from the item's source details."),
+      field("New item key", { name: "key", required: true, minlength: 32, maxlength: 64 }),
+      field("Recording", { name: "recording", value: one.recording, required: true, minlength: 32, maxlength: 32 }),
+    ],
+    save: "Link edits",
+    onSave: (to) => save({ action: "link", to }),
+  });
+}
+
+async function review(_, signal) {
+  const { items } = await get("/edits/review", {}, signal);
+  return items.length ? h("ul", { class: "plain card edit-list" }, items.map((one) => {
+    async function save(decision) {
+      await put("/edits/review", { item: publicItem(one), ...decision });
+      edited();
+    }
+    const errorBox = h("p", { class: "problem", role: "alert" });
+    return h("li", {}, h("div", {}, h("b", {}, when(one)), h("p", {}, one.reason),
+      h("span", { class: "quiet" }, one.edits.map((kind) => labels[kind] || kind).join(", "))),
+      h("div", { class: "acts" }, button("Link", () => chooseLink(one, save), small),
+        button("Keep", async () => {
+          try { await save({ action: "keep" }); } catch (error) { errorBox.textContent = error.message; }
+        }, small)),
+      errorBox);
+  })) : empty("Nothing needs a look", "If reprocessing leaves an edited item in doubt, decide what to do with it here.");
+}
+
+async function searches(ctx, signal) {
+  const id = ctx.address.filters.saved?.[0];
+  if (id) {
+    const saved = await get(`/edits/saved-searches/${encodeURIComponent(id)}`, {}, signal);
+    if (!signal.aborted) ctx.go(link("search", saved), { replace: true });
+    return null;
+  }
+  const { searches } = await get("/edits/saved-searches", {}, signal);
+  return searches.length ? h("ul", { class: "plain card edit-list" }, searches.map((one) => {
+    const problem = h("p", { class: "problem", role: "alert", hidden: true });
+    const remove = async () => {
+      try {
+        notice(await send("DELETE", `/edits/saved-searches/${one.id}`, one));
+        edited();
+      } catch (error) {
+        problem.textContent = error.message;
+        problem.hidden = false;
+      }
+    };
+    return h("li", {}, anchor(one.name, savedLink(one.id), { cls: "" }),
+      button("Remove", remove, { ...small, aria: `Remove saved search ${one.name}` }), problem);
+  })) : empty("No saved searches yet", "Use Save this search in Search to keep a set of filters.");
+}
+
+function heading(one) {
+  const { edit, source } = one;
+  const label = edit.tag ? `Tag: ${edit.tag}` : labels[edit.kind] || edit.kind;
+  return [label, source !== "hand" && ` (${source === "worker" ? "after reprocessing" : "automatic"})`].filter(Boolean).join("");
+}
+
+function actions(one, status) {
+  const action = (text, how) => button(text, () => turn(one.id, how, status), { ...small, aria: `${text}: ${heading(one)}` });
+  return [one.counts.failed > 0 && action("Retry failed items", "retry"),
+    one.counts.done > 0 && action("Undo", "undo"),
+    one.counts.undone > 0 && action("Redo", "redo")];
+}
+
+function outcomes(one) {
+  return [one.summary, one.counts.failed > 0 && `${plural(one.counts.failed, "item")} failed`,
+    one.counts.held > 0 && `${count(one.counts.held)} left alone`].filter(Boolean).join(". ");
+}
+
+async function history(ctx, signal) {
+  const id = ctx.address.filters.change?.[0];
+  if (id) return historyDetails(id, signal);
+  const list = h("ul", { class: "plain card edit-list" });
+  const foot = h("div", { class: "foot center" });
+  async function load(after, trigger) {
+    const reply = await get("/changes", { after, limit: 50 }, signal);
+    if (signal.aborted) return;
+    const rows = reply.changes.map((one) => {
+      const status = h("p", { class: "quiet small", role: "status" });
+      return h("li", {}, h("div", {}, h("b", {}, heading(one)), h("p", { class: "quiet" }, `${full(one.at)} · ${outcomes(one)}`), status),
+        h("div", { class: "acts" }, part(one.id, heading(one), "Details"), actions(one, status)));
+    });
+    list.append(...rows);
+    if (trigger === document.activeElement) rows[0]?.querySelector("a").focus();
+    foot.replaceChildren(...(reply.after ? [button("Show older changes", async (event) => {
+      const more = event.currentTarget;
+      // Keep focus while loading without letting a second Enter request the same page.
+      if (more.hasAttribute("aria-disabled")) return;
+      more.setAttribute("aria-disabled", "true");
+      try { await load(reply.after, more); } catch (error) { if (!signal.aborted) foot.textContent = error.message; }
+    })] : []));
+    return reply.changes.length;
+  }
+  return await load() ? h("div", {}, h("p", {}, "Undo leaves later changes alone."), list, foot)
+    : empty("No changes yet", "Tags, names, notes and corrections are kept here.");
+}
+
+async function historyDetails(id, signal) {
+  const path = `/changes/${encodeURIComponent(id)}`;
+  const one = await get(path, { limit: 50 }, signal);
+  const job = one.job && await get(`/jobs/${one.job}`, {}, signal);
+  const status = h("p", { class: "quiet", role: "status" }, job && `Job ${job.state}: ${count(job.progress)} of ${count(job.total)} checked.`);
+  const entries = h("ul", { class: "plain edit-list" });
+  const foot = h("div", { class: "foot center" });
+  function lines(reply, skip) {
+    const item = (one) => one.key && anchor(one.t ? when(one) : `Item ${one.key.slice(0, 12)}…`, itemLink(one), { cls: "" });
+    entries.append(...[
+      ...reply.failures.map((one) => h("li", {}, h("span", {}, one.problem), item(one))),
+      ...reply.changes.map((one) => h("li", {}, h("span", {}, one.problem || one.result), one.item && item(one.item))),
+    ]);
+    foot.replaceChildren(...(Math.max(one.counts.failed, one.counts.total - one.counts.failed) > skip + 50
+      ? [button("Show more items", async () => {
+        try { lines(await get(path, { skip: skip + 50, failure_skip: skip + 50, limit: 50 }, signal), skip + 50); }
+        catch (error) { if (!signal.aborted) foot.textContent = error.message; }
+      })] : []));
+  }
+  lines(one, 0);
+  const watching = job && ["waiting", "running"].includes(job.state);
+  return h("div", { class: "card edit-change" }, anchor("All changes", link("tags", { tab: "history" }), { cls: "" }),
+    h("h2", {}, heading(one)), h("p", {}, outcomes(one)), status,
+    job?.error && h("p", { class: "problem" }, job.error),
+    h("div", { class: "acts" }, watching ? button("Check progress", edited, small) : actions(one, status)), entries, foot);
+}
+
+const READ = { __proto__: null, tags, names, corrections, history, saved: searches, review };
+
+function render(view, ctx) {
+  const out = h("section", { class: "edit-body" }, message("loading"));
+  view.append(...ctx.head("Your changes sit beside the decoded original."), out);
+  let next;
+  async function refresh() {
+    if (!view.isConnected) return;
+    next?.abort();
+    next = new AbortController();
+    const signal = AbortSignal.any([ctx.signal, next.signal]);
+    try {
+      const body = await (READ[ctx.address.tab] || tags)(ctx, signal);
+      if (body && !signal.aborted) redraw(() => out.replaceChildren(body));
+    } catch (error) {
+      if (!signal.aborted) out.replaceChildren(message("error", { text: error.message, actions: [button("Try again", refresh)] }));
+    }
+  }
+  editEvents.addEventListener("edited", refresh, { signal: ctx.signal });
+  view.refreshEdits = refresh;
+  refresh();
+}
+
+export default { title: "Tags and rules", styles: true, render, resume: (view) => view.refreshEdits?.() };

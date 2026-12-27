@@ -62,6 +62,8 @@ export default {
     return h("div", {},
       found.moved && note("A newer decoder gave this item a new key. This is where it is now."),
       encrypted && note(found.reason),
+      h("div", { class: "acts" }, anchor("See the signal",
+        link("workbench", { filters: { recording: found.recording, key: found.key } }), { cls: "btn small", icon: "wave" })),
       // A short text is the heading already.
       texts.filter((one, i) => i > 0 || one.hidden || one.text.length > LONG || one.text.includes("\n")).map((one) => h("p", { class: one.hidden ? "quiet" : "text" }, one.hidden || one.text)),
       transcripts.length > 0 && [h("h3", {}, "What was said"), h("p", { class: "quiet small" }, "Automatic, and may contain mistakes."), transcripts.map(said)],

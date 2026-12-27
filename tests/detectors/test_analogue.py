@@ -35,6 +35,20 @@ def test_named(type_id: str, level: Certainty, seed: int) -> None:
     assert_named(type_id, level, seed=seed, detectors=OWN)
 
 
+def test_ssb_at_moderate_snr() -> None:
+    # Speech shaped to roughly 3 kHz should not measure as the whole filter passband.
+    for snr_db in (10, 15):
+        widths = []
+        for seed in (1, 2, 3):
+            observed, _ = one("ssb-voice", snr_db, seed=seed, detectors=OWN)
+            assert observed is not None and observed.measurements is not None
+            assert not [finding.error for finding in observed.findings if finding.error]
+            if observed.named.type == "ssb-voice":
+                widths.append(observed.measurements.occupied_hz)
+        assert len(widths) >= 2, f"SSB voice missed at {snr_db} dB"
+        assert all(1500 <= width <= 3500 for width in widths), widths
+
+
 @pytest.mark.parametrize("access", ["ctcss", "dcs"])
 def test_access_tones(access: str) -> None:
     voice = Generator("v", 48_000, 9000, (0, 0), lambda rng, s: nfm(rng, s, access))
