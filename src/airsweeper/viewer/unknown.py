@@ -1,0 +1,84 @@
+"""Unknown signal families. The owner's edits follow the item, not a loader's group number."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Mapping
+from typing import Any
+from uuid import UUID
+
+from airsweeper.viewer import content
+from airsweeper.viewer.edits import store
+from airsweeper.viewer.errors import Problem
+
+STEP = "unknown"
+FEATURES = (
+    "freq_hz",
+    "bandwidth_hz",
+    "seconds",
+    "snr_db",
+    "modulation",
+    "symbol_rate",
+    "deviation_hz",
+    "repeat_seconds",
+)
+
+
+def group(value: Any) -> str:
+    """Normalise public family identifiers both for links and for edits."""
+    try:
+        return str(UUID(str(value)))
+    except ValueError as exc:
+        raise Problem("bad_group", "Choose a signal group.") from exc
+
+
+store.KINDS["group_name"] = store.Kind(False, True, group, store.KINDS["note"].value)
+store.KINDS["signal_group"] = store.Kind(True, True, store.KINDS["note"].subject, group)
+
+# On an overview page, look up only the edits for the bounded slice. Inside a family,
+# visit the natural family and the owner's moves into it separately, not every signal.
+CHOICE = """(SELECT (d.value#>>'{}')::uuid FROM viewer.item i JOIN viewer.edit d ON d.item=i.id
+    WHERE i.recording=u.recording AND i.key=u.key AND d.kind='signal_group')"""
+MEMBERS = f"""SELECT u.* FROM viewer_derived.unknown_signal u
+    WHERE u.family=%(group)s AND {CHOICE} IS NULL
+    UNION ALL SELECT u.* FROM viewer.edit d JOIN viewer.item i ON i.id=d.item
+    JOIN viewer_derived.unknown_signal u ON u.recording=i.recording AND u.key=i.key
+    WHERE d.kind='signal_group' AND d.value=to_jsonb(%(group)s::text) AND u.family IS NOT NULL"""
+
+
+def _condition(name: str, text: str) -> Callable[[Any], bool]:
+    if name == "modulation":
+        return lambda value: value.casefold() == text.casefold()
+    try:
+        first, sep, last = text.partition("..")
+        low, high = float(first), float(last if sep else first)
+        if not (math.isfinite(low) and math.isfinite(high) and low <= high):
+            raise ValueError
+    except (ValueError, OverflowError) as exc:
+        raise Problem("bad_range", "Use a number or an increasing range such as 10..30.") from exc
+    return lambda value: low <= value <= high
+
+
+def matches(params: Mapping[str, str]) -> Callable[[dict], bool]:
+    """Apply exact values or inclusive ranges to one bounded slice. Never fill in a gap."""
+    tests = {
+        name: _condition(name, text) for name, text in params.items() if name in FEATURES and text
+    }
+    return lambda row: all(
+        row[name] is not None and check(row[name]) for name, check in tests.items()
+    )
+
+
+def measurements(row: dict, reference: dict | None) -> dict[str, Any]:
+    """Only measured columns allowed even on protected items. No decoder fields or bodies."""
+    values = {
+        name: row[name] for name in FEATURES if content.shows((name,), row[name], content.COLUMNS)
+    }
+    if reference is not None:
+        difference = {}
+        for name, value in values.items():
+            other = reference[name]
+            if value is not None and other is not None:
+                difference[name] = value == other if name == "modulation" else value - other
+        values["difference"] = difference
+    return values
