@@ -464,6 +464,11 @@ async def _edits(conn: AsyncConnection, match: Match) -> None:
     given = match.filter
     if "audio" in given.has:
         match.add("EXISTS(SELECT FROM call c WHERE c.event_id=e.id AND c.mp3 IS NOT NULL)")
+    if "position" in given.has:
+        # The loader only writes typed positions for clear items that passed a check.
+        match.add(
+            "e.checked='passed' AND NOT e.encrypted AND EXISTS(SELECT FROM radio.position o WHERE o.event_id=e.id)"
+        )
     for name in given.tags:
         query = "SELECT lower(name),id::text FROM viewer.tag WHERE lower(name)=ANY(SELECT lower(unnest(%s::text[])))"
         numbers = [row[1] for row in await _named(conn, match, query, (name,), "tag")]
@@ -472,7 +477,7 @@ async def _edits(conn: AsyncConnection, match: Match) -> None:
             _EDITED.format(f" AND d.kind='tag' AND d.subject=ANY({match.value(numbers)})")
         )
     for kind in given.has:
-        if kind != "audio":
+        if kind not in ("audio", "position"):
             match.edits.append(_EDITED.format(f" AND d.kind='{kind}'"))
     if match.edits:
         match.add(_ITEM.format(" AND ".join(match.edits)))
@@ -520,7 +525,9 @@ def _kinds(match: Match, *, hidden: bool) -> None:
     special = bool(match.terms or match.edits)
     if hidden:
         # Whatever asks for an edit already shows the frames that have one.
-        match.nothing |= bool(given.kinds or given.routine or match.edits)
+        match.nothing |= bool(
+            given.kinds or given.routine or match.edits or "position" in given.has
+        )
         match.nothing |= any(not term.people for term in match.terms)
         match.kinds = ("frame",)
         match.add("e.kind='frame'" + (f" AND NOT {edited}" if special else ""))
@@ -529,7 +536,8 @@ def _kinds(match: Match, *, hidden: bool) -> None:
         chosen = ",".join(f"'{one}'" for one in given.kinds)  # from a fixed list
         match.add(f"e.kind IN ({chosen})")
         match.hints.append(f"s.kind IN ({chosen})")
-    elif not given.routine:
+    elif not given.routine and "position" not in given.has:
+        # A report without text is stored as a frame, but is not a routine control frame.
         match.kinds = ("call", "message", "signal")
         match.add(f"(e.kind<>'frame' OR {edited})" if special else "e.kind<>'frame'")
         if match.terms and all(term.people for term in match.terms):
