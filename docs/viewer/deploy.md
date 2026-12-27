@@ -204,15 +204,20 @@ The viewer and the search copy must have the same schema version. When the relea
 ## After a large load or an upgrade
 
 The loader owns the search tables. The viewer cannot refresh their planner statistics.
-Before the first refresh on a large harvest, run these statements as the loader in
-`psql`. Run them outside a transaction. The first index lets the timeline check for
-silent recordings and the detail page read the minutes that a decoder searched.
-The second lets the worker find calls and messages without reading the control frames.
+Before the first refresh, run these statements as the loader in `psql` outside a
+transaction. Only shared harvests store the minutes that a decoder searched. The
+timeline uses them to identify silent recordings. A copy made by `listen sync`
+skips that index. Both kinds of copy use the second index to find calls and messages
+without reading the control frames.
 
 ```sql
+SELECT to_regclass('radio.reading_minute') IS NOT NULL AS has_minutes \gset
+\if :has_minutes
 CREATE INDEX CONCURRENTLY IF NOT EXISTS reading_searched
     ON radio.reading_minute (recording_id, decoder_id, minute) INCLUDE (state)
     WHERE state IN ('empty','found');
+\endif
+
 CREATE INDEX CONCURRENTLY IF NOT EXISTS event_words
     ON radio.event (recording_id, id) WHERE kind IN ('call','message');
 ```
