@@ -1,0 +1,148 @@
+// Starts the page: the menu, the header, and one file for each screen, detail section and action.
+//
+// A file that is not built yet says so itself, so building it needs no change here:
+//   screens/   see core/router.js
+//   panel/     see core/panel.js
+//   actions/   see core/actions.js
+//   core/player.js and core/recording-strip.js   start(element) fills the bar and unhides it
+import { setActions } from "./core/actions.js";
+import { link } from "./core/address.js";
+import { $, $$, h } from "./core/dom.js";
+import { icon } from "./core/icons.js";
+import { closePanel, setSections, showPanel } from "./core/panel.js";
+import { head, tabs } from "./core/parts.js";
+import { address, go, reset, startRouter } from "./core/router.js";
+import { keep, settings } from "./core/settings.js";
+import { command, help, startShortcuts } from "./core/shortcuts.js";
+import { setZone, zone, ZONES } from "./core/time.js";
+import { startTips } from "./core/tips.js";
+import { toast } from "./core/toast.js";
+
+const MENU = [
+  ["Find", [["home", "Home", "home"], ["search", "Search", "search"]]],
+  ["Listen and read", [["calls", "Calls", "call"], ["messages", "Messages and data", "msg"], ["trunked", "Trunked radio", "tree"], ["map", "Map", "map"], ["recordings", "Recordings", "recording"], ["pictures", "Pictures", "pic"]]],
+  ["Examine", [["workbench", "Workbench", "wave"], ["unknown", "Unknown signals", "q"], ["analysis", "Analysis", "chart"]]],
+  ["Now", [["live", "Live radio", "live"]]],
+  ["Manage", [["tags", "Tags and rules", "tag"]]],
+];
+const QUICK = [["home", "Home", "home"], ["search", "Search", "search"], ["calls", "Calls", "call"], ["live", "Live", "live"]];
+// Screens that are reached from another one, and the menu entry they belong to.
+const UNDER = {
+  __proto__: null, // the screen comes from the address, so it may be called "constructor"
+  coverage: "search", identity: "search", following: "home", devices: "messages", packets: "messages",
+  measure: "workbench", compare: "workbench", unusual: "analysis", rules: "tags",
+};
+// Tabs that lead to more than one screen: [label, screen, tab].
+const TABS = {
+  __proto__: null,
+  messages: ["Kind of data", [["Messages", "messages"], ["Sensors", "devices", "sensors"], ["Meters", "devices", "meters"], ["Packets", "packets"]]],
+  tags: ["What to manage", [["Tags", "tags"], ["Names", "tags", "names"], ["Corrections", "tags", "corrections"], ["Automatic rules", "rules"], ["History", "tags", "history"]]],
+};
+const SECTIONS = ["summary", "checks", "edits", "conversation", "identities", "copies", "fields", "raw", "source", "redecode"];
+const ACTIONS = ["tag", "queue", "map", "export", "rule", "follow", "compare", "bookmark"];
+const BARS = { "recording-strip": "#strip", player: "#player", meaning: null };
+
+const screens = [...MENU.flatMap(([, list]) => list.map(([name]) => name)), ...Object.keys(UNDER)];
+const under = (screen) => UNDER[screen] || screen;
+const load = async (path) => {
+  try {
+    return (await import(path)).default;
+  } catch (error) {
+    console.error(error);
+    toast("One part of the page did not load. Reload the page to try again.");
+    return null;
+  }
+};
+const loadAll = (folder, names) => Promise.all(names.map(async (name) => [name, await load(`./${folder}/${name}.js`)]));
+
+/** The heading, and the tabs when several screens share one menu entry. Tabs keep the filters. */
+function top(at, title, sub, right) {
+  const group = TABS[under(at.screen)];
+  const parts = [head(title, sub, right)];
+  if (!group) return parts;
+  const [label, list] = group;
+  const mine = list.filter(([, screen]) => screen === at.screen);
+  const current = mine.find(([, , tab]) => tab === at.tab) || mine[0];
+  parts.push(tabs(label, list.map((one) => [one[0], link(one[1], { filters: at.filters, tab: one[2] }), one === current])));
+  return parts;
+}
+
+function drawMenu({ screen }) {
+  const entry = under(screen);
+  const item = ([name, label, picture], text = h("span", {}, label)) =>
+    h("a", { href: link(name), "aria-current": name === entry && "page" }, icon(picture), text);
+  $("#side").replaceChildren(...MENU.map(([group, list]) =>
+    h("div", { class: "ng" }, h("span", { class: "nh" }, group), list.map((one) => item(one)))));
+  $("#bottom").replaceChildren(...QUICK.map((one) => item(one, one[1])),
+    h("button", { type: "button", on: { click: () => menu(true) } }, icon("more"), "More"));
+}
+
+function menu(open) {
+  document.body.classList.toggle("menu-open", open);
+  $("#menub").setAttribute("aria-expanded", String(open));
+  if (open) $("#side a").focus();
+}
+const menuOpen = () => document.body.classList.contains("menu-open");
+
+const dark = () => (settings.theme ? settings.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches);
+function drawTheme() {
+  $("#themeb").replaceChildren(icon("sun"), h("span", { class: "sr" }, dark() ? "Use the light theme" : "Use the dark theme"));
+}
+
+function startHeader() {
+  $("#menub").append(icon("more"));
+  $("#menub").addEventListener("click", () => menu(!menuOpen()));
+  $("#shade").addEventListener("click", () => menu(false));
+  $("#skip").addEventListener("click", (event) => {
+    event.preventDefault();
+    $("#main").focus();
+  });
+  $("#topf").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const box = $("#topq");
+    go(link("search", { filters: { q: box.value.trim() } }));
+    box.value = "";
+  });
+  $("#zone").append(...ZONES.map(([value, label]) => h("option", { value, selected: value === zone() }, label)));
+  $("#zone").addEventListener("change", (event) => {
+    setZone(event.target.value);
+    reset();
+  });
+  $("#helpb").addEventListener("click", help);
+  drawTheme();
+  $("#themeb").addEventListener("click", () => {
+    const theme = dark() ? "light" : "dark";
+    keep({ theme });
+    document.documentElement.dataset.theme = theme;
+    drawTheme();
+  });
+}
+
+command("search", () => {
+  const box = $("#view input[type=search]") || $("#topq");
+  box.focus();
+  box.select();
+});
+command("undo", () => toast("There is nothing to undo."));
+command("close", () => {
+  if (!menuOpen()) return closePanel();
+  menu(false);
+  return $("#menub").focus();
+});
+
+startHeader();
+startTips();
+startShortcuts((screen) => go(link(screen)));
+const [sections, actions, bars] = await Promise.all([loadAll("panel", SECTIONS), loadAll("actions", ACTIONS), loadAll("core", Object.keys(BARS))]);
+setSections(sections);
+setActions(actions);
+for (const [name, bar] of bars) if (BARS[name]) bar?.start?.($(BARS[name]));
+startRouter({
+  screens,
+  head: top,
+  changed(at, how) {
+    if (menuOpen()) menu(false);
+    drawMenu(at);
+    showPanel(at, how);
+  },
+});

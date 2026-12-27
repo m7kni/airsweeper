@@ -15,6 +15,7 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from airsweeper.config import Viewer
@@ -109,6 +110,7 @@ def create_app(settings: Settings) -> ASGIApp:
             Route("/healthz", healthz),
             Route("/readyz", readyz),
             Mount(api.PREFIX, routes=api.discover()),
+            Mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True)),
         ],
         middleware=[Middleware(WriteCheck), Middleware(StopWhenDropped)],
         exception_handlers=HANDLERS,
