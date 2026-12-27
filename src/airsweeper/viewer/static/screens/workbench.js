@@ -45,6 +45,12 @@ function extent(clip, rate) {
 }
 
 const fits = (view, clip) => view.t0 >= clip.t0 - 1e-9 && view.t1 <= clip.t1 + 1e-9 && view.f0 >= clip.f0 && view.f1 <= clip.f1;
+const overlaps = (a, b) => a.t0 < b.t1 && b.t0 < a.t1 && a.f0 < b.f1 && b.f0 < a.f1;
+function showsItem(view, item) {
+  const half = (item.bandwidth_hz || 0) / 2;
+  return item.freq_hz + half >= view.f0 && item.freq_hz - half < view.f1 && item.second < view.t1
+    && (item.second >= view.t0 || item.second + (item.seconds || 0) > view.t0);
+}
 const scope = ({ t0, t1, f0, f1 }) => ({ first: t0, stop: t1, low: f0, high: f1 });
 
 function samples({ t0, t1, f0, f1 }, rate) {
@@ -127,7 +133,7 @@ function build(view, ctx, source) {
   let area = startView, shown = blank(), marks = [], previousHits = "", settingClip;
   let layers = { frames: "fold" }, settings = { palette: "Viridis", contrast: 1, average: 1, floor: -115, ceiling: -55 };
   let active, flight, timer, readTiles, metadata, metadataWork, mediaError = "", drag;
-  let clips = [], clipInfo, clipWork;
+  let anchorClips = [], clipInfo, clipWork;
   const types = new Map(), people = new Set();
   const canvas = h("canvas", { width: WIDTH, height: HEIGHT, "aria-hidden": "true" });
   const svgPlot = svg("svg", { viewBox: `0 0 ${WIDTH} ${HEIGHT}`, preserveAspectRatio: "none", "aria-hidden": "true" });
@@ -224,7 +230,7 @@ function build(view, ctx, source) {
   }
 
   function paintMarks() {
-    const known = clipInfo?.areas || clips;
+    const known = clipInfo?.areas || [];
     const nodes = shown.mode === "density" ? density(shown) : marks.map((one) => markShape(one, item?.key));
     nodes.push(...known.map((one) => region(one.area, area, "wb-raw-edge")));
     if (drag?.box) {
@@ -330,6 +336,30 @@ function build(view, ctx, source) {
     }
   }
 
+  async function clipsForView(at, signal) {
+    // Use the item's policy around its burst, at the linked range, and in clips it offered.
+    // Only a viewport that has moved away can look for different clips as a recording view.
+    if (itemPath && (at === startView || showsItem(at, item) || (range && overlaps(at, startView))
+        || anchorClips.some((one) => fits(at, one.area)))) {
+      if (!clipWork) {
+        const lifetime = active.signal;
+        clipWork = get(`${itemPath}/clips`, { recording }, lifetime).then((found) => {
+          const info = regions(found, itemPath, { recording });
+          if (!lifetime.aborted) anchorClips = info.areas;
+          return info;
+        }).catch((error) => ({ areas: [], why: error.message }));
+      }
+      return clipWork;
+    }
+    const { first, samples: length } = samples(at, rate);
+    try {
+      const found = await get(`${path}/clip-areas`, { first, samples: length, low: at.f0, high: at.f1 }, signal);
+      return regions(found, path);
+    } catch (error) {
+      return { areas: [], why: error.message };
+    }
+  }
+
   async function spectrum(at, signal) {
     if (!source.storage) return;
     try {
@@ -342,25 +372,7 @@ function build(view, ctx, source) {
           mediaError = "";
         }).catch((error) => { if (!lifetime.aborted) mediaError = error.message; });
       }
-      if (itemPath && !clipWork) {
-        const lifetime = active.signal;
-        clipWork = get(`${itemPath}/clips`, { recording }, lifetime).then((found) => {
-          const info = regions(found, itemPath, { recording });
-          if (!lifetime.aborted) clips = info.areas;
-          return info;
-        }).catch((error) => ({ areas: [], why: error.message }));
-      }
-      let info = { areas: [], why: "" };
-      if (itemPath) info = await clipWork;
-      else {
-        const { first, samples: length } = samples(at, rate);
-        try {
-          const found = await get(`${path}/clip-areas`, { first, samples: length, low: at.f0, high: at.f1 }, signal);
-          info = regions(found, path);
-        } catch (error) {
-          info.why = error.message;
-        }
-      }
+      const info = { ...await clipsForView(at, signal) };
       if (signal.aborted) return;
       renderClip(info);
       const clip = info.areas.find((one) => !one.silent && fits(at, one.area));
@@ -426,6 +438,8 @@ function build(view, ctx, source) {
     flight?.abort();
     clearTimeout(timer);
     flight = new AbortController();
+    clipInfo = undefined;
+    rawButton.hidden = true;
     raw = null;
     pieces = [];
     colour();

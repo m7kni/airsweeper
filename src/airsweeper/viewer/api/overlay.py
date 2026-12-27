@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 from typing import Any
 
 from psycopg import AsyncConnection
+from psycopg.rows import dict_row
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
@@ -15,6 +17,7 @@ from airsweeper.viewer.api.items import known_length, place
 from airsweeper.viewer.api.recordings import _band, _rows
 from airsweeper.viewer.api.signal import _count, _number, _only, _signals
 from airsweeper.viewer.api.summary import _open
+from airsweeper.viewer.db import READ_SECONDS
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
@@ -143,7 +146,6 @@ def _window(request: Request) -> dict[str, Any]:
         "scheme": who.scheme if who else None,
         "value": who.value if who else None,
         "network": who.network if who else "",
-        "most": _MOST + 1,
         "nx": _COLS,
         "ny": _ROWS,
     }
@@ -175,35 +177,56 @@ async def _identities(conn: AsyncConnection, numbers: list[int]) -> dict[int, li
     return result
 
 
+async def _visible_items(
+    conn: AsyncConnection, values: dict[str, Any]
+) -> list[dict[str, Any]] | None:
+    """Count only visible marks against the cap, without buffering all possible overlaps."""
+    items: dict[int, dict[str, Any]] = {}
+    try:
+        async with (
+            asyncio.timeout(READ_SECONDS),
+            conn.cursor("workbench_items", row_factory=dict_row) as cursor,
+        ):
+            cursor.itersize = 128
+            # The database can find candidate overlaps using the stored duration. Some of those
+            # durations are search windows. Apply the panel's length rule before counting marks.
+            await cursor.execute(
+                f"""WITH near AS (SELECT {_SHAPE} {_FILTERS}
+                    AND e.freq_hz+greatest(0,e.bandwidth_hz::float8)/2 >= %(low)s
+                    AND e.freq_hz-greatest(0,e.bandwidth_hz::float8)/2 < %(high)s)
+                SELECT * FROM near WHERE second < %(stop)s
+                    AND (second >= %(first)s OR second+seconds > %(first)s)""".encode(),
+                values,
+            )
+            async for row in cursor:
+                item = _public(row)
+                if item["second"] < values["first"] and (
+                    item["second"] + (item["seconds"] or 0) <= values["first"]
+                ):
+                    continue
+                if len(items) == _MOST:
+                    return None
+                items[row["id"]] = item
+    except TimeoutError:
+        raise Problem(
+            "overlay_busy",
+            "The viewer could not finish checking these items. Zoom in or try again.",
+            503,
+            retry=True,
+        ) from None
+    if items:
+        for number, people in (await _identities(conn, list(items))).items():
+            items[number]["identities"] = people
+    return sorted(items.values(), key=lambda item: (item["second"], item["key"]))
+
+
 async def overlay(request: Request) -> JSONResponse:
     """Show density by time and frequency, or individual items where the view is sparse enough."""
     _only(request, "first", "stop", "low", "high", "mode", "type", "check", "id", "frames")
     values = _window(request)
     async with _open(request) as conn:
-        if values["mode"] == "items":
-            # A box can cross a view edge. First take possible overlaps, then apply the same
-            # length rule as the panel. Non-finite measurements never reach the browser.
-            rows = await _rows(
-                conn,
-                f"""WITH near AS (SELECT {_SHAPE} {_FILTERS}
-                  AND e.freq_hz+greatest(0,e.bandwidth_hz::float8)/2 >= %(low)s
-                  AND e.freq_hz-greatest(0,e.bandwidth_hz::float8)/2 < %(high)s)
-                SELECT * FROM near WHERE second < %(stop)s
-                    AND (second >= %(first)s OR second+seconds > %(first)s)
-                ORDER BY second,key LIMIT %(most)s""",
-                values,
-            )
-            if len(rows) <= _MOST:
-                people = await _identities(conn, [row["id"] for row in rows]) if rows else {}
-                items = []
-                for row in rows:
-                    item = _public(row)
-                    if item["second"] >= values["first"] or (
-                        item["second"] + (item["seconds"] or 0) > values["first"]
-                    ):
-                        item["identities"] = people.get(row["id"], [])
-                        items.append(item)
-                return JSONResponse({"mode": "items", "items": items})
+        if values["mode"] == "items" and (items := await _visible_items(conn, values)) is not None:
+            return JSONResponse({"mode": "items", "items": items})
         cells = await _rows(
             conn,
             f"""WITH starts AS (
