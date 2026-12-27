@@ -1,0 +1,883 @@
+"""Everything known about one item, for the panel beside the lists.
+
+A decoder repeats what a column already holds, often in another form. So every value is one part of
+the reply, and a decoder's field is left out only where a part says the same. If the two differ,
+both are there. A part has a name, a label and a value, and may have:
+
+    as      how to write the value: time, length, seconds, mhz, hz, db, dbfs
+    unit    the unit of any other number
+    says    the value in plain words
+    find    the text for the search box that finds items with this value
+    parts   the parts inside it, in place of a value
+    hidden  why the value is not shown, in place of a value
+
+A stored place, such as the path of a file, never leaves the server.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import struct
+from collections.abc import Iterable, Iterator
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+from psycopg import AsyncConnection
+from psycopg.rows import dict_row
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from airsweeper.viewer import ids, refresh
+from airsweeper.viewer.api.changes import tables
+from airsweeper.viewer.api.signal import _signals
+from airsweeper.viewer.api.summary import _name, _public
+from airsweeper.viewer.edits.store import copy_there
+from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.media.signal import Signals, Where
+from airsweeper.viewer.names import title
+from airsweeper.viewer.paging import stamp
+from airsweeper.viewer.query import parse
+
+Part = dict[str, Any]
+
+
+def _names(text: str) -> frozenset[str]:
+    return frozenset(text.split())
+
+
+_BASES = {
+    "onset": "The start of the transmission",
+    "link": "A link message that names the call",
+    "elapsed": "Counted from the start of the transmission",
+    "address": "The address word",
+    "frame": "The start of the frame",
+    "range": "Somewhere in the searched window",
+    "window": "Somewhere in the searched window",
+    "energy": "Where the energy rose",
+    "measurement": "Measured on the signal",
+}
+# With any other timing, "seconds" is how long the decoder searched and not how long the item was.
+_MEASURED = (None, "energy", "measurement")
+_UNITS = {"hz": "Hz", "s": "s", "ms": "ms", "db": "dB", "kmh": "km/h", "deg": "°", "m": "m"}
+_SHORT = _names("bch crc fcs id ip mac mcc mic mnc pdu qos sap snr udp utc")
+_CHECKS = {
+    "payload": """check crc integrity payload_checked payload_crc_present block_check message_check
+        mic ip_checksum udp_checksum slot_check""",
+    "corrected": """corrected_bits corrected_words phase_corrected_bits phase_corrected_words
+        address_corrected""",
+    "certainty": "certainty",
+    "other": "alternatives",
+}
+_GROUP = {name: group for group, names in _CHECKS.items() for name in names.split()}
+# A decoder names an identity in these too. The identity itself is listed with its role.
+_WHO = """address destination destination_id group id receiver sender source source_id talkgroup
+    target"""
+_STORED_PLACES = ("file", "recording")  # names of files, and only the server needs them
+_WORDS = ("text", "transcript")  # never shown for an encrypted item, nor any bytes
+_FILE = "It names a stored file."
+
+_ENCRYPTED = "This {} is encrypted, so its content was not kept and there is nothing to play."
+_STATES = {
+    "encrypted": "left_out",
+    "left_out": "left_out",
+    "no_audio": "never",
+    "not_stored": "never",
+    "storage_offline": "offline",
+    "storage_missing": "offline",
+    "storage_busy": "waiting",
+    "audio_busy": "waiting",
+}  # any other reason means that the file is not there as it was stored
+# The same for clips and stored spectrums, for the reasons of viewer.media and of the storage.
+_SIGNAL = {
+    "encrypted": "left_out",
+    "excluded": "left_out",
+    "too_weak": "not_kept",
+    "sampled": "not_kept",
+    "other": "not_kept",
+    "waiting": "waiting",
+    "original_removed": "removed",
+    "no_folder": "not_available",
+    "file_missing": "missing",
+    "folder_missing": "missing",
+    "storage_offline": "offline",
+    "storage_missing": "offline",
+    "storage_busy": "unknown",
+    "signal_busy": "unknown",
+    "signal_unsure": "unknown",
+}  # any other reason means that the files are there but cannot be used
+_NO_FOLDER = "No folder for clips and spectrums is set up on this viewer."
+_NO_SPECTRUM = {  # the reasons of the catalogue speak of clips
+    "waiting": "No spectrum of this recording has been made yet.",
+    "original_removed": "The original recording was removed, so no spectrum can be made.",
+    "unreadable": "The spectrum of this recording is there but cannot be used.",
+}
+_CLIP_FAULTS = {
+    "missing": "The file of the clip is no longer there.",
+    "changed": "The file of the clip is not the one that was stored.",
+}
+_AWAY = "The storage of the clips and spectrums does not answer."
+
+
+def _label(name: str) -> str:
+    words = [word.upper() if word in _SHORT else word for word in name.split("_") if word]
+    text = " ".join(words) or name
+    return text[0].upper() + text[1:]
+
+
+def _find(asked: str, wanted: dict[str, Any], kind: str) -> str | None:
+    """This text for the search box, if the search reads it as exactly the filter that is meant."""
+    if kind == "frame":  # a search leaves routine frames out unless it is told not to
+        asked, wanted = f"{asked} routine:yes", wanted | {"routine": True}
+    try:
+        return asked if parse(asked)[0].json() == wanted else None
+    except Problem:
+        return None
+
+
+def _quoted(value: str) -> str:
+    return value if re.fullmatch(r"[^\s\",]+", value) else f'"{value}"'
+
+
+def _listed(box: str, part: str, value: str | None, kind: str) -> str | None:
+    return _find(f"{box}:{_quoted(value)}", {part: [value]}, kind) if value else None
+
+
+def _field(path: tuple[str, ...], value: Any, kind: str) -> str | None:
+    text = value if isinstance(value, str) else json.dumps(value)
+    if isinstance(value, float) and not re.fullmatch(r"-?\d{1,30}(\.\d{1,30})?", text):
+        return None  # the search does not read a number such as 1e-07
+    name = ".".join(path)
+    wanted = {"fields": [{"name": name, "value": text}]}
+    return _find(f"field.{name}:{_quoted(text)}", wanted, kind)
+
+
+def _part(name: str, label: str, value: Any, **more: Any) -> list[Part]:
+    """One part, or none where there is no value."""
+    if value is None or value == "":
+        return []
+    if isinstance(value, datetime):
+        value, more["as"] = stamp(value), "time"
+    return [{"name": name, "label": label, "value": value} | {k: v for k, v in more.items() if v}]
+
+
+def _number(value: Any) -> float | None:
+    try:
+        return None if isinstance(value, bool) else float(value)
+    except TypeError, ValueError, OverflowError:
+        return None
+
+
+def _flag(value: Any) -> bool | None:
+    words = {"yes": True, "true": True, "1": True, "no": False, "false": False, "0": False}
+    return words.get(str(value).lower())
+
+
+def _same(shown: Any, value: Any) -> bool:
+    """Whether a decoder's value says what is shown. A column can hold fewer digits."""
+    if isinstance(shown, bool):
+        return _flag(value) is shown
+    if isinstance(shown, datetime):
+        try:
+            when = datetime.fromisoformat(value)
+        except TypeError, ValueError:
+            return False
+        return (when if when.tzinfo else when.replace(tzinfo=UTC)) == shown
+    if isinstance(value, bool | dict | list):
+        return False
+    a, b = _number(shown), _number(value)
+    if a is None or b is None or isinstance(shown, str):
+        return str(shown) == str(value)
+    try:
+        return a == b or struct.pack("f", a) == struct.pack("f", b)
+    except OverflowError:
+        return False
+
+
+class _Item:
+    """One row with its tables, and what of it has been shown."""
+
+    def __init__(self, row: dict[str, Any], more: dict[str, list[dict[str, Any]]]) -> None:
+        self.row, self.more = row, more
+        self.kind: str = row["kind"]
+        self.shown: dict[str, list[Any]] = {}
+        fields = row["fields"] if isinstance(row["fields"], dict) else {}
+        inner = {
+            name: fields[name]
+            for name in ("decoded", "facts")
+            if isinstance(fields.get(name), dict)
+        }
+        # The search looks beside "decoded" and in it for the same name, and nowhere else.
+        self.levels: list[tuple[tuple[str, ...], dict[str, Any]]] = [
+            ((), {k: v for k, v in fields.items() if k not in inner}),
+            *((() if name == "decoded" else (name,), level) for name, level in inner.items()),
+        ]
+        # The whole place, and the name of the file if it looks like one.
+        told = [level.get(name) for _, level in self.levels for name in _STORED_PLACES]
+        told = [row["path"], row["mp3"], *told]
+        places = [place for place in told if place and isinstance(place, str)]
+        names = [name for place in places if "." in (name := place.rsplit("/", 1)[-1])]
+        self.places = [place for place in places if "/" in place] + names
+
+    def claim(self, names: str, value: Any) -> None:
+        """Note that this value is shown, under any of these names that a decoder may use."""
+        if value is not None:
+            for name in names.split():
+                self.shown.setdefault(name, []).append(value)
+
+    def value(self, name: str) -> Any:
+        """The first value of a decoder's field."""
+        return next((level[name] for _, level in self.levels if level.get(name) is not None), None)
+
+    def column(self, name: str, label: str, value: Any, names: str = "", **more: Any) -> list[Part]:
+        self.claim(names, value)
+        if why := self.hidden((name,), value):
+            return [{"name": name, "label": label, "hidden": why}]
+        return _part(name, label, value, **more)
+
+    def _names_file(self, text: str) -> bool:
+        return any(place in text for place in self.places)
+
+    def hidden(self, path: tuple[str, ...], value: Any) -> str | None:
+        """Why the single value at this place must not leave the server, if it must not.
+
+        Every part, text and correction of the reply asks this. "path" has each name on the way to
+        the value, so that a list or an object under a name is held to the same rule.
+        """
+        names = [name.lower() for name in path]
+        if isinstance(value, str) and (
+            self._names_file(value) or any(name in _STORED_PLACES for name in names)
+        ):
+            return _FILE
+        if any(self._names_file(name) for name in path):
+            return _FILE
+        if self.row["encrypted"]:
+            if any(name in _WORDS for name in names):
+                return "The content of an encrypted item is not shown."
+            if any(name == "raw" or name.endswith(("_hex", "_raw")) for name in names):
+                return "Bytes of an encrypted item are not shown."
+        return None
+
+    def _key(self, name: str) -> str:
+        return "hidden" if self._names_file(name) else name
+
+    def safe(self, path: tuple[str, ...], value: Any) -> Any:
+        """The value with {"hidden": why} in place of each one inside it that must stay here."""
+        if isinstance(value, dict):
+            return {self._key(k): self.safe((*path, k), v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self.safe(path, one) for one in value]
+        if value is None:
+            return None
+        why = self.hidden(path, value)
+        return {"hidden": why} if why else value
+
+    def _covered(self, name: str, value: Any) -> bool:
+        if name == "parties" and isinstance(value, list):
+            known = {(p["scheme"], p["value"], p["role"]) for p in self.more["parties"]}
+            return all(
+                isinstance(one, dict)
+                and one.keys() <= {"scheme", "value", "role"}
+                and (one.get("scheme"), str(one.get("value")), one.get("role")) in known
+                for one in value
+            )
+        if name == "measurements" and isinstance(value, list):
+            return all(isinstance(one, dict) and self._measured(one) for one in value)
+        return any(_same(shown, value) for shown in self.shown.get(name, ()))
+
+    def _measured(self, one: dict[str, Any]) -> bool:
+        whose = one.get("party")
+        return one.keys() <= {"name", "value", "unit", "party"} and any(
+            row["name"] == one.get("name")
+            and row["unit"] == one.get("unit")
+            and _same(row["value"], one.get("value"))
+            and (not whose or (row["scheme"], row["whose"]) == (whose["scheme"], whose["value"]))
+            for row in self.more["readings"]
+        )
+
+    def tree(self, name: str, value: Any, path: tuple[str, ...], find: bool = True) -> list[Part]:
+        """A field as one part, with the ones inside it. Nothing for a field without a value."""
+        if value is None or value in ("", [], {}):
+            return []
+        name = self._key(name)
+        part: Part = {"name": name, "label": _label(name)}
+        if isinstance(value, dict):
+            inside = [self.tree(k, v, (*path, k), find) for k, v in value.items()]
+        elif isinstance(value, list):
+            # The search finds a value that a list holds, but not one inside an object of a list.
+            inside = [
+                self.tree(str(i), one, path, find and not isinstance(one, dict | list))
+                for i, one in enumerate(value, 1)
+            ]
+        else:
+            why = self.hidden(path, value)
+            part |= {"hidden": why} if why else {"value": value}
+            tail = name.rpartition("_")[2] if "_" in name else ""
+            if tail in _UNITS and _number(value) is not None and not isinstance(value, str):
+                part |= {"unit": _UNITS[tail], "label": _label(name.rpartition("_")[0])}
+            if find and not why and (text := _field(path, value, self.kind)):
+                part["find"] = text
+            return [part]
+        parts = [one for some in inside for one in some]
+        return [part | {"parts": parts}] if parts else []
+
+    def fields(self) -> tuple[list[Part], dict[str, list[Part]]]:
+        """Every decoder field that no column shows, and apart from them those about checks."""
+        rest: list[Part] = []
+        checks: dict[str, list[Part]] = {name: [] for name in _CHECKS}
+        seen: list[tuple[str, str]] = []
+        for path, level in self.levels:
+            for name, value in level.items():
+                if name in _STORED_PLACES or name.startswith("_") or self._covered(name, value):
+                    continue
+                twin = (name, json.dumps(value, sort_keys=True))
+                if twin in seen:
+                    continue
+                seen.append(twin)
+                into = checks[_GROUP[name]] if name in _GROUP else rest
+                into += self.tree(name, value, (*path, name))
+        return rest, checks
+
+
+def _length(item: _Item) -> list[Part]:
+    """The length, or that it is not known. A searched window is never given as a length."""
+    row = item.row
+    seconds = row["seconds"]
+    timing, basis = item.value("timing"), item.value("time_basis")
+    if item.kind == "call":
+        known = not (row["encrypted"] and basis in ("range", "elapsed"))
+    else:
+        known = timing in _MEASURED and not item.value("metadata_only")
+        known = known and not (basis and _same(seconds, item.value("time_window_s")))
+    item.claim("seconds duration_s time_window_s", seconds)
+    found: list[Part] = [
+        {"name": "seconds", "label": "Length", "value": seconds if known else None, "as": "length"}
+    ]
+    if not known:
+        found += _part("window", "Searched window", seconds, **{"as": "seconds"})
+    if not _same(seconds, row["audio_seconds"]):
+        found += _part(
+            "audio_seconds", "Length of the audio", row["audio_seconds"], **{"as": "seconds"}
+        )
+    return found
+
+
+def _heard(item: _Item) -> list[Part]:
+    row, kind = item.row, item.kind
+    hz = row["freq_hz"]
+    item.claim("mhz", hz / 1e6)
+    exact = {"frequencies": [{"hz": hz, "tolerance": 0}]}
+    db, level = {"as": "db"}, {"as": "dbfs"}
+    return [
+        *item.column("t", "Heard", row["t"], "utc start_utc onset_utc"),
+        *_length(item),
+        *item.column("freq_hz", "Frequency", hz, "frequency_hz control_hz",
+            **{"as": "mhz", "find": _find(f"freq:{hz}Hz", exact, kind)}),
+        *item.column("bandwidth_hz", "Width", row["bandwidth_hz"], "width_hz", **{"as": "hz"}),
+        *item.column("snr_db", "Strength", row["snr_db"], "snr_db snr", **db),
+        *item.column("level_db", "Level", row["level_db"], "level_db dbfs", **level),
+        *item.column("radio", "Heard by", row["radio"], "receiver radio",
+            find=_listed("receiver", "receivers", row["radio"], kind)),
+        *item.column("frame_type", "Frame type", row["frame_type"], "type",
+            find=_listed("frame", "frame_types", row["frame_type"], kind)),
+    ]  # fmt: skip
+
+
+def _call(item: _Item) -> list[Part]:
+    row = item.row
+    found: list[Part] = []
+    for name, label in (("status", "Status"), ("slot", "Time slot"), ("colour", "Colour code")):
+        value = row[name]
+        if value is not None:
+            find = _field((name,), value, item.kind)
+            stored = item.value(name) is not None or name == "colour"
+            found += item.column(name, label, value, name, find=find if stored else None)
+    if row["colour"] is not None:
+        item.claim("code", f"CC {row['colour']}")
+    return found
+
+
+def _signal(item: _Item) -> list[Part]:
+    row, kind = item.row, item.kind
+    found = [
+        *item.column("modulation", "Modulation", row["modulation"], "modulation",
+            find=_listed("modulation", "modulations", row["modulation"], kind)),
+        *item.column("signal_group", "Group of signals", row["group_label"], "group_id",
+            find=_listed("signal_group", "signal_groups", row["group_label"], kind)),
+        *item.column("group_note", "Note on the group", row["group_note"]),
+    ]  # fmt: skip
+    for name, label, more in (
+        ("symbol_rate", "Symbol rate", {"unit": "a second"}),
+        ("deviation_hz", "Deviation", {"as": "hz"}),
+        ("sync", "Sync word", {}),
+        ("layout", "Layout", {}),
+        ("frame_bits", "Bits in a frame", {}),
+        ("repeat_seconds", "Repeats every", {"as": "seconds"}),
+    ):
+        if (value := row[name]) is not None:
+            find = _field((name,), value, kind)
+            found += item.column(name, label, value, name, find=find, **more)
+    found += item.column(
+        "occupied_hz", "Occupied width", row["occupied_hz"], "occupied_hz", **{"as": "hz"}
+    )
+    found += item.column(
+        "line_hz", "Distance of its lines", row["line_hz"], "line_hz", **{"as": "hz"}
+    )
+    found += item.column("evidence", "Why it is listed", row["evidence"])
+    return found + item.tree("detail", row["detail"], ("detail",), find=False)
+
+
+def _position(item: _Item) -> list[Part]:
+    row = item.row
+    return [
+        *item.column("latitude", "Latitude", row["latitude"], "latitude", unit="°"),
+        *item.column("longitude", "Longitude", row["longitude"], "longitude", unit="°"),
+        *item.column("altitude_m", "Height", row["altitude_m"], "altitude altitude_m", unit="m"),
+        *item.column("speed_kmh", "Speed", row["speed_kmh"], "speed speed_kmh", unit="km/h"),
+        *item.column("course_deg", "Course", row["course_deg"], "course course_deg", unit="°"),
+        *item.column("format", "Sent as", row["format"], "format position_format"),
+    ]
+
+
+def _readings(item: _Item) -> list[Part]:
+    several = len({(p["scheme"], p["value"]) for p in item.more["parties"]}) > 1
+    found: list[Part] = []
+    for row in item.more["readings"]:
+        item.claim(row["name"], row["value"])
+        whose = f" of {row['whose']}" if several and row["whose"] else ""
+        name = row["name"]
+        found += _part(name, _label(name) + whose, row["value"], unit=row["unit"])
+    return found
+
+
+def _source(item: _Item) -> list[Part]:
+    row, kind = item.row, item.kind
+    timing, basis = item.value("timing"), item.value("time_basis")
+    if timing == "window" and basis == "range":
+        timing = None  # two words for one thing
+        item.claim("timing", "window")
+    basis = basis or timing
+    says = _BASES.get(basis) if isinstance(basis, str) else None
+    version, uid = row["version"], row["recording"].hex
+    decoder = f"{row['decoder']}/{version}"
+    return [
+        *_part("recording", "Recording", uid, find=_listed("recording", "recordings", uid, kind)),
+        *_part("start", "Recording began", row["start"]),
+        *_part("recording_seconds", "Recording length", row["recording_seconds"], **{"as": "seconds"}),
+        *_part("centre_hz", "Centre frequency", row["centre_hz"], **{"as": "mhz"}),
+        *_part("rate", "Samples a second", row["rate"]),
+        *_part("stage", "Stage", row["stage"]),
+        *item.column("sample_start", "Start sample", row["sample_start"], "sample_offset"),
+        *item.column("time_basis", "Time basis", basis, "time_basis timing", says=says),
+        *item.column("type", "Type name", row["protocol"], "mode protocol system format",
+            find=_listed("type", "types", row["protocol"], kind)),
+        *item.column("decoder", "Decoder", row["decoder"], "decoder",
+            find=_listed("decoder", "decoders", row["decoder"], kind)),
+        *item.column("version", "Decoder version", version, "decoder_version",
+            find=_listed("decoder", "decoders", decoder, kind)),
+    ]  # fmt: skip
+
+
+def _correction(item: _Item, row: dict[str, Any]) -> dict[str, Any]:
+    """A field that the owner corrected, before and after, by the rules of any other field."""
+    field = row["field"]
+    name = field.removeprefix("field.").removeprefix("decoded.")
+    path = tuple(name.split("."))
+    return {
+        "field": field,
+        "label": _label(field.removeprefix("field.")),
+        "original": item.safe(path, _original(item, name)),
+        "corrected": item.safe(path, row["value"]),
+        "at": stamp(row["at"]),
+    }
+
+
+def _original(item: _Item, name: str) -> Any:
+    """What the decoder said in this field, as it is stored."""
+    if name == "text":
+        return next((d["text"] for d in item.more["texts"] if d["part"] == "message"), None)
+    if name == "type":
+        return title(item.row["protocol"])
+    for _, level in item.levels:
+        value: Any = level
+        for step in name.split("."):
+            value = value.get(step) if isinstance(value, dict) else None
+        if value is not None:
+            return value
+    value = item.row.get(name) if name in _CORRECTED_COLUMNS else None
+    return stamp(value) if isinstance(value, datetime) else value
+
+
+_CORRECTED_COLUMNS = _names(
+    """t freq_hz seconds bandwidth_hz snr_db level_db frame_type status slot colour modulation
+    symbol_rate deviation_hz sync layout frame_bits repeat_seconds"""
+)
+
+_ROW = """SELECT e.id,e.event_key AS key,r.uid AS recording,e.t,e.sample_start,e.freq_hz,e.seconds,
+    e.bandwidth_hz,e.snr_db,e.level_db,p.name AS protocol,p.title,d.name AS decoder,d.version,
+    e.kind::text AS kind,e.checked::text AS checked,e.encrypted,e.frame_type,e.fields,
+    encode(e.raw,'hex') AS raw,r.path,r.radio,r.stage,r.start,r.seconds AS recording_seconds,
+    r.centre_hz,r.rate,r.setup,c.status,c.slot,c.colour,c.mp3,c.audio_seconds,
+    ST_Y(o.geog::geometry) AS latitude,ST_X(o.geog::geometry) AS longitude,o.altitude_m,
+    o.speed_kmh,o.course_deg,o.format,g.label AS group_label,g.note AS group_note,s.modulation,
+    s.symbol_rate,s.deviation_hz,s.sync,s.frame_bits,s.repeat_seconds,s.detail,
+    to_jsonb(s)->>'layout' AS layout,(to_jsonb(s)->>'occupied_hz')::real AS occupied_hz,
+    (to_jsonb(s)->>'line_hz')::real AS line_hz,to_jsonb(s)->>'evidence' AS evidence
+    FROM event e JOIN recording r ON r.id=e.recording_id JOIN decoder d ON d.id=e.decoder_id
+    LEFT JOIN protocol p ON p.id=e.protocol_id LEFT JOIN call c ON c.event_id=e.id
+    LEFT JOIN position o ON o.event_id=e.id LEFT JOIN signal_shape s ON s.event_id=e.id
+    LEFT JOIN signal_group g ON g.id=s.group_id
+    WHERE e.uid=left(%(key)s,32)::uuid AND e.event_key=%(key)s AND r.uid=%(recording)s"""
+_MORE = {
+    "parties": """SELECT x.role,y.scheme,y.value FROM event_party x JOIN party y ON y.id=x.party_id
+        WHERE x.event_id=%(id)s ORDER BY x.role NOT IN ('sender','source'),x.role,y.scheme,y.value""",
+    "readings": """SELECT m.name,m.value,m.unit,y.scheme,y.value AS whose FROM measurement m
+        LEFT JOIN party y ON y.id=m.party_id WHERE m.event_id=%(id)s ORDER BY m.name""",
+    "texts": "SELECT part,text FROM document WHERE event_id=%(id)s ORDER BY part",
+}
+_OPTIONAL = {
+    "radio.transcript": (
+        "transcripts",
+        """SELECT model,version,state,text,language,failure FROM transcript
+        WHERE event_key=%(key)s ORDER BY priority,model""",
+    ),
+    "viewer.correction": (
+        "corrections",
+        """SELECT field,value,at FROM viewer.correction WHERE key=%(key)s
+        AND recording=%(recording)s ORDER BY field""",
+    ),
+}
+
+
+async def _all(conn: AsyncConnection, query: str, values: dict[str, Any]) -> list[dict[str, Any]]:
+    async with conn.cursor(row_factory=dict_row) as cursor:
+        await cursor.execute(query.encode(), values)
+        return await cursor.fetchall()
+
+
+async def _runs(conn: AsyncConnection, item: dict[str, Any]) -> list[list[Part]]:
+    """The import runs of the store that this item came from. Their settings can name places."""
+    there = await refresh.existing(
+        conn, "radio.import_run", "radio.import_source", "radio.harvest_source"
+    )
+    sources = []
+    if "radio.import_source" in there:
+        sources.append("SELECT source FROM import_source WHERE uid=left(%(key)s,32)::uuid")
+    if "radio.harvest_source" in there:
+        sources.append("""SELECT h.source FROM harvest_source h JOIN recording r
+            ON r.id=h.recording_id WHERE r.uid=%(recording)s""")
+    if "radio.import_run" not in there or not sources:
+        return []
+    names = (
+        ("run_id", "Run"),
+        ("program", "Program"),
+        ("version", "Program version"),
+        ("started", "Began"),
+        ("ended", "Ended"),
+        ("result", "Result"),
+    )
+    rows = await _all(
+        conn,
+        f"""SELECT run_id,details FROM import_run WHERE source IN ({" UNION ".join(sources)})
+        ORDER BY source,run_id""",
+        item,
+    )
+    found = []
+    for row in rows:
+        details = {"run_id": row["run_id"], **(row["details"] or {})}
+        parts: list[Part] = []
+        for name, label in names:
+            value = details.get(name) if name != "run_id" else row["run_id"]
+            if name in ("started", "ended") and isinstance(value, str):
+                try:  # SQLite writes UTC without saying so
+                    when = datetime.fromisoformat(value)
+                    value = when if when.tzinfo else when.replace(tzinfo=UTC)
+                except ValueError:
+                    pass
+            parts += _part(name, label, _placeless(value))
+        found.append(parts)
+    return found
+
+
+async def place(
+    conn: AsyncConnection, key: str, within: str = ""
+) -> tuple[list[tuple[str, UUID]], bool]:
+    """Where the item with this full or short key is now, and whether it has moved since.
+
+    A better decoder gives an item a new key. An old link then leads to the item's present place,
+    if the viewer has kept it. More than one place means that the reader must choose.
+    """
+    found = await ids.find(conn, key, within)
+    if found["items"]:
+        return [(one["key"], ids.recording(one["recording"])) for one in found["items"]], False
+    if await refresh.existing(conn, "viewer.known_key", "viewer.item") == {
+        "viewer.known_key",
+        "viewer.item",
+    }:
+        rows = await conn.execute(
+            """SELECT DISTINCT e.event_key,r.uid FROM (
+                SELECT DISTINCT ON (key,recording) item FROM viewer.known_key
+                WHERE left(key,length(%(key)s))=%(key)s
+                    AND (%(within)s::uuid IS NULL OR recording=%(within)s)
+                ORDER BY key,recording,link IS NOT NULL,link DESC) k
+            JOIN viewer.item i ON i.id=k.item JOIN recording r ON r.uid=i.recording
+            JOIN event e ON e.recording_id=r.id AND e.event_key=i.key
+                AND e.uid=left(i.key,32)::uuid ORDER BY r.uid,e.event_key""",
+            {"key": key, "within": ids.recording(within) if within else None},
+        )
+        if places := await rows.fetchall():
+            return places, True
+    raise Problem("no_item", "This item is not in the search copy any more.", 404)
+
+
+async def _choice(conn: AsyncConnection, places: list[tuple[str, UUID]]) -> list[dict[str, Any]]:
+    found = []
+    for key, uid in places:
+        [row] = await _all(
+            conn,
+            """SELECT e.t,r.radio FROM event e JOIN recording r ON r.id=e.recording_id
+            WHERE e.uid=left(%(key)s,32)::uuid AND e.event_key=%(key)s AND r.uid=%(recording)s""",
+            {"key": key, "recording": uid},
+        )
+        one = {"key": key, "recording": uid.hex, "t": stamp(row["t"]), "receiver": row["radio"]}
+        found.append(one)
+    return found
+
+
+async def _read(conn: AsyncConnection, key: str, recording: UUID) -> _Item:
+    values: dict[str, Any] = {"key": key, "recording": recording}
+    [row] = await _all(conn, _ROW, values)
+    if row["encrypted"]:
+        row["raw"] = None  # whatever a loader may have left there
+    values["id"] = row["id"]
+    more = {name: await _all(conn, query, values) for name, query in _MORE.items()}
+    there = await refresh.existing(conn, *_OPTIONAL)
+    for table, (name, query) in _OPTIONAL.items():
+        more[name] = await _all(conn, query, values) if table in there else []
+    return _Item(row, more)
+
+
+async def _parties(conn: AsyncConnection, item: _Item) -> list[dict[str, Any]]:
+    found = []
+    for row in item.more["parties"]:
+        item.claim(_WHO, row["value"])
+        who = _public({name: row[name] for name in ("scheme", "value")})
+        find = _find(f"id:{who['id']}", {"identities": [{"id": who["id"]}]}, item.kind)
+        found.append(who | {"role": row["role"], "find": find})
+    if found and await refresh.existing(conn, "viewer.name"):
+        await _name(conn, found)
+    return found
+
+
+def _texts(item: _Item) -> Iterator[dict[str, Any]]:
+    if item.row["encrypted"]:
+        return  # whatever a loader may have left there
+    for one in item.more["texts"]:
+        if one["part"] != "transcript":
+            item.claim("text", one["text"])
+            why = item.hidden((), one["text"])
+            yield one | {"text": None, "hidden": why} if why else one
+
+
+def _transcripts(item: _Item) -> list[dict[str, Any]]:
+    """What each speech model heard. An earlier release kept only one text for all of them."""
+    if item.row["encrypted"]:
+        return []
+    joined = [
+        {"model": None, "version": None, "state": "done", "text": one["text"]}
+        for one in item.more["texts"]
+        if one["part"] == "transcript"
+    ]
+    found = item.more["transcripts"] or joined
+    for one in found:
+        if one["text"] and item.hidden((), one["text"]):
+            one["text"] = _FILE
+        # The program that failed may name any file, and not only the stored one.
+        if one.get("failure") and _placeless(one["failure"]) is None:
+            one["failure"] = _FILE
+    return found
+
+
+def _payload(item: _Item, parts: Iterable[Part]) -> list[Part]:
+    row = item.row
+    says = {
+        "passed": "Passed",
+        "failed": "Failed",
+        "none": "The type has no check, or none was made",
+    }
+    checked = row["checked"]
+    find = _listed("check", "checks", checked, item.kind)
+    return [*_part("checked", "Payload check", checked, says=says[checked], find=find), *parts]
+
+
+async def details(conn: AsyncConnection, key: str, recording: UUID) -> dict[str, Any]:
+    """The whole reply for one item that is there."""
+    item = await _read(conn, key, recording)
+    row = item.row
+    encrypted = row["encrypted"]
+    if row["checked"] != "none":
+        item.claim("passed", row["checked"] == "passed")
+    item.claim("encrypted", encrypted)
+    item.claim("frame_hex", row["raw"])
+    # What is shown first. The fields come last, because they leave out what these have shown.
+    reply = {
+        "key": row["key"],
+        "recording": row["recording"].hex,
+        "kind": item.kind,
+        "type": row["title"] or title(row["protocol"]),
+        "encrypted": encrypted,
+        "reason": _ENCRYPTED.format(item.kind) if encrypted else None,
+        "identities": await _parties(conn, item),
+        "texts": list(_texts(item)),
+        "transcripts": _transcripts(item),
+        "corrections": [_correction(item, one) for one in item.more["corrections"]],
+        "heard": _heard(item),
+        "call": _call(item),
+        "signal": _signal(item),
+        "position": _position(item),
+        "readings": _readings(item),
+        "source": _source(item),
+        "runs": await _runs(conn, {"key": key, "recording": recording}),
+        "raw": row["raw"],
+    }  # fmt: skip
+    rest, checks = item.fields()
+    setup = item.tree("setup", _placeless(row["setup"]), (), False)
+    return reply | {
+        "checks": checks | {"payload": _payload(item, checks["payload"])},
+        "fields": rest,
+        "setup": setup[0]["parts"] if setup else [],
+    }
+
+
+def _placeless(value: Any) -> Any:
+    """The settings of a receiver without the places of its files."""
+    if isinstance(value, dict):
+        return {k: _placeless(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_placeless(v) for v in value]
+    return None if isinstance(value, str) and re.search(r"(^|[\s=:])~?/\w", value) else value
+
+
+def _bytes(row: dict[str, Any]) -> dict[str, Any]:
+    if row["encrypted"]:
+        return {"state": "left_out", "message": "Bytes of an encrypted item are not kept."}
+    if row["raw"]:
+        return {"state": "available", "bytes": len(row["raw"]) // 2}
+    if row["checked"] == "failed":
+        message = "Bytes are kept only when the payload check passes."
+        return {"state": "left_out", "message": message}
+    return {"state": "never", "message": "The decoder gave no bytes for this item."}
+
+
+async def _samples(signals: Signals, key: str, recording: UUID, folder: str) -> dict[str, Any]:
+    """The clips that may be shown, the best first, or why there is none."""
+    try:
+        found = await signals.clips(Where(recording.hex, key))
+    except Problem as problem:
+        error = problem.body["error"]
+        if not error["retry"]:  # the item has gone meanwhile
+            raise
+        return {"state": _SIGNAL.get(error["code"], "unknown"), "message": error["message"]}
+    if why := found["why"]:
+        state = _SIGNAL.get(why[0]["code"], "damaged")
+        if folder == "no_folder" and state != "left_out":
+            return {"state": "not_available", "message": _NO_FOLDER}
+        return {"state": state, "message": " ".join(one["message"] for one in why)}
+    if folder != "available":
+        return _away(folder)
+    if clips := [one for one in found["clips"] if one["state"] == "available"]:
+        return {"state": "available", "clips": clips}
+    fault = found["clips"][0]["state"]
+    state = "missing" if fault == "missing" else "damaged"
+    return {"state": state, "message": _CLIP_FAULTS[fault]}
+
+
+async def _spectrum(signals: Signals, recording: UUID, folder: str) -> dict[str, Any]:
+    """The stored spectrum of the recording. It has levels and no samples, so it is for every item."""
+    if folder == "no_folder":
+        return _away(folder)
+    try:
+        await signals.spectrum(recording)
+    except Problem as problem:
+        error = problem.body["error"]
+        message = _NO_SPECTRUM.get(error["code"], error["message"])
+        return {"state": _SIGNAL.get(error["code"], "damaged"), "message": message}
+    if folder != "available":  # what was read before is still in memory
+        return _away(folder)
+    return {"state": "available", "message": "It covers the whole recording, on every frequency."}
+
+
+def _away(folder: str) -> dict[str, Any]:
+    message = _NO_FOLDER if folder == "no_folder" else _AWAY
+    return {"state": _SIGNAL.get(folder, "offline"), "message": message}
+
+
+async def _one(request: Request, conn: AsyncConnection) -> tuple[list[tuple[str, UUID]], bool]:
+    key = ids.item(request.path_params["key"])
+    if not await copy_there(conn):
+        raise Problem("no_copy", "The search copy is not there now.", 503, retry=True)
+    return await place(conn, key, request.query_params.get("recording", ""))
+
+
+async def show(request: Request) -> JSONResponse:
+    """Show everything known about one item. "recording" says which one if a key is in two.
+
+    With "several", the key is in more than one recording and "items" lists them. "moved" means
+    that the item was asked for by a key that it had before.
+    """
+    async with tables(request.app.state.db.read()) as conn:
+        places, moved = await _one(request, conn)
+        if len(places) > 1:
+            return JSONResponse({"several": True, "items": await _choice(conn, places)})
+        [(key, recording)] = places
+        found = await details(conn, key, recording)
+    return JSONResponse({"several": False, "moved": moved, **found})
+
+
+async def media(request: Request) -> JSONResponse:
+    """Say what is stored of an item: audio, bytes, samples, spectrum and pictures.
+
+    Each has a "state": available, never, left_out, not_kept, waiting, removed, missing, damaged,
+    offline, unknown or not_available. "samples" lists its clips, for the addresses in api/signal.py.
+    """
+    async with tables(request.app.state.db.read()) as conn:
+        places, _ = await _one(request, conn)
+        if len(places) > 1:
+            raise Problem("several_items", "This key is in two recordings. Say which one.", 409)
+        [(key, recording)] = places
+        [row] = await _all(conn, _ROW, {"key": key, "recording": recording})
+        catalogued = await refresh.existing(conn, "viewer_derived.clip_set")
+    # Without a connection, because a slow share must not hold one.
+    audio = (await request.app.state.files.audio_state(key, recording.hex))["original"]
+    if audio["state"] != "available":
+        code = audio["state"]
+        audio = {"state": _STATES.get(code, "missing"), "message": audio.get("message")}
+    if catalogued:
+        signals = _signals(request)
+        folders = await request.app.state.files.states()
+        folder = folders["clips"]["state"] if "clips" in folders else "no_folder"
+        samples = await _samples(signals, key, recording, folder)
+        spectrum = await _spectrum(signals, recording, folder)
+    else:
+        spectrum = {"state": "not_available", "message": "This viewer has no list of clips yet."}
+        samples = spectrum
+        if row["encrypted"]:
+            message = "Samples of an encrypted item are not kept."
+            samples = {"state": "left_out", "message": message}
+    return JSONResponse(
+        {
+            "audio": audio,
+            "bytes": _bytes(row),
+            "samples": samples,
+            "spectrum": spectrum,
+            "pictures": {"state": "never", "message": "No picture belongs to this item."},
+        }
+    )
+
+
+routes = [
+    Route("/items/{key}", show),
+    Route("/items/{key}/media", media),
+]
