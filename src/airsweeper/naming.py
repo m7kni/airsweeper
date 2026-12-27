@@ -17,7 +17,7 @@ from airsweeper.model import (
 from airsweeper.packs import BandPlan
 from airsweeper.taxonomy import Taxonomy
 
-NO_MODULATION = "carrier"  # the one interference type that any measured signal beats
+NO_MODULATION = "carrier"  # a bare carrier loses to measured evidence
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,10 +114,14 @@ def name(evidence: Iterable[Evidence], taxonomy: Taxonomy, hint: str | None = No
     """Pick the name: measured image first, then certainty, interference, ancestry and score."""
     best: dict[str, tuple[Certainty, float, bool]] = {}
     decoded: set[str] = set()
+    modulated = False
     for item in evidence:
         if item.type == "image" and item.certainty == Certainty.MEASURED:
             # The receiver copied the waveform, so even a valid decode can be a copy.
             return Named(item.type, item.certainty, basis=taxonomy[item.type].told_by or None)
+        signal = taxonomy[item.type]
+        if item.certainty >= Certainty.MEASURED and signal.kind == "signal" and not signal.timing:
+            modulated = True
         if item.certainty == Certainty.DECODED:
             decoded.add(item.type)
         certainty, capped = item.certainty, False
@@ -128,6 +132,12 @@ def name(evidence: Iterable[Evidence], taxonomy: Taxonomy, hint: str | None = No
             best[item.type] = entry
     if not best:
         return Named(None, Certainty.UNKNOWN, hint=hint)
+    if modulated:
+        # Even a capped measurement contradicts a centre spike, which is an unmodulated line.
+        best.pop("centre-spike", None)
+    elif "centre-spike" in best:
+        # A bare carrier describes the same line, but says less about its origin.
+        best.pop(NO_MODULATION, None)
     if len(best) > 1 and NO_MODULATION in best:
         top_signal = max(entry[0] for key, entry in best.items() if key != NO_MODULATION)
         if top_signal >= min(best[NO_MODULATION][0], Certainty.MEASURED):

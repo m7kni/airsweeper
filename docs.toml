@@ -40,6 +40,7 @@ Viewer = [
     { "Search in the viewer" = "viewer/search.md" },
     { "Export results" = "viewer/export.md" },
     { "One radio or device" = "viewer/identities.md" },
+    { "Reported positions" = "viewer/map.md" },
     { "Test the viewer" = "viewer/testing.md" },
     { "Give the viewer its files" = "viewer/files.md" },
     { "Clip sets" = "viewer/clip-format.md" },

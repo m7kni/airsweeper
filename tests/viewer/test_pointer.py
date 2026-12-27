@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -34,7 +36,7 @@ def keyboard_run() -> Iterator[Callable]:
     with (
         ThreadingHTTPServer(("127.0.0.1", 0), _Pages) as server,
         playwright.sync_playwright() as started,
-        started.chromium.launch() as browser,
+        run.launch(started.chromium) as browser,
     ):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         viewer: Any = run.Viewer(f"http://127.0.0.1:{server.server_port}/", "light", database)
@@ -44,15 +46,28 @@ def keyboard_run() -> Iterator[Callable]:
                 page.goto(viewer.url)
                 work(page)
 
-            for _ in range(run.TRIES):
-                try:
-                    return run._run(path, "keyboard", browser, viewer, None)
-                except run.NetworkChanged:
-                    continue
-            pytest.fail("this machine's network keeps changing")
+            run._run(path, "keyboard", browser, viewer, None)
 
         yield go
         server.shutdown()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux route notifications")
+def test_browser_ignores_host_address_changes(keyboard_run: Callable) -> None:
+    """A Docker bridge getting an address must not notify this browser."""
+
+    def inspect(page: Any) -> None:
+        session = page.context.browser.new_browser_cdp_session()
+        processes = session.send("SystemInfo.getProcessInfo")["processInfo"]
+        pids = {str(process["id"]) for process in processes}
+        assert pids
+        # Route netlink groups RTMGRP_IPV4_IFADDR and RTMGRP_IPV6_IFADDR.
+        for row in Path("/proc/net/netlink").read_text().splitlines()[1:]:
+            _, protocol, pid, groups, *_ = row.split()
+            if protocol == "0" and pid in pids:
+                assert not int(groups, 16) & 0x110, "Chromium watches host address changes"
+
+    keyboard_run(inspect)
 
 
 def _follow(page: Any) -> None:

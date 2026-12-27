@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -91,8 +92,11 @@ async def page(
     after: str | None = None,
     limit: int = 50,
     seconds: float = SECONDS,
+    *,
+    project: Callable[[AsyncConnection, Match, list[int]], Awaitable[list[dict[str, Any]]]]
+    | None = None,
 ) -> dict[str, Any]:
-    """Matching items, newest first.
+    """Matching items, newest first. A screen may supply its own fields for those same items.
 
     "after" is null when everything was looked at. Otherwise the list goes on there, also when
     this page is short or empty because the time was up. "searched_back_to" says how far it got.
@@ -124,7 +128,7 @@ async def page(
         else:
             empty = "no_matches" if captured else "no_capture"
     return {
-        "items": await _items(conn, match, [row.event for row in rows]),
+        "items": await (project or _items)(conn, match, [row.event for row in rows]),
         "after": following,
         "marker": paging._seal(paging._Place(marker)),
         "complete": place is None,

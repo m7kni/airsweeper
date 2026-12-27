@@ -3,16 +3,22 @@
 import json
 import sqlite3
 from contextlib import closing
+from functools import partial
 
 import numpy as np
 import pytest
+from scipy import fft
 from scipy.signal import resample_poly
 
+from airsweeper.channel import Channel
 from airsweeper.cli import main
+from airsweeper.harvest.signalling import measure
+from airsweeper.model import Candidate, Span
+from airsweeper.synth.base import IQ, Generator
 from airsweeper.synth.gen2 import query
 from airsweeper.synth.keying import train
-from airsweeper.synth.ofdm import dvb_t
-from airsweeper.synth.scene import write_scene
+from airsweeper.synth.ofdm import ELEMENT_HZ, dvb_t
+from airsweeper.synth.scene import Placement, mix, write_scene
 
 CENTRE = 600_000_000
 
@@ -58,6 +64,57 @@ def test_signalling_only(tmp_path, reader):
         )
         for table in ("calls", "messages"):
             assert db.execute(f"select count(*) from {table}").fetchone() == (0,)
+
+
+def _tps_channel(iq: IQ, rate: int) -> Channel:
+    spans = (Span(0, len(iq) / rate),)
+    candidate = Candidate(-1, CENTRE - rate // 2, CENTRE + rate // 2, CENTRE, 0, 0, 0, spans)
+    return Channel(candidate, rate, iq, spans, 0.01**2)
+
+
+@pytest.mark.parametrize("rate", [8_000_000, 10_000_000])
+def test_dvbt_tps_bounds_quiet_slice_work(monkeypatch, rate):
+    iq = mix([], CENTRE, rate, 0.25, np.random.default_rng(375))
+    transform = fft.fft
+    symbol_passes = 0
+
+    def track_fft(x, *args, **kwargs):
+        nonlocal symbol_passes
+        if x.ndim == 2:
+            symbol_passes += 1
+        return transform(x, *args, **kwargs)
+
+    monkeypatch.setattr(fft, "fft", track_fft)
+    assert measure("dvbt-tps", _tps_channel(iq, rate), None) == ({"blocks": 0}, 0)
+    # Count full symbol-transform passes, not wall time on a shared runner.
+    assert symbol_passes <= 1, "quiet TPS slice should avoid repeated symbol transforms"
+
+
+@pytest.mark.parametrize(
+    ("mode", "guard", "offset_hz", "snr_db"),
+    [("2k", 8, 0, -4), ("8k", 16, 5_600_000, 1)],
+    ids=["weak", "partial"],
+)
+def test_dvbt_tps_preserves_weak_and_partial_signals(mode, guard, offset_hz, snr_db):
+    generator = Generator(
+        "dvb-t",
+        ELEMENT_HZ,
+        7_610_000,
+        (CENTRE, CENTRE),
+        partial(dvb_t, guard=guard, is_8k=mode == "8k"),
+    )
+    rate = 10_000_000
+    # The shifted multiplex has only its lower edge inside the received slice.
+    iq = mix(
+        [Placement(generator, CENTRE + offset_hz, snr_db)],
+        CENTRE,
+        rate,
+        0.25,
+        np.random.default_rng(2),
+    )
+    facts, count = measure("dvbt-tps", _tps_channel(iq, rate), None)
+    assert (facts["mode"], facts["guard"], facts["code_rate"]) == (mode, guard, "2/3")
+    assert count == facts["blocks"] > 0
 
 
 def test_uncertain_channel_has_measurements(tmp_path):
