@@ -42,6 +42,10 @@ def reach(radio: Radio, info: RadioInfo) -> tuple[int, int]:
     return max(radio.low_hz, info.low_hz), min(radio.high_hz or info.high_hz, info.high_hz)
 
 
+def planned_rate(radio: Radio, info: RadioInfo) -> int:
+    return radio.rate_hz or info.rates[0]
+
+
 def slices(plan: PassPlan, radios: Sequence[tuple[Radio, RadioInfo]]) -> list[Slice]:
     """Cover the ranges of a pass from the bottom up, dealing slices in turn to the radios that reach them."""
     if not radios:
@@ -68,7 +72,7 @@ def slices(plan: PassPlan, radios: Sequence[tuple[Radio, RadioInfo]]) -> list[Sl
                 continue
             radio, info = able[turn % len(able)]
             turn += 1
-            rate = radio.rate_hz or info.rates[0]
+            rate = planned_rate(radio, info)
             usable = round(rate * info.usable)
             if usable <= 2 * OVERLAP_HZ:  # the next slice would not start above this one
                 raise ValueError(
