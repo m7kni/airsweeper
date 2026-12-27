@@ -12,14 +12,16 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
 
 # Half of the narrowest channel step, 6.25 kHz. Two readings closer than this are of one carrier.
 CARRIER = 3125
 # Estimated times let one call run into the next of the same radio. A real copy shares more.
 SHARE = 0.5
-EDGE = 0.002  # seconds. Two parts of a call that was cut meet within this
+CUT = 2  # seconds. Each window of the harvest begins and ends at a multiple of this
+READ = 60  # seconds. Voice is decoded for so long at once, so the flag mostly changes here
+EDGE = 0.0005  # seconds. Two parts of a call that was cut meet within this
 MARGIN = 0.12  # seconds. How far the DMR reader lets a checked burst lie from its call
+BURST = 0.03  # seconds. A burst on its own lasts 27.5 ms
 UNKNOWN = frozenset({"", "0", "none", "unknown"})
 
 
@@ -34,17 +36,38 @@ class Reading:
     source: str
     target: str
     basis: str | None = None  # the reader's "time_basis"
-    lead: float = 0  # seconds from the start of its transmission to "start"
+    headers: int | None = None  # how many the speech decoder counted in its call
+    previous: float | None = None  # where the part before it starts, if a very long call was split
 
     @property
     def stop(self) -> float:
         return self.start + self.seconds
 
+    @property
+    def window(self) -> bool:
+        """An indication without a time. It has the times of the whole transmission.
+
+        Only such a row has the basis "range", and it never has speech of its own.
+        """
+        return self.encrypted and self.basis == "range"
+
+    @property
+    def burst(self) -> bool:
+        """One checked burst that the reader could give to no call, or to more than one.
+
+        The basis cannot tell: a decoded call that was timed by its header also has "link".
+        """
+        return (
+            self.encrypted
+            and self.basis == "link"
+            and self.headers is None
+            and self.seconds <= BURST
+        )
+
 
 def reading(row: dict, rate: int) -> Reading:
     """A row of the harvest, before it is stored."""
-    onset = row.get("onset_utc")
-    lead = datetime.fromisoformat(row["utc"]) - datetime.fromisoformat(onset) if onset else None
+    previous = row.get("previous_part_sample")
     return Reading(
         bool(row.get("encrypted")),
         row["mode"],
@@ -55,7 +78,8 @@ def reading(row: dict, rate: int) -> Reading:
         str(row.get("source") or ""),
         str(row.get("destination") or ""),
         row.get("time_basis"),
-        lead.total_seconds() if lead else 0,
+        row.get("headers"),
+        None if previous is None else previous / rate,
     )
 
 
@@ -73,21 +97,21 @@ def _same(a: Reading, b: Reading) -> bool:
     shared = min(a.stop, b.stop) - second.start
     if shared > 0 and shared >= SHARE * min(a.seconds, b.seconds):
         return True
-    # The harvest cuts a long call at a fixed time, and can find the flag on one side only. The
-    # transmission of the later part had then begun before the cut.
-    return (
-        a.freq_hz == b.freq_hz
-        and abs(second.start - first.stop) < EDGE
-        and second.basis == "onset"
-        and second.lead > EDGE
-    )
+    # The harvest can find the flag on one side of a cut only. Estimated times are laid end to end
+    # in short steps, so two calls can meet at a cut by chance. They count at the rarer cuts only.
+    if a.freq_hz != b.freq_hz or abs(second.start - first.stop) >= EDGE:
+        return False
+    if second.previous is not None and abs(second.previous - first.start) < EDGE:
+        return True
+    step = READ if second.basis == "elapsed" else CUT
+    return abs(second.start - step * round(second.start / step)) < EDGE
 
 
 def _signalled(mark: Reading, call: Reading) -> bool:
     """Whether an indication that is not tied to a call can be about this one."""
     if not _carrier(mark, call):
         return False
-    if mark.basis == "link":  # one burst, such as the header before the speech
+    if mark.burst:  # such as the header before the speech
         return call.start - MARGIN <= mark.start <= call.stop + MARGIN
     return _same(mark, call)
 
@@ -108,8 +132,8 @@ def twins(readings: Iterable[Reading]) -> set[int]:
 def _twins(group: Sequence[tuple[int, Reading]]) -> set[int]:
     # A reader that cannot tie an indication to one call stores it on its own. It gives the time of
     # a burst, or of the whole transmission, and says nothing about which call it was.
-    loose = [one for _, one in group if one.encrypted and one.basis in ("range", "link")]
-    left = [(p, one) for p, one in group if not (one.encrypted and one.basis in ("range", "link"))]
+    loose = [one for _, one in group if one.window or one.burst]
+    left = [(p, one) for p, one in group if not (one.window or one.burst)]
     calls: list[list[tuple[int, Reading]]] = []
     while left:
         call = [left.pop()]

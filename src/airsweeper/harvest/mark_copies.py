@@ -44,7 +44,7 @@ CREATE TRIGGER encrypted_copy AFTER INSERT ON call REFERENCING NEW TABLE AS arri
 READINGS = """SELECT e.id,e.event_key,{loaded},p.name,e.freq_hz,
   extract(epoch FROM e.t-r.start)::float8,coalesce(e.seconds,c.audio_seconds,0)::float8,nullif(c.slot,0),
   coalesce(e.fields->>'source',''),coalesce(e.fields->>'destination',''),e.fields->>'time_basis',
-  coalesce(extract(epoch FROM e.t-(e.fields->>'onset_utc')::timestamptz),0)::float8,
+  (e.fields->>'headers')::int,(e.fields->>'previous_part_sample')::float8/r.rate,
   c.mp3 IS NOT NULL,e.encrypted
   FROM event e JOIN call c ON c.event_id=e.id JOIN recording r ON r.id=e.recording_id
   JOIN protocol p ON p.id=e.protocol_id {marks} WHERE r.uid=%s ORDER BY e.id"""
@@ -63,11 +63,11 @@ def _found(pg, recording):
         marks=marks if there else "",
     )
     rows = pg.execute(query, (recording,)).fetchall()
-    places = copies.twins(copies.Reading(*row[2:12]) for row in rows)
+    places = copies.twins(copies.Reading(*row[2:13]) for row in rows)
     return [
-        (row[0], row[1], row[6], row[12])
+        (row[0], row[1], row[6], row[13])
         for n, row in enumerate(rows)
-        if n in places and not row[13]
+        if n in places and not row[14]
     ]
 
 
