@@ -22,6 +22,7 @@ from psycopg.types.json import Jsonb
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
+from airsweeper.viewer.settings import Settings
 
 LEASE = "interval '30 seconds'"
 TRIES = 5
@@ -46,6 +47,7 @@ Step = Callable[[AsyncConnection, Job], Awaitable[bool]]
 Tick = Callable[[Database], Awaitable[None]]
 HANDLERS: dict[str, tuple[Group, Step]] = {}
 TICKS: list[tuple[float, Tick]] = []
+settings: Settings | None = None  # the worker sets it, for work that also needs the folders
 
 
 def handler(kind: str, group: Group = "quick") -> Callable[[Step], Step]:
