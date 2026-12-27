@@ -7,6 +7,9 @@ Each file tools/viewer/check_NAME.py is one check. It needs two functions, and n
 
 Both run at 1440 px in light and in dark, each time with a new database copy, server and browser
 profile. A page error, a failed request or a request to another site fails the check.
+
+The viewer can only read, unless the file has the line EDITS = True. Then it can also edit, and it
+runs its worker and has a private folder for copies and exports.
 """
 
 from __future__ import annotations
@@ -177,10 +180,17 @@ def main(arguments: list[str] | None = None) -> int:
                     try:
                         for attempt in range(1, TRIES + 1):
                             try:
+                                edits = getattr(module, "EDITS", False)
                                 with (
+                                    TemporaryDirectory(dir=folder) as copies,  # has mode 700
                                     servers.copy(dsn, "one_run") as own,
                                     servers.connect(own) as pg,
-                                    servers.viewer(folder, servers.as_reader(own)) as url,
+                                    servers.viewer(
+                                        folder,
+                                        servers.as_reader(own),
+                                        edit=own if edits else None,
+                                        copies=Path(copies) if edits else None,
+                                    ) as url,
                                 ):
                                     pg.execute("SET search_path=radio,public")
                                     viewer = Viewer(url, theme, pg)
