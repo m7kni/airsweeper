@@ -36,6 +36,22 @@ new MutationObserver(() => {
   if (last?.state !== state || last?.keys.join() !== keys.join()) window.seen.push({ keys, state });
 }).observe(document, { subtree: true, childList: true, attributes: true })"""
 
+# A count waits for window.hold before it leaves the page. It still goes to the real service.
+HOLD = """const real = window.fetch;
+window.fetch = async (url, options) => {
+  if (String(url).includes('/search/count')) await window.hold;
+  return real(url, options);
+}"""
+WAIT = "window.hold = new Promise((go) => { window.letGo = go; }); undefined"
+# The five actions belong to other issues. Stand-ins show what the list tells every action.
+ACTIONS = """async () => {
+  const { setActions } = await import(new URL('/core/actions.js', location.origin).href);
+  const words = { tag: 'Tag', export: 'Export', map: 'Map', queue: 'Queue', rule: 'Make a rule for' };
+  window.given = [];
+  setActions(Object.entries(words).map(([name, word]) => [name, {
+    label: ({ count }) => `${word} ${count ?? "all matching"} items`, run: (target) => window.given.push(target) }]));
+}"""
+
 
 def prepare(viewer: Viewer) -> None:
     """Make the viewer's own tables in this run's database, and fill them as the worker does."""
@@ -507,6 +523,10 @@ def restarted_viewer(page: Page, viewer: Viewer) -> None:
                 other.goto(url + "#/search?type=pocsag")
                 settled(other)
                 before = shown(other)
+                counting = own.new_page()
+                counting.add_init_script(HOLD + ";" + WAIT)
+                counting.goto(url + "#/search?type=pocsag")
+                expect(rows(counting)).to_have_count(50)
             command = [
                 sys.executable,
                 "-m",
@@ -523,6 +543,12 @@ def restarted_viewer(page: Page, viewer: Viewer) -> None:
                 assert shown(other) == before, "the rows went away"
                 other.get_by_role("button", name="Load the list again").click()
                 assert everything(other) == stored(viewer, f"{ORDINARY} AND p.name='pocsag'")
+                counting.evaluate("window.letGo()")
+                expired = counting.get_by_role("heading", name="This list has expired")
+                expect(expired).to_be_visible()
+                assert shown(counting) == before
+                counting.get_by_role("button", name="Load the list again").click()
+                settled(counting)
             finally:
                 again.terminate()
                 again.wait(10)
@@ -551,17 +577,73 @@ def arrivals(page: Page, viewer: Viewer) -> None:
     expect(news).to_be_empty()
 
 
+def numbers_of_this_list(page: Page, viewer: Viewer) -> None:
+    """What arrives after the first page is in no number and in no action."""
+    visit(page, viewer)
+    settled(page)
+    page.evaluate(ACTIONS)
+    page.evaluate(WAIT)
+    messages = stored(viewer, "e.kind='message'")
+    page.get_by_role("checkbox", name="Messages", exact=True).check()
+    expect(page).to_have_url(re.compile("kind=message"))
+    expect(rows(page)).to_have_count(50)
+    assert len(messages) > 50, "the list must be too short to count itself"
+    settled(page, "pending")
+    arrive(viewer, "before the count", "Too late: one", "Too late: two")
+    page.evaluate("window.letGo()")
+    settled(page)
+    expect(count(page)).to_have_text(f"{len(messages)} items")
+    arrive(viewer, "before the action", "Too late: three")
+    acts = page.get_by_role("group", name="Do something with the items")
+    acts.get_by_role("button", name=f"Tag {len(messages)} items").click()
+    [given] = page.evaluate("window.given")
+    assert (given["items"], given["count"]) == (None, len(messages))
+    # The marker that the action gets has all three behind it, so it stands for the same items.
+    ask = """async (marker) => (await fetch('/api/v1/search/arrivals?' + new URLSearchParams(
+        { marker, filter: JSON.stringify({ kinds: ['message'] }) }))).json()"""
+    assert page.evaluate(ask, given["marker"]) == {"count": 3, "state": "exact"}
+    assert everything(page) == messages
+    expect(count(page)).to_have_text(f"{len(messages)} items")
+    catch_up(viewer)
+
+
+def resized(page: Page, viewer: Viewer) -> None:
+    """The filters can be reached at every width, whichever width the page was opened at."""
+    size = page.viewport_size
+    assert size
+    width = lambda pixels: page.set_viewport_size({"width": pixels, "height": size["height"]})
+    summary = page.locator(".filters > summary")
+    calls = page.get_by_role("checkbox", name="Calls", exact=True)
+    for first in (800, 1200):
+        width(first)
+        visit(page, viewer)
+        settled(page)
+        for pixels, opened in ((800, False), (1200, False), (900, True), (901, False), (800, True)):
+            width(pixels)
+            if pixels > 900:
+                expect(calls).to_be_visible()
+                expect(summary).to_be_hidden()
+                continue
+            expect(calls).to_be_hidden()
+            expect(summary).to_be_visible()
+            if opened:
+                summary.click()
+                expect(calls).to_be_visible()
+    # A box that has the focus is not closed under the reader's hands.
+    width(1200)
+    tag = page.get_by_role("textbox", name="Name of a tag")
+    tag.fill("wea")
+    width(800)
+    expect(summary).to_be_visible()
+    expect(tag).to_be_focused()
+    expect(tag).to_have_value("wea")
+    page.set_viewport_size(size)
+
+
 def how_many(page: Page, viewer: Viewer) -> None:
-    """The five actions belong to other issues. Stand-ins show what the list tells every action."""
     visit(page, viewer, "#/search?type=pocsag&kind=message&check=failed")
     settled(page)
-    page.evaluate("""async () => {
-      const { setActions } = await import(new URL('/core/actions.js', location.origin).href);
-      const words = { tag: 'Tag', export: 'Export', map: 'Map', queue: 'Queue', rule: 'Make a rule for' };
-      window.given = [];
-      setActions(Object.entries(words).map(([name, word]) => [name, {
-        label: ({ count }) => `${word} ${count ?? "all matching"} items`, run: (target) => window.given.push(target) }]));
-    }""")
+    page.evaluate(ACTIONS)
     page.get_by_role("checkbox", name="Select all").check()
     page.get_by_role("checkbox", name="15 selected").uncheck()
     acts = page.get_by_role("group", name="Do something with the items")
@@ -644,6 +726,7 @@ def states_of_the_count(page: Page, viewer: Viewer) -> None:
 def check(page: Page, viewer: Viewer) -> None:
     prepare(viewer)
     page.add_init_script(WATCH)
+    page.add_init_script(HOLD)
     for part in (
         rows_before_counts,
         copied_frequency,
@@ -658,6 +741,8 @@ def check(page: Page, viewer: Viewer) -> None:
         how_many,
         restarted_viewer,
         arrivals,
+        numbers_of_this_list,
+        resized,
         times,
         states_of_the_count,  # last, because it adds ten thousand items
     ):

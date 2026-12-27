@@ -128,7 +128,8 @@ class _Dropped(Exception):
 
 
 class _Job:
-    def __init__(self, asked: float) -> None:
+    def __init__(self, asked: float, patience: float) -> None:
+        self.patience = patience
         # Waiting for a thread counts as no progress, so that two waits do not add up.
         self.progress = asked
         self.started = False
@@ -142,13 +143,14 @@ class _Job:
         self.started = True
 
     def quiet(self) -> bool:
-        return time.monotonic() - self.progress > QUIET_SECONDS
+        return time.monotonic() - self.progress > self.patience
 
 
 class Lane:
     """The threads of one folder. They are daemons, so one that hangs cannot stop an exit."""
 
-    def __init__(self) -> None:
+    def __init__(self, patience: float = QUIET_SECONDS) -> None:
+        self._patience = patience
         self._jobs: set[_Job] = set()
 
     async def run[T](self, work: Callable[[Step], T]) -> T:
@@ -157,11 +159,11 @@ class Lane:
         while len(self._jobs) >= THREADS:
             if all(job.quiet() for job in self._jobs):
                 raise _offline()
-            if time.monotonic() - asked > QUIET_SECONDS:
+            if time.monotonic() - asked > self._patience:
                 message = "The storage is busy."
                 raise Problem("storage_busy", message, 503, retry=True)
             await asyncio.sleep(0.02)
-        job = _Job(asked)
+        job = _Job(asked, self._patience)
         self._jobs.add(job)
         loop = asyncio.get_running_loop()
         done: asyncio.Future[tuple[T | None, BaseException | None]] = loop.create_future()
@@ -187,7 +189,7 @@ class Lane:
             raise _offline() from None
         try:
             while not done.done():
-                left = job.progress + QUIET_SECONDS - time.monotonic()
+                left = job.progress + self._patience - time.monotonic()
                 if left <= 0:
                     raise _offline()
                 await asyncio.wait((done,), timeout=left)

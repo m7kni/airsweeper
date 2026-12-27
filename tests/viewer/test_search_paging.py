@@ -94,6 +94,40 @@ def test_the_list_holds_still_while_items_arrive(world: World, client: Any, q: s
         catch_up(world)
 
 
+@pytest.mark.parametrize(
+    "q", ["", "routine:yes", "type:dmr", "dmr-radio::EX-101", "id:EX-TG7 routine:yes", "kettle"]
+)
+def test_a_count_is_of_the_list_on_the_page(
+    world: World, client: Any, monkeypatch: pytest.MonkeyPatch, q: str
+) -> None:
+    """Items that arrive after the first page are in no number about that page."""
+    count = lambda **more: (total(client, q=q, **more), total(client, q=q, routine="", **more))
+    listed = len(everything(client, q=q))
+    marker = ask(client, q=q, limit=5)["marker"]
+    before = count()
+    assert before[0] == {"count": listed, "state": "exact", "after": None}
+    names = ("before-the-count", "before-the-action")
+    try:
+        for name in names:
+            made = late(name, "a new kettle")
+            source = {"source": "EX-101", "talkgroup": "EX-TG7", "group": True}
+            made.heard("dmr", 50, decoded={"text": "kettle", **source})
+            made.heard("dmr", 60, decoded={"type": "registration", **source})
+            load(world, made)
+            catch_up(world)
+            assert count(marker=marker) == before
+            assert count() != before
+        frozen = client.post("/api/v1/search/freeze", json={"q": q, "marker": marker}).json()
+        assert frozen["items"] == listed
+        # So many arrived that their own number is not exact.
+        monkeypatch.setattr(paging, "COUNTED", 0)
+        assert count(marker=marker) == before
+    finally:
+        for name in names:
+            remove(world, name)
+        catch_up(world)
+
+
 @pytest.mark.parametrize("read_again", [False, True])
 def test_an_item_that_went_or_changed(world: World, client: Any, read_again: bool) -> None:
     """A search row can be older than its item for a moment, and must not show it then."""

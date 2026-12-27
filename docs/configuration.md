@@ -41,11 +41,20 @@ read_dsn_file = ""         # file with a PostgreSQL connection string that can o
 edit_dsn_file = ""         # another for edits; empty turns editing off
 copies = ""                # private folder for cleaned copies
 cleaner = []               # Python and model for cleaned copies, see "Give the viewer its files"
-live = ""                  # address of a live radio service
+live = ""                  # address of a live radio service, such as "http://192.0.2.10:8091"
 
 [viewer.roots.audio]       # also older_audio, clips, spectrums and pictures
 prefix = "/old/audio"      # how these paths start in the database
 folder = "/mnt/audio"      # where the same files are on this machine
+
+[live]                     # optional: see "Use live radio"
+listen = "127.0.0.1"
+port = 8091
+hosts = []                 # host names, besides IP addresses, that the service answers to
+labels = []                # radios that may be used live
+warning_s = 60             # notice for a live user before an announced recording
+idle_s = 60                # a radio that nobody uses is given back after this long
+longest_s = 600            # longest recording on request
 
 [content]
 store_for = []             # types whose messages are stored: read "Law and privacy" first
@@ -99,12 +108,19 @@ The following settings use the table names shown above. There is no default loca
 | `viewer.edit_dsn_file` | `""` | PostgreSQL connection file for edits. Empty turns editing off. See [Edits and backup](viewer/edits-and-backup.md). |
 | `viewer.roots.audio` | none | `prefix` and `folder` of the audio files. See [Give the viewer its files](viewer/files.md). |
 | `viewer.roots.older_audio` | none | The same for a second place that audio was stored in. |
-| `viewer.roots.clips` | none | The same for signal clips. Not used yet. |
-| `viewer.roots.spectrums` | none | The same for spectrums. Not used yet. |
+| `viewer.roots.clips` | none | The same for [clip sets](viewer/clip-format.md), which hold signal clips and spectrums. |
+| `viewer.roots.spectrums` | none | Not used. Spectrums are read from the clip sets. |
 | `viewer.roots.pictures` | none | The same for pictures. Not used yet. |
 | `viewer.copies` | `""` | Private folder for cleaned copies. |
 | `viewer.cleaner` | `[]` | The Python program and the model file that make cleaned copies. Empty turns cleaning off. |
-| `viewer.live` | `""` | Address of a live radio service. Not used yet. |
+| `viewer.live` | `""` | Address of a live radio service. See [Use live radio](viewer/live.md). |
+| `live.listen` | `127.0.0.1` | Listen address of the live service. `AIRSWEEPER_LISTEN` overrides it. |
+| `live.port` | `8091` | Port of the live service. |
+| `live.hosts` | `[]` | Additional host names accepted by the live service. |
+| `live.labels` | `[]` | Labels of the radios that may be used live. The service does not start without one. |
+| `live.warning_s` | `60.0` | Seconds of notice that a live user gets before a recording that was announced with `--at`. |
+| `live.idle_s` | `60.0` | Seconds without a listener or a recording after which a radio is given back. |
+| `live.longest_s` | `600.0` | Longest recording on request, in seconds. |
 | `content.store_for` | `[]` | Types whose messages may be stored. |
 | `location.latitude` | required | Latitude used to sort the licence register. |
 | `location.longitude` | required | Longitude used to sort the licence register. |
