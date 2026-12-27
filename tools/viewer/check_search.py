@@ -191,6 +191,25 @@ COUNTS = """async (wanted) => {
   view.abort();
   return { ran, problems };
 }"""
+# Two filters, the second at a moment just after the address changed for the first.
+TWO_CHANGES = """async ([first, second, moment]) => {
+  const set = ([id, value]) => {
+    const one = document.getElementById(id);
+    if (one.type === 'checkbox') return one.click();
+    one.value = value;
+    one.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  const later = { 'at once': queueMicrotask, 'a task later': (act) => setTimeout(act), '1 ms later': (act) => setTimeout(act, 1) }[moment];
+  const real = history.replaceState;
+  await new Promise((done) => {
+    history.replaceState = function (...entry) {
+      history.replaceState = real;
+      real.apply(history, entry);
+      later(() => { set(second); done(); });
+    };
+    set(first);
+  });
+}"""
 # The five actions belong to other issues. Stand-ins show what the list tells every action.
 ACTIONS = """async () => {
   const { setActions } = await import(new URL('/core/actions.js', location.origin).href);
@@ -619,6 +638,29 @@ def quick_changes_add_up(page: Page, viewer: Viewer) -> None:
     assert everything(page) == stored(viewer, wanted), "a change was lost"
     for name in ("Messages", "Check failed", "No check"):
         expect(page.get_by_role("checkbox", name=name, exact=True)).to_be_checked()
+
+
+def a_change_right_after_another(
+    page: Page, viewer: Viewer, address: str, first: list[str], second: list[str], where: str
+) -> None:
+    """A filter can be used for as long as it is on the page, also just before it is drawn again."""
+    wanted = stored(viewer, where)
+    for moment in ("at once", "a task later", "1 ms later"):
+        visit(page, viewer, address)
+        settled(page)
+        page.evaluate(TWO_CHANGES, [first, second, moment])
+        expect(count(page), f"the second change, {moment}").to_have_text(f"{len(wanted):,} items")
+
+
+def two_kinds(page: Page, viewer: Viewer) -> None:
+    a_change_right_after_another(
+        page,
+        viewer,
+        "#/search",
+        ["f-kind-message"],
+        ["f-kind-call"],
+        "e.kind IN ('message','call')",
+    )
 
 
 def timeout_and_retry(page: Page, viewer: Viewer) -> None:
@@ -1097,6 +1139,7 @@ def check(page: Page, viewer: Viewer) -> None:
         names_of_types,
         replaced_search,
         quick_changes_add_up,
+        two_kinds,
         timeout_and_retry,
         mistakes,
         how_many,

@@ -313,6 +313,7 @@ def check(page: Page, viewer: Viewer) -> None:
     a_file_that_went(page, viewer, key)
     secret(page, viewer, key)
     filters(page, viewer)
+    slot_and_status(page, viewer)
     a_long_one(page, viewer)
     words_of_a_copy(page, viewer, key)
     page.add_init_script(check_search.HOLD)
@@ -692,7 +693,6 @@ def filters(page: Page, viewer: Viewer) -> None:
     expect(side.get_by_role("alert")).to_contain_text("No call has a radio called EX-nobody")
     # Two together, and a mistake that keeps the results.
     side.get_by_role("combobox", name="Slot", exact=True).select_option("1")
-    settled(page)
     side.get_by_role("combobox", name="Status", exact=True).select_option("audio")
     expects(IN_CALLS.format("c.slot=1 AND c.status='audio'"))
     viewer.expected.add("400 for /api/v1/search")
@@ -700,6 +700,13 @@ def filters(page: Page, viewer: Viewer) -> None:
     page.get_by_role("searchbox", name="Search the calls").press("Enter")
     expect(page.locator("#q-problem")).to_be_visible()
     expect(rows(page).first).to_be_visible()
+
+
+def slot_and_status(page: Page, viewer: Viewer) -> None:
+    check_search.a_change_right_after_another(
+        page, viewer, "#/calls?tab=calls", ["c-field.slot", "1"], ["c-field.status", "audio"],
+        f"{CALL} AND {IN_CALLS.format("c.slot=1 AND c.status='audio'")}",
+    )  # fmt: skip
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
