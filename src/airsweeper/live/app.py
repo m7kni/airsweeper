@@ -219,7 +219,9 @@ def create_app(
     return Guard(ViewerOnly(app), config.live.hosts)
 
 
-def serve(folder: Folder, config: Config, command: tuple[str, ...] = COMMAND) -> None:
+def serve(
+    folder: Folder, config: Config, command: tuple[str, ...] = COMMAND, *, fd: int | None = None
+) -> None:
     from airsweeper.live.service import check
 
     check(config)
@@ -229,6 +231,7 @@ def serve(folder: Folder, config: Config, command: tuple[str, ...] = COMMAND) ->
         create_app(folder, config, command),
         host=listen,
         port=config.live.port,
+        fd=fd,
         http="h11",  # the viewer speaks HTTP/1.0, which this server answers without chunks
         log_level="warning",
         access_log=False,

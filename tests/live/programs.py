@@ -68,7 +68,7 @@ def alive(pid: int) -> bool:
 @dataclass
 class Bench:
     root: Path
-    port: int = field(default_factory=free_port)
+    port: int = 0
     reserve: float = 0
     warning: float = 3
     idle: float = 60
@@ -86,6 +86,10 @@ class Bench:
             "OTEL_SDK_DISABLED": "true",
             **self.env,
         }
+        # Keep the port until the child has inherited it. Otherwise another test
+        # can answer our first status request while the service is importing.
+        self._listener = socket.create_server(("127.0.0.1", self.port))
+        self.port = self._listener.getsockname()[1]
         self.settings()
 
     def settings(self) -> None:
@@ -107,10 +111,15 @@ class Bench:
         path = self.root / "usb" / f"{serial}.fault"
         path.write_text(kind) if kind else path.unlink()
 
-    def program(self, *words: str, module: str = "tests.live.simulated") -> subprocess.Popen[str]:
+    def program(
+        self, *words: str, module: str = "tests.live.simulated", pass_fds: tuple[int, ...] = ()
+    ) -> subprocess.Popen[str]:
+        if words[0] == "live" and not pass_fds:
+            self._listener.close()  # the unmodified CLI binds its own port
         process = subprocess.Popen(
             [sys.executable, "-m", module, *words],
             cwd=ROOT,
+            pass_fds=pass_fds,
             env=self.env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -121,7 +130,11 @@ class Bench:
         return process
 
     def start(self) -> subprocess.Popen[str]:
-        service = self.program("live", str(self.folder.root))
+        if self._listener.fileno() == -1:  # restart on the same address
+            self._listener = socket.create_server(("127.0.0.1", self.port))
+        with self._listener as listener:
+            fd = listener.fileno()
+            service = self.program("live", str(self.folder.root), str(fd), pass_fds=(fd,))
         self.ready(service)
         return service
 
@@ -144,6 +157,7 @@ class Bench:
         return [json.loads(path.read_text()) for path in paths]
 
     def end(self) -> None:
+        self._listener.close()
         for process in self.programs:
             if process.poll() is None:
                 process.send_signal(signal.SIGCONT)
