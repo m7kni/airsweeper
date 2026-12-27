@@ -126,7 +126,10 @@ def main() -> None:
     elif command == "live":
         folder = Folder(Path(rest[0]))
         app.serve(
-            folder, load(folder.config), (sys.executable, "-m", "tests.live.simulated", "radio")
+            folder,
+            load(folder.config),
+            (sys.executable, "-m", "tests.live.simulated", "radio"),
+            fd=int(rest[1]) if len(rest) > 1 else None,
         )
     else:
         sys.exit(cli.main([command, *rest]))
