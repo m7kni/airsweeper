@@ -1,0 +1,5 @@
+[sample-clock-line]
+label = "Suspected receiver clock line"
+kind = "artefact"
+told_by = "timing"
+description = "A steady tone at one or three tenths of the sample rate from the recording centre. Its power also varies in step with the sample clock. The source is uncertain."
