@@ -86,8 +86,6 @@ async def existing(conn: AsyncConnection, *tables: str) -> set[str]:
 async def writing(db: Database) -> AsyncGenerator[AsyncConnection]:
     """One transaction of a refresh."""
     async with db.edit(_SECONDS) as conn:
-        # Compiling took most of the time of these many short statements.
-        await conn.execute("SET LOCAL jit=off")
         yield conn
 
 
@@ -143,15 +141,17 @@ class _Moved(Exception):
     """A load committed meanwhile. Ends the transaction, so that nothing mixed is stored."""
 
 
-async def _due(conn: AsyncConnection) -> list[tuple[str, UUID]]:
+async def _due(conn: AsyncConnection) -> list[tuple[str, UUID, str | None]]:
     """Recordings that have gone, then the newest ones whose load a step has not read."""
     return await (
         await conn.execute(
-            f"""SELECT step,recording FROM (
-                SELECT l.step,l.recording,NULL::timestamptz AS start FROM viewer_derived.loaded l
+            f"""WITH loads AS MATERIALIZED ({await _stamps(conn)})
+            SELECT step,recording,stamp FROM (
+                SELECT l.step,l.recording,NULL::text AS stamp,NULL::timestamptz AS start
+                FROM viewer_derived.loaded l
                 WHERE NOT EXISTS(SELECT FROM radio.recording r WHERE r.uid=l.recording)
                     AND l.step=ANY(%(steps)s) AND coalesce(l.retry<=now(),true)
-                UNION ALL SELECT x.step,s.recording,s.start FROM ({await _stamps(conn)}) s
+                UNION ALL SELECT x.step,s.recording,s.stamp,s.start FROM loads s
                 CROSS JOIN unnest(%(steps)s::text[]) x(step)
                 LEFT JOIN viewer_derived.loaded l ON l.step=x.step AND l.recording=s.recording
                 WHERE l.stamp IS DISTINCT FROM s.stamp
@@ -162,25 +162,13 @@ async def _due(conn: AsyncConnection) -> list[tuple[str, UUID]]:
     ).fetchall()
 
 
-async def _one(db: Database, name: str, recording: UUID, known: list[Any]) -> bool:
-    """Run one step for one recording. The rows and the note that they are there commit together.
-
-    "known" is the last recording whose identities have numbers, and its load. They are stored
-    first and on their own, because an edit that names one of them would wait for the whole step.
-    """
-    if known[:1] != [recording]:
-        async with writing(db) as conn:
-            if not await alone(conn):
-                return False
-            known[:] = [recording, await _stamp(conn, recording)]
-            await know(conn, recording)
+async def _one(db: Database, name: str, recording: UUID, before: str | None) -> bool:
+    """Commit a step with its stamp only if the load still matches the start of the batch."""
     async with writing(db) as conn:
         if not await alone(conn):
             return False
-        before = known[1]
         await _STEPS[name](conn, recording)
         if await _stamp(conn, recording) != before:
-            known.clear()
             raise _Moved
         if before is None:
             await conn.execute(
@@ -211,7 +199,7 @@ async def _failed(
             """INSERT INTO viewer_derived.loaded(step,recording,failed,retry)
             VALUES(%(step)s,%(recording)s,%(stamp)s,now()+interval '10 minutes')
             ON CONFLICT(step,recording) DO UPDATE SET failed=excluded.failed,retry=excluded.retry""",
-            {"step": name, "recording": recording, "stamp": tried or await _stamp(conn, recording)},
+            {"step": name, "recording": recording, "stamp": tried},
         )
 
 
@@ -242,27 +230,27 @@ async def refresh(db: Database, seconds: float = _BUDGET) -> bool:
     """Catch up with the search copy for about so long. Return whether everything was read."""
     discover()
     end = time.monotonic() + seconds
-    known: list[Any] = []
     while True:
         async with writing(db) as conn:
             if not await ready(conn):
                 return False
             begun = await _value(conn, "SELECT now()")
             due = await _due(conn)
-        if not due or time.monotonic() >= end:
-            break
-        for name, recording in due:
+            if not due or time.monotonic() >= end:
+                break
+            if not await alone(conn):
+                return False
+            await _know(conn)
+        for name, recording, before in due:
             if time.monotonic() >= end:
                 break
             try:
-                if not await _one(db, name, recording, known):
+                if not await _one(db, name, recording, before):
                     return False
             except _Moved:
                 continue
             except Exception as error:  # noqa: BLE001 - one bad recording must not stop the others
-                tried = known[1] if known[:1] == [recording] else None
-                known.clear()
-                await _failed(db, name, recording, tried, error)
+                await _failed(db, name, recording, before, error)
     await _over_all(db, quiet=not due)
     if due:
         return False
@@ -364,16 +352,16 @@ async def status(conn: AsyncConnection, name: str = "") -> dict[str, Any]:
     }
 
 
-async def know(conn: AsyncConnection, recording: UUID) -> None:
-    """Give every identity of a recording a number that a reload does not change."""
+async def _know(conn: AsyncConnection) -> None:
+    """Number new identities once per batch, directly from the loader's dictionary.
+
+    Read after taking the stamps and commit before running the steps. A new load is
+    detected by _one and an edit naming an identity need never wait for a long step.
+    """
     await conn.execute(
-        """WITH heard AS MATERIALIZED (SELECT DISTINCT x.party_id FROM radio.event e
-            CROSS JOIN LATERAL (SELECT party_id FROM radio.event_party WHERE event_id=e.id OFFSET 0) x
-            WHERE e.recording_id=(SELECT id FROM radio.recording WHERE uid=%s))
-        INSERT INTO viewer_derived.identity(scheme,value) SELECT p.scheme,p.value
-        FROM heard JOIN radio.party p ON p.id=heard.party_id
+        """INSERT INTO viewer_derived.identity(scheme,value)
+        SELECT p.scheme,p.value FROM radio.party p
         WHERE NOT EXISTS(SELECT FROM viewer_derived.identity i
             WHERE i.scheme=p.scheme AND i.value=p.value)
-        ORDER BY 1,2 ON CONFLICT DO NOTHING""",
-        (recording,),
+        ORDER BY 1,2 ON CONFLICT DO NOTHING"""
     )

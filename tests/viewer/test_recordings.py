@@ -400,10 +400,30 @@ def test_jobs(night: Night) -> None:
     assert night.get("/jobs")["queue"] == "paused"
 
 
+def test_job_pages(night: Night) -> None:
+    night.job(1, "ready", heartbeat=EVENING)
+    night.job(2, "ready", heartbeat=EVENING)
+    night.job(3, "ready")
+    night.job(4, "ready")
+    night.job(5)
+    expected = [row["job"] for row in night.get("/jobs")["jobs"]]
+    first = night.get("/jobs", state="queued", limit=1)
+    assert first["jobs"][0]["job"] == expected[0]
+    night.job(6, "ready", heartbeat=EVENING + MINUTE)  # newer than this open page
+    second = night.get("/jobs", state="queued", limit=2, after=first["after"])
+    assert [row["job"] for row in second["jobs"]] == expected[1:3]
+    third = night.get("/jobs", state="queued", limit=2, after=second["after"])
+    assert [row["job"] for row in third["jobs"]] == expected[3:4]
+    assert not third["more"] and third["after"] is None
+    all_states = night.get("/jobs", limit=5)
+    assert night.get("/jobs", after=all_states["after"])["jobs"][0]["job"] == expected[4]
+    assert night.get("/jobs", 400, after="garbled")["error"]["code"] == "bad_place"
+
+
 def test_media(night: Night) -> None:
     share = night.world.folder / "share"
 
-    def stored(name: str, start: float, *names: str, **call: str) -> None:
+    def stored(name: str, start: float, *names: str, **call: Any) -> None:
         """Load a call for each file, and put the file there unless its name starts with "gone"."""
         folder = Path(PLAN, name, "1", "audio")
         (share / folder).mkdir(parents=True)
@@ -423,6 +443,7 @@ def test_media(night: Night) -> None:
     stored("partly", 20, "a.mp3", "gone.mp3", "link.mp3")
     stored("folder", 40, "a.mp3")
     stored("secret", 60, "gone.mp3", encrypted="yes")
+    stored("marked", 70, "gone.mp3", decoded={"protected": True})
     night.record("quiet", 80, texts=1)
     (share / PLAN / "partly/1/audio/link.mp3").unlink()
     (share / PLAN / "partly/1/audio/link.mp3").symlink_to(share / PLAN / "whole/1/audio/a.mp3")
@@ -437,6 +458,7 @@ def test_media(night: Night) -> None:
         "partly": ("media_missing", 3, 2),
         "folder": ("media_missing", 1, 1),
         "secret": ("none", 0, 0),
+        "marked": ("none", 0, 0),
         "quiet": ("none", 0, 0),
     }
     assert night.found(state="media_missing") == ["folder", "partly"]

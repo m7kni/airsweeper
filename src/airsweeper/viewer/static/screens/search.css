@@ -16,12 +16,12 @@
 .who { padding: 4px 0; font-size: 14px; overflow-wrap: anywhere; }
 .who ul { color: var(--ink-2); }
 
-/* The bar keeps its height whatever arrives in it, so that the rows never move. */
+/* Counts have their own lines. Actions wrap when the detail narrows the list. */
 .rbar { position: sticky; top: 56px; z-index: 5; background: var(--page); border-bottom: 1px solid var(--grid); padding: 2px 0 4px; }
-.rbar .line { display: flex; align-items: center; gap: 4px 14px; height: 34px; white-space: nowrap; overflow: hidden; }
-.rbar .line > .btn, .rbar .news { margin-left: auto; }
+.rbar .rline { display: flex; align-items: center; gap: 4px 14px; height: 34px; white-space: nowrap; overflow: hidden; }
+.rbar .rline > .btn, .rbar .news { margin-left: auto; }
 .rbar .ck { padding-left: 8px; }
-.rbar .with { display: flex; align-items: center; gap: 8px; height: 40px; overflow-x: auto; white-space: nowrap; padding-left: 8px; }
+.rbar .with { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-height: 40px; padding: 3px 0 3px 8px; }
 .results .row { scroll-margin-top: 150px; }
 .results [data-open] { scroll-margin-top: 150px; }
 .hidden-count { font-size: 14px; color: var(--ink-2); }

@@ -135,7 +135,7 @@ def _eligible(
     if modulated:
         # Even a capped measurement contradicts a centre spike, which is an unmodulated line.
         best.pop("centre-spike", None)
-    elif "centre-spike" in best:
+    elif "centre-spike" in best or "sample-clock-line" in best:
         # A bare carrier describes the same line, but says less about its origin.
         best.pop(NO_MODULATION, None)
     if len(best) > 1 and NO_MODULATION in best:

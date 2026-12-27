@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import json
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from airsweeper import cli
+from tests.viewer.data import servers
 from tests.viewer.test_edits import NAME, World, change, nine, world
 from tests.viewer.test_jobs import begin
+from tests.viewer.test_search import made_world
 
 pytest_plugins = ["tests.test_listen_search"]
 __all__ = ["world"]
@@ -20,8 +23,23 @@ def run(world: World, *args: object) -> int:
     return cli.main(["viewer", *map(str, args), "--config", str(world.config)])
 
 
+@pytest.fixture
+def destination(world: World) -> Iterator[World]:
+    """An independent database, without even the edit schema before the restore."""
+    folder = world.folder / "destination"
+    folder.mkdir(mode=0o700)
+    with servers.paradedb() as (_, dsn), servers.connect(dsn) as pg:
+        fresh = made_world(folder, pg, dsn)
+        pg.execute("DROP SCHEMA viewer CASCADE")
+        try:
+            yield fresh
+        finally:
+            for client in fresh.clients:
+                client.__exit__(None, None, None)
+
+
 def test_restore_into_an_empty_database(
-    world: World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    world: World, destination: World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     keys = nine(world)
     client = world.browser()
@@ -36,6 +54,10 @@ def test_restore_into_an_empty_database(
     edits, history = world.edits(), client.get("/api/v1/changes").json()
     details = [client.get(f"/api/v1/changes/{c['id']}").json() for c in history["changes"]]
     assert len(edits) == 5 and len(details) == 7
+    tags = client.get("/api/v1/edits/tags").json()["tags"]
+    names = client.get("/api/v1/edits/names").json()["names"]
+    assert [(tag["name"], tag["items"]) for tag in tags] == [("keep", 1), ("wrong", 0)]
+    assert [(who["id"], who["name"]) for who in names] == [(NAME, "Example meter")]
 
     folder = tmp_path / "backups"
     folder.mkdir()
@@ -46,23 +68,23 @@ def test_restore_into_an_empty_database(
     assert path.stat().st_mode & 0o777 == 0o600
     with zipfile.ZipFile(path) as bundle:
         about = json.loads(bundle.read("backup.json"))
-        names = {name.removesuffix(".copy") for name in bundle.namelist()} - {"backup.json"}
+        archived = {name.removesuffix(".copy") for name in bundle.namelist()} - {"backup.json"}
     tables = world.pg.execute(
         "SELECT tablename FROM pg_tables WHERE schemaname='viewer' AND tablename<>'migration'"
     )
-    assert names == {name for (name,) in tables} == {table["name"] for table in about["tables"]}
+    assert archived == {name for (name,) in tables} == {table["name"] for table in about["tables"]}
 
     # It never writes over edits.
     assert run(world, "restore", path) == cli.FAILED
     assert "already has edits" in capsys.readouterr().err
     assert world.edits() == edits
 
-    # An empty database: no edits, and the search copy loaded afresh.
-    world.pg.execute("DROP SCHEMA viewer CASCADE; DROP SCHEMA radio CASCADE; CREATE SCHEMA radio")
-    world.build()
-    assert run(world, "restore", path) == cli.OK
-    nine(world)
-    assert world.edits() == edits
+    assert run(destination, "restore", path) == cli.OK
+    assert nine(destination) == keys
+    assert destination.edits() == edits
+    client = destination.browser()
+    assert client.get("/api/v1/edits/tags").json()["tags"] == tags
+    assert client.get("/api/v1/edits/names").json()["names"] == names
     assert client.get("/api/v1/changes").json() == history
     assert [client.get(f"/api/v1/changes/{c['id']}").json() for c in history["changes"]] == details
     job = client.get(f"/api/v1/jobs/{unfinished['job']}").json()
@@ -71,7 +93,8 @@ def test_restore_into_an_empty_database(
     # Work goes on after it: new numbers do not meet old ones, and redo still knows what to do.
     assert change(client, "tag", True, keys[8], tag="new")["summary"] == "1 of 1 changed"
     assert client.post(f"/api/v1/changes/{batch['id']}/redo", json={}).status_code == 200
-    assert world.tagged("wrong") == [f"invented {n}" for n in range(9)]
+    assert destination.tagged("wrong") == [f"invented {n}" for n in range(9)]
+    assert world.edits() == edits
 
 
 def test_a_bad_file_restores_nothing(

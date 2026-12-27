@@ -205,7 +205,13 @@ function render(view, ctx) {
   async function load() {
     content.replaceChildren(message("loading", { title: "Loading positions" }));
     try {
-      const reply = await get("/positions", { ...question(filters), after: after?.[0], limit: SIZE }, ctx.signal);
+      let reply, from = after?.[0];
+      // A first read can run out of time before it finds one. That is not the end, so go on by itself.
+      for (let reads = 0; reads < 5; reads++) {
+        reply = await get("/positions", { ...question(filters), after: from, limit: SIZE }, ctx.signal);
+        if (reply.points.length || reply.complete) break;
+        from = reply.after;
+      }
       if (!ctx.signal.aborted) draw(reply);
     } catch (error) {
       if (ctx.signal.aborted) return;

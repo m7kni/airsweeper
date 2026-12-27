@@ -46,7 +46,7 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     plot = page.get_by_role("group", name="Waterfall", exact=True)
     average = page.get_by_label("Averaging")
     expect(average).to_be_disabled()
-    expect(page.get_by_text("No clip storage is set up.", exact=False).first).to_be_visible()
+    expect(page.get_by_text("No clip storage is set up.", exact=False)).to_have_count(1)
     viewer.tab_to(page, plot)
     page.keyboard.press("+")
     page.keyboard.press("ArrowDown")
@@ -66,7 +66,7 @@ def keyboard(page: Page, viewer: Viewer) -> None:
 def _sparse_window(page: Page, viewer: Viewer, key: str, recording: str) -> None:
     """Earlier decoder windows do not turn a sparse view into a density plot."""
     viewer.pg.execute(
-        """INSERT INTO event(t,sample_start,freq_hz,uid,event_key,recording_id,decoder_id,
+        """WITH added AS (INSERT INTO event(t,sample_start,freq_hz,uid,event_key,recording_id,decoder_id,
             protocol_id,kind,checked,seconds,fields)
         SELECT e.t - (10+i*0.001)*interval '1 second',e.sample_start-24000000-i*2400,
             e.freq_hz,g.key::uuid,g.key||g.key,e.recording_id,e.decoder_id,e.protocol_id,
@@ -75,7 +75,12 @@ def _sparse_window(page: Page, viewer: Viewer, key: str, recording: str) -> None
                 WHEN 1 THEN '{"decoded":{"metadata_only":true}}'::jsonb
                 ELSE '{"facts":{"time_basis":"range","time_window_s":30}}'::jsonb END
         FROM event e CROSS JOIN (SELECT i,md5('invented earlier window '||i) AS key
-            FROM generate_series(0,270) s(i)) g WHERE e.event_key=%s""",
+            FROM generate_series(0,270) s(i)) g WHERE e.event_key=%s
+        RETURNING recording_id,decoder_id)
+        -- Publish the changed batch with the events, as the loader does.
+        UPDATE batch b SET rows=b.rows+a.n,copied=clock_timestamp()
+        FROM (SELECT recording_id,decoder_id,count(*) n FROM added GROUP BY 1,2) a
+        WHERE b.recording_id=a.recording_id AND b.decoder_id=a.decoder_id""",
         (key,),
     )
     page.goto("about:blank")
@@ -295,6 +300,33 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     )
     expect(page.get_by_text("That sample range is outside this recording.")).to_be_visible()
     _item_shape(page, viewer, recording, secret)
+    _missing(page, viewer, recording)
+
+
+def _missing(page: Page, viewer: Viewer, recording: str) -> None:
+    """A recording without a set can lead back to a working spectrum."""
+    [(other, key)] = viewer.pg.execute(
+        """SELECT r.uid,e.event_key FROM recording r JOIN event e ON r.id=e.recording_id
+        WHERE e.kind='signal' AND r.uid<>%s LIMIT 1""",
+        (recording,),
+    ).fetchall()
+    viewer.expected.add(f"404 for /api/v1/recordings/{other.hex}/spectrum")
+    viewer.pg.execute("UPDATE recording SET start='2030-01-01' WHERE uid=%s", (recording,))
+    with page.expect_response(lambda r: r.url.endswith("/spectrum")) as reply:
+        page.goto(f"{viewer.url}#/workbench?recording={other.hex}&key={key}")
+    reason = reply.value.json()["error"]["message"]
+    expect(page.get_by_role("button", name=re.compile("Unknown signal at"))).to_be_visible()
+    find = page.get_by_role("button", name="Find another spectrum")
+    expect(find).to_be_visible()
+    text = page.locator("main").inner_text()
+    assert text.count(reason) == 1, text
+    page.get_by_role("button", name="Everything").click()
+    page.get_by_label("Identity", exact=True).fill("example-radio::EX-NONE")
+    page.get_by_label("Identity", exact=True).press("Enter")
+    expect(page.get_by_text("No items in this view.")).to_be_visible()
+    find.click()
+    expect(page.get_by_role("status").filter(has_text="Stored spectrum")).to_be_visible()
+    assert _params(page)["recording"] == [recording]
 
 
 def _item_shape(page: Page, viewer: Viewer, recording: str, key: str) -> None:

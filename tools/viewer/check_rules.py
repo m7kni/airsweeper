@@ -96,6 +96,7 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
     shown = removed.count()
     press(button("Show more"))
     expect(removed.nth(shown)).to_be_visible()
+    expect(removed.nth(shown)).to_be_focused()
     expect(button("To remove: 330")).to_be_visible()
     expect(save).to_be_enabled()
 

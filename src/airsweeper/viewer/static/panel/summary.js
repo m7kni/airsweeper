@@ -14,14 +14,30 @@ const LONG = 90;
 const called = (who) => who.name || who.value;
 const role = (who) => roleName(who.role, who.scheme).replace(/^./, (first) => first.toUpperCase());
 
-function heading({ kind, identities, texts, heard }) {
+function heading({ kind, type, identities, texts, heard }) {
   const text = texts.find((one) => one.text);
   if (text) return text.text.length > LONG ? `${text.text.slice(0, LONG)}…` : text.text;
   const from = identities.find((who) => FROM.includes(who.role));
   const to = identities.find((who) => !FROM.includes(who.role));
   if (from && to) return `${called(from)} to ${called(to)}`;
   if (from || to) return called(from || to);
-  return `${KINDS[kind]?.[0] || kind} at ${time(heard[0].value)}`;
+  const at = time(heard[0].value);
+  const channel = heard.find((part) => part.as === "mhz");
+  if (kind === "call" && channel) return `${type} at ${at} on ${words(channel)}`;
+  return `${KINDS[kind]?.[0] || kind} at ${at}`;
+}
+
+// The three reasons in listen_fill.sql say nothing about the payload check.
+const WHY = {
+  __proto__: null,
+  named: "The signal type was identified.",
+  structured: "A symbol rate, sync word or frame layout was found.",
+  strong: "The signal stood out above the noise.",
+};
+
+function explain({ name, value }) {
+  if (name === "evidence") return WHY[value];
+  if (name === "radio" && value === "import") return "Imported recording";
 }
 
 function choose(item, { items }) {
@@ -71,7 +87,7 @@ export default {
       transcripts.length > (kind === "call" ? 1 : 0) && [h("h3", {}, "What was said"), h("p", { class: "quiet small" }, "Automatic, and may contain mistakes."), transcripts.map(said)],
       corrections.length > 0 && corrected(corrections),
       identities.length > 0 && people(identities),
-      lines([...found.heard, ...found.call, ...found.signal]),
+      lines([...found.heard, ...found.call, ...found.signal], explain),
       found.readings.length > 0 && [h("h3", {}, "Readings"), lines(found.readings)],
       found.position.length > 0 && [h("h3", {}, "Position"), lines(found.position)]);
   },

@@ -22,6 +22,17 @@ _PAGE = 50
 _ORDER = " ORDER BY t DESC,key DESC,recording DESC"
 _SIGNALS = "viewer_derived.unknown_signal"
 
+_FAINT = """SELECT r.uid recording,b.uid::text key,b.t,NULL family,
+    CASE WHEN b.freq_hz>0 THEN b.freq_hz END freq_hz,
+    CASE WHEN b.bandwidth_hz>0 AND b.bandwidth_hz<'Infinity' THEN b.bandwidth_hz END bandwidth_hz,
+    CASE WHEN b.seconds>0 AND b.seconds<'Infinity' THEN b.seconds END seconds,
+    CASE WHEN abs(b.snr_db)<'Infinity' THEN b.snr_db END snr_db,
+    CASE WHEN lower(trim(m.name)) NOT IN ('','unknown') THEN trim(m.name) END modulation,
+    NULL symbol_rate,NULL repeat_seconds,
+    CASE WHEN b.deviation_hz>0 AND b.deviation_hz<'Infinity' THEN b.deviation_hz END deviation_hz
+FROM radio.burst b JOIN radio.recording r ON r.id=b.recording_id
+LEFT JOIN radio.modulation m ON m.id=b.modulation_id WHERE NOT b.empty"""
+
 
 def _place(row: dict) -> dict:
     return {
@@ -57,6 +68,21 @@ async def _read(conn: AsyncConnection, sql: str, args: dict) -> list[dict[str, A
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(sql.encode(), args)
         return await cur.fetchall()
+
+
+async def _faint(conn: AsyncConnection, args: dict) -> list[dict]:
+    if not await refresh.existing(conn, "radio.burst"):
+        return []
+    sql = _FAINT
+    if "key" in args:
+        if len(args["key"]) == 64:
+            raise Problem("bad_cursor", "Start the list again.")
+        # Seek on the index pair, keeping ties for the recording to settle.
+        sql += """ AND (b.t,b.uid)<=(%(t)s,%(key)s::uuid)
+            AND (b.t,b.uid,r.uid)<(%(t)s,%(key)s::uuid,%(rec)s)"""
+    return await _read(
+        conn, sql + f" ORDER BY b.t DESC,b.uid DESC,r.uid DESC LIMIT {_PAGE + 1}", args
+    )
 
 
 async def _names(conn: AsyncConnection, groups: set[str]) -> dict:
@@ -95,11 +121,11 @@ async def index(request: Request) -> JSONResponse:
                 reference = refs[0]
         else:
             source = _SIGNALS
-            where += " AND family IS NULL" if mode == "faint" else " AND family IS NOT NULL"
+            where += " AND family IS NOT NULL"
         sql = f"SELECT * FROM {source} WHERE {where}{order} LIMIT {_PAGE + 1}"
         if mode == "clear" and not group:
             sql = f"SELECT u.*,coalesce({unknown.CHOICE},family) AS chosen FROM ({sql}) u{_ORDER}"
-        rows = await _read(conn, sql, args)
+        rows = await _faint(conn, args) if mode == "faint" else await _read(conn, sql, args)
         items = []
         for row in rows[:_PAGE]:
             item = _place(row)
@@ -115,7 +141,7 @@ async def index(request: Request) -> JSONResponse:
         names = await _names(
             conn, {i["group"] for i in items if "group" in i} | ({group} if group else set())
         )
-        state = await refresh.status(conn, unknown.STEP)
+        state = await refresh.status(conn, "" if mode == "faint" else unknown.STEP)
     after = None
     if len(rows) > _PAGE:
         last = rows[_PAGE - 1]

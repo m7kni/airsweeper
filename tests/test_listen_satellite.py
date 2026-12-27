@@ -117,6 +117,7 @@ def test_radiosonde_complete_json(tmp_path, monkeypatch, mode):
 
     def run(args, **kwargs):
         assert "--json" in args and kwargs["input"].startswith(b"RIFF")
+        assert set(kwargs["env"]) == {"PATH"}
         return CompletedProcess(args, 0, stdout=stream)
 
     monkeypatch.setattr(listen_sondes.subprocess, "run", run)
@@ -146,6 +147,19 @@ def test_network_packets(mode):
     frame[3] ^= 1
     assert not list(signalling(frame, mode))
     assert not list(signalling(np.random.default_rng(1).bytes(len(frame) * 100), mode))
+
+
+def test_satellite_program_settings(tmp_path, monkeypatch):
+    import sys
+
+    from airsweeper import listen_space
+
+    monkeypatch.setenv("EXAMPLE_PARENT", "parent only")
+    script = """import os
+print(os.path.samefile(os.environ["HOME"], "."), os.environ["GR_SATELLITES_SUBMIT_TLM"],
+      "EXAMPLE_PARENT" in os.environ)
+"""
+    assert listen_space._run([sys.executable, "-c", script], tmp_path) == b"True no False\n"
 
 
 def test_satellite_telemetry_checks():

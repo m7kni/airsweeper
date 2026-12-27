@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import Page, expect
@@ -79,6 +79,22 @@ def clock_change(page: Page, viewer: Viewer) -> None:
         expect(bar).to_have_text(str(len(data["items"])))
 
 
+def gap_targets(page: Page) -> None:
+    for day, period in enumerate(page.locator(".period").all(), start=5):
+        links = period.get_by_role("list").get_by_role("link")
+        expect(links).to_have_count(5)
+        for minute, link in enumerate(links.all()):
+            box = link.bounding_box()
+            assert box and min(box["width"], box["height"]) >= 24, f"Undersized gap link: {box}"
+            # Each range includes both calls, with an exclusive upper bound.
+            start = datetime(2026, 6, day, 18, minute, tzinfo=UTC)
+            params = parse_qs(urlsplit(link.get_attribute("href") or "").fragment.split("?")[1])
+            assert datetime.fromisoformat(params["from"][0]) == start
+            assert datetime.fromisoformat(params["to"][0]) == start + timedelta(
+                minutes=1, microseconds=1
+            )
+
+
 def check(page: Page, viewer: Viewer) -> None:
     begin(page, viewer, single=False)
     original = page.url
@@ -91,6 +107,7 @@ def check(page: Page, viewer: Viewer) -> None:
     page.get_by_role("button", name="Compare", exact=True).click()
     links = page.locator(".period a")
     expect(links).to_have_count(20)
+    gap_targets(page)
     for i in range(links.count()):
         anchor = links.nth(i)
         with page.expect_response(lambda r: urlsplit(r.url).path == "/api/v1/search") as reply:
@@ -141,5 +158,15 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     expect(page.locator("#view .rows [data-key]")).to_have_count(16)
     page.go_back()
     expect(bar).to_be_focused()
+    gap_targets(page)
+    gap = page.locator(".period").nth(1).get_by_role("list").get_by_role("link").nth(2)
+    viewer.tab_to(page, gap)
+    destination = gap.evaluate("a => a.href")
+    page.keyboard.press("Enter")
+    settled(page)
+    expect(page).to_have_url(destination)
+    expect(page.locator("#view .rows [data-key]")).to_have_count(2)
+    page.go_back()
+    expect(gap).to_be_focused()
     page.keyboard.press("Home")
     expect(page.get_by_role("heading", level=1)).to_be_in_viewport(ratio=1)
