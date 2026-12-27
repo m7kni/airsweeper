@@ -14,7 +14,7 @@ from airsweeper.maintain import rename
 from airsweeper.model import Candidate, Certainty, Evidence, Finding, Measurements, Span
 from airsweeper.naming import Named, name
 from airsweeper.sigmf import Meta
-from airsweeper.taxonomy import load
+from airsweeper.taxonomy import Taxonomy, load
 
 M = Certainty.MEASURED
 LIKELY = Certainty.LIKELY
@@ -230,6 +230,42 @@ def test_cross_visit_wide_names_share_one_signal(
         "wide visits at the same place should form one signal"
     )
     assert catalogue.rows("SELECT count(DISTINCT signal) FROM observation")[0][0] == 1
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("general", "specific", "disputed"),
+    [
+        ("ofdm", ("dvb-t",), 0),
+        ("broad-ofdm", ("dvb-t",), 0),
+        ("broad-ofdm", ("dvb-t", "dvb-t2"), 1),
+        ("ofdm", ("radar-l",), 1),
+    ],
+)
+def test_cross_visit_wide_disputes_only_count_unexplained_ties(
+    catalogue: Catalogue,
+    monkeypatch: pytest.MonkeyPatch,
+    general: str,
+    specific: tuple[str, ...],
+    disputed: int,
+    reverse: bool,
+) -> None:
+    if general != "ofdm":
+        # Exercise the same fallback when its name, rather than the exact name, sorts first.
+        taxonomy = load()
+        type_table = dict(taxonomy)
+        type_table[general] = replace(type_table["ofdm"], id=general)
+        monkeypatch.setattr(merge, "load", lambda: Taxonomy(type_table, taxonomy.quality))
+    hz = 600_000_000
+    kinds = (general, *specific)
+    for n, kind in enumerate(reversed(kinds) if reverse else kinds):
+        catalogue.store(recording(catalogue, n, hz), analysed(heard(hz, kind, 3_000_000)))
+    rows = catalogue.rows("SELECT type, certainty, visits, disputed FROM signal")
+    assert [tuple(row) for row in rows] == [(min(kinds), M, len(kinds), disputed)], (
+        "an explained wide label is not a competing name"
+    )
+    types = catalogue.rows("SELECT type, certainty, visits FROM signal_type ORDER BY type")
+    assert [tuple(row) for row in types] == [(kind, M, 1) for kind in sorted(kinds)]
 
 
 def test_cross_visit_adjacent_wide_channels_do_not_chain(catalogue: Catalogue) -> None:
