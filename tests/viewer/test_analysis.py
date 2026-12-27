@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from time import perf_counter
+from uuid import UUID
 
 from starlette.testclient import TestClient
 
-from tests.viewer.data import Recording
+from airsweeper.viewer.refresh.receptions import rebuild
+from tests.viewer.data import Recording, calls
+from tests.viewer.test_calls import group
 from tests.viewer.test_edits import World, world
 from tests.viewer.test_receptions import _choose, _read, catch_up, load
 
@@ -138,3 +142,55 @@ def test_dense_frames_are_not_a_partial_chart(world: World) -> None:
     assert not busy["complete"] and "hours" not in busy
     short = analyse(client, filters | {"routine": True, "to": "2025-05-02T18:00:31Z"})["total"]
     assert (short["receptions"], short["frames"], short["transmissions"]) == (1000, 999, 1)
+
+
+def test_busy_evening(world: World) -> None:
+    first = Recording("busy", "EX-A", calls.SIX, CHANNEL, minutes=360)
+    second = Recording("other-radio", "EX-B", calls.SIX, CHANNEL)
+    overlap = Recording("same-radio", "EX-A", calls.SIX, CHANNEL)
+    for rec, second_at in ((first, 50), (second, 50.05)):
+        rec.add("calls", "dmr", **calls.lamp(second_at, rec.name, source="EX-302"))
+    first.add("calls", "dmr", **calls.lamp(61, "next", source="EX-301"))
+    for rec in first, overlap:
+        rec.heard("dmr", 300, decoded={"text": "same recording window"})
+    for rec in first, second, overlap:
+        load(world, rec)
+    group(world)
+    assert world.pg.execute(
+        "SELECT count(*) FROM radio.conversation_members WHERE copy_of IS NOT NULL"
+    ).fetchone() == (1,)
+    catch_up(world)
+    # Six hours, each with 2,800 messages, 400 calls and 12,800 control frames.
+    # Give every message distinct evidence so the reception index is busy too.
+    uid = UUID(hex=first.source["uid"][:32])
+    world.pg.execute(
+        """INSERT INTO radio.event(t,freq_hz,uid,event_key,recording_id,decoder_id,protocol_id,kind,checked,seconds,raw)
+        SELECT start + i * interval '225 ms',e.freq_hz+12500,md5(i::text)::uuid,repeat(md5(i::text),2),
+        recording_id,decoder_id,protocol_id,(CASE WHEN i%%40=0 THEN 'call' WHEN i%%5=0 THEN 'message' ELSE 'frame' END)::radio.event_kind,
+        'none',CASE WHEN i%%40=0 THEN 3 END,uuid_send(md5(i::text)::uuid)
+        FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id CROSS JOIN generate_series(0,95999) i
+        WHERE r.uid=%s AND e.kind='message'""",
+        (uid,),
+    )
+    world.pg.execute("ANALYZE radio.event")
+    world.run(lambda conn: rebuild(conn, uid))
+    world.pg.execute("ANALYZE viewer_derived.reception")
+    client = world.browser()
+    filters = {"from": calls.SIX.isoformat(), "to": calls.MIDNIGHT.isoformat()}
+    started = perf_counter()
+    result = analyse(client, filters)
+    print("Busy evening analysis (ms):", round(1000 * (perf_counter() - started)))
+    assert result["complete"], "ordinary evening refused"
+    assert [hour["receptions"] for hour in result["hours"]] == [3205, 3200, 3200, 3200, 3200, 3200]
+    assert result["total"]["transmissions"] == 19203
+    assert result["total"]["covered_seconds"] == 21600
+    assert [ch["receptions"] for ch in result["channels"]] == [19200, 5]
+    assert len(search(client, filters, result["channels"][1])) == 5
+    gap = result["gaps"][0]
+    assert gap["hz"] == CHANNEL and gap["seconds"] == 6.95
+    matches = search(client, filters | {"kinds": ["call"]}, gap | {"receptions": 3})
+    assert len({row["recording"] for row in matches}) == 2
+    bad = client.get(
+        "/api/v1/analysis", params={"filter": json.dumps(filters), "zone": "Example/Missing"}
+    )
+    assert bad.status_code == 400 and bad.json()["error"]["code"] == "bad_zone"
