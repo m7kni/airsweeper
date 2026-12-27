@@ -1,0 +1,130 @@
+"""Drive the command with invented tones, a disposable replica and a model process stand-in."""
+
+import json
+import select
+import subprocess
+import sys
+from pathlib import Path
+
+from airsweeper import listen_search, listen_store
+from tests.test_web_feed_receptions import _audio
+from tests.viewer.data import AUDIO, Recording, calls
+
+pytest_plugins = ["tests.test_listen_search"]
+
+
+def _reader(tmp_path: Path):
+    program = tmp_path / "model"
+    program.write_text(
+        f"#!{sys.executable}\n"
+        + """
+import json, sys
+from pathlib import Path
+marker=Path(sys.argv[-1]) / 'invocations'
+print('{"ready":true}',flush=True)
+while header:=sys.stdin.buffer.read(4):
+    size=int.from_bytes(header,'little')
+    assert size>0 and len(sys.stdin.buffer.read(size))==size
+    with marker.open('a') as stream:
+        print(sys.argv[-2],file=stream)
+    if marker.with_name('hang').exists():
+        sys.stdin.buffer.read(1)
+    text='example gate' if sys.argv[-2]=='atc-whisper' else 'example dock'
+    print(json.dumps({'text':text,'gpu_mib':12,'segments':[
+      {'text':text,'start':0,'end':0.1,'confidence':0.8}]}),flush=True)
+"""
+    )
+    program.chmod(0o700)
+    return program
+
+
+def _command(postgres, tmp_path, *modes):
+    pg, dsn = postgres
+    rec = Recording("invented", "EX-a", calls.SIX, calls.CHANNEL)
+    for i, mode in enumerate(modes, 1):
+        rec.add("calls", mode, i, seconds=0.5, status="audio", file=f"{i}.mp3")
+        _audio(tmp_path / f"{i}.mp3", 0.5, 400, False)
+    path = tmp_path / "source.db"
+    with listen_store.run(path, {}) as (db, run):
+        listen_store.insert(db, run, AUDIO, rec.rows, rec.source)
+    listen_search.initialise(pg)
+    listen_search.sync(pg, path)
+    return [
+        sys.executable,
+        "-m",
+        "airsweeper.listen.openvino_job",
+        "--dsn-file",
+        str(dsn),
+        "--root",
+        f"{AUDIO}={tmp_path}",
+        "--python",
+        str(_reader(tmp_path)),
+        "--models",
+        str(tmp_path),
+    ]
+
+
+def _run(command, *args):
+    result = subprocess.run(
+        command + list(args), check=False, capture_output=True, timeout=50, text=True
+    )
+    assert result.returncode == 0, result.stderr
+    assert "example dock" not in result.stdout + result.stderr
+    return json.loads(result.stdout.splitlines()[-1])
+
+
+def test_job_writes_model_readings_and_check_is_read_only(postgres, tmp_path):
+    pg, _ = postgres
+    command = _command(postgres, tmp_path, "marine-fm", "military-am")
+    assert _run(command, "--status") == {"waiting": 2, "done": 0, "failed": 0}
+    assert not (tmp_path / "invocations").exists()
+    assert _run(command) == {"waiting": 0, "done": 2, "failed": 0}
+    assert _run(command)["waiting"] == 0
+    assert (tmp_path / "invocations").read_text().splitlines() == [
+        "cohere-transcribe-2",
+        "atc-whisper",
+    ]
+    rows = pg.execute("SELECT model,text FROM radio.transcript ORDER BY priority").fetchall()
+    assert rows == [("atc-whisper", "example gate"), ("cohere-transcribe-2", "example dock")]
+    pg.execute("UPDATE radio.transcript SET text='other gate' WHERE model='atc-whisper'")
+    before = pg.execute("SELECT * FROM radio.transcript ORDER BY model").fetchall()
+    check = _run(command, "--check", "2")
+    assert check["atc-whisper"] == {"compared": 1, "words": 2, "edits": 1, "identical": 0}
+    assert check["cohere-transcribe-2"]["identical"] == 1
+    assert pg.execute("SELECT * FROM radio.transcript ORDER BY model").fetchall() == before
+
+
+def test_timeout_stops_reader_and_exhaustion_survives_restart(postgres, tmp_path):
+    pg, _ = postgres
+    command = _command(postgres, tmp_path, "nfm")
+    (tmp_path / "hang").touch()
+    assert _run(command, "--timeout", "1") == {"done": 0, "failed": 1, "waiting": 0}
+    assert _run(command)["failed"] == 1
+    assert pg.execute("SELECT state,attempts,failure,text FROM radio.transcript").fetchall() == [
+        ("failed", 3, "timeout", None)
+    ]
+    assert len((tmp_path / "invocations").read_text().splitlines()) == 3
+
+
+def test_watcher_takes_new_audio_after_idle_and_excludes_another_reader(postgres, tmp_path):
+    pg, _ = postgres
+    command = _command(postgres, tmp_path, "nfm")
+    pg.execute("UPDATE radio.call SET mp3=NULL")
+    with subprocess.Popen([*command, "--watch", "1"], stdout=subprocess.PIPE) as watcher:
+        try:
+
+            def counts():
+                assert watcher.stdout and select.select([watcher.stdout], [], [], 15)[0]
+                return json.loads(watcher.stdout.readline())
+
+            assert counts()["waiting"] == 0
+            second = subprocess.run(command, timeout=15, capture_output=True, check=False)
+            assert second.returncode != 0 and b"RuntimeError" in second.stderr
+            pg.execute("UPDATE radio.call SET mp3=%s", (str(AUDIO / "1.mp3"),))
+            for _ in range(10):
+                if counts()["done"] == 1:
+                    break
+            assert pg.execute("SELECT text FROM radio.transcript").fetchall() == [("example dock",)]
+        finally:
+            watcher.terminate()
+            watcher.wait(timeout=10)
