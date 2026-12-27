@@ -1,4 +1,4 @@
-"""Optional text-only enrichment of the search replica."""
+"""One text-only sender and one durable spending limit for the search copy."""
 
 import hashlib
 import http.client
@@ -9,49 +9,147 @@ import re
 from decimal import Decimal
 from itertools import batched
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from airsweeper import telemetry
 from airsweeper.listen_search import activity
 
+MODEL = "text-embedding-3-large"
+DIMENSIONS = 1024
+PRICE = Decimal("0.13")
+LIMIT = Decimal(10)
+LOCK = 119323302
+SPEND = """SELECT coalesce(sum(dollars),0),
+    coalesce(sum(tokens) FILTER(WHERE day=(statement_timestamp() AT TIME ZONE 'UTC')::date),0),statement_timestamp()
+    FROM radio.budget"""
+_CONTROL = "SELECT enabled,speech,allowed,daily,revision,gateway FROM radio.embedding_control"
+_COMMON = {
+    "and",
+    "are",
+    "can",
+    "for",
+    "from",
+    "have",
+    "in",
+    "is",
+    "it",
+    "of",
+    "on",
+    "please",
+    "that",
+    "the",
+    "there",
+    "this",
+    "to",
+    "will",
+    "with",
+    "you",
+}
+
 
 def prose(text: str) -> bool:
-    # Conservative English prose gate. Refuse a whole message on any digits,
-    # codes, URLs, routing punctuation or embedded uppercase identifiers.
+    """Allow one small quantity in a sentence. No codes, links, routing or coordinate pairs."""
     if not 16 <= len(text) <= 4096 or not re.fullmatch(
-        r"[A-Za-z]+(?:[,.!?]? [a-z]+){3,}[.!?]?", text
+        r"[A-Za-z]+(?:[,.!?]? (?:[A-Za-z]+(?:'[a-z]+)?|[0-9]{1,2})){3,}[.!?]?", text
     ):
         return False
-    if not text[1:].islower() or any(len(word) > 22 for word in text.split()):
+    words = re.findall("[a-zA-Z]+", text)
+    if len(words) < 3 or any(len(w) > 22 for w in words):
         return False
-    return bool(
-        {
-            "and",
-            "are",
-            "for",
-            "from",
-            "have",
-            "please",
-            "the",
-            "there",
-            "this",
-            "that",
-            "with",
-            "will",
-        }
-        & set(text.lower().split())
+    if not text.isupper() and any(len(w) > 1 and not w[1:].islower() for w in words):
+        return False
+    terms = {word.lower() for word in words}
+    return (
+        bool(_COMMON & terms)
+        and len(re.findall("[0-9]+", text)) <= 1
+        and not terms.intersection(
+            ("latitude", "longitude", "grid", "gps", "coordinates", "locator")
+        )
     )
 
 
-def request(settings, texts):
+def safe(row):
+    """Check the source as well as the text. A decoder may have kept a fix in its fields."""
+    from airsweeper.viewer import content
+
+    fields = row["fields"] or {}
+    for level in (fields, fields.get("decoded"), fields.get("facts")):
+        if isinstance(level, dict) and (
+            level.get("encrypted")
+            or level.get("protected")
+            or {"latitude", "longitude", "position", "position_format", "lat", "lon"} & level.keys()
+        ):
+            return False
+    return prose(row["text"]) and content.words(row, row["text"]) == row["text"]
+
+
+def source(speech):
+    """SQL shared by the loader, the estimate, the pre-send check and retrieval."""
+    from airsweeper.viewer import content
+
+    # Strip only the leading pager time and routing digit. Never take a joined transcript.
+    texts = """SELECT regexp_replace(d.text,'^[0-9]{1,2}:[0-9]{2}(-[0-9]{1,2})? +','') AS text,
+        'Message' AS field WHERE e.kind='message' AND d.part='message' AND e.checked='passed'"""
+    if speech:
+        texts += """ UNION ALL SELECT t.text,'Transcript' FROM radio.transcript t
+            WHERE e.kind='call' AND c.event_id IS NOT NULL AND d.part='transcript'
+            AND t.event_key=e.event_key AND t.state='done'"""
+    return f"""FROM radio.document d JOIN radio.event e ON e.id=d.event_id
+        JOIN radio.recording r ON r.id=e.recording_id JOIN radio.protocol p ON p.id=e.protocol_id
+        LEFT JOIN radio.call c ON c.event_id=e.id CROSS JOIN LATERAL ({texts}) a
+        CROSS JOIN LATERAL (SELECT sha256(convert_to(a.text,'UTF8')) AS digest) h
+        WHERE NOT {content.ENCRYPTED} AND NOT EXISTS(SELECT FROM radio.position o WHERE o.event_id=e.id)
+        AND length(a.text) BETWEEN 16 AND 4096"""
+
+
+def tokens(text, encoding="cl100k_base"):
+    return len(importlib.import_module("tiktoken").get_encoding(encoding).encode_ordinary(text))
+
+
+def gateway(settings):
+    """Bind the owner's choice to this destination without publishing its address."""
+    return hashlib.sha256(settings["address"].encode()).hexdigest()
+
+
+def validate_address(settings):
     url = urlsplit(settings["address"])
     if (
         url.scheme not in {"http", "https"}
         or not url.hostname
         or url.query
         or url.fragment
-        or url.username
+        or url.username is not None
+        or url.port == 0
     ):
         raise ValueError("invalid endpoint")
+
+
+def validate(settings):
+    validate_address(settings)
+    price = Decimal(str(settings["price_per_million"]))
+    if (
+        type(settings["dimensions"]) is not int
+        or type(settings["tokens_per_day"]) is not int
+        or not 1 <= settings["dimensions"] <= 16000
+        or settings["tokens_per_day"] <= 0
+        or not price.is_finite()
+        or price <= 0
+    ):
+        raise ValueError("invalid embedding limits")
+    if (settings.get("viewer") or settings["model"] == MODEL) and (
+        settings["model"] != MODEL
+        or settings["dimensions"] != DIMENSIONS
+        or price != PRICE
+        or settings.get("encoding", "cl100k_base") != "cl100k_base"
+        or settings.get("headers")
+    ):
+        raise ValueError("invalid viewer embedding settings")
+    return price / 1000000
+
+
+def request(settings, texts):
+    url = urlsplit(settings["address"])
+    validate_address(settings)
     client = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
     conn = client(url.hostname, url.port, timeout=60)
     try:
@@ -78,7 +176,10 @@ def request(settings, texts):
             if (
                 row["index"] != i
                 or len(values) != settings["dimensions"]
-                or not all(math.isfinite(v) for v in values)
+                or not all(
+                    type(v) in (int, float) and math.isfinite(v) and abs(v) <= 65504 for v in values
+                )
+                or not any(abs(v) >= 0.00000006 for v in values)
             ):
                 raise ValueError("invalid vector")
         return [v["embedding"] for v in rows]
@@ -86,99 +187,160 @@ def request(settings, texts):
         conn.close()
 
 
-def embed(pg, settings, execute):
-    model = settings["model"]
-    dims = int(settings["dimensions"])
-    limit = int(settings["tokens_per_day"])
-    price = Decimal(str(settings["price_per_million"]))
-    if not 1 <= dims <= 16000 or limit <= 0 or not price.is_finite() or price < 0:
-        raise ValueError("invalid embedding limits")
-    encode = (
-        importlib.import_module("tiktoken")
-        .get_encoding(settings.get("encoding", "cl100k_base"))
-        .encode_ordinary
-    )
-    count = tokens = written = 0
-    # Keep a single sender. A committed reservation survives a failed or
-    # interrupted HTTP request, so an uncertain bill cannot exceed the cap.
-    if not pg.execute("SELECT pg_try_advisory_lock(119323302)").fetchone()[0]:
-        raise RuntimeError("another embedding job is active")
-    try:
-        if execute:
-            # Even a conflicting insert advances the smallint identity.
+class Refused(ValueError):
+    """The owner, the current source or the allowance ruled out this request."""
+
+
+def _policy(pg, settings, revision=None):
+    enabled, speech, allowed, daily, current, destination = pg.execute(_CONTROL).fetchone()
+    limit = settings["tokens_per_day"]
+    if current == 0 and not settings.get("viewer"):
+        # A standalone listener still requires --execute, and sends only messages.
+        return False, None, limit
+    if (
+        not enabled
+        or not settings.get("viewer")
+        or gateway(settings) != destination
+        or (revision is not None and revision != current)
+    ):
+        raise Refused("Meaning search is off or the settings changed.")
+    return speech, allowed, min(limit, daily)
+
+
+def _passages(pg, speech, allowed, events=None):
+    from psycopg.rows import dict_row
+
+    sql = f"""SELECT e.id,a.text,a.field,e.fields,r.path,c.mp3,h.digest
+        {source(speech)}"""
+    params = []
+    if allowed is not None:
+        sql += " AND p.name=ANY(%s::text[])"
+        params.append(allowed)
+    if events is not None:
+        sql += " AND e.id=ANY(%s::bigint[])"
+        params.append(events)
+    with pg.cursor(row_factory=dict_row) as cur:
+        cur.execute(sql.encode(), params)
+        for row in cur:
+            if safe(row):
+                yield row
+
+
+def send(pg, settings, passages, *, query=None, revision=None):
+    """Re-read quoted events and reserve once. Return the number written and a query vector."""
+    if not pg.autocommit or pg.info.transaction_status:
+        raise ValueError("reservations require autocommit")
+    rate = validate(settings)
+    name, dims = settings["model"], settings["dimensions"]
+    with pg.transaction():
+        pg.execute("SET LOCAL synchronous_commit=on")
+        pg.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK,))
+        speech, allowed, daily = _policy(pg, settings, revision)
+        row = pg.execute(
+            "SELECT id FROM radio.embedding_model WHERE name=%s AND dimensions=%s", (name, dims)
+        ).fetchone()
+        if not row:
             row = pg.execute(
-                "SELECT id FROM radio.embedding_model WHERE name=%s AND dimensions=%s",
-                (model, dims),
+                "INSERT INTO radio.embedding_model(name,dimensions) VALUES(%s,%s) RETURNING id",
+                (name, dims),
             ).fetchone()
-            if row is None:
-                row = pg.execute(
-                    """INSERT INTO radio.embedding_model(name,dimensions) VALUES(%s,%s)
-                    ON CONFLICT(name,dimensions) DO UPDATE SET name=excluded.name RETURNING id""",
-                    (model, dims),
-                ).fetchone()
-            model_id = row[0]
-        with pg.cursor("prose", withhold=True) as cur, telemetry.queued():
-            with pg.transaction():
-                cur.execute(
-                    """SELECT DISTINCT d.text FROM radio.document d JOIN radio.event ev ON d.event_id=ev.id
-                  WHERE ev.kind='message' AND ev.checked='passed' AND NOT ev.encrypted
-                  AND NOT EXISTS (SELECT FROM radio.position p WHERE p.event_id=ev.id)
-                  AND NOT EXISTS (SELECT FROM radio.embedding e JOIN radio.embedding_model m ON e.model=m.id
-                  WHERE m.name=%s AND m.dimensions=%s AND e.text_hash=d.text_hash) ORDER BY 1""",
-                    (model, dims),
-                )
-            idle = True
-            for group in batched(cur, 64, strict=False):
-                idle = False
-                with activity("embed") as totals:
-                    totals[0] = len(group)
-                    selected = []
-                    for (text,) in group:
-                        if not prose(text):
-                            continue
-                        n = len(encode(text))
-                        count += 1
-                        tokens += n
-                        if (
-                            execute
-                            and n <= limit
-                            and pg.execute(
-                                """INSERT INTO radio.budget AS b VALUES((now() AT TIME ZONE 'UTC')::date,%s)
-                           ON CONFLICT(day) DO UPDATE SET tokens=b.tokens+excluded.tokens
-                           WHERE b.tokens+excluded.tokens<=%s RETURNING tokens""",
-                                (n, limit),
-                            ).fetchone()
-                        ):
-                            selected.append(text)
-                    if not selected:
-                        continue
-                    vectors = request(settings, selected)
-                    with pg.transaction():
-                        pg.execute("SELECT pg_advisory_xact_lock(119323301)")
-                        saved = 0
-                        for text, vec in zip(selected, vectors, strict=True):
-                            key = hashlib.sha256(text.encode()).hexdigest()
-                            saved += pg.execute(
-                                """INSERT INTO radio.embedding SELECT %s,%s,%s::halfvec
-                                WHERE EXISTS (SELECT FROM radio.document WHERE text_hash=%s)
-                                ON CONFLICT DO NOTHING""",
-                                (key[:32], model_id, json.dumps(vec, allow_nan=False), key[:32]),
-                            ).rowcount
-                    written += saved
-                    totals[1] = saved
-    finally:
-        pg.execute("SELECT pg_advisory_unlock(119323302)")
-    if idle:
-        with activity("embed"):
-            pass
-    cost = price * tokens / 1000000
+        model = row[0]
+        if query is not None:
+            asked = {hashlib.sha256(query.encode()).digest(): (query, "Query")}
+        else:
+            live = {
+                (r["id"], r["digest"]): (r["text"], r["field"])
+                for r in _passages(pg, speech, allowed, list(passages.values()))
+            }
+            asked = {d: live[e, d] for d, e in passages.items() if (e, d) in live}
+            if len(asked) != len(passages):
+                raise Refused("The source changed. Check coverage again.")
+        keys = {UUID(bytes=d[:16]): v for d, v in asked.items()}
+        known = pg.execute(
+            """SELECT k,b.vec::text,s.reserved FROM unnest(%s::uuid[]) k
+            LEFT JOIN radio.embedding b ON b.text_hash=k AND b.model=%s
+            LEFT JOIN radio.embedding_send s ON s.text_hash=k AND s.model=%s""",
+            (list(keys), model, model),
+        )
+        for key, vec, held in known:
+            if vec or held:
+                if query is not None:
+                    if vec:
+                        return 0, vec
+                    raise Refused("This query was reserved but has no vector.")
+                del keys[key]
+        spent, today, when = pg.execute(SPEND).fetchone()
+        selected = {}
+        total = 0
+        for key, (text, kind) in keys.items():
+            n = tokens(text, settings.get("encoding", "cl100k_base"))
+            if today + total + n <= daily and spent + (total + n) * rate <= LIMIT:
+                selected[key] = (text, kind, n)
+                total += n
+        if not selected:
+            if revision is not None or query is not None:
+                raise Refused("The budget is exhausted or the batch has changed.")
+            return 0, None
+        pg.execute(
+            """INSERT INTO radio.budget AS b(day,tokens,dollars)
+            VALUES((%s AT TIME ZONE 'UTC')::date,%s,%s)
+            ON CONFLICT(day) DO UPDATE SET tokens=b.tokens+excluded.tokens,dollars=b.dollars+excluded.dollars""",
+            (when, total, total * rate),
+        )
+        with pg.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO radio.embedding_send VALUES(%s,%s,%s,%s,%s,%s)",
+                [(model, key, kind, n, n * rate, when) for key, (_, kind, n) in selected.items()],
+            )
+    # Never retry an uncertain send. A reservation without a vector explains the gap.
+    vectors = request(settings, [v[0] for v in selected.values()])
+    with pg.transaction(), pg.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO radio.embedding VALUES(%s,%s,%s::halfvec) ON CONFLICT DO NOTHING",
+            [
+                (key, model, json.dumps(vec, allow_nan=False))
+                for key, vec in zip(selected, vectors, strict=True)
+            ],
+        )
+    return len(selected), json.dumps(vectors[0]) if query is not None else None
+
+
+def embed(pg, settings, execute):
+    rate = validate(settings)
+    speech, allowed, _ = _policy(pg, settings)
+    known = {
+        key
+        for (key,) in pg.execute(
+            """SELECT text_hash FROM (
+        SELECT model,text_hash FROM radio.embedding UNION ALL SELECT model,text_hash FROM radio.embedding_send
+        ) k JOIN radio.embedding_model m ON m.id=k.model WHERE m.name=%s AND m.dimensions=%s""",
+            (settings["model"], settings["dimensions"]),
+        )
+    }
+    candidates = {}
+    count = written = 0
+    with telemetry.queued():
+        for row in _passages(pg, speech, allowed):
+            digest = row["digest"]
+            if digest not in candidates and UUID(bytes=digest[:16]) not in known:
+                candidates[digest] = row["id"]
+                count += tokens(row["text"], settings.get("encoding", "cl100k_base"))
+        for group in batched(candidates.items(), 64, strict=False):
+            with activity("embed") as totals:
+                totals[0] = len(group)
+                if execute:
+                    totals[1], _ = send(pg, settings, dict(group))
+                    written += totals[1]
+        if not candidates:
+            with activity("embed"):
+                pass
     print(
         "distinct",
-        count,
+        len(candidates),
         "tokens",
-        tokens,
+        count,
         "estimated cost",
-        format(cost, "f"),
+        format(rate * count, "f"),
         "written",
         written,
         flush=True,

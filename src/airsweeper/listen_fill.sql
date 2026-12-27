@@ -90,5 +90,7 @@ UPDATE party p SET first_t=s.a,last_t=s.b FROM (SELECT party_id,min(t) a,max(t) 
  JOIN affected_party USING(party_id) GROUP BY party_id) s WHERE p.id=s.party_id;
 -- Whole replica cleanup
 DELETE FROM signal_group g WHERE NOT EXISTS(SELECT FROM signal_shape WHERE group_id=g.id);
-DELETE FROM embedding e WHERE NOT EXISTS(SELECT FROM document d WHERE d.text_hash=e.text_hash);
+-- Queries and individual transcript readings have no document of their own.
+DELETE FROM embedding e WHERE NOT EXISTS(SELECT FROM document d WHERE d.text_hash=e.text_hash)
+ AND NOT EXISTS(SELECT FROM embedding_send s WHERE s.model=e.model AND s.text_hash=e.text_hash);
 DELETE FROM recording r WHERE NOT EXISTS(SELECT FROM event WHERE recording_id=r.id);

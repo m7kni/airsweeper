@@ -76,6 +76,8 @@ def initialise(pg):
             pg.execute("""ALTER TABLE signal_shape ADD COLUMN occupied_hz real, ADD COLUMN line_hz real,
                 ADD COLUMN layout text, ADD COLUMN evidence text
                 CHECK(evidence IN ('named','structured','strong'))""")
+        if pg.execute("SELECT to_regclass('radio.embedding_send')").fetchone()[0] is None:
+            pg.execute(_sql("embedding"), prepare=False)
         listen_transcripts.initialise(pg)
 
 
@@ -407,7 +409,11 @@ def command(argv):
         parser.add_argument("--database", action="append", required=True, type=Path)
     else:
         parser.add_argument("--settings", required=True, type=Path)
-        parser.add_argument(
+        mode = parser.add_mutually_exclusive_group()
+        mode.add_argument(
+            "--prepare", action="store_true", help="upgrade the search copy without sending text"
+        )
+        mode.add_argument(
             "--execute", action="store_true", help="permit text to leave the database"
         )
     args = parser.parse_args(argv[1:])
@@ -417,8 +423,10 @@ def command(argv):
     try:
         pg = importlib.import_module("psycopg")
         with pg.connect(private(args.dsn_file), autocommit=True, connect_timeout=12) as conn:
-            if argv[0] == "sync":
+            if argv[0] == "sync" or args.prepare:
                 initialise(conn)
+                if argv[0] == "embed":
+                    return 0
             while True:
                 if argv[0] == "sync":
                     invalidated: set[str] = set()

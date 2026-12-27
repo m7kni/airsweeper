@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import time
+from decimal import Decimal
 
 import pytest
 
@@ -13,7 +14,14 @@ from airsweeper import cli, listen_embed, listen_search, listen_store
 
 def test_filter_and_permissions(tmp_path):
     assert listen_embed.prose("Please remember the spare batteries.")
+    assert listen_embed.prose("Please send 2 spare batteries.")
+    assert listen_embed.prose("The spare batteries are in Box 12.")
     for value in (
+        "Please drive to 12 north 34 west.",
+        "Please send to grid 42",
+        "Please visit the site.example now",
+        "Please report to unit 3A",
+        "Please check the value 2.5",
         "driver 123 is on the way",
         "new!",
         "Store this CALL in the file",
@@ -181,10 +189,17 @@ def test_search_sync(postgres, tmp_path, monkeypatch, capsys):
     sent = []
 
     def respond(settings, values):
+        # A second session can already see the reservation before the HTTP request.
+        assert pg.execute("SELECT kind,tokens,dollars FROM radio.embedding_send").fetchone() == (
+            "Message",
+            6,
+            Decimal("0.0000006"),
+        )
         sent.extend(values)
         return [[1] + [0] * 1023 for _ in values]
 
     monkeypatch.setattr(listen_embed, "request", respond)
+    assert cli.main([*cmd, "--prepare"]) == 0
     assert cli.main(cmd) == 0
     assert not sent
     original = settings.read_text()
@@ -211,7 +226,11 @@ def test_search_sync(postgres, tmp_path, monkeypatch, capsys):
     assert pg.execute("select count(*) from radio.document").fetchone()[0] == 0
     assert pg.execute("select count(*) from radio.conversation_parts").fetchone() == (1,)
     assert pg.execute("select count(*) from radio.signal_shape").fetchone()[0] == 1
-    for table in ("party", "event_party", "measurement", "embedding"):
+    # Paid vectors survive a sync, including a period without a matching document.
+    assert pg.execute(
+        "SELECT count(*) FROM radio.embedding JOIN radio.embedding_send USING(model,text_hash)"
+    ).fetchone() == (1,)
+    for table in ("party", "event_party", "measurement"):
         assert pg.execute("select count(*) from radio." + table).fetchone()[0] == 0
 
 
