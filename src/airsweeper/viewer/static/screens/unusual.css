@@ -1,0 +1,8 @@
+.unusual-date { align-items: end; }
+.unusual { margin-top: 14px; border-top: 3px solid var(--s1); }
+.unusual + .unusual { border-top-color: var(--s2); }
+.unusual h2 { font-size: 16px; }
+.unusual table { font-size: 13px; margin-top: 8px; }
+.unusual th, .unusual td { padding: 7px 5px; text-align: right; white-space: nowrap; }
+.unusual th:first-child { text-align: left; }
+.unusual td:nth-child(2) { font-weight: 700; }

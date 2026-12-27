@@ -30,3 +30,11 @@ Open a bar to see its receptions in [Search](search.md). Each row counts a share
 A zero means the viewer found no matching items during recorded time. **Not recorded** means it found neither coverage nor items. For a band, rates use time recorded in any part of it. For a channel, they use time recorded on that frequency. A gap measures elapsed time between matching calls, not proof that the channel was silent. Open it to inspect the calls on either side.
 
 Choose shorter periods or add search filters if there is too much activity. The viewer asks you to narrow the comparison rather than charting only the first page.
+
+## Find an unusual evening
+
+In **Analysis**, open **Unusual evenings** and choose a date. The viewer compares 18:00 to midnight with the same weekday in the previous four weeks. It ranks the largest rises in transmissions per covered hour. It divides the total earlier transmissions by the total earlier coverage, so a short recording carries less weight. It leaves out frames.
+
+Each channel needs coverage on the chosen evening and at least an hour across two or more earlier evenings. For an identity, every channel it used in the comparison must qualify. Time recorded on several of those channels at once counts once. **New identities in this comparison** means absent from those earlier evenings, not necessarily from the rest of the archive.
+
+Choose a count under a date to open the receptions behind it, including copies. Choose an identity to see its wider history. If imports or copy checks are still running, choose **Compare** again when they finish. An earlier recording that arrives late can change the ranking.

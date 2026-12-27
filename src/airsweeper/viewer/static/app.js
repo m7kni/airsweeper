@@ -35,6 +35,7 @@ const UNDER = {
 // Tabs that lead to more than one screen: [label, screen, tab].
 const TABS = {
   __proto__: null,
+  analysis: ["Comparison", [["Compare periods", "analysis"], ["Unusual evenings", "unusual"]]],
   messages: ["Kind of data", [["Messages", "messages"], ["Sensors", "devices", "sensors"], ["Meters", "devices", "meters"], ["Packets", "packets"]]],
   tags: ["What to manage", [["Tags", "tags"], ["Names", "tags", "names"], ["Corrections", "tags", "corrections"], ["Automatic rules", "rules"], ["History", "tags", "history"], ["Saved searches", "tags", "saved"], ["Needs a look", "tags", "review"]]],
 };
@@ -64,7 +65,7 @@ function top(at, title, sub, right) {
   const [label, list] = group;
   const mine = list.filter(([, screen]) => screen === at.screen);
   const current = mine.find(([, , tab]) => tab === at.tab) || mine[0];
-  const own = at.screen === "tags" ? {} : at.filters;
+  const own = at.screen === "tags" || under(at.screen) === "analysis" ? {} : at.filters;
   const shared = under(at.screen) === "messages" ? { from: own.from, to: own.to } : own;
   parts.push(tabs(label, list.map((one) => {
     const filters = one === current ? own : shared;
