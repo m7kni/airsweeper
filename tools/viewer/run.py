@@ -173,6 +173,8 @@ def main(arguments: list[str] | None = None) -> int:
         (folder / "audio").mkdir()
         for name, module in modules.items():
             audio = folder / "audio" if getattr(module, "SOUND", False) else None
+            place = f"[viewer.roots.audio]\nprefix = '{data.AUDIO}'\nfolder = '{audio}'\n"
+            sound = place if audio else ""
             for theme in THEMES:
                 for path in PATHS:
                     title = f"{name} {theme} {path}"
@@ -183,7 +185,7 @@ def main(arguments: list[str] | None = None) -> int:
                                 with (
                                     servers.copy(dsn, "one_run") as own,
                                     servers.connect(own) as pg,
-                                    servers.viewer(folder, servers.as_reader(own), audio) as url,
+                                    servers.viewer(folder, servers.as_reader(own), sound) as url,
                                 ):
                                     pg.execute("SET search_path=radio,public")
                                     viewer = Viewer(url, theme, pg, audio=audio)

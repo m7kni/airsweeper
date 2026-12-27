@@ -12,6 +12,7 @@ import { badge, button } from "../core/parts.js";
 import { question } from "../core/results.js";
 import { address, openItem } from "../core/router.js";
 import { date, dateOf, full, time } from "../core/time.js";
+import { lines, path } from "./shared/item.js";
 
 const AUDIO = {
   __proto__: null, // the state comes from the server
@@ -40,7 +41,6 @@ const REASONS = {
 const same = (a, b) => a?.key === b?.key && a?.rec === b?.rec;
 const itemOf = (call) => ({ key: call.key, rec: call.recording });
 const called = (who) => who?.name || who?.value;
-const path = ({ key }, end) => `/items/${encodeURIComponent(key)}/${end}`;
 
 let wanted; // the call whose conversation shall play as soon as it is here
 const KEEP = 20;
@@ -89,11 +89,11 @@ function reasons({ grouping, total, calls }, mine) {
   return h("details", { open: mine.why, on: { toggle: ({ target }) => (mine.why = target.open) } }, h("summary", {}, "Why these calls are together"),
     h("p", {}, total === 1 ? "No other call was close enough to join this one." : REASONS[reason] || reason),
     uncertain && total > 1 && h("p", {}, "This is a guess. A pause can also be the end of one conversation and the start of another."),
-    h("ul", { class: "plain" }, [
-      ["Grouped by", reason],
-      ["Longest pause", limit === null ? "not known for this version" : seconds(limit)],
-      ["Rule version", String(version)],
-    ].map(([name, value]) => h("li", {}, `${name}: ${value}`))));
+    lines([
+      { label: "Grouped by", value: reason },
+      { label: "Longest pause", ...(limit === null ? { hidden: "not known for this version" } : { value: limit, as: "seconds" }) },
+      { label: "Rule version", value: version },
+    ]));
 }
 
 export default {

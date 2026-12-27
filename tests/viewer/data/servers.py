@@ -18,8 +18,6 @@ import psycopg
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
-from tests.viewer.data import AUDIO
-
 IMAGE = "paradedb/paradedb:18-v0.28.0"
 READER = "viewer_read"
 
@@ -117,21 +115,15 @@ def _ready(url: str, process: subprocess.Popen) -> None:
 
 
 @contextmanager
-def viewer(folder: Path, dsn: str, audio: Path | None = None) -> Generator[str]:
-    """Run "airsweeper viewer" on a free port. Gives its address, which ends in a slash.
-
-    "audio" is the folder with the files that the invented rows name, for a test that needs sound.
-    """
+def viewer(folder: Path, dsn: str, more: str = "") -> Generator[str]:
+    """Run "airsweeper viewer" on a free port, with "more" settings. Gives its address, with a slash."""
     secret = folder / "read.dsn"
     secret.write_text(dsn)
     secret.chmod(0o600)
     with closing(socket.create_server(("127.0.0.1", 0))) as free:
         port = free.getsockname()[1]
     config = folder / "viewer.toml"
-    text = f"[viewer]\nport = {port}\nread_dsn_file = 'read.dsn'\n"
-    if audio:
-        text += f"[viewer.roots.audio]\nprefix = '{AUDIO}'\nfolder = '{audio}'\n"
-    config.write_text(text)
+    config.write_text(f"[viewer]\nport = {port}\nread_dsn_file = 'read.dsn'\n{more}")
     environment = {k: v for k, v in os.environ.items() if not k.startswith("AIRSWEEPER_")}
     command = [sys.executable, "-m", "airsweeper.cli", "viewer", "--config", str(config)]
     process = subprocess.Popen(command, env=environment, stdout=subprocess.DEVNULL)

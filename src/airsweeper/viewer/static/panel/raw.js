@@ -1,6 +1,7 @@
 // What is stored of the item: each part with its own state, and the bytes themselves.
+import { get } from "../core/api.js";
 import { h } from "../core/dom.js";
-import { count } from "../core/format.js";
+import { count, hz, seconds } from "../core/format.js";
 import { anchor, badge, button } from "../core/parts.js";
 import { about } from "./shared/item.js";
 
@@ -13,6 +14,10 @@ const STATES = {
   missing: ["Missing", "warn", "bad"],
   offline: ["Storage offline", "gap"],
   not_available: ["Not available yet", "gap"],
+  not_kept: ["Not kept", "x"],
+  removed: ["Removed", "x"],
+  damaged: ["Cannot be used", "warn", "bad"],
+  unknown: ["Not known now", "clock"],
 };
 const PARTS = [
   ["audio", "Audio"], ["bytes", "Raw bytes"], ["samples", "Raw samples"], ["spectrum", "Stored spectrum"], ["pictures", "Pictures"],
@@ -63,10 +68,42 @@ async function copy(text, shown) {
   return copyByCommand(text);
 }
 
-function download(hex, name) {
-  const url = URL.createObjectURL(new Blob([Uint8Array.from(hex.match(/../g), (pair) => parseInt(pair, 16))]));
+function save(content, name) {
+  const url = URL.createObjectURL(new Blob([content]));
   h("a", { href: url, download: name }).click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+const unhex = (hex) => Uint8Array.from(hex.match(/../g), (pair) => parseInt(pair, 16));
+
+/** One clip with its two SigMF files. The server checks it first, so that a fault is told here. */
+function clip(one, path, { signal }) {
+  const says = h("p", { role: "status", class: "small" });
+  const place = { recording: one.recording, clip: one.clip };
+  const run = (then) => async ({ currentTarget: pressed }) => {
+    pressed.disabled = true;
+    says.textContent = "Checking the clip";
+    try {
+      then(await get(`${path}/clip.sigmf-meta`, place, signal));
+      says.textContent = "The download has started. Keep both files of a clip together.";
+    } catch (error) {
+      if (!signal.aborted) says.textContent = `Not downloaded. ${error.message}`;
+    } finally {
+      pressed.disabled = false;
+    }
+  };
+  const samples = () => h("a", { href: `api/v1${path}/clip.sigmf-data?${new URLSearchParams(place)}`, download: true }).click();
+  const facts = [seconds(one.seconds), `${hz(one.usable_hz)} wide`, `${count(one.bytes)} bytes`,
+    !one.whole && "holds only a part of the item", one.partly_silent && "other signals are silenced"].filter(Boolean);
+  return h("div", { class: "clip" }, h("p", { class: "small" }, facts.join(", ")),
+    h("div", { class: "acts" }, button("Download samples (SigMF)", run(samples), { cls: "small", icon: "down" }),
+      button("Download metadata (SigMF)", run((meta) => save(JSON.stringify(meta), `airsweeper-${one.clip}.sigmf-meta`)), { cls: "small", icon: "down" })), says);
+}
+
+function clips([best, ...others], path, ctx) {
+  const more = `${count(others.length)} more ${others.length === 1 ? "clip" : "clips"}`;
+  return [clip(best, path, ctx),
+    others.length > 0 && h("details", {}, h("summary", { class: "small" }, more), others.map((one) => clip(one, path, ctx)))];
 }
 
 function dump({ raw, key }) {
@@ -80,7 +117,7 @@ function dump({ raw, key }) {
   };
   return [h("h3", {}, "Raw bytes"), shown,
     h("div", { class: "acts" }, button("Copy bytes", run, { cls: "small" }),
-      button("Download bytes", () => download(raw, `${key.slice(0, 12)}.bin`), { cls: "small", icon: "down" })), says];
+      button("Download bytes", () => save(unhex(raw), `${key.slice(0, 12)}.bin`), { cls: "small", icon: "down" })), says];
 }
 
 export default {
@@ -94,8 +131,9 @@ export default {
     // The player is a part of its own. Until it is there, the browser can open the sound itself.
     const listen = !found.encrypted && stored.audio.state === "available"
       && [" ", anchor("Open the audio", `api/v1${path}/audio?recording=${found.recording}`, { cls: "" })];
+    const beside = { audio: listen, samples: stored.samples.clips && clips(stored.samples.clips, path, ctx) };
     return h("div", {},
-      h("dl", {}, PARTS.map(([name, label]) => state(label, stored[name], name === "audio" && listen))),
+      h("dl", {}, PARTS.map(([name, label]) => state(label, stored[name], beside[name]))),
       found.raw && dump(found));
   },
 };
