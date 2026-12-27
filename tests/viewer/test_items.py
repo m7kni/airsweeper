@@ -81,6 +81,23 @@ def odd() -> data.Recording:
     return made
 
 
+def spare() -> data.Recording:
+    """Words, bytes and names of files at the places where a correction can ask for them."""
+    made = data.Recording("spare", "EX-Receiver-5", NOON, 171_000_000)
+    made.heard(
+        "example",
+        1,
+        decoded={
+            "text": "The other odd one",
+            "notes": {"text": ["a green umbrella"], "kept": 1, "from": "/invented/recordings/spare.iq"},
+            "where": {"kept": 2, "inside": ["spare.iq"]},
+            "data_hex": "6c616d70",
+            "count": 3,
+        },
+    )  # fmt: skip
+    return made
+
+
 @pytest.fixture(scope="module")
 def full(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
     if os.getenv("TEST_PARADEDB") != "1":
@@ -89,7 +106,7 @@ def full(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
     folder.chmod(0o700)
     with servers.paradedb() as (_, dsn), servers.connect(dsn) as pg:
         made = made_world(folder, pg, dsn)
-        for recording in (*data.recordings(), faint(), frames_for_many(), extra(), odd()):
+        for recording in (*data.recordings(), faint(), frames_for_many(), extra(), odd(), spare()):
             load(made, recording)
         catch_up(made)
         yield made
@@ -240,7 +257,7 @@ def test_no_value_of_any_item_is_missing(full: World, client: Any) -> None:
                 if name == "decoded" or name in internal:
                     continue
                 for one in _stored(value):
-                    hidden = isinstance(one, str) and "/invented" in one
+                    hidden = isinstance(one, str) and ("/invented" in one or one == "spare.iq")
                     # The time basis "range" says the same.
                     hidden |= (name, one) == ("timing", "window") and "range" in shown
                     assert hidden or _said(one, shown), (found["type"], name, one)
@@ -328,6 +345,112 @@ def test_corrections_beside_the_original(full: World, client: Any) -> None:
     assert get(client, key)["texts"][0]["text"] == "Not certain"
     [who] = get(client, pick(full, "d.text='The odd one'"))["identities"]
     assert (who["name"], who["value"], who["find"]) == ("Bus depot", "EX-501", "id:example::EX-501")
+
+
+@pytest.fixture
+def uncorrected(full: World) -> Iterator[str]:
+    """The item of spare(), clear and without a correction before and after the test."""
+    key = pick(full, "d.text='The other odd one'")
+    yield key
+    full.pg.execute("DELETE FROM viewer.edit WHERE kind='correction'")
+    full.pg.execute("UPDATE radio.event SET encrypted=false WHERE event_key=%s", (key,))
+
+
+@pytest.mark.parametrize(
+    ("field", "encrypted", "secret"),
+    [
+        ("text", True, "The other odd one"),
+        ("notes.text", True, "a green umbrella"),
+        ("data_hex", True, "6c616d70"),
+        ("notes", False, "spare.iq"),
+        ("where", False, "spare.iq"),
+    ],
+)
+def test_an_original_is_no_way_round(
+    full: World, client: Any, uncorrected: str, field: str, encrypted: bool, secret: str
+) -> None:
+    """The new value is harmless, so only the original can give the secret away."""
+    change(client, "correction", 1, uncorrected, subject=field)
+    full.pg.execute(
+        "UPDATE radio.event SET encrypted=%s WHERE event_key=%s", (encrypted, uncorrected)
+    )
+    [one] = client.get(f"/api/v1/items/{uncorrected}").json()["corrections"]
+    assert secret not in json.dumps(one["original"])
+    assert '"hidden": ' in json.dumps(one["original"])
+
+
+def test_a_correction_hides_what_its_field_hides(
+    full: World, client: Any, uncorrected: str
+) -> None:
+    """An earlier load left words, bytes and names of files. No way through the reply shows them."""
+    key = uncorrected
+    values = {
+        "text": "a corrected umbrella",
+        "field.decoded.notes": {"text": ["an umbrella"], "kept": 5, "from": "see spare.iq"},
+        "notes.text": ["one more umbrella"],
+        "frame_hex": "756d6272656c6c61",
+        "field.file": "spare.iq",
+        "where": {"spare.iq": 1, "kept": "/invented/recordings/spare.iq"},
+        "count": 4,
+    }
+    for field, value in values.items():
+        change(client, "correction", value, key, subject=field)
+
+    def rows() -> dict[str, tuple[Any, Any]]:
+        found = get(client, key)
+        assert "spare.iq" not in json.dumps(found)
+        return {one["field"]: (one["original"], one["corrected"]) for one in found["corrections"]}
+
+    file = {"hidden": "It names a stored file."}
+    words = {"hidden": "The content of an encrypted item is not shown."}
+    clear = rows()
+    assert clear["text"] == ("The other odd one", "a corrected umbrella")
+    assert clear["field.decoded.notes"] == (
+        {"text": ["a green umbrella"], "kept": 1, "from": file},
+        {"text": ["an umbrella"], "kept": 5, "from": file},
+    )
+    assert clear["where"] == (
+        {"kept": 2, "inside": [file]},
+        {"hidden": file, "kept": file},
+    )
+    assert clear["field.file"] == (None, file)
+    assert clear["count"] == (3, 4)
+
+    full.pg.execute("UPDATE radio.event SET encrypted=true WHERE event_key=%s", (key,))
+    found = json.dumps(get(client, key))
+    for secret in ("umbrella", "The other odd one", "756d6272656c6c61", "6c616d70"):
+        assert secret not in found, secret
+    kept = rows()
+    assert kept["text"] == (words, words)
+    assert kept["field.decoded.notes"] == (
+        {"text": [words], "kept": 1, "from": file},
+        {"text": [words], "kept": 5, "from": file},
+    )
+    assert kept["notes.text"] == ([words], [words])
+    assert kept["count"] == (3, 4)
+
+
+def test_texts_that_name_a_file(full: World, client: Any) -> None:
+    key = pick(full, "d.text='The other odd one'")
+    say = """UPDATE radio.document SET text=%s
+        WHERE event_id=(SELECT id FROM radio.event WHERE event_key=%s)"""
+    full.pg.execute(say, ("read from spare.iq", key))
+    try:
+        found = get(client, key)
+        assert "spare.iq" not in json.dumps(found)
+        assert found["texts"][0]["hidden"] == "It names a stored file."
+    finally:
+        full.pg.execute(say, ("The other odd one", key))
+
+
+def test_a_failed_transcript_names_no_file(full: World, client: Any) -> None:
+    key = pick(full, "e.kind='call' AND NOT e.encrypted AND r.radio='EX-Receiver-1'")
+    transcribe(full, key, "model-c", "")
+    fail = "UPDATE radio.transcript SET state='failed',text=NULL,failure=%s WHERE model='model-c'"
+    full.pg.execute(fail, ("cannot open /invented/audio/other.mp3",))
+    [one] = [one for one in get(client, key)["transcripts"] if one["model"] == "model-c"]
+    assert one["failure"] == "It names a stored file."
+    full.pg.execute("DELETE FROM radio.transcript WHERE model='model-c'")
 
 
 def test_every_transcript_is_shown_apart(full: World, client: Any) -> None:

@@ -76,7 +76,8 @@ _GROUP = {name: group for group, names in _CHECKS.items() for name in names.spli
 _WHO = """address destination destination_id group id receiver sender source source_id talkgroup
     target"""
 _STORED_PLACES = ("file", "recording")  # names of files, and only the server needs them
-_WORDS = ("text", "transcript")  # never shown for an encrypted item
+_WORDS = ("text", "transcript")  # never shown for an encrypted item, nor any bytes
+_FILE = "It names a stored file."
 
 _ENCRYPTED = "This {} is encrypted, so its content was not kept and there is nothing to play."
 _STATES = {
@@ -214,7 +215,9 @@ class _Item:
             *((() if name == "decoded" else (name,), level) for name, level in inner.items()),
         ]
         # The whole place, and the name of the file if it looks like one.
-        places = [place for place in (row["path"], row["mp3"]) if place]
+        told = [level.get(name) for _, level in self.levels for name in _STORED_PLACES]
+        told = [row["path"], row["mp3"], *told]
+        places = [place for place in told if place and isinstance(place, str)]
         names = [name for place in places if "." in (name := place.rsplit("/", 1)[-1])]
         self.places = [place for place in places if "/" in place] + names
 
@@ -230,7 +233,46 @@ class _Item:
 
     def column(self, name: str, label: str, value: Any, names: str = "", **more: Any) -> list[Part]:
         self.claim(names, value)
+        if why := self.hidden((name,), value):
+            return [{"name": name, "label": label, "hidden": why}]
         return _part(name, label, value, **more)
+
+    def _names_file(self, text: str) -> bool:
+        return any(place in text for place in self.places)
+
+    def hidden(self, path: tuple[str, ...], value: Any) -> str | None:
+        """Why the single value at this place must not leave the server, if it must not.
+
+        Every part, text and correction of the reply asks this. "path" has each name on the way to
+        the value, so that a list or an object under a name is held to the same rule.
+        """
+        names = [name.lower() for name in path]
+        if isinstance(value, str) and (
+            self._names_file(value) or any(name in _STORED_PLACES for name in names)
+        ):
+            return _FILE
+        if any(self._names_file(name) for name in path):
+            return _FILE
+        if self.row["encrypted"]:
+            if any(name in _WORDS for name in names):
+                return "The content of an encrypted item is not shown."
+            if any(name == "raw" or name.endswith(("_hex", "_raw")) for name in names):
+                return "Bytes of an encrypted item are not shown."
+        return None
+
+    def _key(self, name: str) -> str:
+        return "hidden" if self._names_file(name) else name
+
+    def safe(self, path: tuple[str, ...], value: Any) -> Any:
+        """The value with {"hidden": why} in place of each one inside it that must stay here."""
+        if isinstance(value, dict):
+            return {self._key(k): self.safe((*path, k), v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self.safe(path, one) for one in value]
+        if value is None:
+            return None
+        why = self.hidden(path, value)
+        return {"hidden": why} if why else value
 
     def _covered(self, name: str, value: Any) -> bool:
         if name == "parties" and isinstance(value, list):
@@ -255,17 +297,11 @@ class _Item:
             for row in self.more["readings"]
         )
 
-    def _leaf(self, name: str, value: Any) -> dict[str, Any]:
-        if isinstance(value, str) and any(place in value for place in self.places):
-            return {"hidden": "It names a stored file."}
-        if self.row["encrypted"] and name in _WORDS:
-            return {"hidden": "The content of an encrypted item is not shown."}
-        return {"value": value}
-
     def tree(self, name: str, value: Any, path: tuple[str, ...], find: bool = True) -> list[Part]:
         """A field as one part, with the ones inside it. Nothing for a field without a value."""
         if value is None or value in ("", [], {}):
             return []
+        name = self._key(name)
         part: Part = {"name": name, "label": _label(name)}
         if isinstance(value, dict):
             inside = [self.tree(k, v, (*path, k), find) for k, v in value.items()]
@@ -276,12 +312,12 @@ class _Item:
                 for i, one in enumerate(value, 1)
             ]
         else:
-            leaf = self._leaf(name, value)
-            part |= leaf
+            why = self.hidden(path, value)
+            part |= {"hidden": why} if why else {"value": value}
             tail = name.rpartition("_")[2] if "_" in name else ""
             if tail in _UNITS and _number(value) is not None and not isinstance(value, str):
                 part |= {"unit": _UNITS[tail], "label": _label(name.rpartition("_")[0])}
-            if find and "value" in leaf and (text := _field(path, value, self.kind)):
+            if find and not why and (text := _field(path, value, self.kind)):
                 part["find"] = text
             return [part]
         parts = [one for some in inside for one in some]
@@ -444,9 +480,22 @@ def _source(item: _Item) -> list[Part]:
     ]  # fmt: skip
 
 
-def _original(item: _Item, field: str) -> Any:
-    """What the decoder said in a field that the owner corrected."""
+def _correction(item: _Item, row: dict[str, Any]) -> dict[str, Any]:
+    """A field that the owner corrected, before and after, by the rules of any other field."""
+    field = row["field"]
     name = field.removeprefix("field.").removeprefix("decoded.")
+    path = tuple(name.split("."))
+    return {
+        "field": field,
+        "label": _label(field.removeprefix("field.")),
+        "original": item.safe(path, _original(item, name)),
+        "corrected": item.safe(path, row["value"]),
+        "at": stamp(row["at"]),
+    }
+
+
+def _original(item: _Item, name: str) -> Any:
+    """What the decoder said in this field, as it is stored."""
     if name == "text":
         return next((d["text"] for d in item.more["texts"] if d["part"] == "message"), None)
     if name == "type":
@@ -456,7 +505,7 @@ def _original(item: _Item, field: str) -> Any:
         for step in name.split("."):
             value = value.get(step) if isinstance(value, dict) else None
         if value is not None:
-            return item._leaf(name, value).get("value")
+            return value
     value = item.row.get(name) if name in _CORRECTED_COLUMNS else None
     return stamp(value) if isinstance(value, datetime) else value
 
@@ -547,7 +596,7 @@ async def _runs(conn: AsyncConnection, item: dict[str, Any]) -> list[list[Part]]
                     value = when if when.tzinfo else when.replace(tzinfo=UTC)
                 except ValueError:
                     pass
-            parts += _part(name, label, value)
+            parts += _part(name, label, _placeless(value))
         found.append(parts)
     return found
 
@@ -628,7 +677,8 @@ def _texts(item: _Item) -> Iterator[dict[str, Any]]:
     for one in item.more["texts"]:
         if one["part"] != "transcript":
             item.claim("text", one["text"])
-            yield one
+            why = item.hidden((), one["text"])
+            yield one | {"text": None, "hidden": why} if why else one
 
 
 def _transcripts(item: _Item) -> list[dict[str, Any]]:
@@ -640,7 +690,14 @@ def _transcripts(item: _Item) -> list[dict[str, Any]]:
         for one in item.more["texts"]
         if one["part"] == "transcript"
     ]
-    return item.more["transcripts"] or joined
+    found = item.more["transcripts"] or joined
+    for one in found:
+        if one["text"] and item.hidden((), one["text"]):
+            one["text"] = _FILE
+        # The program that failed may name any file, and not only the stored one.
+        if one.get("failure") and _placeless(one["failure"]) is None:
+            one["failure"] = _FILE
+    return found
 
 
 def _payload(item: _Item, parts: Iterable[Part]) -> list[Part]:
@@ -675,11 +732,7 @@ async def details(conn: AsyncConnection, key: str, recording: UUID) -> dict[str,
         "identities": await _parties(conn, item),
         "texts": list(_texts(item)),
         "transcripts": _transcripts(item),
-        "corrections": [
-            {"field": c["field"], "label": _label(c["field"].removeprefix("field.")),
-                "original": _original(item, c["field"]), "corrected": c["value"], "at": stamp(c["at"])}
-            for c in item.more["corrections"]
-        ],
+        "corrections": [_correction(item, one) for one in item.more["corrections"]],
         "heard": _heard(item),
         "call": _call(item),
         "signal": _signal(item),
@@ -690,9 +743,7 @@ async def details(conn: AsyncConnection, key: str, recording: UUID) -> dict[str,
         "raw": row["raw"],
     }  # fmt: skip
     rest, checks = item.fields()
-    setup = _Item(row | {"fields": None}, item.more).tree(
-        "setup", _placeless(row["setup"]), (), False
-    )
+    setup = item.tree("setup", _placeless(row["setup"]), (), False)
     return reply | {
         "checks": checks | {"payload": _payload(item, checks["payload"])},
         "fields": rest,

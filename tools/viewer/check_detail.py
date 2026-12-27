@@ -65,8 +65,10 @@ def _message(viewer: Viewer) -> tuple[str, str]:
             SELECT event_key,%s,'message',freq_hz,t,true,id FROM event WHERE event_key=%s
             RETURNING id)
         INSERT INTO viewer.edit(kind,subject,source,item,value)
-        SELECT 'correction','function','hand',id,'77' FROM i""",
-        (recording, key),
+        SELECT 'correction','function','hand',id,'77'::jsonb FROM i
+        UNION ALL SELECT 'correction','origin','hand',i.id,to_jsonb(r.path) FROM i,recording r
+            WHERE r.uid=%s""",
+        (recording, key, recording),
     )
     return key, recording
 
@@ -379,7 +381,9 @@ def check(page: Page, viewer: Viewer) -> None:
     # Simple at first: the long parts are closed.
     expect(panel.get_by_text("Start sample")).to_be_hidden()
     fixed = panel.locator("table.corrected tbody tr")
-    expect(fixed.locator("th, td")).to_have_text(["Function", "3", "77"])
+    expect(fixed.locator("th, td")).to_have_text(
+        ["Function", "3", "77", "Origin", "nothing stored", "It names a stored file."]
+    )
     checks = panel.locator(".checks")
     for label, value in (
         ("Payload check", "Passed"),
