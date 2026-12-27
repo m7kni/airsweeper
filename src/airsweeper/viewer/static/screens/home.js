@@ -6,6 +6,7 @@ import { h } from "../core/dom.js";
 import { redraw } from "../core/focus.js";
 import { count } from "../core/format.js";
 import { anchor, note } from "../core/parts.js";
+import { schemeName } from "../core/results.js";
 import { region } from "../core/states.js";
 import { ago, date, dateOf, full, moment, time } from "../core/time.js";
 import { gapState, isProblem, jobState, length, LOADING, moments, parts, recordingLink, recordings as amount, recordingState } from "./recordings.js";
@@ -83,10 +84,10 @@ function covered({ from, to, recordings }) {
   return { spans, seconds: total / 1000 };
 }
 
-function lastNight(when) {
+function lastNight(when, loadTimeline) {
   return {
     load: async (signal) => {
-      const [timeline, jobs] = await Promise.all([get("/recordings/timeline", when, signal), get("/recordings/jobs", { limit: 1 }, signal)]);
+      const [timeline, jobs] = await Promise.all([loadTimeline(), get("/recordings/jobs", { limit: 1 }, signal)]);
       const newest = timeline.recordings.length ? null : (await get("/recordings", { limit: 1 }, signal)).recordings[0];
       return { timeline, jobs, newest };
     },
@@ -119,15 +120,15 @@ const missing = (when) => ({
     !recordings.length && !unchecked && !after && h("p", { class: "quiet small" }, "No audio file is missing.")),
 });
 
-const counted = (when) => ({
+const counted = (when, loadTimeline) => ({
   load: async (signal) => {
-    const [counts, timeline] = await Promise.all([get("/summary/counts", when, signal), get("/recordings/timeline", when, signal)]);
+    const [counts, timeline] = await Promise.all([get("/summary/counts", when, signal), loadTimeline()]);
     return { counts, timeline };
   },
   show: ({ counts, timeline }) => {
     const of = Object.fromEntries(counts.kinds.map(({ kind, events }) => [kind, events]));
     const search = (filters, own = when) => link("search", { filters: { ...own, ...filters } });
-    const tile = (label, n, filters) => h("a", { class: "tile", href: search(filters) }, h("span", {}, label), h("b", {}, count(n)), h("small", {}, "this night"));
+    const tile = (label, n, filters) => h("a", { class: "tile", href: search(filters) }, h("span", {}, label), h("b", {}, count(n)), h("small", {}, n === 1 ? "record this night" : "records this night"));
     const byHour = new Map(counts.hours.map(({ hour, kinds }) => [Date.parse(hour), kinds]));
     const { spans } = covered(timeline);
     const rows = [];
@@ -142,9 +143,13 @@ const counted = (when) => ({
       counts.loading && note(LOADING),
       h("section", { class: "tiles", "aria-label": "Counts" }, KINDS.map(([kind, label]) => tile(label, of[kind] || 0, { kind })),
         tile("Encrypted", counts.encrypted, { encrypted: "yes", routine: "yes" })),
-      h("section", { class: "card" }, h("h2", {}, "Hour by hour"), columns({ label: "Items in each hour", rows, x: "Hour" })),
-      h("p", { class: "quiet small frames" }, "Repeating control frames are left out here. ",
-        h("a", { href: link("trunked") }, `${count(of.frame || 0)} control frames`), " were heard this night."));
+      h("p", {}, "One transmission can have several records. ",
+        anchor("Browse calls and conversations", link("calls", { filters: when }), { cls: "" })),
+      h("section", { class: "card" }, h("h2", {}, "Hour by hour"),
+        columns({ label: "Records in each hour", rows, x: "Hour", series: ["Records"], unit: "records" })),
+      h("p", { class: "quiet small frames" }, "The chart leaves out ",
+        h("a", { href: search({ kind: "frame", routine: "yes" }) }, `${count(of.frame || 0)} control frames`), ". ",
+        anchor("Browse trunked activity", link("trunked", { filters: when }), { cls: "" })));
   },
 });
 
@@ -152,7 +157,8 @@ const first = (when) => ({
   load: (signal) => get("/recordings/first-heard", { ...when, limit: 5 }, signal),
   show: ({ identities, more }) => (identities.length
     ? h("div", {}, h("ul", { class: "plain" }, identities.map((one) =>
-      h("li", {}, h("a", { href: link("search", { filters: { id: one.id } }) }, one.name || one.value),
+      h("li", {}, h("a", { href: link("identity", { filters: { ...when, id: one.id, routine: "yes" } }) },
+        `${schemeName(one.scheme)} ${one.name || one.value}`),
         h("span", { class: "quiet", "data-tip": full(one.first) }, ago(one.first))))),
     more && h("p", { class: "quiet small" }, "Only the latest five are shown."))
     : h("p", { class: "quiet" }, "Nobody new was heard.")),
@@ -183,13 +189,16 @@ export default {
       own.forEach((part) => part.reload());
       return h("section", { class: "card" }, h("h2", {}, title), own.map((part) => part.node));
     };
-    const counts = region(plain, counted(when));
+    // Share the request across the two cards, but let either retry after it finishes.
+    let pending;
+    const loadTimeline = () => (pending ??= get("/recordings/timeline", when, ctx.signal).finally(() => { pending = undefined; }));
+    const counts = region(plain, counted(when, loadTimeline));
     counts.reload();
     view.append(
       ...ctx.head(moments(from, to), h("div", { class: "acts" }, anchor("Earlier night", go(-1), { cls: "btn small" }), day < last && anchor("Later night", go(1), { cls: "btn small" }))),
       ...(older ? [note("Nothing was recorded last night. This is the newest night with a recording.")] : []),
       h("div", { class: "night-columns" },
-        h("div", {}, card(day === last ? "Last night" : `The night of ${date(from)}`, lastNight(when), missing(when)),
+        h("div", {}, card(day === last ? "Last night" : `The night of ${date(from)}`, lastNight(when, loadTimeline), missing(when)),
           h("section", { class: "card" }, h("h2", {}, "Following"),
             h("p", {}, "Check new calls and late imports since you last marked them as seen."),
             anchor("Open Following", link("following"), { cls: "btn small" })),

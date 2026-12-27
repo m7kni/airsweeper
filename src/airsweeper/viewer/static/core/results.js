@@ -30,7 +30,7 @@ import { icon } from "./icons.js";
 import { anchor, badge, button, check, CHECKS, chip, field, note } from "./parts.js";
 import { itemList, itemRow, table, tableRow } from "./rows.js";
 import { message } from "./states.js";
-import { date, full, time, zone } from "./time.js";
+import { date, dateOf, day, full, time, zone } from "./time.js";
 import { playButton } from "../panel/conversation.js";
 
 const PAGE = 50;
@@ -122,8 +122,33 @@ const typeName = (type) => titles.get(type) || type;
 
 const near = (tolerance) => (tolerance ? `, ${hz(tolerance)} on both sides` : ", exactly");
 
+/** A system and the kind of identity on it, for example "DMR talkgroup". */
+export function schemeName(scheme) {
+  const radio = /^(.+)-(group|radio)$/.exec(scheme);
+  if (radio) return `${radio[1].toUpperCase()} ${radio[2] === "group" ? "talkgroup" : "radio"}`;
+  return scheme.replaceAll(/[-_/]/g, " ");
+}
+
+const STATUS = { __proto__: null, audio: "Decoded", "encrypted-skip": "Encrypted, not decoded", failed: "Decoding failed" };
+
+export function identityParts(id) {
+  try {
+    const parts = id.split(":").map(decodeURIComponent);
+    if (parts.length === 3 && parts[0] && parts[2]) return { scheme: parts[0], network: parts[1], value: parts[2] };
+  } catch {
+    // An unreadable address is reported by the screen or the search service.
+  }
+}
+
+function identityLabel(id) {
+  const who = identityParts(id);
+  return who ? `${schemeName(who.scheme)} ${who.value}${who.network ? ` on ${who.network}` : ""}` : id;
+}
+
 /** A filter of an address in words, for its chip. */
 export function describe(name, value) {
+  if (name === "id") return identityLabel(value);
+  if (name === "field.status" && STATUS[value]) return STATUS[value];
   if (name === "kind") return KINDS[value] || value;
   if (name === "message_group") return MESSAGE_GROUPS[value] || value;
   if (name === "check") return STATES[value] || value;
@@ -181,15 +206,21 @@ function title(row) {
   const to = row.identities.filter((one) => !from.includes(one));
   const [a, b] = [from, to].map((list) => [...new Set(list.map(person))].slice(0, 3).join(", "));
   if (a || b) return a && b ? `${a} to ${b}` : a || b;
+  if (row.kind === "call") return [row.title || "Call", time(row.t), row.freq_hz != null && mhz(row.freq_hz)].filter(Boolean).join(", ");
   return row.kind === "signal" ? "Unknown signal" : "No text";
 }
 
 /** Why a row fits: each part of the search with the places where it was found. */
 export function reasons(row) {
   return row.matched.filter((one) => one.in.length).map((one) => {
-    const roles = (one.identities || []).map(({ id, role }) => `${roleName(role, decodeURIComponent(id.split(":")[0]))} on ${decodeURIComponent(id.split(":")[0])}`);
+    const roles = (one.identities || []).map(({ id, role }) => {
+      const scheme = identityParts(id).scheme;
+      return role === "group" ? schemeName(scheme) : `${roleName(role, scheme)} on ${schemeName(scheme)}`;
+    });
     const places = one.in.filter((place) => place !== "identity").map((place) => FOUND_IN[place] || place);
-    return h("span", { class: "why" }, `Found ${one.asked}: ${[...new Set([...roles, ...places])].join(", ")}`);
+    const asked = one.identities ? identityParts(one.asked)?.value || one.asked : one.asked;
+    const label = asked.startsWith("status:") && STATUS[asked.slice(7)] || asked;
+    return h("span", { class: "why" }, `Found ${label}: ${[...new Set([...roles, ...places])].join(", ")}`);
   });
 }
 
@@ -277,6 +308,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   const node = h("div", { class: "results" }, chips, notes, bar, list, foot);
 
   const picks = new Map();
+  const playable = new WeakSet();
   let restoring = ctx.place;
   let lost = false;
   let run; // the present search: how far it is, and what it said
@@ -416,7 +448,12 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
       return;
     }
     const given = target();
-    const buttons = run.shown ? actionButtons(given) : [];
+    const targets = {};
+    if (given.items) {
+      const items = given.items.filter((item) => playable.has(item));
+      targets.queue = items.length ? { ...given, items, count: items.length } : null;
+    }
+    const buttons = run.shown ? actionButtons(given, { targets }) : [];
     const words = given.items ? "With the selected items" : given.count === null ? "With every match, however many" : `With all ${many(given.count, of.one)}`;
     redraw(() => acts.replaceChildren(h("span", { class: "quiet small" }, words), ...buttons));
     acts.hidden = !buttons.length;
@@ -447,6 +484,9 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
       } },
     });
     box.items = of.picks(row);
+    box.items.forEach((item, i) => {
+      if (row.members ? row.members[i].sound : row.sound) playable.add(item);
+    });
     return h("label", { class: "pick" }, box);
   }
 
@@ -456,15 +496,32 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     const why = run.empty || (run.behind || run.loading ? "indexing" : "no_matches");
     const again = button("Check again", reload, { cls: "main" });
     const clear = button("Clear all filters", () => show(() => ({})));
-    if (why === "no_capture") return message("no-capture", { actions: [clear] });
-    if (why === "indexing") return message("indexing", { title: "Nothing found yet", actions: [again] });
+    // Use the last recording allowed by this search. Before 08:00 it belongs
+    // to the previous evening, even on a day when the clocks change.
+    const last = run.reply.last_recorded;
+    let night;
+    if (last) {
+      const hour = Number(time(last).slice(0, 2));
+      if (hour < 8) night = dateOf(day(dateOf(last))[0] - 1);
+      else if (hour >= 18 && dateOf(last) < dateOf(Date.now())) night = dateOf(last);
+    }
+    const back = anchor("Last recorded night", link("home", { filters: { night } }));
     if (run.routine.count > 0) {
       const frames = button("Show the routine frames", () => show((now) => ({ ...now, routine: "yes" })), { cls: "main" });
       return message("empty", { title: "Only routine frames matched", text: "They are left out until you ask for them.", actions: [frames, clear] });
     }
     const fuzzy = run.reply.filter.words && run.reply.filter.mode !== "fuzzy" &&
       button("Allow small spelling differences", () => show((now) => ({ ...now, mode: "fuzzy" })));
-    return message("empty", { actions: [fuzzy, clear].filter(Boolean) });
+    const reading = run.behind || run.loading;
+    const caveat = reading ? " Some recordings are still being read." : "";
+    if (run.reply.captured === false || why === "no_capture") {
+      return message("no-capture", { text: "No known recording covers this time with these filters." + caveat, actions: [back, clear] });
+    }
+    return message("empty", {
+      title: why === "indexing" ? "Nothing found yet" : "Nothing matched",
+      text: "Try fewer words, or remove a filter." + caveat,
+      actions: [fuzzy, clear, reading && again, back].filter(Boolean),
+    });
   }
 
   const looked = () => (run.back ? `Looked back to ${full(run.back)}.` : "");

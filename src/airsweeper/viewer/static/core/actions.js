@@ -15,7 +15,10 @@ let actions = [];
 /** list holds [name, action]. */
 export const setActions = (list) => (actions = list.filter(([, action]) => action));
 
-export const actionButtons = (target, { cls = "small" } = {}) =>
-  actions
-    .filter(([, action]) => action.applies?.(target) ?? true)
-    .map(([name, action]) => button(action.label(target), () => action.run(target), { name, icon: action.icon, cls }));
+/** A narrower target for one action applies to its label and its click alike. */
+export const actionButtons = (target, { cls = "small", targets = {} } = {}) =>
+  actions.flatMap(([name, action]) => {
+    const given = Object.hasOwn(targets, name) ? targets[name] : target;
+    if (!given || !(action.applies?.(given) ?? true)) return [];
+    return button(action.label(given), () => action.run(given), { name, icon: action.icon, cls });
+  });

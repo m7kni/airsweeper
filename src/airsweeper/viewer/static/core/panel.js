@@ -115,6 +115,7 @@ export function showPanel({ item }, { opened, again } = {}) {
   box.replaceChildren();
   if (!opened) return;
   const opener = rows.map((el) => holds(el, before) && $("[data-open]", el)).find(Boolean);
-  if (opener) opener.focus({ preventScroll: true });
+  if (from?.key === before?.key && from?.el.isConnected) restore(from);
+  else if (opener) opener.focus({ preventScroll: true });
   else restore(from);
 }

@@ -89,6 +89,27 @@ def test_receptions_and_readings_are_different(browser: TestClient) -> None:
     ]
 
 
+def test_sensor_history_keeps_extremes_and_zooms_to_sources(browser: TestClient) -> None:
+    query = {"device": devices.BUSY, "name": "temperature", "unit": "C"}
+    result = ask(browser, "devices", **query)
+    [sensor] = result["devices"]
+    assert sensor["readings"] == sensor["receptions"] == 300
+    assert sensor["last_heard"]["name"] == "temperature_C"
+    assert sensor["last_heard"]["value"] == 104
+    assert sensor["also_heard"]["unit"] == "Pa"
+    assert {row["name"] for row in result["recent"]} == {"temperature_C"}
+    [series] = result["series"]
+    early, late = series["buckets"]
+    assert [(b["min"], b["max"], b["samples"]) for b in (early, late)] == [
+        (-48, 101, 150), (-45, 104, 150),
+    ]  # fmt: skip
+    assert early["until"] < late["t"]
+    zoom = ask(browser, "devices", **query, **{"from": early["t"], "to": early["until"]})
+    [series] = zoom["series"]
+    assert [p["value"] for p in series["points"]] == list(range(-48, 102))
+    assert series["points"][-1]["key"] == zoom["recent"][0]["key"]
+
+
 def test_packets_filter_only_metadata_shown_in_the_list(browser: TestClient) -> None:
     rows = ask(browser, "packets", type="ax25")["items"]
     assert [
@@ -132,6 +153,30 @@ def test_packets_filter_only_metadata_shown_in_the_list(browser: TestClient) -> 
         ("passed", {"present": True, "passed": None}),
         ("passed", {"present": False, "passed": None}),
     ]
+
+
+def test_packet_rate_tolerance_and_earlier_match(postgres, browser: TestClient) -> None:
+    pg, _ = postgres
+    pg.execute("""WITH original AS (SELECT * FROM event WHERE protocol_id=(
+        SELECT id FROM protocol WHERE name='ax25') ORDER BY t DESC LIMIT 1)
+        INSERT INTO event(t,freq_hz,uid,event_key,recording_id,protocol_id,decoder_id,
+            kind,checked,fields)
+        SELECT t+n*interval '1 second',freq_hz,left(k,32)::uuid,k,recording_id,
+            protocol_id,decoder_id,kind,checked,
+            jsonb_build_object('symbol_rate',CASE WHEN n=1 THEN 1370.375 ELSE 1371 END)
+        FROM original,(SELECT n,encode(sha256(int8send(n)),'hex') k FROM generate_series(1,90) n) a""")
+    query = {"type": "ax25", "symbol_rate": "1370"}
+    assert ask(browser, "packets", **query)["items"] == []
+    selected = {**query, "tolerance": "0.5"}
+    [match] = ask(browser, "packets", **selected)["items"]
+    assert match["symbol_rate"] == 1370.375
+    assert ask(browser, "packets/count", **selected) == {"count": 1, "complete": True}
+    assert ask(browser, "packets", type="ax25", symbol_rate="1370.375")["items"] == [match]
+    for tolerance in ("-1", "nan", "inf"):
+        assert (
+            browser.get("/api/v1/packets", params={**query, "tolerance": tolerance}).status_code
+            == 400
+        )
 
 
 def test_packet_distinguishes_unavailable_path() -> None:

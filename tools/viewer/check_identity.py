@@ -65,7 +65,7 @@ def three_ways_in(page: Page, viewer: Viewer) -> None:
     visit(page, viewer, "#/search?q=EX-101")
     settled(page)
     expect(page.get_by_role("link", name=re.compile("^All activity of EX-101"))).to_have_count(2)
-    page.get_by_role("link", name="All activity of EX-101 on dmr-radio").click()
+    page.get_by_role("link", name="All activity of EX-101 on DMR radio").click()
     title(page)
     expect(total(page)).to_have_text(SUM)
     first = page.url
@@ -79,6 +79,10 @@ def three_ways_in(page: Page, viewer: Viewer) -> None:
     # Another identity of the item, and from an item of that page back to the first.
     panel.get_by_role("link", name="All activity of EX-TG8 on dmr-group").click()
     expect(page.locator("#who")).to_have_text("EX-TG8")
+    title(page, "DMR talkgroup")
+    expect(page.get_by_text("dmr-group::EX-TG8", exact=True)).to_be_hidden()
+    page.get_by_text("Technical detail", exact=True).click()
+    expect(page.get_by_text("dmr-group::EX-TG8", exact=True)).to_be_visible()
     wanted = len(stored(viewer, of("EX-TG8", "dmr-group")))
     expect(total(page)).to_contain_text(f"{wanted} items")
     settled(page)
@@ -99,7 +103,7 @@ def three_ways_in(page: Page, viewer: Viewer) -> None:
     page.reload()
     page.get_by_role("table", name="Names").wait_for()
     names = table(page, "Names")
-    assert names["Bus depot (EX-101)"][:2] == ["dmr-radio", str(ALL_ITEMS)]
+    assert names["Bus depot (EX-101)"][:2] == ["DMR radio", str(ALL_ITEMS)]
     page.get_by_role("link", name="Bus depot (EX-101)").click()
     expect(total(page)).to_have_text(SUM)
     assert page.url == first
@@ -115,7 +119,7 @@ def what_it_says(page: Page, viewer: Viewer) -> None:
     expect(page.locator(".hidden-count")).to_contain_text(f"{ROUTINE_ITEMS} routine frames hidden")
     assert everything(page) == stored(viewer, f"{ORDINARY} AND {of('EX-101', 'dmr-radio')}")
     card = page.locator("#view .card").first
-    for text in ("dmr-radio", "Not known", RADIO):
+    for text in ("DMR radio", "Not known", RADIO):
         expect(card).to_contain_text(text)
     did = {name: cells[:2] for name, cells in table(page, "What it did").items()}
     assert did == {
@@ -124,15 +128,15 @@ def what_it_says(page: Page, viewer: Viewer) -> None:
     }  # fmt: skip
     # Whom it was heard with, and the way to those items.
     [(who, [system, together, *others])] = table(page, "Heard with").items()
-    assert (who, system, together) == ("EX-TG8", "dmr-group", f"{ALL_ITEMS} items")
+    assert (who, system, together) == ("EX-TG8", "DMR talkgroup", f"{ALL_ITEMS} items")
     assert len(others) == 3 and all(others)
-    page.get_by_role("link", name="34 items with EX-TG8 on dmr-group").click()
+    page.get_by_role("link", name="34 items with EX-TG8 on DMR talkgroup").click()
     title(page, "Search")
     settled(page)
     expect(count(page)).to_have_text(f"{ALL_ITEMS} items")
     page.go_back()
     # The same number elsewhere is another page with its own total.
-    page.locator(".same").get_by_role("link", name="EX-101 on nxdn-radio").click()
+    page.locator(".same").get_by_role("link", name="EX-101 on NXDN radio").click()
     expect(total(page)).to_have_text("1 item: 1 ordinary and 0 routine")
     # A kind narrows the list. The numbers of the page stay.
     page.go_back()
@@ -318,7 +322,7 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     expect(box(page)).to_be_focused()
     page.keyboard.type(RADIO)
     page.keyboard.press("Enter")
-    link = page.get_by_role("link", name="All activity of EX-101 on dmr-radio")
+    link = page.get_by_role("link", name="All activity of EX-101 on DMR radio")
     expect(link).to_be_visible()
     settled(page)
     viewer.tab_to(page, link)

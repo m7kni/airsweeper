@@ -4,9 +4,9 @@ import { get } from "../core/api.js";
 import { h } from "../core/dom.js";
 import { count, hz, mhz, seconds } from "../core/format.js";
 import { anchor, badge, button, facts, field, note, tabs } from "../core/parts.js";
-import { table } from "../core/rows.js";
+import { table, tableRow } from "../core/rows.js";
 import { message, region } from "../core/states.js";
-import { ago, date, dateOf, full, moment, time, zoneLabel } from "../core/time.js";
+import { ago, date, dateOf, full, moment, moments as times, time, zoneLabel } from "../core/time.js";
 
 const HOUR = 3600e3;
 const RECORDING = {
@@ -76,6 +76,7 @@ export function length(s) {
 const between = (a, b) => length((Date.parse(b) - Date.parse(a)) / 1000);
 export const moments = (a, b) => `${date(a)}, ${time(a)} to ${dateOf(a) === dateOf(b) ? "" : `${date(b)}, `}${time(b)}`;
 const band = ({ low_hz: low, high_hz: high }) => (low === null ? "Not known" : `${mhz(low)} to ${mhz(high)}`);
+const radio = (name) => name === "import" ? "Imported recording" : name || "Unknown";
 
 /** Whether saved data, each folder of files and live radio can be reached, each with its own time. */
 export const parts = (ctx) =>
@@ -130,14 +131,15 @@ function drawTimeline(data, said) {
     : ["waiting", "heard"].find((state) => states.includes(state)) || "silent");
   const recording = (one) => {
     const words = one.states.map((state) => (RECORDING[state] || [state])[0]).join(", ");
-    const tip = `${full(one.start)}\n${length(one.seconds)}, ${words}`;
+    const centre = one.centre_hz === null ? "Centre unknown" : `Centre ${mhz(one.centre_hz)}`;
+    const tip = `${full(one.start)}\n${centre}, ${length(one.seconds)}, ${words}`;
     return mark(`tl-rec ${look(one)}`, one.start, one.end || one.start, span, tip, recordingLink(one.recording));
   };
   const gap = (one) => mark(`tl-gap ${one.state}`, one.start, one.end, span, `${word(one.state)}\n${moments(one.start, one.end)}`);
   const lanes = data.receivers.map(({ receiver, gaps }) => {
     const own = lines(data.recordings.filter((one) => one.receiver === receiver));
     if (!own.length) own.push([]);
-    return h("div", { class: "tl-row" }, h("span", { class: "tl-name" }, receiver || "Receiver unknown"),
+    return h("div", { class: "tl-row" }, h("span", { class: "tl-name" }, radio(receiver)),
       h("div", {}, own.map((line, i) => h("div", { class: "tl-track" }, i === 0 && gaps.map(gap), line.map(recording)))));
   });
   if (data.overlaps.length) {
@@ -159,10 +161,10 @@ function drawTimeline(data, said) {
   return [
     h("div", { class: "timeline", role: "group", "aria-label": "Timeline of recordings" }, lanes, axis), key,
     data.more && note("There are more recordings than one timeline can hold. Choose a shorter time."),
-    h("details", { class: "tbl" }, h("summary", {}, `Show ${count(list.length)} gaps and overlaps as a table`),
+    h("details", { class: "tbl" }, h("summary", {}, `Show ${count(list.length)} ${data.filtered ? "overlaps" : "gaps and overlaps"} as a table`),
       table({ label: "Gaps and overlaps", rows: list, columns: [
         { label: "What", cell: (r) => (r.overlap ? badge("Overlap") : plain ? badge(word(r.state), { icon: "gap" }) : gapState(r.state)) },
-        { label: "Receiver", cell: (r) => (r.overlap ? "" : r.receiver || "Unknown") },
+        { label: "Receiver", cell: (r) => (r.overlap ? "" : radio(r.receiver)) },
         { label: "Time", cell: (r) => moments(r.start, r.end) },
         { label: "Length", num: true, cell: (r) => between(r.start, r.end) },
         !plain && { label: "Planned band", cell: (r) => (r.plan ? band(r.plan) : "") },
@@ -170,11 +172,24 @@ function drawTimeline(data, said) {
   ];
 }
 
-function timeline(ctx, from, to, said) {
+function timeline(ctx, first, last, said) {
+  if (ctx.filters.state?.[0] === "media_missing") return note("Missing audio is checked a page at a time in the list. No timeline is available for this filter.");
+  const span = 8 * 24 * HOUR;
+  let end = last;
+  const move = (until) => { end = until; part.reload(); };
   const part = region({ ...ctx, address: { ...ctx.address, filters: {} } }, {
-    load: (signal) => get("/recordings/timeline", { from, to }, signal),
-    show: (data) => (data.receivers.length ? h("div", {}, drawTimeline(data, said))
-      : h("p", { class: "quiet" }, "Nothing was recorded near this time, and the schedule is unknown.")),
+    load: (signal) => get("/recordings/timeline", {
+      ...ctx.filters, limit: null, after: null,
+      from: new Date(Math.max(first, end - span)).toISOString(), to: new Date(end).toISOString(),
+    }, signal),
+    show: (data) => h("div", {},
+      last - first > span && h("div", { class: "acts" },
+        button("Earlier timeline", () => move(Date.parse(data.from)), { disabled: Date.parse(data.from) <= first }),
+        moments(data.from, data.to),
+        button("Later timeline", () => move(Date.parse(data.to) + span), { disabled: Date.parse(data.to) >= last })),
+      data.filtered && note("Only matching recordings are shown. Clear the recording filters to see gaps."),
+      data.receivers.length ? drawTimeline(data, said)
+        : h("p", { class: "quiet" }, data.filtered ? "No recording matched in this window." : "Nothing was recorded near this time, and the schedule is unknown.")),
   });
   part.reload();
   return h("section", { class: "card" }, h("h2", {}, "Timeline"), part.node);
@@ -192,6 +207,7 @@ const LABELS = {
   low: (v) => `Centre from ${mhz(v)}`,
   high: (v) => `Centre to ${mhz(v)}`,
   rate: (v) => `Rate ${hz(Number(v))}`,
+  receiver: (v) => `Receiver ${radio(v)}`,
   state: (v) => (RECORDING[v] || JOB[v] || [v])[0],
 };
 const label = (name, value) => {
@@ -211,6 +227,7 @@ const local = (t) => {
 };
 
 function form(ctx, choices) {
+  const problem = h("p", { class: "problem", role: "alert", hidden: true });
   const now = (name) => ctx.filters[name]?.[0] || "";
   const part = (name, by) => (now(name) ? Number(now(name)) / by : "");
   const any = (list, words = String) => [["", "Any"], ...list.map((v) => [v, words(v)])];
@@ -218,37 +235,90 @@ function form(ctx, choices) {
     event.preventDefault();
     const given = Object.fromEntries(new FormData(event.target));
     const whole = (text, by) => (text === "" ? "" : Math.round(Number(text) * by));
-    const at = (text) => (text ? new Date(moment(text)).toISOString() : "");
+    const at = (name) => {
+      const text = given[name];
+      if (!text) return "";
+      if (now(name) && text === local(now(name))) return now(name);
+      return new Date(times(text).at(name === "from" ? 0 : -1) ?? moment(text)).toISOString();
+    };
+    const from = at("from"), to = at("to");
+    const invalid = (name, words) => {
+      problem.textContent = words;
+      problem.hidden = false;
+      event.target.elements[name].focus();
+    };
+    if (Date.parse(from) >= Date.parse(to)) return invalid("to", "The start must be before the end.");
+    if (given.max && +given.min > +given.max) return invalid("max", "The minimum length cannot exceed the maximum.");
+    if (given.high && +given.low > +given.high) return invalid("high", "The first centre frequency cannot exceed the last.");
     ctx.go(link("recordings", { filters: {
-      from: at(given.from), to: at(given.to), min_seconds: whole(given.min, 60), max_seconds: whole(given.max, 60),
+      from, to, min_seconds: whole(given.min, 60), max_seconds: whole(given.max, 60),
       low: whole(given.low, 1e6), high: whole(given.high, 1e6),
       receiver: given.receiver, rate: given.rate, stage: given.stage, state: given.state,
     } }));
   };
   const number = { type: "number", min: "0", step: "any" };
-  return h("form", { class: "controls card", role: "search", "aria-label": "Recordings", on: { submit: search } },
+  return h("form", { class: "controls card", role: "search", "aria-label": "Recordings", on: { submit: search, input: () => { problem.hidden = true; } } },
     field(`From (${zoneLabel()})`, { name: "from", type: "datetime-local", value: now("from") && local(now("from")) }),
     field(`To (${zoneLabel()})`, { name: "to", type: "datetime-local", value: now("to") && local(now("to")) }),
     field("At least, minutes", { name: "min", ...number, value: part("min_seconds", 60) }),
     field("At most, minutes", { name: "max", ...number, value: part("max_seconds", 60) }),
     field("Centre from, MHz", { name: "low", ...number, value: part("low", 1e6) }),
     field("Centre to, MHz", { name: "high", ...number, value: part("high", 1e6) }),
-    field("Receiver", { name: "receiver", options: any(choices.receivers), value: now("receiver") }),
+    field("Receiver", { name: "receiver", options: any(choices.receivers, radio), value: now("receiver") }),
     field("Sample rate", { name: "rate", options: any(choices.rates, hz), value: now("rate") }),
-    field("Stage", { name: "stage", options: any(choices.stages), value: now("stage") }),
+    choices.stages.some(Boolean) && field("Stage", { name: "stage", options: any(choices.stages.filter(Boolean)), value: now("stage") }),
     field("State", { name: "state", options: any(choices.states, (s) => (RECORDING[s] || [s])[0]), value: now("state") }),
-    h("button", { type: "submit", class: "btn main" }, "Search"));
+    h("button", { type: "submit", class: "btn main" }, "Search"), problem);
 }
 
 const scheduled = (rows) => rows.some(({ plan }) => plan.state !== "unknown");
 const planned = ({ state, start, end }) =>
   (state === "planned" ? moments(start, end) : state === "not_planned" ? "Nothing planned" : "Schedule unknown");
 
+/** Keep earlier rows and any open details in place when another page arrives. */
+function paged(ctx, first, { label, columns, added }) {
+  const grid = table({ label, columns, rows: [] });
+  const body = grid.querySelector("tbody");
+  const problem = h("div", { role: "alert", class: "problem", tabindex: "-1" });
+  const jobs = Boolean(first.jobs);
+  const seen = new Set();
+  let after;
+  const more = button("Show more", async () => {
+    problem.textContent = "";
+    more.disabled = true;
+    try {
+      const page = await get(jobs ? "/recordings/jobs" : "/recordings", { ...ctx.filters, after }, ctx.signal);
+      more.disabled = false;
+      const row = add(page);
+      if (!row && !after) problem.textContent = "There are no more matches.";
+      (row?.querySelector("a, summary") || (after ? more : problem)).focus();
+    } catch (error) {
+      if (ctx.signal.aborted) return;
+      problem.textContent = error.message;
+      more.disabled = false;
+      more.focus();
+    }
+  });
+  function add(page) {
+    after = page.after;
+    more.hidden = !after;
+    // A job may have changed state and moved later in the queue.
+    const rows = (page.jobs || page.recordings).filter((r) => !seen.has(r.job || r.recording));
+    for (const r of rows) seen.add(r.job || r.recording);
+    added?.(page, rows, grid.querySelector("table"));
+    const fresh = rows.map((r) => tableRow(r, columns));
+    body.append(...fresh);
+    return fresh[0];
+  }
+  add(first);
+  return [grid, h("div", { class: "center" }, more, problem)];
+}
+
 function listed(ctx, first) {
-  const rows = [];
-  const box = h("div");
   const cells = new Map();
   const trouble = h("div");
+  const schedule = h("p", { class: "quiet" }, "Schedule unknown for these recordings, so it is not known what was planned.");
+  const unchecked = h("div");
 
   /** Rows come first. The files can be slow, so their state is added when it is known. */
   async function files(list) {
@@ -267,36 +337,41 @@ function listed(ctx, first) {
     }
   }
 
-  function add(page) {
-    rows.push(...page.recordings);
-    for (const r of page.recordings) cells.set(r.recording, h("span", { class: "states" }, r.states.map(recordingState)));
-    const more = async (event) => {
-      event.currentTarget.disabled = true;
-      try {
-        add(await get("/recordings", { ...ctx.filters, after: page.after }, ctx.signal));
-      } catch (error) {
-        if (!ctx.signal.aborted) box.append(h("p", { class: "problem", role: "alert" }, error.message));
-      }
-    };
-    box.replaceChildren(h("div", {},
-      page.unchecked > 0 && note(`The files of ${recordings(page.unchecked)} could not be checked, so this list may be too short.`),
-      rows.length > 0 && !scheduled(rows) && h("p", { class: "quiet" }, "Schedule unknown for these recordings, so it is not known what was planned."),
-      table({ label: "Recordings", rows, columns: [
-        { label: "Start", cell: (r) => h("a", { href: recordingLink(r.recording) }, full(r.start)) },
-        { label: "Length", num: true, cell: (r) => length(r.seconds) },
-        { label: "Receiver", cell: (r) => r.receiver || "Unknown" },
-        { label: "Centre", num: true, cell: (r) => (r.centre_hz === null ? "Unknown" : mhz(r.centre_hz)) },
-        { label: "Rate", num: true, cell: (r) => (r.rate === null ? "Unknown" : hz(r.rate)) },
-        { label: "Stage", cell: (r) => r.stage || "" },
-        { label: "State", cell: (r) => cells.get(r.recording) },
-        { label: "Rows copied", num: true, cell: (r) => count(r.rows) },
-        scheduled(rows) && { label: "Planned", cell: (r) => planned(r.plan) },
-      ].filter(Boolean) }),
-      page.after ? h("div", { class: "center" }, button("Show more", more, { name: "more" })) : ""));
-    files(page.recordings);
+  function state(r) {
+    const cell = h("span", { class: "states" }, r.states.map(recordingState));
+    cells.set(r.recording, cell);
+    return cell;
   }
-  add(first);
-  return [trouble, box];
+  const columns = [
+    { label: "Start", cell: (r) => h("a", { href: recordingLink(r.recording) }, full(r.start)) },
+    { label: "Length", num: true, cell: (r) => length(r.seconds) },
+    { label: "Receiver", cell: (r) => radio(r.receiver) },
+    { label: "Centre", num: true, cell: (r) => (r.centre_hz === null ? "Unknown" : mhz(r.centre_hz)) },
+    { label: "Rate", num: true, cell: (r) => (r.rate === null ? "Unknown" : hz(r.rate)) },
+    { label: "State", cell: state },
+    { label: "Rows copied", num: true, cell: (r) => count(r.rows) },
+  ];
+  let staged = false, total = 0;
+  function added(page, rows, grid) {
+    total += page.unchecked;
+    if (total) unchecked.replaceChildren(note(`The files of ${recordings(total)} could not be checked, so this list may be too short.`));
+    // Only add an optional column on the first page that has a value for it.
+    function column(label, cell, earlier) {
+      columns.push({ label, cell });
+      grid.tHead.rows[0].append(h("th", { scope: "col" }, label));
+      for (const row of grid.tBodies[0].rows) row.append(h("td", {}, earlier));
+    }
+    if (!staged && rows.some((r) => r.stage)) {
+      staged = true;
+      column("Stage", (r) => r.stage || "", "");
+    }
+    if (!schedule.hidden && scheduled(rows)) {
+      schedule.hidden = true;
+      column("Planned", (r) => planned(r.plan), "Schedule unknown");
+    }
+    files(rows);
+  }
+  return [trouble, unchecked, schedule, paged(ctx, first, { label: "Recordings", columns, added })];
 }
 
 function list(view, ctx) {
@@ -308,11 +383,11 @@ function list(view, ctx) {
     show: (page) => {
       const newest = page.recordings[0];
       const [from, to] = [ctx.filters.from?.[0], ctx.filters.to?.[0]];
-      const end = to || (from ? new Date(Date.parse(from) + 24 * HOUR).toISOString() : newest && (newest.end || newest.start));
-      const start = from || (end && new Date(Date.parse(end) - 24 * HOUR).toISOString());
+      const end = to ? Date.parse(to) : from ? Date.parse(from) + 24 * HOUR : Date.parse(newest?.end || newest?.start);
+      const start = from ? Date.parse(from) : end - 24 * HOUR;
       return h("div", {},
         page.loading && note(LOADING),
-        start && Date.parse(start) < Date.parse(end) && timeline(ctx, start, end, newest && !scheduled(page.recordings)),
+        start < end && timeline(ctx, start, end, newest && !scheduled(page.recordings)),
         newest || page.after ? listed(ctx, page)
           : message("empty", { title: "No recording matched", text: page.unchecked ? "The storage of some recordings cannot be used now, so their files could not be checked." : "Remove a filter, or choose another time." }));
     },
@@ -348,7 +423,7 @@ function sideBySide(one) {
     ["Start", () => full(plan.start), full(one.start)],
     ["End", () => full(plan.end), one.end ? full(one.end) : "Not known"],
     ["Band", () => band(plan), band(one)],
-    ["Receiver", () => plan.receiver, one.receiver || "Not known"],
+    ["Receiver", () => radio(plan.receiver), radio(one.receiver)],
   ] });
 }
 
@@ -394,8 +469,7 @@ function drawOne(ctx, one) {
           ["Last sign of life", one.job.seen ? full(one.job.seen) : "Not known"], ["Imported", one.job.loaded ? full(one.job.loaded) : "Not yet"]])])),
     h("section", {}, h("h2", {}, "What was searched"),
       one.decoders.length ? table({ label: "Decoders", rows: one.decoders, columns: [
-        { label: "Decoder", cell: (d) => d.name },
-        { label: "Version", cell: (d) => h("span", { "data-tip": d.version }, d.version.slice(0, 12)) },
+        { label: "Decoder", cell: (d) => d.title },
         { label: "Channels", num: true, cell: (d) => (d.channels === null ? "Not known" : count(d.channels)) },
         { label: "Time covered", num: true, cell: time_of },
         { label: "From the start", cls: "txt", cell: (d) => (d.searched?.length ? spans(d.searched) : "") },
@@ -403,6 +477,8 @@ function drawOne(ctx, one) {
       ] }) : h("p", { class: "quiet" }, "It is not known what was searched.")),
     h("details", { class: "card" }, h("summary", {}, "Technical detail"), facts([
       ["Identifier", h("code", {}, one.recording)],
+      ["Receiver", one.receiver],
+      ...one.decoders.map((d) => [d.name, h("code", {}, d.version)]),
       ["Worker", one.job?.technical.worker], ["Decoder error", one.job?.technical.error], ["Import error", one.job?.technical.import_error],
       ...one.runs.map((run, i) => [`Run ${one.runs.length - i}`, [run.result, run.started, run.version].filter(Boolean).join(", ")]),
     ])));
@@ -424,7 +500,8 @@ function jobs(view, ctx) {
       return h("div", {},
         data.queue === "paused" && note("The queue is paused. Jobs that run now will finish, and no other starts."),
         h("div", { class: "acts pills" }, Object.entries(data.counts).map(pill)),
-        data.jobs.length ? table({ label: "Processing jobs", rows: data.jobs, columns: [
+        data.jobs.length ? paged(ctx, data, { label: "Processing jobs", columns: [
+          { label: "Job", cell: (j) => j.job.slice(0, 10) },
           { label: "State", cell: (j) => jobState(j.state) },
           { label: "Recording", cell: (j) => (j.recording ? h("a", { href: recordingLink(j.recording) }, full(j.start)) : "Not imported, so its time is not known") },
           { label: "Length", num: true, cell: (j) => length(j.seconds) },
@@ -432,9 +509,9 @@ function jobs(view, ctx) {
           { label: "Last sign of life", cell: (j) => (j.seen ? h("span", { "data-tip": full(j.seen) }, ago(j.seen)) : "None yet") },
           { label: "Problem", cls: "txt", cell: (j) => [j.technical.error && problemOf(j.technical.error), j.technical.import_error && "The result could not be imported."].filter(Boolean).join(" ") },
           { label: "", cell: (j) => h("details", {}, h("summary", {}, "Technical detail"), facts([
-            ["Worker", j.technical.worker || "None"], ["Crashes", count(j.crashes)], ["Error", j.technical.error], ["Import error", j.technical.import_error]])) },
+            ["Job", j.job], ["Worker", j.technical.worker || "None"], ["Crashes", count(j.crashes)], ["Error", j.technical.error], ["Import error", j.technical.import_error]])) },
         ] }) : message("empty", { title: "No job is in this state", text: "Choose another state." }),
-        data.more && h("p", { class: "quiet small" }, `The first ${count(data.jobs.length)} are shown. Choose a state to see fewer.`));
+        data.more && h("p", { class: "quiet small" }, "Jobs can change state between pages. Refresh to update earlier rows."));
     },
   });
   const reach = parts(ctx);

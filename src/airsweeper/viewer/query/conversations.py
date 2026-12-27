@@ -55,7 +55,9 @@ _CARDS = """WITH line AS MATERIALIZED (
         (array_agg(type ORDER BY ordinal))[1] AS type,(array_agg(title ORDER BY ordinal))[1] AS title,
         (array_agg(call ORDER BY ordinal) FILTER (WHERE said AND NOT encrypted))[1] AS first_said,
         array_agg(key ORDER BY ordinal) FILTER (WHERE copy_of IS NULL) AS keys,
-        array_agg(recording ORDER BY ordinal) FILTER (WHERE copy_of IS NULL) AS recordings
+        array_agg(recording ORDER BY ordinal) FILTER (WHERE copy_of IS NULL) AS recordings,
+        array_agg(CASE WHEN stored AND NOT encrypted THEN type END ORDER BY ordinal)
+            FILTER (WHERE copy_of IS NULL) AS audio_types
     FROM known GROUP BY id""".replace(
     "{encrypted}", content.ENCRYPTED.replace("c.status", "w_c.status")
 )
@@ -300,8 +302,10 @@ def _card(
         "found": _around(matched, words) if words and matched else None,
         # What an action on the card gets. A copy is the same call, so it is not among them.
         "members": [
-            {"key": key, "recording": uid.hex}
-            for key, uid in zip(row["keys"] or [], row["recordings"] or [], strict=True)
+            {"key": key, "recording": uid.hex, "sound": protocol in files.AUDIBLE}
+            for key, uid, protocol in zip(
+                row["keys"] or [], row["recordings"] or [], row["audio_types"] or [], strict=True
+            )
         ],
     }
 

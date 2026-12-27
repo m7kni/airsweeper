@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
-from urllib.parse import quote, unquote
+from urllib.parse import parse_qs, quote, unquote
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Locator, Page, expect
@@ -464,11 +464,11 @@ def one_radio(page: Page, viewer: Viewer) -> None:
     # The word means the number on both systems, and the page says so.
     who = page.locator(".who")
     expect(who).to_have_count(2)
-    expect(who.filter(has_text="dmr-radio")).to_contain_text("26 routine frames")
+    expect(who.filter(has_text="DMR radio")).to_contain_text("26 routine frames")
     settled(page)
     assert everything(page) == stored(viewer, f"{ORDINARY} AND {of('EX-101')}")
     assert len(shown(page)) == ordinary + 1
-    page.get_by_role("button", name="Only EX-101 on dmr-radio").click()
+    page.get_by_role("button", name="Only EX-101 on DMR radio").click()
     expect(count(page)).to_have_text(f"{ordinary} items")
     expect(hidden).to_contain_text(f"{routine} routine frames hidden")
     one = of("EX-101", "dmr-radio")
@@ -598,20 +598,44 @@ def links_from_other_screens(page: Page, viewer: Viewer) -> None:
     visit(page, viewer, home)
     new = page.locator("section.card").filter(has_text="Heard for the first time")
     expect(new.get_by_role("link")).to_have_count(5)
+    view = page.locator("#view")
+    frames_link = view.get_by_role("link", name="control frames")
+    expect(frames_link).to_be_visible()
+    expect(view.locator('[aria-busy="true"]')).to_have_count(0)
+    # The hour chart and the coverage summary must tell the same story about this night.
+    visits = page.evaluate(
+        """performance.getEntriesByType('resource').filter(
+          one => new URL(one.name).pathname.endsWith('/recordings/timeline')).length"""
+    )
+    dates = {"from": ["2025-10-25T17:00:00.000Z"], "to": ["2025-10-26T08:00:00.000Z"]}
+    targets = {}
+    for screen in ("calls", "trunked", "identity"):
+        urls = view.locator(f'a[href^="#/{screen}?"]').evaluate_all("a => a.map(x => x.hash)")
+        targets[screen] = [
+            q for url in urls if (q := parse_qs(url.split("?")[1])).items() >= dates.items()
+        ]
+    calls = view.get_by_role("region", name="Counts").get_by_role("link", name="Calls")
+    raw = calls.filter(has_text="records").count()
+    frames_url = frames_link.get_attribute("href")
+    assert visits == raw == 1 and all(targets.values()), (visits, targets, raw, frames_url)
+    follow(frames_link, f"e.kind='frame' AND {inside}")
+
     only_frames = 0
     for i in range(5):
         visit(page, viewer, home)
         link = new.get_by_role("link").nth(i)
-        scheme, _, value = unquote(unquote(link.get_attribute("href").split("id=")[1])).split(":")
-        ordinary = f"{ORDINARY} AND {of(value, scheme)}"
-        if stored(viewer, ordinary):
-            follow(link, ordinary)
-            continue
-        # A sensor sends nothing but routine frames. The page says so and offers them.
+        url = link.get_attribute("href")
+        assert url and url.startswith("#/identity?")
+        params = parse_qs(url.split("?")[1])
+        assert params.items() >= dates.items() and params["routine"] == ["yes"]
+        scheme, _, value = unquote(params["id"][0]).split(":")
+        where = f"{of(value, scheme)} AND {inside}"
+        wanted = stored(viewer, where)
+        assert wanted
+        if not stored(viewer, f"{ORDINARY} AND {where}"):
+            only_frames += 1
         link.click()
-        expect(page.get_by_role("heading", name="Only routine frames matched")).to_be_visible()
-        follow(page.get_by_role("button", name="Show the routine frames"), of(value, scheme))
-        only_frames += 1
+        assert everything(page) == wanted, page.url
     assert only_frames
 
     [(uid,)] = viewer.pg.execute(
@@ -1083,7 +1107,9 @@ def how_many(page: Page, viewer: Viewer) -> None:
     acts.get_by_role("button", name="Tag 15 items").click()
     for i in range(3):
         page.get_by_role("checkbox", name=re.compile("^Select: ")).nth(i).check()
-    for name in names:
+    # This selection contains only messages. All the other actions keep every item.
+    expect(acts.get_by_role("button", name="Queue")).to_have_count(0)
+    for name in ("Tag", "Export", "Map", "Make a rule for"):
         expect(acts.get_by_role("button", name=f"{name} 3 items", exact=True)).to_be_visible()
     acts.get_by_role("button", name="Tag 3 items").click()
     whole, some = page.evaluate("window.given")

@@ -82,20 +82,44 @@ def check(page: Page, viewer: Viewer) -> None:
     _shot(page, viewer, "sensors")
     chart.locator(".plot").click(position={"x": 1, "y": 100})
     _opened(page, href, "EX-Sparse")
-    page.go_back()
+    page.keyboard.press("Escape")
+    expect(page.locator("#panel")).not_to_be_visible()
     next_point = chart.get_by_role("link", name="5 C", exact=True)
     second = next_point.get_attribute("href")
     assert second is not None and second != href
     next_point.click()
     _opened(page, second, "EX-Sparse")
-    page.go_back()
+    page.keyboard.press("Escape")
+    expect(page.locator("#panel")).not_to_be_visible()
 
-    page.get_by_role("textbox", name="Reading name", exact=True).fill("temperature")
-    page.get_by_role("textbox", name="Unit", exact=True).fill("F")
+    expect(next_point).to_be_focused()
+    expect(chart.get_by_role("table")).to_be_visible()
+    page.get_by_label("Reading name", exact=True).fill("temperature")
+    page.get_by_label("Unit", exact=True).fill("F")
     page.get_by_role("button", name="Filter readings").click()
     expect(_chart(page, "F")).to_be_visible()
     expect(_chart(page, "C")).to_have_count(0)
     expect(page.get_by_text("5 receptions, 1 reading", exact=True)).to_be_visible()
+
+    _open(page, viewer, "devices", tab="sensors", device=devices.BUSY, name="temperature", unit="C")
+    chart = _chart(page, "C")
+    chart.locator("summary").click()
+    early = chart.get_by_role("link", name=re.compile("-48 C.*101 C.*150 readings"))
+    early.click()
+    chart.locator("summary").click()
+    expect(chart.get_by_role("link")).to_have_count(150)
+    expect(chart.get_by_role("link", name="-48 C", exact=True)).to_be_visible()
+    identity = page.get_by_role("link", name="Open identity").get_attribute("href")
+    assert identity and "routine=yes" in identity and "from=" in identity and "to=" in identity
+    page.go_back()
+    expect(early).to_be_visible()
+
+    page.locator("input[name=from]").fill("2026-10-25T01:00:00")
+    page.locator("input[name=to]").fill("2026-10-25T01:30:00")
+    page.get_by_role("button", name="Filter readings").click()
+    limits = parse_qs(urlsplit(page.url).fragment.partition("?")[2])
+    assert limits["from"] == ["2026-10-25T00:00:00.000Z"]
+    assert limits["to"] == ["2026-10-25T01:30:00.000Z"]
 
     _open(page, viewer, "devices", tab="sensors", device=devices.LONG)
     long_path = _chart(page, "C").locator(".plot svg path")
@@ -122,8 +146,32 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(recent.get_by_role("row", name=re.compile("0 Wh.*Check passed"))).to_have_count(1)
     _shot(page, viewer, "meter-states")
 
+    # Delay only the count request until the real list is visible. Hold the
+    # database table long enough for that separate request to time out.
+    page.evaluate("""() => {
+        const real = window.fetch;
+        window.fetch = async (url, options) => {
+            if (url.includes('/packets/count')) {
+                window.fetch = real;
+                await new Promise(resolve => window.countNow = resolve);
+            }
+            return real(url, options);
+        };
+    }""")
     _open(page, viewer, "packets")
     rows = page.get_by_role("table", name="Packets")
+    expect(rows).to_be_visible()
+    viewer.expected.add("504 for /api/v1/packets/count")
+    with viewer.pg.transaction():
+        viewer.pg.execute("LOCK TABLE event IN ACCESS EXCLUSIVE MODE")
+        page.evaluate("window.countNow()")
+        retry = page.get_by_role("button", name="Retry count")
+        expect(retry).to_be_visible()
+    viewer.expected.clear()
+    first = rows.get_by_role("row").nth(1).element_handle()
+    retry.click()
+    expect(page.get_by_text(re.compile(r"^\d+ packets$"))).to_be_visible()
+    assert first.evaluate("row => row.isConnected")
     expect(rows.get_by_role("row", name=re.compile("EX A.*Check failed"))).to_have_count(1)
     expect(rows.get_by_role("row", name=re.compile("EX A.*No check"))).to_have_count(1)
     disclosed = rows.get_by_role("row", name=re.compile("EX Frame.*EX08"))
@@ -162,12 +210,17 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     expect(slider).to_be_visible()
     viewer.tab_to(page, slider)
     expect(slider).to_have_attribute("aria-valuenow", "1")
+    page.keyboard.press("ArrowRight")
+    expect(slider).to_have_attribute("aria-valuenow", "2")
+    page.keyboard.press("ArrowLeft")
+    expect(slider).to_have_attribute("aria-valuenow", "1")
     page.keyboard.press("Enter")
     expect(
         page.locator("#panel").get_by_role("heading", name="EX-Sparse", exact=True)
     ).to_be_visible()
     page.keyboard.press("Escape")
     expect(page.locator("#panel")).not_to_be_visible()
+    expect(slider).to_be_focused()
     summary = chart.locator("summary")
     viewer.tab_to(page, summary)
     page.keyboard.press("Enter")
@@ -179,6 +232,8 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     _opened(page, href, "EX-Sparse")
     page.keyboard.press("Escape")
 
+    expect(link).to_be_focused()
+    expect(chart.get_by_role("table")).to_be_visible()
     tabs = page.get_by_role("navigation", name="Kind of data")
     viewer.tab_to(page, tabs.get_by_role("link", name="Packets"))
     page.keyboard.press("Enter")

@@ -57,7 +57,7 @@ def _hour_with_panel(page: Page, viewer: Viewer, *, keys: bool) -> None:
     item = stored(viewer, "e.kind='message'")[0]
     page.goto(f"{viewer.url}#/home?night=2025-10-25&item={item}")
     expect(page.get_by_role("complementary", name="Details")).to_be_visible()
-    chart = page.get_by_role("figure", name="Items in each hour")
+    chart = page.get_by_role("figure", name="Records in each hour")
     links = chart.get_by_role("link")
     hour = links.and_(page.locator("[href*='from=2025-10-25T22']"))
     expect(hour).to_be_visible()

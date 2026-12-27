@@ -10,6 +10,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from airsweeper.harvest.evidence import LOADER
 from airsweeper.listen_devices import FAMILIES
 from airsweeper.viewer import content, ids, paging, refresh
 from airsweeper.viewer.api.items import _all, _flag, _Item, _placeless
@@ -19,6 +20,7 @@ from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query.filter import Filter
+from airsweeper.viewer.query.walk import Clock
 from airsweeper.viewer.refresh import devices as totals
 
 Row = dict[str, Any]
@@ -43,6 +45,12 @@ _AFTER = """(%(after_scheme)s::text IS NULL OR (h.t,h.scheme,h.device)<
     (SELECT t,scheme,device FROM heads WHERE (scheme,device)=(%(after_scheme)s,%(after_device)s)))"""
 _ORDER = "ORDER BY h.t DESC,h.scheme DESC,h.device DESC"
 
+# A reader can type "temperature" for temperature_C, including when the unit is °C.
+_MATCH = """(%(name)s::text IS NULL OR name=%(name)s OR
+    lower(name)=lower(%(name)s||'_'||replace(unit,'°','')))
+    AND (%(unit)s::text IS NULL OR unit=%(unit)s)"""
+
+
 _CURRENT = "WITH counts AS NOT MATERIALIZED (SELECT * FROM viewer_derived.device_total),"
 # Only compute the missing totals once. Inline the union so the page and both lateral
 # lookups can still use the device index. Withdrawn recordings have no replacement rows.
@@ -55,15 +63,15 @@ _DURING = f"""WITH fresh AS MATERIALIZED (
 ),"""
 # Rank by reception time even when a filter selects devices by an earlier measurement.
 _PAGE = f"""heads AS (
-    SELECT scheme,device,max(t) AS t,array_agg(DISTINCT name) FILTER (WHERE measured) AS names
+    SELECT scheme,device,max(t) AS t,array_agg(DISTINCT name) FILTER (WHERE measured) AS names,
+        array_agg(DISTINCT unit) FILTER (WHERE measured AND unit IS NOT NULL) AS units
     FROM counts
     WHERE meters=%(meters)s GROUP BY scheme,device
-    HAVING NOT %(only_matching)s OR bool_or(measured AND (%(name)s::text IS NULL OR name=%(name)s)
-        AND (%(unit)s::text IS NULL OR unit=%(unit)s))
+    HAVING NOT %(only_matching)s OR bool_or(measured AND {_MATCH})
 ), page AS (
     SELECT * FROM heads h WHERE {_AFTER} {_ORDER} LIMIT 61
 )
-SELECT p.scheme,p.device AS value,p.names,h.receptions,to_jsonb(h) AS last_heard,
+SELECT p.scheme,p.device AS value,p.names,p.units,h.receptions,to_jsonb(h) AS last_heard,
     CASE WHEN h.name IS NOT NULL THEN to_jsonb(h) END AS heard_value,
     coalesce(m.n,0) AS readings,to_jsonb(m) AS last_measured
 FROM page p CROSS JOIN LATERAL (
@@ -74,30 +82,46 @@ FROM page p CROSS JOIN LATERAL (
 ) h LEFT JOIN LATERAL (
     SELECT d.*,sum(reports) OVER ()::bigint AS n FROM counts d
     WHERE meters=%(meters)s AND measured AND (scheme,device)=(p.scheme,p.device)
-        AND (%(name)s::text IS NULL OR name=%(name)s)
-        AND (%(unit)s::text IS NULL OR unit=%(unit)s)
+        AND {_MATCH}
     ORDER BY t DESC,key DESC,recording DESC,name LIMIT 1
 ) m ON true {_ORDER}"""
 
-_DEVICES = f"""WITH reports AS (
+
+def _reports(indexed: bool) -> str:
+    # For a date range, start at devices whose recording spans overlap it. The
+    # identity and time index then skips unrelated traffic on the same channel.
+    parties = (
+        """(SELECT p.* FROM party p JOIN (
+        SELECT DISTINCT scheme,device FROM viewer_derived.device_total
+        WHERE NOT measured AND meters=%(meters)s
+        AND (%(start)s::timestamptz IS NULL OR t>=%(start)s)
+        AND (%(end)s::timestamptz IS NULL OR first_t<%(end)s)
+    ) d ON p.scheme=d.scheme AND p.value=d.device)"""
+        if indexed
+        else "party"
+    )
+    return f"""WITH reports AS (
     SELECT {totals.REPORT},%(meters)s AS meters,r.start AS source_start,r.seconds AS source_seconds
-    FROM event_party x JOIN party p ON p.id=x.party_id
+    FROM {parties} p CROSS JOIN LATERAL (SELECT party_id,event_id FROM event_party
+        WHERE role='device' AND party_id=p.id
+        AND (%(start)s::timestamptz IS NULL OR t>=%(start)s)
+        AND (%(end)s::timestamptz IS NULL OR t<%(end)s) {"OFFSET 0" if indexed else ""}) x
     JOIN event e ON e.id=x.event_id JOIN recording r ON r.id=e.recording_id
     LEFT JOIN protocol k ON k.id=e.protocol_id
-    WHERE x.role='device' AND e.kind IN ('frame','message')
+    WHERE e.kind IN ('frame','message')
         AND %(meters)s={totals.METER}
         AND (%(scheme)s::text IS NULL OR (p.scheme,p.value)=(%(scheme)s,%(device)s))
-        AND (%(start)s::timestamptz IS NULL OR x.t>=%(start)s)
-        AND (%(end)s::timestamptz IS NULL OR x.t<%(end)s) AND {_TIME}
+        AND {_TIME}
 ), {totals.HEARD}, available AS (
     SELECT h.*,m.name,m.unit,m.value FROM heard h
     CROSS JOIN LATERAL (SELECT name,unit,value FROM measurement
         WHERE event_id=h.event_id AND party_id=h.party_id OFFSET 0) m
     WHERE {totals.READABLE}
 ), readings AS (
-    SELECT * FROM available WHERE (%(name)s::text IS NULL OR name=%(name)s)
-        AND (%(unit)s::text IS NULL OR unit=%(unit)s)
+    SELECT * FROM available WHERE {_MATCH}
 )"""
+
+
 _DEVICE_LIST = f""", heads AS (
     SELECT DISTINCT ON (party_id) *,{_STATS} FROM ({totals.HEADS}) shifts
     WINDOW w AS (PARTITION BY party_id) ORDER BY party_id,t DESC,key DESC,recording DESC
@@ -105,19 +129,31 @@ _DEVICE_LIST = f""", heads AS (
     SELECT DISTINCT ON (party_id) *,count(*) OVER (PARTITION BY party_id) AS readings
     FROM readings ORDER BY party_id,t DESC,key DESC,recording DESC,name
 )
-    SELECT h.scheme,h.device AS value,a.names,h.receptions,to_jsonb(h) AS last_heard,
+    SELECT h.scheme,h.device AS value,a.names,a.units,h.receptions,to_jsonb(h) AS last_heard,
         to_jsonb(heard_value) AS heard_value,coalesce(m.readings,0) AS readings,to_jsonb(m) AS last_measured
     FROM heads h LEFT JOIN latest m USING(party_id)
-    LEFT JOIN (SELECT party_id,array_agg(DISTINCT name) AS names FROM available GROUP BY party_id) a USING(party_id)
+    LEFT JOIN (SELECT party_id,array_agg(DISTINCT name) AS names,
+        array_agg(DISTINCT unit) FILTER (WHERE unit IS NOT NULL) AS units FROM available GROUP BY party_id) a USING(party_id)
     LEFT JOIN LATERAL ({_ONE_READING}) heard_value ON true
     WHERE {_AFTER} AND (NOT %(only_matching)s OR m.readings>0)
     {_ORDER} LIMIT 61"""
-# Keep the latest points, but return them in time order so each plotted section can be followed.
-_SERIES = """SELECT * FROM (SELECT readings.*,
-        row_number() OVER (PARTITION BY name,unit ORDER BY t DESC,key DESC,recording DESC) AS n,
-        count(*) OVER (PARTITION BY name,unit) AS total,
-        dense_rank() OVER (ORDER BY name,unit) AS series FROM readings) ranked
-    WHERE n<=240 AND series<=13 ORDER BY name,unit,t,key,recording"""
+# Keep short series intact. For long ones send the range and count of each occupied
+# interval. Zoom links use the first and last instants, so even the final sample is included.
+_SERIES = """, spans AS (
+    SELECT readings.*,count(*) OVER w AS total,min(t) OVER w AS start_t,max(t) OVER w AS end_t,
+        dense_rank() OVER (ORDER BY name,unit) AS series
+    FROM readings WINDOW w AS (PARTITION BY name,unit)
+), bins AS (
+    SELECT *,CASE WHEN total<=240 THEN row_number() OVER (PARTITION BY series ORDER BY t,key,recording)
+        ELSE floor(120*extract(epoch FROM t-start_t)/(extract(epoch FROM end_t-start_t)+0.000001))
+        END AS bucket FROM spans WHERE series<=13
+)
+SELECT DISTINCT ON (series,bucket) bins.*,min(value) OVER w AS low,max(value) OVER w AS high,
+    count(*) OVER w AS samples,max(t) OVER w + interval '1 microsecond' AS until
+FROM bins WINDOW w AS (PARTITION BY series,bucket)
+ORDER BY series,bucket,t,key,recording"""
+_MATCHED = """SELECT DISTINCT ON (t,key,recording) * FROM readings
+    ORDER BY t DESC,key DESC,recording DESC,name LIMIT 25"""
 _RECENT = f"""SELECT h.*,m.name,m.unit,m.value FROM
     (SELECT * FROM heard ORDER BY t DESC,key DESC,recording DESC LIMIT 25) h
     LEFT JOIN LATERAL ({_ONE_READING}) m ON true ORDER BY h.t DESC,h.key DESC,h.recording DESC"""
@@ -182,6 +218,12 @@ def _series(rows: list[Row]) -> list[Row]:
         one = series.setdefault(
             (name, unit), {"name": name, "unit": unit, "readings": total, "points": []}
         )
+        if total > 240:
+            one.setdefault("buckets", []).append({
+                "t": stamp(row["t"]), "until": stamp(row["until"]),
+                "min": row["low"], "max": row["high"], "samples": row["samples"],
+            })  # fmt: skip
+            continue
         # Only claim continuity where the source recordings meet. Do not bridge a known gap,
         # even if it is shorter than the chart's six-hour break between readings.
         start, seconds = row["source_start"].timestamp(), row["source_seconds"]
@@ -228,15 +270,10 @@ async def devices(request: Request) -> JSONResponse:
     }
     async with request.app.state.db.read() as conn:
         await _there(conn)
-        # Compare the actual loads, not the harvest queue, in the list's read snapshot.
-        # Include deletions and failed refreshes even when a retry is not yet due.
-        query = f"{_DEVICES} {_DEVICE_LIST}"
-        if (
-            not who
-            and not values["start"]
-            and not values["end"]
-            and await refresh.existing(conn, "viewer_derived.device_total")
-        ):
+        # A queued harvest has not changed the search copy. Compare the actual load stamps.
+        indexed = not who and bool(await refresh.existing(conn, "viewer_derived.device_total"))
+        changed = []
+        if indexed:
             changed = await _all(
                 conn,
                 f"""SELECT recording FROM ({await refresh._stamps(conn)}) s
@@ -244,24 +281,37 @@ async def devices(request: Request) -> JSONResponse:
                 WHERE s.stamp IS DISTINCT FROM l.stamp""",
                 {"step": totals.STEP},
             )
+        reports = _reports(indexed and not changed)
+        if indexed and not values["start"] and not values["end"]:
             if changed:
                 await conn.execute("SET LOCAL jit=off")
                 values["changed"] = [row["recording"] for row in changed]
             query = f"{_DURING if changed else _CURRENT} {_PAGE}"
+        else:
+            query = f"{reports} {_DEVICE_LIST}"
         rows = await _all(conn, query, values)
         recent, points = [], []
         if who and rows:
-            recent = await _all(conn, f"{_DEVICES} {_RECENT}", values)
-            points = await _all(conn, f"{_DEVICES} {_SERIES}", values)
+            recent = await _all(conn, f"{reports} {_MATCHED if name or unit else _RECENT}", values)
+            points = await _all(conn, f"{reports} {_SERIES}", values)
         found: list[Row] = []
         for row in rows[:60]:
             device = _public(row)
             last = row["last_measured"]
             heard = row["last_heard"]
+            latest = _reception(last, last) if last else None
+            reception = _reception(heard, row["heard_value"])
+            other = None
+            if (
+                latest
+                and latest != reception
+                and all(latest[k] == reception[k] for k in ("key", "recording"))
+            ):
+                other, reception = reception, latest
             found.append({"device": device, "receptions": row["receptions"], "readings": row["readings"],
-                          "freq_hz": heard["freq_hz"], "interval_s": heard["interval_s"], "names": row["names"] or [],
-                          "last_heard": _reception(heard, row["heard_value"]),
-                          "last_measured": _reception(last, last) if last else None})  # fmt: skip
+                          "freq_hz": heard["freq_hz"], "interval_s": heard["interval_s"],
+                          "names": row["names"] or [], "units": row["units"] or [],
+                          "last_heard": reception, "last_measured": latest, "also_heard": other})  # fmt: skip
         if found and await refresh.existing(conn, "viewer.name"):
             await _name(conn, [row["device"] for row in found])
     return JSONResponse(
@@ -327,9 +377,15 @@ def _packet(row: Row) -> Row:
     }
 
 
-def _matching(row: Row, filters: Row) -> bool:
+def _matching(row: Row, filters: Row, tolerance: float) -> bool:
+    if "symbol_rate" in filters:
+        rate = row["symbol_rate"]
+        if rate is None or abs(rate - filters["symbol_rate"]) > tolerance:
+            return False
     return all(
-        want in row[key] if key == "path" else row[key] == want for key, want in filters.items()
+        want in row[key] if key == "path" else row[key] == want
+        for key, want in filters.items()
+        if key != "symbol_rate"
     )
 
 
@@ -350,8 +406,14 @@ async def packets(request: Request) -> JSONResponse:
         if not math.isfinite(rate) or rate <= 0:
             raise Problem("bad_rate", "Symbol rate must be a positive number.")
         filters["symbol_rate"] = rate
+    try:
+        tolerance = float(_text(request, "tolerance") or 0)
+    except ValueError:
+        tolerance = math.nan
+    if not math.isfinite(tolerance) or tolerance < 0:
+        raise Problem("bad_rate", "Use a tolerance of zero or more baud.")
     counting = request.url.path.endswith("/count")
-    async with request.app.state.db.read() as conn:
+    async with request.app.state.db.read(2 if counting else 5) as conn:
         await _there(conn)
         types = await _all(conn, "SELECT id,name FROM protocol WHERE name=ANY(%(modes)s) ORDER BY name",
                            {"modes": list(_PACKET_TYPES)})  # fmt: skip
@@ -361,6 +423,31 @@ async def packets(request: Request) -> JSONResponse:
             "check": check,
         }
         if counting and not filters:
+            # The loader publishes these counts in the same transaction as the events.
+            # An older harvest may still have recordings without counts.
+            if (
+                not values["start"]
+                and not values["end"]
+                and len(
+                    await refresh.existing(conn, "radio.recording_activity", "radio.harvest_source")
+                )
+                == 2
+                and not await _all(
+                    conn,
+                    """SELECT 1 FROM recording r LEFT JOIN harvest_source s
+                    ON s.recording_id=r.id WHERE coalesce(s.loader,0)<%(version)s LIMIT 1""",
+                    {"version": LOADER},
+                )
+            ):
+                [row] = await _all(
+                    conn,
+                    """SELECT coalesce(sum(events),0)::bigint AS n
+                    FROM recording_activity WHERE kind IN ('frame','message')
+                    AND protocol_id=ANY(%(types)s) AND (%(check)s::check_state IS NULL
+                    OR checked=%(check)s)""",
+                    values,
+                )
+                return JSONResponse({"count": row["n"], "complete": True})
             [row] = await _all(
                 conn,
                 f"""SELECT count(*) AS n FROM
@@ -371,9 +458,17 @@ async def packets(request: Request) -> JSONResponse:
             return JSONResponse({"count": found, "complete": row["n"] == found})
         # The filtered count stops after a bounded read, not a scan of all private JSON. A
         # list cursor advances past candidates that did not match, even on an empty page.
-        found = await paging.page(conn, request.query_params.get("after"), limit=1000 if counting else 60,
-                                  where=_PACKET_WHERE, params=values, columns=_PACKET_COLUMNS)  # fmt: skip
-    items = [row for raw in found.items if _matching(row := _packet(raw), filters)]
+        after = request.query_params.get("after")
+        clock = Clock(0.8)
+        for _ in range(10):
+            found = await paging.page(conn, after, limit=1000 if counting else 60,
+                                      where=_PACKET_WHERE, params=values, columns=_PACKET_COLUMNS)  # fmt: skip
+            items = [
+                row for raw in found.items if _matching(row := _packet(raw), filters, tolerance)
+            ]
+            after = found.after
+            if counting or items or not after or clock.left <= 0:
+                break
     if counting:
         return JSONResponse({"count": len(items), "complete": found.after is None})
     return JSONResponse({"items": items, "next": found.after,

@@ -7,9 +7,9 @@ import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { h } from "../core/dom.js";
 import { redraw } from "../core/focus.js";
-import { count } from "../core/format.js";
+import { count, roleName } from "../core/format.js";
 import { anchor, button, facts, note } from "../core/parts.js";
-import { kindCount, KINDS, many, resultList } from "../core/results.js";
+import { identityParts, kindCount, KINDS, many, resultList, schemeName } from "../core/results.js";
 import { message, region } from "../core/states.js";
 import { full } from "../core/time.js";
 import { times } from "./search.js";
@@ -25,16 +25,6 @@ const views = new WeakMap(); // what leave() and resume() need, by view
 const items = (n) => many(n, ["item", "items"]);
 const called = ({ name, value }) => (name ? `${name} (${value})` : value);
 const when = (t) => (t ? full(t) : "");
-
-/** The system and the number in an id, or nothing if it has another form. */
-function read(id) {
-  try {
-    const parts = id.split(":").map(decodeURIComponent);
-    return parts.length === 3 && parts[0] && parts[2] ? { scheme: parts[0], network: parts[1], value: parts[2] } : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 /** Dates stay when one page leads to another, so that the numbers still belong together. */
 const page = (who, { from, to } = {}) => link("identity", { filters: { id: who.id, from, to } });
@@ -56,7 +46,7 @@ function activity(found, open) {
   });
   const twice = Object.values(found.roles).reduce((sum, n) => sum + n, 0) > found.events;
   return [
-    sheet("What it did", ["What", "Items", ...roles.map((role) => `As ${role}`), "First", "Last"], [...rows, line(h("b", {}, "All"), found)]),
+    sheet("What it did", ["What", "Items", ...roles.map((role) => `As ${role === "group" ? "talkgroup" : roleName(role, found.identity.scheme)}`), "First", "Last"], [...rows, line(h("b", {}, "All"), found)]),
     twice && h("p", { class: "quiet small" }, "Some items name it in two roles. So the roles add up to more than the items."),
   ];
 }
@@ -64,8 +54,8 @@ function activity(found, open) {
 function company(found, filters, showAll) {
   if (!found.met_count) return h("p", { class: "quiet" }, "No item names it together with another.");
   const rows = found.met.map((one) => cells(
-    anchor(called(one), page(one, filters), { cls: "" }), one.scheme,
-    anchor(items(one.events), link("search", { filters: { id: [found.identity.id, one.id], routine: "yes", from: filters.from, to: filters.to } }), { cls: "", aria: `${items(one.events)} with ${called(one)} on ${one.scheme}` }),
+    anchor(called(one), page(one, filters), { cls: "" }), schemeName(one.scheme),
+    anchor(items(one.events), link("search", { filters: { id: [found.identity.id, one.id], routine: "yes", from: filters.from, to: filters.to } }), { cls: "", aria: `${items(one.events)} with ${called(one)} on ${schemeName(one.scheme)}` }),
     Object.entries(one.kinds).map(([kind, n]) => kindCount(n, kind)).join(", "), when(one.first), when(one.last)));
   const more = found.met_count > found.met.length;
   return [
@@ -96,7 +86,7 @@ function overview(ctx, open) {
       found.state === "stale" && note("New recordings are still being read, so these numbers are too low. ", button("Count again", () => ask(), { cls: "link" })),
       facts([["Name", identity.name || "No name given"], ["First heard", when(found.first)], ["Last heard", when(found.last)]]),
       found.same_number.length > 0 && h("p", { class: "same" }, "The same number on another system is counted apart: ",
-        found.same_number.flatMap((one, i) => [i > 0 && ", ", anchor(`${called(one)} on ${one.scheme}`, page(one, filters), { cls: "" })]), "."),
+        found.same_number.flatMap((one, i) => [i > 0 && ", ", anchor(`${called(one)} on ${schemeName(one.scheme)}`, page(one, filters), { cls: "" })]), "."),
       found.events > 0 && [h("h2", {}, "What it did"), activity(found, open), h("h2", {}, "Heard with"), company(found, filters, () => { most = MOST; ask(); })],
     ];
     redraw(() => box.replaceChildren(...parts.flat(Infinity).filter(Boolean)));
@@ -149,8 +139,10 @@ function one(view, ctx, id, who) {
     (filters.from || filters.to) && button("All times", () => open((now) => ({ ...now, from: [], to: [] })), { cls: "small" }));
   view.append(...ctx.head(),
     h("div", { class: "card" }, h("h2", { id: "who" }, who.value),
-      facts([["System", who.scheme], ["Network", who.network || "Not known. Radios of different networks can share this number."], ["Identity", h("code", {}, id)]])),
+      facts([["System", schemeName(who.scheme)], ["Network", who.network || "Not known. Different networks can share this number."]]),
+      h("details", {}, h("summary", {}, "Technical detail"), h("code", {}, id))),
     dates, numbers.box, h("h2", {}, "All items"), list.node);
+  if (who.scheme.endsWith("-group")) view.querySelector("h1").textContent = schemeName(who.scheme);
   views.set(view, list);
   numbers.ask();
 }
@@ -168,7 +160,7 @@ function several(view, ctx, value) {
     show: ({ found }) => [
       found.state === "stale" && note("New recordings are still being read, so these numbers are too low."),
       sheet(value ? "Systems with this number" : "Names", ["Who", "System", "Items", "First", "Last"], found.identities.map((who) =>
-        cells(anchor(called(who), page(who, ctx.address.filters), { cls: "" }), who.scheme, count(who.events), when(who.first), when(who.last)))),
+        cells(anchor(called(who), page(who, ctx.address.filters), { cls: "" }), schemeName(who.scheme), count(who.events), when(who.first), when(who.last)))),
       found.more && h("p", { class: "quiet small" }, "There are more."),
     ],
   });
@@ -179,7 +171,7 @@ function several(view, ctx, value) {
 function render(view, ctx) {
   views.delete(view);
   const ids = ctx.address.filters.id || [];
-  const who = ids.length === 1 && read(ids[0]);
+  const who = ids.length === 1 && identityParts(ids[0]);
   if (who) one(view, ctx, ids[0], who);
   else if (ids.length > 1 || ids[0]?.includes(":")) view.append(...ctx.head(), message("empty", { title: "This address names no single identity", text: "Choose one in the search." }));
   else several(view, ctx, ids[0]);

@@ -8,7 +8,7 @@ import { redraw } from "../core/focus.js";
 import { roleName } from "../core/format.js";
 import { askMeaning, gaps, meaning } from "../core/meaning.js";
 import { anchor, button, check, choice, field } from "../core/parts.js";
-import { firstPage, HAS, kindCount, KINDS, megahertz, question, resultList, STATES } from "../core/results.js";
+import { firstPage, HAS, kindCount, KINDS, megahertz, question, resultList, schemeName, STATES } from "../core/results.js";
 import { dateOf, day, moment, moments, time, zoneLabel } from "../core/time.js";
 
 const HOUR = 3600e3;
@@ -151,7 +151,7 @@ export function times(filters, open) {
   const last = (hours) => () => open((now) => ({ ...now, from: stamp(Date.now() - hours * HOUR), to: "" }));
   return h("fieldset", {}, h("legend", {}, "Time"),
     h("div", { class: "presets" },
-      button("Yesterday evening", () => open((now) => ({ ...now, ...yesterdayEvening() })), { cls: "small", tip: "18:00 to midnight" }),
+      button("Yesterday evening (18:00 to midnight)", () => open((now) => ({ ...now, ...yesterdayEvening() })), { cls: "small", aria: "Yesterday evening, 18:00 to midnight" }),
       button("Last 24 hours", last(24), { cls: "small" }),
       button("Last 7 days", last(24 * 7), { cls: "small" }),
       button("Choose a time range", () => askTimes(filters, open), { cls: "small" })));
@@ -189,14 +189,14 @@ function identities(filters, open) {
     redraw(() => box.replaceChildren(...parts));
   }
   const name = (id) => decodeURIComponent(id.split(":")[2]);
-  const system = (id) => decodeURIComponent(id.split(":")[0]);
+  const system = (id) => schemeName(decodeURIComponent(id.split(":")[0]));
   const person = (who, several) => {
     const roles = Map.groupBy(who.uses, (use) => use.role);
     const chosen = filters.id?.includes(who.id);
-    return h("div", { class: "who" }, h("b", {}, who.name ? `${who.name} (${who.value})` : who.value), h("span", { class: "quiet small" }, ` on ${who.scheme}`),
+    return h("div", { class: "who" }, h("b", {}, who.name ? `${who.name} (${who.value})` : who.value), h("span", { class: "quiet small" }, ` on ${schemeName(who.scheme)}`),
       h("ul", { class: "small" }, [...roles].map(([role, uses]) => h("li", {}, `As ${roleName(role, who.scheme)}: ${uses.map((use) => kindCount(use.events, use.kind)).join(", ")}`))),
-      anchor("All activity", link("identity", { filters: { id: who.id, from: filters.from, to: filters.to } }), { cls: "", aria: `All activity of ${who.value} on ${who.scheme}` }),
-      several && !chosen && button("Only this one", () => open((now) => ({ ...now, id: [...(now.id || []), who.id] })), { cls: "link", aria: `Only ${who.value} on ${who.scheme}` }));
+      anchor("All activity", link("identity", { filters: { id: who.id, from: filters.from, to: filters.to } }), { cls: "", aria: `All activity of ${who.value} on ${schemeName(who.scheme)}` }),
+      several && !chosen && button("Only this one", () => open((now) => ({ ...now, id: [...(now.id || []), who.id] })), { cls: "link", aria: `Only ${who.value} on ${schemeName(who.scheme)}` }));
   };
   return { box, load };
 }

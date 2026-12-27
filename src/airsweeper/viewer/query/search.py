@@ -13,7 +13,7 @@ from uuid import UUID
 from psycopg import AsyncConnection, errors
 from psycopg.rows import dict_row
 
-from airsweeper.viewer import content, paging, refresh
+from airsweeper.viewer import content, files, paging, refresh
 from airsweeper.viewer.edits import bulk
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.ids import Identity
@@ -254,6 +254,7 @@ def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[st
         "recording": row["recording"].hex,
         "t": stamp(row["t"]),
         "text": text and text[:_SNIPPET],
+        "sound": row["mp3"] is not None and not row["encrypted"] and row["type"] in files.AUDIBLE,
     }
     for name in ("path", "mp3", "fields"):
         del row[name]
