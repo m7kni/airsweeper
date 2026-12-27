@@ -277,6 +277,19 @@ def test_every_table_equals_a_direct_count(world: World, evening_in: list) -> No
     }
 
 
+def test_a_table_that_may_not_be_read_is_not_empty(world: World, evening_in: list) -> None:
+    """A missing right must show, and not look like no faint bursts or no loading."""
+    client = world.browser()
+    for table, path in (("burst_activity", "counts"), ("harvest_source", "channels")):
+        world.pg.execute(f"REVOKE SELECT ON radio.{table} FROM example_read".encode())
+        reply = client.get(
+            f"/api/v1/summary/{path}", params={k: v.isoformat() for k, v in WHOLE.items()}
+        )
+        assert reply.status_code >= 500, path
+        world.pg.execute(f"GRANT SELECT ON radio.{table} TO example_read".encode())
+        get(client, path, **WHOLE)
+
+
 def test_a_second_refresh_changes_nothing(world: World, evening_in: list) -> None:
     catch_up(world)
     before = versions(world)

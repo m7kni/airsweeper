@@ -70,11 +70,13 @@ def discover() -> None:
         import_module(f"{__name__}.{module.name}")
 
 
-async def readable(conn: AsyncConnection, *tables: str) -> set[str]:
-    """Which of these tables exist and may be read. An older or plain search copy has fewer."""
+async def existing(conn: AsyncConnection, *tables: str) -> set[str]:
+    """Which of these tables there are. An older or plain search copy has fewer.
+
+    One that is there but may not be read is an error later on, and not a count of nothing.
+    """
     rows = await conn.execute(
-        """SELECT name FROM unnest(%s::text[]) name
-        WHERE to_regclass(name) IS NOT NULL AND has_table_privilege(to_regclass(name),'SELECT')""",
+        "SELECT name FROM unnest(%s::text[]) name WHERE to_regclass(name) IS NOT NULL",
         (list(tables),),
     )
     return {name async for (name,) in rows}
@@ -90,7 +92,7 @@ async def writing(db: Database) -> AsyncGenerator[AsyncConnection]:
 
 
 async def ready(conn: AsyncConnection) -> bool:
-    return bool(await readable(conn, "viewer_derived.loaded")) and await store.copy_there(conn)
+    return bool(await existing(conn, "viewer_derived.loaded")) and await store.copy_there(conn)
 
 
 async def _stamps(conn: AsyncConnection) -> str:
@@ -99,7 +101,7 @@ async def _stamps(conn: AsyncConnection) -> str:
     Every loader writes new rows in "batch" whenever it changes the items of a recording.
     """
     source = ""
-    if await readable(conn, "radio.harvest_source"):
+    if await existing(conn, "radio.harvest_source"):
         # As JSON, because an older copy has no "loader" column.
         source = ",(SELECT to_jsonb(h)::text FROM radio.harvest_source h WHERE h.recording_id=r.id)"
     return f"""SELECT r.uid AS recording,r.start,md5(concat_ws('|',r.id,
@@ -304,12 +306,15 @@ async def _tick(db: Database) -> None:
 
 async def _arriving(conn: AsyncConnection) -> bool:
     """Whether a shared harvest still has recordings to load, or to load again for a new release."""
-    there = await readable(conn, "radio.harvest_job", "radio.harvest_source", "radio.harvest_move")
+    there = await existing(conn, "radio.harvest_job", "radio.harvest_source", "radio.harvest_move")
     parts = ["false"]
     if "radio.harvest_job" in there:
-        # After a release move the queue that lost has jobs that nobody will load.
+        # After a release move the queue that lost has jobs that nobody will load. The first move
+        # makes this table, so the right to read it can be missing. Those jobs then still count.
         lost = ""
-        if "radio.harvest_move" in there:
+        if "radio.harvest_move" in there and await _value(
+            conn, "SELECT has_table_privilege('radio.harvest_move','SELECT')"
+        ):
             lost = """AND NOT EXISTS(SELECT FROM radio.harvest_move m
                 WHERE m.phase='accepted' AND m.previous=j.plan OR m.phase='reverted' AND m.plan=j.plan)"""
         parts.append(f"""EXISTS(SELECT FROM radio.harvest_job j

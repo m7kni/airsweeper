@@ -18,7 +18,7 @@ _COUNTS: LiteralString = """(SELECT recording_id,date_trunc('hour',t) AS hour,fr
 
 async def activity(conn: AsyncConnection) -> LiteralString:
     """The loader's counts by recording and hour. A copy made by "listen sync" has to count."""
-    if await refresh.readable(conn, "radio.recording_activity"):
+    if await refresh.existing(conn, "radio.recording_activity"):
         return "radio.recording_activity"
     return _COUNTS
 

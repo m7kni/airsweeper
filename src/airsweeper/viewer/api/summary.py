@@ -127,7 +127,7 @@ async def counts(conn: AsyncConnection, span: Span) -> dict[str, Any]:
         if row["level"] == 0b011110:
             hours.setdefault(row["hour"], {})[row["kind"]] = row["events"]
     faint: list[dict[str, Any]] = []
-    if await refresh.readable(conn, "radio.burst_activity"):
+    if await refresh.existing(conn, "radio.burst_activity"):
         faint = await _rows(
             conn,
             """SELECT a.hour,r.radio AS receiver,sum(a.bursts)::bigint AS bursts,
