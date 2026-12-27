@@ -40,7 +40,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
 from airsweeper import listen_conversations
-from airsweeper.viewer import content, jobs, refresh
+from airsweeper.viewer import content, jobs, receptions, refresh
 from airsweeper.viewer import settings as config
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import Problem
@@ -85,7 +85,7 @@ COLUMNS = tuple(
     recording.centre_hz recording.rate_hz
     decoder.name decoder.version decoder.source_key decoder.copied decoder.rows decoder.runs
     raw_hex
-    links.item links.audio links.clips links.spectrum""".split()  # noqa: SIM905 - easier to read
+    links.item links.audio links.clips links.spectrum links.receptions""".split()  # noqa: SIM905 - easier to read
 )
 
 _HERE = """WITH listed AS MATERIALIZED (
@@ -135,13 +135,14 @@ _READ = """SELECT h.place,h.listed,h.listed_in,h.moved,e.id IS NOT NULL AS prese
         (SELECT jsonb_object_agg(y.field,jsonb_build_object('value',y.value,'at',y.at))
             FROM viewer.correction y WHERE y.key=e.event_key AND y.recording=r.uid) AS corrections,
         {transcripts} AS transcripts,{conversation} AS conversation,{runs} AS runs,
-        {spectrum} AS spectrum
+        {spectrum} AS spectrum,receipts.items AS receptions
     FROM here h LEFT JOIN event e ON e.id=h.id LEFT JOIN recording r ON r.id=e.recording_id
     LEFT JOIN protocol p ON p.id=e.protocol_id LEFT JOIN decoder d ON d.id=e.decoder_id
     LEFT JOIN batch b ON b.recording_id=e.recording_id AND b.decoder_id=e.decoder_id
     LEFT JOIN call c ON c.event_id=e.id LEFT JOIN position o ON o.event_id=e.id
     LEFT JOIN party w ON w.id=o.party_id
     LEFT JOIN signal_shape s ON s.event_id=e.id LEFT JOIN signal_group g ON g.id=s.group_id
+    LEFT JOIN ({receptions}) receipts ON receipts.call=h.id
     ORDER BY h.place"""
 _TRANSCRIPTS = """(SELECT jsonb_object_agg(t.model,jsonb_build_object('version',t.version,
         'state',t.state,'language',t.language,'text',t.text,'score',t.score,'failure',t.failure,
@@ -168,6 +169,8 @@ async def _query(conn: AsyncConnection) -> str:
         *("radio.transcript", "radio.conversation_members", "radio.conversation_limits"),
         *("radio.import_run", "radio.import_source", "radio.harvest_source"),
         *("viewer_derived.spectrum", "viewer_derived.clip_set"),
+        "viewer_derived.reception",
+        "viewer.reception_choice",
     )
     grouped = {"radio.conversation_members", "radio.conversation_limits"} <= there
     sources = []
@@ -177,12 +180,16 @@ async def _query(conn: AsyncConnection) -> str:
         sources.append("SELECT source FROM harvest_source WHERE recording_id=e.recording_id")
     runs = "radio.import_run" in there and sources
     drawn = {"viewer_derived.spectrum", "viewer_derived.clip_set"} <= there
+    copies = "SELECT NULL::bigint AS call,NULL::jsonb AS items WHERE false"
+    if {"viewer_derived.reception", "viewer.reception_choice"} <= there:
+        copies = await receptions.exported(conn)
     return _HERE + (
         _READ.replace("{encrypted}", content.ENCRYPTED)
         .replace("{transcripts}", _TRANSCRIPTS if "radio.transcript" in there else "NULL")
         .replace("{conversation}", _CONVERSATION if grouped else "NULL")
         .replace("{runs}", _RUNS.replace("{sources}", " UNION ".join(sources)) if runs else "NULL")
         .replace("{spectrum}", _SPECTRUM if drawn else "false")
+        .replace("{receptions}", copies)
     )
 
 
@@ -294,7 +301,7 @@ def _corrections(found: dict[str, Any], given: dict[str, Any]) -> dict[str, Any]
     return made
 
 
-def _links(row: dict[str, Any], base: str) -> dict[str, str | None]:
+def _links(row: dict[str, Any], base: str) -> dict[str, Any]:
     """Addresses of this viewer. The services behind them decide what may be had."""
     key, uid = row["key"], row["recording"].hex  # both have only the letters a to f and digits
     item, within = f"{base}/api/v1/items/{key}", f"recording={uid}"
@@ -302,6 +309,7 @@ def _links(row: dict[str, Any], base: str) -> dict[str, str | None]:
     return {
         "item": f"{base}/#/search?{within}&routine=yes&item={key}&rec={uid}",
         "audio": f"{item}/audio?{within}" if heard else None,
+        "receptions": row["receptions"],
         "clips": None if row["encrypted"] else f"{item}/clips?{within}",
         "spectrum": f"{base}/api/v1/recordings/{uid}/spectrum" if row["spectrum"] else None,
     }

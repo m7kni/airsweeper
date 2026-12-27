@@ -68,7 +68,8 @@ Times are in UTC, in the form `2025-10-26T01:30:00.000000Z`. A field without a v
 | `conversation.version`, `conversation.reason`, `conversation.uncertain` | The version of the grouping, why these calls are together, and whether that is a guess |
 | `conversation.start`, `conversation.end` | When the conversation began and ended |
 | `conversation.speaker`, `conversation.gap_seconds`, `conversation.limit_seconds` | Who spoke, the pause before the call, and the longest pause that keeps a conversation together, in seconds |
-| `conversation.copy_of` | The key of a better copy of the same call from another receiver |
+| `conversation.copy_of` | The original copy link from conversation grouping, before any choice in the viewer |
+| `links.receptions` | [Receptions](receptions.md) of this transmission, including this one. Each gives the item key, recording, whether it is preferred and how it matched. Empty for separate items |
 | `signal.modulation`, `signal.symbol_rate`, `signal.deviation_hz` | An unknown signal: its modulation, symbols each second, and deviation in hertz |
 | `signal.sync`, `signal.layout`, `signal.frame_bits`, `signal.repeat_seconds` | Its sync word, the layout and length in bits of a frame, and the time until it repeats |
 | `signal.occupied_hz`, `signal.line_hz`, `signal.evidence` | The width that it fills and the distance of its lines, in hertz, and how much is known of it |
