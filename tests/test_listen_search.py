@@ -175,11 +175,12 @@ def test_search_sync(postgres, tmp_path, monkeypatch, capsys):
     settings.write_text(
         json.dumps(
             {
-                "model": "example",
+                "model": "text-embedding-3-large",
+                "headers": {"Authorization": "Example"},
                 "encoding": "cl100k_base",
                 "address": "http://localhost",
                 "dimensions": 1024,
-                "price_per_million": "0.1",
+                "price_per_million": "0.13",
                 "tokens_per_day": 100,
             }
         )
@@ -189,11 +190,12 @@ def test_search_sync(postgres, tmp_path, monkeypatch, capsys):
     sent = []
 
     def respond(settings, values):
+        assert settings["headers"] == {"Authorization": "Example"}
         # A second session can already see the reservation before the HTTP request.
         assert pg.execute("SELECT kind,tokens,dollars FROM radio.embedding_send").fetchone() == (
             "Message",
             6,
-            Decimal("0.0000006"),
+            Decimal("0.00000078"),
         )
         sent.extend(values)
         return [[1] + [0] * 1023 for _ in values]
@@ -201,6 +203,8 @@ def test_search_sync(postgres, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(listen_embed, "request", respond)
     assert cli.main([*cmd, "--prepare"]) == 0
     assert cli.main(cmd) == 0
+    with pytest.raises(ValueError, match="viewer embedding settings"):
+        listen_embed.validate(json.loads(settings.read_bytes()) | {"viewer": True})
     assert not sent
     original = settings.read_text()
     settings.write_text(json.dumps(dict(json.loads(original), tokens_per_day=1)))

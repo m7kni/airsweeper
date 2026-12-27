@@ -141,7 +141,7 @@ def validate(settings):
         or settings["dimensions"] != DIMENSIONS
         or price != PRICE
         or settings.get("encoding", "cl100k_base") != "cl100k_base"
-        or settings.get("headers")
+        or (settings.get("viewer") and settings.get("headers"))
     ):
         raise ValueError("invalid viewer embedding settings")
     return price / 1000000
