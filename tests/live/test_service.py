@@ -73,6 +73,9 @@ def test_a_plan_without_notice_still_wins(bench: Bench) -> None:
 
 
 def test_a_live_process_that_is_stuck_cannot_hold_up_a_plan(bench: Bench) -> None:
+    # Keep the pipe to the stopped service clear. A reader left running can then
+    # report a planned release instead of blocking on sound or spectrum data.
+    bench.fault("made-up-1", "trickle")
     service = bench.start()
     bench.tune("a", VOICE_HZ)
     stuck = child_of(bench)

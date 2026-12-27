@@ -4,7 +4,8 @@ python -m tests.live.simulated COMMAND ... runs an airsweeper command with these
 Each radio is opened by one process at a time, like a real one. A file SERIAL.fault in the folder SIMULATED makes it
 fail: "unplug" and "hang" give no more samples and never return, "late" does not start to give any. "silent" and "stray"
 are for live use only: the driver starts a real program that has the radio, gives nothing and ignores SIGTERM. A stray
-one also leaves the process group.
+one also leaves the process group. In live use, "trickle" feeds one sample per block to keep the reader active
+without filling the pipe to a stopped service.
 """
 
 from __future__ import annotations
@@ -76,15 +77,16 @@ class Simulated:
         while self._fault() == "late":
             time.sleep(0.02)
         began = time.monotonic()
+        trickle = LIVE and self._fault() == "trickle"
         with path.open("wb", buffering=0) as out:
             while done < wanted:
                 while self._fault() in ("unplug", "hang"):
                     time.sleep(0.02)
-                count = min(step, wanted - done)
+                count = 1 if trickle else min(step, wanted - done)
                 block = np.rint(waves(centre_hz, done, count).view(np.float64) * 20_000)
                 out.write(block.astype("<i2").tobytes())
                 done += count
-                time.sleep(max(0.0, began + done / RATE - time.monotonic()))
+                time.sleep(BLOCK_S if trickle else max(0.0, began + done / RATE - time.monotonic()))
         return Capture(done, 0, start, time.monotonic() - began)
 
     def _program(self, stray: bool) -> None:
