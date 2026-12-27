@@ -6,7 +6,7 @@ from importlib.resources import files
 
 from playwright.sync_api import Page, expect
 
-from tools.viewer.check_search import prepare
+from tools.viewer.check_search import prepare, stored
 from tools.viewer.run import Viewer
 
 MENU = [
@@ -52,10 +52,33 @@ def _brightness(page: Page) -> float:
     return (red + green + blue) / 3
 
 
+def _hour_with_panel(page: Page, viewer: Viewer, *, keys: bool) -> None:
+    """Keep each hour selectable beside Details, even on the 15-hour night."""
+    item = stored(viewer, "e.kind='message'")[0]
+    page.goto(f"{viewer.url}#/home?night=2025-10-25&item={item}")
+    expect(page.get_by_role("complementary", name="Details")).to_be_visible()
+    chart = page.get_by_role("figure", name="Items in each hour")
+    links = chart.get_by_role("link")
+    hour = links.and_(page.locator("[href*='from=2025-10-25T22']"))
+    expect(hour).to_be_visible()
+    sizes = links.evaluate_all(
+        "links => links.map(a => { const r = a.getBoundingClientRect(); return [r.width, r.height]; })"
+    )
+    assert all(min(size) >= 24 for size in sizes), f"Undersized hourly links: {sizes}"
+    if keys:
+        viewer.tab_to(page, hour)
+        page.keyboard.press("Enter")
+    else:
+        hour.click()
+    _arrived(page, "Search")
+    assert "from=2025-10-25T22" in page.url and "to=2025-10-25T23" in page.url
+
+
 def check(page: Page, viewer: Viewer) -> None:
     if _server_only(page, viewer):
         return
     prepare(viewer)  # the Search screen reads the viewer's own tables
+    _hour_with_panel(page, viewer, keys=False)
     page.goto(viewer.url)
     expect(_menu(page)).to_have_text(MENU)
     assert (_brightness(page) > 128) == (viewer.theme == "light"), "the wrong theme is shown"
@@ -76,6 +99,7 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     if _server_only(page, viewer):
         return
     prepare(viewer)  # the Search screen reads the viewer's own tables
+    _hour_with_panel(page, viewer, keys=True)
     page.goto(viewer.url)
     _arrived(page, "Home")
     calls = _menu(page).get_by_text("Calls", exact=True).locator("xpath=ancestor-or-self::a")
