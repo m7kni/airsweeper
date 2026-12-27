@@ -17,7 +17,7 @@ from functools import cache
 from importlib import import_module
 from pathlib import Path
 
-from airsweeper import diagnostics, listen_fields, telemetry
+from airsweeper import diagnostics, listen_dmr, listen_fields, telemetry
 from airsweeper.channel import Channel
 from airsweeper.detectors import detectors, missing_programs
 from airsweeper.detectors.base import ChannelDetector, Context
@@ -26,7 +26,17 @@ from airsweeper.naming import check
 from airsweeper.sigmf import Meta, RecordingError
 from airsweeper.taxonomy import load
 
-from . import amateur, amateur_policy, checkpoint, events, progress, satellite, signalling, slices
+from . import (
+    amateur,
+    amateur_policy,
+    checkpoint,
+    copies,
+    events,
+    progress,
+    satellite,
+    signalling,
+    slices,
+)
 from . import calls as assembly
 from .stream import IQ, Tuning, windows
 
@@ -180,7 +190,7 @@ def build(name: str) -> str:
         if name in {"listen-cw", "listen-cw-fm", "listen-rtty", "listen-psk31"}:
             files.append(Path(listen_fields.__file__).parent / "detectors" / "amateur.py")
         if name[7:] in amateur.CALLS:
-            files.extend((Path(amateur.__file__), Path(assembly.__file__)))
+            files.extend((Path(amateur.__file__), Path(assembly.__file__), Path(copies.__file__)))
         if name in {"listen-dmr", "listen-auto"}:
             folder = Path(listen_fields.__file__).parent
             files.extend(
@@ -439,6 +449,19 @@ def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str |
         ThreadPoolExecutor(max_workers=width) if parallel else nullcontext() as pool,
     ):
         rows, errors, elapsed, digest = _scan(work, parent, staging, pool, width)
+        # Only now is every reading of a call known, and no audio has left the staging folder yet.
+        # They are compared as the store will write them, where a run of headers is one row.
+        heard = defaultdict(list)
+        for (request, _), row in rows.items():
+            heard[request] += [event for event in row.output if event[0] == "calls"]
+        calls = [
+            item
+            for found in heard.values()
+            for _, item in listen_dmr.summarise_headers(found, work.meta.rate_hz)
+        ]
+        for place in copies.twins(copies.reading(item, work.meta.rate_hz) for item in calls):
+            calls[place].update(encrypted=True, status="encrypted-skip", file="")
+            calls[place].setdefault("event_index", 0)  # the key that it has as a clear call
         blocked = {(hz, width) for hz, width, _, _ in work.protected}
         for (request, _), row in rows.items():
             if row.restrictions:

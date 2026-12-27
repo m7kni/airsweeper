@@ -48,6 +48,7 @@ class Call:
     headers: int | None = None
     basis: str = "onset"
     frames: bytes = field(default=b"", repr=False)
+    burst: bool = False  # an indication in one burst, which has no speech and belongs to no call
 
 
 class Decoder(Protocol):
