@@ -725,7 +725,9 @@ def _transcripts(item: _Item) -> list[dict[str, Any]]:
     ]
     found = item.more["transcripts"] or joined
     for one in found:
-        if one["text"] and item.hidden((), one["text"]):
+        if one["text"] and content.too_short(item.row):
+            one.update(state="too_short", text=content.SHORT_WARNING)
+        elif one["text"] and item.hidden((), one["text"]):
             one["text"] = content.STORED
         # The program that failed may name any file, and not only the stored one.
         if one.get("failure") and _placeless(one["failure"]) is None:

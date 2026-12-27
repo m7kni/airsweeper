@@ -13,6 +13,22 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from typing import Any
 
+from airsweeper import listen_conversations
+
+# Match the stored audio length first, including for older recordings.
+SHORT_WARNING = listen_conversations.SHORT_WARNING
+SHORT_CALL = "coalesce(c.audio_seconds,e.seconds)<=%(_short_seconds)s::real"
+SHORT_PARAMS = {"_short_seconds": listen_conversations.SHORT_SECONDS}
+
+
+def too_short(row: dict[str, Any]) -> bool:
+    """Apply the same limit to the call and the individual models' readings."""
+    seconds = row["audio_seconds"]
+    if seconds is None:
+        seconds = row["seconds"]
+    return seconds is not None and seconds <= listen_conversations.SHORT_SECONDS
+
+
 # A message can also have only a protected body. The fields of the decoder say so, and not the
 # column. Written so that the indexes of the search copy find such messages among millions.
 MARKED = """(e.encrypted OR e.fields @> '{"protected":true}'

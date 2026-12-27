@@ -115,6 +115,8 @@ def _said(row: Row, readings: list[Row]) -> Row:
     if row["joined_text"]:  # from a load that kept no models
         done.append({"text": row["joined_text"], "model": None})
     if done:
+        if content.too_short(row):
+            return {"state": "too_short", "text": content.SHORT_WARNING, "model": None}
         found = done[0]
         # The timed parts hold the same words, so they go together.
         if content.words(row, f"{found['text']} {found.get('segments')}") == content.STORED:
