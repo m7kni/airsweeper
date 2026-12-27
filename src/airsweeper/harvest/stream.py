@@ -41,6 +41,7 @@ class Filter:
         n = len(taps)
         self.indices = (np.rint(np.fft.fftfreq(n, 1 / n)).astype(np.int64) + self.bin) % size
         self.scale = float(np.sum(taps**2)) / size
+        self.noise_width_hz = self.scale * meta.rate_hz
         self.taps = taps * np.float32(n / size)
         self.parts: list[IQ] = []
         self.previous = np.empty(0, np.complex64)
@@ -89,7 +90,9 @@ class Filter:
         candidate = Candidate(
             0, centre - width // 2, centre + width - width // 2, centre, mean, snr, 1, times
         )
-        return Channel(candidate, self.rate, iq, times, noise)
+        return Channel(
+            candidate, self.rate, iq, times, noise, noise_density=noise / self.noise_width_hz
+        )
 
 
 def windows(

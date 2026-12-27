@@ -42,6 +42,13 @@ _ROW = """coalesce((SELECT {} FROM viewer_derived.search_item s
 _PARTY = """EXISTS(SELECT FROM event_party x
     WHERE x.event_id=e.id AND x.party_id IN ({}){} OFFSET 0)"""
 _SHAPE = "EXISTS(SELECT FROM signal_shape h WHERE h.event_id=e.id AND {})"
+# Keep the event indexes available to the outer query. Not every event has a call.
+_CLEAR = f"""(SELECT NOT {content.ENCRYPTED} FROM (VALUES (1)) AS one
+    LEFT JOIN call c ON c.event_id=e.id)"""
+# The edits walker starts with v alone. Resolve its key afresh, as on the item panel.
+_CLEAR_EDIT = f"""EXISTS(SELECT FROM recording r JOIN event e ON e.recording_id=r.id
+    LEFT JOIN call c ON c.event_id=e.id WHERE r.uid=v.recording AND e.uid=left(v.key,32)::uuid
+    AND e.event_key=v.key AND NOT {content.ENCRYPTED})"""
 # Measurements of a signal have columns of their own, and are not repeated in its fields.
 _SHAPES = ("symbol_rate", "deviation_hz", "sync", "layout", "frame_bits", "repeat_seconds")
 
@@ -160,6 +167,10 @@ def _variants(value: str | float | bool) -> list[str]:
     return found
 
 
+def _correction_path(subject: str) -> list[str]:
+    return subject.removeprefix("field.").removeprefix("decoded.").split(".")
+
+
 def _field(match: Match, part: Field) -> tuple[str, str]:
     """The item's own value, beside the call's own fields or inside "decoded", and a corrected one."""
     path = part.name.split(".")
@@ -172,19 +183,39 @@ def _field(match: Match, part: Field) -> tuple[str, str]:
 
     # A list matches when it holds the value.
     held = [form for value in values for form in (value, f"[{value}]")]
-    wanted = [nest(value, *outer) for outer in ((), ("decoded",)) for value in held]
-    if part.name == "colour":  # a call keeps its colour code in words
-        wanted.append(json.dumps({"code": f"CC {part.value}"}))
-    own = [f"e.fields @> {match.value(one)}::jsonb" for one in wanted]
+    own, restricted = [], []
+    for outer in ((), ("decoded",)):
+        target = own if content.shows((*outer, *path), part.value) else restricted
+        target.extend(f"e.fields @> {match.value(nest(value, *outer))}::jsonb" for value in held)
+    # The panel links to the call column, not a decoder's status of the same name.
+    if part.name == "status" and content.shows(path, part.value, content.COLUMNS):
+        status = match.value(str(part.value))
+        own.append(
+            f"e.kind='call' AND EXISTS(SELECT FROM call c WHERE c.event_id=e.id AND c.status={status})"
+        )
+    if part.name == "colour":  # the panel takes the colour from the call column
+        code = match.value(json.dumps({"code": f"CC {part.value}"}))
+        colour = match.value(str(part.value))
+        own.append(
+            f"""(e.fields @> {code}::jsonb AND ({_CLEAR} OR EXISTS(
+                SELECT FROM call c WHERE c.event_id=e.id AND c.colour::text={colour})))"""
+        )
+    if restricted:
+        own.append(f"(({' OR '.join(restricted)}) AND {_CLEAR})")
     if part.name in _SHAPES:
         texts = match.value([json.loads(one) if one[0] == '"' else one for one in values])
         same = f"to_jsonb(h.{part.name})=ANY({match.value(values)}::jsonb[])"
         own.append(
             f"e.kind='signal' AND {_SHAPE.format(f'({same} OR h.{part.name}::text=ANY({texts}))')}"
         )
-    names = match.value([part.name, f"field.{part.name}", f"decoded.{part.name}"])
+    names = [part.name, f"field.{part.name}", f"decoded.{part.name}"]
+    public = [name for name in names if content.shows(_correction_path(name), part.value)]
+    subject = f"d.subject=ANY({match.value(names)})"
+    if public != names:
+        visible = f"d.subject=ANY({match.value(public)}) OR " if public else ""
+        subject += f" AND ({visible}{_CLEAR_EDIT})"
     corrected = _EDITED.format(
-        f""" AND d.kind='correction' AND d.subject=ANY({names})
+        f""" AND d.kind='correction' AND {subject}
         AND d.value=ANY({match.value(values)}::jsonb[])"""
     )
     return f"({' OR '.join(own)})", corrected
@@ -252,11 +283,14 @@ def _columns(match: Match, word: Word, mode: str) -> dict[str, str]:
     return {place: f"({sql} AND s.{COLUMNS[place]} ~* {exact})" for place, sql in found.items()}
 
 
-def _leaves(value: Any) -> list[str]:
-    """Every value inside a correction, as text."""
-    if isinstance(value, dict | list):
-        inner = value.values() if isinstance(value, dict) else value
-        return [text for one in inner for text in _leaves(one)]
+def _leaves(value: Any, path: list[str] | None = None) -> list[str]:
+    """Values as text, limited to what an encrypted item shows when given a path."""
+    if path is not None and not content.shows(path, value):
+        return []
+    if isinstance(value, dict):
+        return [text for k, v in value.items() for text in _leaves(v, [*path, k] if path else None)]
+    if isinstance(value, list):
+        return [text for one in value for text in _leaves(one, path)]
     if value is None:
         return []
     return [str(value).lower() if isinstance(value, bool) else str(value)]
@@ -273,14 +307,17 @@ async def _written(conn: AsyncConnection, match: Match) -> None:
         return
     rows = await conn.execute(
         """SELECT 'tag',id::text,name FROM viewer.tag
-        UNION ALL SELECT DISTINCT kind,value::text,NULL FROM viewer.edit
+        UNION ALL SELECT DISTINCT kind,value::text,subject FROM viewer.edit
             WHERE kind IN ('note','correction')"""
     )
     texts: list[tuple[str, str, list[str]]] = []
+    corrections: list[tuple[str, str, list[str]]] = []
     async for kind, stored, name in rows:
         # Numbers stay as they were written: 1.50 is not 1.5 to a reader.
         value = name if kind == "tag" else json.loads(stored, parse_float=str, parse_int=str)
         texts.append((kind, stored, _leaves(value)))
+        if kind == "correction":
+            corrections.append((name, stored, _leaves(value, _correction_path(name))))
     for term, word, has in wanted:
         found: dict[str, list[str]] = {}
         for kind, stored, leaves in texts:
@@ -288,9 +325,19 @@ async def _written(conn: AsyncConnection, match: Match) -> None:
                 found.setdefault(kind, []).append(stored)
         for kind, values in found.items():
             column = "d.subject=ANY({}::text[])" if kind == "tag" else "d.value=ANY({}::jsonb[])"
-            term.edits[kind] = _EDITED.format(
-                f" AND d.kind='{kind}' AND {column.format(match.value(values))}"
-            )
+            condition = column.format(match.value(values))
+            if kind == "correction":
+                # The same value can occur under two names, or in two different branches.
+                shown = [
+                    (name, stored) for name, stored, leaves in corrections if any(map(has, leaves))
+                ]
+                visible = _CLEAR_EDIT
+                if shown:
+                    names, bodies = map(list, zip(*shown, strict=True))
+                    visible += f""" OR (d.subject,d.value::text) IN (SELECT * FROM
+                        unnest({match.value(names)}::text[],{match.value(bodies)}::text[]))"""
+                condition += f" AND ({visible})"
+            term.edits[kind] = _EDITED.format(f" AND d.kind='{kind}' AND {condition}")
 
 
 async def names(conn: AsyncConnection) -> dict[str, str]:

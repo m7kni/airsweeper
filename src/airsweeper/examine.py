@@ -340,8 +340,8 @@ class Examiner:
         start = max(0.0, min(c.spans[0].start, made.seconds - 0.5)) if c.spans else 0.0
         subject = SliceSubject(made, (c,), self.reader)
         rate = made.rate_hz
-        iq = subject.tune(c.centre_hz, min(c.width_hz * 1.1, rate), start, 0.5, rate)
         width = min(c.width_hz * 1.1, rate)
-        noise = made.noise_density(c.low_hz, c.high_hz) * width
+        iq = subject.tune(c.centre_hz, width, start, 0.5, rate)
+        density = made.noise_density(c.low_hz, c.high_hz)
         whole = (Span(start, start + iq.size / rate),)
-        return measure(Channel(c, rate, iq, whole, noise))
+        return measure(Channel(c, rate, iq, whole, density * width, noise_density=density))

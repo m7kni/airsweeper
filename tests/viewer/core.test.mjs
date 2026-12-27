@@ -8,6 +8,7 @@ const STATIC = new URL("../../src/airsweeper/viewer/static/", import.meta.url);
 class Element extends EventTarget {
   children = [];
   attributes = new Map();
+  dataset = {};
   parent = null;
   hidden = false;
   open = false;
@@ -100,6 +101,7 @@ globalThis.document = Object.defineProperty(new EventTarget(), "activeElement", 
 });
 Object.assign(document, {
   body: new Element("body"),
+  head: new Element("head"),
   createElement: (tag) => new Element(tag),
   createElementNS: (_, tag) => new Element(tag),
   getElementById: (id) => document.body.all().find((el) => el.id === id) ?? null,
@@ -127,6 +129,41 @@ const { button, field } = await load("core/parts.js");
 const { region } = await load("core/states.js");
 
 const settle = () => new Promise((done) => setTimeout(done));
+
+test("the workbench requests the linked sample interval", { timeout: 2500 }, async (t) => {
+  const { default: screen } = await load("screens/workbench.js");
+  const recording = "a".repeat(32), key = "b".repeat(64);
+  const address = parse(link("workbench", { filters: { recording, key, first: 25_000_000, samples: 32_000 } }));
+  const view = h("div");
+  document.body.append(view);
+  const make = document.createElement;
+  t.mock.method(document, "createElement", (tag) => {
+    const node = make(tag);
+    if (tag === "canvas") node.getContext = () => ({ clearRect() {} });
+    return node;
+  });
+  const rate = 2_400_000;
+  let requested;
+  const overlay = new Promise((resolve) => { requested = resolve; });
+  t.mock.method(globalThis, "fetch", async (path) => {
+    if (path.includes("/overlay-source?")) return Response.json({
+      recording, rate, seconds: 90, start: "2025-01-01T00:00:00Z", storage: false,
+      low_hz: 149_000_000, high_hz: 151_000_000,
+      item: { key, second: 24, freq_hz: 150_000_000, kind: "signal", title: "Example" },
+    });
+    requested(new URLSearchParams(path.split("?")[1]));
+    return Response.json({ mode: "items", items: [] });
+  });
+  try {
+    screen.render(view, { ...address, signal: new AbortController().signal, head: () => [] });
+    const params = await overlay;
+    assert.deepEqual(["first", "stop"].map((name) => Math.round(Number(params.get(name)) * rate)),
+      [25_000_000, 25_032_000], "workbench ignored the linked sample interval");
+  } finally {
+    screen.leave(view);
+    view.remove();
+  }
+});
 
 test("a link keeps every filter, the sort, the tab and the open item", () => {
   const address = {
@@ -329,6 +366,73 @@ test("a part of a page shows only the newest answer, and says why there is none"
   part.reload();
   answers.at(-1).no(Object.assign(new Error("The database cannot be reached."), { retry: true }));
   await says(/The database cannot be reached.*Try again/);
+});
+
+test("a paused result list is refreshed on return after an edit", async (t) => {
+  const { resultList } = await load("core/results.js");
+  const { edited } = await load("core/editing.js");
+  const stop = new AbortController();
+  const view = h("div", { id: "view" });
+  document.body.replaceChildren(view);
+  const asked = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const [path, query] = url.split("?");
+    const filter = JSON.parse(new URLSearchParams(query).get("filter"));
+    asked.push([path, filter.has]);
+    return Response.json({ items: [], filter, titles: {}, notes: [], after: null });
+  });
+  const address = parse("#/search?kind=message&has=favourite");
+  const list = resultList({ address, signal: stop.signal });
+  view.append(list.node);
+  const leave = () => { list.pause(); view.replaceChildren(); };
+  const back = () => { view.append(list.node); list.resume(); };
+  const request = ["/api/v1/search", ["favourite"]];
+  try {
+    await settle();
+    leave();
+    back();
+    await settle();
+    assert.deepEqual(asked, [request], "unchanged Back should keep the list");
+    leave();
+    edited();
+    await settle();
+    assert.deepEqual(asked, [request], "a paused list should not run requests off-screen");
+    back();
+    await settle();
+    assert.deepEqual(asked, [request, request], "a paused list was not refreshed after an edit");
+  } finally {
+    stop.abort();
+  }
+});
+
+test("undo finds the last hand edit beyond the first history page", async (t) => {
+  const { turn } = await load("core/editing.js");
+  const notice = h("div", { id: "toast" });
+  document.body.replaceChildren(notice);
+  // The service's regular history page contains only automatic or already undone changes.
+  const changes = Array.from({ length: 105 }, (_, i) => ({
+    id: `change-${i}`, source: i % 2 ? "hand" : "worker", counts: { done: i % 2 ? 0 : 1 },
+  }));
+  const last = { id: "last-hand-edit", source: "hand", counts: { done: 1 } };
+  changes.push(last);
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url === "/api/v1/changes/undo" && !last.counts.done) return Response.json({ id: null });
+    if (url === "/api/v1/changes/undo" || url === `/api/v1/changes/${last.id}/undo`) {
+      last.counts.done = 0;
+      return Response.json({ ...last, summary: "1 of 1 undone", attempts: [] });
+    }
+    const after = new URL(url, "http://localhost").searchParams.get("after");
+    const from = after ? changes.findIndex((one) => one.id === after) + 1 : 0;
+    const page = changes.slice(from, from + 100);
+    return Response.json({ changes: page, after: from + page.length < changes.length ? page.at(-1).id : null });
+  });
+  // The toast timer is unrelated to undo and would otherwise hold the test process open.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await turn(undefined, "undo");
+  assert.equal(last.counts.done, 0, "the shortcut missed a hand edit beyond the first history page");
+  assert.match(notice.textContent, /1 of 1 undone/);
+  await turn(undefined, "undo");
+  assert.match(notice.textContent, /There is nothing to undo/);
 });
 
 test("every screen, section and action loads", async () => {
