@@ -2,14 +2,17 @@
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from psycopg import AsyncConnection
 from starlette.testclient import TestClient
 
 from airsweeper.viewer import content
-from airsweeper.viewer.query import Filter, match
+from airsweeper.viewer.query import Filter, match, walk
 from tests.viewer.data import positions as made
 from tests.viewer.test_edits import World, world
 from tests.viewer.test_refresh import load
@@ -34,6 +37,66 @@ def test_position_filter_uses_item_visibility() -> None:
     conn.execute.return_value.__aiter__.return_value = []  # there are no saved names
     compiled = asyncio.run(match.compile(conn, Filter(has=("position",))))
     assert content.ENCRYPTED in compiled.where, "position filter must use the shared item policy"
+
+
+def test_sparse_positions_avoid_event_windows() -> None:
+    # One window of unrelated traffic can consume the entire page budget. Check the
+    # access path without needing a large database or depending on the machine speed.
+    conn = AsyncMock(spec=AsyncConnection)
+    conn.execute.return_value.__aiter__.return_value = []
+    compiled = asyncio.run(match.compile(conn, Filter(has=("position",)), marker=1000))
+    floor = datetime(2025, 1, 1, tzinfo=UTC)
+    sources = asyncio.run(walk.tables(conn, compiled, floor, walk.FIRST))
+    assert sources and not any(isinstance(source, walk.Items) for source in sources), (
+        "positions must not walk windows of unrelated events"
+    )
+
+
+def test_sparse_first_page_and_backfill(world: World) -> None:
+    old, recent, _ = made.recordings()
+    load(world, old)
+    busy = replace(recent, rows=[])
+    for i in range(2000):
+        busy.heard(made.MODE, i, decoded={"type": "status"})
+    load(world, busy)
+    client = world.browser()
+    query = {"q": "has:position", "limit": 1}
+    # Give the first page one successful database step, independent of elapsed time.
+    limit = walk.Clock.limit
+
+    @asynccontextmanager
+    async def one_step(clock, conn):
+        async with limit(clock, conn):
+            yield
+        clock.seconds = 0
+
+    with patch.object(walk.Clock, "limit", one_step):
+        first = _get(client, "positions", **query)
+    assert first["points"], "the first step missed the old reports"
+    [latest] = first["points"]
+    assert latest["t"].startswith("2025-01-01T00:00:25")
+    assert first["after"]
+    assert _pair(latest) == _pair(_get(client, "search", **query)["items"][0])
+
+    # Another recording of the same two points arrives after the first page.
+    load(world, replace(old, name="map-late"))
+    rest = _get(client, "positions", after=first["after"], **query)
+    [earlier] = rest["points"]
+    assert rest["complete"] and earlier["recording"] == latest["recording"]
+    assert earlier["t"].startswith("2025-01-01T00:00:10")
+    all_points = _get(client, "positions")["points"]
+    assert len(all_points) == 4
+    pages = []
+    after = {}
+    while len(pages) < 4:
+        page = _get(client, "positions", **query, **after)
+        [point] = page["points"]
+        pages.append(_pair(point))
+        if page["complete"]:
+            break
+        after = {"after": page["after"]}
+    assert pages == [_pair(p) for p in all_points]
+    assert len({p["recording"] for p in pages}) == 2
 
 
 def test_position_filter_and_trails(world: World) -> None:
