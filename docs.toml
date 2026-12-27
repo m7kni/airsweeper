@@ -38,6 +38,7 @@ Viewer = [
     { "Edits and backup" = "viewer/edits-and-backup.md" },
     { "Test the viewer" = "viewer/testing.md" },
     { "Give the viewer its files" = "viewer/files.md" },
+    { "Clip sets" = "viewer/clip-format.md" },
 ]
 
 [[site.nav]]
