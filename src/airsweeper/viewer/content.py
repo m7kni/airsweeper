@@ -1,0 +1,85 @@
+"""What an encrypted item may show. The only place that decides it, for the item panel and exports.
+
+An encrypted item says when, where on the dial, how strong, from whom to whom and of what type it
+was. These are the names of what may be shown, and everything else is withheld. So a field that a
+new decoder brings stays away until somebody adds its name here.
+
+A name is right for this list if it is still in the clear, or measured, when the content is
+encrypted. Readings, positions, words, status codes, bytes and whatever is made from them are not.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+# A message can also have only a protected body. The fields of the decoder say so, and not the
+# column. Written so that the indexes of the search copy find such messages among millions.
+MARKED = """(e.encrypted OR e.fields @> '{"protected":true}'
+    OR e.fields @> '{"decoded":{"protected":true}}')"""
+# For a statement with parameters, on event e and call c.
+ENCRYPTED = f"coalesce({MARKED} OR c.status LIKE 'encrypted%%',false)"
+
+# Fields of a decoder.
+FIELDS = frozenset(
+    """
+    source source_id destination destination_id sender receiver target talkgroup group address
+    address_type addresses id parties
+    utc start_utc onset_utc seconds duration_s time_basis time_window_s timing sample_offset
+    sample_start length_samples event_index metadata_only
+    frequency_hz freq_hz control_hz mhz width_hz bandwidth_hz channel rf_channel main_carrier
+    ctcss_hz dcs_code
+    snr snr_db level_db dbfs
+    system system_id system_code network site model manufacturer medium version colour colour_code
+    color nac ran mcc mnc location_area slot grant_slot rest_slot feature_set call_id
+    type subtype frame_type message_type call_type pdu_type slot_type kind mode protocol variant
+    service service_options opcode function sap extended_sap packet_format blocks sequence priority
+    emergency
+    encrypted protected cipher_type algorithm key_id encryption_mode air_interface_encryption
+    payload_state payload_skipped
+    check passed checked certainty crc corrected_bits corrected_words phase_corrected_bits
+    phase_corrected_words address_corrected payload_checked payload_crc_present
+    modulation symbol_rate deviation_hz occupied_hz line_hz sync layout frame_bits repeat_seconds
+    group_id factor coding_rate profile_hint
+    decoder decoder_version radio
+    """.split()  # noqa: SIM905 - easier to read
+)
+# Columns of the tables, which have one meaning each. "status" is that of the call, and in a field
+# it can be all that a message says.
+COLUMNS = FIELDS | {"t", "status", "signal_group", "group_note", "evidence"}
+# The parts of an item, as the panel and the export call them.
+PARTS = frozenset(
+    """
+    key recording kind type type_title family encrypted reason state moved_to
+    time seconds freq_hz bandwidth_hz snr_db level_db frame_type checked sample_start
+    identities call conversation signal heard source decoder runs
+    fields corrections tags favourite note
+    """.split()  # noqa: SIM905
+)
+_PARTY = frozenset(("scheme", "value", "role"))
+_AROUND = ("decoded", "facts")  # a decoder's fields can lie in one of these
+
+
+def shows(path: Sequence[str], value: Any, allowed: frozenset[str] = FIELDS) -> bool:
+    """Whether an encrypted item may show this value. "path" has each name on the way to it.
+
+    Each of them must be allowed, so nothing passes inside a list or an object. For one of those the
+    answer only says whether to look inside, and each value in it is asked about by itself.
+    """
+    names = [name.lower() for name in path]
+    inside = isinstance(value, dict | list)
+    if names and names[0] in _AROUND:
+        names = names[1:]
+        if not names:
+            return isinstance(value, dict)
+    if names and names[0] == "parties":
+        return _PARTY.issuperset(names[1:]) and (inside or len(names) == 2)
+    return bool(names) and allowed.issuperset(names)
+
+
+def without(parts: dict[str, Any]) -> dict[str, Any]:
+    """The parts of an encrypted item, with nothing in those that it may not show."""
+    return {
+        name: value if name in PARTS else type(value)() if isinstance(value, dict | list) else None
+        for name, value in parts.items()
+    }
