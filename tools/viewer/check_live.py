@@ -172,13 +172,13 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         expect(page.get_by_role("link", name="Search saved items")).to_have_attribute(
             "href", "#/search"
         )
-        peer.off = False
         # An automatic poll can land after the button appears but before activation.
         with page.expect_response(status) as poll:
             page.clock.fast_forward("00:01:00")
         assert poll.value.json()["available"] is False, "automatic poll recovered before activation"
         # With timers still paused, only the real button can make this request.
         with page.expect_request(status) as manual:
+            peer.off = False
             press("Check again")
         assert manual.value.response().json()["available"] is True
         page.clock.resume()
