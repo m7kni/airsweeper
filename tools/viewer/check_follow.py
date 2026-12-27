@@ -47,11 +47,12 @@ def check(page: Page, viewer: Viewer) -> None:
     page.reload()
     expect(page.get_by_text("Nothing unseen.")).to_be_visible()
     late = Recording("behind", "EX-Receiver-3", calls.SIX - timedelta(hours=1), calls.CHANNEL)
-    late.add("calls", "dmr", **calls.lamp(10, "behind", source="EX-303"))
+    late.add("calls", "dmr", **calls.lamp(10, "behind", source="EX-303", file=""))
     load(viewer, late)
     page.get_by_role("button", name="Refresh", exact=True).click()
     expect(page.get_by_role("listitem").filter(has_text="Imported late")).to_have_count(1)
     expect(page.get_by_text("New", exact=True)).to_have_count(0)
+    expect(page.get_by_role("button", name="Queue unheard calls")).to_be_disabled()
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:

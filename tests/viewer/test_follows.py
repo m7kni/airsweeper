@@ -76,7 +76,8 @@ def test_queue_uses_preferred_reception_and_separation(world: World) -> None:
     copies = _read(client, {"key": item["key"], "recording": item["rec"]})["items"]
     other = next(one for one in copies if one["key"] != item["key"])
     _choose(client, copies, {"key": other["key"], "recording": other["recording"]})
-    assert client.get(path).json()["queue"][1] == {"key": other["key"], "rec": other["recording"]}
+    # The other transmission was heard but has no stored sound.
+    assert client.get(path).json()["queue"] == [{"key": other["key"], "rec": other["recording"]}]
     _choose(client, copies, "separate")
     assert client.get(path).json()["calls"] == 3
 
@@ -92,6 +93,31 @@ def test_new_tag_after_opening_cannot_be_silently_marked(world: World) -> None:
     assert client.post(path + "/seen", json={"marker": empty["marker"]}).status_code == 409
     current = client.get(path).json()
     assert current["calls"] == 1 and current["marked"] is None
+
+
+def test_silent_calls_do_not_fill_the_queue(world: World) -> None:
+    recording = calls.long(101)
+    for _, row in recording.rows[1:]:
+        row["file"] = ""
+    load(world, recording)
+    catch_up(world)
+    client = world.browser()
+    path = follow(client, {"frequencies": [{"hz": calls.CHANNEL + 150_000}]})
+    report = client.get(path).json()
+    assert report["calls"] == report["unseen_calls"] == 101
+    key = keys(world)["ex-long-0.mp3"]
+    assert [one["key"] for one in report["queue"]] == [key], (
+        "silent calls displaced the stored call"
+    )
+    # Stored sound is not enough when a later decoder marks the body protected.
+    world.pg.execute(
+        """UPDATE radio.event SET fields='{"decoded":{"protected":true}}' WHERE event_key=%s""",
+        (key,),
+    )
+    protected = client.get(path).json()
+    assert protected["queue"] == [] and protected["calls"] == 101
+    assert client.post(path + "/seen", json={"marker": protected["marker"]}).status_code == 200
+    assert client.get(path).json()["unseen_calls"] == 0
 
 
 def test_channel_keeps_lists_bounded(world: World) -> None:
