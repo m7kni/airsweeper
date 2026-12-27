@@ -39,18 +39,22 @@ function sorter({ label, name }) {
     state && h("span", { "aria-hidden": "true" }, state === "ascending" ? " ↑" : " ↓"));
 }
 
+/** A row for a shared table, optionally with a button to open its item in the first cell. */
+export function tableRow(r, columns, item) {
+  return h("tr", item ? row(item) : {}, columns.map((column, i) => {
+    const cls = [column.num && "num", column.cls].filter(Boolean).join(" ") || undefined;
+    const value = column.cell(r);
+    return h("td", { class: cls }, item && i === 0 ? h("button", { class: "btn link", ...opener(item) }, value) : value);
+  }));
+}
+
 /**
  * columns: [{label, cell(row), name, num, cls}]. A column with a name can be sorted, and the address
  * then holds the sort. item(row) returns {key, rec} and makes the first cell open that item.
  */
 export function table({ label, columns, rows, item }) {
-  const cell = (r, column, i) => {
-    const cls = [column.num && "num", column.cls].filter(Boolean).join(" ") || undefined;
-    const value = column.cell(r);
-    return h("td", { class: cls }, item && i === 0 ? h("button", { class: "btn link", ...opener(item(r)) }, value) : value);
-  };
   return h("div", { class: "scroll card flush" },
     h("table", { class: "wide", "aria-label": label },
       h("thead", {}, h("tr", {}, columns.map((c) => (c.name ? sorter(c) : h("th", { scope: "col" }, c.label))))),
-      h("tbody", {}, rows.map((r) => h("tr", item ? row(item(r)) : {}, columns.map((c, i) => cell(r, c, i)))))));
+      h("tbody", {}, rows.map((r) => tableRow(r, columns, item?.(r))))));
 }

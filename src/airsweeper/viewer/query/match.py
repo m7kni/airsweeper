@@ -29,6 +29,7 @@ from airsweeper.viewer import content, ids
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query.filter import PLACES, Exactly, Field, Filter, Range, Who, Word
+from airsweeper.viewer.query.message import CONDITIONS as MESSAGE_GROUPS
 
 STRONG_DB = 30  # the loader keeps an index of items from this strength on
 # The columns of a search row that come from the item itself, by the public name of the place.
@@ -569,7 +570,16 @@ def _kinds(match: Match, *, hidden: bool) -> None:
     given = match.filter
     edited = _ITEM.format(_EDITED.format(""))
     special = bool(match.terms or match.edits)
-    if hidden:
+    if given.message_group:
+        # This scope explicitly selects its frames, so it leaves no routine frames hidden.
+        kinds, condition = MESSAGE_GROUPS[given.message_group]
+        match.kinds = tuple(kind for kind in kinds if not given.kinds or kind in given.kinds)
+        match.nothing |= hidden or not match.kinds
+        match.add(condition)
+        if given.kinds:
+            chosen = ",".join(f"'{one}'" for one in given.kinds)  # from a fixed list
+            match.add(f"e.kind IN ({chosen})")
+    elif hidden:
         # Whatever asks for an edit already shows the frames that have one.
         match.nothing |= bool(
             given.kinds or given.routine or match.edits or "position" in given.has
