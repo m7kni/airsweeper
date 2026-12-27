@@ -11,6 +11,7 @@
 // signal (aborted when this view is thrown away), go(link, {replace}), reload(), and
 // head(sub, right), which returns the elements at the top of the screen.
 import { change, link, parse } from "./address.js";
+import { closeDialogs } from "./dialog.js";
 import { $, h, styles } from "./dom.js";
 import { redraw } from "./focus.js";
 import { message } from "./states.js";
@@ -20,6 +21,7 @@ const kept = new Map(); // {id, hash, address, view, screen, ctx, stop, y, focus
 let current = null;
 let options;
 let serial = 0;
+const loaded = new Map(); // the screens that are here already, by name
 
 export const address = () => current.address;
 export const isOpen = (key) => current.address.item?.key === key;
@@ -82,11 +84,14 @@ function replaced(hash) {
   const same = before === link(address.screen, { ...address, item: undefined });
   options.changed(address, { opened: same });
   if (same && current.ctx) Object.assign(current.ctx, address, { address });
-  if (!same) render(current);
+  if (same) return;
+  closeDialogs();
+  render(current);
 }
 
 function opened(id, hash) {
   const first = !current;
+  closeDialogs();
   if (current) {
     current.y = scrollY;
     current.screen?.leave?.(current.view);
@@ -113,12 +118,10 @@ function opened(id, hash) {
 
 const title = () => (document.title = `${current.screen?.title || "Not found"} - Airsweeper`);
 
-async function load(entry) {
-  const name = entry.address.screen;
-  entry.screen = null;
-  if (!options.screens.includes(name)) return;
-  entry.screen = (await import(`../screens/${name}.js`)).default;
-  if (entry.screen.styles) await styles(`screens/${name}.css`);
+async function load(name) {
+  const screen = (await import(`../screens/${name}.js`)).default;
+  if (screen.styles) await styles(`screens/${name}.css`);
+  loaded.set(name, screen);
 }
 
 function fill(view, screen, ctx) {
@@ -130,18 +133,25 @@ function fill(view, screen, ctx) {
   }
 }
 
+/** Draw a view. If its screen is here, that is done before this returns. Else the controls of the view
+ *  before would stay on the page for a moment, and what the reader does with them would be lost. */
 async function render(entry, arrived = false) {
   entry.stop?.abort();
   entry.stop = new AbortController();
   const { signal } = entry.stop;
   const { view } = entry;
+  const name = entry.address.screen;
   let failed;
-  try {
-    await load(entry);
-  } catch (error) {
-    failed = error;
+  entry.screen = null;
+  if (options.screens.includes(name) && !loaded.has(name)) {
+    try {
+      await load(name);
+    } catch (error) {
+      failed = error;
+    }
+    if (signal.aborted) return;
   }
-  if (signal.aborted) return;
+  entry.screen = loaded.get(name);
   const at = entry.address;
   if (at.unreadable) failed = new Error("the address cannot be read");
   const advice = at.unreadable ? "This address cannot be read. Check it, or choose a page from the menu." : "This page did not load. Reload it to try again.";

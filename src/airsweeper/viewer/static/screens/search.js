@@ -53,7 +53,7 @@ function askTimes(filters, open) {
 }
 
 /** Tick boxes for one filter. list holds [value, label]. What is chosen is always among them. */
-function ticks(legend, name, list, filters, open) {
+export function ticks(legend, name, list, filters, open) {
   const chosen = filters[name] || [];
   const every = [...list, ...chosen.filter((value) => !list.some(([v]) => v === value)).map((value) => [value, value])];
   const box = ([value, label]) =>
@@ -337,7 +337,6 @@ function render(view, ctx) {
 
   views.set(view, {
     leave() {
-      document.querySelector("dialog[open]")?.close(); // it would act on this page from another one
       asking?.abort();
       list.pause();
     },

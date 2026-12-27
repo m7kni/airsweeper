@@ -7,8 +7,9 @@ and saved links use; and "mode", exact or fuzzy. "zone" is the time zone of the 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
+from uuid import UUID
 
 from psycopg import AsyncConnection
 from starlette.requests import Request
@@ -105,8 +106,10 @@ async def show_arrivals(request: Request) -> JSONResponse:
         )
 
 
-async def freeze(request: Request) -> JSONResponse:
-    """Freeze the result into a fixed list, and say exactly how many items it has."""
+async def frozen(
+    request: Request, work: Callable[..., Awaitable[tuple[UUID, int]]]
+) -> JSONResponse:
+    """Read the search in a request, and let "work" write down what it means."""
     asked = await body(request)
     if unknown := asked.keys() - {"q", "zone", "mode", "filter", "marker"}:
         raise Problem("bad_filter", f"A search has no part called {', '.join(sorted(unknown))}.")
@@ -116,8 +119,13 @@ async def freeze(request: Request) -> JSONResponse:
         raise Problem("bad_filter", "marker must be text.")
     async with tables(request.app.state.db.edit(_FREEZE_SECONDS)) as conn:
         await _there(conn)
-        selection, items = await search.freeze(conn, given, marker)
+        selection, items = await work(conn, given, marker)
     return JSONResponse({"selection": str(selection), "items": items, "filter": given.json()})
+
+
+async def freeze(request: Request) -> JSONResponse:
+    """Freeze the result into a fixed list, and say exactly how many items it has."""
+    return await frozen(request, search.freeze)
 
 
 async def show_fields(_: Request) -> JSONResponse:
