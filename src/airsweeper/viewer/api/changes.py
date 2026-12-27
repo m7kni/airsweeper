@@ -129,8 +129,12 @@ async def details(request: Request) -> JSONResponse:
 
 
 async def _turn(request: Request, action: store.Action) -> JSONResponse:
-    public = request.path_params["id"]
+    public = request.path_params.get("id")
     async with tables(request.app.state.db.edit()) as conn:
+        if public is None:
+            public = await store.latest_undoable(conn)
+            if public is None:
+                return JSONResponse({"id": None})
         job = await bulk.turn(conn, public, action)
         if job:
             return JSONResponse({"id": str(public), "job": str(job)}, 202)
@@ -141,6 +145,11 @@ async def _turn(request: Request, action: store.Action) -> JSONResponse:
 
 async def undo(request: Request) -> JSONResponse:
     """Undo a change where nothing later stands in the way. Ask again to retry the rest."""
+    return await _turn(request, "undo")
+
+
+async def undo_latest(request: Request) -> JSONResponse:
+    """Undo the latest hand change in force, or return no identifier when there is none."""
     return await _turn(request, "undo")
 
 
@@ -160,6 +169,7 @@ async def retry(request: Request) -> JSONResponse:
 routes = [
     Route("/changes", history),
     Route("/changes", make, methods=["POST"]),
+    Route("/changes/undo", undo_latest, methods=["POST"]),
     Route("/changes/{id:uuid}", details),
     Route("/changes/{id:uuid}/undo", undo, methods=["POST"]),
     Route("/changes/{id:uuid}/redo", redo, methods=["POST"]),

@@ -73,12 +73,9 @@ export async function turn(id, action, status) {
   if (turning) return;
   turning = true;
   try {
-    if (!id) {
-      const { changes } = await get("/changes");
-      id = changes.find((one) => one.source === "hand" && one.counts.done > 0)?.id;
-    }
-    if (!id) { toast("There is nothing to undo."); return; }
-    const reply = await finish(await put(`${changePath(id)}/${action}`), status);
+    const made = await put(`${id ? changePath(id) : "/changes"}/${action}`);
+    if (made.id === null) { toast("There is nothing to undo."); return; }
+    const reply = await finish(made, status);
     notice(reply, action);
     edited();
     return reply;

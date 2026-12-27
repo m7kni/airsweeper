@@ -443,6 +443,20 @@ async def begin(
     return seq, made[0], count
 
 
+async def latest_undoable(conn: AsyncConnection) -> UUID | None:
+    """Find the latest hand change in force, holding the edit lock until the caller undoes it."""
+    await lock(conn)
+    row = await (
+        await conn.execute(
+            """SELECT s.id FROM viewer.change_set s LEFT JOIN viewer.job j ON j.id=s.job
+            WHERE s.source='hand' AND (j.state IS NULL OR j.state NOT IN ('waiting','running'))
+            AND EXISTS(SELECT FROM viewer.change c WHERE c.change_set=s.seq AND c.result='done')
+            ORDER BY s.seq DESC LIMIT 1"""
+        )
+    ).fetchone()
+    return row[0] if row else None
+
+
 def _summary(row: dict[str, Any]) -> str:
     made = row["done"] + row["undone"]
     if row["undone"]:
