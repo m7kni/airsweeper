@@ -294,6 +294,36 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
         f"{viewer.url}#/workbench?recording={recording}&key={key}&first={DURATION * RATE}&samples=1"
     )
     expect(page.get_by_text("That sample range is outside this recording.")).to_be_visible()
+    _item_shape(page, viewer, recording, secret)
+
+
+def _item_shape(page: Page, viewer: Viewer, recording: str, key: str) -> None:
+    """The same item has one duration in the workbench and in its details."""
+    viewer.pg.execute(
+        """UPDATE event SET encrypted=false, fields=coalesce(fields,'{}'::jsonb)
+            || '{"time_basis":"range"}'::jsonb WHERE event_key=%s""",
+        (key,),
+    )
+    page.goto("about:blank")
+    with (
+        page.expect_response(lambda r: urlsplit(r.url).path.endswith("/overlay-source")) as source,
+        page.expect_response(lambda r: urlsplit(r.url).path.endswith("/overlay")) as overlay,
+    ):
+        page.goto(f"{viewer.url}#/workbench?recording={recording}&key={key}")
+    expect(page.get_by_role("status").filter(has_text="Stored spectrum")).to_be_visible()
+    expect(page.get_by_role("button", name="Open raw clip")).not_to_be_visible()
+    expect(page.get_by_label("Averaging")).to_be_disabled()
+    anchor = source.value.json()["item"]
+    [plotted] = [item for item in overlay.value.json()["items"] if item["key"] == key]
+    with page.expect_response(lambda r: urlsplit(r.url).path == f"/api/v1/items/{key}") as detail:
+        page.get_by_role("table", name="Visible items").get_by_role(
+            "button", name=re.compile(r"call at 40 s")
+        ).click()
+    [length] = [part["value"] for part in detail.value.json()["heard"] if part["name"] == "seconds"]
+    assert length is None
+    assert (anchor["seconds"], plotted["seconds"]) == (length, length), (
+        "workbench timing differs from item details"
+    )
 
 
 def _pan_to_clip(page: Page, viewer: Viewer, plot: Locator, recording: str, clip: str) -> None:
