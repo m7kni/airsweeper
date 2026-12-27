@@ -14,8 +14,16 @@ export const settings = read();
 export function keep(changes) {
   Object.assign(settings, changes);
   try {
-    localStorage.setItem(KEY, JSON.stringify(settings));
+    // Another tab may have saved a different choice since this page opened.
+    localStorage.setItem(KEY, JSON.stringify({ ...read(), ...changes }));
   } catch {
     // The choice lasts until the page closes.
   }
+}
+
+/** Read the current choices, even if several storage events arrived together. */
+export function watchSettings(changed) {
+  addEventListener("storage", ({ storageArea, key }) => {
+    if ((key === KEY || key === null) && storageArea === localStorage) changed(read());
+  });
 }

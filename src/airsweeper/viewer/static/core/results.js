@@ -267,9 +267,9 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   const all = check("", { on: { change: (event) => pickAll(event.target.checked) }, "data-name": "select all" });
   const acts = h("div", { class: "with", role: "group", "aria-label": "Do something with the items", hidden: true });
   const bar = h("div", { class: "rbar" },
-    h("div", { class: "line" }, total, hidden,
+    h("div", { class: "rline" }, total, hidden,
       ctx.address.screen !== "search" && anchor("Open in Search", to("search", filters), { cls: "btn small" })),
-    h("div", { class: "line" }, all, news), acts);
+    h("div", { class: "rline" }, all, news), acts);
   const columns = grid && [...grid.columns, { label: "Select", cell: pickBox }];
   const list = grid ? table({ label: grid.label, columns, rows: [] }) : itemList([]);
   const rows = grid ? list.querySelector("tbody") : list;
@@ -277,12 +277,14 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   const node = h("div", { class: "results" }, chips, notes, bar, list, foot);
 
   const picks = new Map();
+  let restoring = ctx.place;
+  let lost = false;
   let run; // the present search: how far it is, and what it said
   let live; // what is going on for it now; stopped by pause()
   let needsRefresh = false; // an edit can change which items match even while this list is paused
 
   const begin = () => ({
-    after: undefined, shown: 0, want: PAGE, held: false, back: null, behind: false, loading: false, empty: null, reply: null, trouble: null,
+    after: undefined, shown: 0, want: restoring?.depth || PAGE, held: false, back: null, behind: false, loading: false, empty: null, reply: null, trouble: null,
     count: { state: "pending" }, routine: { state: "pending" }, news: "", due: Date.now() + LOOK_AGAIN,
   });
 
@@ -324,6 +326,53 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
 
   // ---- Counts, choices and actions
 
+  // Save only addresses of items, never their contents or the server's temporary cursors.
+  // For a conversation, check the members too before offering an action on the whole card.
+  const keys = (items) => items.map(({ key, rec }) => `${key} ${rec}`).join(",");
+  const boxes = () => [...rows.querySelectorAll(".pick input")];
+  function place() {
+    if (restoring) return restoring;
+    const row = document.activeElement.closest("[data-key]") || rows.querySelector(".open");
+    const anchor = row && rows.contains(row) && row.querySelector(".pick input")?.value;
+    return { depth: run.shown, selected: [...picks].map(([id, items]) => [id, keys(items)]), lost,
+      anchor, offset: anchor && row.getBoundingClientRect().top, y: scrollY };
+  }
+
+  function remember() {
+    if (node.isConnected) ctx.remember?.(place());
+  }
+  if (ctx.remember) {
+    // The detail panel changes the list width. Measure after its opener has run.
+    rows.addEventListener("click", (event) => {
+      if (event.target.closest("[data-open]")) remember();
+    });
+    addEventListener("scrollend", remember, { signal: ctx.signal });
+    addEventListener("pagehide", remember, { signal: ctx.signal });
+  }
+
+  function recover() {
+    const saved = restoring;
+    restoring = undefined;
+    const byId = new Map(boxes().map((box) => [box.value, box]));
+    lost = saved.lost || saved.selected.some(([id, members]) => {
+      const box = byId.get(id);
+      return !box || keys(box.items) !== members;
+    });
+    if (!lost) for (const [id] of saved.selected) {
+      const box = byId.get(id);
+      box.checked = true;
+      picks.set(id, box.items);
+    }
+    for (const box of byId.values()) box.disabled = false;
+    drawPicks();
+    const row = byId.get(saved.anchor)?.closest("[data-key]");
+    if (row && !ctx.address.item && document.activeElement === document.body) {
+      row.querySelector("[data-open]").focus({ preventScroll: true });
+    }
+    scrollTo(0, row ? scrollY + row.getBoundingClientRect().top - saved.offset : saved.y);
+    remember();
+  }
+
   function drawCounts() {
     const { state, count: n } = run.count;
     // Counting again cannot help a list from before a restart of the viewer. Its foot offers to load it again.
@@ -354,10 +403,18 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
 
   function drawPicks() {
     const box = all.querySelector("input");
+    box.disabled = Boolean(restoring);
     box.checked = picks.size > 0 && picks.size === run.shown;
     box.indeterminate = picks.size > 0 && picks.size < run.shown;
     all.querySelector("span").textContent = picks.size ? `${count(picks.size)} selected${of.picked ? of.picked(target().count) : ""}` : `Select all ${count(run.shown)} shown`;
     all.hidden = !run.shown;
+    if (restoring || lost) {
+      acts.hidden = false;
+      acts.replaceChildren(restoring ? "Restoring your place…" : h("span", { role: "alert" },
+        "Your selection changed or is no longer here. Select items again or ",
+        button("Use all matches", () => pickAll(false), { cls: "small" })));
+      return;
+    }
     const given = target();
     const buttons = run.shown ? actionButtons(given) : [];
     const words = given.items ? "With the selected items" : given.count === null ? "With every match, however many" : `With all ${many(given.count, of.one)}`;
@@ -366,11 +423,13 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   }
 
   function pickAll(on) {
+    lost = false;
     picks.clear();
-    for (const box of rows.querySelectorAll(".pick input")) {
+    for (const box of boxes()) {
       if (box.checked !== on) box.checked = on;
       if (on) picks.set(box.value, box.items);
     }
+    remember();
     drawPicks();
   }
 
@@ -378,7 +437,14 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     const id = `${row.key} ${row.recording}`; // one key can be in two recordings
     const box = h("input", {
       type: "checkbox", value: id, "aria-label": `Select: ${of.title(row).slice(0, 60)}`, "data-name": "select",
-      on: { change: () => { if (box.checked) picks.set(id, box.items); else picks.delete(id); drawPicks(); } },
+      disabled: Boolean(restoring),
+      on: { change: () => {
+        lost = false;
+        if (box.checked) picks.set(id, box.items);
+        else picks.delete(id);
+        remember();
+        drawPicks();
+      } },
     });
     box.items = of.picks(row);
     return h("label", { class: "pick" }, box);
@@ -461,6 +527,8 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     // At the end the list itself is the count.
     if (run.after === null) run.count = { state: run.behind ? "stale" : "exact", count: run.shown };
     drawCounts();
+    if (restoring && (run.shown >= run.want || run.after === null)) recover();
+    else if (made.length && run.shown > PAGE) remember();
   }
 
   async function look() {
@@ -584,6 +652,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   }
 
   function resetList() {
+    if (run && (picks.size || lost)) restoring = place();
     if (needsRefresh) {
       needsRefresh = false;
       first = undefined;

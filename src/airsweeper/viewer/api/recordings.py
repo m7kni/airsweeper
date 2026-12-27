@@ -561,6 +561,22 @@ def _public_job(row: Row) -> Row:
     }
 
 
+# Newest heartbeat first, then jobs without one. A single ascending tuple also serves as a cursor.
+_JOB_ORDER = """array_position(%(order)s::text[],j.state),
+    coalesce(-extract(epoch FROM j.heartbeat),'Infinity'),j.source"""
+
+
+def _job_place(text: str) -> Row:
+    try:
+        state, seen, source = text.split("|")
+        beat = datetime.fromisoformat(seen) if seen else None
+        if state in JOBS and re.fullmatch("[0-9a-f]{64}", source) and (not beat or beat.tzinfo):
+            return {"state_at": state, "seen_at": beat, "source_at": source}
+    except ValueError:
+        pass
+    raise Problem("bad_place", "This place in the processing queue cannot be read.")
+
+
 async def _found_jobs(conn: AsyncConnection, where: LiteralString, values: Row) -> list[Row]:
     jobs = await _jobs(conn)
     if not jobs:
@@ -570,11 +586,14 @@ async def _found_jobs(conn: AsyncConnection, where: LiteralString, values: Row) 
         uid = "r.uid,r.start"
         source = """LEFT JOIN radio.harvest_source h ON h.source=j.source
             LEFT JOIN radio.recording r ON r.id=h.recording_id"""
+    later = ""
+    if "source_at" in values:
+        later = f"""AND ({_JOB_ORDER}) > (array_position(%(order)s::text[],%(state_at)s::text),
+            coalesce(-extract(epoch FROM %(seen_at)s::timestamptz),'Infinity'),%(source_at)s)"""
     return await _rows(
         conn,
-        f"""SELECT j.*,{uid} FROM {jobs} j {source} WHERE {where}
-        ORDER BY array_position(%(order)s::text[],j.state),j.heartbeat DESC NULLS LAST,j.source
-        LIMIT %(limit)s""",
+        f"""SELECT j.*,{uid} FROM {jobs} j {source} WHERE {where} {later}
+        ORDER BY {_JOB_ORDER} LIMIT %(limit)s""",
         {**values, "order": list(JOBS)},
     )
 
@@ -583,15 +602,19 @@ async def show_jobs(request: Request) -> JSONResponse:
     """List the processing jobs, those with a problem first, and how many are in each state.
 
     A job that was never imported has no recording yet, so its time is not known.
+    Give "after" back to continue in queue order. A job can change state between pages.
     """
-    _only(request, "state", "limit")
+    _only(request, "state", "limit", "after")
     state, limit = _choice(request, JOBS), _limit(request)
+    values: Row = {"state": state, "limit": limit + 1}
+    if "after" in request.query_params:
+        values |= _job_place(request.query_params["after"])
     async with _open(request) as conn:
         status = await refresh.status(conn)
         rows = await _found_jobs(
             conn,
             "(%(state)s::text IS NULL OR j.state=%(state)s)",
-            {"state": state, "limit": limit + 1},
+            values,
         )
         counts: list[Row] = []
         queue = "none"
@@ -604,12 +627,18 @@ async def show_jobs(request: Request) -> JSONResponse:
             )
             queue = "paused" if held["exists"] else "open"
     total = Counter({row["state"]: row["jobs"] for row in counts})
+    page = [_public_job(row) for row in rows[:limit]]
+    after = None
+    if len(rows) > limit:
+        last = page[-1]
+        after = f"{last['state']}|{last['seen'] or ''}|{last['job']}"
     return JSONResponse(
         {
             **status,
             "queue": queue,
             "counts": {name: total[name] for name in JOBS},
-            "jobs": [_public_job(row) for row in rows[:limit]],
+            "jobs": page,
+            "after": after,
             "more": len(rows) > limit,
         }
     )

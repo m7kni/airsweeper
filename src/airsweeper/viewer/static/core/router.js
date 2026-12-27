@@ -30,7 +30,7 @@ const fresh = () => `${Date.now()}-${++serial}`; // randomUUID needs https
 
 /** Open a link. replace: change this entry instead of adding one for Back. */
 export function go(href, { replace = false } = {}) {
-  if (replace) history.replaceState({ id: current.id }, "", href);
+  if (replace) history.replaceState(history.state, "", href);
   else if (href === current.hash) {
     render(current);
     return;
@@ -43,6 +43,7 @@ export const openItem = (item) => go(link(current.address.screen, change(current
 
 /** Draw this screen again and forget the kept ones, such as after a change of time zone. */
 export function reset() {
+  if (!current) return; // the time zone can change while the first screen is still loading
   for (const entry of kept.values()) if (entry !== current) drop(entry);
   render(current);
   options.changed(current.address, { again: true });
@@ -85,6 +86,8 @@ function replaced(hash) {
   options.changed(address, { opened: same });
   if (same && current.ctx) Object.assign(current.ctx, address, { address });
   if (same) return;
+  // A detail shares its list's place. A different filter starts a new list.
+  history.replaceState({ id: current.id }, "");
   closeDialogs();
   render(current);
 }
@@ -156,7 +159,13 @@ async function render(entry, arrived = false) {
   if (at.unreadable) failed = new Error("the address cannot be read");
   const advice = at.unreadable ? "This address cannot be read. Check it, or choose a page from the menu." : "This page did not load. Reload it to try again.";
   const head = (sub, right) => options.head(at, entry.screen?.title || "Not found", sub, right);
-  entry.ctx = { ...at, address: at, signal, go, head, reload: () => render(entry) };
+  const remember = (place) => {
+    if (entry === current && !signal.aborted && history.state?.id === entry.id) {
+      history.replaceState({ id: entry.id, place }, "");
+    }
+  };
+  const place = entry === current && history.state?.place;
+  entry.ctx = { ...at, address: at, signal, go, head, place, remember, reload: () => render(entry) };
   redraw(() => {
     view.replaceChildren();
     try {
