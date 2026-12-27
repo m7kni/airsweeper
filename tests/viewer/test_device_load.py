@@ -71,3 +71,14 @@ def test_device_list_matches_reports_through_loads(world: World) -> None:
     assert ask(client, "devices") == direct[0]
     catch_up(world)
     assert ask(client, "devices") == direct[0]
+
+    # Replacing the same recording can withdraw a value. Never show the old one, even
+    # between the load and the next worker pass.
+    for _, row in shifts[-1].rows:
+        row["protected"] = True
+    load(world, shifts[-1], "3")
+    protected = ask(client, "devices")
+    assert [item["readings"] for item in protected["devices"]] == [4, 0, 5]
+    assert protected["devices"][1]["last_measured"] is None
+    catch_up(world)
+    assert ask(client, "devices") == protected
