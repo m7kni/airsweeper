@@ -121,6 +121,11 @@ def detail_and_links(page: Page, viewer: Viewer, recording: str, key: str) -> No
     expect(page.get_by_role("heading", name="Signal workbench", level=1)).to_be_visible()
     page.go_back()
     panel = page.get_by_role("complementary", name="Details")
+    panel.get_by_role("button", name=re.compile(r"150\.0002 MHz.*Note")).click()
+    expect(panel.get_by_text(messages.NOTE, exact=True)).to_be_visible()
+    assert f"rec={recording}" in page.url and f"item={key}" not in page.url
+    assert listed(page, 1) == [(key, recording)]
+    panel.get_by_role("button", name=re.compile(r"^150\.000 MHz")).click()
     correction = panel.get_by_role("table").filter(has_text=messages.CORRECTED)
     expect(correction.get_by_text(messages.ORIGINAL, exact=True)).to_be_visible()
     expect(correction.get_by_text(messages.CORRECTED, exact=True)).to_be_visible()

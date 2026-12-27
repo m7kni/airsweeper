@@ -72,6 +72,12 @@ export default {
       corrections.length > 0 && corrected(corrections),
       identities.length > 0 && people(identities),
       lines([...found.heard, ...found.call, ...found.signal]),
+      found.copies?.length > 0 && [h("h3", {}, "Copies at other tunings"),
+        h("ul", { class: "plain" }, found.copies.map(({ key, recording, freq_hz, snr_db, favourite, note, tags }) => {
+          const label = [words({ value: freq_hz, as: "mhz" }), snr_db !== null && `${snr_db} dB`,
+            favourite && "Favourite", note && "Note", ...tags].filter(Boolean).join(" · ");
+          return h("li", {}, button(label, () => openItem({ key, rec: recording }), { cls: "link value" }));
+        }))],
       found.readings.length > 0 && [h("h3", {}, "Readings"), lines(found.readings)],
       found.position.length > 0 && [h("h3", {}, "Position"), lines(found.position)]);
   },

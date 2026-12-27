@@ -11,6 +11,7 @@ from uuid import UUID
 
 from psycopg import AsyncConnection
 
+from airsweeper.harvest.copies import CARRIER
 from airsweeper.viewer import content, jobs, refresh
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import Problem
@@ -292,3 +293,49 @@ async def transcripts(db: Database) -> None:
 @jobs.every(60)
 async def _follow_transcripts(db: Database) -> None:
     refresh.beside("transcripts", transcripts, db)
+
+
+# Compare the content, never just the time of a busy decoder window. A pager's event_index
+# includes its page identity and ordinal. Older readers have the address and function only.
+_TUNINGS = f"""SELECT array_agg(e.id ORDER BY quality),array_agg(e.uid ORDER BY quality),
+        array_agg(e.freq_hz ORDER BY quality),e.kind::text
+    FROM radio.event e JOIN radio.protocol p ON p.id=e.protocol_id
+    LEFT JOIN LATERAL (SELECT text FROM radio.document WHERE e.kind='message' AND event_id=e.id
+        AND part='message' OFFSET 0) d ON true
+    CROSS JOIN LATERAL (SELECT coalesce(e.fields->'decoded',e.fields) AS v,
+        ROW(e.checked<>'passed',e.checked='failed',-coalesce(e.snr_db,'-Infinity'),
+            -coalesce(e.level_db,'-Infinity'),e.uid) AS quality) f
+    WHERE e.recording_id=(SELECT id FROM radio.recording WHERE uid=%s)
+        AND NOT coalesce({content.MARKED},false)
+        AND ((e.kind='message' AND (d.text IS NOT NULL OR v->>'address'<>''))
+            OR (e.kind='frame' AND p.name IN ('pocsag','flex') AND v->>'address'<>'')
+            OR (e.kind='frame' AND p.name='pocsag-512-batch')
+            OR (e.kind='frame' AND p.name IN ('dmr','dmr-data') AND v->>'payload_state'='incomplete')
+            OR (e.kind='signal' AND p.name<>'unknown'))
+    GROUP BY e.kind,e.protocol_id,e.t,e.frame_type,d.text,e.raw,e.fields->'parties',
+        e.fields->'event_index',v->'address',v->'function',v->'speed',v->'service',v->'slot',
+        CASE WHEN e.kind='frame' AND p.name NOT IN ('pocsag','flex') THEN v WHEN e.kind='signal' THEN e.fields->'facts' END
+    HAVING count(*)>1"""
+
+
+@refresh.step("tunings")
+async def _tunings(conn: AsyncConnection, recording: UUID) -> None:
+    """Rank the other tunings of each transmission. Calls already have live copy links."""
+    await conn.execute("DELETE FROM viewer_derived.tuning WHERE recording=%s", (recording,))
+    rows = await conn.execute(_TUNINGS.encode(), (recording,))
+    groups: list[tuple[UUID, int, int, int, str]] = []
+    async for events, keys, frequencies, kind in rows:
+        # As for calls, compare with the best, never chain across to the next channel.
+        left = list(range(len(events)))
+        while left:
+            first = left[0]
+            close = [i for i in left if abs(frequencies[i] - frequencies[first]) < CARRIER]
+            left = [i for i in left if i not in close]
+            if len(close) > 1 and len({frequencies[i] for i in close}) == len(close):
+                groups.extend((keys[i], events[i], events[first], i, kind) for i in close)
+    if groups:
+        await conn.execute(
+            """INSERT INTO viewer_derived.tuning SELECT %s,* FROM
+                unnest(%s::uuid[],%s::bigint[],%s::bigint[],%s::int[],%s::text[])""",
+            (recording, *map(list, zip(*groups, strict=True))),
+        )
