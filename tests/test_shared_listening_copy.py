@@ -52,7 +52,7 @@ def shared_fixture(folder, patch):
                     "encrypted": encrypted,
                     "seconds": 1,
                     "utc": f"2025-01-01T00:00:0{second}Z",
-                    "frequency_hz": 120000000 + second,
+                    "frequency_hz": 120000000 + second * 25000,  # channels of their own
                     "decoder": reader,
                 }
                 listen_store.write(db, run, result / "audio", [("calls", row)])
@@ -145,7 +145,7 @@ def browser(folder, page, root, **settings):
 
 
 def _part(client, second):
-    hz = 120000000 + second
+    hz = 120000000 + second * 25000
     reply = client.get(API, params={"low": hz, "high": hz})
     assert reply.status_code == 200, reply.text
     [item] = reply.json()["items"]

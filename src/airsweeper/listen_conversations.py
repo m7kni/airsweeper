@@ -11,14 +11,15 @@ import tempfile
 import time
 from collections import Counter
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import chain
 from pathlib import Path
 
 from airsweeper import diagnostics, telemetry
+from airsweeper.harvest.copies import CARRIER, SHARE
 
-VERSION = 3
+VERSION = 4
 _REPLICA_BATCH_ROWS = 500
 # Starting estimates, in seconds. No receiver setting is implied.
 GAPS = {
@@ -60,8 +61,10 @@ class Part:
     route: tuple
     reason: str
     recording: int
+    clues: tuple  # what another reading of the same transmission may lack, but not contradict
     copy_of: int | None = None
     gap: float = 0
+    tunings: list[Part] = field(default_factory=list)  # other readings of the same transmission
 
 
 def _part(row):
@@ -124,8 +127,9 @@ def _part(row):
         reason = "channel and access"
     else:
         reason = "channel"
-    scope = None if system and (reference or audience[0] != "unknown") else hz
-    route = (mode, system, reference, scope, slot, code, tone, audience, encrypted)
+    # The channel is compared on its own, unless the network says where the call belongs.
+    anywhere = bool(system and (reference or audience[0] != "unknown"))
+    route = (anywhere, mode, system, reference, slot, code, tone, audience, encrypted)
     if end <= start or (f.get("group") is False and not (src and dst)):
         route += (key,)
     snr = f.get("snr_db")
@@ -148,7 +152,82 @@ def _part(row):
         route,
         reason,
         recording,
+        (
+            *(encrypted or False, slot, code, src, group or dst, tone[0], tone[1] or None),
+            *(system, reference, f.get("group")),
+        ),
     )
+
+
+def _near(first, part):
+    return abs(first.channel - part.channel) < CARRIER
+
+
+def _same(first, part):
+    """Two readings of one transmission, as in harvest/copies.py, which needs both parties.
+
+    Nothing is withheld here, so a reading without them can be a copy too.
+    """
+    seconds = min((one.end - one.start).total_seconds() for one in (first, part))
+    shared = (min(first.end, part.end) - max(first.start, part.start)).total_seconds()
+    return (
+        _near(first, part)
+        and shared > 0
+        and shared >= SHARE * seconds
+        and first.clues[0] == part.clues[0]
+        and all(
+            a is None or b is None or a == b for a, b in zip(first.clues, part.clues, strict=True)
+        )
+    )
+
+
+def _best(parts):
+    """The reading to hear: one with sound and nearly all of the time, then who, then quality."""
+
+    def length(part):
+        return (part.end - part.start).total_seconds()
+
+    most = max(parts, key=lambda one: (one.quality[0], length(one)))
+    whole = [
+        one
+        for one in parts
+        if one.quality[0] == most.quality[0] and length(one) >= 0.9 * length(most)
+        if one is most or _same(most, one)
+    ]
+    return max(whole, key=lambda one: (sum(c is not None for c in one.clues), one.quality))
+
+
+def _transmissions(parts):
+    """Each transmission once, in UTC order, by its best reading. The others are its tunings.
+
+    The harvest reads one signal at several tunings. All are compared with the best one and not with
+    each other, so small steps cannot lead to the next channel, and a call that only one tuning cut
+    in two stays whole.
+    """
+    waiting, until = [], None
+
+    def settle():
+        found = []
+        places = {}
+        for part in waiting:
+            places.setdefault((part.recording, part.mode), []).append(part)
+        for left in places.values():
+            while left:
+                best = _best(left)
+                best.tunings = [one for one in left if one is not best and _same(best, one)]
+                taken = {id(best), *map(id, best.tunings)}
+                left = [one for one in left if id(one) not in taken]
+                found.append(best)
+        waiting.clear()
+        return sorted(found, key=lambda one: (one.start, one.key))
+
+    for part in parts:
+        if until and part.start >= until:
+            yield from settle()
+            until = None
+        waiting.append(part)
+        until = max(until or part.end, part.end)
+    yield from settle()
 
 
 def _copy(first, part):
@@ -156,7 +235,7 @@ def _copy(first, part):
         first.radio
         and part.radio
         and first.radio != part.radio
-        and first.channel == part.channel
+        and _near(first, part)
         and first.speaker == part.speaker
         and part.start - first.start <= timedelta(milliseconds=100)
         and abs(part.end - first.end) <= timedelta(milliseconds=100)
@@ -167,10 +246,23 @@ def _copy(first, part):
 def _groups(rows, limits, gaps):
     """Consume calls in UTC order. An ambiguous overlap breaks the chain."""
     active = {}
-    for row in rows:
-        p = _part(row)
-        if p.route in active:
-            members, last = active[p.route]
+
+    def place(p):
+        """Where its conversation is kept. A channel is known by the first tuning in it."""
+        if p.route[0]:
+            return p.route, None
+        step = p.channel // CARRIER
+        near = [
+            (abs(active[key][2] - p.channel), key)
+            for key in ((p.route, step + n) for n in (-1, 0, 1))
+            if key in active and abs(active[key][2] - p.channel) < CARRIER
+        ]
+        return min(near)[1] if near else (p.route, step)
+
+    for p in _transmissions(map(_part, rows)):
+        at = place(p)
+        while at in active:
+            members, last, channel = active[at]
             gap = (p.start - max(other.end for other in last)).total_seconds()
             if gap < 0 and all(_copy(other, p) for other in last):
                 last.append(p)
@@ -178,22 +270,35 @@ def _groups(rows, limits, gaps):
                 for item in last:
                     item.copy_of = None if item is best else best.call
                 members.append(p)
-                continue
+                break
             # Measure before splitting. A recording boundary can hide activity.
             if gap > 0 and any(
-                other.recording == p.recording and other.channel == p.channel for other in last
+                other.recording == p.recording and _near(other, p) for other in last
             ):
                 bucket = min(121, math.ceil(gap * 2))
                 gaps[p.mode, p.reason, bucket] += 1
             if 0 <= gap <= limits.get(p.mode, 4):
                 p.gap = gap
                 members.append(p)
-                active[p.route] = members, [p]
-                continue
-            yield members
-        active[p.route] = [p], [p]
-    for members, _ in active.values():
-        yield members
+                active[at] = members, [p], channel
+                break
+            yield _all(members)
+            del active[at]
+            at = place(p)  # another may be near, or the next one starts with its own tuning
+        else:
+            active[at] = [p], [p], p.channel
+    for members, _, _ in active.values():
+        yield _all(members)
+
+
+def _all(members):
+    """The calls of a conversation with their other tunings, in UTC order."""
+    for part in members:
+        for one in part.tunings:
+            one.copy_of, one.gap = part.copy_of or part.call, part.gap
+    return sorted(
+        chain(members, *(part.tunings for part in members)), key=lambda one: (one.start, one.key)
+    )
 
 
 _SQLITE = """SELECT c.id,c.event_key,c.utc,c.frequency_hz,c.protocol,c.slot,c.seconds,
