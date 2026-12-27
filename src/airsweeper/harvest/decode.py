@@ -26,7 +26,17 @@ from airsweeper.naming import check
 from airsweeper.sigmf import Meta, RecordingError
 from airsweeper.taxonomy import load
 
-from . import amateur, amateur_policy, checkpoint, events, progress, satellite, signalling, slices
+from . import (
+    amateur,
+    amateur_policy,
+    checkpoint,
+    copies,
+    events,
+    progress,
+    satellite,
+    signalling,
+    slices,
+)
 from . import calls as assembly
 from .stream import IQ, Tuning, windows
 
@@ -180,7 +190,7 @@ def build(name: str) -> str:
         if name in {"listen-cw", "listen-cw-fm", "listen-rtty", "listen-psk31"}:
             files.append(Path(listen_fields.__file__).parent / "detectors" / "amateur.py")
         if name[7:] in amateur.CALLS:
-            files.extend((Path(amateur.__file__), Path(assembly.__file__)))
+            files.extend((Path(amateur.__file__), Path(assembly.__file__), Path(copies.__file__)))
         if name in {"listen-dmr", "listen-auto"}:
             folder = Path(listen_fields.__file__).parent
             files.extend(
@@ -439,6 +449,11 @@ def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str |
         ThreadPoolExecutor(max_workers=width) if parallel else nullcontext() as pool,
     ):
         rows, errors, elapsed, digest = _scan(work, parent, staging, pool, width)
+        # Only now is every reading of a call known, and no audio has left the staging folder yet.
+        calls = [item for row in rows.values() for kind, item in row.output if kind == "calls"]
+        for place in copies.twins(copies.reading(item, work.meta.rate_hz) for item in calls):
+            calls[place].update(encrypted=True, status="encrypted-skip", file="")
+            calls[place].setdefault("event_index", 0)  # the key that it has as a clear call
         blocked = {(hz, width) for hz, width, _, _ in work.protected}
         for (request, _), row in rows.items():
             if row.restrictions:

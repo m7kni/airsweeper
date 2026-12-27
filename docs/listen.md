@@ -501,7 +501,11 @@ since audio can omit pauses. An untimed encryption indication that cannot be
 matched to one call gets a separate metadata row with `time_basis=range`.
 Its time marks the transmission window start, not a call onset, and
 `time_window_s` gives the window length. Audio whose encryption state is
-unknown is kept. Checked DSD positions use matching native frames or a
+unknown is kept. A harvest first compares every tuning of the recording: if one
+reading of a call signals encryption, no reading of that call keeps its audio.
+Readings are of one call when they share type, both parties, slot, carrier and
+at least half of the shorter reading's time. Audio stays when that is not
+certain, such as with an unknown party. Checked DSD positions use matching native frames or a
 transmission range. Tests of this attribution use synthetic input and decoder
 stand-ins. FreeDV has a Codec2 loopback test only in this tree.
 
