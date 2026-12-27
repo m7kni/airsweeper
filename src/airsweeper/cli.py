@@ -113,6 +113,10 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--pass", dest="passes", action="append", metavar="NAME")
         if name == "record":
             command.add_argument("--radio", metavar="LABEL")
+        if name != "plan":
+            command.add_argument(
+                "--at", metavar="ISO_TIME", help="wait until then, and warn live users in good time"
+            )
     command = add(
         "listen",
         "export authorised digital voice, identifiers and checked positions from recordings",
@@ -322,14 +326,13 @@ class App:
 
     def everyone(self):
         """Every radio with what it can do."""
-        from airsweeper.sources import SourceError, open_source, radios, shared
+        from airsweeper.sources import SourceError, describe, radios, shared
 
         if found := shared():
             return found
         for radio in radios(self.config):
             try:
-                with closing(open_source(radio)) as source:
-                    found.append((radio, source.describe()))
+                found.append((radio, describe(radio)))
             except SourceError as error:
                 raise Failure(f"{radio.label}: {error}") from error
         if not found:
@@ -411,10 +414,24 @@ class App:
                     f'country:     none chosen. Add --country NAME, or country = "NAME" in config.toml. There is: {others}'
                 )
 
+    def _wait(self, label: str | None = None) -> None:
+        """Wait for the time given with --at. The radios are announced, so a live user gets a warning."""
+        if not self.args.at:
+            return
+        from airsweeper.listen.recordings import utc
+        from airsweeper.sources import lock, radios
+
+        try:
+            at = utc(self.args.at).timestamp()
+        except ValueError as error:
+            raise ConfigError(f"--at: {error}") from error
+        lock.wait([r for r in radios(self.config) if label in (None, r.label)], at)
+
     def run(self) -> int:
         from airsweeper.sources import share
         from airsweeper.supervise import Supervisor
 
+        self._wait()
         everyone = self.everyone()
         share(everyone)
         self._say_plan(everyone)
@@ -433,6 +450,7 @@ class App:
         from airsweeper.record import Recorder
         from airsweeper.sources import SourceError, open_source
 
+        self._wait(self.args.radio)
         everyone = self.everyone()
         labels = [radio.label for radio, _ in everyone]
         wanted = self.args.radio or (labels[0] if len(labels) == 1 else "")
@@ -784,7 +802,7 @@ class App:
 
     def doctor(self) -> int:
         from airsweeper.detectors import detectors, missing_programs
-        from airsweeper.sources import SourceError, open_source, radios
+        from airsweeper.sources import SourceError, describe, radios
 
         problems: list[str] = []
         found = radios(self.config, problems)
@@ -792,8 +810,7 @@ class App:
             print(f"radio discovery: {problem}")
         for radio in found:
             try:
-                with closing(open_source(radio)) as source:
-                    info = source.describe()
+                info = describe(radio)
                 says = f"{info.low_hz / 1e6:.0f} to {info.high_hz / 1e6:.0f} MHz, best rate {info.rates[0] / 1e6:g} MS/s"
             except SourceError as error:
                 says = f"problem: {error}"
