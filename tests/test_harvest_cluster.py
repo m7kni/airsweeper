@@ -150,6 +150,13 @@ def test_cluster_replay(postgres, tmp_path):
     all_rows = pg.execute("SELECT id,uid FROM radio.event ORDER BY id").fetchall()
     assert all_rows[: len(first)] == first
     assert pg.execute("SELECT count(distinct recording_id) FROM radio.event").fetchone() == (4,)
+    # Two of these share the frozen store. Each gets only its own searched channels.
+    assert (
+        pg.execute(
+            "SELECT count(*) FROM radio.reading GROUP BY recording_id ORDER BY recording_id"
+        ).fetchall()
+        == [(2,)] * 4
+    )
     act("load", "--legacy", str(legacy))
     assert pg.execute("SELECT id,uid FROM radio.event ORDER BY id").fetchall() == all_rows
     assert leases.counts(pg, key) == {"done": 4, "loaded": 4}
@@ -157,7 +164,9 @@ def test_cluster_replay(postgres, tmp_path):
     assert pg.execute("SELECT count(*) FROM radio.conversation_members").fetchone() == (4,)
 
     assert pg.execute("SELECT count(*) FROM radio.event WHERE kind='signal'").fetchone() == (0,)
-    assert not pg.execute("SELECT 1 FROM radio.activity_hour").fetchone()
+    # Hourly counts are kept for each load, not left for finalisation.
+    counted = "SELECT (SELECT count(*) FROM radio.event),sum(events) FROM radio.activity_hour"
+    assert pg.execute(counted).fetchone() == (4, 4)
     old_path = results / key / "3/1"
     old_id = pg.execute(
         "SELECT event_id FROM radio.call WHERE mp3 LIKE %s", (str(old_path) + "/%",)

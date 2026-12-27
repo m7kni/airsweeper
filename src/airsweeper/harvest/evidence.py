@@ -1,0 +1,386 @@
+"""Load what a sealed recording holds beyond calls and messages, always as whole recordings."""
+
+import json
+from contextlib import closing
+from pathlib import Path
+
+from airsweeper import listen_search
+
+# Raise this when a loaded recording needs more rows. The next load tops it up.
+LOADER = 2
+# A null strength is not strong. Facts alone can describe a search that found nothing.
+SIGNAL = f"""(protocol<>'unknown' OR symbol_rate IS NOT NULL OR sync IS NOT NULL OR layout IS NOT NULL
+ OR coalesce(json_extract(fields,'$.snr_db'),-999)>={listen_search.STRONG_DB})"""
+VIEWER = {
+    "event_calls": "event(t) WHERE kind='call'",
+    "event_messages": "event(t) WHERE kind='message'",
+    "event_signals": "event(t) WHERE kind='signal'",
+    "event_encrypted": "event(t) WHERE encrypted",
+    "event_strong": "event(t) WHERE snr_db>=30",
+}
+ACTIVITY = """INSERT INTO activity_hour SELECT hour,protocol_id,(freq_hz/1000000)::smallint,kind,
+ sum(events),sum(seconds::float8) FROM recording_activity {} GROUP BY 1,2,3,4"""
+
+
+def migrate(pg):
+    """Add the empty tables. Existing rows are neither read nor rewritten."""
+    if pg.execute("SELECT to_regclass('radio.burst')").fetchone()[0]:
+        return
+    with pg.transaction():
+        # Every loader holds this lock, so none can be part way through a recording.
+        pg.execute("SELECT pg_advisory_xact_lock(119323301)")
+        if pg.execute("SELECT to_regclass('radio.burst')").fetchone()[0]:
+            return
+        pg.execute("SET LOCAL lock_timeout='10s'")  # a long query must not queue others behind us
+        pg.execute(listen_search._sql("harvest"), prepare=False)
+        if not pg.execute("SELECT EXISTS(SELECT FROM event)").fetchone()[0]:
+            for name, target in VIEWER.items():
+                pg.execute(f"CREATE INDEX {name} ON {target}")
+
+
+def indexes(pg):
+    """Build each missing index without blocking a loader. Safe to run again after an interruption."""
+    for name, target in VIEWER.items():
+        state = pg.execute(
+            "SELECT indisvalid FROM pg_index WHERE indexrelid=to_regclass(%s)", ("radio." + name,)
+        ).fetchone()
+        if state == (True,):
+            continue
+        if state:
+            pg.execute(f"DROP INDEX CONCURRENTLY {name}")
+        pg.execute(f"CREATE INDEX CONCURRENTLY {name} ON {target}")
+        print("built", name, flush=True)
+
+
+def outdated(pg):
+    return pg.execute(
+        "SELECT EXISTS(SELECT FROM harvest_source WHERE loader<%s)", (LOADER,)
+    ).fetchone()[0]
+
+
+def parts(db, recording, layers):
+    """List each attached store with its recording and, for a release move, its chosen readers."""
+    if layers:
+        return [
+            ("extra" if i else "main", int(rid), set(names))
+            for i, (_, rid, names, _) in enumerate(layers)
+        ]
+    if recording is None:
+        [(recording,)] = db.execute("SELECT id FROM recordings")
+    return [("main", int(recording), None)]
+
+
+def project(db, sources):
+    """One view of the observations. Readers share a fallback row, so the first store keeps it."""
+    pieces = []
+    earlier = ""
+    for i, (schema, rid, names) in enumerate(sources):
+        chosen = f"recording={rid}"
+        if names is not None and len(sources) > 1:
+            db.create_function(f"reads{i}", 1, names.__contains__)
+            chosen += f" AND reads{i}(json_extract(fields,'$.decoder'))"
+        run = "-run" if i else "run"
+        pieces.append(f"""SELECT event_key,{run} AS run,{sources[0][1]} AS recording,sample_offset,utc,
+            frequency_hz,protocol,width_hz,duration_s,level_db,modulation,symbol_rate,deviation_hz,
+            sync,layout,group_id,fields FROM {schema}.observations WHERE {chosen}{earlier}""")
+        earlier = (
+            f" AND event_key NOT IN (SELECT event_key FROM {schema}.observations WHERE {chosen})"
+        )
+    db.execute("CREATE TEMP VIEW heard AS " + " UNION ALL ".join(pieces))
+
+
+class _Names:
+    """Small database lists, each name looked up once."""
+
+    def __init__(self, pg):
+        self.pg = pg
+        self.known = {}
+
+    def __call__(self, table, *values):
+        if values[0] is None:
+            return None
+        key = (table, *values)
+        if key not in self.known:
+            columns = {
+                "decoder": ("name", "version"),
+                "protocol": ("name", "family"),
+                "modulation": ("name",),
+            }[table]
+            given = values if table != "protocol" else values * 2
+            where = " AND ".join(f"{c}=%s" for c in columns[: len(values)])
+            query = f"SELECT id FROM {table} WHERE {where}"
+            row = self.pg.execute(query, values).fetchone()
+            if not row:
+                row = self.pg.execute(
+                    f"INSERT INTO {table}({','.join(columns)}) VALUES({','.join(['%s'] * len(columns))}) RETURNING id",
+                    given,
+                ).fetchone()
+            self.known[key] = row[0]
+        return self.known[key]
+
+
+def _levels(group):
+    value = (group or "").rpartition(":")[2]
+    return int(value) if value.isdecimal() else None
+
+
+def _bursts(pg, db, rid, names, versions):
+    copied = 0
+    with (
+        closing(
+            db.execute(f"""SELECT event_key,utc,sample_offset,frequency_hz,duration_s,width_hz,level_db,
+            json_extract(fields,'$.snr_db'),deviation_hz,json_extract(fields,'$.occupied_hz'),
+            json_extract(fields,'$.line_hz'),modulation,group_id,json_extract(fields,'$.timing'),
+            coalesce(json_extract(fields,'$.decoder'),protocol),json_extract(fields,'$.decoder_version'),
+            run,json_extract(fields,'$.facts') FROM heard WHERE NOT {SIGNAL}""")
+        ) as rows,
+        pg.cursor() as cur,
+    ):
+        # Names need the connection, which a COPY occupies.
+        while chunk := rows.fetchmany(20000):
+            ready = [
+                (
+                    key[:32],
+                    utc,
+                    at,
+                    hz,
+                    rid,
+                    seconds,
+                    width,
+                    level,
+                    snr,
+                    deviation,
+                    occupied,
+                    line,
+                    names("decoder", decoder, version or versions[run]),
+                    names("modulation", modulation),
+                    _levels(group),
+                    timing != "energy",
+                    facts if facts and facts != "{}" else None,
+                )
+                for (
+                    key,
+                    utc,
+                    at,
+                    hz,
+                    seconds,
+                    width,
+                    level,
+                    snr,
+                    deviation,
+                    occupied,
+                    line,
+                    modulation,
+                    group,
+                    timing,
+                    decoder,
+                    version,
+                    run,
+                    facts,
+                ) in chunk
+            ]
+            with cur.copy("COPY burst FROM STDIN") as copy:
+                for row in ready:
+                    copy.write_row(row)
+            copied += len(ready)
+    return copied
+
+
+def _paths(db, schema, rid):
+    """Harvest tables name the metadata file. The recording names its data file."""
+    paths = [p for (p,) in db.execute(f"SELECT DISTINCT path FROM {schema}.work")]
+    if db.execute(f"SELECT count(*) FROM {schema}.recordings").fetchone()[0] == 1:
+        return paths
+    [(data, location)] = db.execute(
+        f"""SELECT r.path,i.location FROM {schema}.recordings r
+        LEFT JOIN {schema}.recording_identity i ON i.recording=r.id WHERE r.id=?""",
+        (rid,),
+    )
+    data = Path(location or data)
+    stamps = dict(db.execute(f"SELECT path,stamp FROM {schema}.indexed_input"))
+    return [
+        p
+        for p in paths
+        if (
+            Path(p).parent / json.loads(stamps[p])[1] == data
+            if p in stamps
+            else Path(p).with_suffix("") == data.with_suffix("")
+        )
+    ]
+
+
+def _coverage(pg, db, source, rid, names, setup):
+    schema, local, chosen = source
+    tables = {
+        name
+        for (name,) in db.execute(f"SELECT name FROM {schema}.sqlite_schema WHERE type='table'")
+    }
+    if "work" not in tables:
+        return
+    generations = {
+        (hz, decoder): number
+        for hz, decoder, number in db.execute(
+            f"SELECT frequency_hz,decoder,max(generation) FROM {schema}.decoder_passes WHERE recording=? GROUP BY 1,2",
+            (local,),
+        )
+    }
+
+    def grouped(path, table, keys, totals):
+        # Each source row is already a total. A later replay of saved windows adds rows of its
+        # own for the same minutes, and work and result still describe the direct read.
+        if table not in tables:
+            return {}
+        size = keys.count(",") + 1
+        query = f"""SELECT {keys},{totals} FROM {schema}.{table}
+            WHERE path=? AND from_cache=0 GROUP BY {keys}"""
+        return {tuple(row[:size]): tuple(row[size:]) for row in db.execute(query, (path,))}
+
+    readings, minutes, levels, protected = [], [], {}, set()
+    for path in _paths(db, schema, local):
+        refused = grouped(path, "amateur_rejections", "hz,width,decoder", "sum(attempts)")
+        checks = grouped(
+            path, "packet_checks", "hz,width,decoder,minute", "sum(passed),sum(failed)"
+        )
+        decoders = {}
+        for hz, width, name, version, settings in db.execute(
+            f"SELECT hz,width,decoder,version,settings FROM {schema}.work WHERE path=? AND state='done'",
+            (path,),
+        ):
+            if chosen is not None and name not in chosen:
+                continue
+            config = json.loads(settings)
+            decoder = names("decoder", name, config.pop("build", None) or str(version))
+            decoders[hz, width, name] = decoder
+            readings.append(
+                (
+                    rid,
+                    hz,
+                    width,
+                    decoder,
+                    generations.get((hz, name), version),
+                    config.pop("admission_reason", None),
+                    refused.get((hz, width, name), (0,))[0],
+                )
+            )
+            setup.setdefault("harvest", config)
+        for row in db.execute(
+            # The writer starts a peak at -100, so that value means no window was measured.
+            f"""SELECT hz,width,decoder,minute,state,certainty,protocol,sampled,visits,
+            nullif(peak_db,-100),checked_words,frames FROM {schema}.result WHERE path=?""",
+            (path,),
+        ):
+            hz, width, name, minute, state, certainty, protocol, sampled, *counts = row
+            if (hz, width, name) in decoders:
+                minutes.append(
+                    (
+                        rid,
+                        hz,
+                        width,
+                        decoders[hz, width, name],
+                        minute,
+                        state,
+                        certainty,
+                        names("protocol", protocol or None),
+                        bool(sampled),
+                        *counts,
+                        *checks.get((hz, width, name, minute), (None, None)),
+                    )
+                )
+        if "intervals" in tables:
+            for hz, width, cut in db.execute(
+                f"SELECT hz,width,cut FROM {schema}.intervals WHERE path=? ORDER BY hz,width,sample_offset",
+                (path,),
+            ):
+                cut = json.loads(cut)
+                levels.setdefault((hz, width), []).append(
+                    [
+                        None if cut.get(k) is None else float(cut[k])
+                        for k in ("start", "stop", "noise", "mean", "peak")
+                    ]
+                )
+            for (meta,) in db.execute(
+                f"SELECT meta FROM {schema}.intervals WHERE path=? LIMIT 1", (path,)
+            ):
+                setup.setdefault("capture", json.loads(meta))
+        if "metadata_only" in tables:
+            protected.update(
+                map(
+                    tuple,
+                    db.execute(
+                        f"SELECT hz,width,first,stop FROM {schema}.metadata_only WHERE path=?",
+                        (path,),
+                    ),
+                )
+            )
+    yield "reading", readings
+    yield "reading_minute", minutes
+    yield (
+        "channel_level",
+        [(rid, *key, *map(list, zip(*rows, strict=True))) for key, rows in levels.items()],
+    )
+    yield "metadata_range", [(rid, *row) for row in sorted(protected)]
+
+
+def load(pg, db, sources, rid, versions, sidecars=None):
+    """Replace every row this module owns for one recording, then its counts."""
+    for table in ("burst", "reading", "channel_level", "metadata_range"):
+        pg.execute(f"DELETE FROM {table} WHERE recording_id=%s", (rid,))
+    names = _Names(pg)
+    setup = dict(sidecars or {})
+    copied = _bursts(pg, db, rid, names, versions)
+    for source in sources:
+        for table, rows in _coverage(pg, db, source, rid, names, setup):
+            if rows:
+                # Both halves of a release move can describe the same channel.
+                with pg.cursor() as cur:
+                    cur.execute(
+                        f"CREATE TEMP TABLE arriving (LIKE {table}) ON COMMIT DROP", prepare=False
+                    )
+                    with cur.copy("COPY arriving FROM STDIN") as copy:
+                        for row in rows:
+                            copy.write_row(row)
+                    cur.execute(
+                        f"INSERT INTO {table} SELECT * FROM arriving ON CONFLICT DO NOTHING"
+                    )
+                    cur.execute("DROP TABLE arriving")
+    pg.execute("UPDATE recording SET setup=%s WHERE id=%s", (json.dumps(setup), rid))
+    _summarise(pg, rid)
+    return copied
+
+
+def _summarise(pg, rid):
+    """Refresh only the hours this recording touches, before and after the change."""
+    hours = {
+        h
+        for (h,) in pg.execute("SELECT hour FROM recording_activity WHERE recording_id=%s", (rid,))
+    }
+    pg.execute("DELETE FROM recording_activity WHERE recording_id=%s", (rid,))
+    hours.update(
+        h
+        for (h,) in pg.execute(
+            """INSERT INTO recording_activity
+        SELECT recording_id,date_trunc('hour',t),freq_hz,coalesce(protocol_id,0),kind,encrypted,checked,
+         count(*),coalesce(sum(seconds::float8),0),min(t),max(t),max(snr_db)
+        FROM event WHERE recording_id=%s GROUP BY 1,2,3,4,5,6,7 RETURNING hour""",
+            (rid,),
+        )
+    )
+    pg.execute("DELETE FROM burst_activity WHERE recording_id=%s", (rid,))
+    pg.execute(
+        """INSERT INTO burst_activity SELECT recording_id,date_trunc('hour',t),freq_hz,
+        count(*) FILTER(WHERE NOT empty),count(*) FILTER(WHERE empty),
+        coalesce(sum(seconds::float8) FILTER(WHERE NOT empty),0),max(snr_db) FILTER(WHERE NOT empty)
+        FROM burst WHERE recording_id=%s GROUP BY 1,2,3""",
+        (rid,),
+    )
+    rollup(pg, sorted(hours))
+
+
+def rollup(pg, hours=None):
+    """Rebuild hourly totals from the small per-recording counts, for some hours or for all."""
+    if hours is None:
+        pg.execute("DELETE FROM activity_hour")
+        pg.execute(ACTIVITY.format(""))
+    elif hours:
+        pg.execute("DELETE FROM activity_hour WHERE hour=ANY(%s::timestamptz[])", (hours,))
+        pg.execute(ACTIVITY.format("WHERE hour=ANY(%s::timestamptz[])"), (hours,))

@@ -39,7 +39,7 @@ def guard(pg, plan, action):
         return
     if row == (plan, "staged") and action in {"retry", "run", "resume"}:
         return
-    if action == "conversations":
+    if action in {"conversations", "indexes"}:
         return
     raise leases.PlanError("use the release move command for this queue")
 
@@ -208,6 +208,12 @@ def _publish(pg, cfg, plan, previous, i, legacy, revert, snapshots):
                     digest=overlay.fingerprint(layers),
                     part="events",
                     layers=inputs,
+                    # The frozen store is one database and has no files beside it.
+                    sidecars=replica.sidecars(
+                        (source[3], layer["digest"])
+                        for source, layer in zip(inputs, layers, strict=True)
+                        if layer["legacy"] is None
+                    ),
                 )
         pg.execute("DELETE FROM radio.harvest_winner WHERE plan=%s AND ordinal=%s", (plan, i))
         with pg.cursor() as cur:
@@ -315,9 +321,7 @@ def switch(pg, cfg, plan, entries, legacy, *, revert):
                         (target,),
                     ).fetchone()[0]
                 )
-                if not final:
-                    pg.execute("DELETE FROM activity_hour")
-                replica.refresh(pg, target, final=final)
+                replica.refresh(pg, target, final=final, rollup=True)
                 pg.execute(
                     "UPDATE radio.harvest_move SET phase=%s WHERE plan=%s",
                     ("reverted" if revert else "accepted", plan),

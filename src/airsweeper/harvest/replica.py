@@ -1,4 +1,4 @@
-"""Import calls and messages. Observations remain in the sealed recordings."""
+"""Load sealed recordings into PostgreSQL and top up those loaded by an earlier release."""
 
 import hashlib
 import time
@@ -8,15 +8,21 @@ from pathlib import Path
 from airsweeper import listen_search
 from airsweeper.listen_conversations import rebuild
 
-from . import bundles
+from . import bundles, evidence
 from .leases import PlanError
 
 TRUST = """NOT EXISTS(SELECT FROM radio.harvest_control c WHERE c.plan=j.plan AND c.node=j.node AND c.hold_load)"""
+SOURCE = "encode(sha256(convert_to('recording:'||j.plan||':'||j.ordinal,'UTF8')),'hex')"
 
 
 def initialise(pg):
     """Choose the recording-local index only on an empty, dedicated replica."""
     listen_search.initialise(pg)
+    _dedicated(pg)
+    evidence.migrate(pg)
+
+
+def _dedicated(pg):
     with pg.transaction():
         pg.execute("SELECT pg_advisory_xact_lock(119323301)")
         if pg.execute("SELECT to_regclass('radio.harvest_source')").fetchone()[0]:
@@ -53,10 +59,14 @@ def refresh(pg, plan, *, final=False, rollup=False):
                 ).fetchone()[0]
             ):
                 raise PlanError("finish loading this plan first")
-            pg.execute("""DELETE FROM activity_hour;
-                 INSERT INTO activity_hour SELECT date_trunc('hour',t),protocol_id,
-                 (freq_hz/1000000)::smallint,kind,count(*),coalesce(sum(seconds),0)
-                 FROM event GROUP BY 1,2,3,4""")
+            if evidence.outdated(pg):
+                # Recordings from an earlier release have no counts of their own yet.
+                pg.execute("""DELETE FROM activity_hour;
+                     INSERT INTO activity_hour SELECT date_trunc('hour',t),protocol_id,
+                     (freq_hz/1000000)::smallint,kind,count(*),coalesce(sum(seconds),0)
+                     FROM event GROUP BY 1,2,3,4""")
+            else:
+                evidence.rollup(pg)
         rebuild(pg, replica=True)
 
 
@@ -74,23 +84,55 @@ def clips(pg, plan, path):
             listen_search.sync(pg, path, recording=rid, owner=source, part="events", digest=digest)
 
 
+def _jobs(pg, plan, ordinal):
+    """Offer unloaded results first, then loaded ones that an earlier release left incomplete.
+
+    Asking again after each recording lets a new result overtake a long top-up.
+    """
+    tried = []
+    while row := pg.execute(
+        f"""SELECT j.ordinal,j.digest,j.artifact,j.legacy_id,j.loaded IS NOT NULL
+        FROM radio.harvest_job j LEFT JOIN harvest_source s ON s.source={SOURCE}
+        WHERE j.plan=%s AND j.state='done' AND (%s::int IS NULL OR j.ordinal=%s) AND {TRUST}
+        AND (j.loaded IS NULL OR coalesce(s.loader,1)<%s) AND j.ordinal<>ALL(%s::int[])
+        ORDER BY j.loaded IS NOT NULL,j.legacy_id IS NULL,j.ordinal LIMIT 1""",
+        (plan, ordinal, ordinal, evidence.LOADER, tried),
+    ).fetchone():
+        tried.append(row[0])
+        yield row
+
+
+def sidecars(results):
+    """The small files beside each result, given as its folder and accepted digest.
+
+    Arithmetic comes from the first result, like the other settings of a moved recording.
+    """
+    data, checks = {}, []
+    for folder, digest in results:
+        arithmetic, found = bundles.sidecars(folder, digest)
+        data.setdefault("arithmetic", arithmetic)
+        checks += found
+    return {**data, "checks": checks} if checks else data
+
+
 def consume(pg, cfg, plan, legacy, load, ordinal=None):
     """The recording and loaded mark commit together. One bad recording cannot block another."""
+    snapshot = None
+    checked = failed = updated = 0
+    grouped = time.monotonic()
     if load:
         initialise(pg)
-    snapshot = None
-    checked = failed = 0
-    grouped = time.monotonic()
-    condition = f" AND loaded IS NULL AND {TRUST}" if load else ""
-    results = pg.execute(
-        f"""SELECT ordinal,digest,artifact,legacy_id FROM radio.harvest_job j
-       WHERE plan=%s AND state='done' AND (%s::int IS NULL OR ordinal=%s)
-       {condition} ORDER BY legacy_id IS NULL,ordinal""",
-        (plan, ordinal, ordinal),
-    ).fetchall()
-    if ordinal and not results and not load:
-        raise PlanError("no completed result")
-    for i, digest, artifact, rid in results:
+        results = _jobs(pg, plan, ordinal)
+    else:
+        results = pg.execute(
+            """SELECT ordinal,digest,artifact,legacy_id,false FROM radio.harvest_job
+           WHERE plan=%s AND state='done' AND (%s::int IS NULL OR ordinal=%s)
+           ORDER BY legacy_id IS NULL,ordinal""",
+            (plan, ordinal, ordinal),
+        ).fetchall()
+        if ordinal and not results:
+            raise PlanError("no completed result")
+    for i, digest, artifact, rid, topup in results:
         try:
             if rid is not None:
                 if not legacy:
@@ -117,56 +159,74 @@ def consume(pg, cfg, plan, legacy, load, ordinal=None):
                 with context as local, pg.transaction():
                     if not pg.execute(
                         f"""SELECT 1 FROM radio.harvest_job j WHERE plan=%s AND ordinal=%s
-                       AND digest=%s {condition} FOR UPDATE""",
-                        (plan, i, digest),
+                       AND digest=%s AND (loaded IS NOT NULL)=%s AND {TRUST} FOR UPDATE""",
+                        (plan, i, digest, topup),
                     ).fetchone():
                         continue
                     key = hashlib.sha256(f"recording:{plan}:{i}".encode()).hexdigest()
                     listen_search.sync(
-                        pg, local, recording=rid, owner=key, part="events", digest=digest
+                        pg,
+                        local,
+                        recording=rid,
+                        owner=key,
+                        part="events",
+                        digest=digest,
+                        sidecars=sidecars([(folder, digest)] if rid is None else []),
                     )
                     pg.execute(
-                        "UPDATE radio.harvest_job SET loaded=clock_timestamp(),load_error=NULL WHERE plan=%s AND ordinal=%s",
+                        """UPDATE radio.harvest_job SET loaded=coalesce(loaded,clock_timestamp()),
+                        load_error=NULL WHERE plan=%s AND ordinal=%s""",
                         (plan, i),
                     )
-            checked += 1
+            if topup:
+                updated += 1
+            else:
+                checked += 1
         except Exception as exc:
             if not load:
                 raise
             # Public CLI refusals retain their previous class token in status.
             error = "ValueError" if type(exc) is PlanError else type(exc).__name__
+            # A failed top-up keeps its loaded mark, because its calls and messages are still there.
             pg.execute(
                 """UPDATE radio.harvest_job SET load_error=%s WHERE plan=%s AND ordinal=%s
-                         AND digest=%s AND loaded IS NULL""",
-                (error, plan, i, digest),
+                         AND digest=%s AND (loaded IS NOT NULL)=%s""",
+                (error, plan, i, digest, topup),
             )
             failed += 1
         if load and time.monotonic() - grouped >= 3600:
             refresh(pg, plan)
             grouped = time.monotonic()
-    print("loaded" if load else "verified", checked, "failed", failed)
+    print("loaded" if load else "verified", checked, "failed", failed, flush=True)
+    if updated:
+        print("topped up", updated)
 
 
 def compare(pg, cfg, plan, legacy, clips_path):
-    """Read the sealed stores again and compare both kinds for each independent source."""
+    """Read the sealed stores again and compare every kind for each independent source."""
     initialise(pg)
 
     def check(path, rid, key):
         with bundles.immutable(path) as db:
             expected = tuple(
                 db.execute(f"SELECT count(*) FROM {table} WHERE recording=?", (rid,)).fetchone()[0]
-                for table in ("calls", "messages")
+                for table in ("calls", "messages", "observations")
             )
         actual = pg.execute(
-            """SELECT count(*) FILTER(WHERE e.kind='call'),count(*) FILTER(WHERE e.kind IN ('message','frame'))
-           FROM harvest_source i LEFT JOIN event e USING(recording_id) WHERE i.source=%s GROUP BY i.source""",
+            """SELECT count(*) FILTER(WHERE e.kind='call'),count(*) FILTER(WHERE e.kind IN ('message','frame')),
+            count(*) FILTER(WHERE e.kind='signal')
+            +(SELECT count(*) FROM burst b WHERE b.recording_id=i.recording_id),i.loader
+           FROM harvest_source i LEFT JOIN event e USING(recording_id) WHERE i.source=%s
+           GROUP BY i.source,i.recording_id,i.loader""",
             (hashlib.sha256(key.encode()).hexdigest(),),
         ).fetchone()
-        if actual != expected:
+        if actual and actual[3] < evidence.LOADER:
+            raise PlanError("run load again to top up this recording")
+        if not actual or actual[:3] != expected:
             raise PlanError("recording totals differ")
         return expected
 
-    totals = [0, 0]
+    totals = [0, 0, 0]
     prior = None
     for i, digest, artifact, rid in pg.execute(
         """SELECT ordinal,digest,artifact,legacy_id FROM radio.harvest_job WHERE plan=%s ORDER BY ordinal""",
@@ -189,4 +249,4 @@ def compare(pg, cfg, plan, legacy, clips_path):
             for (rid,) in db.execute("SELECT id FROM recordings"):
                 values = check(clips_path, rid, f"clips:{plan}:{rid}")
                 totals = [a + b for a, b in zip(totals, values, strict=True)]
-    print("calls", totals[0], "messages", totals[1])
+    print("calls", totals[0], "messages", totals[1], "signals", totals[2])
