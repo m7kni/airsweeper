@@ -1,0 +1,376 @@
+"""Time the viewer's queries on a full-size database of invented rows. Start this by hand.
+
+It makes one disposable database, about 99% of it control frames, and drops it at the end. The
+queries go through the viewer's own code and connection pool, so a change there is what is timed.
+A miss is a warm time above the target at the 95th percentile. It is reported with its plan and
+does not make the run fail, because this only measures.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import time
+from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from functools import partial
+from math import ceil
+from statistics import median
+from typing import Any
+
+import psycopg
+from psycopg import AsyncConnection
+from psycopg.conninfo import make_conninfo
+
+from airsweeper.harvest import leases, replica
+from airsweeper.viewer import ids, paging
+from airsweeper.viewer.db import Database
+from tests.viewer.data import servers
+
+ROWS = 70_000_000
+CHUNK = 500_000
+DAYS = 30
+GROUPS, RADIOS = 200, 20_000
+LIMIT_S = 10.0  # as long as the viewer lets a statement run
+WARM_BUDGET_S = 30.0
+
+LISTS = f"""
+INSERT INTO protocol(name,family) SELECT 'example-'||i,'example' FROM generate_series(1,8) i;
+INSERT INTO decoder(name,version) VALUES('example','1');
+INSERT INTO recording(uid,path,radio,start,seconds,centre_hz,rate)
+  SELECT md5('recording '||h||r)::uuid,'/invented/'||h||'-'||r||'.iq','EX-Receiver-'||r,
+    '2025-01-01Z'::timestamptz+h*interval '1 hour',3600,400000000,2400000
+  FROM generate_series(0,{DAYS * 24 - 1}) h,generate_series(1,2) r ORDER BY h,r;
+INSERT INTO party(scheme,value)
+  SELECT 'example-group','EX-TG'||i FROM generate_series(1,{GROUPS}) i;
+INSERT INTO party(scheme,value)
+  SELECT 'example-radio','EX-'||i FROM generate_series(1,{RADIOS}) i;
+"""
+
+# Of 1,000 items, 990 are frames, 5 messages, 3 calls and 2 unknown signals. Frames sit on 40
+# control channels, the rest on 1,000 others. A low group number is much busier than a high one.
+# One item in 100,000 is strong, so a search for those has far to look.
+FILL = f"""
+CREATE TEMP TABLE part AS SELECT i,
+  '2025-01-01Z'::timestamptz+interval '1 second'*({DAYS * 86400}.0*(i-1)/%(rows)s) t,
+  (CASE WHEN a<990 THEN 'frame' WHEN a<995 THEN 'message' WHEN a<998 THEN 'call'
+    ELSE 'signal' END)::event_kind kind,
+  a,b,c,encode(sha256(int8send(i)),'hex') key,1+floor({GROUPS}*power(c/1e6,3))::int who
+  FROM (SELECT i,abs(hashint8extended(i,1)%%1000) a,abs(hashint8extended(i,2)%%1000000) b,
+    abs(hashint8extended(i,3)%%1000000) c FROM generate_series(%(first)s,%(last)s) i) x;
+INSERT INTO event(id,t,sample_start,freq_hz,uid,event_key,recording_id,seconds,bandwidth_hz,snr_db,
+    level_db,protocol_id,decoder_id,kind,checked,encrypted,frame_type,fields,raw)
+  OVERRIDING SYSTEM VALUE
+  SELECT i,t,(extract(epoch FROM t-date_trunc('hour',t))*2400000)::bigint,
+    400000000+12500*(CASE WHEN kind='frame' THEN b%%40 ELSE 40+b%%1000 END),left(key,32)::uuid,key,
+    1+2*floor(extract(epoch FROM t-'2025-01-01Z')/3600)::int+b%%2,
+    CASE WHEN kind='call' THEN 1+c%%12 END,12500,CASE WHEN b=0 THEN 35 WHEN b%%100000=0 THEN 31
+      ELSE 3+b%%20 END,-60-c%%40,1+c%%8,1,kind,
+    (CASE WHEN kind IN ('call','signal') OR c%%50=1 THEN 'none' WHEN c%%50=0 THEN 'failed'
+      ELSE 'passed' END)::check_state,kind='call' AND b%%10=0,
+    CASE WHEN kind='frame' THEN 'control-'||b%%12 END,
+    jsonb_build_object('mode','example','slot',1+b%%2,'colour',b%%16,
+      'decoded',jsonb_build_object('type','control','opcode',c%%5000)),
+    CASE WHEN kind='frame' AND b%%3>0 THEN decode(left(key,24),'hex') END FROM part;
+INSERT INTO event_party SELECT i,who,'group',t FROM part;
+INSERT INTO event_party SELECT i,{GROUPS}+1+b%%{RADIOS},'sender',t FROM part
+  WHERE kind IN ('message','call');
+INSERT INTO document(event_id,t,freq_hz,protocol_id,text,text_hash)
+  SELECT i,t,400000000+12500*(40+b%%1000),1+c%%8,body,md5(body)::uuid FROM (SELECT *,
+    'Test '||i||': bring the '||(ARRAY['blue kettle','paper boat','spare ladder','wool hat'])[1+b%%4]
+    ||' to EX-Hall '||c%%500 body FROM part WHERE kind='message') x;
+INSERT INTO call(event_id,status,slot,colour,audio_seconds)
+  SELECT i,'ok',1+b%%2,b%%16,1+c%%12 FROM part WHERE kind='call';
+INSERT INTO signal_shape(event_id,modulation,symbol_rate) SELECT i,'fsk',1200 FROM part
+  WHERE kind='signal';
+DROP TABLE part;
+"""
+
+FINISH = """
+SELECT setval(pg_get_serial_sequence('event','id'),(SELECT max(id) FROM event));
+INSERT INTO activity_hour SELECT date_trunc('hour',t),protocol_id,(freq_hz/1000000)::smallint,kind,
+  count(*),coalesce(sum(seconds),0) FROM event GROUP BY 1,2,3,4;
+"""
+
+
+@dataclass(frozen=True)
+class Query:
+    target_ms: int
+    run: Callable[[AsyncConnection], Awaitable[Any]]
+
+
+def _list(target_ms: int, where: Any = "TRUE", **params: Any) -> Query:
+    """One page of 100 items, as a screen asks for it."""
+    return Query(target_ms, partial(paging.page, where=where, params=params))
+
+
+def _who(extra: str = "") -> str:
+    return f"""EXISTS(SELECT FROM event_party x WHERE x.event_id=e.id AND x.party_id=
+        (SELECT id FROM party WHERE scheme=%(scheme)s AND value=%(value)s)){extra}"""
+
+
+async def _deep(conn: AsyncConnection) -> None:
+    await paging.page(conn, _places["page 200"])
+
+
+async def _key(conn: AsyncConnection) -> None:
+    assert (await ids.find(conn, _places["key"]))["items"]
+
+
+async def _arrivals(conn: AsyncConnection) -> None:
+    assert (await paging.arrivals(conn, _places["marker"]))["count"] >= paging.COUNTED
+
+
+async def _activity(conn: AsyncConnection) -> None:
+    await (
+        await conn.execute("SELECT hour,kind,sum(events) FROM activity_hour GROUP BY 1,2")
+    ).fetchall()
+
+
+# Places inside the list, found once before the timing starts.
+_places: dict[str, str] = {}
+
+# To time another query, add it here with its target.
+QUERIES: dict[str, Query] = {
+    "newest": _list(50),
+    "newest, page 200": Query(50, _deep),
+    "one type": _list(50, "e.protocol_id=(SELECT id FROM protocol WHERE name='example-3')"),
+    "calls": _list(100, "e.kind='call'"),
+    "messages": _list(100, "e.kind='message'"),
+    "failed messages": _list(100, "e.kind='message' AND e.checked='failed'"),
+    "unknown signals": _list(100, "e.kind='signal'"),
+    "encrypted": _list(100, "e.encrypted"),
+    "one frequency": _list(100, "e.freq_hz=%(hz)s", hz=400_000_000 + 12_500 * 500),
+    "a band": _list(
+        500, "e.freq_hz>=%(low)s AND e.freq_hz<%(high)s", low=402_000_000, high=403_000_000
+    ),
+    "strength 30 dB or more": _list(300, "e.snr_db>=30"),
+    "busy identity": _list(100, _who(), scheme="example-group", value="EX-TG1"),
+    "quiet identity": _list(100, _who(), scheme="example-radio", value="EX-101"),
+    "identity, calls only": _list(
+        500, _who(" AND e.kind='call'"), scheme="example-group", value="EX-TG150"
+    ),
+    "words": _list(
+        200, "e.id IN (SELECT event_id FROM document WHERE text @@@ %(words)s)", words="kettle"
+    ),
+    "decoder field": _list(800, "e.fields @> %(part)s::jsonb", part='{"decoded":{"opcode":4321}}'),
+    "item by key": Query(100, _key),
+    "new arrivals": Query(300, _arrivals),
+    "activity by hour": Query(300, _activity),
+}
+
+
+def prepare(pg: psycopg.Connection) -> list[tuple[str, bytes]]:
+    """Make the tables and the short lists. Returns the big tables' indexes, which it drops."""
+    pg.execute(leases.SCHEMA, prepare=False)
+    replica.initialise(pg)
+    pg.execute("SET search_path=radio,public")
+    indexes = pg.execute("""SELECT x.indexrelid::regclass::text,pg_get_indexdef(x.indexrelid)
+        FROM pg_index x JOIN pg_class c ON c.oid=x.indrelid
+        WHERE c.relnamespace='radio'::regnamespace AND c.relname IN
+          ('event','event_party','document','call','signal_shape')
+        AND NOT EXISTS(SELECT FROM pg_constraint WHERE conindid=x.indexrelid)""").fetchall()
+    for name, _ in indexes:
+        pg.execute(f"DROP INDEX {name}".encode())
+    pg.execute(LISTS, prepare=False)
+    return [(name, definition.encode()) for name, definition in indexes]
+
+
+def fill(dsn: str, rows: int, first: int) -> None:
+    """Add one chunk of a database that will have this many rows."""
+    with servers.connect(dsn) as pg:
+        pg.execute("SET search_path=radio,public")
+        pg.execute("SET session_replication_role=replica")  # skips the foreign key checks
+        cursor = psycopg.ClientCursor(pg)  # many statements with values in one go
+        last = min(first + CHUNK - 1, rows)
+        cursor.execute(FILL, {"rows": rows, "first": first, "last": last})
+
+
+def verify(pg: psycopg.Connection) -> None:
+    """Check what fill() skipped. The viewer's joins would leave such rows out and hide them."""
+    faults = {
+        "items lie outside their recording": """SELECT count(*) FROM event e WHERE NOT EXISTS(
+            SELECT FROM recording r WHERE r.id=e.recording_id
+              AND e.t>=r.start AND e.t<r.start+r.seconds*interval '1 second')""",
+        "items have no type or decoder": """SELECT count(*) FROM event e
+            LEFT JOIN protocol p ON p.id=e.protocol_id LEFT JOIN decoder d ON d.id=e.decoder_id
+            WHERE p.id IS NULL OR d.id IS NULL""",
+        "identity links lead nowhere": """SELECT count(*) FROM event_party x
+            WHERE NOT EXISTS(SELECT FROM party p WHERE p.id=x.party_id)""",
+    }
+    for text, query in faults.items():
+        [(count,)] = pg.execute(query.encode()).fetchall()
+        assert not count, f"{count:,} {text}"
+
+
+def build(dsn: str, rows: int, workers: int) -> None:
+    """Fill the tables without indexes, then make the indexes that the importer makes."""
+    begun = time.monotonic()
+
+    def note(text: str) -> None:
+        print(f"{time.monotonic() - begun:7.0f} s  {text}", flush=True)
+
+    with servers.connect(dsn) as pg:
+        indexes = prepare(pg)
+        with ThreadPoolExecutor(workers) as pool:
+            for done, _ in enumerate(
+                pool.map(partial(fill, dsn, rows), range(1, rows + 1, CHUNK)), 1
+            ):
+                if done % 20 == 0:
+                    note(f"{min(done * CHUNK, rows):,} rows")
+        pg.execute("SET maintenance_work_mem='2GB'")
+        pg.execute(f"SET max_parallel_maintenance_workers={max(0, workers - 1)}".encode())
+        for name, definition in indexes:
+            pg.execute(definition)
+            note(f"index {name}")
+        pg.execute(FINISH, prepare=False)
+        verify(pg)
+        pg.execute("VACUUM (ANALYZE)")
+        pg.execute("CHECKPOINT")
+        pg.execute("CREATE EXTENSION pg_buffercache SCHEMA public")
+        size = pg.execute("""SELECT pg_size_pretty(pg_database_size(current_database())),
+            (SELECT count(*) FROM event),
+            (SELECT 100.0*count(*) FILTER (WHERE kind='frame')/count(*) FROM event)""").fetchone()
+        assert size
+        note(f"ready: {size[1]:,} rows, {size[2]:.1f}% control frames, {size[0]}")
+
+
+def cool(container: str, dsn: str) -> None:
+    """Empty PostgreSQL's memory and the machine's file cache of this database, and of no other."""
+    with servers.connect(dsn) as pg:
+        pg.execute("CHECKPOINT")
+        pg.execute("SELECT pg_buffercache_evict_all()")
+    # xargs passes on a failure, which find -exec would not.
+    each = "xargs -0 -I@ dd if=@ iflag=nocache count=0 status=none"
+    drop = f'find "$PGDATA/base" -type f -print0 | {each}'
+    servers.docker("exec", container, "sh", "-c", drop)
+
+
+async def _time(db: Database, query: Query) -> float | None:
+    """Milliseconds, or None when the viewer would have given up."""
+    async with db.read(LIMIT_S) as conn:
+        begun = time.perf_counter()
+        try:
+            await query.run(conn)
+        except psycopg.errors.QueryCanceled:
+            return None
+        return (time.perf_counter() - begun) * 1000
+
+
+async def _plan(dsn: str, query: Query) -> str:
+    """The plans of every statement in it, from one more run with a longer limit."""
+    options = {
+        "session_preload_libraries": "auto_explain",
+        "auto_explain.log_min_duration": 0,
+        "auto_explain.log_analyze": "on",
+        "auto_explain.log_buffers": "on",
+        "client_min_messages": "log",
+    }
+    said = " ".join(f"-c {name}={value}" for name, value in options.items())
+    db = Database(make_conninfo(dsn, options=said))
+    plans: list[str] = []
+    await db.open()
+    try:
+        async with db.read(120) as conn:
+            conn.add_notice_handler(lambda notice: plans.append(notice.message_primary or ""))
+            await query.run(conn)
+    except psycopg.errors.QueryCanceled:
+        plans.append("It did not finish in 120 s, so there is no plan with times.")
+    finally:
+        await db.close()
+    return "\n".join(plan for plan in plans if "set_config('statement_timeout'" not in plan)
+
+
+async def _find_places(dsn: str) -> None:
+    db = Database(dsn)
+    await db.open()
+    try:
+        async with db.read(60) as conn:
+            page = await paging.page(conn)
+            _places["key"] = page.items[-1]["key"]
+            # As if the list had been opened before the last loads, with more to count than is shown.
+            row = await (await conn.execute("SELECT max(id) FROM event")).fetchone()
+            assert row
+            _places["marker"] = paging._seal(paging._Place(row[0] - 2 * paging.COUNTED))
+            for _ in range(198):
+                page = await paging.page(conn, page.after)
+            assert page.after, "too few rows for 200 pages"
+            _places["page 200"] = page.after
+    finally:
+        await db.close()
+
+
+def high(times: list[float]) -> float:
+    """The 95th percentile by nearest rank."""
+    return sorted(times)[ceil(len(times) * 0.95) - 1]
+
+
+async def measure(container: str, dsn: str, chosen: list[str], repeat: int) -> list[str]:
+    """Print a line for each query. Returns the names that missed."""
+    await _find_places(dsn)
+    show = lambda ms: f"{'over ' + str(round(LIMIT_S)) + ' s' if ms is None else f'{ms:.1f}':>10}"
+    print(f"\n{'milliseconds':26}{'target':>8}{'cold':>10}{'warm':>10}{'warm 95%':>10}")
+    missed = []
+    for name in chosen:
+        query = QUERIES[name]
+        cool(container, dsn)
+        db = Database(dsn)
+        await db.open()
+        try:
+            await db.check()  # opens the connection, so that it is not timed
+            cold = await _time(db, query)
+            warm: list[float | None] = []
+            end = time.monotonic() + WARM_BUDGET_S
+            while len(warm) < repeat and (not warm or time.monotonic() < end):
+                warm.append(await _time(db, query))
+        finally:
+            await db.close()
+        times = [float("inf") if ms is None else ms for ms in warm]
+        most = high(times)
+        shown = [show(None if ms == float("inf") else ms) for ms in (median(times), most)]
+        miss = most > query.target_ms
+        mark = "  MISS" if miss else ""
+        if len(warm) < repeat:
+            mark += f"  (only {len(warm)} warm runs in {round(WARM_BUDGET_S)} s)"
+        print(f"{name:26}{query.target_ms:8}{show(cold)}{''.join(shown)}{mark}", flush=True)
+        if miss:
+            missed.append(name)
+    return missed
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="just viewer-scale", description=__doc__)
+    parser.add_argument("query", nargs="*", help=f"one of: {'; '.join(QUERIES)}. All without one")
+    parser.add_argument("--rows", type=int, default=ROWS)
+    parser.add_argument("--cpus", type=int, default=2, help="for the database and for filling it")
+    parser.add_argument("--memory", type=int, default=16, metavar="GB", help="for the database")
+    parser.add_argument("--repeat", type=int, default=20, help="warm runs of each query")
+    options = parser.parse_args()
+    if unknown := set(options.query) - set(QUERIES):
+        parser.error(f"no query called {', '.join(sorted(unknown))}")
+    if options.rows < 25_000:
+        parser.error("page 200 needs at least 25,000 rows")
+    limits = (f"--cpus={options.cpus}", f"--memory={options.memory}g", "--shm-size=8g")
+    settings = {
+        "shared_buffers": f"{max(1, options.memory // 4)}GB",
+        "effective_cache_size": f"{max(1, options.memory * 3 // 4)}GB",
+        "max_wal_size": "32GB",
+        "max_parallel_workers": options.cpus,
+        "random_page_cost": 1.1,
+        "fsync": "off",  # the database is thrown away
+    }
+    flags = [text for name, value in settings.items() for text in ("-c", f"{name}={value}")]
+    print(f"{options.rows:,} rows, {options.cpus} processors, {options.memory} GB of memory")
+    with servers.paradedb(*limits, settings=("postgres", *flags)) as (container, dsn):
+        build(dsn, options.rows, options.cpus)
+        missed = asyncio.run(
+            measure(container, dsn, options.query or list(QUERIES), options.repeat)
+        )
+        for name in missed:
+            print(f"\n--- {name}\n{asyncio.run(_plan(dsn, QUERIES[name]))}")
+    print(f"\n{len(missed)} of {len(options.query or QUERIES)} queries missed their target")
+
+
+if __name__ == "__main__":
+    main()
