@@ -934,17 +934,24 @@ the best signal-to-noise ratio without clipping. A fixed gain can be set in the 
 A **pass** is a named list of frequency ranges, a dwell time, how many times to visit each slice, and a gain rule
 (measured or fixed). The default is two passes: `quick` (10 seconds a slice over everything the radio reaches) and
 `dwell` (60 seconds a slice). A slice is as wide as the part of the radio's spectrum that is flat and free of aliases (8
-MHz of 10 on an Airspy R2, 2 MHz of 2.4 on an RTL-SDR). Slices overlap by 100 kHz, so a signal narrower than that is
-whole in at least one of them. Wider ones are joined later (see "Signals wider than a slice"). Dwells longer than 60
+MHz of 10 on an Airspy R2, 2 MHz of 2.4 on an RTL-SDR). Slices overlap by at least 100 kHz, so a narrower signal
+is whole in at least one of them. Wider ones are joined later (see "Signals wider than a slice"). Dwells longer than 60
 seconds are several recordings. With several radios, each slice goes to a radio whose configured range covers it. Slices
 that more than one radio covers are dealt out in turn, in frequency order, so each radio can work out its own share from
 the configuration.
 
-The planner then checks each radio for UAT at 978 MHz and Mode S at 1,090 MHz within its requested ranges.
-Each detector reads one recording. If no slice gives the channel 600 kHz or 700 kHz respectively on each side,
-the planner adds a centred slice for that radio when it can. These extra recordings count towards time and disk
-estimates. The commands warn when the receiver cannot cover a channel. They also report how many requested
-DME channels lack 200 kHz on each side in one slice. DME does not add extra recordings.
+Each aviation detector needs the whole channel in one recording. The planner checks each radio within its
+requested ranges for UAT at 978 MHz and Mode S at 1,090 MHz. They need 600 kHz and 700 kHz respectively
+on each side. An ordinary pass adds a centred slice for each missing channel when possible. It reports how many
+requested DME channels lack 200 kHz on each side, without changing the schedule for DME.
+
+An [aviation pass](../configuration.md#aviation-passes) also covers each whole MHz from 960 through 1215 MHz
+in the intersection of the pass and radio ranges. The lower limit is included and the upper limit excluded.
+The planner can move the last slice up to cover the last channel while keeping the overlap. It shifts a slice
+back to include a channel split at its lower edge. Each radio then gets the fewest extra recordings for
+its remaining gaps. In frequency order, the planner groups channels while their allowed tuning ranges intersect
+and tunes to the middle of that intersection. UAT and Mode S take precedence over the smaller DME margin.
+The commands warn when a radio is too narrow. Time and space estimates include every extra recording.
 
 Settings live in one file, `config.toml` in the data folder: the radios (a label, a driver, optional serial number,
 optional range), the passes, the country pack, storage limits, an optional location, and the `[content]` list. With no
@@ -959,7 +966,8 @@ is free. `airsweeper remove` deletes chosen recordings and keeps their results. 
 exists only as an explicit setting.
 
 **Continuing a pass.** `record` looks for an unfinished pass with the same name and settings, and adds one if there is
-none. A slice is done when the pass has a recording for that radio, centre, visit and part, so a restart continues where
+none. The recorder omits the default `aviation = false` from the saved settings so older passes still match.
+A slice is done when the pass has a recording for that radio, centre, visit and part, so a restart continues where
 it stopped. When all slices are done the pass is marked finished and `record` ends; `run` keeps analysing and serving.
 
 ### Analysis of one recording
