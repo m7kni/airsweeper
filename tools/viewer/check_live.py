@@ -6,7 +6,7 @@ import json
 import re
 from collections.abc import Generator
 from contextlib import contextmanager, suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread
@@ -159,12 +159,29 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
 
     with service() as peer:
         peer.off = True
-        page.goto(viewer.url + "#/live")
+        status = viewer.url + "api/v1/live"
+        # Let the strip finish its first check before opening Live, which checks again.
+        page.clock.install()
+        with page.expect_response(status) as first:
+            page.goto(viewer.url + "#/home")
+        assert first.value.json()["available"] is False
+        page.clock.pause_at(datetime.now(UTC) + timedelta(minutes=1))
+        with page.expect_response(status) as opened:
+            press("Live radio", "link")
+        assert opened.value.json()["available"] is False
         expect(page.get_by_role("link", name="Search saved items")).to_have_attribute(
             "href", "#/search"
         )
         peer.off = False
-        press("Check again")
+        # An automatic poll can land after the button appears but before activation.
+        with page.expect_response(status) as poll:
+            page.clock.fast_forward("00:01:00")
+        assert poll.value.json()["available"] is False, "automatic poll recovered before activation"
+        # With timers still paused, only the real button can make this request.
+        with page.expect_request(status) as manual:
+            press("Check again")
+        assert manual.value.response().json()["available"] is True
+        page.clock.resume()
         freq = page.get_by_label("Frequency (MHz)")
         expect(freq).to_be_enabled()
         viewer.tab_to(page, freq)
