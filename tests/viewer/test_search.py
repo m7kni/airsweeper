@@ -714,3 +714,12 @@ def test_a_frozen_list_stays(world: World, client: Any, items: list[Item]) -> No
         (frozen["selection"],),
     ).fetchall()
     assert [(key, uid.hex) for key, uid in kept] == wanted
+
+
+def test_a_very_small_number(world: World, client: Any, items: list[Item]) -> None:
+    """Python writes 0.00001 as 1e-05, and each way of writing it must find the same item."""
+    change(client, "correction", 0.00001, items=[{"key": items[0].key}], subject="opcode")
+    for value in (0.00001, "0.00001", "1e-05", "1E-5"):
+        given = {"fields": [{"name": "opcode", "value": value}], "routine": True}
+        assert [row["key"] for row in everything(client, filter=given)] == [items[0].key], value
+        assert total(client, filter=given)["count"] == 1, value
