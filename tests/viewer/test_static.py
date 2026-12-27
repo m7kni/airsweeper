@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 from html.parser import HTMLParser
 from pathlib import Path
@@ -54,6 +55,16 @@ def test_the_page_works_under_its_own_policy(tmp_path: Path) -> None:
         }
         assert client.get("/screens/none.js").json()["error"]["code"] == "not_found"
         assert client.get("/healthz").json() == {"status": "ok"}
+
+
+def test_busy_content_keeps_full_contrast(tmp_path: Path) -> None:
+    """A blanket fade also dims text. Shell checks the rendered colours with axe."""
+    with TestClient(create_app(settings(tmp_path)), "http://localhost") as client:
+        reply = client.get("/core/style.css")
+        assert reply.status_code == 200
+    for rule in re.findall(r"\[aria-busy[^{}]*\{([^{}]*)\}", reply.text):
+        for opacity in re.findall(r"\bopacity\s*:\s*([.\d]+)", rule):
+            assert float(opacity) == 1, "busy content loses contrast"
 
 
 def test_shared_scripts() -> None:

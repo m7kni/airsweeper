@@ -8,7 +8,7 @@ from playwright.sync_api import Page, expect
 
 from tests.viewer.data import calls
 from tools.viewer.check_calls import begin, load
-from tools.viewer.check_search import prepare, visit
+from tools.viewer.check_search import count, prepare, stored, visit
 from tools.viewer.run import Viewer
 
 EDITS = True
@@ -55,6 +55,19 @@ def keyboard(page: Page, viewer: Viewer) -> None:
         JOIN recording r ON r.id=e.recording_id WHERE e.kind='frame' ORDER BY e.id LIMIT 1""").fetchone()
     visit(page, viewer, f"#/search?routine=yes&item={frame}&rec={source.hex}")
     expect(page.locator("#panel")).to_contain_text("Raw frame counts")
+    signals = page.get_by_role("checkbox", name="Unknown signals", exact=True)
+    frames = page.get_by_role("checkbox", name="Routine frames", exact=True)
+    page.keyboard.press("/")
+    viewer.tab_to(page, signals)
+    page.keyboard.press("Space")
+    expect(count(page)).to_have_text(f"{len(stored(viewer, "e.kind='signal'"))} items")
+    expect(signals).to_be_checked()
+    page.keyboard.press("Tab")
+    expect(frames).to_be_focused()
+    page.keyboard.press("Space")
+    both = stored(viewer, "e.kind IN ('signal','frame')")
+    expect(count(page)).to_have_text(f"{len(both)} items")
+    expect(frames).to_be_checked()
     key, recording = (
         viewer.pg.execute("""SELECT e.event_key,r.uid FROM document d JOIN event e ON e.id=d.event_id
         JOIN recording r ON r.id=e.recording_id WHERE d.text='Heard twice 0' ORDER BY r.uid LIMIT 1""").fetchone()
@@ -69,3 +82,9 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     page.reload()
     expect(box).to_contain_text("2 receptions, 2 transmissions")
     box.scroll_into_view_if_needed()
+    # Scrolling Details can bring either target right up against the sticky header.
+    for target in (signals, frames):
+        bounds = target.bounding_box()
+        assert bounds and min(bounds["width"], bounds["height"]) >= 24, (
+            f"Undersized Kind filter: {bounds}"
+        )

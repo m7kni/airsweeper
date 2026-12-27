@@ -251,11 +251,12 @@ jobs:
       needs.ci-success.result == 'success' && needs.changes.outputs.release == 'true'
     # This resolves at the caller commit. actionlint 1.7.12 rejects $/ here.
     uses: ./.github/workflows/release-please.yml # zizmor: ignore[self-repository]
+    secrets:
+      TS_WIF_CLIENT_ID: ${{ secrets.TS_WIF_CLIENT_ID }}
+      TS_WIF_AUDIENCE: ${{ secrets.TS_WIF_AUDIENCE }}
     permissions:
+      actions: read
       contents: write
-      pull-requests: write
-      issues: write
-      actions: write
       packages: write
       id-token: write
       attestations: write

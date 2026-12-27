@@ -9,6 +9,7 @@
 .filters > summary { display: none; }
 .filters output { font-size: 14px; }
 .filters .ck span { overflow-wrap: anywhere; }
+.filters input[id^="f-kind-"] { width: 24px; height: 24px; }
 .presets { display: grid; gap: 6px; padding-top: 4px; }
 .presets .btn { justify-content: start; white-space: normal; text-align: start; }
 .pair { display: flex; gap: 6px; }
