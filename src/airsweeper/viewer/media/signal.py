@@ -65,6 +65,7 @@ _BATCH = 1 << 19  # samples between two looks at whether the request is still th
 _DRAWN_AT_ONCE = 2
 _TURN_SECONDS = 4.0
 _CLEAR_SECONDS = 5.0
+_COVER_SECONDS, _COVER_CLIPS = 1.0, 8  # viewport hints, not a file inventory
 _PATIENCE = 3.0  # for work that also computes
 _JOIN_SECONDS = 5.0  # for a stored spectrum that has to be made smaller
 _READ_AT_ONCE = 2  # indexes. One can be large once it is read
@@ -1253,6 +1254,65 @@ class Signals:
         async with _one_of(self._turns), self._db.read() as conn:
             place = await _find(conn, where)
         return {"clips": [one.public() for one in place.clips], "why": place.why}
+
+    async def coverage(
+        self, recording: UUID, first: int, stop: int, low: float, high: float
+    ) -> dict[str, Any]:
+        """A bounded set of visible, unsilenced clip outlines, cleared by the sample policy."""
+        if self._root is None:
+            return {"clips": [], "why": [], "complete": True}
+        clips: list[dict[str, Any]] = []
+        complete = False
+        try:
+            async with (
+                asyncio.timeout(_COVER_SECONDS),
+                _one_of(self._turns),
+                self._db.read() as conn,
+            ):
+                if not await refresh.existing(conn, "viewer_derived.clip_set"):
+                    return {"clips": [], "why": [], "complete": True}
+                known = await catalogue._set(conn, recording)
+                if isinstance(known, str):
+                    return {"clips": [], "why": [_why(known)], "complete": True}
+                async with conn.cursor(row_factory=dict_row) as cursor:
+                    await cursor.execute(
+                        """SELECT s.plan,s.ordinal,s.attempt,c.key,c.first,c.samples,c.centre_hz,
+                        c.width_hz,c.rate_hz,c.stored,c.scale,c.start,c.bytes,c.sha256,c.meta_sha256,
+                        c.state,false AS whole
+                        FROM viewer_derived.clip c JOIN viewer_derived.clip_set s ON s.id=c.set_id
+                        WHERE c.set_id=%(set)s AND s.state='available' AND c.state='available'
+                            AND c.kept IS NULL AND c.first BETWEEN %(earliest)s AND %(stop)s
+                            AND c.first<%(stop)s AND c.first+c.samples>%(first)s
+                            AND c.centre_hz+least(c.width_hz::float8,c.rate_hz)/2>%(low)s
+                            AND c.centre_hz-least(c.width_hz::float8,c.rate_hz)/2<%(high)s
+                        ORDER BY c.first,c.centre_hz,c.key LIMIT %(limit)s""",
+                        {
+                            "set": known.id,
+                            "earliest": first - known.longest,
+                            "first": first,
+                            "stop": stop,
+                            "low": low,
+                            "high": high,
+                            "limit": _COVER_CLIPS + 1,
+                        },
+                    )
+                    offered = await cursor.fetchall()
+                for row in offered[:_COVER_CLIPS]:
+                    clip = Clip(**row)
+                    asked = catalogue._Asked(
+                        recording,
+                        clip.centre_hz,
+                        clip.first,
+                        clip.first + clip.samples,
+                        "observation",
+                        "unknown",
+                    )
+                    if isinstance(one := await _cleared(conn, known, asked, clip), Cleared):
+                        clips.append(one.public())
+                complete = len(offered) <= _COVER_CLIPS
+        except TimeoutError:
+            pass  # never mark an unchecked clip; the next smaller viewport can check it
+        return {"clips": clips, "why": [], "complete": complete}
 
     async def _raw(self, one: Cleared, step_lane: files.Lane) -> _Raw:
         """Get a clip ready. The first time, all of it is read and compared with its digest."""

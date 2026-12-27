@@ -1,0 +1,225 @@
+"""Open an invented message, then explore a dense recording and its stored and raw pictures."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from playwright.sync_api import Page, expect
+
+from tests.viewer.data.workbench import DENSE, IDENTITY, RATE, with_spectrum
+from tools.viewer.check_search import prepare
+from tools.viewer.run import Viewer, _run
+
+
+def _params(page: Page) -> dict[str, list[str]]:
+    return parse_qs(urlsplit(page.url).fragment.partition("?")[2])
+
+
+def _message(page: Page, viewer: Viewer) -> tuple[str, str]:
+    prepare(viewer)  # the shared detail panel also reads the identity summaries
+    [(key, uid)] = viewer.pg.execute(
+        """SELECT e.event_key,r.uid FROM event e JOIN recording r ON r.id=e.recording_id
+        JOIN document d ON d.event_id=e.id WHERE d.text LIKE 'Test 1000:%%'""",
+    ).fetchall()
+    page.goto(f"{viewer.url}#/home?item={key}&rec={uid.hex}")
+    signal = page.locator("#panel").get_by_role("link", name="See the signal")
+    expect(signal).to_be_visible()
+    return key, uid.hex
+
+
+def _opened(page: Page, key: str, recording: str) -> None:
+    expect(page.get_by_role("heading", name="Signal workbench")).to_be_visible()
+    assert _params(page) == {"key": [key], "recording": [recording]}
+    expect(page.get_by_role("table", name="Visible items")).to_contain_text("900 s")
+
+
+def keyboard(page: Page, viewer: Viewer) -> None:
+    key, recording = _message(page, viewer)
+    viewer.tab_to(page, page.locator("#panel").get_by_role("link", name="See the signal"))
+    page.keyboard.press("Enter")
+    _opened(page, key, recording)
+    plot = page.get_by_role("group", name="Waterfall", exact=True)
+    average = page.get_by_label("Averaging")
+    expect(average).to_be_disabled()
+    expect(page.get_by_text("No clip storage is set up.", exact=False).first).to_be_visible()
+    viewer.tab_to(page, plot)
+    page.keyboard.press("+")
+    page.keyboard.press("ArrowDown")
+    expect(page.get_by_role("table", name="Visible items")).to_contain_text("900 s")
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("button", name=re.compile(r"message at 900 s"))).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.locator("#panel").get_by_role("link", name="See the signal")).to_be_visible()
+    assert _params(page)["item"] == [key]
+    assert _params(page)["rec"] == [recording]
+    page.keyboard.press("Escape")
+    expect(page.locator("#panel")).not_to_be_visible()
+    page.evaluate("window.scrollTo(0, 0)")
+
+
+def _tile(url: str) -> bool:
+    return bool(re.search(r"/spectrum/\d+/\w+/\d+/\d+$", urlsplit(url).path))
+
+
+def _pixels(page: Page, x: int = 160) -> list[int]:
+    return page.locator("canvas").evaluate(
+        "(c, x) => [...c.getContext('2d').getImageData(x, 110, 1, 8).data]", x
+    )
+
+
+def _shot(page: Page, viewer: Viewer, state: str) -> None:
+    if path := os.environ.get("WORKBENCH_SHOTS"):
+        page.evaluate("window.scrollTo(0, 0)")
+        page.screenshot(path=Path(path) / f"workbench-{viewer.theme}-{state}.png", full_page=True)
+
+
+def _scroll(page: Page, viewer: Viewer, recording: str) -> None:
+    """An old tile read really waits on the database, then the moving viewport drops it."""
+    plot = page.get_by_role("group", name="Waterfall", exact=True)
+    plot.hover()
+    with viewer.pg.transaction():
+        viewer.pg.execute("SET LOCAL lock_timeout='3s'")
+        viewer.pg.execute("LOCK viewer_derived.spectrum IN ACCESS EXCLUSIVE MODE")
+        with page.expect_request(lambda request: _tile(request.url)) as waiting:
+            page.get_by_role("button", name="Zoom in", exact=True).click()
+        pending = waiting.value.url
+        plot.hover()
+        with page.expect_event(
+            "requestfailed", lambda request: request.url == pending
+        ) as cancelled:
+            page.mouse.wheel(0, 260)
+        assert cancelled.value.failure == "net::ERR_ABORTED"
+    expect(page.get_by_role("status", name="").filter(has_text="Stored spectrum")).to_be_visible()
+    counts: list[list[float]] = []
+    loaded = 0
+    for step in (480, -320, -400):
+        tiles = []
+
+        def observed(reply, tiles=tiles):
+            if _tile(reply.url) and reply.ok:
+                tiles.append(json.loads(reply.headers["signal"]))
+
+        page.on("response", observed)
+        try:
+            plot.hover()
+            with page.expect_response(
+                lambda reply: reply.url.split("?")[0].endswith(f"/{recording}/overlay")
+            ) as seen:
+                page.mouse.wheel(0, step)
+            request = parse_qs(urlsplit(seen.value.url).query)
+            window = [float(request[name][0]) for name in ("first", "stop", "low", "high")]
+            counts.append(window)
+            expect(page.get_by_role("status").filter(has_text="Stored spectrum")).to_be_visible()
+            loaded += len(tiles)
+            for tile in tiles:
+                t0, t1, f0, f1 = window
+                a = tile["first_row_second"] - tile["row_seconds"] / 2
+                b = a + tile["rows"] * tile["row_seconds"]
+                f = tile["low_hz"] - tile["bin_hz"] / 2
+                g = f + tile["columns"] * tile["bin_hz"]
+                assert a < t1 and b > t0 and f < f1 and g > f0, (tile, window)
+        finally:
+            page.remove_listener("response", observed)
+    assert len({one[0] for one in counts}) == len(counts), counts
+    assert loaded, "scrolling did not fetch any uncached tiles"
+
+
+def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: str) -> None:
+    page.goto(f"{viewer.url}#/recordings?recording={recording}")
+    with page.expect_response(lambda reply: f"/{recording}/clip-areas?" in reply.url) as coverage:
+        page.get_by_role("link", name="See its spectrum").click()
+    offered = coverage.value.json()
+    assert offered["complete"]
+    assert [(one["first"], one["samples"]) for one in offered["clips"]] == [(19 * RATE, 3 * RATE)]
+    expect(page.get_by_role("status").filter(has_text="Stored spectrum")).to_be_visible()
+    expect(page.get_by_text(f"{DENSE + 3:,} item starts in this view", exact=False)).to_be_visible()
+    assert _pixels(page)[3] == 255
+    _shot(page, viewer, "stored")
+    _scroll(page, viewer, recording)
+
+    page.goto("about:blank")
+    page.goto(f"{viewer.url}#/workbench?recording={recording}&key={key}")
+    table = page.get_by_role("table", name="Visible items")
+    expect(table).to_contain_text("Start only")
+    table.get_by_role("button", name=re.compile(r"^3 .+ control frames at")).click()
+    folded = page.get_by_role("list", name="Folded control frames")
+    expect(folded.get_by_role("button")).to_have_count(3)
+    expect(folded.get_by_role("button").first).to_be_focused()
+    plot = page.get_by_role("group", name="Waterfall", exact=True)
+    bounds = plot.bounding_box()
+    assert bounds
+    x, y = bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2
+    page.mouse.move(x, y)
+    expect(
+        page.get_by_role("list", name="Items under the pointer").get_by_role("listitem")
+    ).to_have_count(2)
+    page.mouse.click(x, y)
+    expect(page.get_by_role("list", name="Items here").get_by_role("button")).to_have_count(2)
+    expect(table.get_by_role("link", name=IDENTITY)).to_have_attribute(
+        "href", "#/identity?id=example-radio%3A%3AEX-W1"
+    )
+    page.get_by_label("Type", exact=True).select_option("example-other")
+    expect(table.get_by_role("row")).to_have_count(2)
+    expect(table).to_contain_text("Failed")
+    page.get_by_label("Check", exact=True).select_option("passed")
+    expect(page.get_by_text("No items in this view.")).to_be_visible()
+    page.get_by_label("Type", exact=True).select_option("")
+    page.get_by_label("Identity", exact=True).fill(IDENTITY)
+    page.get_by_label("Identity", exact=True).press("Enter")
+    expect(table.get_by_role("row")).to_have_count(2)
+    expect(table.get_by_role("link", name=IDENTITY)).to_be_visible()
+    page.get_by_label("Identity", exact=True).fill("")
+    page.get_by_label("Identity", exact=True).press("Enter")
+    page.get_by_label("Control frames", exact=True).select_option("show")
+    expect(table.get_by_role("button", name=re.compile("control at"))).to_have_count(3)
+
+    expect(page.get_by_label("Averaging")).to_be_disabled()
+    page.get_by_role("button", name="Open raw clip").click()
+    expect(page.get_by_role("status").filter(has_text="Raw samples")).to_be_visible()
+    expect(page.get_by_label("Averaging")).to_be_enabled()
+    # The generated carrier is 1,650 Hz below the middle of this 12 kHz raw picture.
+    carrier = 362
+    old = _pixels(page, carrier)
+    page.get_by_label("Colours").select_option("Amber")
+    assert _pixels(page, carrier) != old
+    before = _pixels(page, carrier)
+    page.get_by_role("slider", name="Contrast").press("End")
+    assert _pixels(page, carrier) != before
+    before = _pixels(page, carrier)
+    page.get_by_role("slider", name="Brightest").press("End")
+    assert _pixels(page, carrier) != before
+    with page.expect_response(
+        lambda reply: "/redraw?" in reply.url and "average=5" in reply.url
+    ) as redrawn:
+        page.get_by_label("Averaging").select_option("5")
+    assert redrawn.value.json()["settings"]["average"] == 5
+    expect(page.get_by_role("status").filter(has_text="Raw samples")).to_be_visible()
+    _shot(page, viewer, "raw")
+
+    page.goto("about:blank")
+    page.goto(f"{viewer.url}#/workbench?recording={recording}&key={secret}")
+    expect(page.get_by_role("status").filter(has_text="Stored spectrum")).to_be_visible()
+    expect(page.get_by_label("Averaging")).to_be_disabled()
+    expect(page.get_by_role("button", name="Open raw clip")).not_to_be_visible()
+    expect(page.get_by_text("It is encrypted", exact=False).first).to_be_visible()
+    expect(table.get_by_role("cell", name="4 s", exact=True)).to_be_visible()
+
+
+def check(page: Page, viewer: Viewer) -> None:
+    key, recording = _message(page, viewer)
+    page.locator("#panel").get_by_role("link", name="See the signal").click()
+    _opened(page, key, recording)
+    browser = page.context.browser
+    assert browser
+    with with_spectrum(viewer) as (configured, recording, key, secret):
+        _run(
+            lambda other, env: _with_media(other, env, recording, key, secret),
+            "check",
+            browser,
+            configured,
+            None,
+        )

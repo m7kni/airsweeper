@@ -101,6 +101,14 @@ A clip is wider than the channel that it was made for. The viewer shows or sends
 
 The stored spectrum has levels and no samples. It covers all frequencies, also those of encrypted calls.
 
+## Workbench
+
+Links to one item carry its public key and recording, so they survive a reload and do not pick a different reception. The overlay uses the recording sample clock like the tiles, with a time offset only when the copy has no start sample. Full views count starts in time and frequency cells. Detailed views show a box only when the length is known. Folding groups routine frames on the same channel into display marks without claiming their bytes match.
+
+The raw outlines are a bounded sample of the clips in the view, not an inventory. The clip policy checks them before they are drawn. A raw redraw checks again and only replaces the stored picture when it covers the view. A stored picture cannot be used to recover samples.
+
+[The waterfall core](../../src/airsweeper/viewer/static/core/waterfall.js) maps between plot and recording coordinates and paints a picture at its own resolution. Measurement and comparison can use that mapping and the existing sample endpoints. They should not infer a measured length, rate or available clip from a display mark.
+
 ## When the viewer is busy
 
 Two requests draw or check a clip at a time. Others wait up to four seconds and then get `signal_busy`. Tiles do not wait for them. A request that is dropped stops its work.
