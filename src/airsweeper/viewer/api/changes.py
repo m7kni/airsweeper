@@ -66,6 +66,8 @@ async def make(request: Request) -> JSONResponse:
     """
     asked = await body(request)
     kind = asked.get("kind")
+    if kind in ("rule", "veto"):
+        raise Problem("bad_kind", "Change automatic tags through Automatic rules.")
     if kind == "saved_search":
         raise Problem("bad_kind", "Use the saved searches address to change a saved search.")
     if kind == "bookmark":

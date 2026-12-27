@@ -954,7 +954,9 @@ def test_an_index_without_levels(shelf: Shelf) -> None:
     assert (reply.json()["source"], codes(reply)) == (None, ["other", "bad_format"])
 
 
-def test_the_largest_index_has_a_bound(shelf: Shelf) -> None:
+def test_the_largest_index_has_a_bound(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    # This is about memory. Measuring that slows the reading down, past 3 s on a busy machine.
+    monkeypatch.setattr(signal, "_PATIENCE", 60.0)
     fine = Fine(shelf.world, shelf.root)
     fine.high, fine.across, fine.there = 60_000, 4, 180_000
     fine.load(message(20))
