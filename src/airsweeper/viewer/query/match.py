@@ -19,6 +19,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
+from decimal import Decimal
 from functools import cache
 from typing import Any
 
@@ -150,9 +151,11 @@ def _variants(value: str | float | bool) -> list[str]:
     """The JSON values that this text can stand for. Decoders write some numbers as text."""
     if isinstance(value, bool):
         return [json.dumps(value)]
-    text = value if isinstance(value, str) else json.dumps(value)
+    # Written out in full, because 0.00001 would become 1e-05 and then match nothing.
+    text = value if isinstance(value, str) else format(Decimal(json.dumps(value)), "f")
     found = [json.dumps(text)]
-    if re.fullmatch(r"-?(0|[1-9]\d{0,30})(\.\d{1,30})?", text) or text in ("true", "false"):
+    number = r"-?(0|[1-9]\d{0,400})(\.\d{1,400})?([eE][+-]?\d{1,3})?"
+    if re.fullmatch(number, text) or text in ("true", "false"):
         found.append(text)
     return found
 
