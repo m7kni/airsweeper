@@ -87,7 +87,8 @@ COLUMNS = tuple(
 _PLACES = frozenset(("file", "recording"))  # decoder fields that name a stored file
 # Decoder fields that can hold what an encrypted item says.
 _CONTENT = re.compile(
-    r"text|said|transcript|message|body|payload|data|msg|raw|raw_msg|frame|info|section(_\d+)?|.*_hex"
+    r"(.*_)?(text|said|transcript|message|payload|hex|bits|bytes)(_?\d+)?"
+    r"|(body|data|msg|raw|raw_msg|frame|info|section)(_?\d+)?"
 )
 
 _HERE = """WITH listed AS MATERIALIZED (
@@ -791,14 +792,15 @@ async def tidy(db: Database) -> None:
     await _disk(remove)
     async with db.edit(60) as conn:
         await conn.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK,))  # start() needs its list
-        # A list that a change was made from belongs to the history of that change.
+        # A list that a change was made from belongs to the history of that change. One that nothing
+        # was made from, because its dialog was closed, goes after a day too.
         await conn.execute(
-            """DELETE FROM viewer.selection s USING viewer.job j
-            WHERE j.kind=%(kind)s AND s.id=(j.spec->>'selection')::uuid
-                AND NOT EXISTS(SELECT FROM viewer.change_set c WHERE c.selection=s.id)
-                AND NOT EXISTS(SELECT FROM viewer.job k WHERE k.kind=%(kind)s
-                    AND k.spec->>'selection'=j.spec->>'selection'
-                    AND (k.state IN ('waiting','running')
-                        OR k.state='done' AND k.finished>now()-%(keep)s))""",
+            """DELETE FROM viewer.selection s
+            WHERE NOT EXISTS(SELECT FROM viewer.change_set c WHERE c.selection=s.id)
+                AND NOT EXISTS(SELECT FROM viewer.job j WHERE j.kind=%(kind)s
+                    AND j.spec->>'selection'=s.id::text AND (j.state IN ('waiting','running')
+                        OR j.state='done' AND j.finished>now()-%(keep)s))
+                AND (s.made<now()-%(keep)s OR EXISTS(SELECT FROM viewer.job j
+                    WHERE j.kind=%(kind)s AND j.spec->>'selection'=s.id::text))""",
             {"kind": KIND, "keep": KEEP},
         )

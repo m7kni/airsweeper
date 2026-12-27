@@ -306,7 +306,7 @@ def test_an_encrypted_item_gives_none_of_its_content(exports: Exports) -> None:
     # As if an older decoder had kept what it must not keep.
     pg.execute(
         """UPDATE radio.event SET raw='\\x5ec2e7',fields=fields||'{"text":"SECRET","frame_hex":"5ec2e7",
-            "decoded":{"payload":"SECRET","deep":[{"message":"SECRET"}],"colour":1}}' WHERE encrypted"""
+            "decoded":{"payload":"SECRET","short_text_2":"SECRET","hex":"5ec2e7","deep":[{"message":"SECRET"}],"colour":1}}' WHERE encrypted"""
     )
     pg.execute(
         """INSERT INTO radio.document(event_id,part,t,freq_hz,protocol_id,text,text_hash)
@@ -504,8 +504,19 @@ def test_a_file_is_kept_for_a_day(exports: Exports) -> None:
     exports.world.pg.execute("UPDATE viewer.job SET finished=finished-interval '25 hours'")
     found = exports.show(made)
     assert (found["state"], found["file"]) == ("expired", None)
+    # A list whose dialog was closed goes too, and one with a change stays with its history.
+    pg = exports.world.pg
+    pg.execute("INSERT INTO viewer.selection(items,made) VALUES(0,now()-interval '25 hours')")
+    pg.execute("INSERT INTO viewer.selection(items) VALUES(77)")
+    pg.execute(
+        """WITH kept AS (INSERT INTO viewer.selection(items,made)
+            VALUES(88,now()-interval '25 hours') RETURNING id)
+        INSERT INTO viewer.change_set(source,edit,selection) SELECT 'owner','{}',id FROM kept"""
+    )
     exports.tidy()
     assert list(exports.folder.iterdir()) == []
+    left = pg.execute("SELECT items FROM viewer.selection ORDER BY items").fetchall()
+    assert left == [(77,), (88,)]
 
 
 def test_what_cannot_be_exported(exports: Exports, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -787,6 +798,10 @@ def test_memory_stays_steady(exports: Exports, start: Callable, format_: str) ->
         f" memory {early} MiB in the first fifth and {late} MiB after it"
     )
     assert late < early + 60
+    began = time.monotonic()
+    reply = exports.client.head(found["file"])  # with the check that no item is encrypted now
+    print(f"the file can be fetched after {time.monotonic() - began:.1f} s")
+    assert int(reply.headers["content-length"]) == found["bytes"]
     path = exports.folder / f"{made['id']}.{format_}"
     with path.open(newline="") as file:
         if format_ == "csv":
