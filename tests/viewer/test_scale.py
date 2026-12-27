@@ -84,6 +84,26 @@ def test_deferred_summary_failure_stops_scale(
     assert refreshes == 1
 
 
+@pytest.mark.parametrize("refresh_start", [4.0, 1.5])
+def test_scale_requires_both_warm_phases(
+    refresh_start: float, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """All GETs overlap work, but either no GET sees refresh or only the cold GET sees import."""
+    load = scale.screens.Load(tmp_path)
+
+    async def work(dsn: str, started: Event, stop: Event):
+        started.set()
+        stop.wait(5)
+        return [(0.0, refresh_start)], [(refresh_start, 5.0)]
+
+    monkeypatch.setattr(load, "_work", work)
+    with (
+        pytest.raises(AssertionError, match="missing load overlap"),
+        load.during("", "map") as gets,
+    ):
+        gets.extend([(0.5, 1.0), (2.0, 2.5), (3.0, 3.5)])
+
+
 def test_screen_defaults_exclude_missing_routes(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
