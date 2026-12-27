@@ -362,13 +362,17 @@ async def _edited_frames(conn: AsyncConnection, given: Filter) -> int:
 async def _total(
     conn: AsyncConnection, match: Match, clock: Clock, token: _Token | None, purpose: str
 ) -> dict[str, Any]:
+    assert match.marker is not None
     if not token:
         exact = await _summed(conn, match)
         if exact is None:
             exact = await _named(conn, match)
         if exact is not None:
-            return {"count": exact, "state": "exact", "after": None}
-    assert match.marker is not None
+            # The totals hold everything that is loaded, so what came after the marker is taken off.
+            marker = paging._seal(paging._Place(match.marker))
+            later = await arrivals(conn, match.filter, marker, routine=purpose == "routine")
+            if later["state"] == "exact":
+                return {"count": exact - later["count"], "state": "exact", "after": None}
     counted = token.counted if token else 0
     found = await walk(
         conn,
@@ -397,10 +401,13 @@ async def count(
     given: Filter,
     after: str | None = None,
     *,
+    listed: str | None = None,
     routine: bool = False,
     seconds: float = SECONDS,
 ) -> dict[str, Any]:
     """How many items match, or how many routine frames the filter leaves out.
+
+    With "listed", the marker of a page, items that were loaded after that page do not count.
 
     "state" is exact; at least, when there are more; stale, when the search rows are behind; or
     working, when the time was up. A working count goes on with "after", and is a total so far.
@@ -409,7 +416,12 @@ async def count(
     await conn.execute("SET LOCAL jit=off")
     purpose = "routine" if routine else "count"
     token = _Token.open(after, purpose, given) if after else None
-    marker = token.marker if token else await _value(conn, "SELECT coalesce(max(id),0) FROM event")
+    if token:
+        marker = token.marker
+    elif listed is not None:
+        marker = paging._open(listed).marker
+    else:
+        marker = await _value(conn, "SELECT coalesce(max(id),0) FROM event")
     match = await matching.compile(conn, given, marker, hidden=routine)
     return await _total(conn, match, clock, token, purpose)
 
@@ -451,10 +463,12 @@ async def same_number(conn: AsyncConnection, numbers: list[str]) -> list[str]:
     return [str(Identity(scheme, value)) async for scheme, value in rows]
 
 
-async def arrivals(conn: AsyncConnection, given: Filter, marker: str) -> dict[str, Any]:
-    """How many matching items were loaded after the first page."""
+async def arrivals(
+    conn: AsyncConnection, given: Filter, marker: str, *, routine: bool = False
+) -> dict[str, Any]:
+    """How many matching items, or routine frames left out, were loaded after the first page."""
     await conn.execute("SET LOCAL jit=off")
-    match = await matching.compile(conn, given)
+    match = await matching.compile(conn, given, hidden=routine)
     return await paging.arrivals(conn, marker, where=match.where or "TRUE", params=match.params)  # ty: ignore[invalid-argument-type]
 
 

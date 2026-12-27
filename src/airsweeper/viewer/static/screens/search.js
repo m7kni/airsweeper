@@ -12,6 +12,8 @@ const HOUR = 3600e3;
 const SHOWN = 9; // choices of one filter before "More"
 const MODES = { exact: "Finds the words as typed.", fuzzy: "Also finds small spelling differences." };
 
+const narrow = matchMedia("(max-width: 900px)"); // as in search.css, where only then the filters can close
+
 const views = new WeakMap(); // what leave() and resume() need, by view
 let handed; // the first page that was asked for before the address changed: {href, reply}
 
@@ -279,28 +281,29 @@ function render(view, ctx) {
   };
   const keep = (name) => filters[name] || [];
   const number = Object.entries(filters).filter(([name]) => name !== "q" && name !== "mode").flatMap(([, list_]) => list_).length;
+  const choosing = h("details", { class: "filters", open: !narrow.matches }, h("summary", {}, number ? `Filters (${number})` : "Filters"),
+    who.box,
+    times(filters, open),
+    ticks("Kind", "kind", Object.entries(KINDS), filters, open),
+    ticks("Check", "check", Object.entries(STATES), filters, open),
+    lists(filters, open, answered),
+    ticks("Has", "has", Object.entries(HAS), filters, open),
+    tags(open),
+    strength(filters, open),
+    band(filters, open),
+    check("Include routine frames", {
+      id: "f-routine", checked: keep("routine").some((v) => v === "yes" || v === "true"),
+      on: { change: ({ target }) => open((now) => ({ ...now, routine: target.checked ? "yes" : "" })) },
+    }));
+  // A wide window has no button for them, so there they are open. A box in use is never closed.
+  narrow.addEventListener("change", () => (choosing.open = !narrow.matches || choosing.contains(document.activeElement)), { signal: ctx.signal });
   view.append(...ctx.head(),
     h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search"), box, h("button", { class: "btn main" }, "Search")),
     problem,
     h("div", { class: "sbar" },
       choice("How to match", [["exact", "Exact"], ["fuzzy", "Fuzzy"]], mode, (value) => open((now) => ({ ...now, mode: value === "exact" ? "" : value }))),
       h("span", { class: "quiet small" }, MODES[mode])),
-    h("div", { class: "split" },
-      h("details", { class: "filters", open: innerWidth > 900 }, h("summary", {}, number ? `Filters (${number})` : "Filters"),
-        who.box,
-        times(filters, open),
-        ticks("Kind", "kind", Object.entries(KINDS), filters, open),
-        ticks("Check", "check", Object.entries(STATES), filters, open),
-        lists(filters, open, answered),
-        ticks("Has", "has", Object.entries(HAS), filters, open),
-        tags(open),
-        strength(filters, open),
-        band(filters, open),
-        check("Include routine frames", {
-          id: "f-routine", checked: keep("routine").some((v) => v === "yes" || v === "true"),
-          on: { change: ({ target }) => open((now) => ({ ...now, routine: target.checked ? "yes" : "" })) },
-        })),
-      section));
+    h("div", { class: "split" }, choosing, section));
 
   views.set(view, {
     leave() {

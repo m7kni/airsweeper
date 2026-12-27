@@ -686,7 +686,8 @@ def test_refused(client: Any) -> None:
         assert ask(client, status=400, **params)["error"]["code"] == code
     for path in ("", "/count"):
         assert ask(client, path, status=410, after="abc")["error"]["code"] == "list_expired"
-    assert ask(client, "/arrivals", status=410, marker="abc")["error"]["code"] == "list_expired"
+    for path in ("/arrivals", "/count"):
+        assert ask(client, path, status=410, marker="abc")["error"]["code"] == "list_expired"
     for body in ({"query": "kettle"}, {"q": 5}, {"filter": {"words": 1}}, {"marker": 5}):
         assert client.post("/api/v1/search/freeze", json=body).status_code == 400
 

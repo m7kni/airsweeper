@@ -52,7 +52,7 @@ All are under `/api/v1` and take `q` (the text), `filter` (the JSON form), `mode
 | Address | Reply |
 | --- | --- |
 | `GET /search` | Items, newest first. Each says in `matched` where every part of the search was found |
-| `GET /search/count` | How many items fit. With `routine`, how many routine frames were left out |
+| `GET /search/count` | How many items fit. With `routine`, how many routine frames were left out. With the `marker` of a page, items that were loaded after it do not count |
 | `GET /search/identities` | Each identity that is meant, with its items by role and kind. One number on two systems gives two |
 | `GET /search/arrivals` | How many fitting items were loaded since a page. Give its `marker` |
 | `GET /search/fields` | The names for the box and the fields of each type |

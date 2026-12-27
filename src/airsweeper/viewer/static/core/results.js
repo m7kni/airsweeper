@@ -301,7 +301,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered } =
 
   function drawCounts() {
     const { state, count: n } = run.count;
-    const again = state === "failed" && button("Count again", () => { run.count = { state: "pending" }; tally(); }, { cls: "link" });
+    const again = state === "failed" && run.trouble?.code !== "list_expired" && button("Count again", () => { run.count = { state: "pending" }; tally(); }, { cls: "link" });
     redraw(() => total.replaceChildren(...[COUNTS[state](n), again].flat().filter(Boolean)));
     total.dataset.state = state;
     const left = run.routine;
@@ -466,7 +466,8 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered } =
     }
   }
 
-  /** Counts come after the rows, so that a slow one never holds them up. */
+  /** Counts come after the rows, so that a slow one never holds them up. They are of this very list:
+   *  what arrives later is news, and in no number here. */
   async function tally() {
     const mine = live;
     if (!mine || mine.counting) return;
@@ -478,10 +479,15 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered } =
         const { after } = run[name];
         let found;
         try {
-          found = await get("/search/count", { ...question(filters), ...extra, after }, mine.signal);
+          found = await get("/search/count", { ...question(filters), ...extra, after, marker: run.reply.marker }, mine.signal);
         } catch (error) {
           if (error.retry === undefined && !mine.signal.aborted) console.error(error);
           found = { state: "failed" };
+          // From before a restart of the viewer. Counting again cannot help, but loading again does.
+          if (name === "count" && error.code === "list_expired" && mark === run && !mine.signal.aborted) {
+            run.trouble = error;
+            drawFoot();
+          }
         }
         if (mine.signal.aborted || mark !== run) return;
         // The number is a total already. The list may have ended meanwhile, and then it knows better.
