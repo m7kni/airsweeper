@@ -1,4 +1,5 @@
 // Tags, names, corrections and their history. Automatic rules have their own screen.
+import { follow } from "../actions/follow.js";
 import { link } from "../core/address.js";
 import { get, send } from "../core/api.js";
 import { edit } from "../core/dialog.js";
@@ -98,6 +99,7 @@ async function searches(ctx, signal) {
       }
     };
     return h("li", {}, anchor(one.name, savedLink(one.id), { cls: "" }),
+      button("Follow", () => follow(one), { ...small, aria: `Follow saved search ${one.name}` }),
       button("Remove", remove, { ...small, aria: `Remove saved search ${one.name}` }), problem);
   })) : empty("No saved searches yet", "Use Save this search in Search to keep a set of filters.");
 }

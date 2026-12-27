@@ -1,0 +1,173 @@
+"""Things the owner follows. Reading never advances the shared read position."""
+
+from __future__ import annotations
+
+from uuid import uuid4
+
+from psycopg.types.json import Jsonb
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from airsweeper.viewer import paging, receptions
+from airsweeper.viewer.api.changes import body, tables
+from airsweeper.viewer.api.search import _filter
+from airsweeper.viewer.api.summary import _name, _open, _public
+from airsweeper.viewer.edits import store
+from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.query import Filter, match, search
+
+_MOST = 50
+_MISSING = "You no longer follow this."
+_STALE = "This list changed. Refresh it before marking it as seen."
+# Editing tags or finishing an index pass can change the matching set below
+# the load marker. Check its size and an order-independent checksum too.
+_CHECK = """SELECT (lpad(to_hex(count(*)),16,'0') ||
+    lpad(to_hex(coalesce(bit_xor(hashtextextended(key||recording::text,0)),0)),16,'0'))::uuid FROM fits"""
+_FITS = """SELECT e.id,e.event_key AS key,r.uid AS recording,e.kind,e.t
+    FROM event e JOIN recording r ON r.id=e.recording_id WHERE {where}"""
+# A match in ANY copy counts. Queue the preferred one, but remember that the
+# owner has seen the transmission even when a better copy arrives later.
+_REPORT = """WITH fits AS MATERIALIZED ({fits}), copies AS ({links}),
+    units AS (SELECT coalesce(x.peer,f.id) AS id,bool_or(s.key IS NOT NULL) AS seen
+        FROM fits f LEFT JOIN copies x ON x.call=f.id AND x.preferred AND NOT x.separate
+        LEFT JOIN viewer.follow_seen s ON s.follow=%(follow)s AND s.key=f.key AND s.recording=f.recording
+        GROUP BY 1),
+    heard AS MATERIALIZED (SELECT u.id,u.seen,e.kind,e.t,e.event_key AS key,r.uid AS recording,
+            coalesce(e.t<%(marked)s::timestamptz,false) AS late
+        FROM units u JOIN event e ON e.id=u.id JOIN recording r ON r.id=e.recording_id),
+    speakers AS (SELECT p.scheme,p.value FROM heard h JOIN event_party a ON a.event_id=h.id
+        JOIN party p ON p.id=a.party_id WHERE a.role IN ('sender','source','device')
+        GROUP BY 1,2 HAVING NOT bool_or(h.seen) AND bool_or(NOT h.late)),
+    days AS (SELECT t::date AS day,count(*) AS n FROM heard
+        WHERE t::date BETWEEN current_date-6 AND current_date GROUP BY 1)
+    SELECT ({check}),count(*) FILTER (WHERE NOT seen AND NOT late),
+        count(*) FILTER (WHERE NOT seen AND NOT late AND kind='call'),
+        count(*) FILTER (WHERE NOT seen AND late),max(t),
+        (SELECT count(*) FROM speakers),
+        ARRAY(SELECT jsonb_build_object('scheme',scheme,'value',value) FROM speakers ORDER BY scheme,value LIMIT 12),
+        ARRAY(SELECT jsonb_build_object('date',current_date-i,'count',coalesce(n,0))
+            FROM generate_series(6,0,-1) i LEFT JOIN days ON day=current_date-i ORDER BY i DESC),
+        count(*) FILTER (WHERE NOT seen AND kind='call'),
+        ARRAY(SELECT jsonb_build_object('key',key,'rec',replace(recording::text,'-',''))
+            FROM heard WHERE NOT seen AND kind='call' ORDER BY t DESC,key,recording LIMIT 100),
+        ARRAY(SELECT jsonb_build_object('key',key,'rec',replace(recording::text,'-',''),
+            'kind',kind,'t',t,'late',late) FROM heard WHERE NOT seen ORDER BY t DESC,key,recording LIMIT 20)
+    FROM heard"""
+
+
+async def index(request: Request) -> JSONResponse:
+    """List the owner's choices without running their searches."""
+    async with tables(request.app.state.db.read()) as conn:
+        rows = await conn.execute(
+            "SELECT id,name FROM viewer.follow ORDER BY lower(name),id LIMIT %s", (_MOST,)
+        )
+        return JSONResponse(
+            {"follows": [{"id": str(key), "name": name} async for key, name in rows]}
+        )
+
+
+async def follow(request: Request) -> JSONResponse:
+    """Follow the same filter as Search, independent of later changes to a saved search."""
+    asked = await body(request)
+    name = asked.get("name")
+    if not isinstance(name, str) or not name.strip() or len(name) > 120:
+        raise Problem("bad_name", "Give this a name of up to 120 characters.")
+    given, _ = _filter(asked)
+    if not given.json():
+        raise Problem("bad_filter", "Choose something to follow first.")
+    async with tables(request.app.state.db.edit()) as conn:
+        await match.compile(conn, given)
+        await store.lock(conn)
+        [(size,)] = await (await conn.execute("SELECT count(*) FROM viewer.follow")).fetchall()
+        if size >= _MOST:
+            raise Problem("full", f"You can follow up to {_MOST} things. Stop following one first.")
+        key = uuid4()
+        await conn.execute(
+            "INSERT INTO viewer.follow(id,name,filters,revision) VALUES (%s,%s,%s,%s)",
+            (key, name.strip(), Jsonb(given.json()), uuid4()),
+        )
+    return JSONResponse({"id": str(key)}, 201)
+
+
+async def report(request: Request) -> JSONResponse:
+    """Show new activity, late imports and seven UTC days. Only unseen calls enter the queue."""
+    key = request.path_params["id"]
+    async with _open(request) as conn:
+        rows = await conn.execute(
+            """SELECT name,filters,marked,revision,now(),(SELECT coalesce(max(id),0) FROM event)
+            FROM viewer.follow WHERE id=%s""",
+            (key,),
+        )
+        if not (row := await rows.fetchone()):
+            raise Problem("gone", _MISSING, 404)
+        name, filters, marked, revision, now, edge = row
+        await conn.execute("SET LOCAL jit=off")
+        found = await match.compile(conn, Filter.read(filters))
+        _, age = await search._age(conn, found)
+        links = await receptions.links(conn, "SELECT id FROM fits WHERE kind IN ('call','message')")
+        query = _REPORT.format(fits=_FITS.format(where=found.where), links=links, check=_CHECK)
+        rows = await conn.execute(query.encode(), found.params | {"follow": key, "marked": marked})
+        [
+            (checksum, new, calls, late, last, total, people, week, unseen, queue, items)
+        ] = await rows.fetchall()
+        marker = paging._seal(paging._Place(edge, now, checksum, revision))
+        participants = [_public(one) for one in people]
+        await _name(conn, participants)
+    return JSONResponse(
+        {
+            **age,
+            "name": name,
+            "marker": marker,
+            "marked": paging.stamp(marked) if marked else None,
+            "last": paging.stamp(last) if last else None,
+            "new": new,
+            "calls": calls,
+            "late": late,
+            "participants": participants,
+            "total_participants": total,
+            "week": week,
+            "unseen_calls": unseen,
+            "queue": queue,
+            "items": items,
+        }
+    )
+
+
+async def seen(request: Request) -> JSONResponse:
+    """Mark the matches up to the displayed snapshot. Do not swallow a concurrent load."""
+    key = request.path_params["id"]
+    place = paging._open(str((await body(request)).get("marker", "")))
+    async with tables(request.app.state.db.edit()) as conn:
+        rows = await conn.execute(
+            """UPDATE viewer.follow SET marked=%s,revision=%s WHERE id=%s AND revision=%s
+            RETURNING filters""",
+            (place.t, uuid4(), key, place.recording),
+        )
+        if not (row := await rows.fetchone()):
+            raise Problem("stale", _STALE, 409)
+        found = await match.compile(conn, Filter.read(row[0]), place.marker)
+        sql = f"""WITH fits AS MATERIALIZED ({_FITS.format(where=found.where)}),
+            remember AS (INSERT INTO viewer.follow_seen(follow,recording,key)
+                SELECT %(follow)s,recording,key FROM fits ON CONFLICT DO NOTHING)
+            {_CHECK}"""
+        rows = await conn.execute(sql.encode(), found.params | {"follow": key})
+        if await rows.fetchone() != (place.uid,):
+            raise Problem("stale", _STALE, 409)  # rollback the mark too
+    return JSONResponse({"marked": paging.stamp(place.t)})
+
+
+async def remove(request: Request) -> JSONResponse:
+    """Stop following this choice and forget its read position."""
+    async with tables(request.app.state.db.edit()) as conn:
+        await conn.execute("DELETE FROM viewer.follow WHERE id=%s", (request.path_params["id"],))
+    return JSONResponse({})
+
+
+routes = [
+    Route("/follows", index),
+    Route("/follows", follow, methods=["POST"]),
+    Route("/follows/{id:uuid}", report),
+    Route("/follows/{id:uuid}/seen", seen, methods=["POST"]),
+    Route("/follows/{id:uuid}", remove, methods=["DELETE"]),
+]
