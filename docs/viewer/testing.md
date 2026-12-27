@@ -95,4 +95,8 @@ This makes 70 million rows, about 99% of them control frames, and needs about 80
 
 It times each named query through the viewer's own code. The cold time is one run after PostgreSQL's memory and the file cache of this database are emptied. The warm times are the median and the 95th percentile of 20 runs, or of fewer for a query that uses up its 30 seconds. The output then says how many. A warm 95th percentile above the target is a miss, and the plans of its statements are printed at the end. A miss does not make the command fail, because the run only measures.
 
+Before the queries, the run makes the summaries and search rows through the viewer's own code. It prints how long that takes, and how long the worker needs later when nothing is new, when one recording is loaded again and when the busiest identity gets a name.
+
+The names that end in "by search rows" or "by its own index" read the same page as the plain ones, but start from another table. They show what a list gains from that.
+
 To time another query, add it to `QUERIES` in `tools/viewer/scale.py` with its target.
