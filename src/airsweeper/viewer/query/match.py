@@ -187,6 +187,12 @@ def _field(match: Match, part: Field) -> tuple[str, str]:
     for outer in ((), ("decoded",)):
         target = own if content.shows((*outer, *path), part.value) else restricted
         target.extend(f"e.fields @> {match.value(nest(value, *outer))}::jsonb" for value in held)
+    # The panel links to the call column, not a decoder's status of the same name.
+    if part.name == "status" and content.shows(path, part.value, content.COLUMNS):
+        status = match.value(str(part.value))
+        own.append(
+            f"e.kind='call' AND EXISTS(SELECT FROM call c WHERE c.event_id=e.id AND c.status={status})"
+        )
     if part.name == "colour":  # the panel takes the colour from the call column
         code = match.value(json.dumps({"code": f"CC {part.value}"}))
         colour = match.value(str(part.value))
