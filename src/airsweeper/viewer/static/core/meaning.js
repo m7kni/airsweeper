@@ -7,7 +7,7 @@ import { question } from "./results.js";
 
 export function estimate({ words }, { daily, spent }) {
   const price = (n) => `£${(n / 10000).toFixed(4)}`;
-  return `${words} words · simulated cost ${price(words)} · ${spent} of ${daily} words reserved today (UTC). Daily limit ${price(daily)}. No real charge.`;
+  return `${words} ${words === 1 ? "word" : "words"} · simulated cost ${price(words)} · ${spent} of ${daily} words reserved today (UTC). Daily limit ${price(daily)}. No real charge.`;
 }
 
 /** Report missing text independently of the time the ordinary search takes. */
