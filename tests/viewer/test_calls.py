@@ -492,6 +492,22 @@ def test_all_calls_of_the_matches_can_be_frozen(world: World, client: TestClient
     assert everything == sum(len(one) for one in groups(world))
 
 
+def test_one_transmission_at_several_tunings_is_one_call(world: World, client: TestClient) -> None:
+    load(world, calls.tuned())
+    group(world)
+    catch_up(world)
+    key = keys(world)
+    best = [key[f"ex-tuned-{name}-400.mp3"] for name in ("first", "second")]
+    [card] = [card for card in listed(client) if set(members(card)) & set(best)]
+    assert members(card) == set(best)
+    assert (card["calls"], len(card["speakers"])) == (2, 2)
+    found = ask(client, key["ex-tuned-second-900.mp3"])
+    assert (found["total"], found["copies"]) == (6, 4)
+    assert {call["copy_of"] for call in found["calls"]} == {None, *best}
+    joined = [round(call["joined"]["gap"], 2) for call in found["calls"] if call["joined"]]
+    assert joined == [2]  # one pause, however many readings there are
+
+
 def test_a_long_conversation_is_one_card(world: World, client: TestClient) -> None:
     load(world, calls.long())
     group(world)
