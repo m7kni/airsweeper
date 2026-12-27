@@ -108,6 +108,48 @@ def test_sparse_first_page_and_backfill(world: World) -> None:
     assert not _get(client, "positions", filter=json.dumps(scope))["points"]
 
 
+def test_dense_positions_bound_event_lookups_and_keep_ties(world: World) -> None:
+    old, _, _ = made.recordings()
+    dense = replace(old, rows=[])
+    for i in range(2400):
+        dense.add("positions", made.MODE, i, passed=True, check="example", decoded={},
+                  longitude=(i % 10) / 1000, latitude=(i % 20) / 1000)  # fmt: skip
+    load(world, dense)
+    pg = world.pg
+    pg.execute("SET search_path=radio,public")
+    # The newest timestamp spans both a database step and several public pages.
+    pg.execute("""WITH tied AS (UPDATE position SET t=(SELECT max(t) FROM position)
+        WHERE event_id IN (SELECT event_id FROM position ORDER BY t DESC LIMIT 211)
+        RETURNING event_id,t)
+        UPDATE event SET t=tied.t FROM tied WHERE event.id=tied.event_id""")
+    pg.execute("ANALYZE position; ANALYZE event")
+    source = walk.Positions(match.Match(Filter(has=("position",)), None))
+    sql, params, _ = source.propose(walk.Place(datetime(2025, 1, 2, tzinfo=UTC)))
+    plan = pg.execute(
+        f"EXPLAIN (ANALYZE, FORMAT JSON) {sql} LIMIT %(_size)s".encode(),
+        {**params, "_size": 200},
+    ).fetchone()[0][0]["Plan"]
+
+    def visits(node: dict) -> int:
+        if node.get("Relation Name") == "event":
+            return node["Actual Loops"] * node["Actual Rows"]
+        return sum(visits(child) for child in node.get("Plans", []))
+
+    assert visits(plan) <= 211, "the first step read events beyond the time boundary"
+    expected = [
+        row[0]
+        for row in pg.execute("SELECT event_key FROM event ORDER BY t DESC,uid DESC LIMIT 250")
+    ]
+    client = world.browser()
+    seen = []
+    after = {}
+    for _ in range(5):
+        page = _get(client, "positions", limit=50, **after)
+        seen.extend(p["key"] for p in page["points"])
+        after = {"after": page["after"]}
+    assert seen == expected
+
+
 def test_position_filter_and_trails(world: World) -> None:
     for rec in made.recordings():
         load(world, rec)
