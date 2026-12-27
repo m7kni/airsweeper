@@ -400,6 +400,26 @@ def test_jobs(night: Night) -> None:
     assert night.get("/jobs")["queue"] == "paused"
 
 
+def test_job_pages(night: Night) -> None:
+    night.job(1, "ready", heartbeat=EVENING)
+    night.job(2, "ready", heartbeat=EVENING)
+    night.job(3, "ready")
+    night.job(4, "ready")
+    night.job(5)
+    expected = [row["job"] for row in night.get("/jobs")["jobs"]]
+    first = night.get("/jobs", state="queued", limit=1)
+    assert first["jobs"][0]["job"] == expected[0]
+    night.job(6, "ready", heartbeat=EVENING + MINUTE)  # newer than this open page
+    second = night.get("/jobs", state="queued", limit=2, after=first["after"])
+    assert [row["job"] for row in second["jobs"]] == expected[1:3]
+    third = night.get("/jobs", state="queued", limit=2, after=second["after"])
+    assert [row["job"] for row in third["jobs"]] == expected[3:4]
+    assert not third["more"] and third["after"] is None
+    all_states = night.get("/jobs", limit=5)
+    assert night.get("/jobs", after=all_states["after"])["jobs"][0]["job"] == expected[4]
+    assert night.get("/jobs", 400, after="garbled")["error"]["code"] == "bad_place"
+
+
 def test_media(night: Night) -> None:
     share = night.world.folder / "share"
 

@@ -11,13 +11,12 @@ import { $, $$, h } from "./core/dom.js";
 import { editEvents, turn } from "./core/editing.js";
 import { icon } from "./core/icons.js";
 import { closePanel, setSections, showPanel } from "./core/panel.js";
-import { head, tabs } from "./core/parts.js";
+import { button, head, tabs } from "./core/parts.js";
 import { address, go, reset, startRouter } from "./core/router.js";
-import { keep, settings } from "./core/settings.js";
+import { keep, settings, watchSettings } from "./core/settings.js";
 import { command, help, startShortcuts } from "./core/shortcuts.js";
 import { setZone, zone, ZONES } from "./core/time.js";
 import { startTips } from "./core/tips.js";
-import { toast } from "./core/toast.js";
 
 const MENU = [
   ["Find", [["home", "Home", "home"], ["search", "Search", "search"]]],
@@ -46,18 +45,19 @@ const BARS = { "recording-strip": "#strip", player: "#player", meaning: null };
 
 const screens = [...MENU.flatMap(([, list]) => list.map(([name]) => name)), ...Object.keys(UNDER)];
 const under = (screen) => UNDER[screen] || screen;
+let incomplete = false;
 const load = async (path) => {
   try {
     return (await import(path)).default;
   } catch (error) {
     console.error(error);
-    toast("One part of the page did not load. Reload the page to try again.");
+    incomplete = true;
     return null;
   }
 };
 const loadAll = (folder, names) => Promise.all(names.map(async (name) => [name, await load(`./${folder}/${name}.js`)]));
 
-/** The heading, and the tabs when several screens share one menu entry. Tabs keep the filters. */
+/** Only time bounds are common to all four data sets. A cursor belongs to just one. */
 function top(at, title, sub, right) {
   const group = TABS[under(at.screen)];
   const parts = [head(title, sub, right)];
@@ -65,8 +65,12 @@ function top(at, title, sub, right) {
   const [label, list] = group;
   const mine = list.filter(([, screen]) => screen === at.screen);
   const current = mine.find(([, , tab]) => tab === at.tab) || mine[0];
-  const filters = at.screen === "tags" || under(at.screen) === "analysis" ? {} : at.filters;
-  parts.push(tabs(label, list.map((one) => [one[0], link(one[1], { filters, tab: one[2] }), one === current])));
+  const own = at.screen === "tags" || under(at.screen) === "analysis" ? {} : at.filters;
+  const shared = under(at.screen) === "messages" ? { from: own.from, to: own.to } : own;
+  parts.push(tabs(label, list.map((one) => {
+    const filters = one === current ? own : shared;
+    return [one[0], link(one[1], { filters, tab: one[2] }), one === current];
+  })));
   return parts;
 }
 
@@ -89,6 +93,8 @@ const menuOpen = () => document.body.classList.contains("menu-open");
 
 const dark = () => (settings.theme ? settings.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches);
 function drawTheme() {
+  if (settings.theme) document.documentElement.dataset.theme = settings.theme;
+  else delete document.documentElement.dataset.theme;
   $("#themeb").replaceChildren(icon("sun"), h("span", { class: "sr" }, dark() ? "Use the light theme" : "Use the dark theme"));
 }
 
@@ -116,7 +122,6 @@ function startHeader() {
   $("#themeb").addEventListener("click", () => {
     const theme = dark() ? "light" : "dark";
     keep({ theme });
-    document.documentElement.dataset.theme = theme;
     drawTheme();
   });
 }
@@ -134,9 +139,21 @@ command("close", () => {
 });
 
 startHeader();
+// The header is usable while the other modules are still loading.
+watchSettings((saved) => {
+  // A running player and its queue stay under this tab's control.
+  Object.assign(settings, { theme: saved.theme, zone: saved.zone });
+  drawTheme();
+  if ($("#zone").value !== zone()) {
+    $("#zone").value = zone();
+    reset();
+  }
+});
 startTips();
 startShortcuts((screen) => go(link(screen)));
 const [sections, actions, bars] = await Promise.all([loadAll("panel", SECTIONS), loadAll("actions", ACTIONS), loadAll("core", Object.keys(BARS))]);
+if (incomplete) $("#top").append(h("div", { role: "alert", class: "acts problem" },
+  "Some parts of the page did not load.", button("Reload", () => location.reload(), { cls: "small" })));
 setSections(sections);
 setActions(actions);
 for (const [name, bar] of bars) if (BARS[name]) bar?.start?.($(BARS[name]));
