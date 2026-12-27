@@ -15,6 +15,7 @@ runs its worker and has a private folder for copies and exports.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib
 import os
 import subprocess
@@ -82,11 +83,11 @@ def names() -> list[str]:
 
 
 @contextmanager
-def launch(chromium: BrowserType, *, args: list[str] | None = None) -> Generator[Browser]:
+def launch(engine: BrowserType, *, args: list[str] | None = None) -> Generator[Browser]:
     """Keep Linux bridge notifications out of this browser, not the server or test process."""
     with TemporaryDirectory() as scratch:
         env: dict[str, str | float] = dict(os.environ)
-        if sys.platform == "linux":
+        if sys.platform == "linux" and engine.name == "chromium":
             library = Path(scratch) / "loopback.so"
             if any(c in str(library) for c in " :"):
                 raise ValueError("LD_PRELOAD needs a temporary path without spaces or colons")
@@ -95,7 +96,7 @@ def launch(chromium: BrowserType, *, args: list[str] | None = None) -> Generator
                 ["cc", "-shared", "-fPIC", source, "-o", library, "-ldl"], check=True, timeout=30
             )
             env["LD_PRELOAD"] = f"{library} {env.get('LD_PRELOAD', '')}".rstrip()
-        with chromium.launch(env=env, args=args) as browser:
+        with engine.launch(env=env, args=args) as browser:
             yield browser
 
 
@@ -141,7 +142,39 @@ def _watch(context: BrowserContext, url: str, wanted: set[str]) -> list[str]:
     return faults
 
 
-def _run(work: Callable, path: str, browser: Browser, viewer: Viewer, shot: Path | None) -> None:
+def _axe_source(path: str) -> str:
+    """Use the unmodified axe-core npm asset, without a network request in the browser."""
+    try:
+        source = Path(path).read_bytes()
+    except OSError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+    digest = "29348999450cdf2849a8e70b7912fc2da85a849da39c0d0d5394f51d4a9ed95c"
+    if hashlib.sha256(source).hexdigest() != digest:
+        raise argparse.ArgumentTypeError("expected axe.min.js from axe-core@4.14.1")
+    return source.decode()
+
+
+def _audit(page: Page, source: str) -> None:
+    page.locator("main").wait_for()
+    page.evaluate(source)
+    violations = page.evaluate("""async () => {
+        const result = await axe.run(document, {runOnly: {type: 'tag',
+            values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']}});
+        return result.violations.flatMap(rule => rule.nodes.map(node =>
+            `${rule.id} at ${node.target.join(' ')}: ${node.failureSummary}`));
+    }""")
+    assert not violations, "axe-core violations:\n" + "\n".join(violations)
+
+
+def _run(
+    work: Callable,
+    path: str,
+    browser: Browser,
+    viewer: Viewer,
+    shot: Path | None,
+    *,
+    axe: str | None = None,
+) -> None:
     context = browser.new_context(
         viewport={"width": WIDTH, "height": HEIGHT}, color_scheme=viewer.theme
     )
@@ -154,6 +187,8 @@ def _run(work: Callable, path: str, browser: Browser, viewer: Viewer, shot: Path
         page = context.new_page()
         try:
             work(page, viewer)
+            if axe:
+                _audit(page, axe)
         except Exception as error:
             for fault in faults:  # often the reason
                 error.add_note(f"also: {fault}")
@@ -173,6 +208,13 @@ def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="just viewer-check", description="Run browser checks.")
     parser.add_argument("name", nargs="*", help=f"one of: {', '.join(known)}. All without a name")
     parser.add_argument("--shots", type=Path, metavar="FOLDER", help="keep a picture of each run")
+    parser.add_argument("--browser", choices=("chromium", "firefox", "webkit"), default="chromium")
+    parser.add_argument(
+        "--axe",
+        type=_axe_source,
+        metavar="FILE",
+        help="audit each final page for WCAG A and AA with local axe-core@4.14.1/axe.min.js",
+    )
     options = parser.parse_args(arguments)
     if unknown := set(options.name) - set(known):
         parser.error(f"no check called {', '.join(sorted(unknown))}; there is {', '.join(known)}")
@@ -187,8 +229,12 @@ def main(arguments: list[str] | None = None) -> int:
         TemporaryDirectory() as scratch,
         servers.paradedb() as (_, dsn),
         sync_playwright() as playwright,
-        launch(playwright.chromium) as browser,
+        launch(getattr(playwright, options.browser)) as browser,
     ):
+        print(
+            f"{options.browser} {browser.version}" + (", axe-core 4.14.1" if options.axe else ""),
+            flush=True,
+        )
         folder = Path(scratch)
         with servers.connect(dsn) as pg:
             data.fill(pg, folder)
@@ -222,7 +268,14 @@ def main(arguments: list[str] | None = None) -> int:
                                 copies=Path(private) if edits or cleans else None,
                             ) as url:
                                 viewer = Viewer(url, theme, pg, audio=audio, copies=Path(private))
-                                _run(getattr(module, path), path, browser, viewer, shot)
+                                _run(
+                                    getattr(module, path),
+                                    path,
+                                    browser,
+                                    viewer,
+                                    shot,
+                                    axe=options.axe,
+                                )
                         print("passed ", title, flush=True)
                     except Exception:  # noqa: BLE001 - report every check, then fail at the end
                         failed += 1
