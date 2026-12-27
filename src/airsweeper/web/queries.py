@@ -207,6 +207,7 @@ class Queries:
         limit: int = 500,
         offset: int = 0,
         check_prefix: bool = False,
+        radio: str = "",
     ) -> dict[str, Any]:
         where, values = ["1 = 1"], []
         if low:
@@ -244,6 +245,12 @@ class Queries:
         if group:
             where.append("s.unknown_group = ?")
             values.append(group)
+        if radio:
+            where.append(
+                "EXISTS (SELECT 1 FROM observation o JOIN recording r ON r.id = o.recording"
+                " JOIN radio q ON q.id = r.radio WHERE o.signal = s.id AND q.label = ?)"
+            )
+            values.append(radio)
         if found:
             where.append(
                 "EXISTS (SELECT 1 FROM observation o WHERE o.signal = s.id AND o.found = ?)"
@@ -308,8 +315,11 @@ class Queries:
         row = rows[0]
         heard = self._heard([signal_id]).get(signal_id, [])
         observations = self._rows(
-            "SELECT o.*, r.name AS recording_name, r.start, r.seconds, r.state FROM observation o"
-            " JOIN recording r ON r.id = o.recording WHERE o.signal = ? ORDER BY r.start DESC LIMIT 200",
+            "SELECT o.*, r.name AS recording_name, r.start, r.seconds, r.state, q.label AS radio,"
+            " r.rate_hz, r.gain, r.dropped, r.error, a.clip, a.turned_off, a.errors"
+            " FROM observation o JOIN recording r ON r.id = o.recording"
+            " JOIN radio q ON q.id = r.radio LEFT JOIN analysis a ON a.recording = r.id"
+            " WHERE o.signal = ? ORDER BY r.start DESC LIMIT 200",
             (signal_id,),
         )
         evidence: dict[int, list[dict[str, Any]]] = {}
@@ -367,6 +377,14 @@ class Queries:
                     "id": o["id"],
                     "recording": o["recording"],
                     "recording_name": o["recording_name"],
+                    "radio": o["radio"],
+                    "rate_hz": o["rate_hz"],
+                    "gain": o["gain"],
+                    "dropped": o["dropped"],
+                    "error": o["error"],
+                    "clip": o["clip"],
+                    "turned_off": json.loads(o["turned_off"] or "[]"),
+                    "errors": json.loads(o["errors"] or "[]"),
                     "start": o["start"],
                     "seconds": o["seconds"],
                     "samples_kept": o["state"] != "removed",

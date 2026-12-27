@@ -58,16 +58,22 @@ const stamp = "2000-01-01T00:00:00Z";
 const replies = {
   "api/status": { methods: { found: {}, named: {} }, signals: { measured: 3, unknown: 1 }, recordings: { done: 1 },
     used_bytes: 0, free_bytes: 0, version: "test", parts: [], synthetic: true },
-  "api/slices": { slices: [{ radio, centre_hz, usable_hz }] },
+  "api/slices": { slices: [radio, "second"].map((radio) => ({ radio, centre_hz, usable_hz })) },
   "api/detectors": { types: signals.flatMap((s) => s.type || []) },
-  "api/spectrum": { points: 5, radios: [{ radio, max_db: [8, 20, 10, 15, 10], mean_db: [5, 15, 7, 10, 7] }] },
+  "api/spectrum": { points: 5, radios: [
+    { radio, max_db: [8, 20, 10, 15, 10], mean_db: [5, 15, 7, 10, 7] },
+    { radio: "second", max_db: [4, 10, 15, 5, 8], mean_db: [2, 4, 8, 2, 5] },
+  ] },
   "api/signals": { total: signals.length, signals },
   "api/signals/4": { ...signals[3], first: stamp, last: stamp, found_by: [], named_by: [], neighbours: signals.slice(0, 3),
     observations: [{ recording: 1, recording_name: "Fixture recording", start: stamp, snr_db: 20, certainty: "measured",
       low_hz: 20_499_950, high_hz: 20_500_050, duty: 1, bursts: 1, examined: true, evidence: [], content: [] }] },
 };
 globalThis.fetch = async (path) => {
-  const [endpoint] = path.split("?");
+  const [endpoint, query] = path.split("?");
+  if (endpoint === "api/signals" && new URLSearchParams(query).get("radio") === "second") {
+    return Response.json({ total: 1, signals: [signals[2]] });
+  }
   if (endpoint === "api/waterfall/1") return Response.json({ error: "No samples in this fixture" }, { status: 404 });
   if (!Object.hasOwn(replies, endpoint)) throw new Error(`Unexpected request: ${endpoint}`);
   return Response.json(replies[endpoint]);
@@ -104,6 +110,18 @@ async function exercise() {
       `Spectrum tooltip for ${label} has no category`);
   }
   canvas.dispatchEvent(new PointerEvent("pointerleave"));
+  const select = descendants(view).find((c) => c.tagName === "SELECT" && c.textContent.includes("second"));
+  select.value = "second";
+  select.dispatchEvent(new Event("change"));
+  await until(() => view.querySelector("tbody") !== body, "Radio did not refresh the spectrum");
+  const filtered = view.querySelector("tbody");
+  expect(filtered.children.length === 1 && filtered.textContent.includes("Fixture carrier"), "Wrong radio in the list");
+  for (const fraction of [0.15, 0.60]) {
+    canvas.dispatchEvent(new PointerEvent("pointermove", {
+      clientX: box.left + 34 + fraction * (canvas.clientWidth - 38), clientY: box.top + 248,
+    }));
+    expect(tip.textContent.includes(fraction === 0.15 ? "highest 4 dB" : "Fixture carrier"), "Wrong radio on the chart");
+  }
   location.hash = "#/signal/4";
   const heading = await until(() => {
     const h1 = view.querySelector("h1");

@@ -15,7 +15,7 @@ from dataclasses import replace
 from typing import Any
 from uuid import UUID
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, errors
 
 from airsweeper.viewer import content, files, paging, refresh
 from airsweeper.viewer.edits import bulk
@@ -25,7 +25,7 @@ from airsweeper.viewer.query import match as matching
 from airsweeper.viewer.query import search
 from airsweeper.viewer.query.filter import Filter, Word
 from airsweeper.viewer.query.match import Match
-from airsweeper.viewer.query.search import SECONDS, _age, _captured, _dicts, _Token, _value
+from airsweeper.viewer.query.search import SECONDS, _age, _dicts, _empty, _Token, _value
 from airsweeper.viewer.query.walk import FIRST, Clock, Place, Row, _before, candidates, walk
 
 _STEP = 5_000  # calls that a count looks at in one go
@@ -164,13 +164,9 @@ async def page(
             place = found.place
             done = place is None or clock.left <= 0.05
     behind, state = await _age(conn, match)
-    empty, captured = None, True
+    empty, last = None, None
     if not chosen and not after and not place:
-        captured = await _captured(conn, given)
-        if behind or state["loading"]:
-            empty = "indexing"
-        else:
-            empty = "no_matches" if captured else "no_capture"
+        empty, last = await _empty(conn, match, behind)
     following = _Token(marker, place, stretch).seal("conversations", given) if place else None
     return {
         "items": await _cards(conn, match, members, chosen),
@@ -179,7 +175,8 @@ async def page(
         "complete": place is None,
         "searched_back_to": stamp(place.t) if place else None,
         "empty": empty,
-        "captured": captured,
+        "captured": empty != "no_capture",
+        "last_recorded": last,
         "notes": match.notes,
         "indexing": behind,
         **state,
@@ -322,6 +319,26 @@ async def count(
     clock = Clock(seconds)
     match, token, marker = await _begin(conn, given, after, listed, "count conversations")
     members = await _members(conn)
+    if token is None and given == Filter(kinds=("call",)):
+        # The loader writes one call per call event in the same transaction.
+        # Its key is the event number, so the page marker works without reading
+        # the events in time order. Ungrouped calls each have their own card.
+        try:
+            async with clock.limit(conn):
+                total = await _value(
+                    conn,
+                    f"""SELECT count(DISTINCT m.conversation)
+                        + count(*) FILTER (WHERE m.conversation IS NULL)
+                    FROM radio.call c LEFT JOIN {members} m ON m.call=c.event_id
+                    WHERE c.event_id<=%s""",
+                    (marker,),
+                )
+        except errors.QueryCanceled:
+            pass  # Continue in smaller steps with the time left.
+        else:
+            if total > COUNTED:
+                return {"count": COUNTED, "state": "at least", "after": None}
+            return {"count": total, "state": "exact", "after": None}
     counted, place, stretch = (
         (token.counted, token.place, token.stretch) if token else (0, None, FIRST)
     )
