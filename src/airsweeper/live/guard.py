@@ -63,7 +63,7 @@ def given() -> tuple[Radio, lock.Live]:
 def _finish() -> None:
     """Stop all that is left below this process. It does not return while there is something."""
     while True:
-        lock.kill(lock.below(os.getpid()))
+        lock.stop_below()
         try:
             while os.waitpid(-1, os.WNOHANG)[0]:
                 pass

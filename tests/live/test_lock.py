@@ -5,9 +5,12 @@ from __future__ import annotations
 import ast
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -162,18 +165,115 @@ def test_a_claim_that_cannot_be_understood_counts(locks: Path) -> None:
     plan.close()
 
 
-def test_a_process_that_only_has_the_same_number_is_left_alone(
-    locks: Path, monkeypatch: pytest.MonkeyPatch
+# Has the lock like a live user. "read" only has the file open, and "lock" locks what it may only read.
+HOLDER = """import fcntl, os, sys, time
+handle = os.open(sys.argv[1], os.O_RDWR if sys.argv[2] == "hold" else os.O_RDONLY)
+if sys.argv[2] != "read":
+    fcntl.flock(handle, fcntl.LOCK_EX)
+print("ready", flush=True)
+time.sleep(600)
+"""
+
+
+@contextmanager
+def other(path: Path, what: str) -> Generator[subprocess.Popen[str]]:
+    program = subprocess.Popen(
+        [sys.executable, "-c", HOLDER, str(path), what], stdout=subprocess.PIPE, text=True
+    )
+    try:
+        assert program.stdout
+        assert program.stdout.readline() == "ready\n"
+        yield program
+    finally:
+        program.kill()
+        program.wait()
+        assert program.stdout
+        program.stdout.close()
+
+
+def name_in(path: Path, pid: int) -> None:
+    """Write into the lock file that this process has the radio, with all that tells it apart from others."""
+    started = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[19]
+    path.write_text(json.dumps({"pid": pid, "same": [os.readlink("/proc/self/ns/pid"), started]}))
+
+
+linux = pytest.mark.skipif(sys.platform != "linux", reason="looks at processes in /proc")
+
+
+@linux
+def test_a_process_that_the_lock_file_names_wrongly_is_left_alone(
+    locks: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    live = lock.Live(RADIO)
+    live = lock.Live(RADIO)  # held here, and a plan never stops itself
     [path] = locks.glob("*.live")
-    said = json.loads(path.read_text())
-    path.write_text(json.dumps(said | {"same": ["another", "1"]}))
-    killed = []
-    monkeypatch.setattr(os, "kill", lambda pid, _: killed.append(pid))
-    assert not lock.clear(lock.keys(RADIO)[0], 0.1)
-    assert not killed
+    monkeypatch.setattr(lock.clear, "__defaults__", (0.05,))
+    with other(path, "read") as reader, subprocess.Popen(["sleep", "600"]) as unrelated:
+        try:
+            for victim in (unrelated, reader):
+                name_in(path, victim.pid)
+                lock.Planned(RADIO).close()
+                assert victim.poll() is None
+                assert f"process {victim.pid}" in capsys.readouterr().err
+        finally:
+            unrelated.kill()
     live.close()
+
+
+@linux
+def test_only_the_real_holder_is_stopped(locks: Path) -> None:
+    lock.Live(RADIO).close()
+    [path] = locks.glob("*.live")
+    with other(path, "hold") as holder, other(path, "read") as reader:
+        name_in(path, reader.pid)
+        assert lock.clear(path.stem, 0.05)
+        assert holder.wait(5) == -signal.SIGKILL
+        assert reader.poll() is None
+
+
+@linux
+def test_a_lock_on_a_file_that_was_opened_to_read_proves_nothing(locks: Path) -> None:
+    """Any user can do that, and can hand the open file to a process of somebody else."""
+    lock.Live(RADIO).close()
+    [path] = locks.glob("*.live")
+    with other(path, "lock") as program:
+        assert not lock.clear(path.stem, 0.05)
+        assert program.poll() is None
+
+
+@linux
+def test_a_process_with_a_number_that_was_used_before_is_left_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with subprocess.Popen(["sleep", "600"]) as later, subprocess.Popen(["sleep", "600"]) as earlier:
+        try:
+            grip = os.pidfd_open(earlier.pid)
+            earlier.kill()
+            earlier.wait()
+            monkeypatch.setattr(os, "pidfd_open", lambda _: grip)
+            lock._kill([later.pid], lambda _: True)
+            time.sleep(0.1)
+            assert later.poll() is None
+        finally:
+            later.kill()
+            earlier.kill()
+
+
+def test_only_its_owner_can_write_a_lock_file(locks: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mask = os.umask(0o077)
+    try:
+        live, plan = lock.Live(RADIO), lock.Planned(RADIO, time.time() + 1000)
+    finally:
+        os.umask(mask)
+    assert {path.stat().st_mode & 0o777 for path in locks.iterdir()} == {0o644}
+    plan.close()
+    live.close()
+    [path] = locks.iterdir()
+    path.chmod(0o666)
+    lock.Live(RADIO).close()
+    assert path.stat().st_mode & 0o777 == 0o644
+    monkeypatch.setattr(os, "geteuid", lambda: os.getuid() + 1)
+    with pytest.raises(lock.Refused, match="another user"):
+        lock.Live(RADIO)
 
 
 def test_settings_that_can_mean_several_radios(monkeypatch: pytest.MonkeyPatch) -> None:

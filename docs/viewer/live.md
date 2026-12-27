@@ -20,6 +20,7 @@ It is tested with simulated radios only. Do the [test with a real radio](#test-i
 - Give each radio its `serial` in `[[radio]]`. The service refuses a radio that it cannot tell apart from another.
 - Every program must see the same lock folder. It is `/run/lock/airsweeper`, or `/tmp/airsweeper` where `/run/lock` does not exist. Set `AIRSWEEPER_LOCKS` for all of them to use another.
 - In a container, mount that folder from the host: `--volume /run/lock/airsweeper:/run/lock/airsweeper`. Create it first with mode 1777.
+- Run `airsweeper live` as one user. Only that user can write its lock files, and live use of the radio is refused to any other. Planned recordings may run as any user. One that runs as another user than the service, root apart, can ask for the radio but cannot stop a live process that hangs.
 
 ## Start it
 
@@ -50,6 +51,7 @@ It is tested with simulated radios only. Do the [test with a real radio](#test-i
 | The recording was announced with `--at` | A live user is warned `warning_s` seconds before, 60 by default. The radio is given up 2 seconds before the start |
 | The recording starts without notice | The live user loses the radio at once and sees why. There is no warning, because waiting would delay the plan |
 | The live process does not let go | The recording waits 5 seconds, stops that process with every program that it started, and starts |
+| It cannot be shown which process has the radio, or it may not be stopped | The recording stops nothing it is not sure of, says which process it may be, and starts anyway. It fails if the radio is still busy |
 | The lock folder cannot be used | The recording starts anyway and says so. Live use is refused |
 
 To announce a recording, start the command early and say when it must begin:
@@ -115,6 +117,8 @@ The live service holds a radio in a process below a guard. The guard stops every
 | `airspy`, `soapy` | In a library inside the process | The process is killed, as there is no other way |
 
 On Linux nothing is left behind, even when the service or the guard is killed. When both are killed at once, a driver's program can stay until the next planned recording stops it. On macOS a program that left the process group can stay, and nothing finds it. A planned recording in another container cannot see these processes. It then relies on the live service to let go.
+
+A planned recording never stops a process because of what a lock file says. The kernel must show that the process shares the lock, that it could write the file, and that the file belongs to the same user. That needs `/proc`, so on macOS a planned recording stops nothing.
 
 `listen`, `harvest`, `analyse` and the detectors read files. `demo` uses an invented radio. Looking for connected radios lists them without receiving.
 

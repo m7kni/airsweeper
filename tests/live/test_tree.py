@@ -144,7 +144,6 @@ def test_without_a_list_of_processes_the_group_is_stopped(monkeypatch: pytest.Mo
     assert top.stdout
     child = int(top.stdout.readline())
     monkeypatch.setattr(lock, "_numbers", lambda _: [])
-    monkeypatch.setattr(lock, "_alive", lambda _: [])
     lock.end(top.pid)
     assert top.wait(5) == -signal.SIGKILL
     until(lambda: not alive(child), what="the end of the child")

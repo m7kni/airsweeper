@@ -899,8 +899,9 @@ happened. A live user gets a radio only while nobody claims it, and gives it up 
 lock a plan starts and live use is refused. The locks are kernel file locks, so a crash leaves none behind.
 `airsweeper live` holds each radio in a process of its own, so that a driver that hangs can be stopped. That process
 runs below a guard (`live/guard.py`), which has the lock too, stops whatever a driver started and goes last. Every
-program started there inherits the lock, so it stays taken while one of them is left. See
-[Use live radio](../viewer/live.md).
+program started there inherits the lock, so it stays taken while one of them is left. A plan stops only processes that
+the kernel shows to share the lock. What the lock file says is a hint for messages, and only its owner can write it.
+See [Use live radio](../viewer/live.md).
 
 Debian's SoapySDR Python binding needs the system interpreter. The C API lets the recorder use the library already
 in the image without a second Python. Discovery selects only bladeRF, so the native drivers keep their radios.
