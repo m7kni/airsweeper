@@ -35,6 +35,7 @@ Telemetry = "telemetry.md"
 [[site.nav]]
 Viewer = [
     { "Set up the viewer" = "viewer/setup.md" },
+    { "Edits and backup" = "viewer/edits-and-backup.md" },
     { "Test the viewer" = "viewer/testing.md" },
     { "Give the viewer its files" = "viewer/files.md" },
 ]

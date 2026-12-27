@@ -96,7 +96,7 @@ The following settings use the table names shown above. There is no default loca
 | `viewer.port` | `8090` | Viewer port. |
 | `viewer.hosts` | `[]` | Additional host names accepted by the viewer. |
 | `viewer.read_dsn_file` | `""` | PostgreSQL connection file for reading. The viewer does not start without it. |
-| `viewer.edit_dsn_file` | `""` | PostgreSQL connection file for edits. Empty turns editing off. Not used yet. |
+| `viewer.edit_dsn_file` | `""` | PostgreSQL connection file for edits. Empty turns editing off. See [Edits and backup](viewer/edits-and-backup.md). |
 | `viewer.roots.audio` | none | `prefix` and `folder` of the audio files. See [Give the viewer its files](viewer/files.md). |
 | `viewer.roots.older_audio` | none | The same for a second place that audio was stored in. |
 | `viewer.roots.clips` | none | The same for signal clips. Not used yet. |

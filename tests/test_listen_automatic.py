@@ -121,7 +121,8 @@ def test_automatic_history_search_and_replacement(automatic, tmp_path, capsys):
                 assert (
                     sum(part["transcript"] == text for item in items for part in item["parts"]) == 1
                 )
-        assert json.loads(next(listen_search._rows(db, "calls"))[10])["transcript"] == text
+        # Issue 328: a transcript is stored beside the call and never changes it.
+        assert "transcript" not in json.loads(next(listen_search._rows(db, "calls"))[10])
         file.write_text(file.read_text().replace("general-v1", "general-v2"))
         assert cli.main([*args, "--call", "1"]) == 0
         assert cli.main([*args, "--call", "1"]) == 0
@@ -200,6 +201,77 @@ def test_search_replica_indexes_both_readings(postgres, automatic, tmp_path):
                 )
                 == 1
             )
+
+
+def test_encrypted_audio_never_reaches_a_model(automatic, monkeypatch):
+    path, _, args = automatic
+    sent = []
+    decode, request = listen_automatic.decode_batch, listen_transcribe._request
+    monkeypatch.setattr(
+        listen_automatic,
+        "decode_batch",
+        lambda python, folder, samples: (
+            sent.extend(int(a[0]) for a in samples) or decode(python, folder, samples)
+        ),
+    )
+    monkeypatch.setattr(
+        listen_transcribe,
+        "_request",
+        lambda endpoint, model, mp3: sent.append(mp3[0]) or request(endpoint, model, mp3),
+    )
+    with closing(sqlite3.connect(path)) as db, db:
+        # The writer drops this audio. Put it back, on a type that both models read.
+        db.execute(
+            "update calls set mp3=?,protocol='airband-am' where encrypted=1",
+            (str(path.parent / "3.mp3"),),
+        )
+    assert cli.main(args) == 0
+    assert set(sent) == {0, 1, 2}
+
+
+def test_transcripts_leave_calls_alone(postgres, automatic):
+    pg, _ = postgres
+    path, file, args = automatic
+    events = (
+        "select e.*,c.* from radio.event e left join radio.call c on c.event_id=e.id order by e.id"
+    )
+    readings = """select c.freq_hz-120000000,t.model,t.version,t.state,t.text,t.reason
+        from radio.call_transcript t join radio.event c on c.id=t.event_id order by 1,2"""
+    listen_search.initialise(pg)
+    listen_search.sync(pg, path)
+    before = pg.execute(events).fetchall()
+    assert pg.execute(readings).fetchall() == []  # no model is set up yet
+    assert cli.main(args) == 0
+    assert listen_search.sync(pg, path)[1:] == [0, 0]
+    assert pg.execute(events).fetchall() == before
+    general, special = ("cohere-transcribe-2", "general-v1"), ("specialist", "special-v1")
+    assert pg.execute(readings).fetchall() == [
+        (0, *general, "done", "orange", None),
+        (0, *special, "done", "yellow", None),
+        (1, *general, "done", "orange orange", None),
+        (2, *general, "no speech", None, None),
+        (2, *special, "done", "yellow", None),
+        (3, *general, "not allowed", None, "encrypted"),
+    ]
+    settings = pg.execute("select model,settings from radio.transcript order by model").fetchall()
+    assert {name for _, item in settings for name in item} == {"batch_size", "protocols", "digest"}
+    assert "weights" not in str(settings) and "127.0.0.1" not in str(settings)
+    file.write_text(file.read_text().replace("general-v1", "general-v2"))
+    assert cli.main([*args, "--call", "1"]) == 0
+    listen_search.sync(pg, path)
+    found = pg.execute(readings).fetchall()
+    assert found[:3] == [
+        (0, "cohere-transcribe-2", "general-v2", "done", "orange", None),
+        (0, *special, "done", "yellow", None),
+        (1, *general, "done", "orange orange", None),
+    ]
+    # This store is the whole truth about its calls, so a call that leaves takes its text with it.
+    with closing(listen_store._open(path)) as db, db:
+        db.execute("delete from calls where id=1")
+    listen_search.sync(pg, path)
+    assert pg.execute(readings).fetchall() == found[2:]
+    assert pg.execute("select count(*) from radio.transcript").fetchone() == (3,)
+    assert pg.execute("select count(*) from radio.document").fetchone() == (2,)
 
 
 def test_watcher_waits_its_turn_then_releases_card(automatic, monkeypatch):
