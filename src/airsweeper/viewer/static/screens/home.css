@@ -1,0 +1,4 @@
+.problems li > :nth-child(2) { margin-left: 0; }
+.problems .badge { min-width: 170px; }
+.frames { margin-bottom: 16px; }
+.two .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
