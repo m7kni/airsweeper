@@ -46,6 +46,7 @@ Viewer = [
     { "Give the viewer its files" = "viewer/files.md" },
     { "Clip sets" = "viewer/clip-format.md" },
     { "Spectrums and raw clips" = "viewer/signal.md" },
+    { "Decode a generated clip again" = "viewer/redecode.md" },
     { "Use live radio" = "viewer/live.md" },
 ]
 

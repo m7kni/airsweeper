@@ -41,6 +41,7 @@ read_dsn_file = ""         # file with a PostgreSQL connection string that can o
 edit_dsn_file = ""         # another for edits; empty turns editing off
 copies = ""                # private folder for cleaned copies
 cleaner = []               # Python and model for cleaned copies, see "Give the viewer its files"
+synthetic_redecode = false # local demonstration with generated samples only
 live = ""                  # address of a live radio service, such as "http://192.0.2.10:8091"
 
 [viewer.roots.audio]       # also older_audio, clips, spectrums and pictures
@@ -113,6 +114,7 @@ The following settings use the table names shown above. There is no default loca
 | `viewer.roots.pictures` | none | The same for pictures. Not used yet. |
 | `viewer.copies` | `""` | Private folder for cleaned copies. |
 | `viewer.cleaner` | `[]` | The Python program and the model file that make cleaned copies. Empty turns cleaning off. |
+| `viewer.synthetic_redecode` | `false` | Allow a local test viewer to [decode a generated clip again](viewer/redecode.md). |
 | `viewer.live` | `""` | Address of a live radio service. See [Use live radio](viewer/live.md). |
 | `live.listen` | `127.0.0.1` | Listen address of the live service. `AIRSWEEPER_LISTEN` overrides it. |
 | `live.port` | `8091` | Port of the live service. |

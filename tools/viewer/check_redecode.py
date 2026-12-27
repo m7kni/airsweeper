@@ -1,0 +1,105 @@
+"""Compare two readings and keep only the owner's choice as a correction."""
+
+from __future__ import annotations
+
+import os
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from typing import cast
+
+from playwright.sync_api import Page, expect
+
+from airsweeper.synth.paging import TEXT
+from tests.viewer.data import servers
+from tests.viewer.test_edits import World
+from tests.viewer.test_media_catalogue import CENTRE, digest, message
+from tests.viewer.test_redecode import Bench, generated
+from tools.viewer.check_search import prepare
+from tools.viewer.run import Viewer, _run
+
+
+def _try(page: Page, viewer: Viewer, *, keys: bool) -> None:
+    with TemporaryDirectory() as name:
+        folder = Path(name)
+        root = folder / "sets"
+        root.mkdir()
+        dsn = viewer.pg.info.dsn
+        settings = SimpleNamespace(read_dsn=dsn, edit_dsn=dsn)
+        world = cast(World, SimpleNamespace(pg=viewer.pg, folder=folder, settings=settings))
+        bench = Bench(world, root)
+        bench.load(message(20, name="First reading"), message(40), alone=True)
+        bench.write([generated()], info={"recording_uid": digest("recording 1")})
+        prepare(viewer)
+        with ThreadPoolExecutor(1) as other:
+            assert other.submit(bench.read).result(60)
+        rec = bench.recording().hex
+        key = bench.keys[f"{CENTRE} 20"]
+        other_key = bench.keys[f"{CENTRE} 40"]
+
+        def open_section(on: Page, env: Viewer, who: str) -> None:
+            on.goto(f"{env.url}#/home?item={who}&rec={rec}")
+            summary = on.locator("#panel summary").filter(has_text="Decode again")
+            expect(summary).to_be_visible()
+            if keys:
+                env.tab_to(on, summary)
+                on.keyboard.press("Enter")
+            else:
+                summary.click()
+
+        open_section(page, viewer, other_key)
+        expect(page.get_by_role("button", name="Run decoder")).to_be_disabled()
+
+        def run(on: Page, env: Viewer) -> None:
+            if not keys:
+                open_section(on, env, other_key)
+                expect(on.get_by_role("button", name="Run decoder")).to_be_disabled()
+                expect(on.get_by_text("A spectrum shows levels", exact=False)).to_be_visible()
+                on.goto("about:blank")
+            open_section(on, env, key)
+            launch = on.get_by_role("button", name="Run decoder")
+            if keys:
+                env.tab_to(on, launch)
+                on.keyboard.press("Enter")
+            else:
+                on.get_by_label("End (ms)").fill("1700")
+                on.get_by_label("Decoder", exact=True).select_option("flex")
+                launch.click()
+                expect(on.get_by_role("table", name="Decode comparison")).to_contain_text(
+                    "no match", timeout=20000
+                )
+                on.get_by_label("Decoder", exact=True).select_option("pocsag")
+                launch.click()
+            table = on.get_by_role("table", name="Decode comparison")
+            expect(table).to_contain_text(TEXT, timeout=20000)
+            expect(table).to_contain_text("First reading")
+            expect(table).to_contain_text("1200")
+            adopt = on.get_by_role("button", name="Adopt text as correction")
+            if keys:
+                env.tab_to(on, adopt)
+                on.keyboard.press("Enter")
+            else:
+                adopt.click()
+            expect(on.get_by_text("Text saved as a correction.", exact=False)).to_be_visible()
+            reply = on.request.get(f"{env.url}api/v1/items/{key}?recording={rec}").json()
+            assert reply["texts"][0]["text"] == "First reading"
+            assert reply["corrections"][0]["corrected"] == TEXT
+            table.scroll_into_view_if_needed()
+
+        options = "synthetic_redecode=true\n[viewer.roots.clips]\nprefix='/invented/sets'\nfolder='sets'\n"
+        browser = page.context.browser
+        assert browser
+        path = "keyboard" if keys else "check"
+        shots = os.environ.get("REDECODE_SHOTS")
+        shot = Path(shots) / f"comparison-{viewer.theme}-{path}.png" if shots else None
+        with servers.viewer(folder, servers.as_reader(dsn), options, edit=dsn) as url:
+            _run(run, path, browser, Viewer(url, viewer.theme, viewer.pg), shot)
+
+
+def check(page: Page, viewer: Viewer) -> None:
+    _try(page, viewer, keys=False)
+
+
+def keyboard(page: Page, viewer: Viewer) -> None:
+    _try(page, viewer, keys=True)

@@ -66,6 +66,7 @@ class Viewer:
     copies: str = ""
     cleaner: tuple[str, ...] = ()
     live: str = ""
+    synthetic_redecode: bool = False
 
 
 @dataclass(frozen=True, slots=True)
