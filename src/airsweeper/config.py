@@ -69,6 +69,17 @@ class Viewer:
 
 
 @dataclass(frozen=True, slots=True)
+class Live:
+    listen: str = "127.0.0.1"
+    port: int = 8091
+    hosts: tuple[str, ...] = ()
+    labels: tuple[str, ...] = ()
+    warning_s: float = 60.0
+    idle_s: float = 60.0
+    longest_s: float = 600.0
+
+
+@dataclass(frozen=True, slots=True)
 class Content:
     store_for: tuple[str, ...] = ()
 
@@ -109,6 +120,7 @@ class Config:
     analysis: AnalysisSettings = field(default_factory=AnalysisSettings)
     web: Web = field(default_factory=Web)
     viewer: Viewer = field(default_factory=Viewer)
+    live: Live = field(default_factory=Live)
     content: Content = field(default_factory=Content)
     location: Location | None = None
     radios: tuple[Radio, ...] = ()

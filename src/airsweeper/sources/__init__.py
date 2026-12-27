@@ -5,17 +5,62 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Sequence
+from contextlib import closing
 from dataclasses import asdict
+from pathlib import Path
 
 from airsweeper.config import Config, Radio
-from airsweeper.sources.base import RadioInfo, Source, SourceError
+from airsweeper.sources import lock
+from airsweeper.sources.base import Capture, RadioInfo, Source, SourceError
 
 DRIVERS = ("airspy", "rtlsdr", "soapy", "synthetic")
 # "run" tells its recorders what it found, because a radio that one of them holds cannot be asked again
 FOUND = "AIRSWEEPER_FOUND"
 
 
-def open_source(radio: Radio) -> Source:
+class Locked:
+    """A source that keeps its radio's lock until it is closed."""
+
+    def __init__(self, source: Source, held: lock.Planned | lock.Live) -> None:
+        self._source, self.held = source, held
+
+    def describe(self) -> RadioInfo:
+        return self._source.describe()
+
+    def capture(
+        self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
+    ) -> Capture:
+        return self._source.capture(centre_hz, rate_hz, seconds, gain, path)
+
+    def close(self) -> None:
+        try:
+            self._source.close()
+        finally:
+            self.held.close()
+
+
+def open_source(radio: Radio, *, live: lock.Live | None = None) -> Locked:
+    """The only way to open a radio. A planned use takes it from a live one, never the other way round.
+
+    A live user brings the lock, because the parent process holds it too. See airsweeper.live.guard.
+    """
+    held = live or lock.Planned(radio)
+    try:
+        return Locked(_driver(radio), held)
+    except BaseException:
+        held.close()
+        raise
+
+
+def describe(radio: Radio) -> RadioInfo:
+    """What a radio can do. A live user is asked, not interrupted."""
+    if info := lock.published(radio):
+        return info
+    with closing(open_source(radio)) as source:
+        return source.describe()
+
+
+def _driver(radio: Radio) -> Source:
     if radio.driver == "airspy":
         from airsweeper.sources.airspy import Airspy
 
