@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 from urllib.parse import quote, unquote
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Locator, Page, expect
 
 from airsweeper import listen_search, listen_store
@@ -36,20 +37,19 @@ new MutationObserver(() => {
   if (last?.state !== state || last?.keys.join() !== keys.join()) window.seen.push({ keys, state });
 }).observe(document, { subtree: true, childList: true, attributes: true })"""
 
-# A check can hold the first count or the first routine count, or lose or expire the next request of
-# a kind: window.hold[name] is a promise of "go", "fail" or "expired". What is not lost goes to the
+# A check can hold the next request of a kind, or lose or expire it: window.hold[name] is a promise of "go", "fail" or "expired". What is not lost goes to the
 # real service, and an expired one carries a place that the service itself refuses.
 HOLD = """const real = window.fetch;
 window.hold = {};
-window.open_ = { count: 0, routine: 0, page: 0 }; // requests without an answer, the held ones too
+window.open_ = { count: 0, routine: 0, page: 0, identities: 0, choices: 0, arrivals: 0 }; // requests without an answer, the held ones too
 window.going = 0; // those that are not held
-window.fetch = async (url, options) => {
+window.fetch = async (url, options = {}) => {
   const to = new URL(url, location.href);
   const name = to.pathname.endsWith('/search/count') ? (to.searchParams.has('routine') ? 'routine' : 'count')
-    : to.pathname.endsWith('/search') ? 'page' : '';
+    : { search: 'page', identities: 'identities', arrivals: 'arrivals', counts: 'choices' }[to.pathname.split('/').at(-1)];
   if (!name) return real(url, options);
   const { signal } = options;
-  const stopped = new Promise((_, stop) => signal.addEventListener('abort', () => stop(signal.reason), { once: true }));
+  const stopped = new Promise((_, stop) => signal?.addEventListener('abort', () => stop(signal.reason), { once: true }));
   stopped.catch(() => {});
   window.open_[name]++;
   let how = 'go';
@@ -73,6 +73,32 @@ window.fetch = async (url, options) => {
 WAIT = """{
   const held = new Promise((go) => { window.letGo = () => go('go'); });
   window.hold = { count: held, routine: held };
+}"""
+HOLD_THESE = """(names) => {
+  const held = new Promise((go) => { window.letGo = go; });
+  window.hold = Object.fromEntries(names.map((name) => [name, held]));
+}"""
+# All that a reader can see or has set on the screen.
+STATE = """() => {
+  const view = document.querySelector('#view');
+  const all = (query, read) => [...view.querySelectorAll(query)].map(read);
+  return {
+    address: location.hash,
+    text: view.innerText,
+    boxes: all('input', (one) => [one.id || one.value, one.type === 'checkbox' ? one.checked : one.value]),
+    pressed: all('[aria-pressed=true]', (one) => one.textContent),
+    wrong: all('[aria-invalid]', (one) => one.id),
+    busy: all('[aria-busy]', (one) => one.className),
+    keys: all('.rows [data-key]', (one) => one.dataset.key),
+  };
+}"""
+# Until no request is open but the held ones.
+QUIET = """async () => {
+  for (let still = 0, i = 0; still < 8; i++) {
+    if (i > 2000) throw new Error('never quiet');
+    await new Promise((done) => setTimeout(done, 5));
+    still = window.going ? 0 : still + 1;
+  }
 }"""
 # Every order and outcome of the two counts, with everything that a reader can do between them.
 COUNTS = """async (wanted) => {
@@ -754,6 +780,194 @@ def every_state_of_two_counts(page: Page, viewer: Viewer) -> None:
     viewer.expected.difference_update(expired)
 
 
+def leave(page: Page) -> None:
+    page.evaluate("location.hash = '#/messages'")
+    page.get_by_text("Not built yet.").wait_for()
+
+
+def come_back(page: Page) -> None:
+    page.evaluate("history.back()")
+    expect(page.get_by_role("heading", name="Search", level=1)).to_be_visible()
+
+
+def left_and_back(page: Page, viewer: Viewer) -> None:
+    """Leaving while any one request is open, and coming back, gives the page of who never left."""
+    messages = page.get_by_role("checkbox", name="Messages", exact=True)
+    calls = page.get_by_role("checkbox", name="Calls", exact=True)
+    more = page.get_by_role("button", name="Show more")
+
+    def text_and_filter() -> None:
+        box(page).fill("EX-TG7 EX-101")
+        calls.check()
+
+    # What is done once the page is there, and the requests that are held.
+    cases: dict[str, tuple[Callable[[], Any] | None, tuple[str, ...]]] = {
+        "the first rows": (None, ("page",)),
+        "the count": (None, ("count",)),
+        "the count of routine frames": (None, ("routine",)),
+        "the identities": (None, ("identities",)),
+        "the types and receivers": (None, ("choices",)),
+        "all but the rows": (None, ("count", "routine", "identities", "choices")),
+        "further rows": (more.click, ("page",)),
+        "a search by a filter": (messages.check, ("page",)),
+        "a search by text": (lambda: search(page, "EX-101"), ("page",)),
+        "a search by both": (text_and_filter, ("page",)),
+        "the answer to a mistake": (lambda: search(page, 'EX-TG7 "wool'), ("page",)),
+        "text that was not sent": (lambda: box(page).fill("half a wo"), ()),
+    }
+    wrong = f"400 for {SEARCH}"
+    viewer.expected.add(wrong)
+    problems = []
+
+    def start(names: tuple[str, ...]) -> None:
+        """Nothing is kept from the case before, the lists of types and receivers included."""
+        visit(page, viewer, "#/messages")
+        page.get_by_text("Not built yet.").wait_for()
+        page.evaluate(HOLD_THESE, names)
+        page.evaluate("location.hash = '#/search?q=EX-TG7'")
+        expect(page.get_by_role("heading", name="Search", level=1)).to_be_visible()
+
+    def ready() -> None:
+        settled(page)
+        expect(page.locator(".who").first).to_be_visible()
+        expect(page.locator("#f-receiver-EX-Receiver-1")).to_be_visible()
+        page.evaluate(QUIET)
+
+    def same(case: str, wanted: dict[str, Any]) -> None:
+        for _ in range(60):
+            page.evaluate(QUIET)
+            found = page.evaluate(STATE)
+            if found == wanted:
+                return
+            page.wait_for_timeout(50)
+        lines = [
+            {
+                f"{name}: {one}"
+                for name in state
+                for one in (
+                    state[name].splitlines() if isinstance(state[name], str) else state[name]
+                )
+            }
+            for state in (found, wanted)
+        ]
+        problems.append(f"{case}: more {lines[0] - lines[1]}, missing {lines[1] - lines[0]}")
+
+    for name, (act, held) in cases.items():
+        start(())
+        ready()
+        assert more.is_visible(), "the list is too short for further rows"
+        if act:
+            before = page.evaluate(STATE)
+            act()
+            wait_for(page, lambda old=before: page.evaluate(STATE) != old, "nothing changed")
+            page.evaluate(QUIET)
+            page.wait_for_timeout(300)
+        page.evaluate(QUIET)
+        never_left = page.evaluate(STATE)
+        for times_left, answered in ((1, "away"), (1, "back"), (2, "back")):
+            start(() if act else held)
+            if act:
+                ready()
+                page.evaluate(HOLD_THESE, held)
+                act()
+            for one in held:
+                wait_for(
+                    page, lambda one=one: page.evaluate("(n) => window.open_[n]", one) > 0, one
+                )
+            page.evaluate(QUIET)
+            for _ in range(times_left):
+                leave(page)
+                if answered == "away":
+                    page.evaluate("window.letGo('go')")
+                    page.evaluate(QUIET)
+                come_back(page)
+                page.evaluate(QUIET)
+            page.evaluate("window.letGo('go')")
+            same(f"{name}, left {times_left}, answered when {answered}", never_left)
+
+    # A mistake stops the list for a moment too, and the identities go on after it.
+    start(())
+    ready()
+    search(page, 'EX-TG7 "wool')
+    expect(page.locator("#q-problem")).to_be_visible()
+    page.evaluate(QUIET)
+    never_held = page.evaluate(STATE)
+    start(("identities",))
+    settled(page)
+    search(page, 'EX-TG7 "wool')
+    expect(page.locator("#q-problem")).to_be_visible()
+    page.evaluate("window.letGo('go')")
+    same("a mistake while the identities are asked for", never_held)
+    viewer.expected.remove(wrong)
+
+    # Back from a search by text and filter shows the search before, in its boxes too.
+    start(())
+    ready()
+    before = page.evaluate(STATE)
+    text_and_filter()
+    expect(page).to_have_url(re.compile("kind=call"))
+    settled(page)
+    page.evaluate("history.back()")
+    expect(page).not_to_have_url(re.compile("kind=call"))
+    same("Back from a search by both", before)
+
+    # A dialog belongs to the page under it. Its Save would change the address of the next one.
+    dialog = page.get_by_role("dialog", name="Choose a time range")
+    page.get_by_role("button", name="Choose a time range").click()
+    expect(dialog).to_be_visible()
+    leave(page)
+    page.evaluate(QUIET)
+    if dialog.count():
+        problems.append("a dialog stayed over another screen")
+        page.keyboard.press("Escape")
+    come_back(page)
+    same("Back to a page that had a dialog", before)
+
+    # Identities that failed can be asked for again.
+    start(("identities",))
+    settled(page)
+    page.evaluate("window.letGo('fail')")
+    again = page.get_by_role("button", name="Load the identities")
+    try:
+        again.click()
+        same("identities that failed", before)
+    except PlaywrightError:
+        problems.append("identities that failed: no button")
+    assert not problems, f"{len(problems)} problems:\n" + "\n".join(one[:900] for one in problems)
+
+
+def news_after_coming_back(page: Page, viewer: Viewer) -> None:
+    """The look for new items goes on when the reader comes back, and does not start all over."""
+    page.clock.install()
+    visit(page, viewer)
+    settled(page)
+    page.evaluate(QUIET)
+    before, news = page.evaluate(STATE)["keys"], page.locator(".news")
+    arrive(viewer, "news one", "Just now: one")
+    page.evaluate(HOLD_THESE, ["arrivals"])
+    page.clock.fast_forward(31_000)
+    wait_for(page, lambda: page.evaluate("window.open_.arrivals") > 0, "nobody looked")
+    leave(page)
+    page.evaluate("window.letGo('go')")
+    come_back(page)
+    expect(news).to_contain_text("1 new item")
+    # The time also passes while another screen is open.
+    leave(page)
+    arrive(viewer, "news two", "Just now: two")
+    page.clock.fast_forward(31_000)
+    come_back(page)
+    expect(news).to_contain_text("2 new items")
+    # Before that time nobody asks again, and what was said stays.
+    leave(page)
+    arrive(viewer, "news three", "Just now: three")
+    come_back(page)
+    page.evaluate(QUIET)
+    expect(news).to_contain_text("2 new items")
+    assert page.evaluate(STATE)["keys"] == before
+    settled(page)
+    catch_up(viewer)
+
+
 def resized(page: Page, viewer: Viewer) -> None:
     """The filters can be reached at every width, whichever width the page was opened at."""
     size = page.viewport_size
@@ -890,6 +1104,8 @@ def check(page: Page, viewer: Viewer) -> None:
         arrivals,
         numbers_of_this_list,
         every_state_of_two_counts,
+        left_and_back,
+        news_after_coming_back,
         resized,
         times,
         states_of_the_count,  # last, because it adds ten thousand items
