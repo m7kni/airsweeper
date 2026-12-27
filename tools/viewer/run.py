@@ -29,9 +29,9 @@ import psycopg
 from playwright.sync_api import (
     Browser,
     BrowserContext,
+    BrowserType,
     Locator,
     Page,
-    Playwright,
     Request,
     Response,
     sync_playwright,
@@ -70,7 +70,7 @@ def names() -> list[str]:
 
 
 @contextmanager
-def launch(playwright: Playwright) -> Generator[Browser]:
+def launch(chromium: BrowserType, *, args: list[str] | None = None) -> Generator[Browser]:
     """Keep Linux bridge notifications out of this browser, not the server or test process."""
     with TemporaryDirectory() as scratch:
         env: dict[str, str | float] = dict(os.environ)
@@ -83,7 +83,7 @@ def launch(playwright: Playwright) -> Generator[Browser]:
                 ["cc", "-shared", "-fPIC", source, "-o", library, "-ldl"], check=True, timeout=30
             )
             env["LD_PRELOAD"] = f"{library} {env.get('LD_PRELOAD', '')}".rstrip()
-        with playwright.chromium.launch(env=env) as browser:
+        with chromium.launch(env=env, args=args) as browser:
             yield browser
 
 
@@ -175,7 +175,7 @@ def main(arguments: list[str] | None = None) -> int:
         TemporaryDirectory() as scratch,
         servers.paradedb() as (_, dsn),
         sync_playwright() as playwright,
-        launch(playwright) as browser,
+        launch(playwright.chromium) as browser,
     ):
         folder = Path(scratch)
         with servers.connect(dsn) as pg:

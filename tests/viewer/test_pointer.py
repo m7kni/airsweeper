@@ -36,7 +36,7 @@ def keyboard_run() -> Iterator[Callable]:
     with (
         ThreadingHTTPServer(("127.0.0.1", 0), _Pages) as server,
         playwright.sync_playwright() as started,
-        run.launch(started) as browser,
+        run.launch(started.chromium) as browser,
     ):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         viewer: Any = run.Viewer(f"http://127.0.0.1:{server.server_port}/", "light", database)
