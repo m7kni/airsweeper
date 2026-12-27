@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from airsweeper.listen.nxdn import _fields
 from airsweeper.viewer.refresh import identities as step
 from tests.viewer import data
 from tests.viewer.test_edits import World, change, world
@@ -196,6 +197,42 @@ def test_the_sorts_of_items(full: World) -> None:
     edge: dict[str, Any] = {"from": "2025-10-26T05:10:30Z", "to": "2025-10-26T05:10:31Z"}
     assert ask(client, id="dmr-radio::EX-160", **edge)["events"] == 1
     assert ask(client, id="dmr-radio::EX-160", to=edge["from"])["events"] == found["events"] - 1
+
+
+@pytest.mark.parametrize("worker", [False, True], ids=["counted directly", "read by the worker"])
+def test_the_words_of_each_decoder(world: World, worker: bool) -> None:
+    """The numbers are the same from the items and from the hourly tables."""
+    rate = {"measurements": [{"name": "symbol_rate", "value": 4800, "unit": "Bd"}]}
+    nxdn = [_fields(bytes([code, 0, 0, 0, 1, 0, 2, 0, 0, 0])) for code in (0x30, 0x31, 0x32, 0x33)]
+    nxdn += [_fields(bytes([1, 0, 0, 0, 1, 0, 2, 0, 0, 0]))]  # a voice call
+    assert [one and one["type"] for one in nxdn] == [
+        "status-inquiry", "status-answer", "status", "status-response", "voice-call",
+    ]  # fmt: skip
+    says: list[tuple[str, dict[str, Any]]] = [
+        *(("nxdn-data", {**(one or {}), **rate}) for one in nxdn),
+        ("tetra", {"type": "broadcast-status", "status": 1}),
+        ("dmr-data", {"type": "status or precoded", "status": 1}),
+        ("dmr-data", {"type": "response", "status": 1}),  # whether a packet arrived
+        ("dmr-data", {"type": "CSBK", "service": "site status", **rate}),
+        ("dmr-data", {"type": "short link control", "service": "repeater status"}),
+        ("lorawan", {"type": "PHY frame", "message_type": "join-request"}),
+        ("lorawan", {"type": "PHY frame", "message_type": "rejoin-request"}),
+        ("nxdn-data", {"type": "scch", "message": "registration", **rate}),
+    ]
+    made = data.Recording(
+        "words", "EX-Receiver-3", datetime(2025, 10, 26, 4, 30, tzinfo=UTC), data.TRUNKED
+    )
+    radio = [{"scheme": "nxdn-radio", "value": "EX-170", "role": "sender"}]
+    for i, (mode, decoded) in enumerate(says):
+        made.heard(mode, 10 + i, decoded={**decoded, "parties": radio})
+    load(world, made)
+    if worker:
+        catch_up(world)
+    found = ask(world.browser(), id="nxdn-radio::EX-170")
+    assert (found["state"], found["loading"]) == ("exact", not worker)
+    [frames] = found["kinds"]
+    parts = {part["what"]: part["events"] for part in frames["parts"]}
+    assert parts == {"status": 6, "registration": 3, "reading": 2, "control": 2}
 
 
 def test_the_same_numbers_as_the_search(full: World) -> None:

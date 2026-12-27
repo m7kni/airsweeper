@@ -13,17 +13,21 @@ from airsweeper.viewer.refresh.summaries import _KNOWN
 STEP = "identities"
 
 _DECODED: LiteralString = "coalesce(e.fields->'decoded',e.fields)"
+# The frame types with which radios exchange a status, as the readers of NXDN, TETRA and DMR write them.
+# Other words with "status" in them, such as "site status", are about the network and not about a radio.
+_STATUS: LiteralString = """'status','status-inquiry','status-answer','status-response',
+        'broadcast-status','status or precoded'"""
 # An item is one thing only, so that the parts of a kind add up to it. A decoder says in one of
-# several fields that a frame is about registration, and in words of its own. "site status" is about
-# the network and not about a radio.
+# several fields that a frame is about registration, and in words of its own. A LoRaWAN device joins.
 WHAT: LiteralString = f"""CASE
     WHEN e.kind='message' THEN CASE WHEN EXISTS(SELECT FROM radio.position o WHERE o.event_id=e.id)
         THEN 'text with position' ELSE 'text' END
     WHEN e.kind<>'frame' THEN e.kind::text
     WHEN EXISTS(SELECT FROM radio.position o WHERE o.event_id=e.id) THEN 'position'
     WHEN concat_ws(' ',e.frame_type,{_DECODED}->>'type',{_DECODED}->>'service',{_DECODED}->>'action',
-        {_DECODED}->>'application',{_DECODED}->>'message') ~* 'registration|affiliation|\\mARS\\M' THEN 'registration'
-    WHEN lower(e.frame_type)='status' OR lower({_DECODED}->>'service')='status' THEN 'status'
+        {_DECODED}->>'application',{_DECODED}->>'message',{_DECODED}->>'message_type')
+        ~* 'registration|affiliation|join-request|\\mARS\\M' THEN 'registration'
+    WHEN lower(e.frame_type) IN ({_STATUS}) OR lower({_DECODED}->>'service')='status' THEN 'status'
     WHEN EXISTS(SELECT FROM radio.measurement o WHERE o.event_id=e.id) THEN 'reading'
     ELSE 'control' END"""
 
