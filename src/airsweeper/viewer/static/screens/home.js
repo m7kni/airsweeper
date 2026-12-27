@@ -3,6 +3,7 @@ import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { columns } from "../core/chart.js";
 import { h } from "../core/dom.js";
+import { redraw } from "../core/focus.js";
 import { count } from "../core/format.js";
 import { anchor, note } from "../core/parts.js";
 import { region } from "../core/states.js";
@@ -10,6 +11,7 @@ import { ago, date, dateOf, full, moment, time } from "../core/time.js";
 import { gapState, isProblem, jobState, length, LOADING, moments, parts, recordingLink, recordings as amount, recordingState } from "./recordings.js";
 
 const HOUR = 3600e3;
+const NIGHTS = 10; // how many nights Home looks at to find one with a recording
 const EACH = 8; // problems of one kind that are listed one by one
 const KINDS = [["call", "Calls"], ["message", "Messages"], ["signal", "Unknown signals"]];
 
@@ -23,6 +25,24 @@ function night(given) {
   const from = Math.floor(moment(`${day}T18:00`) / HOUR) * HOUR;
   const to = Math.ceil(moment(`${shift(day, 1)}T08:00`) / HOUR) * HOUR;
   return { day, last, from: new Date(from).toISOString(), to: new Date(to).toISOString() };
+}
+
+/** Last night, or the newest night with a recording if nothing was recorded since. */
+async function newestNight(signal) {
+  const newest = async (span) => (await get("/recordings", { ...span, limit: 1 }, signal)).recordings[0];
+  const { last } = night();
+  try {
+    for (let day = last, i = 0; i < NIGHTS; i += 1) {
+      const { from, to } = night(day);
+      if (await newest({ from, to })) return day;
+      const before = await newest({ to: from });
+      if (!before) break;
+      day = [dateOf(before.end || before.start), shift(day, -1)].sort()[0]; // a gap can be long
+    }
+  } catch (error) {
+    if (signal.aborted) throw error; // otherwise the parts of the page say what is wrong
+  }
+  return last;
 }
 
 /** One line for each problem, with a link to it. */
@@ -142,7 +162,19 @@ export default {
   title: "Home",
   styles: true,
   render(view, ctx) {
-    const { day, last, from, to } = night(ctx.filters.night?.[0]);
+    const [asked] = ctx.filters.night || [];
+    if (asked) {
+      this.draw(view, ctx, night(asked));
+      return;
+    }
+    view.append(...ctx.head());
+    newestNight(ctx.signal).then((day) => redraw(() => {
+      view.replaceChildren();
+      this.draw(view, ctx, night(day));
+    }), () => {}); // the reader has left
+  },
+  draw(view, ctx, { day, last, from, to }) {
+    const older = !ctx.filters.night && day !== last;
     const when = { from, to };
     const plain = { ...ctx, address: { ...ctx.address, filters: {} } }; // the night is a place, not a filter
     const go = (by) => link("home", { filters: { night: shift(day, by) } });
@@ -155,6 +187,7 @@ export default {
     counts.reload();
     view.append(
       ...ctx.head(moments(from, to), h("div", { class: "acts" }, anchor("Earlier night", go(-1), { cls: "btn small" }), day < last && anchor("Later night", go(1), { cls: "btn small" }))),
+      ...(older ? [note("Nothing was recorded last night. This is the newest night with a recording.")] : []),
       h("div", { class: "two" },
         h("div", {}, card(day === last ? "Last night" : `The night of ${date(from)}`, lastNight(when), missing(when)),
           card("Heard for the first time", first(when)), card("What can be reached", parts(ctx))),
