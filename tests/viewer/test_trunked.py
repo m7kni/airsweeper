@@ -11,6 +11,7 @@ from starlette.testclient import TestClient
 from tests.viewer import data
 from tests.viewer.data import trunked
 from tests.viewer.test_edits import World, world
+from tests.viewer.test_refresh import catch_up
 
 pytest_plugins = ["tests.test_listen_search"]
 __all__ = ["world"]
@@ -171,7 +172,7 @@ def test_trunked_scope_and_frozen_pages(world: World) -> None:
 
 
 def test_trunked_busy_history(world: World) -> None:
-    """Each ranking and breakdown covers one bounded, repeatable stretch of history."""
+    """Before the first refresh, each section is bounded and repeatable."""
     made = trunked.recording("ex-busy")
     made.heard("dmr", 0, decoded={"type": "early", "slot": 1, **trunked.GROUP_FIELDS})
     trunked.install(world.pg, world.folder, made, replica=True)
@@ -212,6 +213,64 @@ def test_trunked_busy_history(world: World) -> None:
     )
     assert mixed.status_code == 400 and mixed.json()["error"]["code"] == "bad_filter"
     assert client.get("/api/v1/trunked/summary?after=expired").status_code == 410
+
+
+def test_frame_tunings_across_pages_and_refresh(world: World) -> None:
+    made = trunked.recording("ex-tunings")
+    for hz, second, body in (
+        (0, 1, "abcd"),
+        (810, 1.00002, "abcd"),
+        (900, 1, "abcd"),
+        (900, 1, "fade"),
+        (12500, 1, "abcd"),
+        (0, 2, "abcd"),
+    ):
+        made.heard(
+            "dmr",
+            second,
+            frequency_hz=data.TRUNKED + hz,
+            decoded={"type": "control", "frame_hex": body, **trunked.GROUP_FIELDS},
+        )
+    trunked.install(world.pg, world.folder, made, replica=True)
+    client = world.browser()
+    for refreshed in (False, True):
+        if refreshed:
+            catch_up(world)
+        got = ask(client, "summary")
+        assert got["frames"] == got["groups"]["rows"][0]["events"] == 4
+        assert ask(client, "summary", view="frames", **GROUP)["events"] == 4
+        page = ask(client, "items", limit=2)
+        rest = ask(client, "items", limit=2, after=page["after"])
+        assert not rest["after"]
+        assert sorted(r["freq_hz"] - data.TRUNKED for r in page["items"] + rest["items"]) == [
+            0,
+            0,
+            900,
+            12500,
+        ]
+
+
+def test_later_lower_tuning_keeps_the_frozen_frame(world: World) -> None:
+    made = trunked.recording("ex-later-tuning")
+    for second in (1, 2):
+        made.heard("dmr", second, decoded={"type": "control", "frame_hex": "abcd"})
+    trunked.install(world.pg, world.folder, made, replica=True)
+    client = world.browser()
+    page = ask(client, "items", limit=1)
+    marker = page["marker"]
+    assert ask(client, "summary", view="frames", marker=marker)["events"] == 2
+    world.pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key,recording_id,protocol_id,
+        decoder_id,kind,checked,frame_type,fields,raw)
+        SELECT t,freq_hz-700,md5('example')::uuid,repeat('a',64),recording_id,protocol_id,
+            decoder_id,kind,checked,frame_type,fields,raw
+        FROM radio.event ORDER BY t LIMIT 1""")
+    frozen = ask(client, "summary", view="frames", marker=marker)
+    assert frozen["events"] == 2
+    [original] = ask(client, "items", after=page["after"])["items"]
+    assert original["freq_hz"] == data.TRUNKED
+    assert ask(client, "arrivals", marker=marker) == {"count": 1, "state": "exact"}
+    fresh = ask(client, "items")
+    assert [r["freq_hz"] for r in fresh["items"]] == [data.TRUNKED, data.TRUNKED - 700]
 
 
 def test_trunked_half_open_dates(world: World) -> None:
