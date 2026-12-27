@@ -1,0 +1,119 @@
+"""Index pictures already made by the satellite reader. A refresh never opens picture storage."""
+
+from __future__ import annotations
+
+import math
+import re
+from typing import Any
+from uuid import UUID
+
+from psycopg import AsyncConnection
+from psycopg.types.json import Jsonb
+
+from airsweeper.viewer import content
+from airsweeper.viewer.refresh import step
+from airsweeper.web.message_feed import CHECKS, PICTURES, PNG
+
+STEP = "pictures"
+MOST_EDGE = 8192
+MOST_PIXELS = 8_000_000
+MOST_SAMPLES = 10**15 - 1  # an exact integer in the browser and accepted by the signal API
+_MOST_LINES = 512
+_VERSION = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._+-]{0,79}")
+
+
+def _number(value: Any, low: int, high: int) -> bool:
+    return type(value) is int and low <= value <= high
+
+
+def _lines(value: Any, height: int, total: int) -> Jsonb | None:
+    """Keep only an explicit mapping to the source samples; don't guess a line rate."""
+    if not isinstance(value, list) or len(value) > _MOST_LINES:
+        return None
+    lines = {}
+    for part in value:
+        if not isinstance(part, dict):
+            return None
+        row, first, samples = (part.get(name) for name in ("row", "first", "samples"))
+        if (
+            not _number(row, 0, height - 1)
+            or row in lines
+            or not _number(first, 0, total - 1)
+            or not _number(samples, 1, total - first)
+        ):
+            return None
+        lines[row] = {"row": row, "first": first, "samples": samples}
+    return Jsonb([lines[row] for row in sorted(lines)])
+
+
+@step(STEP)
+async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
+    """Replace the catalogue for one recording from its current load."""
+    await conn.execute("DELETE FROM viewer_derived.picture WHERE recording=%s", (recording,))
+    rows = await conn.execute(
+        f"""SELECT e.event_key,e.id,e.t,e.sample_start,e.freq_hz,p.name,d.name,d.version,
+                  e.fields->>'check', e.fields->'decoded', r.rate,r.seconds
+        FROM recording r JOIN event e ON e.recording_id=r.id
+        JOIN protocol p ON p.id=e.protocol_id JOIN decoder d ON d.id=e.decoder_id
+        LEFT JOIN call c ON c.event_id=e.id
+        WHERE r.uid=%s AND e.kind='frame' AND e.checked='passed' AND NOT {content.ENCRYPTED}
+          AND p.name=ANY(%s) AND e.fields->'decoded' ? 'image'
+          AND octet_length((e.fields->'decoded')::text)<=65536""",
+        (recording, list(PICTURES)),
+    )
+    pictures = []
+    async for key, event, t, first, freq, mode, reader, version, check, data, rate, seconds in rows:
+        if (
+            check != CHECKS[mode]
+            or reader != "packet-" + mode
+            or not isinstance(data, dict)
+            or data.get("type") != mode
+            or data.get("variant") not in PICTURES[mode]
+            or not _VERSION.fullmatch(version)
+        ):
+            continue
+        name, width, height, frames, channel = (
+            data.get(field) for field in ("image", "width", "height", "frames_in_run", "channel")
+        )
+        if (
+            not isinstance(name, str)
+            or not PNG.fullmatch(name)
+            or not _number(width, 1, MOST_EDGE)
+            or not _number(height, 1, MOST_EDGE)
+            or width * height > MOST_PIXELS
+            or not _number(frames, 3, 2**31 - 1)
+        ):
+            continue
+        total = (
+            min(round(rate * seconds), MOST_SAMPLES)
+            if rate and seconds and math.isfinite(seconds)
+            else 0
+        )
+        lines = _lines(data.get("missing_lines"), height, total)
+        channel = channel if _number(channel, 1, 64) else None
+        pictures.append(
+            (
+                recording,
+                key,
+                event,
+                t,
+                first,
+                freq,
+                data["variant"],
+                version,
+                channel,
+                width,
+                height,
+                frames,
+                lines,
+                name,
+            )
+        )
+    if pictures:
+        async with conn.cursor() as cursor:
+            await cursor.executemany(
+                """INSERT INTO viewer_derived.picture
+                (recording,key,event,t,first,frequency,source,version,channel,width,height,frames,lines,filename)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                pictures,
+            )

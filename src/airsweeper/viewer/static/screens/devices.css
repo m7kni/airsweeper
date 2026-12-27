@@ -1,0 +1,12 @@
+.device-cards { grid-template-columns: repeat(auto-fill, minmax(255px, 1fr)); list-style: none; padding: 0; }
+.device-latest { display: grid; gap: 12px; margin: 16px 0 0; }
+.device-latest dt { font-size: .86rem; color: var(--ink-2); }
+.device-latest dd { margin: 2px 0 0; }
+.device-latest > .device-last { display: block; border: 0; padding: 0; }
+.device-state { display: flex; gap: 4px 10px; flex-wrap: wrap; align-items: baseline; }
+.device-summary h2 { margin-bottom: 4px; overflow-wrap: anywhere; }
+.device-summary p, .device-detail p { margin: 6px 0; }
+.device-detail .spread { justify-content: space-between; }
+.device-detail .device-latest { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); margin: 16px 0; }
+.device-series { border-top: 1px solid var(--grid); padding: 14px 0; }
+.device-series h3 { margin-bottom: 8px; }
