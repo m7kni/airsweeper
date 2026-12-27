@@ -15,7 +15,7 @@ An export writes the items of a list to a file that you can use without the view
 3. Press **Export 70 matches** or **Export 5 selected**.
 4. Choose CSV for a spreadsheet, or JSON for a program.
 
-A card at the foot of the page shows how many rows are written. You can leave the page meanwhile. The browser fetches the file when it is whole, and **Download** on the card fetches it again. The viewer keeps a file for one day.
+A card at the foot of the page shows how many rows are written. You can leave the page meanwhile. If your browser does not let the page store anything, the card goes when you close the page or load it again. The browser fetches the file when it is whole, and **Download** on the card fetches it again. The viewer keeps a file for one day.
 
 If the page has stopped counting, or the list has changed, the dialog first says the exact number. Press **Export** again to go on.
 

@@ -11,33 +11,48 @@ import { count } from "../core/format.js";
 import { button, field } from "../core/parts.js";
 import { many, question } from "../core/results.js";
 
-const KEY = "airsweeper-exports"; // the exports that this browser shows, shared by its tabs
+const KEY = "airsweeper-export:"; // and the id. One key for each, so that tabs do not overwrite each other
 const PAUSE = 1000;
 const LONG_PAUSE = 5000; // while the viewer cannot be reached
 const items = (n) => many(n, ["item", "items"]);
 const OVER = ["done", "failed", "cancelled", "expired"];
 
 // ---- The cards
+//
+// The page holds its cards itself. The storage of the browser, which can be off or full, only brings
+// them back when the page is loaded again and tells the other tabs. So it is read once, at the start.
 
 const cards = new Map(); // by the id of the export
 const mine = new Set(); // started in this page, so the file is fetched as soon as it is there
 let timer;
 let asking = false;
 
-function known() {
+/** The id of an export in a key of the storage, if the key is one of ours. */
+const named = (key) => key?.startsWith(KEY) && /^[0-9a-f-]{36}$/.test(key.slice(KEY.length)) && key.slice(KEY.length);
+
+/** The exports that were kept, the oldest first. */
+function kept() {
   try {
-    const list = JSON.parse(localStorage.getItem(KEY));
-    return Array.isArray(list) ? list.filter((id) => /^[0-9a-f-]{36}$/.test(id)) : [];
+    return Object.entries(localStorage).filter(([key]) => named(key))
+      .sort(([, a], [, b]) => a - b).map(([key]) => named(key));
   } catch {
-    return [...cards.keys()];
+    return [];
   }
 }
 
-function remember(list) {
+function keep(id) {
   try {
-    localStorage.setItem(KEY, JSON.stringify(list));
+    localStorage.setItem(KEY + id, Date.now());
   } catch {
-    // The cards last until the page closes.
+    // The card lasts until the page closes.
+  }
+}
+
+function forget(id) {
+  try {
+    localStorage.removeItem(KEY + id);
+  } catch {
+    // Then it was not kept either.
   }
 }
 
@@ -74,7 +89,7 @@ function drop(id) {
 }
 
 function dismiss(id) {
-  remember(known().filter((one) => one !== id));
+  forget(id);
   drop(id);
 }
 
@@ -161,12 +176,15 @@ async function look() {
   if ([...cards.values()].some((card) => !OVER.includes(card.state))) timer = setTimeout(look, pause);
 }
 
-/** Show the exports that this browser knows, also those that another tab started or dismissed. */
-function show() {
-  const list = known();
-  for (const id of [...cards.keys()]) if (!list.includes(id)) drop(id);
-  list.forEach(add);
-  look();
+/** Another tab started or dismissed an export. A storage that was emptied (no key) ends no export. */
+function follow({ key, newValue }) {
+  const id = named(key);
+  if (!id) return;
+  if (newValue === null) drop(id);
+  else {
+    add(id);
+    look();
+  }
 }
 
 // ---- Asking for one
@@ -187,8 +205,9 @@ async function start(target, fixed, format) {
   }
   const { id } = await send("POST", "/exports", { format, ...given });
   mine.add(id);
-  remember([...known(), id]);
-  show();
+  add(id);
+  keep(id);
+  look();
 }
 
 function label({ items: chosen, count: n }) {
@@ -214,8 +233,9 @@ function run(target) {
 }
 
 if (globalThis.window) { // a test loads this file without a page
-  addEventListener("storage", (event) => (event.key === KEY || event.key === null) && show());
-  show();
+  addEventListener("storage", follow);
+  kept().forEach(add);
+  look();
 }
 
 export default { icon: "down", label, run };

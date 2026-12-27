@@ -16,6 +16,12 @@ EDITS = True
 MANY = 12_000  # the page stops counting at 10,000
 EVERY = "Export every match"
 FAILED = "p.name='pocsag' AND e.checked='failed'"
+BROKEN = (  # the storage of the browser is off, and is full
+    """Object.defineProperty(window, "localStorage", {
+        get() { throw new DOMException("invented", "SecurityError"); } })""",
+    """Storage.prototype.setItem = () => {
+        throw new DOMException("invented", "QuotaExceededError"); }""",
+)
 
 
 def read(download: Download) -> list[dict[str, Any]]:
@@ -110,6 +116,8 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(page.locator(f'#view .rows [data-key="{wanted[0]}"]')).to_have_count(1)
     refused(page, viewer)
     interrupted(page, viewer)
+    for broken in BROKEN:
+        unsaved(page, viewer, broken)
     failure(page, viewer)
     narrow(page, viewer)
 
@@ -159,6 +167,46 @@ def interrupted(page: Page, viewer: Viewer) -> None:
     expect(said).to_be_visible(timeout=15_000)
     expect(one.get_by_role("button", name="Download")).to_have_count(0)
     one.get_by_role("button", name="Dismiss").click()
+
+
+def unsaved(page: Page, viewer: Viewer, broken: str) -> None:
+    """A tab that cannot save anything still shows its exports, whatever another tab does."""
+    tab = page.context.new_page()
+    tab.add_init_script(broken)
+    visit(tab, viewer, "#/search?freq=200000000")
+    settled(tab, "at least")
+    ask(tab, EVERY, "csv")
+    one = card(tab, f"{MANY:,} items as CSV")
+    expect(one.get_by_text("It is being written.")).to_be_visible(timeout=15_000)
+    expect(one.get_by_role("progressbar")).to_be_visible()
+
+    # What a tab that can save starts, dismisses and clears leaves the card of this one alone.
+    visit(page, viewer, "#/search?type=pocsag&check=failed")
+    settled(page)
+    with page.expect_download(timeout=30_000) as waiting:
+        ask(page, "Export 15 matches", "json")
+        if "setItem" in broken:  # it can still read, so it hears of the other one
+            expect(card(tab, "15 items as JSON")).to_have_count(1)
+        expect(one).to_have_count(1)
+        one.get_by_role("button", name="Cancel").click()
+        expect(one.get_by_text("The export was stopped")).to_be_visible(timeout=15_000)
+    assert keys(waiting.value) == stored(viewer, FAILED)
+    card(page).get_by_role("button", name="Dismiss").click()
+    expect(card(tab, "15 items as JSON")).to_have_count(0)
+    page.evaluate("localStorage.setItem('invented', '1'); localStorage.clear()")
+    expect(one).to_have_count(1)
+    one.get_by_role("button", name="Dismiss").click()
+    expect(card(tab)).to_have_count(0)
+
+    # A small one gives its file, and a dismissed one does not come back with the next.
+    visit(tab, viewer, "#/search?type=pocsag&check=failed")
+    settled(tab)
+    for format_ in ("csv", "json"):
+        assert keys(fetch(tab, "Export 15 matches", format_)) == stored(viewer, FAILED)
+        expect(card(tab)).to_have_count(1)
+        card(tab).get_by_role("button", name="Dismiss").click()
+        expect(card(tab)).to_have_count(0)
+    tab.close()
 
 
 def failure(page: Page, viewer: Viewer) -> None:
