@@ -13,8 +13,6 @@ const HOUR = 3600e3;
 const SHOWN = 9; // choices of one filter before "More"
 const MODES = { exact: "Finds the words as typed.", fuzzy: "Also finds small spelling differences." };
 
-const narrow = matchMedia("(max-width: 900px)"); // as in search.css, where only then the filters can close
-
 const views = new WeakMap(); // what leave() and resume() need, by view
 let handed; // the first page that was asked for before the address changed: {href, reply}
 
@@ -282,6 +280,7 @@ function render(view, ctx) {
   };
   const keep = (name) => filters[name] || [];
   const number = Object.entries(filters).filter(([name]) => name !== "q" && name !== "mode").flatMap(([, list_]) => list_).length;
+  const narrow = matchMedia("(max-width: 900px)"); // as in search.css, where only then the filters can close
   const choosing = h("details", { class: "filters", open: !narrow.matches }, h("summary", {}, number ? `Filters (${number})` : "Filters"),
     who.box,
     times(filters, open),
