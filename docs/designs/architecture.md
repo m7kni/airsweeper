@@ -1047,10 +1047,11 @@ Naming is a short, fixed procedure. It knows about certainty, parents and interf
     If only width fits, it is stored as a hint and the observation stays unknown.
 2.  A measured receiver image wins even over a decoded name because the copy can decode too. Otherwise cap
     evidence for experimental types at `likely` and take the highest certainty.
-3.  **Interference usually wins a tie.** A measured or decoded signal beats a bare carrier and keeps its own
-    name and row on a comb line. The comb keeps a separate row listing its teeth. Only steady lines establish
-    a steady comb, including idle Ethernet. A broken line can join it if it is less than 3 dB above the
-    strongest steady tooth.
+3.  **Interference usually wins a tie.** Measured modulation rules out a centre spike, even if the signal's
+    displayed certainty is capped. Without measured modulation, a centre spike is a more specific explanation
+    than a bare carrier. A measured or decoded signal beats a bare carrier and keeps its own name and row on a
+    comb line. The comb keeps a separate row listing its teeth. Only steady lines establish a steady comb,
+    including idle Ethernet. A broken line can join it if it is less than 3 dB above the strongest steady tooth.
 4.  Among signals at equal certainty, a type beats its own parent ("DMR" beats "4,800 baud digital voice"). Then the
     detector's score decides. A score is the margin of the deciding measurement above its threshold: 0 at the threshold
     and 1 at 10 dB or more above it, or for counted checks such as repeated sync words, 0 at the required count and 1 at
@@ -1678,7 +1679,7 @@ correlated in both polarities. Each lane adds its declared facts from the last c
 | --- | --- | --- | --- | --- |
 | timing | hopping, repeating | no standard; the clock is measured | measured: see "Core methods" | cycle, hop time, slots, channels, spacing, order; interval, bursts heard and expected |
 | interference | comb-steady, comb-pulsed, pulses, carrier | see "Core methods" | as there; carrier: over 85% on air, and no modulation: 99% of power within 10 Hz of the centre over 1 second, no line in the envelope within 30 dB of the carrier | spacing, teeth, repeat rate |
-| artefact | centre-spike, image, overload | the recording's own centre and rate | spike: within 2 bins of the centre in every row; image: a mirror at least 25 dB weaker, measured when its conjugate modulation matches; overload: clipping over 1 in 1,000 | level |
+| artefact | centre-spike, image, overload | the recording's own centre and rate | spike: a steady, narrow candidate with a dominant unmodulated line at the recording centre; a fixed width cap keeps coarser survey bins from admitting wider signals. Image: a mirror at least 25 dB weaker, measured when its conjugate modulation matches. Overload: clipping over 1 in 1,000 | level |
 | analogue | am-voice, nfm-voice, ssb-voice, with tones | CTCSS list and DCS 134.4 bit/s, 23-bit Golay (ETSI TS 103 236) | AM: carrier with matching sidebands and speech-like envelope over 300 to 3,000 Hz; FM: constant envelope with speech-like audio; a tone held for 0.7 s confirms | tone, code, deviation |
 | broadcast | wfm, rds | pilot 19 kHz, RDS 57 kHz, 1,187.5 bit/s, block syndromes (IEC 62106) | wfm measured by pilot; rds decoded by 5 blocks in sequence | stereo, blocks |
 | fourfsk | dmr, dpmr, nxdn, p25-1, p25-2, ysf, dstar, m17 | sync words from ETSI TS 102 361-1, TS 102 658, TIA-102 and the M17 specification; rates 2,400, 4,800 and 6,000 a second | measured: 3 syncs at frame spacing with at most 2 symbol errors. decoded: DMR slot type (Golay) and CSBK checksum, P25 NID (BCH), YSF FICH, D-STAR header and M17 LSF checksums | rate, deviation, slots, colour code |
