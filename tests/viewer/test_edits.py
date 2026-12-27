@@ -123,7 +123,7 @@ class World:
 def world(postgres, tmp_path: Path) -> Iterator[World]:
     pg, dsn = postgres
     pg.execute("CREATE ROLE example_read LOGIN; CREATE ROLE example_edit LOGIN")
-    pg.execute("GRANT CREATE ON DATABASE postgres TO example_edit")
+    pg.execute("GRANT CREATE ON DATABASE one_test TO example_edit")
     for name in ("read", "edit"):
         path = tmp_path / f"{name}.dsn"
         path.write_text(dsn.read_text().replace("user=postgres", f"user=example_{name}"))

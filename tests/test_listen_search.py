@@ -1,10 +1,6 @@
 """Private search sync against a disposable server. All inputs are invented."""
 
-import importlib
 import json
-import os
-import subprocess
-import time
 
 import pytest
 
@@ -30,44 +26,20 @@ def test_filter_and_permissions(tmp_path):
 
 
 @pytest.fixture
-def postgres(tmp_path):
-    if os.getenv("TEST_PARADEDB") != "1":
-        pytest.skip("set TEST_PARADEDB=1 with Docker and the search extra")
+def postgres(postgres_template, tmp_path):
+    """Give each test its own copy of the empty schema and search extensions."""
+    from tests.viewer.data import servers
 
-    def docker(*args):
-        return subprocess.check_output(["docker", *args], timeout=120, text=True).strip()
-
-    container = docker(
-        "run",
-        "-d",
-        "--rm",
-        "-e",
-        "POSTGRES_HOST_AUTH_METHOD=trust",
-        "-p",
-        "127.0.0.1::5432",
-        "paradedb/paradedb:18-v0.28.0",
-    )
     try:
-        port = int(docker("port", container, "5432/tcp").split(":")[-1])
-        dsn = tmp_path / "local"
-        dsn.write_text(f"host=127.0.0.1 port={port} user=postgres dbname=postgres")
-        dsn.chmod(0o600)
-        pg = importlib.import_module("psycopg")
-        for _ in range(100):
-            try:
-                conn = pg.connect(dsn.read_text(), connect_timeout=3, autocommit=True)
-                break
-            except pg.OperationalError:
-                time.sleep(0.5)
-        else:
-            pytest.fail("test database did not start")
-        with conn:
-            for name in ("vector", "pg_search", "postgis"):
-                conn.execute("CREATE EXTENSION IF NOT EXISTS " + name)
-            conn.execute("CREATE SCHEMA radio")
+        with servers.copy(postgres_template, "one_test") as own, servers.connect(own) as conn:
+            dsn = tmp_path / "local"
+            dsn.write_text(own)
+            dsn.chmod(0o600)
             yield conn, dsn
     finally:
-        docker("rm", "--force", "--volumes", container)
+        # Roles belong to the whole server and outlive the database that held their grants.
+        with servers.connect(postgres_template) as pg:
+            pg.execute(f"DROP ROLE IF EXISTS example_read, example_edit, {servers.READER}")
 
 
 def test_search_sync(postgres, tmp_path, monkeypatch, capsys):
