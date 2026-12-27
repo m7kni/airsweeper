@@ -52,12 +52,8 @@ def measure(name: str, channel: Channel, history: KeyHistory | None) -> tuple[di
         raise ValueError("unknown signalling reader")
     if rate < 8_000_000:
         return {"insufficient_rate": True}, 0
-    for mode in ("8k", "2k"):
-        for guard in (32, 16, 8, 4):
-            result = dvbt.read(channel.iq[: rate // 4], rate, mode, guard)
-            if result:
-                return asdict(result), result.blocks
-    return {"blocks": 0}, 0
+    result = dvbt.search(channel.iq[: rate // 4], rate)
+    return (asdict(result), result.blocks) if result else ({"blocks": 0}, 0)
 
 
 def observation(

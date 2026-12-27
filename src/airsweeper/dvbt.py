@@ -60,6 +60,8 @@ _PILOTS = np.array(
     ]
 )
 _RATES = ("1/2", "2/3", "3/4", "5/6", "7/8")
+_GUARDS = (32, 16, 8, 4)
+_SYMBOL_LIMIT = 320
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +111,63 @@ def _blocks(bits: str, mode: str, guard: int) -> Signalling | None:
     return Signalling(mode, guard, _RATES[int(first[29:32], 2)], cell, len(frames))
 
 
+def _length(rate_hz: float, repeats: int, bandwidth_mhz: int) -> int:
+    length = rate_hz * repeats * 1792e-6 / bandwidth_mhz
+    n = round(length)
+    return n if abs(n - length) <= 1e-5 else 0
+
+
+def _prefix_windows(folded: NDArray, g: int) -> NDArray:
+    sums = np.cumsum(np.r_[0, folded, folded[:g]])
+    return sums[g:] - sums[:-g]
+
+
+def _prefix_offset(
+    products: NDArray[np.complex64], n: int, g: int, *, screen_noise: bool
+) -> int | None:
+    step = n + g
+    count = min(len(products), step * _SYMBOL_LIMIT - n) // step
+    rows = products[: count * step].reshape(count, step)
+    folded = rows.mean(axis=0)
+    windows = _prefix_windows(folded, g)
+    magnitudes = abs(windows)
+    peak = int(np.argmax(magnitudes))
+    if screen_noise:
+        # A coherent prefix adds in both alternating sets of rows, even if it
+        # only fills part of the slice. Subtract the full fold from the even
+        # fold to estimate the noise at the same lag and guard width, including
+        # coloured noise. Let any peak above the noise range reach TPS checks.
+        residual = _prefix_windows(rows[::2].mean(axis=0) - folded, g)[:-1]
+        noise_rms = np.sqrt(np.vdot(residual, residual).real / step)
+        if magnitudes[peak] <= 3.5 * noise_rms:
+            return None
+    return (peak + 3 * g // 4) % step
+
+
+def search(iq: NDArray[np.complex64], rate_hz: float) -> Signalling | None:
+    """Search an 8 MHz multiplex in harvest order, sharing prefix work across guards."""
+    for mode, repeats in (("8k", 4), ("2k", 1)):
+        n = _length(rate_hz, repeats, 8)
+        guards = [
+            guard
+            for guard in _GUARDS
+            if n >= guard and n % guard == 0 and len(iq) - n >= 67 * (n + n // guard)
+        ]
+        if not guards:
+            continue
+        # One lag per mode. Each guard still uses its own symbol spacing and window.
+        x = iq[: (n + n // guards[-1]) * _SYMBOL_LIMIT]
+        products = x[n:] * x[:-n].conj()
+        for guard in guards:
+            step = n + n // guard
+            start = _prefix_offset(products, n, n // guard, screen_noise=True)
+            if start is None:
+                continue
+            if result := _read(iq[: step * _SYMBOL_LIMIT], rate_hz, mode, guard, n, start):
+                return result
+    return None
+
+
 def read(
     iq: NDArray[np.complex64],
     rate_hz: float,
@@ -120,33 +179,46 @@ def read(
     within_hz: tuple[float, float] | None = None,
 ) -> Signalling | None:
     """Use the measured mode and guard. A known offset selects one partial multiplex."""
-    if mode not in ("2k", "8k") or guard not in (4, 8, 16, 32) or bandwidth_mhz not in (7, 8):
+    if mode not in ("2k", "8k") or guard not in _GUARDS or bandwidth_mhz not in (7, 8):
         raise ValueError("unsupported DVB-T parameters")
+    n = _length(rate_hz, 4 if mode == "8k" else 1, bandwidth_mhz)
+    if n < guard or n % guard:
+        return None
+    step = n + n // guard
+    if len(iq) - n < 67 * step:
+        return None
+    x = iq[: step * _SYMBOL_LIMIT]
+    products = x[n:] * x[:-n].conj()
+    start = _prefix_offset(products, n, n // guard, screen_noise=False)
+    assert start is not None
+    return _read(x, rate_hz, mode, guard, n, start, bandwidth_mhz, offset_hz, within_hz)
+
+
+def _read(
+    x: NDArray[np.complex64],
+    rate_hz: float,
+    mode: str,
+    guard: int,
+    n: int,
+    start: int,
+    bandwidth_mhz: int = 8,
+    offset_hz: float | None = None,
+    within_hz: tuple[float, float] | None = None,
+) -> Signalling | None:
     repeats = 4 if mode == "8k" else 1
-    length = rate_hz * repeats * 1792e-6 / bandwidth_mhz
-    n = round(length)
-    if n < guard or abs(n - length) > 1e-5 or n % guard:
-        return None
-    g = n // guard
-    step = n + g
-    rows = (len(iq) - n) // step
-    if rows < 67:
-        return None
-    # Locate the prefix from its periodic correlation. Transform only a short window.
-    x = iq[: step * 320]
-    cp = x[n:] * x[:-n].conj()
-    rows = len(cp) // step
-    folded = cp[: rows * step].reshape(rows, step).mean(axis=0)
-    sums = np.cumsum(np.r_[0, folded, folded[:g]])
-    start = (int(np.argmax(abs(sums[g:] - sums[:-g]))) + 3 * g // 4) % step
+    step = n + n // guard
     symbols = np.lib.stride_tricks.sliding_window_view(x[start:], n)[::step]
     spectrum = fft.fft(symbols)
     tones = np.concatenate([_TONES + 1704 * k for k in range(repeats)]) - 852 * repeats
     # TPS tones keep the same phase modulo pi across symbols. Rank possible
     # centres by agreement with that pattern, without consulting a band plan.
+    differential = None
     if offset_hz is None:
-        d = spectrum[1:] * spectrum[:-1].conj()
-        stable = abs((d * d).sum(axis=0)) / (np.sum(abs(d) ** 2, axis=0) + 1e-20)
+        differential = spectrum[1:] * spectrum[:-1].conj()
+        magnitude = abs(differential)
+        stable = abs((differential * differential).sum(axis=0)) / (
+            np.sum(magnitude**2, axis=0) + 1e-20
+        )
         score = np.zeros(n + 1704 * repeats)
         # Subtract the noise contribution. Otherwise a full noise grid can
         # outrank a short fragment with fewer visible signalling tones.
@@ -159,7 +231,8 @@ def read(
             score[index : index + n] += stable
         # Continual pilots have no data modulation. In a weak fragment
         # their correlations survive even when the TPS variance is high.
-        pilot = abs(d.sum(axis=0)) / (abs(d).sum(axis=0) + 1e-20)
+        pilot = abs(differential.sum(axis=0)) / (magnitude.sum(axis=0) + 1e-20)
+        del magnitude
         pilot = fft.fftshift(pilot - np.median(pilot))
         if within_hz is not None:
             pilot[(hz < within_hz[0]) | (hz > within_hz[1])] = 0
@@ -172,7 +245,8 @@ def read(
         centres = ranked - n // 2 - 852 * repeats
     else:
         centres = round(offset_hz * n / rate_hz) + np.arange(-8, 9)
-    for centre in centres:
+    # The pilot and TPS rankings can nominate the same centre.
+    for centre in dict.fromkeys(centres):
         if within_hz is not None:
             # Only use tones belonging to this candidate, even on a crowded slice.
             low, high = within_hz
@@ -184,8 +258,11 @@ def read(
         bins = bins[abs(bins) < n // 2]
         if len(bins) < 5:
             continue
-        values = spectrum[:, bins]
-        z = (values[1:] * values[:-1].conj()).sum(axis=1)
+        if differential is None:
+            values = spectrum[:, bins]
+            z = (values[1:] * values[:-1].conj()).sum(axis=1)
+        else:
+            z = differential[:, bins].sum(axis=1)
         phase = np.angle(np.sum(z * z)) / 2
         decisions = (z * np.exp(-1j * phase)).real < 0
         for flip in (False, True):
