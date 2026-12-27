@@ -327,7 +327,6 @@ function render(view, ctx) {
 
   views.set(view, {
     leave() {
-      document.querySelector("dialog[open]")?.close(); // it would act on this page from another one
       asking?.abort();
       list.pause();
     },

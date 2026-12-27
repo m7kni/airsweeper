@@ -11,6 +11,7 @@
 // signal (aborted when this view is thrown away), go(link, {replace}), reload(), and
 // head(sub, right), which returns the elements at the top of the screen.
 import { change, link, parse } from "./address.js";
+import { closeDialogs } from "./dialog.js";
 import { $, h, styles } from "./dom.js";
 import { redraw } from "./focus.js";
 import { message } from "./states.js";
@@ -82,11 +83,14 @@ function replaced(hash) {
   const same = before === link(address.screen, { ...address, item: undefined });
   options.changed(address, { opened: same });
   if (same && current.ctx) Object.assign(current.ctx, address, { address });
-  if (!same) render(current);
+  if (same) return;
+  closeDialogs();
+  render(current);
 }
 
 function opened(id, hash) {
   const first = !current;
+  closeDialogs();
   if (current) {
     current.y = scrollY;
     current.screen?.leave?.(current.view);

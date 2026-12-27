@@ -45,6 +45,8 @@ const called = (who) => who?.name || who?.value;
 const path = ({ key }, end) => `/items/${encodeURIComponent(key)}/${end}`;
 
 let wanted; // the call whose conversation shall play as soon as it is here
+const KEEP = 20;
+const kept = new Map(); // what the reader opened of a conversation, by call and search, for coming back
 let shown; // {item, play} of the conversation in the panel
 
 /** The button of a result: open the call and play its whole conversation from the start. */
@@ -66,18 +68,27 @@ function search() {
 
 const state = ([picture, text], cls = "") => h("span", { class: `badge ${cls}`.trim() }, icon(picture), text);
 
+function memory(item, about) {
+  const name = JSON.stringify([item.key, about]);
+  const mine = kept.get(name) || { sides: [], why: false };
+  kept.delete(name);
+  kept.set(name, mine); // the newest is last
+  if (kept.size > KEEP) kept.delete(kept.keys().next().value);
+  return mine;
+}
+
 function join({ gap, uncertain }) {
   const pause = gap > 0 ? `${seconds(gap)} pause` : "No pause";
   return h("li", { class: uncertain ? "join guess" : "join" }, uncertain ? `${pause}. Joined by a guess` : pause);
 }
 
-function reasons({ grouping, total, calls }) {
+function reasons({ grouping, total, calls }, mine) {
   if (!grouping) {
     const why = calls[0].status === "failed" ? "The decoder failed on this call, so it was not grouped." : "This call has not been grouped yet.";
     return h("p", { class: "quiet small" }, why);
   }
   const { reason, uncertain, version, limit_seconds: limit } = grouping;
-  return h("details", {}, h("summary", {}, "Why these calls are together"),
+  return h("details", { open: mine.why, on: { toggle: ({ target }) => (mine.why = target.open) } }, h("summary", {}, "Why these calls are together"),
     h("p", {}, total === 1 ? "No other call was close enough to join this one." : REASONS[reason] || reason),
     uncertain && total > 1 && h("p", {}, "This is a guess. A pause can also be the end of one conversation and the start of another."),
     h("ul", { class: "plain" }, [
@@ -96,9 +107,10 @@ export default {
     styles("screens/calls.css");
     const about = { recording: item.rec, ...search() };
     let found = await ctx.load(path(item, "conversation"), about);
-    if (found.several || !found.calls.length) return null;
+    if (signal.aborted || found.several || !found.calls.length) return null;
     const mine = found.key; // it may have another key than the one in the address
 
+    const remembered = memory(item, about);
     const list = h("ol", { class: "talk", "aria-label": "Calls in time order" });
     const top = h("div");
     const bottom = h("div");
@@ -110,14 +122,35 @@ export default {
 
     const ask = (call, side) => get(path(call, "conversation"), { ...about, recording: call.recording, side }, signal);
 
-    /** Add the calls before or after those that are here. */
-    async function more(side) {
+    /** Add the calls before or after those that are here. One at a time, or some would come twice. */
+    let last = Promise.resolve();
+    const more = (side) => (last = last.catch(() => {}).then(async () => {
+      remembered.sides.push(side); // until the reader comes back, unless it failed
+      try {
+        await add(side);
+      } catch (error) {
+        if (!signal.aborted) remembered.sides.pop();
+        throw error;
+      }
+    }));
+
+    async function add(side) {
+      if (!(side === "before" ? found.earlier : found.later)) return;
       const next = await ask(side === "before" ? found.calls[0] : found.calls.at(-1), side);
       if (next.start !== found.start || next.total !== found.total) {
         found = await get(path(item, "conversation"), about, signal); // it was grouped again meanwhile
       } else if (side === "before") found = { ...found, earlier: next.earlier, calls: [...next.calls, ...found.calls] };
       else found = { ...found, later: next.later, calls: [...found.calls, ...next.calls] };
       draw();
+    }
+
+    async function press(side) {
+      try {
+        await more(side);
+      } catch (error) {
+        if (signal.aborted) return;
+        status.textContent = error.retry === undefined ? "More calls did not load." : error.message;
+      }
     }
 
     /** Play from this call on, or from the start. All of it is loaded first. */
@@ -204,7 +237,7 @@ export default {
         rows.push(line(call));
         before = call;
       }
-      const rest = (n, side, words) => (n ? [button(`${count(n)} ${words}`, () => more(side).catch(() => {}), { cls: "link", name: side })] : []);
+      const rest = (n, side, words) => (n ? [button(`${count(n)} ${words}`, () => press(side), { cls: "link", name: side })] : []);
       redraw(() => {
         top.replaceChildren(...rest(found.earlier, "before", "earlier calls"));
         bottom.replaceChildren(...rest(found.later, "after", "later calls"));
@@ -229,6 +262,7 @@ export default {
       `${count(found.total - found.copies)} ${found.total - found.copies === 1 ? "call" : "calls"}`,
       found.copies && `${count(found.copies)} ${found.copies === 1 ? "copy" : "copies"}`, first.title, called(first.to),
     ].filter(Boolean);
+    for (const side of remembered.sides.splice(0)) press(side); // as it was before the reader left
     if (start) whole();
     return h("div", { class: "conversation" },
       h("p", { class: "quiet small" }, facts_.join(", ")),
@@ -236,6 +270,6 @@ export default {
       found.calls.some((call) => call.audio === "stored") && h("div", { class: "acts" }, button(found.total - found.copies === 1 ? "Play call" : "Play conversation", whole, { cls: "main small", icon: "play", name: "play all" })),
       player, status,
       found.calls.some((call) => call.transcript.state === "done") && h("p", { class: "quiet small" }, "The words are automatic text and may contain mistakes."),
-      top, list, bottom, reasons(found));
+      top, list, bottom, reasons(found, remembered));
   },
 };
