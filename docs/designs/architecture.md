@@ -1918,6 +1918,11 @@ The result contains a closed `harvest.db` and any `audio/`, `marks/` and `checks
 files. Before sealing, rewrite non-null calls.mp3 paths to the final absolute
 `results/PLAN/ORDINAL/ATTEMPT/audio/BASENAME`. Every named MP3 must exist and
 be non-empty. Encrypted calls need no audio. Unknown status retains its audio.
+Encryption is decided for the whole call before audio leaves the staging folder,
+because each tuning is decoded on its own and not each of them reads the flag.
+`harvest/copies.py` is the only place that says which readings are of one call.
+It sees the readings of one job, so a later backfill of another tuning does not
+change what an earlier job published. The correction below finds those.
 Check SQLite quick_check, foreign keys, work and run success. Flush files and
 directories. `manifest.json` contains a files map from relative name to lowercase
 SHA-256 and an arithmetic map of numerical library and CPU settings. The manifest
@@ -2039,6 +2044,26 @@ matches readings by call key and prints how many it read, wrote and withdrew. Th
 keep writing, and a reading can arrive before its recording. The store is known by its first run,
 so it can be moved. A repeat with nothing new writes nothing. A call that has left the store keeps
 its readings. Run `indexes` once after an upgrade to add the index on call keys.
+
+Results from before the rule in `harvest/copies.py` can hold a reading of an encrypted call as clear.
+They are sealed, so `python -m airsweeper.harvest.mark_copies NODE.json` corrects the database only.
+
+| Option | Effect |
+| --- | --- |
+| none | List by recording what would change. Write nothing. |
+| `--apply` | Mark the calls encrypted, take away the path of their audio, then recount their hours and regroup the calls. |
+| `--undo` | List what an undo would change. With `--apply`, put the calls back as the last load had them. |
+| `--recording UID` | Only this recording. |
+
+- No row and no MP3 is deleted. The `fields` of a call stay as the reader wrote them.
+- `encrypted_copy` holds the marked calls by recording and call key, with the state that the last
+  load gave them. A trigger on `call` marks them again after each load, also one by an older release.
+- Readers hide the transcripts of a marked call at once. The next load of that recording removes them,
+  as for each encrypted call. After an undo, run `airsweeper.harvest.transcripts` to bring them back.
+- An undo removes the mark, so a later `--apply` marks the call again. A repeat changes nothing.
+- Run it again after loading results that an earlier release made.
+- The viewer's corrections do not fit here. They change what the viewer shows, not the row that the
+  audio check, counts, call groups and transcripts read.
 
 Schedule load every five minutes and conversations hourly. A long load also
 regroups between recordings after an hour. Telemetry keeps the existing names
