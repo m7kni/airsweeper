@@ -145,7 +145,7 @@ def with_spectrum(viewer: Viewer) -> Generator[tuple[Viewer, str, str, str]]:
         cut = Cut(19, 3, wave=tone(-1650, -68))
         # Even a stale set that claims this cut exists must not show its encrypted region.
         bench.write(
-            [cut, Cut(39, 3, centre=SECRET)],
+            [cut, Cut(25, 3, wave=tone(1650, -68)), Cut(39, 3, centre=SECRET)],
             info={"recording_uid": digest("recording 1"), "source_samples": DURATION * RATE},
         )
 

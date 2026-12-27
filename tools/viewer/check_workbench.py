@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 
 from tests.viewer.data import RATE as EVENING_RATE
 from tests.viewer.data.workbench import DENSE, DURATION, IDENTITY, RATE, with_spectrum
@@ -59,7 +59,39 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     assert _params(page)["rec"] == [recording]
     page.keyboard.press("Escape")
     expect(page.locator("#panel")).not_to_be_visible()
+    _sparse_window(page, viewer, key, recording)
     page.evaluate("window.scrollTo(0, 0)")
+
+
+def _sparse_window(page: Page, viewer: Viewer, key: str, recording: str) -> None:
+    """Earlier decoder windows do not turn a sparse view into a density plot."""
+    viewer.pg.execute(
+        """INSERT INTO event(t,sample_start,freq_hz,uid,event_key,recording_id,decoder_id,
+            protocol_id,kind,checked,seconds,fields)
+        SELECT e.t - (10+i*0.001)*interval '1 second',e.sample_start-24000000-i*2400,
+            e.freq_hz,g.key::uuid,g.key||g.key,e.recording_id,e.decoder_id,e.protocol_id,
+            CASE WHEN i=0 THEN 'call'::event_kind ELSE 'frame'::event_kind END,'passed',30,
+            CASE i%%3 WHEN 0 THEN '{"timing":"window"}'::jsonb
+                WHEN 1 THEN '{"decoded":{"metadata_only":true}}'::jsonb
+                ELSE '{"facts":{"time_basis":"range","time_window_s":30}}'::jsonb END
+        FROM event e CROSS JOIN (SELECT i,md5('invented earlier window '||i) AS key
+            FROM generate_series(0,270) s(i)) g WHERE e.event_key=%s""",
+        (key,),
+    )
+    page.goto("about:blank")
+    with page.expect_response(
+        lambda reply: urlsplit(reply.url).path.endswith(f"/{recording}/overlay")
+    ) as seen:
+        page.goto(f"{viewer.url}#/workbench?recording={recording}&key={key}")
+    overlay = seen.value.json()
+    assert overlay["mode"] == "items", "earlier search windows displaced selectable items"
+    assert [(one["second"], one["seconds"]) for one in overlay["items"]] == [(890, 30), (900, None)]
+    chosen = page.get_by_role("button", name=re.compile(r"message at 900 s"))
+    viewer.tab_to(page, chosen)
+    page.keyboard.press("Enter")
+    expect(page.locator("#panel").get_by_role("link", name="See the signal")).to_be_visible()
+    assert _params(page)["item"] == [key]
+    page.keyboard.press("Escape")
 
 
 def _linked_interval(
@@ -156,7 +188,10 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
         page.get_by_role("link", name="See its spectrum").click()
     offered = coverage.value.json()
     assert offered["complete"]
-    assert [(one["first"], one["samples"]) for one in offered["clips"]] == [(19 * RATE, 3 * RATE)]
+    assert [(one["first"], one["samples"]) for one in offered["clips"]] == [
+        (19 * RATE, 3 * RATE),
+        (25 * RATE, 3 * RATE),
+    ]
     expect(page.get_by_role("status").filter(has_text="Stored spectrum")).to_be_visible()
     expect(page.get_by_text(f"{DENSE + 3:,} item starts in this view", exact=False)).to_be_visible()
     assert _pixels(page)[3] == 255
@@ -221,6 +256,7 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     assert redrawn.value.json()["settings"]["average"] == 5
     expect(page.get_by_role("status").filter(has_text="Raw samples")).to_be_visible()
     _shot(page, viewer, "raw")
+    _pan_to_clip(page, viewer, plot, recording, offered["clips"][1]["clip"])
 
     page.goto("about:blank")
     page.goto(f"{viewer.url}#/workbench?recording={recording}&key={secret}")
@@ -258,6 +294,34 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
         f"{viewer.url}#/workbench?recording={recording}&key={key}&first={DURATION * RATE}&samples=1"
     )
     expect(page.get_by_text("That sample range is outside this recording.")).to_be_visible()
+
+
+def _pan_to_clip(page: Page, viewer: Viewer, plot: Locator, recording: str, clip: str) -> None:
+    """Panning away from the item visits another cut through the recording's sample policy."""
+    redraws = []
+
+    def redrawn(reply):
+        if urlsplit(reply.url).path.endswith("/redraw"):
+            redraws.append(reply)
+
+    page.on("response", redrawn)
+    try:
+        plot.hover()
+        page.mouse.wheel(0, 1700)
+        expect(page.get_by_text("25 s to 28 s", exact=False)).to_be_visible()
+        expect(
+            page.get_by_role("status").filter(has_text="Raw samples"),
+            "panning away from the item did not discover the second raw clip",
+        ).to_be_visible()
+        [reply] = redraws
+        assert urlsplit(reply.url).path == f"/api/v1/recordings/{recording}/redraw"
+        assert reply.json()["clip"] == clip
+        edge = plot.locator("rect.wb-raw-edge")
+        assert abs(float(edge.get_attribute("y") or "inf")) < 1
+        assert float(edge.get_attribute("height") or "0") > 0
+    finally:
+        page.remove_listener("response", redrawn)
+    _shot(page, viewer, "second-clip")
 
 
 def check(page: Page, viewer: Viewer) -> None:
