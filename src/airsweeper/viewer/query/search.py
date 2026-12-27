@@ -125,13 +125,9 @@ async def page(
     # Later loads are outside the marker of this list and cannot make its count stale.
     if not after and project is None and not behind:
         behind, state = await _behind(conn, "tunings")
-    empty, captured = None, True
+    empty, last = None, None
     if not rows and not after and not place:
-        captured = await _captured(conn, given)
-        if behind or state["loading"]:
-            empty = "indexing"
-        else:
-            empty = "no_matches" if captured else "no_capture"
+        empty, last = await _empty(conn, match, behind)
     return {
         "items": await (project or _items)(conn, match, [row.event for row in rows]),
         "after": following,
@@ -139,23 +135,31 @@ async def page(
         "complete": place is None,
         "searched_back_to": stamp(place.t) if place else None,
         "empty": empty,
-        "captured": captured,
+        "captured": empty != "no_capture",
+        "last_recorded": last,
         "notes": match.notes,
         "indexing": behind,
         **state,
     }
 
 
-async def _captured(conn: AsyncConnection, given: Filter) -> bool:
-    """Whether any receiver that the filter allows was recording at all in its time."""
-    return await _value(
+async def _empty(conn: AsyncConnection, match: Match, behind: bool) -> tuple[str, str | None]:
+    """Only a pending word index in the requested capture can hide a match."""
+    given = match.filter
+    waiting = "false"
+    if behind and match.terms and not match.nothing:
+        waiting = f"""r.uid IN (SELECT s.recording FROM ({await refresh._stamps(conn)}) s
+            LEFT JOIN viewer_derived.loaded l ON l.recording=s.recording AND l.step='search'
+            WHERE l.stamp IS DISTINCT FROM s.stamp)"""
+    [row] = await _dicts(
         conn,
-        """SELECT EXISTS(SELECT FROM recording r
-        WHERE (%(end)s::timestamptz IS NULL OR r.start<%(end)s)
-            AND (%(start)s::timestamptz IS NULL
-                OR r.start+coalesce(r.seconds,0)*interval '1 second'>=%(start)s)
-            AND (%(receivers)s::text[]='{}' OR r.radio=ANY(%(receivers)s))
-            AND (%(recordings)s::uuid[]='{}' OR r.uid=ANY(%(recordings)s)))""",
+        f"""SELECT max(r.start) AS last, bool_or(during) AS captured, bool_or(during AND {waiting}) AS pending
+        FROM recording r CROSS JOIN LATERAL (SELECT
+            (%(end)s::timestamptz IS NULL OR r.start<%(end)s)
+            AND (%(start)s::timestamptz IS NULL OR r.start>=%(start)s
+                OR r.start+r.seconds*interval '1 second'>%(start)s) AS during) span
+        WHERE (%(receivers)s::text[]='{{}}' OR r.radio=ANY(%(receivers)s))
+            AND (%(recordings)s::uuid[]='{{}}' OR r.uid=ANY(%(recordings)s))""",
         {
             "start": given.start,
             "end": given.end,
@@ -163,6 +167,9 @@ async def _captured(conn: AsyncConnection, given: Filter) -> bool:
             "recordings": list(given.recordings),
         },
     )
+    if not row["captured"]:
+        return "no_capture", stamp(row["last"]) if row["last"] else None
+    return ("indexing" if row["pending"] else "no_matches"), None
 
 
 def _asked(term: matching.Term) -> str:
@@ -321,6 +328,10 @@ async def _summed(conn: AsyncConnection, match: Match) -> int | None:
     given = match.filter
     if match.nothing:
         return 0
+    # Audio is attached only to calls. The usual adjustment below removes later
+    # arrivals and other tunings, including when only a copy has sound.
+    if given.has == ("audio",) and given.json().keys() <= {"kinds", "has", "routine"}:
+        return await _value(conn, "SELECT count(*) FROM call WHERE mp3 IS NOT NULL")
     if not _only(given, *_BY_HOUR) or not await refresh.existing(conn, "radio.recording_activity"):
         return None
     # The totals have the same columns as an item, so the same condition fits both.

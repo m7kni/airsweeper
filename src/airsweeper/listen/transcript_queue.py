@@ -1,0 +1,224 @@
+"""Offline transcription work derived from the current calls and their model readings."""
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+
+from airsweeper import listen_automatic, listen_transcripts
+from airsweeper.listen_automatic import Automatic
+from airsweeper.listen_transcribe import MAX_ATTEMPTS
+from airsweeper.viewer import content
+from airsweeper.viewer.files import AUDIBLE
+
+_AIR = ("airband-am", "military-am")
+_PARAMS = {
+    "air": list(_AIR),
+    "audible": sorted(AUDIBLE),
+    "general": Automatic.model,
+    "attempts": MAX_ATTEMPTS,
+}
+
+
+@dataclass(frozen=True)
+class Job:
+    """One clear reception to read or to use as the source of a missing copy."""
+
+    key: str
+    model: str
+    mp3: str
+    protocol: str
+    reference: str | None = None
+    reuse: bool = False
+    recording: str = ""
+    event: int = 0
+    attempts: int = 0
+    missing: list[int] = field(default_factory=list, compare=False, repr=False)
+
+
+def register(pg, version: str):
+    """Make call_transcript show waiting only for the model which will read each call."""
+    with pg.transaction():
+        pg.execute("SELECT pg_advisory_xact_lock(119323301)")
+        for model, protocols in (
+            ("atc-whisper", list(_AIR)),
+            (Automatic.model, sorted(AUDIBLE.difference(_AIR))),
+        ):
+            pg.execute(
+                """INSERT INTO transcript_model AS m VALUES(%s,%s,%s,'{}',now(),'openvino')
+                ON CONFLICT(model) DO UPDATE SET version=excluded.version,protocols=excluded.protocols,
+                settings=excluded.settings,run_started=excluded.run_started,source=excluded.source
+                WHERE (m.version,m.protocols,m.source) IS DISTINCT FROM
+                      (excluded.version,excluded.protocols,excluded.source)""",
+                (model, version, protocols),
+            )
+
+
+def _queue(pg, *, single=False):
+    # A harvest can load a new reception before it regroups the calls. Wait for
+    # membership rather than enqueueing each of its tunings independently.
+    grouped, choices = pg.execute("""SELECT to_regclass('radio.conversation_members') IS NOT NULL,
+        EXISTS(SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname='viewer' AND c.relname='reception_choice'
+        AND has_schema_privilege(n.oid,'USAGE') AND has_table_privilege(c.oid,'SELECT'))""").fetchone()
+    members = (
+        "conversation_members"
+        if grouped
+        else "(SELECT NULL::bigint call,NULL::bigint copy_of WHERE false)"
+    )
+    # There is no index on copy_of. Bound the save to one conversation using its ordinal index.
+    scope = ""
+    if single and grouped:
+        scope = """WHERE c.event_id IN (SELECT x.call FROM conversation_members m
+            JOIN conversation_members x ON x.conversation=m.conversation
+            AND coalesce(x.copy_of,x.call)=coalesce(m.copy_of,m.call) WHERE m.call=%(event)s)"""
+    # As in viewer.receptions, a choice applies only to the exact set, before dropping bad audio.
+    choice = ""
+    unit, preferred = "original", "id=original"
+    if grouped and choices:
+        choice = "LEFT JOIN viewer.reception_choice d USING(members)"
+        unit = "CASE WHEN d.members IS NOT NULL AND d.preferred IS NULL THEN id ELSE original END"
+        preferred = "coalesce(d.preferred=ref,id=original)"
+    return f"""WITH linked AS (
+        SELECT e.id,e.event_key AS key,coalesce(m.copy_of,e.id) AS original,
+            e.event_key||r.uid::text AS ref,c.mp3,
+            CASE WHEN p.name=ANY(%(air)s) THEN 'atc-whisper'
+                ELSE %(general)s END AS model,
+            e.kind='call' AND p.name=ANY(%(audible)s) AND c.status='audio'
+                AND right(c.mp3,4)='.mp3' AS allowed
+        FROM call c JOIN event e ON e.id=c.event_id JOIN recording r ON r.id=e.recording_id
+        LEFT JOIN protocol p ON p.id=e.protocol_id JOIN {members} m ON m.call=e.id {scope}),
+    clear AS (
+        SELECT original,array_agg(ref ORDER BY ref) AS members FROM linked l
+        LEFT JOIN (SELECT e.event_key FROM event e JOIN call c ON c.event_id=e.id
+            WHERE e.kind='call' AND e.event_key IN (SELECT key FROM linked)
+            GROUP BY e.event_key HAVING bool_or({content.ENCRYPTED}) OR count(DISTINCT c.mp3)>1
+        ) blocked ON blocked.event_key=l.key
+        GROUP BY original HAVING count(blocked.event_key)=0),
+    eligible AS (
+        SELECT id,key,model,mp3,{unit} AS unit,{preferred} AS preferred
+        FROM linked JOIN clear USING(original) {choice}
+        WHERE allowed AND (%(model)s::text IS NULL OR model=%(model)s)),
+    held AS (
+        SELECT a.id,a.key,a.model,a.unit,a.preferred,t.digest,t.settings->>'copy_of' AS parent,
+            t.settings->>'source_digest' AS source_digest,coalesce(t.state<>'failed',false) AS success,
+            CASE WHEN t.state='failed' THEN t.attempts ELSE 0 END AS attempts
+        FROM eligible a LEFT JOIN transcript t ON t.event_key=a.key AND t.model=a.model
+            AND (t.settings->>'audio' IS NULL OR
+                 t.settings->>'audio'=encode(sha256(convert_to(a.mp3,'UTF8')),'hex'))),
+    readings AS (
+        SELECT h.*,h.success AND (h.parent IS NULL OR s.id IS NOT NULL) AS done
+        FROM held h LEFT JOIN held s ON s.unit=h.unit AND s.model=h.model AND s.key=h.parent
+            AND s.success AND s.parent IS NULL AND s.digest=h.source_digest),
+    work AS (
+        SELECT model,unit,
+            (array_agg(id ORDER BY (done AND parent IS NULL) DESC,preferred DESC,id))[1] AS leader,
+            bool_or(done) AS reuse,max(attempts) AS attempts,
+            array_agg(id) FILTER (WHERE NOT done) AS missing
+        FROM readings GROUP BY model,unit)"""
+
+
+def count(pg) -> tuple[int, int, int]:
+    """Count distinct complete, waiting and exhausted transmissions across both models."""
+    return pg.execute(
+        _queue(pg)
+        + """SELECT count(*) FILTER (WHERE missing IS NULL),
+        count(*) FILTER (WHERE missing IS NOT NULL AND (reuse OR attempts<%(attempts)s)),
+        count(*) FILTER (WHERE NOT reuse AND attempts>=%(attempts)s) FROM work""",
+        {**_PARAMS, "model": None},
+    ).fetchone()
+
+
+def _jobs(pg, model, limit, check, event=None):
+    where = "reuse" if check else "missing IS NOT NULL AND (reuse OR attempts<%(attempts)s)"
+    if event is not None:
+        where += " AND leader=%(event)s"
+    sql = (
+        _queue(pg, single=event is not None)
+        + f"""
+        SELECT e.event_key,w.model,c.mp3,p.name,CASE WHEN %(check)s THEN coalesce(t.text,'') END,
+            w.reuse AND NOT %(check)s,r.uid,w.leader,w.attempts,w.missing
+        FROM (SELECT * FROM work WHERE {where} ORDER BY leader LIMIT %(limit)s) w
+        JOIN event e ON e.id=w.leader JOIN recording r ON r.id=e.recording_id
+        JOIN call c ON c.event_id=e.id JOIN protocol p ON p.id=e.protocol_id
+        LEFT JOIN transcript t ON t.event_key=e.event_key AND t.model=w.model ORDER BY w.leader"""
+    )
+    params = {**_PARAMS, "model": model, "limit": limit, "check": check, "event": event}
+    return [
+        Job(key, model, mp3, protocol, ref, reuse, recording.hex, leader, tries, missing or [])
+        for key, model, mp3, protocol, ref, reuse, recording, leader, tries, missing in pg.execute(
+            sql, params
+        )
+    ]
+
+
+def pending(pg, model: str, limit: int, *, check: bool = False) -> list[Job]:
+    """Return a batch for one model. A check reads existing answers without queuing copies."""
+    return _jobs(pg, model, limit, check)
+
+
+def save(
+    pg, job: Job, version: str, text: str | None, segments: list[dict], failure: str | None
+) -> bool:
+    """Commit only a still-current answer. A job marked reuse needs no model output."""
+    with pg.transaction():
+        pg.execute("SELECT pg_advisory_xact_lock(119323301)")
+        current = _jobs(pg, job.model, 1, False, job.event)
+        if not current or current[0] != job:
+            return False
+        # The same transaction writes the original and each searchable copy. Only
+        # the source records a failure so a replacement starts with a fresh budget.
+        if not job.reuse:
+            audio = hashlib.sha256(job.mp3.encode()).hexdigest()
+            text, lang, parts, score = listen_automatic._result(text, segments, "en")
+            row = listen_transcripts.reading(
+                job.key,
+                job.model,
+                version,
+                text,
+                lang,
+                parts,
+                score,
+                failure,
+                job.attempts + 1,
+                int(job.model == Automatic.model),
+                {"audio": audio},
+                datetime.now(UTC),
+                "openvino",
+            )
+            listen_transcripts.write(pg, row)
+            if failure is not None:
+                return True
+        copies = [i for i in current[0].missing if i != job.event]
+        if copies:
+            version, text, lang, parts, score, tries, priority, settings, started, digest = (
+                pg.execute(
+                    """SELECT version,text,language,segments,score,attempts,priority,settings,run_started,digest
+                FROM transcript WHERE event_key=%s AND model=%s""",
+                    (job.key, job.model),
+                ).fetchone()
+            )
+            for key, audio in pg.execute(
+                """SELECT e.event_key,encode(sha256(convert_to(c.mp3,'UTF8')),'hex')
+                FROM call c JOIN event e ON e.id=c.event_id
+                WHERE c.event_id=ANY(%s) AND e.event_key<>%s""",
+                (copies, job.key),
+            ):
+                link = {**settings, "audio": audio, "copy_of": job.key, "source_digest": digest}
+                row = listen_transcripts.reading(
+                    key,
+                    job.model,
+                    version,
+                    text,
+                    lang,
+                    json.dumps(parts),
+                    score,
+                    None,
+                    tries,
+                    priority,
+                    link,
+                    started,
+                    "openvino",
+                )
+                listen_transcripts.write(pg, row)
+        return True

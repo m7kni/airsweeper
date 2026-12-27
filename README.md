@@ -1,12 +1,14 @@
 # airsweeper
 
-airsweeper sweeps a wide stretch of radio spectrum with one or more software-defined radios. It keeps the samples, works out what each signal is, and shows the result on a web page that it serves itself.
+airsweeper sweeps radio spectrum with one or more software-defined radios (SDRs) or analyses existing SigMF recordings. Its built-in web interface shows the signals it found, how it identified them and which ones are still unknown.
+
+[Try the demo without a radio](#try-it-without-a-radio) · [Import recordings](docs/operations.md#import-recordings) · [Set up an SDR](docs/getting-started.md#set-up-for-a-radio)
 
 ![The spectrum page of the built-in demo, with named signals listed under a chart](docs/images/spectrum.png)
 
-- **It names what it hears.** About 75 kinds of signal, from airband voice, DMR and TETRA to ships' AIS, pagers, weather balloons, LoRa, digital radio and mobile networks, and the interference that your own electronics make.
+- **It names what it hears.** The [detector list](docs/detectors.md) covers signals such as airband voice, DMR, ships' AIS and LoRa, with evidence for each detector and gaps in coverage.
 - **It says how sure it is.** *Decoded* means that a checksum was right. *Measured* means that the waveform has the structure that defines the type. *Likely* means that it only fits. The rest is *unknown*, and stays easy to look into.
-- **It keeps every sample.** When a detector gets better, analyse the old recordings again. Nothing has to be received twice.
+- **It keeps samples in SigMF.** When a detector gets better, [analyse the saved recordings again](docs/operations.md#analyse-again).
 - **It works without a radio.** The demo invents a small world of signals and analyses it for real.
 
 The pictures show invented signals and calls, as does everything else in this repository.
@@ -63,7 +65,7 @@ docker compose up -d
 | Airspy R2, Airspy Mini | written against the real driver library; not yet run with a radio by this version |
 | RTL-SDR sticks | written against the real program; not yet run with a radio |
 | bladeRF through SoapySDR | experimental, tested with generated samples and a stand-in, untested on a real radio |
-| Recordings from anything else | any [SigMF](https://sigmf.org) recording can be imported |
+| Recordings from other radios | [Import supported SigMF recordings](docs/operations.md#import-recordings) |
 
 ## What it needs
 

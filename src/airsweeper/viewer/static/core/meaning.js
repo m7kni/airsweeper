@@ -2,12 +2,16 @@
 import { link } from "./address.js";
 import { get, send } from "./api.js";
 import { h } from "./dom.js";
-import { anchor, button, note } from "./parts.js";
+import { count } from "./format.js";
+import { anchor, note } from "./parts.js";
 import { question } from "./results.js";
 
-export function estimate({ words }, { daily, spent }) {
-  const price = (n) => `£${(n / 10000).toFixed(4)}`;
-  return `${words} ${words === 1 ? "word" : "words"} · simulated cost ${price(words)} · ${spent} of ${daily} words reserved today (UTC). Daily limit ${price(daily)}. No real charge.`;
+const usd = new Intl.NumberFormat("en-GB", { style: "currency", currency: "USD", currencyDisplay: "narrowSymbol", maximumFractionDigits: 8 });
+
+export function estimate({ tokens }, { daily, spent, dollars, left, price }) {
+  const cost = (n) => usd.format(n * price / 1e6);
+  return `${usd.format(dollars)} spent or reserved in total · ${usd.format(left)} left. Today (UTC) ${cost(spent)} of ${cost(daily)} used (${count(spent)} of ${count(daily)} tokens).`
+    + (tokens ? ` Estimated cost for ${count(tokens)} ${tokens === 1 ? "token" : "tokens"} is ${cost(tokens)}.` : "");
 }
 
 /** Report missing text independently of the time the ordinary search takes. */
@@ -25,27 +29,35 @@ export async function gaps(node, { from, to }, signal) {
   }
 }
 
-export function meaning(ctx, answered) {
+/** Only the search form submits. Links and filters may reuse an existing vector. */
+export async function askMeaning(filters, submit = false) {
+  return send("POST", "/meaning/query", { ...question(filters), send: submit });
+}
+
+export function meaning(ctx, answered, submitted) {
   const node = h("div", { "aria-live": "polite" });
   const { filters } = ctx.address;
   const controls = anchor("Coverage and settings", link("coverage", { filters }));
-  async function load(confirm) {
-    node.replaceChildren(h("p", {}, confirm ? "Finding likely matches…" : "Checking the estimate…"));
+  async function load() {
+    node.replaceChildren(h("p", {}, submitted ? "Finding likely matches…" : "Checking for a saved vector…"));
     try {
-      const reply = await send("POST", "/meaning/query", { ...question(filters), send: confirm });
-      if (!confirm) {
+      const reply = await (submitted ?? askMeaning(filters));
+      if (!reply.items) {
+        const over = reply.spent + reply.tokens > reply.daily || reply.tokens * reply.price / 1e6 > reply.left;
         node.replaceChildren(h("div", { class: "card" }, h("h2", {}, "Search by meaning"),
-          h("p", {}, `Your typed words will also go to the local stand-in: “${reply.query}”. Filters stay here.`),
+          !reply.enabled ? note("Meaning search is off. Exact and Fuzzy still work.")
+            : over ? note("The remaining budget will not cover this search. Try Exact or Fuzzy.")
+              : h("p", {}, `Choose Search to send “${reply.query}” to the configured server. Filters stay here.`),
           h("p", { class: "quiet" }, estimate(reply, reply)),
-          !reply.enabled && note("Meaning search is off. Exact and Fuzzy still work."),
-          reply.enabled && reply.spent + reply.words > reply.daily && note("Not enough words left today. Try Exact or Fuzzy."),
-          h("div", { class: "acts" }, button("Send words and search", () => load(true), { cls: "main", disabled: !reply.enabled || reply.spent + reply.words > reply.daily }), controls)));
+          controls));
         return;
       }
-      node.replaceChildren(h("p", {}, reply.more ? "Newest 50 likely matches. Narrow the filters to see others." : `${reply.items.length} likely ${reply.items.length === 1 ? "match" : "matches"}`),
+      node.replaceChildren(h("p", {}, reply.more ? "Best 50 likely matches. Narrow the filters to see others." : `${reply.items.length} likely ${reply.items.length === 1 ? "match" : "matches"}`),
         ...reply.items.map((item) => h("article", { class: "card" },
           h("h2", {}, anchor("Likely match", link("search", { ...ctx.address, item: { key: item.key, rec: item.recording } }), { cls: "" })),
           h("small", {}, `${item.field} · ${item.date} UTC`), h("p", {}, item.passage))), controls);
+      if (reply.partial) node.prepend(note("Some of the archive has no vector yet. These results cover only the indexed text. ",
+        anchor("Check coverage", link("coverage", { filters }), { cls: "" })));
       if (!reply.items.length) {
         const warning = h("div");
         node.prepend(warning);
@@ -57,9 +69,9 @@ export function meaning(ctx, answered) {
       answered();
     }
   }
-  if (filters.q) load(false);
+  if (filters.q) load();
   else {
-    node.append(note("Type words to preview the cost before sending."), controls);
+    node.append(note("Type words and choose Search. Filters stay here."), controls);
     answered();
   }
   return { node, pause() {}, resume() {} };

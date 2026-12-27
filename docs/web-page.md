@@ -11,6 +11,9 @@ airsweeper serves its own page, on port 8080 unless you change it. To look round
 ## Spectrum
 
 The first view charts everything heard, with a mark under the chart for each signal. Drag across the chart to look closer.
+If you have several radios, choose **Radio** to see its curve and only the marks and rows for signals it heard.
+**All radios** shows the highest level at each frequency and the mean from the same radio.
+Signal names, strengths and visit counts always cover all radios.
 Choose **Back** to undo a drag without clearing your filters. Typing new frequency bounds starts a new range history.
 When a band plan supplies names, they appear in a strip below the chart. Hover over a frequency to read a name that does not fit.
 When new results arrive, the view waits to refresh while you use the chart, have a control or link focused, or have scrolled down. It refreshes when you return to the top and leave the view idle.
@@ -30,7 +33,9 @@ of a chart. If **From** is above **To**, correct the range.
 
 Select a signal to see what it is, how it was found, what its name rests on and its waterfall.
 The waterfall opens on the strongest observation. Expand another visit and choose **Show waterfall** to inspect it instead.
-The waterfall names the selected recording and time, and reports an error if it cannot load. Each observation also links to its recording.
+The waterfall names the selected recording and time, and reports an error if it cannot load.
+Each observation names the radio. Expand it to see the recording link, gain, sample loss, clipping
+and any detectors that failed or were turned off.
 
 ![The page of a DMR signal, with its facts above a waterfall](images/signal.png)
 

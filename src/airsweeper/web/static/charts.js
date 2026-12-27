@@ -32,8 +32,9 @@ function steps(low, high, most) {
 // Joins the recorded slices into stretches. With show = "recorded" the gaps between them take no room.
 export function stretches(slices, low, high, squeeze) {
   const parts = [];
-  for (const s of [...slices].sort((a, b) => a.centre_hz - b.centre_hz)) {
-    const from = Math.max(low || 0, s.centre_hz - s.usable_hz / 2);
+  const start = (s) => s.centre_hz - s.usable_hz / 2;
+  for (const s of [...slices].sort((a, b) => start(a) - start(b))) {
+    const from = Math.max(low || 0, start(s));
     const to = Math.min(high || Infinity, s.centre_hz + s.usable_hz / 2);
     if (from >= to) continue;
     const last = parts.at(-1);

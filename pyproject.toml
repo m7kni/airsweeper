@@ -16,6 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+openvino = ["airsweeper[search,otel]"]
 speech = ["sherpa-onnx==2.0.4"]
 otel = [
     "opentelemetry-sdk==1.46.2",

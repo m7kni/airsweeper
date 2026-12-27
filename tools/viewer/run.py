@@ -22,7 +22,7 @@ import subprocess
 import sys
 import traceback
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -72,10 +72,11 @@ class Viewer:
         raise AssertionError(f"Tab does not reach {target}")
 
 
-def _settings(module: Any, folder: Path, pg: psycopg.Connection) -> str:
+def _settings(module: Any, folder: Path, pg: psycopg.Connection, resources: ExitStack) -> str:
     """A check may prepare its own database and local media before the viewer starts."""
     if prepare := getattr(module, "viewer_settings", None):
-        return prepare(folder, pg)
+        settings = prepare(folder, pg)
+        return settings if isinstance(settings, str) else resources.enter_context(settings)
     return ""
 
 
@@ -269,13 +270,14 @@ def main(arguments: list[str] | None = None) -> int:
                             TemporaryDirectory(dir=folder) as private,  # has mode 700
                             servers.copy(dsn, "one_run") as own,
                             servers.connect(own) as pg,
+                            ExitStack() as resources,
                         ):
                             pg.execute("SET search_path=radio,public")
                             with servers.viewer(
                                 folder,
                                 servers.as_reader(own),
                                 cleaner
-                                + _settings(module, folder, pg)
+                                + _settings(module, folder, pg, resources)
                                 + sound,  # keys come before tables
                                 edit=own if edits else None,
                                 copies=Path(private) if edits or cleans else None,

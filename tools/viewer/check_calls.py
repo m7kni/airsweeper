@@ -696,12 +696,18 @@ def a_long_one(page: Page, viewer: Viewer) -> None:
 
 
 def other_tunings(page: Page, viewer: Viewer) -> None:
-    """A copy from the receiver of the call itself says where that was tuned."""
+    """The lead keeps its words and shows a supported alternative beside them."""
     load(viewer, calls.tuned())
     key = keys(viewer)
+    calls.tuned_words(viewer.pg, key)
     visit(page, viewer, f"#/calls?item={key['ex-tuned-first-400.mp3']}")
     copy = line(page, key["ex-tuned-first-900.mp3"])
     expect(copy).to_contain_text("Copy: the same call, tuned to 451.1009 MHz")
+    lead = line(page, key["ex-tuned-first-400.mp3"])
+    expect(lead).to_contain_text("Polish the bell.")
+    expect(lead).to_contain_text(re.compile("polish the bowl", re.IGNORECASE))
+    expect(lead).to_contain_text("2 of 3 tunings")
+    expect(line(page, key["ex-tuned-second-400.mp3"])).not_to_contain_text("sail")
 
 
 def secret(page: Page, viewer: Viewer, key: dict[str, str]) -> None:

@@ -1,15 +1,18 @@
-"""The local stand-in records invented inputs only. No network service."""
+"""Follow invented text from the viewer to a loopback vector service and back."""
 
+import json
 import os
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from dataclasses import replace
 
 import pytest
 
-from airsweeper.viewer import meaning
+from airsweeper import listen_embed
+from airsweeper.viewer import migrate
 from tests.viewer import data
 from tests.viewer.data import servers
+from tests.viewer.data.embeddings import allow, gateway
 from tests.viewer.test_edits import World
 from tests.viewer.test_refresh import catch_up, load, remove
 from tests.viewer.test_search import NOON, made_world, transcribe
@@ -17,7 +20,13 @@ from tests.viewer.test_search import NOON, made_world, transcribe
 BASE = "/api/v1/"
 MESSAGE = "Please move the vehicle"
 SPEECH = "There is smoke on the road"
-OPTIONS = {"enabled": True, "allowed": ["pocsag", "dmr"], "daily": 50, "speech": False}
+OPTIONS = {
+    "server": True,
+    "enabled": True,
+    "allowed": ["pocsag", "dmr"],
+    "daily": 50,
+    "speech": False,
+}
 
 
 @pytest.fixture(scope="module")
@@ -46,6 +55,7 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
             slot=1,
             seconds=3,
             status="ok",
+            encrypted=False,
             source="EX-1",
             talkgroup="EX-TG7",
             group=True,
@@ -70,20 +80,19 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
 
 
 @pytest.fixture
-def browser(world: World, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[str]]:
-    world.pg.execute("TRUNCATE viewer_derived.meaning_spend,viewer_derived.meaning_index")
+def browser(world: World):
+    allow(world.pg)
     world.pg.execute(
-        "UPDATE viewer_derived.meaning_settings SET enabled=DEFAULT,daily=DEFAULT,speech=DEFAULT,allowed=DEFAULT"
+        "TRUNCATE radio.embedding,radio.embedding_model,radio.embedding_send,radio.budget"
     )
-    received = []
-    standin = meaning.local
-
-    def record(texts):
-        received.extend(texts)
-        return standin(texts)
-
-    monkeypatch.setattr(meaning, "local", record)
-    return world.browser(), received
+    world.pg.execute(
+        "UPDATE radio.embedding_control SET enabled=DEFAULT,daily=DEFAULT,speech=DEFAULT,allowed=DEFAULT"
+    )
+    with gateway(world.folder) as received:
+        world.settings = replace(
+            world.settings, embedding=json.loads((world.folder / "embedding.json").read_bytes())
+        )
+        yield world.browser(), received
 
 
 def test_preview_and_consent(browser):
@@ -93,6 +102,7 @@ def test_preview_and_consent(browser):
     assert not report()["enabled"]
     assert post("query", q="car", send=True).status_code == 409
     assert post("index", quote=report()["preview"]["quote"]).status_code == 409
+    assert post("settings", **(OPTIONS | {"server": False})).status_code == 409
     assert post("settings", **OPTIONS).is_success
     cost = report()["preview"]
     assert cost["words"] == 4 and cost["count"] == 1
@@ -106,13 +116,16 @@ def test_preview_and_consent(browser):
     assert not post("query", q="car", filter={"kinds": ["call"]}, send=True).json()["items"]
     assert post("settings", **(OPTIONS | {"speech": True})).is_success
     cost = report()["preview"]
-    assert cost["words"] == 6
+    assert cost["words"] == cost["tokens"] == 6
+    assert post("query", q="car").json()["partial"]
+    assert received == [MESSAGE, "car"]
     assert post("index", quote=cost["quote"]).is_success
-    assert received == [MESSAGE, "car", "car", SPEECH]
-    assert post("query", q="fire", send=True).json()["items"][0]["passage"] == SPEECH
+    assert received == [MESSAGE, "car", SPEECH]
+    answer = post("query", q="fire", send=True).json()
+    assert answer["items"][0]["passage"] == SPEECH and not answer["partial"]
     assert post("settings", **OPTIONS).is_success
     assert not post("query", q="fire", send=True).json()["items"]
-    assert report()["spent"] == 14  # ten indexed words and four queries
+    assert report()["spent"] == 12  # ten indexed tokens and two distinct queries
     row = next(r for r in report()["rows"] if r["field"] == "Transcript")
     assert row["day"] == "2025-10-27" and row["possible"] == row["ready"] == 1 and row["updated"]
 
@@ -236,32 +249,29 @@ def test_concurrent_queries(world, browser):
     with ThreadPoolExecutor(2) as pool:
         codes = list(
             pool.map(
-                lambda c: (
-                    c.post(BASE + "meaning/query", json={"q": "car", "send": True}).status_code
+                lambda c, q: (
+                    c.post(BASE + "meaning/query", json={"q": q, "send": True}).status_code
                 ),
                 [client, other],
+                ["car", "fire"],
             )
         )
-    assert sorted(codes) == [200, 409] and received == ["car"]
+    assert sorted(codes) == [200, 409] and received == [["car", "fire"][codes.index(200)]]
 
 
 def test_interruption_and_outage(world, browser, monkeypatch):
-    client, _ = browser
+    client, received = browser
     assert client.post(BASE + "meaning/settings", json=OPTIONS | {"daily": 5}).is_success
-
-    def down(texts):
-        raise ConnectionError
-
-    monkeypatch.setattr(meaning, "local", down)
+    received.fail = True
     preview = client.get(BASE + "coverage").json()["preview"]
     assert client.post(BASE + "meaning/index", json={"quote": preview["quote"]}).status_code == 503
     report = client.get(BASE + "coverage").json()
     assert report["spent"] == 4 and report["preview"]["rows"][0]["failed"] == 1
 
-    def crash(texts):
+    def crash(settings, texts):
         raise RuntimeError("interrupted")
 
-    monkeypatch.setattr(meaning, "local", crash)
+    monkeypatch.setattr(listen_embed, "request", crash)
     query = {"q": "car", "send": True}
     with pytest.raises(RuntimeError, match="interrupted"):
         client.post(BASE + "meaning/query", json=query)
@@ -269,3 +279,116 @@ def test_interruption_and_outage(world, browser, monkeypatch):
     assert restarted.post(BASE + "meaning/query", json=query).status_code == 409
     for mode, q in [("exact", "vehicle"), ("fuzzy", "vehicel")]:
         assert restarted.get(BASE + "search", params={"q": q, "mode": mode}).json()["items"]
+
+
+def recount(world):
+    """Simulate upgrading a copy with existing coverage stamps."""
+    world.pg.execute("DELETE FROM viewer_derived.migration WHERE name='0062_speech-eligibility'")
+    migrate.migrate(world.settings)
+    catch_up(world)
+
+
+def test_numbered_reading_and_unknown_call(world, browser):
+    client, received = browser
+    pg = world.pg
+    key, fields = pg.execute(
+        "SELECT event_key,fields::text FROM radio.event WHERE kind='call'"
+    ).fetchone()
+    transcribe(world, key, "short", "Go to 3")
+    transcribe(world, key, "copy", "Go to 3")
+    transcribe(world, key, "noise", "Radio check. " * 8)
+    transcribe(world, key, "link", "Try the link at example.org now")
+    try:
+        assert client.post(
+            BASE + "meaning/settings", json=OPTIONS | {"speech": True, "allowed": ["dmr"]}
+        ).is_success
+        recount(world)
+        assert pg.execute("""SELECT sum(items) FROM viewer_derived.coverage_passage
+            WHERE field='Transcript'""").fetchone() == (3,)
+        quote = client.get(BASE + "coverage").json()["preview"]
+        assert quote["count"] == 2 and quote["rows"][0]["possible"] == 3
+        index = lambda: client.post(BASE + "meaning/index", json={"quote": quote["quote"]})
+        pg.execute("UPDATE radio.call SET status='unknown'")
+        assert index().status_code == 409
+        pg.execute("UPDATE radio.call SET status='audio'")
+        pg.execute(
+            """UPDATE radio.event SET fields=fields || '{"encrypted":null}' WHERE kind='call'"""
+        )
+        assert index().status_code == 409 and not received
+        pg.execute("UPDATE radio.event SET fields=%s WHERE kind='call'", (fields,))
+        assert index().json() == {"indexed": 2}
+        assert sorted(received) == ["Go to 3", SPEECH]
+    finally:
+        pg.execute("DELETE FROM radio.transcript WHERE model IN ('short','copy','noise','link')")
+        pg.execute("UPDATE radio.event SET fields=%s WHERE kind='call'", (fields,))
+        pg.execute("UPDATE radio.call SET status='ok'")
+
+
+@pytest.mark.parametrize("marker", ['{"encrypted":null}', '{"facts":{"protected":true}}'])
+def test_clear_copy_survives_deduplication(world, browser, marker):
+    """An older ineligible call cannot hide a clear copy, including short numbered speech."""
+    from airsweeper import cli
+
+    client, received = browser
+    pg = world.pg
+    old, fields, original = pg.execute(
+        "SELECT id,fields::text,event_key FROM radio.event WHERE kind='call'"
+    ).fetchone()
+    extra = data.Recording("duplicate", "EX-Receiver-5", NOON, data.PAGER)
+    extra.add("calls", "airband-am", 20, seconds=2, status="audio", encrypted=None)
+    load(world, extra)
+    key = pg.execute(
+        "SELECT event_key FROM radio.event WHERE kind='call' AND id>%s", (old,)
+    ).fetchone()[0]
+    try:
+        pg.execute("UPDATE radio.event SET fields=fields || %s::jsonb WHERE id=%s", (marker, old))
+        transcribe(world, key, "overlap", SPEECH)
+        for event in (original, key):
+            transcribe(world, event, "numbered", "Go to 3")
+        options = OPTIONS | {"speech": True, "allowed": ["dmr", "airband-am"]}
+        assert client.post(BASE + "meaning/settings", json=options).is_success
+        dsn, settings = str(world.folder / "edit.dsn"), str(world.folder / "embedding.json")
+        args = ["listen", "embed", "--dsn-file", dsn, "--settings", settings, "--execute"]
+        assert cli.main(args) == 0
+        assert sorted(received) == ["Go to 3", SPEECH]
+    finally:
+        pg.execute("UPDATE radio.event SET fields=%s WHERE id=%s", (fields, old))
+        pg.execute("DELETE FROM radio.transcript WHERE model IN ('overlap','numbered')")
+        remove(world, extra.name)
+
+
+def test_unknown_privacy_and_numbered_message(world, browser):
+    """A protected call stops an earlier quote for legible speech and a clear page."""
+    client, received = browser
+    pg = world.pg
+    old, fields = pg.execute("SELECT id,fields::text FROM radio.event WHERE kind='call'").fetchone()
+    text = "Please send 2 crews to gate 12"
+    extra = data.Recording("sentences", "EX-Receiver-6", NOON, data.PAGER)
+    extra.heard("pocsag", 1, True, decoded={"text": text})
+    extra.heard("pocsag", 2, True, decoded={"text": text + " test page"})
+    load(world, extra)
+    try:
+        pg.execute("UPDATE radio.event SET fields=fields - 'encrypted' WHERE id=%s", (old,))
+        catch_up(world)
+        # A recording containing only pages must also be revisited on upgrade.
+        pg.execute("DELETE FROM viewer_derived.coverage_passage WHERE field='Message'")
+        recount(world)
+        assert client.post(
+            BASE + "meaning/settings", json=OPTIONS | {"speech": True, "allowed": ["dmr", "pocsag"]}
+        ).is_success
+        quote = client.get(BASE + "coverage").json()["preview"]
+        assert quote["count"] == 3 and not received
+        index = lambda: client.post(BASE + "meaning/index", json={"quote": quote["quote"]})
+        pg.execute(
+            """UPDATE radio.event SET fields=fields || '{"facts":{"protected":true}}'
+            WHERE id=%s""",
+            (old,),
+        )
+        assert index().status_code == 409 and not received
+        pg.execute("UPDATE radio.event SET fields=fields - 'facts' WHERE id=%s", (old,))
+        assert index().json() == {"indexed": 3}
+        assert sorted(received) == [MESSAGE, text, SPEECH]
+    finally:
+        pg.execute("UPDATE radio.event SET fields=%s WHERE id=%s", (fields, old))
+        remove(world, extra.name)
+        catch_up(world)

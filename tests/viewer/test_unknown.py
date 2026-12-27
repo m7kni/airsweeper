@@ -137,6 +137,35 @@ def test_reload(world: World) -> None:
         (True, page["items"][0]["key"]),
         (False, rows[-1]["key"]),
     ]
+    world.pg.execute("UPDATE viewer_derived.loaded SET stamp=NULL WHERE step='unknown'")
+    catch_up(world)
+    assert again.get(URL, params={"view": "moves", "group": group}).json()["items"] == moves
+
+
+def test_review_detects_a_swap_on_another_page(world: World) -> None:
+    load(world, family(size=54))
+    catch_up(world)
+    client = world.browser()
+    group = client.get(URL).json()["items"][0]["group"]
+
+    def members(**extra):
+        return client.get(URL, params={"group": group, **extra}).json()
+
+    page = members()
+    a, b = members(after=page["after"])["items"][:2]
+    other = "ba470aaa-2418-4503-ba04-c8700334f116"
+    change(client, "signal_group", other, a["key"])
+    before = members()
+    change(client, "signal_group", other, b["key"])
+    change(client, "signal_group", None, a["key"], was=other)
+    current = members()
+    assert current["items"] == before["items"]
+    plan = {"group": group, "action": "tag", "omit": [page["items"][0]]}
+    stale = client.post(URL + "/preview", json=plan | {"membership": before.get("membership")})
+    assert stale.status_code == 409
+    assert world.pg.execute("SELECT count(*) FROM viewer.selection").fetchone() == (0,)
+    reviewed = client.post(URL + "/preview", json=plan | {"membership": current["membership"]})
+    assert reviewed.json()["items"] == 52
 
 
 def test_pages_and_invalid_measurements(world: World) -> None:
@@ -211,3 +240,85 @@ def test_upgrade_faint_copy(world: World) -> None:
         assert world.pg.execute("SELECT key FROM unknown_signal").fetchall() == [("clear",)]
         assert world.pg.execute("SELECT key FROM unknown_move").fetchall() == [("clear",)]
         assert world.pg.execute("SELECT to_regclass('unknown_faint')").fetchone() == (None,)
+
+
+def test_near_tunings(world: World) -> None:
+    made = family(size=0)
+
+    def reading(hz, t=10, *, rate=1200, seconds=1, label=None):
+        made.add(
+            "observations",
+            "unknown",
+            t,
+            frequency_hz=data.SENSOR + hz,
+            width_hz=9000,
+            duration_s=seconds,
+            snr_db=20,
+            modulation="fsk",
+            symbol_rate=rate,
+            group_id=label,
+        )
+
+    reading(0)
+    reading(5, 10.1)
+    # The other tuning starts first on the next burst.
+    reading(5, 20)
+    reading(0, 20.1)
+    reading(2000, 10.2)
+    reading(4000, 10.3)
+    reading(12500)
+    reading(11, 10.9)
+    reading(12, rate=4800)
+    reading(13, seconds=None)
+    reading(14, label="EX-independent")
+    for offset in (20000, 20004):
+        reading(offset, label=f"{data.SENSOR + offset}:9000:2")
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    items = client.get(URL).json()["items"]
+    groups = {i["freq_hz"] - data.SENSOR: i["group"] for i in items}
+    related = [i for i in items if i["freq_hz"] - data.SENSOR in (0, 5, 2000)]
+    assert len(related) == 5 and {i["group"] for i in related} == {groups[0]}
+    assert groups[20000] == groups[20004]
+    assert len({groups[n] for n in (0, 4000, 12500, 11, 12, 13, 14, 20000)}) == 8
+    change(client, "group_name", "Example", subject=groups[0])
+    change(client, "signal_group", groups[14], related[0]["key"])
+    load(world, made, "again")
+    catch_up(world)
+    cards = client.get(URL, params={"view": "groups"}).json()
+    assert cards["names"] == {groups[0]: "Example"}
+    counts = {card["group"]: card["members"] for card in cards["items"]}
+    assert (counts[groups[0]], counts[groups[14]]) == (4, 2)
+
+
+def test_ranked_groups(world: World) -> None:
+    made = family(size=56)
+    for i in range(55):
+        made.add(
+            "observations",
+            "unknown",
+            200 + i,
+            i + 1,
+            snr_db=30 + i,
+            width_hz=8000,
+            duration_s=1,
+            modulation="am",
+            symbol_rate=1200 if i == 0 else None,
+        )
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    params = {"view": "groups"}
+    page = client.get(URL, params=params).json()
+    first, patterned, strong = page["items"][:3]
+    assert first["repeating"] and first["members"] == 56 and first["best_snr_db"] == 30
+    assert patterned["structured"] and patterned["freq_hz"] == data.SENSOR + 12500
+    assert strong["best_snr_db"] == 84
+    more = client.get(URL, params=params | {"after": page["after"]}).json()
+    assert not more["after"]
+    assert [i["freq_hz"] for i in page["items"][2:] + more["items"]] == [
+        data.SENSOR + i * 12500 for i in range(55, 1, -1)
+    ]
+    filtered = client.get(URL, params=params | {"modulation": "FSK", "snr_db": "10..12"}).json()
+    assert [(i["group"], i["members"]) for i in filtered["items"]] == [(first["group"], 1)]

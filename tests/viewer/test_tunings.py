@@ -2,7 +2,10 @@
 
 import json
 
+import pytest
+
 from airsweeper.viewer import jobs
+from airsweeper.viewer.query import search
 from tests.viewer.data import Recording, calls
 from tests.viewer.test_calls import group
 from tests.viewer.test_edits import World, change, world
@@ -77,7 +80,7 @@ def test_matching_tunings(exports: Exports) -> None:
     assert edited["tags"] == ["Keep"] and edited["note"] and edited["favourite"]
 
 
-def test_grouped_calls(world: World) -> None:
+def test_grouped_calls(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     made = calls.tuned()
     load(world, made)
     catch_up(world)
@@ -86,6 +89,10 @@ def test_grouped_calls(world: World) -> None:
     rows = everything(client, q="kind:call")
     assert [one["snr_db"] for one in rows] == [21, 21]
     assert total(client, q="kind:call")["count"] == 2
+    # Sound has an exact total even when the list is too long to count by walking it.
+    monkeypatch.setattr(search, "COUNTED", 1)
+    assert ask(client, "/count", q="has:audio") == {"count": 2, "state": "exact", "after": None}
+    assert ask(client, "/count", q="has:audio", routine="")["count"] == 0
     assert [
         one["snr_db"]
         for one in everything(client, filter={"frequencies": [{"hz": made.centre + 900}]})
@@ -107,3 +114,20 @@ def test_pager_frames_and_named_signals(world: World) -> None:
         assert [r["freq_hz"] for r in everything(client, filter=given)] == [made.centre + 100]
         assert total(client, filter=given)["count"] == 1
     assert total(client, routine="")["count"] == 1
+
+
+def test_message_candidates_include_handset_headers_before_refresh(world: World) -> None:
+    made = Recording("headers", "EX-T", calls.SIX, calls.CHANNEL)
+    made.heard("dmr-data", 1, decoded={"type": "text"})
+    made.heard("dmr", 2, application="TMS", message_type=0)
+    made.heard("dmr", 3, decoded={"type": "defined short data", "defined_format": 4})
+    made.heard("dmr", 4, decoded={"type": "UDT", "udt_format": 3})
+    made.heard("dmr", 5, decoded={"type": "UDT", "udt_format": 5})
+    made.heard("dmr", 6, application="TMS", acknowledgement=True)
+    load(world, made)
+    client = world.browser()
+    page = client.get("/api/v1/messages").json()
+    assert [r["t"][17:19] for r in page["items"]] == ["04", "03", "02", "01"]
+    assert total(client, filter=page["filter"])["count"] == 4
+    frozen = client.post("/api/v1/search/freeze", json={"filter": page["filter"]}).json()
+    assert frozen["items"] == 4
