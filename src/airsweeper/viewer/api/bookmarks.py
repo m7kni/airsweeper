@@ -25,7 +25,12 @@ def _require(ok: bool) -> None:
 
 def _where(one: dict[str, Any]) -> Where:
     return Where(
-        one["recording"], one["key"], one["frequency"], one["first"], one["samples"], one["clip"]
+        one["recording"],
+        freq_hz=one["frequency"],
+        first=one["first"],
+        samples=one["samples"],
+        clip=one["clip"],
+        guard=one["key"],
     )
 
 

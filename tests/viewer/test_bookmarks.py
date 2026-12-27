@@ -97,6 +97,16 @@ def test_bookmark_beyond_retained_interval(bench: Bench) -> None:
     for side in "AB":
         assert client.get(f"{url}/{side}/clip.sigmf-meta").status_code == 403
     assert client.post("/api/v1/bookmarks", json=restored).status_code == 409
+    # The encryption is outside the retained cut. The linked item's own policy still binds
+    # the browser's raw reads and both ordinary downloads, not just the annotation.
+    assert bench.stretch("clips", CENTRE, 20, 0.02).json()["clips"][0]["clip"] == view["clip"]
+    for name in ("clips", "trace", "redraw"):
+        reply = bench.stretch(name, CENTRE, 20, 0.02, guard=moved, clip=view["clip"]).json()
+        assert reply["why"][0]["code"] == "encrypted"
+        assert not reply.get("clips") and reply.get("source") != "raw"
+    for name in ("clip.sigmf-data", "clip.sigmf-meta"):
+        reply = bench.stretch(name, CENTRE, 20, 0.02, guard=moved, clip=view["clip"], status=403)
+        assert bench.failed(reply) == "encrypted"
 
 
 def test_bookmark_after_reprocessing(bench: Bench) -> None:

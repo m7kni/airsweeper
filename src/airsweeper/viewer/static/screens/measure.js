@@ -5,12 +5,13 @@ import { h, styles } from "../core/dom.js";
 import { anchor, field, note } from "../core/parts.js";
 import { cursors } from "../core/cursors.js";
 
-function endpoint({ recording, key, frequency }) {
-  return key ? [`/items/${encodeURIComponent(key)}`, { recording }]
-    : [`/recordings/${encodeURIComponent(recording)}`, { frequency }];
+function endpoint({ recording, key, frequency }, saved) {
+  if (key && !saved) return [`/items/${encodeURIComponent(key)}`, { recording }];
+  // The current key guards every read, but the bookmark fixes the recording clock and channel.
+  return [`/recordings/${encodeURIComponent(recording)}`, key ? { frequency, guard: key } : { frequency }];
 }
 
-async function resolve(place, signal) {
+async function resolve(place, signal, saved) {
   const { recording, key } = place;
   if (!recording || (!key && !(Number.isSafeInteger(place.frequency) && place.frequency > 0))) {
     throw new Error("Choose a result or a raw range in the workbench.");
@@ -18,14 +19,14 @@ async function resolve(place, signal) {
   const source = await get(`/recordings/${encodeURIComponent(recording)}/overlay-source`, { key }, signal);
   const { rate, item } = source;
   if (!source.storage || !rate) throw new Error("Measuring needs a retained raw clip and a known recording rate.");
-  const [path, query] = endpoint(place);
+  const [path, query] = endpoint(place, saved);
   const found = await get(`${path}/clips`, { ...query, first: place.first, samples: place.samples }, signal);
   const clip = found.clips.find((c) => (!place.clip || place.clip === c.clip) && c.state === "available" && !c.partly_silent);
   if (!clip) throw new Error(found.why[0]?.message || "No matching complete raw clip is available.");
   const half = Math.floor(Math.min(clip.usable_hz, clip.rate_hz) / 2);
   const low = clip.centre_hz - half, high = clip.centre_hz + half;
   const first = place.first ?? clip.first, samples = place.samples ?? clip.samples;
-  const one = { recording: source.recording, key: item?.key || "", frequency: item?.freq_hz || place.frequency,
+  const one = { recording: source.recording, key: item?.key || "", frequency: saved ? place.frequency : item?.freq_hz || place.frequency,
     clip: clip.clip, first, samples, low: place.low ?? low, high: place.high ?? high,
     contrast: place.contrast ?? 1, symbols: place.symbols ?? null,
     start: place.start ?? first, stop: place.stop ?? first + samples,
@@ -33,12 +34,11 @@ async function resolve(place, signal) {
   if (![first, samples, one.low, one.high].every(Number.isSafeInteger) || samples <= 0 || first < clip.first
       || first + samples > clip.first + clip.samples || one.low < low || one.high > high || one.low >= one.high
       || !(one.contrast >= 0.4 && one.contrast <= 2.5)) throw new Error("This range does not fit the retained clip.");
-  return { one, clip, rate, low, high };
+  return { one, clip, rate, low, high, path, query };
 }
 
 function panel(data, side, signal, change) {
-  const { one, clip, rate, low, high } = data;
-  const [path, query] = endpoint(one);
+  const { one, clip, rate, low, high, path, query } = data;
   const body = h("div"), actions = h("div", { class: "acts" });
   const inputs = {};
   function setting(key, label, min, max, step = "any") {
@@ -118,7 +118,7 @@ export async function render(view, ctx, places, switches) {
     await styles("screens/measure.css");
     const saved = id && await get(`/bookmarks/${encodeURIComponent(id)}`, {}, signal);
     if (saved && saved.views.length !== places.length) throw new Error("Use the original bookmark link to open all its signals.");
-    const data = await Promise.all((saved?.views || places).map((place) => resolve(place, signal)));
+    const data = await Promise.all((saved?.views || places).map((place) => resolve(place, signal, Boolean(saved))));
     if (signal.aborted) return;
     const locks = saved?.locks || { time: false, width: false, contrast: false };
     const problem = h("p", { role: "alert", class: "problem" });

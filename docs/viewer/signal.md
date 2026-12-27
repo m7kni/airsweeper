@@ -121,6 +121,8 @@ The offset is in milliseconds from each clip's start. A comparison can match tha
 
 **Save bookmark** writes a snapshot to the viewer's edit history. Keep the permanent link or reopen it from History. Saving again makes a new link. A fresh decode can move the item link but not the recorded sample bounds. A bookmark does not keep the samples alive or override a later restriction on the clip.
 
+For a saved view, the recording, frequency and sample range locate the clip even when a new decode no longer overlaps it. On the recording addresses, `guard=KEY` adds the current item's access checks to the checks on the range. Include it on every request for an item bookmark, including downloads. It never changes the sample range or grants access.
+
 `POST /api/v1/bookmarks` saves the note, locks and one or two views. `GET /api/v1/bookmarks/ID` reads them. Each view keeps its recording, optional item key, clip identifier, sample and frequency bounds, cursors, contrast and optional symbol count. This uses the [existing edit connection and backup](edits-and-backup.md).
 
 To include the saved selection, pair the SigMF samples with the annotated metadata for that side, `GET /api/v1/bookmarks/ID/SIDE/clip.sigmf-meta`, where `SIDE` is `A` or `B`. The added annotation carries the bookmark identifier and note. It uses the downloaded clip's sample clock, rounding outwards to cover the selection. Ordinary SigMF metadata does not include the bookmark.

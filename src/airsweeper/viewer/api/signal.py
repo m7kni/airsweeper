@@ -19,7 +19,7 @@ from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.files import CHUNK
 from airsweeper.viewer.media.signal import MOST_POINTS, Signals, View, Where, held
 
-_PLACE = ("recording", "frequency", "first", "samples", "clip")
+_PLACE = ("recording", "frequency", "first", "samples", "clip", "guard")
 _MOST = 1 << 53
 
 
@@ -65,7 +65,10 @@ def _where(request: Request) -> Where:
     if (first is None) != (samples is None):
         raise Problem("bad_range", "Give first and samples together.")
     clip = request.query_params.get("clip", "")
+    guard = request.query_params.get("guard")
     if item := request.path_params.get("key"):
+        if guard is not None:
+            raise Problem("bad_setting", "An item already checks its own clip policy.")
         if "frequency" in request.query_params:
             raise Problem("bad_setting", "An item has its own frequency.")
         within = request.query_params.get("recording", "")
@@ -75,7 +78,15 @@ def _where(request: Request) -> Where:
         raise Problem("bad_range", "Give frequency, first and samples.")
     if "recording" in request.query_params:
         raise Problem("bad_setting", "The address already names the recording.")
-    return Where(request.path_params["uid"], "", freq, first, samples, clip)
+    return Where(
+        request.path_params["uid"],
+        "",
+        freq,
+        first,
+        samples,
+        clip,
+        guard=ids.item(guard) if guard is not None else "",
+    )
 
 
 def _sent(request: Request, body: bytes, kind: str, headers: dict[str, str]) -> Response:

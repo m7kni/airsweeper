@@ -128,6 +128,7 @@ class Where:
     first: int | None = None  # samples of the recording. Without them, an item means its whole clip
     samples: int = 0
     clip: str = ""
+    guard: str = ""  # item policy for a saved stretch, not the source of its coordinates
 
 
 @dataclass(frozen=True, slots=True)
@@ -333,10 +334,20 @@ async def _find(conn: AsyncConnection, where: Where) -> _Place:
     else:
         assert where.first is not None
         uid = ids.recording(where.recording)
-        found = await catalogue.at(conn, uid, where.freq_hz, where.first, where.samples)
-        known = await catalogue._set(conn, uid)
         stop = where.first + where.samples
         asked = catalogue._Asked(uid, where.freq_hz, where.first, stop, "observation", "unknown")
+        denied = []
+        if where.guard:
+            # A fresh decode may no longer overlap the saved cut. Only absence of coverage
+            # is harmless. Honour every policy refusal in the same snapshot as the range.
+            current = await catalogue.for_item(conn, where.guard, where.recording)
+            denied = [code for code in current.why if code not in ("other", "sampled", "too_weak")]
+        found = (
+            catalogue.Found(why=denied)
+            if denied
+            else await catalogue.at(conn, uid, where.freq_hz, where.first, where.samples)
+        )
+        known = await catalogue._set(conn, uid)
     if isinstance(known, str):
         return _Place(asked, None, [], [_why(code) for code in found.why])
     clips, why = [], list(found.why)

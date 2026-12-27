@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
+from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 from playwright.sync_api import Page, expect
@@ -192,6 +193,8 @@ def _run_signal(page: Page, viewer: Viewer, keyboard: bool) -> None:
                 links.append(other.url)
 
             def second(other: Page, env: Viewer) -> None:
+                reads = []
+                other.on("request", lambda request: reads.append(urlsplit(request.url)))
                 other.goto(links[0])
                 a = other.get_by_role("region", name="Signal A")
                 expect(a.get_by_label("Symbols")).to_have_value("16" if keyboard else "13")
@@ -202,6 +205,15 @@ def _run_signal(page: Page, viewer: Viewer, keyboard: bool) -> None:
                 ):
                     href = side.get_by_role("link", name="Workbench").get_attribute("href")
                     assert href and f"key={moved[i]}" in href and f"recording={rec}" in href
+                    for label in ("SigMF samples", "SigMF metadata"):
+                        href = side.get_by_role("link", name=label).get_attribute("href")
+                        assert href and parse_qs(urlsplit(href).query)["guard"] == [moved[i]]
+                    for name in ("clips", "redraw", "trace"):
+                        assert any(
+                            r.path == f"/api/v1/recordings/{rec}/{name}"
+                            and parse_qs(r.query).get("guard") == [moved[i]]
+                            for r in reads
+                        )
                 if keyboard:
                     return
                 b = other.get_by_role("region", name="Signal B")
