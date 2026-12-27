@@ -138,6 +138,13 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
         part = panel.locator("dl > div", has=page.get_by_text(label, exact=True))
         expect(part).to_contain_text("No folder for clips and spectrums")
 
+    # Test the actual hit target after opening details. A click would scroll it first.
+    radio = page.get_by_role("button", name="Set the radio", exact=True)
+    assert radio.evaluate("""button => {
+        const {left, top, width, height} = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+    }"""), "The Radio filter button is obscured after opening Stored data"
+
 
 def check(page: Page, viewer: Viewer) -> None:
     exercise(page, viewer, False)
