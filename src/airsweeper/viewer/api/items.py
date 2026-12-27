@@ -32,9 +32,11 @@ from starlette.routing import Route
 
 from airsweeper.viewer import ids, refresh
 from airsweeper.viewer.api.changes import tables
+from airsweeper.viewer.api.signal import _signals
 from airsweeper.viewer.api.summary import _name, _public
 from airsweeper.viewer.edits.store import copy_there
 from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.media.signal import Signals, Where
 from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query import parse
@@ -87,6 +89,35 @@ _STATES = {
     "storage_busy": "waiting",
     "audio_busy": "waiting",
 }  # any other reason means that the file is not there as it was stored
+# The same for clips and stored spectrums, for the reasons of viewer.media and of the storage.
+_SIGNAL = {
+    "encrypted": "left_out",
+    "excluded": "left_out",
+    "too_weak": "not_kept",
+    "sampled": "not_kept",
+    "other": "not_kept",
+    "waiting": "waiting",
+    "original_removed": "removed",
+    "no_folder": "not_available",
+    "file_missing": "missing",
+    "folder_missing": "missing",
+    "storage_offline": "offline",
+    "storage_missing": "offline",
+    "storage_busy": "unknown",
+    "signal_busy": "unknown",
+    "signal_unsure": "unknown",
+}  # any other reason means that the files are there but cannot be used
+_NO_FOLDER = "No folder for clips and spectrums is set up on this viewer."
+_NO_SPECTRUM = {  # the reasons of the catalogue speak of clips
+    "waiting": "No spectrum of this recording has been made yet.",
+    "original_removed": "The original recording was removed, so no spectrum can be made.",
+    "unreadable": "The spectrum of this recording is there but cannot be used.",
+}
+_CLIP_FAULTS = {
+    "missing": "The file of the clip is no longer there.",
+    "changed": "The file of the clip is not the one that was stored.",
+}
+_AWAY = "The storage of the clips and spectrums does not answer."
 
 
 def _label(name: str) -> str:
@@ -689,11 +720,47 @@ def _bytes(row: dict[str, Any]) -> dict[str, Any]:
     return {"state": "never", "message": "The decoder gave no bytes for this item."}
 
 
-def _clip(row: dict[str, Any], what: str) -> dict[str, Any]:
-    if row["encrypted"]:
-        return {"state": "left_out", "message": f"{what} of an encrypted item are not kept."}
-    message = "This viewer cannot look up stored clips yet."
-    return {"state": "not_available", "message": message}
+async def _samples(signals: Signals, key: str, recording: UUID, folder: str) -> dict[str, Any]:
+    """The clips that may be shown, the best first, or why there is none."""
+    try:
+        found = await signals.clips(Where(recording.hex, key))
+    except Problem as problem:
+        error = problem.body["error"]
+        if not error["retry"]:  # the item has gone meanwhile
+            raise
+        return {"state": _SIGNAL.get(error["code"], "unknown"), "message": error["message"]}
+    if why := found["why"]:
+        state = _SIGNAL.get(why[0]["code"], "damaged")
+        if folder == "no_folder" and state != "left_out":
+            return {"state": "not_available", "message": _NO_FOLDER}
+        return {"state": state, "message": " ".join(one["message"] for one in why)}
+    if folder != "available":
+        return _away(folder)
+    if clips := [one for one in found["clips"] if one["state"] == "available"]:
+        return {"state": "available", "clips": clips}
+    fault = found["clips"][0]["state"]
+    state = "missing" if fault == "missing" else "damaged"
+    return {"state": state, "message": _CLIP_FAULTS[fault]}
+
+
+async def _spectrum(signals: Signals, recording: UUID, folder: str) -> dict[str, Any]:
+    """The stored spectrum of the recording. It has levels and no samples, so it is for every item."""
+    if folder == "no_folder":
+        return _away(folder)
+    try:
+        await signals.spectrum(recording)
+    except Problem as problem:
+        error = problem.body["error"]
+        message = _NO_SPECTRUM.get(error["code"], error["message"])
+        return {"state": _SIGNAL.get(error["code"], "damaged"), "message": message}
+    if folder != "available":  # what was read before is still in memory
+        return _away(folder)
+    return {"state": "available", "message": "It covers the whole recording, on every frequency."}
+
+
+def _away(folder: str) -> dict[str, Any]:
+    message = _NO_FOLDER if folder == "no_folder" else _AWAY
+    return {"state": _SIGNAL.get(folder, "offline"), "message": message}
 
 
 async def _one(request: Request, conn: AsyncConnection) -> tuple[list[tuple[str, UUID]], bool]:
@@ -721,7 +788,8 @@ async def show(request: Request) -> JSONResponse:
 async def media(request: Request) -> JSONResponse:
     """Say what is stored of an item: audio, bytes, samples, spectrum and pictures.
 
-    Each has a "state": available, never, left_out, waiting, missing, offline or not_available.
+    Each has a "state": available, never, left_out, not_kept, waiting, removed, missing, damaged,
+    offline, unknown or not_available. "samples" lists its clips, for the addresses in api/signal.py.
     """
     async with tables(request.app.state.db.read()) as conn:
         places, _ = await _one(request, conn)
@@ -729,17 +797,30 @@ async def media(request: Request) -> JSONResponse:
             raise Problem("several_items", "This key is in two recordings. Say which one.", 409)
         [(key, recording)] = places
         [row] = await _all(conn, _ROW, {"key": key, "recording": recording})
+        catalogued = await refresh.existing(conn, "viewer_derived.clip_set")
     # Without a connection, because a slow share must not hold one.
     audio = (await request.app.state.files.audio_state(key, recording.hex))["original"]
     if audio["state"] != "available":
         code = audio["state"]
         audio = {"state": _STATES.get(code, "missing"), "message": audio.get("message")}
+    if catalogued:
+        signals = _signals(request)
+        folders = await request.app.state.files.states()
+        folder = folders["clips"]["state"] if "clips" in folders else "no_folder"
+        samples = await _samples(signals, key, recording, folder)
+        spectrum = await _spectrum(signals, recording, folder)
+    else:
+        spectrum = {"state": "not_available", "message": "This viewer has no list of clips yet."}
+        samples = spectrum
+        if row["encrypted"]:
+            message = "Samples of an encrypted item are not kept."
+            samples = {"state": "left_out", "message": message}
     return JSONResponse(
         {
             "audio": audio,
             "bytes": _bytes(row),
-            "samples": _clip(row, "Samples"),
-            "spectrum": _clip(row, "Pictures of the spectrum"),
+            "samples": samples,
+            "spectrum": spectrum,
             "pictures": {"state": "never", "message": "No picture belongs to this item."},
         }
     )

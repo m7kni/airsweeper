@@ -12,15 +12,29 @@ from typing import Any
 import pytest
 
 from airsweeper.viewer.api import items as api
+from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.media.signal import Signals
 from tests.viewer import data
 from tests.viewer.data import servers
 from tests.viewer.test_edits import World, change, nine, world
 from tests.viewer.test_files import SOUND, STORED, Shop, shop
+from tests.viewer.test_media_catalogue import (
+    BUSY,
+    CENTRE,
+    FAINT,
+    PLAN,
+    SECRET,
+    WIDE,
+    Made,
+    message,
+    shelf,
+)
 from tests.viewer.test_refresh import catch_up, faint, frames_for_many, load
 from tests.viewer.test_search import everything, extra, made_world, transcribe
+from tests.viewer.test_signal import HIDDEN, Bench, Cut, bench
 
 pytest_plugins = ["tests.test_listen_search"]
-__all__ = ["shop", "world"]
+__all__ = ["bench", "shelf", "shop", "world"]
 
 NOON = datetime(2025, 10, 28, 12, tzinfo=UTC)
 PRIVATE = ("/invented", ".iq", ".mp3", ".db")
@@ -280,7 +294,7 @@ def test_an_encrypted_call(full: World, client: Any) -> None:
         "audio": "left_out",
         "bytes": "left_out",
         "samples": "left_out",
-        "spectrum": "left_out",
+        "spectrum": "not_available",  # it has no samples, and this viewer has no folder for it
         "pictures": "never",
     }
 
@@ -426,3 +440,105 @@ def test_a_busy_storage_is_waiting() -> None:
         "audio_busy",
         "storage_busy",
     }
+
+
+def told_of(bench: Bench, hz: int, second: int, status: int = 200) -> dict[str, Any]:
+    reply = bench.of("media", hz, second, status=status).json()
+    for name in ("samples", "spectrum") if status == 200 else ():
+        assert reply[name]["state"] == "available" or reply[name]["message"].endswith(".")
+    return reply
+
+
+def states(bench: Bench, hz: int, second: int = 20) -> tuple[str, str]:
+    reply = told_of(bench, hz, second)
+    return reply["samples"]["state"], reply["spectrum"]["state"]
+
+
+def test_the_state_of_clips_and_spectrum(bench: Bench) -> None:
+    unknown = {"duration_s": 0.5, "snr_db": 25.0}
+    bench.load(
+        message(20),
+        message(20, BUSY),
+        message(50),
+        ("faint", "observations", "unknown", FAINT, 20, unknown),
+        ("out", "observations", "unknown", WIDE, 20, unknown),
+        ("secret", "calls", "dmr", SECRET, 40, HIDDEN),
+    )
+    assert states(bench, CENTRE) == ("waiting", "waiting")
+    assert states(bench, SECRET, 40) == ("left_out", "waiting")
+    folder = bench.set(
+        cut := Cut(19, 3),
+        skipped=(
+            ("message", "example", BUSY, "busy channel: outside the kept sample", 7),
+            ("observation", "unknown", FAINT, "under 9 dB over noise", 3),
+            ("observation", "unknown", WIDE, "digital TV band: spectrum only", 1),
+            ("call", "dmr", SECRET, "encrypted", 1),
+        ),
+    )
+    samples = told_of(bench, CENTRE, 20)["samples"]
+    [clip] = samples["clips"]
+    assert clip == bench.of("clips", CENTRE, 20).json()["clips"][0]
+    # The name that the panel uses gives this very clip.
+    assert len(bench.of("clip.sigmf-data", CENTRE, 20, clip=clip["clip"]).content) == clip["bytes"]
+    assert states(bench, CENTRE) == ("available", "available")
+    assert states(bench, CENTRE, 50) == ("not_kept", "available")
+    assert states(bench, BUSY) == ("not_kept", "available")
+    assert states(bench, FAINT) == ("not_kept", "available")
+    assert states(bench, WIDE) == ("left_out", "available")
+    assert states(bench, SECRET, 40) == ("left_out", "available")
+    assert "encrypted" in told_of(bench, SECRET, 40)["samples"]["message"]
+
+    # The files go and change, and then the whole folder is away.
+    path = folder / "clips" / f"{cut.key}.sigmf-data.zst"
+    stored = path.read_bytes()
+    path.write_bytes(stored + b"more")
+    bench.look()
+    assert states(bench, CENTRE) == ("damaged", "available")
+    path.unlink()
+    bench.look()
+    assert states(bench, CENTRE) == ("missing", "available")
+    path.write_bytes(stored)
+    bench.look()
+    assert states(bench, CENTRE) == ("available", "available")
+    away = bench.root.with_name("away")
+    bench.root.rename(away)
+    assert states(bench, CENTRE) == ("offline", "offline")
+    away.rename(bench.root)
+    (folder / "spectrum" / "tiles.bin").unlink()
+    bench.look()
+    assert states(bench, CENTRE) == ("available", "missing")
+    bench.root.rename(bench.root.with_name("away"))
+    assert states(bench, CENTRE) == ("offline", "missing")
+    bench.world.pg.execute("DELETE FROM radio.event")
+    assert told_of(bench, CENTRE, 20, 404)["error"]["code"] == "no_item"
+
+
+def test_clips_that_can_no_longer_be_made(bench: Bench) -> None:
+    bench.load(message(20))
+    (bench.root / "removed.json").write_text(json.dumps({PLAN: [1]}))
+    assert bench.read()
+    assert states(bench, CENTRE) == ("removed", "removed")
+    reply = told_of(bench, CENTRE, 20)
+    assert "no clip" in reply["samples"]["message"]
+    assert "no spectrum" in reply["spectrum"]["message"]
+
+
+def test_a_clip_beside_an_encrypted_call_is_not_offered(bench: Bench) -> None:
+    """The clip is wide, so the call in it is not on the channel of the message."""
+    bench.load(message(20), ("secret", "calls", "dmr", SECRET, 20, HIDDEN))
+    bench.set(Cut(19, 3, width=40_000.0, rate=48_000))
+    samples = told_of(bench, CENTRE, 20)["samples"]
+    assert samples["state"] == "left_out" and "clips" not in samples
+
+
+def test_a_busy_viewer_does_not_hide_the_rest(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bench.load(message(20))
+    bench.set(Made(19, 3))
+
+    async def busy(*_: Any) -> None:
+        raise Problem("signal_busy", "Try again.", 503, retry=True)
+
+    monkeypatch.setattr(Signals, "clips", busy)
+    assert states(bench, CENTRE) == ("unknown", "available")
