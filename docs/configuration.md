@@ -39,7 +39,7 @@ port = 8090
 hosts = []                 # host names, besides IP addresses, that the viewer answers to
 read_dsn_file = ""         # file with a PostgreSQL connection string that can only read
 edit_dsn_file = ""         # another for edits; empty turns editing off
-copies = ""                # private folder for cleaned copies
+copies = ""                # private folder for cleaned copies and exports, separate from all roots
 cleaner = []               # Python and model for cleaned copies, see "Give the viewer its files"
 live = ""                  # address of a live radio service, such as "http://192.0.2.10:8091"
 
@@ -110,8 +110,8 @@ The following settings use the table names shown above. There is no default loca
 | `viewer.roots.older_audio` | none | The same for a second place that audio was stored in. |
 | `viewer.roots.clips` | none | The same for [clip sets](viewer/clip-format.md), which hold signal clips and spectrums. |
 | `viewer.roots.spectrums` | none | Not used. Spectrums are read from the clip sets. |
-| `viewer.roots.pictures` | none | The same for pictures. Not used yet. |
-| `viewer.copies` | `""` | Private folder for cleaned copies and exports. |
+| `viewer.roots.pictures` | none | `prefix` and read-only `folder` for [satellite pictures](viewer/files.md#satellite-pictures). |
+| `viewer.copies` | `""` | Private folder for cleaned copies and exports. Keep it outside every `viewer.roots` folder. It must not contain any of them either. |
 | `viewer.export_limit_bytes` | `17179869184` | Total bytes for [finished exports](viewer/export.md#limits), including their row records. Must be positive. |
 | `viewer.cleaner` | `[]` | The Python program and the model file that make cleaned copies. Empty turns cleaning off. |
 | `viewer.live` | `""` | Address of a live radio service. See [Use live radio](viewer/live.md). |
