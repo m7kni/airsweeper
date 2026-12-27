@@ -109,6 +109,7 @@ def test_silent_calls_do_not_fill_the_queue(world: World) -> None:
     assert [one["key"] for one in report["queue"]] == [key], (
         "silent calls displaced the stored call"
     )
+    assert report["audible_calls"] == 1
     # Stored sound is not enough when a later decoder marks the body protected.
     world.pg.execute(
         """UPDATE radio.event SET fields='{"decoded":{"protected":true}}' WHERE event_key=%s""",
@@ -116,6 +117,7 @@ def test_silent_calls_do_not_fill_the_queue(world: World) -> None:
     )
     protected = client.get(path).json()
     assert protected["queue"] == [] and protected["calls"] == 101
+    assert protected["audible_calls"] == 0
     assert client.post(path + "/seen", json={"marker": protected["marker"]}).status_code == 200
     assert client.get(path).json()["unseen_calls"] == 0
 
@@ -126,6 +128,6 @@ def test_channel_keeps_lists_bounded(world: World) -> None:
     client = world.browser()
     path = follow(client, {"frequencies": [{"hz": calls.CHANNEL + 150_000}]})
     report = client.get(path).json()
-    assert report["calls"] == report["unseen_calls"] == 150
+    assert report["calls"] == report["unseen_calls"] == report["audible_calls"] == 150
     assert len(report["items"]) == 20 and len(report["queue"]) == 100
     assert report["queue"][0]["key"] == keys(world)["ex-long-149.mp3"]

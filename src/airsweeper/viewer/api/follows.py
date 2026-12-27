@@ -9,7 +9,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from airsweeper.viewer import paging, receptions
+from airsweeper.viewer import content, files, paging, receptions
 from airsweeper.viewer.api.changes import body, tables
 from airsweeper.viewer.api.search import _filter
 from airsweeper.viewer.api.summary import _name, _open, _public
@@ -28,6 +28,8 @@ _FITS = """SELECT e.id,e.event_key AS key,r.uid AS recording,e.kind,e.t
     FROM event e JOIN recording r ON r.id=e.recording_id WHERE {where}"""
 # A match in ANY copy counts. Queue the preferred one, but remember that the
 # owner has seen the transmission even when a better copy arrives later.
+# Apply the conversation's sound policy before the cap, not to the totals.
+# The player still checks the file itself at playback.
 _REPORT = """WITH fits AS MATERIALIZED ({fits}), copies AS ({links}),
     units AS (SELECT coalesce(x.peer,f.id) AS id,bool_or(s.key IS NOT NULL) AS seen
         FROM fits f LEFT JOIN copies x ON x.call=f.id AND x.preferred AND NOT x.separate
@@ -36,6 +38,10 @@ _REPORT = """WITH fits AS MATERIALIZED ({fits}), copies AS ({links}),
     heard AS MATERIALIZED (SELECT u.id,u.seen,e.kind,e.t,e.event_key AS key,r.uid AS recording,
             coalesce(e.t<%(marked)s::timestamptz,false) AS late
         FROM units u JOIN event e ON e.id=u.id JOIN recording r ON r.id=e.recording_id),
+    audible AS (SELECT h.key,h.recording,h.t FROM heard h JOIN event e ON e.id=h.id
+        JOIN call c ON c.event_id=h.id JOIN protocol p ON p.id=e.protocol_id
+        WHERE NOT h.seen AND h.kind='call' AND c.mp3<>'' AND p.name=ANY(%(audible)s)
+            AND NOT {encrypted}),
     speakers AS (SELECT p.scheme,p.value FROM heard h JOIN event_party a ON a.event_id=h.id
         JOIN party p ON p.id=a.party_id WHERE a.role IN ('sender','source','device')
         GROUP BY 1,2 HAVING NOT bool_or(h.seen) AND bool_or(NOT h.late)),
@@ -48,9 +54,9 @@ _REPORT = """WITH fits AS MATERIALIZED ({fits}), copies AS ({links}),
         ARRAY(SELECT jsonb_build_object('scheme',scheme,'value',value) FROM speakers ORDER BY scheme,value LIMIT 12),
         ARRAY(SELECT jsonb_build_object('date',current_date-i,'count',coalesce(n,0))
             FROM generate_series(6,0,-1) i LEFT JOIN days ON day=current_date-i ORDER BY i DESC),
-        count(*) FILTER (WHERE NOT seen AND kind='call'),
+        count(*) FILTER (WHERE NOT seen AND kind='call'),(SELECT count(*) FROM audible),
         ARRAY(SELECT jsonb_build_object('key',key,'rec',replace(recording::text,'-',''))
-            FROM heard WHERE NOT seen AND kind='call' ORDER BY t DESC,key,recording LIMIT 100),
+            FROM audible ORDER BY t DESC,key,recording LIMIT 100),
         ARRAY(SELECT jsonb_build_object('key',key,'rec',replace(recording::text,'-',''),
             'kind',kind,'t',t,'late',late) FROM heard WHERE NOT seen ORDER BY t DESC,key,recording LIMIT 20)
     FROM heard"""
@@ -106,10 +112,16 @@ async def report(request: Request) -> JSONResponse:
         found = await match.compile(conn, Filter.read(filters))
         _, age = await search._age(conn, found)
         links = await receptions.links(conn, "SELECT id FROM fits WHERE kind IN ('call','message')")
-        query = _REPORT.format(fits=_FITS.format(where=found.where), links=links, check=_CHECK)
-        rows = await conn.execute(query.encode(), found.params | {"follow": key, "marked": marked})
+        query = _REPORT.format(
+            fits=_FITS.format(where=found.where),
+            links=links,
+            check=_CHECK,
+            encrypted=content.ENCRYPTED,
+        )
+        params = {"follow": key, "marked": marked, "audible": sorted(files.AUDIBLE)}
+        rows = await conn.execute(query.encode(), found.params | params)
         [
-            (checksum, new, calls, late, last, total, people, week, unseen, queue, items)
+            (checksum, new, calls, late, last, total, people, week, unseen, audible, queue, items)
         ] = await rows.fetchall()
         marker = paging._seal(paging._Place(edge, now, checksum, revision))
         participants = [_public(one) for one in people]
@@ -128,6 +140,7 @@ async def report(request: Request) -> JSONResponse:
             "total_participants": total,
             "week": week,
             "unseen_calls": unseen,
+            "audible_calls": audible,
             "queue": queue,
             "items": items,
         }

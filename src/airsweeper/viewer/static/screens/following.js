@@ -35,7 +35,10 @@ function activity(ctx, id, data, reload) {
     }
   };
   const rows = data.week.map(({ date, count: n }) => ({ label: date, short: date.slice(5), values: [n] }));
-  const queue = data.unseen_calls > data.queue.length ? `Queue newest ${data.queue.length} unseen calls` : "Queue unheard calls";
+  const queue = data.audible_calls > data.queue.length ? `Queue newest ${data.queue.length} calls with sound` : "Queue unheard calls";
+  const sound = data.unseen_calls && !data.audible_calls
+    ? "None of the unseen calls has sound to queue."
+    : "The queue includes late calls with sound.";
   return h("div", {},
     data.loading && note("Recordings are still being indexed. Refresh to check for more matches."),
     h("div", { class: "tiles" }, tile("New calls", data.calls), tile("Other new items", data.new - data.calls),
@@ -45,7 +48,7 @@ function activity(ctx, id, data, reload) {
         facts([["Last heard", data.last ? full(data.last) : "Nothing yet"], ["Marked seen", data.marked ? full(data.marked) : "Not yet"]]),
         h("div", { class: "acts" }, button("Mark all as seen", mark, { cls: "main" }),
           button(queue, () => add(data.queue), { disabled: !data.queue.length })),
-        h("p", { class: "quiet small", style: { marginTop: "10px" } }, "The queue includes late calls with sound. Marking covers all matches on every browser.")),
+        h("p", { class: "quiet small", style: { marginTop: "10px" } }, sound, " Marking covers all matches on every browser.")),
       h("section", { class: "card" }, h("h2", {}, "New participants"),
         data.participants.length ? h("div", { class: "acts" }, data.participants.map((who) =>
           anchor(who.name || who.value, link("identity", { filters: { id: who.id } }), { cls: "btn small" })),

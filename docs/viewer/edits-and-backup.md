@@ -79,7 +79,7 @@ Choose **Follow** on a filtered list in Calls, Search or an identity, or beside 
 
 Only **Mark all as seen** advances the read position. It covers the whole result, not just the newest items shown. All browsers share it. A recording loaded afterwards but heard before the snapshot appears as imported late. The chart counts matches by day heard, including late imports. New participants are senders not seen in previous matches.
 
-The queue takes up to the latest hundred unseen calls, including late ones. It uses the preferred reception and leaves out calls without sound. It does not mark anything as seen. Stopping a follow forgets its read position. The backup includes both follows and their read positions.
+The queue takes the latest hundred unseen calls with sound, including late ones. It uses the preferred reception. Calls without sound still count but never take up queue places. It does not mark anything as seen. Stopping a follow forgets its read position. The backup includes both follows and their read positions.
 
 ## Automatic rules
 
