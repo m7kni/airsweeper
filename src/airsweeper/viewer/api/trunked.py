@@ -119,7 +119,6 @@ def _scope(request: Request, *, frames: bool = False) -> tuple[LiteralString, di
         "e.protocol_id IN (SELECT id FROM protocol WHERE name=ANY(%(protocols)s))",
         "e.kind='frame'" if frames else "e.kind IN ('frame','call','message')",
     ]
-    conditions.append(hours.ONE)
     system = asked.get("system")
     if system and system not in _SYSTEMS:
         raise Problem("bad_filter", "Choose a system from the list.")
@@ -200,7 +199,7 @@ async def _window(
         number = top["id"]
     given = Filter(start=values.get("from"), end=values.get("to"), routine=True)
     match = Match(given, number, {**values, "marker": number})
-    match.add(f"e.id<=%(marker)s AND ({where})")
+    match.add(f"e.id<=%(marker)s AND ({where}) AND {hours.FROZEN}")
     # Every matching event must have this link. Prefer a handset to a potentially busy
     # group. The full predicate still checks roles, ambiguous directions and other filters.
     for key in ("radio", "sender", "recipient", "group"):
@@ -273,7 +272,9 @@ async def items(request: Request) -> JSONResponse:
         await _name(conn, people)
         later = {"count": 0, "state": "exact"}
         if request.query_params.get("after") or request.query_params.get("marker"):
-            later = await paging.arrivals(conn, page["marker"], where=where, params=values)
+            later = await paging.arrivals(
+                conn, page["marker"], where=f"({where}) AND {hours.ONE}", params=values
+            )
     return JSONResponse({**page, "items": rows, "arrivals": later})
 
 
@@ -385,7 +386,10 @@ async def arrivals(request: Request) -> JSONResponse:
     where, values = _scope(request, frames=view == "frames")
     async with _read(request) as conn:
         found = await paging.arrivals(
-            conn, request.query_params.get("marker", ""), where=where, params=values
+            conn,
+            request.query_params.get("marker", ""),
+            where=f"({where}) AND {hours.ONE}",
+            params=values,
         )
     return JSONResponse(found)
 

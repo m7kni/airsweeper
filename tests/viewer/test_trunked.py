@@ -250,6 +250,29 @@ def test_frame_tunings_across_pages_and_refresh(world: World) -> None:
         ]
 
 
+def test_later_lower_tuning_keeps_the_frozen_frame(world: World) -> None:
+    made = trunked.recording("ex-later-tuning")
+    for second in (1, 2):
+        made.heard("dmr", second, decoded={"type": "control", "frame_hex": "abcd"})
+    trunked.install(world.pg, world.folder, made, replica=True)
+    client = world.browser()
+    page = ask(client, "items", limit=1)
+    marker = page["marker"]
+    assert ask(client, "summary", view="frames", marker=marker)["events"] == 2
+    world.pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key,recording_id,protocol_id,
+        decoder_id,kind,checked,frame_type,fields,raw)
+        SELECT t,freq_hz-700,md5('example')::uuid,repeat('a',64),recording_id,protocol_id,
+            decoder_id,kind,checked,frame_type,fields,raw
+        FROM radio.event ORDER BY t LIMIT 1""")
+    frozen = ask(client, "summary", view="frames", marker=marker)
+    assert frozen["events"] == 2
+    [original] = ask(client, "items", after=page["after"])["items"]
+    assert original["freq_hz"] == data.TRUNKED
+    assert ask(client, "arrivals", marker=marker) == {"count": 1, "state": "exact"}
+    fresh = ask(client, "items")
+    assert [r["freq_hz"] for r in fresh["items"]] == [data.TRUNKED, data.TRUNKED - 700]
+
+
 def test_trunked_half_open_dates(world: World) -> None:
     made = trunked.recording("ex-boundaries")
     for t in (0, 1, 2):
