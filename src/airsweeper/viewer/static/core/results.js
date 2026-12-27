@@ -1,0 +1,583 @@
+// The result list that every screen with items shares, and the names of its filters in an address.
+//
+//   const list = resultList(ctx, { fixed: { kind: "message" } });
+//   view.append(list.node);
+//
+// The rows, the counts, the actions and the link "Open in Search" all come from one set of filters,
+// those of the address together with "fixed". So none of them can lose a filter that another has.
+//
+// Filters in an address have the names of the search box, and "q" holds what was typed:
+//   kind type check receiver recording decoder frame modulation signal_group role tag has
+//   id          EX-101, or dmr-radio::EX-101 for one system
+//   freq        153025000, 153025000~5000 or 153000000..154000000, in hertz
+//   snr level width length     30.. or ..60 or 30..60, in dB, dBFS, hertz and seconds
+//   from to     a moment with its zone      encrypted routine    yes or no
+//   text said note name place correction    a word in that place
+//   field.NAME  a decoder's own field, such as field.opcode=4
+// A name that is not here is an error on the page, because leaving it out would show too much.
+//
+// A row opens its item through core/rows.js, as {key, rec}. The detail panel follows the address.
+import { actionButtons } from "./actions.js";
+import { change, link } from "./address.js";
+import { ApiError, get } from "./api.js";
+import { edit } from "./dialog.js";
+import { h, styles } from "./dom.js";
+import { redraw } from "./focus.js";
+import { count, hz, mhz, roleName, seconds } from "./format.js";
+import { icon } from "./icons.js";
+import { anchor, badge, button, check, CHECKS, chip, field, note } from "./parts.js";
+import { itemList, itemRow } from "./rows.js";
+import { message } from "./states.js";
+import { date, full, time, zone } from "./time.js";
+import { playButton } from "../panel/conversation.js";
+
+const PAGE = 50;
+const LOOK_AGAIN = 30_000; // for new arrivals
+
+const LISTS = {
+  kind: "kinds", type: "types", check: "checks", receiver: "receivers", recording: "recordings",
+  decoder: "decoders", frame: "frame_types", modulation: "modulations", signal_group: "signal_groups",
+  role: "roles", tag: "tags", has: "has",
+};
+const RANGES = { snr: "snr_db", level: "level_db", width: "width_hz", length: "seconds" };
+const FLAGS = { yes: true, true: true, no: false, false: false };
+const PLACES = ["text", "said", "note", "name", "place", "correction"];
+
+// Words for the values. The maps have no prototype, because a value may be called "constructor".
+export const KINDS = { __proto__: null, call: "Calls", message: "Messages", signal: "Unknown signals", frame: "Routine frames" };
+export const STATES = { __proto__: null, passed: "Check passed", failed: "Check failed", none: "No check" };
+export const HAS = { __proto__: null, audio: "Sound", note: "Note", tag: "Tag", favourite: "Favourite", correction: "Correction" };
+const NAMES = {
+  __proto__: null, type: "Type", receiver: "Receiver", recording: "Recording", decoder: "Decoder", frame: "Frame type",
+  modulation: "Modulation", signal_group: "Group of signals", role: "Role", tag: "Tag", snr: "Strength", level: "Level",
+  width: "Width", length: "Length", from: "From", to: "Before", id: "Identity",
+};
+const ONE = { __proto__: null, call: ["call", "calls"], message: ["message", "messages"], signal: ["signal", "signals"], frame: ["routine frame", "routine frames"] };
+const FOUND_IN = { __proto__: null, said: "transcript", name: "name", field: "field" };
+
+export const many = (n, [one, more]) => `${count(n)} ${n === 1 ? one : more}`;
+export const kindCount = (n, kind) => many(n, ONE[kind] || [kind, kind]);
+
+const values = (value) => [value].flat().filter((one) => one !== undefined && one !== null && one !== "").map(String);
+const refuse = (text) => {
+  throw new ApiError({ code: "bad_filter", message: text, retry: false }, 400);
+};
+
+function range(name, text) {
+  const [, low, , high] = /^(-?\d+(\.\d+)?)?\.\.(-?\d+(\.\d+)?)?$/.exec(text) || [];
+  if (low || high) return { ...(low && { low: Number(low) }), ...(high && { high: Number(high) }) };
+  if (/^-?\d+(\.\d+)?$/.test(text)) return { low: Number(text), upto: Number(text) };
+  return refuse(`The filter ${name} in this address cannot be read: ${text}`);
+}
+
+function frequency(text) {
+  const exact = /^(\d+)(?:~(\d+))?$/.exec(text);
+  return exact ? { hz: Number(exact[1]), tolerance: Number(exact[2] || 0) } : range("freq", text);
+}
+
+/** What the search service is asked for these filters. This is the only place that says it. */
+export function question(filters) {
+  const made = {};
+  const add = (name, value) => (made[name] ??= []).push(value);
+  const once = (name, key, value) => {
+    if (Object.hasOwn(made, key)) refuse(`The filter ${name} is given twice.`);
+    made[key] = value;
+  };
+  for (const [name, given] of Object.entries(filters)) {
+    for (const value of name === "q" || name === "mode" ? [] : values(given)) {
+      if (Object.hasOwn(LISTS, name)) add(LISTS[name], value);
+      else if (Object.hasOwn(RANGES, name)) once(name, RANGES[name], range(name, value));
+      else if (PLACES.includes(name)) add("words", { text: value, place: name });
+      else if (name === "freq") add("frequencies", frequency(value));
+      else if (name === "id") add("identities", value.split(":").length === 3 ? { id: value } : { value });
+      else if (name === "from" || name === "to") once(name, name, value);
+      else if (name === "encrypted" || name === "routine") {
+        once(name, name, Object.hasOwn(FLAGS, value) ? FLAGS[value] : refuse(`The filter ${name} is yes or no.`));
+      } else if (name.startsWith("field.")) add("fields", { name: name.slice(6), value });
+      else refuse(`Search has no filter called ${name}.`);
+    }
+  }
+  const [mode = "exact"] = values(filters.mode);
+  return { q: values(filters.q).join(" ").trim(), filter: JSON.stringify(made), mode, zone: zone() };
+}
+
+/**
+ * What a list holds. path: the service with the pages, "/count" and "/arrivals". one: the words for
+ * one and for several. row(row, extra): the element. fresh: what the notice of new ones says.
+ * title(row): its name for a screen reader. picks(row): the items that an action gets for it.
+ * freeze: where an action writes down every match, with question() and the marker of the target.
+ */
+const ITEMS = {
+  path: "/search", one: ["item", "items"], fresh: ["new item", "new items"], freeze: "/search/freeze",
+  row: (row, extra) => asRow(row, extra), title: (row) => title(row), picks: (row) => [{ key: row.key, rec: row.recording }],
+};
+
+export const firstPage = (filters, signal, { path } = ITEMS) => get(path, { ...question(filters), limit: PAGE }, signal);
+
+const titles = new Map(); // the plain names of types, as the service gave them
+const typeName = (type) => titles.get(type) || type;
+
+const near = (tolerance) => (tolerance ? `, ${hz(tolerance)} on both sides` : ", exactly");
+
+/** A filter of an address in words, for its chip. */
+export function describe(name, value) {
+  if (name === "kind") return KINDS[value] || value;
+  if (name === "check") return STATES[value] || value;
+  if (name === "type") return `Type: ${typeName(value)}`;
+  if (name === "role") return `Role: ${roleName(value)}`;
+  if (name === "has") return `Has: ${HAS[value] || value}`;
+  if (name === "mode") return value === "fuzzy" ? "Fuzzy" : value;
+  if (name === "encrypted") return FLAGS[value] ? "Encrypted" : "Not encrypted";
+  if (name === "routine") return FLAGS[value] ? "With routine frames" : "Without routine frames";
+  if (name === "from" || name === "to") return `${NAMES[name]} ${Number.isNaN(Date.parse(value)) ? value : full(value)}`;
+  const [low, high] = value.split("..");
+  const edges = (show) => (high === undefined ? show(low) : [low && `from ${show(low)}`, high && `below ${show(high)}`].filter(Boolean).join(" "));
+  if (name === "freq") {
+    const [centre, tolerance] = value.split("~");
+    return `Frequency ${high === undefined ? mhz(centre) + near(Number(tolerance || 0)) : edges(mhz)}`;
+  }
+  const units = { __proto__: null, snr: (v) => `${v} dB`, level: (v) => `${v} dBFS`, width: (v) => hz(Number(v)), length: (v) => seconds(Number(v)) };
+  if (units[name]) return `${NAMES[name]} ${edges(units[name])}`;
+  return `${NAMES[name] || name.replace(/^field\./, "")}: ${value}`;
+}
+
+/** Take a part out of what was typed, or put another in its place. The server counts whole characters. */
+export function retype(q, [start, end], text = "") {
+  const all = Array.from(q);
+  return [all.slice(0, start).join("").trimEnd(), text, all.slice(end).join("").trimStart()].filter(Boolean).join(" ");
+}
+
+function hertz(text, unit, what) {
+  const value = Number(text.trim().replace(",", ".")) * unit;
+  if (!text.trim() || !Number.isFinite(value) || value < 0) throw new Error(`Write the ${what} as a number.`);
+  if (Math.abs(value - Math.round(value)) > 1e-3) throw new Error(`The ${what} has no parts smaller than 1 Hz.`);
+  return Math.round(value);
+}
+
+/** Megahertz, as typed, in whole hertz. */
+export const megahertz = (text) => hertz(text, 1e6, "frequency");
+
+function editFrequency(now, save) {
+  edit({
+    title: "Change the frequency",
+    body: [
+      field("Frequency in MHz", { name: "mhz", value: mhz(now.hz).replace(" MHz", ""), inputmode: "decimal" }),
+      field("Tolerance on both sides in kHz", { name: "khz", value: now.tolerance / 1e3, inputmode: "decimal", hint: "0 finds exactly this frequency." }),
+    ],
+    save: "Search",
+    onSave: ({ mhz: centre, khz }) => save(megahertz(centre), hertz(khz || "0", 1e3, "tolerance")),
+  });
+}
+
+const person = ({ name, value }) => (name ? `${name} (${value})` : value);
+
+function title(row) {
+  if (row.text) return row.text;
+  const from = row.identities.filter((one) => ["sender", "source", "device"].includes(one.role));
+  const to = row.identities.filter((one) => !from.includes(one));
+  const [a, b] = [from, to].map((list) => [...new Set(list.map(person))].slice(0, 3).join(", "));
+  if (a || b) return a && b ? `${a} to ${b}` : a || b;
+  return row.kind === "signal" ? "Unknown signal" : "No text";
+}
+
+/** Why a row fits: each part of the search with the places where it was found. */
+export function reasons(row) {
+  return row.matched.filter((one) => one.in.length).map((one) => {
+    const roles = (one.identities || []).map(({ id, role }) => `${roleName(role, decodeURIComponent(id.split(":")[0]))} on ${decodeURIComponent(id.split(":")[0])}`);
+    const places = one.in.filter((place) => place !== "identity").map((place) => FOUND_IN[place] || place);
+    return h("span", { class: "why" }, `Found ${one.asked}: ${[...new Set([...roles, ...places])].join(", ")}`);
+  });
+}
+
+const PICTURES = { __proto__: null, call: "call", message: "msg", frame: "packet", signal: "q" };
+
+/** One item of the search service as a row of the page. */
+export function asRow(row, extra) {
+  return itemRow({
+    item: { key: row.key, rec: row.recording },
+    icon: row.encrypted ? "lock" : PICTURES[row.kind] || "q",
+    dashed: row.kind === "signal",
+    title: title(row),
+    sub: [
+      row.title !== title(row) && row.title, // an unknown signal has said it already
+      row.freq_hz !== null && h("span", { class: "freq" }, mhz(row.freq_hz)),
+      row.seconds !== null && seconds(row.seconds),
+      row.encrypted && "Encrypted",
+      (row.checked === "failed" || (row.checked === "none" && row.kind !== "call" && row.kind !== "signal")) && CHECKS[row.checked](),
+      ...row.tags.map((tag) => chip(tag)),
+      ...reasons(row),
+    ].filter(Boolean),
+    time: time(row.t),
+    day: date(row.t),
+    strength: row.snr_db ?? undefined,
+    after: row.kind === "call" && !row.encrypted && playButton({ key: row.key, rec: row.recording }, title(row).slice(0, 60)),
+    ...extra,
+  });
+}
+
+const COUNTS = (one, items = (n) => many(n, one)) => ({
+  __proto__: null,
+  pending: () => [icon("clock"), "Counting"],
+  working: (n) => [icon("clock"), `${count(n)} so far, still counting`],
+  "at least": (n) => `${count(n)}+ ${one[1]}`,
+  stale: (n) => [items(n), badge("More may appear", { icon: "clock" })],
+  exact: items,
+  failed: () => "Not counted",
+});
+
+/** Resolves after ms, or at once when the signal stops. */
+const rest = (ms, signal) =>
+  new Promise((done) => {
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", () => { clearTimeout(timer); done(); }, { once: true });
+  });
+
+/**
+ * fixed: filters that the screen itself sets, such as {kind: "message"}.
+ * first: a promise of the first page, if it was already asked for with firstPage().
+ * open(update): what to do when the filters change here. update(filters) returns the new ones, so
+ *   that two quick changes add up. Without it the address changes.
+ * refused(error): told when the search itself is wrong, to say so beside the box.
+ * answered(reply, signal): told about the first page, once its rows are drawn.
+ * of: what the list holds, such as conversations. Without it, items.
+ *
+ * Call pause() from the screen's leave() and resume() from its resume(). A list that was thrown away
+ * stops on its own.
+ */
+export function resultList(ctx, { fixed = {}, first, open, refused, answered, of = ITEMS } = {}) {
+  styles("screens/search.css");
+  const counts = COUNTS(of.one);
+  const address = change(ctx.address, { item: undefined, filters: fixed });
+  const { filters } = address;
+  const to = (screen, next) => link(screen, { ...address, tab: undefined, filters: next });
+  const show = open || ((update) => ctx.go(link(ctx.address.screen, { ...ctx.address, item: undefined, filters: update(ctx.address.filters) }), { replace: true }));
+
+  const chips = h("div", { class: "active", role: "group", "aria-label": "Filters in use" });
+  const notes = h("div");
+  const total = h("b", { class: "count", role: "status" });
+  const hidden = h("span", { class: "hidden-count" });
+  const news = h("span", { class: "news", role: "status" });
+  const all = check("", { on: { change: (event) => pickAll(event.target.checked) }, "data-name": "select all" });
+  const acts = h("div", { class: "with", role: "group", "aria-label": "Do something with the items", hidden: true });
+  const bar = h("div", { class: "rbar" },
+    h("div", { class: "line" }, total, hidden,
+      ctx.address.screen !== "search" && anchor("Open in Search", to("search", filters), { cls: "btn small" })),
+    h("div", { class: "line" }, all, news), acts);
+  const rows = itemList([]);
+  const foot = h("div", { class: "foot" });
+  const node = h("div", { class: "results" }, chips, notes, bar, rows, foot);
+
+  const picks = new Map();
+  let run; // the present search: how far it is, and what it said
+  let live; // what is going on for it now; stopped by pause()
+
+  const begin = () => ({
+    after: undefined, shown: 0, want: PAGE, held: false, back: null, behind: false, loading: false, empty: null, reply: null, trouble: null,
+    count: { state: "pending" }, routine: { state: "pending" },
+  });
+
+  // ---- The filters in use
+
+  const pill = (label, remove, change_) => {
+    const aria = `Remove the filter ${label}`;
+    if (!change_) return button(label, remove, { cls: "small pill", icon: "x", aria });
+    return h("span", { class: "btn small pill two-part" }, button(label, change_, { cls: "link", name: "change the frequency", tip: "Change it" }),
+      button("", remove, { cls: "tiny", icon: "x", aria }));
+  };
+
+  function drawChips() {
+    const own = ctx.address.filters;
+    const q = values(own.q).join(" ").trim();
+    const parts = new Map(); // one part of the text can say several things, such as on:2025-10-26
+    for (const one of run.reply?.read || []) {
+      const key = one.at.join();
+      parts.set(key, { at: one.at, says: [...(parts.get(key)?.says || []), one] });
+    }
+    const typed = [...parts.values()].map(({ at, says }) => {
+      const frequencies = says.flatMap((one) => one.filter.frequencies || []);
+      const exact = says.length === 1 && frequencies.length === 1 && frequencies[0].hz !== undefined && frequencies[0];
+      const label = exact ? describe("freq", `${exact.hz}~${exact.tolerance}`) : says.map((one) => (one.filter.types ? one.filter.types.map((type) => describe("type", type)).join(", ") : one.says)).join(", ");
+      const write = (centre, tolerance) => show((now) => ({ ...now, q: retype(q, at, `freq:${mhz(centre).replace(" MHz", "")}${tolerance ? `~${tolerance / 1e3}kHz` : ""}`) }));
+      return pill(label, () => show((now) => ({ ...now, q: retype(q, at) })), exact && (() => editFrequency(exact, write)));
+    });
+    const set = Object.entries(own).filter(([name]) => name !== "q" && !Object.hasOwn(fixed, name)).flatMap(([name, list]) =>
+      list.map((value) => {
+        const others = (now) => (now[name] || []).filter((one) => one !== value);
+        const exact = name === "freq" && /^\d+(~\d+)?$/.test(value) && frequency(value);
+        const write = (centre, tolerance) => show((now) => ({ ...now, freq: [...others(now), `${centre}~${tolerance}`] }));
+        return pill(describe(name, value), () => show((now) => ({ ...now, [name]: others(now) })), exact && (() => editFrequency(exact, write)));
+      }));
+    const each = [...typed, ...set];
+    redraw(() => chips.replaceChildren(...each, ...(each.length ? [button("Clear all", () => show(() => ({})), { cls: "link" })] : [])));
+    chips.hidden = !each.length;
+  }
+
+  // ---- Counts, choices and actions
+
+  function drawCounts() {
+    const { state, count: n } = run.count;
+    // Counting again cannot help a list from before a restart of the viewer. Its foot offers to load it again.
+    const again = (name, aria) => run[name].state === "failed" && run.trouble?.code !== "list_expired" &&
+      button("Count again", () => { run[name] = { state: "pending" }; tally(); }, { cls: "link", name: `count again: ${name}`, aria });
+    redraw(() => total.replaceChildren(...[counts[state](n), again("count")].flat().filter(Boolean)));
+    total.dataset.state = state;
+    const left = run.routine;
+    const words = left.count > 0 && left.state in counts && left.state !== "failed" && left.state !== "pending";
+    const more = left.state === "at least" ? "+" : "";
+    redraw(() => hidden.replaceChildren(...(words
+      ? [`${count(left.count)}${more} routine ${left.count === 1 ? "frame" : "frames"} hidden`, button("Show them", () => show((now) => ({ ...now, routine: "yes" })), { cls: "link", name: "show routine frames" })]
+      : left.state === "failed" ? ["Routine frames not counted", again("routine", "Count again the routine frames")].filter(Boolean) : [])));
+    hidden.dataset.state = left.state;
+    drawPicks();
+  }
+
+  /** What an action gets. The marker lets it freeze the very list that is on the page. */
+  function target() {
+    if (picks.size) {
+      const items = [...picks.values()].flat();
+      return { items, count: items.length, address };
+    }
+    // Only a list of items knows how many items all its matches are.
+    const known = of === ITEMS && run.count.state === "exact";
+    return { items: null, count: known ? run.count.count : null, address, marker: run.reply?.marker, freeze: of.freeze };
+  }
+
+  function drawPicks() {
+    const box = all.querySelector("input");
+    box.checked = picks.size > 0 && picks.size === run.shown;
+    box.indeterminate = picks.size > 0 && picks.size < run.shown;
+    all.querySelector("span").textContent = picks.size ? `${count(picks.size)} selected${of.picked ? of.picked(target().count) : ""}` : `Select all ${count(run.shown)} shown`;
+    all.hidden = !run.shown;
+    const given = target();
+    const buttons = run.shown ? actionButtons(given) : [];
+    const words = given.items ? "With the selected items" : given.count === null ? "With every match, however many" : `With all ${many(given.count, of.one)}`;
+    redraw(() => acts.replaceChildren(h("span", { class: "quiet small" }, words), ...buttons));
+    acts.hidden = !buttons.length;
+  }
+
+  function pickAll(on) {
+    picks.clear();
+    for (const box of rows.querySelectorAll(".pick input")) {
+      if (box.checked !== on) box.checked = on;
+      if (on) picks.set(box.value, box.items);
+    }
+    drawPicks();
+  }
+
+  function pickBox(row) {
+    const id = `${row.key} ${row.recording}`; // one key can be in two recordings
+    const box = h("input", {
+      type: "checkbox", value: id, "aria-label": `Select: ${of.title(row).slice(0, 60)}`, "data-name": "select",
+      on: { change: () => { if (box.checked) picks.set(id, box.items); else picks.delete(id); drawPicks(); } },
+    });
+    box.items = of.picks(row);
+    return h("label", { class: "pick" }, box);
+  }
+
+  // ---- The rows
+
+  function nothing() {
+    const why = run.empty || (run.behind || run.loading ? "indexing" : "no_matches");
+    const again = button("Check again", reload, { cls: "main" });
+    const clear = button("Clear all filters", () => show(() => ({})));
+    if (why === "no_capture") return message("no-capture", { actions: [clear] });
+    if (why === "indexing") return message("indexing", { title: "Nothing found yet", actions: [again] });
+    if (run.routine.count > 0) {
+      const frames = button("Show the routine frames", () => show((now) => ({ ...now, routine: "yes" })), { cls: "main" });
+      return message("empty", { title: "Only routine frames matched", text: "They are left out until you ask for them.", actions: [frames, clear] });
+    }
+    const fuzzy = run.reply.filter.words && run.reply.filter.mode !== "fuzzy" &&
+      button("Allow small spelling differences", () => show((now) => ({ ...now, mode: "fuzzy" })));
+    return message("empty", { actions: [fuzzy, clear].filter(Boolean) });
+  }
+
+  const looked = () => (run.back ? `Looked back to ${full(run.back)}.` : "");
+  const keepOn = () => { run.held = false; drawFoot(); look(); };
+
+  function footer() {
+    if (run.trouble) return trouble(run.trouble);
+    if (!run.reply) return message("loading");
+    if (run.after === null) {
+      if (!run.shown) return nothing();
+      const more = run.behind || run.loading;
+      return h("p", { class: "quiet center" }, more ? "That is everything so far. Some recordings are still being read, so more may appear." : "That is everything.");
+    }
+    if (run.held) return h("div", { class: "center quiet" }, `Stopped. ${looked()} `, button("Keep looking", keepOn, { name: "look" }));
+    if (run.shown < run.want) {
+      const stop = button("Stop", () => { run.held = true; drawFoot(); }, { name: "look", cls: "small" });
+      return h("div", { class: "center quiet looking" }, run.shown ? "" : "Nothing found yet. ", `${looked()} Still looking. `, stop);
+    }
+    const next = () => { run.want = run.shown + PAGE; run.asked = true; look(); };
+    return h("div", { class: "center" }, button("Show more", next, { name: "more" }), h("span", { class: "quiet small" }, ` ${count(run.shown)} shown`));
+  }
+
+  function trouble(error) {
+    const known = error.retry !== undefined; // an ApiError, whose sentence is meant for the reader
+    if (error.code === "list_expired") {
+      return message("error", { title: "This list has expired", text: "The viewer was started again meanwhile.", actions: [button("Load the list again", reload, { cls: "main" })] });
+    }
+    if (error.suggest) {
+      const { from, to: end } = error.suggest;
+      const use = button("Search the last day with items", () => show((now) => ({ ...now, from, to: end })), { cls: "main" });
+      return message("empty", { title: "This search needs a time range", text: error.message, actions: [use] });
+    }
+    if (error.status === 400) return message("empty", { title: "Nothing was searched", text: error.message });
+    const again = () => { run.trouble = null; look(); };
+    return message("error", { text: known ? error.message : undefined, actions: known && !error.retry ? [] : [button("Try again", again, { cls: "main" })] });
+  }
+
+  const drawFoot = () => redraw(() => foot.replaceChildren(footer()));
+
+  function took(reply) {
+    if (!run.reply) {
+      run.reply = reply;
+      for (const [type, name] of Object.entries(reply.titles)) titles.set(type, name);
+      if (reply.filter.routine || reply.filter.kinds) run.routine = { state: "exact", count: 0 };
+      picks.clear();
+      redraw(() => rows.replaceChildren());
+      node.removeAttribute("aria-busy");
+      bar.hidden = false;
+      drawChips();
+      notes.replaceChildren(...reply.notes.map((text) => note(text)));
+    }
+    const made = reply.items.map((row) => of.row(row, { before: pickBox(row) }));
+    rows.append(...made);
+    if (run.asked && made.length) made[0].querySelector("[data-open]").focus({ preventScroll: true });
+    if (made.length) run.asked = false;
+    Object.assign(run, { shown: run.shown + made.length, after: reply.after, back: reply.searched_back_to, loading: reply.loading, empty: run.empty || reply.empty });
+    run.behind ||= reply.indexing;
+    // At the end the list itself is the count.
+    if (run.after === null) run.count = { state: run.behind ? "stale" : "exact", count: run.shown };
+    drawCounts();
+  }
+
+  async function look() {
+    const mine = live;
+    if (!mine || mine.looking) return;
+    mine.looking = true;
+    const { signal } = mine;
+    try {
+      while (run.after !== null && run.shown < run.want && !run.held) {
+        drawFoot();
+        const early = first;
+        first = undefined;
+        const { reply: known, after } = run;
+        const reply = await (early || (known ? get(of.path, { ...question(filters), after, limit: run.want - run.shown }, signal) : firstPage(filters, signal, of)));
+        if (signal.aborted) return;
+        took(reply);
+        if (!known) answered?.(reply, signal);
+        if (run.shown) tally();
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error.retry === undefined) console.error(error);
+      run.trouble = error;
+      node.removeAttribute("aria-busy");
+      if (!run.reply) {
+        rows.replaceChildren();
+        bar.hidden = true;
+        if (error.status === 400) refused?.(error);
+      }
+    } finally {
+      mine.looking = false;
+    }
+    drawFoot();
+    if (run.reply) {
+      tally();
+      watch();
+    }
+  }
+
+  /** Counts come after the rows, so that a slow one never holds them up. They are of this very list:
+   *  what arrives later is news, and in no number here. */
+  function tally() {
+    drawCounts();
+    for (const name of ["count", "routine"]) reckon(name);
+  }
+
+  /** Ask for one of the two counts until it is there. Each goes on its own, so that one that waits is
+   *  always one that was asked for. */
+  async function reckon(name) {
+    const mine = live;
+    const waits = () => ["pending", "working"].includes(run[name].state);
+    if (!mine || mine.counting.has(name)) return;
+    mine.counting.add(name);
+    const extra = name === "routine" ? { routine: 1 } : {};
+    while (waits()) {
+      let found;
+      try {
+        found = await get(name === "routine" ? "/search/count" : `${of.path}/count`, { ...question(filters), ...extra, after: run[name].after, marker: run.reply.marker }, mine.signal);
+      } catch (error) {
+        if (mine.signal.aborted) return;
+        if (error.retry === undefined) console.error(error);
+        found = { state: "failed" };
+        if (waits() && error.code === "list_expired") {
+          run.trouble = error;
+          drawFoot();
+        }
+      }
+      if (mine.signal.aborted) return;
+      // The number is a total already. The list may have ended meanwhile, and then it knows better.
+      if (waits()) run[name] = found;
+      drawCounts();
+      if (name === "routine" && !run.shown && run.after === null) drawFoot(); // they may be all there is
+    }
+    mine.counting.delete(name);
+  }
+
+  /** New arrivals are only announced. The rows stay where they are until the reader asks. */
+  async function watch() {
+    const mine = live;
+    if (!mine || mine.watching) return;
+    mine.watching = true;
+    let said = "";
+    while (!mine.signal.aborted) {
+      await rest(LOOK_AGAIN, mine.signal);
+      if (mine.signal.aborted) return;
+      if (document.hidden) continue;
+      let words = said;
+      try {
+        const { count: n, state } = await get(`${of.path}/arrivals`, { ...question(filters), marker: run.reply.marker }, mine.signal);
+        if (n) words = state === "exact" ? many(n, of.fresh) : `${count(n)}+ ${of.fresh[1]}`;
+      } catch (error) {
+        if (mine.signal.aborted) return;
+        if (error.code === "list_expired") words = "This list is from before a restart";
+        // Anything else may be over the next time.
+      }
+      if (words === said) continue;
+      said = words;
+      redraw(() => news.replaceChildren(words, button("Load again", () => { reload(); scrollTo(0, 0); }, { cls: "link", name: "load again" })));
+    }
+  }
+
+  function pause() {
+    live?.stop.abort();
+    live = undefined;
+  }
+
+  function resume() {
+    if (live || ctx.signal.aborted) return;
+    const stop = new AbortController();
+    live = { stop, signal: stop.signal, counting: new Set() };
+    if (!run.trouble) look();
+    else if (run.reply) {
+      tally(); // the rows stopped, and the counts of what is there go on
+      watch();
+    }
+  }
+
+  function reload() {
+    pause();
+    run = begin();
+    news.replaceChildren();
+    node.setAttribute("aria-busy", "true");
+    if (!rows.children.length) bar.hidden = true;
+    drawChips();
+    drawCounts();
+    resume();
+  }
+
+  ctx.signal.addEventListener("abort", pause);
+  reload();
+  return { node, pause, resume, reload };
+}

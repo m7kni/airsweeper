@@ -1,0 +1,333 @@
+"""Conversations: the calls that belong together, in time order, for any one of them.
+
+A conversation has no public identifier. Its own is the key of its first call, and that changes when
+an earlier call is loaded. So every address names a call, and any call of a conversation will do.
+
+A call may be heard only through viewer.files, which asks again each time. What is said here about
+its audio is only for showing.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from uuid import UUID
+
+from psycopg import AsyncConnection
+from psycopg.rows import dict_row
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from airsweeper import listen_conversations
+from airsweeper.viewer import files, ids, refresh
+from airsweeper.viewer.api.search import _filter, _limit, frozen
+from airsweeper.viewer.api.summary import _open, _public
+from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.names import title
+from airsweeper.viewer.paging import stamp
+from airsweeper.viewer.query import conversations
+from airsweeper.viewer.query.match import names
+from airsweeper.viewer.refresh import summaries
+
+HALF = 100  # calls on each side of the one that was asked for
+_CHOICES = 50
+_USUAL_LIMIT = 4  # seconds, which the grouping uses for a type without a limit of its own
+_SENDER = ("sender", "source", "device")
+Row = dict[str, Any]
+
+_GROUP = """SELECT m.conversation,g.version,g.reason,g.uncertain<>0 AS uncertain,g.start_utc AS start,
+    g.end_utc AS end FROM conversation_members m JOIN conversations g ON g.id=m.conversation
+    WHERE m.call=%(id)s"""
+# "before" is the call or the best copy of it that comes just before. The same one means a copy.
+_LINE = """SELECT call,copy_of,speaker,gap_seconds,row_number() OVER w AS n,count(*) OVER () AS total,count(copy_of) OVER () AS copies,
+    lag(coalesce(copy_of,call)) OVER w AS before FROM conversation_members
+    WHERE conversation=%(conversation)s WINDOW w AS (ORDER BY ordinal)"""
+_ALONE = """SELECT %(id)s::bigint AS call,NULL::bigint AS copy_of,NULL::text AS speaker,
+    0::float8 AS gap_seconds,1::bigint AS n,1::bigint AS total,0::bigint AS copies,NULL::bigint AS before"""
+_CALLS = """WITH line AS ({line})
+    SELECT l.call AS id,l.n,l.total,l.copies,l.gap_seconds,l.speaker,
+        l.before IS NOT NULL AND l.before<>coalesce(l.copy_of,l.call) AS joined,
+        o.event_key AS copy_of,e.event_key AS key,r.uid AS recording,e.t,e.seconds,e.freq_hz,
+        p.name AS type,p.title,c.status,c.slot,c.colour,c.mp3 IS NOT NULL AS stored,
+        e.encrypted OR c.status LIKE 'encrypted%%' AS encrypted,r.radio AS receiver,
+        (SELECT d.text FROM document d WHERE d.event_id=e.id AND d.part='transcript') AS joined_text,
+        (SELECT jsonb_agg(jsonb_build_object('role',x.role,'scheme',q.scheme,'value',q.value)
+            ORDER BY x.role,q.scheme,q.value) FROM event_party x JOIN party q ON q.id=x.party_id
+            WHERE x.event_id=e.id) AS who
+    FROM line l JOIN event e ON e.id=l.call JOIN call c ON c.event_id=e.id
+    JOIN recording r ON r.id=e.recording_id LEFT JOIN protocol p ON p.id=e.protocol_id
+    LEFT JOIN event o ON o.id=l.copy_of
+    WHERE l.n BETWEEN (SELECT n FROM line WHERE call=%(id)s)+%(low)s
+        AND (SELECT n FROM line WHERE call=%(id)s)+%(high)s ORDER BY l.n"""
+_HEARD = """SELECT v.event_id,v.model,v.state,v.text FROM call_transcript v
+    LEFT JOIN transcript t ON t.event_key=v.event_key AND t.model=v.model
+    WHERE v.event_id=ANY(%(ids)s) ORDER BY t.priority,v.model"""
+
+
+async def _rows(conn: AsyncConnection, query: str, values: Row) -> list[Row]:
+    async with conn.cursor(row_factory=dict_row) as cursor:
+        await cursor.execute(query.encode(), values)
+        return await cursor.fetchall()
+
+
+async def _places(conn: AsyncConnection, key: str, within: str) -> list[Row]:
+    """Where the item is now. A key that it had before a better decoder moved it leads there too."""
+    if found := (await ids.find(conn, key, within))["items"]:
+        return found
+    there = await refresh.existing(conn, "viewer.known_key", "viewer.item")
+    if len(there) == 2:
+        moved = await _rows(
+            conn,
+            """SELECT DISTINCT i.key,i.recording FROM (
+                SELECT DISTINCT ON (key,recording) item FROM viewer.known_key
+                WHERE left(key,length(%(key)s))=%(key)s
+                    AND (%(within)s::uuid IS NULL OR recording=%(within)s)
+                ORDER BY key,recording,link IS NOT NULL,link DESC) k
+            JOIN viewer.item i ON i.id=k.item""",
+            {"key": key, "within": ids.recording(within) if within else None},
+        )
+        for one in moved:
+            found += (await ids.find(conn, one["key"], one["recording"].hex))["items"]
+    if not found:
+        raise Problem("no_item", "This item is not in the search copy any more.", 404)
+    return found
+
+
+def _audio(row: Row) -> str:
+    if row["encrypted"]:
+        return "encrypted"
+    if row["type"] not in files.AUDIBLE:
+        return "left_out"
+    return "stored" if row["stored"] else "not_stored"
+
+
+def _said(row: Row, readings: list[Row]) -> Row:
+    """The transcript, or why there is none. One reading is enough, whatever the other models did."""
+    if row["encrypted"]:
+        return {"state": "not_possible", "text": None, "model": None}
+    for one in readings:
+        if one["state"] == "done":
+            return {"state": "done", "text": one["text"], "model": one["model"]}
+    if text := row["joined_text"]:  # from a load that kept no models
+        return {"state": "done", "text": text, "model": None}
+    states = {one["state"] for one in readings}
+    for state in ("waiting", "no speech", "failed"):
+        if state in states:
+            return {"state": state.replace(" ", "_"), "text": None, "model": None}
+    state = "none" if row["stored"] and not states else "not_possible"
+    return {"state": state, "text": None, "model": None}
+
+
+def _call(row: Row, uncertain: bool, readings: list[Row], named: dict[str, str]) -> Row:
+    people = []
+    for one in row["who"] or []:
+        who = _public(one)
+        people.append((one["role"], who | {"name": named.get(who["id"])}))
+    speaker = next((who for role, who in people if role in _SENDER), None)
+    if not speaker and row["speaker"]:
+        speaker = {"id": None, "value": row["speaker"], "name": None}
+    names_ = ("key", "copy_of", "seconds", "freq_hz", "type", "status", "slot", "colour")
+    return {
+        **{name: row[name] for name in (*names_, "receiver", "encrypted")},
+        "recording": row["recording"].hex,
+        "t": stamp(row["t"]),
+        "title": row["title"] or title(row["type"]),
+        "speaker": speaker,
+        "to": next((who for role, who in people if role in ("group", "receiver")), None),
+        "joined": {"gap": row["gap_seconds"], "uncertain": uncertain} if row["joined"] else None,
+        "audio": _audio(row),
+        "transcript": _said(row, readings),
+    }
+
+
+async def _grouping(conn: AsyncConnection, group: Row, protocol: str | None) -> Row:
+    """Why the calls are together. The limits are known only for the version that this code has."""
+    limit = None
+    if group["version"] == listen_conversations.VERSION:
+        limit = listen_conversations.GAPS.get(protocol or "", _USUAL_LIMIT)
+        if await refresh.existing(conn, "radio.conversation_limits"):
+            own = await _rows(
+                conn,
+                "SELECT seconds FROM conversation_limits WHERE mode=%(mode)s",
+                {"mode": protocol},
+            )
+            limit = own[0]["seconds"] if own else limit
+    return {
+        "reason": group["reason"],
+        "uncertain": group["uncertain"],
+        "version": group["version"],
+        "limit_seconds": limit,
+    }
+
+
+async def conversation(
+    conn: AsyncConnection, key: str, recording: UUID, side: str = "around"
+) -> Row:
+    """The calls around this one, or those just before or after it. None if the item is no call."""
+    [item] = await _rows(
+        conn,
+        """SELECT e.id,e.kind::text AS kind,p.name AS type FROM event e
+        JOIN recording r ON r.id=e.recording_id LEFT JOIN protocol p ON p.id=e.protocol_id
+        WHERE e.uid=left(%(key)s,32)::uuid AND e.event_key=%(key)s AND r.uid=%(recording)s""",
+        {"key": key, "recording": recording},
+    )
+    if item["kind"] != "call":
+        return {"kind": item["kind"], "calls": []}
+    # A call that failed, or that was loaded since the last grouping, is in no conversation.
+    group = None
+    tables = {"radio.conversations", "radio.conversation_members"}
+    if await refresh.existing(conn, *tables) == tables:
+        group = next(iter(await _rows(conn, _GROUP, {"id": item["id"]})), None)
+    low, high = {"before": (-2 * HALF, -1), "after": (1, 2 * HALF)}.get(side, (-HALF, HALF))
+    values = {"id": item["id"], "low": low, "high": high}
+    if group:
+        values["conversation"] = group["conversation"]
+    rows = await _rows(conn, _CALLS.replace("{line}", _LINE if group else _ALONE), values)
+    readings: dict[int, list[Row]] = {}
+    if await refresh.existing(conn, "radio.call_transcript"):
+        for one in await _rows(conn, _HEARD, {"ids": [row["id"] for row in rows]}):
+            readings.setdefault(one["event_id"], []).append(one)
+    named = await names(conn) if await refresh.existing(conn, "viewer.name") else {}
+    uncertain = bool(group and group["uncertain"])
+    calls = [_call(row, uncertain, readings.get(row["id"], []), named) for row in rows]
+    return {
+        "kind": "call",
+        "grouping": await _grouping(conn, group, item["type"]) if group else None,
+        "start": stamp(group["start"]) if group else None,
+        "end": stamp(group["end"]) if group else None,
+        "total": rows[0]["total"] if rows else 0,
+        "copies": rows[0]["copies"] if rows else 0,
+        "earlier": rows[0]["n"] - 1 if rows else 0,
+        "later": rows[-1]["total"] - rows[-1]["n"] if rows else 0,
+        "calls": calls,
+    }
+
+
+async def show(request: Request) -> JSONResponse:
+    """Show the conversation of a call, in time order. "key" in the reply is that call's present key.
+
+    A long one comes in parts. "earlier" and "later" say how many calls are left out, and "side",
+    before or after, asks for the ones next to a call. With "q" and "filter" as for a search, "from"
+    and "to" repeat the time range of that search. An item that is no call has no calls.
+    """
+    key = ids.item(request.path_params["key"])
+    side = request.query_params.get("side", "around")
+    if side not in ("around", "before", "after"):
+        raise Problem("bad_side", "side is before or after.")
+    start = end = None
+    try:
+        given, _ = _filter(request.query_params)
+        start, end = given.start, given.end
+    except Problem:
+        pass  # the search itself says what is wrong with it. Here it only has no range
+    async with _open(request) as conn:
+        places = await _places(conn, key, request.query_params.get("recording", ""))
+        if len(places) > 1:
+            return JSONResponse({"several": True, "items": places})
+        [place] = places
+        found = await conversation(conn, place["key"], ids.recording(place["recording"]), side)
+    return JSONResponse(
+        {
+            "several": False,
+            **place,
+            "from": stamp(start) if start else None,
+            "to": stamp(end) if end else None,
+            **found,
+        }
+    )
+
+
+async def _people(conn: AsyncConnection, *, groups: bool, text: str = "") -> list[Row]:
+    """The busiest talkgroups or radios of all calls, or those with this number or name."""
+    named = await names(conn)
+    called = [who for who, name in named.items() if text and text.lower() in name.lower()]
+    rows = await _rows(
+        conn,
+        """SELECT i.scheme,i.value,sum(h.events)::bigint AS calls FROM viewer_derived.party_hour h
+        JOIN viewer_derived.identity i ON i.id=h.identity
+        WHERE h.kind='call' AND (h.role='group')=%(groups)s AND (%(text)s='' OR lower(i.value)=lower(%(text)s)
+            OR (i.scheme,i.value) IN (SELECT * FROM unnest(%(schemes)s::text[],%(values)s::text[])))
+        GROUP BY 1,2 ORDER BY calls DESC,1,2 LIMIT %(most)s""",
+        {
+            "groups": groups,
+            "text": text,
+            "schemes": [ids.Identity.parse(who).scheme for who in called],
+            "values": [ids.Identity.parse(who).value for who in called],
+            "most": _CHOICES,
+        },
+    )
+    found = [_public(row) | row for row in rows]
+    return [one | {"name": named.get(one["id"])} for one in found]
+
+
+async def choices(request: Request) -> JSONResponse:
+    """List the types, talkgroups and radios of the calls, the busiest first.
+
+    "talkgroup" or "radio" asks only for those with exactly this number, or with this in their name.
+    """
+    asked = request.query_params
+    text = {name: asked.get(name, "").strip() for name in ("talkgroup", "radio")}
+    if any("\0" in one or len(one) > 500 for one in text.values()):
+        raise Problem("bad_filter", "This is not a number or name.")
+    async with _open(request) as conn:
+        found: Row = await refresh.status(conn, summaries.PARTIES)
+        if text["talkgroup"] or not text["radio"]:
+            found["talkgroups"] = await _people(conn, groups=True, text=text["talkgroup"])
+        if text["radio"] or not text["talkgroup"]:
+            found["radios"] = await _people(conn, groups=False, text=text["radio"])
+        if not any(text.values()):
+            types = await _rows(
+                conn,
+                """SELECT protocol AS type,sum(events)::bigint AS calls FROM viewer_derived.channel
+                WHERE kind='call' AND protocol<>'' GROUP BY 1 ORDER BY 2 DESC,1""",
+                {},
+            )
+            found["types"] = [one | {"title": title(one["type"])} for one in types]
+    return JSONResponse(found)
+
+
+async def show_page(request: Request) -> JSONResponse:
+    """Find conversations with a call that fits, newest such call first. The search is as for items."""
+    given, read = _filter(request.query_params)
+    async with _open(request) as conn:
+        found = await conversations.page(
+            conn, given, request.query_params.get("after"), _limit(request)
+        )
+    for one in found["items"]:
+        one["title"] = one["title"] or title(one["type"])
+    titles = {name: title(name) for name in given.types}
+    return JSONResponse({"read": read, "filter": given.json(), "titles": titles, **found})
+
+
+async def show_count(request: Request) -> JSONResponse:
+    """Count the conversations with a call that fits. With "marker", as they were for that page."""
+    given, _ = _filter(request.query_params)
+    async with _open(request) as conn:
+        asked = request.query_params
+        found = await conversations.count(
+            conn, given, asked.get("after"), listed=asked.get("marker")
+        )
+    return JSONResponse(found)
+
+
+async def show_arrivals(request: Request) -> JSONResponse:
+    """Count the conversations that got a call that fits since a page. Give its "marker"."""
+    given, _ = _filter(request.query_params)
+    async with _open(request) as conn:
+        asked = request.query_params.get("marker", "")
+        return JSONResponse(await conversations.arrivals(conn, given, asked))
+
+
+async def freeze(request: Request) -> JSONResponse:
+    """Freeze every call of the conversations that fit into a fixed list, without the copies."""
+    return await frozen(request, conversations.freeze)
+
+
+routes = [
+    Route("/calls/conversations", show_page),
+    Route("/calls/conversations/count", show_count),
+    Route("/calls/conversations/arrivals", show_arrivals),
+    Route("/calls/conversations/freeze", freeze, methods=["POST"]),
+    Route("/items/{key}/conversation", show),
+    Route("/calls/choices", choices),
+]

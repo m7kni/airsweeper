@@ -6,6 +6,7 @@ from importlib.resources import files
 
 from playwright.sync_api import Page, expect
 
+from tools.viewer.check_search import prepare
 from tools.viewer.run import Viewer
 
 MENU = [
@@ -54,6 +55,7 @@ def _brightness(page: Page) -> float:
 def check(page: Page, viewer: Viewer) -> None:
     if _server_only(page, viewer):
         return
+    prepare(viewer)  # the Search screen reads the viewer's own tables
     page.goto(viewer.url)
     expect(_menu(page)).to_have_text(MENU)
     assert (_brightness(page) > 128) == (viewer.theme == "light"), "the wrong theme is shown"
@@ -73,6 +75,7 @@ def check(page: Page, viewer: Viewer) -> None:
 def keyboard(page: Page, viewer: Viewer) -> None:
     if _server_only(page, viewer):
         return
+    prepare(viewer)  # the Search screen reads the viewer's own tables
     page.goto(viewer.url)
     _arrived(page, "Home")
     calls = _menu(page).get_by_text("Calls", exact=True).locator("xpath=ancestor-or-self::a")
@@ -86,6 +89,8 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     # The page takes a closed dialog out a moment later, and gives the focus back as it does so.
     expect(page.locator("dialog")).to_have_count(0)
     expect(calls).to_be_focused()
+    page.goto(viewer.url + "#/home")  # a screen with its own search box keeps the key for that
+    _arrived(page, "Home")
     page.keyboard.press("/")
     page.keyboard.type("blue kettle")
     page.keyboard.press("Enter")

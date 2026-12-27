@@ -1,1 +1,329 @@
-export default { title: "Search" };
+// Search: one box, the filters beside it, and the shared result list.
+import { change, link } from "../core/address.js";
+import { get } from "../core/api.js";
+import { edit } from "../core/dialog.js";
+import { h } from "../core/dom.js";
+import { redraw } from "../core/focus.js";
+import { roleName } from "../core/format.js";
+import { button, check, choice, field } from "../core/parts.js";
+import { firstPage, HAS, kindCount, KINDS, megahertz, question, resultList, STATES } from "../core/results.js";
+import { dateOf, day, moment, moments, time, zoneLabel } from "../core/time.js";
+
+const HOUR = 3600e3;
+const SHOWN = 9; // choices of one filter before "More"
+const MODES = { exact: "Finds the words as typed.", fuzzy: "Also finds small spelling differences." };
+
+const views = new WeakMap(); // what leave() and resume() need, by view
+let handed; // the first page that was asked for before the address changed: {href, reply}
+
+const stamp = (ms) => new Date(ms).toISOString();
+const one = (filters, name) => filters[name]?.[0] ?? "";
+
+function yesterdayEvening() {
+  const midnight = day(dateOf(Date.now()))[0];
+  return { from: stamp(moment(`${dateOf(midnight - 1)}T18:00`)), to: stamp(midnight) };
+}
+
+/** A time as the date and time boxes of a browser write it. */
+const local = (t) => (t && !Number.isNaN(Date.parse(t)) ? `${dateOf(t)}T${time(t).slice(0, 5)}` : "");
+
+function askTimes(filters, open) {
+  const now = { from: one(filters, "from"), to: one(filters, "to") };
+  // An hour that the clock shows twice counts as a whole: from its first start to its last end.
+  const read = (name, text, pick) => {
+    if (!text) return "";
+    if (text === local(now[name])) return now[name]; // untouched, so also its seconds stay
+    return stamp(pick(moments(text)) ?? moment(text));
+  };
+  edit({
+    title: "Choose a time range",
+    body: [
+      field(`From (${zoneLabel()} time)`, { name: "from", type: "datetime-local", value: local(now.from) }),
+      field(`Before (${zoneLabel()} time)`, { name: "to", type: "datetime-local", value: local(now.to), hint: "Leave one empty for no limit on that side." }),
+    ],
+    save: "Search",
+    onSave({ from, to }) {
+      const next = { from: read("from", from, (all) => all[0]), to: read("to", to, (all) => all.at(-1)) };
+      if (next.from && next.to && next.from >= next.to) throw new Error("The start must be before the end.");
+      open((now_) => ({ ...now_, ...next }));
+    },
+  });
+}
+
+/** Tick boxes for one filter. list holds [value, label]. What is chosen is always among them. */
+export function ticks(legend, name, list, filters, open) {
+  const chosen = filters[name] || [];
+  const every = [...list, ...chosen.filter((value) => !list.some(([v]) => v === value)).map((value) => [value, value])];
+  const box = ([value, label]) =>
+    check(label, {
+      checked: chosen.includes(value), id: `f-${name}-${value}`,
+      on: { change: ({ target }) => open((now) => ({ ...now, [name]: [...(now[name] || []).filter((v) => v !== value), ...(target.checked ? [value] : [])] })) },
+    });
+  const first = every.filter(([value], i) => i < SHOWN || chosen.includes(value));
+  const others = every.filter((entry) => !first.includes(entry));
+  return h("fieldset", {}, h("legend", {}, legend), first.map(box),
+    others.length > 0 && h("details", {}, h("summary", { class: "small" }, `${others.length} more`), others.map(box)));
+}
+
+let choices; // the types and receivers there are. Asked once, and again after a failure
+
+function readChoices() {
+  const next = new Date(Math.ceil(Date.now() / HOUR) * HOUR + 24 * HOUR).toISOString();
+  choices ??= get("/summary/counts", { from: "1970-01-01T00:00Z", to: next }).catch((error) => {
+    choices = undefined;
+    throw error;
+  });
+  return choices;
+}
+
+/** Types and receivers come from the summary, after the rows. */
+function lists(filters, open, answered) {
+  const box = h("div");
+  const draw = (types, receivers, problem) =>
+    redraw(() => box.replaceChildren(ticks("Type", "type", types, filters, open), ticks("Receiver", "receiver", receivers, filters, open),
+      ...(problem ? [h("p", { class: "quiet small" }, "The lists of types and receivers did not load. "), button("Load them", load, { cls: "link" })] : [])));
+  async function load() {
+    try {
+      const { types, receivers } = await readChoices();
+      const names = (rows, name) => rows.filter((row) => row[name]).map((row) => [row[name], row.title || row[name]]);
+      // Unknown signals are a kind already. An address can still choose that type.
+      const known = types.filter(({ type }) => type !== "unknown" || filters.type?.includes(type));
+      draw(names(known, "type"), names(receivers, "receiver"));
+    } catch (error) {
+      if (error.retry === undefined) console.error(error);
+      draw([], [], true);
+    }
+  }
+  draw([], []);
+  answered.then(load);
+  return box;
+}
+
+function strength(filters, open) {
+  const now = one(filters, "snr");
+  const value = /^(\d+)\.\.$/.exec(now)?.[1] ?? 0;
+  const shown = h("output", {}, now && !value ? "As in the filter above" : `${value} dB`);
+  return h("fieldset", {}, h("legend", {}, "Strength at least"),
+    h("input", {
+      type: "range", id: "f-snr", min: 0, max: 40, step: 5, value, "aria-label": "Strength at least, in dB",
+      on: {
+        input: (event) => (shown.textContent = `${event.target.value} dB`),
+        change: ({ target }) => open((now) => ({ ...now, snr: Number(target.value) ? `${target.value}..` : "" })),
+      },
+    }), shown);
+}
+
+function band(filters, open) {
+  const [, low, high] = /^(\d*)\.\.(\d*)$/.exec(filters.freq?.length === 1 ? filters.freq[0] : "") || [];
+  const shown = (hertz) => (hertz ? hertz / 1e6 : "");
+  const problem = h("p", { class: "problem", role: "alert", hidden: true });
+  const submit = (event) => {
+    event.preventDefault();
+    const [a, b] = ["low", "high"].map((name) => new FormData(event.target).get(name).trim());
+    try {
+      const [from, to] = [a, b].map((text) => (text ? megahertz(text) : ""));
+      if (a && b && from > to) throw new Error("The first frequency must be the lower one.");
+      open((now) => ({ ...now, freq: from === to ? String(from) : `${from}..${to}` }));
+    } catch (error) {
+      problem.textContent = error.message;
+      problem.hidden = false;
+    }
+  };
+  const edge = (name, label, value) =>
+    h("input", { name, id: `f-${name}`, inputmode: "decimal", placeholder: label, "aria-label": `${label}, in MHz`, autocomplete: "off", value: shown(value) });
+  return h("form", { on: { submit } }, h("fieldset", {}, h("legend", {}, "Frequency (MHz)"),
+    h("div", { class: "pair" }, edge("low", "From", low), edge("high", "Below", high), h("button", { class: "btn small", id: "f-band" }, "Set")), problem));
+}
+
+function tags(open) {
+  const submit = (event) => {
+    event.preventDefault();
+    const name = new FormData(event.target).get("tag").trim();
+    if (name) open((now) => ({ ...now, tag: [...new Set([...(now.tag || []), name])] }));
+  };
+  return h("form", { on: { submit } }, h("fieldset", {}, h("legend", {}, "Tag"),
+    h("div", { class: "pair" }, h("input", { name: "tag", id: "f-tag", "aria-label": "Name of a tag", autocomplete: "off" }), h("button", { class: "btn small", id: "f-tag-add" }, "Add"))));
+}
+
+export function times(filters, open) {
+  const last = (hours) => () => open((now) => ({ ...now, from: stamp(Date.now() - hours * HOUR), to: "" }));
+  return h("fieldset", {}, h("legend", {}, "Time"),
+    h("div", { class: "presets" },
+      button("Yesterday evening", () => open((now) => ({ ...now, ...yesterdayEvening() })), { cls: "small", tip: "18:00 to midnight" }),
+      button("Last 24 hours", last(24), { cls: "small" }),
+      button("Last 7 days", last(24 * 7), { cls: "small" }),
+      button("Choose a time range", () => askTimes(filters, open), { cls: "small" })));
+}
+
+/** The identities that the words mean. One number on two systems is two, and each can be taken alone. */
+function identities(filters, open) {
+  const box = h("div");
+  async function load({ also_identities: also, filter }, signal) {
+    const parts = [];
+    if (also.length) {
+      parts.push(h("fieldset", {}, h("legend", {}, "Also an identity"),
+        also.map((id) => button(`${name(id)} on ${system(id)}`, () => open(() => ({ id: [id] })), { cls: "link", aria: `Search for the identity ${name(id)} on ${system(id)}` }))));
+    }
+    if (filter.words || filter.identities) {
+      try {
+        const found = await get("/search/identities", question(filters), signal);
+        const all = found.identities;
+        if (all.length) parts.push(h("fieldset", {}, h("legend", {}, all.length > 1 ? "Identities with this name" : "Identity"), all.map((who) => person(who, all.length > 1)),
+          found.more && h("p", { class: "quiet small" }, "There are more."),
+          found.state === "stale" && h("p", { class: "quiet small" }, "These numbers are still being brought up to date.")));
+      } catch (error) {
+        if (signal.aborted) return;
+        if (error.retry === undefined) console.error(error);
+        parts.push(h("p", { class: "quiet small" }, "The identities did not load."));
+      }
+    }
+    if (!signal.aborted) redraw(() => box.replaceChildren(...parts));
+  }
+  const name = (id) => decodeURIComponent(id.split(":")[2]);
+  const system = (id) => decodeURIComponent(id.split(":")[0]);
+  const person = (who, several) => {
+    const roles = Map.groupBy(who.uses, (use) => use.role);
+    const chosen = filters.id?.includes(who.id);
+    return h("div", { class: "who" }, h("b", {}, who.name ? `${who.name} (${who.value})` : who.value), h("span", { class: "quiet small" }, ` on ${who.scheme}`),
+      h("ul", { class: "small" }, [...roles].map(([role, uses]) => h("li", {}, `As ${roleName(role, who.scheme)}: ${uses.map((use) => kindCount(use.events, use.kind)).join(", ")}`))),
+      several && !chosen && button("Only this one", () => open((now) => ({ ...now, id: [...(now.id || []), who.id] })), { cls: "link", aria: `Only ${who.value} on ${who.scheme}` }));
+  };
+  return { box, load };
+}
+
+function render(view, ctx) {
+  const { filters } = ctx.address;
+  const typed = (filters.q || []).join(" ").trim();
+  let asking; // stops the request for a search that was not opened yet
+  let next = filters; // that search, or this one. A second quick change adds to it
+
+  const problem = h("p", { class: "problem", id: "q-problem", role: "alert", hidden: true });
+  const box = h("input", {
+    id: "q", name: "q", type: "search", value: typed, autocomplete: "off", spellcheck: "false", "aria-describedby": "q-problem",
+    placeholder: "Words, names, IDs, 153.025 MHz, snr>=30, tag:weather",
+  });
+  const wrong = (error, sent) => {
+    problem.textContent = error.message;
+    problem.hidden = false;
+    box.setAttribute("aria-invalid", "true");
+    if (!error.at || box.value.trim() !== sent) return;
+    // The server counts whole characters, and the box counts halves of the rare ones.
+    const all = Array.from(sent);
+    const [start, end] = error.at.map((n) => box.value.indexOf(sent) + all.slice(0, n).join("").length);
+    box.focus();
+    box.setSelectionRange(start, end);
+  };
+  const right = () => {
+    problem.hidden = true;
+    box.removeAttribute("aria-invalid");
+  };
+
+  /**
+   * Ask first and change the address when the answer is there. So a mistake in the text keeps the
+   * results that are on the page. The search that runs now stops at once, and goes on only after a
+   * mistake. update(filters) returns the new filters.
+   */
+  async function open(update) {
+    asking?.abort();
+    asking = new AbortController();
+    const { signal } = asking;
+    const wanted = update(next);
+    // What was typed counts too, unless this very change is about the text.
+    const q = String(wanted.q ?? "") === String(next.q ?? "") ? box.value.trim() : String(wanted.q ?? "");
+    next = { ...wanted, q: q ? [q] : [] };
+    const href = link("search", { ...change(ctx.address, { item: undefined }), filters: next });
+    const others = (given) => link("search", { filters: { ...given, q: "" } });
+    right();
+    list.pause();
+    section.setAttribute("aria-busy", "true");
+    let reply;
+    try {
+      reply = firstPage(next, AbortSignal.any([signal, ctx.signal]));
+      await reply;
+    } catch (error) {
+      if (signal.aborted || ctx.signal.aborted) return;
+      if (error.status === 400 && !error.suggest && others(next) === others(filters)) {
+        next = filters;
+        section.removeAttribute("aria-busy");
+        wrong(error, q);
+        list.resume();
+        return;
+      }
+      reply ??= Promise.reject(error);
+    }
+    if (signal.aborted || ctx.signal.aborted) return;
+    handed = { href, reply };
+    // Back leads to the text before, and not to each change of a filter. The same address again
+    // draws this view again.
+    ctx.go(href, { replace: q === typed && href !== location.hash });
+  }
+
+  const mine = handed?.href === location.hash ? handed.reply : undefined;
+  handed = undefined;
+  mine?.catch(() => {}); // the list tells about it
+  let settled;
+  const answered = new Promise((done) => (settled = done));
+  const who = identities(filters, open);
+  const list = resultList(ctx, {
+    first: mine, open,
+    refused: (error) => wrong(error, typed),
+    answered(reply, signal) {
+      settled();
+      who.load(reply, signal);
+    },
+  });
+  const mode = one(filters, "mode") || "exact";
+  const section = h("section", { "aria-label": "Results" }, list.node);
+  const submit = (event) => {
+    event.preventDefault();
+    open((now) => now);
+  };
+  const keep = (name) => filters[name] || [];
+  const number = Object.entries(filters).filter(([name]) => name !== "q" && name !== "mode").flatMap(([, list_]) => list_).length;
+  const narrow = matchMedia("(max-width: 900px)"); // as in search.css, where only then the filters can close
+  const choosing = h("details", { class: "filters", open: !narrow.matches }, h("summary", {}, number ? `Filters (${number})` : "Filters"),
+    who.box,
+    times(filters, open),
+    ticks("Kind", "kind", Object.entries(KINDS), filters, open),
+    ticks("Check", "check", Object.entries(STATES), filters, open),
+    lists(filters, open, answered),
+    ticks("Has", "has", Object.entries(HAS), filters, open),
+    tags(open),
+    strength(filters, open),
+    band(filters, open),
+    check("Include routine frames", {
+      id: "f-routine", checked: keep("routine").some((v) => v === "yes" || v === "true"),
+      on: { change: ({ target }) => open((now) => ({ ...now, routine: target.checked ? "yes" : "" })) },
+    }));
+  // A wide window has no button for them, so there they are open. A box in use is never closed.
+  narrow.addEventListener("change", () => (choosing.open = !narrow.matches || choosing.contains(document.activeElement)), { signal: ctx.signal });
+  view.append(...ctx.head(),
+    h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search"), box, h("button", { class: "btn main" }, "Search")),
+    problem,
+    h("div", { class: "sbar" },
+      choice("How to match", [["exact", "Exact"], ["fuzzy", "Fuzzy"]], mode, (value) => open((now) => ({ ...now, mode: value === "exact" ? "" : value }))),
+      h("span", { class: "quiet small" }, MODES[mode])),
+    h("div", { class: "split" }, choosing, section));
+
+  views.set(view, {
+    leave() {
+      asking?.abort();
+      list.pause();
+    },
+    resume() {
+      // Another text may have been typed here before this page was left.
+      box.value = typed;
+      next = filters;
+      section.removeAttribute("aria-busy");
+      list.resume();
+    },
+  });
+}
+
+export default {
+  title: "Search",
+  styles: true,
+  render,
+  leave: (view) => views.get(view)?.leave(),
+  resume: (view) => views.get(view)?.resume(),
+};

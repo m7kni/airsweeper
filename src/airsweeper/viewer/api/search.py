@@ -7,8 +7,9 @@ and saved links use; and "mode", exact or fuzzy. "zone" is the time zone of the 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
+from uuid import UUID
 
 from psycopg import AsyncConnection
 from starlette.requests import Request
@@ -19,6 +20,7 @@ from airsweeper.viewer import fields
 from airsweeper.viewer.api.changes import body, tables
 from airsweeper.viewer.edits.store import copy_there
 from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.names import title
 from airsweeper.viewer.query import Filter, parse, search
 from airsweeper.viewer.query.parse import NAMES
 
@@ -65,17 +67,25 @@ async def show(request: Request) -> JSONResponse:
         await _there(conn)
         found = await search.page(conn, given, request.query_params.get("after"), limit)
         same = await search.same_number(conn, numbers)
-    return JSONResponse({"read": read, "filter": given.json(), "also_identities": same, **found})
+    for item in found["items"]:
+        item["title"] = item["title"] or title(item["type"])
+    titles = {name: title(name) for name in given.types}
+    return JSONResponse(
+        {"read": read, "filter": given.json(), "titles": titles, "also_identities": same, **found}
+    )
 
 
 async def show_count(request: Request) -> JSONResponse:
-    """Count the items that match. With "routine", count the routine frames that are left out."""
+    """Count the items that match. With "routine", count the routine frames that are left out.
+
+    With the "marker" of a page, the count is of the list which that page began.
+    """
     given, _ = _filter(request.query_params)
     async with tables(request.app.state.db.read()) as conn:
         await _there(conn)
-        after = request.query_params.get("after")
+        after, listed = (request.query_params.get(name) for name in ("after", "marker"))
         routine = "routine" in request.query_params
-        return JSONResponse(await search.count(conn, given, after, routine=routine))
+        return JSONResponse(await search.count(conn, given, after, listed=listed, routine=routine))
 
 
 async def show_identities(request: Request) -> JSONResponse:
@@ -96,8 +106,10 @@ async def show_arrivals(request: Request) -> JSONResponse:
         )
 
 
-async def freeze(request: Request) -> JSONResponse:
-    """Freeze the result into a fixed list, and say exactly how many items it has."""
+async def frozen(
+    request: Request, work: Callable[..., Awaitable[tuple[UUID, int]]]
+) -> JSONResponse:
+    """Read the search in a request, and let "work" write down what it means."""
     asked = await body(request)
     if unknown := asked.keys() - {"q", "zone", "mode", "filter", "marker"}:
         raise Problem("bad_filter", f"A search has no part called {', '.join(sorted(unknown))}.")
@@ -107,8 +119,13 @@ async def freeze(request: Request) -> JSONResponse:
         raise Problem("bad_filter", "marker must be text.")
     async with tables(request.app.state.db.edit(_FREEZE_SECONDS)) as conn:
         await _there(conn)
-        selection, items = await search.freeze(conn, given, marker)
+        selection, items = await work(conn, given, marker)
     return JSONResponse({"selection": str(selection), "items": items, "filter": given.json()})
+
+
+async def freeze(request: Request) -> JSONResponse:
+    """Freeze the result into a fixed list, and say exactly how many items it has."""
+    return await frozen(request, search.freeze)
 
 
 async def show_fields(_: Request) -> JSONResponse:

@@ -5,9 +5,9 @@ const BASE = "/api/v1";
 const LIMIT = 30_000;
 
 export class ApiError extends Error {
-  constructor({ code, message, retry }, status = 0) {
+  constructor({ code, message, retry, at, suggest }, status = 0) {
     super(message);
-    Object.assign(this, { code, retry, status });
+    Object.assign(this, { code, retry, status, at, suggest });
   }
 }
 

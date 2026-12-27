@@ -6,7 +6,8 @@
 //   icon             optional
 //
 // target is {items: [{key, rec}], count, address}. items is null when the target is every match of
-// the address. count is then the exact number, or null if it is not known.
+// the address. count is then the exact number, or null if it is not known. marker and freeze are the
+// list that is on the page and the service that writes every match down, which also counts them.
 import { button } from "./parts.js";
 
 let actions = [];
