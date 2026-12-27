@@ -19,9 +19,10 @@ import math
 import os
 import re
 import stat
+import time
 import zlib
 from collections import OrderedDict
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Generator, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Generator, Iterable, Iterator
 from compression import zstd
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
@@ -65,7 +66,12 @@ _DRAWN_AT_ONCE = 2
 _TURN_SECONDS = 4.0
 _CLEAR_SECONDS = 5.0
 _PATIENCE = 3.0  # for work that also computes
+_JOIN_SECONDS = 5.0  # for a stored spectrum that has to be made smaller
+_READ_AT_ONCE = 2  # indexes. One can be large once it is read
 _KEPT_INDEXES, _KEPT_CLIPS = 16, 512
+_KEPT_PLACES = 1 << 18  # tiles of all kept indexes together, and the same for seconds of clips
+_MOST_FRAMES = 1 << 16  # of one clip
+_MOST_SILENT = 1 << 16  # silent parts that one reply lists
 _BASE = 1 << 53  # larger than any sample number
 
 # Why there is no picture from raw samples, beside the reasons of the catalogue.
@@ -399,15 +405,16 @@ class _Index:
         fine, wide = self.levels[0]["bin_hz"], self.levels[level]["bin_hz"]
         return self.centre_hz - self.rate_hz / 2 + (wide - fine) / 2
 
-    def finest(self, level: int) -> dict[str, float]:
-        """The spacing and the real resolution of a level."""
+    def finest(self, level: int, tall: int = 1, wide: int = 1) -> dict[str, float]:
+        """The spacing and the real resolution of a level, or of so many of its rows and columns joined."""
         one = self.levels[level]
+        each, seconds = one["bin_hz"] * wide, one["row_seconds"] * tall
         noise = _noise_bins(self.window) * self.levels[0]["bin_hz"]
         return {
-            "bin_hz": one["bin_hz"],
-            "resolution_hz": max(one["bin_hz"], noise),
-            "row_seconds": one["row_seconds"],
-            "resolution_seconds": one["row_seconds"],
+            "bin_hz": each,
+            "resolution_hz": max(each, noise),
+            "row_seconds": seconds,
+            "resolution_seconds": seconds,
         }
 
 
@@ -474,14 +481,18 @@ def _read_index(root: Path, found: Spectrum, step: Step) -> _Index:
             {
                 "bins": _whole(level["bins"], 1),
                 "rows": _whole(level["rows"]),
-                "bin_hz": _real(level["bin_hz"], 0),
-                "row_seconds": _real(level["row_seconds"], 0),
+                "bin_hz": _real(level["bin_hz"], 1e-9),
+                "row_seconds": _real(level["row_seconds"], 1e-9),
                 "planes": [str(plane) for plane in level["planes"]],
             }
             for level in index["levels"]
         )
+        step_db = _real(index["db_step"], 0)
+        if not levels or step_db > 10:
+            raise _bad_format()
         tiles = {}
         for one, digest in zip(index["tiles"], index["tile_digests"], strict=True):
+            step()
             level, plane, row, column, offset, length, rows, *_ = one
             _whole(level, 0, len(levels) - 1)
             _whole(column, 0, (levels[level]["bins"] - 1) // tile)
@@ -500,7 +511,7 @@ def _read_index(root: Path, found: Spectrum, step: Step) -> _Index:
         return _Index(
             tile,
             _real(index["db_low"]),
-            _real(index["db_step"], 0),
+            step_db,
             window,
             gaps,
             levels,
@@ -546,11 +557,10 @@ def _read_tiles(
     root: Path,
     found: Spectrum,
     index: _Index,
-    wanted: list[tuple[int, str, int, int]],
+    wanted: Iterable[tuple[int, str, int, int]],
     step: Step,
-) -> list[np.ndarray]:
-    """Single tiles. Only their own bytes are read."""
-    out = []
+) -> Generator[np.ndarray]:
+    """Single tiles, one at a time. Only their own bytes are read."""
     with _Opened(root, (*_spectrum_folder(found), "tiles.bin"), step) as file:
         for place in wanted:
             one = index.tiles.get(place)
@@ -566,8 +576,7 @@ def _read_tiles(
                 raise _bad_format() from None
             if len(values) != size or not reader.eof:
                 raise _bad_format()
-            out.append(np.frombuffer(values, np.uint8).reshape(one.rows, columns))
-    return out
+            yield np.frombuffer(values, np.uint8).reshape(one.rows, columns)
 
 
 @dataclass(frozen=True, slots=True)
@@ -608,6 +617,8 @@ def _measure(root: Path, one: Cleared, step: Step) -> tuple[_Frame, ...]:
                     raise _bad_format() from None
                 return
             if not length or length % 4 or length > 4 * _MOST_SECOND:
+                raise _bad_format()
+            if len(found) == _MOST_FRAMES:
                 raise _bad_format()
             frame = hashlib.sha256(memoryview(held)[:size]).hexdigest()
             found.append(_Frame(offset, size, first, length // 4, frame))
@@ -726,6 +737,8 @@ def _draw(root: Path, raw: _Raw, view: View, first: int, stop: int, step: Step) 
         message = "That is too much for one picture. Choose a larger average, less time or a narrower band."
         raise Problem("too_much", message)
 
+    end = first + size + (count - 1) * hop
+    silent = _silences(one, first, end)
     window = _window(view.window, size)
     power = np.zeros((rows, columns), np.float32)
     chosen = np.arange(lowest, highest + 1) % size
@@ -749,7 +762,6 @@ def _draw(root: Path, raw: _Raw, view: View, first: int, stop: int, step: Step) 
     level = 10 * np.log10(power + np.float32(1e-30))
     unit = (view.level_high - view.level_low) / 255
     cells = np.clip(np.rint((level - view.level_low) / unit), 0, 255).astype(np.uint8)
-    end = first + size + (count - 1) * hop
     span = size + (min(average, count) - 1) * hop
     return {
         "source": "raw",
@@ -774,9 +786,16 @@ def _draw(root: Path, raw: _Raw, view: View, first: int, stop: int, step: Step) 
             "window": view.window,
             "average": average,
         },
-        "silent": [_range(one, a, b) for a, b in one.silent(first, end)],
+        "silent": [_range(one, a, b) for a, b in silent],
         "values": _values(cells),
     }
+
+
+def _silences(one: Cleared, first: int, stop: int) -> list[hidden.Range]:
+    found = one.silent(first, stop)
+    if len(found) > _MOST_SILENT:
+        raise Problem("too_much", "Too many parts of this are silent. Choose less time.")
+    return found
 
 
 def _range(one: Cleared, first: int, stop: int) -> dict[str, Any]:
@@ -803,6 +822,7 @@ def _trace(
         raise Problem("bad_width", message)
     if stop - first > _MOST_TRACE:
         raise Problem("too_much", "That is too much for one trace. Choose less time.")
+    silent = _silences(one, first, stop)
     # The filter needs some samples on both sides.
     beside = min(math.ceil(8 * clip.rate_hz / width), _MOST_TRACE // 4)
     begin, end = max(0, first - beside), min(clip.stored, stop + beside)
@@ -826,7 +846,7 @@ def _trace(
     del found
     step()
     there = np.ones(held.size, bool)
-    for a, b in one.silent(first, stop):
+    for a, b in silent:
         there[a - first : b - first] = False
     points = min(points, held.size)
     edges = np.linspace(0, held.size, points + 1).astype(np.int64)
@@ -865,8 +885,50 @@ def _trace(
         "strength_db": listed(level, seen, 2),
         "frequency_hz": listed(freq + np.angle(turn) * clip.rate_hz / (2 * np.pi), steady, 3),
         "phase_radians": listed(phase, seen & there[middle], 4),
-        "silent": [_range(one, a, b) for a, b in one.silent(first, stop)],
+        "silent": [_range(one, a, b) for a, b in silent],
     }
+
+
+def _joined(first: int, stop: int, total: int, most: int) -> tuple[int, int, int]:
+    """A range that gives at most so many values once each is made of "factor" neighbours."""
+    factor = -(-(stop - first) // most)
+    size = factor * -(-(stop - first) // factor)
+    stop = min(total, first + size)  # it grows, so that the last value has all its neighbours too
+    return max(0, stop - size), stop, factor
+
+
+def _join(
+    root: Path, found: Spectrum, index: _Index, number: int,
+    down: tuple[int, int, int], across: tuple[int, int, int], step: Step,
+) -> np.ndarray:  # fmt: skip
+    """The mean power of neighbours, added up tile by tile. Only the result is in memory as a whole."""
+    (row, rows, tall), (column, columns, wide) = down, across
+    size = index.tile
+    r_tiles = range(row // size, (rows - 1) // size + 1)
+    c_tiles = range(column // size, (columns - 1) // size + 1)
+    if len(r_tiles) * len(c_tiles) > len(index.tiles):  # the shape claims more than there is
+        raise _bad_format()
+    power = 10 ** (index.step * np.arange(256) / 10)  # above the lowest level
+    tops, sides = (np.arange(0, stop - first, factor) for first, stop, factor in (down, across))
+    total = np.zeros((len(tops), len(sides)))
+    wanted = ((number, "mean", r, c) for r in r_tiles for c in c_tiles)
+    places = ((r * size, c * size) for r in r_tiles for c in c_tiles)
+    end = time.monotonic() + _JOIN_SECONDS
+    for (a, b), tile in zip(places, _read_tiles(root, found, index, wanted, step), strict=True):
+        if time.monotonic() > end:
+            message = "That is too much for one picture. Choose less time or a narrower band."
+            raise Problem("too_much", message)
+        part = tile[max(0, row - a) : rows - a, max(0, column - b) : columns - b]
+        if part.shape[0] != min(rows, a + size) - max(row, a):
+            raise _bad_format()
+        y = (np.arange(part.shape[0]) + max(0, a - row)) // tall
+        x = (np.arange(part.shape[1]) + max(0, b - column)) // wide
+        starts = [np.flatnonzero(np.diff(at, prepend=-1)) for at in (y, x)]
+        sums = np.add.reduceat(np.add.reduceat(power[part], starts[0], 0), starts[1], 1)
+        total[y[0] : y[-1] + 1, x[0] : x[-1] + 1] += sums
+    total /= np.minimum(tall, rows - row - tops)[:, None]
+    total /= np.minimum(wide, columns - column - sides)
+    return np.clip(np.rint(10 * np.log10(total) / index.step), 0, 255).astype(np.uint8)
 
 
 def _stored_part(
@@ -896,22 +958,11 @@ def _stored_part(
             break
     if row < 0 or rows <= row or columns <= column:
         raise _bad_format()
-    cells = np.zeros((rows - row, columns - column), np.uint8)
-    size = index.tile
-    wanted = [
-        (number, "mean", r, c)
-        for r in range(row // size, (rows - 1) // size + 1)
-        for c in range(column // size, (columns - 1) // size + 1)
-    ]
-    for (_, _, r, c), tile in zip(
-        wanted, _read_tiles(root, found, index, wanted, step), strict=True
-    ):
-        a, b = r * size, c * size
-        part = tile[max(0, row - a) : rows - a, max(0, column - b) : columns - b]
-        if part.shape[0] != min(rows, a + size) - max(row, a):
-            raise _bad_format()
-        y, x = max(0, a - row), max(0, b - column)
-        cells[y : y + part.shape[0], x : x + part.shape[1]] = part
+    # Even the last level can be too large. Then rows and columns are joined.
+    row, rows, tall = _joined(row, rows, level["rows"], _ROWS)
+    height = -(-(rows - row) // tall)
+    column, columns, wide = _joined(column, columns, level["bins"], MOST_CELLS // 2 // height)
+    cells = _join(root, found, index, number, (row, rows, tall), (column, columns, wide), step)
     each = level["row_seconds"]
     first = round(row * each * rate)
     return {
@@ -921,11 +972,12 @@ def _stored_part(
         "samples": round(rows * each * rate) - first,
         "start": stamp(found.start + timedelta(seconds=row * each)),
         "seconds": (rows - row) * each,
-        "rows": rows - row,
-        "columns": columns - column,
-        "low_hz": index.lowest(number) + column * level["bin_hz"],
-        "first_row_second": (row + 0.5) * each,
-        **index.finest(number),
+        "rows": cells.shape[0],
+        "columns": cells.shape[1],
+        "low_hz": index.lowest(number) + (column + (wide - 1) / 2) * level["bin_hz"],
+        "first_row_second": (row + tall / 2) * each,
+        **index.finest(number, tall, wide),
+        "joined": {"rows": tall, "columns": wide},
         "reference": "full_scale",
         "level_low": index.low,
         "level_step": index.step,
@@ -1080,6 +1132,20 @@ class Tile:
     about: dict[str, Any]
 
 
+@asynccontextmanager
+async def _one_of(places: asyncio.Semaphore) -> AsyncGenerator[None]:
+    """Only a few requests may compute at a time. The others wait a little."""
+    try:
+        async with asyncio.timeout(_TURN_SECONDS):
+            await places.acquire()
+    except TimeoutError:
+        raise _busy() from None
+    try:
+        yield
+    finally:
+        places.release()
+
+
 class Signals:
     """Everything of this module that a route may call. One of these serves the whole viewer."""
 
@@ -1093,6 +1159,7 @@ class Signals:
             files.Lane(_PATIENCE),
         )
         self._turns = asyncio.Semaphore(_DRAWN_AT_ONCE)
+        self._readers = asyncio.Semaphore(_READ_AT_ONCE)
         self._indexes: OrderedDict[str, _Index] = OrderedDict()
         self._frames: OrderedDict[str, tuple[_Frame, ...]] = OrderedDict()
 
@@ -1102,19 +1169,6 @@ class Signals:
             message = "No folder for clips and spectrums is set up on this viewer."
             raise Problem("no_folder", message, 404)
         return self._root.folder
-
-    @asynccontextmanager
-    async def _turn(self) -> AsyncGenerator[None]:
-        """Only a few requests may compute at a time. The others wait a little."""
-        try:
-            async with asyncio.timeout(_TURN_SECONDS):
-                await self._turns.acquire()
-        except TimeoutError:
-            raise _busy() from None
-        try:
-            yield
-        finally:
-            self._turns.release()
 
     # The stored spectrum
 
@@ -1131,10 +1185,15 @@ class Signals:
     async def _index(self, lane: files.Lane, found: Spectrum) -> _Index:
         if found.index_sha256 not in self._indexes:
             root = self._folder
-            index = await lane.run(lambda step: _read_index(root, found, step))
-            _keep(self._indexes, found.index_sha256, index, _KEPT_INDEXES)
+            async with _one_of(self._readers):
+                if found.index_sha256 not in self._indexes:  # another request may have read it
+                    index = await lane.run(lambda step: _read_index(root, found, step))
+                    self._keep_index(found.index_sha256, index)
         self._indexes.move_to_end(found.index_sha256)
         return self._indexes[found.index_sha256]
+
+    def _keep_index(self, digest: str, index: _Index) -> None:
+        _keep(self._indexes, digest, index, _KEPT_INDEXES, lambda one: len(one.tiles))
 
     async def spectrum(self, recording: UUID) -> dict[str, Any]:
         """What the stored spectrum of a recording has: its levels, scale and tiles."""
@@ -1168,7 +1227,9 @@ class Signals:
         found, root = await self._picture(recording), self._folder
         index = await self._index(self._quick, found)
         place = level, plane, row, column
-        [cells] = await self._quick.run(lambda step: _read_tiles(root, found, index, [place], step))
+        [cells] = await self._quick.run(
+            lambda step: list(_read_tiles(root, found, index, [place], step))
+        )
         rows, columns = cells.shape
         fine = index.finest(level)
         first = row * index.tile
@@ -1189,7 +1250,7 @@ class Signals:
 
     async def clips(self, where: Where) -> dict[str, Any]:
         """Every clip that holds an item or a stretch and may be shown, the best first."""
-        async with self._turn(), self._db.read() as conn:
+        async with _one_of(self._turns), self._db.read() as conn:
             place = await _find(conn, where)
         return {"clips": [one.public() for one in place.clips], "why": place.why}
 
@@ -1201,7 +1262,7 @@ class Signals:
         frames = self._frames.get(digest)
         if frames is None:
             frames = await step_lane.run(lambda step: _measure(root, one, step))
-            _keep(self._frames, digest, frames, _KEPT_CLIPS)
+            _keep(self._frames, digest, frames, _KEPT_CLIPS, len)
         self._frames.move_to_end(digest)
         return _Raw(one, frames, _full_scale(side))
 
@@ -1213,7 +1274,7 @@ class Signals:
     ) -> bytes:
         """Run draw(clip, channel, first, stop, step), or give the stored spectrum of the place and why."""
         root = self._folder
-        async with self._turn():
+        async with _one_of(self._turns):
             async with self._db.read() as conn:
                 place = await _find(conn, where)
             why, one, asked = place.why, _pick(place, where), place.asked
@@ -1262,7 +1323,7 @@ class Signals:
                     )
                 )
             except Problem as problem:
-                if problem.body["error"]["retry"]:
+                if problem.body["error"]["retry"] or files._code(problem) == "too_much":
                     raise
                 said = _said(problem)
                 text = _text({"source": None, "why": why if said in why else [*why, said]})
@@ -1304,7 +1365,7 @@ class Signals:
     async def data(self, where: Where) -> Download:
         """The samples of a clip as a SigMF data file. They are sent second by second."""
         root = self._folder
-        async with self._turn():
+        async with _one_of(self._turns):
             raw, _ = await self._download(where)
         one, largest = raw.one, max(frame.samples for frame in raw.frames)
 
@@ -1328,7 +1389,7 @@ class Signals:
     async def meta(self, where: Where) -> tuple[str, bytes]:
         """The metadata that goes with the samples, with the owner's notes in a field of their own."""
         root = self._folder
-        async with self._turn():
+        async with _one_of(self._turns):
             raw, notes = await self._download(where, notes=True)
 
             def work(step: Step) -> bytes:
@@ -1341,9 +1402,11 @@ class Signals:
             return f"airsweeper-{raw.one.id}.sigmf-meta", await self._heavy.run(work)
 
 
-def _keep[T](store: OrderedDict[str, T], key: str, value: T, most: int) -> None:
+def _keep[T](
+    store: OrderedDict[str, T], key: str, value: T, most: int, weigh: Callable[[T], int]
+) -> None:
     store[key] = value
-    while len(store) > most:
+    while len(store) > most or (len(store) > 1 and sum(map(weigh, store.values())) > _KEPT_PLACES):
         store.popitem(last=False)
 
 

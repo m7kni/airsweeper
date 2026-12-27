@@ -14,6 +14,7 @@ import threading
 import time
 import tracemalloc
 import zlib
+from collections import OrderedDict
 from collections.abc import Callable
 from compression import zstd
 from concurrent.futures import ThreadPoolExecutor
@@ -128,6 +129,7 @@ class Bench(Shelf):
     """Sets whose stored spectrum has one bright place, and the viewer that shows them."""
 
     checked = True
+    huge: dict[str, Any] | None = None  # another index in place of the ordinary one
 
     def spectrum(self, folder: Path) -> None:
         cells = np.random.default_rng(5).integers(20, 60, (ROWS, BINS)).astype(np.uint8)
@@ -174,7 +176,7 @@ class Bench(Shelf):
             "gaps": [[7.5, 96]],
             **({"tile_digests": digests} if self.checked else {}),
         }
-        (folder / "index.json").write_text(json.dumps(index))
+        (folder / "index.json").write_text(json.dumps(index | (self.huge or {})))
 
     def set(self, *clips: Made, **more: Any) -> Path:
         folder = self.write(list(clips), **more)
@@ -668,7 +670,9 @@ def test_a_shown_clip_has_nothing_that_the_catalogue_refuses(bench: Bench) -> No
     assert not set(against) & shown
 
 
-def test_open_control_of_a_network_that_encrypts(bench: Bench) -> None:
+def test_open_control_of_a_network_that_encrypts(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
     carrier = ("observation", "unknown", CENTRE + 200, "a text of next year", 9)
     bench.load(
         ("control", "messages", "tetra", CENTRE, 20, {"seconds": 0.01}),
@@ -705,6 +709,10 @@ def test_open_control_of_a_network_that_encrypts(bench: Bench) -> None:
     assert codes(bench.stretch("redraw", CENTRE, 20, 1)) == ["encrypted"]
     assert len(bench.item(CENTRE + 25_000, 20).clips) == 1
     assert codes(bench.of("redraw", CENTRE + 25_000, 20)) == ["encrypted"]
+    monkeypatch.setattr(signal, "_MOST_SILENT", 2)
+    for what in ("redraw", "trace"):
+        reply = bench.get(f"/items/{bench.keys[f'{CENTRE} 20']}/{what}", 400)
+        assert bench.failed(reply) == "too_much"
 
 
 def test_files_and_items_that_go_or_change(bench: Bench) -> None:
@@ -805,6 +813,194 @@ def test_a_dropped_request_stops_work(bench: Bench, monkeypatch: pytest.MonkeyPa
             stopped = len(read)
             time.sleep(0.5)
             assert 3 <= len(read) == stopped < 15, what  # of 60
+
+
+def peak(work: Callable[[], httpx.Response]) -> tuple[httpx.Response, float]:
+    """What a request gives, and the most memory that it took, in MB."""
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        return work(), (tracemalloc.get_traced_memory()[1] - before) / 1e6
+    finally:
+        tracemalloc.stop()
+
+
+class Fine(Bench):
+    """A set with only one level, of 52 million values: 200 rows and 4 columns of tiles."""
+
+    high, across, there = 200, 4, 800  # "there" is how many of the tiles exist
+
+    def spectrum(self, folder: Path) -> None:
+        # Every other row is 20 dB stronger, and in the third column of tiles all is 10 dB up.
+        plain = np.tile(np.array([[100], [140]], np.uint8), (128, 256))
+        kinds = [zlib.compress((plain + more).astype(np.uint8).tobytes()) for more in (0, 20)]
+        places = [(r, c) for r in range(self.high) for c in range(self.across)][: self.there]
+        rows, bins = self.high * 256, self.across * 256
+        self.huge = {
+            "levels": [
+                {
+                    "bins": bins,
+                    "rows": rows,
+                    "bin_hz": RATE / bins,
+                    "row_seconds": 60 / rows,
+                    "planes": ["mean"],
+                }
+            ],
+            "tiles": [
+                [0, "mean", r, c, len(kinds[0]) * (c == 2), len(kinds[c == 2]), 256]
+                for r, c in places
+            ],
+            "tile_digests": [hashlib.sha256(kinds[c == 2]).hexdigest()[:32] for _, c in places],
+        }
+        super().spectrum(folder)
+        (folder / "tiles.bin").write_bytes(b"".join(kinds))
+
+
+@pytest.mark.parametrize("what", ["redraw", "trace"])
+def test_a_stored_spectrum_that_is_too_large_is_joined(shelf: Shelf, what: str) -> None:
+    fine = Fine(shelf.world, shelf.root)
+    fine.load(message(20))
+    fine.set()
+    fine.get(f"/recordings/{fine.recording().hex}/spectrum")  # the index is known from here on
+    band = {"low": CENTRE - RATE // 2, "high": CENTRE + RATE // 2} if what == "redraw" else {}
+    reply, most = peak(lambda: fine.stretch(what, CENTRE, 0, 60, **band))
+    said, levels = picture(reply)
+    assert most < 40  # all of its values would be 52 MB, or 13 MB for the band of a trace
+    assert levels.size <= signal.MOST_CELLS // 2
+    assert (said["source"], codes(reply)) == ("stored", ["other"])
+    assert said["joined"] == {"rows": 50, "columns": 1}
+    assert said["rows"] == 1024
+    # The true resolution: 50 rows of 60/51200 s.
+    assert said["row_seconds"] == said["resolution_seconds"] == pytest.approx(60 / 1024)
+    assert said["first_row_second"] == pytest.approx(30 / 1024)
+    assert (said["first"], said["samples"]) == (0, 60 * RATE)
+    # The mean of the power, and not of the levels: 20 dB stronger half of the time is 17 dB more.
+    freq = said["low_hz"] + np.arange(said["columns"]) * said["bin_hz"]
+    third = (freq >= CENTRE) & (freq < CENTRE + RATE / 4)
+    mean = -100 + 10 * math.log10((1 + 100) / 2)
+    assert third.any() and not third.all()
+    assert levels[:, third] == pytest.approx(mean + 10, abs=0.25)
+    assert levels[:, ~third] == pytest.approx(mean, abs=0.25)
+
+
+def test_columns_are_joined_too(shelf: Shelf) -> None:
+    fine = Fine(shelf.world, shelf.root)
+    fine.high, fine.across, fine.there = 4, 200, 800
+    fine.load(message(20))
+    fine.set()
+    band = {"low": CENTRE - RATE // 2, "high": CENTRE + RATE // 2}
+    fine.get(f"/recordings/{fine.recording().hex}/spectrum")
+    reply, most = peak(lambda: fine.stretch("redraw", CENTRE, 0, 60, **band))
+    said, levels = picture(reply)
+    assert most < 40
+    assert said["joined"] == {"rows": 1, "columns": 50}
+    each = RATE / 51_200
+    assert said["bin_hz"] == said["resolution_hz"] == pytest.approx(50 * each)
+    assert said["low_hz"] == pytest.approx(CENTRE - RATE / 2 + 24.5 * each)
+    # The strong tile has columns 512 to 767, so it fills the joined ones from 11 to 14.
+    strong = levels.mean(0) > levels.mean() + 5
+    assert np.flatnonzero(strong).tolist() == [10, 11, 12, 13, 14, 15]
+    assert levels[1, 12] - levels[0, 12] == 20
+
+
+def test_a_joined_spectrum_has_a_time_limit(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    fine = Fine(shelf.world, shelf.root)
+    fine.load(message(20))
+    fine.set()
+    monkeypatch.setattr(signal, "_JOIN_SECONDS", 0.02)
+    place = {"frequency": CENTRE, "first": 0, "samples": 60 * RATE}
+    for what in ("redraw", "trace"):
+        reply = fine.get(f"/recordings/{fine.recording().hex}/{what}", 400, **place)
+        assert fine.failed(reply) == "too_much"
+    assert fine.stretch("redraw", CENTRE, 20, 0.2).json()["source"] == "stored"
+
+
+@pytest.mark.parametrize(("high", "across"), [(1 << 22, 4), (4, 1 << 20), (1 << 22, 1 << 12)])
+def test_an_index_that_claims_a_huge_shape(shelf: Shelf, high: int, across: int) -> None:
+    fine = Fine(shelf.world, shelf.root)
+    # Making the list of places itself would be too much here.
+    places, Fine.high, Fine.across = (Fine.high, Fine.across), 2, 4
+    try:
+        fine.there = 8
+        real = Bench.spectrum
+
+        def wide(self: Bench, folder: Path) -> None:
+            assert self.huge
+            level = self.huge["levels"][0]
+            level |= {"bins": across * 256, "rows": high * 256}
+            level |= {"bin_hz": RATE / level["bins"], "row_seconds": 60 / level["rows"]}
+            real(self, folder)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(Bench, "spectrum", wide)
+            fine.load(message(20))
+            fine.set()
+    finally:
+        Fine.high, Fine.across = places
+    band = {"low": CENTRE - RATE // 2, "high": CENTRE + RATE // 2}
+    for what, more in (("redraw", band), ("trace", {})):
+        ask = lambda what=what, more=more: fine.stretch(what, CENTRE, 0, 60, **more)
+        reply, most = peak(ask)
+        assert (reply.json()["source"], codes(reply)) == (None, ["other", "bad_format"])
+        assert most < 5
+
+
+def test_an_index_without_levels(shelf: Shelf) -> None:
+    bench = Bench(shelf.world, shelf.root)
+    bench.huge = {"levels": [], "tiles": [], "tile_digests": []}
+    bench.load(message(20))
+    bench.set()
+    reply = bench.stretch("redraw", CENTRE, 20, 1)
+    assert (reply.json()["source"], codes(reply)) == (None, ["other", "bad_format"])
+
+
+def test_the_largest_index_has_a_bound(shelf: Shelf) -> None:
+    fine = Fine(shelf.world, shelf.root)
+    fine.high, fine.across, fine.there = 60_000, 4, 180_000
+    fine.load(message(20))
+    fine.set()
+    path = f"/recordings/{fine.recording().hex}/spectrum"
+    began = time.monotonic()
+    fine.get(path)
+    print(f"index read in {time.monotonic() - began:.1f} s")
+    fine.world.clients.clear()  # a new viewer has not read it yet
+    _, most = peak(lambda: fine.get(path))
+    print(f"largest index {most:.0f} MB")
+    assert most < 300
+
+
+def test_what_is_kept_has_a_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(signal, "_KEPT_PLACES", 10)
+    kept: OrderedDict[str, tuple[int, ...]] = OrderedDict()
+    for name, size in (("a", 4), ("b", 4), ("c", 4)):
+        signal._keep(kept, name, (0,) * size, 16, len)
+    assert list(kept) == ["b", "c"]
+    signal._keep(kept, "large", (0,) * 50, 16, len)  # one always stays, or nothing could be shown
+    assert list(kept) == ["large"]
+
+
+@pytest.mark.parametrize("what", ["redraw", "trace"])
+def test_a_clip_of_too_many_seconds(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    bench.load(message(20))
+    bench.set(Cut(18, 6))
+    monkeypatch.setattr(signal, "_MOST_FRAMES", 5)
+    said = bench.of(what, CENTRE, 20)
+    assert (said.json()["source"], codes(said)) == ("stored", ["bad_format"])
+
+
+def test_the_largest_trace_and_picture_have_a_bound(bench: Bench) -> None:
+    rate = 1_000_000
+    bench.load(message(20))
+    bench.set(Cut(0, 60, width=800_000.0, rate=rate, wave=tone(rate / 100, -20)))
+    part = {"first": 0, "samples": 4 * RATE}  # 4 million samples of the clip
+    assert bench.of("trace", CENTRE, 20, **part).json()["source"] == "raw"
+    _, traced = peak(lambda: bench.of("trace", CENTRE, 20, **part, points=4096))
+    _, drawn = peak(lambda: bench.of("redraw", CENTRE, 20, size=2048, average=29))
+    print(f"trace {traced:.0f} MB, picture {drawn:.0f} MB")
+    assert traced < 400
+    assert drawn < 100
 
 
 def test_large_requests_leave_room_for_the_rest(bench: Bench) -> None:

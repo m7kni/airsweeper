@@ -72,9 +72,13 @@ A range that is shorter than one transform grows to one.
 
 If there is no stored spectrum either, `source` is `null`.
 
+The viewer takes the finest level that gives at most 1024 rows and 1,048,576 values. If even the coarsest level gives more, it joins neighbouring rows and columns and gives the mean of their power. `joined` says how many `rows` and `columns` of the level are in one of the picture. It is 1 for both if nothing was joined. `row_seconds`, `bin_hz` and both resolutions are those of the picture. If that takes longer than five seconds, the answer is `too_much`.
+
 ## Trace
 
 `width` is the width of the channel in Hz around the frequency of the place, and `points` is from 1 to 4096. The three lists `strength_db`, `frequency_hz` and `phase_radians` come from the same filtered samples of one clip. The phase is that against a steady carrier on `centre_hz`. A value is `null` where the clip is silent. A trace covers at most 4,194,304 samples of the clip.
+
+A redraw or trace with more than 65,536 silent parts gets `too_much`.
 
 ## Stored spectrum
 
