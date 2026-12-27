@@ -6,7 +6,7 @@ from psycopg import AsyncConnection
 
 from airsweeper.viewer import refresh, rules
 from airsweeper.viewer.edits import items
-from airsweeper.viewer.refresh.search_items import STEP
+from airsweeper.viewer.refresh import search_items
 
 
 async def _resolve(
@@ -42,7 +42,7 @@ async def _resolve(
     return found
 
 
-@refresh.step("tag_rules_v2")
+@refresh.step("tag_rules_v3")
 async def apply(conn: AsyncConnection, recording: UUID) -> None:
     """Each changed rule writes one history entry. The refresh stamp commits with the tags."""
     if not await rules.saved(conn):
@@ -51,17 +51,20 @@ async def apply(conn: AsyncConnection, recording: UUID) -> None:
     current = await refresh._stamp(conn, recording)
     if current is None:
         return
-    if not await (
-        await conn.execute(
-            "SELECT 1 FROM viewer_derived.loaded WHERE recording=%s AND step=%s AND stamp=%s",
-            (recording, STEP, current),
-        )
-    ).fetchone():
-        raise RuntimeError("Waiting for the search rows of this recording.")
     # Follow moved edits (including refusals) before deciding which slots are empty.
     rows = await conn.execute("SELECT id FROM viewer.item WHERE recording=%s", (recording,))
     while batch := await rows.fetchmany(items.BATCH):
         await items.reconcile(conn, [number for (number,) in batch])
+    # The search step commits separately. Catch up with intervening edits and moves
+    # once, under both locks, even when the seeding rule itself is already up to date.
+    await search_items.edits(conn)
+    if not await (
+        await conn.execute(
+            "SELECT 1 FROM viewer_derived.loaded WHERE recording=%s AND step=%s AND stamp=%s",
+            (recording, search_items.STEP, current),
+        )
+    ).fetchone():
+        raise RuntimeError("Waiting for the search rows of this recording.")
     readers = []
     for rule in sorted(await rules.saved(conn), key=lambda one: one["id"]):
         given = rule["filter"]

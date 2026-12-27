@@ -20,6 +20,7 @@ from airsweeper.viewer.edits import items, store
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query import Filter, match, walk
+from airsweeper.viewer.refresh import search_items
 
 store.KINDS["rule"] = store.Kind(False, True, str, dict)
 store.KINDS["veto"] = store.Kind(True, False, str, bool)
@@ -203,6 +204,14 @@ async def evaluate(
                     edit = store.Edit("tag", None, action, source)
                 if await store.write(conn, seq, edit, dict.fromkeys(known.values())):
                     raise stale()
+            if recording is not None:
+                # The next rule reads words before the ordinary edits worker can run. A
+                # first or last edit can bring a search row into existence or remove it.
+                # This also runs in the trial savepoint, so its rows roll back with its tags.
+                changed = {
+                    (rec, UUID(hex=key[:32])) for places in writes.values() for key, rec in places
+                }
+                await search_items._items(conn, changed)
     signature = digest.hexdigest()
     if after or (not save and token and token != signature):
         raise stale()

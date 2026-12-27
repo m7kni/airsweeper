@@ -8,6 +8,7 @@ from uuid import UUID
 from starlette.testclient import TestClient
 
 from airsweeper.viewer import rules
+from airsweeper.viewer.refresh import rules as rule_step
 from tests.viewer import data
 from tests.viewer.test_edit_api import pair
 from tests.viewer.test_edits import World, change, world
@@ -88,6 +89,7 @@ def test_frame_tag_write_updates_its_search_row() -> None:
         elif "INSERT INTO viewer.change(" in query:
             cursor.__aiter__.return_value = [(7,)]
         elif "INSERT INTO viewer_derived.search_item" in query:
+            assert isinstance(params, dict)
             indexed.extend(zip(params["recordings"], params["uids"], strict=True))
         return cursor
 
@@ -152,6 +154,15 @@ def test_newly_indexable_frame_settles_word_rules_before_refresh_finishes(world:
     assert tags() == []
     assert indexed() == []
     assert not found()
+
+    # An interactive save can commit between building a recording's rows and checking
+    # its rules. The seed is then already correct, so the worker will not write it again.
+    save(client, seed | {"id": saved["id"], "version": 2})
+    assert tags() == ["Seed"] and indexed() == []
+    (uid,) = world.pg.execute("SELECT uid FROM radio.recording").fetchone()
+    world.run(lambda conn: rule_step.apply(conn, uid))
+    assert tags() == expected
+    assert indexed() == [(expected,)]
 
 
 def test_load_resolves_tag_dependencies(world: World) -> None:
