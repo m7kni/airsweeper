@@ -199,17 +199,26 @@ class Positions(_Smaller):
 
     def propose(self, place: Place) -> tuple[str, dict[str, Any], str]:
         before, values = _before(place, "e", "e.uid", "r.uid")
+        scope = ""
         if self.match.filter.start:
-            before += " AND e.t>=%(_start)s"
+            scope += " AND o.t>=%(_start)s"
             values["_start"] = self.match.filter.start
         if self.match.marker is not None:
-            before += " AND o.event_id<=%(_marker)s"
+            scope += " AND o.event_id<=%(_marker)s"
             values["_marker"] = self.match.marker
-        # Position has no index by time alone. Sort the sparse reports, not a stretch
-        # of all traffic. OFFSET 0 keeps the event lookup driven by each report's id.
+        # The loader copies event time to position, without a time-only index. Find
+        # the cutoff with a bounded sort, then read all ties at both ends before
+        # comparing cursor keys. Already seen ties must not consume the next step.
+        until = "<" if place.uid == NIL else "<="
         return (
-            f"""SELECT e.t,e.uid,r.uid AS recording,o.event_id AS event
-                FROM radio.position o CROSS JOIN LATERAL (
+            f"""WITH reports AS MATERIALIZED (
+                    SELECT o.event_id FROM radio.position o
+                    WHERE o.t{until}%(_t)s{scope} AND o.t>=coalesce((
+                        SELECT min(t) FROM (SELECT o.t FROM radio.position o
+                            WHERE o.t<%(_t)s{scope} ORDER BY o.t DESC LIMIT %(_size)s) edge
+                    ),'-infinity'))
+                SELECT e.t,e.uid,r.uid AS recording,o.event_id AS event
+                FROM reports o CROSS JOIN LATERAL (
                     SELECT t,uid,recording_id FROM event WHERE id=o.event_id OFFSET 0
                 ) e JOIN recording r ON r.id=e.recording_id
                 WHERE {before} ORDER BY e.t DESC,e.uid DESC,r.uid DESC""",
