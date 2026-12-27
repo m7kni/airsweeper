@@ -57,8 +57,16 @@ def test_the_page_works_under_its_own_policy(tmp_path: Path) -> None:
 
 
 def test_shared_scripts() -> None:
+    _scripts()
+
+
+def test_workbench_sample_link() -> None:
+    _scripts("--test-name-pattern=the workbench requests the linked sample interval")
+
+
+def _scripts(*options: str) -> None:
     result = subprocess.run(
-        ["node", "--test", Path(__file__).with_name("core.test.mjs")],
+        ["node", "--test", *options, Path(__file__).with_name("core.test.mjs")],
         capture_output=True,
         text=True,
         timeout=60,

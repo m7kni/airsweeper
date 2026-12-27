@@ -10,7 +10,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import Page, expect
 
-from tests.viewer.data.workbench import DENSE, IDENTITY, RATE, with_spectrum
+from tests.viewer.data import RATE as EVENING_RATE
+from tests.viewer.data.workbench import DENSE, DURATION, IDENTITY, RATE, with_spectrum
 from tools.viewer.check_search import prepare
 from tools.viewer.run import Viewer, _run
 
@@ -59,6 +60,27 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     page.keyboard.press("Escape")
     expect(page.locator("#panel")).not_to_be_visible()
     page.evaluate("window.scrollTo(0, 0)")
+
+
+def _linked_interval(
+    page: Page, viewer: Viewer, recording: str, key: str, first: int, samples: int, rate: int
+) -> None:
+    page.goto("about:blank")
+    with page.expect_response(
+        lambda reply: urlsplit(reply.url).path.endswith(f"/{recording}/overlay")
+    ) as seen:
+        page.goto(
+            f"{viewer.url}#/workbench?recording={recording}&key={key}&first={first}&samples={samples}"
+        )
+    assert _params(page) == {
+        "recording": [recording],
+        "key": [key],
+        "first": [str(first)],
+        "samples": [str(samples)],
+    }
+    asked = parse_qs(urlsplit(seen.value.url).query)
+    actual = [round(float(asked[name][0]) * rate) for name in ("first", "stop")]
+    assert actual == [first, first + samples], "workbench ignored the linked sample interval"
 
 
 def _tile(url: str) -> bool:
@@ -208,11 +230,47 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     expect(page.get_by_text("It is encrypted", exact=False).first).to_be_visible()
     expect(table.get_by_role("cell", name="4 s", exact=True)).to_be_visible()
 
+    redraws = []
+
+    def redraw(request):
+        if urlsplit(request.url).path.endswith("/redraw"):
+            redraws.append(request.url)
+
+    page.on("request", redraw)
+    try:
+        first, length = 20 * RATE + 960, 1_920
+        _linked_interval(page, viewer, recording, key, first, length, RATE)
+        expect(page.get_by_role("status").filter(has_text="Raw samples")).to_be_visible()
+        [clear] = redraws
+        query = parse_qs(urlsplit(clear).query)
+        assert urlsplit(clear).path == f"/api/v1/items/{key}/redraw"
+        assert (query["first"], query["samples"]) == ([str(first)], [str(length)])
+        redraws.clear()
+        _linked_interval(page, viewer, recording, secret, 40 * RATE, length, RATE)
+        expect(page.get_by_role("status").filter(has_text="Stored spectrum")).to_be_visible()
+        expect(page.get_by_role("button", name="Open raw clip")).not_to_be_visible()
+        expect(page.get_by_label("Averaging")).to_be_disabled()
+        assert not redraws
+    finally:
+        page.remove_listener("request", redraw)
+
+    page.goto(
+        f"{viewer.url}#/workbench?recording={recording}&key={key}&first={DURATION * RATE}&samples=1"
+    )
+    expect(page.get_by_text("That sample range is outside this recording.")).to_be_visible()
+
 
 def check(page: Page, viewer: Viewer) -> None:
     key, recording = _message(page, viewer)
     page.locator("#panel").get_by_role("link", name="See the signal").click()
     _opened(page, key, recording)
+    # Same sample indices and fragment shape as a missing-line link from Pictures.
+    _linked_interval(page, viewer, recording, key, 25_000_000, 32_000, EVENING_RATE)
+    expect(page.get_by_text("10.417 s to 10.43 s", exact=False)).to_be_visible()
+    page.get_by_role("button", name="Everything").click()
+    page.get_by_role("button", name="Back to the linked range").click()
+    expect(page.get_by_text("10.417 s to 10.43 s", exact=False)).to_be_visible()
+    _shot(page, viewer, "linked-range")
     browser = page.context.browser
     assert browser
     with with_spectrum(viewer) as (configured, recording, key, secret):
