@@ -644,8 +644,17 @@ def test_three_kinds_of_nothing(world: World, client: Any) -> None:
     assert (away["items"], away["empty"], away["captured"]) == ([], "no_capture", False)
     there = "from:2025-10-25T22:10Z to:2025-10-25T22:20Z"
     assert ask(client, q=f"{there} receiver:EX-Receiver-3")["empty"] == "no_capture"
-    world.pg.execute("UPDATE viewer_derived.loaded SET stamp='old' WHERE step='search'")
+    world.pg.execute(
+        "UPDATE viewer_derived.loaded SET stamp='old' WHERE step IN ('search','tunings')"
+    )
     try:
+        for endpoint in ("search", "calls/conversations"):
+            params = {"q": "zeppelin from:2025-10-31T18:00Z to:2025-11-01T08:00Z"}
+            page = client.get(f"/api/v1/{endpoint}", params=params).json()
+            assert page["loading"] and not page["captured"]
+            assert page["empty"] == "no_capture"
+            assert page["last_recorded"] == "2025-10-27T12:00:00.000000Z"
+        assert ask(client, q="tag:nonexistent")["empty"] == "no_matches"
         assert ask(client, q="zeppelin")["empty"] == "indexing"
         assert ask(client, "/count", q="kettle")["state"] == "stale"
         found = ask(client, q="kettle")
