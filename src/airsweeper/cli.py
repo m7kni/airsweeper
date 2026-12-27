@@ -226,6 +226,7 @@ def _parser() -> argparse.ArgumentParser:
         "action", nargs="?", choices=("migrate", "backup", "restore"), help="look after its tables"
     )
     command.add_argument("path", nargs="?", type=Path, help="backup folder, or file to restore")
+    add("live", "lend radios to the viewer, until a planned recording needs them")
     command = add("demo", "try it with invented signals and no radio")
     command.add_argument("--seconds", type=float, default=6.0, help="length of each recording")
     command.add_argument("--no-web", action="store_true", help="stop after the analysis")
@@ -576,6 +577,12 @@ class App:
                 raise Failure(str(error)) from error
             return OK
         serve(self.config.viewer, self.config_path.parent)
+        return OK
+
+    def live(self) -> int:
+        from airsweeper.live import serve
+
+        serve(self.folder, self.config)
         return OK
 
     def demo(self) -> int:

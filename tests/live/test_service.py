@@ -1,0 +1,334 @@
+"""The live service and planned recordings, as real processes with simulated radios. Every value is invented."""
+
+from __future__ import annotations
+
+import fcntl
+import http.client
+import json
+import os
+import signal
+import time
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from airsweeper.catalogue import Catalogue
+from airsweeper.config import Radio
+from airsweeper.sigmf import read_meta
+from airsweeper.sources import lock
+from tests.live.programs import Bench, Events
+from tests.live.simulated import AIR_HZ, RATE, VOICE_HZ
+from tests.live.waiting import until
+
+
+def child_of(bench: Bench) -> int:
+    """The process that holds radio a, as its lock says."""
+    path = bench.root / "locks" / f"{lock.keys(Radio('a', 'synthetic', 'made-up-1'))[0]}.live"
+    return json.loads(path.read_text())["pid"]
+
+
+def started(meta: dict) -> float:
+    return datetime.fromisoformat(meta["captures"][0]["core:datetime"]).timestamp()
+
+
+def test_an_announced_plan_warns_then_takes_the_radio_on_time(bench: Bench) -> None:
+    bench.start()
+    bench.tune("a", VOICE_HZ)
+    name = bench.begin("a", 30)
+    at = time.time() + 8
+    with Events(bench.port, "/v1/radios/a/events") as events:
+        plan = bench.record("--at", datetime.fromtimestamp(at, UTC).isoformat())
+        until(lambda: bench.radio("a")["next_planned"], what="the announcement")
+        assert bench.radio("a")["warning"] is None  # it is more than three seconds away
+        assert plan.wait(40) == 0, plan.stdout and plan.stdout.read()
+        [(warned, warning)] = events.of("warning")
+        [(released, why)] = events.of("released")
+    assert at - 3.5 < warned < at - 2
+    assert 0 < warning["seconds"] <= 3
+    assert warned < released < at
+    assert why["planned"] is True
+    [meta] = bench.planned()
+    assert 0 <= started(meta) - at < 2
+    one = bench.ended(name)
+    assert (one["state"], one["reason"]) == ("partial", "a planned recording needs the radio")
+
+
+def test_a_plan_without_notice_still_wins(bench: Bench) -> None:
+    bench.start()
+    bench.tune("a", VOICE_HZ)
+    name = bench.begin("a", 30)
+    bench.recorded(name, 0.5)
+    plan = bench.record()
+    until(lambda: bench.radio("a")["owner"] == "plan", what="the plan")
+    code, found = bench.post("/radios/a/tune", {"hz": VOICE_HZ, "mode": "nfm"})
+    assert (code, found["error"]["code"]) == (409, "planned")
+    assert plan.wait(30) == 0, plan.stdout and plan.stdout.read()
+    assert len(bench.planned()) == 1
+    assert bench.ended(name)["state"] == "partial"
+    until(lambda: bench.radio("a")["owner"] is None, what="the end of the plan")
+    bench.tune("a", VOICE_HZ)
+
+
+def test_a_live_process_that_is_stuck_cannot_hold_up_a_plan(bench: Bench) -> None:
+    service = bench.start()
+    bench.tune("a", VOICE_HZ)
+    stuck = child_of(bench)
+    # neither the service nor its process can react any more
+    service.send_signal(signal.SIGSTOP)
+    os.kill(stuck, signal.SIGSTOP)
+    began = time.time()
+    plan = bench.record()
+    assert plan.wait(40) == 0, plan.stdout and plan.stdout.read()
+    [meta] = bench.planned()
+    assert started(meta) - began < lock.GRACE_S + 5
+    service.send_signal(signal.SIGCONT)
+    until(lambda: bench.radio("a")["state"] == "fault", what="the service noticing")
+
+
+def test_a_driver_that_hangs_is_stopped_for_a_plan(bench: Bench) -> None:
+    bench.start()
+    bench.tune("a", VOICE_HZ)
+    bench.fault("made-up-1", "hang")
+    plan = bench.record()
+    time.sleep(1.5)
+    bench.fault("made-up-1")
+    assert plan.wait(30) == 0, plan.stdout and plan.stdout.read()
+    assert len(bench.planned()) == 1
+
+
+def test_without_a_lock_a_plan_starts_and_live_does_not(bench: Bench) -> None:
+    broken = bench.root / "not-a-folder"
+    broken.write_text("")
+    bench.env["AIRSWEEPER_LOCKS"] = str(broken)
+    plan = bench.record()
+    assert plan.wait(30) == 0
+    assert plan.stdout and "going on without the radio lock" in plan.stdout.read()
+    assert len(bench.planned()) == 1
+    bench.start()
+    code, found = bench.post("/radios/a/tune", {"hz": VOICE_HZ, "mode": "nfm"})
+    assert code == 409
+    assert "lock" in found["error"]["message"]
+
+
+def test_tuning_that_would_spoil_a_recording_is_refused(bench: Bench) -> None:
+    bench.start()
+    before = bench.tune("a", VOICE_HZ)
+    name = bench.begin("a", 4)
+    code, found = bench.post("/radios/a/tune", {"hz": VOICE_HZ + 5_000_000, "mode": "nfm"})
+    assert code == 409
+    assert name in found["error"]["message"]
+    assert "spoil" in found["error"]["message"]
+    code, found = bench.post("/radios/a/tune", {"hz": VOICE_HZ, "mode": "nfm", "gain": 10})
+    assert code == 409, "another gain changes the recording"
+    code, found = bench.post("/radios/a/release")
+    assert (code, found["error"]["code"]) == (409, "recording")
+    # Another channel in what is received already does no harm.
+    after = bench.tune("a", AIR_HZ, "am")
+    assert (after["hz"], after["mode"]) == (AIR_HZ, "am")
+    assert after["centre_hz"] == before["centre_hz"]
+    one = bench.ended(name)
+    assert (one["state"], one["recorded_s"], one["dropped"]) == ("complete", 4.0, 0)
+
+
+def test_each_radio_has_its_own_state(bench: Bench) -> None:
+    bench.start()
+    assert [r["state"] for r in bench.get("/status")[1]["radios"]] == ["free", "free"]
+    bench.tune("a", VOICE_HZ)
+    on_a = bench.begin("a", 30)
+    bench.tune("b", AIR_HZ, "am")
+    on_b = bench.begin("b", 30)
+    a, b = bench.radio("a"), bench.radio("b")
+    assert (a["state"], a["hz"], a["mode"], a["owner"]) == ("recording", VOICE_HZ, "nfm", "live")
+    assert (b["state"], b["hz"], b["mode"], b["owner"]) == ("recording", AIR_HZ, "am", "live")
+    bench.recorded(on_b, 0.3)
+    code, found = bench.post(f"/recordings/{on_b}/stop")
+    assert code == 200
+    assert (found["recording"]["id"], found["recording"]["radio"]) == (on_b, "b")
+    assert (found["recording"]["state"], found["recording"]["reason"]) == (
+        "partial",
+        "stopped on request",
+    )
+    # B goes on listening while A goes on recording
+    with Events(bench.port, "/v1/radios/b/events") as events:
+        until(lambda: events.of("spectrum"), what="a spectrum of b")
+    assert bench.recording(on_a)["state"] == "running"
+    code, again = bench.post(f"/recordings/{on_b}/stop")
+    assert (code, again["recording"]["id"]) == (200, on_b)
+    assert bench.recording(on_a)["state"] == "running"
+    assert bench.get("/recordings/no-such-recording")[0] == 404
+
+
+def test_sound_and_spectrum_are_of_the_chosen_channel(bench: Bench) -> None:
+    bench.start()
+    bench.tune("a", VOICE_HZ)
+    with Events(bench.port, "/v1/radios/a/events") as events:
+        [(_, seen), *_] = until(lambda: events.of("spectrum"), what="a spectrum")
+    db = np.array(seen["db"])
+    step = (seen["high_hz"] - seen["low_hz"]) / len(db)
+    strongest = seen["low_hz"] + step * int(np.argmax(db))
+    assert abs(strongest - VOICE_HZ) < 5_000
+    with closing(http.client.HTTPConnection("127.0.0.1", bench.port, timeout=20)) as link:
+        link.request("GET", "/v1/radios/a/sound", headers={"X-Airsweeper-Viewer": "1"})
+        reply = link.getresponse()
+        head = reply.read(44)
+        rate = int.from_bytes(head[24:28], "little")
+        sound = np.frombuffer(reply.read(4 * rate), "<i2")[rate // 2 :]
+    power = np.abs(np.fft.rfft(sound * np.hanning(len(sound))))
+    assert abs(np.argmax(power) * rate / len(sound) - 1000) < 5
+
+
+def test_nobody_listening_gives_the_radio_back(bench: Bench) -> None:
+    bench.idle = 1
+    bench.settings()
+    bench.start()
+    bench.tune("a", VOICE_HZ)
+    name = bench.begin("a", 3)
+    assert bench.ended(name)["state"] == "complete", "nobody has to watch a recording"
+    until(lambda: bench.radio("a")["state"] == "free", what="giving the radio back")
+
+
+@pytest.mark.parametrize("how", [signal.SIGKILL, signal.SIGTERM])
+def test_a_restart_forgets_no_recording(bench: Bench, how: signal.Signals) -> None:
+    service = bench.start()
+    bench.tune("a", VOICE_HZ)
+    done = bench.begin("a", 1)
+    assert bench.ended(done)["state"] == "complete"
+    name = bench.begin("a", 30)
+    bench.recorded(name, 0.5)
+    empty = None
+    if how == signal.SIGKILL:  # and one that gets no samples at all
+        bench.tune("b", VOICE_HZ)
+        bench.fault("made-up-2", "late")
+        empty = bench.begin("b", 30)
+    service.send_signal(how)
+    service.wait(20)
+    if empty:
+        bench.fault("made-up-2")
+    bench.start()
+    one = bench.recording(name)
+    assert one["state"] == "partial"
+    assert one["reason"] == (
+        "the live service was restarted"
+        if how == signal.SIGKILL
+        else "the live service was stopped"
+    )
+    assert 0.5 <= one["recorded_s"] < 30
+    assert bench.recording(done)["state"] == "complete"
+    assert [p["name"] for p in one["processing"]] == [name]
+    if empty:
+        assert bench.recording(empty)["state"] == "failed"
+    bench.tune("a", VOICE_HZ)
+
+
+def test_a_lost_radio_ends_the_recording_and_can_come_back(bench: Bench) -> None:
+    bench.start()
+    bench.tune("a", VOICE_HZ)
+    name = bench.begin("a", 30)
+    bench.recorded(name, 0.5)
+    bench.fault("made-up-1", "unplug")
+    one = bench.ended(name)
+    assert (one["state"], one["reason"]) == ("partial", "the radio stopped giving samples")
+    assert one["dropped"] is None, "nobody counted the samples"
+    until(lambda: bench.radio("a")["state"] == "fault", what="the fault")
+    bench.fault("made-up-1")
+    bench.tune("a", VOICE_HZ)
+
+
+def test_a_full_disk_keeps_what_was_recorded(bench: Bench) -> None:
+    bench.env["SIMULATED_FILE_LIMIT"] = str(RATE * 4 + 2)  # one second, and half a sample
+    bench.start()
+    bench.tune("a", VOICE_HZ)
+    name = bench.begin("a", 10)
+    one = bench.ended(name)
+    assert one["state"] == "partial"
+    assert "disk" in one["reason"]
+    assert one["recorded_s"] == 1.0
+    assert bench.radio("a")["state"] == "listening"
+
+
+def test_a_recording_stops_before_the_plan_runs_out_of_room(bench: Bench) -> None:
+    path = bench.folder.config
+    path.write_text(path.read_text().replace("[live]", "limit_gb = 0.3\n[live]"))
+    bench.start()
+    bench.tune("a", VOICE_HZ)
+    name = bench.begin("a", 30)
+    bench.recorded(name, 0.5)
+    with (bench.folder.recordings / "something-else").open("wb") as other:
+        other.truncate(100_000_000)
+    one = bench.ended(name)
+    assert one["state"] == "partial"
+    assert one["reason"].startswith("the disk is nearly full")
+
+
+def test_a_program_without_the_lock_keeps_the_radio_that_it_has(bench: Bench) -> None:
+    """Such as a recording command that was installed before there was a lock."""
+    bench.start()
+    with (bench.root / "usb" / "made-up-1.usb").open("a") as older:
+        fcntl.flock(older, fcntl.LOCK_EX)
+        code, found = bench.post("/radios/a/tune", {"hz": VOICE_HZ, "mode": "nfm"})
+        assert (code, found["error"]["code"]) == (409, "fault")
+        assert "the radio is busy" in found["error"]["message"]
+        assert bench.radio("a")["state"] == "fault"
+    bench.tune("a", VOICE_HZ)
+
+
+def test_no_recording_starts_without_room_for_the_plan(bench: Bench) -> None:
+    bench.reserve = 1e9
+    bench.settings()
+    bench.start()
+    bench.tune("a", VOICE_HZ)
+    code, found = bench.post("/radios/a/record", {"seconds": 5})
+    assert (code, found["error"]["code"]) == (409, "no_room")
+    assert not list(bench.folder.recordings.iterdir())
+
+
+def test_a_finished_recording_is_analysed_under_its_own_name(bench: Bench) -> None:
+    bench.start()
+    bench.tune("a", VOICE_HZ)
+    name = bench.begin("a", 2)
+    one = bench.ended(name)
+    assert one["parts"] == [name]
+    assert one["processing"] == [{"name": name, "state": "ready"}]
+    analysis = bench.program(
+        "analyse", "--once", "--data", str(bench.folder.root), module="airsweeper"
+    )
+    out = analysis.communicate(timeout=200)[0]
+    assert analysis.returncode == 0, out
+    assert bench.recording(name)["processing"] == [{"name": name, "state": "done"}]
+    meta = read_meta(bench.folder.recordings / f"{name}.sigmf-meta")
+    assert (meta.name, meta.pass_name, meta.samples) == (name, name, 2 * RATE)
+    with closing(Catalogue(bench.folder.catalogue, readonly=True)) as catalogue:
+        assert catalogue.count("ready", "a") == 0, "a plan would pause for these"
+
+
+def test_only_the_viewer_is_answered(bench: Bench) -> None:
+    bench.start()
+    with closing(http.client.HTTPConnection("127.0.0.1", bench.port, timeout=10)) as link:
+        link.request("GET", "/v1/status", headers={"Origin": "http://other.example"})
+        assert link.getresponse().status == 403
+    for body in ({"hz": True, "mode": "nfm"}, {"hz": VOICE_HZ}, {"hz": VOICE_HZ, "path": "/x"}):
+        assert bench.post("/radios/a/tune", body)[0] == 400
+    assert bench.post("/radios/a/tune", {"hz": VOICE_HZ, "mode": "wfm"})[0] == 409
+    assert bench.post("/radios/c/tune", {"hz": VOICE_HZ, "mode": "nfm"})[0] == 404
+
+
+def test_the_real_command_with_the_invented_radio(bench: Bench) -> None:
+    """No part is replaced here: "airsweeper live" and the synthetic driver that the demo uses."""
+    path = bench.folder.config
+    path.write_text(path.read_text().replace("gain = 0.0", "gain = 0.0\nrate_hz = 250000"))
+    bench.ready(bench.program("live", "--data", str(bench.folder.root), module="airsweeper"))
+    bench.tune("a", 145_500_000)
+    name = bench.begin("a", 2)
+    assert bench.ended(name, 60)["state"] == "complete"
+    meta = read_meta(bench.folder.recordings / f"{name}.sigmf-meta")
+    assert (meta.samples, meta.synthetic) == (500_000, True)
+
+
+def test_a_second_service_is_refused(bench: Bench) -> None:
+    bench.start()
+    second = bench.program("live", str(Path(bench.folder.root)))
+    assert second.wait(30) != 0
+    assert bench.get("/status")[0] == 200
