@@ -228,9 +228,11 @@ def _runs(iq: IQ, mode: str, first: int, stop: int) -> list[Grid]:
     return runs
 
 
-def transmissions(iq: IQ, mode: str) -> Iterator[Transmission]:
+def transmissions(
+    iq: IQ, mode: str, regions: list[tuple[int, int]] | None = None
+) -> Iterator[Transmission]:
     """Keep acquisition samples and any ambiguous overlap for both decoders."""
-    for first, stop in stretches(iq):
+    for first, stop in stretches(iq) if regions is None else regions:
         runs = _runs(iq, mode, first, stop)
         for i, run in enumerate(runs):
             pad = RATE // 2 if run.mode == "dstar" else RATE // 4

@@ -80,7 +80,7 @@ def run(command: list[str], folder: Path, seconds: float) -> None:
 
 
 def decode(
-    decoder: Decoder, folder: Path, tx: Transmission, iq: IQ
+    decoder: Decoder, folder: Path, tx: Transmission, iq: IQ, dmr_rows=None
 ) -> tuple[list[Call], list[Fix]]:
     if tx.encrypted and tx.mode != "dmr":
         return [Call(None, tx.onset, (tx.stop - tx.onset) / RATE, encrypted=True)], []
@@ -152,12 +152,12 @@ def decode(
     if isinstance(decoder, Dsd) and (
         fixes or (calls and tx.mode == "dmr" and tx.stop - tx.first > RATE)
     ):
-        return _locate(tx, iq, calls, fixes)
+        return _locate(tx, iq, calls, fixes, dmr_rows)
     return calls, fixes
 
 
 def _locate(
-    tx: Transmission, iq: IQ, calls: list[Call], fixes: list[Fix]
+    tx: Transmission, iq: IQ, calls: list[Call], fixes: list[Fix], dmr_rows=None
 ) -> tuple[list[Call], list[Fix]]:
     """Use checked frames on the recording clock. DSD logs carry no sample offsets."""
     from airsweeper import listen_dmr
@@ -167,7 +167,9 @@ def _locate(
     headers = defaultdict(list)
     part = iq[tx.first : tx.stop]
     if tx.mode == "dmr":
-        frames = ((round(delay * RATE), data) for delay, _, data in listen_dmr.read(part, RATE)[0])
+        if dmr_rows is None:
+            dmr_rows = listen_dmr.read(part, RATE)[0]
+        frames = ((round(delay * RATE), data) for delay, _, data in dmr_rows)
     elif fixes and tx.mode in ("dstar", "ysf", "m17"):
         frames = {"dstar": dstar.frames, "ysf": fusion.frames, "m17": m17.frames}[tx.mode](part)
     else:
