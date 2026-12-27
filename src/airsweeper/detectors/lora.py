@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from functools import cache, lru_cache
+from math import gcd
 from typing import Literal
 
 import numpy as np
@@ -30,6 +32,7 @@ CHIRPS = 6
 SHARE = 0.3  # of the power of a window that must land on one line once the chirp is taken out
 BURSTS = 6
 LOOK_SYMBOLS = 60  # longer than any usual preamble with its sync symbols
+LOOK_CHIPS = LOOK_SYMBOLS << max(FACTORS)
 MESHTASTIC_SYNC = 0x2B
 MESHTASTIC_PRESETS = {
     (500_000, 7),
@@ -61,12 +64,45 @@ class _Preamble:
     clock: tuple[int, int, float, bool] | None = None
 
 
+@lru_cache(maxsize=16)
+def _taps(scale: int, dtype: np.dtype) -> NDArray:
+    # Match resample_poly's default filter and precision, once per rate ratio.
+    return signal.firwin(20 * scale + 1, 1 / scale, window=("kaiser", 5.0)).astype(dtype)
+
+
+def _chips(iq: NDArray, rate: int, target: int, limit: int) -> NDArray[np.complex64]:
+    """Filter up to limit output samples, including the FIR's right shoulder."""
+    if rate == target or not iq.size:
+        return iq[:limit].astype(np.complex64, copy=False)
+    common = gcd(rate, target)
+    up, down = target // common, rate // common
+    taps = _taps(max(up, down), iq.dtype)
+    radius = len(taps) // 2
+    stop = (limit * down + radius + up - 1) // up
+    if up == 1:
+        # At integer decimations each output uses the same symmetric taps.
+        # Take just those dot products. The overlapping windows are views.
+        padded = np.pad(iq[:stop], radius)
+        windows = np.lib.stride_tricks.sliding_window_view(padded, len(taps))[::down]
+        result = np.einsum("ij,j->i", windows[:limit], taps)
+    else:
+        result = signal.resample_poly(iq[:stop], up, down, window=taps)
+    return result[:limit].astype(np.complex64, copy=False)
+
+
+@cache
+def _chirps(size: int) -> tuple[NDArray[np.complex64], NDArray[np.complex64]]:
+    n = np.arange(size) + 0.5
+    up = np.exp(1j * np.pi * (n * n / size - n)).astype(np.complex64)
+    return up, np.conj(up)
+
+
 def _lines(
-    iq: NDArray[np.complex64], chirp: NDArray[np.complex64]
+    iq: NDArray[np.complex64], chirp: NDArray[np.complex64], stride: int = 1
 ) -> tuple[NDArray[np.int64], NDArray[np.float64]]:
     """For each window: the strongest line after taking the chirp out, in half bins, and its share of the power."""
     size = chirp.size
-    windows = iq[: iq.size // size * size].reshape(-1, size)
+    windows = iq[: iq.size // size * size].reshape(-1, size)[::stride]
     power = np.abs(fft.fft(windows * chirp, 2 * size, axis=1)) ** 2
     best = np.argmax(power, axis=1)
     total = size * np.sum(np.abs(windows) ** 2, axis=1) + 1e-30
@@ -121,13 +157,20 @@ def _header(lines: NDArray[np.int64], factor: int) -> tuple[int, int, bool] | No
 def _preamble(chips: NDArray[np.complex64], bandwidth_hz: int, factor: int) -> _Preamble | None:
     """Look for a whole preamble in samples taken at one a chip."""
     size = 1 << factor
-    n = np.arange(size) + 0.5
-    up = np.exp(1j * np.pi * (n * n / size - n)).astype(np.complex64)
-    line, share = _lines(chips, np.conj(up))
-    if line.size < CHIRPS + 2:
+    if chips.size < (CHIRPS + 2) * size:
         return None
+    up, down = _chirps(size)
     # A weak preamble must also have a checked header.
     minimum = max(0.006, 6 / size)
+    # Every run of six includes two windows on this grid. If each adjacent
+    # peak moves at most two half bins, these two can move at most six.
+    stride = CHIRPS // 2
+    peaks, power = _lines(chips, down, stride)
+    strong = power > minimum
+    close = np.abs(_apart(peaks[1:], peaks[:-1], 2 * size)) <= 2 * stride
+    if not np.any(strong[1:] & strong[:-1] & close):
+        return None
+    line, share = _lines(chips, down)
     same = (share[1:] > minimum) & (share[:-1] > minimum)
     same &= np.abs(_apart(line[1:], line[:-1], 2 * size)) <= 2
     first, last = _longest_run(same)
@@ -140,7 +183,7 @@ def _preamble(chips: NDArray[np.complex64], bandwidth_hz: int, factor: int) -> _
     )
     start = first * size + (shift // 2) % size
     aligned = chips[start : start + (last - first + 9) * size]
-    ups, up_share = _lines(aligned, np.conj(up))
+    ups, up_share = _lines(aligned, down)
     downs, down_share = _lines(aligned, up)
     falling = (down_share > minimum) & (down_share > 2 * up_share)
     pair = np.flatnonzero(falling[1:] & falling[:-1])
@@ -283,8 +326,11 @@ class LoRa:
                 continue
             # Filter before taking one sample a chip. Otherwise noise
             # from outside the chirp folds onto the weaker header lines.
-            iq = subject.resampled(bandwidth)
-            scale = iq.size / max(1, subject.iq.size)
+            count = (subject.iq.size * bandwidth + subject.rate_hz - 1) // subject.rate_hz
+            scale = count / max(1, subject.iq.size)
+            iq = _chips(
+                subject.iq, subject.rate_hz, bandwidth, round(max(starts) * scale) + LOOK_CHIPS
+            )
             for start in starts:
                 for factor in FACTORS:
                     size = 1 << factor

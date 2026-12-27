@@ -164,7 +164,8 @@ def packets(iq, rate, mode, **context):
     for pos in range(0, len(iq), step):
         start = max(0, pos - lead)
         part = iq[start : pos + step + pad]
-        for delay, check, data in module.read(part, rate, mode):
+        options = {"owned": (pos - start, pos + step - start)} if family == "mesh" else {}
+        for delay, check, data in module.read(part, rate, mode, **options):
             at = start + round(delay * rate)
             if pos <= at < min(pos + step, len(iq)):
                 yield at / rate, check, data, module.NAME, module.VERSION

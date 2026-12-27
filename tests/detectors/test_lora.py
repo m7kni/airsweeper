@@ -179,6 +179,44 @@ def test_explicit_header(factor: int, damaged: bool) -> None:
         assert hit.facts["coding_rate"] == "4/7"
 
 
+@pytest.mark.parametrize("target", [62_500, 125_000, 500_000])
+def test_filtered_prefix_matches_the_full_packet(target: int) -> None:
+    from scipy.signal import resample_poly
+
+    from airsweeper.detectors.lora import _chips
+    from airsweeper.synth.lora import packet
+
+    wave = packet(list(range(16)), 8, 125_000, 0x12)
+    whole = resample_poly(wave, target, 250_000)
+    for count in (731, len(whole) + 1):
+        # The last sample of the prefix needs chips to its right.
+        np.testing.assert_allclose(_chips(wave, 250_000, target, count), whole[:count], atol=2e-6)
+
+
+@pytest.mark.parametrize("lead", [0, 1, 2])
+def test_six_chirps_can_drift_through_zero(lead: int) -> None:
+    """The minimum run can start off the search grid and drift a bin per symbol."""
+    from airsweeper.channel import Channel
+    from airsweeper.detectors.base import Context
+    from airsweeper.detectors.lora import LoRa
+    from airsweeper.model import Candidate, Span
+    from airsweeper.synth.lora import packet
+
+    wave = packet(list(range(16)), 9, 125_000, 0x12, preamble=6)
+    symbol = 2 * 512
+    for i in range(6):
+        wave[i * symbol : (i + 1) * symbol] *= np.exp(
+            2j * np.pi * (i - 2) * np.arange(symbol) / symbol
+        )
+    iq = np.pad(wave, (lead * symbol, 0))
+    spans = (Span(0, iq.size / 250_000),)
+    candidate = Candidate(0, -62500, 62500, 0, 20, -30, 1, spans)
+    channel = Channel(candidate, 250_000, iq, spans, 0.01)
+    (hit,) = LoRa().examine(channel, Context(0, 250_000, 1))
+    assert hit.certainty == Certainty.MEASURED
+    assert (hit.facts["bandwidth"], hit.facts["factor"], hit.facts["sync"]) == (125_000, 9, "0x12")
+
+
 def test_header_repairs_only_one_chirp() -> None:
     from airsweeper.detectors.lora import _header
     from airsweeper.synth.lora import symbols
