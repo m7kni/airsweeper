@@ -169,15 +169,25 @@ def journeys(page: Page, viewer: Viewer, keyboard_only: bool) -> None:
     page.clock.set_fixed_time(calls.DAY)
     page.goto(viewer.url + "#/calls")
     settled(page)
-    activate = check_edits.activate(page, viewer, keyboard_only, most=400)
 
     def press(target: Locator) -> None:
-        if keyboard_only and target.get_attribute("type") == "search":
-            # The box precedes the time presets. Use the viewer shortcut rather
-            # than tabbing through every call and around the browser chrome.
+        if not keyboard_only:
+            target.click()
+            return
+        target.wait_for()
+        if target.get_attribute("type") == "search":
             page.keyboard.press("/")
-        else:
-            activate(target)
+            return
+        # Go back to earlier controls without relying on Tab wrapping around
+        # from the browser chrome. Only keystrokes move the focus.
+        earlier = target.evaluate("""node => Boolean(document.activeElement
+            .compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING)""")
+        for _ in range(400):
+            if target.evaluate("node => node === document.activeElement"):
+                page.keyboard.press("Enter")
+                return
+            page.keyboard.press("Shift+Tab" if earlier else "Tab")
+        raise AssertionError(f"Keyboard does not reach {target}")
 
     conversation(page, viewer, press, keys)
     identity(page, viewer, press)
