@@ -730,6 +730,7 @@ def decode_channel(
                                 if call.encrypted and database
                                 else {}
                             ),
+                            **({"burst": call.burst} if tx.mode == "dmr" and database else {}),
                             "file": file,
                         }
                     )

@@ -1921,9 +1921,12 @@ be non-empty. Encrypted calls need no audio. Unknown status retains its audio.
 Encryption is decided for the whole call before audio leaves the staging folder,
 because each tuning is decoded on its own and not each of them reads the flag.
 `harvest/copies.py` is the only place that says which readings are of one call.
-A row is an indication without a call only if the reader made it as one: a single burst, or a whole
+A row is an indication without a call only if the reader made it as one: checked bursts, or a whole
 transmission without a time. `time_basis` alone does not say so, because a decoded call can be timed
-by its header and found encrypted later.
+by its header and found encrypted later. Nor does the length, because the store makes one row of a
+run of headers. The harvest compares that row too, so that it and the correction always agree. The
+DMR reader says in `burst` which rows are such bursts. In rows from an earlier release they are the
+encrypted ones with the basis `link` and no count of headers from the speech decoder.
 It sees the readings of one job, so a later backfill of another tuning does not
 change what an earlier job published. The correction below finds those.
 Check SQLite quick_check, foreign keys, work and run success. Flush files and

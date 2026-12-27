@@ -2,13 +2,14 @@
 
 import hashlib
 import json
+import random
 import wave
 from datetime import datetime, timedelta
 
 import numpy as np
 import pytest
 
-from airsweeper import listen, listen_search
+from airsweeper import listen, listen_search, listen_store
 from airsweeper.harvest import calls as assembly
 from airsweeper.harvest import copies, decode, leases, mark_copies, parse, replica, store
 from airsweeper.synth.scene import write_scene
@@ -56,6 +57,8 @@ def harvest(folder, monkeypatch, calls, length=8, minute=0):
             late, basis = made.pop("flag_from", None), made.pop("flag_basis", "onset")
             if late is not None and cut.stop > late * RATE:
                 made |= {"encrypted": True, "time_basis": basis}
+            if made["encrypted"]:
+                made["event_index"] = listen_store.call_index(made["source"], made["destination"])
             name = "" if made["encrypted"] else f"{n}.wav"
             if name:
                 with wave.open(str(work / name), "wb") as out:
@@ -100,12 +103,21 @@ def harvest(folder, monkeypatch, calls, length=8, minute=0):
 
 def loose(basis, start, seconds, **more):
     """An indication that the reader could not tie to a call: a burst, or a whole transmission."""
-    return call(400, start, seconds, flag=True, time_basis=basis, event_index=start, **more)
+    return call(400, start, seconds, flag=True, time_basis=basis, **more)
 
 
 def decoded(basis, **more):
     """A call with speech. The reader timed it in one of three ways, then found it encrypted."""
     return call(flag=True, time_basis=basis, headers=2, **more)
+
+
+def headers(offset, start, count=3, gap=0.06, **more):
+    """Repeated encrypted headers without a call. The store makes one row of them."""
+    run = (0, round(start * RATE), count, (count - 1) * gap + 0.0275)
+    return [
+        {**loose("link", start + n * gap, 0.0275, _link_run=run, **more), "offset": offset}
+        for n in range(count)
+    ]
 
 
 OTHER = ("11", "33")
@@ -164,16 +176,12 @@ CASES = {
     ),
     "burst in one": ([loose("link", 2, 0.0275), call()], [1, 1]),
     "burst between": ([loose("link", 3.05, 0.0275), call(seconds=2), call(start=3.12)], [0, 1, 0]),
-    "run of headers": (
-        [
-            *(
-                loose("link", 1 + n * 0.06, 0.0275, _link_run=(0, RATE, 3, 0.1475))
-                for n in range(3)
-            ),
-            call(),
-        ],
-        [1, 1],
-    ),
+    "run of headers": ([*headers(400, 1), call()], [1, 1]),
+    "run before the call": ([*headers(400, 1), call(start=1.2)], [1, 1]),
+    "run after the call": ([call(seconds=2), *headers(400, 3.1)], [1, 1]),
+    "run long before the call": ([*headers(400, 1), call(start=1.3)], [1, 0]),
+    "run between": ([call(seconds=2), *headers(400, 3.05), call(start=3.25)], [0, 1, 0]),
+    "run in a pause": ([*headers(400, 1, 2, 0.9), call(start=1.3, seconds=0.3)], [1, 1]),
     "at once after": ([call(flag=True, start=1, seconds=3.1), call(start=4.1, seconds=3)], [1, 0]),
     "at once after, elapsed, at a cut": (
         [decoded("elapsed", seconds=3), call(start=4, seconds=3, time_basis="elapsed")],
@@ -186,40 +194,103 @@ CASES = {
 }
 
 
-def run(folder, monkeypatch, name, minute=0):
-    calls, _ = CASES[name]
-    monkeypatch.setattr(assembly, "MAX_SAMPLES", 66 * assembly.RATE)
+def run(folder, monkeypatch, calls, minute=0, split=66):
+    """A call longer than "split" seconds becomes several parts, as after 30 minutes in fact."""
+    monkeypatch.setattr(assembly, "MAX_SAMPLES", round(split * assembly.RATE))
     length = round(max(c["start"] + c["seconds"] for c in calls)) + 2
     return harvest(folder, monkeypatch, calls, length, minute)
 
 
 @pytest.mark.parametrize("name", CASES)
 def test_whole_call_decides(tmp_path, monkeypatch, name):
-    rows = run(tmp_path, monkeypatch, name)
+    rows = run(tmp_path, monkeypatch, CASES[name][0])
     assert [row[3] for row in rows] == CASES[name][1]
 
 
-def test_loaded_results_get_the_same_answer(postgres, tmp_path, monkeypatch):
-    """Results from before the rule, one recording for each case, and then the correction."""
-    pg, _ = postgres
+def corrected(pg, tmp_path, monkeypatch, recordings, split=66):
+    """The answer for results from before the rule, after store, load and correction.
+
+    By recording, and then by call key in the order of the stored rows.
+    """
     pg.execute(leases.SCHEMA, prepare=False)
     replica.initialise(pg)
     keys = {}
     with monkeypatch.context() as before:
         before.setattr(copies, "twins", lambda readings: set())
-        for n, name in enumerate(CASES):
-            folder = tmp_path / f"case{n}"
+        for n, (name, calls) in enumerate(recordings.items()):
+            folder = tmp_path / f"old{n}"
             folder.mkdir()
-            keys[name] = [row[7] for row in run(folder, before, name, n)]
-            digest = hashlib.sha256(name.encode()).hexdigest()
+            keys[name] = [row[7] for row in run(folder, before, calls, n, split)]
+            digest = hashlib.sha256(str(name).encode()).hexdigest()
             path = folder / "result" / "harvest.db"
             listen_search.sync(pg, path, owner=digest, part="events", digest=digest)
     mark_copies.correct(pg, apply=True)
     now = dict(
         pg.execute("SELECT event_key,encrypted FROM radio.event WHERE kind='call'").fetchall()
     )
-    found = {name: [int(now[key]) for key in keys[name]] for name in CASES}
-    assert found == {name: expected for name, (_, expected) in CASES.items()}
+    return {name: {key: int(now[key]) for key in found} for name, found in keys.items()}
+
+
+def test_loaded_results_get_the_same_answer(postgres, tmp_path, monkeypatch):
+    recordings = {name: calls for name, (calls, _) in CASES.items()}
+    found = corrected(postgres[0], tmp_path, monkeypatch, recordings)
+    assert {name: [*answer.values()] for name, answer in found.items()} == {
+        name: expected for name, (_, expected) in CASES.items()
+    }
+
+
+def invent(seed):
+    """Readings of a few calls of one radio, and indications around them, at random."""
+    rng = random.Random(seed)
+    at = rng.choice((1.5, 1.5, 58.5))  # the later one crosses the end of a window
+    offsets = (-2500, -800, -400, 0, 400, 800, 3125)
+    basis = lambda: rng.choice(("onset", "elapsed", "link"))
+    # A row says whether it is a burst. One from an earlier release does not.
+    says = lambda burst: rng.choice(({}, {"burst": burst}))
+    made = []
+    for _ in range(rng.randint(1, 5)):
+        more = {"time_basis": basis(), "headers": rng.randint(1, 9), **says(False)}
+        if rng.random() < 0.2:
+            more |= {"flag_from": at + rng.uniform(0, 4), "flag_basis": basis()}
+        start = at + rng.choice((0, 0, rng.uniform(-1, 1), rng.uniform(1, 5)))
+        flag = rng.choice((None, None, False, True))
+        offset, slot = rng.choice(offsets), rng.choice((1, 1, 1, 2, None))
+        length = rng.uniform(0.1, 6)
+        # One tuning reads one call at a time in a slot.
+        if any(
+            (c["offset"], c["slot"]) == (offset, slot)
+            and start < c["start"] + c["seconds"]
+            and c["start"] < start + length
+            for c in made
+        ):
+            continue
+        parties = OTHER if offset == 800 else ("11", "22")
+        made.append(call(offset, start, length, flag=flag, slot=slot, parties=parties) | more)
+    for _ in range(rng.randint(0, 2)):
+        near = rng.choice(made)
+        edge = rng.choice((near["start"], near["start"] + near["seconds"]))
+        start = max(0.1, edge + rng.uniform(-0.3, 0.3))
+        kind = rng.choice(("burst", "run", "run", "window"))
+        if kind == "window":
+            window = loose("range", start, rng.uniform(1, 8), **says(False))
+            made.append(window | {"offset": rng.choice(offsets)})
+        else:
+            count, gap = (1, 0) if kind == "burst" else (rng.randint(2, 6), rng.uniform(0.06, 0.9))
+            run = headers(rng.choice(offsets), start, count, gap, **says(True))
+            made += [{k: v for k, v in r.items() if count > 1 or k != "_link_run"} for r in run]
+    return made
+
+
+def test_live_and_loaded_results_agree(postgres, tmp_path, monkeypatch):
+    """What the harvest decides on its own entries, and what is decided from the stored rows."""
+    recordings = {seed: invent(seed) for seed in range(60)}
+    live = {}
+    for n, (seed, calls) in enumerate(recordings.items()):
+        folder = tmp_path / f"new{seed}"
+        folder.mkdir()
+        live[seed] = {row[7]: row[3] for row in run(folder, monkeypatch, calls, n, 2.3)}
+    found = corrected(postgres[0], tmp_path, monkeypatch, recordings, 2.3)
+    assert {s: (found[s], recordings[s]) for s in live if found[s] != live[s]} == {}
 
 
 def test_marked_copy_keeps_its_data_and_key(tmp_path, monkeypatch):

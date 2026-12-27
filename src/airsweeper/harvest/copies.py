@@ -21,7 +21,7 @@ CUT = 2  # seconds. Each window of the harvest begins and ends at a multiple of 
 READ = 60  # seconds. Voice is decoded for so long at once, so the flag mostly changes here
 EDGE = 0.0005  # seconds. Two parts of a call that was cut meet within this
 MARGIN = 0.12  # seconds. How far the DMR reader lets a checked burst lie from its call
-BURST = 0.03  # seconds. A burst on its own lasts 27.5 ms
+BURST = 0.0275  # seconds. The length that the DMR reader gives to a burst
 UNKNOWN = frozenset({"", "0", "none", "unknown"})
 
 
@@ -37,6 +37,7 @@ class Reading:
     target: str
     basis: str | None = None  # the reader's "time_basis"
     headers: int | None = None  # how many the speech decoder counted in its call
+    single: bool | None = None  # the reader's "burst". An earlier release does not say
     previous: float | None = None  # where the part before it starts, if a very long call was split
 
     @property
@@ -53,16 +54,17 @@ class Reading:
 
     @property
     def burst(self) -> bool:
-        """One checked burst that the reader could give to no call, or to more than one.
+        """Checked bursts that the reader could give to no call, or to more than one.
 
-        The basis cannot tell: a decoded call that was timed by its header also has "link".
+        The store makes one row of a run of them, so the length does not tell. Nor does the basis:
+        a decoded call that was timed by its header also has "link". But the speech decoder has
+        counted the headers of its call, and there is no speech decoder behind a burst.
         """
-        return (
-            self.encrypted
-            and self.basis == "link"
-            and self.headers is None
-            and self.seconds <= BURST
-        )
+        if not self.encrypted:
+            return False
+        if self.single is not None:
+            return self.single
+        return self.basis == "link" and self.headers is None
 
 
 def reading(row: dict, rate: int) -> Reading:
@@ -79,6 +81,7 @@ def reading(row: dict, rate: int) -> Reading:
         str(row.get("destination") or ""),
         row.get("time_basis"),
         row.get("headers"),
+        row.get("burst"),
         None if previous is None else previous / rate,
     )
 
@@ -112,7 +115,8 @@ def _signalled(mark: Reading, call: Reading) -> bool:
     if not _carrier(mark, call):
         return False
     if mark.burst:  # such as the header before the speech
-        return call.start - MARGIN <= mark.start <= call.stop + MARGIN
+        last = max(mark.start, mark.stop - BURST)  # the start of the last burst, as of the first
+        return call.start - MARGIN <= last and mark.start <= call.stop + MARGIN
     return _same(mark, call)
 
 
