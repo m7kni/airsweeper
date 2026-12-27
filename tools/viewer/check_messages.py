@@ -39,7 +39,10 @@ def apply(page: Page, **inputs: str) -> None:
             control.select_option(value)
         else:
             control.fill(value)
-    form.get_by_role("button", name="Apply filters").click()
+    # The previous result can still have the same count while the new view is loading.
+    with page.expect_response(lambda reply: urlsplit(reply.url).path == "/api/v1/messages") as sent:
+        form.get_by_role("button", name="Apply filters").click()
+    assert sent.value.ok
 
 
 def failed_set(page: Page, viewer: Viewer) -> None:
@@ -74,6 +77,7 @@ def pager_filters(page: Page, viewer: Viewer, recording: str, keys: dict[int, st
     apply(page, Check="failed", **on)
     picked = listed(page, 1)
     page.get_by_role("link", name="Open in Search").click()
+    expect(page.get_by_role("heading", name="Search", level=1)).to_be_visible()
     retained = parse_qs(urlsplit(page.url).fragment.partition("?")[2])
     assert {
         f"field.{name}": [str(value)] for name, value in messages.PAGER.items()
@@ -95,12 +99,14 @@ def other_lists(page: Page, viewer: Viewer, recording: str, keys: dict[int, str]
     assert listed(page, 2) == pages
     expect(page.get_by_role("table").get_by_text("No text", exact=True)).to_have_count(2)
     page.get_by_role("link", name="Open in Search").click()
+    expect(page.get_by_role("heading", name="Search", level=1)).to_be_visible()
     assert listed(page, 2) == pages
     page.go_back()
     nav.get_by_role("link", name="Batch checks").click()
     assert listed(page, 1) == [(keys[8], recording)]
     expect(page.get_by_role("table").get_by_text("Check passed", exact=True)).to_be_visible()
     page.get_by_role("link", name="Open in Search").click()
+    expect(page.get_by_role("heading", name="Search", level=1)).to_be_visible()
     assert listed(page, 1) == [(keys[8], recording)]
 
 
@@ -152,6 +158,7 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     search = page.get_by_role("link", name="Open in Search")
     viewer.tab_to(page, search)
     page.keyboard.press("Enter")
+    expect(page.get_by_role("heading", name="Search", level=1)).to_be_visible()
     assert listed(page, 15) == failed
     page.go_back()
     row = page.get_by_role("table", name="Messages", exact=True).locator("[data-open]").first
