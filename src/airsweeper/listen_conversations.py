@@ -152,7 +152,10 @@ def _part(row):
         route,
         reason,
         recording,
-        (encrypted or False, slot, code, src, group or dst, tone[0], tone[1] or None),
+        (
+            *(encrypted or False, slot, code, src, group or dst, tone[0], tone[1] or None),
+            *(system, reference, f.get("group")),
+        ),
     )
 
 
@@ -281,7 +284,9 @@ def _groups(rows, limits, gaps):
                 active[at] = members, [p], channel
                 continue
             yield _all(members)
-        active[at] = [p], [p], channel
+            del active[at]
+            at = place(p)  # the next one is known by a tuning of its own
+        active[at] = [p], [p], p.channel
     for members, _, _ in active.values():
         yield _all(members)
 

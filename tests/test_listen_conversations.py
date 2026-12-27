@@ -377,12 +377,15 @@ def test_a_reading_that_was_cut_loses_nothing(tmp_path):
         {"recording": "b", "receiver": "a"},
         {"source": "right"},
         {"talkgroup": "another"},
+        {"call_id": "2", "system_id": "net"},
+        {"call_id": "1", "system_id": "another"},
+        {"talkgroup": None, "destination": "group", "group": False},
         {"encrypted": True, "status": "encrypted-skip"},
         {"utc": "2025-01-01T00:00:02.500Z"},  # less than half of the time is shared
     ],
 )
 def test_what_is_not_the_same_transmission(tmp_path, other):
-    first = dict(TALK, frequency_hz=HZ)
+    first = dict(TALK, frequency_hz=HZ, call_id="1", system_id="net")
     args = _calls(tmp_path, (0, first), (0, first | {"frequency_hz": HZ + 100} | other))
     assert cli.main(args) == 0
     assert all(isinstance(one, int) for group in _members(tmp_path) for one in group)
@@ -402,3 +405,14 @@ def test_small_steps_do_not_reach_the_next_channel(tmp_path):
     groups = [[one for one in group if isinstance(one, int)] for group in _members(tmp_path)]
     assert sorted(groups) == [[1, 7], [6, 8]]
     assert sum(len(group) for group in _members(tmp_path)) == 8
+
+
+def test_a_new_conversation_has_its_own_channel(tmp_path):
+    """What was heard long before on a tuning near by does not decide who belongs together."""
+    calls = (0, 0), (30, 3000), (36, 5000)
+    args = _calls(
+        tmp_path,
+        *((n, {"mode": "nfm", "frequency_hz": HZ + hz, "seconds": 4}) for n, hz in calls),
+    )
+    assert cli.main(args) == 0
+    assert _members(tmp_path) == [[1], [2, 3]]
