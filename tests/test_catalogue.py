@@ -210,6 +210,97 @@ def test_a_network_shows_the_dispute_over_its_parent(catalogue: Catalogue) -> No
     assert [tuple(r) for r in rows] == [("lorawan", 1)]
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("weak", "strong", "width"), [("dab", "dab", 1_500_000), ("ofdm", "dvb-t", 6_000_000)]
+)
+def test_cross_visit_wide_names_share_one_signal(
+    catalogue: Catalogue, weak: str, strong: str, width: int, reverse: bool
+) -> None:
+    hz = 600_000_000
+    visits = [
+        heard(hz - 100_000, weak, width, LIKELY if weak == strong else M),
+        heard(hz, strong, width),
+    ]
+    order = [1, 0] if reverse else [0, 1]
+    for n in order:
+        catalogue.store(recording(catalogue, n, hz), analysed(visits[n]))
+    rows = catalogue.rows("SELECT centre_hz, width_hz, type, certainty, visits FROM signal")
+    assert [tuple(row) for row in rows] == [(hz - 50_000, width + 100_000, strong, M, 2)], (
+        "wide visits at the same place should form one signal"
+    )
+    assert catalogue.rows("SELECT count(DISTINCT signal) FROM observation")[0][0] == 1
+
+
+def test_cross_visit_adjacent_wide_channels_do_not_chain(catalogue: Catalogue) -> None:
+    hz = 600_000_000
+    centres = [hz + n * 1_600_000 for n in range(3)]
+    for n, centre in enumerate(centres):
+        for j, kind in enumerate(("dab", "ofdm") if n == 0 else ("ofdm", "ofdm")):
+            item = heard(centre, kind, 1_500_000, M if j == 0 else LIKELY)
+            catalogue.store(recording(catalogue, 2 * n + j, centre), analysed(item))
+    rows = catalogue.rows("SELECT centre_hz, width_hz, type, visits FROM signal ORDER BY centre_hz")
+    assert [tuple(row) for row in rows] == [
+        (centres[0], 1_500_000, "dab", 2),
+        (centres[1], 1_500_000, "ofdm", 2),
+        (centres[2], 1_500_000, "ofdm", 2),
+    ]
+
+
+def test_cross_visit_complete_channels_are_not_sliced_pieces(catalogue: Catalogue) -> None:
+    hz = 610_000_000
+    centres = [hz + n * 1_500_000 for n in range(3)]
+    for n, centre in enumerate(centres):
+        catalogue.store(recording(catalogue, n, centre), analysed(heard(centre, "lte", 1_400_000)))
+    rows = catalogue.rows("SELECT centre_hz, width_hz, visits FROM signal ORDER BY centre_hz")
+    assert [tuple(row) for row in rows] == [(centre, 1_400_000, 1) for centre in centres]
+
+
+def test_cross_visit_wide_pieces_at_the_edges_of_their_slices_still_join(
+    catalogue: Catalogue,
+) -> None:
+    hz = 610_000_000
+    for n in range(3):
+        centre = hz + n * 2_000_000
+        catalogue.store(recording(catalogue, n, centre), analysed(heard(centre, "lte", 1_920_000)))
+    rows = catalogue.rows("SELECT centre_hz, width_hz, visits FROM signal")
+    assert [tuple(row) for row in rows] == [(hz + 2_000_000, 5_920_000, 3)]
+
+
+def test_cross_visit_dispute_clears_at_a_stronger_certainty(catalogue: Catalogue) -> None:
+    hz = 446_000_000
+    disputed = replace(visit(hz, ("dmr", LIKELY)), named=Named("dmr", LIKELY, disputed=True))
+    catalogue.store(recording(catalogue, 1, hz), analysed(disputed))
+    rows = "SELECT type, certainty, disputed FROM signal"
+    assert [tuple(row) for row in catalogue.rows(rows)] == [("dmr", LIKELY, 1)]
+    catalogue.store(recording(catalogue, 2, hz), analysed(visit(hz, ("dmr", Certainty.DECODED))))
+    assert [tuple(row) for row in catalogue.rows(rows)] == [("dmr", Certainty.DECODED, 0)]
+
+
+@pytest.mark.parametrize(("rival", "disputed"), [("nxdn", 1), ("digital-voice", 0)])
+def test_cross_visit_dispute_needs_an_unrelated_name_tied_on_certainty_and_visits(
+    catalogue: Catalogue, rival: str, disputed: int
+) -> None:
+    hz = 446_000_000
+    catalogue.store(recording(catalogue, 2, hz), analysed(heard(hz, rival)))
+    catalogue.store(recording(catalogue, 1, hz), analysed(heard(hz, "dmr")))
+    rows = "SELECT certainty, disputed, visits FROM signal"
+    assert [tuple(row) for row in catalogue.rows(rows)] == [(M, disputed, 2)]
+    types = catalogue.rows("SELECT type, certainty, visits FROM signal_type ORDER BY type")
+    assert [tuple(row) for row in types] == [(kind, M, 1) for kind in sorted((rival, "dmr"))]
+    catalogue.store(recording(catalogue, 3, hz), analysed(heard(hz, "dmr")))
+    assert [tuple(row) for row in catalogue.rows(rows)] == [(M, 0, 3)]
+
+
+def test_cross_visit_tie_uses_the_settings_names_parent_rank(catalogue: Catalogue) -> None:
+    hz = 868_100_000
+    network = visit(hz, ("lora", M), ("lorawan", LIKELY))
+    catalogue.store(recording(catalogue, 1, hz), analysed(network))
+    catalogue.store(recording(catalogue, 2, hz), analysed(visit(hz, ("ook-device", M))))
+    rows = catalogue.rows("SELECT type, certainty, disputed FROM signal")
+    assert [tuple(row) for row in rows] == [("lorawan", LIKELY, 1)]
+
+
 def test_order_does_not_matter(tmp_path: Path) -> None:
     items = {
         1: heard(446_000_000, "nfm-voice"),
