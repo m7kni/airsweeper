@@ -122,6 +122,14 @@ def differences(old, new, name):
             "harvest/overlay.py",
             "listen_shared.py",
             "listen_search.py",
+            # These only write sealed results to PostgreSQL.
+            "harvest/evidence.py",
+            "harvest/replica.py",
+            "harvest/transcripts.py",
+            "listen_transcripts.py",
+            "listen_transcripts.sql",
+            "listen_fill.sql",
+            "listen_harvest.sql",
         }:
             continue
         if key == "data/rtl_433.toml" and name in {"observe", "listen-am"}:

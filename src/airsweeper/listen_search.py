@@ -12,7 +12,7 @@ from contextlib import closing, contextmanager
 from itertools import batched
 from pathlib import Path
 
-from airsweeper import listen_store, telemetry
+from airsweeper import listen_store, listen_transcripts, telemetry
 from airsweeper.listen_metadata import normalise
 
 
@@ -46,8 +46,13 @@ def activity(command, delay=0):
         job.finish()
 
 
+# An unknown signal with no measured structure needs at least this much strength to count as real.
+STRONG_DB = 10
+
+
 def _sql(name):
-    return Path(__file__).with_name("listen_" + name + ".sql").read_text()
+    text = Path(__file__).with_name("listen_" + name + ".sql").read_text()
+    return text.replace("STRONG_DB", str(STRONG_DB))
 
 
 def initialise(pg):
@@ -65,23 +70,22 @@ def initialise(pg):
             pg.execute(_sql("replica"), prepare=False)
         if pg.execute("SELECT max(version) FROM radio.search_version").fetchone()[0] != 1:
             raise ValueError("unsupported schema")
+        if not pg.execute("""SELECT 1 FROM pg_attribute WHERE attrelid='radio.signal_shape'::regclass
+                AND attname='evidence'""").fetchone():
+            # Why a signal has a row: a detector named it, structure was measured, or only strong energy.
+            pg.execute("""ALTER TABLE signal_shape ADD COLUMN occupied_hz real, ADD COLUMN line_hz real,
+                ADD COLUMN layout text, ADD COLUMN evidence text
+                CHECK(evidence IN ('named','structured','strong'))""")
+        listen_transcripts.initialise(pg)
 
 
-def _rows(db, table):
-    query = f"SELECT * FROM {table}"
-    if (
-        table == "calls"
-        and db.execute("SELECT 1 FROM sqlite_schema WHERE name='automatic_search'").fetchone()
-    ):
-        query = """SELECT c.*,d.text AS transcript FROM calls c
-        LEFT JOIN automatic_search d ON d.call=c.id AND c.encrypted=0"""
+def _rows(db, table, query=None):
+    query = query or f"SELECT * FROM {table}"
     if table == "messages":
         query = """SELECT m.*,p.latitude,p.longitude,p.altitude,p.speed,p.course,p.format,p.call
                  FROM messages m LEFT JOIN positions p ON p.message=m.id"""
     for row in db.execute(query):
         doc = dict(row)
-        if doc.get("transcript") is None:
-            doc.pop("transcript", None)
         if doc.get("raw") is not None:
             doc["raw"] = doc["raw"].hex()
         fields = normalise(json.loads(doc.pop("fields")), doc["protocol"], table)
@@ -117,8 +121,11 @@ def _source(path: Path):
     return hashlib.sha256(os.fsencode(path.resolve())).hexdigest()
 
 
-def _replace_recording(pg, owner, rid, digest):
-    """A sealed recording owns the entire batch. Nothing else can share its rows."""
+def _replace_recording(pg, owner, rid, digest, topup):
+    """A sealed recording owns the entire batch. Nothing else can share its rows.
+
+    A top-up keeps every call and message row, and replaces only the signals.
+    """
     prior = pg.execute(
         "SELECT recording_id FROM harvest_source WHERE source=%s", (owner,)
     ).fetchone()
@@ -132,17 +139,18 @@ def _replace_recording(pg, owner, rid, digest):
     if prior:
         pg.execute(
             """CREATE TEMP TABLE removed ON COMMIT DROP AS
-              SELECT id FROM event WHERE recording_id=%s""",
-            (rid,),
+              SELECT id FROM event WHERE recording_id=%s AND (kind='signal' OR NOT %s)""",
+            (rid, topup),
         )
+        # Text with no model behind it, from an earlier release. The database rebuilds the rest.
         pg.execute("""INSERT INTO harvest_transcript SELECT e.event_key,d.text,d.text_hash
             FROM removed r JOIN event e ON r.id=e.id JOIN document d ON d.event_id=e.id
             WHERE d.part='transcript' AND e.kind='call' AND NOT e.encrypted
+            AND NOT EXISTS(SELECT FROM transcript t WHERE t.event_key=e.event_key)
             ON CONFLICT(event_key) DO UPDATE SET body=excluded.body,body_hash=excluded.body_hash""")
         pg.execute("""CREATE TEMP TABLE affected_party ON COMMIT DROP AS
             SELECT DISTINCT party_id FROM event_party JOIN removed ON removed.id=event_id""")
         pg.execute("DELETE FROM event USING removed WHERE event.id=removed.id")
-        pg.execute("DELETE FROM batch WHERE recording_id=%s", (rid,))
     _, start, sql = _sql("fill").partition("-- Begin typed events")
     body, boundary, remaining = sql.partition("-- Hourly rollup")
     _, parties, remaining = remaining.partition("-- Repair parties")
@@ -150,12 +158,18 @@ def _replace_recording(pg, owner, rid, digest):
     if not all((start, boundary, parties, end)):
         raise ValueError("missing scoped import boundary")
     pg.execute(body, prepare=False)
-    pg.execute("""INSERT INTO batch(recording_id,decoder_id,source_key,rows)
-          SELECT rid,did,min(event_key),count(*) FROM ready GROUP BY rid,did;
-        INSERT INTO document(event_id,part,t,freq_hz,protocol_id,text,text_hash)
+    pg.execute("DELETE FROM batch WHERE recording_id=%s", (rid,))
+    pg.execute(
+        """INSERT INTO batch(recording_id,decoder_id,source_key,rows)
+          SELECT recording_id,decoder_id,min(event_key),count(*) FROM event
+          WHERE recording_id=%s GROUP BY 1,2""",
+        (rid,),
+    )
+    pg.execute("""INSERT INTO document(event_id,part,t,freq_hz,protocol_id,text,text_hash)
           SELECT r.eid,'transcript',r.t,r.hz,r.pid,h.body,h.body_hash
           FROM ready r JOIN harvest_transcript h USING(event_key)
-          WHERE kind='call' AND v->>'encrypted'='0' ON CONFLICT(event_id,part) DO NOTHING""")
+          WHERE kind='call' AND v->>'encrypted'='0'
+          AND NOT EXISTS(SELECT FROM transcript t WHERE t.event_key=r.event_key) ON CONFLICT(event_id,part) DO NOTHING""")
     if prior:
         pg.execute(repair, prepare=False)
 
@@ -170,6 +184,7 @@ def sync(
     part: str = "all",
     digest: str | None = None,
     layers=None,
+    sidecars=None,
 ):
     """For a sealed recording, scope the source and every input table together."""
     if (recording is not None or part != "all") and not owner:
@@ -187,13 +202,16 @@ def sync(
             raise ValueError("use a separate schema for single-source recordings")
         if owner and (not digest or part != "events"):
             raise ValueError("need a sealed calls and messages source")
-        if (
-            owner
-            and pg.execute(
-                "SELECT 1 FROM harvest_source WHERE source=%s AND digest=%s", (owner, digest)
+        topup = False
+        if owner:
+            from .harvest import evidence
+
+            loaded = pg.execute(
+                "SELECT loader FROM harvest_source WHERE source=%s AND digest=%s", (owner, digest)
             ).fetchone()
-        ):
-            return counts
+            if loaded and loaded[0] >= evidence.LOADER:
+                return counts
+            topup = bool(loaded)
         if layers:
             from .harvest.overlay import project
 
@@ -254,9 +272,15 @@ def sync(
                     r["rate"],
                 ),
             ).fetchone()[0]
-        tables = {"events": ("messages", "calls"), "all": ("messages", "calls", "observations")}
-        for table in tables[part]:
-            for chunk in batched(_rows(db, table), 2048, strict=False):
+        tables = {"messages": None, "calls": None, "observations": None}
+        if owner:
+            sources = evidence.parts(db, recording, layers)
+            evidence.project(db, sources)
+            tables["observations"] = f"SELECT * FROM heard WHERE {evidence.SIGNAL}"
+            if topup:
+                tables = {"observations": tables["observations"]}
+        for table, query in tables.items():
+            for chunk in batched(_rows(db, table, query), 2048, strict=False):
                 stamp = max(path.stat().st_mtime, _wal_time(path))
                 with activity("sync", max(0, time.time() - stamp)) as totals, pg.cursor() as cur:
                     keys = [v[0] for v in chunk]
@@ -296,17 +320,26 @@ def sync(
                     counts[1] += len(changed)
         if not owner and db.execute("pragma foreign_key_check").fetchone():
             raise ValueError("inconsistent source")
-        db.rollback()
         if owner:
             if len(recs) != 1:
                 raise ValueError("recording lacks a start time")
-            _replace_recording(pg, owner, next(iter(recs.values())), digest)
+            [rid] = recs.values()
+            _replace_recording(pg, owner, rid, digest, topup)
+            versions = {i: run["version"] for i, run in runs.items()}
+            counts[1] += evidence.load(pg, db, sources, rid, versions, sidecars)
+            listen_transcripts.load(pg, db, source, schemas=[schema for schema, *_ in sources])
+            pg.execute(
+                "UPDATE harvest_source SET loader=%s WHERE source=%s", (evidence.LOADER, owner)
+            )
             if layers:
                 # A move imports several recordings before its outer transaction commits.
                 # Release this import's scratch space before the next one uses the names.
                 pg.execute("""DROP TABLE IF EXISTS pg_temp.seen, pg_temp.changed, pg_temp.incoming,
                     pg_temp.removed, pg_temp.affected_party, pg_temp.ready, pg_temp.people, pg_temp.owners""")
             return counts
+        # Separate from the calls: a new transcript must not replace an event.
+        listen_transcripts.load(pg, db, source, whole=True)
+        db.rollback()
         pg.execute(
             """INSERT INTO import_source SELECT %s,uid,digest FROM incoming
           ON CONFLICT(source,uid) DO UPDATE SET digest=excluded.digest""",

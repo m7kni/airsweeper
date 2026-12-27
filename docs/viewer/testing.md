@@ -1,0 +1,98 @@
+---
+description: Test the airsweeper viewer against invented data, add a browser check, and time its queries on a full-size database.
+kind: guide
+reader: contributor
+---
+
+# Test the viewer
+
+Every check runs against a real ParadeDB in Docker and the real `airsweeper viewer` command. The data is invented and made by code.
+
+## Before you start
+
+- Run `just setup`, and have Docker running.
+- For browser checks, install the browser once:
+
+    ```sh
+    uv run --locked --with playwright==1.66.1 playwright install --only-shell chromium
+    ```
+
+## The invented evening
+
+`tests/viewer/data/` makes the same evening every time from a fixed seed. Names look like EX-101, and positions lie in the open sea around 0, 0. The rows go through the same store and importer as real ones.
+
+These numbers are fixed. `EXPECTED` in the same folder holds them for tests.
+
+| Case | Items |
+| --- | --- |
+| Pager messages | 330, of which 15 failed their check |
+| Radio EX-101 | 8 ordinary and 26 routine |
+| Unknown group EX-U9 | 9 signals |
+| Talkgroup EX-TG7 | 133 frames and 104 calls |
+
+The evening also has these awkward cases:
+
+- Every kind of item in every check state that it can have. Calls and unknown signals have no check.
+- Encrypted calls, items without a length and frames without stored bytes.
+- Six items at the same moment, and three transmissions that two receivers both heard.
+- The hour in which London's clocks go back, and one hour with no recording at all.
+- A recording that is loaded last although it is not the newest.
+- Two radios called EX-101 on unrelated systems, and one called EX-10.
+
+If you add a case, keep the fixed numbers. Later checks rely on them.
+
+## Test against the database
+
+A test that only reads takes the `evening` fixture, which is the connection string of a read-only user. A test that changes data starts its own database.
+
+```sh
+just test-search
+```
+
+## Check a screen in a browser
+
+```sh
+just viewer-check                      # every check
+just viewer-check frame                # one check
+just viewer-check frame --shots /tmp/shots
+```
+
+To add a check, add one file, `tools/viewer/check_NAME.py`. Nothing lists it. It needs two functions:
+
+```python
+from playwright.sync_api import Page, expect
+
+from tools.viewer.run import Viewer
+
+
+def check(page: Page, viewer: Viewer) -> None:
+    page.goto(viewer.url + "#/messages")
+    [(failed,)] = viewer.pg.execute("SELECT count(*) FROM event WHERE checked='failed'")
+    ...
+
+
+def keyboard(page: Page, viewer: Viewer) -> None:
+    page.goto(viewer.url)
+    viewer.tab_to(page, page.get_by_role("link", name="Messages and data"))
+    page.keyboard.press("Enter")
+    ...
+```
+
+Both run at 1440 px in light and in dark. Each of the four runs has its own copy of the database, its own server and a new browser profile, so a check may change data.
+
+A run fails if the page raises an error, a request fails, or the page asks another site for something. `page.route` is refused, so that no check can fake the API. In `keyboard`, a click, a hover or any other pointer use fails the run, also when the page has changed since. `just viewer-check-pointer` tests that rule. New tabs that a check opens are watched in the same way.
+
+Chromium drops its requests when a container starts or stops on the same machine. A run that was cut off like this is repeated, and the output says so. No other failure is repeated.
+
+## Time the queries at full size
+
+```sh
+just viewer-scale --cpus 16 --memory 32
+just viewer-scale "one frequency" --rows 5000000
+```
+
+This makes 70 million rows, about 99% of them control frames, and needs about 80 GB of disk where Docker keeps its data. Start it by hand, on a large machine. Hosted CI does not run it. The run stops if any row lacks its recording, type, decoder or identity, because the viewer's joins would hide such rows.
+
+It times each named query through the viewer's own code. The cold time is one run after PostgreSQL's memory and the file cache of this database are emptied. The warm times are the median and the 95th percentile of 20 runs, or of fewer for a query that uses up its 30 seconds. The output then says how many. A warm 95th percentile above the target is a miss, and the plans of its statements are printed at the end. A miss does not make the command fail, because the run only measures.
+
+To time another query, add it to `QUERIES` in `tools/viewer/scale.py` with its target.

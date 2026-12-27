@@ -6,7 +6,7 @@ reader: operator
 
 # Set up the viewer
 
-`airsweeper viewer` serves an API over a PostgreSQL [search copy](../listen.md). It needs no data folder, catalogue or radio. It has no pages yet.
+`airsweeper viewer` serves an API over a PostgreSQL [search copy](../listen.md). It needs no data folder, catalogue or radio. It also serves the viewer's page at `/`, whose screens are not built yet.
 
 ## Before you start
 

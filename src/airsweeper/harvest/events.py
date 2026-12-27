@@ -478,6 +478,19 @@ def packet_events(meta, channel, decoder, retain, raw) -> list[Event]:
                     "level_db",
                     "width_hz",
                     "crc",
+                    # Who sent an encrypted message, to whom and how much. Never its content.
+                    "source",
+                    "destination",
+                    "group",
+                    "sap",
+                    "extended_sap",
+                    "packet_format",
+                    "manufacturer",
+                    "algorithm",
+                    "key_id",
+                    "blocks",
+                    "sequence",
+                    "payload_state",
                 )
                 if k in decoded
             }

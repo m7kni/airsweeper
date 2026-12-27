@@ -81,3 +81,54 @@ def normalise(row: dict, protocol: str, kind: str) -> dict:
             raise ValueError("unknown measurement party")
         names.add(name)
     return result
+
+
+_DMR_IDENTITY = (
+    *("colour", "slot", "source", "destination", "group", "application", "action", "request_id"),
+    *("fix_time", "altitude_m", "speed_kmh", "course_deg", "result", "frame_hex", "blocks_hex"),
+)
+
+
+def names_radio(row: dict) -> bool:
+    """The packet reader names the radio system or sender. The voice program names neither."""
+    return row.get("colour") is not None or row.get("source") is not None
+
+
+def same_dmr_report(a: dict, b: dict) -> bool:
+    """Whether two position rows are one transmission. If in doubt they are not.
+
+    A row holds its decoded fields with protocol, frequency_hz and at, its time in seconds.
+    Protocol, place and every identity field in both rows must agree.
+
+    - Two packet rows are one burst heard on neighbouring channels. The same reader made both,
+      so a field in only one of them also makes them different.
+    - A packet row and a voice row must be on one channel, as the voice program prints only the
+      place. It has the packet's time, or the start of a transmission and its length in
+      time_window_s. The packet must then lie inside, give or take a second at each end.
+    - Two voice rows cannot be told apart from two reports.
+    """
+    named = names_radio(a) + names_radio(b)
+    if (
+        not named
+        or a["protocol"] != b["protocol"]
+        or any(abs(a[name] - b[name]) >= 1e-5 for name in ("latitude", "longitude"))
+    ):
+        return False
+    shift = abs(a["frequency_hz"] - b["frequency_hz"])
+    if named == 2:
+        return (
+            shift <= 12500
+            and abs(a["at"] - b["at"]) <= 0.02
+            and all(a.get(name) == b.get(name) for name in _DMR_IDENTITY)
+        )
+    packet, voice = (a, b) if names_radio(a) else (b, a)
+    late, window = packet["at"] - voice["at"], voice.get("time_window_s")
+    return (
+        shift < 6250
+        and (abs(late) <= 0.02 if window is None else -1 <= late <= window + 1)
+        and all(
+            packet[name] == voice[name]
+            for name in _DMR_IDENTITY
+            if packet.get(name) is not None and voice.get(name) is not None
+        )
+    )

@@ -15,10 +15,11 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from airsweeper.config import Viewer
-from airsweeper.viewer import api
+from airsweeper.viewer import api, worker
 from airsweeper.viewer.api.health import healthz, readyz
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import HANDLERS, Problem
@@ -109,6 +110,7 @@ def create_app(settings: Settings) -> ASGIApp:
             Route("/healthz", healthz),
             Route("/readyz", readyz),
             Mount(api.PREFIX, routes=api.discover()),
+            Mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True)),
         ],
         middleware=[Middleware(WriteCheck), Middleware(StopWhenDropped)],
         exception_handlers=HANDLERS,
@@ -123,11 +125,12 @@ def serve(viewer: Viewer, base: Path) -> None:
     listen = os.environ.get("AIRSWEEPER_LISTEN") or settings.listen
     shown = "127.0.0.1" if listen in ("0.0.0.0", "::") else listen
     print(f"the viewer is at http://{shown}:{settings.port}/", flush=True)
-    uvicorn.run(
-        create_app(settings),
-        host=listen,
-        port=settings.port,
-        log_level="warning",
-        access_log=False,
-        server_header=False,
-    )
+    with worker.beside(settings):
+        uvicorn.run(
+            create_app(settings),
+            host=listen,
+            port=settings.port,
+            log_level="warning",
+            access_log=False,
+            server_header=False,
+        )

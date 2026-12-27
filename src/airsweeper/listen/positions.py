@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.signal import firwin
 
+from airsweeper import listen_dmr_data
 from airsweeper.detectors import fourfsk as radio
 from airsweeper.detectors import hdlc
 from airsweeper.detectors.fourfsk import crc16
@@ -112,23 +113,10 @@ def _lrrp(pdu: bytes) -> Fix | None:
         data = data[7:]
     else:
         return None
-    if len(data) < 2 or data[0] not in (7, 13) or data[1] > len(data) - 2:
+    fix = listen_dmr_data.lrrp(data)
+    if "latitude" not in fix:
         return None
-    fields = data[2 : 2 + data[1]]
-    # Only known field boundaries. A random token inside another field is not a fix.
-    if fields[:1] == b"\x22" and len(fields) >= 2:
-        fields = fields[2 + fields[1] :]
-    if fields[:1] == b"\x23":
-        fields = fields[2:]
-    if fields[:1] in (b"4", b"5"):
-        fields = fields[6:]
-    if len(fields) < 9 or fields[0] not in (0x51, 0x54, 0x55, 0x66, 0x69, 0x6A):
-        return None
-    lat = int.from_bytes(fields[1:5]) * 180 / 2**32
-    if lat > 90:
-        lat = 90 - lat
-    lon = int.from_bytes(fields[5:9], signed=True) * 360 / 2**32
-    return Fix("dmr-lrrp", lat, lon)
+    return Fix("dmr-lrrp", fix["latitude"], fix["longitude"])
 
 
 def _ysf(data: bytes) -> Fix | None:

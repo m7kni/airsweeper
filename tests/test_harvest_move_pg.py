@@ -150,6 +150,11 @@ def test_switch_and_revert(postgres, tmp_path, capsys, monkeypatch):
         "SELECT count(*) FROM radio.event WHERE event_key=%s", (old_key,)
     ).fetchone() == (1,)
     assert pg.execute("SELECT count(*) FROM radio.call").fetchone() == (2,)
+    # The kept reader and the replacement both show where they searched.
+    assert pg.execute(
+        """SELECT array_agg(name ORDER BY name) FROM radio.reading
+        JOIN radio.decoder ON decoder.id=decoder_id GROUP BY recording_id"""
+    ).fetchall() == [(["listen-am", "observe"],), (["listen-am", "observe"],)]
     seed = tmp_path / "seed.db"
     legacy = root / "legacy"
     legacy.mkdir(mode=0o700)
@@ -185,7 +190,53 @@ def test_switch_and_revert(postgres, tmp_path, capsys, monkeypatch):
         assert db.execute("SELECT event_key,mp3 FROM calls").fetchall() == [(old_key, audio)]
     assert pg.execute("SELECT event_key FROM radio.event").fetchall() == [(old_key,)]
     bundles.verify(original, digest)
-    assert not pg.execute("SELECT 1 FROM radio.activity_hour").fetchone()
+    # The withdrawn recording leaves the hourly counts, and the kept one stays counted.
+    assert pg.execute("SELECT sum(events) FROM radio.activity_hour").fetchone() == (1,)
+
+
+def checking_reader(work, token):
+    """Simulate a processor that leaves a check beside its database."""
+    (work.folder / "checks/one.json").write_text('{"gate": "replacement"}')
+    return decode.scan(work, token)
+
+
+def test_move_keeps_sidecars(postgres, tmp_path):
+    pg, dsn = postgres
+    args, old, _ = half_finished(pg, dsn, tmp_path)
+    settings = json.loads(Path(args[0]).read_bytes())
+    folder = Path(settings["results"]) / old / "1/1"
+    (folder / "checks/one.json").write_text('{"gate": "original"}')
+    (folder / "manifest.json").unlink()
+    bundles.seal(folder)
+    pg.execute(
+        "UPDATE radio.harvest_job SET digest=%s WHERE plan=%s AND ordinal=1",
+        (bundles.sha(folder / "manifest.json"), old),
+    )
+    prior = tmp_path / "prior"
+    prior.write_text(json.dumps({**settings, "release": "old"}))
+    cluster.command([str(prior), "load"])
+
+    def setups():
+        return [s for (s,) in pg.execute("SELECT setup FROM radio.recording ORDER BY start,id")]
+
+    before = setups()
+    assert before[0]["arithmetic"] and before[0]["checks"] == [{"gate": "original"}]
+    settings["processor"] = "tests.test_harvest_move_pg:checking_reader"
+    Path(args[0]).write_text(json.dumps(settings))
+    move.command(["stage", *args, "--rerun", "observe"])
+    run_queue(args)
+    plan, _ = leases.read_plan(Path(settings["plan"]), "new")
+    # Files added after sealing are not part of either result.
+    (folder / "checks/late.json").write_text("not json")
+    (Path(settings["results"]) / plan / "1/1/checks/late.json").write_text('{"gate": "late"}')
+    move.command(["accept", args[0]])
+    both = setups()
+    assert [s.get("arithmetic") for s in both] == [before[0]["arithmetic"]] * 2
+    checks = [s.get("checks") for s in both]
+    assert [{"gate": "original"}, {"gate": "replacement"}] in checks
+    assert [{"gate": "replacement"}] in checks
+    move.command(["revert", args[0]])
+    assert setups() == before
 
 
 def empty_reader(work, token):

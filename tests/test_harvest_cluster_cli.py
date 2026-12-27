@@ -98,6 +98,7 @@ def test_cluster_cli_help():
         "verify",
         "load",
         "conversations",
+        "indexes",
         "finalise",
     ):
         assert re.search(rf"(?m)^  {action} +\S", result.stdout), action

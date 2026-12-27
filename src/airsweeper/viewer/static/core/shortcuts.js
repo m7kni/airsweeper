@@ -1,0 +1,64 @@
+// Keyboard shortcuts. They do nothing while typing or while a dialog is open.
+//
+// The player, the edit parts and others add what they can do: command("play", run). The names are
+// in KEYS. A shortcut whose command nobody has added does nothing and is not in the help.
+import { inform } from "./dialog.js";
+import { $, $$, h } from "./dom.js";
+
+const KEYS = {
+  "/": ["search", "Go to the search box"],
+  j: ["next", "Next result"],
+  k: ["previous", "Previous result"],
+  Enter: ["open", "Open the result"],
+  t: ["tag", "Tag the open item"],
+  f: ["favourite", "Favourite the open item"],
+  u: ["undo", "Undo the last change"],
+  " ": ["play", "Play or pause"],
+  Escape: ["close", "Close details"],
+  "?": ["help", "Show these shortcuts"],
+};
+const PLACES = { h: "home", s: "search", c: "calls", w: "workbench", l: "live" };
+const commands = new Map();
+
+export const command = (name, run) => commands.set(name, run);
+
+const typing = (el) =>
+  el.isContentEditable || el.matches("textarea, select, input:not([type=checkbox], [type=radio], [type=range])");
+
+function step(by) {
+  const rows = $$("#view [data-open]");
+  const from = rows.includes(document.activeElement) ? document.activeElement : $("#view .open [data-open]");
+  const at = rows.indexOf(from);
+  rows[at < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, at + by))]?.focus();
+}
+
+export function help() {
+  const rows = Object.entries(KEYS)
+    .filter(([, [name]]) => commands.has(name))
+    .map(([key, [, text]]) => [key === " " ? "Space" : key, text]);
+  rows.push(["g then h, s, c, w, l", "Home, Search, Calls, Workbench, Live"]);
+  inform("Keyboard shortcuts", h("dl", { class: "keys" },
+    rows.map(([key, text]) => h("div", {}, h("dt", {}, h("kbd", {}, key)), h("dd", {}, text)))));
+}
+
+/** go(screen) opens a screen. */
+export function startShortcuts(go) {
+  command("next", () => step(1));
+  command("previous", () => step(-1));
+  command("open", null); // Enter presses the button of the row that has the focus
+  command("help", help);
+  let g = 0;
+  document.addEventListener("keydown", (event) => {
+    const { key, target } = event;
+    if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+    if ($("dialog[open]") || typing(target)) return;
+    if (key === " " && target.closest("button, a, summary, input, [tabindex='0']")) return;
+    if (event.repeat && key !== "j" && key !== "k") return;
+    const place = Date.now() - g < 1200 && Object.hasOwn(PLACES, key) && PLACES[key];
+    g = key === "g" ? Date.now() : 0;
+    const run = place ? () => go(place) : Object.hasOwn(KEYS, key) && commands.get(KEYS[key][0]);
+    if (!run) return;
+    event.preventDefault();
+    run();
+  });
+}

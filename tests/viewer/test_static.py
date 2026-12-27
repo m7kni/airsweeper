@@ -1,0 +1,67 @@
+"""The page as the server sends it, and its shared scripts in Node."""
+
+from __future__ import annotations
+
+import subprocess
+from html.parser import HTMLParser
+from pathlib import Path
+
+from starlette.testclient import TestClient
+
+from airsweeper.viewer import create_app
+from tests.viewer.test_app import settings
+
+
+class Page(HTMLParser):
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self.files: list[str] = []
+        self.inline: list[str] = []
+        self.script = False
+        self.feed(text)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        names = dict(attrs)
+        self.script = tag == "script"
+        if tag == "style" or any(name == "style" or name.startswith("on") for name in names):
+            self.inline.append(tag)
+        source = names.get("src") or (names.get("href") if tag == "link" else None)
+        if source and not source.startswith("data:"):
+            self.files.append(source)
+
+    def handle_endtag(self, tag: str) -> None:
+        self.script = False
+
+    def handle_data(self, data: str) -> None:
+        if self.script and data.strip():
+            self.inline.append(data)
+
+
+def test_the_page_works_under_its_own_policy(tmp_path: Path) -> None:
+    with TestClient(create_app(settings(tmp_path)), "http://localhost") as client:
+        reply = client.get("/")
+        assert reply.status_code == 200
+        policy = reply.headers["content-security-policy"]
+        assert "default-src 'self'" in policy
+        assert "unsafe" not in policy
+        page = Page(reply.text)
+        assert page.inline == []
+        kinds = {name: client.get(f"/{name}").headers["content-type"] for name in page.files}
+        assert {name: kind.split(";")[0] for name, kind in kinds.items()} == {
+            "core/style.css": "text/css",
+            "core/early.js": "text/javascript",
+            "app.js": "text/javascript",
+        }
+        assert client.get("/screens/none.js").json()["error"]["code"] == "not_found"
+        assert client.get("/healthz").json() == {"status": "ok"}
+
+
+def test_shared_scripts() -> None:
+    result = subprocess.run(
+        ["node", "--test", Path(__file__).with_name("core.test.mjs")],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

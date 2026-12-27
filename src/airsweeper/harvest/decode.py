@@ -161,6 +161,8 @@ def build(name: str) -> str:
             )
             if module.is_file():
                 files.append(module)
+        if name == "packet-dmr":
+            files.append(Path(listen_fields.__file__).with_name("listen_dmr_data.py"))
         if name in {"packet-repeated-ppm", "packet-fsk-30000"}:
             files.append(Path(listen_fields.__file__).parent / "detectors" / "burst_formats.py")
         elif name == "packet-fsk-2504":
@@ -180,7 +182,11 @@ def build(name: str) -> str:
         if name[7:] in amateur.CALLS:
             files.extend((Path(amateur.__file__), Path(assembly.__file__)))
         if name in {"listen-dmr", "listen-auto"}:
-            files.append(Path(listen_fields.__file__).with_name("listen_dmr.py"))
+            folder = Path(listen_fields.__file__).parent
+            files.extend(
+                folder / f"{module}.py"
+                for module in ("listen_dmr", "listen_dmr_data", "listen_metadata")
+            )
     elif name != "observe" and name not in DECLARED:
         files.append(Path(inspect.getfile(registry()[name].examine)))
     if name in {"psk31", "listen-psk31"}:

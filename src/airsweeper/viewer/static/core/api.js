@@ -1,0 +1,38 @@
+// Requests to the viewer's own server. Every failure is an ApiError with a plain sentence.
+import { encode } from "./address.js";
+
+const BASE = "/api/v1";
+const LIMIT = 30_000;
+
+export class ApiError extends Error {
+  constructor({ code, message, retry }, status = 0) {
+    super(message);
+    Object.assign(this, { code, retry, status });
+  }
+}
+
+async function request(path, options, signal) {
+  const limit = AbortSignal.timeout(LIMIT);
+  try {
+    const reply = await fetch(BASE + path, { ...options, signal: signal ? AbortSignal.any([signal, limit]) : limit });
+    const body = await reply.json();
+    if (reply.ok) return body;
+    throw new ApiError(body.error, reply.status);
+  } catch (error) {
+    if (error instanceof ApiError || signal?.aborted) throw error;
+    if (limit.aborted) {
+      throw new ApiError({ code: "too_slow", message: "The viewer did not answer in time.", retry: true });
+    }
+    throw new ApiError({ code: "unreachable", message: "The viewer cannot be reached.", retry: true });
+  }
+}
+
+/** get("/items", {kind: ["message"]}, signal). Filters have the same form as in a link. */
+export function get(path, filters, signal) {
+  const query = encode(filters).toString();
+  return request(query ? `${path}?${query}` : path, {}, signal);
+}
+
+/** send("POST", "/tags", {name: "example"}) */
+export const send = (method, path, body = {}) =>
+  request(path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });

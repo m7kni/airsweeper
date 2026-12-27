@@ -33,6 +33,7 @@ from airsweeper.listen.recordings import Cut, find
 from airsweeper.listen.sync import receive, transmissions
 from airsweeper.listen_devices import DEVICES
 from airsweeper.listen_devices import packets as device_packets
+from airsweeper.listen_metadata import same_dmr_report
 from airsweeper.listen_readers import NARROW_MODES, ReaderError, reader
 from airsweeper.storage import Folder
 
@@ -606,7 +607,30 @@ def decode_channel(
                                 if fix.sample < 4 * RATE:
                                     position(fix, at)
                 for fix in fixes:
-                    position(fix, tx.onset)
+                    # The packet reader already saved this fix with its sender and time.
+                    # It has a window in place of a time if no burst could be matched to it.
+                    found = {
+                        "protocol": fix.protocol,
+                        "frequency_hz": hz,
+                        "at": (tx.onset + fix.sample) / RATE,
+                        "latitude": fix.latitude,
+                        "longitude": fix.longitude,
+                        "time_window_s": fix.window,
+                    }
+                    if not database or not any(
+                        same_dmr_report(
+                            found,
+                            {
+                                **fields,
+                                "protocol": fields["position_format"],
+                                "frequency_hz": hz,
+                                "at": delay,
+                            },
+                        )
+                        for delay, _, fields in dmr_rows or ()
+                        if "position_format" in fields
+                    ):
+                        position(fix, tx.onset)
                 if data_only:
                     continue
                 parts = (
