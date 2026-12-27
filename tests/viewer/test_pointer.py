@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -53,6 +55,24 @@ def keyboard_run() -> Iterator[Callable]:
 
         yield go
         server.shutdown()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux route notifications")
+def test_browser_ignores_host_address_changes(keyboard_run: Callable) -> None:
+    """A Docker bridge getting an address must not notify this browser."""
+
+    def inspect(page: Any) -> None:
+        session = page.context.browser.new_browser_cdp_session()
+        processes = session.send("SystemInfo.getProcessInfo")["processInfo"]
+        pids = {str(process["id"]) for process in processes}
+        assert pids
+        # Route netlink groups RTMGRP_IPV4_IFADDR and RTMGRP_IPV6_IFADDR.
+        for row in Path("/proc/net/netlink").read_text().splitlines()[1:]:
+            _, protocol, pid, groups, *_ = row.split()
+            if protocol == "0" and pid in pids:
+                assert not int(groups, 16) & 0x110, "Chromium watches host address changes"
+
+    keyboard_run(inspect)
 
 
 def _follow(page: Any) -> None:
