@@ -144,7 +144,8 @@ def other_lists(page: Page, viewer: Viewer, recording: str, keys: dict[int, str]
     assert listed(page, 1) == [(keys[8], recording)]
 
 
-def detail_and_links(page: Page, viewer: Viewer, recording: str, key: str) -> None:
+def detail_and_links(page: Page, viewer: Viewer, recording: str, keys: dict[int, str]) -> None:
+    key = keys[1]
     visit(page, viewer, f"#/messages?recording={recording}&check=failed")
     assert listed(page, 1) == [(key, recording)]
     row = page.locator(f"#view tr[data-key='{key}']")
@@ -164,9 +165,14 @@ def detail_and_links(page: Page, viewer: Viewer, recording: str, key: str) -> No
     expect(correction.get_by_text(messages.ORIGINAL, exact=True)).to_be_visible()
     expect(correction.get_by_text(messages.CORRECTED, exact=True)).to_be_visible()
     activity = panel.get_by_role("link", name=re.compile("^All activity of EX-P01 on pocsag"))
+    # A failed address is evidence only. Open the same address on a checked page.
+    expect(activity).to_have_count(0)
+    page.goto(f"{viewer.url}#/messages?recording={recording}&item={keys[3]}&rec={recording}")
     activity.click()
     expect(page.get_by_role("heading", name="EX-P01", exact=True)).to_be_visible()
     assert parse_qs(urlsplit(page.url).fragment.partition("?")[2]) == {"id": ["pocsag::EX-P01"]}
+    page.go_back()
+    expect(activity).to_be_visible()
     page.go_back()  # leave the new screen and open message visible for both theme screenshots
     expect(correction.get_by_text(messages.CORRECTED, exact=True)).to_be_visible()
 
@@ -185,7 +191,7 @@ def check(page: Page, viewer: Viewer) -> None:
     tuning(page, viewer, recording, keys)
     words(page, viewer, recording, keys)
     other_lists(page, viewer, recording, keys)
-    detail_and_links(page, viewer, recording, keys[1])
+    detail_and_links(page, viewer, recording, keys)
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:

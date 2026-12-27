@@ -116,6 +116,30 @@ def test_pager_frames_and_named_signals(world: World) -> None:
     assert total(client, routine="")["count"] == 1
 
 
+def test_disputed_pages_keep_distinct_readings_without_a_recipient(world: World) -> None:
+    made = Recording("disputed", "EX-T", calls.SIX, calls.CHANNEL)
+    page = {"time_basis": "address", "speed": 1200, "function": 3, "corrected_bits": 1}
+    for offset, address, text in (
+        (0, "EX-5", "pear"),
+        (100, "EX-5", "pear"),
+        (200, "EX-6", "tree"),
+    ):
+        made.heard(
+            "pocsag",
+            7,
+            frequency_hz=made.centre + offset,
+            decoded=page | {"address": address, "text": text},
+        )
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    given = {"message_group": "messages", "recordings": [made.source["uid"][:32]]}
+    found = everything(client, filter=given)
+    assert sorted(row["text"] for row in found) == ["pear", "tree"]
+    assert all(not row["identities"] for row in found)
+    assert total(client, filter=given)["count"] == 2
+
+
 def test_message_candidates_include_handset_headers_before_refresh(world: World) -> None:
     made = Recording("headers", "EX-T", calls.SIX, calls.CHANNEL)
     made.heard("dmr-data", 1, decoded={"type": "text"})
