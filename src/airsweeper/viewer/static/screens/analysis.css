@@ -1,0 +1,16 @@
+.periods .controls { align-items: end; }
+.periods legend { font-weight: 600; float: left; padding: 7px 0; width: 58px; }
+.periods .acts { align-items: end; }
+.periods [name=q] { min-width: 300px; }
+.comparisons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 12px; }
+.period { --series: var(--s1); border-top: 3px solid var(--series); }
+.period + .period { --series: var(--s2); }
+.period h2 { font-size: 15px; }
+.period .quiet { font-size: 13px; }
+.period table { margin-top: 16px; font-size: 13px; }
+.period td, .period th { vertical-align: middle; padding: 6px 4px; text-align: right; }
+.period th:first-child { text-align: left; }
+.period .activity { display: flex; align-items: center; gap: 6px; min-height: 24px; font-weight: 600; }
+.period .track { min-width: 58px; flex: 1; background: var(--grid); border-radius: 3px; overflow: hidden; }
+.period .track span { display: block; height: 11px; background: var(--series); }
+.period ul { padding-left: 18px; font-size: 14px; }
