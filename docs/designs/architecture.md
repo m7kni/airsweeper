@@ -193,10 +193,35 @@ other profiles do not apply here.
 The local conversation page and command use `automatic_document` to show one entry per
 call. Airband readings appear first, then general readings. Within each group the latest
 run appears first. Each text carries its model and version. The warning “automatic, may
-contain mistakes” applies to all of them. The optional private search sync copies this
-combined automatic text to one transcript document per call, so either reading can match
-without duplicating the call. Earlier verified-only readings stay local. Embeddings still
-use messages only.
+contain mistakes” applies to all of them. Earlier verified-only readings stay local.
+Embeddings still use messages only.
+
+The private search copy keeps each model's own reading. `listen_transcripts.py` loads it and
+`listen_transcripts.sql` holds the tables.
+
+| Object | What it holds |
+| --- | --- |
+| `transcript` | One row per call key and model: version, state, text, language, timed segments, score, failure, attempts, settings, the start of the model run and the time it was loaded |
+| `transcript_model` | The models that the latest transcription run was set to use, and for which types |
+| `call_transcript` | A view with one row per call and model, and one state |
+| `document` with part `transcript` | The joined text of a call for search, with the warning, model names and versions |
+
+The state is `waiting`, `done`, `no speech`, `failed` or `not allowed`. No speech means that the
+model returned no words. Not allowed has a reason: encrypted, no audio or bad audio. The view
+works out `waiting` and `not allowed` when it is read, so they are right as soon as a call loads.
+
+- Models that disagree are both kept. The joined text puts them in a fixed order. No score is
+  used to choose, order or combine readings.
+- A newer version replaces its model's row and no other. A newer version that failed does not
+  hide an earlier reading. SQLite still has every version.
+- Settings hold the batch size or the protocols, and a digest of the whole configuration. Paths
+  and addresses stay out.
+- Database triggers apply two rules, so that no loader can skip them. An encrypted call keeps no
+  transcript, and the joined text always follows the models' rows.
+- A transcript never changes an event, call or message row. The first sync after an upgrade
+  imports each call that has a transcript once more, because its text is no longer part of the call.
+- A reading goes when its store still has the call but no longer the reading, for example
+  because the audio changed.
 
 Quality is a model score, not a probability that the text is right. For Cohere it is
 the lowest generated token probability, or zero for an incomplete span. For ATC use
@@ -1956,7 +1981,9 @@ dedicated importer writes neither per event. Its event_uid index is unique on
 (recording_id, uid). Event foreign keys use the bigint identity. External links
 must use event_key because a replacement allocates new numeric ids. Preserve
 transcripts by event_key, restore matching eligible calls, keep absent transcripts
-hidden and retain embeddings by text hash. Rebuild conversations after replacement.
+hidden and retain embeddings by text hash. The rows in `transcript` are outside the
+recording, so a replacement does not touch them. `harvest_transcript` keeps only joined text
+from an earlier release, until the models' rows for that call arrive. Rebuild conversations after replacement.
 The typed inserts in `listen_fill.sql` are shared. Count batches from
 the recording's events, and skip global cleanup. Each load recounts only its own recording, then rebuilds the
 hours it touches in `activity_hour` from `recording_activity`. Until every recording
@@ -1995,6 +2022,13 @@ after resuming. Do not run two supervisors with the same label or spool.
 | `conversations` | At any point after seed. Rebuild call groups on the partial replica. |
 | `indexes` | At any point after the first load. Build the missing viewer indexes without blocking loads. Run it again after an interruption. |
 | `finalise [--legacy DB] [--clips DB]` | Once loaded and topped up. Check per-recording calls, messages and signals against all supplied sources, build hourly counts and regroup. |
+
+Sealed results hold no transcripts. The transcription service works on a separate copy of the
+calls. `python -m airsweeper.harvest.transcripts NODE.json STORE.db` opens that store read-only,
+matches readings by call key and prints how many it read, wrote and withdrew. The service can
+keep writing, and a reading can arrive before its recording. The store is known by its first run,
+so it can be moved. A repeat with nothing new writes nothing. A call that has left the store keeps
+its readings. Run `indexes` once after an upgrade to add the index on call keys.
 
 Schedule load every five minutes and conversations hourly. A long load also
 regroups between recordings after an hour. Telemetry keeps the existing names
