@@ -11,7 +11,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from airsweeper.listen_devices import FAMILIES
-from airsweeper.viewer import ids, paging, refresh
+from airsweeper.viewer import content, ids, paging, refresh
 from airsweeper.viewer.api.items import _all, _flag, _Item, _placeless
 from airsweeper.viewer.api.search import _there
 from airsweeper.viewer.api.summary import _name, _public
@@ -30,6 +30,8 @@ _PACKET_TYPES = ("aprs", "sigfox", *_AX25, *_MESH, *_METERS, *FAMILIES["srd"], *
 _TIME = """(%(start)s::timestamptz IS NULL OR e.t>=%(start)s)
     AND (%(end)s::timestamptz IS NULL OR e.t<%(end)s)"""
 
+# These lists only read frames and messages, not calls with a separate status column.
+_MARKED: LiteralString = f"coalesce({content.MARKED},false)"
 # The M-Bus transport header marks encrypted readings even when an old import did not copy
 # that flag to the event column. It tells us nothing about whether the link check passed.
 _SECURED: LiteralString = """coalesce(e.fields#>>'{decoded,security_mode}',
@@ -43,7 +45,8 @@ _DEVICES = f"""WITH heard AS MATERIALIZED (
     SELECT x.party_id,p.scheme,p.value AS device,e.id AS event_id,e.t,e.event_key AS key,
         r.uid AS recording,r.start AS source_start,r.seconds AS source_seconds,
         e.checked::text AS checked,
-        e.encrypted OR ((p.scheme='wmbus' OR k.name=ANY(%(meter_types)s)) AND {_SECURED}) AS encrypted,
+        {_MARKED} OR ((p.scheme='wmbus' OR coalesce(k.name=ANY(%(meter_types)s),false))
+            AND {_SECURED}) AS encrypted,
         coalesce(e.fields#>>'{{decoded,complete}}',e.fields->>'complete','true')='false' AS incomplete
     FROM event_party x JOIN party p ON p.id=x.party_id
     JOIN event e ON e.id=x.event_id JOIN recording r ON r.id=e.recording_id
@@ -85,7 +88,7 @@ _RECENT = f"""SELECT h.*,m.name,m.unit,m.value FROM
     (SELECT * FROM heard ORDER BY t DESC,key DESC,recording DESC LIMIT 25) h
     LEFT JOIN LATERAL ({_ONE_READING}) m ON true ORDER BY h.t DESC,h.key DESC,h.recording DESC"""
 _PACKET_COLUMNS: LiteralString = f"""e.checked::text AS checked,
-    e.encrypted OR (e.protocol_id=ANY(%(meters)s) AND {_SECURED}) AS encrypted,
+    {_MARKED} OR (e.protocol_id=ANY(%(meters)s) AND {_SECURED}) AS encrypted,
     e.kind::text AS kind,e.fields,r.path,NULL AS mp3,
     (SELECT name FROM protocol WHERE id=e.protocol_id) AS type"""
 _PACKET_WHERE: LiteralString = f"""e.kind IN ('frame','message') AND e.protocol_id=ANY(%(types)s)
@@ -239,7 +242,10 @@ def _packet(row: Row) -> Row:
         rate = None if isinstance(rate, bool) else float(rate)
     except TypeError, ValueError, OverflowError:
         rate = None
-    path = value("path") if mode in _AX25 else None
+    routes_packets = mode in _AX25
+    # Say when this type's path is withheld without revealing whether one was stored.
+    path_hidden = routes_packets and row["encrypted"] and not content.shows(("path",), [])
+    path = value("path") if routes_packets and not path_hidden else None
     hops = (
         [hop for hop in path if isinstance(hop, str) and item.hidden(("path",), hop) is None]
         if isinstance(path, list)
@@ -260,6 +266,7 @@ def _packet(row: Row) -> Row:
         "variant": label("variant", "profile_hint"),
         "address": label("address", "destination"),
         "path": hops,
+        "path_hidden": path_hidden,
         "payload_check": payload,
     }
 

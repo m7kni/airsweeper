@@ -44,7 +44,7 @@ function rows(items) {
     { label: "Symbol rate", num: true, cell: (r) => r.symbol_rate === null ? "Not known" : `${r.symbol_rate} Bd` },
     { label: "Variant", cell: (r) => r.variant || "Not known" },
     { label: "Address", cell: (r) => r.address || "Not known" },
-    { label: "Path", cell: (r) => r.path.join(" → ") || "Not known" },
+    { label: "Path", cell: (r) => r.path_hidden ? "Not shown" : r.path.join(" → ") || "Not known" },
     { label: "Check", cell: (r) => CHECKS[r.checked]() },
     { label: "Payload check (LoRa)", cell: (r) => payload(r.payload_check) },
   ] });
