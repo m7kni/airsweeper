@@ -60,6 +60,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
       - uses: rknightion/.github/.github/actions/setup-uv@c878e450337539cd441bb26e35424fbbed28108d # v1.69.7
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
       - run: docker pull paradedb/paradedb:18-v0.28.0
       - run: uv run --locked --with playwright==1.66.1 playwright install --with-deps --only-shell chromium
       - run: just viewer-check-pointer

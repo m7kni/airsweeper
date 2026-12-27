@@ -50,9 +50,9 @@ const MEANING = {
   decoded: "Data was read and its error check was correct",
 };
 
-function level(name, disputed) {
+function level(name, disputed, meaning = MEANING[name]) {
   const n = LEVELS.indexOf(name);
-  return el("span", { class: "level", title: MEANING[name] }, [1, 2, 3].map((i) => el("i", { class: i <= n ? "on" : "" })), name, disputed ? " (disputed)" : "");
+  return el("span", { class: "level", title: meaning }, [1, 2, 3].map((i) => el("i", { class: i <= n ? "on" : "" })), name, disputed ? " (disputed)" : "");
 }
 
 function categoryMark(kind, name) {
@@ -485,9 +485,10 @@ async function signal(mine, id) {
     o.content.length ? el("div", {}, el("h2", {}, "Content"), o.content.map((c) => el("p", {}, c))) : null,
     o.samples_kept ? cutLink(o, "Download these samples") : el("p", { class: "quiet" }, "The samples were removed."));
   const users = s.possible_users || [];
+  const meaning = s.capped ? "An experimental detector gave stronger evidence, but its names are shown as likely at most" : MEANING[s.certainty];
   view.replaceChildren(...[
     el("section", { class: "panel" }, el("p", {}, el("a", { href: "#/" }, "All signals")), el("h1", {}, `${mhz(s.centre_hz)} MHz: `, label(s)), el("p", { class: "quiet" }, s.description || "Nothing has recognised this signal. Signals that look alike are grouped, and its samples can be downloaded below."),
-      facts([["Certainty", level(s.certainty, s.disputed)], ["What that means", MEANING[s.certainty]], ["Width", width(s.width_hz)], ["Best strength", `${s.best_snr_db} dB`], ["Found by", joined(s.found_by)], ["Named by", joined(s.named_by)], ["Doubt", s.suspect], ["Heard", `${s.visits}x`], ["First", when(s.first)], ["Last", when(s.last)], ["Band", s.band],
+      facts([["Certainty", level(s.certainty, s.disputed, meaning)], ["What that means", meaning], ["Width", width(s.width_hz)], ["Best strength", `${s.best_snr_db} dB`], ["Found by", joined(s.found_by)], ["Named by", joined(s.named_by)], ["Doubt", s.suspect], ["Heard", `${s.visits}x`], ["First", when(s.first)], ["Last", when(s.last)], ["Band", s.band],
         ["Also heard as", s.also.map((a) => `${a.type.label} (${a.certainty}, ${a.visits}x)`).join(", ")], ["Group", s.group && el("a", { href: `#/unknown/${s.group}` }, "Signals like this one")]])),
     el("section", { class: "panel", id: "visit-waterfall", "aria-labelledby": "visit-waterfall-title" },
       el("h2", { id: "visit-waterfall-title" }, "Waterfall"), status, picture),

@@ -32,6 +32,7 @@ from starlette.routing import Route
 
 from airsweeper.viewer import content, ids, refresh
 from airsweeper.viewer.api.changes import tables
+from airsweeper.viewer.api.pictures import availability as picture_state
 from airsweeper.viewer.api.signal import _signals
 from airsweeper.viewer.api.summary import _name, _public
 from airsweeper.viewer.edits.store import copy_there
@@ -75,7 +76,6 @@ _GROUP = {name: group for group, names in _CHECKS.items() for name in names.spli
 # A decoder names an identity in these too. The identity itself is listed with its role.
 _WHO = """address destination destination_id group id receiver sender source source_id talkgroup
     target"""
-_STORED_PLACES = ("file", "recording")  # names of files, and only the server needs them
 _FILE = "It names a stored file."
 
 _ENCRYPTED = "This {} is encrypted, so its content was not kept and there is nothing to play."
@@ -214,8 +214,7 @@ class _Item:
             *((() if name == "decoded" else (name,), level) for name, level in inner.items()),
         ]
         # The whole place, and the name of the file if it looks like one.
-        told = [level.get(name) for _, level in self.levels for name in _STORED_PLACES]
-        told = [row["path"], row["mp3"], *told]
+        told = [row["path"], row["mp3"], *content.stored_names(fields)]
         places = [place for place in told if place and isinstance(place, str)]
         names = [name for place in places if "." in (name := place.rsplit("/", 1)[-1])]
         self.places = [place for place in places if "/" in place] + names
@@ -253,7 +252,7 @@ class _Item:
         """
         names = [name.lower() for name in path]
         if isinstance(value, str) and (
-            self._names_file(value) or any(name in _STORED_PLACES for name in names)
+            self._names_file(value) or any(name in content.STORED_FIELDS for name in names)
         ):
             return _FILE
         if any(self._names_file(name) for name in path):
@@ -345,7 +344,11 @@ class _Item:
         seen: list[tuple[str, str]] = []
         for path, level in self.levels:
             for name, value in level.items():
-                if name in _STORED_PLACES or name.startswith("_") or self._covered(name, value):
+                if (
+                    name.lower() in content.STORED_FIELDS
+                    or name.startswith("_")
+                    or self._covered(name, value)
+                ):
                     continue
                 twin = (name, json.dumps(value, sort_keys=True))
                 if twin in seen:
@@ -909,7 +912,7 @@ async def media(request: Request) -> JSONResponse:
             "bytes": _bytes(row),
             "samples": samples,
             "spectrum": spectrum,
-            "pictures": {"state": "never", "message": "No picture belongs to this item."},
+            "pictures": await picture_state(request, recording, key),
         }
     )
 

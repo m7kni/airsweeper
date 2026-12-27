@@ -300,8 +300,44 @@ def undo_older_change(page: Page, viewer: Viewer, keys: bool) -> None:
 
     press(page.get_by_role("link", name="Tags and rules", exact=True).first)
     press(page.get_by_role("link", name="History", exact=True))
-    for _ in range(2):
-        press(page.get_by_role("button", name="Show older changes"))
+    older = page.get_by_role("button", name="Show older changes")
+    details = page.locator('#view a[href*="change="]')
+    older.wait_for()
+    if keys:
+        # Hold the real reply while Enter repeats on the same page of changes.
+        page.evaluate("""() => {
+            const real = window.fetch;
+            const held = new Promise(resolve => { window.releaseHistory = () => {
+                window.fetch = real;
+                resolve();
+            }; });
+            window.historyRequests = 0;
+            window.fetch = async (url, options) => {
+                if (!new URL(url, location.href).pathname.endsWith('/changes')) return real(url, options);
+                window.historyRequests++;
+                const reply = await real(url, options);
+                await held;
+                return reply;
+            };
+        }""")
+    press(older)
+    if keys:
+        page.wait_for_function("window.historyRequests > 0")
+        page.keyboard.press("Enter")
+        page.evaluate("releaseHistory()")
+        assert page.evaluate("historyRequests") == 1, "requested the same History page twice"
+        expect(details.nth(50)).to_be_focused()
+    expect(details).to_have_count(100)
+    shot(page, viewer, "older", keys)
+    press(older)
+    expect(older).to_have_count(0)
+    if keys:
+        expect(details.nth(100)).to_be_focused()
+    expected = viewer.pg.execute("SELECT id FROM viewer.change_set ORDER BY seq DESC").fetchall()
+    assert len(expected) == 106
+    assert details.evaluate_all(
+        "links => links.map(a => new URLSearchParams(a.hash.split('?')[1]).get('change'))"
+    ) == [str(row[0]) for row in expected]
     press(page.get_by_role("link", name="Details: Favourite"))
     redo = page.get_by_role("button", name="Redo: Favourite", exact=True)
     undo = page.get_by_role("button", name="Undo: Favourite", exact=True)
