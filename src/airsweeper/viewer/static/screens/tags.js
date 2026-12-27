@@ -125,15 +125,22 @@ async function history(ctx, signal) {
   if (id) return historyDetails(id, signal);
   const list = h("ul", { class: "plain card edit-list" });
   const foot = h("div", { class: "foot center" });
-  async function load(after) {
+  async function load(after, trigger) {
     const reply = await get("/changes", { after, limit: 50 }, signal);
-    list.append(...reply.changes.map((one) => {
+    if (signal.aborted) return;
+    const rows = reply.changes.map((one) => {
       const status = h("p", { class: "quiet small", role: "status" });
       return h("li", {}, h("div", {}, h("b", {}, heading(one)), h("p", { class: "quiet" }, `${full(one.at)} · ${outcomes(one)}`), status),
         h("div", { class: "acts" }, part(one.id, heading(one), "Details"), actions(one, status)));
-    }));
-    foot.replaceChildren(...(reply.after ? [button("Show older changes", async () => {
-      try { await load(reply.after); } catch (error) { if (!signal.aborted) foot.textContent = error.message; }
+    });
+    list.append(...rows);
+    if (trigger === document.activeElement) rows[0]?.querySelector("a").focus();
+    foot.replaceChildren(...(reply.after ? [button("Show older changes", async (event) => {
+      const more = event.currentTarget;
+      // Keep focus while loading without letting a second Enter request the same page.
+      if (more.hasAttribute("aria-disabled")) return;
+      more.setAttribute("aria-disabled", "true");
+      try { await load(reply.after, more); } catch (error) { if (!signal.aborted) foot.textContent = error.message; }
     })] : []));
     return reply.changes.length;
   }
