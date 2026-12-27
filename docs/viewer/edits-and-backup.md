@@ -81,6 +81,10 @@ A rule records its own tag even if another rule or a hand edit already supplied 
 
 Saving checks existing items in one transaction. Broad rules can hold up loads and edits, so narrow the search first. The worker checks each loaded recording after building its search rows. Its first pass checks existing recordings too. A run that changes nothing adds no history. Undoing a run affects its changes, not future loads. Undoing the save of a rule also undoes its definition, subject to the same checks for later edits.
 
+If one rule searches for a tag supplied by another, the worker follows the whole chain on each loaded recording. Rule names do not decide the order. A loop of rules cannot start itself or keep itself going after its original match disappears. As in Search, you can require several tags together but cannot exclude a tag with a minus sign.
+
+Preview counts items, not individual tag changes. After a partial undo, one item can have several old tags from the same rule. It appears once in the removal list. History records each tag separately so you can undo the run.
+
 ## Large changes
 
 A bulk edit runs as a job. The confirmation shows the filters and the exact size of the frozen list, so items that arrive later are not touched. If the worker stops, the job goes on from its last complete step, at the latest about 30 seconds after a worker is back. Cancelling a job keeps what it has done, and you can undo that part.

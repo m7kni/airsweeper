@@ -9,7 +9,40 @@ from airsweeper.viewer.edits import items
 from airsweeper.viewer.refresh.search_items import STEP
 
 
-@refresh.step("tag_rules")
+async def _resolve(
+    conn: AsyncConnection, recording: UUID, readers: list[rules.Rule]
+) -> dict[str, list[str]]:
+    """Find the least set of automatic tags supported by current matches.
+
+    Run the real predicate and edit store in a savepoint, starting without the readers'
+    previous outputs. Otherwise an old cycle can supply its own evidence forever. Only the
+    final public keys for this recording leave the savepoint, never intermediate history.
+    """
+    async with conn.transaction(force_rollback=True):
+        for rule in readers:
+            off = rule | {"enabled": False}
+            await rules.evaluate(conn, off, off, save=True, recording=recording)
+        # Search has only positive tag predicates. Each item can gain at most one slot
+        # per rule. Even in reverse dependency order, that bounds the number of passes.
+        for _ in range(len(readers) + 1):
+            changed = False
+            for rule in readers:
+                result = await rules.evaluate(conn, rule, rule, save=True, recording=recording)
+                changed |= result["change"] is not None
+            if not changed:
+                break
+        else:
+            raise RuntimeError("Automatic tags did not settle.")
+        rows = await conn.execute(
+            """SELECT d.source,array_agg(i.key) FROM viewer.edit d JOIN viewer.item i ON d.item=i.id
+            WHERE d.kind='tag' AND i.recording=%s AND d.source=ANY(%s) GROUP BY d.source""",
+            (recording, [rule["id"] for rule in readers]),
+        )
+        found = {source: keys async for source, keys in rows}
+    return found
+
+
+@refresh.step("tag_rules_v2")
 async def apply(conn: AsyncConnection, recording: UUID) -> None:
     """Each changed rule writes one history entry. The refresh stamp commits with the tags."""
     if not await rules.saved(conn):
@@ -29,6 +62,20 @@ async def apply(conn: AsyncConnection, recording: UUID) -> None:
     rows = await conn.execute("SELECT id FROM viewer.item WHERE recording=%s", (recording,))
     while batch := await rows.fetchmany(items.BATCH):
         await items.reconcile(conn, [number for (number,) in batch])
-    # A disabled rule can still own a tag on an item that was missing when it was turned off.
-    for rule in await rules.saved(conn):
-        await rules.evaluate(conn, rule, rule, save=True, recording=recording)
+    readers = []
+    for rule in sorted(await rules.saved(conn), key=lambda one: one["id"]):
+        given = rule["filter"]
+        # Words can match a tag. Identity searches can find newly edited control frames.
+        if rule["enabled"] and (
+            given.keys() & {"tags", "words", "identities"} or "tag" in given.get("has", ())
+        ):
+            readers.append(rule)
+        else:
+            # Disabled rules can still own tags on items missing when they were turned off.
+            await rules.evaluate(conn, rule, rule, save=True, recording=recording)
+    if readers:
+        found = await _resolve(conn, recording, readers)
+        for rule in readers:
+            await rules.evaluate(
+                conn, rule, rule, save=True, recording=recording, resolved=found.get(rule["id"], [])
+            )

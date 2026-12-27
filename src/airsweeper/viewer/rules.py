@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import AsyncIterator
+from itertools import groupby
 from typing import Any
 from uuid import UUID
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, AsyncServerCursor
 
 from airsweeper.viewer import refresh
 from airsweeper.viewer.edits import items, store
@@ -48,11 +50,18 @@ async def hold(conn: AsyncConnection) -> None:
         raise Problem("no_copy", "The search copy is not there now.", 503, retry=True)
 
 
-async def _plan(conn: AsyncConnection, rule: Rule, recording: UUID | None) -> tuple[bytes, Rule]:
+async def _plan(
+    conn: AsyncConnection, rule: Rule, recording: UUID | None, resolved: list[str] | None
+) -> tuple[bytes, Rule]:
     """One ordered stream of matches and previous assignments, even on a tag rename."""
     condition = "FALSE"
     values: Rule = {"rule": rule["id"], "tag": rule["tag"], "rec": recording}
-    if rule["enabled"]:
+    if resolved is not None:
+        # The refresh worker already ran the shared predicate to convergence on this recording.
+        assert recording is not None
+        condition = "e.event_key=ANY(%(resolved)s::text[])"
+        values["resolved"] = resolved
+    elif rule["enabled"]:
         compiled = await match.compile(conn, Filter.read(rule["filter"]))
         condition = f"({compiled.where or 'TRUE'}) AND {await walk.candidates(conn, compiled)}"
         values.update(compiled.params)
@@ -73,8 +82,20 @@ async def _plan(conn: AsyncConnection, rule: Rule, recording: UUID | None) -> tu
             EXISTS(SELECT FROM viewer.edit d WHERE d.item=i.id AND d.kind='veto'
                 AND d.source=%(rule)s AND d.subject=(SELECT tag FROM target))
         FROM hits h FULL JOIN owned o USING(key,recording)
-        LEFT JOIN viewer.item i USING(key,recording) ORDER BY 4 DESC,1 DESC,2 DESC"""
+        LEFT JOIN viewer.item i USING(key,recording) ORDER BY 4 DESC,1 DESC,2 DESC,7"""
     return query.encode(), values
+
+
+async def _batches(cursor: AsyncServerCursor) -> AsyncIterator[list[list[tuple]]]:
+    """One group per public item. Partial undo can restore several old tags for one rule."""
+    tail: list[tuple] = []
+    while rows := await cursor.fetchmany(store.BATCH):
+        groups = [list(group) for _, group in groupby(tail + rows, key=lambda row: row[:2])]
+        tail = groups.pop()  # the last item's slots can continue in the next fetch
+        if groups:
+            yield groups
+    if tail:
+        yield [tail]
 
 
 def _fingerprint(value: Any) -> bytes:
@@ -89,6 +110,7 @@ async def evaluate(
     save: bool = False,
     token: str = "",
     recording: UUID | None = None,
+    resolved: list[str] | None = None,
     after: str = "",
 ) -> Rule:
     """Stream a preview or commit its exact delta. A mismatch rolls back the entire transaction.
@@ -105,7 +127,7 @@ async def evaluate(
         for name in ("add", "remove", "already", "excluded")
     }
     seq = public = tag = None
-    query, values = await _plan(conn, rule, recording)
+    query, values = await _plan(conn, rule, recording, resolved)
     checking = save and recording is None
     async with conn.cursor(name="rule_plan", scrollable=checking) as cursor:
         await cursor.execute(query, values)
@@ -117,16 +139,23 @@ async def evaluate(
             if token != digest.hexdigest():
                 raise stale()
             await cursor.scroll(0, mode="absolute")
-        while batch := await cursor.fetchmany(store.BATCH):
+        async for batch in _batches(cursor):
             writes: dict[str, list[store.Place]] = {}
-            for row in batch:
-                key, rec, kind, time, hz, hit, subject, previous, same, other, veto = row
-                if not save:
-                    digest.update(_fingerprint(row))
+            for slots in batch:
+                key, rec, kind, time, hz, hit, *_, other, veto = slots[0]
                 groups = []
-                if subject and not (hit and same and not veto):
-                    groups.append("remove")
-                    writes.setdefault(subject, []).append((key, rec))
+                previous = None
+                for row in slots:
+                    if not save:
+                        digest.update(_fingerprint(row))
+                    subject, value, target = row[6:9]
+                    if target:
+                        previous = value
+                    if subject and not (hit and target and not veto):
+                        writes.setdefault(subject, []).append((key, rec))
+                        if not groups:
+                            groups.append("remove")
+                same = previous is not None
                 if hit:
                     groups.append("excluded" if veto else "already" if same or other else "add")
                     if not veto and (not same or previous != provenance):

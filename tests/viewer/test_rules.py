@@ -75,6 +75,13 @@ def test_load_resolves_tag_dependencies(world: World) -> None:
     assert not world.tagged("Alone")
     path = "/api/v1/changes"
     first = client.get(path).json()
+    assert sorted(one["edit"]["name"] for one in first["changes"][:4]) == [
+        "All",
+        "Archive",
+        "Cycle",
+        "Weather",
+    ]
+    world.load("first", ("rain", 1), ("clear", 2), version="same")
     catch_up(world)
     assert client.get(path).json() == first
     save(
@@ -102,6 +109,9 @@ def test_partial_undo_with_multiple_owned_tags(world: World) -> None:
     assert undo.status_code == 200 and undo.json()["counts"]["held"] > 0
     assert world.tagged("First") == world.tagged("Third") == sorted(old)
     change(client, "tag", True, old["rain 0"], tag="First")
+    current = draft | {"tag": "Third", "version": 3}
+    parts = post(client, "/preview", current)["lists"]
+    assert [parts[name]["count"] for name in ("add", "already", "remove")] == [0, 45, 45]
     fourth = draft | {"tag": "Fourth", "version": 3}
     preview = post(client, "/preview", fourth)
     for group in ("add", "remove"):
@@ -120,6 +130,13 @@ def test_partial_undo_with_multiple_owned_tags(world: World) -> None:
     assert world.tagged("First") == ["rain 0"]
     assert not world.tagged("Third")
     assert world.tagged("Fourth") == sorted(old)
+    where = pair(world, old["rain 0"])
+    item = client.get(
+        f"/api/v1/edits/items/{where['key']}", params={"recording": where["recording"]}
+    )
+    tags = {tag["name"]: tag for tag in item.json()["tags"]}
+    assert tags["First"]["manual"] and not tags["First"]["automatic"]
+    assert tags["Fourth"]["rules"] == [{"id": source, "name": "Weather", "version": 4}]
     assert save(client, fourth | {"version": 4})["change"] is None
     change_path = f"/api/v1/changes/{saved['change']}"
     assert client.get(change_path).json()["counts"]["done"] == 3 * 45 + 1
