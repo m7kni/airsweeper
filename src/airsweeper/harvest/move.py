@@ -125,6 +125,9 @@ def differences(old, new, name):
             # These only write sealed results to PostgreSQL.
             "harvest/evidence.py",
             "harvest/replica.py",
+            "harvest/transcripts.py",
+            "listen_transcripts.py",
+            "listen_transcripts.sql",
             "listen_fill.sql",
             "listen_harvest.sql",
         }:

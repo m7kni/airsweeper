@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from airsweeper.harvest import bundles, cluster, leases, recording, replica
+from airsweeper import listen_automatic, listen_store
+from airsweeper.harvest import bundles, cluster, leases, recording, replica, transcripts
 from tests.test_harvest_cluster import example
 
 pytest_plugins = ["tests.test_listen_search"]
@@ -359,3 +360,261 @@ def test_indexes_rebuild_after_interruption(finished):
         ("event_signals",),
         ("event_strong",),
     ]
+
+
+READINGS = """SELECT e.fields->>'made_up',t.model,t.version,t.state,t.text,t.reason
+    FROM radio.call_transcript t JOIN radio.event e ON e.id=t.event_id
+    WHERE e.fields ? 'made_up' ORDER BY 1,2"""
+JOINED = """SELECT e.fields->>'made_up',d.text FROM radio.document d JOIN radio.event e ON e.id=d.event_id
+    WHERE d.part='transcript' ORDER BY 1"""
+
+
+@pytest.fixture
+def spoken(finished, tmp_path):
+    """Six more calls in the first recording, and a separate live store with two models' readings."""
+    pg, act, folders = finished
+    with closing(sqlite3.connect(folders[0] / "harvest.db")) as db, db:
+        for name in ("both", "poor", "waiting", "secret", "silent", "other"):
+            protocol = "'made-up-fm'" if name == "other" else "protocol"
+            db.execute(
+                f"""INSERT INTO calls(event_key,run,recording,utc,frequency_hz,protocol,status,seconds,
+                encrypted,mp3,fields) SELECT ?,run,recording,utc,frequency_hz,{protocol},status,seconds,?,
+                CASE WHEN ? THEN mp3 END,json_set(fields,'$.made_up',?) FROM calls WHERE id=1""",
+                (
+                    hashlib.sha256(name.encode()).hexdigest(),
+                    name == "secret",
+                    name not in ("secret", "silent"),
+                    name,
+                ),
+            )
+        columns = "event_key,utc,frequency_hz,protocol,status,seconds,encrypted,mp3,fields"
+        calls = db.execute(
+            f"SELECT {columns} FROM calls WHERE json_extract(fields,'$.made_up') NOT IN ('silent')"
+        ).fetchall()
+        [(protocol,)] = db.execute("SELECT protocol FROM calls WHERE id=1")
+    reseal(pg, folders[0])
+    config = {
+        "python": "/made/up/python",
+        "directory": "/made/up/weights",
+        "version": "general-v1",
+        "batch_size": 2,
+        "airband": {
+            "endpoint": "http://127.0.0.1:9/made-up",
+            "model": "specialist",
+            "version": "special-v1",
+            "protocols": [protocol],
+        },
+    }
+    path = tmp_path / "speech" / "speech.db"
+    with listen_store.run(path, config, "transcribe") as (db, run), db:
+        db.executescript(listen_automatic._SCHEMA)
+        db.execute("INSERT INTO recordings(id,path) VALUES(1,'made up')")
+        db.executemany(
+            f"INSERT INTO calls({columns},run,recording) VALUES(?,?,?,?,?,?,0,?,?,{run},1)",
+            [(*row[:6], "made-up.mp3", row[8]) for row in calls],
+        )
+        general, special = listen_automatic.Automatic.model, "specialist"
+        for name, model, text, score, failure in (
+            ("both", general, "orange boats", 0.2, None),
+            ("both", special, "yellow boats", 0.9, None),
+            ("poor", general, None, None, None),
+            ("poor", special, None, None, "timeout"),
+            # This copy missed that the call is encrypted.
+            ("secret", general, "hidden words", 0.5, None),
+            ("other", general, "nul\0 boats", 0.4, None),
+        ):
+            read(db, run, name, model, text, score, failure)
+
+    def arrive():
+        transcripts.command([str(tmp_path / "settings"), str(path)])
+
+    return pg, act, folders, path, arrive
+
+
+def read(db, run, name, model, text, score=None, failure=None, version=None):
+    """Save one reading as the transcription service does."""
+    general = model != "specialist"
+    segments = [{"start": 0, "end": 1 if general else float("nan"), "text": text, "confidence": 1}]
+    db.execute(
+        """INSERT INTO automatic_transcripts SELECT id,?,?,?,?,?,'en',?,?,?,1 FROM calls
+        WHERE json_extract(fields,'$.made_up')=?""",
+        (
+            model,
+            version or ("general-v1" if general else "special-v1"),
+            run,
+            int(general),
+            text,
+            json.dumps(segments if text else []),
+            score,
+            failure,
+            name,
+        ),
+    )
+
+
+def test_transcripts_by_model(spoken, capsys):
+    pg, act, _, path, arrive = spoken
+    capsys.readouterr()
+    arrive()  # before the recording itself
+    assert capsys.readouterr().out == "read 6 written 6 withdrawn 0\n"
+    assert rows(pg, READINGS) == []
+    act("load")
+    general, special = ("cohere-transcribe-2", "general-v1"), ("specialist", "special-v1")
+    expected = [
+        ("both", *general, "done", "orange boats", None),
+        ("both", *special, "done", "yellow boats", None),
+        ("other", *general, "done", "nul boats", None),
+        ("poor", *general, "no speech", None, None),
+        ("poor", *special, "failed", None, "timeout"),
+        ("secret", *general, "not allowed", None, "encrypted"),
+        ("secret", *special, "not allowed", None, "encrypted"),
+        ("silent", *general, "not allowed", None, "no audio"),
+        ("silent", *special, "not allowed", None, "no audio"),
+        ("waiting", *general, "waiting", None, None),
+        ("waiting", *special, "waiting", None, None),
+    ]
+    assert rows(pg, READINGS) == expected
+    assert rows(pg, "SELECT count(*) FROM radio.transcript WHERE text LIKE 'hidden%'") == [(0,)]
+    warning = "automatic, may contain mistakes\n"
+    joined = [
+        (
+            "both",
+            warning + "specialist (special-v1) yellow boats\n"
+            "cohere-transcribe-2 (general-v1) orange boats",
+        ),
+        ("other", warning + "cohere-transcribe-2 (general-v1) nul boats"),
+    ]
+    assert rows(pg, JOINED) == joined
+    for word, count in (("yellow", 1), ("orange", 1), ("boats", 2), ("hidden", 0)):
+        assert rows(
+            pg, f"SELECT count(*) FROM radio.document WHERE part='transcript' AND text @@@ '{word}'"
+        ) == [(count,)]
+    # Each reading keeps its own score, time and settings. Private paths and addresses stay behind.
+    kept = rows(
+        pg,
+        """SELECT model,score::text,settings->'batch_size',settings->'protocols' IS NOT NULL,
+        segments,run_started<=loaded FROM radio.transcript WHERE state='done' AND text<>'nul boats'
+        ORDER BY model""",
+    )
+    assert [row[:4] for row in kept] == [
+        ("cohere-transcribe-2", "0.2", 2, False),
+        ("specialist", "0.9", None, True),
+    ]
+    assert kept[0][4][0]["end"] == 1 and kept[1][4] == [] and kept[0][5] and kept[1][5]
+    stored = str(rows(pg, "SELECT t,m FROM radio.transcript t,radio.transcript_model m"))
+    assert "made/up" not in stored and "127.0.0.1" not in stored
+
+    # The same store again, renamed and with the service part way through a write, changes nothing.
+    every = "SELECT ctid,xmin,* FROM radio.{} ORDER BY 1"
+    tables = ("transcript", "transcript_model", "document", "event", "call")
+    arrive()
+    before = [rows(pg, every.format(table)) for table in tables]
+    moved = path.rename(path.with_name("moved.db"))
+    with closing(sqlite3.connect(moved, isolation_level=None)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("DELETE FROM automatic_transcripts")
+        capsys.readouterr()
+        transcripts.command([str(path.parent.parent / "settings"), str(moved)])
+        db.execute("ROLLBACK")
+    assert capsys.readouterr().out.endswith("written 0 withdrawn 0\n")
+    assert [rows(pg, every.format(table)) for table in tables] == before
+
+
+def test_reloading_keeps_transcripts(spoken):
+    pg, act, folders, _, arrive = spoken
+    act("load")
+    arrive()
+    before = rows(pg, READINGS), rows(pg, JOINED), rows(pg, "SELECT * FROM radio.transcript")
+    assert len(before[1]) == 2
+    ids = rows(pg, "SELECT id FROM radio.event WHERE kind='call' ORDER BY id")
+    (folders[0] / "checks/more.json").write_text("{}")
+    reseal(pg, folders[0])
+    pg.execute("UPDATE radio.harvest_job SET loaded=NULL WHERE ordinal=1")
+    act("load")
+    assert rows(pg, "SELECT load_error FROM radio.harvest_job WHERE ordinal=1") == [(None,)]
+    assert rows(pg, "SELECT id FROM radio.event WHERE kind='call' ORDER BY id") != ids
+    assert (
+        rows(pg, READINGS),
+        rows(pg, JOINED),
+        rows(pg, "SELECT * FROM radio.transcript"),
+    ) == before
+
+
+def test_transcripts_follow_their_store(spoken, capsys):
+    pg, act, _, path, arrive = spoken
+    act("load")
+    arrive()
+    other = "SELECT ctid,xmin,* FROM radio.transcript WHERE model='specialist' ORDER BY 1"
+    untouched = rows(pg, other)
+    general = "cohere-transcribe-2"
+    events = "SELECT ctid,xmin,* FROM radio.event ORDER BY 1"
+    before = rows(pg, events)
+
+    def change(version, *work):
+        with listen_store.run(path, {}, "made-up") as (db, run), db:
+            for item in work:
+                item(db, run)
+        capsys.readouterr()
+        arrive()
+        return capsys.readouterr().out.partition(" written ")[2].strip()
+
+    def row(name):
+        return [r[2:5] for r in rows(pg, READINGS) if r[:2] == (name, general)]
+
+    # A newer version replaces its own row. A newer version that fails does not hide it.
+    assert change(
+        "v2", lambda db, run: read(db, run, "both", general, "green boats", 0.1, None, "general-v2")
+    ) == ("1 withdrawn 0")
+    assert row("both") == [("general-v2", "done", "green boats")]
+    assert change(
+        "v3", lambda db, run: read(db, run, "both", general, None, None, "timeout", "general-v3")
+    ) == ("0 withdrawn 0")
+    assert row("both") == [("general-v2", "done", "green boats")]
+    assert rows(pg, other) == untouched
+    # A score never decides the order or which text is kept.
+    text = rows(pg, JOINED)
+    assert change(
+        "scores", lambda db, _: db.execute("UPDATE automatic_transcripts SET quality=1-quality")
+    ).endswith("withdrawn 0")
+    assert rows(pg, JOINED) == text
+    # A call that left the store keeps its text. One whose audio changed or was hidden does not.
+    named = "json_extract(fields,'$.made_up')"
+    assert (
+        change(
+            "gone",
+            lambda db, _: db.execute(f"DELETE FROM calls WHERE {named}='other'"),
+            lambda db, _: db.execute(f"UPDATE calls SET mp3='new.mp3' WHERE {named}='both'"),
+            lambda db, _: db.execute(f"UPDATE calls SET encrypted=1 WHERE {named}='poor'"),
+        )
+        == "0 withdrawn 4"
+    )
+    assert row("both") == [("general-v1", "waiting", None)]
+    assert row("other") == [("general-v1", "done", "nul boats")]
+    assert [name for name, _ in rows(pg, JOINED)] == ["other"]
+    assert rows(pg, events) == before
+
+
+def test_saved_text_gives_way_to_models(spoken):
+    """An earlier release kept one joined text. It must not come back once the models' rows arrive."""
+    pg, act, _, path, arrive = spoken
+    act("load")
+    key = hashlib.sha256(b"both").hexdigest()
+    pg.execute(
+        "INSERT INTO radio.harvest_transcript VALUES(%s,'stale words',gen_random_uuid())", (key,)
+    )
+    arrive()
+    assert rows(pg, "SELECT count(*) FROM radio.harvest_transcript") == [(0,)]
+    # An older release saves the joined text again when it replaces a recording.
+    pg.execute(
+        "INSERT INTO radio.harvest_transcript VALUES(%s,'stale words',gen_random_uuid())", (key,)
+    )
+    pg.execute("UPDATE radio.harvest_source SET digest='changed' WHERE recording_id=1")
+    act("load")
+    assert "stale" not in str(rows(pg, JOINED))
+    with closing(listen_store._open(path)) as db, db:
+        db.execute("DELETE FROM automatic_transcripts")
+    arrive()
+    pg.execute("UPDATE radio.harvest_source SET digest='changed' WHERE recording_id=1")
+    pg.execute("UPDATE radio.harvest_job SET loaded=NULL WHERE ordinal=1")
+    act("load")
+    assert rows(pg, JOINED) == []
