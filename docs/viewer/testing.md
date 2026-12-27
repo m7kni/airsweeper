@@ -83,7 +83,7 @@ Both run at 1440 px in light and in dark. Each of the four runs has its own copy
 
 A run fails if the page raises an error, a request fails, or the page asks another site for something. `page.route` is refused, so that no check can fake the API. In `keyboard`, a click, a hover or any other pointer use fails the run, also when the page has changed since. `just viewer-check-pointer` tests that rule. New tabs that a check opens are watched in the same way.
 
-Chromium drops its requests when a container starts or stops on the same machine. A run that was cut off like this is repeated, and the output says so. No other failure is repeated.
+On Linux, install a C compiler (`cc`) and the Linux development headers. When Docker adds or removes a bridge address, Chromium can cancel even requests to the local viewer. The runner builds a small library in a temporary directory and loads it only in the test browser. It keeps Chromium from subscribing to host route changes. The viewer and database use the network as usual. Each check runs once per theme and input path. A network failure fails the run.
 
 ## Time the queries at full size
 

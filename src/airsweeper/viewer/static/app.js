@@ -8,6 +8,7 @@
 import { setActions } from "./core/actions.js";
 import { link } from "./core/address.js";
 import { $, $$, h } from "./core/dom.js";
+import { editEvents, turn } from "./core/editing.js";
 import { icon } from "./core/icons.js";
 import { closePanel, setSections, showPanel } from "./core/panel.js";
 import { head, tabs } from "./core/parts.js";
@@ -36,7 +37,7 @@ const UNDER = {
 const TABS = {
   __proto__: null,
   messages: ["Kind of data", [["Messages", "messages"], ["Sensors", "devices", "sensors"], ["Meters", "devices", "meters"], ["Packets", "packets"]]],
-  tags: ["What to manage", [["Tags", "tags"], ["Names", "tags", "names"], ["Corrections", "tags", "corrections"], ["Automatic rules", "rules"], ["History", "tags", "history"]]],
+  tags: ["What to manage", [["Tags", "tags"], ["Names", "tags", "names"], ["Corrections", "tags", "corrections"], ["Automatic rules", "rules"], ["History", "tags", "history"], ["Saved searches", "tags", "saved"], ["Needs a look", "tags", "review"]]],
 };
 const SECTIONS = ["conversation", "summary", "checks", "edits", "identities", "copies", "fields", "raw", "source", "redecode"];
 const ACTIONS = ["tag", "queue", "map", "export", "rule", "follow", "compare", "bookmark"];
@@ -63,7 +64,8 @@ function top(at, title, sub, right) {
   const [label, list] = group;
   const mine = list.filter(([, screen]) => screen === at.screen);
   const current = mine.find(([, , tab]) => tab === at.tab) || mine[0];
-  parts.push(tabs(label, list.map((one) => [one[0], link(one[1], { filters: at.filters, tab: one[2] }), one === current])));
+  const filters = at.screen === "tags" ? {} : at.filters;
+  parts.push(tabs(label, list.map((one) => [one[0], link(one[1], { filters, tab: one[2] }), one === current])));
   return parts;
 }
 
@@ -123,7 +125,7 @@ command("search", () => {
   box.focus();
   box.select();
 });
-command("undo", () => toast("There is nothing to undo."));
+command("undo", () => turn(undefined, "undo"));
 command("close", () => {
   if (!menuOpen()) return closePanel();
   menu(false);
@@ -137,6 +139,7 @@ const [sections, actions, bars] = await Promise.all([loadAll("panel", SECTIONS),
 setSections(sections);
 setActions(actions);
 for (const [name, bar] of bars) if (BARS[name]) bar?.start?.($(BARS[name]));
+editEvents.addEventListener("edited", () => showPanel(address(), { again: true }));
 startRouter({
   screens,
   head: top,

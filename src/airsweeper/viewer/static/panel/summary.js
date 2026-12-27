@@ -62,6 +62,8 @@ export default {
       kind === "call" && h("h3", {}, "This call"),
       found.moved && note("A newer decoder gave this item a new key. This is where it is now."),
       encrypted && note(found.reason),
+      h("div", { class: "acts" }, anchor("See the signal",
+        link("workbench", { filters: { recording: found.recording, key: found.key } }), { cls: "btn small", icon: "wave" })),
       // A short text is the heading already.
       texts.filter((one, i) => i > 0 || one.hidden || one.text.length > LONG || one.text.includes("\n")).map((one) => h("p", { class: one.hidden ? "quiet" : "text" }, one.hidden || one.text)),
       // The conversation above shows the words of a call. Here is what each of several models heard.

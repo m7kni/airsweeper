@@ -2,17 +2,18 @@ import { $, h } from "./dom.js";
 
 let timer;
 
-/** A short notice. action is {label, run}, such as Undo. */
+/** A short notice. An action is {label, run}, such as Undo. */
 export function toast(message, action) {
   const box = $("#toast");
   const hide = () => (box.hidden = true);
-  const press = () => {
+  const actions = [action].flat().filter(Boolean);
+  const press = (run) => () => {
     hide();
-    action.run();
+    run();
   };
-  box.replaceChildren(h("span", {}, message));
-  if (action) box.append(h("button", { type: "button", class: "btn", on: { click: press } }, action.label));
+  box.replaceChildren(h("span", {}, message), ...actions.map(({ label, run }) =>
+    h("button", { type: "button", class: "btn", on: { click: press(run) } }, label)));
   box.hidden = false;
   clearTimeout(timer);
-  timer = setTimeout(hide, action ? 9000 : 5000);
+  timer = setTimeout(hide, actions.length ? 9000 : 5000);
 }
