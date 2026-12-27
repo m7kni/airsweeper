@@ -58,6 +58,7 @@ class Viewer:
     theme: Literal["light", "dark"]
     pg: psycopg.Connection  # this run's own database, to compare with what the page shows
     expected: set[str] = field(default_factory=set)  # errors a check asks for: "504 for /api/v1/x"
+    audio: Path | None = None  # the folder of stored sound, for a check that sets SOUND = True
 
     def tab_to(self, page: Page, target: Locator, most: int = 100) -> None:
         """Press Tab until the target has the focus, as someone without a mouse would."""
@@ -191,7 +192,11 @@ def main(arguments: list[str] | None = None) -> int:
         with servers.connect(dsn) as pg:
             data.fill(pg, folder)
             servers.reader(pg, dsn)
+        (folder / "audio").mkdir()
         for name, module in modules.items():
+            audio = folder / "audio" if getattr(module, "SOUND", False) else None
+            place = f"[viewer.roots.audio]\nprefix = '{data.AUDIO}'\nfolder = '{audio}'\n"
+            sound = place if audio else ""
             for theme in THEMES:
                 for path in PATHS:
                     title = f"{name} {theme} {path}"
@@ -208,11 +213,11 @@ def main(arguments: list[str] | None = None) -> int:
                             with servers.viewer(
                                 folder,
                                 servers.as_reader(own),
-                                more,
+                                more + sound,
                                 edit=own if edits else None,
                                 copies=Path(copies) if edits else None,
                             ) as url:
-                                viewer = Viewer(url, theme, pg)
+                                viewer = Viewer(url, theme, pg, audio=audio)
                                 _run(getattr(module, path), path, browser, viewer, shot)
                         print("passed ", title, flush=True)
                     except Exception:  # noqa: BLE001 - report every check, then fail at the end

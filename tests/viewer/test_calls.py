@@ -1,0 +1,512 @@
+"""Conversations through the real service and database. Every call and word is invented."""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from starlette.testclient import TestClient
+
+from airsweeper import cli, listen_conversations
+from airsweeper.config import load as load_config
+from airsweeper.viewer.edits import items, store
+from airsweeper.viewer.settings import resolve
+from tests.viewer.data import Recording, calls, servers
+from tests.viewer.test_edits import World, change
+from tests.viewer.test_refresh import catch_up, load, remove
+
+pytestmark = pytest.mark.skipif(
+    os.getenv("TEST_PARADEDB") != "1", reason="set TEST_PARADEDB=1 with Docker and the search extra"
+)
+
+
+@pytest.fixture(scope="module")
+def database() -> Iterator[tuple[Any, str]]:
+    with servers.paradedb() as (_, dsn), servers.connect(dsn) as pg:
+        for name in ("read", "edit"):
+            pg.execute(f"CREATE ROLE example_{name} LOGIN")
+        yield pg, dsn
+
+
+@pytest.fixture
+def world(database: tuple[Any, str], tmp_path: Path) -> Iterator[World]:
+    """A database of its own for each test, with the invented conversations in it."""
+    tmp_path.chmod(0o700)
+    with servers.copy(database[1], "one_test") as dsn, servers.connect(dsn) as pg:
+        pg.execute("GRANT CREATE ON DATABASE one_test TO example_edit")
+        for name in ("read", "edit"):
+            path = tmp_path / f"{name}.dsn"
+            path.write_text(dsn.replace("user=postgres", f"user=example_{name}"))
+            path.chmod(0o600)
+        config = tmp_path / "viewer.toml"
+        config.write_text("[viewer]\nread_dsn_file='read.dsn'\nedit_dsn_file='edit.dsn'\n")
+        made = World(pg, tmp_path, config, resolve(load_config(config).viewer, tmp_path))
+        made.build()
+        assert cli.main(["viewer", "migrate", "--config", str(config)]) == cli.OK
+        for recording in calls.recordings():
+            load(made, recording)
+        group(made)
+        calls.transcripts(pg, keys(made))
+        yield made
+        for client in made.clients:
+            client.__exit__(None, None, None)
+
+
+@pytest.fixture
+def client(world: World) -> TestClient:
+    return world.browser()
+
+
+def group(world: World) -> None:
+    """Group the calls again, as the loader does when a harvest is quiet."""
+    with world.pg.transaction():
+        world.pg.execute("SET LOCAL search_path=radio,public")
+        listen_conversations.rebuild(world.pg, replica=True)
+    world.pg.execute("GRANT SELECT ON ALL TABLES IN SCHEMA radio TO example_read,example_edit")
+
+
+def keys(world: World) -> dict[str, str]:
+    """The key of each call by the name of its file, or by its status if it has no file."""
+    return {
+        Path(mp3).name if mp3 else status: key
+        for key, mp3, status in world.pg.execute(
+            "SELECT event_key,mp3,status FROM radio.call JOIN radio.event ON id=event_id"
+        )
+    }
+
+
+def ask(client: TestClient, key: str, status: int = 200, **more: Any) -> Any:
+    reply = client.get(f"/api/v1/items/{key}/conversation", params=more)
+    assert reply.status_code == status, reply.text
+    return reply.json()
+
+
+def test_order_gaps_copies_and_states(world: World, client: TestClient) -> None:
+    key = keys(world)
+    found = ask(client, key["ex-lamp-three.mp3"])
+    one, two, copy, three = (key[f"ex-lamp-{n}.mp3"] for n in ("one", "two", "copy", "three"))
+    four = key["audio"]
+    assert [call["key"] for call in found["calls"]] == [one, two, copy, three, four]
+    assert [call["t"] for call in found["calls"]] == sorted(call["t"] for call in found["calls"])
+    assert found["key"] == three
+    assert (found["total"], found["copies"]) == (5, 1)
+    assert (found["earlier"], found["later"]) == (0, 0)
+    copies = {call["key"]: call["copy_of"] for call in found["calls"] if call["copy_of"]}
+    assert copies in ({copy: two}, {two: copy})
+    # The pauses are the ones between the times that the calls were given.
+    gaps = [call["joined"] and round(call["joined"]["gap"], 2) for call in found["calls"]]
+    assert gaps[0] is None and gaps[2] is None  # the first call, and the same call heard twice
+    assert [gaps[1], gaps[3], gaps[4]] == [1, 1.95, 2]
+    assert [call["speaker"]["value"] for call in found["calls"]] == [
+        "EX-301", "EX-302", "EX-302", "EX-301", "EX-302",
+    ]  # fmt: skip
+    assert found["calls"][0]["to"]["value"] == calls.GROUP
+    assert [call["audio"] for call in found["calls"]] == ["stored"] * 4 + ["not_stored"]
+    assert [call["transcript"]["state"] for call in found["calls"]] == [
+        "failed", "waiting", "waiting", "done", "not_possible",
+    ]  # fmt: skip
+    assert found["calls"][3]["transcript"] == {
+        "state": "done", "text": calls.WORDS, "model": "model-a",
+    }  # fmt: skip
+    # Only what a page needs: no number of a row and no folder.
+    assert "/invented" not in str(found) and "event_id" not in str(found)
+
+
+def test_every_call_opens_the_same_conversation(world: World, client: TestClient) -> None:
+    key = keys(world)
+    lamps = [key[name] for name in key if name.startswith("ex-lamp")] + [key["audio"]]
+    shown = {tuple(call["key"] for call in ask(client, one)["calls"]) for one in lamps}
+    assert len(lamps) == 5 and len(shown) == 1
+
+
+def test_a_link_works_after_an_earlier_call_arrives(world: World, client: TestClient) -> None:
+    three = keys(world)["ex-lamp-three.mp3"]
+    before = ask(client, three)
+    more = calls.recordings(calls.lamp(45, "zero", source="EX-303"))[0]
+    load(world, more, "2")
+    assert ask(client, three)["grouping"] is None  # it is alone until the next grouping
+    group(world)
+    after = ask(client, three)
+    assert after["key"] == three
+    assert [call["key"] for call in after["calls"]][1:] == [call["key"] for call in before["calls"]]
+    assert after["calls"][0]["key"] == keys(world)["ex-lamp-zero.mp3"]
+    assert after["start"] < before["start"]
+    # So the conversation's own number did change, and no address may hold it.
+    [(number,)] = world.pg.execute(
+        "SELECT id FROM radio.conversations WHERE start_utc=%s", (after["start"],)
+    ).fetchall()
+    assert number != before["calls"][0]["key"]
+
+
+def test_a_call_that_moved_or_went(world: World, client: TestClient) -> None:
+    old = keys(world)["ex-lamp-three.mp3"]
+    change(client, "favourite", True, old)
+    talk = calls.recordings()[0]
+    moved = Recording(talk.name, talk.receiver, talk.start, talk.centre)
+    for _, row in talk.rows:
+        shift = 1000 if row.get("file") == "ex-lamp-three.mp3" else 0
+        moved.rows.append(("calls", row | {"sample_offset": row["sample_offset"] + shift}))
+    load(world, moved, "2")
+    group(world)
+
+    async def follow(conn: Any) -> None:
+        await store.lock(conn)
+        rows = await conn.execute("SELECT id FROM viewer.item")
+        await items.reconcile(conn, [number async for (number,) in rows])
+
+    world.run(follow)
+    new = keys(world)["ex-lamp-three.mp3"]
+    assert new != old
+    assert ask(client, old)["key"] == new
+    remove(world, "talk")
+    assert ask(client, old, 404)["error"]["code"] == "no_item"
+
+
+def test_the_range_of_a_search_comes_back(world: World, client: TestClient) -> None:
+    three = keys(world)["ex-lamp-three.mp3"]
+    q = "lantern from:2025-07-10T18:00 to:2025-07-11"
+    found = ask(client, three, q=q)
+    early = [call["t"] < found["from"] for call in found["calls"]]
+    assert early == [True, True, True, False, False]
+    assert found["calls"][-1]["t"] < found["to"]
+    assert ask(client, three)["from"] is None
+    assert ask(client, three, q='"not closed')["from"] is None
+
+
+def test_an_encrypted_call_has_details_only(world: World, client: TestClient) -> None:
+    [call] = ask(client, keys(world)["encrypted-skip"])["calls"]
+    assert call["encrypted"] and call["audio"] == "encrypted"
+    assert call["transcript"] == {"state": "not_possible", "text": None, "model": None}
+    assert (call["speaker"]["value"], call["to"]["value"]) == ("EX-303", "EX-TG-Shut")
+    assert (call["slot"], call["colour"], call["seconds"]) == (2, 5, 9)
+
+
+@pytest.mark.parametrize("fields", [{"protected": True}, {"decoded": {"protected": True}}])
+def test_a_field_can_say_that_a_call_is_encrypted(
+    world: World, client: TestClient, fields: dict[str, Any]
+) -> None:
+    """The words were found before the decoder said so. Neither the panel nor the card has them."""
+    three = keys(world)["ex-lamp-three.mp3"]
+    catch_up(world)
+    assert calls.WORDS in str(ask(client, three)) and "lantern" in str(listed(client))
+    world.pg.execute(
+        "UPDATE radio.event SET fields=%s WHERE event_key=%s", (json.dumps(fields), three)
+    )
+    found = ask(client, three)
+    [call] = [call for call in found["calls"] if call["key"] == three]
+    assert call["encrypted"] and call["audio"] == "encrypted"
+    assert call["transcript"] == {"state": "not_possible", "text": None, "model": None}
+    assert "lantern" not in str(found) and "lantern" not in str(listed(client))
+
+
+@pytest.mark.parametrize("name", ["ex-lamp-three.mp3", "/invented/ex-lamp-three.mp3"])
+def test_words_do_not_name_a_stored_file(world: World, client: TestClient, name: str) -> None:
+    three = keys(world)["ex-lamp-three.mp3"]
+    world.pg.execute(
+        "UPDATE radio.transcript SET text=%s WHERE event_key=%s", (f"play {name} now", three)
+    )
+    found = ask(client, three)
+    [call] = [call for call in found["calls"] if call["key"] == three]
+    assert call["transcript"]["text"] == "It names a stored file."
+    assert name not in str(found)
+
+
+def test_calls_without_a_conversation(world: World, client: TestClient) -> None:
+    failed = ask(client, keys(world)["failed"])
+    assert failed["grouping"] is None and len(failed["calls"]) == 1
+    assert failed["calls"][0]["status"] == "failed"
+    # As after a load that has not been grouped yet, and before the very first grouping.
+    three = keys(world)["ex-lamp-three.mp3"]
+    world.pg.execute("DELETE FROM radio.conversations")
+    alone = ask(client, three)
+    assert alone["grouping"] is None and [c["key"] for c in alone["calls"]] == [three]
+    world.pg.execute("DROP TABLE radio.conversation_members,radio.conversations CASCADE")
+    assert ask(client, three)["calls"] == alone["calls"]
+
+
+def test_why_calls_are_together(world: World, client: TestClient) -> None:
+    three = keys(world)["ex-lamp-three.mp3"]
+    group = ask(client, three)["grouping"]
+    version = listen_conversations.VERSION
+    assert group == {"reason": "group", "uncertain": True, "version": version, "limit_seconds": 3}
+    night = ask(client, keys(world)["ex-night-late.mp3"])
+    assert night["grouping"]["reason"] == "channel" and night["grouping"]["limit_seconds"] == 5
+    assert night["calls"][1]["joined"] == {"gap": 4, "uncertain": True}
+    assert night["calls"][0]["transcript"]["state"] == "no_speech"
+    world.pg.execute("INSERT INTO radio.conversation_limits VALUES('dmr',2.5)")
+    assert ask(client, three)["grouping"]["limit_seconds"] == 2.5
+    world.pg.execute("UPDATE radio.conversations SET version=version-1")
+    old = ask(client, three)["grouping"]
+    assert (old["version"], old["limit_seconds"]) == (version - 1, None)
+
+
+def test_a_long_conversation_comes_in_parts(world: World, client: TestClient) -> None:
+    load(world, calls.long())
+    group(world)
+    middle = keys(world)["ex-long-225.mp3"]
+    found = ask(client, middle)
+    assert found["total"] == 450 and found["earlier"] and found["later"]
+    line = found["calls"]
+    while found["earlier"]:
+        found = ask(client, line[0]["key"], side="before")
+        line = found["calls"] + line
+    found = {"later": 1}
+    while found["later"]:
+        found = ask(client, line[-1]["key"], side="after")
+        line += found["calls"]
+    names = keys(world)
+    assert [call["key"] for call in line] == [names[f"ex-long-{i}.mp3"] for i in range(450)]
+    ask(client, middle, 400, side="up")
+
+
+def test_other_items_and_two_recordings(world: World, client: TestClient) -> None:
+    text = world.load("nine", ("invented", 1))["invented"]
+    assert ask(client, text)["calls"] == []
+    assert ask(client, "0" * 64, 404)["error"]["code"]
+    three = keys(world)["ex-lamp-three.mp3"]
+    world.pg.execute(
+        """WITH r AS (INSERT INTO radio.recording OVERRIDING SYSTEM VALUE SELECT (jsonb_populate_record(r,jsonb_build_object(
+            'id',(SELECT max(id)+1 FROM radio.recording),'uid',gen_random_uuid()))).*
+            FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
+            WHERE e.event_key=%(key)s RETURNING id),
+        e AS (INSERT INTO radio.event OVERRIDING SYSTEM VALUE SELECT (jsonb_populate_record(e,jsonb_build_object(
+            'id',(SELECT max(id)+1 FROM radio.event),'recording_id',r.id))).*
+            FROM radio.event e,r WHERE e.event_key=%(key)s RETURNING id)
+        INSERT INTO radio.call(event_id,status) SELECT id,'audio' FROM e""",
+        {"key": three},
+    )
+    both = ask(client, three)
+    assert both["several"] and len(both["items"]) == 2 and "calls" not in both
+    for place in both["items"]:
+        assert ask(client, three, recording=place["recording"])["recording"] == place["recording"]
+
+
+def test_the_groups_and_radios_of_calls(world: World, client: TestClient) -> None:
+    catch_up(world)
+    change(client, "name", "Lamp team", subject=f"dmr-group::{calls.GROUP}")
+    path = "/api/v1/calls/choices"
+    every = client.get(path).json()
+    assert {one["type"] for one in every["types"]} == {"dmr", "nfm"}
+    assert [one["value"] for one in every["talkgroups"]] == [calls.GROUP, "EX-TG-Shut"]
+    assert {one["value"] for one in every["radios"]} == {"EX-301", "EX-302", "EX-303"}
+    for text in ("lamp", calls.GROUP, calls.GROUP.lower()):
+        named = client.get(path, params={"talkgroup": text}).json()
+        assert [one["name"] for one in named["talkgroups"]] == ["Lamp team"]
+        assert "radios" not in named
+    assert client.get(path, params={"radio": calls.GROUP}).json()["radios"] == []
+    assert (
+        client.get(path, params={"radio": "EX-301"}).json()["radios"][0]["id"]
+        == "dmr-radio::EX-301"
+    )
+
+
+LIST = "/api/v1/calls/conversations"
+
+
+def listed(client: TestClient, limit: int = 50, **more: Any) -> list[dict[str, Any]]:
+    """Every card, page by page."""
+    cards, after = [], None
+    while True:
+        asked = more | {"limit": limit} | ({"after": after} if after else {})
+        reply = client.get(LIST, params=asked)
+        assert reply.status_code == 200, reply.text
+        page = reply.json()
+        assert len(page["items"]) <= limit
+        cards += page["items"]
+        after = page["after"]
+        if not after:
+            return cards
+
+
+def members(card: dict[str, Any]) -> set[str]:
+    return {one["key"] for one in card["members"]}
+
+
+def groups(world: World, where: str = "true") -> list[set[str]]:
+    """The calls of each conversation with a call that fits, newest such call first, copies left out."""
+    rows = world.pg.execute(
+        f"""SELECT array_agg(e.event_key) FILTER (WHERE m.copy_of IS NULL),max(e.t) FILTER (WHERE {where}) AS newest
+        FROM radio.event e LEFT JOIN radio.conversation_members m ON m.call=e.id JOIN radio.call c ON c.event_id=e.id
+        GROUP BY coalesce(m.conversation,e.id::text) HAVING bool_or({where}) ORDER BY newest DESC""".encode()
+    )
+    return [set(keys) for keys, _ in rows]
+
+
+@pytest.mark.parametrize("limit", [1, 2, 50])
+def test_a_conversation_is_listed_once(world: World, client: TestClient, limit: int) -> None:
+    catch_up(world)
+    key = keys(world)
+    cards = listed(client, limit)
+    assert [members(card) for card in cards] == groups(world)
+    main = next(card for card in cards if key["ex-lamp-three.mp3"] in members(card))
+    assert (main["calls"], main["matching"], len(main["members"])) == (4, 4, 4)
+    assert key["ex-lamp-copy.mp3"] not in members(main) or key["ex-lamp-two.mp3"] not in members(
+        main
+    )
+    assert [who["value"] for who in main["speakers"]] == ["EX-301", "EX-302"]
+    assert (main["to"]["value"], main["freq_hz"], main["type"]) == (
+        calls.GROUP,
+        calls.CHANNEL,
+        "dmr",
+    )
+    assert main["start"].startswith("2025-07-10T16:59:50")
+    assert round(main["seconds"], 1) == 21  # from 50 s to the end of the call at 67 s
+    assert main["first_words"] == calls.WORDS and main["found"] is None and main["sound"]
+    # Only what a page needs: no number of a row and no folder.
+    assert "/invented" not in str(cards) and "event" not in str(cards)
+
+
+@pytest.mark.parametrize(
+    ("asked", "where"),
+    [
+        ({"identities": [{"id": "dmr-radio::EX-301"}]}, "e.id IN (SELECT x.event_id FROM radio.event_party x JOIN radio.party p ON p.id=x.party_id WHERE p.value='EX-301')"),
+        ({"fields": [{"name": "status", "value": "failed"}]}, "c.status='failed'"),
+        ({"encrypted": True}, "e.encrypted"),
+        ({"seconds": {"low": 8, "high": 9}}, "e.seconds>=8 AND e.seconds<9"),
+        ({"to": "2025-07-10T17:00:00Z"}, "e.t<'2025-07-10T17:00:00Z'"),
+    ],
+)  # fmt: skip
+def test_a_filter_means_a_conversation_with_such_a_call(
+    world: World, client: TestClient, asked: dict[str, Any], where: str
+) -> None:
+    catch_up(world)
+    wanted = groups(world, where)
+    assert wanted
+    cards = listed(client, 1, filter=json.dumps(asked))
+    assert [members(card) for card in cards] == wanted
+    count = client.get(f"{LIST}/count", params={"filter": json.dumps(asked)}).json()
+    assert (count["count"], count["state"]) == (len(wanted), "exact")
+    fits = [
+        number
+        for (number,) in world.pg.execute(
+            f"""SELECT count(DISTINCT coalesce(m.copy_of,e.id)) FROM radio.event e JOIN radio.call c ON c.event_id=e.id
+            LEFT JOIN radio.conversation_members m ON m.call=e.id WHERE {where}
+            GROUP BY coalesce(m.conversation,e.id::text) ORDER BY max(e.t) DESC""".encode()
+        )
+    ]
+    assert [card["matching"] for card in cards] == fits
+
+
+def test_paging_holds_while_calls_arrive(world: World, client: TestClient) -> None:
+    catch_up(world)
+    before = groups(world)
+    first = client.get(LIST, params={"limit": 1}).json()
+    assert members(first["items"][0]) == before[0]
+    # The last conversation gets a new call that is newer than all, and everything is grouped again.
+    late = Recording("later", "EX-Receiver-1", calls._at(23, 30), calls.CHANNEL)
+    late.add("calls", "nfm", 5, 6, seconds=3, status="audio", file="ex-later.mp3")
+    load(world, late)
+    more = Recording("more", "EX-Receiver-1", calls._at(16, 59), calls.CHANNEL)
+    more.add("calls", "dmr", **calls.lamp(45, "zero", source="EX-303"))
+    load(world, more)
+    group(world)
+    catch_up(world)
+    seen, after = [members(first["items"][0])], first["after"]
+    while after:
+        page = client.get(LIST, params={"limit": 1, "after": after}).json()
+        seen += [members(card) for card in page["items"]]
+        after = page["after"]
+    key = keys(world)
+    new = {key["ex-later.mp3"], key["ex-lamp-zero.mp3"]}
+    assert [one - new for one in seen] == before, "a conversation came twice, moved or went"
+    assert any(key["ex-lamp-zero.mp3"] in one for one in seen)
+    marker = {"marker": first["marker"]}
+    assert client.get(f"{LIST}/arrivals", params=marker).json() == {"count": 2, "state": "exact"}
+    assert client.get(f"{LIST}/count", params=marker).json()["count"] == len(before)
+    assert [members(card) for card in listed(client, 1)] == groups(world)
+
+
+def test_a_new_call_does_not_move_a_card_that_is_still_to_come(
+    world: World, client: TestClient
+) -> None:
+    """The older conversation goes on after the first page. It keeps its place in this list."""
+    catch_up(world)
+    first = client.get(LIST, params={"limit": 1}).json()
+    more = Recording("more", "EX-Receiver-1", calls._at(16, 59), calls.CHANNEL)
+    more.add("calls", "dmr", **calls.lamp(73, "five", source="EX-301"))
+    load(world, more)
+    group(world)
+    catch_up(world)
+    rest = []
+    after = first["after"]
+    while after:
+        page = client.get(LIST, params={"limit": 1, "after": after}).json()
+        rest += page["items"]
+        after = page["after"]
+    key = keys(world)
+    main = [card for card in rest if key["ex-lamp-three.mp3"] in members(card)]
+    assert len(main) == 1 and main[0]["calls"] == 5 and main[0]["matching"] == 4
+
+
+def test_a_match_in_a_copy_shows_its_words(world: World, client: TestClient) -> None:
+    key = keys(world)
+    three, two = key["ex-lamp-three.mp3"], key["ex-lamp-two.mp3"]
+    conversation = ask(client, three)
+    [copy] = [call for call in conversation["calls"] if call["copy_of"]]
+    assert copy["copy_of"] in (two, key["ex-lamp-copy.mp3"])
+    world.pg.execute(
+        """INSERT INTO radio.transcript(event_key,model,version,state,text,attempts,priority,settings,
+            run_started,source,digest)
+        VALUES(%s,'model-a','1','done',%s,1,1,'{}',now(),'example','example')""",
+        (copy["key"], "so " * 80 + "the copper kettle is on"),
+    )
+    catch_up(world)
+    [card] = listed(client, q="copper")
+    assert card["key"] == copy["key"] and copy["key"] not in members(card)
+    assert (card["calls"], card["matching"]) == (4, 1)
+    start, end = card["found"]["at"]
+    assert card["found"]["text"][start:end] == "copper"
+    assert card["found"]["text"].startswith("…") and card["found"]["text"].endswith("kettle is on")
+    mine = next(call for call in ask(client, copy["key"])["calls"] if call["key"] == copy["key"])
+    assert mine["copy_of"] and "copper kettle" in mine["transcript"]["text"]
+
+
+def test_an_encrypted_conversation_has_details_only(world: World, client: TestClient) -> None:
+    world.pg.execute(
+        """INSERT INTO radio.transcript(event_key,model,version,state,text,attempts,priority,settings,
+            run_started,source,digest)
+        VALUES(%s,'model-a','1','done','a hidden saucepan',1,1,'{}',now(),'example','example')""",
+        (keys(world)["encrypted-skip"],),
+    )
+    catch_up(world)
+    [card] = listed(client, filter='{"encrypted":true}')
+    assert card["encrypted"] and not card["sound"]
+    assert card["first_words"] is None and card["found"] is None
+    assert (card["speakers"][0]["value"], card["to"]["value"]) == ("EX-303", "EX-TG-Shut")
+    found = listed(client, q="saucepan")
+    assert "hidden" not in str(found)
+
+
+def test_all_calls_of_the_matches_can_be_frozen(world: World, client: TestClient) -> None:
+    catch_up(world)
+    first = client.get(LIST, params={"q": "lantern"}).json()
+    [card] = first["items"]
+    made = client.post(f"{LIST}/freeze", json={"q": "lantern", "marker": first["marker"]})
+    assert made.status_code == 200, made.text
+    assert made.json()["items"] == card["calls"] == 4
+    everything = client.post(f"{LIST}/freeze", json={}).json()["items"]
+    assert everything == sum(len(one) for one in groups(world))
+
+
+def test_a_long_conversation_is_one_card(world: World, client: TestClient) -> None:
+    load(world, calls.long())
+    group(world)
+    catch_up(world)
+    cards = listed(client, 1)
+    assert [members(card) for card in cards] == groups(world)
+    assert max(card["calls"] for card in cards) == 450
+
+
+def test_the_list_before_the_first_grouping(world: World, client: TestClient) -> None:
+    world.pg.execute("DROP TABLE radio.conversation_members,radio.conversations CASCADE")
+    catch_up(world)
+    cards = listed(client, 2)
+    assert {(card["calls"], card["matching"]) for card in cards} == {(1, 1)}
+    assert len({card["key"] for card in cards}) == len(cards) == len(keys(world))
+    assert client.get(f"{LIST}/count").json()["count"] == len(cards)
+    wrong = client.get(LIST, params={"filter": '{"kinds":["message"]}'})
+    assert (wrong.status_code, wrong.json()["error"]["code"]) == (400, "bad_filter")
