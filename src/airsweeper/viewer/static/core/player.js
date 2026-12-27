@@ -504,7 +504,7 @@ function restore() {
     const one = queue[index] || queue[0];
     if (!one) return;
     const start = !over && from > 0 ? Number(from) : 0;
-    open(one, { from: start, play: false, says: over ? "" : `Stopped when the page was loaded again. Resume at ${clock(start)}.` });
+    open(one, { from: start, play: false, says: !start ? "" : `Stopped when the page was loaded again. Resume at ${clock(start)}.` });
   } catch {
     queue = []; // it was damaged
   }
