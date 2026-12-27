@@ -25,7 +25,7 @@ from typing import Any
 
 from psycopg import AsyncConnection
 
-from airsweeper.viewer import ids
+from airsweeper.viewer import content, ids
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query.filter import PLACES, Exactly, Field, Filter, Range, Who, Word
@@ -465,10 +465,9 @@ async def _edits(conn: AsyncConnection, match: Match) -> None:
     if "audio" in given.has:
         match.add("EXISTS(SELECT FROM call c WHERE c.event_id=e.id AND c.mp3 IS NOT NULL)")
     if "position" in given.has:
-        # The loader only writes typed positions for clear items that passed a check.
-        match.add(
-            "e.checked='passed' AND NOT e.encrypted AND EXISTS(SELECT FROM radio.position o WHERE o.event_id=e.id)"
-        )
+        match.add(f"""e.checked='passed' AND EXISTS(SELECT FROM radio.position o
+            LEFT JOIN radio.call c ON c.event_id=o.event_id
+            WHERE o.event_id=e.id AND NOT {content.ENCRYPTED})""")
     for name in given.tags:
         query = "SELECT lower(name),id::text FROM viewer.tag WHERE lower(name)=ANY(SELECT lower(unnest(%s::text[])))"
         numbers = [row[1] for row in await _named(conn, match, query, (name,), "tag")]
