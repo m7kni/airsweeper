@@ -567,7 +567,7 @@ def play_while_it_loads(page: Page, viewer: Viewer) -> None:
     wait_for(page, lambda: page.evaluate("window.open_.panel") > 0, "nothing was asked for")
     page.get_by_role("button", name="Play conversation:").click()
     page.evaluate("window.letGo('go')")
-    expect(status(page)).to_have_text("The end of the conversation.", timeout=15_000)
+    expect(status(page)).to_have_text("The end of the queue.", timeout=15_000)
 
 
 def a_tag_for_all(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
@@ -791,6 +791,6 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     page.keyboard.press("Enter")
     expect(page.locator(".conversation details")).to_contain_text("They are calls to one talkgroup")
     four = line(page, key["audio"]).get_by_role("button")
-    viewer.tab_to(page, four)
+    viewer.tab_to(page, four, most=300)  # round the whole page, with its player
     page.keyboard.press("Enter")
     expect(line(page, key["audio"])).to_have_attribute("aria-current", "true")
