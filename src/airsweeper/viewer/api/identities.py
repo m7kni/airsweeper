@@ -1,0 +1,383 @@
+"""Everything that one identity did: how much of what, in which role, and with whom.
+
+An identity is a scheme and a value, so the same number on two systems is two of them. An item counts
+once, also when it names the identity in two roles.
+
+Every number here comes from the same places: the hourly tables of refresh/identities.py for the
+recordings that they have read, and the items themselves for all else, which is a part of an hour, or
+a recording that was loaded a moment ago. So the numbers are those of the search service too.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from psycopg import AsyncConnection, errors
+from psycopg.rows import dict_row
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from airsweeper.viewer import ids, paging, refresh
+from airsweeper.viewer.api.changes import tables
+from airsweeper.viewer.api.search import _there
+from airsweeper.viewer.api.summary import _name
+from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.ids import Identity
+from airsweeper.viewer.paging import stamp
+from airsweeper.viewer.query.filter import Filter
+from airsweeper.viewer.query.search import _hours
+from airsweeper.viewer.query.walk import Clock
+from airsweeper.viewer.refresh.identities import STEP, WHAT
+
+_MOST = 500  # identities in one list
+_NEW_SECONDS = 2.0  # for recordings that the hourly tables have not read yet
+Row = dict[str, Any]
+
+
+@dataclass(slots=True)
+class Tally:
+    """A number of items, with the first and the last of them."""
+
+    events: int = 0
+    first: datetime | None = None
+    last: datetime | None = None
+
+    def add(self, row: Row) -> None:
+        self.events += row["events"]
+        self.first = min(self.first or row["first_t"], row["first_t"])
+        self.last = max(self.last or row["last_t"], row["last_t"])
+
+    def json(self) -> Row:
+        edges = {"first": self.first, "last": self.last}
+        return {"events": self.events} | {k: stamp(v) if v else None for k, v in edges.items()}
+
+
+async def _rows(conn: AsyncConnection, query: str, values: Row) -> list[Row]:
+    async with conn.cursor(row_factory=dict_row) as cursor:
+        # Not prepared: a general plan would not know how busy an identity is.
+        await cursor.execute(query.encode(), values, prepare=False)
+        return await cursor.fetchall()
+
+
+@dataclass(slots=True)
+class Reader:
+    """Reads the items of some identities in a time, up to the marker of a list."""
+
+    conn: AsyncConnection
+    given: Filter
+    marker: int
+    values: Row = field(default_factory=dict)
+    whole: str = "TRUE"
+    rest: str = "FALSE"
+    complete: bool = True
+
+    @classmethod
+    async def open(
+        cls, conn: AsyncConnection, who: Iterable[Identity], given: Filter, marker: str | None
+    ) -> Reader:
+        await conn.execute("SET LOCAL jit=off")
+        if marker is None:
+            [top] = await _rows(conn, "SELECT coalesce(max(id),0) AS id FROM event", {})
+            number = top["id"]
+        else:
+            number = paging._open(marker).marker
+        whole, rest, times = _hours(given.start, given.end)
+        new = Reader(conn, given, number, whole=whole, rest=rest)
+        who = list(who)
+        # A recording with items after the marker is read directly, and so is one that the tables
+        # have not read, or read before it was loaded again. One that has gone has no items there.
+        skipped = await _rows(
+            conn,
+            f"""SELECT recording,(SELECT id FROM recording WHERE uid=recording) AS id FROM (
+                SELECT recording FROM ({await refresh._stamps(conn)}) s
+                    FULL JOIN (SELECT recording,stamp FROM viewer_derived.loaded WHERE step=%(step)s) l
+                    USING(recording) WHERE l.stamp IS DISTINCT FROM s.stamp
+                UNION SELECT r.uid FROM recording r WHERE r.id IN
+                    (SELECT recording_id FROM event WHERE id>%(marker)s)) x""",
+            {"step": STEP, "marker": number},
+        )
+        new.values = times | {
+            "schemes": [one.scheme for one in who],
+            "names": [one.value for one in who],
+            "marker": number,
+            "skipped": [row["recording"] for row in skipped],
+            "new": [row["id"] for row in skipped if row["id"] is not None],
+        }
+        asked = (
+            "JOIN unnest(%(schemes)s::text[],%(names)s::text[]) a(scheme,value) USING(scheme,value)"
+        )
+        for name, table in (("parties", "radio.party"), ("numbers", "viewer_derived.identity")):
+            found = await _rows(conn, f"SELECT id FROM {table} {asked}", new.values)
+            new.values[name] = [row["id"] for row in found]
+        return new
+
+    async def _read(self, stored: str, direct: str) -> list[Row]:
+        """The rows of both sources. "direct" is SQL around the items, which has a place for them."""
+        found = await _rows(
+            self.conn, f"{stored} AND {self.whole} AND recording<>ALL(%(skipped)s)", self.values
+        )
+        if self.rest != "FALSE":
+            edges = f"""(SELECT event_id,party_id,array_agg(role ORDER BY role) AS roles FROM event_party
+                WHERE party_id=ANY(%(parties)s) AND ({self.rest}) GROUP BY 1,2) x
+                JOIN event e ON e.id=x.event_id WHERE e.recording_id<>ALL(%(new)s)"""
+            found += await _rows(self.conn, direct.format(edges), self.values)
+        if self.values["new"]:
+            new = """event e CROSS JOIN LATERAL (SELECT party_id,array_agg(role ORDER BY role) AS roles
+                FROM event_party WHERE event_id=e.id AND party_id=ANY(%(parties)s) GROUP BY 1 OFFSET 0) x
+                WHERE e.recording_id=ANY(%(new)s) AND e.id<=%(marker)s
+                AND (%(_start)s::timestamptz IS NULL OR e.t>=%(_start)s)
+                AND (%(_end)s::timestamptz IS NULL OR e.t<%(_end)s)"""
+            try:
+                async with Clock(_NEW_SECONDS).limit(self.conn):
+                    found += await _rows(self.conn, direct.format(new), self.values)
+            except errors.QueryCanceled:
+                self.complete = False
+        return found
+
+    async def uses(self) -> list[Row]:
+        """How many items of each identity there are, by its roles in them, their kind and what they are."""
+        return await self._read(
+            """SELECT i.scheme,i.value,h.roles,h.kind,h.what,h.events,h.first_t,h.last_t
+            FROM viewer_derived.identity_hour h JOIN viewer_derived.identity i ON i.id=h.identity
+            WHERE h.identity=ANY(%(numbers)s)""",
+            f"""SELECT p.scheme,p.value,n.* FROM (SELECT x.party_id,x.roles,e.kind::text AS kind,
+                {WHAT} AS what,count(*) AS events,min(e.t) AS first_t,max(e.t) AS last_t
+                FROM {{}} GROUP BY 1,2,3,4) n JOIN party p ON p.id=n.party_id""",
+        )
+
+    async def met(self) -> list[Row]:
+        """The other identities that these items name."""
+        return await self._read(
+            """SELECT i.scheme,i.value,h.kind,h.events,h.first_t,h.last_t
+            FROM viewer_derived.met_hour h JOIN viewer_derived.identity i ON i.id=h.other
+            WHERE h.identity=ANY(%(numbers)s)""",
+            """SELECT p.scheme,p.value,n.* FROM (SELECT o.party_id,m.kind,count(*) AS events,
+                    min(m.t) AS first_t,max(m.t) AS last_t
+                FROM (SELECT e.id,e.kind::text AS kind,e.t,x.party_id FROM {}) m CROSS JOIN LATERAL
+                    (SELECT DISTINCT party_id FROM event_party WHERE event_id=m.id AND party_id<>m.party_id) o
+                GROUP BY 1,2) n JOIN party p ON p.id=n.party_id""",
+        )
+
+    async def edited(self) -> int:
+        """Frames with an edit of the owner. Every list shows them among the ordinary items."""
+        [row] = await _rows(
+            self.conn,
+            """SELECT count(*) AS n FROM viewer.item v JOIN recording r ON r.uid=v.recording
+            JOIN event e ON e.recording_id=r.id AND e.uid=left(v.key,32)::uuid AND e.event_key=v.key
+            WHERE e.kind='frame' AND e.id<=%(marker)s
+                AND (%(_start)s::timestamptz IS NULL OR e.t>=%(_start)s)
+                AND (%(_end)s::timestamptz IS NULL OR e.t<%(_end)s)
+                AND EXISTS(SELECT FROM viewer.edit d WHERE d.item=v.id)
+                AND EXISTS(SELECT FROM event_party x WHERE x.event_id=e.id AND x.party_id=ANY(%(parties)s))""",
+            self.values,
+        )
+        return row["n"]
+
+    @property
+    def state(self) -> str:
+        return "exact" if self.complete else "stale"
+
+
+def _shown(who: Identity) -> Row:
+    """An identity for a reply. _name() adds what the owner calls it."""
+    return {
+        "id": str(who),
+        "scheme": who.scheme,
+        "value": who.value,
+        "network": who.network or None,
+    }
+
+
+async def _listed(
+    conn: AsyncConnection, found: list[Identity], marker: str | None = None
+) -> tuple[list[Row], str]:
+    """Each identity with the number of its items at any time."""
+    reader = await Reader.open(conn, found, Filter(), marker)
+    totals = {one: Tally() for one in found}
+    for row in await reader.uses() if found else []:
+        totals[Identity(row["scheme"], row["value"])].add(row)
+    shown = [_shown(one) for one in found]
+    await _name(conn, shown)
+    return [who | tally.json() for who, tally in zip(shown, totals.values(), strict=True)], (
+        reader.state
+    )
+
+
+async def one(conn: AsyncConnection, given: Filter, marker: str | None, most: int) -> Row:
+    """The numbers of one identity. "roles" can add up to more than the items, which count once."""
+    [asked] = given.identities
+    who = Identity.parse(asked.id)
+    reader = await Reader.open(conn, [who], given, marker)
+    total = Tally()
+    kinds: dict[str, Tally] = {}
+    parts: dict[tuple[str, str], Tally] = {}
+    roles: dict[tuple[str, ...], dict[str, int]] = {}
+    for row in await reader.uses():
+        kind, what = row["kind"], row["what"]
+        for tally in (
+            total,
+            kinds.setdefault(kind, Tally()),
+            parts.setdefault((kind, what), Tally()),
+        ):
+            tally.add(row)
+        for key in ((), (kind,), (kind, what)):
+            by_role = roles.setdefault(key, {})
+            for role in row["roles"]:
+                by_role[role] = by_role.get(role, 0) + row["events"]
+    met: dict[Identity, tuple[Tally, dict[str, int]]] = {}
+    for row in await reader.met():
+        tally, by_kind = met.setdefault(Identity(row["scheme"], row["value"]), (Tally(), {}))
+        tally.add(row)
+        by_kind[row["kind"]] = by_kind.get(row["kind"], 0) + row["events"]
+    often = sorted(met.items(), key=lambda pair: (-pair[1][0].events, str(pair[0])))
+    others = [_shown(other) | tally.json() | {"kinds": by} for other, (tally, by) in often[:most]]
+    same = await _rows(
+        conn,
+        "SELECT scheme,value FROM party WHERE value=%(value)s AND scheme<>%(scheme)s ORDER BY scheme LIMIT 20",
+        {"scheme": who.scheme, "value": who.value},
+    )
+    twins = [_shown(Identity(row["scheme"], row["value"])) for row in same]
+    shown = _shown(who)
+    await _name(conn, [shown, *others, *twins])
+    frames = kinds["frame"].events if "frame" in kinds else 0
+    routine = max(0, frames - await reader.edited())
+    return {
+        "identity": shown,
+        "marker": paging._seal(paging._Place(reader.marker)),
+        **total.json(),
+        "routine": routine,
+        "roles": roles.get((), {}),
+        "kinds": [
+            {"kind": kind, **tally.json(), "roles": roles[(kind,)], "parts": [
+                {"what": what, **part.json(), "roles": roles[(kind, what)]}
+                for (of, what), part in sorted(parts.items(), key=lambda pair: -pair[1].events)
+                if of == kind
+            ]}
+            for kind, tally in sorted(kinds.items(), key=lambda pair: -pair[1].events)
+        ],
+        "met": others,
+        "met_count": len(met),
+        "same_number": twins,
+        "state": reader.state,
+    }  # fmt: skip
+
+
+def _given(request: Request) -> Filter:
+    asked = request.query_params
+    if not asked.get("id"):
+        raise Problem("bad_identity", "Say which identity, as scheme:network:value.")
+    times = {name: asked[name] for name in ("from", "to") if asked.get(name)}
+    return Filter.read({"identities": [{"id": asked["id"]}], **times})
+
+
+async def show(request: Request) -> JSONResponse:
+    """Count all that one identity did, by kind and role, and with whom. "from" and "to" are times.
+
+    With the "marker" of a page of the search, the numbers are of the list that this page began.
+    "most" is how many others to name. Of these, "met_count" is the full number.
+    """
+    given = _given(request)
+    text = request.query_params.get("most", "20")
+    if not (text.isascii() and text.isdigit() and len(text) < 10):
+        raise Problem("bad_number", "most must be a whole number.")
+    async with tables(request.app.state.db.read()) as conn:
+        await _there(conn)
+        found = await one(conn, given, request.query_params.get("marker"), min(int(text), 1000))
+        state = await refresh.status(conn, STEP)
+    return JSONResponse(found | state)
+
+
+async def show_list(request: Request) -> JSONResponse:
+    """List the identities that the owner named, or with "value" those that have this very number."""
+    value = request.query_params.get("value")
+    async with tables(request.app.state.db.read()) as conn:
+        await _there(conn)
+        found: list[Identity] = []
+        if value is not None:
+            rows = await conn.execute(
+                "SELECT scheme,value FROM party WHERE lower(value)=lower(%s) ORDER BY 1,2 LIMIT %s",
+                (value.strip(), _MOST + 1),
+            )
+            found = [Identity(*row) async for row in rows]
+        else:
+            rows = await conn.execute(
+                "SELECT identity FROM viewer.name ORDER BY lower(name),identity LIMIT %s",
+                (_MOST + 1,),
+            )
+            async for (text,) in rows:
+                try:
+                    who = Identity.parse(text)
+                except Problem:
+                    continue  # what is stored there is not checked by the database
+                if not who.network:
+                    found.append(who)
+        shown, state = await _listed(conn, list(dict.fromkeys(found))[:_MOST])
+        age = await refresh.status(conn, STEP)
+    return JSONResponse({"identities": shown, "more": len(found) > _MOST, "state": state, **age})
+
+
+async def _now(conn: AsyncConnection, key: str, within: str) -> list[Row]:
+    """Where an item is. One that a better decoder moved is found by the key that it had before."""
+    found = (await ids.find(conn, key, within))["items"]
+    if found:
+        return found
+    rows = await _rows(
+        conn,
+        """SELECT DISTINCT i.key,i.recording FROM (SELECT DISTINCT ON (key,recording) item
+            FROM viewer.known_key WHERE left(key,length(%(key)s))=%(key)s
+                AND (%(within)s::uuid IS NULL OR recording=%(within)s)
+            ORDER BY key,recording,link IS NOT NULL,link DESC) k
+        JOIN viewer.item i ON i.id=k.item""",
+        {"key": key, "within": ids.recording(within) if within else None},
+    )
+    return [
+        one
+        for row in rows
+        for one in (await ids.find(conn, row["key"], row["recording"].hex))["items"]
+    ]
+
+
+async def show_item(request: Request) -> JSONResponse:
+    """List the identities that one item names, with their roles in it and all their items.
+
+    "recording" says which item is meant if a key is in two recordings. Without it, "several" is true.
+    """
+    key = ids.item(request.path_params["key"])
+    async with tables(request.app.state.db.read()) as conn:
+        await _there(conn)
+        places = await _now(conn, key, request.query_params.get("recording", ""))
+        if not places:
+            raise Problem("no_item", "This item is not in the search copy any more.", 404)
+        if len(places) > 1:
+            return JSONResponse({"several": True, "identities": []})
+        rows = await _rows(
+            conn,
+            """SELECT p.scheme,p.value,array_agg(x.role ORDER BY x.role) AS roles
+            FROM event e JOIN recording r ON r.id=e.recording_id JOIN event_party x ON x.event_id=e.id
+            JOIN party p ON p.id=x.party_id
+            WHERE e.uid=left(%(key)s,32)::uuid AND e.event_key=%(key)s AND r.uid=%(recording)s::uuid
+            GROUP BY 1,2 ORDER BY 3,1,2 LIMIT 100""",
+            places[0],
+        )
+        roles = {Identity(row["scheme"], row["value"]): row["roles"] for row in rows}
+        shown, state = await _listed(conn, list(roles))
+    return JSONResponse(
+        {
+            "several": False,
+            "identities": [
+                who | {"roles": role} for who, role in zip(shown, roles.values(), strict=True)
+            ],
+            "state": state,
+        }
+    )
+
+
+routes = [
+    Route("/identities", show_list),
+    Route("/identities/one", show),
+    Route("/identities/item/{key}", show_item),
+]
