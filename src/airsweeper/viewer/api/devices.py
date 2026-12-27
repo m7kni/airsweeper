@@ -19,9 +19,10 @@ from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query.filter import Filter
+from airsweeper.viewer.refresh import devices as totals
 
 Row = dict[str, Any]
-_METERS = ("mbus-2400", "mbus-n-b", "wmbus", "wmbus-c", "wmbus-t", "wize-ld1200")
+_METERS = totals.METERS
 _MESH = tuple(FAMILIES["mesh"])
 _AX25 = ("ax25", "il2p", "fx25", "packet-300", "packet-2400", "packet-2400-j",
          "packet-4800", "packet-19200", "packet-38400")  # fmt: skip
@@ -32,35 +33,51 @@ _TIME = """(%(start)s::timestamptz IS NULL OR e.t>=%(start)s)
 
 # These lists only read frames and messages, not calls with a separate status column.
 _MARKED: LiteralString = f"coalesce({content.MARKED},false)"
-# The M-Bus transport header marks encrypted readings even when an old import did not copy
-# that flag to the event column. It tells us nothing about whether the link check passed.
-_SECURED: LiteralString = """coalesce(e.fields#>>'{decoded,security_mode}',
-    e.fields->>'security_mode','0') ~ '^[1-9][0-9]*$'"""
-_READABLE: LiteralString = "NOT h.encrypted AND h.checked<>'failed' AND NOT h.incomplete"
-_ONE_READING: LiteralString = f"""SELECT m.name,m.unit,m.value FROM measurement m
-    WHERE m.event_id=h.event_id AND m.party_id=h.party_id AND {_READABLE} ORDER BY m.name LIMIT 1"""
+_SECURED = totals.SECURED
+_ONE_READING = totals.ONE_READING
+
+# Choose a page before combining its recording totals. Reading filters select the devices
+# and the measured rows but never change their reception counts or last heard report.
+_PAGE = """WITH page AS (
+    SELECT DISTINCT scheme,device FROM viewer_derived.device_total
+    WHERE meters=%(meters)s AND measured=%(only_matching)s
+        AND (%(after_scheme)s::text IS NULL OR (scheme,device)>(%(after_scheme)s,%(after_device)s))
+        AND (%(name)s::text IS NULL OR name=%(name)s)
+        AND (%(unit)s::text IS NULL OR unit=%(unit)s)
+    ORDER BY scheme,device LIMIT 61
+)
+SELECT p.scheme,p.device AS value,h.n AS receptions,to_jsonb(h) AS last_heard,
+    CASE WHEN h.name IS NOT NULL THEN to_jsonb(h) END AS heard_value,
+    coalesce(m.n,0) AS readings,to_jsonb(m) AS last_measured
+FROM page p CROSS JOIN LATERAL (
+    SELECT d.*,sum(reports) OVER ()::bigint AS n FROM viewer_derived.device_total d
+    WHERE meters=%(meters)s AND NOT measured AND (scheme,device)=(p.scheme,p.device)
+    ORDER BY t DESC,key DESC,recording DESC LIMIT 1
+) h LEFT JOIN LATERAL (
+    SELECT d.*,sum(reports) OVER ()::bigint AS n FROM viewer_derived.device_total d
+    WHERE meters=%(meters)s AND measured AND (scheme,device)=(p.scheme,p.device)
+        AND (%(name)s::text IS NULL OR name=%(name)s)
+        AND (%(unit)s::text IS NULL OR unit=%(unit)s)
+    ORDER BY t DESC,key DESC,recording DESC,name LIMIT 1
+) m ON true ORDER BY p.scheme,p.device"""
 
 # A reception is an item that names a device, not a row of measurement.
 _DEVICES = f"""WITH heard AS MATERIALIZED (
-    SELECT x.party_id,p.scheme,p.value AS device,e.id AS event_id,e.t,e.event_key AS key,
-        r.uid AS recording,r.start AS source_start,r.seconds AS source_seconds,
-        e.checked::text AS checked,
-        {_MARKED} OR ((p.scheme='wmbus' OR coalesce(k.name=ANY(%(meter_types)s),false))
-            AND {_SECURED}) AS encrypted,
-        coalesce(e.fields#>>'{{decoded,complete}}',e.fields->>'complete','true')='false' AS incomplete
+    SELECT {totals.REPORT},r.start AS source_start,r.seconds AS source_seconds
     FROM event_party x JOIN party p ON p.id=x.party_id
     JOIN event e ON e.id=x.event_id JOIN recording r ON r.id=e.recording_id
     LEFT JOIN protocol k ON k.id=e.protocol_id
     WHERE x.role='device' AND e.kind IN ('frame','message')
-        AND %(meters)s=(p.scheme='wmbus' OR coalesce(k.name=ANY(%(meter_types)s),false))
+        AND %(meters)s={totals.METER}
         AND (%(scheme)s::text IS NULL OR (p.scheme,p.value)=(%(scheme)s,%(device)s))
         AND (%(after_scheme)s::text IS NULL OR (p.scheme,p.value)>(%(after_scheme)s,%(after_device)s))
         AND (%(start)s::timestamptz IS NULL OR x.t>=%(start)s)
         AND (%(end)s::timestamptz IS NULL OR x.t<%(end)s) AND {_TIME}
 ), available AS (
     SELECT h.*,m.name,m.unit,m.value FROM heard h
-    JOIN measurement m ON m.event_id=h.event_id AND m.party_id=h.party_id
-    WHERE {_READABLE}
+    CROSS JOIN LATERAL (SELECT name,unit,value FROM measurement
+        WHERE event_id=h.event_id AND party_id=h.party_id OFFSET 0) m
+    WHERE {totals.READABLE}
 ), readings AS (
     SELECT * FROM available WHERE (%(name)s::text IS NULL OR name=%(name)s)
         AND (%(unit)s::text IS NULL OR unit=%(unit)s)
@@ -194,7 +211,16 @@ async def devices(request: Request) -> JSONResponse:
     }
     async with request.app.state.db.read() as conn:
         await _there(conn)
-        rows = await _all(conn, f"{_DEVICES} {_DEVICE_LIST}", values)
+        # The stamp check and the list share one repeatable-read snapshot. A plain search
+        # copy, a load in progress or a time range needs an exact count from the reports.
+        current = (
+            not who
+            and not values["start"]
+            and not values["end"]
+            and await refresh.existing(conn, "viewer_derived.device_total")
+            and not (await refresh.status(conn, totals.STEP))["loading"]
+        )
+        rows = await _all(conn, _PAGE if current else f"{_DEVICES} {_DEVICE_LIST}", values)
         recent, points = [], []
         if who and rows:
             recent = await _all(conn, f"{_DEVICES} {_RECENT}", values)
