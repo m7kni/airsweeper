@@ -19,6 +19,7 @@ import psycopg
 from airsweeper import viewer
 from airsweeper.viewer import jobs
 from airsweeper.viewer.db import Database
+from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.settings import Settings
 
 _PAUSE = 0.5
@@ -75,7 +76,11 @@ class _Lanes:
                 _say("a job had an error", error)
                 async with db.edit() as conn:
                     going = await jobs.trouble(
-                        conn, number, me, final=not isinstance(error, psycopg.OperationalError)
+                        conn,
+                        number,
+                        me,
+                        final=not isinstance(error, psycopg.OperationalError),
+                        why=str(error) if isinstance(error, Problem) else None,
                     )
                 await self.rest(1)
 
