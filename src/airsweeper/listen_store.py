@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TextIO
 
+from airsweeper import listen_pages
 from airsweeper.listen_metadata import names_radio, normalise, same_dmr_report
 
 
@@ -708,13 +709,30 @@ def reports(folder: Path, *, data: bool) -> Iterator[tuple[str, dict]]:
 
 
 def _query(db: sqlite3.Connection, args: argparse.Namespace, stream: TextIO) -> None:
-    query = "SELECT m.utc,m.frequency_hz,m.protocol,m.fields,m.text,p.latitude,p.longitude FROM messages m LEFT JOIN positions p ON p.message=m.id"
+    columns = "m.fields,m.text"
+    conditions = []
+    values = []
+    if args.kind == "messages" and args.protocol in (None, "pocsag"):
+        labels = listen_pages.conflicts(db)
+
+        def page_fields(mid, passed, raw):
+            fields = json.loads(raw)
+            listen_pages.project(fields, passed, labels.get(mid))
+            return json.dumps(fields, ensure_ascii=False)
+
+        db.create_function("page_fields", 3, page_fields)
+        db.create_function("alternative", 1, lambda mid: labels.get(mid) == "alternative")
+        columns = """CASE WHEN m.protocol='pocsag'
+            THEN page_fields(m.id,m.passed,m.fields) ELSE m.fields END AS fields,
+            CASE WHEN m.protocol='pocsag' AND alternative(m.id) THEN NULL ELSE m.text END AS text"""
+        if args.words or args.text:
+            conditions.append("(m.protocol<>'pocsag' OR NOT alternative(m.id))")
+    query = f"""SELECT m.utc,m.frequency_hz,m.protocol,{columns},p.latitude,p.longitude
+        FROM messages m LEFT JOIN positions p ON p.message=m.id"""
     if args.kind == "observations":
         query = "SELECT utc,frequency_hz,protocol,fields,NULL AS text,NULL AS latitude,NULL AS longitude FROM observations"
     if args.kind == "calls":
         query = "SELECT utc,frequency_hz,protocol,fields,NULL AS text,NULL AS latitude,NULL AS longitude FROM calls"
-    conditions = []
-    values = []
     if args.kind == "positions" or args.format == "geojson":
         conditions.append("latitude IS NOT NULL")
     if args.protocol:

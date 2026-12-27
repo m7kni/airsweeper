@@ -12,13 +12,14 @@ from functools import lru_cache
 import numpy as np
 from scipy import ndimage, signal
 
+from airsweeper import listen_pages
 from airsweeper.diagnostics import decoder_env, run_program
 from airsweeper.listen_bursts import bounds, spans
 from airsweeper.listen_fields import page
 from airsweeper.listen_readers import ReaderError
 
 NAME = "listen_paging"
-VERSION = 2
+VERSION = 3
 MODES = ("pocsag", "flex")
 
 TOLERANCE = 0.011
@@ -534,13 +535,18 @@ def _combine(choices, mode):
             slots.append([])
         slots[-1].append(item)
     for slot in slots:
-        if len({(v["address"], v["function"]) for v in slot}) != 1:
-            continue
         checked = [v for v in slot if "certainty" not in v]
-        best = min(checked or slot, key=lambda v: v["corrected_bits"])
-        if len({v["text"] for v in checked}) > 1:
-            best = dict(best, certainty="uncertain", text=None, type=None)
-        yield best
+        if not checked:
+            if len({(v["address"], v["function"]) for v in slot}) == 1:
+                yield min(slot, key=lambda v: v["corrected_bits"])
+            continue
+        labels = listen_pages.decisions(checked)
+        seen = set()
+        for item in sorted(checked, key=lambda v: v["corrected_bits"]):
+            key = listen_pages.reading(item)
+            if key not in seen:
+                yield dict(item, certainty=labels[key]) if labels else item
+                seen.add(key)
 
 
 def read(iq, rate, mode, *, owned=None):

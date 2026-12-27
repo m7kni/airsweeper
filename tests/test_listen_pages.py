@@ -55,7 +55,7 @@ def test_paging_export(tmp_path, monkeypatch, mode, capsys):
     with closing(sqlite3.connect(db)) as conn:
         rows = conn.execute("select fields from messages where passed=1").fetchall()
     item = json.loads(rows[0][0])
-    assert item["decoder"] == "listen_paging" and item["decoder_version"] == 2
+    assert item["decoder"] == "listen_paging" and item["decoder_version"] == 3
     if mode == "flex":
         assert len(rows) == 2
         assert item["decoded"]["text"] == "example"
@@ -407,10 +407,13 @@ def test_competing_clocks_cannot_vote_by_page_count():
     repeat = dict(earlier, at=0.114)
     later = dict(earlier, at=0.2)
     merged = list(listen_paging._combine([[earlier, repeat], [other, later]], "pocsag"))
-    assert len(merged) == 3
-    assert merged[0]["certainty"] == "uncertain" and merged[0]["text"] is None
-    assert merged[1:] == [repeat, later]
-    assert not list(listen_paging._combine([[earlier], [dict(other, address=2)]], "pocsag"))
+    assert len(merged) == 4
+    assert [v["text"] for v in merged[:2]] == ["example", "competing"]
+    assert all(v["certainty"] == "disputed" for v in merged[:2])
+    assert merged[2:] == [repeat, later]
+    addresses = list(listen_paging._combine([[earlier], [dict(other, address=2)]], "pocsag"))
+    assert [v["address"] for v in addresses] == [1, 2]
+    assert all(v["certainty"] == "disputed" for v in addresses)
 
 
 @pytest.mark.parametrize("mode", ["pocsag", "flex"])
