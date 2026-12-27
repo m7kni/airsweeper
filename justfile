@@ -37,14 +37,20 @@ test:
     OPENBLAS_NUM_THREADS=1 uv run --locked python -m pytest -q -n auto
     python3 -m unittest discover -s bin -p 'test_leak_scan.py'
 
-# Run the ParadeDB tests with Docker and FFmpeg
+# Run the ParadeDB tests with Docker and FFmpeg: all files, or a share such as 2/4
 [group('check')]
-test-search:
-    TEST_PARADEDB=1 OPENBLAS_NUM_THREADS=1 uv run --locked --extra search python -m pytest -q -n 0 \
-        tests/test_listen_search.py tests/test_leases.py \
-        tests/test_harvest_cluster.py tests/test_listen_automatic.py \
-        tests/test_harvest_move_pg.py tests/test_harvest_move_repair.py \
-        tests/test_harvest_evidence.py tests/test_harvest_copies.py tests/viewer
+test-search share="1/1":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    share={{ quote(share) }}
+    [[ "$share" =~ ^([1-9])/([1-9])$ ]] && ((BASH_REMATCH[1] <= BASH_REMATCH[2])) || { echo "share must look like 2/4" >&2; exit 2; }
+    mapfile -t files < <({
+        printf 'tests/%s.py\n' test_listen_search test_leases test_harvest_cluster test_listen_automatic \
+            test_harvest_move_pg test_harvest_move_repair test_harvest_evidence test_harvest_copies
+        find tests/viewer -name 'test_*.py' | LC_ALL=C sort
+    } | awk -v part="${share%/*}" -v parts="${share#*/}" 'NR % parts == part % parts')
+    printf '%s\n' "${files[@]}"
+    TEST_PARADEDB=1 OPENBLAS_NUM_THREADS=1 uv run --locked --extra search python -m pytest -q -n 0 "${files[@]}"
 
 # Prove the waterfalls in headless Chromium (install Playwright's Chromium first)
 [group('check')]
