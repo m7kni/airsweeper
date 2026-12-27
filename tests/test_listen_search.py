@@ -1,6 +1,8 @@
 """Private search sync against a disposable server. All inputs are invented."""
 
+import hashlib
 import json
+from decimal import Decimal
 
 import pytest
 
@@ -9,7 +11,14 @@ from airsweeper import cli, listen_embed, listen_search, listen_store
 
 def test_filter_and_permissions(tmp_path):
     assert listen_embed.prose("Please remember the spare batteries.")
+    assert listen_embed.prose("Please send 2 spare batteries.")
+    assert listen_embed.prose("The spare batteries are in Box 12.")
     for value in (
+        "Please drive to 12 north 34 west.",
+        "Please send to grid 42",
+        "Please visit the site.example now",
+        "Please report to unit 3A",
+        "Please check the value 2.5",
         "driver 123 is on the way",
         "new!",
         "Store this CALL in the file",
@@ -139,11 +148,12 @@ def test_search_sync(postgres, tmp_path, monkeypatch, capsys):
     settings.write_text(
         json.dumps(
             {
-                "model": "example",
+                "model": "text-embedding-3-large",
+                "headers": {"Authorization": "Example"},
                 "encoding": "cl100k_base",
                 "address": "http://localhost",
                 "dimensions": 1024,
-                "price_per_million": "0.1",
+                "price_per_million": "0.13",
                 "tokens_per_day": 100,
             }
         )
@@ -153,11 +163,21 @@ def test_search_sync(postgres, tmp_path, monkeypatch, capsys):
     sent = []
 
     def respond(settings, values):
+        assert settings["headers"] == {"Authorization": "Example"}
+        # A second session can already see the reservation before the HTTP request.
+        assert pg.execute("SELECT kind,tokens,dollars FROM radio.embedding_send").fetchone() == (
+            "Message",
+            6,
+            Decimal("0.00000078"),
+        )
         sent.extend(values)
         return [[1] + [0] * 1023 for _ in values]
 
     monkeypatch.setattr(listen_embed, "request", respond)
+    assert cli.main([*cmd, "--prepare"]) == 0
     assert cli.main(cmd) == 0
+    with pytest.raises(ValueError, match="viewer embedding settings"):
+        listen_embed.validate(json.loads(settings.read_bytes()) | {"viewer": True})
     assert not sent
     original = settings.read_text()
     settings.write_text(json.dumps(dict(json.loads(original), tokens_per_day=1)))
@@ -183,7 +203,11 @@ def test_search_sync(postgres, tmp_path, monkeypatch, capsys):
     assert pg.execute("select count(*) from radio.document").fetchone()[0] == 0
     assert pg.execute("select count(*) from radio.conversation_parts").fetchone() == (1,)
     assert pg.execute("select count(*) from radio.signal_shape").fetchone()[0] == 1
-    for table in ("party", "event_party", "measurement", "embedding"):
+    # Paid vectors survive a sync, including a period without a matching document.
+    assert pg.execute(
+        "SELECT count(*) FROM radio.embedding JOIN radio.embedding_send USING(model,text_hash)"
+    ).fetchone() == (1,)
+    for table in ("party", "event_party", "measurement"):
         assert pg.execute("select count(*) from radio." + table).fetchone()[0] == 0
 
 
@@ -404,3 +428,99 @@ def test_web_conversation_message_match(postgres, tmp_path):
     )
     with _client(tmp_path, conversation_dsn_file=str(dsn)) as client:
         check_message_matches(client)
+
+
+def test_embedding_scan_is_bounded(postgres, tmp_path, monkeypatch, capsys):
+    """Only distinct, unreserved cache misses cross the database boundary in the initial scan."""
+    import psycopg
+
+    pg, _ = postgres
+    listen_search.initialise(pg)
+    path = tmp_path / "repeats.db"
+    texts = [f"Please bring the {chr(97 + i // 26)}{chr(97 + i % 26)}" for i in range(131)]
+    rows = [
+        (
+            "messages",
+            {
+                "mode": "example",
+                "utc": "2025-01-01T00:00:00Z",
+                "frequency_hz": 100000,
+                "sample_offset": i,
+                "passed": True,
+                "check": "test",
+                "decoded": {"text": text},
+            },
+        )
+        for i, text in enumerate(texts * 3)
+    ]
+    with listen_store.run(path, {}) as (db, run):
+        listen_store.insert(db, run, tmp_path, rows, {"path": "repeats"})
+    listen_search.sync(pg, path)
+    assert pg.execute("SELECT count(*) FROM radio.document").fetchone() == (393,)
+    model = pg.execute(
+        "INSERT INTO radio.embedding_model(name,dimensions) VALUES('sample',2) RETURNING id"
+    ).fetchone()[0]
+    pg.execute(
+        """INSERT INTO radio.embedding SELECT text_hash,%s,'[1,0]'::halfvec
+        FROM radio.document WHERE text=%s LIMIT 1""",
+        (model, texts[0]),
+    )
+    pg.execute(
+        """INSERT INTO radio.embedding_send SELECT %s,text_hash,'Message',4,0,now()
+        FROM radio.document WHERE text=%s LIMIT 1""",
+        (model, texts[1]),
+    )
+    # The first copy carries a position in a decoder field, the second is
+    # protected and the third is clear. Eligibility belongs to a source.
+    ids = [
+        i
+        for (i,) in pg.execute(
+            "SELECT event_id FROM radio.document WHERE text=%s ORDER BY event_id", (texts[2],)
+        )
+    ]
+    pg.execute(
+        """UPDATE radio.event SET fields='{"decoded":{"position_format":"example"}}' WHERE id=%s""",
+        (ids[0],),
+    )
+    pg.execute(
+        """UPDATE radio.event SET fields='{"facts":{"protected":true}}' WHERE id=%s""", (ids[1],)
+    )
+    fetched = []
+    sent = []
+    fetch = psycopg.ServerCursor.fetchmany
+
+    def observe(cur, size=0):
+        batch = fetch(cur, size)
+        fetched.append(len(batch))
+        return batch
+
+    def respond(settings, values):
+        assert sum(fetched) <= len(sent) + 64, "read ahead of the current request"
+        sent.extend(values)
+        return [[0, 1] for _ in values]
+
+    monkeypatch.setattr(psycopg.ServerCursor, "fetchmany", observe)
+    monkeypatch.setattr(listen_embed, "request", respond)
+    options = {
+        "model": "sample",
+        "dimensions": 2,
+        "price_per_million": "0.13",
+        "tokens_per_day": 10000,
+        "address": "http://localhost",
+    }
+    listen_embed.embed(pg, options, False)
+    assert "distinct 129 tokens" in capsys.readouterr().out
+    assert not sent and sum(fetched) == 129 and max(fetched) <= 64
+    # The final reread must still reject a quoted source that is no longer
+    # safe. Another event with the same words cannot authorise that send.
+    digest = hashlib.sha256(texts[2].encode()).digest()
+    for event in ids[:2]:
+        with pytest.raises(listen_embed.Refused, match="source changed"):
+            listen_embed.send(pg, options, {digest: event})
+    assert not sent
+    fetched.clear()
+    listen_embed.embed(pg, options, True)
+    assert sorted(sent) == sorted(texts[2:]) and sum(fetched) == 129
+    fetched.clear()
+    listen_embed.embed(pg, options, True)
+    assert sum(fetched) == 0 and len(sent) == 129

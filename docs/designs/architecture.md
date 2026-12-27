@@ -194,7 +194,7 @@ The local conversation page and command use `automatic_document` to show one ent
 call. Airband readings appear first, then general readings. Within each group the latest
 run appears first. Each text carries its model and version. The warning “automatic, may
 contain mistakes” applies to all of them. Earlier verified-only readings stay local.
-Embeddings still use messages only.
+The embedding sender can read individual completed transcripts with permission.
 
 The private search copy keeps each model's own reading. `listen_transcripts.py` loads it and
 `listen_transcripts.sql` holds the tables.
@@ -355,9 +355,9 @@ The import replaces affected events and their dependent rows together. Typed tab
 measurements, positions, calls and unread signals. Text search indexes the document table. Hourly
 counts are recalculated for affected hours. Indexes follow the initial load.
 
-The independent `listen embed` process reads selected messages from the search copy. It shares one
+The independent `listen embed` process reads checked messages and, with permission, individual completed transcripts. It shares one
 embedding across identical texts per model and dimension. A dry run counts tokens locally. Sending
-text needs an explicit flag. The two processes report counts and timing through the job telemetry
+text needs an explicit flag. Each request first commits its hashes, token count and cost in the search copy. The daily and lifetime limits include failed attempts. The two processes report counts and timing through the job telemetry
 module. Neither runs in the recording or analysis process.
 
 ## Where the build differs

@@ -67,7 +67,7 @@ INTERNAL = {
 # Tables and views that say nothing about one item, or that repeat what other tables hold.
 OTHER = {
     "activity_hour", "batch", "budget", "burst", "burst_activity", "call_transcript",
-    "channel_level", "embedding", "embedding_model", "harvest_control", "harvest_job",
+    "channel_level", "embedding", "embedding_control", "embedding_model", "embedding_send", "harvest_control", "harvest_job",
     "harvest_source", "harvest_transcript", "import_source", "metadata_range", "modulation", "reading", "reading_minute",
     "recording_activity", "search_version", "transcript_model",
 }  # fmt: skip
