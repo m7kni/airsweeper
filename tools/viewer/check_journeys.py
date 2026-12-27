@@ -173,7 +173,9 @@ def journeys(page: Page, viewer: Viewer, keyboard_only: bool) -> None:
 
     def press(target: Locator) -> None:
         if keyboard_only and target.get_attribute("type") == "search":
-            viewer.tab_to(page, target, most=400)
+            # The box precedes the time presets. Use the viewer shortcut rather
+            # than tabbing through every call and around the browser chrome.
+            page.keyboard.press("/")
         else:
             activate(target)
 
