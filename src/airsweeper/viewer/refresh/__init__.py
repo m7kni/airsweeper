@@ -14,7 +14,8 @@ import asyncio
 import pkgutil
 import sys
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from importlib import import_module
 from typing import Any
 from uuid import UUID
@@ -77,6 +78,15 @@ async def readable(conn: AsyncConnection, *tables: str) -> set[str]:
         (list(tables),),
     )
     return {name async for (name,) in rows}
+
+
+@asynccontextmanager
+async def writing(db: Database) -> AsyncGenerator[AsyncConnection]:
+    """One transaction of a refresh."""
+    async with db.edit(_SECONDS) as conn:
+        # Compiling took most of the time of these many short statements.
+        await conn.execute("SET LOCAL jit=off")
+        yield conn
 
 
 async def ready(conn: AsyncConnection) -> bool:
@@ -157,12 +167,12 @@ async def _one(db: Database, name: str, recording: UUID, known: list[Any]) -> bo
     first and on their own, because an edit that names one of them would wait for the whole step.
     """
     if known[:1] != [recording]:
-        async with db.edit(_SECONDS) as conn:
+        async with writing(db) as conn:
             if not await alone(conn):
                 return False
             known[:] = [recording, await _stamp(conn, recording)]
             await know(conn, recording)
-    async with db.edit(_SECONDS) as conn:
+    async with writing(db) as conn:
         if not await alone(conn):
             return False
         before = known[1]
@@ -200,7 +210,7 @@ async def _failed(db: Database, name: str, recording: UUID, error: Exception) ->
 
 async def _over_all(db: Database, *, quiet: bool) -> None:
     for name, rebuild in _WHOLE.items():
-        async with db.edit(_SECONDS) as conn:
+        async with writing(db) as conn:
             if not await alone(conn):
                 return
             before = await _all(conn)
@@ -227,7 +237,7 @@ async def refresh(db: Database, seconds: float = _BUDGET) -> bool:
     end = time.monotonic() + seconds
     known: list[Any] = []
     while True:
-        async with db.edit(_SECONDS) as conn:
+        async with writing(db) as conn:
             if not await ready(conn):
                 return False
             begun = await _value(conn, "SELECT now()")
@@ -270,18 +280,26 @@ async def _note(conn: AsyncConnection, at: Any) -> None:
     )
 
 
-_running: list[asyncio.Task[bool]] = []
+_running: dict[str, asyncio.Task[Any]] = {}
+
+
+def beside(name: str, work: Callable[[Database], Awaitable[Any]], db: Database) -> None:
+    """Start work that the other regular checks must not wait for, unless it still runs."""
+
+    async def run() -> None:
+        await work(db)
+
+    before = _running.get(name)
+    if before and not before.done():
+        return
+    _running[name] = asyncio.create_task(run())
+    if before:
+        before.result()  # the worker reports what went wrong
 
 
 @jobs.every(1)
 async def _tick(db: Database) -> None:
-    """Refresh beside the other regular checks, which must not wait for a large recording."""
-    if _running and not _running[0].done():
-        return
-    before = _running[:]
-    _running[:] = [asyncio.create_task(refresh(db))]
-    for task in before:
-        task.result()  # the worker reports what went wrong
+    beside("recordings", refresh, db)
 
 
 async def _arriving(conn: AsyncConnection) -> bool:

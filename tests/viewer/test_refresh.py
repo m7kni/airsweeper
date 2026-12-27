@@ -673,7 +673,7 @@ def test_a_transcript_without_a_new_load(world: World, evening_in: list) -> None
     [(call,)] = world.pg.execute(
         "SELECT id FROM radio.event WHERE kind='call' AND NOT encrypted ORDER BY id LIMIT 1"
     ).fetchall()
-    look = lambda: on(world, search_items._follow_transcripts)
+    look = lambda: on(world, search_items.transcripts)
     world.pg.execute(
         """INSERT INTO radio.document(event_id,part,t,freq_hz,text,text_hash)
         SELECT id,'transcript',t,freq_hz,'bring the paper lantern',md5('1')::uuid

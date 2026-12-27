@@ -17,7 +17,7 @@ from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.ids import Identity
 
 STEP = "search"
-BATCH = 5000  # rows that get a new name in one transaction
+BATCH = 20_000  # rows that get a new name in one transaction
 Place = tuple[UUID, UUID]  # the recording and the short key of an item
 
 _EDITED: LiteralString = """SELECT e.id FROM viewer.item v JOIN radio.recording r ON r.uid=v.recording
@@ -193,7 +193,7 @@ async def rename(conn: AsyncConnection) -> bool:
     row = await (
         await conn.execute(
             """SELECT id,rename_below FROM viewer_derived.identity
-            WHERE rename_below IS NOT NULL ORDER BY id LIMIT 1"""
+            WHERE rename_below IS NOT NULL ORDER BY rename_below DESC,id LIMIT 1"""
         )
     ).fetchone()
     if not row:
@@ -222,32 +222,35 @@ async def rename(conn: AsyncConnection) -> bool:
 @jobs.every(1)
 async def _follow_edits(db: Database) -> None:
     more = True
-    first = True
     while more:
-        async with db.edit(60) as conn:
+        async with refresh.writing(db) as conn:
             if not await refresh.ready(conn):
                 return
             await refresh.hold_search(conn)
-            if first:
-                await edits(conn)
-            first = False
+            await edits(conn)  # each time, so that a tag does not wait for all rows of a name
             more = await rename(conn)
 
 
-async def transcripts(conn: AsyncConnection) -> None:
+async def transcripts(db: Database) -> None:
     """A transcript can arrive, change or go without a new load of its recording."""
-    rows = await conn.execute(
-        f"""SELECT r.uid,e.uid FROM radio.call c JOIN radio.event e ON e.id=c.event_id
-        JOIN radio.recording r ON r.id=e.recording_id
-        JOIN viewer_derived.search_item s ON s.recording=r.uid AND s.uid=e.uid
-        WHERE s.heard IS DISTINCT FROM {_HEARD}"""
-    )
-    await _items(conn, await rows.fetchall())
+    async with db.read(60) as conn:
+        if not await refresh.ready(conn):
+            return
+        rows = await conn.execute(
+            f"""SELECT r.uid,e.uid FROM radio.call c JOIN radio.event e ON e.id=c.event_id
+            JOIN radio.recording r ON r.id=e.recording_id
+            JOIN viewer_derived.search_item s ON s.recording=r.uid AND s.uid=e.uid
+            WHERE s.heard IS DISTINCT FROM {_HEARD}"""
+        )
+        changed = await rows.fetchall()
+    # Making a row again reads the item anew, so it does not matter what happened in between.
+    for start in range(0, len(changed), 1000):
+        async with refresh.writing(db) as conn:
+            if await refresh.ready(conn):
+                await refresh.hold_search(conn)
+                await _items(conn, changed[start : start + 1000])
 
 
 @jobs.every(60)
 async def _follow_transcripts(db: Database) -> None:
-    async with db.edit(60) as conn:
-        if await refresh.ready(conn):
-            await refresh.hold_search(conn)
-            await transcripts(conn)
+    refresh.beside("transcripts", transcripts, db)

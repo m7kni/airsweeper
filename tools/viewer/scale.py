@@ -334,7 +334,7 @@ async def summarise(dsn: str) -> None:
         await timed("one recording loaded again", loaded)
         await timed("nothing new", again)
         await timed("the busiest identity gets a name", renamed)
-        await timed("transcripts compared", lambda: search_items._follow_transcripts(db))
+        await timed("transcripts compared", lambda: search_items.transcripts(db))
     finally:
         await db.close()
     with servers.connect(dsn) as pg:
