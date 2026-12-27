@@ -12,7 +12,7 @@ This page records the design of the viewer's server. To run it, see [Set up the 
 
 ## Add a route
 
-Add a file to `src/airsweeper/viewer/api/` with a `routes` list. It is served under `/api/v1` and described in `/api/v1/openapi.json` with no edit elsewhere. The first line of each handler's docstring is its summary there.
+Add a file to `src/airsweeper/viewer/api/` with a `routes` list. The viewer serves it under `/api/v1`. Describe the inputs and replies in `src/airsweeper/viewer/openapi/`. The viewer writes [the API description](../viewer/api.md) once at startup and serves that file at `/api/v1/openapi.json`. The router supplies the paths, methods and path parameters. The first line of each handler's docstring is its summary.
 
 ```python
 from starlette.requests import Request

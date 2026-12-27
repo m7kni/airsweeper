@@ -20,8 +20,8 @@ delete_oldest = false      # true deletes the oldest analysed samples when room 
 collection = ""            # optional private collection folder
 
 [analysis]
-memory_mb = 2048           # most that the analysis of one recording may use
-time_factor = 10.0         # a recording may take this many times its own length
+memory_mb = 2048           # examination data limit in MiB
+time_factor = 10.0         # examination time budget, at least 300 seconds
 
 [web]
 listen = "127.0.0.1"       # the container sets this to every address
@@ -30,7 +30,7 @@ hosts = []                 # host names, besides IP addresses, that the page ans
 share_samples = false      # true lets the page hand out pieces of recordings
 conversation_database = "" # call database for the Conversations view, see "The web page"
 conversation_dsn_file = "" # or a file with a PostgreSQL connection string, not both
-conversation_audio = ""    # folder of the MP3 files, if not beside the database
+conversation_audio = ""    # MP3 folder, required for PostgreSQL playback
 conversation_copies = ""   # optional private copies for a shared harvest
 
 [viewer]                   # optional: see "Set up the viewer"
@@ -91,29 +91,30 @@ The following settings use the table names shown above. There is no default loca
 | `storage.lossless` | `false` | Keep 16-bit samples. |
 | `storage.delete_oldest` | `false` | Delete oldest analysed samples to make room. |
 | `storage.collection` | `""` | Private collection folder, relative to the configuration file. See [the collection guide](operations.md#keep-a-personal-signal-collection). |
-| `analysis.memory_mb` | `2048` | Memory limit for one recording's analysis. |
-| `analysis.time_factor` | `10.0` | Time limit as a multiple of recording length. |
+| `analysis.memory_mb` | `2048` | Data limit per examiner in MiB. Preparation uses a separate 1,024 MiB limit. |
+| `analysis.time_factor` | `10.0` | Examination budget in multiples of the recording length, with a minimum of 300 seconds. |
 | `web.listen` | `127.0.0.1` | Page listen address. |
 | `web.port` | `8080` | Page port. |
 | `web.hosts` | `[]` | Additional host names accepted by the page. |
 | `web.share_samples` | `false` | Allow browsers to download samples. |
 | `web.conversation_database` | `""` | SQLite store for conversation search. |
 | `web.conversation_dsn_file` | `""` | PostgreSQL connection file for conversation search. Choose this or `web.conversation_database`. |
-| `web.conversation_audio` | `""` | Directory containing conversation MP3s. See [conversation search](listen.md#search-and-play-conversations). |
+| `web.conversation_audio` | `""` | MP3 folder. Defaults to the database folder for SQLite. Required for PostgreSQL playback. See [conversation search](listen.md#search-and-play-conversations). |
 | `web.conversation_copies` | `""` | Private directory for [shared listening copies](web-page.md#browse-a-shared-harvest), absolute or relative to the data folder. |
 | `viewer.listen` | `127.0.0.1` | Viewer listen address. See [Set up the viewer](viewer/setup.md). |
 | `viewer.port` | `8090` | Viewer port. |
 | `viewer.hosts` | `[]` | Additional host names accepted by the viewer. |
 | `viewer.read_dsn_file` | `""` | PostgreSQL connection file for reading. The viewer does not start without it. |
 | `viewer.edit_dsn_file` | `""` | PostgreSQL connection file for edits. Empty turns editing off. See [Edits and backup](viewer/edits-and-backup.md). |
-| `viewer.roots.audio` | none | `prefix` and `folder` of the audio files. See [Give the viewer its files](viewer/files.md). |
-| `viewer.roots.older_audio` | none | The same for a second place that audio was stored in. |
-| `viewer.roots.clips` | none | The same for [clip sets](viewer/clip-format.md), which hold signal clips and spectrums. |
-| `viewer.roots.spectrums` | none | Not used. Spectrums are read from the clip sets. |
-| `viewer.roots.pictures` | none | `prefix` and read-only `folder` for [satellite pictures](viewer/files.md#satellite-pictures). |
+| `viewer.roots.audio.prefix`, `viewer.roots.audio.folder` | `""` | `prefix` and `folder` of the audio files. See [Give the viewer its files](viewer/files.md). |
+| `viewer.roots.older_audio.prefix`, `viewer.roots.older_audio.folder` | `""` | The same for a second place that audio was stored in. |
+| `viewer.roots.clips.prefix`, `viewer.roots.clips.folder` | `""` | The same for [clip sets](viewer/clip-format.md), which hold signal clips and spectrums. |
+| `viewer.roots.spectrums.prefix`, `viewer.roots.spectrums.folder` | `""` | Not used. Spectrums are read from the clip sets. |
+| `viewer.roots.pictures.prefix`, `viewer.roots.pictures.folder` | `""` | `prefix` and read-only `folder` for [satellite pictures](viewer/files.md#satellite-pictures). |
 | `viewer.copies` | `""` | Private folder for cleaned copies and exports. Keep it outside every `viewer.roots` folder. It must not contain any of them either. |
 | `viewer.export_limit_bytes` | `17179869184` | Total bytes for [finished exports](viewer/export.md#limits), including their row records. Must be positive. |
 | `viewer.map_file` | `""` | Local PMTiles archive for the offline [map](viewer/map.md). |
+| `viewer.embedding_file` | `""` | Private settings for [meaning search](viewer/search-coverage.md). Empty leaves the service unavailable. |
 | `viewer.cleaner` | `[]` | The Python program and the model file that make cleaned copies. Empty turns cleaning off. |
 | `viewer.live` | `""` | Address of a live radio service. See [Use live radio](viewer/live.md). |
 | `live.listen` | `127.0.0.1` | Listen address of the live service. `AIRSWEEPER_LISTEN` overrides it. |
@@ -140,13 +141,13 @@ The following settings use the table names shown above. There is no default loca
 | `pass.gain` | `""` | Empty uses the radio gain; otherwise automatic or numeric gain. |
 | `pass.aviation` | `false` | Adjust slices and add recordings where needed to cover [DME channels](#aviation-passes). |
 
-Paths under `viewer` are absolute, or relative to the folder of the settings file.
+Local paths under `viewer` are absolute or relative to the settings file's folder. A root's `prefix` matches the path stored in the database literally.
 
 When the disk reaches its limit, recording pauses. Nothing is deleted unless `delete_oldest` is on.
 
 **Downloads from the page.** By default only a browser on the same computer can download a piece of a recording. In a container, airsweeper cannot tell your browser from another computer, so it refuses every download there. Set `share_samples = true` if only you can reach the port, as with the `compose.yml` that comes with airsweeper, or use `airsweeper cut`.
 
-**8-bit samples.** Where the noise is high enough that 8 bits lose nothing that matters, a recording is stored in 8 bits, at less than half the size. The scale is stored with it. Set `lossless = true` to keep all 16 bits.
+**8-bit samples.** Only 16-bit integer recordings that pass the noise and clipping checks can be scaled to 8 bits. The archive stores the scale. Compression savings vary. Set `lossless = true` to keep all 16 bits.
 
 **Location.** It stays in this file. It is used on your own computer to sort the licence register, and is never sent anywhere or written into a recording.
 
@@ -180,7 +181,7 @@ pass. Leave it off to resume an ordinary sweep.
 | Variable | Meaning |
 | --- | --- |
 | `AIRSWEEPER_DATA` | the data folder. The container uses `/data` |
-| `AIRSWEEPER_LISTEN` | the address of the page or the viewer, instead of `listen` |
+| `AIRSWEEPER_LISTEN` | overrides `listen` for the web page, viewer and live service |
 | `AIRSWEEPER_MESSAGES` | private Messages snapshot, absolute or relative to the data folder. Unset by default. See [Messages](web-page.md#messages). |
 | `AIRSWEEPER_PICTURES` | private satellite picture folder, absolute or relative to the data folder. Unset by default. See [Messages](web-page.md#messages). |
 

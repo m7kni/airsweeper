@@ -8,6 +8,7 @@ from typing import Any
 
 from starlette.testclient import TestClient
 
+from airsweeper.viewer import paging
 from tests.viewer import data
 from tests.viewer.data import trunked
 from tests.viewer.test_devices import ask as devices
@@ -61,6 +62,10 @@ def _pages_and_arrivals(world: World, client: TestClient) -> None:
         assert len(seen) <= 133
     assert seen == [(key, rec.hex) for key, rec in wanted]
     assert len({key for key, _ in seen}) == 133
+    partial = ask(client, "summary", view="frames", **GROUP)
+    assert partial["events"] == 133 and partial["pending"] == 1
+    assert partial["count_state"] == "at least"
+    catch_up(world)
     assert ask(client, "summary", view="frames", **GROUP)["events"] == 135
 
     # A repeated public key and timestamp are allowed on different recordings. The third
@@ -167,6 +172,8 @@ def test_trunked_scope_and_frozen_pages(world: World) -> None:
     trunked.fill(world.pg, world.folder, replica=True)
     client = world.browser()
     _scope_and_timelines(world, client)
+    catch_up(world)
+    _scope_and_timelines(world, client)
     _pages_and_arrivals(world, client)
     bad = client.get("/api/v1/trunked/summary", params={"raw": "something"})
     assert bad.status_code == 400 and bad.json()["error"]["code"] == "bad_filter"
@@ -196,6 +203,18 @@ def test_trunked_busy_history(world: World) -> None:
         part = ask(client, "summary", view=view)
         assert part["after"] == first["after"]
         assert part["rows"][0]["events"] == 10_000
+    # There are three keys at almost every timestamp. Carry both exact boundaries of the
+    # second section into a filtered list, including the last key of the section.
+    middle = ask(client, "summary", view="groups", after=first["after"])
+    span = {"marker": first["marker"], "before": first["after"], "through": middle["after"]}
+    assert ask(client, "summary", view="frames", **GROUP, **span)["events"] == 10_000
+    first_keys = world.pg.execute(
+        "SELECT event_key FROM radio.event ORDER BY t DESC,uid DESC LIMIT 3 OFFSET 10000"
+    ).fetchall()
+    section = ask(client, "items", **span, limit=2)
+    assert [one["key"] for one in section["items"]] == [row[0] for row in first_keys[:2]]
+    rest = ask(client, "items", **span, limit=1, after=section["after"])
+    assert rest["items"][0]["key"] == first_keys[2][0]
     tail = ask(client, "summary", view="frames", **GROUP, slot=1)
     assert tail["breakdown"] == [{"label": "busy", "events": 10_000}]
     late = trunked.recording("ex-new-busy")
@@ -214,6 +233,53 @@ def test_trunked_busy_history(world: World) -> None:
     )
     assert mixed.status_code == 400 and mixed.json()["error"]["code"] == "bad_filter"
     assert client.get("/api/v1/trunked/summary?after=expired").status_code == 410
+
+
+def test_whole_period_changes_the_leader(world: World) -> None:
+    made = trunked.recording("ex-leaders")
+    for i, name in enumerate(("Older", "Newer")):
+        made.heard("dmr", i * 3600, channel=i, decoded={
+            "type": "control", "talkgroup": f"EX-{name}", "source": f"EX-{i}", "group": True,
+        })  # fmt: skip
+    trunked.install(world.pg, world.folder, made, replica=True)
+    world.pg.execute("""WITH copies AS (
+        INSERT INTO radio.event(t,freq_hz,uid,event_key,recording_id,protocol_id,decoder_id,
+            kind,checked,frame_type)
+        SELECT t+n*interval '1 millisecond',freq_hz,left(k,32)::uuid,k,recording_id,
+            protocol_id,decoder_id,kind,checked,frame_type FROM radio.event,
+            LATERAL (SELECT n,encode(sha256(int8send(n+freq_hz)),'hex') k
+                FROM generate_series(1,CASE WHEN freq_hz=%s THEN 12000 ELSE 10000 END) n) a
+        RETURNING id,t,freq_hz)
+        INSERT INTO radio.event_party SELECT c.id,x.party_id,x.role,c.t FROM copies c
+        JOIN radio.event e USING(freq_hz) JOIN radio.event_party x ON x.event_id=e.id""", (data.TRUNKED,))  # fmt: skip
+    world.pg.execute("ANALYSE radio.event; ANALYSE radio.event_party")
+    catch_up(world)
+    client = world.browser()
+    span = {"from": "2025-01-05T00:00:01Z", "to": "2025-01-05T01:00:10Z"}
+    expected = world.pg.execute(
+        """SELECT freq_hz,count(*),min(t),max(t) FROM radio.event WHERE t>=%s AND t<%s
+        GROUP BY 1 ORDER BY 2 DESC""",
+        tuple(span.values()),
+    ).fetchall()
+    assert [n for _, n, *_ in expected] == [11001, 10000]
+    # Ranking a closed hour or either partial hour must not re-read individual links.
+    world.pg.execute("REVOKE SELECT ON radio.event_party FROM example_read")
+    result = ask(client, "summary", system="DMR", **span)
+    assert result["events"] == result["frames"] == 21001
+    assert result["after"] is None and result["count_state"] == "exact"
+    assert [(r["freq_hz"], r["events"]) for r in result["channels"]["rows"]] == [
+        (freq, n) for freq, n, *_ in expected
+    ]
+    for part, winner in (("groups", "EX-Older"), ("handsets", "EX-0")):
+        first, second = result[part]["rows"]
+        assert (first["who"]["value"], first["frames"], second["frames"]) == (winner, 11001, 10000)
+        assert first["first"] == "2025-01-05T00:00:01.000000Z"
+        assert first["last"] == "2025-01-05T00:00:12.000000Z"
+    counts = ask(client, "summary", view="frames", freq=data.TRUNKED, **span)
+    assert counts["breakdown"] == [{"label": "control", "events": 11001}]
+    assert ask(client, "summary", view="timeline", group="dmr-group::EX-Older")["events"] == 12001
+    latest = ask(client, "summary", view="groups", **{"from": "2025-01-05T01:00:00Z"})
+    assert latest["rows"][0]["who"]["value"] == "EX-Newer"
 
 
 def test_frame_tunings_across_pages_and_refresh(world: World) -> None:
@@ -237,6 +303,10 @@ def test_frame_tunings_across_pages_and_refresh(world: World) -> None:
     for refreshed in (False, True):
         if refreshed:
             catch_up(world)
+            assert world.pg.execute("""SELECT freq_hz,sum(n) FROM viewer_derived.trunked_hour
+                GROUP BY 1 ORDER BY 1""").fetchall() == [
+                (data.TRUNKED, 2), (data.TRUNKED + 900, 1), (data.TRUNKED + 12500, 1),
+            ]  # fmt: skip
         got = ask(client, "summary")
         assert got["frames"] == got["groups"]["rows"][0]["events"] == 4
         assert ask(client, "summary", view="frames", **GROUP)["events"] == 4
@@ -280,7 +350,12 @@ def test_only_matching_tunings_compete(world: World) -> None:
             "dmr",
             second,
             frequency_hz=data.TRUNKED + offset,
-            decoded={"type": "control", "frame_hex": "abcd", "site": site},
+            decoded={
+                "type": "control",
+                "frame_hex": "abcd",
+                "site": site,
+                **(trunked.GROUP_FIELDS if offset == 700 else {}),
+            },
         )
     trunked.install(world.pg, world.folder, made, replica=True)
     at = trunked.START + timedelta(seconds=1)
@@ -294,18 +369,35 @@ def test_only_matching_tunings_compete(world: World) -> None:
         offsets = [row["freq_hz"] - data.TRUNKED for row in page["items"]]
         return offsets, summary["frames"], arrivals["count"], frozen["arrivals"]["count"]
 
-    assert seen() == ([0], 1, 1, 1)
-    assert {
-        "frequency": seen(freq=data.TRUNKED + 700),
-        "from": seen(**{"from": (at + timedelta(microseconds=1)).isoformat()}),
-        "to": seen(to=at.isoformat()),
-        "site": seen(site=3),
-    } == {
-        "frequency": ([700], 1, 1, 1),
-        "from": ([700], 1, 1, 1),
-        "to": ([900], 1, 1, 1),
-        "site": ([900], 1, 1, 1),
-    }
+    def compare() -> None:
+        assert seen() == ([0], 1, 1, 1)
+        # A section boundary cuts the ranked list, not the set of eligible tunings.
+        marker = ask(client, "items")["marker"]
+        cutoff = paging._Place(paging._open(marker).marker, at + timedelta(microseconds=1))
+        section = {"marker": marker, "through": paging._seal(cutoff)}
+        assert not ask(client, "items", **section)["items"]
+        assert ask(client, "summary", **section)["frames"] == 0
+        assert {
+            "frequency": seen(freq=data.TRUNKED + 700),
+            "group": seen(group=trunked.GROUP),
+            "radio": seen(radio=trunked.RADIO),
+            "pair": seen(sender=trunked.RADIO, recipient=trunked.GROUP),
+            "from": seen(**{"from": (at + timedelta(microseconds=1)).isoformat()}),
+            "to": seen(to=at.isoformat()),
+            "site": seen(site=3),
+        } == {
+            "frequency": ([700], 1, 1, 1),
+            "group": ([700], 1, 1, 1),
+            "radio": ([700], 1, 1, 1),
+            "pair": ([700], 1, 1, 1),
+            "from": ([700], 1, 1, 1),
+            "to": ([900], 1, 1, 1),
+            "site": ([900], 1, 1, 1),
+        }
+
+    compare()
+    catch_up(world)
+    compare()
 
 
 def test_later_lower_tuning_keeps_the_frozen_frame(world: World) -> None:
@@ -322,6 +414,7 @@ def test_later_lower_tuning_keeps_the_frozen_frame(world: World) -> None:
         SELECT t,freq_hz-700,md5('example')::uuid,repeat('a',64),recording_id,protocol_id,
             decoder_id,kind,checked,frame_type,fields,raw
         FROM radio.event ORDER BY t LIMIT 1""")
+    catch_up(world)  # the stored counts have already seen the lower tuning
     frozen = ask(client, "summary", view="frames", marker=marker)
     assert frozen["events"] == 2
     [original] = ask(client, "items", after=page["after"])["items"]
