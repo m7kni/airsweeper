@@ -176,9 +176,15 @@ class Queries:
                 return None
             return base
 
+        def type_kind(kind: str | None, needs_modulation: bool) -> str | None:
+            spec = known.get(kind) if kind else None
+            return spec.kind if spec and not (needs_modulation and spec.timing) else None
+
         # Read only this page's evidence and count recordings in SQLite, not in the response.
         # Keep these extra names out of signal_type, which also feeds receiver checks and filters.
-        self.catalogue.db.create_function("rival_base", 2, rival_base, deterministic=True)
+        db = self.catalogue.db
+        db.create_function("rival_base", 2, rival_base, deterministic=True)
+        db.create_function("type_kind", 2, type_kind, deterministic=True)
         for item in self._rows(
             "SELECT o.signal, e.type, max(e.certainty) AS certainty, count(DISTINCT o.recording) AS visits"
             " FROM observation o JOIN evidence e ON e.observation = o.id"
@@ -187,8 +193,14 @@ class Queries:
             " AND e.certainty = CASE rival_base(o.type, e.type) WHEN o.type THEN o.certainty ELSE"
             " (SELECT max(p.certainty) FROM evidence p WHERE p.observation = o.id"
             " AND p.type = rival_base(o.type, e.type)) END"
+            # Naming leaves the raw evidence in storage even when a signal on a tooth rules out
+            # the comb, or measured modulation rules out an unmodulated centre spike.
+            " AND NOT CASE WHEN e.type = 'centre-spike' OR (o.teeth IS NULL"
+            " AND type_kind(e.type, 0) = 'interference' AND json_type(e.facts, '$.teeth') IS NOT NULL)"
+            " THEN EXISTS (SELECT 1 FROM evidence m WHERE m.observation = o.id AND m.certainty >= ?"
+            " AND type_kind(m.type, e.type = 'centre-spike') = 'signal') ELSE 0 END"
             " GROUP BY o.signal, e.type ORDER BY o.signal, certainty DESC, visits DESC, e.type",
-            [*ids, Certainty.MEASURED],
+            [*ids, Certainty.MEASURED, Certainty.MEASURED],
         ):
             heard.setdefault(item["signal"], []).append(item)
         return heard
