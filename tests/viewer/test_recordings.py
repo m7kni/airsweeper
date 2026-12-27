@@ -1,0 +1,509 @@
+"""Recordings, their states, gaps and jobs through HTTP and a real database. All rows are invented."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import socket
+from collections.abc import Iterator
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from starlette.testclient import TestClient
+
+from airsweeper import listen_search, listen_store
+from airsweeper.config import load as load_config
+from airsweeper.viewer import create_app
+from airsweeper.viewer.settings import resolve
+from tests.viewer import data
+from tests.viewer.test_edits import World, change, digest, world
+
+pytest_plugins = ["tests.test_listen_search"]
+__all__ = ["world"]
+
+PLAN = "ab" * 32
+STORED = "/invented/results"
+ONE, TWO = "EX-Receiver-1", "EX-Receiver-2"
+EVENING = datetime(2025, 10, 25, 20, tzinfo=UTC)
+MINUTE = timedelta(minutes=1)
+ROOTS = f"""
+[viewer.roots.audio]
+prefix = "{STORED}"
+folder = "share"
+"""
+
+
+def at(minutes: float) -> str:
+    return (EVENING + minutes * MINUTE).isoformat().replace("+00:00", "Z")
+
+
+class Night:
+    """Recordings that a shared harvest loaded, each with its job, and a viewer."""
+
+    def __init__(self, world: World) -> None:
+        self.world, self.pg = world, world.pg
+        self.uids: dict[str, str] = {}
+        self.names: dict[str, str] = {}
+        world.config.write_text(world.config.read_text() + ROOTS)
+        settings = resolve(load_config(world.config).viewer, world.folder)
+        client = TestClient(create_app(settings), "http://localhost")
+        client.headers["origin"] = "http://localhost"
+        client.__enter__()
+        world.clients.append(client)
+        self.client = client
+
+    def job(self, number: int, state: str = "done", **more: Any) -> None:
+        row = {
+            "plan": PLAN,
+            "ordinal": number,
+            "cost": 1,
+            "memory_mib": 1,
+            "threads": 1,
+            "state": state,
+        }
+        if state == "done":
+            row |= {"digest": digest(str(number)), "loaded": EVENING}
+        if state == "running":
+            row["expires"] = datetime.now(UTC) + timedelta(hours=1)
+        row |= more
+        marks = ",".join(["%s"] * len(row))
+        self.pg.execute(
+            f"INSERT INTO radio.harvest_job({','.join(row)}) VALUES({marks})", list(row.values())
+        )
+
+    def record(
+        self,
+        name: str,
+        start: float,
+        minutes: int = 10,
+        receiver: str = ONE,
+        centre: int = data.PAGER,
+        texts: int = 0,
+        calls: tuple[dict[str, Any], ...] = (),
+        **job: Any,
+    ) -> str:
+        """Load one recording. "start" is in minutes after the evening began."""
+        number = len(self.uids) + 1
+        made = data.Recording(name, receiver, EVENING + start * MINUTE, centre, minutes)
+        who = {"role": "sender", "scheme": "example", "value": f"EX-{name}"}
+        for i in range(texts):
+            made.heard("example", 1 + i, decoded={"text": f"{name} {i}"}, parties=[who])
+        for i, call in enumerate(calls):
+            made.add("calls", "dmr", 30 + i, 0, seconds=1, **{"status": "audio", **call})
+        path = self.world.folder / f"{name}.db"
+        with listen_store.run(path, {}) as (db, run):
+            listen_store.insert(db, run, data.AUDIO, made.rows, made.source)
+            if not made.rows:  # a pass that found nothing still names its recording
+                with db:
+                    listen_store.replace(
+                        db,
+                        run,
+                        data.AUDIO,
+                        [],
+                        made.source,
+                        frequency_hz=centre,
+                        decoder="example-pager",
+                        generation=1,
+                    )
+        owner = digest(f"recording:{PLAN}:{number}")
+        listen_search.sync(self.pg, path, owner=owner, part="events", digest=digest(name))
+        self.job(number, **job)
+        self.uids[name] = made.source["uid"][:32]
+        self.names[self.uids[name]] = name
+        return self.uids[name]
+
+    def searched(self, name: str, decoder: str, minutes: dict[int, str], channels: int = 1) -> None:
+        """Note what one decoder searched, and with which result in each minute."""
+        self.pg.execute(
+            "INSERT INTO radio.decoder(name,version) VALUES(%s,'7') ON CONFLICT DO NOTHING",
+            (decoder,),
+        )
+        [(rid, did)] = self.pg.execute(
+            """SELECT r.id,d.id FROM radio.recording r,radio.decoder d
+            WHERE r.uid=%s AND d.name=%s ORDER BY d.id DESC LIMIT 1""",
+            (self.uids[name], decoder),
+        ).fetchall()
+        for channel in range(channels):
+            key = (rid, 100 + channel, 12_500, did)
+            self.pg.execute(
+                """INSERT INTO radio.reading(recording_id,freq_hz,width_hz,decoder_id,generation,refused)
+                VALUES(%s,%s,%s,%s,1,0)""",
+                key,
+            )
+            for minute, state in minutes.items():
+                self.pg.execute(
+                    """INSERT INTO radio.reading_minute(recording_id,freq_hz,width_hz,decoder_id,minute,state)
+                    VALUES(%s,%s,%s,%s,%s,%s)""",
+                    (*key, minute, state),
+                )
+
+    def plan(
+        self, receiver: str, start: float, end: float, centre: int | None = data.PAGER
+    ) -> None:
+        low, high = (centre - 10**6, centre + 10**6) if centre else (None, None)
+        self.pg.execute(
+            "INSERT INTO viewer_derived.plan VALUES(%s,%s,%s,%s,%s)",
+            (receiver, EVENING + start * MINUTE, EVENING + end * MINUTE, low, high),
+        )
+
+    def get(self, path: str, status: int = 200, **query: Any) -> Any:
+        reply = self.client.get("/api/v1/recordings" + path, params=query)
+        assert reply.status_code == status, reply.text
+        for private in ("/invented", str(self.world.folder), PLAN, ".mp3", ".iq"):
+            assert private not in reply.text, private
+        return reply.json()
+
+    def found(self, **query: Any) -> list[str]:
+        return [self.names[row["recording"]] for row in self.get("", **query)["recordings"]]
+
+
+@pytest.fixture
+def night(world: World) -> Iterator[Night]:
+    yield Night(world)
+
+
+def test_each_state(night: Night) -> None:
+    night.record("heard", 0, texts=2)
+    night.record("silent", 10)
+    night.searched("silent", "example-pager", {0: "empty", 1: "empty"})
+    night.record("skipped", 20)
+    night.searched("skipped", "example-pager", {0: "skipped"})
+    night.record("unknown", 30)
+    night.record("failed", 40, texts=1, state="error", error="ValueError")
+    night.record("waiting", 50, loaded=None)
+    night.record("refused", 60, loaded=None, load_error="OSError")
+    night.record("older", 70)
+    night.pg.execute(
+        """UPDATE radio.harvest_source SET loader=1 WHERE recording_id=
+        (SELECT id FROM radio.recording WHERE uid=%s)""",
+        (night.uids["older"],),
+    )
+    night.record("crashed", 80)
+    night.pg.execute(
+        """UPDATE radio.import_run SET details=details||'{"result":"failed"}' WHERE source=
+        (SELECT source FROM radio.harvest_source h JOIN radio.recording r ON r.id=h.recording_id
+            WHERE r.uid=%s)""",
+        (night.uids["crashed"],),
+    )
+    states = {night.names[r["recording"]]: r["states"] for r in night.get("")["recordings"]}
+    assert states == {
+        "heard": ["heard"],
+        "silent": ["silent"],
+        "skipped": ["unknown"],  # nothing was searched, so it cannot be called silent
+        "unknown": ["unknown"],
+        "failed": ["failed", "heard"],
+        "waiting": ["waiting"],
+        "refused": ["import_failed"],
+        "older": ["waiting"],
+        "crashed": ["failed"],
+    }
+    for state in ("heard", "silent", "unknown", "failed", "import_failed", "waiting"):
+        wanted = [name for name, own in states.items() if state in own]
+        assert night.found(state=state) == wanted, state
+    assert night.get("", 400, state="missed")["error"]["code"] == "bad_state"
+
+
+def test_filters_and_pages(night: Night) -> None:
+    night.record("short", 0, minutes=2)
+    night.record("long", 0, minutes=60, receiver=TWO, centre=data.TRUNKED)
+    night.record("middle", 100, minutes=20, centre=data.SENSOR)
+    night.pg.execute(
+        "UPDATE radio.recording SET stage='EX second',rate=1000000 WHERE uid=%s",
+        (night.uids["middle"],),
+    )
+    night.record("open", 200)
+    night.pg.execute("UPDATE radio.recording SET seconds=NULL WHERE uid=%s", (night.uids["open"],))
+
+    everything = night.found()
+    assert everything[:2] == ["open", "middle"] and set(everything[2:]) == {"short", "long"}
+    assert night.found(**{"from": at(30), "to": at(100)}) == ["long"]  # it was still running
+    assert night.found(**{"from": "2025-10-25T22:40:00+01:00"}) == ["open", "middle"]
+    assert night.found(min_seconds=1200) == ["middle", "long"]
+    assert night.found(max_seconds=120) == ["short"]
+    assert night.found(low=data.SENSOR, high=data.TRUNKED) == ["middle", "long"]
+    assert night.found(rate=1_000_000) == night.found(stage="EX second") == ["middle"]
+    assert night.found(receiver=TWO) == ["long"]
+    assert night.found(receiver=TWO, max_seconds=120) == []
+    choices = night.get("/choices")
+    assert (choices["receivers"], choices["stages"]) == ([ONE, TWO], ["EX second"])
+    assert choices["rates"] == [1_000_000, data.RATE]
+
+    # One at a time, two of them with the same start. One goes and a newer one comes meanwhile.
+    seen, after = [], None
+    for turn in range(10):
+        page = night.get("", limit=1, **({"after": after} if after else {}))
+        seen += [night.names[row["recording"]] for row in page["recordings"]]
+        after = page["after"]
+        if turn == 0:
+            night.pg.execute("DELETE FROM radio.recording WHERE uid=%s", (night.uids["open"],))
+            night.record("newer", 300)
+        if not after:
+            break
+    assert seen == everything
+    night.get("/" + night.uids["open"], 404)
+
+    for query, code in (
+        ({"recever": ONE}, "bad_filter"),
+        ({"receiver": [ONE, TWO]}, "bad_filter"),
+        ({"from": "2025-10-25T20:00"}, "bad_time"),
+        ({"rate": "-1"}, "bad_number"),
+        ({"after": "x_y"}, "bad_place"),
+        ({"receiver": "\0"}, "bad_value"),
+    ):
+        assert night.get("", 400, **query)["error"]["code"] == code, query
+
+
+def test_plans_gaps_and_overlaps(night: Night) -> None:
+    night.plan(ONE, 0, 60)
+    night.plan(ONE, 60, 90, None)
+    night.plan(TWO, 100, 120)
+    night.record("late", 5, minutes=20)  # planned from 0, and it stopped early
+    night.record("other", 15, minutes=20, receiver=TWO)  # the band of the plan, another receiver
+    night.record("extra", 70, minutes=10)
+    night.record("after", 95, minutes=5)
+    night.record("elsewhere", 105, minutes=5, receiver=TWO, centre=data.TRUNKED)
+
+    def gaps() -> dict[str, list[tuple[str, str, str]]]:
+        reply = night.get("/timeline", **{"from": at(0), "to": at(120)})
+        return {
+            row["receiver"]: [(g["state"], g["start"], g["end"]) for g in row["gaps"]]
+            for row in reply["receivers"]
+        }
+
+    def times(state: str, start: float, end: float) -> tuple[str, str, str]:
+        long = lambda minutes: at(minutes).replace("Z", ".000000Z")
+        return state, long(start), long(end)
+
+    expected = {
+        ONE: [
+            times("not_recorded", 0, 5),
+            times("not_recorded", 25, 60),
+            times("idle", 60, 70),
+            times("idle", 80, 90),
+            times("unknown", 90, 95),
+            times("unknown", 100, 120),
+        ],
+        TWO: [
+            times("unknown", 0, 15),
+            times("unknown", 35, 100),
+            times("not_recorded", 100, 105),
+            times("not_recorded", 110, 120),
+        ],
+    }
+    assert gaps() == expected
+    reply = night.get("/timeline", **{"from": at(0), "to": at(120)})
+    assert [(o["start"], o["end"]) for o in reply["overlaps"]] == [times("", 15, 25)[1:]]
+    plans = {night.names[r["recording"]]: r["plan"] for r in reply["recordings"]}
+    assert {name: plan["state"] for name, plan in plans.items()} == {
+        "late": "planned",
+        "other": "planned",
+        "extra": "not_planned",
+        "after": "unknown",
+        "elsewhere": "planned",
+    }
+    assert plans["late"]["start"] == times("", 0, 60)[1]
+    assert (plans["other"]["receiver"], plans["elsewhere"]["receiver"]) == (ONE, TWO)
+    assert "missed" not in json.dumps(reply)
+
+    # A recording that was never imported could be the one that seems to be missing.
+    night.job(99, "error", error="ValueError")
+    states = {state for own in gaps().values() for state, *_ in own}
+    assert states == {"not_loaded", "idle", "unknown"}
+
+    night.pg.execute("DROP TABLE viewer_derived.plan")
+    assert {state for own in gaps().values() for state, *_ in own} == {"unknown"}
+    assert night.get("")["recordings"][0]["plan"] == {"state": "unknown"}
+
+    soon = datetime.now(UTC) + timedelta(days=1)
+    future = night.get("/timeline", **{"from": soon.isoformat(), "to": (soon + MINUTE).isoformat()})
+    assert not any(row["gaps"] for row in future["receivers"])
+    too_long = night.get("/timeline", 400, **{"from": at(0), "to": "2025-12-25T20:00Z"})
+    assert too_long["error"]["code"] == "too_long"
+
+
+def test_one_recording(night: Night) -> None:
+    night.record("one", 0, minutes=3, texts=4, state="error", node="ex-node", error="/invented/x")
+    night.searched("one", "example-example", {0: "found", 1: "skipped", 2: "empty"}, channels=2)
+    night.searched("one", "example-quiet", {0: "empty", 1: "empty"})
+    capture = {
+        "file": "/invented/one.iq",
+        "gain": 20.5,
+        "pass_name": "EX pass",
+        "usable_hz": 2_000_000,
+        "gaps": [[10, data.RATE], [20, data.RATE // 2]],
+    }
+    night.pg.execute(
+        "UPDATE radio.recording SET setup=%s,seconds=150", (json.dumps({"capture": capture}),)
+    )
+    one = night.get("/" + night.uids["one"])
+    assert (one["start"], one["seconds"], one["rate"], one["rows"]) == (
+        at(0).replace("Z", ".000000Z"),
+        150,
+        data.RATE,
+        4,
+    )
+    assert (one["low_hz"], one["high_hz"]) == (data.PAGER - 10**6, data.PAGER + 10**6)
+    assert (one["settings"]["gain"], one["settings"]["pass_name"]) == (20.5, "EX pass")
+    assert (one["settings"]["breaks"], one["settings"]["lost_seconds"]) == (2, 1.5)
+    decoders = {(d["name"], d["version"]): d for d in one["decoders"]}
+    read, quiet = decoders["example-example", "7"], decoders["example-quiet", "7"]
+    assert decoders["example-example", "1"]["rows"] == 4
+    assert decoders["example-example", "1"]["searched"] is None  # nothing says what it searched
+    assert (read["channels"], read["searched"], read["searched_seconds"]) == (
+        2,
+        [[0, 60], [120, 150]],
+        90,
+    )
+    assert read["found"] == [[0, 60]]
+    assert (quiet["rows"], quiet["searched"]) == (0, [[0, 120]])
+    assert one["job"]["technical"] == {"worker": "ex-node", "error": "Other", "import_error": None}
+    assert one["runs"][0]["result"] == "ok"
+    assert night.get("/xyz", 400)["error"]["code"] == "bad_recording"
+
+
+def test_jobs(night: Night) -> None:
+    seen, past = EVENING + 5 * MINUTE, datetime.now(UTC) - MINUTE
+    night.record("done", 0)
+    night.job(2, "ready", seconds=600)
+    night.job(3, "running", node="ex-node", attempt=2, heartbeat=seen)
+    night.job(4, "running", node="ex-node", attempt=3, heartbeat=seen, expires=past, crashes=1)
+    night.job(5, "error", error="MemoryKill", attempt=4, heartbeat=seen)
+    night.job(6, loaded=None)
+    night.job(7, loaded=None, load_error="OSError")
+    reply = night.get("/jobs")
+    assert [job["state"] for job in reply["jobs"]] == [
+        *("failed", "import_failed", "stalled", "running", "waiting", "queued", "done"),
+    ]
+    assert reply["counts"] == dict.fromkeys(reply["counts"], 1) and len(reply["counts"]) == 7
+    assert (reply["queue"], reply["loading"]) == ("open", True)
+    stalled = reply["jobs"][2]
+    assert (stalled["attempt"], stalled["crashes"], stalled["seen"]) == (
+        3,
+        1,
+        "2025-10-25T20:05:00.000000Z",
+    )
+    for job in reply["jobs"]:
+        assert "ex-node" not in json.dumps({**job, "technical": None})
+    assert reply["jobs"][-1]["recording"] == night.uids["done"]
+    assert reply["jobs"][0]["recording"] is None  # it was never imported
+    [failed] = night.get("/jobs", state="failed")["jobs"]
+    assert failed["technical"]["error"] == "MemoryKill"
+    night.pg.execute("INSERT INTO radio.harvest_control VALUES(%s,'','pause')", (PLAN,))
+    assert night.get("/jobs")["queue"] == "paused"
+
+
+def test_media(night: Night) -> None:
+    share = night.world.folder / "share"
+
+    def stored(name: str, start: float, *names: str, **call: str) -> None:
+        """Load a call for each file, and put the file there unless its name starts with "gone"."""
+        folder = Path(PLAN, name, "1", "audio")
+        (share / folder).mkdir(parents=True)
+        uid = night.record(name, start, calls=tuple(dict(call) for _ in names))
+        events = night.pg.execute(
+            """SELECT e.id FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
+            WHERE r.uid=%s ORDER BY e.t""",
+            (uid,),
+        ).fetchall()
+        for (event,), file in zip(events, names, strict=True):
+            path = f"{STORED}/{folder}/{file}"
+            night.pg.execute("UPDATE radio.call SET mp3=%s WHERE event_id=%s", (path, event))
+            if not file.startswith("gone"):
+                (share / folder / file).write_bytes(b"sound")
+
+    stored("whole", 0, "a.mp3", "b.mp3")
+    stored("partly", 20, "a.mp3", "gone.mp3", "link.mp3")
+    stored("folder", 40, "a.mp3")
+    stored("secret", 60, "gone.mp3", encrypted="yes")
+    night.record("quiet", 80, texts=1)
+    (share / PLAN / "partly/1/audio/link.mp3").unlink()
+    (share / PLAN / "partly/1/audio/link.mp3").symlink_to(share / PLAN / "whole/1/audio/a.mp3")
+    shutil.rmtree(share / PLAN / "folder")
+
+    def media() -> dict[str, tuple[str, int, int]]:
+        reply = night.get("/media", recording=list(night.uids.values()))["media"]
+        return {night.names[u]: (m["state"], m["expected"], m["missing"]) for u, m in reply.items()}
+
+    assert media() == {
+        "whole": ("available", 2, 0),
+        "partly": ("media_missing", 3, 2),
+        "folder": ("media_missing", 1, 1),
+        "secret": ("none", 0, 0),
+        "quiet": ("none", 0, 0),
+    }
+    assert night.found(state="media_missing") == ["folder", "partly"]
+    first = night.get("", state="media_missing", limit=1)
+    assert night.names[first["recordings"][0]["recording"]] == "folder"
+    assert night.found(state="media_missing", limit=1, after=first["after"]) == ["partly"]
+    assert "media_missing" in first["recordings"][0]["states"]
+
+    # A share that is away says nothing about its files.
+    shutil.rmtree(share)
+    assert {state for state, *_ in media().values()} == {"storage_missing", "none"}
+    away = night.get("", state="media_missing")
+    assert (away["recordings"], away["unchecked"]) == ([], 3)
+
+
+def test_first_heard(night: Night) -> None:
+    night.record("old", -100, texts=1)
+    night.record("new", 10, texts=2)
+
+    def first() -> dict[str, Any]:
+        [one] = night.get("/first-heard", **{"from": at(0), "to": at(60)})["identities"]
+        return one
+
+    one = first()
+    assert (one["value"], one["name"]) == ("EX-new", None)
+    assert one["first"] == "2025-10-25T20:10:01.000000Z"
+    # A name shows at once, before any refresh has copied it.
+    change(night.client, "name", "EX name", subject=one["id"])
+    assert first()["name"] == "EX name"
+
+
+def test_live_radio_has_its_own_state(night: Night) -> None:
+    assert night.get("/live")["live"]["state"] == "not_set"
+    with closing(socket.create_server(("127.0.0.1", 0))) as service:
+        port = service.getsockname()[1]
+        config = night.world.config
+        config.write_text(
+            config.read_text().replace("[viewer]", f"[viewer]\nlive='http://127.0.0.1:{port}'", 1)
+        )
+        settings = resolve(load_config(config).viewer, night.world.folder)
+        with TestClient(create_app(settings), "http://localhost") as client:
+            path = "/api/v1/recordings/live"
+            assert client.get(path).json()["live"]["state"] == "available"
+            service.close()
+            live = client.get(path).json()["live"]
+            assert live["state"] == "off" and live["checked"]
+            assert client.get("/api/v1/recordings").status_code == 200
+
+
+def test_a_plain_copy(evening: str, tmp_path: Path) -> None:
+    """A copy made by "listen sync" has no queue, no coverage and no tables of the viewer."""
+    from tests.viewer.test_app import settings
+
+    with TestClient(create_app(settings(tmp_path, dsn=evening)), "http://localhost") as client:
+
+        def get(path: str, **query: str) -> Any:
+            reply = client.get("/api/v1/recordings" + path, params=query)
+            assert reply.status_code == 200, reply.text
+            return reply.json()
+
+        reply = get("")
+        assert len(reply["recordings"]) == len(data.recordings()) and reply["loading"] is False
+        assert {tuple(row["states"]) for row in reply["recordings"]} == {("heard",)}
+        jobs = get("/jobs")
+        assert (jobs["queue"], jobs["jobs"]) == ("none", [])
+        hour = get("/timeline", **{"from": "2025-10-26T01:30Z", "to": "2025-10-26T03:00Z"})
+        [first] = [row for row in hour["receivers"] if row["receiver"] == ONE]
+        assert [gap["state"] for gap in first["gaps"]] == ["unknown"]
+        assert first["gaps"][0]["end"] == "2025-10-26T03:00:00.000000Z"
+        one = get("/" + reply["recordings"][0]["recording"])
+        assert one["decoders"] and all(d["searched"] is None for d in one["decoders"])
+        assert (one["job"], one["runs"]) == (None, [])
+        assert get("/first-heard", **{"from": "2025-10-25T22:00Z", "to": "2025-10-26T04:00Z"})[
+            "identities"
+        ]

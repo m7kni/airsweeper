@@ -1,0 +1,783 @@
+"""What was recorded, what was read from it, and what is missing.
+
+A recording can have several states. A time without a recording has one of its own, which depends
+on what is known about the schedule. No reply holds a stored path or the name of a file.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import stat
+import time
+from collections import Counter, defaultdict
+from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
+from itertools import pairwise
+from pathlib import Path
+from typing import Any, LiteralString
+from urllib.parse import urlsplit
+from uuid import UUID
+
+from psycopg import AsyncConnection
+from psycopg.rows import dict_row
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from airsweeper.harvest.evidence import LOADER
+from airsweeper.harvest.replica import SOURCE
+from airsweeper.viewer import files, ids, refresh
+from airsweeper.viewer.api.summary import _open
+from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.paging import stamp
+
+STATES = ("heard", "silent", "unknown", "failed", "import_failed", "waiting", "media_missing")
+JOBS = ("failed", "import_failed", "stalled", "running", "waiting", "queued", "done")
+_MOST = 200
+_LONGEST = timedelta(days=8)  # of one timeline
+_SPANS = 2000  # recordings on one timeline
+_RECENT = timedelta(days=7)  # a receiver that recorded this lately belongs on a timeline
+_BREAK = timedelta(seconds=1)  # a shorter pause between two recordings is not a gap
+_CHECKING = 4.0  # seconds that one reply may look for files
+_FILTERS = frozenset(
+    (
+        *("from", "to", "min_seconds", "max_seconds", "low", "high", "rate", "receiver"),
+        *("stage", "state", "after", "limit"),
+    )
+)
+Row = dict[str, Any]
+
+
+def _only(request: Request, *known: str) -> None:
+    """Refuse an unknown filter. Leaving it out in silence would show the wrong recordings."""
+    given = [name for name, _ in request.query_params.multi_items()]
+    if set(given) - set(known):
+        raise Problem("bad_filter", "There is no such filter for recordings.")
+    if len(given) > len(set(given)) and known != ("recording",):
+        raise Problem("bad_filter", "Give each filter for recordings only once.")
+
+
+def _moment(request: Request, name: str) -> datetime | None:
+    text = request.query_params.get(name)
+    if text is None:
+        return None
+    try:
+        # A plus sign in an address means a space.
+        value = datetime.fromisoformat(text.replace(" ", "+"))
+        if value.tzinfo:
+            return value.astimezone(UTC)
+    except ValueError, OverflowError:
+        pass
+    raise Problem("bad_time", f"{name} must be a time with its zone, such as 2025-01-01T20:00Z.")
+
+
+def _span(request: Request) -> tuple[datetime, datetime]:
+    start, end = _moment(request, "from"), _moment(request, "to")
+    if not start or not end or start >= end:
+        raise Problem("bad_time", "Give from and to, with from before to.")
+    return start, end
+
+
+def _number(request: Request, name: str) -> int | None:
+    text = request.query_params.get(name)
+    if text is None:
+        return None
+    if not (text.isascii() and text.isdigit() and len(text) < 16):
+        raise Problem("bad_number", f"{name} must be a whole number.")
+    return int(text)
+
+
+def _limit(request: Request) -> int:
+    limit = _number(request, "limit")
+    return 100 if limit is None else max(1, min(limit, _MOST))
+
+
+def _choice(request: Request, known: Iterable[str]) -> str | None:
+    state = request.query_params.get("state")
+    if state is not None and state not in known:
+        raise Problem("bad_state", "There is no such state.")
+    return state
+
+
+async def _rows(conn: AsyncConnection, query: str, values: Row | None = None) -> list[Row]:
+    async with conn.cursor(row_factory=dict_row) as cursor:
+        await cursor.execute(query.encode(), values or {})
+        return await cursor.fetchall()
+
+
+async def _may_read(conn: AsyncConnection, table: str) -> bool:
+    [row] = await _rows(
+        conn, "SELECT has_table_privilege(%(table)s,'SELECT') AS may", {"table": table}
+    )
+    return row["may"]
+
+
+async def _jobs(conn: AsyncConnection) -> str | None:
+    """SQL for the jobs of a shared harvest with the state that a reader needs, if it has a queue."""
+    there = await refresh.existing(conn, "radio.harvest_job", "radio.harvest_move")
+    if "radio.harvest_job" not in there:
+        return None
+    lost = ""
+    if "radio.harvest_move" in there and await _may_read(conn, "radio.harvest_move"):
+        # After a release move, nobody will run or load the jobs of the queue that lost. The first
+        # move makes this table, so the right to read it can be missing. Those jobs then still show.
+        lost = """WHERE NOT EXISTS(SELECT FROM radio.harvest_move m
+            WHERE m.phase='accepted' AND m.previous=j.plan OR m.phase='reverted' AND m.plan=j.plan)"""
+    return f"""(SELECT {SOURCE} AS source,j.plan,j.seconds,j.node,j.attempt,j.crashes,j.heartbeat,
+        j.loaded,j.error,j.load_error,CASE
+            WHEN j.state='error' THEN 'failed'
+            WHEN j.state='running' AND j.expires<=now() THEN 'stalled'
+            WHEN j.state='running' THEN 'running'
+            WHEN j.state IN ('ready','kept') THEN 'queued'
+            WHEN j.load_error IS NOT NULL THEN 'import_failed'
+            WHEN j.loaded IS NULL THEN 'waiting' ELSE 'done' END AS state
+        FROM radio.harvest_job j {lost})"""
+
+
+async def _described(conn: AsyncConnection) -> str:
+    """SQL for every recording with its states.
+
+    "rows" is the loader's own total for each decoder, so items are not counted here.
+    """
+    there = await refresh.existing(conn, "radio.harvest_source", "radio.reading_minute")
+    failed = "false"
+    state, loader, joins = "NULL::text", "false", ""
+    if "radio.harvest_source" in there:
+        joins = "LEFT JOIN radio.harvest_source h ON h.recording_id=r.id"
+        # As JSON, because an older copy has no "loader" column.
+        loader = f"coalesce(coalesce((to_jsonb(h)->>'loader')::int,1)<{LOADER} AND h.source IS NOT NULL,false)"
+        failed = """coalesce((SELECT i.details->>'result'='failed' FROM radio.import_run i
+            WHERE i.source=h.source ORDER BY i.run_id DESC LIMIT 1),false)"""
+        if jobs := await _jobs(conn):
+            joins += f" LEFT JOIN {jobs} j ON j.source=h.source"
+            state = "j.state"
+    searched = "false"  # looked up last, and only for a recording without items
+    if "radio.reading_minute" in there:
+        searched = """EXISTS(SELECT FROM radio.reading_minute m
+            WHERE m.recording_id=d.id AND m.state IN ('empty','found'))"""
+    return f"""(SELECT d.*,array_remove(ARRAY[
+            CASE WHEN failed THEN 'failed' END,
+            CASE WHEN job='import_failed' THEN 'import_failed' END,
+            CASE WHEN waiting THEN 'waiting' END,
+            CASE WHEN rows>0 THEN 'heard'
+                WHEN failed OR waiting OR job='import_failed' THEN NULL
+                WHEN {searched} THEN 'silent' ELSE 'unknown' END],NULL) AS states
+        FROM (SELECT f.*,failed_run OR coalesce(job='failed',false) AS failed,
+                coalesce(job='waiting',false) OR older AND job IS DISTINCT FROM 'import_failed' AS waiting
+            FROM (SELECT r.id,r.uid,r.radio AS receiver,r.stage,r.start,r.seconds,r.centre_hz,r.rate,
+                r.setup->'capture' AS capture,{state} AS job,{loader} AS older,{failed} AS failed_run,
+                coalesce((SELECT sum(b.rows) FROM radio.batch b
+                    WHERE b.recording_id=r.id),0)::bigint AS rows
+                FROM radio.recording r {joins}) f) d)"""
+
+
+def _end(row: Row) -> datetime | None:
+    return None if row["seconds"] is None else row["start"] + timedelta(seconds=row["seconds"])
+
+
+def _whole(value: Any) -> int | None:
+    return value if type(value) is int else None
+
+
+def _band(row: Row) -> tuple[int | None, int | None]:
+    """The part of the spectrum that can be used, or the whole width where that is not known."""
+    capture = row["capture"] if isinstance(row["capture"], dict) else {}
+    width = _whole(capture.get("usable_hz")) or 0
+    if row["centre_hz"] is None or not row["rate"]:
+        return None, None
+    if not 0 < width <= row["rate"]:
+        width = row["rate"]
+    return row["centre_hz"] - width // 2, row["centre_hz"] + width // 2
+
+
+async def _plans(conn: AsyncConnection, start: datetime, end: datetime) -> list[Row]:
+    if not await refresh.existing(conn, "viewer_derived.plan"):
+        return []
+    return await _rows(
+        conn,
+        """SELECT receiver,start_t AS start,end_t AS end,low_hz,high_hz FROM viewer_derived.plan
+        WHERE start_t<%(end)s AND end_t>%(start)s ORDER BY start_t,receiver""",
+        {"start": start, "end": end},
+    )
+
+
+def _public_plan(plan: Row) -> Row:
+    return {**plan, "start": stamp(plan["start"]), "end": stamp(plan["end"])}
+
+
+def _planned(row: Row, plans: list[Row]) -> Row:
+    """The plan that this recording belongs to. A recorder can start late or use another receiver."""
+    start, end = row["start"], _end(row) or row["start"] + _BREAK
+    low, high = _band(row)
+
+    def shared(plan: Row) -> timedelta:
+        return min(end, plan["end"]) - max(start, plan["start"])
+
+    def near(plan: Row) -> tuple[bool, bool]:
+        band = (
+            low is not None and high is not None and plan["low_hz"] < high and low < plan["high_hz"]
+        )
+        return band, plan["receiver"] == row["receiver"]
+
+    nearby = [plan for plan in plans if shared(plan) > timedelta()]
+    planned = [plan for plan in nearby if plan["low_hz"] is not None and any(near(plan))]
+    if planned:
+        best = max(planned, key=lambda plan: (sum(near(plan)), shared(plan)))
+        return {"state": "planned", **_public_plan(best)}
+    idle = any(plan["receiver"] == row["receiver"] for plan in nearby)
+    return {"state": "not_planned" if idle else "unknown"}
+
+
+def _public(row: Row, plans: list[Row]) -> Row:
+    end = _end(row)
+    low, high = _band(row)
+    names = ("receiver", "stage", "seconds", "centre_hz", "rate", "rows", "states")
+    return {
+        "recording": row["uid"].hex,
+        **{name: row[name] for name in names},
+        "start": stamp(row["start"]),
+        "end": stamp(end) if end else None,
+        "low_hz": low,
+        "high_hz": high,
+        "plan": _planned(row, plans),
+    }
+
+
+async def _plans_of(conn: AsyncConnection, rows: list[Row]) -> list[Row]:
+    if not rows:
+        return []
+    return await _plans(
+        conn,
+        min(row["start"] for row in rows),
+        max(_end(row) or row["start"] + _BREAK for row in rows),
+    )
+
+
+async def _media(request: Request, uids: list[UUID]) -> dict[str, Row]:
+    """Whether the stored audio of each recording is still there. What it holds is checked on play."""
+    async with _open(request) as conn:
+        rows = await _rows(
+            conn,
+            """WITH wanted AS MATERIALIZED (SELECT id,uid,start,
+                    start+coalesce(seconds,86400)*interval '1 second' AS stop
+                FROM radio.recording WHERE uid=ANY(%(uids)s))
+            SELECT w.uid,c.mp3 FROM radio.event e JOIN wanted w ON w.id=e.recording_id
+            JOIN radio.call c ON c.event_id=e.id JOIN radio.protocol p ON p.id=e.protocol_id
+            WHERE e.kind='call' AND e.t>=(SELECT min(start) FROM wanted)-interval '1 hour'
+                AND e.t<=(SELECT max(stop) FROM wanted)+interval '1 hour'
+                AND NOT e.encrypted AND c.status NOT LIKE 'encrypted%%' AND c.mp3<>''
+                AND p.name=ANY(%(audible)s)""",
+            {"uids": uids, "audible": sorted(files.AUDIBLE)},
+        )
+    paths: dict[str, list[str]] = {uid.hex: [] for uid in uids}
+    for row in rows:
+        paths[row["uid"].hex].append(row["mp3"])
+    store, away = request.app.state.files, {}
+    turn = asyncio.Semaphore(4)  # the threads of a folder are also for whoever plays a call
+
+    async def one(stored: list[str]) -> Row:
+        async with turn:
+            return await _there(store, stored, away)
+
+    found = await asyncio.gather(*(one(stored) for stored in paths.values()))
+    return dict(zip(paths, found, strict=True))
+
+
+async def _there(store: files.Files, stored: list[str], away: dict[str, str]) -> Row:
+    """Look for these files, one folder at a time. "away" remembers a storage that did not answer."""
+    if not stored:
+        return {"state": "none", "expected": 0, "missing": 0}
+    folders: dict[tuple[str, Path, tuple[str, ...]], list[str]] = defaultdict(list)
+    missing, trouble = 0, ""
+    for path in stored:
+        try:
+            name, root, parts = store._place(path)
+            folders[name, root.folder, parts[:-1]].append(parts[-1])
+        except Problem as problem:
+            trouble = files._code(problem)
+    for (name, root, parts), names in folders.items():
+
+        def count(step: files.Step, root=root, parts=parts, names=names) -> int:
+            folder = files._open(root, parts, step) if parts else files._open_root(root)
+            try:
+                gone = 0
+                for one in names:
+                    step()
+                    try:
+                        info = os.stat(one, dir_fd=folder, follow_symlinks=False)
+                        gone += not stat.S_ISREG(info.st_mode) or not info.st_size
+                    except FileNotFoundError:
+                        gone += 1
+                return gone
+            finally:
+                os.close(folder)
+
+        try:
+            if name in away:
+                trouble = away[name]
+                continue
+            missing += await store._lanes[name].run(count)
+        except Problem as problem:
+            code = files._code(problem)
+            if code in ("folder_missing", "file_missing"):
+                missing += len(names)
+                continue
+            trouble = code
+            if code.startswith("storage_"):
+                away[name] = code
+    state = "media_missing" if missing else trouble or "available"
+    return {"state": state, "expected": len(stored), "missing": missing}
+
+
+def _place(text: str | None) -> Row:
+    if text is None:
+        return {}
+    try:
+        at, _, uid = text.partition("_")
+        return {"after_t": datetime.fromisoformat(at), "after_uid": ids.recording(uid)}
+    except ValueError, Problem:
+        raise Problem("bad_place", "This place in the list cannot be read.") from None
+
+
+async def _page(request: Request, values: Row, limit: int) -> tuple[list[Row], list[Row], Row]:
+    """The next recordings, their plans and the age of the data, from one snapshot."""
+    where = {
+        "from": "start+coalesce(seconds,0)*interval '1 second'>=%(from)s",
+        "to": "start<%(to)s",
+        "min_seconds": "seconds>=%(min_seconds)s",
+        "max_seconds": "seconds<=%(max_seconds)s",
+        "low": "centre_hz>=%(low)s",
+        "high": "centre_hz<=%(high)s",
+        "rate": "rate=%(rate)s",
+        "receiver": "receiver=%(receiver)s",
+        "stage": "stage=%(stage)s",
+        "state": "%(state)s=ANY(states)",
+        "after_t": "(start,uid)<(%(after_t)s,%(after_uid)s)",
+    }
+    chosen = " AND ".join(text for name, text in where.items() if values.get(name) is not None)
+    async with _open(request) as conn:
+        rows = await _rows(
+            conn,
+            f"""SELECT * FROM {await _described(conn)} d WHERE {chosen or "true"}
+            ORDER BY start DESC,uid DESC LIMIT %(limit)s""",
+            {**values, "limit": limit},
+        )
+        return rows, await _plans_of(conn, rows), await refresh.status(conn)
+
+
+async def show_list(request: Request) -> JSONResponse:
+    """List recordings, newest first. Give "after" back for the next page.
+
+    Filters are from, to, min_seconds, max_seconds, low and high (of the centre, in hertz), rate,
+    receiver, stage and state. For the state "media_missing" the files are looked for, so a reply
+    can hold fewer than were asked for. "unchecked" counts recordings whose storage did not answer.
+    """
+    _only(request, *_FILTERS)
+    state, limit = _choice(request, STATES), _limit(request)
+    values = {
+        "from": _moment(request, "from"),
+        "to": _moment(request, "to"),
+        **{n: _number(request, n) for n in ("min_seconds", "max_seconds", "low", "high", "rate")},
+        "receiver": request.query_params.get("receiver"),
+        "stage": request.query_params.get("stage"),
+        "state": state,
+        **_place(request.query_params.get("after")),
+    }
+    looking = state == "media_missing"
+    if looking:
+        del values["state"]
+    began, unchecked = time.monotonic(), 0
+    found: list[Row] = []
+    while True:
+        rows, plans, status = await _page(request, values, limit + 1)
+        more, rows = len(rows) > limit, rows[:limit]
+        shown = [_public(row, plans) for row in rows]
+        if looking and rows:
+            media = await _media(request, [row["uid"] for row in rows])
+            for row in shown:
+                row["media"] = media[row["recording"]]
+                if row["media"]["state"] == "media_missing":
+                    row["states"] = [*row["states"], "media_missing"]
+                elif row["media"]["state"] not in ("none", "available"):
+                    unchecked += 1
+            shown = [row for row in shown if "media_missing" in row["states"]]
+        room = limit - len(found)
+        last = rows[-1] if rows else None
+        if len(shown) > room:
+            more, shown = True, shown[:room]
+            last = next(row for row in rows if row["uid"].hex == shown[-1]["recording"])
+        found += shown
+        if last:
+            values |= {"after_t": last["start"], "after_uid": last["uid"]}
+        if not looking or not more or len(found) >= limit or time.monotonic() - began > _CHECKING:
+            break
+    after = f"{stamp(last['start'])}_{last['uid'].hex}" if more and last else None
+    return JSONResponse({**status, "recordings": found, "after": after, "unchecked": unchecked})
+
+
+async def show_choices(request: Request) -> JSONResponse:
+    """List the receivers, stages and sample rates that recordings have."""
+    async with _open(request) as conn:
+        [row] = await _rows(
+            conn,
+            """SELECT array_agg(DISTINCT radio) FILTER (WHERE radio IS NOT NULL) AS receivers,
+                array_agg(DISTINCT stage) FILTER (WHERE stage IS NOT NULL) AS stages,
+                array_agg(DISTINCT rate) FILTER (WHERE rate IS NOT NULL) AS rates
+            FROM radio.recording""",
+        )
+    return JSONResponse({**{name: value or [] for name, value in row.items()}, "states": STATES})
+
+
+def _joined(spans: Iterable[tuple[datetime, datetime]], least: int = 1) -> list[Row]:
+    """The times that at least so many of these spans cover."""
+    edges = sorted((at, step) for a, b in spans if a < b for at, step in ((a, 1), (b, -1)))
+    deep, start, out = 0, None, []
+    for i, (at, step) in enumerate(edges):
+        deep += step
+        if i + 1 < len(edges) and edges[i + 1][0] == at:
+            continue
+        if deep >= least and start is None:
+            start = at
+        elif deep < least and start is not None:
+            out.append({"start": start, "end": at})
+            start = None
+    return out
+
+
+def _gaps(
+    covered: list[Row], start: datetime, end: datetime, plans: list[Row], sure: bool
+) -> list[Row]:
+    """Times without a recording of one receiver, cut where its schedule changes.
+
+    "sure" is false while a recording waits for its import. Its time is not known before that, so
+    nothing planned can be called "not recorded" yet.
+    """
+    empty, at = [], start
+    for span in [*covered, {"start": end, "end": end}]:
+        if span["start"] - at >= _BREAK:
+            empty.append((at, span["start"]))
+        at = max(at, span["end"])
+    out = []
+    for a, b in empty:
+        cuts = sorted({a, b, *(t for p in plans for t in (p["start"], p["end"]) if a < t < b)})
+        for left, right in pairwise(cuts):
+            over = [p for p in plans if p["start"] <= left and p["end"] >= right]
+            meant = next((p for p in over if p["low_hz"] is not None), None)
+            if meant:
+                state = "not_recorded" if sure else "not_loaded"
+            else:
+                state = "idle" if over else "unknown"
+            gap = {"start": stamp(left), "end": stamp(right), "state": state}
+            out.append({**gap, "plan": _public_plan(meant) if meant else None})
+    return out
+
+
+async def show_timeline(request: Request) -> JSONResponse:
+    """Show each receiver between "from" and "to": its recordings, gaps and overlaps."""
+    _only(request, "from", "to")
+    start, end = _span(request)
+    if end - start > _LONGEST:
+        raise Problem("too_long", "A timeline holds 8 days at most.")
+    async with _open(request) as conn:
+        [clock] = await _rows(conn, "SELECT now() AS now")
+        rows = await _rows(
+            conn,
+            f"""SELECT * FROM {await _described(conn)} d WHERE start<%(end)s
+                AND start+coalesce(seconds,0)*interval '1 second'>=%(start)s
+            ORDER BY start,uid LIMIT %(most)s""",
+            {"start": start, "end": end, "most": _SPANS + 1},
+        )
+        lately = await _rows(
+            conn,
+            """SELECT DISTINCT radio AS receiver FROM radio.recording
+            WHERE start<%(end)s AND start>=%(recent)s""",
+            {"end": end, "recent": start - _RECENT},
+        )
+        plans = await _plans(conn, start, end)
+        status = await refresh.status(conn)
+        sure = not status["loading"]
+        if sure and (jobs := await _jobs(conn)):
+            [waiting] = await _rows(
+                conn, f"SELECT EXISTS(SELECT FROM {jobs} j WHERE loaded IS NULL)"
+            )
+            sure = not waiting["exists"]
+    more, rows = len(rows) > _SPANS, rows[:_SPANS]
+    # The future is not a gap, and neither is what was left out of this reply.
+    until = min(end, clock["now"], *([rows[-1]["start"]] if more else []))
+    spans: dict[str | None, list[tuple[datetime, datetime]]] = defaultdict(list)
+    for row in rows:
+        spans[row["receiver"]].append(
+            (max(start, row["start"]), min(end, _end(row) or row["start"]))
+        )
+    known = {row["receiver"] for row in (*rows, *lately, *plans)}
+    receivers = []
+    for name in sorted(known, key=lambda name: (name is None, name or "")):
+        own = [plan for plan in plans if plan["receiver"] == name]
+        gaps = _gaps(_joined(spans[name]), start, until, own, sure) if until > start else []
+        receivers.append({"receiver": name, "gaps": gaps})
+    overlaps = _joined((span for each in spans.values() for span in each), least=2)
+    return JSONResponse(
+        {
+            **status,
+            "from": stamp(start),
+            "to": stamp(end),
+            "until": stamp(max(start, until)),
+            "receivers": receivers,
+            "recordings": [_public(row, plans) for row in rows],
+            "overlaps": [{name: stamp(at) for name, at in span.items()} for span in overlaps],
+            "more": more,
+        }
+    )
+
+
+def _token(text: str | None) -> str | None:
+    """The kind of an error. Other text can hold a path or a value, so it is not passed on."""
+    if text is None:
+        return None
+    return text if re.fullmatch("[A-Za-z]{1,40}", text) else "Other"
+
+
+def _public_job(row: Row) -> Row:
+    return {
+        "job": row["source"],
+        "recording": row["uid"].hex if row["uid"] else None,
+        "start": stamp(row["start"]) if row["start"] else None,
+        "seconds": row["seconds"] or None,
+        "state": row["state"],
+        "attempt": row["attempt"],
+        "crashes": row["crashes"] or 0,
+        "seen": stamp(row["heartbeat"]) if row["heartbeat"] else None,
+        "loaded": stamp(row["loaded"]) if row["loaded"] else None,
+        "technical": {
+            "worker": row["node"],
+            "error": _token(row["error"]),
+            "import_error": _token(row["load_error"]),
+        },
+    }
+
+
+async def _found_jobs(conn: AsyncConnection, where: LiteralString, values: Row) -> list[Row]:
+    jobs = await _jobs(conn)
+    if not jobs:
+        return []
+    source, uid = "", "NULL::uuid AS uid,NULL::timestamptz AS start"
+    if await refresh.existing(conn, "radio.harvest_source"):
+        uid = "r.uid,r.start"
+        source = """LEFT JOIN radio.harvest_source h ON h.source=j.source
+            LEFT JOIN radio.recording r ON r.id=h.recording_id"""
+    return await _rows(
+        conn,
+        f"""SELECT j.*,{uid} FROM {jobs} j {source} WHERE {where}
+        ORDER BY array_position(%(order)s::text[],j.state),j.heartbeat DESC NULLS LAST,j.source
+        LIMIT %(limit)s""",
+        {**values, "order": list(JOBS)},
+    )
+
+
+async def show_jobs(request: Request) -> JSONResponse:
+    """List the processing jobs, those with a problem first, and how many are in each state.
+
+    A job that was never imported has no recording yet, so its time is not known.
+    """
+    _only(request, "state", "limit")
+    state, limit = _choice(request, JOBS), _limit(request)
+    async with _open(request) as conn:
+        status = await refresh.status(conn)
+        rows = await _found_jobs(
+            conn,
+            "(%(state)s::text IS NULL OR j.state=%(state)s)",
+            {"state": state, "limit": limit + 1},
+        )
+        counts: list[Row] = []
+        queue = "none"
+        if jobs := await _jobs(conn):
+            counts = await _rows(conn, f"SELECT state,count(*) AS jobs FROM {jobs} j GROUP BY 1")
+            [held] = await _rows(
+                conn,
+                f"""SELECT EXISTS(SELECT FROM radio.harvest_control c WHERE c.node='' AND c.mode<>'resume'
+                    AND EXISTS(SELECT FROM {jobs} j WHERE j.plan=c.plan AND j.state='queued'))""",
+            )
+            queue = "paused" if held["exists"] else "open"
+    total = Counter({row["state"]: row["jobs"] for row in counts})
+    return JSONResponse(
+        {
+            **status,
+            "queue": queue,
+            "counts": {name: total[name] for name in JOBS},
+            "jobs": [_public_job(row) for row in rows[:limit]],
+            "more": len(rows) > limit,
+        }
+    )
+
+
+def _minutes(found: Iterable[int], seconds: float | None) -> list[list[float]]:
+    """Minutes of a recording as spans in seconds from its start."""
+    out: list[list[float]] = []
+    for minute in sorted(found):
+        first, last = minute * 60.0, minute * 60.0 + 60
+        if seconds is not None:
+            last = min(last, seconds)
+        if last <= first:
+            continue
+        if out and out[-1][1] >= first:
+            out[-1][1] = last
+        else:
+            out.append([first, last])
+    return out
+
+
+async def _decoders(conn: AsyncConnection, row: Row) -> list[Row]:
+    readings: LiteralString = """(SELECT NULL::smallint AS decoder_id,0 AS channels,
+        NULL::int[] AS searched,NULL::int[] AS found WHERE false)"""
+    if await refresh.existing(conn, "radio.reading_minute"):
+        readings = """(SELECT c.decoder_id,c.channels,m.searched,m.found
+            FROM (SELECT decoder_id,count(*) AS channels FROM radio.reading
+                WHERE recording_id=%(id)s GROUP BY 1) c
+            LEFT JOIN (SELECT decoder_id,
+                array_agg(DISTINCT minute) FILTER (WHERE state IN ('empty','found')) AS searched,
+                array_agg(DISTINCT minute) FILTER (WHERE state='found') AS found
+                FROM radio.reading_minute WHERE recording_id=%(id)s GROUP BY 1) m USING(decoder_id))"""
+    rows = await _rows(
+        conn,
+        f"""SELECT d.name,d.version,coalesce(b.rows,0) AS rows,q.channels,q.searched,q.found
+        FROM (SELECT * FROM radio.batch WHERE recording_id=%(id)s) b
+        FULL JOIN {readings} q USING(decoder_id) JOIN radio.decoder d ON d.id=decoder_id
+        ORDER BY rows DESC,d.name,d.version""",
+        {"id": row["id"]},
+    )
+    out = []
+    for one in rows:
+        # A copy without coverage does not know what was searched, which is not the same as nothing.
+        known = one["channels"] is not None
+        spans = _minutes(one["searched"] or (), row["seconds"])
+        out.append(
+            {
+                **{name: one[name] for name in ("name", "version", "rows", "channels")},
+                "searched": spans if known else None,
+                "searched_seconds": sum(b - a for a, b in spans) if known else None,
+                "found": _minutes(one["found"] or (), row["seconds"]) if known else None,
+            }
+        )
+    return out
+
+
+def _settings(row: Row) -> Row:
+    """What is known about how it was recorded. The names of files are left out."""
+    capture = row["capture"] if isinstance(row["capture"], dict) else {}
+    names = ("format", "gain", "pass_name", "visit", "part", "usable_hz", "scale", "dropped")
+    out = {n: v if isinstance(v := capture.get(n), str | int | float) else None for n in names}
+    gaps = capture.get("gaps")
+    if isinstance(gaps, list) and row["rate"]:
+        lost = [_whole(gap[1]) for gap in gaps if isinstance(gap, list) and len(gap) == 2]
+        out |= {"breaks": len(gaps), "lost_seconds": sum(n or 0 for n in lost) / row["rate"]}
+    return out
+
+
+async def show_one(request: Request) -> JSONResponse:
+    """Show one recording: its settings, plan, decoders with the time each covered, and errors."""
+    uid = ids.recording(request.path_params["uid"])
+    async with _open(request) as conn:
+        rows = await _rows(
+            conn, f"SELECT * FROM {await _described(conn)} d WHERE uid=%(uid)s", {"uid": uid}
+        )
+        if not rows:
+            raise Problem("no_recording", "This recording is not in the search copy.", 404)
+        [row] = rows
+        jobs, runs = [], []
+        if await refresh.existing(conn, "radio.harvest_source"):
+            jobs = await _found_jobs(conn, "r.uid=%(uid)s", {"uid": uid, "limit": 1})
+            runs = await _rows(
+                conn,
+                """SELECT i.details->>'result' AS result,i.details->>'version' AS version,
+                    i.details->>'started' AS started,i.details->>'ended' AS ended
+                FROM radio.import_run i JOIN radio.harvest_source h ON h.source=i.source
+                WHERE h.recording_id=%(id)s ORDER BY i.run_id DESC LIMIT 20""",
+                {"id": row["id"]},
+            )
+        return JSONResponse(
+            {
+                **await refresh.status(conn),
+                **_public(row, await _plans_of(conn, rows)),
+                "settings": _settings(row),
+                "decoders": await _decoders(conn, row),
+                "job": _public_job(jobs[0]) if jobs else None,
+                "runs": runs,
+            }
+        )
+
+
+async def show_media(request: Request) -> JSONResponse:
+    """Say whether the stored audio of these recordings is there. Repeat "recording" for each."""
+    _only(request, "recording")
+    asked = [ids.recording(text) for text in request.query_params.getlist("recording")]
+    if not 0 < len(asked) <= _MOST:
+        raise Problem("bad_recording", f"Give from 1 to {_MOST} recordings.")
+    media = await _media(request, list(dict.fromkeys(asked)))
+    return JSONResponse({"checked": stamp(datetime.now(UTC)), "media": media})
+
+
+async def show_first(request: Request) -> JSONResponse:
+    """List identities that were heard for the first time between "from" and "to"."""
+    _only(request, "from", "to", "limit")
+    (start, end), limit = _span(request), _limit(request)
+    async with _open(request) as conn:
+        rows = await _rows(
+            conn,
+            """SELECT scheme,value,first_t AS first FROM radio.party
+            WHERE first_t>=%(start)s AND first_t<%(end)s
+            ORDER BY first_t DESC,id LIMIT %(limit)s""",
+            {"start": start, "end": end, "limit": limit + 1},
+        )
+        found = [
+            {
+                "id": str(ids.Identity(row["scheme"], row["value"])),
+                "scheme": row["scheme"],
+                "value": row["value"],
+                "name": None,
+                "first": stamp(row["first"]),
+            }
+            for row in rows[:limit]
+        ]
+        # From the edits themselves, so that a name is never older than the last edit.
+        if await refresh.existing(conn, "viewer.name"):
+            names = await _rows(
+                conn,
+                "SELECT identity,name FROM viewer.name WHERE identity=ANY(%(ids)s) ORDER BY at",
+                {"ids": [one["id"] for one in found]},
+            )
+            given = {row["identity"]: row["name"] for row in names}
+            for one in found:
+                one["name"] = given.get(one["id"])
+        status = await refresh.status(conn)
+    return JSONResponse({**status, "identities": found, "more": len(rows) > limit})
+
+
+async def show_live(request: Request) -> JSONResponse:
+    """Say whether the live radio service accepts a connection. Saved data does not need it."""
+    address = urlsplit(request.app.state.settings.live)
+    state = "not_set"
+    if address.hostname:
+        try:
+            async with asyncio.timeout(2):
+                _, writer = await asyncio.open_connection(
+                    address.hostname, address.port or (443 if address.scheme == "https" else 80)
+                )
+            writer.close()
+            state = "available"
+        except OSError:  # a time limit is one too
+            state = "off"
+    return JSONResponse({"live": {"state": state, "checked": stamp(datetime.now(UTC))}})
+
+
+routes = [
+    Route("/recordings", show_list),
+    Route("/recordings/choices", show_choices),
+    Route("/recordings/timeline", show_timeline),
+    Route("/recordings/jobs", show_jobs),
+    Route("/recordings/media", show_media),
+    Route("/recordings/first-heard", show_first),
+    Route("/recordings/live", show_live),
+    Route("/recordings/{uid}", show_one),
+]
