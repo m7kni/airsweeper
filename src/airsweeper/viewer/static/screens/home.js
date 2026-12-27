@@ -37,7 +37,7 @@ async function newestNight(signal) {
       if (await newest({ from, to })) return day;
       const before = await newest({ to: from });
       if (!before) break;
-      day = [dateOf(before.start), shift(day, -1)].sort()[0]; // a gap can be long
+      day = [dateOf(before.end || before.start), shift(day, -1)].sort()[0]; // a gap can be long
     }
   } catch (error) {
     if (signal.aborted) throw error; // otherwise the parts of the page say what is wrong
