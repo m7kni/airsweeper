@@ -13,7 +13,7 @@ from math import gcd
 import numpy as np
 from scipy import ndimage, signal
 
-from airsweeper.diagnostics import run_program
+from airsweeper.diagnostics import decoder_env, run_program
 from airsweeper.listen_bursts import bounds, spans
 from airsweeper.listen_fields import page
 from airsweeper.listen_readers import ReaderError
@@ -432,6 +432,7 @@ def _read(pcm, mode, stream=None, clock_map=None):
                 "-",
             ],
             **source,
+            env=decoder_env(),
             capture_output=True,
             check=True,
             timeout=45 + len(pcm) // AUDIO_RATE,

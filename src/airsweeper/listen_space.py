@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 from scipy.signal import resample_poly
 
-from airsweeper.diagnostics import run_program
+from airsweeper.diagnostics import decoder_env, run_program
 from airsweeper.listen_readers import ReaderError
 
 NAME = "listen_space"
@@ -17,7 +17,7 @@ MODES = ("orbcomm", "inmarsat-c", "iridium", "sat-telemetry", "lrpt", "hrpt")
 
 
 def _run(args, work, data=None, *, restarted=False):
-    env = dict(os.environ, GR_SATELLITES_SUBMIT_TLM="no")
+    env = decoder_env(HOME=str(work), GR_SATELLITES_SUBMIT_TLM="no")
     try:
         done = run_program(
             args,

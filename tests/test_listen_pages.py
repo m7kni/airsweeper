@@ -237,6 +237,7 @@ def test_adjacent_addresses_and_checked_body(errors, monkeypatch):
 
 def test_flex_only_its_own_checked_phase(monkeypatch):
     def external(command, **kwargs):
+        assert set(kwargs["env"]) == {"PATH"}
         lines = [
             b"FLEX_NEXT|time|1600/4|00.000.A|0001|S|ALN|flags|damaged",
             b"FLEX_NEXT|1600/4|00.000.A|BCH|POS|0:87|1:0|2:0|U:1",

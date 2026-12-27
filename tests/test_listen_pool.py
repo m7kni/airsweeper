@@ -27,13 +27,17 @@ def _tool(path: Path, body: str) -> Path:
 
 
 @pytest.fixture
-def server(tmp_path):
+def server(tmp_path, monkeypatch):
+    monkeypatch.setenv("EXAMPLE_PARENT", "parent only")
+    monkeypatch.setenv("AIRSWEEPER_VOCODER", "legacy")
     return _tool(
         tmp_path / "pool",
         r"""
 import hashlib, os, signal, socket, wave
 from pathlib import Path
 base = Path(__file__).parent
+assert "EXAMPLE_PARENT" not in os.environ
+assert os.getenv("AIRSWEEPER_VOCODER") == "legacy"
 with (base / "starts").open("a") as fp:
     print(os.getpid(), file=fp)
 conn = socket.socket(fileno=0)

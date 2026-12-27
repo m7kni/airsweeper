@@ -177,6 +177,13 @@ def waiting(count: int) -> None:
 reader_job: ContextVar[Job | None] = ContextVar("radio_reader", default=None)
 
 
+def decoder_env(*, vocoder: bool = False, **settings: str) -> dict[str, str]:
+    """Give a decoder its executable search path and its own settings."""
+    if vocoder and os.environ.get("AIRSWEEPER_VOCODER") == "legacy":
+        settings["AIRSWEEPER_VOCODER"] = "legacy"
+    return {"PATH": os.environ.get("PATH", os.defpath), **settings}
+
+
 def run_program(command, *, check, restarted=False, **kwargs):
     """Time one invocation. Only the allowlisted executable and exit status leave here."""
     import subprocess

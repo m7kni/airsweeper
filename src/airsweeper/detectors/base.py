@@ -72,6 +72,7 @@ def run_tool(argv: Sequence[str], data: bytes, suffix: str, timeout: float) -> b
                     stderr=subprocess.DEVNULL,
                     timeout=timeout,
                     cwd=folder,
+                    env=diagnostics.decoder_env(HOME=folder),
                     check=False,
                     preexec_fn=limits,
                 )
