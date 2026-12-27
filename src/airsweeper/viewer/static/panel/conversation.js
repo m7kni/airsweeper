@@ -7,7 +7,7 @@
 import { get } from "../core/api.js";
 import { h, styles } from "../core/dom.js";
 import { redraw } from "../core/focus.js";
-import { count, seconds } from "../core/format.js";
+import { count, mhz, seconds } from "../core/format.js";
 import { icon } from "../core/icons.js";
 import { badge, button } from "../core/parts.js";
 import { heard } from "../core/player.js";
@@ -209,6 +209,13 @@ export default {
       go(at + 1);
     }
 
+    /** How a copy differs: by its receiver, or by where the one receiver was tuned. */
+    function other(copy) {
+      const one = found.calls.find((call) => call.key === copy.copy_of);
+      if (one && one.receiver === copy.receiver && copy.freq_hz !== null) return `tuned to ${mhz(copy.freq_hz)}`;
+      return `heard by ${copy.receiver || "another receiver"}`;
+    }
+
     function line(call) {
       const audible = call.audio === "stored" && !call.copy_of;
       const playing = heard(call);
@@ -217,7 +224,7 @@ export default {
       const problem = broken.get(call.key) || playing.problem;
       const words = [called(call.speaker) || "Speaker not known", time(call.t), seconds(call.seconds)].join(", ");
       const spoken = said.state === "done" && h("span", { class: "said", "data-tip": said.model && `Automatic text by ${said.model}` }, said.text);
-      const text = call.copy_of ? [call.key === mine && spoken, badge(`Copy: the same call, heard by ${call.receiver || "another receiver"}`)]
+      const text = call.copy_of ? [call.key === mine && spoken, badge(`Copy: the same call, ${other(call)}`)]
         : [spoken || !call.encrypted && state(SAID[said.state] || SAID.none),
           AUDIO[call.audio] && state(AUDIO[call.audio]), problem && state(["warn", problem], "bad")];
       const cls = [call.key === mine && "mine", now && "now", call.copy_of && "copy"].filter(Boolean).join(" ");

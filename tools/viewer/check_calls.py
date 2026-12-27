@@ -316,6 +316,7 @@ def check(page: Page, viewer: Viewer) -> None:
     filters(page, viewer)
     slot_and_status(page, viewer)
     a_long_one(page, viewer)
+    other_tunings(page, viewer)
     words_of_a_copy(page, viewer, key)
     page.add_init_script(check_search.HOLD)
     if viewer.theme == "light":  # colours change nothing here, and it takes minutes
@@ -691,6 +692,15 @@ def a_long_one(page: Page, viewer: Viewer) -> None:
     expect(line(page, every[-1])).to_be_attached()
     assert [one["key"] for one in page.evaluate("window.played")["calls"]] == every
     assert order(page) == every
+
+
+def other_tunings(page: Page, viewer: Viewer) -> None:
+    """A copy from the receiver of the call itself says where that was tuned."""
+    load(viewer, calls.tuned())
+    key = keys(viewer)
+    visit(page, viewer, f"#/calls?item={key['ex-tuned-first-400.mp3']}")
+    copy = line(page, key["ex-tuned-first-900.mp3"])
+    expect(copy).to_contain_text("Copy: the same call, tuned to 451.1009 MHz")
 
 
 def secret(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
