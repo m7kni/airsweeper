@@ -19,6 +19,7 @@ from airsweeper.viewer.api.changes import tables
 from airsweeper.viewer.edits.store import copy_there
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.ids import Identity
+from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.refresh import summaries
 
@@ -140,7 +141,7 @@ async def counts(conn: AsyncConnection, span: Span) -> dict[str, Any]:
         "events": sum(row["events"] or 0 for row in rows if row["level"] == 0b111111),
         "encrypted": sum(r["events"] for r in each(0b111101, "encrypted") if r["encrypted"]),
         "kinds": each(0b011111, "kind"),
-        "types": each(0b101111, "type"),
+        "types": [{**one, "title": title(one["type"])} for one in each(0b101111, "type")],
         "receivers": each(0b110111, "receiver"),
         "checks": each(0b111011, "checked"),
         "hours": [{"hour": hour, "kinds": kinds} for hour, kinds in hours.items()],
