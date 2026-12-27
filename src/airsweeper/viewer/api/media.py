@@ -33,7 +33,7 @@ def _range(request: Request, audio: Audio) -> tuple[int, int] | None:
         if last and int(last) < start:
             return None
     if start >= size:
-        raise Problem("bad_range", "The audio is shorter than that.", 416)
+        raise Problem("bad_range", "The file is shorter than that.", 416)
     return start, stop
 
 
@@ -53,7 +53,7 @@ async def audio(request: Request) -> Response:
 
 
 def stream(request: Request, found: Audio, media_type: str = "audio/mpeg") -> Response:
-    """Keep checked audio in the memory budget while serving the requested byte range."""
+    """Keep checked files in the memory budget while serving the requested byte range."""
     headers = {"accept-ranges": "bytes", "etag": f'"{found.digest}"'}
     size = found.size
     try:

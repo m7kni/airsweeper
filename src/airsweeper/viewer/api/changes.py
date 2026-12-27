@@ -104,6 +104,8 @@ def _validate(asked: dict[str, Any]) -> None:
         raise Problem("bad_kind", "Change automatic tags through Automatic rules.")
     if kind == "saved_search":
         raise Problem("bad_kind", "Use the saved searches address to change a saved search.")
+    if kind in ("catalogue", "collection"):
+        raise Problem("bad_kind", "Use Catalogue or Collections to change these entries.")
     if kind == "bookmark":
         raise Problem("bad_kind", "Use the bookmarks address to save a measurement.")
     if "value" not in asked:

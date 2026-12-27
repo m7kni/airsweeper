@@ -53,6 +53,7 @@ class FileRoots:
     clips: FileRoot = field(default_factory=FileRoot)
     spectrums: FileRoot = field(default_factory=FileRoot)
     pictures: FileRoot = field(default_factory=FileRoot)
+    examples: FileRoot = field(default_factory=FileRoot)
 
 
 EXPORT_LIMIT_BYTES = 16 << 30

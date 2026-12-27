@@ -45,6 +45,7 @@ Viewer = [
     { "From the web page to the viewer" = "viewer/replacing-old-pages.md" },
     { "Daily summary" = "viewer/day.md" },
     { "Search in the viewer" = "viewer/search.md" },
+    { "Catalogue and collections" = "viewer/collections.md" },
     { "Search coverage and meaning" = "viewer/search-coverage.md" },
     { "Read a sweep" = "viewer/sweep.md" },
     { "Compare receptions" = "viewer/receptions.md" },

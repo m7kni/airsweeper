@@ -13,7 +13,7 @@ import { full } from "../core/time.js";
 import { path as suggestions, target } from "../core/suggestions.js";
 import { review as reviewNames } from "./tags/suggestions.js";
 
-const labels = { __proto__: null, tag: "Tag", name: "Name", note: "Note", correction: "Correction", favourite: "Favourite", link: "Link", saved_search: "Saved search", bookmark: "Bookmark" };
+const labels = { __proto__: null, tag: "Tag", name: "Name", note: "Note", correction: "Correction", favourite: "Favourite", link: "Link", saved_search: "Saved search", bookmark: "Bookmark", catalogue: "Catalogue entry", collection: "Collection" };
 const plural = (n, word) => `${count(n)} ${word}${n === 1 ? "" : "s"}`;
 const small = { cls: "small" };
 const table = (title, columns, rows) => h("div", { class: "card edit-table" },
@@ -120,6 +120,7 @@ async function searches(ctx, signal) {
 function heading(one) {
   const { edit, source } = one;
   if (edit.kind === "rule" || edit.kind === "veto") return `${edit.kind === "veto" ? "Exclude from" : "Run"} rule: ${edit.name} v${edit.version}`;
+  if (["catalogue", "collection"].includes(edit.kind) && edit.value?.name) return `${labels[edit.kind]} · ${edit.value.name}`;
   const label = edit.tag ? `Tag: ${edit.tag}` : labels[edit.kind] || edit.kind;
   return [label, source !== "hand" && ` (${source === "worker" ? "after reprocessing" : "automatic"})`].filter(Boolean).join("");
 }
