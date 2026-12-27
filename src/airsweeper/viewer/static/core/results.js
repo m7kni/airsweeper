@@ -29,6 +29,7 @@ import { anchor, badge, button, check, CHECKS, chip, field, note } from "./parts
 import { itemList, itemRow } from "./rows.js";
 import { message } from "./states.js";
 import { date, full, time, zone } from "./time.js";
+import { playButton } from "../panel/conversation.js";
 
 const PAGE = 50;
 const LOOK_AGAIN = 30_000; // for new arrivals
@@ -198,6 +199,7 @@ export function asRow(row, extra) {
     time: time(row.t),
     day: date(row.t),
     strength: row.snr_db ?? undefined,
+    after: row.kind === "call" && !row.encrypted && playButton({ key: row.key, rec: row.recording }, title(row).slice(0, 60)),
     ...extra,
   });
 }

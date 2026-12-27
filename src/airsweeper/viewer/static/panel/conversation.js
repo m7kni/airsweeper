@@ -1,1 +1,238 @@
-export default null;
+// The conversation of a call: every call of it in time order, and the button that plays it.
+//
+// To play is one event on the document, "viewer:play", with detail {calls: [{key, rec, t, seconds,
+// who}], start}: the calls to play in order, and the index of the first one. A player that takes it
+// calls preventDefault(). Nobody does yet, so the plain player of the browser plays them here.
+import { get } from "../core/api.js";
+import { h, styles } from "../core/dom.js";
+import { redraw } from "../core/focus.js";
+import { count, mhz, seconds } from "../core/format.js";
+import { icon } from "../core/icons.js";
+import { badge, button, facts } from "../core/parts.js";
+import { question } from "../core/results.js";
+import { address, openItem } from "../core/router.js";
+import { date, dateOf, full, time } from "../core/time.js";
+
+const AUDIO = {
+  __proto__: null, // the state comes from the server
+  encrypted: ["lock", "Encrypted, details only"],
+  left_out: ["gap", "Sound of this type is not kept"],
+  not_stored: ["gap", "No sound was stored"],
+};
+const SAID = {
+  __proto__: null,
+  waiting: ["clock", "Transcript is waiting"],
+  failed: ["warn", "Transcript failed"],
+  no_speech: ["call", "No speech was heard"],
+  not_possible: ["gap", "No transcript is possible"],
+  none: ["q", "No transcript"],
+};
+const REASONS = {
+  __proto__: null,
+  "call identifier": "The network gave these calls one number, so they are one conversation.",
+  group: "They are calls to one talkgroup with short pauses between them.",
+  private: "They are calls between the same two radios with short pauses between them.",
+  "channel and tone": "They have the same frequency and squelch tone, with short pauses between them.",
+  "channel and access": "They have the same frequency, slot and code, with short pauses between them.",
+  channel: "They have the same frequency, with short pauses between them. Nothing else links them.",
+};
+
+const same = (a, b) => a?.key === b?.key && a?.rec === b?.rec;
+const itemOf = (call) => ({ key: call.key, rec: call.recording });
+const called = (who) => who?.name || who?.value;
+const path = ({ key }, end) => `/items/${encodeURIComponent(key)}/${end}`;
+
+let wanted; // the call whose conversation shall play as soon as it is here
+let shown; // {item, play} of the conversation in the panel
+
+/** The button of a result: open the call and play its whole conversation from the start. */
+export const playButton = (item, title) =>
+  button("Play conversation", () => {
+    if (same(shown?.item, item)) return shown.play();
+    wanted = item;
+    return openItem(item);
+  }, { cls: "small", icon: "play", name: "play conversation", aria: `Play conversation: ${title}` });
+
+/** The time range of the search on this screen, which may also be in what was typed. */
+function search() {
+  try {
+    return question(address().filters);
+  } catch {
+    return {}; // another screen's own filters
+  }
+}
+
+const state = ([picture, text], cls = "") => h("span", { class: `badge ${cls}`.trim() }, icon(picture), text);
+
+function join({ gap, uncertain }) {
+  const pause = gap > 0 ? `${seconds(gap)} pause` : "No pause";
+  return h("li", { class: uncertain ? "join guess" : "join" }, uncertain ? `${pause}. Joined by a guess` : pause);
+}
+
+function reasons({ grouping, total, calls }) {
+  if (!grouping) {
+    const why = calls[0].status === "failed" ? "The decoder failed on this call, so it was not grouped." : "This call has not been grouped yet.";
+    return h("p", { class: "quiet small" }, why);
+  }
+  const { reason, uncertain, version, limit_seconds: limit } = grouping;
+  return h("details", {}, h("summary", {}, "Why these calls are together"),
+    h("p", {}, total === 1 ? "No other call was close enough to join this one." : REASONS[reason] || reason),
+    uncertain && total > 1 && h("p", {}, "This is a guess. A pause can also be the end of one conversation and the start of another."),
+    facts([
+      ["Grouped by", reason],
+      ["Longest pause", limit === null ? "Not known for this version" : seconds(limit)],
+      ["Rule version", String(version)],
+    ]));
+}
+
+export default {
+  title: "Conversation",
+  async render(item, ctx) {
+    const { signal } = ctx;
+    const start = same(wanted, item);
+    wanted = undefined;
+    styles("screens/calls.css");
+    const about = { recording: item.rec, ...search() };
+    let found = await ctx.load(path(item, "conversation"), about);
+    if (found.several || !found.calls.length) return null;
+    const mine = found.key; // it may have another key than the one in the address
+
+    const list = h("ol", { class: "talk", "aria-label": "Calls in time order" });
+    const top = h("div");
+    const bottom = h("div");
+    const status = h("p", { class: "small", role: "status" });
+    const player = h("audio", { controls: true, hidden: true, preload: "none", "aria-label": "Sound of this conversation" });
+    const broken = new Map(); // why the sound of a call did not play, by key
+    let queue = [];
+    let at = -1;
+
+    const ask = (call, side) => get(path(call, "conversation"), { ...about, recording: call.recording, side }, signal);
+
+    /** Add the calls before or after those that are here. */
+    async function more(side) {
+      const next = await ask(side === "before" ? found.calls[0] : found.calls.at(-1), side);
+      if (next.start !== found.start || next.total !== found.total) {
+        found = await get(path(item, "conversation"), about, signal); // it was grouped again meanwhile
+      } else if (side === "before") found = { ...found, earlier: next.earlier, calls: [...next.calls, ...found.calls] };
+      else found = { ...found, later: next.later, calls: [...found.calls, ...next.calls] };
+      draw();
+    }
+
+    /** Play from this call on, or from the start. All of it is loaded first. */
+    async function play(from) {
+      try {
+        while (found.earlier || found.later) await more(found.earlier ? "before" : "after");
+      } catch (error) {
+        if (signal.aborted) return;
+        status.textContent = error.retry === undefined ? "The rest of the conversation did not load." : error.message;
+        return;
+      }
+      const calls = found.calls.filter((call) => call.audio === "stored" && !call.copy_of);
+      if (!calls.length) {
+        status.textContent = "There is no sound to play.";
+        return;
+      }
+      const first = Math.max(0, calls.findIndex((call) => call.key === from));
+      const detail = { calls: calls.map((call) => ({ ...itemOf(call), t: call.t, seconds: call.seconds, who: called(call.speaker) })), start: first };
+      if (!document.dispatchEvent(new CustomEvent("viewer:play", { cancelable: true, detail }))) return;
+      queue = calls;
+      broken.clear();
+      go(first);
+    }
+
+    function go(index) {
+      at = index;
+      const call = queue[at];
+      player.hidden = !call;
+      status.textContent = call ? `Playing ${at + 1} of ${queue.length}` : broken.size ? "The end. Some calls could not be played." : "The end of the conversation.";
+      draw();
+      if (!call) return;
+      player.src = `/api/v1${path(call, "audio")}?recording=${encodeURIComponent(call.recording)}`;
+      player.play().catch((error) => {
+        // A missing file is told by the error event, and a new source stops the play before it.
+        if (error.name === "NotAllowedError") status.textContent = "Press Play in the player to start.";
+      });
+    }
+
+    async function failed() {
+      const call = queue[at];
+      let why = "The sound did not play";
+      try {
+        const { original } = await get(path(call, "audio/state"), { recording: call.recording }, signal);
+        why = original.message || why;
+      } catch {
+        // The first words are enough.
+      }
+      if (signal.aborted || call !== queue[at]) return;
+      broken.set(call.key, why);
+      go(at + 1);
+    }
+
+    function line(call) {
+      const audible = call.audio === "stored" && !call.copy_of;
+      const now = queue[at] === call;
+      const { transcript: said } = call;
+      const problem = broken.get(call.key);
+      const words = [called(call.speaker) || "Speaker not known", time(call.t), seconds(call.seconds)].join(", ");
+      const spoken = said.state === "done" && h("span", { class: "said", "data-tip": said.model && `Automatic text by ${said.model}` }, said.text);
+      const text = call.copy_of ? [call.key === mine && spoken, badge(`Copy: the same call, heard by ${call.receiver || "another receiver"}`)]
+        : [spoken || !call.encrypted && state(SAID[said.state] || SAID.none),
+          AUDIO[call.audio] && state(AUDIO[call.audio]), problem && state(["warn", problem], "bad")];
+      const cls = [call.key === mine && "mine", now && "now", call.copy_of && "copy"].filter(Boolean).join(" ");
+      return h("li", { class: cls || undefined, "aria-current": call.key === mine && "true", "data-call": call.key },
+        audible ? button("", () => play(call.key), { cls: "icon", icon: "play", name: `play ${call.key}`, aria: `Play from the call at ${time(call.t)}` })
+          : h("span", { class: "btn icon off", "aria-hidden": "true" }, icon(call.encrypted ? "lock" : "gap")),
+        h("div", { class: "line" },
+          button(words, () => openItem(itemOf(call)), { cls: "link", name: `open ${call.key}`, tip: `${full(call.t)}. Open this call` }),
+          call.key === mine && h("b", { class: "small" }, "This call"), text));
+    }
+
+    const early = (call) => Boolean(found.from) && call.t < found.from; // both are UTC in one form
+    const late = (call) => Boolean(found.to) && call.t >= found.to;
+
+    function draw() {
+      const rows = [];
+      let before;
+      for (const call of found.calls) {
+        if (before && early(before) && !early(call)) rows.push(h("li", { class: "edge" }, `Your time range starts here, ${full(found.from)}`));
+        if (before && !late(before) && late(call)) rows.push(h("li", { class: "edge" }, `Your time range ends here, ${full(found.to)}`));
+        if (call.joined) rows.push(join(call.joined));
+        if (!before || dateOf(before.t) !== dateOf(call.t)) rows.push(h("li", { class: "day" }, date(call.t)));
+        rows.push(line(call));
+        before = call;
+      }
+      const rest = (n, side, words) => (n ? [button(`${count(n)} ${words}`, () => more(side).catch(() => {}), { cls: "link", name: side })] : []);
+      redraw(() => {
+        top.replaceChildren(...rest(found.earlier, "before", "earlier calls"));
+        bottom.replaceChildren(...rest(found.later, "after", "later calls"));
+        list.replaceChildren(...rows);
+      });
+    }
+
+    player.addEventListener("ended", () => go(at + 1));
+    player.addEventListener("error", failed);
+    signal.addEventListener("abort", () => {
+      player.pause(); // it would go on without a page around it
+      player.removeAttribute("src");
+      if (shown?.play === whole) shown = undefined;
+    });
+    const whole = () => play();
+    shown = { item, play: whole };
+    draw();
+
+    const [first] = found.calls;
+    const facts_ = [
+      `${count(found.total - found.copies)} ${found.total - found.copies === 1 ? "call" : "calls"}`,
+      found.copies && `${count(found.copies)} ${found.copies === 1 ? "copy" : "copies"}`, first.title, mhz(first.freq_hz),
+      called(first.to), first.slot && `slot ${first.slot}`, first.colour !== null && `colour code ${first.colour}`,
+    ].filter(Boolean);
+    if (start) whole();
+    return h("div", { class: "conversation" },
+      h("p", { class: "quiet small" }, facts_.join(", ")),
+      h("p", { class: "quiet small" }, `Began ${full(first.t)}`),
+      found.calls.some((call) => call.audio === "stored") && h("div", { class: "acts" }, button(found.total - found.copies === 1 ? "Play call" : "Play conversation", whole, { cls: "main small", icon: "play", name: "play all" })),
+      player, status,
+      found.calls.some((call) => call.transcript.state === "done") && h("p", { class: "quiet small" }, "The words are automatic text and may contain mistakes."),
+      top, list, bottom, reasons(found));
+  },
+};

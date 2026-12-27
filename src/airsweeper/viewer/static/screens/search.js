@@ -50,7 +50,7 @@ function askTimes(filters, open) {
 }
 
 /** Tick boxes for one filter. list holds [value, label]. What is chosen is always among them. */
-function ticks(legend, name, list, filters, open) {
+export function ticks(legend, name, list, filters, open) {
   const chosen = filters[name] || [];
   const every = [...list, ...chosen.filter((value) => !list.some(([v]) => v === value)).map((value) => [value, value])];
   const box = ([value, label]) =>
@@ -144,7 +144,7 @@ function tags(open) {
     h("div", { class: "pair" }, h("input", { name: "tag", id: "f-tag", "aria-label": "Name of a tag", autocomplete: "off" }), h("button", { class: "btn small", id: "f-tag-add" }, "Add"))));
 }
 
-function times(filters, open) {
+export function times(filters, open) {
   const last = (hours) => () => open((now) => ({ ...now, from: stamp(Date.now() - hours * HOUR), to: "" }));
   return h("fieldset", {}, h("legend", {}, "Time"),
     h("div", { class: "presets" },
