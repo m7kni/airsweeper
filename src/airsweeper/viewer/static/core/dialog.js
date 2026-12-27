@@ -29,7 +29,8 @@ function open(title, body, footer, { tag = "div", on } = {}) {
     boxes.delete(box);
     if (!box.isConnected) return;
     box.remove();
-    restore(place);
+    // The browser may already have returned focus and the user tabbed on before this event.
+    if (!mark()) restore(place);
   });
   document.body.append(box);
   boxes.add(box);
