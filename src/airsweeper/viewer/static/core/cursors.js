@@ -1,7 +1,7 @@
 // Both plots have the same time axis. Cursor times are sample boundaries on the recording clock.
-import { h, svg } from "../core/dom.js";
-import { field } from "../core/parts.js";
-import { HEIGHT, WIDTH, axes, painter, rawPicture } from "../core/waterfall.js";
+import { h, svg } from "./dom.js";
+import { field } from "./parts.js";
+import { HEIGHT, WIDTH, axes, painter, rawPicture } from "./waterfall.js";
 
 const concise = (number) => Number(number.toPrecision(6));
 const ms = (seconds) => `${concise(seconds * 1000)} ms`;

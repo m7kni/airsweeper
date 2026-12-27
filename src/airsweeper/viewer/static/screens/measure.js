@@ -3,7 +3,7 @@ import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { h, styles } from "../core/dom.js";
 import { anchor, field, note } from "../core/parts.js";
-import { cursors } from "./cursors.js";
+import { cursors } from "../core/cursors.js";
 
 function endpoint({ recording, key, frequency }) {
   return key ? [`/items/${encodeURIComponent(key)}`, { recording }]
