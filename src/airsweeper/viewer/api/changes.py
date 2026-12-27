@@ -66,6 +66,8 @@ async def make(request: Request) -> JSONResponse:
     """
     asked = await body(request)
     kind = asked.get("kind")
+    if kind == "saved_search":
+        raise Problem("bad_kind", "Use the saved searches address to change a saved search.")
     if "value" not in asked:
         raise Problem("bad_value", "Say what the new value is. Use null to remove it.")
     async with tables(request.app.state.db.edit()) as conn:
@@ -120,14 +122,19 @@ async def details(request: Request) -> JSONResponse:
                 request.path_params["id"],
                 held="held" in request.query_params,
                 skip=_number(request, "skip", 0, 999_999_999),
+                failure_skip=_number(request, "failure_skip", 0, 999_999_999),
                 limit=_number(request, "limit", 100, 500),
             )
         )
 
 
 async def _turn(request: Request, action: store.Action) -> JSONResponse:
-    public = request.path_params["id"]
+    public = request.path_params.get("id")
     async with tables(request.app.state.db.edit()) as conn:
+        if public is None:
+            public = await store.latest_undoable(conn)
+            if public is None:
+                return JSONResponse({"id": None})
         job = await bulk.turn(conn, public, action)
         if job:
             return JSONResponse({"id": str(public), "job": str(job)}, 202)
@@ -138,6 +145,11 @@ async def _turn(request: Request, action: store.Action) -> JSONResponse:
 
 async def undo(request: Request) -> JSONResponse:
     """Undo a change where nothing later stands in the way. Ask again to retry the rest."""
+    return await _turn(request, "undo")
+
+
+async def undo_latest(request: Request) -> JSONResponse:
+    """Undo the latest hand change in force, or return no identifier when there is none."""
     return await _turn(request, "undo")
 
 
@@ -157,6 +169,7 @@ async def retry(request: Request) -> JSONResponse:
 routes = [
     Route("/changes", history),
     Route("/changes", make, methods=["POST"]),
+    Route("/changes/undo", undo_latest, methods=["POST"]),
     Route("/changes/{id:uuid}", details),
     Route("/changes/{id:uuid}/undo", undo, methods=["POST"]),
     Route("/changes/{id:uuid}/redo", redo, methods=["POST"]),

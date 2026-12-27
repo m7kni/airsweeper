@@ -8,6 +8,7 @@ const STATIC = new URL("../../src/airsweeper/viewer/static/", import.meta.url);
 class Element extends EventTarget {
   children = [];
   attributes = new Map();
+  dataset = {};
   parent = null;
   hidden = false;
   open = false;
@@ -100,6 +101,7 @@ globalThis.document = Object.defineProperty(new EventTarget(), "activeElement", 
 });
 Object.assign(document, {
   body: new Element("body"),
+  head: new Element("head"),
   createElement: (tag) => new Element(tag),
   createElementNS: (_, tag) => new Element(tag),
   getElementById: (id) => document.body.all().find((el) => el.id === id) ?? null,
@@ -364,6 +366,73 @@ test("a part of a page shows only the newest answer, and says why there is none"
   part.reload();
   answers.at(-1).no(Object.assign(new Error("The database cannot be reached."), { retry: true }));
   await says(/The database cannot be reached.*Try again/);
+});
+
+test("a paused result list is refreshed on return after an edit", async (t) => {
+  const { resultList } = await load("core/results.js");
+  const { edited } = await load("core/editing.js");
+  const stop = new AbortController();
+  const view = h("div", { id: "view" });
+  document.body.replaceChildren(view);
+  const asked = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const [path, query] = url.split("?");
+    const filter = JSON.parse(new URLSearchParams(query).get("filter"));
+    asked.push([path, filter.has]);
+    return Response.json({ items: [], filter, titles: {}, notes: [], after: null });
+  });
+  const address = parse("#/search?kind=message&has=favourite");
+  const list = resultList({ address, signal: stop.signal });
+  view.append(list.node);
+  const leave = () => { list.pause(); view.replaceChildren(); };
+  const back = () => { view.append(list.node); list.resume(); };
+  const request = ["/api/v1/search", ["favourite"]];
+  try {
+    await settle();
+    leave();
+    back();
+    await settle();
+    assert.deepEqual(asked, [request], "unchanged Back should keep the list");
+    leave();
+    edited();
+    await settle();
+    assert.deepEqual(asked, [request], "a paused list should not run requests off-screen");
+    back();
+    await settle();
+    assert.deepEqual(asked, [request, request], "a paused list was not refreshed after an edit");
+  } finally {
+    stop.abort();
+  }
+});
+
+test("undo finds the last hand edit beyond the first history page", async (t) => {
+  const { turn } = await load("core/editing.js");
+  const notice = h("div", { id: "toast" });
+  document.body.replaceChildren(notice);
+  // The service's regular history page contains only automatic or already undone changes.
+  const changes = Array.from({ length: 105 }, (_, i) => ({
+    id: `change-${i}`, source: i % 2 ? "hand" : "worker", counts: { done: i % 2 ? 0 : 1 },
+  }));
+  const last = { id: "last-hand-edit", source: "hand", counts: { done: 1 } };
+  changes.push(last);
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url === "/api/v1/changes/undo" && !last.counts.done) return Response.json({ id: null });
+    if (url === "/api/v1/changes/undo" || url === `/api/v1/changes/${last.id}/undo`) {
+      last.counts.done = 0;
+      return Response.json({ ...last, summary: "1 of 1 undone", attempts: [] });
+    }
+    const after = new URL(url, "http://localhost").searchParams.get("after");
+    const from = after ? changes.findIndex((one) => one.id === after) + 1 : 0;
+    const page = changes.slice(from, from + 100);
+    return Response.json({ changes: page, after: from + page.length < changes.length ? page.at(-1).id : null });
+  });
+  // The toast timer is unrelated to undo and would otherwise hold the test process open.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await turn(undefined, "undo");
+  assert.equal(last.counts.done, 0, "the shortcut missed a hand edit beyond the first history page");
+  assert.match(notice.textContent, /1 of 1 undone/);
+  await turn(undefined, "undo");
+  assert.match(notice.textContent, /There is nothing to undo/);
 });
 
 test("every screen, section and action loads", async () => {

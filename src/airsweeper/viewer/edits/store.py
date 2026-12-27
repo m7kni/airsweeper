@@ -68,6 +68,7 @@ KINDS = {
     "note": Kind(True, True, _nothing, _text),
     "correction": Kind(True, True, _needed, lambda value: value),
     "name": Kind(False, True, lambda subject: str(Identity.parse(subject)), _text),
+    "saved_search": Kind(False, True, _needed, lambda value: value),
 }
 
 
@@ -442,6 +443,20 @@ async def begin(
     return seq, made[0], count
 
 
+async def latest_undoable(conn: AsyncConnection) -> UUID | None:
+    """Find the latest hand change in force, holding the edit lock until the caller undoes it."""
+    await lock(conn)
+    row = await (
+        await conn.execute(
+            """SELECT s.id FROM viewer.change_set s LEFT JOIN viewer.job j ON j.id=s.job
+            WHERE s.source='hand' AND (j.state IS NULL OR j.state NOT IN ('waiting','running'))
+            AND EXISTS(SELECT FROM viewer.change c WHERE c.change_set=s.seq AND c.result='done')
+            ORDER BY s.seq DESC LIMIT 1"""
+        )
+    ).fetchone()
+    return row[0] if row else None
+
+
 def _summary(row: dict[str, Any]) -> str:
     made = row["done"] + row["undone"]
     if row["undone"]:
@@ -495,7 +510,13 @@ async def history(
 
 
 async def details(
-    conn: AsyncConnection, public: UUID, *, held: bool = False, skip: int = 0, limit: int = 100
+    conn: AsyncConnection,
+    public: UUID,
+    *,
+    held: bool = False,
+    skip: int = 0,
+    failure_skip: int = 0,
+    limit: int = 100,
 ) -> dict[str, Any]:
     """One change with each item's value before and after, and its result."""
     sets, _ = await history(conn, only=public)
@@ -516,8 +537,8 @@ async def details(
             JOIN viewer.change_set s ON s.seq=f.change_set
             LEFT JOIN viewer.edit e ON e.kind=s.edit->>'kind' AND e.subject=s.edit->>'subject'
                 AND e.source=s.source AND coalesce(e.item,0)=f.item
-            WHERE s.id=%s ORDER BY f.place LIMIT %s""",
-            (public, limit),
+            WHERE s.id=%s ORDER BY f.place OFFSET %s LIMIT %s""",
+            (public, failure_skip, limit),
         )
         failed = await cursor.fetchall()
     changes = []

@@ -6,9 +6,9 @@ reader: operator
 
 # Edits and backup
 
-The viewer keeps tags, favourites, notes, names and corrections in its own PostgreSQL schema, `viewer`. You can drop and rebuild the search copy without losing them. They exist nowhere else, so back them up.
+The viewer keeps tags, favourites, notes, names, corrections and saved searches in its own PostgreSQL schema, `viewer`. You can drop and rebuild the search copy without losing them. They exist nowhere else, so back them up.
 
-There are no screens for editing yet. The addresses under `/api/v1/changes` and `/api/v1/jobs` are described in `/api/v1/openapi.json`.
+Edit an item in its detail panel or tag a result list. Tags and rules has the History, Names, Corrections, Saved searches and Needs a look tabs. History, the Undo notice and the `u` shortcut use the same history. The addresses for clients are described in `/api/v1/openapi.json`.
 
 ## Set it up
 
@@ -75,7 +75,7 @@ If two windows edit the same note, name or correction, the second save is refuse
 
 ## Large changes
 
-A change to a long list runs as a job. The list is fixed first, so items that arrive later are not touched. If the worker stops, the job goes on from its last complete step, at the latest about 30 seconds after a worker is back. Cancelling a job keeps what it has done, and you can undo that part.
+A bulk edit runs as a job. The confirmation shows the filters and the exact size of the frozen list, so items that arrive later are not touched. If the worker stops, the job goes on from its last complete step, at the latest about 30 seconds after a worker is back. Cancelling a job keeps what it has done, and you can undo that part.
 
 A job leaves a note or correction alone if somebody saved another one after the list was fixed. It also cannot change an item that is missing from the search copy when its turn comes. The history lists both as failed, with the reason and the value that is there now. You can try those items again.
 
