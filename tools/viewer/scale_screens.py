@@ -35,9 +35,14 @@ INSERT INTO measurement(event_id,party_id,t,name,value,unit)
   JOIN party p ON p.scheme='sensor' AND p.value='EX-S'||(1+b%%200) WHERE protocol=10;
 INSERT INTO event_party SELECT i,p.id,'sender',t FROM part
   JOIN party p ON p.scheme='aprs' AND p.value='EX-A'||who WHERE protocol=11;
+-- Keep the packets, but only some carry a fix. At one APRS packet per hundred events,
+-- sampling a fraction 300000/rows gives about 3000 fixes, or all on small runs.
+-- Leave the final day empty so a newest-first lookup must reach into older history.
 INSERT INTO position(event_id,party_id,t,geog,format)
   SELECT i,p.id,t,ST_SetSRID(ST_MakePoint(b/1e6,c/1e6),4326)::geography,'aprs'
-  FROM part JOIN party p ON p.scheme='aprs' AND p.value='EX-A'||who WHERE protocol=11;
+  FROM part JOIN party p ON p.scheme='aprs' AND p.value='EX-A'||who WHERE protocol=11
+    AND t < (SELECT max(start+seconds*interval '1 second') FROM recording) - interval '1 day'
+    AND abs(hashint8extended(i,4)%%1000000) < 1e6*300000/%(rows)s;
 """
 
 # Each hand edit in this fresh fixture represents one change, in item order.
@@ -52,15 +57,19 @@ INSERT INTO viewer.change(change_set,kind,subject,source,item,after,result)
 
 def verify(pg: psycopg.Connection, rows: int) -> int:
     """Check the independent source counts, even if a slow screen never returns."""
-    [(frames, devices, points, pictures, messages)] = pg.execute("""
+    [(frames, devices, points, pictures, messages, gap)] = pg.execute("""
         SELECT count(*) FILTER (WHERE p.name='dmr' AND kind='frame'),
           (SELECT count(*) FROM measurement),(SELECT count(*) FROM position),
-          count(*) FILTER (WHERE p.name='lrpt' AND checked='passed'),(SELECT count(*) FROM document)
+          count(*) FILTER (WHERE p.name='lrpt' AND checked='passed'),(SELECT count(*) FROM document),
+          extract(epoch FROM max(e.t)-(SELECT max(t) FROM position))/3600
         FROM event e JOIN protocol p ON p.id=e.protocol_id""").fetchall()
-    assert 0.78 < frames / rows < 0.82 and min(devices, points, pictures, messages) > 0
+    assert 0.78 < frames / rows < 0.82 and min(devices, pictures, messages) > 0
+    expected = min(rows / 100, 3000)
+    assert 0.7 * expected < points < 1.3 * expected and gap >= 23
     print(
         f"{frames:,} trunked frames ({frames / rows:.1%}), {devices:,} readings, "
-        f"{points:,} positions, {pictures:,} picture frames, {messages:,} messages",
+        f"{points:,} positions (last {gap:.1f} h before end), {pictures:,} picture frames, "
+        f"{messages:,} messages",
         flush=True,
     )
     return frames

@@ -5,7 +5,8 @@ queries go through the viewer's own code and connection pool, so a change there 
 A miss is a warm time above the target at the 95th percentile. It is reported with its plan and
 does not make the run fail, because this only measures.
 
-With --screens, use a different mix (80% trunked frames) and time first-page GETs instead.
+With --screens, time installed first-page GETs on a mix with 80% trunked frames. Missing
+pages are listed but not measured. Naming an unavailable page explicitly is an error.
 Each needs a warm p95 below 1 s and no timeouts, including the cold reading. No plans for GETs.
 """
 
@@ -59,7 +60,7 @@ INSERT INTO party(scheme,value)
 # Of 1,000 items, 990 are frames, 5 messages, 3 calls and 2 unknown signals. Frames sit on 40
 # control channels, the rest on 1,000 others. A low group number is much busier than a high one.
 # One item in 100,000 is strong, so a search for those has far to look.
-# Screen mix per 1,000: 800 DMR frames, 140 other frames, 20 sensors, 10 positions,
+# Screen mix per 1,000: 800 DMR frames, 140 other frames, 20 sensors, 10 APRS packets,
 # one picture, 24 pager messages, three DMR calls and two signals.
 FILL = f"""
 CREATE TEMP TABLE part AS SELECT i,
@@ -572,7 +573,11 @@ def main() -> None:
     if unknown := set(chosen) - set(available):
         parser.error(f"no query called {', '.join(sorted(unknown))}")
     if options.screens and (missing := screens.missing(chosen)):
-        parser.error(f"screen routes not installed: {', '.join(missing)}")
+        message = f"screen routes not installed: {', '.join(missing)}"
+        if options.query or len(missing) == len(chosen):
+            parser.error(message)
+        print(f"Not measured, {message}", flush=True)
+        chosen = [name for name in chosen if name not in missing]
     if options.rows < 25_000:
         parser.error("the fixture needs at least 25,000 rows")
     limits = (f"--cpus={options.cpus}", f"--memory={options.memory}g", "--shm-size=8g")
