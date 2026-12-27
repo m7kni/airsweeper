@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from airsweeper import listen_feed, listen_search, listen_store
-from airsweeper.harvest import cluster, move
+from airsweeper.harvest import cluster, mark_copies, move
 from airsweeper.viewer import refresh, worker
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.edits import backup, store
@@ -949,3 +949,42 @@ def test_only_the_store_writes_edits() -> None:
         if any(word in path.read_text() for word in (words[0], words[1], words[3]))
     }
     assert writers == {"store.py"}
+
+
+def test_a_call_marked_as_a_copy_of_an_encrypted_one(world: World) -> None:
+    """The viewer follows the correction without a new load, and offers no audio for the call."""
+    made = data.Recording(
+        "twice", "EX-Receiver-1", datetime(2025, 10, 26, 7, tzinfo=UTC), data.TRUNKED
+    )
+    pair: dict[str, Any] = {"source": "EX-1", "destination": "EX-2", "slot": 1, "seconds": 5.0}
+    for shift, encrypted in ((0, True), (400, None), (12_500, None)):
+        status = "encrypted-skip" if encrypted else "audio"
+        made.add("calls", "dmr", 10, status=status, encrypted=encrypted, **pair)
+        made.rows[-1][1]["frequency_hz"] += shift
+    load(world, made)
+    world.pg.execute("UPDATE radio.call SET mp3='/invented/one.mp3' WHERE status='audio'")
+    world.pg.execute(
+        """INSERT INTO radio.document(event_id,part,t,freq_hz,text,text_hash)
+        SELECT id,'transcript',t,freq_hz,'the paper lantern',md5('1')::uuid
+        FROM radio.event WHERE NOT encrypted"""
+    )
+    catch_up(world)
+    keys = [
+        key for (key,) in world.pg.execute("SELECT event_key FROM radio.event ORDER BY freq_hz")
+    ]
+    client = world.browser()
+
+    def said() -> list[str]:
+        replies = [client.get(f"/api/v1/items/{key}/audio") for key in keys]
+        return [reply.json()["error"]["code"] for reply in replies]
+
+    first = said()
+    assert first[0] == "encrypted" and "encrypted" not in first[1:]
+    assert len(find(world, "lantern")) == 2
+    [(uid, calls)] = mark_copies.correct(world.pg, apply=True).items()
+    assert (len(calls), said()) == (1, ["encrypted", "encrypted", first[2]])
+    catch_up(world)
+    assert len(find(world, "lantern")) == 1
+    mark_copies.correct(world.pg, apply=True, undo=True, recording=uid)
+    catch_up(world)
+    assert (said(), len(find(world, "lantern"))) == (first, 2)

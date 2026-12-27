@@ -10,7 +10,15 @@ from pathlib import Path
 import pytest
 
 from airsweeper import listen_automatic, listen_store
-from airsweeper.harvest import bundles, cluster, leases, recording, replica, transcripts
+from airsweeper.harvest import (
+    bundles,
+    cluster,
+    leases,
+    mark_copies,
+    recording,
+    replica,
+    transcripts,
+)
 from tests.test_harvest_cluster import example
 
 pytest_plugins = ["tests.test_listen_search"]
@@ -618,3 +626,162 @@ def test_saved_text_gives_way_to_models(spoken):
     pg.execute("UPDATE radio.harvest_job SET loaded=NULL WHERE ordinal=1")
     act("load")
     assert rows(pg, JOINED) == []
+
+
+COPIES = """SELECT e.fields->>'made_up',e.encrypted,c.status,c.mp3 IS NOT NULL FROM radio.event e
+    JOIN radio.call c ON c.event_id=e.id WHERE e.fields ? 'made_up' ORDER BY 1"""
+
+
+@pytest.fixture
+def heard_twice(finished, tmp_path):
+    """One encrypted call that two more tunings hold as clear, and three calls that are others."""
+    pg, act, folders = finished
+    names = ("flagged", "near", "nearer", "other party", "other slot", "neighbour")
+    with closing(sqlite3.connect(folders[0] / "harvest.db")) as db, db:
+        for name in names:
+            shift = {"near": 800, "nearer": 400, "neighbour": 12500}.get(name, 0)
+            fields = {
+                "made_up": name,
+                "source": "11",
+                "destination": "33" if name == "other party" else "22",
+                "slot": 2 if name == "other slot" else 1,
+            }
+            secret = name == "flagged"
+            db.execute(
+                """INSERT INTO calls(event_key,run,recording,utc,frequency_hz,protocol,status,seconds,
+                slot,source,destination,encrypted,mp3,fields) SELECT ?,run,recording,utc,frequency_hz+?,
+                'dmr',?,seconds,?,?,?,?,CASE WHEN ? THEN mp3 END,json_patch(fields,?) FROM calls WHERE id=1""",
+                (
+                    hashlib.sha256(name.encode()).hexdigest(),
+                    shift,
+                    "encrypted-skip" if secret else "audio",
+                    fields["slot"],
+                    fields["source"],
+                    fields["destination"],
+                    secret,
+                    not secret,
+                    json.dumps(fields),
+                ),
+            )
+    reseal(pg, folders[0])
+    act("load")
+    pg.execute(
+        """INSERT INTO radio.transcript(event_key,model,version,state,text,attempts,priority,settings,
+        run_started,source,digest) SELECT event_key,'made-up','1','done','words of '||(fields->>'made_up'),
+        1,1,'{}',now(),'made-up','1' FROM radio.event WHERE fields ? 'made_up'"""
+    )
+
+    def correct(*args):
+        mark_copies.command([str(tmp_path / "settings"), *args])
+
+    return pg, act, folders, correct
+
+
+def everything(pg):
+    names = ("event", "call", "transcript", "document", "recording_activity", "activity_hour")
+    return {
+        name: rows(pg, f"SELECT to_jsonb(t) FROM radio.{name} t ORDER BY t::text") for name in names
+    }
+
+
+def reload(pg, act, folder):
+    """Load the recording again, as after a release move."""
+    with closing(sqlite3.connect(folder / "harvest.db")) as db, db:
+        db.execute("UPDATE runs SET version=version||'+'")
+    reseal(pg, folder)
+    pg.execute("UPDATE radio.harvest_job SET loaded=NULL WHERE ordinal=1")
+    act("load")
+
+
+def test_loaded_copies_of_an_encrypted_call(heard_twice, capsys):
+    pg, act, folders, correct = heard_twice
+    loaded = [
+        ("flagged", True, "encrypted-skip", False),
+        *((name, False, "audio", True) for name in ("near", "nearer", "neighbour")),
+        *((name, False, "audio", True) for name in ("other party", "other slot")),
+    ]
+    marked = [
+        (name, name in ("flagged", "near", "nearer"), status, audio)
+        for name, _, status, audio in loaded
+    ]
+    marked = [(n, e, "encrypted-skip" if e else s, a and not e) for n, e, s, a in marked]
+    before = everything(pg)
+    assert rows(pg, COPIES) == loaded
+    files = {path: path.read_bytes() for path in (folders[0] / "audio").iterdir()}
+
+    capsys.readouterr()
+    correct()
+    said = capsys.readouterr().out.splitlines()
+    [(uid,)] = rows(pg, "SELECT uid FROM radio.recording WHERE id=1")
+    assert said[0].startswith(f"recording {uid} calls 2 with audio 2 seconds ")
+    assert said[1].startswith("dry run: recordings 1 calls 2 with audio 2 seconds ")
+    assert everything(pg) == before
+    assert rows(pg, "SELECT to_regclass('radio.encrypted_copy')") == [(None,)]
+
+    correct("--apply")
+    assert capsys.readouterr().out.splitlines()[1].startswith("marked recordings 1 calls 2 ")
+    assert rows(pg, COPIES) == marked
+    after = everything(pg)
+    assert {name: len(found) for name, found in after.items() if name != "recording_activity"} == {
+        name: len(found) for name, found in before.items() if name != "recording_activity"
+    }
+    counts = "SELECT encrypted,sum(events)::int FROM radio.recording_activity WHERE kind='call' GROUP BY 1 ORDER BY 1"
+    assert rows(pg, counts) == [(False, 5), (True, 3)]
+    groups = """SELECT count(DISTINCT e.encrypted) FROM radio.conversation_members m
+        JOIN radio.event e ON e.id=m.call GROUP BY m.conversation"""
+    assert set(rows(pg, groups)) == {(1,)}
+    assert set(
+        rows(
+            pg,
+            """SELECT t.state,t.text FROM radio.call_transcript t JOIN radio.event e ON e.id=t.event_id
+            WHERE e.encrypted AND e.fields->>'made_up'<>'flagged'""",
+        )
+    ) == {("not allowed", None)}
+
+    capsys.readouterr()
+    correct("--apply")
+    assert capsys.readouterr().out == "marked recordings 0 calls 0 with audio 0 seconds 0\n"
+    assert everything(pg) == after
+
+    reload(pg, act, folders[0])
+    assert rows(pg, COPIES) == marked
+    assert rows(pg, counts) == [(False, 5), (True, 3)]
+    assert rows(pg, "SELECT DISTINCT status,mp3 IS NOT NULL FROM radio.encrypted_copy") == [
+        ("audio", True)
+    ]
+
+    capsys.readouterr()
+    correct("--undo")
+    assert "dry run: recordings 1 calls 2" in capsys.readouterr().out
+    assert rows(pg, COPIES) == marked
+    correct("--undo", "--apply")
+    assert rows(pg, COPIES) == loaded
+    assert rows(pg, counts) == [(False, 7), (True, 1)]
+    reload(pg, act, folders[0])
+    assert rows(pg, COPIES) == loaded
+    assert {path: path.read_bytes() for path in (folders[0] / "audio").iterdir()} == files
+
+
+def test_undo_puts_everything_back(heard_twice):
+    pg, _, _, correct = heard_twice
+    before = everything(pg)
+    correct("--apply")
+    assert everything(pg) != before
+    correct("--undo", "--apply")
+    assert everything(pg) == before
+
+
+def test_later_result_that_says_encrypted_itself(heard_twice):
+    """An undo then gives back what that result said, and not the audio of the earlier one."""
+    pg, act, folders, correct = heard_twice
+    correct("--apply")
+    with closing(sqlite3.connect(folders[0] / "harvest.db")) as db, db:
+        db.execute(
+            """UPDATE calls SET encrypted=1,status='encrypted-skip',mp3=NULL
+            WHERE json_extract(fields,'$.made_up') LIKE 'near%'"""
+        )
+    reload(pg, act, folders[0])
+    now = rows(pg, COPIES)
+    correct("--undo", "--apply")
+    assert rows(pg, COPIES) == now
+    assert [row[1] for row in now] == [True, True, True, False, False, False]
