@@ -36,13 +36,135 @@ new MutationObserver(() => {
   if (last?.state !== state || last?.keys.join() !== keys.join()) window.seen.push({ keys, state });
 }).observe(document, { subtree: true, childList: true, attributes: true })"""
 
-# A count waits for window.hold before it leaves the page. It still goes to the real service.
+# A check can hold the first count or the first routine count, or lose or expire the next request of
+# a kind: window.hold[name] is a promise of "go", "fail" or "expired". What is not lost goes to the
+# real service, and an expired one carries a place that the service itself refuses.
 HOLD = """const real = window.fetch;
+window.hold = {};
+window.open_ = { count: 0, routine: 0, page: 0 }; // requests without an answer, the held ones too
+window.going = 0; // those that are not held
 window.fetch = async (url, options) => {
-  if (String(url).includes('/search/count')) await window.hold;
-  return real(url, options);
+  const to = new URL(url, location.href);
+  const name = to.pathname.endsWith('/search/count') ? (to.searchParams.has('routine') ? 'routine' : 'count')
+    : to.pathname.endsWith('/search') ? 'page' : '';
+  if (!name) return real(url, options);
+  const { signal } = options;
+  const stopped = new Promise((_, stop) => signal.addEventListener('abort', () => stop(signal.reason), { once: true }));
+  stopped.catch(() => {});
+  window.open_[name]++;
+  let how = 'go';
+  try {
+    if (window.hold[name]) {
+      how = await Promise.race([window.hold[name], stopped]);
+      delete window.hold[name];
+    }
+    window.going++;
+    try {
+      if (how === 'fail') throw new TypeError('the network is gone');
+      if (how === 'expired') to.searchParams.set(name === 'page' ? 'after' : 'marker', 'abc');
+      return await real(to, options);
+    } finally {
+      window.going--;
+    }
+  } finally {
+    window.open_[name]--;
+  }
 }"""
-WAIT = "window.hold = new Promise((go) => { window.letGo = go; }); undefined"
+WAIT = """{
+  const held = new Promise((go) => { window.letGo = () => go('go'); });
+  window.hold = { count: held, routine: held };
+}"""
+# Every order and outcome of the two counts, with everything that a reader can do between them.
+COUNTS = """async (wanted) => {
+  const at = (path) => import(new URL(path, location.origin).href);
+  const [{ resultList }, { parse }] = await Promise.all(['/core/results.js', '/core/address.js'].map(at));
+  const place = document.querySelector('#view > div');
+  const problems = [];
+  let list, view, said;
+  const open = (fixed = {}) => {
+    view?.abort();
+    view = new AbortController();
+    list = resultList({ address: parse('#/messages'), signal: view.signal, go() {} }, { fixed });
+    place.replaceChildren(list.node);
+  };
+  const press = (...names) => {
+    const found = [...list.node.querySelectorAll('button')].filter((one) => names.includes(one.textContent.trim()));
+    for (const one of found) if (one.isConnected) one.click();
+    return found.length;
+  };
+  const state = (name) => list.node.querySelector(name === 'count' ? '.count' : '.hidden-count').dataset.state;
+  // Quiet: every request that is still open is one that this check holds.
+  const quiet = async () => {
+    for (let still = 0, i = 0; still < 3; i++) {
+      if (i > 2000) throw new Error(`never quiet: ${said}`);
+      await new Promise((done) => setTimeout(done, 5));
+      still = window.going ? 0 : still + 1;
+    }
+  };
+  const check = (when) => {
+    for (const name of ['count', 'routine']) {
+      if (['pending', 'working'].includes(state(name)) && !window.open_[name] && !window.open_.page) {
+        problems.push(`${said}: ${name} is ${state(name)} ${when}, and nothing was asked`);
+      }
+    }
+  };
+  const more = async (how) => {
+    window.hold.page = Promise.resolve(how);
+    press('Show more');
+    await quiet();
+    delete window.hold.page;
+  };
+  const leave = async () => {
+    list.pause();
+    await quiet();
+    list.resume();
+  };
+  const between = {
+    nothing() {},
+    'count again': () => press('Count again'),
+    'count again twice': async () => { press('Count again'); await quiet(); press('Count again'); },
+    'load more': () => more('go'),
+    'load more, which fails': () => more('fail'),
+    'load more, which has expired': () => more('expired'),
+    'leave and come back': leave,
+    'load more, which fails, then leave and come back': async () => { await more('fail'); await leave(); },
+    'load again': () => list.reload(),
+    'new search': () => open({ kind: 'message' }),
+  };
+  let ran = 0;
+  for (const order of [['count', 'routine'], ['routine', 'count']]) {
+    for (const one of ['go', 'fail', 'expired']) for (const two of ['go', 'fail', 'expired']) {
+      for (const [name, act] of Object.entries(between)) {
+        said = `${order[0]} ${one}, ${name}, ${order[1]} ${two}`;
+        const answer = {};
+        window.hold = Object.fromEntries(order.map((which) => [which, new Promise((go) => { answer[which] = go; })]));
+        open();
+        await quiet();
+        check('after the rows');
+        answer[order[0]](one);
+        await quiet();
+        check('after the first answer');
+        await act();
+        await quiet();
+        check('after the action');
+        answer[order[1]](two);
+        await quiet();
+        check('after both answers');
+        // Whatever happened, the page offers a way on, and that ends with both numbers.
+        window.hold = {};
+        for (let i = 0; i < 5 && press('Load the list again', 'Try again', 'Count again'); i++) await quiet();
+        check('at the end');
+        const text = (part) => list.node.querySelector(part).textContent;
+        const { count, routine } = name === 'new search' ? wanted.messages : wanted.all;
+        if (text('.count') !== `${count} items`) problems.push(`${said}: the count ends as ${text('.count')}`);
+        if (!text('.hidden-count').startsWith(routine)) problems.push(`${said}: the frames end as ${text('.hidden-count')}`);
+        ran++;
+      }
+    }
+  }
+  view.abort();
+  return { ran, problems };
+}"""
 # The five actions belong to other issues. Stand-ins show what the list tells every action.
 ACTIONS = """async () => {
   const { setActions } = await import(new URL('/core/actions.js', location.origin).href);
@@ -607,6 +729,24 @@ def numbers_of_this_list(page: Page, viewer: Viewer) -> None:
     catch_up(viewer)
 
 
+def every_state_of_two_counts(page: Page, viewer: Viewer) -> None:
+    """No count may wait for an answer that nobody asked for, whatever happened before."""
+    expired = {f"410 for {SEARCH}", f"410 for {SEARCH}/count"}
+    viewer.expected.update(expired)
+    visit(page, viewer, "#/messages")
+    page.get_by_text("Not built yet.").wait_for()
+    ordinary, frames = len(stored(viewer, ORDINARY)), len(stored(viewer, "NOT " + ORDINARY))
+    wanted = {
+        "all": {"count": f"{ordinary:,}", "routine": f"{frames:,} routine frames hidden"},
+        "messages": {"count": f"{len(stored(viewer, "e.kind='message'")):,}", "routine": ""},
+    }
+    found = page.evaluate(COUNTS, wanted)
+    assert found["ran"] == 2 * 3 * 3 * 10
+    problems = found["problems"]
+    assert not problems, f"{len(problems)} problems:\n" + "\n".join(problems[:30])
+    viewer.expected.difference_update(expired)
+
+
 def resized(page: Page, viewer: Viewer) -> None:
     """The filters can be reached at every width, whichever width the page was opened at."""
     size = page.viewport_size
@@ -742,6 +882,7 @@ def check(page: Page, viewer: Viewer) -> None:
         restarted_viewer,
         arrivals,
         numbers_of_this_list,
+        every_state_of_two_counts,
         resized,
         times,
         states_of_the_count,  # last, because it adds ten thousand items

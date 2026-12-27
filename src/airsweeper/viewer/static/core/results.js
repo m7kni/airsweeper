@@ -301,15 +301,17 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered } =
 
   function drawCounts() {
     const { state, count: n } = run.count;
-    const again = state === "failed" && run.trouble?.code !== "list_expired" && button("Count again", () => { run.count = { state: "pending" }; tally(); }, { cls: "link" });
-    redraw(() => total.replaceChildren(...[COUNTS[state](n), again].flat().filter(Boolean)));
+    // Counting again cannot help a list from before a restart of the viewer. Its foot offers to load it again.
+    const again = (name, aria) => run[name].state === "failed" && run.trouble?.code !== "list_expired" &&
+      button("Count again", () => { run[name] = { state: "pending" }; tally(); }, { cls: "link", name: `count again: ${name}`, aria });
+    redraw(() => total.replaceChildren(...[COUNTS[state](n), again("count")].flat().filter(Boolean)));
     total.dataset.state = state;
     const left = run.routine;
     const words = left.count > 0 && left.state in COUNTS && left.state !== "failed" && left.state !== "pending";
     const more = left.state === "at least" ? "+" : "";
     redraw(() => hidden.replaceChildren(...(words
       ? [`${count(left.count)}${more} routine ${left.count === 1 ? "frame" : "frames"} hidden`, button("Show them", () => show((now) => ({ ...now, routine: "yes" })), { cls: "link", name: "show routine frames" })]
-      : [])));
+      : left.state === "failed" ? ["Routine frames not counted", again("routine", "Count again the routine frames")].filter(Boolean) : [])));
     hidden.dataset.state = left.state;
     drawPicks();
   }
@@ -370,7 +372,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered } =
   }
 
   const looked = () => (run.back ? `Looked back to ${full(run.back)}.` : "");
-  const keepOn = () => { run.held = false; look(); };
+  const keepOn = () => { run.held = false; drawFoot(); look(); };
 
   function footer() {
     if (run.trouble) return trouble(run.trouble);
@@ -468,35 +470,39 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered } =
 
   /** Counts come after the rows, so that a slow one never holds them up. They are of this very list:
    *  what arrives later is news, and in no number here. */
-  async function tally() {
-    const mine = live;
-    if (!mine || mine.counting) return;
-    mine.counting = true;
+  function tally() {
     drawCounts();
-    for (const [name, extra] of [["count", {}], ["routine", { routine: 1 }]]) {
-      while (["pending", "working"].includes(run[name].state)) {
-        const mark = run;
-        const { after } = run[name];
-        let found;
-        try {
-          found = await get("/search/count", { ...question(filters), ...extra, after, marker: run.reply.marker }, mine.signal);
-        } catch (error) {
-          if (error.retry === undefined && !mine.signal.aborted) console.error(error);
-          found = { state: "failed" };
-          // From before a restart of the viewer. Counting again cannot help, but loading again does.
-          if (name === "count" && error.code === "list_expired" && mark === run && !mine.signal.aborted) {
-            run.trouble = error;
-            drawFoot();
-          }
+    for (const name of ["count", "routine"]) reckon(name);
+  }
+
+  /** Ask for one of the two counts until it is there. Each goes on its own, so that one that waits is
+   *  always one that was asked for. */
+  async function reckon(name) {
+    const mine = live;
+    const waits = () => ["pending", "working"].includes(run[name].state);
+    if (!mine || mine.counting.has(name)) return;
+    mine.counting.add(name);
+    const extra = name === "routine" ? { routine: 1 } : {};
+    while (waits()) {
+      let found;
+      try {
+        found = await get("/search/count", { ...question(filters), ...extra, after: run[name].after, marker: run.reply.marker }, mine.signal);
+      } catch (error) {
+        if (mine.signal.aborted) return;
+        if (error.retry === undefined) console.error(error);
+        found = { state: "failed" };
+        if (waits() && error.code === "list_expired") {
+          run.trouble = error;
+          drawFoot();
         }
-        if (mine.signal.aborted || mark !== run) return;
-        // The number is a total already. The list may have ended meanwhile, and then it knows better.
-        if (["pending", "working"].includes(run[name].state)) run[name] = found;
-        drawCounts();
-        if (name === "routine" && !run.shown && run.after === null) drawFoot(); // they may be all there is
       }
+      if (mine.signal.aborted) return;
+      // The number is a total already. The list may have ended meanwhile, and then it knows better.
+      if (waits()) run[name] = found;
+      drawCounts();
+      if (name === "routine" && !run.shown && run.after === null) drawFoot(); // they may be all there is
     }
-    mine.counting = false;
+    mine.counting.delete(name);
   }
 
   /** New arrivals are only announced. The rows stay where they are until the reader asks. */
@@ -532,8 +538,12 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered } =
   function resume() {
     if (live || ctx.signal.aborted) return;
     const stop = new AbortController();
-    live = { stop, signal: stop.signal };
+    live = { stop, signal: stop.signal, counting: new Set() };
     if (!run.trouble) look();
+    else if (run.reply) {
+      tally(); // the rows stopped, and the counts of what is there go on
+      watch();
+    }
   }
 
   function reload() {
