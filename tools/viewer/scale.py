@@ -616,6 +616,8 @@ def measure_screens(
                 warm = []
                 end = time.monotonic() + WARM_BUDGET_S
                 while len(warm) < repeat and (not warm or time.monotonic() < end):
+                    if load:
+                        load.wait_for_warm(len(warm), repeat, end)
                     warm.append(read())
         most = high(warm)
         timeouts = [cold, *warm].count(float("inf"))

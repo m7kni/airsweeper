@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from threading import Event
+from threading import Condition, Event
 from typing import TYPE_CHECKING, Any
 
 import psycopg
@@ -147,6 +147,8 @@ class Load:
     """Alternate two sealed versions so every sync replaces a real batch, never a no-op."""
 
     def __init__(self, folder: Path) -> None:
+        self._changed = Condition()
+        self._active = ""
         self.versions = []
         self.number = 0
         for version in range(2):
@@ -159,6 +161,45 @@ class Load:
             self.versions.append((path, sha256(path.read_bytes()).hexdigest()))
             self.owner = made.source["uid"]
 
+    def _signal(self, phase: str) -> None:
+        with self._changed:
+            self._active = phase
+            self._changed.notify_all()
+
+    @contextmanager
+    def _phase(
+        self, phase: str, spans: list[Span], started: Event | None = None
+    ) -> Generator[None]:
+        """Signal the reader, but measure only the work, not the notification."""
+        self._signal(phase)
+        if started is not None:
+            started.set()
+        begin = time.perf_counter()
+        try:
+            yield
+        finally:
+            spans.append((begin, time.perf_counter()))
+            self._signal("")
+
+    def wait_for_warm(self, index: int, repeat: int, deadline: float) -> None:
+        """Start the two halves in different phases. Between them either phase suffices."""
+        # With just one warm request the cold GET covers import, the warm one refresh.
+        if index == repeat // 2:
+            wanted = ("refresh",)
+        elif index == 0:
+            wanted = ("import",)
+        else:
+            wanted = ("import", "refresh")
+        with self._changed:
+            ready = self._changed.wait_for(
+                lambda: self._active == "done" or self._active in wanted,
+                timeout=deadline - time.monotonic(),
+            )
+            if not ready or time.monotonic() >= deadline:
+                raise TimeoutError("warm budget exhausted waiting for load phase")
+            if self._active == "done":
+                raise RuntimeError("load ended before warm GET")
+
     async def _work(self, dsn: str, started: Event, stop: Event) -> tuple[list[Span], list[Span]]:
         loads, updates = [], []
         db = Database(dsn, dsn)
@@ -168,17 +209,14 @@ class Load:
                 pg.execute("SET search_path=radio,public")
                 while not stop.is_set():
                     path, digest = self.versions[self.number % 2]
-                    started.set()
-                    begin = time.perf_counter()
-                    _, written, _ = listen_search.sync(
-                        pg, path, owner=self.owner, part="events", digest=digest
-                    )
-                    loads.append((begin, time.perf_counter()))
+                    with self._phase("import", loads, started):
+                        _, written, _ = listen_search.sync(
+                            pg, path, owner=self.owner, part="events", digest=digest
+                        )
                     assert written == _MESSAGES, f"import wrote {written} messages"
                     self.number += 1
-                    begin = time.perf_counter()
-                    caught_up = await refresh.refresh(db, 3600)
-                    updates.append((begin, time.perf_counter()))
+                    with self._phase("refresh", updates):
+                        caught_up = await refresh.refresh(db, 3600)
                     assert caught_up, "refresh did not finish"
                     check_summaries(pg)
                 # The latest import has new event IDs. Stale search rows cannot match them.
@@ -201,6 +239,7 @@ class Load:
         gets: list[Span] = []
         with ThreadPoolExecutor(1) as pool:
             worker = pool.submit(asyncio.run, self._work(dsn, started, stop))
+            worker.add_done_callback(lambda _: self._signal("done"))
             worker.add_done_callback(lambda _: started.set())
             try:
                 if not started.wait(60):
@@ -216,15 +255,20 @@ class Load:
             return {i for i, (a, b) in enumerate(gets) if any(a < y and b > x for x, y in spans)}
 
         importing, refreshing = overlaps(loads), overlaps(updates)
+        warm_imports, warm_refreshes = importing - {0}, refreshing - {0}
         print(
             f"  {name}: imports={len(loads)} x {_MESSAGES} messages, refreshes={len(updates)}; "
             f"GETs overlapping import {len(importing)}, refresh {len(refreshing)}, "
-            f"either {len(importing | refreshing)}/{len(gets)}",
+            f"either {len(importing | refreshing)}/{len(gets)}; "
+            f"warm import {len(warm_imports)}, warm refresh {len(warm_refreshes)}",
             flush=True,
         )
-        assert importing and len(importing | refreshing) == len(gets), (
-            f"{name}: missing load overlap"
-        )
+        assert (
+            0 in importing
+            and warm_refreshes
+            and (warm_imports or len(gets) == 2)
+            and len(importing | refreshing) == len(gets)
+        ), f"{name}: missing load overlap"
 
 
 def read(
