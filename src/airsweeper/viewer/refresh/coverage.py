@@ -10,24 +10,37 @@ from airsweeper.viewer.db import Database
 
 STEP = "text-coverage"  # after search in the refresh order
 MODELS = "coverage-models"
-JOIN = """FROM event e JOIN recording r ON e.recording_id=r.id LEFT JOIN call c ON c.event_id=e.id
-    LEFT JOIN viewer_derived.loaded l ON l.recording=r.uid AND l.step='search'
-    LEFT JOIN viewer_derived.search_item s ON s.recording=r.uid AND s.uid=e.uid AND s.event=e.id AND s.t=e.t
-        AND l.stamp=(SELECT stamp FROM loads WHERE recording=r.uid) AND l.failed IS NULL"""
+# Join the load stamps as a set. Looking up a stamp in the materialised list
+# separately for each edit multiplies the edit count by the recording count.
+# Keep the item lookups on their keys even with thousands of active edits.
+_INDEX = """LEFT JOIN LATERAL (SELECT status FROM call WHERE event_id=e.id OFFSET 0) c ON true
+    LEFT JOIN viewer_derived.loaded l ON l.recording=b.recording AND l.step='search'
+    LEFT JOIN LATERAL (SELECT id,text,transcript,title,place,identities FROM viewer_derived.search_item
+        WHERE recording=b.recording AND uid=e.uid AND event=e.id AND t=e.t OFFSET 0) s
+        ON l.stamp=b.stamp AND l.failed IS NULL"""
+JOIN = f"""FROM event e JOIN recording r ON e.recording_id=r.id
+    JOIN loads b ON b.recording=r.uid {_INDEX}"""
 TEXT = f"""coalesce(NOT {content.ENCRYPTED} AND
     CASE WHEN e.kind='call' THEN s.transcript<>'' ELSE s.text<>'' END,false)"""
 # Shared with the live path. Edited frames and unknown signals are added separately at read time.
 WORTH = "(e.kind IN ('message','call') OR e.kind='signal' AND p.name<>'unknown')"
-WORDS = f"""SELECT e.t::date AS day,v.field,'Words' AS model,v.ready,
+
+
+def words(*, edited: bool = False) -> str:
+    """Count the same fields on a recording or just the items added by edits."""
+    source = f"FROM edited e JOIN loads b ON b.recording=e.recording {_INDEX}" if edited else JOIN
+    return f"""SELECT e.t::date AS day,v.field,'Words' AS model,v.ready,
     l.failed IS NOT NULL AND s.id IS NULL AS failed,
     l.failed IS NULL AND s.id IS NULL AS waiting,l.at AS updated
-    {JOIN} LEFT JOIN protocol p ON p.id=e.protocol_id
+    {source} LEFT JOIN protocol p ON p.id=e.protocol_id
     CROSS JOIN LATERAL (VALUES
         ('Message',e.kind='message' AND NOT {content.ENCRYPTED},s.text<>''),
         ('Transcript',e.kind='call' AND NOT {content.ENCRYPTED},s.transcript<>''),
         ('Type',e.protocol_id IS NOT NULL,s.title<>''),
         ('Place',NOT {content.ENCRYPTED},s.place<>''),('Identity',true,cardinality(s.identities)>0)
     ) v(field,possible,ready) WHERE v.possible"""
+
+
 COUNTS = """SELECT day,field,model,count(*) possible,count(*) FILTER(WHERE ready) ready,
     count(*) FILTER(WHERE failed) failed,count(*) FILTER(WHERE waiting) waiting,
     max(updated) updated FROM fields GROUP BY day,field,model"""
@@ -43,7 +56,7 @@ async def fields(conn: AsyncConnection, where: LiteralString) -> str:
             {JOIN} CROSS JOIN LATERAL (SELECT model,state,text,loaded FROM radio.call_transcript
                 WHERE event_id=e.id OFFSET 0) t
             WHERE e.kind='call' AND t.state<>'not allowed' AND NOT {content.ENCRYPTED} {where}"""
-    return f"{WORDS} AND {WORTH} {where} {models}"
+    return f"{words()} AND {WORTH} {where} {models}"
 
 
 async def current(conn: AsyncConnection) -> str:
@@ -112,7 +125,7 @@ async def _recording(conn: AsyncConnection, recording: UUID) -> None:
             values,
         )
     where = "AND e.recording_id=(SELECT id FROM recording WHERE uid=%(recording)s)"
-    loads = f"loads AS (SELECT * FROM ({await refresh._stamps(conn)}) all_loads WHERE recording=%(recording)s)"
+    loads = f"loads AS MATERIALIZED (SELECT * FROM ({await refresh._stamps(conn)}) all_loads WHERE recording=%(recording)s)"
     await conn.execute(
         f"INSERT INTO viewer_derived.coverage_call {await _calls(conn, where)}".encode(), values
     )

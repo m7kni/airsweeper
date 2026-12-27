@@ -17,10 +17,11 @@ from airsweeper.viewer.refresh import coverage as counts
 
 # Start at the active edits, not the history. The pair of short keys is indexed;
 # confirm the full key before counting anything, including after a reload.
-_EDITED = """edited AS MATERIALIZED (SELECT e.id,e.t::date AS day,d.kind,max(d.at) updated
-    FROM viewer.edit d JOIN viewer.item i ON d.item=i.id JOIN recording r ON i.recording=r.uid
-    CROSS JOIN LATERAL (SELECT id,t FROM event WHERE recording_id=r.id AND uid=left(i.key,32)::uuid
-        AND event_key=i.key OFFSET 0) e GROUP BY e.id,e.t::date,d.kind)"""
+_EDITED = """edited AS MATERIALIZED (SELECT i.id AS item,i.recording,e.*
+    FROM (SELECT DISTINCT item FROM viewer.edit WHERE item IS NOT NULL) d
+    JOIN viewer.item i ON d.item=i.id JOIN recording r ON i.recording=r.uid
+    CROSS JOIN LATERAL (SELECT id,t,uid,kind,protocol_id,encrypted,fields FROM event
+        WHERE recording_id=r.id AND uid=left(i.key,32)::uuid AND event_key=i.key OFFSET 0) e)"""
 _NAMES = """SELECT e.t::date AS day,'Name' AS field,'Edits' AS model,true AS ready,false AS failed,false AS waiting,max(n.at) AS updated
     FROM viewer.name n JOIN party p ON n.identity=p.scheme||'::'||p.value
     JOIN event_party ep ON ep.party_id=p.id JOIN event e ON ep.event_id=e.id GROUP BY e.id"""
@@ -35,10 +36,10 @@ _NAMED = """SELECT day,'Name','Edits',sum(items),sum(items),0,0,max(updated) FRO
 async def _fields(conn: AsyncConnection, summary: bool) -> list[dict[str, Any]]:
     # A missing field is a gap, not necessarily a job in the queue. The edit itself
     # is searchable straight away. Its new word row might still be waiting.
-    extra = f"""SELECT x.* FROM (SELECT DISTINCT id FROM edited) a
-        CROSS JOIN LATERAL ({counts.WORDS} AND e.id=a.id AND NOT coalesce({counts.WORTH},false) OFFSET 0) x
-        UNION ALL SELECT day,initcap(kind),'Edits',true,false,false,updated
-        FROM edited WHERE kind IN ('note','tag','correction')"""
+    extra = f"""{counts.words(edited=True)} AND NOT coalesce({counts.WORTH},false)
+        UNION ALL SELECT e.t::date,initcap(d.kind),'Edits',true,false,false,max(d.at)
+        FROM edited e JOIN viewer.edit d USING(item) WHERE d.kind IN ('note','tag','correction')
+        GROUP BY e.id,e.t::date,d.kind"""
     stored = ""
     if summary:
         stored = f"""UNION ALL SELECT day,field,model,possible,ready,failed,waiting,updated
@@ -99,6 +100,8 @@ async def _replica(conn: AsyncConnection) -> dict[str, Any] | None:
 async def coverage(request: Request) -> JSONResponse:
     """Show the gaps in text search and the cost of the next local batch."""
     async with tables(request.app.state.db.read()) as conn:
+        # Compiling the field counts can take as long as the indexed reads.
+        await conn.execute("SET LOCAL jit=off")
         options = await meaning.settings(conn)
         status = await counts.status(conn)
         preview, _ = await meaning.plan(conn, options, status=status)
