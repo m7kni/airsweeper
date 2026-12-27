@@ -62,6 +62,30 @@ def test_channel_calls_and_retry(programs, cut, monkeypatch):
     assert not cut.data.exists()
 
 
+def test_a_voice_fix_outside_the_packets_time_is_another_report(tmp_path, cut, monkeypatch):
+    from airsweeper import listen, listen_dmr
+    from airsweeper.listen.positions import Fix
+    from airsweeper.listen.sync import Transmission
+
+    place = {"latitude": 1.25, "longitude": -2.5}
+    heard = {**place, "type": "packet header", "position_format": "dmr-lrrp", "source": 7}
+    monkeypatch.setattr(listen_dmr, "read", lambda *a, **k: ([(1.0, "CRC", heard)], (1, 0)))
+    first, later = (
+        Transmission(0, 3 * RATE, 0, "dmr"),
+        Transmission(9 * RATE, 12 * RATE, 9 * RATE, "dmr"),
+    )
+    monkeypatch.setattr(listen, "transmissions", lambda iq, mode: [first, later])
+    fixes = {
+        # The first two are the packet itself, with and without a burst time.
+        0: [Fix("dmr-lrrp", 1.25, -2.5, RATE), Fix("dmr-lrrp", 1.25, -2.5, window=3)],
+        9 * RATE: [Fix("dmr-lrrp", 1.25, -2.5, window=3)],
+    }
+    monkeypatch.setattr(listen, "decode", lambda decoder, folder, tx, iq: ([], fixes[tx.onset]))
+    iq = np.ones(12 * RATE, np.complex64)
+    batch = decode_channel(cut, HZ, iq, "dmr", work=tmp_path)
+    assert [row.get("source") for row in batch.positions] == [7, None]
+
+
 @pytest.mark.parametrize("mode", ["mpt", "telemetry-4fsk", "aprs"])
 def test_checked_data_to_store(tmp_path, cut, mode):
     rng = np.random.default_rng(9)

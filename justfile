@@ -24,7 +24,7 @@ fmt-check:
 [group('check')]
 lint:
     uv run --locked ruff check .
-    for f in src/airsweeper/web/static/*.js; do node --check "$f"; done
+    for f in $(find src tests -name '*.js' -o -name '*.mjs'); do node --check "$f"; done
 
 # Check the types
 [group('check')]
@@ -43,7 +43,8 @@ test-search:
     TEST_PARADEDB=1 OPENBLAS_NUM_THREADS=1 uv run --locked --extra search python -m pytest -q -n 0 \
         tests/test_listen_search.py tests/test_leases.py \
         tests/test_harvest_cluster.py tests/test_listen_automatic.py \
-        tests/test_harvest_move_pg.py tests/test_harvest_move_repair.py tests/viewer
+        tests/test_harvest_move_pg.py tests/test_harvest_move_repair.py \
+        tests/test_harvest_evidence.py tests/viewer
 
 # Prove the waterfalls in headless Chromium (install Playwright's Chromium first)
 [group('check')]
@@ -64,6 +65,21 @@ check-table-filters:
 [group('check')]
 check-spectrum-bands:
     uv run --locked --with playwright==1.66.1 python -m tools.check_spectrum_bands
+
+# Drive the viewer in headless Chromium with invented data: one check by name, or all
+[group('check')]
+viewer-check *ARGS:
+    uv run --locked --with playwright==1.66.1 python -m tools.viewer.run {{ ARGS }}
+
+# Prove that a keyboard check fails when it used the pointer
+[group('check')]
+viewer-check-pointer:
+    uv run --locked --with playwright==1.66.1 python -m pytest -q -n 0 tests/viewer/test_pointer.py
+
+# Time the viewer's queries on 70 million invented rows (by hand: needs about 80 GB of disk)
+[group('check')]
+viewer-scale *ARGS:
+    uv run --locked python -m tools.viewer.scale {{ ARGS }}
 
 # Everything that must pass before a commit
 [group('check')]

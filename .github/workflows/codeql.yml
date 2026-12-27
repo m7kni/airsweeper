@@ -6,7 +6,7 @@ permissions: {}
 jobs:
   codeql:
     permissions: {security-events: write, packages: read, actions: read, contents: read}
-    uses: rknightion/.github/.github/workflows/codeql.yml@565a17310d5329160c7fcedacd5c4e1006db71b3 # v1.67.1
+    uses: rknightion/.github/.github/workflows/codeql.yml@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
     with:
       timeout-minutes: 30
       languages: '[{"language":"python","build-mode":"none"},{"language":"actions","build-mode":"none"}]'
