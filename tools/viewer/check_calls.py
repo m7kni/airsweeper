@@ -313,6 +313,7 @@ def check(page: Page, viewer: Viewer) -> None:
     a_file_that_went(page, viewer, key)
     secret(page, viewer, key)
     filters(page, viewer)
+    slot_and_status(page, viewer)
     a_long_one(page, viewer)
     words_of_a_copy(page, viewer, key)
     page.add_init_script(check_search.HOLD)
@@ -472,8 +473,7 @@ def left_and_back(page: Page, viewer: Viewer) -> None:
     viewer.expected.update(wrong)
 
     def start(address: str, held: tuple[str, ...]) -> None:
-        visit(page, viewer, "#/messages")
-        page.get_by_text("Not built yet.").wait_for()
+        check_search.land(page, viewer)
         page.evaluate(check_search.HOLD_THESE, held)
         page.evaluate("(to) => { location.hash = to; }", address)
         expect(page.get_by_role("heading", name="Calls and conversations")).to_be_visible()
@@ -533,7 +533,7 @@ def left_and_back(page: Page, viewer: Viewer) -> None:
                 if answered == "away":
                     page.evaluate("window.letGo('go')")
                     page.evaluate(check_search.QUIET)
-                    if not page.url.endswith("#/messages"):
+                    if not page.url.endswith(check_search.NOWHERE):
                         problems.append(f"{name}: it changed the address of the next screen")
                         break
                 come_back(page)
@@ -606,14 +606,14 @@ def a_dialog_ends_with_its_page(page: Page, viewer: Viewer) -> None:
     """It would act on the page under it, from another one. Every way to another screen closes it."""
     dialog = page.get_by_role("dialog")
     for screen, title in (("calls", "Calls and conversations"), ("search", "Search")):
-        visit(page, viewer, "#/messages")
+        check_search.land(page, viewer)
         page.evaluate(f"location.hash = '#/{screen}'")
         opener = page.get_by_role("button", name="Choose a time range")
         here = page.get_by_role("heading", name=title, level=1)
-        next_ = page.get_by_role("heading", name="Messages and data", level=1)
+        next_ = check_search.nowhere(page)
         for way, back in (
             ("history.back()", "history.forward()"),
-            ("location.hash = '#/messages'", "history.back()"),
+            (f"location.hash = '{check_search.NOWHERE}'", "history.back()"),
         ):
             opener.click()
             expect(dialog).to_be_visible()
@@ -713,7 +713,6 @@ def filters(page: Page, viewer: Viewer) -> None:
     expect(side.get_by_role("alert")).to_contain_text("No call has a radio called EX-nobody")
     # Two together, and a mistake that keeps the results.
     side.get_by_role("combobox", name="Slot", exact=True).select_option("1")
-    settled(page)
     side.get_by_role("combobox", name="Status", exact=True).select_option("audio")
     expects(IN_CALLS.format("c.slot=1 AND c.status='audio'"))
     viewer.expected.add("400 for /api/v1/search")
@@ -721,6 +720,13 @@ def filters(page: Page, viewer: Viewer) -> None:
     page.get_by_role("searchbox", name="Search the calls").press("Enter")
     expect(page.locator("#q-problem")).to_be_visible()
     expect(rows(page).first).to_be_visible()
+
+
+def slot_and_status(page: Page, viewer: Viewer) -> None:
+    check_search.a_change_right_after_another(
+        page, viewer, "#/calls?tab=calls", ["c-field.slot", "1"], ["c-field.status", "audio"],
+        f"{CALL} AND {IN_CALLS.format("c.slot=1 AND c.status='audio'")}",
+    )  # fmt: skip
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:

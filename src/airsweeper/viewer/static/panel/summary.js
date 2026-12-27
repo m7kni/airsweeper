@@ -14,7 +14,7 @@ const called = (who) => who.name || who.value;
 const role = (who) => roleName(who.role, who.scheme).replace(/^./, (first) => first.toUpperCase());
 
 function heading({ kind, identities, texts, heard }) {
-  const [text] = texts;
+  const text = texts.find((one) => one.text);
   if (text) return text.text.length > LONG ? `${text.text.slice(0, LONG)}…` : text.text;
   const from = identities.find((who) => FROM.includes(who.role));
   const to = identities.find((who) => !FROM.includes(who.role));
@@ -30,7 +30,7 @@ function choose(item, { items }) {
       h("li", {}, button(`${date(one.t)}, ${time(one.t)}, ${one.receiver || "receiver not known"}`, to(one), { cls: "link" }))))];
 }
 
-const plain = (value) => (value === null ? h("span", { class: "quiet" }, "nothing stored") : typeof value === "object" ? h("code", {}, JSON.stringify(value)) : words({ value }));
+const plain = (value) => (value === null ? h("span", { class: "quiet" }, "nothing stored") : typeof value.hidden === "string" ? h("span", { class: "quiet" }, value.hidden) : typeof value === "object" ? h("code", {}, JSON.stringify(value)) : words({ value }));
 
 const corrected = (list) => [
   h("h3", {}, "Your corrections"),
@@ -63,7 +63,7 @@ export default {
       found.moved && note("A newer decoder gave this item a new key. This is where it is now."),
       encrypted && note(found.reason),
       // A short text is the heading already.
-      texts.filter((one, i) => i > 0 || one.text.length > LONG || one.text.includes("\n")).map((one) => h("p", { class: "text" }, one.text)),
+      texts.filter((one, i) => i > 0 || one.hidden || one.text.length > LONG || one.text.includes("\n")).map((one) => h("p", { class: one.hidden ? "quiet" : "text" }, one.hidden || one.text)),
       // The conversation above shows the words of a call. Here is what each of several models heard.
       transcripts.length > (kind === "call" ? 1 : 0) && [h("h3", {}, "What was said"), h("p", { class: "quiet small" }, "Automatic, and may contain mistakes."), transcripts.map(said)],
       corrections.length > 0 && corrected(corrections),

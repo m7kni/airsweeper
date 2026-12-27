@@ -20,6 +20,8 @@ from psycopg import AsyncConnection
 from psycopg.rows import class_row, dict_row
 
 from airsweeper.viewer import ids, refresh
+from airsweeper.viewer.content import ENCRYPTED as _SECRET
+from airsweeper.viewer.content import MARKED as _MARKED
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.media import hidden
@@ -156,13 +158,8 @@ async def _set(conn: AsyncConnection, recording: UUID) -> _Set | str:
     return "unreadable" if refused else "original_removed" if removed else "waiting"
 
 
-# An encrypted item of the search copy: a call, or a message with a protected body.
-# Written so that the indexes of the search copy find such messages among millions of others.
-_MARKED = """(e.encrypted OR e.fields @> '{"protected":true}'
-    OR e.fields @> '{"decoded":{"protected":true}}')"""
 # The kind of an item as a clip set names it.
 _KIND = "CASE e.kind WHEN 'call' THEN 'call' WHEN 'signal' THEN 'observation' ELSE 'message' END"
-_SECRET = f"coalesce({_MARKED} OR c.status LIKE 'encrypted%%',false)"
 
 
 @dataclass(frozen=True, slots=True)

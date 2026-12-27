@@ -7,6 +7,9 @@ Each file tools/viewer/check_NAME.py is one check. It needs two functions, and n
 
 Both run at 1440 px in light and in dark, each time with a new database copy, server and browser
 profile. A page error, a failed request or a request to another site fails the check.
+
+The viewer can only read, unless the file has the line EDITS = True. Then it can also edit, and it
+runs its worker and has a private folder for copies and exports.
 """
 
 from __future__ import annotations
@@ -172,13 +175,12 @@ def main(arguments: list[str] | None = None) -> int:
             data.fill(pg, folder)
             servers.reader(pg, dsn)
         (folder / "audio").mkdir()
-        (folder / "copies").mkdir(mode=0o700)
         for name, module in modules.items():
             audio = folder / "audio" if getattr(module, "SOUND", False) else None
-            copies = folder / "copies" if getattr(module, "COPIES", False) else None
+            edits, cleans = (getattr(module, name, False) for name in ("EDITS", "COPIES"))
             more = ""
-            if copies:  # there is no model, so a new copy cannot be made
-                more += f"copies = '{copies}'\ncleaner = ['{sys.executable}', 'no-model']\n"
+            if cleans:  # there is no model, so a new copy cannot be made
+                more += f"cleaner = ['{sys.executable}', 'no-model']\n"
             if audio:
                 more += f"[viewer.roots.audio]\nprefix = '{data.AUDIO}'\nfolder = '{audio}'\n"
             for theme in THEMES:
@@ -189,12 +191,21 @@ def main(arguments: list[str] | None = None) -> int:
                         for attempt in range(1, TRIES + 1):
                             try:
                                 with (
+                                    TemporaryDirectory(dir=folder) as private,  # has mode 700
                                     servers.copy(dsn, "one_run") as own,
                                     servers.connect(own) as pg,
-                                    servers.viewer(folder, servers.as_reader(own), more) as url,
+                                    servers.viewer(
+                                        folder,
+                                        servers.as_reader(own),
+                                        more,
+                                        edit=own if edits else None,
+                                        copies=Path(private) if edits or cleans else None,
+                                    ) as url,
                                 ):
                                     pg.execute("SET search_path=radio,public")
-                                    viewer = Viewer(url, theme, pg, audio=audio, copies=copies)
+                                    viewer = Viewer(
+                                        url, theme, pg, audio=audio, copies=Path(private)
+                                    )
                                     _run(getattr(module, path), path, browser, viewer, shot)
                                 break
                             except NetworkChanged:

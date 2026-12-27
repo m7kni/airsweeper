@@ -16,10 +16,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false, fetch-depth: 0}
-      - uses: rknightion/.github/.github/actions/setup-just@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
+      - uses: rknightion/.github/.github/actions/setup-just@c878e450337539cd441bb26e35424fbbed28108d # v1.69.7
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
-      - uses: rknightion/.github/.github/actions/setup-uv@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
+      - uses: rknightion/.github/.github/actions/setup-uv@c878e450337539cd441bb26e35424fbbed28108d # v1.69.7
       - name: Install FFmpeg
         run: |
           sudo apt-get update
@@ -32,19 +32,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions: {contents: read}
+    strategy:
+      fail-fast: false
+      matrix: {share: [1/4, 2/4, 3/4, 4/4]}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - uses: rknightion/.github/.github/actions/setup-just@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
+      - uses: rknightion/.github/.github/actions/setup-just@c878e450337539cd441bb26e35424fbbed28108d # v1.69.7
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
-      - uses: rknightion/.github/.github/actions/setup-uv@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
+      - uses: rknightion/.github/.github/actions/setup-uv@c878e450337539cd441bb26e35424fbbed28108d # v1.69.7
       - name: Install FFmpeg
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends ffmpeg
       - run: docker pull paradedb/paradedb:18-v0.28.0
-      - run: just test-search
+      - run: just test-search "$SHARE"
+        env: {SHARE: '${{ matrix.share }}'}
   viewer-browser:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -52,10 +56,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - uses: rknightion/.github/.github/actions/setup-just@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
+      - uses: rknightion/.github/.github/actions/setup-just@c878e450337539cd441bb26e35424fbbed28108d # v1.69.7
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
-      - uses: rknightion/.github/.github/actions/setup-uv@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
+      - uses: rknightion/.github/.github/actions/setup-uv@c878e450337539cd441bb26e35424fbbed28108d # v1.69.7
       - run: docker pull paradedb/paradedb:18-v0.28.0
       - run: uv run --locked --with playwright==1.66.1 playwright install --with-deps --only-shell chromium
       - run: just viewer-check-pointer
@@ -89,7 +93,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - uses: rknightion/.github/.github/actions/setup-just@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
+      - uses: rknightion/.github/.github/actions/setup-just@c878e450337539cd441bb26e35424fbbed28108d # v1.69.7
       - run: docker build --tag airsweeper:ci .
       - run: just image-demo airsweeper:ci
       - run: just image-test airsweeper:ci
@@ -113,22 +117,22 @@ jobs:
           python3 bin/leak-scan --path . --public-only
   secret-scan:
     permissions: {contents: read}
-    uses: rknightion/.github/.github/workflows/secret-scan.yml@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
+    uses: rknightion/.github/.github/workflows/secret-scan.yml@c878e450337539cd441bb26e35424fbbed28108d # v1.69.7
   actionlint:
     if: ${{ github.event_name == 'pull_request' }}
     permissions: {contents: read}
-    uses: rknightion/.github/.github/workflows/actionlint.yml@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
+    uses: rknightion/.github/.github/workflows/actionlint.yml@c878e450337539cd441bb26e35424fbbed28108d # v1.69.7
   privacy-sweep:
     if: ${{ github.event_name == 'pull_request' }}
     permissions: {contents: read}
-    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
+    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@c878e450337539cd441bb26e35424fbbed28108d # v1.69.7
   dependency-review:
     if: ${{ github.event_name == 'pull_request' }}
     permissions: {contents: read, pull-requests: write}
-    uses: rknightion/.github/.github/workflows/dependency-review.yml@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
+    uses: rknightion/.github/.github/workflows/dependency-review.yml@c878e450337539cd441bb26e35424fbbed28108d # v1.69.7
   zizmor:
     permissions: {security-events: write, contents: read, actions: read}
-    uses: rknightion/.github/.github/workflows/zizmor.yml@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
+    uses: rknightion/.github/.github/workflows/zizmor.yml@c878e450337539cd441bb26e35424fbbed28108d # v1.69.7
   ci-success:
     if: ${{ always() }}
     needs: [check, search-integration, viewer-browser, bench, image, history-scans, secret-scan, actionlint, privacy-sweep, dependency-review, zizmor]
