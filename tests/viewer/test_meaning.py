@@ -179,6 +179,56 @@ def test_encrypted_and_excluded_cannot_be_requested(world, browser):
     assert response.status_code == 409 and not received
 
 
+@pytest.mark.parametrize("marker", ['{"protected":true}', '{"decoded":{"protected":true}}'])
+def test_current_passage_eligibility(world, browser, marker):
+    client, received = browser
+    assert client.post(BASE + "meaning/settings", json=OPTIONS | {"speech": True}).is_success
+    report = lambda: client.get(BASE + "coverage").json()
+    ready = lambda: client.get(BASE + "coverage/gaps").json()["ready"]
+    before = report()
+    indexed = ready()
+    pg = world.pg
+    event, fields = pg.execute(
+        """SELECT e.id,e.fields::text FROM radio.event e JOIN radio.document d
+        ON d.event_id=e.id WHERE d.text=%s""",
+        (MESSAGE,),
+    ).fetchone()
+
+    def set_source(changed):
+        with pg.transaction():
+            pg.execute(
+                "UPDATE radio.event SET fields=%s::jsonb WHERE id=%s",
+                (marker if changed else fields, event),
+            )
+            pg.execute("UPDATE radio.call SET status=%s", ("encrypted audio" if changed else "ok",))
+
+    def index():
+        return client.post(BASE + "meaning/index", json={"quote": before["preview"]["quote"]})
+
+    try:
+        set_source(True)
+        assert index().status_code == 409
+        current = report()
+        assert not received and current["spent"] == current["preview"]["words"] == 0
+        assert ready() == indexed - 2
+        assert not any(r["field"] in ("Speech", "Transcript") for r in current["rows"])
+        messages = lambda data: next(r["ready"] for r in data["rows"] if r["field"] == "Message")
+        assert messages(current) == messages(before) - 1
+        set_source(False)
+        assert index().json() == {"indexed": 2}
+        assert received == [SPEECH, MESSAGE]
+        set_source(True)
+        assert not report()["preview"]["rows"]
+        query = {"q": "fire car"}
+        assert client.post(BASE + "meaning/query", json=query).json()["words"] == 2
+        assert received == [SPEECH, MESSAGE] and report()["spent"] == 10
+        result = client.post(BASE + "meaning/query", json=query | {"send": True}).json()
+        assert not result["items"] and received == [SPEECH, MESSAGE, "fire car"]
+        assert report()["spent"] == 12
+    finally:
+        set_source(False)
+
+
 def test_concurrent_queries(world, browser):
     client, received = browser
     assert client.post(BASE + "meaning/settings", json=OPTIONS | {"daily": 1}).is_success
