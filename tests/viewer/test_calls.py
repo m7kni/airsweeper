@@ -79,6 +79,17 @@ def keys(world: World) -> dict[str, str]:
     }
 
 
+def in_search(client: TestClient) -> list[Any]:
+    return client.get("/api/v1/search", params={"kind": "call", "limit": 100}).json()["items"]
+
+
+def remake(world: World) -> None:
+    """Make every row of the search copy again."""
+    world.pg.execute("DELETE FROM viewer_derived.loaded WHERE step='search'")
+    world.pg.execute("DELETE FROM viewer_derived.search_item")
+    catch_up(world)
+
+
 def ask(client: TestClient, key: str, status: int = 200, **more: Any) -> Any:
     reply = client.get(f"/api/v1/items/{key}/conversation", params=more)
     assert reply.status_code == status, reply.text
@@ -201,6 +212,14 @@ def test_a_field_can_say_that_a_call_is_encrypted(
     assert call["encrypted"] and call["audio"] == "encrypted"
     assert call["transcript"] == {"state": "not_possible", "text": None, "model": None}
     assert "lantern" not in str(found) and "lantern" not in str(listed(client))
+    rows = [row for row in in_search(client) if row["key"] == three]
+    assert [(row["encrypted"], row["text"]) for row in rows] == [(True, None)]
+    # A new copy for the search does not get the words at all.
+    remake(world)
+    held = world.pg.execute(
+        "SELECT transcript FROM viewer_derived.search_item WHERE uid=left(%s,32)::uuid", (three,)
+    )
+    assert held.fetchall() == [(None,)]
 
 
 @pytest.mark.parametrize("name", ["ex-lamp-three.mp3", "/invented/ex-lamp-three.mp3"])
@@ -213,6 +232,12 @@ def test_words_do_not_name_a_stored_file(world: World, client: TestClient, name:
     [call] = [call for call in found["calls"] if call["key"] == three]
     assert call["transcript"]["text"] == "It names a stored file."
     assert name not in str(found)
+    remake(world)
+    [card] = [card for card in listed(client, q="play") if three in str(card)]
+    assert card["found"] == {"text": "It names a stored file.", "at": None}
+    [row] = [row for row in in_search(client) if row["key"] == three]
+    assert row["text"] == "It names a stored file."
+    assert name not in str(listed(client)) + str(in_search(client))
 
 
 def test_calls_without_a_conversation(world: World, client: TestClient) -> None:
