@@ -11,7 +11,7 @@ from airsweeper.viewer import meaning
 from tests.viewer import data
 from tests.viewer.data import servers
 from tests.viewer.test_edits import World
-from tests.viewer.test_refresh import catch_up, load
+from tests.viewer.test_refresh import catch_up, load, remove
 from tests.viewer.test_search import NOON, made_world, transcribe
 
 BASE = "/api/v1/"
@@ -118,6 +118,42 @@ def test_preview_and_consent(browser):
 
     model = next(r for r in report()["rows"] if r["field"] == "Speech")
     assert model["model"] == "sample" and model["ready"] == model["possible"] == 1
+
+
+def test_speech_waiting_for_audio_or_index(world, browser):
+    client, _ = browser
+    calls = data.Recording("speech-queue", "EX-Receiver-4", NOON, data.PAGER)
+    for second, status in [(20, "failed"), (30, "ok")]:
+        calls.add("calls", "dmr", second, status=status, seconds=3, file=f"example-{second}.mp3")
+    load(world, calls)
+    pg = world.pg
+    pg.execute("""INSERT INTO radio.transcript_model(model,version,settings,run_started,source)
+        VALUES('queued','1','{}',now(),'example')""")
+
+    def queue():
+        rows = client.get(BASE + "coverage").json()["rows"]
+        return next(r for r in rows if r["model"] == "queued")
+
+    try:
+        states = pg.execute("""SELECT t.state,t.reason,t.event_key FROM radio.call_transcript t
+            JOIN radio.event e ON e.id=t.event_id WHERE t.model='queued' ORDER BY e.t""").fetchall()
+        assert [(state, reason) for state, reason, _ in states] == [
+            ("not allowed", "no audio"),
+            ("not allowed", "bad audio"),
+            ("waiting", None),
+        ]
+        row = queue()
+        assert row["waiting"] == 1
+        assert row["possible"] == 1 and row["failed"] == 0
+        # A reading already made still counts without its audio. Until the search
+        # worker catches up it is waiting for indexing, not for transcription.
+        transcribe(world, states[0][2], "queued", "a second reading")
+        row = queue()
+        assert row["possible"] == row["waiting"] == 2 and row["ready"] == 0
+    finally:
+        pg.execute("DELETE FROM radio.transcript WHERE model='queued'")
+        pg.execute("DELETE FROM radio.transcript_model WHERE model='queued'")
+        remove(world, calls.name)
 
 
 def test_encrypted_and_excluded_cannot_be_requested(world, browser):
