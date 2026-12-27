@@ -1,4 +1,4 @@
-"""Index the loader's clear unknowns and non-empty faint bursts separately, per recording."""
+"""Index clear unknowns per recording. The faint list reads the loader's bursts directly."""
 
 from uuid import UUID
 
@@ -35,16 +35,6 @@ SELECT recording,key,t,md5(CASE
     freq_hz,bandwidth_hz,seconds,snr_db,modulation,symbol_rate,deviation_hz,repeat_seconds
 FROM measured"""
 
-_FAINT = """INSERT INTO viewer_derived.unknown_signal
-SELECT r.uid,b.uid::text,b.t,NULL,CASE WHEN b.freq_hz>0 THEN b.freq_hz END,
-    CASE WHEN b.bandwidth_hz>0 AND b.bandwidth_hz<'Infinity' THEN b.bandwidth_hz END,
-    CASE WHEN b.seconds>0 AND b.seconds<'Infinity' THEN b.seconds END,
-    CASE WHEN abs(b.snr_db)<'Infinity' THEN b.snr_db END,
-    CASE WHEN lower(trim(m.name)) NOT IN ('','unknown') THEN trim(m.name) END,NULL,
-    CASE WHEN b.deviation_hz>0 AND b.deviation_hz<'Infinity' THEN b.deviation_hz END,NULL
-FROM radio.recording r JOIN radio.burst b ON b.recording_id=r.id
-LEFT JOIN radio.modulation m ON m.id=b.modulation_id WHERE r.uid=%s AND NOT b.empty"""
-
 
 @refresh.step(STEP)
 async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
@@ -66,8 +56,6 @@ async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
         )
     await conn.execute("DELETE FROM viewer_derived.unknown_signal WHERE recording=%s", args)
     await conn.execute(_CLEAR, args)
-    if await refresh.existing(conn, "radio.burst"):
-        await conn.execute(_FAINT, args)
     if previous is not None:
         await conn.execute(
             f"""INSERT INTO viewer_derived.unknown_move
