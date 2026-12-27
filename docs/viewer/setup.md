@@ -53,3 +53,5 @@ curl http://127.0.0.1:8090/readyz
 ```
 
 If `/readyz` says `database_unavailable`, check the connection file and that the database is running. If it says `wrong_schema`, the search copy is missing or belongs to another version of airsweeper.
+
+To follow a saved channel, talkgroup or radio down to its frames, see [Trunked radio](trunked.md).
