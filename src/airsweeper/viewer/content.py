@@ -79,6 +79,12 @@ def stored_places(path: str | None, mp3: str | None, fields: Any) -> list[str]:
     return [place for place in places if "/" in place] + names
 
 
+def words(row: dict[str, Any], text: str | None) -> str | None:
+    """A text of an item, or what stands for one that names a stored file. The row says which."""
+    places = stored_places(row["path"], row["mp3"], row["fields"])
+    return STORED if text and any(place in text for place in places) else text
+
+
 def shows(path: Sequence[str], value: Any, allowed: frozenset[str] = FIELDS) -> bool:
     """Whether an encrypted item may show this value. "path" has each name on the way to it.
 

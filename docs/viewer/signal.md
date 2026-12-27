@@ -10,6 +10,14 @@ The viewer has two sources for a picture of the signal. The stored spectrum cove
 
 Every reply names its `source`: `stored` or `raw`.
 
+## Unknown signals
+
+`/api/v1/unknown` lists clear unidentified signals. Run `airsweeper viewer migrate` with your viewer configuration and let the worker index the recordings first. While `loading` is true you may see only part of the list. The separate `view=faint` lists energy bursts from the harvest, not empty windows or items you can tag.
+
+Filters apply to a bounded page. Follow `after` even for an empty page until it is null. A group can appear on several pages. Open it with `group` to see all its members, not just those matching the filters. Each difference compares a measured value with the newest burst. Missing values give no evidence of agreement. The viewer uses the recorded group label when available. Otherwise it groups by frequency, modulation and rounded symbol rate or width. This suggests a likeness, not a signal type.
+
+`view=moves` compares each recording with its last load, using the item key and recording. Rebuilding the derived tables starts a fresh baseline. Hand moves and names belong to [edit history](edits-and-backup.md), so rebuilding does not erase them. A preview freezes the members for a one-off edit. A rule instead uses search conditions and can include signals outside the group.
+
 ## Places
 
 A place is an item, or a frequency and a range of a recording. The same addresses exist below both.

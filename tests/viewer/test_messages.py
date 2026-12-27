@@ -1,0 +1,107 @@
+"""Handset texts with missing parts, through the real command and database."""
+
+import asyncio
+import json
+import os
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock
+from urllib.parse import urlencode
+from urllib.request import urlopen
+from uuid import UUID
+
+import pytest
+from psycopg.types.json import Jsonb
+
+from airsweeper import listen_search
+from airsweeper.viewer import migrate
+from airsweeper.viewer.api import messages as api
+from tests.viewer.data import messages, servers
+
+
+def test_message_preview_uses_item_policy() -> None:
+    """Exercise the list projection with a known encrypted item at the database seam."""
+    key = "a" * 64
+    recording = UUID(int=2)
+    row = {
+        "key": key, "recording": recording.hex, "type": "dmr-data", "title": "Example radio",
+        "t": "2025-10-28T12:00:00Z", "checked": "passed", "encrypted": True,
+        "matched": [{"asked": "example", "in": ["field"]}],
+    }  # fmt: skip
+    cursor = AsyncMock()
+    cursor.fetchall.return_value = [{
+        "key": key, "recording": recording, "kind": "message", "encrypted": True,
+        "fields": None, "path": None, "mp3": None, "text": "Example message",
+    }]  # fmt: skip
+    cursor.__aenter__.return_value = cursor
+    conn = Mock()
+    conn.cursor.return_value = cursor
+
+    asyncio.run(api._previews(conn, [row], "messages"))
+
+    assert row["matched"] == [], "Message preview did not use the item policy."
+    assert row["text"] is None and row["text_state"] == "hidden"
+    assert row["t"] == "2025-10-28T12:00:00Z" and row["title"] == "Example radio"
+    assert row["checked"] == "passed"
+
+
+def test_handset_texts_keep_header_state_without_inventing_text(tmp_path: Path) -> None:
+    if os.getenv("TEST_PARADEDB") != "1":
+        pytest.skip("set TEST_PARADEDB=1 with Docker and the search extra")
+    with servers.paradedb() as (_, dsn), servers.connect(dsn) as pg:
+        listen_search.initialise(pg)
+        recording, keys = messages.load(pg, tmp_path)
+        reader = servers.reader(pg, dsn)
+        with pg.transaction():
+            for group in migrate.SCHEMAS:
+                migrate.apply(pg, group)
+            migrate._let_read(pg, servers.READER)
+        with servers.viewer(tmp_path, reader) as url:
+
+            def get(path, **params):
+                with urlopen(f"{url}api/v1/{path}?{urlencode(params)}", timeout=5) as response:
+                    return json.load(response)
+
+            asked = {"recordings": [recording], "types": ["dmr-data"]}
+            reply = get("messages", filter=json.dumps(asked), limit=1)
+            [incomplete] = reply["items"]
+            assert incomplete["key"] == keys[10] and incomplete["recording"] == recording
+            assert incomplete["checked"] == "passed" and incomplete["payload_state"] == "incomplete"
+            assert incomplete["text"] is None and incomplete["text_state"] == "absent"
+            assert [(p["role"], p["id"]) for p in incomplete["identities"]] == [
+                ("receiver", "dmr-radio::EX-M05"), ("sender", "dmr-radio::EX-M04"),
+            ]  # fmt: skip
+            asked = json.dumps(reply["filter"])
+            [complete] = get("messages", filter=asked, after=reply["after"])["items"]
+            assert complete["key"] == keys[9] and complete["recording"] == recording
+            assert complete["payload_state"] == "complete" and complete["text"] == "Windmill ready"
+            assert get("search/count", filter=asked, marker=reply["marker"])["count"] == 2
+            assert [r["key"] for r in get("search", filter=asked)["items"]] == [keys[10], keys[9]]
+
+            # Even if a stored document names its own recording, neither reader may return it.
+            pg.execute(
+                """UPDATE radio.document d SET text=r.path FROM radio.event e
+                JOIN radio.recording r ON r.id=e.recording_id
+                WHERE d.event_id=e.id AND e.event_key=%s""",
+                (keys[9],),
+            )
+            [_, hidden] = get("messages", filter=asked)["items"]
+            assert hidden["text_state"] == "hidden" and hidden["text"] is None
+            [part] = get(f"items/{keys[9]}", recording=recording)["texts"]
+            assert part["hidden"] and part["text"] is None
+
+            pg.execute(
+                """UPDATE radio.document d SET text=%s FROM radio.event e
+                WHERE d.event_id=e.id AND e.event_key=%s""",
+                ("Windmill ready", keys[9]),
+            )
+            for fields in ({"protected": True}, {"decoded": {"protected": True}}):
+                pg.execute(
+                    "UPDATE radio.event SET fields=%s WHERE event_key=%s", (Jsonb(fields), keys[9])
+                )
+                [_, row] = get("messages", filter=asked)["items"]
+                detail = get(f"items/{keys[9]}", recording=recording)
+                assert row["encrypted"] == detail["encrypted"], "Messages and item state differ."
+                assert row["encrypted"] and row["payload_state"] == "encrypted"
+                assert row["text"] is None and row["text_state"] == "hidden" and not detail["texts"]
+                assert (row["key"], row["recording"]) == (keys[9], recording)
+                assert row["identities"] == complete["identities"]

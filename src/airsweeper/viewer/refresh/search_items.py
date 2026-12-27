@@ -11,7 +11,7 @@ from uuid import UUID
 
 from psycopg import AsyncConnection
 
-from airsweeper.viewer import jobs, refresh
+from airsweeper.viewer import content, jobs, refresh
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.ids import Identity
@@ -33,8 +33,8 @@ _ROWS: LiteralString = """INSERT INTO viewer_derived.search_item(recording,uid,e
         checked,encrypted,who,text,transcript,identities,names,tags,note,title,place,heard)
     SELECT r.uid,e.uid,e.id,e.t,e.freq_hz,e.kind::text,coalesce(p.name,''),e.checked::text,e.encrypted,
         coalesce(w.ids,'{}'),(SELECT d.text FROM radio.document d
-            WHERE d.event_id=e.id AND d.part='message' AND NOT e.encrypted),
-        CASE WHEN NOT e.encrypted THEN {said} END,
+            WHERE d.event_id=e.id AND d.part='message' AND NOT {encrypted}),
+        CASE WHEN NOT {encrypted} THEN {said} END,
         coalesce(w.found,'{}'),coalesce(w.names,'{}'),
         ARRAY(SELECT DISTINCT g.name FROM viewer.item_tag g
             WHERE g.key=e.event_key AND g.recording=r.uid ORDER BY 1),
@@ -43,7 +43,7 @@ _ROWS: LiteralString = """INSERT INTO viewer_derived.search_item(recording,uid,e
         nullif(concat_ws(' ',f.v->>'place',f.v->>'area',f.v->>'station',f.v->>'locator'),''),
         {heard}
     FROM wanted JOIN radio.event e USING(id) JOIN radio.recording r ON r.id=e.recording_id
-    LEFT JOIN radio.protocol p ON p.id=e.protocol_id
+    LEFT JOIN radio.protocol p ON p.id=e.protocol_id LEFT JOIN radio.call c ON c.event_id=e.id
     CROSS JOIN LATERAL (SELECT coalesce(e.fields,'{}')||CASE jsonb_typeof(e.fields->'decoded')
         WHEN 'object' THEN e.fields->'decoded' ELSE '{}' END AS v) f
     LEFT JOIN LATERAL (SELECT array_agg(i.id ORDER BY i.id) AS ids,
@@ -65,7 +65,9 @@ _SAID: LiteralString = f"""coalesce((SELECT string_agg(h.text,chr(10) ORDER BY h
 async def _insert(conn: AsyncConnection) -> LiteralString:
     """The statement that makes rows. An older search copy has no transcripts by model."""
     by_model = await refresh.existing(conn, "radio.transcript")
-    return _ROWS.replace("{heard}", _HEARD).replace("{said}", _SAID if by_model else _JOINED)
+    said = _SAID if by_model else _JOINED
+    rows = _ROWS.replace("{encrypted}", content.ENCRYPTED)
+    return rows.replace("{heard}", _HEARD).replace("{said}", said)
 
 
 @refresh.step(STEP)

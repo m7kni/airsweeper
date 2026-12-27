@@ -20,6 +20,7 @@ from typing import Any
 from airsweeper.viewer import ids
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
+from airsweeper.viewer.query.message import GROUPS
 
 KINDS = ("call", "message", "frame", "signal")
 CHECKS = ("passed", "failed", "none")
@@ -227,6 +228,7 @@ _SINGLE: dict[str, Callable[[Any, str], Any]] = {
     "width_hz": _records(Range),
     "seconds": _records(Range),
     "encrypted": _flag,
+    "message_group": _one_of(GROUPS),
     "routine": _flag,
 }
 _PYTHON = {"from": "start", "to": "end"}  # "from" cannot be a name in Python
@@ -258,6 +260,7 @@ class Filter:
     width_hz: Range | None = None
     seconds: Range | None = None
     encrypted: bool | None = None
+    message_group: str | None = None  # messages, address-only pages or pager batches
     routine: bool = False  # show routine frames too
 
     def __post_init__(self) -> None:

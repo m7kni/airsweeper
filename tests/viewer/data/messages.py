@@ -1,0 +1,75 @@
+"""Invented reader output for Messages, loaded through the real writer and importer."""
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+import psycopg
+
+from airsweeper import listen_search, listen_store
+from tests.viewer import data
+
+ORIGINAL = "Bring the reed basket"
+CORRECTED = "Bring the red basket"
+PAGER = {
+    "address": "EX-P01", "function": 1, "speed": 1200, "certainty": "checked", "corrected_bits": 2,
+}  # fmt: skip
+VARIANTS = {
+    "address": "EX-P02", "function": 3, "speed": 2400, "certainty": "uncertain", "corrected_bits": 0,
+}  # fmt: skip
+
+
+def load(pg: psycopg.Connection, folder: Path) -> tuple[str, dict[int, str]]:
+    """Return the public recording and the key at each fixture offset in seconds."""
+    made = data.Recording(
+        "example-messages", "EX-Receiver-4", datetime(2025, 10, 28, 12, tzinfo=UTC), data.PAGER
+    )
+    made.heard("pocsag", 1, False, decoded={**PAGER, "text": ORIGINAL})
+    for second, (name, value) in enumerate(VARIANTS.items(), 2):
+        made.heard(
+            "pocsag", second, None if second == 2 else True,
+            decoded={**PAGER, name: value, "text": f"Example reading {second}"},
+        )  # fmt: skip
+    made.heard("pocsag", 7, decoded={**PAGER, "type": "tone"})
+    made.heard("pocsag-512-batch", 8, decoded={"type": "batch", "speed": 512, "valid_words": 6})
+    # A completed UDT text and an incomplete one. The latter's passed check covers its header.
+    dmr = {
+        "type": "UDT", "packet_format": 0, "udt_format": 4, "source": "EX-M04",
+        "destination": "EX-M05", "group": False, "blocks": 3,
+    }  # fmt: skip
+    made.heard(
+        "dmr-data", 9,
+        decoded={**dmr, "payload_state": "complete", "blocks_received": 3, "text": "Windmill ready"},
+    )  # fmt: skip
+    made.heard("dmr-data", 10, decoded={**dmr, "payload_state": "incomplete", "blocks_received": 1})
+    # Same header check and missing blocks, but one is position data and the other is a packet.
+    made.heard("dmr-data", 11, decoded={**dmr, "udt_format": 5, "payload_state": "incomplete"})
+    made.heard(
+        "dmr-data", 12,
+        decoded={**dmr, "type": "packet header", "packet_format": 3, "payload_state": "incomplete"},
+    )  # fmt: skip
+    made.heard("aprs", 13, decoded={"type": "comment", "text": "Invented packet comment"})
+    made.heard("pocsag", 14, decoded={**PAGER, "text": "   "})
+    path = folder / "messages.db"
+    with listen_store.run(path, {}) as (db, run):
+        listen_store.insert(db, run, data.AUDIO, made.rows, made.source)
+    listen_search.sync(pg, path)
+    recording = made.source["uid"][:32]
+    rows = pg.execute(
+        """SELECT e.sample_start,e.event_key FROM event e JOIN recording r ON r.id=e.recording_id
+        WHERE r.uid=%s""",
+        (recording,),
+    )
+    return recording, {sample // data.RATE: key for sample, key in rows}
+
+
+def correct(pg: psycopg.Connection, key: str) -> None:
+    """Seed one owner edit for the browser, which connects with the read role only."""
+    pg.execute(
+        """WITH chosen AS (INSERT INTO viewer.item(key,recording,kind,protocol,freq_hz,t,sample,alone,event)
+            SELECT e.event_key,r.uid,e.kind::text,p.name,e.freq_hz,e.t,e.sample_start,true,e.id
+            FROM event e JOIN recording r ON r.id=e.recording_id JOIN protocol p ON p.id=e.protocol_id
+            WHERE e.event_key=%s RETURNING id)
+        INSERT INTO viewer.edit(item,kind,subject,source,value)
+        SELECT id,'correction','text','owner',to_jsonb(%s::text) FROM chosen""",
+        (key, CORRECTED),
+    )

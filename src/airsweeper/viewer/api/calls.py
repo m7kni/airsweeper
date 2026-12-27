@@ -114,9 +114,7 @@ def _said(row: Row, readings: list[Row]) -> Row:
     if done:
         found = done[0]
         # The timed parts hold the same words, so they go together.
-        words = f"{found['text']} {found.get('segments')}"
-        places = content.stored_places(row["path"], row["mp3"], row["fields"])
-        if any(place in words for place in places):
+        if content.words(row, f"{found['text']} {found.get('segments')}") == content.STORED:
             found = {"text": content.STORED, "model": found["model"]}
         return {"state": "done", **found}
     states = {one["state"] for one in readings}
