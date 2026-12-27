@@ -210,7 +210,8 @@ table.wide { min-width: 760px; }
 td.num, td code { white-space: nowrap; }
 td.txt { min-width: 220px; }
 td .btn.link { min-height: 0; padding: 0; }
-[aria-busy=true] > :not(.skel) { opacity: .6; }
+/* Mark the refresh without dimming text or moving the results. */
+[aria-busy=true] { box-shadow: 0 -3px var(--s1); cursor: progress; }
 
 /* States. Each has its own picture, colour and edge as well as its own words. */
 .state { text-align: center; padding: 56px 16px; display: grid; justify-items: center; gap: 8px; color: var(--ink-2); border-radius: 10px; }
