@@ -17,6 +17,7 @@ from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.ids import Identity
 
 STEP = "search"
+_EDITS = "edits"  # its row in "refreshed"
 BATCH = 20_000  # rows that get a new name in one transaction
 Place = tuple[UUID, UUID]  # the recording and the short key of an item
 
@@ -57,6 +58,8 @@ _INSERT: LiteralString = _ROWS.replace("{heard}", _HEARD)
 @refresh.step(STEP)
 async def _recording(conn: AsyncConnection, recording: UUID) -> None:
     await refresh.hold_search(conn)
+    if await _restored(conn):
+        await edits(conn)  # or the new rows would get names that are no longer there
     await conn.execute("DELETE FROM viewer_derived.search_item WHERE recording=%s", (recording,))
     await conn.execute(
         f"""WITH wanted AS MATERIALIZED ({_WORTH} AND r.uid=%(recording)s
@@ -84,66 +87,86 @@ async def _items(conn: AsyncConnection, places: Collection[Place]) -> None:
             UNION {_EDITED} AND (r.uid,e.uid) IN (SELECT recording,uid FROM {given})) {_INSERT}""",
         values,
     )
+    # A recording that no refresh has read must be known too, or its rows would outlive it.
+    await conn.execute(
+        """INSERT INTO viewer_derived.loaded(step,recording) SELECT DISTINCT %(step)s,recording
+        FROM viewer_derived.search_item WHERE recording=ANY(%(recordings)s)
+        ON CONFLICT DO NOTHING""",
+        {"step": STEP, **values},
+    )
+
+
+# Identifies the attempts whose items were read. A restore can bring back another one with the same
+# number, but not with the same time.
+_ATTEMPTS: LiteralString = """(SELECT string_agg(concat_ws('|',a.id,extract(epoch FROM a.at)),',' ORDER BY a.id)
+    FROM viewer.attempt a JOIN viewer_derived.attempt_seen USING(id))"""
 
 
 async def _restored(conn: AsyncConnection) -> bool:
     """Whether the history is not the one that the rows were made from, as after a restore."""
     row = await (
         await conn.execute(
-            """SELECT s.change>0 AND NOT EXISTS(SELECT FROM viewer.change c
-                JOIN viewer.change_set k ON k.seq=c.change_set
-                WHERE c.id=s.change AND k.id=s.change_set)
-            FROM viewer_derived.edits_seen s"""
+            f"""SELECT s.change>0 AND NOT EXISTS(SELECT FROM viewer.change c
+                    JOIN viewer.change_set k ON k.seq=c.change_set
+                    WHERE c.id=s.change AND k.id=s.change_set)
+                OR {_ATTEMPTS} IS DISTINCT FROM
+                    (SELECT stamp FROM viewer_derived.refreshed WHERE step=%s)
+            FROM viewer_derived.edits_seen s""",
+            (_EDITS,),
         )
     ).fetchone()
     return row == (True,)
 
 
-async def _moved(conn: AsyncConnection) -> int | None:
-    """The newest change, or None if nothing was changed, undone or redone since the last look.
+async def edits(conn: AsyncConnection) -> None:
+    """Bring the rows of items up to date that were edited since the last look.
 
     Every edit goes through edits/store.py, which writes a change or counts an attempt. Changes
-    become visible in order of their numbers.
+    become visible in order of their numbers. What is new is read once, before the items and names,
+    and only that is noted as seen. An edit that commits in between is thus found by the next look.
     """
-    row = await (
-        await conn.execute(
-            """SELECT (SELECT coalesce(max(id),0) FROM viewer.change),change,
-                EXISTS(SELECT FROM viewer.attempt a LEFT JOIN viewer_derived.attempt_seen s USING(id)
-                    WHERE s.changed IS DISTINCT FROM a.changed)
-            FROM viewer_derived.edits_seen"""
-        )
-    ).fetchone()
-    assert row
-    newest, seen, turned = row
-    return newest if newest != seen or turned else None
-
-
-async def edits(conn: AsyncConnection) -> None:
-    """Bring the rows of items up to date that were edited since the last look."""
-    if await _restored(conn):
+    restored = await _restored(conn)
+    if restored:
         await conn.execute("DELETE FROM viewer_derived.loaded WHERE step=%s", (STEP,))
         await conn.execute("DELETE FROM viewer_derived.attempt_seen")
         await conn.execute("UPDATE viewer_derived.edits_seen SET change=0,change_set=NULL")
         await conn.execute("DELETE FROM viewer_derived.search_item")
-    newest = await _moved(conn)
-    if newest is None:
+    last = await (
+        await conn.execute(
+            """SELECT change,(SELECT coalesce(max(id),0) FROM viewer.change)
+            FROM viewer_derived.edits_seen"""
+        )
+    ).fetchone()
+    assert last
+    seen, newest = last
+    attempts = await (
+        await conn.execute(
+            """SELECT a.id,a.changed,a.change_set FROM viewer.attempt a
+            LEFT JOIN viewer_derived.attempt_seen s USING(id) WHERE s.changed IS DISTINCT FROM a.changed"""
+        )
+    ).fetchall()
+    # A restored history can be empty, and the names of the old one must still go.
+    if newest == seen and not attempts and not restored:
         return
     # An item that moved to another key has rows at both places.
     rows = await conn.execute(
-        """WITH turned AS (SELECT DISTINCT a.change_set FROM viewer.attempt a
-            LEFT JOIN viewer_derived.attempt_seen s USING(id) WHERE s.changed IS DISTINCT FROM a.changed),
-        fresh AS (SELECT * FROM viewer.change WHERE id>(SELECT change FROM viewer_derived.edits_seen)
-            UNION SELECT c.* FROM viewer.change c JOIN turned USING(change_set))
+        """WITH fresh AS (SELECT * FROM viewer.change WHERE id>%s OR change_set=ANY(%s))
         SELECT i.recording,left(i.key,32)::uuid FROM fresh f JOIN viewer.item i ON i.id=f.item
         UNION SELECT (v->>'recording')::uuid,left(v->>'key',32)::uuid
-        FROM fresh f CROSS JOIN LATERAL (VALUES(f.before),(f.after)) side(v) WHERE f.kind='link'"""
+        FROM fresh f CROSS JOIN LATERAL (VALUES(f.before),(f.after)) side(v) WHERE f.kind='link'""",
+        (seen, [change_set for _, _, change_set in attempts]),
     )
     await _items(conn, await rows.fetchall())
     await _names(conn)
     await conn.execute(
-        """INSERT INTO viewer_derived.attempt_seen SELECT id,changed FROM viewer.attempt
-        ON CONFLICT(id) DO UPDATE SET changed=excluded.changed
-        WHERE attempt_seen.changed<>excluded.changed"""
+        """INSERT INTO viewer_derived.attempt_seen SELECT * FROM unnest(%s::bigint[],%s::bigint[])
+        ON CONFLICT(id) DO UPDATE SET changed=excluded.changed""",
+        ([number for number, _, _ in attempts], [changed for _, changed, _ in attempts]),
+    )
+    await conn.execute(
+        f"""INSERT INTO viewer_derived.refreshed(step,stamp,at) VALUES(%s,{_ATTEMPTS},now())
+        ON CONFLICT(step) DO UPDATE SET stamp=excluded.stamp,at=excluded.at""",
+        (_EDITS,),
     )
     await conn.execute(
         """UPDATE viewer_derived.edits_seen SET change=%(newest)s,change_set=(SELECT k.id
@@ -156,7 +179,7 @@ async def _names(conn: AsyncConnection) -> None:
     """Copy the owner's names, and note which rows still have to follow."""
     given = {}
     for text, name in await (
-        await conn.execute("SELECT identity,name FROM viewer.name")
+        await conn.execute("SELECT identity,name FROM viewer.name ORDER BY at")
     ).fetchall():
         try:
             who = Identity.parse(text)

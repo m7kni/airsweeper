@@ -197,8 +197,13 @@ async def _one(db: Database, name: str, recording: UUID, known: list[Any]) -> bo
     return True
 
 
-async def _failed(db: Database, name: str, recording: UUID, error: Exception) -> None:
-    """Put one bad recording aside for a while, so that it cannot hold up the others."""
+async def _failed(
+    db: Database, name: str, recording: UUID, tried: str | None, error: Exception
+) -> None:
+    """Put one bad load of a recording aside for a while, so that it cannot hold up the others.
+
+    "tried" is the load that failed. Another one may be there by now, and that one is due.
+    """
     # Only the kind of error: its text can hold values.
     print(f"viewer refresh: {name} failed ({type(error).__name__})", file=sys.stderr, flush=True)
     async with db.edit() as conn:
@@ -206,7 +211,7 @@ async def _failed(db: Database, name: str, recording: UUID, error: Exception) ->
             """INSERT INTO viewer_derived.loaded(step,recording,failed,retry)
             VALUES(%(step)s,%(recording)s,%(stamp)s,now()+interval '10 minutes')
             ON CONFLICT(step,recording) DO UPDATE SET failed=excluded.failed,retry=excluded.retry""",
-            {"step": name, "recording": recording, "stamp": await _stamp(conn, recording)},
+            {"step": name, "recording": recording, "stamp": tried or await _stamp(conn, recording)},
         )
 
 
@@ -255,8 +260,9 @@ async def refresh(db: Database, seconds: float = _BUDGET) -> bool:
             except _Moved:
                 continue
             except Exception as error:  # noqa: BLE001 - one bad recording must not stop the others
+                tried = known[1] if known[:1] == [recording] else None
                 known.clear()
-                await _failed(db, name, recording, error)
+                await _failed(db, name, recording, tried, error)
     await _over_all(db, quiet=not due)
     if due:
         return False
