@@ -262,6 +262,7 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     expect(page.get_by_role("status").filter(has_text="Raw samples")).to_be_visible()
     _shot(page, viewer, "raw")
     _pan_to_clip(page, viewer, plot, recording, offered["clips"][1]["clip"])
+    _round_trip(page, plot)
 
     page.goto("about:blank")
     page.goto(f"{viewer.url}#/workbench?recording={recording}&key={secret}")
@@ -301,6 +302,35 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     expect(page.get_by_text("That sample range is outside this recording.")).to_be_visible()
     _item_shape(page, viewer, recording, secret)
     _missing(page, viewer, recording)
+
+
+def _round_trip(page: Page, plot: Locator) -> None:
+    """A raw zoom survives a reload and both directions of the Measure link."""
+    with page.expect_response(lambda r: "/redraw?" in r.url):
+        plot.press("=")
+    with page.expect_response(lambda r: "/redraw?" in r.url) as zoom:
+        plot.press("ArrowDown")
+    expect(page.get_by_role("status").filter(has_text="Raw samples")).to_be_visible()
+    params = parse_qs(urlsplit(zoom.value.url).query)
+    for action in ("reload", "measure"):
+        if action == "measure":
+            page.get_by_role("link", name="Measure this range").click()
+            expect(page.get_by_role("region", name="Signal A").locator("canvas")).to_be_visible()
+        with page.expect_response(lambda r: "/redraw?" in r.url) as restored:
+            if action == "reload":
+                page.reload()
+            else:
+                page.get_by_role("region", name="Signal A").get_by_role(
+                    "link", name="Workbench"
+                ).click()
+        expect(page.get_by_role("status").filter(has_text="Raw samples")).to_be_visible()
+        current = parse_qs(urlsplit(restored.value.url).query)
+        for key in ("first", "samples", "clip", "average", "low", "high"):
+            assert current[key] == params[key]
+        expect(page.get_by_label("Colours")).to_have_value("Amber")
+        expect(page.get_by_label("Averaging")).to_have_value("5")
+    page.goto(page.url + "&low=1")
+    expect(page.get_by_text("Give a frequency range inside this recording.")).to_be_visible()
 
 
 def _missing(page: Page, viewer: Viewer, recording: str) -> None:

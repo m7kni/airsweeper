@@ -135,9 +135,12 @@ def test_bookmark_after_reprocessing(bench: Bench) -> None:
     value = {
         "views": [side, span],
         "note": "Invented burst",
-        "locks": {"time": True, "width": False, "contrast": True},
+        "locks": {"time": True, "span": True, "width": False, "contrast": True},
     }
     path = "/api/v1/bookmarks"
+    assert (
+        client.post(path, json={**value, "locks": {**value["locks"], "span": 1}}).status_code == 400
+    )
     for bad in (
         {"symbols": 0},
         {"first": 18 * RATE, "samples": 3 * RATE},

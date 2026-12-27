@@ -81,7 +81,7 @@ async def save(request: Request) -> JSONResponse:
     _require(isinstance(views, list) and 1 <= len(views) <= 2)
     _require(
         isinstance(locks, dict)
-        and locks.keys() == {"time", "width", "contrast"}
+        and locks.keys() in ({"time", "width", "contrast"}, {"time", "span", "width", "contrast"})
         and all(type(v) is bool for v in locks.values())
     )
     for one in views:

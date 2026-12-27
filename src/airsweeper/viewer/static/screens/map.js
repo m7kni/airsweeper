@@ -1,6 +1,7 @@
 import { positionFilters } from "../actions/map.js";
 import { link } from "../core/address.js";
 import { get } from "../core/api.js";
+import { inform } from "../core/dialog.js";
 import { h, svg } from "../core/dom.js";
 import { count } from "../core/format.js";
 import { anchor, button, field, tabs } from "../core/parts.js";
@@ -9,6 +10,7 @@ import { openItem } from "../core/router.js";
 import { table } from "../core/rows.js";
 import { message } from "../core/states.js";
 import { full } from "../core/time.js";
+import { background } from "./map/tiles.js";
 
 const SIZE = 200;
 const item = ({ key, recording: rec }) => ({ key, rec });
@@ -44,88 +46,194 @@ function list(points, sort = "-t") {
   })), rows, item });
 }
 
-/** Fit the points on a north-up grid. Put the longitude seam in the largest empty interval. */
+/** Web Mercator in fractions of a world. Put the longitude seam in the largest empty interval. */
 function plot(points) {
-  const wrap = (n) => (n + 360) % 360;
-  const longitudes = points.map((p) => wrap(p.longitude)).sort((a, b) => a - b);
-  let start = longitudes[0], largest = -1;
-  longitudes.forEach((lon, i) => {
-    const next = longitudes[i + 1] ?? longitudes[0] + 360;
-    if (next - lon > largest) {
-      largest = next - lon;
-      start = wrap(next);
+  const longitude = (p) => (p.longitude + 180) / 360;
+  const xs = points.map(longitude).sort((a, b) => a - b);
+  let start = xs[0], largest = 1 + xs[0] - xs.at(-1);
+  for (let i = 1; i < xs.length; i++) {
+    if (xs[i] - xs[i - 1] > largest) {
+      largest = xs[i] - xs[i - 1];
+      start = xs[i];
     }
-  });
-  const low = Math.min(...points.map((p) => p.latitude)), high = Math.max(...points.map((p) => p.latitude));
-  const scale = Math.max(0.01, Math.cos((low + high) * Math.PI / 360));
-  const width = (360 - largest) * scale;
-  const range = Math.max(width / 1.7, high - low, 0.000001); // leave some room when the fixes coincide
-  return new Map(points.map((p) => [addressOf(p), [
-    50 + 78 * (wrap(wrap(p.longitude) - start) * scale - width / 2) / (1.7 * range),
-    50 - 78 * (p.latitude - (high + low) / 2) / range,
-  ]]));
+  }
+  const at = new Map();
+  for (const p of points) {
+    const x = longitude(p);
+    const y = (1 - Math.asinh(Math.tan(p.latitude * Math.PI / 180)) / Math.PI) / 2;
+    at.set(addressOf(p), [x < start ? x + 1 : x, y]);
+  }
+  return at;
 }
 
-function grid(points, groups) {
-  const at = plot(points);
-  const paths = points.filter((p) => p.previous && at.has(addressOf(p.previous))).map((p) => {
-    const [x1, y1] = at.get(addressOf(p.previous)), [x2, y2] = at.get(addressOf(p));
-    return svg("line", { x1, y1, x2, y2, style: ink(groups, p.station), "vector-effect": "non-scaling-stroke" });
-  });
-  const markers = new Map();
-  for (const p of points) {
-    const [x, y] = at.get(addressOf(p));
-    const when = full(p.t), name = stationName(p.station);
-    const marker = h("button", {
-      type: "button", class: `map-dot ${p.station ? "" : "unattributed"}`,
-      "aria-label": `Open point: ${name}, ${when}`, "data-tip": `${name}\n${when}`,
-      style: { left: `${x}%`, top: `${y}%`, ...ink(groups, p.station) }, on: { click: () => openItem(item(p)) },
-    });
-    if (groups.get(p.station?.id)?.points[0] === p) marker.append(h("span", { "aria-hidden": "true" }, p.station.name || p.station.value));
-    markers.set(p, marker);
+function nearby(points) {
+  function choose(p) {
+    // Let the dialog return focus to the marker before opening Details.
+    box.addEventListener("close", () => openItem(item(p)), { once: true });
+    box.close();
   }
+  const reports = points.map((p) => h("li", {}, h("button", {
+    class: "btn", type: "button", on: { click: () => choose(p) },
+  }, h("strong", {}, full(p.t)), h("span", {}, stationName(p.station), " · ", p.report),
+  h("small", { class: "quiet" }, p.latitude.toFixed(6), ", ", p.longitude.toFixed(6)))));
+  const box = inform(`${points.length} nearby reports`, h("ol", { class: "map-reports" }, reports));
+}
+
+function pin(p, groups) {
+  const name = stationName(p.station), when = full(p.t);
+  const label = groups.get(p.station?.id)?.points[0] === p
+    ? h("span", { "aria-hidden": "true" }, p.station.name || p.station.value) : null;
+  const node = h("button", {
+    type: "button", hidden: true, class: `map-dot ${p.station ? "" : "unattributed"}`,
+    style: ink(groups, p.station),
+    on: { click: () => marker.members.length > 1 ? nearby(marker.members) : openItem(item(p)) },
+  });
+  const marker = { p, node, members: [], update };
+  function update() {
+    const n = marker.members.length;
+    if (marker.size === n) return;
+    marker.size = n;
+    node.classList.toggle("cluster", n > 1);
+    const title = `Show ${n} nearby reports`;
+    node.setAttribute("aria-label", n > 1 ? title : `Open point: ${name}, ${when}`);
+    node.dataset.tip = n > 1 ? title : `${name}\n${when}`;
+    if (n > 1) node.setAttribute("aria-haspopup", "dialog");
+    else node.removeAttribute("aria-haspopup");
+    node.replaceChildren(n > 1 ? String(n) : label || "");
+  }
+  return marker;
+}
+
+function grid(points, groups, signal) {
+  const at = plot(points);
+  const ys = [...at.values()].map(([, y]) => y), xs = [...at.values()].map(([x]) => x);
+  const west = Math.min(...xs), east = Math.max(...xs), north = Math.min(...ys), south = Math.max(...ys);
+  const paths = points.filter((p) => p.previous && at.has(addressOf(p.previous))).map((p) => ({
+    from: at.get(addressOf(p.previous)), to: at.get(addressOf(p)),
+    line: svg("line", { style: ink(groups, p.station) }),
+  }));
+  const markers = points.map((p) => pin(p, groups));
+  const visible = [];
+  const halo = svg("path");
   const layer = h("div", { class: "map-layer" },
-    svg("svg", { viewBox: "0 0 100 100", preserveAspectRatio: "none", "aria-hidden": "true" }, paths), [...markers.values()]);
+    svg("svg", { "aria-hidden": "true" }, halo, paths.map((p) => p.line)), markers.map((m) => m.node));
+  const canvas = h("canvas", { "aria-hidden": "true" });
+  const credit = h("small", { class: "map-credit", hidden: true }, "© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright");
   const map = h("div", { class: "map-grid", tabindex: "0", role: "region", "aria-label": "Position grid. Arrow keys pan, plus and minus zoom." },
-    layer, h("span", { class: "map-north", "aria-hidden": "true" }, "↑ N"));
-  let x = 0, y = 0, zoom = 1, drag, current;
-  const move = (dx, dy, factor = 1) => {
-    zoom = Math.max(0.5, Math.min(8, zoom * factor));
-    x += dx;
-    y += dy;
-    layer.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
-    for (const marker of markers.values()) marker.style.setProperty("--inverse", 1 / zoom);
+    canvas, layer, h("span", { class: "map-north", "aria-hidden": "true" }, "↑ N"), credit);
+
+  // Keep the centre in world units. All layers use the same undistorted scale in pixels.
+  let x, y, world, drag, current, frame, fitted = true;
+  const redraw = () => { frame ??= requestAnimationFrame(draw); };
+  const tiles = background(canvas, credit, redraw, signal);
+  function draw() {
+    frame = undefined;
+    const width = map.clientWidth, height = map.clientHeight;
+    if (!width || !height) return;
+    if (fitted) {
+      x = (west + east) / 2;
+      y = (north + south) / 2;
+      world = Math.min(0.78 * width / (east - west), 0.78 * height / (south - north),
+        west === east && north === south ? 2 ** 23 : 2 ** 29);
+    }
+    const left = width / 2 - world * x, top = height / 2 - world * y;
+    const screen = ([u, v]) => [left + world * u, top + world * v];
+    // Anchor a group at a real report, so a chain of neighbours cannot move it away.
+    visible.length = 0;
+    const focused = document.activeElement;
+    for (const marker of markers) {
+      const { p, node } = marker;
+      const [px, py] = screen(at.get(addressOf(p)));
+      const outside = px < 0 || px > width || py < 0 || py > height;
+      const near = !outside && visible.find((m) => Math.hypot(px - m.px, py - m.py) < 34);
+      node.hidden = outside || !!near;
+      if (near) near.members.push(p);
+      if (node.hidden) {
+        if (node === focused) (near ? near.node : map).focus({ preventScroll: true });
+        continue;
+      }
+      marker.px = px;
+      marker.py = py;
+      marker.members = [p];
+      visible.push(marker);
+      node.style.left = `${100 * px / width}%`;
+      node.style.top = `${100 * py / height}%`;
+    }
+    for (const marker of visible) {
+      marker.update();
+      marker.node.classList.toggle("current", marker.members.includes(current));
+    }
+    let outline = "";
+    for (const { line, from, to } of paths) {
+      const [x1, y1] = screen(from), [x2, y2] = screen(to);
+      for (const [key, value] of Object.entries({ x1, y1, x2, y2 })) line.setAttribute(key, value);
+      outline += `M${x1} ${y1}L${x2} ${y2}`;
+    }
+    halo.setAttribute("d", outline);
+    tiles(left, top, world, width, height);
+  }
+  const observer = new ResizeObserver(draw);
+  observer.observe(map);
+  signal.addEventListener("abort", () => observer.disconnect(), { once: true });
+  const move = (dx, dy, factor = 1, px = 0, py = 0) => {
+    if (!world) return;
+    fitted = false;
+    const next = Math.max(256, Math.min(2 ** 29, world * factor));
+    x += px * (1 / world - 1 / next) - dx / world;
+    y += py * (1 / world - 1 / next) - dy / world;
+    world = next;
+    redraw();
   };
-  const reset = () => { x = 0; y = 0; zoom = 1; move(0, 0); };
+  const reset = () => { fitted = true; redraw(); };
+  function zoom(factor) {
+    const cx = map.clientWidth / 2, cy = map.clientHeight / 2;
+    const distance = (m) => Math.hypot(m.px - cx, m.py - cy);
+    const target = visible.find((m) => m.node === document.activeElement)
+      || visible.find((m) => m.members.includes(current))
+      || visible.reduce((best, m) => !best || distance(m) < distance(best) ? m : best, null);
+    if (!target) return move(0, 0, factor);
+    const [u, v] = at.get(addressOf(target.p));
+    move(0, 0, factor, (u - x) * world, (v - y) * world);
+  }
+  map.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const box = map.getBoundingClientRect();
+    const delta = e.deltaY * [1, 16, box.height][e.deltaMode];
+    move(0, 0, 2 ** (-Math.max(-300, Math.min(300, delta)) / 300),
+      e.clientX - box.left - box.width / 2, e.clientY - box.top - box.height / 2);
+  }, { passive: false });
   const arrows = { ArrowLeft: [35, 0], ArrowRight: [-35, 0], ArrowUp: [0, 35], ArrowDown: [0, -35] };
   map.addEventListener("keydown", (e) => {
-    if (e.target !== map) return;
     if (Object.hasOwn(arrows, e.key)) move(...arrows[e.key]);
-    else if (e.key === "+" || e.key === "=") move(0, 0, 1.5);
-    else if (e.key === "-") move(0, 0, 1 / 1.5);
+    else if (e.key === "+" || e.key === "=") zoom(1.5);
+    else if (e.key === "-") zoom(1 / 1.5);
     else return;
     e.preventDefault();
   });
   map.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || e.target.closest("button")) return;
-    drag = e.pointerId;
-    map.setPointerCapture(drag);
+    drag = e;
+    map.setPointerCapture(e.pointerId);
   });
-  map.addEventListener("pointermove", (e) => { if (drag === e.pointerId) move(e.movementX, e.movementY); });
+  map.addEventListener("pointermove", (e) => {
+    if (drag?.pointerId !== e.pointerId) return;
+    move(e.clientX - drag.clientX, e.clientY - drag.clientY);
+    drag = e;
+  });
   map.addEventListener("lostpointercapture", () => { drag = undefined; });
   const zoomers = h("div", { class: "map-zoom", role: "group", "aria-label": "Map view" },
-    button("+", () => move(0, 0, 1.5), { cls: "small", aria: "Zoom in" }),
-    button("−", () => move(0, 0, 1 / 1.5), { cls: "small", aria: "Zoom out" }),
+    button("+", () => zoom(1.5), { cls: "small", aria: "Zoom in" }),
+    button("−", () => zoom(1 / 1.5), { cls: "small", aria: "Zoom out" }),
     button("Fit points", reset, { cls: "small" }));
   return { zoomers, map, show(p) {
-    markers.get(current)?.classList.remove("current");
     current = p;
-    markers.get(current)?.classList.add("current");
+    if (!fitted && !visible.some((m) => m.members.includes(p))) [x, y] = at.get(addressOf(p));
+    redraw();
   } };
 }
 
-function mapView(points, groups, selected) {
-  const { map, zoomers, show } = grid(points, groups);
+function mapView(points, groups, selected, signal) {
+  const { map, zoomers, show } = grid(points, groups, signal);
   const legend = h("ul", { class: "map-legend" },
     [...groups.values()].filter(({ who }) => !selected || selected === who.id).map(({ who, points }) =>
       h("li", { style: ink(groups, who) }, h("i", { "aria-hidden": "true" }),
@@ -193,13 +301,13 @@ function render(view, ctx) {
       on: { change: (e) => ctx.go(viewLink(tab, { station: e.target.value }), { replace: true }) },
     });
     const info = tab ? null : h("p", { class: "quiet small map-info" },
-      "Grid only; no background map. Unknown senders never join a trail. ",
+      "Drag to pan. Scroll to zoom at the pointer. Unknown senders never join a trail. ",
       `Trails stop at gaps over ${reply.gap_seconds / 3600} hours and at page boundaries.`,
       gaps ? ` ${count(gaps)} ${gaps === 1 ? "gap" : "gaps"} in these reports.` : "");
     content.replaceChildren(h("div", { class: "map-controls" }, picker,
       h("p", { class: "quiet small", role: "status" }, `${count(points.length)} ${points.length === 1 ? "position" : "positions"} on this page`)),
       ...reply.notes.map((note) => h("p", { class: "quiet small" }, note)),
-      ...(info ? [info] : []), points.length ? tab ? list(points, ctx.sort) : mapView(points, groups, selected) : empty, pages);
+      ...(info ? [info] : []), points.length ? tab ? list(points, ctx.sort) : mapView(points, groups, selected, ctx.signal) : empty, pages);
   }
 
   async function load() {

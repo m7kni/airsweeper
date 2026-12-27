@@ -71,6 +71,7 @@ def test_one_receiver_overlapping_times_and_a_different_band(world: World) -> No
 
     pair, *misses, control = found(first)
     assert (pair["receptions"], pair["transmissions"], pair["reason"]) == (2, 1, "words")
+    assert pair["recordings"] == 2
     assert pair["covered_seconds"] == 5400
     left, right = pair["items"]
     assert left["key"] == right["key"] and left["recording"] != right["recording"]
@@ -99,6 +100,30 @@ def test_a_chain_of_repeats_is_not_a_match(world: World) -> None:
     for _, key, recording in world.texts():
         answer = _read(client, {"key": key, "recording": recording.replace("-", "")})
         assert answer["items"] == []
+
+
+def test_three_tunings_of_one_reception(world: World) -> None:
+    made = calls.tuned()
+    load(world, made)
+    group(world)
+    catch_up(world)
+    client = world.browser()
+    names = keys(world)
+    weak = {"key": names["ex-tuned-first-0.mp3"], "recording": made.source["uid"][:32]}
+    found = _read(client, weak)
+    assert (found["receptions"], found["transmissions"], found["recordings"]) == (1, 1, 1)
+    items = found["items"]
+    assert sorted(
+        (r["freq_hz"] - made.centre, r["snr_db"], r["seconds"], r["preferred"]) for r in items
+    ) == [(0, 9, 4, False), (400, 21, 4, True), (900, 12, 4, False)]
+    _choose(client, items, weak)
+    assert [r["key"] for r in _read(client, weak)["items"] if r["preferred"]] == [weak["key"]]
+    _choose(client, items, "separate")
+    apart = _read(client, weak)
+    assert (apart["receptions"], apart["transmissions"], apart["recordings"]) == (3, 3, 1)
+    assert not any(r["preferred"] for r in apart["items"])
+    _choose(client, items, "reset")
+    assert _read(client, weak)["items"] == items
 
 
 def test_known_copy_and_choice_survive_regrouping(world: World) -> None:

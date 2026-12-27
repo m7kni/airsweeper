@@ -35,7 +35,7 @@ def apply(page: Page, **inputs: str) -> None:
     form = page.get_by_role("form", name="Filter messages")
     for label, value in inputs.items():
         control = form.get_by_label(label, exact=True)
-        if label == "Check":
+        if label in ("Check", "Match"):
             control.select_option(value)
         else:
             control.fill(value)
@@ -83,6 +83,40 @@ def pager_filters(page: Page, viewer: Viewer, recording: str, keys: dict[int, st
         f"field.{name}": [str(value)] for name, value in messages.PAGER.items()
     }.items() <= retained.items()
     assert listed(page, 1) == picked == [(keys[1], recording)]
+
+
+def words(page: Page, viewer: Viewer, recording: str, keys: dict[int, str]) -> None:
+    visit(page, viewer, f"#/messages?recording={recording}")
+    apply(page, Words="baskt", Check="failed", Function="1")
+    expect(count(page)).to_have_text("0 items")
+    page.get_by_role("button", name="Allow small spelling differences").click()
+    expect(page.get_by_label("Match", exact=True)).to_have_value("fuzzy")
+    assert listed(page, 1) == [(keys[1], recording)]
+    page.get_by_role("link", name="Open in Search").click()
+    expect(page.get_by_role("heading", name="Search", level=1)).to_be_visible()
+    assert parse_qs(urlsplit(page.url).fragment.partition("?")[2]) == {
+        "recording": [recording], "q": ["baskt"], "mode": ["fuzzy"], "message_group": ["messages"],
+        "check": ["failed"], "field.function": ["1"],
+    }  # fmt: skip
+    assert listed(page, 1) == [(keys[1], recording)]
+    page.go_back()
+    apply(page, Words="basket", Match="exact")
+    assert listed(page, 1) == [(keys[1], recording)]
+    apply(page, Words="baskt", Match="fuzzy")
+    assert listed(page, 1) == [(keys[1], recording)]
+
+
+def tuning(page: Page, viewer: Viewer, recording: str, keys: dict[int, str]) -> None:
+    visit(page, viewer, f"#/messages?recording={recording}")
+    apply(page, Check="passed", Function="1", **{"Speed (baud)": "1200", "Corrected bits": "0"})
+    assert listed(page, 1) == [(keys[6], recording)]
+    row = page.get_by_role("table", name="Messages", exact=True).get_by_role("row").last
+    row.get_by_role("button").click()
+    expect(row.get_by_text(re.compile(r"12:00:06\.123456"))).to_be_visible()
+    expect(row.get_by_text("150.000207 MHz", exact=True)).to_be_visible()
+    page.get_by_role("link", name="Batch checks").click()
+    assert listed(page, 1) == [(keys[8], recording)]
+    assert "check=passed" in page.url and "field." not in page.url
 
 
 def other_lists(page: Page, viewer: Viewer, recording: str, keys: dict[int, str]) -> None:
@@ -135,10 +169,16 @@ def detail_and_links(page: Page, viewer: Viewer, recording: str, key: str) -> No
 def check(page: Page, viewer: Viewer) -> None:
     with TemporaryDirectory() as folder:
         recording, keys = messages.load(viewer.pg, Path(folder))
+    viewer.pg.execute(
+        "UPDATE event SET t=t+interval '0.123456 seconds',freq_hz=150000207 WHERE event_key=%s",
+        (keys[6],),
+    )
     prepare(viewer)
     messages.correct(viewer.pg, keys[1])
     failed_set(page, viewer)
     pager_filters(page, viewer, recording, keys)
+    tuning(page, viewer, recording, keys)
+    words(page, viewer, recording, keys)
     other_lists(page, viewer, recording, keys)
     detail_and_links(page, viewer, recording, keys[1])
 
@@ -147,6 +187,10 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     prepare(viewer)
     visit(page, viewer, PAGERS)
     settled(page)
+    words_box = page.get_by_label("Words", exact=True)
+    expect(words_box).to_be_visible()
+    viewer.tab_to(page, words_box)
+    page.keyboard.type("bring")
     check = page.get_by_label("Check", exact=True)
     viewer.tab_to(page, check)
     page.keyboard.press("End")
