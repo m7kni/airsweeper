@@ -319,6 +319,7 @@ def check(page: Page, viewer: Viewer) -> None:
     page.add_init_script(check_search.HOLD)
     if viewer.theme == "light":  # colours change nothing here, and it takes minutes
         left_and_back(page, viewer)
+    play_while_it_loads(page, viewer)
     a_sound_ends_with_its_page(page, viewer, key)
     a_dialog_ends_with_its_page(page, viewer)
     # Search has the same button.
@@ -545,6 +546,18 @@ def left_and_back(page: Page, viewer: Viewer) -> None:
     same("Back from words and a filter", before)
     assert not problems, f"{len(problems)} problems:\n" + "\n".join(one[:900] for one in problems)
     viewer.expected.difference_update(wrong)
+
+
+def play_while_it_loads(page: Page, viewer: Viewer) -> None:
+    """Play works at once, also when the conversation was opened before and is still on its way."""
+    visit(page, viewer, "#/calls?q=lantern")
+    settled(page)
+    page.evaluate(check_search.HOLD_THESE, ["panel"])
+    page.locator("#view .rows [data-open]").first.click()
+    wait_for(page, lambda: page.evaluate("window.open_.panel") > 0, "nothing was asked for")
+    page.get_by_role("button", name="Play conversation:").click()
+    page.evaluate("window.letGo('go')")
+    expect(status(page)).to_have_text("The end of the conversation.", timeout=15_000)
 
 
 def a_sound_ends_with_its_page(page: Page, viewer: Viewer, key: dict[str, str]) -> None:

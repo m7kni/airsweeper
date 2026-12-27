@@ -100,12 +100,18 @@ export default {
   title: "Conversation",
   async render(item, ctx) {
     const { signal } = ctx;
-    const start = same(wanted, item);
-    wanted = undefined;
+    const forget = () => {
+      if (same(wanted, item)) wanted = undefined;
+    };
+    if (!same(wanted, item)) wanted = undefined;
+    signal.addEventListener("abort", forget); // Play can also be pressed while this loads
     styles("screens/calls.css");
     const about = { recording: item.rec, ...search() };
     let found = await ctx.load(path(item, "conversation"), about);
-    if (signal.aborted || found.several || !found.calls.length) return null;
+    if (signal.aborted || found.several || !found.calls.length) {
+      forget();
+      return null;
+    }
     const mine = found.key; // it may have another key than the one in the address
 
     const remembered = memory(item, about);
@@ -259,7 +265,8 @@ export default {
       found.copies && `${count(found.copies)} ${found.copies === 1 ? "copy" : "copies"}`, first.title, called(first.to),
     ].filter(Boolean);
     for (const side of remembered.sides.splice(0)) press(side); // as it was before the reader left
-    if (start) whole();
+    if (same(wanted, item)) whole();
+    forget();
     return h("div", { class: "conversation" },
       h("p", { class: "quiet small" }, facts_.join(", ")),
       h("p", { class: "quiet small" }, `Began ${full(found.start ?? first.t)}`),
