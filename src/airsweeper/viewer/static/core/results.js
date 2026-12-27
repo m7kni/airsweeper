@@ -258,6 +258,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered } =
   const picks = new Map();
   let run; // the present search: how far it is, and what it said
   let live; // what is going on for it now; stopped by pause()
+  let needsRefresh = false; // an edit can change which items match even while this list is paused
 
   const begin = () => ({
     after: undefined, shown: 0, want: PAGE, held: false, back: null, behind: false, loading: false, empty: null, reply: null, trouble: null,
@@ -543,6 +544,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered } =
 
   function resume() {
     if (live || ctx.signal.aborted) return;
+    if (needsRefresh) resetList();
     const stop = new AbortController();
     live = { stop, signal: stop.signal, counting: new Set() };
     if (run.reply) answered?.(run.reply, live.signal);
@@ -553,18 +555,31 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered } =
     }
   }
 
-  function reload() {
-    pause();
+  function resetList() {
+    if (needsRefresh) {
+      needsRefresh = false;
+      first = undefined;
+      picks.clear();
+      redraw(() => rows.replaceChildren());
+    }
     run = begin();
     news.replaceChildren();
     node.setAttribute("aria-busy", "true");
     if (!rows.children.length) bar.hidden = true;
     drawChips();
     drawCounts();
+  }
+
+  function reload() {
+    pause();
+    resetList();
     resume();
   }
 
-  editEvents.addEventListener("edited", () => { if (live && node.isConnected) reload(); }, { signal: ctx.signal });
+  editEvents.addEventListener("edited", () => {
+    needsRefresh = true;
+    if (live && node.isConnected) reload();
+  }, { signal: ctx.signal });
   ctx.signal.addEventListener("abort", pause);
   reload();
   return { node, pause, resume, reload };
