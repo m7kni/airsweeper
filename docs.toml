@@ -39,6 +39,7 @@ Viewer = [
     { "Edits and backup" = "viewer/edits-and-backup.md" },
     { "Search in the viewer" = "viewer/search.md" },
     { "Search coverage and meaning" = "viewer/search-coverage.md" },
+    { "Compare receptions" = "viewer/receptions.md" },
     { "Export results" = "viewer/export.md" },
     { "One radio or device" = "viewer/identities.md" },
     { "Reported positions" = "viewer/map.md" },

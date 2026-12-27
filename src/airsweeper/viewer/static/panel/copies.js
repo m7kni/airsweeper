@@ -1,1 +1,70 @@
-export default null;
+// Keep the source items openable even when they count as one transmission.
+import { link } from "../core/address.js";
+import { send } from "../core/api.js";
+import { h } from "../core/dom.js";
+import { mhz, seconds } from "../core/format.js";
+import { showPanel } from "../core/panel.js";
+import { anchor, badge, button } from "../core/parts.js";
+import { address } from "../core/router.js";
+import { full } from "../core/time.js";
+import { about, path } from "./shared/item.js";
+
+const WHY = {
+  known: "The conversation already links these calls as copies.",
+  words: "The words match.",
+  bytes: "The decoded bytes match.",
+  sound: "The sender and the length of the sound match.",
+};
+const ref = ({ key, recording }) => ({ key, recording });
+
+export default {
+  title: "Receptions",
+  async render(item, ctx) {
+    const source = await about(item, ctx);
+    if (!source || ctx.signal.aborted) return null;
+    if (source.kind === "frame") return h("p", { class: "quiet" }, "Raw frame counts. Repeated control frames are not matched as copies.");
+    if (source.kind === "signal") return null;
+    const url = path(source, "receptions");
+    const found = await ctx.load(url, { recording: source.recording });
+    if (!found.available || ctx.signal.aborted) return null;
+    const { items, reason, decided, transmissions, receptions, editable } = found;
+    const error = h("p", { class: "problem", role: "alert" });
+    let saving = false;
+    async function save(choice) {
+      if (saving) return;
+      saving = true;
+      try {
+        await send("POST", `${url}?recording=${source.recording}`, { items: items.map(ref), choice });
+        // Reload the conversation too: its next Play must see the new choice.
+        if (!ctx.signal.aborted) showPanel(address(), { again: true });
+      } catch (problem) {
+        error.textContent = problem.message;
+      } finally {
+        saving = false;
+      }
+    }
+    const first = Math.min(...items.map((one) => Date.parse(one.t)));
+    const row = (one, index) => {
+      const here = one.recording === source.recording && one.key === source.key;
+      const label = `Recording ${index + 1}`;
+      const delay = Date.parse(one.t) - first;
+      const heard = [one.receiver, full(one.t), delay > 0 && `${delay} ms later`, one.snr_db !== null && `${one.snr_db} dB`];
+      const other = link(address().screen, { ...address(), item: { key: one.key, rec: one.recording } });
+      return h("div", {},
+        h("div", { class: "acts" }, here ? h("strong", {}, `${label} (open)`) : anchor(label, other, { cls: "btn link" }),
+          one.preferred && badge("Preferred", { icon: "check", tone: "good" }),
+          editable && (!one.preferred || !decided) && button("Prefer", () => save(ref(one)), { cls: "small", aria: `Prefer recording ${index + 1}` })),
+        h("p", { class: "small quiet" }, heard.filter(Boolean).join(" · ")));
+    };
+    return h("div", { role: "group", "aria-label": "Compare receptions" },
+      h("strong", {}, `${receptions} reception${receptions === 1 ? "" : "s"}, ${transmissions} transmission${transmissions === 1 ? "" : "s"}`),
+      found.loading && h("p", { class: "quiet" }, "Still checking recordings. Counts may change."),
+      items.length > 0 && [h("p", {}, decided ? badge(transmissions > 1 ? "Kept separate" : "Your choice") : badge(reason === "known" ? "Known copies" : "Likely copies"),
+        " · ", WHY[reason], reason !== "known" && " Same type and frequency, within 0.1 seconds."),
+        items.map(row),
+        editable && h("div", { class: "acts" },
+          transmissions === 1 && button("Keep separate", () => save("separate"), { cls: "small" }),
+          decided && button("Reset choice", () => save("reset"), { cls: "small" })), error],
+      found.covered_seconds !== null && h("p", { class: "small quiet" }, `${mhz(found.freq_hz)} recorded for ${seconds(found.covered_seconds)}. Overlaps count once.`));
+  },
+};

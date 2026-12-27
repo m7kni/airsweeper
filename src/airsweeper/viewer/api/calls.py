@@ -19,7 +19,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from airsweeper import listen_conversations
-from airsweeper.viewer import content, files, ids, refresh
+from airsweeper.viewer import content, files, ids, receptions, refresh
 from airsweeper.viewer.api.search import _filter, _limit, frozen
 from airsweeper.viewer.api.summary import _open, _public
 from airsweeper.viewer.errors import Problem
@@ -40,8 +40,8 @@ _GROUP = """SELECT m.conversation,g.version,g.reason,g.uncertain<>0 AS uncertain
     WHERE m.call=%(id)s"""
 # "before" is the call or the best copy of it that comes just before. The same one means a copy.
 _LINE = """SELECT call,copy_of,speaker,gap_seconds,row_number() OVER w AS n,count(*) OVER () AS total,count(copy_of) OVER () AS copies,
-    lag(coalesce(copy_of,call)) OVER w AS before FROM conversation_members
-    WHERE conversation=%(conversation)s WINDOW w AS (ORDER BY ordinal)"""
+    lag(coalesce(copy_of,call)) OVER w AS before FROM ({playback}) members
+    WINDOW w AS (ORDER BY ordinal)"""
 _ALONE = """SELECT %(id)s::bigint AS call,NULL::bigint AS copy_of,NULL::text AS speaker,
     0::float8 AS gap_seconds,1::bigint AS n,1::bigint AS total,0::bigint AS copies,NULL::bigint AS before"""
 _CALLS = """WITH line AS ({line})
@@ -185,7 +185,8 @@ async def conversation(
     values = {"id": item["id"], "low": low, "high": high}
     if group:
         values["conversation"] = group["conversation"]
-    rows = await _rows(conn, _CALLS.replace("{line}", _LINE if group else _ALONE), values)
+    line = _LINE.replace("{playback}", await receptions.playback(conn)) if group else _ALONE
+    rows = await _rows(conn, _CALLS.replace("{line}", line), values)
     readings: dict[int, list[Row]] = {}
     if await refresh.existing(conn, "radio.call_transcript"):
         for one in await _rows(conn, _HEARD, {"ids": [row["id"] for row in rows]}):
