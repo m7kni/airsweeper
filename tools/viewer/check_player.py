@@ -300,10 +300,13 @@ def end_and_seek(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     player(page).locator(".player-title").click()
     page.locator("#panel").get_by_role("button", name="Add to queue").click()
     page.get_by_role("button", name="Move to the end").click()
+    # The close handler restores focus to Add to queue when it removes the hidden dialog.
+    expect(page.locator("dialog")).to_have_count(0)
     says(page, "Paused 2 of 2")
     assert place(page) == before
     slider = player(page).get_by_role("slider")
     slider.press("Home")
+    expect(slider).to_have_value("0")
     press(page, "Play")
     reaches(page, 0.2)
     slider.press("End")
