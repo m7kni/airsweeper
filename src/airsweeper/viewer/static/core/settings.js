@@ -24,6 +24,10 @@ export function keep(changes) {
 /** Read the current choices, even if several storage events arrived together. */
 export function watchSettings(changed) {
   addEventListener("storage", ({ storageArea, key }) => {
-    if ((key === KEY || key === null) && storageArea === localStorage) changed(read());
+    try {
+      if ((key === KEY || key === null) && storageArea === localStorage) changed(read());
+    } catch {
+      // The browser refuses this page its storage, so there is no choice to take over.
+    }
   });
 }
