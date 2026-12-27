@@ -6,6 +6,7 @@ import asyncio
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -221,7 +222,11 @@ def catch_up(viewer: Viewer) -> None:
             await db.close()
 
     with ThreadPoolExecutor(1) as other:  # Playwright has an event loop in this thread
-        assert other.submit(lambda: asyncio.run(work())).result(90)
+        end = time.monotonic() + 90
+        # False also means that the worker of this viewer, if it has one, was at it just now.
+        while not other.submit(lambda: asyncio.run(work())).result(90):
+            assert time.monotonic() < end, "the search copy was never read to the end"
+            time.sleep(0.2)
 
 
 def arrive(viewer: Viewer, name: str, *texts: str) -> None:
