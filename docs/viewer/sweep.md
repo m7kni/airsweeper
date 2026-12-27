@@ -1,0 +1,35 @@
+---
+description: Read a saved sweep, compare receivers and see what the search copy holds on the same frequency.
+kind: guide
+reader: user
+---
+
+# Read a sweep
+
+Open **Sweep history** under **Examine** in airwaves. Enter a frequency in MHz and choose **Look up**. This opens the exact frequency, including normally hidden results. You can do this before anyone imports a sweep.
+
+You may see two kinds of evidence.
+
+* A **signal** is the survey's grouping of peaks across visits. Select its frequency for the visits, receiver levels and neighbours within 150 kHz. Escape returns to the list.
+* An **event** is an individual observation from the search copy. The page shows up to 20 recent events at that exact frequency, including frames. [Search](search.md) lets you explore other times and frequencies. A survey can round a frequency or group nearby peaks. Two entries at the same frequency can come from different sources.
+
+## Explore the band
+
+Click a band cell or choose **Zoom to band** with the keyboard. Choose **Whole sweep** to zoom out. The blue trace keeps the strongest level above the noise floor in each bin across all radios. The orange marks count bins with signals. The overview includes hidden results and stays the same when you filter the list. A blank part of the trace means no level was saved there. It cannot establish silence.
+
+Choose **Apply** after setting filters. Use the search box in the list for part of a name, method, band or frequency. Select a type in the list to restrict results to that exact name. Select a column heading twice to reverse the order. **Clear** returns to the latest sweep.
+
+The **Main** and **Sensitive** scans can both report a signal. **Side by side** lets you inspect them separately. **Both, without repeats** adds only the groups marked new by the sensitive scan. This preserves the survey's decision about which results to count. It cannot identify a transmitter. **New finds** uses that same rule and counts dated first hearings, including hidden ones.
+
+## Read the evidence
+
+* Confidence is how the survey named a signal. A decoder lock, a waveform measurement and a likely name from the band have different strengths. A check is a separate result. A missing check says nothing about whether a decoder would pass it.
+* First and last are the starts of visits in which the survey heard the signal. The share counts those visits once each out of analysed visits covering the frequency in that scan. **On air** is the survey's estimate of time active within observations. Missing coverage leaves the share unknown.
+* **Only** means exactly one radio reported a hit. Other radios may have missed the signal or never visited that frequency. The list subtracts the second radio's peak level from the first. **Radio comparison** instead takes the median difference of the two mean traces at a common tuning. It needs at least two bins where either mean exceeds 10 dB above the floor. The visits may have taken place at different times.
+* **Plan** shows how many planned visits have analysis results. An absent plan or an unchecked loss is unknown. The saved plan may cover only one stage.
+
+## Where the history comes from
+
+The viewer can read an optional survey snapshot. The operator runs `airsweeper viewer migrate` and loads a snapshot with a local importer. The [table definitions](https://github.com/rknightion/airsweeper/blob/main/src/airsweeper/viewer/sql/derived/0062_sweep.sql) describe the input. Give each import a fresh UUID and write its rows in one transaction. Keep the source for reimport after rebuilding the derived tables. A backup of viewer edits does not include them.
+
+A snapshot holds at most 100,000 merged results, 512 band cells and 16 radios. Each cell has 128 bins in increasing frequency order. Its lower edge is `low_hz + cell * cell_hz` and its upper edge belongs to the next cell. Use null for missing levels. The viewer reads the newest import when you open the screen. Filter and page links keep the snapshot identifier so a newer import cannot change the list part way through.

@@ -19,6 +19,7 @@ MENU = [
     "Map",
     "Recordings",
     "Pictures",
+    "Sweep history",
     "Workbench",
     "Unknown signals",
     "Analysis",

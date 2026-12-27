@@ -1,0 +1,99 @@
+"""A historical scan and an independent event at the same frequency, over HTTP."""
+
+from time import perf_counter
+
+from tests.viewer.data.sweep import PAGER, SNAPSHOT, fill
+from tests.viewer.test_edits import World, world
+
+pytest_plugins = ["tests.test_listen_search"]
+__all__ = ["world"]
+BASE = f"/api/v1/sweep/{SNAPSHOT}"
+
+
+def test_recordings_without_a_sweep(world: World) -> None:
+    world.load("present", ("first", 1), ("next", 2))
+    client = world.browser()
+    response = client.get("/api/v1/sweep")
+    assert response.status_code == 200, response.text
+    assert response.json()["snapshot"] is None
+    data = client.get("/api/v1/sweep/events?hz=100000").json()
+    assert [(e["checked"], e["t"][17:19]) for e in data["events"]] == [
+        ("passed", "02"),
+        ("passed", "01"),
+    ]
+    assert client.get("/api/v1/sweep/events?hz=100001").json()["events"] == []
+
+
+def test_scans_checks_visits_and_gaps(world: World) -> None:
+    fill(world.pg)
+    client = world.browser()
+    summary = client.get("/api/v1/sweep").json()
+    assert summary["cells"][0]["trace"][64] == 19
+    assert summary["cells"][1]["trace"] == [None] * 128
+
+    def results(**filters: str) -> list:
+        reply = client.get(f"{BASE}/signals", params=filters)
+        assert reply.status_code == 200, reply.text
+        return [s["type"] for s in reply.json()["signals"]]
+
+    assert results() == ["EX pager", "EX mesh"]
+    assert results(scan="compare", sort="-last") == ["EX pager", "EX mesh", "EX pager repeat"]
+    assert results(sort="difference") == ["EX pager", "EX mesh"]
+    assert results(scan="sensitive", sort="first") == ["EX pager repeat", "EX mesh"]
+    assert results(scan="new", kind="mesh", checked="failed") == ["EX mesh"]
+    assert results(scan="main", radio="several", q="LOCK") == ["EX pager"]
+    assert results(checked="missing") == ["EX pager"]
+    assert results(radio="only:EX-A") == []
+    assert results(radio="only:EX-C") == ["EX mesh"]
+    assert results(confidence="unknown") == ["Unidentified"]
+    assert results(low="150000000", high="150025000") == ["EX pager"]
+    assert results(q="%") == []
+    for bad in ("sort=invalid", "a=EX-C&b=EX-C", "low=-2", "offset=1.2", "scan=missing"):
+        assert client.get(f"{BASE}/signals?{bad}").status_code == 400
+    detail = client.get(f"{BASE}/signals/{PAGER}").json()
+    assert detail["signal"]["checked"] is None
+    assert detail["signal"]["confidence"] == "decoded"
+    assert detail["signal"]["heard"] == 2 and detail["signal"]["covered"] == 3
+    assert [(v["radio"], v["level_db"]) for v in detail["visits"]] == [("EX-A", 19), ("EX-B", 11)]
+    assert [row["type"] for row in detail["neighbours"]] == ["EX pager repeat", "EX mesh"]
+    assert [r["finds"] for r in client.get(f"{BASE}/growth").json()["growth"]] == [2, 3]
+    assert (
+        client.get(f"{BASE}/compare?a=EX-B&b=EX-A").json()["comparison"][0]["difference_db"] == 2.5
+    )
+    assert [(r["planned"], r["done"]) for r in client.get(f"{BASE}/plan").json()["plan"]] == [
+        (3, 1),
+        (2, 0),
+    ]
+    assert client.get(f"/api/v1/sweep/{PAGER}/signals/{PAGER}").status_code == 404
+    world.pg.execute(
+        """INSERT INTO viewer_derived.sweep(id,low_hz,cell_hz,radios)
+        VALUES(%s,0,1000,ARRAY['EX-D'])""",
+        (PAGER,),
+    )
+    assert client.get("/api/v1/sweep").json()["snapshot"]["id"] == PAGER
+    assert client.get(f"/api/v1/sweep?snapshot={SNAPSHOT}").json() == summary
+    world.pg.execute("DELETE FROM viewer_derived.sweep WHERE id=%s", (SNAPSHOT,))
+    assert client.get(f"/api/v1/sweep?snapshot={SNAPSHOT}").status_code == 404
+
+
+def test_fixed_pages_and_first_page_cost(world: World) -> None:
+    fill(world.pg)
+    world.pg.execute(
+        """INSERT INTO viewer_derived.sweep_signal
+        (sweep,position,key,scan,hz,type,first_t,last_t,levels)
+        SELECT %s,i,gen_random_uuid(),'main',200000000+i,'EX tie','2025-02-01','2025-02-01','{"EX-A":0}'
+        FROM generate_series(5,50004) i""",
+        (SNAPSHOT,),
+    )
+    world.pg.execute("ANALYZE viewer_derived.sweep_signal")
+    client = world.browser()
+    started = perf_counter()
+    first = client.get(f"{BASE}/signals").json()
+    print("First 50 from 50,004 signals (ms)", round(1000 * (perf_counter() - started)))
+    assert first["next"] == 50
+    assert first["signals"][0]["type"] == "EX tie"
+    second = client.get(f"{BASE}/signals?offset=50").json()
+    assert len({r["key"] for r in first["signals"] + second["signals"]}) == 100
+    last = client.get(f"{BASE}/signals?offset=50000").json()
+    assert last["next"] is None
+    assert [r["type"] for r in last["signals"]] == ["EX pager", "EX mesh"]

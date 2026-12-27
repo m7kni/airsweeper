@@ -365,6 +365,11 @@ the other calls. Memory pressure defers the affected recording without using an 
 
 ## Optional private search
 
+The viewer also reads [saved sweeps](../viewer/sweep.md). An importer writes a separate
+snapshot to the viewer's derived schema. Its merged signal keys have meaning only within
+that snapshot. The viewer reads search events independently by frequency, so reloading
+the search copy cannot attach an old identification to a different event.
+
 The `listen sync` command reads one SQLite snapshot per source and transaction. It compares digests
 in batches, copies changed rows to staging tables and removes missing events after a complete scan.
 The original event key stays in the search copy. Its first 128 bits identify the event in PostgreSQL.

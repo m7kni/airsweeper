@@ -1,0 +1,83 @@
+"""The sweep through Chromium and the real viewer, with invented results."""
+
+from playwright.sync_api import Page, expect
+
+from tests.viewer.data.sweep import fill
+from tools.viewer.check_search import prepare, visit
+from tools.viewer.run import Viewer
+
+
+def begin(page: Page, viewer: Viewer) -> None:
+    prepare(viewer)
+    visit(page, viewer, "#/sweep")
+    expect(page.get_by_role("heading", name="Sweep history", level=1)).to_be_visible()
+    expect(page.get_by_text("No sweep has been imported.", exact=False)).to_be_visible()
+    fill(viewer.pg)
+    page.reload()
+    expect(page.get_by_role("table", name="Signals found")).to_contain_text("EX mesh")
+
+
+def check(page: Page, viewer: Viewer) -> None:
+    begin(page, viewer)
+    page.get_by_role("combobox", name="Scan", exact=True).select_option("compare")
+    page.get_by_role("button", name="Apply").click()
+    expect(page.get_by_role("table", name="Sensitive scan")).to_contain_text("EX pager repeat")
+    expect(page.get_by_role("table", name="Main scan")).not_to_contain_text("EX pager repeat")
+    page.get_by_role("link", name="Clear", exact=True).click()
+    chart = page.get_by_role("img", name="Strongest level", exact=False)
+    bounds = chart.bounding_box()
+    assert bounds
+    # The first cell has a continuous trace. Only the middle cell is a gap.
+    chart.hover(position={"x": bounds["width"] * 0.1, "y": 10})
+    expect(page.locator("output")).to_contain_text("4.0 dB")
+    chart.hover(position={"x": bounds["width"] * 0.5, "y": 10})
+    expect(page.locator("output")).to_contain_text("No trace")
+    chart.click(position={"x": 10, "y": 10})
+    expect(page.get_by_label("Zoom to band")).to_have_value("0")
+    page.get_by_role("button", name="History of EX pager at 150.000 MHz").click()
+    expect(page.get_by_role("table", name="Visits when heard")).to_contain_text("11.0 dB")
+    expect(page.get_by_role("table", name="Individual events")).to_contain_text("pocsag")
+    page.get_by_role("button", name="150.025 MHz · EX mesh", exact=False).click()
+    expect(page.get_by_role("dialog")).to_contain_text("Pulse shape")
+    page.get_by_role("button", name="Close", exact=True).click()
+    page.get_by_role("button", name="Whole sweep").click()
+    page.get_by_role("link", name="Radio comparison").click()
+    expect(page.get_by_role("table", name="Receiver differences")).to_contain_text("-2.5 dB")
+    page.get_by_label("First radio").select_option("EX-B")
+    expect(
+        page.get_by_role("table", name="Receiver differences").get_by_role(
+            "cell", name="2.5 dB", exact=True
+        )
+    ).to_be_visible()
+    page.get_by_role("link", name="Plan", exact=True).click()
+    expect(page.get_by_role("table", name="Sweep plan")).to_contain_text("0 / 2")
+    page.get_by_role("link", name="New finds").click()
+    expect(page.get_by_role("heading", name="3 dated finds")).to_be_visible()
+    page.get_by_label("Exact frequency in MHz").fill("150")
+    page.get_by_role("button", name="Look up").click()
+    expect(page.get_by_role("table", name="Signals found")).not_to_contain_text("EX mesh")
+    expect(page.get_by_role("table", name="Individual events")).to_contain_text("passed")
+    assert page.evaluate("document.body.scrollWidth <= innerWidth")
+
+
+def keyboard(page: Page, viewer: Viewer) -> None:
+    begin(page, viewer)
+    zoom = page.get_by_label("Zoom to band")
+    viewer.tab_to(page, zoom)
+    page.keyboard.press("ArrowDown")
+    expect(zoom).to_have_value("0")
+    history = page.get_by_role("button", name="History of EX pager at 150.000 MHz")
+    expect(history).to_be_visible()
+    viewer.tab_to(page, history)
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("table", name="Visits when heard")).to_contain_text("EX-A")
+    page.keyboard.press("Escape")
+    expect(history).to_be_focused()
+    viewer.tab_to(page, page.get_by_role("link", name="EX pager", exact=True))
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("table", name="Signals found")).to_contain_text("EX pager")
+    expect(page.get_by_role("table", name="Signals found")).not_to_contain_text("EX mesh")
+    page.go_back()
+    expect(page.get_by_role("table", name="Signals found")).to_contain_text("EX mesh")
+    page.keyboard.press("Home")
+    expect(page.get_by_role("heading", level=1)).to_be_in_viewport(ratio=1)
