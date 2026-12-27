@@ -62,7 +62,10 @@ window.fetch = async (url, options = {}) => {
     try {
       if (how === 'fail') throw new TypeError('the network is gone');
       if (how === 'expired') to.searchParams.set(name === 'page' ? 'after' : 'marker', 'abc');
-      return await real(to, options);
+      const reply = await real(to, options);
+      const body = await reply.json(); // it can come long after the headers, and until then the page has no answer
+      reply.json = async () => body;
+      return reply;
     } finally {
       window.going--;
     }
