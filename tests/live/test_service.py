@@ -8,7 +8,7 @@ import json
 import os
 import signal
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -24,8 +24,8 @@ from tests.live.simulated import AIR_HZ, RATE, VOICE_HZ
 from tests.live.waiting import until
 
 
-def child_of(bench: Bench) -> int:
-    """The process that holds radio a, as its lock says."""
+def guard_of(bench: Bench) -> int:
+    """The guard that took radio a's lock and leads the reader's process group."""
     path = bench.root / "locks" / f"{lock.keys(Radio('a', 'synthetic', 'made-up-1'))[0]}.live"
     return json.loads(path.read_text())["pid"]
 
@@ -78,16 +78,22 @@ def test_a_live_process_that_is_stuck_cannot_hold_up_a_plan(bench: Bench) -> Non
     bench.fault("made-up-1", "trickle")
     service = bench.start()
     bench.tune("a", VOICE_HZ)
-    stuck = child_of(bench)
-    # neither the service nor its process can react any more
+    guard = guard_of(bench)
+    assert os.getpgid(guard) == guard
+    # The reader checks for plans independently of the service and guard.
     service.send_signal(signal.SIGSTOP)
-    os.kill(stuck, signal.SIGSTOP)
-    began = time.time()
-    plan = bench.record()
-    assert plan.wait(40) == 0, plan.stdout and plan.stdout.read()
-    [meta] = bench.planned()
-    assert started(meta) - began < lock.GRACE_S + 5
-    service.send_signal(signal.SIGCONT)
+    os.killpg(guard, signal.SIGSTOP)
+    try:
+        began = time.time()
+        plan = bench.record()
+        assert plan.wait(40) == 0, plan.stdout and plan.stdout.read()
+        [meta] = bench.planned()
+        assert started(meta) - began < lock.GRACE_S + 5
+    finally:
+        # Let the guard clean up if the plan failed before reclaiming the radio.
+        with suppress(ProcessLookupError):
+            os.killpg(guard, signal.SIGCONT)
+        service.send_signal(signal.SIGCONT)
     until(lambda: bench.radio("a")["state"] == "fault", what="the service noticing")
 
 
