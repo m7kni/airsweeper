@@ -14,7 +14,7 @@ import pytest
 from airsweeper.viewer.api import items as api
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.media.signal import Signals
-from tests.viewer import data
+from tests.viewer import data, secret
 from tests.viewer.data import servers
 from tests.viewer.test_edits import World, change, nine, world
 from tests.viewer.test_files import SOUND, STORED, Shop, shop
@@ -316,6 +316,29 @@ def test_an_encrypted_call(full: World, client: Any) -> None:
     }
 
 
+@pytest.mark.parametrize("kind", secret.KINDS)
+def test_an_encrypted_item_with_every_field(world: World, kind: str) -> None:
+    """An earlier load left content in every place. The panel shows only what is open to all."""
+    recording = data.Recording("one", "EX-1", NOON, 100_000_000)
+    recording.heard("example", 1, decoded={"text": "SAID", "source": "EX-1"})
+    load(world, recording)
+    [(key,)] = world.pg.execute("SELECT event_key FROM radio.event").fetchall()
+    secret.fill(world.pg, key, kind)
+    client = world.browser()
+    change(client, "correction", "SAID by the owner", key, subject="something_new")
+    found = client.get(f"/api/v1/items/{key}").json()
+    shown = secret.told(found)
+    secret.check(shown, json.dumps(found))
+    assert found["encrypted"] and told(found["call"])["status"] == "encrypted"
+    assert not any(found[name] for name in ("readings", "position", "texts", "transcripts", "raw"))
+    for name in ("algorithm", "manufacturer", "blocks", "service_options"):
+        assert f"<top {name}>" in shown, name
+    # What is withheld is named, with the reason.
+    hidden = {part["name"]: part["hidden"] for part in leaves(found) if "hidden" in part}
+    assert hidden["something_new"] == "The content of an encrypted item is not shown."
+    assert hidden["frame_hex"] == "Bytes of an encrypted item are not shown."
+
+
 def test_a_length_is_never_made_up(full: World, client: Any) -> None:
     def length(where: str) -> tuple[Any, bool]:
         found = {part["name"]: part for part in get(client, pick(full, where))["heard"]}
@@ -418,16 +441,13 @@ def test_a_correction_hides_what_its_field_hides(
 
     full.pg.execute("UPDATE radio.event SET encrypted=true WHERE event_key=%s", (key,))
     found = json.dumps(get(client, key))
-    for secret in ("umbrella", "The other odd one", "756d6272656c6c61", "6c616d70"):
-        assert secret not in found, secret
+    for word in ("umbrella", "The other odd one", "756d6272656c6c61", "6c616d70"):
+        assert word not in found, word
     kept = rows()
     assert kept["text"] == (words, words)
-    assert kept["field.decoded.notes"] == (
-        {"text": [words], "kept": 1, "from": file},
-        {"text": [words], "kept": 5, "from": file},
-    )
-    assert kept["notes.text"] == ([words], [words])
-    assert kept["count"] == (3, 4)
+    # Nobody has said that these names are open, so all that is in them stays away.
+    for field in ("field.decoded.notes", "notes.text", "count"):
+        assert kept[field] == (words, words), field
 
 
 def test_texts_that_name_a_file(full: World, client: Any) -> None:

@@ -30,7 +30,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from airsweeper.viewer import ids, refresh
+from airsweeper.viewer import content, ids, refresh
 from airsweeper.viewer.api.changes import tables
 from airsweeper.viewer.api.pictures import availability as picture_state
 from airsweeper.viewer.api.signal import _signals
@@ -77,7 +77,6 @@ _GROUP = {name: group for group, names in _CHECKS.items() for name in names.spli
 _WHO = """address destination destination_id group id receiver sender source source_id talkgroup
     target"""
 _STORED_PLACES = ("file", "recording", "image")  # names of files, and only the server needs them
-_WORDS = ("text", "transcript")  # never shown for an encrypted item, nor any bytes
 _FILE = "It names a stored file."
 
 _ENCRYPTED = "This {} is encrypted, so its content was not kept and there is nothing to play."
@@ -234,18 +233,24 @@ class _Item:
 
     def column(self, name: str, label: str, value: Any, names: str = "", **more: Any) -> list[Part]:
         self.claim(names, value)
-        if why := self.hidden((name,), value):
+        if why := self.hidden((name,), value, content.COLUMNS):
             return [{"name": name, "label": label, "hidden": why}]
         return _part(name, label, value, **more)
 
     def _names_file(self, text: str) -> bool:
         return any(place in text for place in self.places)
 
-    def hidden(self, path: tuple[str, ...], value: Any) -> str | None:
-        """Why the single value at this place must not leave the server, if it must not.
+    def hidden(
+        self,
+        path: tuple[str, ...],
+        value: Any,
+        allowed: frozenset[str] | None = content.FIELDS,
+    ) -> str | None:
+        """Why the value at this place must not leave the server, if it must not.
 
         Every part, text and correction of the reply asks this. "path" has each name on the way to
-        the value, so that a list or an object under a name is held to the same rule.
+        the value, so that a list or an object under a name is held to the same rule. "allowed" has
+        the names that an encrypted item may show, or is nothing for what is not about the item.
         """
         names = [name.lower() for name in path]
         if isinstance(value, str) and (
@@ -254,18 +259,19 @@ class _Item:
             return _FILE
         if any(self._names_file(name) for name in path):
             return _FILE
-        if self.row["encrypted"]:
-            if any(name in _WORDS for name in names):
-                return "The content of an encrypted item is not shown."
-            if any(name == "raw" or name.endswith(("_hex", "_raw")) for name in names):
-                return "Bytes of an encrypted item are not shown."
-        return None
+        if allowed is None or not self.row["encrypted"] or content.shows(path, value, allowed):
+            return None
+        if any(name == "raw" or name.endswith(("_hex", "_raw")) for name in names):
+            return "Bytes of an encrypted item are not shown."
+        return "The content of an encrypted item is not shown."
 
     def _key(self, name: str) -> str:
         return "hidden" if self._names_file(name) else name
 
     def safe(self, path: tuple[str, ...], value: Any) -> Any:
         """The value with {"hidden": why} in place of each one inside it that must stay here."""
+        if isinstance(value, dict | list) and (why := self.hidden(path, value)):
+            return {"hidden": why}
         if isinstance(value, dict):
             return {self._key(k): self.safe((*path, k), v) for k, v in value.items()}
         if isinstance(value, list):
@@ -298,22 +304,31 @@ class _Item:
             for row in self.more["readings"]
         )
 
-    def tree(self, name: str, value: Any, path: tuple[str, ...], find: bool = True) -> list[Part]:
+    def tree(
+        self,
+        name: str,
+        value: Any,
+        path: tuple[str, ...],
+        find: bool = True,
+        allowed: frozenset[str] | None = content.FIELDS,
+    ) -> list[Part]:
         """A field as one part, with the ones inside it. Nothing for a field without a value."""
         if value is None or value in ("", [], {}):
             return []
         name = self._key(name)
         part: Part = {"name": name, "label": _label(name)}
+        why = self.hidden(path, value, allowed)
+        if why and isinstance(value, dict | list):
+            return [part | {"hidden": why}]
         if isinstance(value, dict):
-            inside = [self.tree(k, v, (*path, k), find) for k, v in value.items()]
+            inside = [self.tree(k, v, (*path, k), find, allowed) for k, v in value.items()]
         elif isinstance(value, list):
             # The search finds a value that a list holds, but not one inside an object of a list.
             inside = [
-                self.tree(str(i), one, path, find and not isinstance(one, dict | list))
+                self.tree(str(i), one, path, find and not isinstance(one, dict | list), allowed)
                 for i, one in enumerate(value, 1)
             ]
         else:
-            why = self.hidden(path, value)
             part |= {"hidden": why} if why else {"value": value}
             tail = name.rpartition("_")[2] if "_" in name else ""
             if tail in _UNITS and _number(value) is not None and not isinstance(value, str):
@@ -518,7 +533,7 @@ _CORRECTED_COLUMNS = _names(
 
 _ROW = """SELECT e.id,e.event_key AS key,r.uid AS recording,e.t,e.sample_start,e.freq_hz,e.seconds,
     e.bandwidth_hz,e.snr_db,e.level_db,p.name AS protocol,p.title,d.name AS decoder,d.version,
-    e.kind::text AS kind,e.checked::text AS checked,e.encrypted,e.frame_type,e.fields,
+    e.kind::text AS kind,e.checked::text AS checked,{encrypted} AS encrypted,e.frame_type,e.fields,
     encode(e.raw,'hex') AS raw,r.path,r.radio,r.stage,r.start,r.seconds AS recording_seconds,
     r.centre_hz,r.rate,r.setup,c.status,c.slot,c.colour,c.mp3,c.audio_seconds,
     ST_Y(o.geog::geometry) AS latitude,ST_X(o.geog::geometry) AS longitude,o.altitude_m,
@@ -530,7 +545,9 @@ _ROW = """SELECT e.id,e.event_key AS key,r.uid AS recording,e.t,e.sample_start,e
     LEFT JOIN protocol p ON p.id=e.protocol_id LEFT JOIN call c ON c.event_id=e.id
     LEFT JOIN position o ON o.event_id=e.id LEFT JOIN signal_shape s ON s.event_id=e.id
     LEFT JOIN signal_group g ON g.id=s.group_id
-    WHERE e.uid=left(%(key)s,32)::uuid AND e.event_key=%(key)s AND r.uid=%(recording)s"""
+    WHERE e.uid=left(%(key)s,32)::uuid AND e.event_key=%(key)s AND r.uid=%(recording)s""".replace(
+    "{encrypted}", content.ENCRYPTED
+)
 _MORE = {
     "parties": """SELECT x.role,y.scheme,y.value FROM event_party x JOIN party y ON y.id=x.party_id
         WHERE x.event_id=%(id)s ORDER BY x.role NOT IN ('sender','source'),x.role,y.scheme,y.value""",
@@ -743,8 +760,10 @@ async def details(conn: AsyncConnection, key: str, recording: UUID) -> dict[str,
         "runs": await _runs(conn, {"key": key, "recording": recording}),
         "raw": row["raw"],
     }  # fmt: skip
+    if encrypted:
+        reply = content.without(reply)
     rest, checks = item.fields()
-    setup = item.tree("setup", _placeless(row["setup"]), (), False)
+    setup = item.tree("setup", _placeless(row["setup"]), (), False, None)
     return reply | {
         "checks": checks | {"payload": _payload(item, checks["payload"])},
         "fields": rest,
