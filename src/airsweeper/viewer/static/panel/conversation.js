@@ -266,7 +266,7 @@ export default {
     if (start) whole();
     return h("div", { class: "conversation" },
       h("p", { class: "quiet small" }, facts_.join(", ")),
-      h("p", { class: "quiet small" }, `Began ${full(first.t)}`),
+      h("p", { class: "quiet small" }, `Began ${full(found.start ?? first.t)}`),
       found.calls.some((call) => call.audio === "stored") && h("div", { class: "acts" }, button(found.total - found.copies === 1 ? "Play call" : "Play conversation", whole, { cls: "main small", icon: "play", name: "play all" })),
       player, status,
       found.calls.some((call) => call.transcript.state === "done") && h("p", { class: "quiet small" }, "The words are automatic text and may contain mistakes."),
