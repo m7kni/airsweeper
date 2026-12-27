@@ -1,0 +1,16 @@
+.unknown-body { margin-top: 1rem; }
+.unknown-body .acts { margin-block: .7rem; }
+.unknown-body :is(p, h2) { margin: 0; overflow-wrap: anywhere; }
+.unknown-body .cards { padding: 0; list-style: none; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); }
+.unknown-body .cards .card { display: grid; gap: .5rem; }
+.unknown-form, .unknown-actions { display: grid; gap: .75rem; }
+.unknown-fields { display: grid; gap: .65rem; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.unknown-fields :is(input, label) { min-width: 0; }
+.unknown-body .card .acts { margin: 0; }
+.unknown-table { overflow-x: auto; padding: .4rem; font-variant-numeric: tabular-nums; }
+.unknown-table :is(th, td) { text-align: right; padding: .55rem; vertical-align: top; }
+.unknown-table th[scope=row] { font-weight: normal; text-align: left; }
+.unknown-table :is(small, b) { display: block; }
+.unknown-table .unknown-base { background: var(--page); }
+.unknown-delta { color: var(--link); font-weight: 650; }
+.unknown-body li { overflow-wrap: anywhere; }
