@@ -893,6 +893,13 @@ It reports known gaps even when the loss is too small to cause a retry.
 | File | any SigMF recording | import, and re-running old data | tests in CI |
 | Synthetic | the generators in this repository | demo, tests, benchmark | tests in CI |
 
+`open_source()` is the only way to open a radio, and it takes the radio's lock from `sources/lock.py`. A planned use
+leaves a claim, waits up to 5 seconds for a live user, stops the live process if it has to, and goes on whatever
+happened. A live user gets a radio only while nobody claims it, and gives it up when somebody does. Without a usable
+lock a plan starts and live use is refused. The locks are kernel file locks, so a crash leaves none behind.
+`airsweeper live` holds each radio in a process of its own, so that a driver that hangs can be stopped. See
+[Use live radio](../viewer/live.md).
+
 Debian's SoapySDR Python binding needs the system interpreter. The C API lets the recorder use the library already
 in the image without a second Python. Discovery selects only bladeRF, so the native drivers keep their radios.
 The module normalises its 12-bit samples to floating point. It reports an overflow on the next read without a

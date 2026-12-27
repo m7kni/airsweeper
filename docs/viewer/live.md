@@ -1,0 +1,131 @@
+---
+description: Listen and record from the viewer with airsweeper live, without disturbing planned recordings.
+kind: guide
+reader: operator
+---
+
+# Use live radio
+
+`airsweeper live` runs on the computer that has the radios. It lends them to the [viewer](setup.md), for listening and for recording on request. A planned recording always comes first.
+
+The browser only talks to the viewer. The viewer passes everything on to this service.
+
+It is tested with simulated radios only. Do the [test with a real radio](#test-it-with-a-real-radio) before you rely on it.
+
+## Before you start
+
+!!! warning "Update every recording command first"
+    A planned recording takes a radio from a live user through a lock that both know. A version of airsweeper without the lock cannot ask for the radio, so a live user can make its recording fail. The same is true for any other program that opens the radio. Name a radio under `[live]` only when everything that records with it has been updated.
+
+- Give each radio its `serial` in `[[radio]]`. The service refuses a radio that it cannot tell apart from another.
+- Every program must see the same lock folder. It is `/run/lock/airsweeper`, or `/tmp/airsweeper` where `/run/lock` does not exist. Set `AIRSWEEPER_LOCKS` for all of them to use another.
+- In a container, mount that folder from the host: `--volume /run/lock/airsweeper:/run/lock/airsweeper`. Create it first with mode 1777.
+
+## Start it
+
+1. Add the radios to `config.toml` in the data folder of the radio computer.
+
+    ```toml
+    [live]
+    listen = "192.0.2.10"      # an address that the viewer can reach
+    labels = ["roof"]          # radios that may be used live
+    warning_s = 60             # notice before an announced recording
+    ```
+
+2. Start the service. Use the data folder in which `airsweeper analyse` or `airsweeper run` works, so that recordings are processed.
+
+    ```sh
+    airsweeper live --data /srv/airsweeper
+    ```
+
+3. Set `live = "http://192.0.2.10:8091"` under `[viewer]` and restart the viewer.
+
+!!! warning "There is no login"
+    The service refuses browsers, but any program that can reach the port can use the radios. Let only the viewer reach it.
+
+## What a planned recording does
+
+| Situation | What happens |
+| --- | --- |
+| The recording was announced with `--at` | A live user is warned `warning_s` seconds before, 60 by default. The radio is given up 2 seconds before the start |
+| The recording starts without notice | The live user loses the radio at once and sees why. There is no warning, because waiting would delay the plan |
+| The live process does not let go | The recording waits 5 seconds, stops that process and starts |
+| The lock folder cannot be used | The recording starts anyway and says so. Live use is refused |
+
+To announce a recording, start the command early and say when it must begin:
+
+```sh
+airsweeper record --radio roof --at 2026-01-01T02:00:00Z
+```
+
+`airsweeper run` takes `--at` as well. `plan` and `doctor` ask the live service what a radio can do, and leave its user alone.
+
+A recording on request that a plan interrupts is kept as partial.
+
+## Recordings on request
+
+- A recording keeps one identifier from start to end. Longer ones are saved in parts of 60 seconds that all carry it as their pass.
+- It goes into the normal queue of the data folder under the label of the radio with `-live` behind it. So it never counts towards the backlog that makes a planned recording pause.
+- It needs room for itself, for the reserve and for four minutes of planned samples. It stops early when that room is lost.
+- Closing the browser does not stop it. When nobody listens and nothing records for `idle_s` seconds, the radio is given back.
+
+| State | Meaning |
+| --- | --- |
+| `running` | Samples are being recorded |
+| `saving` | The samples are being put away. This is tried again until it works |
+| `complete` | The whole length that was asked for |
+| `partial` | Shorter. `reason` says why: stopped on request, a plan, a lost radio, a full disk or a restart |
+| `failed` | No samples |
+
+After a restart, the service puts away what it finds and reports it in one of the last three states.
+
+## Addresses of the viewer
+
+The others start with `/api/v1/live` as well. A change is a `POST` with JSON.
+
+| Address | What it does |
+| --- | --- |
+| `GET /api/v1/live` | State of each radio and the newest recordings. `available` is false when the service is off |
+| `GET /radios/{radio}/events` | Server-sent events: `status`, `spectrum`, `warning`, `released` and `lost` |
+| `GET /radios/{radio}/sound` | Sound as WAV without an end |
+| `POST /radios/{radio}/tune` | `hz`, `mode` (`am`, `nfm`, `usb` or `lsb`) and optionally `gain` |
+| `POST /radios/{radio}/record` | `seconds`, up to `longest_s` |
+| `POST /radios/{radio}/release` | Gives the radio back |
+| `GET /recordings/{id}` | How it ended, and how far its processing is |
+| `POST /recordings/{id}/stop` | Stops this recording only, and says which it was |
+
+While a radio records, another channel can be chosen inside what it receives already. Anything else would spoil the recording and is refused with the reason.
+
+## Programs that open a radio
+
+All of them go through `open_source()` in `src/airsweeper/sources/`, which takes the lock.
+
+| Program | When it opens a radio |
+| --- | --- |
+| `airsweeper record` | For the whole recording |
+| `airsweeper run` | Briefly at the start, then one `record` for each radio |
+| `airsweeper plan`, `airsweeper doctor` | Briefly, to read what it can do |
+| `airsweeper live` | While somebody listens or records |
+
+`listen`, `harvest`, `analyse` and the detectors read files. `demo` uses an invented radio. Looking for connected radios lists them without receiving.
+
+## Test it with a real radio
+
+Do this when no recording is planned. It takes about 15 minutes and needs one radio.
+
+1. Check that nothing uses the radio: `airsweeper doctor --data /srv/airsweeper` must show its range, not a problem.
+2. Start the service and tune to a station that you may listen to. Check that the spectrum moves, that the sound is right and that the frequency is right.
+3. Record 30 seconds. Check that it ends as `complete`, that `dropped` is 0 and that its processing reaches `done`.
+4. Start a recording of 300 seconds. In another terminal, announce a short plan for three minutes from now, with a separate data folder and a short pass:
+
+    ```sh
+    airsweeper record --data /srv/airsweeper-test --radio roof --at "$(date -u -d '+3 minutes' +%Y-%m-%dT%H:%M:%SZ)"
+    ```
+
+5. Check that the warning comes a minute before, that the radio is given up, that the first planned recording starts within a few seconds of its time, and that the live recording is `partial`.
+6. Tune again and start the same plan without `--at`. Check that it takes the radio within a few seconds.
+7. Tune again, start a recording and unplug the radio. Check that the recording becomes `partial` within about 15 seconds. Plug the radio in and tune again.
+8. Start a recording and end the service with `kill -9`. Start it again. Check that the recording is `partial`.
+9. Delete the test data folder.
+
+If a step fails, remove the radio from `labels` and restart the service. Planned recordings then work as before.
