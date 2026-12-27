@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from airsweeper import listen_enhance
-from airsweeper.viewer import ids
+from airsweeper.viewer import content, ids
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
@@ -402,7 +402,7 @@ class Files:
                 raise Problem("several_items", message, 409)
             [item] = found["items"]
             rows = await conn.execute(
-                """SELECT e.kind::text,e.encrypted,p.name,c.status,c.mp3 FROM event e
+                f"""SELECT e.kind::text,{content.ENCRYPTED},p.name,c.mp3 FROM event e
                 JOIN recording r ON r.id=e.recording_id LEFT JOIN protocol p ON p.id=e.protocol_id
                 LEFT JOIN call c ON c.event_id=e.id
                 WHERE e.uid=%s AND e.event_key=%s AND r.uid=%s""",
@@ -410,8 +410,8 @@ class Files:
             )
             row = await rows.fetchone()
         assert row, "both statements read one snapshot"
-        kind, encrypted, protocol, status, path = row
-        if encrypted or (status or "").startswith("encrypted"):
+        kind, encrypted, protocol, path = row
+        if encrypted:
             message = "This call is encrypted, so it has no audio."
             raise Problem("encrypted", message, 403)
         if kind != "call":

@@ -184,6 +184,8 @@ def test_who_may_be_heard(shop: Shop) -> None:
     assert shop.refused(encrypted) == (403, "encrypted")
     assert shop.refused(shop.call(path, encrypted="unknown")) == (403, "encrypted")
     assert shop.refused(shop.call(path, status="encrypted-skip")) == (403, "encrypted")
+    assert shop.refused(shop.call(path, protected=True)) == (403, "encrypted")
+    assert shop.refused(shop.call(path, decoded={"protected": True})) == (403, "encrypted")
     for mode in ("broadcast-fm", "dab", "gsm", "acars", "ais", "new-type"):
         assert shop.refused(shop.call(path, mode)) == (403, "left_out"), mode
     assert shop.refused(shop.call(None)) == (404, "not_stored")

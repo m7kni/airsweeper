@@ -9,7 +9,7 @@ from pathlib import Path
 from threading import Thread
 from urllib.parse import urlsplit
 
-from airsweeper.config import ConfigError, Viewer
+from airsweeper.config import EXPORT_LIMIT_BYTES, ConfigError, Viewer
 from airsweeper.listen_search import private
 
 
@@ -30,6 +30,7 @@ class Settings:
     copies: Path | None
     cleaner: tuple[Path, ...]  # the Python and the model for cleaned copies, or empty
     live: str
+    export_limit_bytes: int = EXPORT_LIMIT_BYTES
 
 
 def _dsn(name: str, value: str, base: Path) -> str:
@@ -74,6 +75,8 @@ def resolve(raw: Viewer, base: Path) -> Settings:
         raise ConfigError("viewer needs read_dsn_file")
     if not 0 < raw.port < 65536:
         raise ConfigError("viewer.port must be from 1 to 65535")
+    if raw.export_limit_bytes < 1:
+        raise ConfigError("viewer.export_limit_bytes must be positive")
     roots = {}
     for field in fields(raw.roots):
         root = getattr(raw.roots, field.name)
@@ -100,4 +103,5 @@ def resolve(raw: Viewer, base: Path) -> Settings:
         copies=copies,
         cleaner=tuple(base / part for part in raw.cleaner),
         live=raw.live,
+        export_limit_bytes=raw.export_limit_bytes,
     )

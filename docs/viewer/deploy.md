@@ -107,6 +107,8 @@ If you drop the `radio` schema to rebuild the search copy, its grants go with it
 
 ### Settings of the example
 
+The example limits the viewer container to 4 GiB of memory, including its temporary files. Each JSON write to the viewer can carry up to 2 MiB. The viewer replies with HTTP 413 if the body is larger.
+
 | Variable in `.env` | Default | Meaning |
 | --- | --- | --- |
 | `VIEWER_IMAGE` | required | Image and release |

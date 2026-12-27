@@ -15,7 +15,7 @@ An export writes the items of a list to a file that you can use without the view
 3. Press **Export 70 matches** or **Export 5 selected**.
 4. Choose CSV for a spreadsheet, or JSON for a program.
 
-A card at the foot of the page shows how many rows are written. You can leave the page meanwhile. If your browser does not let the page store anything, the card goes when you close the page or load it again. The browser fetches the file when it is whole, and **Download** on the card fetches it again. The viewer keeps a file for one day.
+A card at the foot of the page shows how many rows are written. You can leave the page meanwhile. If your browser does not let the page store anything, the card goes when you close the page or load it again. The browser fetches the file when it is whole, and **Download** on the card fetches it again. The viewer keeps a file for up to one day.
 
 If the page has stopped counting, or the list has changed, the dialog first says the exact number. Press **Export** again to go on.
 
@@ -33,6 +33,8 @@ If you cancel an export, or if it fails, the card says how many rows were writte
 The viewer checks a file each time that a download starts. If an item whose content is in the file has turned out to be encrypted since, the file is not given out, and the card says so. Export the items again. The new file leaves out what that item says. An item that has only gone from the viewer does not stop a download.
 
 ## Limits
+
+The viewer keeps up to 16 GiB of finished exports, including one extra byte per row to record what was withheld. Set `export_limit_bytes` under `[viewer]` to change this total. The viewer removes the oldest finished exports first. If a single export cannot fit on its own, it fails and the earlier files stay. Leave extra space for files still being written.
 
 One export has up to 2,000,000 items and 8 GiB, and five can wait or run at once. An export stops if less than 1 GiB would be left on the disk. A CSV file has up to 2,000 columns. If the items have more different fields than that, use JSON or export one type at a time.
 

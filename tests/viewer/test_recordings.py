@@ -403,7 +403,7 @@ def test_jobs(night: Night) -> None:
 def test_media(night: Night) -> None:
     share = night.world.folder / "share"
 
-    def stored(name: str, start: float, *names: str, **call: str) -> None:
+    def stored(name: str, start: float, *names: str, **call: Any) -> None:
         """Load a call for each file, and put the file there unless its name starts with "gone"."""
         folder = Path(PLAN, name, "1", "audio")
         (share / folder).mkdir(parents=True)
@@ -423,6 +423,7 @@ def test_media(night: Night) -> None:
     stored("partly", 20, "a.mp3", "gone.mp3", "link.mp3")
     stored("folder", 40, "a.mp3")
     stored("secret", 60, "gone.mp3", encrypted="yes")
+    stored("marked", 70, "gone.mp3", decoded={"protected": True})
     night.record("quiet", 80, texts=1)
     (share / PLAN / "partly/1/audio/link.mp3").unlink()
     (share / PLAN / "partly/1/audio/link.mp3").symlink_to(share / PLAN / "whole/1/audio/a.mp3")
@@ -437,6 +438,7 @@ def test_media(night: Night) -> None:
         "partly": ("media_missing", 3, 2),
         "folder": ("media_missing", 1, 1),
         "secret": ("none", 0, 0),
+        "marked": ("none", 0, 0),
         "quiet": ("none", 0, 0),
     }
     assert night.found(state="media_missing") == ["folder", "partly"]

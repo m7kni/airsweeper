@@ -28,7 +28,7 @@ from starlette.routing import Route
 
 from airsweeper.harvest.evidence import LOADER
 from airsweeper.harvest.replica import SOURCE
-from airsweeper.viewer import files, ids, refresh
+from airsweeper.viewer import content, files, ids, refresh
 from airsweeper.viewer.api.summary import _open
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
@@ -264,14 +264,14 @@ async def _media(request: Request, uids: list[UUID]) -> dict[str, Row]:
     async with _open(request) as conn:
         rows = await _rows(
             conn,
-            """WITH wanted AS MATERIALIZED (SELECT id,uid,start,
+            f"""WITH wanted AS MATERIALIZED (SELECT id,uid,start,
                     start+coalesce(seconds,86400)*interval '1 second' AS stop
                 FROM radio.recording WHERE uid=ANY(%(uids)s))
             SELECT w.uid,c.mp3 FROM radio.event e JOIN wanted w ON w.id=e.recording_id
             JOIN radio.call c ON c.event_id=e.id JOIN radio.protocol p ON p.id=e.protocol_id
             WHERE e.kind='call' AND e.t>=(SELECT min(start) FROM wanted)-interval '1 hour'
                 AND e.t<=(SELECT max(stop) FROM wanted)+interval '1 hour'
-                AND NOT e.encrypted AND c.status NOT LIKE 'encrypted%%' AND c.mp3<>''
+                AND NOT {content.ENCRYPTED} AND c.mp3<>''
                 AND p.name=ANY(%(audible)s)""",
             {"uids": uids, "audible": sorted(files.AUDIBLE)},
         )
