@@ -33,6 +33,7 @@ from tools.viewer.check_search import (
 )
 from tools.viewer.run import Viewer
 
+EDITS = True
 SOUND = True  # run.py gives the viewer a folder for stored sound
 CALL = "e.kind='call'"
 IN_CALLS = "EXISTS(SELECT FROM call c WHERE c.event_id=e.id AND {})"
@@ -320,6 +321,7 @@ def check(page: Page, viewer: Viewer) -> None:
     if viewer.theme == "light":  # colours change nothing here, and it takes minutes
         left_and_back(page, viewer)
     play_while_it_loads(page, viewer)
+    a_tag_for_all(page, viewer, key)
     a_sound_ends_with_its_page(page, viewer, key)
     a_dialog_ends_with_its_page(page, viewer)
     # Search has the same button.
@@ -558,6 +560,26 @@ def play_while_it_loads(page: Page, viewer: Viewer) -> None:
     page.get_by_role("button", name="Play conversation:").click()
     page.evaluate("window.letGo('go')")
     expect(status(page)).to_have_text("The end of the conversation.", timeout=15_000)
+
+
+def a_tag_for_all(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
+    """Every match is every call of the conversations in the list, not only those with the word."""
+    visit(page, viewer, "#/calls?q=lantern")
+    settled(page)
+    expect(cards(page)).to_have_count(1)
+    copies = "SELECT call FROM conversation_members WHERE copy_of IS NOT NULL"
+    [(wanted,)] = viewer.pg.execute(
+        f"""SELECT count(*) FROM conversation_members m JOIN event e ON e.id=m.call
+        WHERE m.call NOT IN ({copies}) AND m.conversation=(SELECT conversation
+            FROM conversation_members n JOIN event f ON f.id=n.call WHERE f.event_key=%s)""",
+        (key["ex-lamp-three.mp3"],),
+    )
+    assert wanted > 1
+    page.get_by_role("button", name="Tag all matches").click()
+    dialog = page.get_by_role("dialog", name=f"Tag {wanted} items", exact=True)
+    expect(dialog).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
 
 
 def a_sound_ends_with_its_page(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
