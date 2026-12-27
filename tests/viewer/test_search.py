@@ -45,6 +45,7 @@ def extra() -> data.Recording:
         made.heard(
             "example", 200 + i, channel=i, decoded={"text": f"Edge {i}"}, snr_db=29.9 + i / 10
         )
+    made.heard("Example-Mixed", 250, decoded={"text": "a kettle in capitals"})
     for i in range(2):
         made.add(
             "calls", "dmr", 300 + i, slot=1, code="CC 7", source=f"EX-7{i}", seconds=3, status="ok",
@@ -179,7 +180,7 @@ def edit(world: World) -> None:
         pick("e.kind='call' AND NOT e.encrypted AND r.radio='EX-Receiver-1'"),
     )
     state = pick("e.fields->'decoded'->>'opcode'='5'")
-    for kind, value, items, more in (
+    made: list[tuple[str, Any, list[dict[str, str]], dict[str, Any]]] = [
         ("tag", True, message + frame, {"tag": "Not right"}),
         ("tag", True, message + signal, {"tag": "seen"}),
         ("note", "ask about the parasol", signal, {}),
@@ -188,7 +189,8 @@ def edit(world: World) -> None:
         ("correction", 77, state, {"subject": "opcode"}),
         ("correction", "umbrella", message, {"subject": "text"}),
         ("name", "Bus depot", [], {"subject": "dmr-radio::EX-101"}),
-    ):
+    ]
+    for kind, value, items, more in made:
         change(client, kind, value, items=items, **more)
     transcribe(world, call[0]["key"], "model-a", "bring the lantern")
     transcribe(world, call[0]["key"], "model-b", "ring the lantern")
@@ -232,7 +234,8 @@ def ask(client: Any, path: str = "", status: int = 200, **params: Any) -> dict[s
 
 def everything(client: Any, **params: Any) -> list[dict[str, Any]]:
     """Every page of a search."""
-    found, after = [], {}
+    found: list[dict[str, Any]] = []
+    after: dict[str, Any] = {}
     for _ in range(200):
         page = ask(client, limit=200, **params, **after)
         found += page["items"]
@@ -248,7 +251,7 @@ def places(rows: list[dict[str, Any]]) -> list[tuple[str, str]]:
 
 
 def total(client: Any, **params: Any) -> dict[str, Any]:
-    after = {}
+    after: dict[str, Any] = {}
     for _ in range(200):
         found = ask(client, "/count", **params, **after)
         if found["state"] != "working":
@@ -470,6 +473,12 @@ def test_exact_and_fuzzy(client: Any) -> None:
     assert texts(q="EX-10", mode="fuzzy") == texts(q="EX-10")
 
 
+@pytest.mark.parametrize("name", ["Example-Mixed", "example-mixed", "example-mixed,dmr"])
+def test_a_type_with_capitals(client: Any, name: str) -> None:
+    found = everything(client, q=f"kettle type:{name}")
+    assert [row["text"] for row in found if row["type"] != "dmr"] == ["a kettle in capitals"]
+
+
 def test_punctuation_is_kept(client: Any) -> None:
     texts = lambda q: sorted(
         row["text"] for row in everything(client, q=f"{q} receiver:EX-Receiver-3")
@@ -605,7 +614,7 @@ def test_a_number_can_be_an_identity_too(world: World, client: Any) -> None:
 
 
 def test_refused(client: Any) -> None:
-    for params, code in (
+    refused: list[tuple[dict[str, Any], str]] = [
         ({"q": 'blue "kettle'}, "bad_query"),
         ({"filter": "{"}, "bad_filter"),
         ({"filter": '{"wrods":[]}'}, "bad_filter"),
@@ -613,7 +622,8 @@ def test_refused(client: Any) -> None:
         ({"mode": "roughly"}, "bad_filter"),
         ({"zone": "Nowhere"}, "bad_zone"),
         ({"limit": "0"}, "bad_number"),
-    ):
+    ]
+    for params, code in refused:
         assert ask(client, status=400, **params)["error"]["code"] == code
     for path in ("", "/count"):
         assert ask(client, path, status=410, after="abc")["error"]["code"] == "list_expired"

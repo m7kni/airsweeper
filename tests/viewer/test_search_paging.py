@@ -45,7 +45,8 @@ def small_steps(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def pages(client: Any, limit: int, **params: Any) -> list[dict[str, Any]]:
-    found, after = [], {}
+    found: list[dict[str, Any]] = []
+    after: dict[str, Any] = {}
     while True:
         page = ask(client, limit=limit, **params, **after)
         found.append(page)

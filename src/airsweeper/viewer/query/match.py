@@ -294,14 +294,14 @@ async def _needs_a_time(conn: AsyncConnection, given: Filter) -> None:
 
 async def _named(
     conn: AsyncConnection, match: Match, query: str, asked: tuple[str, ...], what: str
-) -> list[Any]:
-    """The numbers behind these names. A name that is not there fits no item, and is noted."""
+) -> list[tuple[Any, ...]]:
+    """What is stored under these names, each with its name in small letters first. A name that is not there fits no item, and is noted."""
     rows = await (await conn.execute(query.encode(), (list(asked),))).fetchall()
-    known = {name for name, _ in rows}
+    known = {row[0] for row in rows}
     match.notes += [
         f"There is no {what} called {name} here." for name in asked if name.lower() not in known
     ]
-    return [number for _, number in rows]
+    return rows
 
 
 async def compile(
@@ -332,14 +332,13 @@ async def compile(
             f"({' OR '.join(_frequency(match, 's', one) for one in given.frequencies)})"
         )
     if given.types:
-        query = "SELECT lower(name),id FROM protocol WHERE lower(name)=ANY(SELECT lower(unnest(%s::text[])))"
-        numbers = await _named(conn, match, query, given.types, "type")
-        match.nothing |= not numbers
-        match.add(f"e.protocol_id IN ({_numbers(numbers)})")
-        names = match.value([name.lower() for name in given.types])
-        match.hints.append(f"s.protocol=ANY({names})") if all(
-            n.islower() or not n.isalpha() for n in given.types
-        ) else None
+        query = """SELECT lower(name),id,name FROM protocol
+            WHERE lower(name)=ANY(SELECT lower(unnest(%s::text[])))"""
+        found = await _named(conn, match, query, given.types, "type")
+        match.nothing |= not found
+        match.add(f"e.protocol_id IN ({_numbers([number for _, number, _ in found])})")
+        # The word index compares capitals too, so it needs the names as they are stored.
+        match.hints.append(f"s.protocol=ANY({match.value([name for _, _, name in found])})")
     if given.checks:
         checks = ",".join(f"'{one}'" for one in given.checks)  # from a fixed list
         match.add(f"e.checked IN ({checks})")
@@ -394,7 +393,7 @@ async def _edits(conn: AsyncConnection, match: Match) -> None:
         match.add("EXISTS(SELECT FROM call c WHERE c.event_id=e.id AND c.mp3 IS NOT NULL)")
     for name in given.tags:
         query = "SELECT lower(name),id::text FROM viewer.tag WHERE lower(name)=ANY(SELECT lower(unnest(%s::text[])))"
-        numbers = await _named(conn, match, query, (name,), "tag")
+        numbers = [row[1] for row in await _named(conn, match, query, (name,), "tag")]
         match.nothing |= not numbers
         match.edits.append(
             _EDITED.format(f" AND d.kind='tag' AND d.subject=ANY({match.value(numbers)})")
