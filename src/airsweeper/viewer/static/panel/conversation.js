@@ -7,7 +7,7 @@
 import { get } from "../core/api.js";
 import { h, styles } from "../core/dom.js";
 import { redraw } from "../core/focus.js";
-import { count, seconds } from "../core/format.js";
+import { count, mhz, seconds } from "../core/format.js";
 import { icon } from "../core/icons.js";
 import { badge, button } from "../core/parts.js";
 import { heard } from "../core/player.js";
@@ -70,7 +70,7 @@ const state = ([picture, text], cls = "") => h("span", { class: `badge ${cls}`.t
 
 function memory(item, about) {
   const name = JSON.stringify([item.key, about]);
-  const mine = kept.get(name) || { sides: [], why: false };
+  const mine = kept.get(name) || { sides: [], why: false, copies: new Set() };
   kept.delete(name);
   kept.set(name, mine); // the newest is last
   if (kept.size > KEEP) kept.delete(kept.keys().next().value);
@@ -114,9 +114,10 @@ export default {
       forget();
       return null;
     }
-    const mine = found.key; // it may have another key than the one in the address
-
+    const selected = found.calls.find((call) => same(itemOf(call), itemOf(found)));
+    if (selected?.audio === "stored") ctx.canQueue();
     const remembered = memory(item, about);
+    if (selected?.copy_of) remembered.copies.add(selected.copy_of);
     const list = h("ol", { class: "talk", "aria-label": "Calls in time order" });
     const top = h("div");
     const bottom = h("div");
@@ -210,6 +211,7 @@ export default {
     }
 
     function line(call) {
+      const mine = call.recording === found.recording ? found.key : undefined;
       const audible = call.audio === "stored" && !call.copy_of;
       const playing = heard(call);
       const now = queue[at] === call || playing.now;
@@ -217,7 +219,8 @@ export default {
       const problem = broken.get(call.key) || playing.problem;
       const words = [called(call.speaker) || "Speaker not known", time(call.t), seconds(call.seconds)].join(", ");
       const spoken = said.state === "done" && h("span", { class: "said", "data-tip": said.model && `Automatic text by ${said.model}` }, said.text);
-      const text = call.copy_of ? [call.key === mine && spoken, badge(`Copy: the same call, heard by ${call.receiver || "another receiver"}`)]
+      const text = call.copy_of ? [call.key === mine && spoken, badge(`Copy: the same call, heard by ${call.receiver || "another receiver"}`),
+        call.freq_hz !== null && h("span", { class: "small" }, mhz(call.freq_hz))]
         : [spoken || !call.encrypted && state(SAID[said.state] || SAID.none),
           AUDIO[call.audio] && state(AUDIO[call.audio]), problem && state(["warn", problem], "bad")];
       const cls = [call.key === mine && "mine", now && "now", call.copy_of && "copy"].filter(Boolean).join(" ");
@@ -232,15 +235,30 @@ export default {
     const early = (call) => Boolean(found.from) && call.t < found.from; // both are UTC in one form
     const late = (call) => Boolean(found.to) && call.t >= found.to;
 
+    function copies(key, calls, at) {
+      const toggle = ({ target }) => {
+        if (target.isConnected) remembered.copies[target.open ? "add" : "delete"](key);
+      };
+      const label = calls.length === 1 ? "1 copy" : `${count(calls.length)} copies`;
+      return h("li", { class: "copies" },
+        h("details", { open: remembered.copies.has(key), on: { toggle } },
+          h("summary", { "data-name": `copies ${key}` }, `${label} of the call at ${time(at)}`), h("ol", {}, calls.map(line))));
+    }
+
     function draw() {
       const rows = [];
       let before;
-      for (const call of found.calls) {
+      // A preferred copy can come after another tuning, or on the next page.
+      for (const [key, group] of Map.groupBy(found.calls, (call) => call.copy_of || call.key)) {
+        const [call] = group;
         if (before && early(before) && !early(call)) rows.push(h("li", { class: "edge" }, `Your time range starts here, ${full(found.from)}`));
         if (before && !late(before) && late(call)) rows.push(h("li", { class: "edge" }, `Your time range ends here, ${full(found.to)}`));
         if (call.joined) rows.push(join(call.joined));
         if (!before || dateOf(before.t) !== dateOf(call.t)) rows.push(h("li", { class: "day" }, date(call.t)));
-        rows.push(line(call));
+        const originals = group.filter((one) => !one.copy_of);
+        rows.push(...originals.map(line));
+        const others = group.filter((one) => one.copy_of);
+        if (others.length) rows.push(copies(key, others, (originals[0] || call).t));
         before = call;
       }
       const rest = (n, side, words) => (n ? [button(`${count(n)} ${words}`, () => press(side), { cls: "link", name: side })] : []);

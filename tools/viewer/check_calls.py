@@ -189,6 +189,7 @@ def words_of_a_copy(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     rows(page).first.click()
     mine = line(page, copy)
     expect(mine).to_have_attribute("aria-current", "true")
+    expect(mine).to_be_visible()
     expect(mine).to_contain_text("the copper kettle is on")
     expect(mine).to_contain_text("Copy: the same call, heard by EX-Receiver-2")
 
@@ -301,7 +302,7 @@ def check(page: Page, viewer: Viewer) -> None:
     assert list(dict.fromkeys(heard)) == [key[f"ex-lamp-{n}.mp3"] for n in ("one", "two", "three")]
 
     why = page.get_by_text("Why these calls are together")
-    reason = page.locator(".conversation details")
+    reason = page.locator(".conversation > details")
     expect(reason.get_by_text("Rule version")).to_be_hidden()
     why.click()
     expect(reason).to_contain_text("They are calls to one talkgroup")
@@ -709,8 +710,6 @@ def secret(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
 
 
 def filters(page: Page, viewer: Viewer) -> None:
-    party = """EXISTS(SELECT FROM event_party x JOIN party q ON q.id=x.party_id
-        WHERE x.event_id=e.id AND q.value='{}')"""
     visit(page, viewer, "#/calls?tab=calls")
     settled(page)
     all_calls = stored(viewer, CALL)
@@ -742,9 +741,21 @@ def filters(page: Page, viewer: Viewer) -> None:
     side.get_by_label("Length below, in seconds").press("Enter")
     expects("e.seconds>=8 AND e.seconds<9")
     for label, value in (("Talkgroup", calls.GROUP), ("Radio", "EX-303")):
-        side.get_by_label(f"{label}, number or name").fill(value)
-        side.get_by_label(f"{label}, number or name").press("Enter")
-        expects(party.format(value))
+        field = side.get_by_label(f"{label}, number or name")
+        field.fill(value)
+        field.press("Enter")
+        expect(page).to_have_url(re.compile("id="))
+        expect(field).to_have_value(value)
+        expects(check_search.of(value))
+    radio = side.get_by_label("Radio, number or name")
+    radio.fill("EX-101")
+    radio.press("Enter")
+    expect(side.get_by_role("button", name="EX-101 on DMR")).to_be_visible()
+    side.get_by_role("button", name="EX-101 on NXDN").click()
+    expect(page).to_have_url(re.compile("nxdn-radio"))
+    page.reload()
+    expect(radio).to_have_value("EX-101")
+    expects(check_search.of("EX-101", "nxdn-radio"))
     side.get_by_label("Radio, number or name").fill("EX-nobody")
     side.get_by_label("Radio, number or name").press("Enter")
     expect(side.get_by_role("alert")).to_contain_text("No call has a radio called EX-nobody")
@@ -787,9 +798,11 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     is_whole(page, key)
     has_edge(page, key)
     expect(status(page)).to_have_text("The end of the queue.", timeout=15_000)
-    viewer.tab_to(page, page.locator(".conversation summary"))
+    viewer.tab_to(page, page.get_by_text("Why these calls are together"))
     page.keyboard.press("Enter")
-    expect(page.locator(".conversation details")).to_contain_text("They are calls to one talkgroup")
+    expect(page.locator(".conversation > details")).to_contain_text(
+        "They are calls to one talkgroup"
+    )
     four = line(page, key["audio"]).get_by_role("button")
     viewer.tab_to(page, four, most=300)  # round the whole page, with its player
     page.keyboard.press("Enter")

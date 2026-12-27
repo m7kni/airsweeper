@@ -16,6 +16,7 @@ from airsweeper import listen_enhance
 from tests.viewer.data import calls
 from tools.viewer.check_calls import keys, line, load
 from tools.viewer.check_search import prepare, settled, visit
+from tools.viewer.check_search import rows as results
 from tools.viewer.run import Viewer
 
 SOUND = True
@@ -156,6 +157,7 @@ def check(page: Page, viewer: Viewer) -> None:
     whole_conversation(page, key)
     the_queue(page, viewer, key)
     twice(page, key)
+    end_and_seek(page, viewer, key)
     screens_and_reload(page, viewer, key)
     silence(page, viewer, key)
     cleaned(page, viewer, key)
@@ -190,6 +192,14 @@ def whole_conversation(page: Page, key: dict[str, str]) -> None:
 
 def the_queue(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     """Who, when, from where, and what is wrong. Every row can be moved, removed and played."""
+    turn = line(page, key["one"])
+    for _ in range(2):  # opening the same call again must work too
+        page.locator("#panel").evaluate("el => el.scrollTop = el.scrollHeight")
+        player(page).locator(".player-title").click()
+        expect(turn.get_by_role("button", name="EX-301")).to_be_focused()
+        above_player(page, turn)
+    expect(line(page, key["copy"])).to_be_hidden()
+    page.locator(".talk summary").click()
     line(page, key["copy"]).get_by_role("button", name="EX-302").click()
     page.locator("#panel").get_by_role("button", name="Add to queue").click()
     says(page, "Paused 2 of 5")
@@ -263,13 +273,56 @@ def twice(page: Page, key: dict[str, str]) -> None:
     settled(page)
     for name in ("zero", "one", "two", "copy", "three", "audio"):
         page.locator(f"#view [data-key='{key[name]}']").get_by_role("checkbox").check()
-    page.get_by_role("group", name="Do something with the items").get_by_role("button", name="Queue ").click()  # fmt: skip
+    actions = page.get_by_role("group", name="Do something with the items")
+    queue_all = actions.get_by_role("button", name="Queue ")
+    queue_all.click()
     expect(ask).to_contain_text("1 of these 5 calls is in the queue already.")
     ask.get_by_role("button", name="Add only the others").click()
     expect(page.locator("#toast")).to_contain_text("One was left out. No sound was stored for it.")
     open_queue(page)
     assert times(page) == ["17:59:50", "17:59:45", "17:59:55", "17:59:55", "18:00:01"]
     shut(page)
+    queue_all.click()
+    ask.get_by_role("button", name="Move to the end").click()
+    open_queue(page)
+    assert times(page) == ["17:59:45", "17:59:50", "17:59:55", "17:59:55", "18:00:01"]
+    expect(queue(page).nth(1)).to_have_attribute("aria-current", "true")
+    shut(page)
+
+
+def end_and_seek(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
+    """Replay starts the queue again, but a deliberate seek chooses a place in the last call."""
+    late, early = (where(viewer, key[f"ex-night-{name}"]) for name in ("late", "early"))
+    play(page, late, early, start=1)
+    reaches(page, 0.5)
+    press(page, "Pause")
+    before = place(page)
+    player(page).locator(".player-title").click()
+    page.locator("#panel").get_by_role("button", name="Add to queue").click()
+    page.get_by_role("button", name="Move to the end").click()
+    says(page, "Paused 2 of 2")
+    assert place(page) == before
+    slider = player(page).get_by_role("slider")
+    slider.press("Home")
+    press(page, "Play")
+    reaches(page, 0.2)
+    slider.press("End")
+    says(page, "The end of the queue.")
+    page.reload()
+    says(page, "The end of the queue.")
+    assert paused(page)
+    press(page, "Play from the start")
+    says(page, "Playing 1 of 2")
+    press(page, "Next call")
+    reaches(page, 0.2)
+    slider.press("End")
+    says(page, "The end of the queue.")
+    slider.fill("3")
+    press(page, "Resume")
+    says(page, "Playing 2 of 2")
+    until(page, f"!{AUDIO}.paused && {AUDIO}.currentTime > 0")
+    assert 3 <= place(page) < 4
+    assert key["ex-night-early"] in page.evaluate(f"{AUDIO}.src")
 
 
 def screens_and_reload(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
@@ -456,7 +509,9 @@ def never_encrypted(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     says(page, "The end of the queue. 1 call could not be played.")
     assert asked and not [url for url in asked if secret in url]
     show(page, viewer, secret)
-    page.locator("#panel").get_by_role("button", name="Add to queue").click()
+    expect(page.locator("#panel").get_by_role("button", name="Add to queue")).to_have_count(0)
+    # A direct request to the player is still refused.
+    page.evaluate(f"async key => {MODULE}.add([{{key}}])", secret)
     expect(page.locator("#toast")).to_have_text(
         "Nothing was added. One was left out. It is encrypted, so only its details are kept."
     )
@@ -551,6 +606,11 @@ def gone_and_moved(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     assert starts(page) == [new]
 
 
+def above_player(page: Page, target: Locator) -> None:
+    box, bar = target.bounding_box(), player(page).bounding_box()
+    assert box and bar and box["y"] >= 0 and box["y"] + box["height"] <= bar["y"]
+
+
 def keyboard(page: Page, viewer: Viewer) -> None:
     key = begin(page, viewer)
     assert viewer.audio
@@ -613,3 +673,21 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     page.keyboard.press("Enter")
     says(page, "Playing 1 of 4")
     assert not paused(page) and key
+    play(page, where(viewer, key["three"]))
+    reaches(page, 0.2)
+    visit(page, viewer, "#/calls")
+    settled(page)
+    expect(bar.get_by_role("group", name="Words of this call")).to_be_visible()
+    for index in range(15):
+        page.keyboard.press("j")
+        target = results(page).nth(index)
+        expect(target).to_be_focused()
+        above_player(page, target)
+    for kind in ("signal", "message"):
+        visit(page, viewer, f"#/search?kind={kind}")
+        expect(results(page).first).to_be_visible()
+        page.keyboard.press("j")
+        page.keyboard.press("Enter")
+        panel = page.locator("#panel")
+        expect(panel.get_by_text("See the signal", exact=True)).to_be_visible()
+        expect(panel.get_by_role("button", name="Add to queue")).to_have_count(0)

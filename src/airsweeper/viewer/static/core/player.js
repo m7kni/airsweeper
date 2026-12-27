@@ -16,8 +16,8 @@ import { $, $$, h, styles } from "./dom.js";
 import { redraw } from "./focus.js";
 import { count, mhz, seconds } from "./format.js";
 import { icon } from "./icons.js";
+import { openCall } from "./panel.js";
 import { badge, button, field } from "./parts.js";
-import { openItem } from "./router.js";
 import { keep, settings } from "./settings.js";
 import { command } from "./shortcuts.js";
 import { date, time } from "./time.js";
@@ -125,7 +125,7 @@ function stop() {
 const problemWords = (error) => (error.retry === undefined ? "The sound could not be loaded." : error.message);
 
 /** Go to this entry. Everything that plays comes through here. */
-async function open(one, { from = 0, play = true, says = "" } = {}) {
+async function open(one, { from = 0, play = true, says = "", over = false } = {}) {
   const same = one === current;
   stop();
   const { signal } = run;
@@ -134,8 +134,8 @@ async function open(one, { from = 0, play = true, says = "" } = {}) {
   current = one;
   place = from;
   wanted = play;
-  ended = false;
-  message = says;
+  ended = over;
+  message = over ? "The end of the queue." : says;
   interrupted = false;
   changed();
   try {
@@ -371,7 +371,7 @@ function swap(calls, says) {
   if (!says) return;
   toast(says, { label: "Undo", run: () => {
     queue = old.queue;
-    open(old.current, { from: old.ended ? 0 : old.from, play: false });
+    open(old.current, { from: old.from, play: false, over: old.ended });
   } });
 }
 
@@ -444,7 +444,8 @@ export async function add(items) {
     return;
   }
   const without = made.filter((one) => one.problem);
-  made = [...new Map(made.filter((one) => !one.problem).map((one) => [nameOf(itemOf(one)), one])).values()];
+  const selected = new Map(made.filter((one) => !one.problem).map((one) => [nameOf(itemOf(one)), one]));
+  made = [...selected.values()];
   made.sort((a, b) => Date.parse(a.info.t) - Date.parse(b.info.t));
   const left = without.length ? ` ${without.length === 1 ? `One was left out. ${without[0].problem}` : `${plural(without.length)} without sound were left out.`}` : "";
   const say = (n) => toast(`${n ? `Added ${plural(n)} to the queue.` : "Nothing was added."}${left}`);
@@ -469,8 +470,10 @@ export async function add(items) {
     say(made.length);
   };
   const end = () => {
-    queue = queue.filter((one) => one === current || !made.some((each) => nameOf(itemOf(each)) === nameOf(itemOf(one))));
-    append(made);
+    // Move the playing entry itself, so the sound, the queue and the saved place still agree.
+    const active = current && selected.get(nameOf(itemOf(current)));
+    queue = queue.filter((one) => !selected.has(nameOf(itemOf(one))));
+    append(made.map((one) => one === active ? current : one));
     toast(`Moved to the end of the queue.${left}`);
   };
   const which = made.length === 1 ? `${title(made[0])} is in the queue already.` : `${count(twice.length)} of these ${plural(made.length)} ${twice.length === 1 ? "is" : "are"} in the queue already.`;
@@ -519,7 +522,7 @@ function restore() {
     const one = queue[index] || queue[0];
     if (!one) return;
     const start = !over && from > 0 ? Number(from) : 0;
-    open(one, { from: start, play: false, says: !start ? "" : `Stopped when the page was loaded again. Resume at ${clock(start)}.` });
+    open(one, { from: start, play: false, over, says: !start ? "" : `Stopped when the page was loaded again. Resume at ${clock(start)}.` });
   } catch {
     queue = []; // it was damaged
   }
@@ -540,13 +543,20 @@ function build(box) {
     prev: act("", () => open(queue[at() - 1]), { cls: "icon", icon: "prev", aria: "Previous call" }),
     play: h("button", { type: "button", class: "btn icon main", id: "player-play", on: { click: toggle } }),
     next: act("", next, { cls: "icon", icon: "next", aria: "Next call" }),
-    title: h("button", { type: "button", class: "player-title", "data-tip": "Open this call", on: { click: () => openItem(itemOf(current)) } }),
+    title: h("button", { type: "button", class: "player-title", "data-tip": "Open this call", on: { click: () => openCall(itemOf(current)) } }),
     says: h("p", { class: "small quiet", role: "status" }),
     seek: h("input", { type: "range", min: "0", step: "0.01", "aria-label": "Place in the call", on: { input: ({ target }) => {
       if (loaded) audio.currentTime = target.value;
       place = Number(target.value);
-      keepPlace();
-      drawPlace();
+      if (!wanted) message = "";
+      if (ended) {
+        ended = false;
+        changed();
+      } else {
+        keepPlace();
+        if (wanted) drawPlace();
+        else draw();
+      }
     } } }),
     time: h("span", { class: "num small" }),
     speed: field("Speed", { value: speed(), options: SPEEDS.map((v) => [v, `${v}×`]), on: { change: ({ target }) => {
@@ -706,6 +716,9 @@ async function fillQueue(signal) {
 export default {
   start(box) {
     styles("core/player.css");
+    new ResizeObserver(() => {
+      document.documentElement.style.setProperty("--player-height", `${box.offsetHeight}px`);
+    }).observe(box);
     audio = h("audio", { preload: "auto" });
     bar = build(box);
     bar.parts = [];
