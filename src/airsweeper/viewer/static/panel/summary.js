@@ -1,7 +1,8 @@
 // What the item is, who it is from and what it says.
+import { link } from "../core/address.js";
 import { h } from "../core/dom.js";
 import { roleName } from "../core/format.js";
-import { button, note } from "../core/parts.js";
+import { anchor, button, note } from "../core/parts.js";
 import { openItem } from "../core/router.js";
 import { date, full, time } from "../core/time.js";
 import { about, line, lines, show, words } from "./shared/item.js";

@@ -70,6 +70,13 @@ class Viewer:
         raise AssertionError(f"Tab does not reach {target}")
 
 
+def _settings(module: Any, folder: Path, pg: psycopg.Connection) -> str:
+    """A check may prepare its own database and local media before the viewer starts."""
+    if prepare := getattr(module, "viewer_settings", None):
+        return prepare(folder, pg)
+    return ""
+
+
 def names() -> list[str]:
     return sorted(p.stem.removeprefix("check_") for p in Path(__file__).parent.glob("check_*.py"))
 
@@ -190,11 +197,10 @@ def main(arguments: list[str] | None = None) -> int:
         for name, module in modules.items():
             audio = folder / "audio" if getattr(module, "SOUND", False) else None
             edits, cleans = (getattr(module, name, False) for name in ("EDITS", "COPIES"))
-            more = ""
-            if cleans:  # there is no model, so a new copy cannot be made
-                more += f"cleaner = ['{sys.executable}', 'no-model']\n"
-            if audio:
-                more += f"[viewer.roots.audio]\nprefix = '{data.AUDIO}'\nfolder = '{audio}'\n"
+            # There is no model, so a new copy cannot be made.
+            cleaner = f"cleaner = ['{sys.executable}', 'no-model']\n" if cleans else ""
+            place = f"[viewer.roots.audio]\nprefix = '{data.AUDIO}'\nfolder = '{audio}'\n"
+            sound = place if audio else ""
             for theme in THEMES:
                 for path in PATHS:
                     title = f"{name} {theme} {path}"
@@ -204,17 +210,19 @@ def main(arguments: list[str] | None = None) -> int:
                             TemporaryDirectory(dir=folder) as private,  # has mode 700
                             servers.copy(dsn, "one_run") as own,
                             servers.connect(own) as pg,
-                            servers.viewer(
-                                folder,
-                                servers.as_reader(own),
-                                more,
-                                edit=own if edits else None,
-                                copies=Path(private) if edits or cleans else None,
-                            ) as url,
                         ):
                             pg.execute("SET search_path=radio,public")
-                            viewer = Viewer(url, theme, pg, audio=audio, copies=Path(private))
-                            _run(getattr(module, path), path, browser, viewer, shot)
+                            with servers.viewer(
+                                folder,
+                                servers.as_reader(own),
+                                cleaner
+                                + _settings(module, folder, pg)
+                                + sound,  # keys come before tables
+                                edit=own if edits else None,
+                                copies=Path(private) if edits or cleans else None,
+                            ) as url:
+                                viewer = Viewer(url, theme, pg, audio=audio, copies=Path(private))
+                                _run(getattr(module, path), path, browser, viewer, shot)
                         print("passed ", title, flush=True)
                     except Exception:  # noqa: BLE001 - report every check, then fail at the end
                         failed += 1

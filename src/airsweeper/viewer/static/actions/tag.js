@@ -18,7 +18,7 @@ function filtersInUse(filters) {
   return [h("p", {}, "Filters in use"), list.length ? h("ul", {}, list) : h("p", { class: "quiet" }, "No filters set.")];
 }
 
-async function run({ items, address, marker }) {
+async function run({ items, address, marker, freeze }) {
   if (freezing) return;
   const many = !items || items.length > 1;
   let target = { items: items?.map(publicItem) };
@@ -29,7 +29,7 @@ async function run({ items, address, marker }) {
     try {
       const { selection, items: frozen } = await (items
         ? put("/edits/selection", target)
-        : put("/search/freeze", { ...question(address.filters), marker }));
+        : put(freeze || "/search/freeze", { ...question(address.filters), marker }));
       if (start !== location.hash) return;
       if (!frozen) { toast("No matching items are left to tag."); return; }
       target = { selection };

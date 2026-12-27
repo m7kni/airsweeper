@@ -1,0 +1,4 @@
+.packet-filters { align-items: start; }
+.packet-filters .fld input { inline-size: min(10em, 100%); }
+.packet-filters > button { margin-top: 20px; }
+.packet-encrypted { display: block; margin-top: 2px; }
