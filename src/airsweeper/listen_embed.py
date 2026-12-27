@@ -7,7 +7,6 @@ import json
 import math
 import re
 from decimal import Decimal
-from itertools import batched
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -207,23 +206,30 @@ def _policy(pg, settings, revision=None):
     return speech, allowed, min(limit, daily)
 
 
-def _passages(pg, speech, allowed, events=None):
-    from psycopg.rows import dict_row
+_COLUMNS = "e.id,a.text,a.field,e.fields,r.path,c.mp3,h.digest"
 
-    sql = f"""SELECT e.id,a.text,a.field,e.fields,r.path,c.mp3,h.digest
-        {source(speech)}"""
+
+def _passages(speech, allowed):
+    sql = source(speech)
     params = []
     if allowed is not None:
         sql += " AND p.name=ANY(%s::text[])"
         params.append(allowed)
-    if events is not None:
-        sql += " AND e.id=ANY(%s::bigint[])"
-        params.append(events)
+    return sql, params
+
+
+def _live(pg, speech, allowed, passages):
+    """Re-read only the requested event and digest pairs, even for multi-model calls."""
+    from psycopg.rows import dict_row
+
+    sql, params = _passages(speech, allowed)
     with pg.cursor(row_factory=dict_row) as cur:
-        cur.execute(sql.encode(), params)
-        for row in cur:
-            if safe(row):
-                yield row
+        cur.execute(
+            f"""SELECT DISTINCT ON (e.id,h.digest) {_COLUMNS}
+            {sql} AND (e.id,h.digest) IN (SELECT * FROM unnest(%s::bigint[],%s::bytea[]))""".encode(),
+            (*params, list(passages.values()), list(passages)),
+        )
+        return {(r["id"], r["digest"]): (r["text"], r["field"]) for r in cur if safe(r)}
 
 
 def send(pg, settings, passages, *, query=None, revision=None):
@@ -248,10 +254,7 @@ def send(pg, settings, passages, *, query=None, revision=None):
         if query is not None:
             asked = {hashlib.sha256(query.encode()).digest(): (query, "Query")}
         else:
-            live = {
-                (r["id"], r["digest"]): (r["text"], r["field"])
-                for r in _passages(pg, speech, allowed, list(passages.values()))
-            }
+            live = _live(pg, speech, allowed, passages)
             asked = {d: live[e, d] for d, e in passages.items() if (e, d) in live}
             if len(asked) != len(passages):
                 raise Refused("The source changed. Check coverage again.")
@@ -306,37 +309,44 @@ def send(pg, settings, passages, *, query=None, revision=None):
 
 
 def embed(pg, settings, execute):
+    from psycopg.rows import dict_row
+
     rate = validate(settings)
     speech, allowed, _ = _policy(pg, settings)
-    known = {
-        key
-        for (key,) in pg.execute(
-            """SELECT text_hash FROM (
-        SELECT model,text_hash FROM radio.embedding UNION ALL SELECT model,text_hash FROM radio.embedding_send
-        ) k JOIN radio.embedding_model m ON m.id=k.model WHERE m.name=%s AND m.dimensions=%s""",
-            (settings["model"], settings["dimensions"]),
-        )
-    }
-    candidates = {}
-    count = written = 0
-    with telemetry.queued():
-        for row in _passages(pg, speech, allowed):
-            digest = row["digest"]
-            if digest not in candidates and UUID(bytes=digest[:16]) not in known:
-                candidates[digest] = row["id"]
-                count += tokens(row["text"], settings.get("encoding", "cl100k_base"))
-        for group in batched(candidates.items(), 64, strict=False):
+    sql, params = _passages(speech, allowed)
+    # PostgreSQL holds the result across the separate commits for each send.
+    # Prefer a confirmed clear source when different events carry the same text.
+    # Discard both successful and uncertain sends before fetching.
+    sql = f"""WITH chosen AS (SELECT id FROM radio.embedding_model WHERE name=%s AND dimensions=%s)
+        SELECT DISTINCT ON (h.digest) {_COLUMNS}
+        {sql}
+        AND NOT EXISTS (SELECT FROM radio.embedding WHERE model=(SELECT id FROM chosen)
+            AND text_hash=left(encode(h.digest,'hex'),32)::uuid)
+        AND NOT EXISTS (SELECT FROM radio.embedding_send WHERE model=(SELECT id FROM chosen)
+            AND text_hash=left(encode(h.digest,'hex'),32)::uuid)
+        ORDER BY h.digest,(e.fields @> '{{"encrypted":false}}') DESC NULLS LAST,a.field DESC,e.id"""
+    distinct = count = written = 0
+    with telemetry.queued(), pg.cursor("pending", withhold=True, row_factory=dict_row) as cur:
+        with pg.transaction():
+            cur.execute(sql.encode(), (settings["model"], settings["dimensions"], *params))
+        while rows := cur.fetchmany(64):
             with activity("embed") as totals:
-                totals[0] = len(group)
-                if execute:
-                    totals[1], _ = send(pg, settings, dict(group))
+                candidates = {}
+                for row in rows:
+                    if safe(row):
+                        candidates[row["digest"]] = row["id"]
+                        count += tokens(row["text"], settings.get("encoding", "cl100k_base"))
+                totals[0] = len(rows)
+                distinct += len(candidates)
+                if execute and candidates:
+                    totals[1], _ = send(pg, settings, candidates)
                     written += totals[1]
-        if not candidates:
+        if not distinct:
             with activity("embed"):
                 pass
     print(
         "distinct",
-        len(candidates),
+        distinct,
         "tokens",
         count,
         "estimated cost",

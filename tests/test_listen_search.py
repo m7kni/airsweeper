@@ -455,3 +455,76 @@ def test_web_conversation_message_match(postgres, tmp_path):
     )
     with _client(tmp_path, conversation_dsn_file=str(dsn)) as client:
         check_message_matches(client)
+
+
+def test_embedding_scan_is_bounded(postgres, tmp_path, monkeypatch):
+    """Only distinct, unreserved cache misses cross the database boundary in the initial scan."""
+    import psycopg
+
+    pg, _ = postgres
+    listen_search.initialise(pg)
+    path = tmp_path / "repeats.db"
+    texts = [f"Please bring the {chr(97 + i // 26)}{chr(97 + i % 26)}" for i in range(131)]
+    rows = [
+        (
+            "messages",
+            {
+                "mode": "example",
+                "utc": "2025-01-01T00:00:00Z",
+                "frequency_hz": 100000,
+                "sample_offset": i,
+                "passed": True,
+                "check": "test",
+                "decoded": {"text": text},
+            },
+        )
+        for i, text in enumerate(texts * 3)
+    ]
+    with listen_store.run(path, {}) as (db, run):
+        listen_store.insert(db, run, tmp_path, rows, {"path": "repeats"})
+    listen_search.sync(pg, path)
+    assert pg.execute("SELECT count(*) FROM radio.document").fetchone() == (393,)
+    model = pg.execute(
+        "INSERT INTO radio.embedding_model(name,dimensions) VALUES('sample',2) RETURNING id"
+    ).fetchone()[0]
+    pg.execute(
+        """INSERT INTO radio.embedding SELECT text_hash,%s,'[1,0]'::halfvec
+        FROM radio.document WHERE text=%s LIMIT 1""",
+        (model, texts[0]),
+    )
+    pg.execute(
+        """INSERT INTO radio.embedding_send SELECT %s,text_hash,'Message',4,0,now()
+        FROM radio.document WHERE text=%s LIMIT 1""",
+        (model, texts[1]),
+    )
+    fetched = []
+    sent = []
+    fetch = psycopg.ServerCursor.fetchmany
+
+    def observe(cur, size=0):
+        batch = fetch(cur, size)
+        fetched.append(len(batch))
+        return batch
+
+    def respond(settings, values):
+        assert sum(fetched) <= len(sent) + 64, "read ahead of the current request"
+        sent.extend(values)
+        return [[0, 1] for _ in values]
+
+    monkeypatch.setattr(psycopg.ServerCursor, "fetchmany", observe)
+    monkeypatch.setattr(listen_embed, "request", respond)
+    options = {
+        "model": "sample",
+        "dimensions": 2,
+        "price_per_million": "0.13",
+        "tokens_per_day": 10000,
+        "address": "http://localhost",
+    }
+    listen_embed.embed(pg, options, False)
+    assert not sent and sum(fetched) == 129 and max(fetched) <= 64
+    fetched.clear()
+    listen_embed.embed(pg, options, True)
+    assert sorted(sent) == sorted(texts[2:]) and sum(fetched) == 129
+    fetched.clear()
+    listen_embed.embed(pg, options, True)
+    assert sum(fetched) == 0 and len(sent) == 129
