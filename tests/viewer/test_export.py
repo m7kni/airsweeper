@@ -1,0 +1,797 @@
+"""Exports against a disposable database, through HTTP and the worker. All rows are invented."""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import io
+import json
+import os
+import re
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+from starlette.testclient import TestClient
+
+from airsweeper import listen_conversations, listen_search
+from airsweeper.config import load
+from airsweeper.viewer import export, jobs
+from airsweeper.viewer.db import Database
+from airsweeper.viewer.edits import items as edits
+from airsweeper.viewer.settings import resolve
+from tests.viewer import data
+from tests.viewer.test_edits import World, change, digest, world
+from tests.viewer.test_jobs import finished, start, until
+from tests.viewer.test_search import catch_up
+
+pytest_plugins = ["tests.test_listen_search"]
+__all__ = ["start", "world"]
+
+PREFIX = "/invented"
+DOCS = Path(__file__).parents[2] / "docs/viewer/export.md"
+
+
+@dataclass
+class Exports:
+    """The invented evening with a folder for exports, and steps that a test can stop between."""
+
+    world: World
+    client: TestClient
+    folder: Path
+    worker: UUID
+
+    def items(self, where: str = "true") -> list[dict[str, str]]:
+        rows = self.world.pg.execute(
+            f"""SELECT e.event_key,replace(r.uid::text,'-','') FROM radio.event e
+            JOIN radio.recording r ON r.id=e.recording_id
+            LEFT JOIN radio.protocol p ON p.id=e.protocol_id WHERE {where} ORDER BY e.t,e.uid"""
+        )
+        return [{"key": key, "recording": uid} for key, uid in rows]
+
+    def ask(self, status: int = 202, **body: Any) -> dict[str, Any]:
+        reply = self.client.post("/api/v1/exports", json=body)
+        assert reply.status_code == status, reply.text
+        return reply.json()
+
+    def show(self, made: dict[str, Any]) -> dict[str, Any]:
+        return self.client.get(f"/api/v1/exports/{made['id']}").json()
+
+    def claim(self) -> UUID | None:
+        return self.world.run(lambda conn: jobs.claim(conn, self.worker, "slow"))
+
+    def step(self, made: dict[str, Any]) -> bool:
+        number = UUID(made["id"])
+        return self.world.run(lambda conn: jobs.step(conn, number, self.worker))
+
+    def finish(self, made: dict[str, Any]) -> str:
+        while self.step(made):
+            pass
+        found = self.show(made)
+        assert found["state"] == "done", found
+        reply = self.client.get(found["file"])
+        assert reply.status_code == 200, reply.text
+        assert len(reply.content) == found["bytes"]
+        assert f'filename="{found["name"]}"' in reply.headers["content-disposition"]
+        return reply.content.decode()
+
+    def write(self, format_: str, items: list[dict[str, str]]) -> str:
+        made = self.ask(format=format_, items=items)
+        assert self.claim() == UUID(made["id"])
+        return self.finish(made)
+
+    def rows(self, where: str = "true") -> list[dict[str, Any]]:
+        return json.loads(self.write("json", self.items(where)))["items"]
+
+    def tidy(self) -> None:
+        async def go() -> None:
+            db = Database(self.world.settings.read_dsn, self.world.settings.edit_dsn)
+            await db.open()
+            try:
+                await export.tidy(db)
+            finally:
+                await db.close()
+
+        asyncio.run(go())
+
+
+@pytest.fixture
+def exports(world: World, monkeypatch: pytest.MonkeyPatch) -> Iterator[Exports]:
+    copies = world.folder / "copies"
+    copies.mkdir(mode=0o700)
+    stores = world.folder / "stores"
+    stores.mkdir(mode=0o700)
+    for path in data.stores(stores):
+        name = path.stem
+        listen_search.sync(
+            world.pg, path, owner=digest(f"owner {name}"), part="events", digest=digest(name)
+        )
+    with world.pg.transaction():
+        listen_conversations.rebuild(world.pg, replica=True)
+    world.pg.execute("""GRANT SELECT ON ALL TABLES IN SCHEMA radio TO example_read,example_edit""")
+    with world.config.open("a") as config:
+        config.write(f"copies='copies'\n[viewer.roots.audio]\nprefix='{PREFIX}'\nfolder='stores'\n")
+    world.settings = resolve(load(world.config).viewer, world.folder)
+    monkeypatch.setattr(jobs, "settings", world.settings)
+    monkeypatch.setattr(export, "BATCH", 7)
+    jobs.HANDLERS.setdefault(export.KIND, ("slow", export._export))
+    yield Exports(world, world.browser(), copies / "exports", uuid4())
+
+
+def table(text: str) -> list[dict[str, Any]]:
+    """Read a CSV file as the guide says: no quotes and nothing is nothing, and one ' comes off."""
+    found = list(csv.reader(io.StringIO(text, newline=""), quoting=csv.QUOTE_STRINGS))
+    plain = lambda cell: cell[1:] if isinstance(cell, str) and cell[:1] == "'" else cell
+    names = [plain(name) for name in found[0]]
+    assert all(len(row) == len(names) for row in found)
+    return [dict(zip(names, map(plain, row), strict=True)) for row in found[1:]]
+
+
+def cells(row: dict[str, Any]) -> dict[str, Any]:
+    """What the CSV must hold for a JSON row, worked out apart from the exporter."""
+    found: dict[str, Any] = {}
+
+    def walk(name: str, value: Any) -> None:
+        if isinstance(value, dict):
+            for key, one in value.items():
+                step = key.replace("\\", "\\\\").replace(".", "\\.")
+                walk(f"{name}.{step}" if name else step, one)
+        elif value is not None:
+            found[name] = value
+
+    walk("", row)
+    return found
+
+
+def test_csv_and_json_hold_the_same_rows(exports: Exports) -> None:
+    items = exports.items()
+    assert len(items) == 688
+    whole = json.loads(exports.write("json", items))
+    assert whole["export"]["items"] == len(whole["items"]) == len(items)
+    assert {(row["key"], row["recording"]["uid"]) for row in whole["items"]} == {
+        (one["key"], one["recording"]) for one in items
+    }
+    times = [row["time"] for row in whole["items"]]
+    assert times == sorted(times, reverse=True)
+
+    rows = table(exports.write("csv", items))
+    assert tuple(rows[0])[: len(export.COLUMNS)] == export.COLUMNS
+    assert len(rows) == len(items)
+    for flat, row in zip(rows, whole["items"], strict=True):
+        wanted = cells(row)
+        for name, value in wanted.items():
+            got = flat[name]
+            if isinstance(value, bool):
+                assert got == str(value).lower(), name
+            elif isinstance(value, list):
+                assert json.loads(got) == value, name
+            else:
+                # The reader makes every number a float. The file itself has all the digits.
+                assert got == (value if isinstance(value, str) else float(value)), name
+        more = {name for name, cell in flat.items() if cell is not None} - set(wanted)
+        assert all(name.startswith("identities.") for name in more), more
+
+
+def test_the_number_of_rows_is_the_number_of_a_frozen_search(exports: Exports) -> None:
+    exports.world.pg.execute("GRANT SELECT ON ALL TABLES IN SCHEMA radio TO example_edit")
+    catch_up(exports.world)
+    client = exports.client
+    marker = client.get("/api/v1/search", params={"q": "kettle"}).json()["marker"]
+    body = {"q": "kettle", "zone": "UTC", "mode": "exact", "filter": {}, "marker": marker}
+    fixed = client.post("/api/v1/search/freeze", json=body)
+    assert fixed.status_code == 200, fixed.text
+    count = fixed.json()["items"]
+    made = exports.ask(format="csv", selection=fixed.json()["selection"])
+    assert count == made["items"] > 10
+    exports.claim()
+    rows = table(exports.finish(made))
+    assert len(rows) == count
+    assert all("kettle" in row["texts.message"] for row in rows)
+
+
+def test_a_track_can_be_rebuilt_from_the_file_alone(exports: Exports) -> None:
+    rows = table(exports.write("csv", exports.items("p.name='aprs'")))
+    track = sorted(rows, key=lambda row: row["position.time"])
+    fixes = [
+        (row["position.latitude"], row["position.longitude"], row["position.speed_kmh"])
+        for row in track
+    ]
+    assert fixes == [(i / 100, -i / 100, i) for i in range(12)]
+    assert [row["position.course_deg"] for row in track] == [i * 30 for i in range(12)]
+    assert {row["position.altitude_m"] for row in track} == {0}
+    assert {row["position.sender.value"] for row in track} == {"EX-120"}
+    assert "position.format" in track[0]
+    first, second = (datetime.fromisoformat(row["position.time"]) for row in track[:2])
+    assert (second - first).total_seconds() == 200
+    assert all(row["position.time"].endswith("Z") for row in track)
+
+
+def test_each_row_says_what_it_is(exports: Exports) -> None:
+    exports.world.pg.execute("UPDATE radio.position SET format='example'")
+    change(exports.client, "name", "Example boat", subject="callsign::EX-120")
+    (row,) = exports.rows(
+        "e.event_key=(SELECT max(event_key) FROM radio.event JOIN radio.position ON event_id=id)"
+    )
+    assert re.fullmatch("[0-9a-f]{64}", row["key"])
+    assert re.fullmatch("[0-9a-f]{32}", row["recording"]["uid"])
+    assert (row["checked"], row["position"]["format"]) == ("passed", "example")
+    sender = {
+        "scheme": "callsign",
+        "value": "EX-120",
+        "id": "callsign::EX-120",
+        "name": "Example boat",
+    }
+    (who,) = row["identities"]
+    assert who.items() >= (sender | {"role": "sender"}).items()
+    assert row["position"]["sender"] == sender
+    base = "http://localhost/api/v1/"
+    assert (
+        row["links"]["clips"]
+        == f"{base}items/{row['key']}/clips?recording={row['recording']['uid']}"
+    )
+    assert row["links"]["item"].startswith("http://localhost/#/search?")
+    assert row["links"]["audio"] is None
+    calls = exports.rows("p.name='dmr' AND e.kind='call'")
+    assert sum(bool(call["links"]["audio"]) for call in calls) == 99
+    heat = exports.rows("p.name='example-sensor'")
+    assert {one["measurements"]["temperature"]["unit"] for one in heat} == {"C"}
+    assert isinstance(heat[0]["measurements"]["temperature"]["value"], int | float)
+
+
+def test_original_and_corrected_are_apart(exports: Exports) -> None:
+    (one,) = exports.items(
+        "e.event_key=(SELECT max(event_key) FROM radio.document JOIN radio.event e ON e.id=event_id)"
+    )
+    before = json.loads(exports.write("json", [one]))["items"][0]
+    said = before["texts"]["message"]
+    change(exports.client, "correction", "What it really said", one["key"], subject="text")
+    after = json.loads(exports.write("json", [one]))["items"][0]
+    assert after["texts"] == before["texts"]
+    fixed = after["corrections"]["text"]
+    assert (fixed["original"], fixed["corrected"]) == (said, "What it really said")
+    (row,) = table(exports.write("csv", [one]))
+    assert row["corrections.text.original"] == said
+    assert row["corrections.text.corrected"] == "What it really said"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *("=1+1", "+1", "-1", "@SUM(A1)", "'quoted", " =1+1", "\t=1", "\r=1", "\n=1"),
+        *("\N{FULLWIDTH EQUALS SIGN}1", "|x", "%x", "\N{NO-BREAK SPACE}=1"),
+    ],
+)
+def test_a_cell_that_begins_like_a_formula(text: str) -> None:
+    assert export.safe(text) == "'" + text
+
+
+def test_other_cells_stay_as_they_are() -> None:
+    assert [export.safe(x) for x in ("a=1", "", -5, -0.5, None)] == ["a=1", "", -5, -0.5, None]
+
+
+def test_formulas_in_values_and_in_column_names(exports: Exports) -> None:
+    (one,) = exports.items(
+        "e.event_key=(SELECT min(event_key) FROM radio.event JOIN radio.position ON event_id=id)"
+    )
+    evil = '=HYPERLINK("http://example.invalid","x")'
+    exports.world.pg.execute(
+        "UPDATE radio.event SET fields=%s WHERE event_key=%s",
+        (
+            json.dumps({"note": evil, "a.b": {"=x": "-2"}, "low": -2, "empty": "", "list": [evil]}),
+            one["key"],
+        ),
+    )
+    change(exports.client, "tag", True, one["key"], tag="=tag")
+    text = exports.write("csv", [one])
+    for row in csv.reader(io.StringIO(text, newline="")):
+        for cell in row:
+            assert not re.match(r"\s*[=+@]", cell)
+            assert not cell.startswith("-") or float(cell) < 0
+    (row,) = table(text)
+    assert row["fields.note"] == evil
+    assert row[r"fields.a\.b.=x"] == "-2"
+    assert (row["fields.low"], row["fields.empty"]) == (-2, "")
+    assert json.loads(row["fields.list"]) == [evil]
+    (same,) = json.loads(exports.write("json", [one]))["items"]
+    assert same["fields"]["note"] == evil
+
+
+def test_an_encrypted_item_gives_none_of_its_content(exports: Exports) -> None:
+    pg = exports.world.pg
+    # As if an older decoder had kept what it must not keep.
+    pg.execute(
+        """UPDATE radio.event SET raw='\\x5ec2e7',fields=fields||'{"text":"SECRET","frame_hex":"5ec2e7",
+            "decoded":{"payload":"SECRET","deep":[{"message":"SECRET"}],"colour":1}}' WHERE encrypted"""
+    )
+    pg.execute(
+        """INSERT INTO radio.document(event_id,part,t,freq_hz,protocol_id,text,text_hash)
+        SELECT id,'transcript',t,freq_hz,protocol_id,'SECRET',md5('x')::uuid FROM radio.event WHERE encrypted"""
+    )
+    pg.execute(
+        "UPDATE radio.call SET mp3='/invented/audio/kept.mp3' FROM radio.event e WHERE e.id=event_id AND encrypted"
+    )
+    items = exports.items("e.encrypted")
+    for subject in ("text", "decoded.payload", "field.text"):
+        change(exports.client, "correction", "SECRET", items[0]["key"], subject=subject)
+    for format_ in export.FORMATS:
+        text = exports.write(format_, items)
+        assert "SECRET" not in text
+        assert "5ec2e7" not in text
+        assert "kept.mp3" not in text
+        assert "/audio" not in text
+        assert "/clips" not in text
+    assert len(items) == 6
+    # Only the status says it here, as for a call whose encryption was found later.
+    pg.execute("UPDATE radio.event SET encrypted=false WHERE encrypted")
+    assert "SECRET" not in exports.write("json", items)
+
+
+def test_an_item_that_turns_out_encrypted_closes_the_file(exports: Exports) -> None:
+    items = exports.items("e.kind='call'")
+    made = exports.ask(format="json", items=items)
+    exports.claim()
+    exports.finish(made)
+    exports.world.pg.execute(
+        "UPDATE radio.event SET encrypted=true WHERE event_key=%s",
+        (exports.items("e.kind='call' AND NOT e.encrypted")[0]["key"],),
+    )
+    reply = exports.client.get(f"/api/v1/exports/{made['id']}/file")
+    assert (reply.status_code, reply.json()["error"]["code"]) == (410, "now_encrypted")
+
+
+def test_no_stored_place_and_no_row_number(exports: Exports) -> None:
+    pg = exports.world.pg
+    pg.execute(
+        """UPDATE radio.event e SET fields=coalesce(fields,'{}')||jsonb_build_object('file','x.mp3',
+            'recording','y.iq','log','cannot open '||r.path||' now','deep',jsonb_build_array(r.path))
+        FROM radio.recording r WHERE r.id=e.recording_id AND kind='call'"""
+    )
+    pg.execute(
+        """UPDATE radio.recording SET setup='{"gain":3,"home":"/invented/x","serial":"EX-1"}'"""
+    )
+    # Numbers that nothing else in the file has.
+    pg.execute("ALTER TABLE radio.event DISABLE TRIGGER ALL")
+    items = exports.items()
+    texts = [exports.write(format_, items) for format_ in export.FORMATS]
+    numbers = {str(n) for (n,) in pg.execute("SELECT id FROM radio.event")}
+    for text in texts:
+        assert "/invented" not in text
+        assert not re.search(r"\.(iq|mp3)\b", text)
+        assert "[stored file] now" in text
+    names: set[str] = set()
+
+    def walk(value: Any, name: str = "") -> None:
+        if isinstance(value, dict):
+            for key, one in value.items():
+                walk(one, f"{name}.{key}")
+        elif isinstance(value, list):
+            for one in value:
+                walk(one, name)
+        elif name.endswith((".key", ".copy_of", ".id", "_id", ".conversation", ".call")):
+            names.add(name)
+            assert value is None or str(value) not in numbers, name
+
+    rows = json.loads(texts[1])["items"]
+    walk(rows)
+    assert ".conversation.key" in names
+    known = {one["key"] for one in items}
+    talks = [row["conversation"] for row in rows if row["conversation"]]
+    assert talks
+    assert {talk["key"] for talk in talks} <= known
+    assert rows[0]["recording"]["setup"] == {"gain": 3, "home": None, "serial": "EX-1"}
+
+
+def test_items_that_arrive_or_go_during_an_export(exports: Exports) -> None:
+    world = exports.world
+    texts = world.load("mine", *((f"invented {n}", n) for n in range(20)))
+    items = [one for one in exports.items() if one["key"] in texts.values()]
+    made = exports.ask(format="json", items=items)
+    exports.claim()
+    assert exports.step(made)
+    assert 0 < exports.show(made)["written"] < 20
+    world.load("later", ("invented later", 40))
+    gone = texts["invented 0"]  # the newest comes first, so this one is not written yet
+    world.pg.execute("DELETE FROM radio.event WHERE event_key=%s", (gone,))
+    rows = json.loads(exports.finish(made))["items"]
+    assert {row["key"] for row in rows} == set(texts.values())
+    assert [row["key"] for row in rows if row["state"] == "gone"] == [gone]
+    (row,) = [row for row in rows if row["key"] == gone]
+    assert row.keys() == {"key", "state", "moved_to", "recording"}
+
+
+def test_a_moved_item_is_followed(exports: Exports) -> None:
+    world = exports.world
+    key = world.load("move", ("invented text", 1))["invented text"]
+    (one,) = [one for one in exports.items() if one["key"] == key]
+    change(exports.client, "note", "stays", key)
+    new = world.load("move", ("invented text", 1.2), version="2")["invented text"]
+    world.run(edits.relink)
+    assert new != key
+    (row,) = json.loads(exports.write("json", [one]))["items"]
+    assert (row["key"], row["state"], row["moved_to"]) == (key, "moved", new)
+    assert (row["note"], row["texts"]) == ("stays", {"message": "invented text"})
+    assert new in row["links"]["clips"]
+
+
+@pytest.mark.parametrize("format_", ["csv", "json"])
+def test_a_worker_that_dies_leaves_no_double_rows(exports: Exports, format_: str) -> None:
+    items = exports.items("p.name='pocsag'")[:40]
+    wanted = exports.write(format_, items)
+    made = exports.ask(format=format_, items=items)
+    exports.claim()
+    number, again = UUID(made["id"]), True
+    while again:
+
+        async def lost(conn: Any) -> None:
+            await jobs.step(conn, number, exports.worker)
+            raise ConnectionError  # the file is written and the step is not saved
+
+        with pytest.raises(ConnectionError):
+            exports.world.run(lost)
+        assert exports.show(made)["state"] == "running"
+        again = exports.step(made)
+    text = exports.client.get(exports.show(made)["file"]).text
+    # Each JSON file says when it was made.
+    made_at = re.compile(r'"made":"[^"]*"')
+    assert made_at.sub("", text) == made_at.sub("", wanted.replace("\r\n", "\r\n"))
+
+
+@pytest.mark.parametrize("format_", ["csv", "json"])
+def test_cancel_in_the_middle(exports: Exports, format_: str) -> None:
+    made = exports.ask(format=format_, items=exports.items()[:100])
+    early = exports.client.get(f"/api/v1/exports/{made['id']}/file")
+    assert (early.status_code, early.json()["error"]["code"]) == (409, "not_finished")
+    exports.claim()
+    for _ in range(18):  # a CSV file has its first rows after all items were read
+        assert exports.step(made) or format_ == "json"
+        if exports.show(made)["written"]:
+            break
+    assert [path.suffix for path in exports.folder.iterdir()]
+    half = exports.show(made)
+    assert 0 < half["written"] < 100
+    assert 0 < half["share"] < 1
+    assert half["file"] is None
+    assert exports.client.post(f"/api/v1/jobs/{made['id']}/cancel", json={}).status_code == 200
+    assert not exports.step(made)
+    after = exports.show(made)
+    assert (after["state"], after["file"]) == ("cancelled", None)
+    assert f"{half['written']} of 100 rows were written" in after["message"]
+    late = exports.client.get(f"/api/v1/exports/{made['id']}/file")
+    assert (late.status_code, late.json()["error"]["code"]) == (410, "no_file")
+    exports.tidy()
+    assert list(exports.folder.iterdir()) == []
+    assert exports.world.pg.execute("SELECT count(*) FROM viewer.selection").fetchone() == (0,)
+
+
+def test_a_failed_export_says_how_far_it_came(exports: Exports, start: Callable) -> None:
+    made = exports.ask(format="json", items=exports.items()[:50])
+    exports.claim()
+    exports.step(made)
+    exports.world.pg.execute("DELETE FROM viewer.selection_item WHERE place>30")
+    exports.world.pg.execute("UPDATE viewer.job SET lease=now()")
+    start()
+    job = until(exports.client, made["id"], finished)
+    found = exports.show(made)
+    assert (job["state"], found["state"], found["file"]) == ("failed", "failed", None)
+    assert "list of this export is not whole" in found["message"]
+    assert "30 of 50 rows were written, and there is no file." in found["message"]
+    assert not list(exports.folder.glob("*.json"))
+
+
+def test_a_file_that_was_cut_is_not_sent(exports: Exports) -> None:
+    made = exports.ask(format="json", items=exports.items()[:9])
+    exports.claim()
+    exports.finish(made)
+    (path,) = exports.folder.glob("*.json")
+    path.write_bytes(path.read_bytes()[:-10])
+    address = f"/api/v1/exports/{made['id']}/file"
+    assert exports.client.get(address).json()["error"]["code"] == "file_changed"
+    path.unlink()
+    assert exports.client.get(address).json()["error"]["code"] == "no_file"
+
+
+def test_a_file_is_kept_for_a_day(exports: Exports) -> None:
+    made = exports.ask(format="csv", items=exports.items()[:9])
+    exports.claim()
+    exports.finish(made)
+    exports.tidy()
+    assert [path.suffix for path in exports.folder.iterdir()] == [".csv"]
+    exports.world.pg.execute("UPDATE viewer.job SET finished=finished-interval '25 hours'")
+    found = exports.show(made)
+    assert (found["state"], found["file"]) == ("expired", None)
+    exports.tidy()
+    assert list(exports.folder.iterdir()) == []
+
+
+def test_what_cannot_be_exported(exports: Exports, monkeypatch: pytest.MonkeyPatch) -> None:
+    one = exports.items()[:1]
+    code = lambda status, **body: exports.ask(status, **body)["error"]["code"]
+    assert code(400, format="xml", items=one) == "bad_format"
+    assert code(400, format=["csv"], items=one) == "bad_format"
+    assert code(400, format="csv") == "bad_export"
+    assert code(400, format="csv", items=[]) == "bad_items"
+    assert code(400, format="csv", items=[{"key": "../x", "recording": "y"}]) == "bad_items"
+    assert code(404, format="csv", selection=str(uuid4())) == "no_selection"
+    monkeypatch.setattr(export, "MOST_ITEMS", 2)
+    assert code(409, format="csv", items=exports.items()[:3]) == "too_many"
+    for _ in range(export.MOST_OPEN):
+        exports.ask(format="csv", items=one)
+    assert code(503, format="csv", items=one) == "exports_busy"
+    exports.folder.parent.chmod(0o755)
+    assert code(500, format="csv", items=one) == "copies_not_private"
+    exports.client.app.app.state.settings = replace(exports.world.settings, copies=None)
+    assert code(409, format="csv", items=one) == "exports_off"
+    # A page of another site can neither start an export nor choose the addresses in it.
+    reply = exports.client.post(
+        "/api/v1/exports", json={}, headers={"origin": "http://example.invalid"}
+    )
+    assert reply.status_code == 403
+
+
+def test_limits_end_an_export_with_a_reason(
+    exports: Exports, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, value, code in (
+        ("MOST_BYTES", 10, "too_large"),
+        ("SPARE_BYTES", 1 << 62, "disk_full"),
+        ("MOST_COLUMNS", 10, "too_many_columns"),
+    ):
+        made = exports.ask(format="csv", items=exports.items()[:3])
+        exports.claim()
+        with monkeypatch.context() as patch:
+            patch.setattr(export, name, value)
+            with pytest.raises(export.Problem) as caught:
+                exports.step(made)
+        assert caught.value.body["error"]["code"] == code
+        exports.world.pg.execute("UPDATE viewer.job SET state='failed'")
+
+
+# Every column of the tables that the design marks for export: the place in a JSON row, or why not.
+_LINK = "a row number, which leads to what the row holds"
+_SAME = "the same as another field of the item"
+MARKED = {
+    "event": {
+        **dict.fromkeys(("id", "recording_id", "protocol_id", "decoder_id"), f"no: {_LINK}"),
+        **{name: name for name in ("sample_start", "freq_hz", "seconds", "bandwidth_hz", "snr_db")},
+        **{name: name for name in ("level_db", "kind", "checked", "encrypted", "frame_type")},
+        "t": "time",
+        "uid": "no: the first half of the key",
+        "event_key": "key",
+        "fields": "fields",
+        "raw": "raw_hex",
+    },
+    "protocol": {"id": f"no: {_LINK}", "name": "type", "family": "family", "title": "type_title"},
+    "decoder": {"id": f"no: {_LINK}", "name": "decoder.name", "version": "decoder.version"},
+    "batch": {
+        **dict.fromkeys(("recording_id", "decoder_id"), f"no: {_LINK}"),
+        **{name: f"decoder.{name}" for name in ("source_key", "copied", "rows")},
+    },
+    "recording": {
+        "id": f"no: {_LINK}",
+        "path": "no: a stored place",
+        "centre_hz": "recording.centre_hz",
+        **{name: f"recording.{name}" for name in ("uid", "radio", "stage", "start", "seconds")},
+        "rate": "recording.rate_hz",
+        "setup": "recording.setup",
+    },
+    "document": {
+        **dict.fromkeys(("event_id", "id", "protocol_id"), f"no: {_LINK}"),
+        **dict.fromkeys(("t", "freq_hz"), f"no: {_SAME}"),
+        "part": "texts",
+        "text": "texts.message",
+        "text_hash": "no: made from the text",
+    },
+    "event_party": {
+        **dict.fromkeys(("event_id", "party_id"), f"no: {_LINK}"),
+        "role": "identities.role",
+        "t": f"no: {_SAME}",
+    },
+    "party": {
+        "id": f"no: {_LINK}",
+        "scheme": "identities.scheme",
+        "value": "identities.value",
+        "first_t": "identities.first_heard",
+        "last_t": "identities.last_heard",
+    },
+    "call": {
+        "event_id": f"no: {_LINK}",
+        "mp3": "links.audio",
+        **{name: f"call.{name}" for name in ("status", "slot", "colour", "audio_seconds")},
+    },
+    "position": {
+        "event_id": f"no: {_LINK}",
+        "party_id": "position.sender.id",
+        "t": "position.time",
+        "geog": "position.latitude",
+        "format": "position.format",
+        **{name: f"position.{name}" for name in ("altitude_m", "speed_kmh", "course_deg")},
+    },
+    "measurement": {
+        "event_id": f"no: {_LINK}",
+        "t": f"no: {_SAME}",
+        "name": "measurements",
+        "party_id": "measurements.temperature.of.id",
+        "unit": "measurements.temperature.unit",
+        "value": "measurements.temperature.value",
+    },
+    "signal_group": {
+        "id": f"no: {_LINK}",
+        "label": "signal.group",
+        "note": "signal.group_note",
+    },
+    "signal_shape": {
+        **dict.fromkeys(("event_id", "group_id"), f"no: {_LINK}"),
+        **{
+            name: f"signal.{name}" for name in ("modulation", "symbol_rate", "deviation_hz", "sync")
+        },
+        **{name: f"signal.{name}" for name in ("frame_bits", "repeat_seconds", "detail", "layout")},
+        **{name: f"signal.{name}" for name in ("occupied_hz", "line_hz", "evidence")},
+    },
+    "transcript": {
+        "event_key": f"no: {_SAME}",
+        "model": "transcripts",
+        "text": "transcripts.example.text",
+        **{name: f"transcripts.example.{name}" for name in ("version", "state", "language")},
+        **{name: f"transcripts.example.{name}" for name in ("segments", "score", "failure")},
+        **dict.fromkeys(("attempts", "priority", "loaded"), "no: how the text was loaded"),
+        **dict.fromkeys(("settings", "run_started"), "no: of the whole run of the model"),
+        **dict.fromkeys(("source", "digest"), "no: names the stored result"),
+    },
+    "harvest_transcript": {
+        "event_key": f"no: {_SAME}",
+        "body": "transcripts.all.text",
+        "body_hash": "no: made from the text",
+    },
+    "import_run": {
+        "source": "no: names the stored result",
+        "run_id": f"no: {_LINK}",
+        "details": "decoder.runs",
+    },
+    "conversations": {
+        "id": "conversation.key",
+        "start_utc": "conversation.start",
+        **{name: f"conversation.{name}" for name in ("version", "reason", "uncertain")},
+        "end_utc": "conversation.end",
+    },
+    "conversation_members": {
+        "conversation": f"no: {_SAME}",
+        "call": f"no: {_LINK}",
+        **{name: f"conversation.{name}" for name in ("ordinal", "copy_of", "speaker")},
+        "gap_seconds": "conversation.gap_seconds",
+    },
+    "conversation_limits": {"mode": f"no: {_SAME}", "seconds": "conversation.limit_seconds"},
+    # Totals of everything that was ever heard. They are no part of a list of items.
+    "activity_hour": dict.fromkeys(
+        ("hour", "protocol_id", "freq_mhz", "kind", "events", "seconds"), "no: a total"
+    ),
+    "conversation_gaps": dict.fromkeys(("mode", "reason", "half_seconds", "total"), "no: a total"),
+}
+
+
+def _fill_every_column(pg: Any) -> None:
+    """Give one or more rows a value in each column that the invented evening leaves empty."""
+    pg.execute("UPDATE radio.recording SET stage='example',setup='{\"gain\":1}'")
+    pg.execute("UPDATE radio.protocol SET title='Example'")
+    pg.execute("UPDATE radio.position SET format='example'")
+    pg.execute("UPDATE radio.signal_group SET note='example'")
+    pg.execute(
+        """UPDATE radio.signal_shape SET deviation_hz=1,sync='a5',frame_bits=8,repeat_seconds=2,
+        detail='{"example":1}',occupied_hz=3,line_hz=4,layout='example',evidence='named'"""
+    )
+    pg.execute(
+        """UPDATE radio.conversation_members m SET copy_of=(SELECT max(call)
+        FROM radio.conversation_members),speaker='EX-1'"""
+    )
+    pg.execute("INSERT INTO radio.conversation_limits VALUES('dmr',9) ON CONFLICT DO NOTHING")
+    calls = "FROM radio.event e WHERE kind='call' AND NOT encrypted ORDER BY id"
+    pg.execute(
+        f"""INSERT INTO radio.transcript(event_key,model,version,state,text,language,segments,score,
+            attempts,priority,settings,run_started,loaded,source,digest)
+        SELECT event_key,'example','1','done','said','en','[]',0.5,1,1,'{{}}',now(),now(),
+            repeat('a',64),repeat('b',64) {calls} LIMIT 3"""
+    )
+    pg.execute(
+        """UPDATE radio.transcript SET state='failed',text=NULL,failure='example'
+        WHERE event_key=(SELECT min(event_key) FROM radio.transcript)"""
+    )
+    pg.execute(
+        f"""INSERT INTO radio.document(event_id,part,t,freq_hz,protocol_id,text,text_hash)
+        SELECT id,'transcript',t,freq_hz,protocol_id,'older text',md5('x')::uuid {calls}
+        LIMIT 3 OFFSET 3 ON CONFLICT DO NOTHING"""
+    )
+
+
+def test_every_marked_column_is_exported(exports: Exports) -> None:
+    pg = exports.world.pg
+    there = dict(
+        pg.execute(
+            """SELECT table_name,array_agg(column_name::text) FROM information_schema.columns
+            WHERE table_schema='radio' GROUP BY 1"""
+        ).fetchall()
+    )
+    for name, columns in MARKED.items():
+        assert set(there[name]) == set(columns), name
+    _fill_every_column(pg)
+    rows = exports.rows()
+    for name, columns in MARKED.items():
+        for column, place in columns.items():
+            if not place.startswith("no: "):
+                assert any(_has(row, place.split(".")) for row in rows), (name, column, place)
+
+
+def _has(value: Any, steps: list[str]) -> bool:
+    if isinstance(value, list):
+        return any(_has(one, steps) for one in value) if steps else True
+    if steps:
+        return isinstance(value, dict) and _has(value.get(steps[0]), steps[1:])
+    return value is not None and value != {}
+
+
+def test_the_guide_lists_every_field() -> None:
+    """Each row of the tables in the guide starts with the columns that it explains."""
+    cells = re.findall(r"^\| (`[^|]+) \|", DOCS.read_text(), re.MULTILINE)
+    named = [name for cell in cells for name in re.findall(r"`([^`]+)`", cell)]
+    fixed = [name for name in named if "NAME" not in name and "ROLE" not in name]
+    assert sorted(fixed) == sorted(export.COLUMNS)
+
+
+def _memory(pid: int) -> int:
+    """MiB that a process has in memory now."""
+    found = re.search(r"VmRSS:\s+(\d+) kB", Path(f"/proc/{pid}/status").read_text())
+    assert found
+    return int(found[1]) >> 10
+
+
+@pytest.mark.skipif(not Path("/proc/self/status").exists(), reason="reads memory use from /proc")
+@pytest.mark.parametrize("format_", ["csv", "json"])
+def test_memory_stays_steady(exports: Exports, start: Callable, format_: str) -> None:
+    """With EXPORT_ROWS=1000000 by hand, and with fewer rows in every other run."""
+    pg, many = exports.world.pg, int(os.getenv("EXPORT_ROWS", "30000"))
+    pg.execute(
+        """INSERT INTO radio.event(t,sample_start,freq_hz,uid,event_key,recording_id,protocol_id,
+            decoder_id,kind,checked,fields)
+        SELECT t+n*interval '1 second',n,200000,left(k,32)::uuid,k,recording_id,protocol_id,
+            decoder_id,kind,checked,jsonb_build_object('n',n,'words',repeat('invented ',20))
+        FROM (SELECT * FROM radio.event ORDER BY id LIMIT 1) e
+        CROSS JOIN LATERAL (SELECT n,md5('a'||n)||md5('b'||n) AS k FROM generate_series(1,%s) n) x""",
+        (many,),
+    )
+    (selection,) = pg.execute(
+        "INSERT INTO viewer.selection(items) VALUES(%s) RETURNING id", (many,)
+    ).fetchone()
+    pg.execute(
+        """INSERT INTO viewer.selection_item(selection,place,key,recording)
+        SELECT %s,row_number() OVER (ORDER BY e.t DESC),e.event_key,r.uid
+        FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id WHERE e.freq_hz=200000""",
+        (selection,),
+    )
+    pg.execute("ANALYZE")
+    made = exports.ask(format=format_, selection=str(selection))
+    process = start()
+    seen: list[tuple[float, int]] = []
+    began = time.monotonic()
+    while (found := exports.show(made))["state"] in ("waiting", "running"):
+        seen.append((found["share"], _memory(process.pid)))
+        assert time.monotonic() - began < 7200
+        time.sleep(0.2)
+    assert found["state"] == "done", found
+    early = max(size for share, size in seen if share < 0.2)
+    late = max(size for share, size in seen if share > 0.2)
+    print(
+        f"{many:,} rows, {found['bytes'] >> 20} MiB {format_} in {time.monotonic() - began:.0f} s;"
+        f" memory {early} MiB in the first fifth and {late} MiB after it"
+    )
+    assert late < early + 60
+    path = exports.folder / f"{made['id']}.{format_}"
+    with path.open(newline="") as file:
+        if format_ == "csv":
+            assert sum(1 for _ in csv.reader(file)) == many + 1
+        else:
+            lines = file.readlines()
+            assert len(lines) == many + 3
+            assert json.loads(lines[-2])["fields"]["n"] == 1

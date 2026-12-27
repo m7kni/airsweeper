@@ -138,17 +138,20 @@ async def step(conn: AsyncConnection, number: UUID, worker: UUID) -> bool:
     return state == "running"
 
 
-async def trouble(conn: AsyncConnection, number: UUID, worker: UUID, *, final: bool) -> bool:
-    """Note a step that failed. Return whether to try it again."""
+async def trouble(
+    conn: AsyncConnection, number: UUID, worker: UUID, *, final: bool, why: str | None = None
+) -> bool:
+    """Note a step that failed, and why if that can be shown. Return whether to try it again."""
     row = await (
         await conn.execute(
             """UPDATE viewer.job SET tries=tries+1,
                 state=CASE WHEN %(final)s OR tries>=%(most)s THEN 'failed' ELSE state END,
                 error=CASE WHEN %(final)s OR tries>=%(most)s THEN
-                    'It stopped because of an error. What was done before that is kept.' END,
+                    coalesce(%(why)s::text,
+                        'It stopped because of an error. What was done before that is kept.') END,
                 finished=CASE WHEN %(final)s OR tries>=%(most)s THEN clock_timestamp() END
             WHERE id=%(id)s AND worker=%(worker)s AND state='running' RETURNING state""",
-            {"final": final, "most": TRIES, "id": number, "worker": worker},
+            {"final": final, "most": TRIES, "id": number, "worker": worker, "why": why},
         )
     ).fetchone()
     return row == ("running",)
