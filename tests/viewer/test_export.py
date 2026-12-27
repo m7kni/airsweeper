@@ -761,7 +761,10 @@ def _memory(pid: int) -> int:
 @pytest.mark.skipif(not Path("/proc/self/status").exists(), reason="reads memory use from /proc")
 @pytest.mark.parametrize("format_", ["csv", "json"])
 def test_memory_stays_steady(exports: Exports, start: Callable, format_: str) -> None:
-    """With EXPORT_ROWS=1000000 by hand, and with fewer rows in every other run."""
+    """With fewer rows than the million of a run by hand, which also needs more time:
+
+    EXPORT_ROWS=1000000 TEST_PARADEDB=1 python -m pytest -s -n 0 -k steady -o faulthandler_timeout=0
+    """
     pg, many = exports.world.pg, int(os.getenv("EXPORT_ROWS", "30000"))
     pg.execute(
         """INSERT INTO radio.event(t,sample_start,freq_hz,uid,event_key,recording_id,protocol_id,
