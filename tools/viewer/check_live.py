@@ -1,0 +1,249 @@
+"""Drive the real viewer and player against a pair of invented radios on loopback."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Generator
+from contextlib import contextmanager, suppress
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Event, Thread
+from typing import Any
+
+import psycopg
+from playwright.sync_api import Page, expect
+
+from airsweeper.live.app import _wav
+from tests.viewer.data import calls
+from tools.viewer.check_calls import keys, load
+from tools.viewer.check_player import AUDIO, play, reaches, tone, where
+from tools.viewer.check_search import prepare, settled
+from tools.viewer.run import Viewer
+
+SOUND = True
+PASS = "EX-live-A"
+
+
+class Radios(ThreadingHTTPServer):
+    def __init__(self) -> None:
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.closed = Event()
+        self.off = False
+        self.a: dict[str, Any] = {"radio": "A", "state": "free", "hz": None, "mode": None}
+        self.b = {"radio": "B", "state": "planned", "owner": "plan", "reason": ""}
+        self.recordings: list[dict[str, Any]] = []
+        self.stops: list[str] = []
+        self.stage = "queued"
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: Radios
+
+    def log_message(self, *args: Any) -> None:
+        pass
+
+    def reply(self, body: dict, code: int = 200) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode())
+
+    def do_GET(self) -> None:
+        peer = self.server
+        if peer.off:
+            self.reply({}, 503)
+        elif self.path == "/v1/status":
+            self.reply(
+                {"radios": [peer.a, peer.b], "recordings": peer.recordings, "longest_s": 600}
+            )
+        elif self.path == f"/v1/recordings/{PASS}":
+            part = {"name": PASS, "state": peer.stage}
+            self.reply({"recording": peer.recordings[0] | {"processing": [part]}})
+        elif self.path == "/v1/radios/A/sound":
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.end_headers()
+            with suppress(ConnectionError):
+                self.wfile.write(_wav(8000))  # the service's WAV header has no final length
+                while not peer.closed.wait(0.05) and not peer.off:
+                    self.wfile.write(bytes(3200))
+        elif self.path == "/v1/radios/A/events":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            n = 0
+            with suppress(ConnectionError):
+                while not peer.closed.wait(0.1) and not peer.off:
+                    db = [-90 + (i * 7 + n) % 11 + (55 if i % 43 < 3 else 0) for i in range(512)]
+                    row = {"low_hz": 99000000, "high_hz": 101000000, "db": db}
+                    self.wfile.write(f"event: spectrum\ndata: {json.dumps(row)}\n\n".encode())
+                    n += 1
+        else:
+            self.send_error(404)
+
+    def do_POST(self) -> None:
+        peer = self.server
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/v1/radios/A/tune":
+            peer.a.update(body, state="listening")
+            self.reply(peer.a)
+        elif self.path == "/v1/radios/A/record":
+            name = PASS if not peer.recordings else f"{PASS}-next"
+            peer.a.update(state="recording", recording=name)
+            now = datetime.now(UTC).isoformat()
+            peer.recordings.insert(
+                0,
+                dict(
+                    peer.a,
+                    id=name,
+                    began=now,
+                    asked=now,
+                    state="running",
+                    recorded_s=0,
+                    parts=[],
+                    **body,
+                ),
+            )
+            self.reply({"recording": peer.recordings[0]}, 201)
+        elif self.path == f"/v1/recordings/{PASS}/stop":
+            peer.stops.append(self.path)
+            peer.a.update(state="listening", recording=None)
+            peer.recordings[0].update(
+                state="partial", reason="Stopped on request.", recorded_s=4, parts=[PASS]
+            )
+            self.reply({"recording": peer.recordings[0]})
+        else:
+            self.send_error(409)
+
+
+_peer: Radios
+
+
+def viewer_settings(folder: Path, pg: psycopg.Connection) -> str:
+    global _peer
+    _peer = Radios()
+    return f"live = 'http://127.0.0.1:{_peer.server_port}'\n"
+
+
+@contextmanager
+def service() -> Generator[Radios]:
+    with _peer:
+        worker = Thread(target=_peer.serve_forever)
+        worker.start()
+        try:
+            yield _peer
+        finally:
+            _peer.closed.set()
+            _peer.shutdown()
+            worker.join(5)
+
+
+def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
+    load(viewer, *calls.recordings())
+    prepare(viewer)
+    assert viewer.audio
+    tone(viewer.audio / "ex-night-early.mp3", 30)
+    saved = where(viewer, keys(viewer)["ex-night-early.mp3"])
+    key, uid = saved.split()
+
+    def press(name: str | re.Pattern, role: str = "button") -> None:
+        target = page.get_by_role(role, name=name, exact=isinstance(name, str))
+        expect(target).to_be_enabled()
+        if keyboard:
+            viewer.tab_to(page, target)
+            page.keyboard.press("Enter")
+        else:
+            target.click()
+
+    with service() as peer:
+        peer.off = True
+        page.goto(viewer.url + "#/live")
+        expect(page.get_by_role("link", name="Search saved items")).to_have_attribute(
+            "href", "#/search"
+        )
+        peer.off = False
+        press("Check again")
+        freq = page.get_by_label("Frequency (MHz)")
+        expect(freq).to_be_enabled()
+        viewer.tab_to(page, freq)
+        page.keyboard.type("100.125")
+        press("Tune")
+        expect(page.locator("canvas")).to_be_visible()
+        play(page, saved)
+        reaches(page, 0.1)
+        press("Listen")
+        expect(page.get_by_text("Hearing A", exact=True)).to_be_visible()
+        page.wait_for_function(f"{AUDIO}.paused")
+        press("Record A")
+        strip = page.get_by_role("region", name="Live recordings")
+        expect(strip).to_contain_text("100.125 MHz NFM")
+        expect(strip.get_by_role("timer")).to_have_text(re.compile(r"\d+:\d\d"))
+        expect(freq).to_be_disabled()
+        expect(page.get_by_role("button", name="Release")).to_be_disabled()
+        press(re.compile("^B .*planned"))
+        expect(page.get_by_text("Selected: B")).to_be_visible()
+        expect(page.get_by_text("Hearing A", exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="Record B")).to_be_disabled()
+        expect(page.get_by_role("button", name="Tune", exact=True)).to_be_disabled()
+        assert not peer.stops
+        peer.off = True
+        expect(strip).to_contain_text("Checking recording status")
+        peer.off = False
+        expect(strip.get_by_role("button", name="Stop A")).to_be_enabled()
+        press("Home", "link")
+        expect(page.get_by_role("heading", name="Home", exact=True)).to_be_visible()
+        expect(strip).to_contain_text("Started")
+        press("Live radio", "link")
+        press(re.compile("^B .*planned"))
+        press("Stop A")
+        expect(strip).to_contain_text("partial")
+        assert peer.stops == [f"/v1/recordings/{PASS}/stop"]
+        target = strip.get_by_role("link", name="Processing")
+        viewer.tab_to(page, target)
+        page.keyboard.press("Enter")
+        expect(page.get_by_text("Part 1: queued")).to_be_visible()
+        peer.stage = "done"
+        viewer.pg.execute(
+            "UPDATE recording SET setup=%s WHERE uid=%s",
+            (json.dumps({"capture": {"pass_name": PASS}}), uid),
+        )
+        press("See items from recording 1", "link")
+        settled(page)
+        assert f"recording={uid}" in page.url
+        expect(page.locator(f'[data-key="{key}"]')).to_be_visible()
+        press("Live radio", "link")
+        expect(page.locator("canvas")).to_be_visible()
+        expect(strip).to_contain_text("Stopped on request.")
+        press("Dismiss")
+        resume = page.get_by_role("region", name="Player").get_by_role("button", name="Resume")
+        viewer.tab_to(page, resume)
+        page.keyboard.press("Enter")
+        page.wait_for_function(f"!{AUDIO}.paused")
+        press("Listen")
+        expect(page.get_by_text("Hearing A", exact=True)).to_be_visible()
+        press("Record A")
+        expect(strip.get_by_role("button", name="Stop A")).to_be_enabled()
+        press(re.compile("^B .*planned"))
+        expect(page.get_by_text("Hearing A", exact=True)).to_be_visible()
+        expect(page.get_by_text("Selected: B")).to_be_visible()
+        if keyboard:
+            # No stop request this time: the recording ends while the link is down.
+            peer.off = True
+            expect(strip).to_contain_text("Checking recording status")
+            final = "complete" if viewer.theme == "light" else "failed"
+            peer.a.update(state="listening", recording=None)
+            peer.recordings[0].update(state=final, recorded_s=60 if final == "complete" else 0)
+            peer.off = False
+            expect(strip).to_contain_text(final)
+            expect(strip.get_by_role("button", name="Stop A")).to_have_count(0)
+        assert peer.stops == [f"/v1/recordings/{PASS}/stop"]
+
+
+def check(page: Page, viewer: Viewer) -> None:
+    exercise(page, viewer, keyboard=False)
+
+
+def keyboard(page: Page, viewer: Viewer) -> None:
+    exercise(page, viewer, keyboard=True)

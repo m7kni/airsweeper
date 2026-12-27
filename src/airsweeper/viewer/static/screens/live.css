@@ -1,0 +1,22 @@
+#strip {
+  position: sticky; top: 56px; z-index: 25; background: var(--surface);
+  border: 1px solid var(--grid); border-left: 4px solid var(--bad); border-radius: 8px;
+  padding: 10px 14px; margin-bottom: 16px; overflow-wrap: anywhere; max-height: 25vh; overflow: auto;
+}
+#strip b { color: var(--bad); }
+#strip .acts + .acts { margin-top: 8px; }
+html:has(#strip:not([hidden])) { scroll-padding-top: calc(70px + var(--strip-height, 0px)); }
+#strip:not([hidden]) + #view .rbar { top: calc(56px + var(--strip-height, 0px)); }
+.live-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.live-radios { margin-bottom: 18px; }
+.live-radios button {
+  font: inherit; color: inherit; cursor: pointer; text-align: left; display: grid; gap: 4px;
+  overflow-wrap: anywhere;
+}
+.live-radios button:hover, .live-radios button[aria-pressed=true] { border-color: var(--s1); background: var(--wash); }
+.live-panel .note-box, .live-controls { margin: 12px 0 0; }
+.live-controls.controls { align-items: end; }
+.live-controls input { width: 150px; }
+.live-controls [name=seconds] { width: 90px; }
+.live-panel canvas { display: block; width: 100%; background: #0c1625; border-radius: 9px; }
+.live-panel section .acts { border-top: 1px solid var(--grid); padding: 8px 0; }
