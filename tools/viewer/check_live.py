@@ -36,6 +36,7 @@ class Radios(ThreadingHTTPServer):
         self.recordings: list[dict[str, Any]] = []
         self.stops: list[str] = []
         self.stage = "queued"
+        self.longest = 600
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -56,7 +57,11 @@ class Handler(BaseHTTPRequestHandler):
             self.reply({}, 503)
         elif self.path == "/v1/status":
             self.reply(
-                {"radios": [peer.a, peer.b], "recordings": peer.recordings, "longest_s": 600}
+                {
+                    "radios": [peer.a, peer.b],
+                    "recordings": peer.recordings,
+                    "longest_s": peer.longest,
+                }
             )
         elif self.path == f"/v1/recordings/{PASS}":
             part = {"name": PASS, "state": peer.stage}
@@ -190,12 +195,56 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         expect(page.locator("canvas")).to_be_visible()
         play(page, saved)
         reaches(page, 0.1)
+        duration = page.get_by_label("Seconds", exact=True)
+        viewer.tab_to(page, duration)
+        page.keyboard.press("ControlOrMeta+a")
+        page.keyboard.type("120")
         press("Listen")
         expect(page.get_by_text("Hearing A", exact=True)).to_be_visible()
         expect(page.locator("#player audio")).to_have_js_property("paused", True)
+        expect(duration).to_have_value("120")
+
+        # A status change elsewhere must not interrupt an edit on A.
+        mode = page.get_by_label("Mode", exact=True)
+        viewer.tab_to(page, freq)
+        page.keyboard.press("ControlOrMeta+a")
+        page.keyboard.type("100.25")
+        viewer.tab_to(page, mode)
+        page.keyboard.press("ArrowDown")
+        expect(mode).to_have_value("am")
+        peer.b["state"] = "opening"
+        opening = re.compile("^B .*opening")
+        expect(page.get_by_role("button", name=opening)).to_be_visible()
+        expect(mode).to_be_focused()
+        expect(freq).to_have_value("100.25")
+        expect(mode).to_have_value("am")
+        press(opening)
+        expect(freq).to_have_value("")
+        expect(mode).to_have_value("nfm")
+        expect(duration).to_have_value("60")
+        press(re.compile("^A .*listening"))
+        expect(freq).to_have_value("100.25")
+        expect(mode).to_have_value("am")
+        expect(duration).to_have_value("120")
+        press("Tune")
+        expect(page.get_by_role("button", name=re.compile("^A 100.250 MHz AM"))).to_be_visible()
+
+        # After Tune the service owns the channel again. The duration is still a draft.
+        peer.a.update(hz=100125000, mode="nfm")
+        peer.b["state"] = "planned"
+        peer.longest = 90
+        expect(freq).to_have_value("100.125")
+        expect(mode).to_have_value("nfm")
+        expect(duration).to_have_attribute("max", "90")
+        expect(duration).to_have_value("120")
+        assert not duration.evaluate("input => input.validity.valid")
+        peer.longest = 600
+        expect(duration).to_have_attribute("max", "600")
         press("Record A")
         strip = page.get_by_role("region", name="Live recordings")
         expect(strip).to_contain_text("100.125 MHz NFM")
+        assert peer.recordings[0]["seconds"] == 120
+        expect(duration).to_have_value("60")
         expect(strip.get_by_role("timer")).to_have_text(re.compile(r"\d+:\d\d"))
         expect(freq).to_be_disabled()
         expect(page.get_by_role("button", name="Release")).to_be_disabled()
