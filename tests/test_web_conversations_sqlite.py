@@ -17,7 +17,7 @@ def _store(folder):
                 "calls",
                 {
                     "mode": "dmr",
-                    "frequency_hz": 440000000 + i,
+                    "frequency_hz": 440000000 + i * 12500,  # channels of their own
                     "utc": f"2025-01-01T00:00:0{i}Z",
                     "file": name,
                     "status": "audio",
@@ -31,7 +31,7 @@ def _store(folder):
             "messages",
             {
                 "mode": "data",
-                "frequency_hz": 440000001,
+                "frequency_hz": 440012500,
                 "utc": "2025-01-01T00:00:02Z",
                 "passed": True,
                 "check": "synthetic",
