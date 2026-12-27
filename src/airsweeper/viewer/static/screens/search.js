@@ -4,6 +4,7 @@ import { get } from "../core/api.js";
 import { edit } from "../core/dialog.js";
 import { h } from "../core/dom.js";
 import { redraw } from "../core/focus.js";
+import { roleName } from "../core/format.js";
 import { button, check, choice, field } from "../core/parts.js";
 import { firstPage, HAS, kindCount, KINDS, megahertz, question, resultList, STATES } from "../core/results.js";
 import { dateOf, day, moment, moments, time, zoneLabel } from "../core/time.js";
@@ -191,7 +192,7 @@ function identities(filters, open) {
     const roles = Map.groupBy(who.uses, (use) => use.role);
     const chosen = filters.id?.includes(who.id);
     return h("div", { class: "who" }, h("b", {}, who.name ? `${who.name} (${who.value})` : who.value), h("span", { class: "quiet small" }, ` on ${who.scheme}`),
-      h("ul", { class: "small" }, [...roles].map(([role, uses]) => h("li", {}, `As ${role}: ${uses.map((use) => kindCount(use.events, use.kind)).join(", ")}`))),
+      h("ul", { class: "small" }, [...roles].map(([role, uses]) => h("li", {}, `As ${roleName(role, who.scheme)}: ${uses.map((use) => kindCount(use.events, use.kind)).join(", ")}`))),
       several && !chosen && button("Only this one", () => open((now) => ({ ...now, id: [...(now.id || []), who.id] })), { cls: "link", aria: `Only ${who.value} on ${who.scheme}` }));
   };
   return { box, load };

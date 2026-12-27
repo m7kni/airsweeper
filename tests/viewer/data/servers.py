@@ -116,9 +116,9 @@ def _ready(url: str, process: subprocess.Popen) -> None:
 
 @contextmanager
 def viewer(
-    folder: Path, dsn: str, edit: str | None = None, copies: Path | None = None
+    folder: Path, dsn: str, more: str = "", *, edit: str | None = None, copies: Path | None = None
 ) -> Generator[str]:
-    """Run "airsweeper viewer" on a free port. Gives its address, which ends in a slash.
+    """Run "airsweeper viewer" on a free port, with "more" settings. Gives its address, with a slash.
 
     With "edit", a connection string that may write, the viewer starts its worker too.
     """
@@ -136,7 +136,7 @@ def viewer(
         text += "edit_dsn_file = 'edit.dsn'\n"
     if copies:
         text += f"copies = '{copies}'\n"
-    config.write_text(text)
+    config.write_text(text + more)
     environment = {k: v for k, v in os.environ.items() if not k.startswith("AIRSWEEPER_")}
     command = [sys.executable, "-m", "airsweeper.cli", "viewer", "--config", str(config)]
     process = subprocess.Popen(command, env=environment, stdout=subprocess.DEVNULL)
