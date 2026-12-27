@@ -34,14 +34,14 @@ _ROWS: LiteralString = """INSERT INTO viewer_derived.search_item(recording,uid,e
     SELECT r.uid,e.uid,e.id,e.t,e.freq_hz,e.kind::text,coalesce(p.name,''),e.checked::text,e.encrypted,
         coalesce(w.ids,'{}'),(SELECT d.text FROM radio.document d
             WHERE d.event_id=e.id AND d.part='message' AND NOT e.encrypted),
-        (SELECT string_agg(d.text,chr(10) ORDER BY d.part) FROM radio.document d
-            WHERE d.event_id=e.id AND d.part<>'message' AND NOT e.encrypted),
+        CASE WHEN NOT e.encrypted THEN {said} END,
         coalesce(w.found,'{}'),coalesce(w.names,'{}'),
         ARRAY(SELECT DISTINCT g.name FROM viewer.item_tag g
             WHERE g.key=e.event_key AND g.recording=r.uid ORDER BY 1),
         (SELECT n.text FROM viewer.note n WHERE n.key=e.event_key AND n.recording=r.uid),
         concat_ws(' ',p.title,p.name,nullif(p.family,p.name)),
-        nullif(concat_ws(' ',f.v->>'place',f.v->>'area',f.v->>'station',f.v->>'locator'),''),{heard}
+        nullif(concat_ws(' ',f.v->>'place',f.v->>'area',f.v->>'station',f.v->>'locator'),''),
+        {heard}
     FROM wanted JOIN radio.event e USING(id) JOIN radio.recording r ON r.id=e.recording_id
     LEFT JOIN radio.protocol p ON p.id=e.protocol_id
     CROSS JOIN LATERAL (SELECT coalesce(e.fields,'{}')||CASE jsonb_typeof(e.fields->'decoded')
@@ -52,7 +52,20 @@ _ROWS: LiteralString = """INSERT INTO viewer_derived.search_item(recording,uid,e
         FROM (SELECT DISTINCT party_id FROM radio.event_party WHERE event_id=e.id) x
         JOIN radio.party q ON q.id=x.party_id
         JOIN viewer_derived.identity i ON i.scheme=q.scheme AND i.value=q.value) w ON true"""
-_INSERT: LiteralString = _ROWS.replace("{heard}", _HEARD)
+# Only what was said. The loader's joined text also has a heading and the name of each model, and a
+# word of those would match every call. A joined text without its models comes from an older load.
+_JOINED: LiteralString = r"""(SELECT string_agg(CASE WHEN d.text LIKE 'automatic, may contain mistakes'||chr(10)||'%%'
+        THEN regexp_replace(substr(d.text,strpos(d.text,chr(10))+1),'^[^()\n]+ \([^()\n]+\) ','','gn')
+        ELSE d.text END,chr(10) ORDER BY d.part)
+    FROM radio.document d WHERE d.event_id=e.id AND d.part<>'message')"""
+_SAID: LiteralString = f"""coalesce((SELECT string_agg(h.text,chr(10) ORDER BY h.priority,h.model)
+    FROM radio.transcript h WHERE h.event_key=e.event_key AND h.state='done'),{_JOINED})"""
+
+
+async def _insert(conn: AsyncConnection) -> LiteralString:
+    """The statement that makes rows. An older search copy has no transcripts by model."""
+    by_model = await refresh.existing(conn, "radio.transcript")
+    return _ROWS.replace("{heard}", _HEARD).replace("{said}", _SAID if by_model else _JOINED)
 
 
 @refresh.step(STEP)
@@ -63,7 +76,7 @@ async def _recording(conn: AsyncConnection, recording: UUID) -> None:
     await conn.execute("DELETE FROM viewer_derived.search_item WHERE recording=%s", (recording,))
     await conn.execute(
         f"""WITH wanted AS MATERIALIZED ({_WORTH} AND r.uid=%(recording)s
-            UNION {_EDITED} AND v.recording=%(recording)s) {_INSERT}""",
+            UNION {_EDITED} AND v.recording=%(recording)s) {await _insert(conn)}""",
         {"recording": recording},
     )
 
@@ -84,7 +97,7 @@ async def _items(conn: AsyncConnection, places: Collection[Place]) -> None:
     await conn.execute(
         f"""WITH wanted AS MATERIALIZED (
             {_WORTH} AND (r.uid,e.uid) IN (SELECT recording,uid FROM {given})
-            UNION {_EDITED} AND (r.uid,e.uid) IN (SELECT recording,uid FROM {given})) {_INSERT}""",
+            UNION {_EDITED} AND (r.uid,e.uid) IN (SELECT recording,uid FROM {given})) {await _insert(conn)}""",
         values,
     )
     # A recording that no refresh has read must be known too, or its rows would outlive it.

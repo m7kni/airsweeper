@@ -1,0 +1,95 @@
+---
+description: The search language of the airsweeper viewer, the filter that every screen shares, and the addresses that return rows, counts and frozen lists.
+kind: guide
+reader: contributor
+---
+
+# Search in the viewer
+
+One filter serves the search box, the buttons, links, saved searches, rules and exports. The box turns text into that filter, and the reply says how each part of the text was read.
+
+## What you can type
+
+| You type | It finds |
+| --- | --- |
+| `blue kettle` | Items with both words |
+| `"blue kettle"` | Items with the phrase |
+| `153.025`, `153.025 MHz`, `153025000`, `freq:153.025` | That frequency, equal to the hertz |
+| `freq:153.025~5kHz` | The same with a tolerance on both sides |
+| `freq:153..154`, `freq>=153 freq<154` | A band. It has its lower edge and leaves out its upper edge |
+| `EX-101` | The word, or the identity or name of a radio. Never EX-1010 or EX/101 |
+| `id:EX-101`, `dmr-radio::EX-101` | An identity on any system, or on one system |
+| `id:EX-101 role:sender` | The identity in one role |
+| `type:dmr,tetra` | Either type |
+| `kind:call`, `check:none`, `receiver:NAME`, `encrypted:yes` | What the buttons set |
+| `snr>=30`, `level:-70..-60`, `width>12.5kHz`, `length<5s` | Ranges of numbers |
+| `on:2025-10-26`, `from:2025-10-26T20:00`, `to:...` | Times, in London unless they name a zone |
+| `tag:wrong`, `has:note`, `note:kettle` | The owner's own edits |
+| `opcode:4`, `field.header.length:12` | A decoder's own field with exactly this value |
+| `routine:yes` | Routine control frames too |
+
+Several values of one filter mean either. Different words, identities, tags and fields must all fit. A plain number of hertz can also be an identity, so the reply lists identities with that number. Put quotes around it to search for it as a word.
+
+Bad text gives the error `bad_query` with a plain message, and `at` with the start and end of the mistake.
+
+A bare field name works if no filter has that name. `field.` in front always means the decoder's field, such as `field.kind:x`. `src/airsweeper/viewer/fields.py` lists the fields by type.
+
+## Rules that hold everywhere
+
+- Exact and fuzzy are two modes. Fuzzy allows one wrong letter in words of four letters or more, and two from eight letters. A word with a digit, point, slash or dash is always exact.
+- Passed, failed and no check are three states. Unknown signals and calls have no check, and that is not a failure.
+- Routine frames are left out unless the filter asks for them. A frame that the owner edited shows when the filter has words, an identity, a tag or `has:`.
+- A strength below 30 dB needs a start time, because nearly every item is that weak. The error `need_time` suggests a range.
+- A transcript counts as what was said. The names of the speech models do not.
+- A correction by the owner is found by its value, both as a word and as the field that it corrects.
+- Names, tags, notes and corrections are always read from the owner's edits, in both modes. A new or changed one is found at once, and an old one is not. The search rows hold copies of some of them, but a search never uses those.
+- A routine frame gets its search row at the worker's next look after its first edit. Until then a search finds the frame by its identities and by the edit, but not by the words of its type.
+
+## Addresses
+
+All are under `/api/v1` and take `q` (the text), `filter` (the JSON form), `mode` (`exact` or `fuzzy`) and `zone`. With both `q` and `filter`, both must fit. If they set one button to different values, the reply is an error.
+
+| Address | Reply |
+| --- | --- |
+| `GET /search` | Items, newest first. Each says in `matched` where every part of the search was found |
+| `GET /search/count` | How many items fit. With `routine`, how many routine frames were left out |
+| `GET /search/identities` | Each identity that is meant, with its items by role and kind. One number on two systems gives two |
+| `GET /search/arrivals` | How many fitting items were loaded since a page. Give its `marker` |
+| `GET /search/fields` | The names for the box and the fields of each type |
+| `POST /search/freeze` | Writes a fixed list for a bulk edit or an export, and gives its exact size |
+
+### Unfinished answers
+
+A search looks for at most 0.8 seconds. If that is not enough, `complete` is false, `searched_back_to` says how far back it looked, and `after` goes on from there. The page can be short or empty then.
+
+An empty and finished search says why in `empty`:
+
+| Value | Meaning |
+| --- | --- |
+| `no_matches` | Receivers recorded in this time, and nothing fits |
+| `no_capture` | Nothing was recorded in this time |
+| `indexing` | Recordings still wait to be loaded or read, so there may be more |
+
+A count has one of four states:
+
+| State | Meaning |
+| --- | --- |
+| `exact` | The number is complete |
+| `at least` | There are more than 10,000, and counting stopped |
+| `stale` | The search rows are behind the loaded items |
+| `working` | The number so far. Ask again with `after` to go on |
+
+`after` belongs to one filter and one kind of request. Another search refuses it. It stops working when the viewer restarts, and the list must then be loaded again.
+
+## How it stays quick
+
+`query/match.py` turns a filter into one SQL condition. That condition decides what fits, for pages, counts and frozen lists alike. `query/walk.py` only chooses where to look first:
+
+- Edits, for tags and the like, and for words that the owner wrote.
+- The loader's index by identity, when routine frames count too.
+- The search rows, for words in the item itself and for identities without routine frames.
+- The items themselves, one stretch of time after another. Each step grows or shrinks with the time that the last one took.
+
+An item can come from two of these, and the list then has it once.
+
+To add a filter, add it to `Filter` in `query/filter.py`, its condition in `query/match.py`, its name for the box in `query/parse.py`, and a case in `tests/viewer/test_search.py`. That test then checks it alone and together with every other filter.

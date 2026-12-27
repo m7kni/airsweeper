@@ -1,0 +1,471 @@
+"""Pages, counts, identities and frozen lists for a filter. Rows and counts are separate requests."""
+
+from __future__ import annotations
+
+import hmac
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+from psycopg import AsyncConnection
+from psycopg.rows import dict_row
+
+from airsweeper.viewer import paging, refresh
+from airsweeper.viewer.edits import bulk
+from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.ids import Identity
+from airsweeper.viewer.paging import COUNTED, stamp
+from airsweeper.viewer.query import match as matching
+from airsweeper.viewer.query.filter import Field, Filter, Word
+from airsweeper.viewer.query.match import Match, Person
+from airsweeper.viewer.query.walk import FIRST, Clock, Place, candidates, walk
+from airsweeper.viewer.refresh import search_items, summaries
+
+SECONDS = 0.8  # for the search itself, so that a reply takes less than one second
+_HOUR = timedelta(hours=1)
+_SNIPPET = 300
+
+
+@dataclass(frozen=True, slots=True)
+class _Token:
+    """Where a list or a count goes on. It only fits the filter that it was made for."""
+
+    marker: int
+    place: Place
+    stretch: timedelta = FIRST
+    counted: int = 0
+
+    def seal(self, purpose: str, given: Filter) -> str:
+        place = paging._seal(paging._Place(self.marker, *self.place))
+        text = f"{place}.{round(self.stretch.total_seconds())}.{self.counted}"
+        return f"{text}.{_sign(purpose, given, text)}"
+
+    @classmethod
+    def open(cls, text: str, purpose: str, given: Filter) -> _Token:
+        found = re.fullmatch(r"([\w-]+)\.(\d{1,12})\.(\d{1,12})\.([0-9a-f]{32})", text, re.ASCII)
+        if not found:
+            raise Problem(
+                "list_expired", "This list has expired. Load it again from the start.", 410
+            )
+        place = paging._open(found[1])  # refuses one from before a restart
+        if not hmac.compare_digest(found[4], _sign(purpose, given, text.rpartition(".")[0])):
+            raise Problem("other_search", "This place belongs to another search. Start again.", 409)
+        seconds = timedelta(seconds=max(1, int(found[2])))
+        return cls(place.marker, Place(place.t, place.uid, place.recording), seconds, int(found[3]))
+
+
+def _sign(purpose: str, given: Filter, text: str) -> str:
+    whole = f"{purpose}\0{text}\0{given!r}".encode()
+    return hmac.digest(paging._KEY, whole, "sha256").hex()[:32]
+
+
+async def _value(conn: AsyncConnection, query: str, values: Any = ()) -> Any:
+    row = await (await conn.execute(query.encode(), values)).fetchone()
+    return row[0] if row else None
+
+
+async def _dicts(conn: AsyncConnection, query: str, values: Any) -> list[dict[str, Any]]:
+    async with conn.cursor(row_factory=dict_row) as cursor:
+        await cursor.execute(query.encode(), values, prepare=False)
+        return await cursor.fetchall()
+
+
+async def _behind(conn: AsyncConnection, name: str) -> tuple[bool, dict[str, Any]]:
+    """Whether a summary has not read all that is loaded, and what a reply says about its age."""
+    state = await refresh.status(conn, name)
+    now = await _value(conn, "SELECT now()")
+    return state["refreshed"] != stamp(now), state
+
+
+async def _age(conn: AsyncConnection, match: Match) -> tuple[bool, dict[str, Any]]:
+    if match.terms:
+        return await _behind(conn, search_items.STEP)
+    return False, await refresh.status(conn)
+
+
+async def page(
+    conn: AsyncConnection,
+    given: Filter,
+    after: str | None = None,
+    limit: int = 50,
+    seconds: float = SECONDS,
+) -> dict[str, Any]:
+    """Matching items, newest first.
+
+    "after" is null when everything was looked at. Otherwise the list goes on there, also when
+    this page is short or empty because the time was up. "searched_back_to" says how far it got.
+    """
+    clock = Clock(seconds)
+    await conn.execute("SET LOCAL jit=off")
+    token = _Token.open(after, "page", given) if after else None
+    marker = token.marker if token else await _value(conn, "SELECT coalesce(max(id),0) FROM event")
+    match = await matching.compile(conn, given, marker)
+    found = await walk(
+        conn,
+        match,
+        token.place if token else None,
+        limit + 1,
+        clock,
+        token.stretch if token else FIRST,
+    )
+    rows, place = found.rows, found.place
+    if len(rows) > limit:
+        rows = rows[:limit]
+        place = rows[-1].place
+    following = _Token(marker, place, found.stretch).seal("page", given) if place else None
+    behind, state = await _age(conn, match)
+    empty, captured = None, True
+    if not rows and not after and not place:
+        captured = await _captured(conn, given)
+        if behind or state["loading"]:
+            empty = "indexing"
+        else:
+            empty = "no_matches" if captured else "no_capture"
+    return {
+        "items": await _items(conn, match, [row.event for row in rows]),
+        "after": following,
+        "marker": paging._seal(paging._Place(marker)),
+        "complete": place is None,
+        "searched_back_to": stamp(place.t) if place else None,
+        "empty": empty,
+        "captured": captured,
+        "notes": match.notes,
+        "indexing": behind,
+        **state,
+    }
+
+
+async def _captured(conn: AsyncConnection, given: Filter) -> bool:
+    """Whether any receiver that the filter allows was recording at all in its time."""
+    return await _value(
+        conn,
+        """SELECT EXISTS(SELECT FROM recording r
+        WHERE (%(end)s::timestamptz IS NULL OR r.start<%(end)s)
+            AND (%(start)s::timestamptz IS NULL
+                OR r.start+coalesce(r.seconds,0)*interval '1 second'>=%(start)s)
+            AND (%(receivers)s::text[]='{}' OR r.radio=ANY(%(receivers)s))
+            AND (%(recordings)s::uuid[]='{}' OR r.uid=ANY(%(recordings)s)))""",
+        {
+            "start": given.start,
+            "end": given.end,
+            "receivers": list(given.receivers),
+            "recordings": list(given.recordings),
+        },
+    )
+
+
+def _asked(term: matching.Term) -> str:
+    return term.asked.text if isinstance(term.asked, Word) else term.asked.id or term.asked.value
+
+
+async def _items(conn: AsyncConnection, match: Match, events: list[int]) -> list[dict[str, Any]]:
+    """The rows of a page. "matched" says for each part of the search where it was found."""
+    if not events:
+        return []
+    marks = [
+        f"CASE WHEN {sql} THEN '{place}' END"
+        for term in match.terms
+        for place, sql in term.marks.items()
+    ]
+    corrected = [
+        f"EXISTS(SELECT FROM viewer.item v WHERE v.recording=r.uid AND v.key=e.event_key AND {sql})"
+        for sql in match.corrected
+    ]
+    rows = await _dicts(
+        conn,
+        f"""SELECT e.event_key AS key,r.uid AS recording,e.t,e.kind::text AS kind,
+            coalesce(p.name,'') AS type,p.title,e.freq_hz,e.seconds,e.snr_db,e.checked::text AS checked,
+            e.encrypted,e.frame_type,r.radio AS receiver,left(coalesce(s.text,s.transcript),{_SNIPPET}) AS text,
+            ARRAY(SELECT DISTINCT g.name FROM viewer.item_tag g
+                WHERE g.key=e.event_key AND g.recording=r.uid ORDER BY 1) AS tags,
+            ARRAY[{",".join(marks) or "NULL"}]::text[] AS marks,
+            ARRAY[{",".join(corrected) or "NULL"}]::boolean[] AS corrected,
+            (SELECT jsonb_agg(jsonb_build_object('party',x.party_id,'role',x.role,'scheme',q.scheme,
+                'value',q.value) ORDER BY x.role,q.scheme,q.value)
+                FROM event_party x JOIN party q ON q.id=x.party_id
+                WHERE x.event_id=e.id) AS who
+        FROM event e JOIN recording r ON r.id=e.recording_id LEFT JOIN protocol p ON p.id=e.protocol_id
+        LEFT JOIN viewer_derived.search_item s ON s.recording=r.uid AND s.uid=e.uid
+            AND s.event=e.id AND s.t=e.t
+        WHERE e.id=ANY(%(_events)s) ORDER BY e.t DESC,e.uid DESC,r.uid DESC""",
+        match.params | {"_events": events},
+    )
+    named = await matching.names(conn)
+    return [_public(match, row, named) for row in rows]
+
+
+def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[str, Any]:
+    who, marks, corrected = row.pop("who") or [], iter(row.pop("marks")), row.pop("corrected")
+    roles = match.filter.roles
+    matched: list[dict[str, Any]] = []
+    for term in match.terms:
+        places = [place for place in [next(marks) for _ in term.marks] if place]
+        parties = {one.party for one in term.people}
+        here = [
+            one
+            for one in who
+            if one["party"] in parties
+            and (isinstance(term.asked, Word) or not roles or one["role"] in roles)
+        ]
+        found: dict[str, Any] = {"asked": _asked(term), "in": places}
+        if here:
+            shown = [(str(Identity(one["scheme"], one["value"])), one["role"]) for one in here]
+            by_name = any(one in term.called for one, _ in shown)
+            by_value = any(one not in term.called for one, _ in shown)
+            found["in"] = [*["identity"] * by_value, *["name"] * by_name, *places]
+            found["identities"] = [{"id": one, "role": role} for one, role in shown]
+        matched.append(found)
+    for part, changed in zip(match.filter.fields, corrected, strict=False):
+        matched.append(
+            {"asked": f"{part.name}:{_shown(part)}", "in": ["correction" if changed else "field"]}
+        )
+    identities = [
+        {
+            "id": str(Identity(one["scheme"], one["value"])),
+            "scheme": one["scheme"],
+            "value": one["value"],
+            "name": named.get(str(Identity(one["scheme"], one["value"]))),
+            "role": one["role"],
+        }
+        for one in who
+    ]
+    row |= {"recording": row["recording"].hex, "t": stamp(row["t"])}
+    return {**row, "identities": identities, "matched": matched}
+
+
+def _shown(part: Field) -> str:
+    return str(part.value).lower() if isinstance(part.value, bool) else str(part.value)
+
+
+def _hours(start: datetime | None, end: datetime | None) -> tuple[str, str, dict[str, Any]]:
+    """SQL over "hour" for the whole hours in a time range, over "t" for the rest, and values."""
+    up = start.replace(minute=0, second=0, microsecond=0) if start else None
+    if start and up and up < start:
+        up += _HOUR
+    down = end.replace(minute=0, second=0, microsecond=0) if end else None
+    whole, rest = ["TRUE"], []
+    if up and down and up >= down:  # no whole hour in it
+        up, down = None, None
+        whole, rest = ["FALSE"], ["(t>=%(_start)s AND t<%(_end)s)"]
+    if up:
+        whole.append("hour>=%(_up)s")
+        rest.append("(t>=%(_start)s AND t<%(_up)s)")
+    if down:
+        whole.append("hour<%(_down)s")
+        rest.append("(t>=%(_down)s AND t<%(_end)s)")
+    values = {"_start": start, "_end": end, "_up": up, "_down": down}
+    return " AND ".join(whole), " OR ".join(rest) or "FALSE", values
+
+
+async def _uses(
+    conn: AsyncConnection, people: list[Person], given: Filter
+) -> dict[int, list[dict[str, Any]]]:
+    """How often each identity is named in this time, by role and kind."""
+    whole, rest, values = _hours(given.start, given.end)
+    rows = await _dicts(
+        conn,
+        f"""SELECT party,role,kind,sum(events)::bigint AS events FROM (
+            SELECT n.party,h.role,h.kind,h.events FROM unnest(%(_parties)s::bigint[],%(_numbers)s::bigint[])
+                n(party,number) JOIN viewer_derived.party_hour h ON h.identity=n.number WHERE {whole}
+            UNION ALL SELECT x.party_id,x.role,e.kind::text,1 FROM event_party x JOIN event e ON e.id=x.event_id
+            WHERE x.party_id=ANY(%(_parties)s) AND ({rest.replace("(t", "(x.t").replace("AND t", "AND x.t")})) f
+        GROUP BY 1,2,3 ORDER BY 1,4 DESC,2,3""",
+        values
+        | {"_parties": [one.party for one in people], "_numbers": [one.number for one in people]},
+    )
+    found: dict[int, list[dict[str, Any]]] = {}
+    for row in rows:
+        found.setdefault(row.pop("party"), []).append(row)
+    return found
+
+
+_BY_HOUR = {"kinds", "types", "checks", "frequencies", "receivers", "recordings", "encrypted"}
+
+
+def _only(given: Filter, *names: str) -> bool:
+    """Whether a filter has no other part than these, apart from its time."""
+    return given.json().keys() <= {*names, "from", "to", "routine"}
+
+
+async def _summed(conn: AsyncConnection, match: Match) -> int | None:
+    """An exact number from the loader's totals, or None when they cannot answer this filter."""
+    given = match.filter
+    if match.nothing:
+        return 0
+    if not _only(given, *_BY_HOUR) or not await refresh.existing(conn, "radio.recording_activity"):
+        return None
+    # The totals have the same columns as an item, so the same condition fits both.
+    timeless = Filter.read({k: v for k, v in given.json().items() if k not in ("from", "to")})
+    plain = await matching.compile(conn, timeless)
+    if match.kinds == ("frame",):
+        plain.conditions = [one for one in plain.conditions if one != "e.kind<>'frame'"]
+        plain.conditions.append("e.kind='frame'")
+    whole, rest, values = _hours(given.start, given.end)
+    where = plain.where or "TRUE"
+    return await _value(
+        conn,
+        f"""SELECT (SELECT coalesce(sum(e.events),0) FROM radio.recording_activity e
+                JOIN recording r ON r.id=e.recording_id WHERE {where} AND {whole})::bigint
+            +(SELECT count(*) FROM event e JOIN recording r ON r.id=e.recording_id
+                WHERE {where} AND ({rest}))""",
+        plain.params | values,
+    )
+
+
+async def _named(conn: AsyncConnection, match: Match) -> int | None:
+    """An exact number for one identity, or None when an item could count twice."""
+    given = match.filter
+    people = {one.party: one for term in match.terms for one in term.people}
+    if (
+        not _only(given, "identities", "roles", "kinds")
+        or len(people) != 1
+        or any(one.number is None for one in people.values())
+        or (await _behind(conn, summaries.PARTIES))[0]
+    ):
+        return None
+    uses = next(iter((await _uses(conn, list(people.values()), given)).values()), [])
+    uses = [
+        one
+        for one in uses
+        if (not given.roles or one["role"] in given.roles)
+        and (match.kinds is None or one["kind"] in match.kinds)
+    ]
+    # A radio that is both sender and receiver of one item has it in two rows.
+    if len({one["kind"] for one in uses}) != len(uses):
+        return None
+    total = sum(one["events"] for one in uses)
+    if given.kinds or given.routine:
+        return total
+    # Frames with an edit of the owner are shown, and are not among the routine ones.
+    edited = await _edited_frames(conn, given)
+    return total - edited if match.kinds == ("frame",) else total + edited
+
+
+async def _edited_frames(conn: AsyncConnection, given: Filter) -> int:
+    asked = Filter.read(
+        {k: v for k, v in given.json().items() if k != "routine"} | {"kinds": ["frame"]}
+    )
+    match = await matching.compile(conn, asked)
+    return await _value(
+        conn,
+        f"""SELECT count(*) FROM (SELECT DISTINCT v.recording,v.key FROM viewer.item v
+                JOIN viewer.edit d ON d.item=v.id WHERE v.kind='frame') f
+            JOIN recording r ON r.uid=f.recording
+            JOIN event e ON e.recording_id=r.id AND e.uid=left(f.key,32)::uuid AND e.event_key=f.key
+            WHERE {match.where}""",
+        match.params,
+    )
+
+
+async def _total(
+    conn: AsyncConnection, match: Match, clock: Clock, token: _Token | None, purpose: str
+) -> dict[str, Any]:
+    if not token:
+        exact = await _summed(conn, match)
+        if exact is None:
+            exact = await _named(conn, match)
+        if exact is not None:
+            return {"count": exact, "state": "exact", "after": None}
+    assert match.marker is not None
+    counted = token.counted if token else 0
+    found = await walk(
+        conn,
+        match,
+        token.place if token else None,
+        COUNTED + 1 - counted,
+        clock,
+        token.stretch if token else FIRST,
+    )
+    counted += len(found.rows)
+    if counted > COUNTED:
+        return {"count": COUNTED, "state": "at least", "after": None}
+    if found.place:
+        following = _Token(match.marker, found.place, found.stretch, counted)
+        return {
+            "count": counted,
+            "state": "working",
+            "after": following.seal(purpose, match.filter),
+        }
+    behind, _ = await _age(conn, match)
+    return {"count": counted, "state": "stale" if behind else "exact", "after": None}
+
+
+async def count(
+    conn: AsyncConnection,
+    given: Filter,
+    after: str | None = None,
+    *,
+    routine: bool = False,
+    seconds: float = SECONDS,
+) -> dict[str, Any]:
+    """How many items match, or how many routine frames the filter leaves out.
+
+    "state" is exact; at least, when there are more; stale, when the search rows are behind; or
+    working, when the time was up. A working count goes on with "after", and is a total so far.
+    """
+    clock = Clock(seconds)
+    await conn.execute("SET LOCAL jit=off")
+    purpose = "routine" if routine else "count"
+    token = _Token.open(after, purpose, given) if after else None
+    marker = token.marker if token else await _value(conn, "SELECT coalesce(max(id),0) FROM event")
+    match = await matching.compile(conn, given, marker, hidden=routine)
+    return await _total(conn, match, clock, token, purpose)
+
+
+async def identities(conn: AsyncConnection, given: Filter, most: int = 20) -> dict[str, Any]:
+    """The identities that a filter means, each with its items by role and kind in this time.
+
+    Equal numbers on two systems are two entries. Only the time of the filter counts here.
+    """
+    match = await matching.compile(conn, given)
+    people = {one.party: one for term in match.terms for one in term.people}
+    shown = list(people.values())[:most]
+    uses = await _uses(conn, shown, given) if shown else {}
+    behind, state = await _behind(conn, summaries.PARTIES)
+    return {
+        "identities": [
+            {
+                "id": one.id,
+                "scheme": one.scheme,
+                "value": one.value,
+                "name": one.name,
+                "uses": uses.get(one.party, []),
+            }
+            for one in shown
+        ],
+        "more": len(people) > most,
+        "state": "stale" if behind else "exact",
+        **state,
+    }
+
+
+async def same_number(conn: AsyncConnection, numbers: list[str]) -> list[str]:
+    """Identities whose value is exactly a number that was read as a frequency."""
+    if not numbers:
+        return []
+    rows = await conn.execute(
+        "SELECT scheme,value FROM party WHERE value=ANY(%s) ORDER BY 1,2 LIMIT 20", (numbers,)
+    )
+    return [str(Identity(scheme, value)) async for scheme, value in rows]
+
+
+async def arrivals(conn: AsyncConnection, given: Filter, marker: str) -> dict[str, Any]:
+    """How many matching items were loaded after the first page."""
+    await conn.execute("SET LOCAL jit=off")
+    match = await matching.compile(conn, given)
+    return await paging.arrivals(conn, marker, where=match.where or "TRUE", params=match.params)  # ty: ignore[invalid-argument-type]
+
+
+async def freeze(
+    conn: AsyncConnection, given: Filter, marker: str | None = None
+) -> tuple[UUID, int]:
+    """Write down every matching item in one statement, and return the list and its exact size.
+
+    With the marker of a page, items that were loaded after that page are left out.
+    """
+    await conn.execute("SET LOCAL jit=off")
+    match = await matching.compile(conn, given, paging._open(marker).marker if marker else None)
+    where = f"{match.where or 'TRUE'} AND {await candidates(conn, match)}"
+    return await bulk.freeze(conn, where, match.params)  # ty: ignore[invalid-argument-type]

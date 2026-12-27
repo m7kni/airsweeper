@@ -1,0 +1,414 @@
+"""Find matching items newest first, in small steps inside a time limit.
+
+A step looks at one stretch of a table that is sorted by time, and the condition from match.py
+decides. The walk ends when it has enough, when nothing is left or when the time is up. It then
+says how far back it looked, and the next walk goes on from there. So a rare filter gives an honest
+part of the answer and never a blank page.
+
+The tables, from the most to the least selective:
+
+- Edits, for a tag or another edit of the owner.
+- Links, the loader's index by identity and time, for identities together with routine frames.
+- Rows, the search rows, for words and for identities without routine frames.
+- Items, the big table itself, one stretch of time after another.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any, NamedTuple, Protocol
+from uuid import UUID
+
+from psycopg import AsyncConnection, errors
+
+from airsweeper.viewer.query.match import Match
+
+NIL = UUID(int=0)
+FIRST = timedelta(hours=1)  # the first stretch of the big table
+_AIM = 0.2  # seconds for one step
+_SHORTEST = timedelta(seconds=1)
+_LONGEST = timedelta(days=3650)
+_LEAST, _FIRST, _MOST = 10, 200, 5_000  # rows of a smaller table in one step
+
+
+class Place(NamedTuple):
+    """A place in every list. What was seen lies at or after it, and the rest before it."""
+
+    t: datetime
+    uid: UUID = NIL
+    recording: UUID = NIL
+
+
+class Row(NamedTuple):
+    t: datetime
+    uid: UUID
+    recording: UUID
+    event: int  # only for the present snapshot; never sent
+
+    @property
+    def place(self) -> Place:
+        return Place(self.t, self.uid, self.recording)
+
+
+@dataclass(slots=True)
+class Found:
+    rows: list[Row]
+    place: Place | None  # where to go on; none when everything was looked at
+    stretch: timedelta
+
+
+@dataclass(slots=True)
+class Clock:
+    """The time that is left, and a savepoint around each statement that may use it up."""
+
+    seconds: float
+    begun: float = field(default_factory=time.monotonic)
+
+    @property
+    def left(self) -> float:
+        return self.seconds - (time.monotonic() - self.begun)
+
+    @property
+    def share(self) -> float:
+        """How much of a usual step still fits well into the time that is left."""
+        return min(1.0, max(0.02, 0.4 * self.left / _AIM))
+
+    @asynccontextmanager
+    async def limit(self, conn: AsyncConnection) -> AsyncGenerator[None]:
+        async with conn.transaction():
+            row = await (
+                await conn.execute(
+                    """SELECT current_setting('statement_timeout'),
+                        set_config('statement_timeout',%s,true)""",
+                    (str(max(10, round(self.left * 0.7 * 1000))),),
+                )
+            ).fetchone()
+            yield
+            # A savepoint that ends well keeps its settings, so the next statement needs this.
+            assert row
+            await conn.execute("SELECT set_config('statement_timeout',%s,true)", (row[0],))
+
+
+def _before(place: Place, table: str, uid: str, recording: str) -> tuple[str, dict[str, Any]]:
+    """What comes after this place in a list. Written out, so that the word index can use it."""
+    if place.uid == NIL:
+        return f"{table}.t<%(_t)s", {"_t": place.t}
+    return (
+        f"""{table}.t<=%(_t)s AND ({table}.t<%(_t)s OR {uid}<%(_uid)s
+            OR ({uid}=%(_uid)s AND {recording}<%(_recording)s))""",
+        {"_t": place.t, "_uid": place.uid, "_recording": place.recording},
+    )
+
+
+class Table(Protocol):
+    """Looks at one stretch. Returns the matching rows in it, and the place where it ends."""
+
+    async def step(
+        self, conn: AsyncConnection, place: Place, want: int, clock: Clock
+    ) -> tuple[list[Row], Place | None]: ...
+
+
+def _next(size: int, share: float, took: float) -> int:
+    """How many rows to read in the next step, so that it takes about as long as it should."""
+    return min(_MOST, max(_LEAST, round(size / share * min(4.0, _AIM * share / max(0.001, took)))))
+
+
+async def _rows(conn: AsyncConnection, query: str, values: dict[str, Any]) -> list[Any]:
+    # Not prepared: a general plan would not know how rare a value is.
+    return await (await conn.execute(query.encode(), values, prepare=False)).fetchall()
+
+
+@dataclass(slots=True)
+class Items:
+    match: Match
+    floor: datetime
+    stretch: timedelta
+
+    async def step(
+        self, conn: AsyncConnection, place: Place, want: int, clock: Clock
+    ) -> tuple[list[Row], Place | None]:
+        share = clock.share
+        low = max(self.floor, place.t - max(_SHORTEST, self.stretch * share))
+        before, values = _before(place, "e", "e.uid", "r.uid")
+        conditions = " AND ".join([*self.match.received, "e.t>=%(_low)s", before])
+        # Each kind apart, because the loader has an index by time for each of the rare ones.
+        parts = [
+            f"""(SELECT e.t,e.uid,r.uid AS recording,e.id FROM event e JOIN recording r ON r.id=e.recording_id
+            WHERE {f"e.kind='{kind}' AND " if kind else ""}{conditions}
+            ORDER BY e.t DESC,e.uid DESC,r.uid DESC LIMIT %(_want)s)"""
+            for kind in self.match.kinds or ("",)
+        ]
+        query = f"SELECT * FROM ({' UNION ALL '.join(parts)}) x ORDER BY 1 DESC,2 DESC,3 DESC LIMIT %(_want)s"
+        begun = time.monotonic()
+        try:
+            async with clock.limit(conn):
+                found = await _rows(
+                    conn, query, {**self.match.params, **values, "_low": low, "_want": want}
+                )
+        except errors.QueryCanceled:
+            self.stretch = max(_SHORTEST, self.stretch * share / 4)
+            return [], place
+        quicker = _AIM * share / max(0.001, time.monotonic() - begun)
+        self.stretch = min(_LONGEST, max(_SHORTEST, self.stretch * min(8.0, quicker)))
+        rows = [Row(*row) for row in found]
+        if len(rows) == want:
+            return rows, rows[-1].place
+        return rows, Place(low) if low > self.floor else None
+
+
+@dataclass(slots=True)
+class _Smaller:
+    """A table that only proposes items. The condition decides on each of them."""
+
+    match: Match
+    size: int = _FIRST
+
+    def propose(self, place: Place) -> tuple[str, dict[str, Any], str]:
+        """SQL for candidates with t, uid and recording, its values, and what is left to check."""
+        raise NotImplementedError
+
+    async def step(
+        self, conn: AsyncConnection, place: Place, want: int, clock: Clock
+    ) -> tuple[list[Row], Place | None]:
+        size = max(_LEAST, round(self.size * clock.share))
+        begun = time.monotonic()
+        candidates, values, conditions = self.propose(place)
+        query = f"""WITH c AS MATERIALIZED ({candidates} LIMIT %(_size)s)
+            SELECT c.t,c.uid,c.recording,m.id FROM c LEFT JOIN LATERAL (
+                SELECT e.id FROM recording r JOIN event e ON e.recording_id=r.id AND e.uid=c.uid
+                WHERE r.uid=c.recording AND {conditions}) m ON true
+            ORDER BY 1 DESC,2 DESC,3 DESC"""
+        try:
+            async with clock.limit(conn):
+                seen = await _rows(conn, query, {**self.match.params, **values, "_size": size})
+        except errors.QueryCanceled:
+            self.size = max(_LEAST, size // 4)
+            return [], place
+        self.size = _next(size, clock.share, time.monotonic() - begun)
+        rows = [Row(*row) for row in seen if row[3] is not None]
+        return rows, Place(*seen[-1][:3]) if len(seen) >= size else None
+
+
+class Rows(_Smaller):
+    def propose(self, place: Place) -> tuple[str, dict[str, Any], str]:
+        before, values = _before(place, "s", "s.uid", "s.recording")
+        hints = " AND ".join([*self.match.hints, before])
+        # The row must be made from this very load of the item, or its words may be old ones.
+        return (
+            f"""SELECT s.t,s.uid,s.recording,s.event FROM viewer_derived.search_item s WHERE {hints}
+            ORDER BY s.t DESC,s.uid DESC,s.recording DESC""",
+            values,
+            " AND ".join(["e.id=c.event AND e.t=c.t", *self.match.unproven]),
+        )
+
+
+_OWNED = """viewer.item v JOIN recording r ON r.uid=v.recording
+    JOIN event e ON e.recording_id=r.id AND e.uid=left(v.key,32)::uuid AND e.event_key=v.key"""
+
+
+@dataclass(slots=True)
+class Edits(_Smaller):
+    chosen: str = "TRUE"
+
+    def propose(self, place: Place) -> tuple[str, dict[str, Any], str]:
+        before, values = _before(place, "w", "w.uid", "w.recording")
+        # The time that is kept with an edit is old if the recording was loaded again with another
+        # start. All its items then have new numbers, so its lowest one tells, and one look will do.
+        return (
+            f"""WITH v AS MATERIALIZED (SELECT v.t,v.key,v.recording,v.event
+                    FROM viewer.item v WHERE {self.chosen}),
+                same AS MATERIALIZED (SELECT recording FROM (SELECT recording,min(event) AS lowest
+                    FROM v GROUP BY 1) m WHERE (SELECT true FROM event o WHERE o.id=m.lowest)),
+                w AS (SELECT left(v.key,32)::uuid AS uid,v.recording,CASE WHEN same.recording IS NOT NULL
+                    THEN v.t ELSE (SELECT e.t FROM recording r JOIN event e ON e.recording_id=r.id
+                        AND e.uid=left(v.key,32)::uuid AND e.event_key=v.key WHERE r.uid=v.recording) END AS t
+                    FROM v LEFT JOIN same USING(recording))
+            SELECT w.t,w.uid,w.recording FROM w WHERE {before}
+            ORDER BY w.t DESC,w.uid DESC,w.recording DESC""",
+            values,
+            self.match.where,
+        )
+
+
+@dataclass(slots=True)
+class Links:
+    """Every item of an identity, by the loader's index. Items at the last moment come together."""
+
+    match: Match
+    parties: list[int]
+    size: int = _FIRST
+
+    async def step(
+        self, conn: AsyncConnection, place: Place, want: int, clock: Clock
+    ) -> tuple[list[Row], Place | None]:
+        size = max(_LEAST, round(self.size * clock.share))
+        begun = time.monotonic()
+        before, values = _before(place, "e", "e.uid", "r.uid")
+        given = self.match.filter
+        until = "<" if place.uid == NIL else "<="
+        since = " AND x.t>=%(_start)s" if given.start else ""
+        query = f"""WITH part AS MATERIALIZED (SELECT q.id AS party,x.event_id,x.t
+                FROM unnest(%(_parties)s::bigint[]) q(id) CROSS JOIN LATERAL (SELECT x.event_id,x.t
+                    FROM event_party x WHERE x.party_id=q.id AND x.t{until}%(_t)s{since}
+                    ORDER BY x.t DESC FETCH FIRST %(_size)s ROWS WITH TIES) x),
+            edge AS (SELECT max(least) AS t FROM (SELECT min(t) AS least,count(*) AS n FROM part GROUP BY party) p
+                WHERE n>=%(_size)s),
+            found AS (SELECT e.t,e.uid,r.uid AS recording,e.id FROM (SELECT DISTINCT event_id FROM part
+                    WHERE t>=coalesce((SELECT t FROM edge),'-infinity')) c
+                JOIN event e ON e.id=c.event_id JOIN recording r ON r.id=e.recording_id
+                WHERE {self.match.where} AND {before})
+            SELECT edge.t,f.* FROM edge LEFT JOIN found f ON true ORDER BY 2 DESC,3 DESC,4 DESC"""
+        values |= {"_parties": self.parties, "_size": size, "_start": given.start}
+        try:
+            async with clock.limit(conn):
+                seen = await _rows(conn, query, {**self.match.params, **values})
+        except errors.QueryCanceled:
+            self.size = max(_LEAST, size // 4)
+            return [], place
+        self.size = _next(size, clock.share, time.monotonic() - begun)
+        edge = seen[0][0]
+        return [Row(*row[1:]) for row in seen if row[4] is not None], Place(edge) if edge else None
+
+
+async def tables(
+    conn: AsyncConnection, match: Match, floor: datetime, stretch: timedelta
+) -> list[Table]:
+    """The tables that together hold every match. An item can be in two of them."""
+    if match.nothing:
+        return []
+    if match.edits:
+        return [Edits(match, chosen=" AND ".join(match.edits))]
+    if match.terms:
+        found: list[Table] = []
+        by_row, parties = await _ways(conn, match)
+        if by_row:
+            found.append(Rows(match))
+        if parties:
+            found.append(Links(match, parties))
+        if match.touched:
+            found.append(Edits(match, chosen=f"({' OR '.join(match.touched)})"))
+        return found
+    found = [Items(match, floor, stretch)]
+    if match.corrected:
+        found.append(Edits(match, chosen=f"({' OR '.join(match.corrected)})"))
+    return found
+
+
+async def _ways(conn: AsyncConnection, match: Match) -> tuple[bool, list[int]]:
+    """Whether to read the search rows, and the identities whose links to read."""
+    if not all(term.columns or term.people for term in match.terms):
+        return False, []  # only an edit can have one of the words
+    # The search rows do not have an identity that the worker has not numbered yet. It is new, so
+    # it has few items, and the loader's own index has them all.
+    new = any(one.number is None for term in match.terms for one in term.people)
+    with_frames = new or match.kinds is None or "frame" in match.kinds
+    by_row = any(term.columns for term in match.terms) or not with_frames
+    if not with_frames or not all(term.people for term in match.terms):
+        return by_row, []
+    return by_row, await _quietest(
+        conn, [[one.party for one in term.people] for term in match.terms]
+    )
+
+
+async def _quietest(conn: AsyncConnection, groups: list[list[int]]) -> list[int]:
+    if len(groups) == 1:
+        return groups[0]
+    rows = await _rows(
+        conn,
+        """SELECT p.id,coalesce((SELECT sum(h.events) FROM viewer_derived.identity i
+            JOIN viewer_derived.party_hour h ON h.identity=i.id
+            WHERE i.scheme=p.scheme AND i.value=p.value),0) FROM party p WHERE p.id=ANY(%(all)s)""",
+        {"all": [one for group in groups for one in group]},
+    )
+    busy = dict(rows)
+    return min(groups, key=lambda group: sum(busy.get(one, 0) for one in group))
+
+
+async def bounds(conn: AsyncConnection, match: Match) -> tuple[Place, datetime] | None:
+    """The first place of the list and the earliest time in it, or None without any item."""
+    row = await (await conn.execute("SELECT min(t),max(t) FROM event")).fetchone()
+    if not row or row[0] is None:
+        return None
+    given = match.filter
+    last = row[1] + timedelta(microseconds=1)
+    return Place(min(given.end or last, last)), max(given.start or row[0], row[0])
+
+
+async def walk(
+    conn: AsyncConnection,
+    match: Match,
+    place: Place | None,
+    want: int,
+    clock: Clock,
+    stretch: timedelta = FIRST,
+) -> Found:
+    """Up to "want" matching items after this place, or from the newest one on."""
+    edges = await bounds(conn, match)
+    if not edges:
+        return Found([], None, stretch)
+    first, floor = edges
+    at: Place | None = place or first
+    sources = await tables(conn, match, floor, stretch)
+    if not sources:
+        return Found([], None, stretch)
+    rows: list[Row] = []
+    while at and len(rows) < want and clock.left > 0.05:
+        seen: dict[tuple[UUID, UUID], Row] = {}
+        ends: list[Place] = []
+        for source in sources:
+            some, end = await source.step(conn, at, want - len(rows), clock)
+            seen |= {(row.uid, row.recording): row for row in some}
+            if end:
+                ends.append(end)
+        # Only down to here has every table been read.
+        at = max(ends) if ends else None
+        fresh = sorted((row for row in seen.values() if not at or row.place >= at), reverse=True)
+        rows += fresh
+    if len(rows) > want:
+        rows = rows[:want]
+        at = rows[-1].place
+    items = next((one for one in sources if isinstance(one, Items)), None)
+    return Found(rows, at, items.stretch if items else stretch)
+
+
+async def candidates(conn: AsyncConnection, match: Match) -> str:
+    """SQL that is true for every match and that PostgreSQL can answer from a small table.
+
+    For a statement that must read all matches at once. The condition still decides.
+    """
+    if match.nothing:
+        return "FALSE"
+    by_edit = (
+        """(r.uid,e.uid) IN (SELECT v.recording,left(v.key,32)::uuid FROM viewer.item v WHERE {})"""
+    )
+    by_number = "e.id IN ({})"
+    row = """SELECT c.id FROM viewer_derived.search_item s JOIN recording o ON o.uid=s.recording
+        JOIN event c ON c.recording_id=o.id AND c.uid=s.uid AND c.id=s.event WHERE {}"""
+    if match.edits:
+        return by_edit.format(" AND ".join(match.edits))
+    if match.terms:
+        parts = []
+        by_row, parties = await _ways(conn, match)
+        if by_row:
+            parts.append(row.format(" AND ".join(match.hints)))
+        if parties:
+            numbers = ",".join(map(str, parties))
+            parts.append(f"SELECT event_id FROM event_party WHERE party_id IN ({numbers})")
+        if match.touched:
+            parts.append(f"SELECT e.id FROM {_OWNED} WHERE {' OR '.join(match.touched)}")
+        if not parts:
+            return "FALSE"
+        return by_number.format(" UNION ".join(parts))
+    if match.corrected:
+        chosen = f"({' OR '.join(match.corrected)})"
+        plain = " AND ".join(match.received)
+        return by_number.format(
+            f"""SELECT e.id FROM event e JOIN recording r ON r.id=e.recording_id WHERE {plain}
+            UNION SELECT e.id FROM event e JOIN recording r ON r.id=e.recording_id
+            WHERE {by_edit.format(chosen)}"""
+        )
+    return "TRUE"
