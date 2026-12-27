@@ -21,7 +21,7 @@ Names such as `search`, `radio_loader` and `database.example` on this page are p
 
 ## Create the database roles
 
-The viewer uses two roles. `viewer_read` can only read. `viewer_edit` can also write to the schemas `viewer` and `viewer_derived`, and nowhere else.
+The viewer uses two roles. `viewer_read` can only read. `viewer_edit` can also write to the schemas `viewer` and `viewer_derived`, and nowhere else by default. [Meaning search](search-coverage.md) needs extra grants only when you opt in.
 
 Run this once in the search database, as an administrator. After `FOR ROLE`, replace `postgres` with the role that loads the search copy, such as `radio_loader`. Otherwise the viewer cannot read tables that a later release adds.
 
@@ -282,7 +282,7 @@ For a compatible rollback, put the earlier release in `VIEWER_IMAGE` and run `do
 | --- | --- |
 | Schema `viewer` | Yes. It is the only home of your edits |
 | `compose.yml`, `.env` and `config/` | Yes, in a private place. The connection files hold passwords |
-| Schemas `radio` and `viewer_derived` | No. They can be made again |
+| Schemas `radio` and `viewer_derived` | Keep the [meaning search budget and vectors](search-coverage.md) if enabled. The other tables can be made again |
 | The copies folder | Only the exports that you want to keep. Cleaned copies can be made again |
 
 The command below writes one dated file to the copies folder, the only folder on disk the container can write to. The viewer may keep running. Copy the file to another disk.

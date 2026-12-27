@@ -14,17 +14,24 @@ def test_filter_and_permissions(tmp_path):
     assert listen_embed.prose("Please send 2 spare batteries.")
     assert listen_embed.prose("The spare batteries are in Box 12.")
     for value in (
-        "Please drive to 12 north 34 west.",
-        "Please send to grid 42",
-        "Please visit the site.example now",
         "Please report to unit 3A",
         "Please check the value 2.5",
         "driver 123 is on the way",
-        "new!",
         "Store this CALL in the file",
-        "<tag>text</tag>",
         "here is the new road A23",
-        "BAD DATA INFO CALL",
+        "Please send 2 crews to gate 12",
+        "CALL THE DUTY TEAM AT 1200",
+        "BAD DATA INFO CALL",  # Four words with a request word can also be a status.
+    ):
+        assert listen_embed.prose(value)
+    for value in (
+        "Please drive to 12 north 34 west.",
+        "Please send to grid 42",
+        "Please visit the site.example now",
+        "new!",
+        "<tag>text</tag>",
+        "BAD DATA INFO CODE",
+        "ALERT 123 456 789",
     ):
         assert not listen_embed.prose(value)
     settings = tmp_path / "config"

@@ -3,12 +3,13 @@
 import asyncio
 from contextlib import asynccontextmanager
 from typing import Any
+from uuid import UUID
 
-from airsweeper.viewer import meaning
+from airsweeper.viewer import embedding, meaning
 from airsweeper.viewer.refresh import coverage, search_items
 from tests.viewer import data
 from tests.viewer.test_edits import change
-from tests.viewer.test_meaning import BASE, OPTIONS, browser, world
+from tests.viewer.test_meaning import BASE, MESSAGE, OPTIONS, browser, world
 from tests.viewer.test_refresh import catch_up, frames_for_many, load, on, remove
 from tests.viewer.test_search import NOON, transcribe
 
@@ -24,7 +25,7 @@ def test_no_types_no_history():
 
     options = {**OPTIONS, "revision": 1, "spent": 0, "allowed": []}
     connection: Any = Unread()
-    preview, parts = asyncio.run(meaning.plan(connection, options))
+    preview, parts = asyncio.run(meaning.plan(connection, options, scans={}))
     assert not parts and not preview["rows"] and preview["words"] == preview["count"] == 0
 
 
@@ -86,6 +87,137 @@ def test_coverage_reads_less_than_one_pass(world, browser, monkeypatch):
         catch_up(world)
 
 
+def test_replacing_the_last_message_clears_passages_without_reading_text(world):
+    recording = data.Recording("last-message", "EX-Receiver-2", NOON, data.PAGER)
+    recording.heard("pocsag", 1, decoded={"text": "Please bring the ladder"})
+    uid = UUID(recording.source["uid"][:32])
+
+    async def refresh(conn):
+        await conn.execute("SET LOCAL lock_timeout='300ms'")
+        await coverage._recording(conn, uid)
+
+    def totals():
+        return world.pg.execute(
+            """SELECT field,sum(items) FROM viewer_derived.coverage_passage
+                WHERE recording=%s GROUP BY field""",
+            (uid,),
+        ).fetchall()
+
+    try:
+        load(world, recording)
+        world.run(refresh)
+        assert totals() == [("Message", 1)]
+        recording.rows.clear()
+        recording.heard("pocsag", 2, decoded={"type": "state"})
+        load(world, recording, version="2")
+        with world.pg.transaction():
+            world.pg.execute("LOCK radio.document IN ACCESS EXCLUSIVE MODE")
+            world.run(refresh)
+        assert not totals()
+        assert not world.pg.execute(
+            "SELECT FROM viewer_derived.coverage_passage WHERE recording=%s", (uid,)
+        ).fetchall()
+    finally:
+        remove(world, recording.name)
+        catch_up(world)
+
+
+def test_daily_limit_skips_newer_passages(world, browser):
+    """A day can still pay for the short message behind a full batch of long ones."""
+    client, received = browser
+    busy = data.Recording("allowance", "EX-Receiver-2", NOON, data.PAGER)
+    for i in range(1001):
+        text = f"Please send the spare equipment to the team at gate {i % 100}"
+        busy.heard("pocsag", 100 + i, decoded={"text": text})
+    load(world, busy)
+    try:
+        catch_up(world)
+        assert client.post(BASE + "meaning/settings", json=OPTIONS | {"daily": 4}).is_success
+        report = client.get(BASE + "coverage").json()
+        assert report["summary"] and not report["loading"]
+        preview = report["preview"]
+        assert preview["count"] == 1 and preview["tokens"] == 4
+        assert preview["too_long"] and not preview["after"] and not received
+        assert client.post(BASE + "meaning/index", json={"quote": preview["quote"]}).json() == {
+            "indexed": 1
+        }
+        assert received == [MESSAGE]
+        spent = client.get(BASE + "coverage").json()["preview"]
+        assert not spent["count"] and spent["too_long"]
+    finally:
+        remove(world, busy.name)
+        catch_up(world)
+
+
+def test_estimate_continues_through_tied_readings(world, browser, monkeypatch):
+    """Carry a partial batch over several pages without revisiting every reading of one call."""
+    client, received = browser
+    monkeypatch.setattr(embedding, "SCAN", 2)
+    busy = data.Recording("partial", "EX-Receiver-2", NOON, data.PAGER)
+    short = "Please bring the car"
+    busy.heard("pocsag", 50, decoded={"text": short})
+    for i in range(1000):
+        busy.heard("example", 100 + i, decoded={"type": "state"})
+    load(world, busy)
+    pg = world.pg
+    key = pg.execute("SELECT event_key FROM radio.event WHERE kind='call'").fetchone()[0]
+    for i in range(6):
+        transcribe(world, key, f"slice-{i}", f"Please bring the car number {i % 5}")
+    try:
+        on(world, coverage._compare)
+        catch_up(world)
+        options = OPTIONS | {"daily": 8, "speech": True}
+        assert client.post(BASE + "meaning/settings", json=options).is_success
+        seen = []
+        safe = embedding.sender.safe
+
+        def observe(row):
+            seen.append(row["text"])
+            return safe(row)
+
+        monkeypatch.setattr(embedding.sender, "safe", observe)
+
+        def visit(after):
+            seen.clear()
+            result = client.get(BASE + "coverage", params={"after": after}).json()["preview"]
+            assert len(seen) <= 3
+            assert not result["too_long"]  # These readings fit on a fresh day.
+            return result
+
+        previous = visit("")["after"]
+        assert client.post(BASE + "meaning/settings", json=options).is_success
+        assert client.get(BASE + "coverage", params={"after": previous}).status_code == 409
+        preview = visit("")
+        assert preview["count"] == 1 and preview["after"] and not preview["quote"]
+        assert (
+            client.post(BASE + "meaning/index", json={"quote": preview["quote"]}).status_code == 409
+        )
+        for _ in range(3):
+            assert preview["after"]
+            preview = visit(preview["after"])
+        assert not preview["after"] and preview["count"] == 2 and preview["tokens"] == 8
+        assert not received
+        quote = {"quote": preview["quote"]}
+        # A source carried over from the first page must still pass the last reread.
+        pg.execute(
+            "UPDATE radio.event SET encrypted=true WHERE id IN (SELECT event_id FROM radio.document WHERE text=%s)",
+            (short,),
+        )
+        assert client.post(BASE + "meaning/index", json=quote).status_code == 409 and not received
+        pg.execute(
+            "UPDATE radio.event SET encrypted=false WHERE id IN (SELECT event_id FROM radio.document WHERE text=%s)",
+            (short,),
+        )
+        assert client.post(BASE + "meaning/index", json=quote).json() == {"indexed": 2}
+        assert received == [short, MESSAGE]
+        assert client.post(BASE + "meaning/index", json=quote).status_code == 409
+    finally:
+        pg.execute("DELETE FROM radio.transcript WHERE model LIKE 'slice-%'")
+        remove(world, busy.name)
+        on(world, coverage._compare)
+        catch_up(world)
+
+
 def test_large_quote_and_listener_totals(world, browser):
     client, received = browser
     report = lambda: client.get(BASE + "coverage").json()
@@ -104,7 +236,7 @@ def test_large_quote_and_listener_totals(world, browser):
             (model,),
         )
         catch_up(world)
-        settings = OPTIONS | {"daily": 404, "allowed": ["flex"]}
+        settings = OPTIONS | {"daily": 493, "allowed": ["flex"]}
         assert client.post(BASE + "meaning/settings", json=settings).is_success
         first = report()
         assert first["replica"]["models"] == [{"name": "invented", "texts": 1100, "dimensions": 2}]
@@ -118,7 +250,9 @@ def test_large_quote_and_listener_totals(world, browser):
         )
         on(world, coverage._compare)
         second = report()
-        assert second["replica"]["models"][0]["texts"] == 1099
+        assert (
+            next(m for m in second["replica"]["models"] if m["name"] == "invented")["texts"] == 1099
+        )
         assert second["preview"]["words"] == 4 and second["preview"]["rows"][0]["ready"] == 100
     finally:
         pg.execute("DELETE FROM radio.embedding WHERE model=%s", (model,))

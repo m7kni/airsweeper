@@ -6,14 +6,14 @@ import { h } from "../core/dom.js";
 import { saveSearch } from "../core/editing.js";
 import { redraw } from "../core/focus.js";
 import { roleName } from "../core/format.js";
-import { gaps, meaning } from "../core/meaning.js";
+import { askMeaning, gaps, meaning } from "../core/meaning.js";
 import { anchor, button, check, choice, field } from "../core/parts.js";
 import { firstPage, HAS, kindCount, KINDS, megahertz, question, resultList, STATES } from "../core/results.js";
 import { dateOf, day, moment, moments, time, zoneLabel } from "../core/time.js";
 
 const HOUR = 3600e3;
 const SHOWN = 9; // choices of one filter before "More"
-const MODES = { exact: "Finds the words as typed.", fuzzy: "Also finds small spelling differences.", meaning: "Likely matches. Your typed words are also sent after confirmation." };
+const MODES = { exact: "Finds the words as typed.", fuzzy: "Also finds small spelling differences.", meaning: "Search sends new query words to the configured server. Filters stay here." };
 
 const views = new WeakMap(); // what leave() and resume() need, by view
 let handed; // the first page that was asked for before the address changed: {href, reply}
@@ -234,16 +234,16 @@ function render(view, ctx) {
    * results that are on the page. The search that runs now stops at once, and goes on only after a
    * mistake. update(filters) returns the new filters.
    */
-  function open(update) {
+  function open(update, submitted = false) {
     const wanted = update(next);
     // What was typed counts too, unless this very change is about the text.
     const q = String(wanted.q ?? "") === String(next.q ?? "") ? box.value.trim() : String(wanted.q ?? "");
     next = { ...wanted, q: q ? [q] : [] };
-    ask();
+    ask(submitted);
   }
 
   /** Ask for the first page of "next". */
-  async function ask() {
+  async function ask(submitted = false) {
     asking?.abort();
     asking = new AbortController();
     const { signal } = asking;
@@ -254,8 +254,10 @@ function render(view, ctx) {
     right();
     list.pause();
     if (next.mode?.[0] === "meaning" || next.mode === "meaning") {
+      // Hand over the request itself. An address can never authorise a send.
+      if (submitted && q) handed = { href, reply: askMeaning(next, true) };
       state = "gone";
-      ctx.go(href, { replace: q === typed && href !== location.hash });
+      ctx.go(href, { replace: !submitted && q === typed && href !== location.hash });
       return;
     }
     section.setAttribute("aria-busy", "true");
@@ -291,7 +293,7 @@ function render(view, ctx) {
   const who = identities(filters, open);
   const warning = h("div", { role: "status" });
   const mode = one(filters, "mode") || "exact";
-  const list = mode === "meaning" ? meaning(ctx, settled) : resultList(ctx, {
+  const list = mode === "meaning" ? meaning(ctx, settled, mine) : resultList(ctx, {
     first: mine, open,
     refused: (error) => wrong(error, typed),
     answered(reply, signal) {
@@ -303,7 +305,7 @@ function render(view, ctx) {
   const section = h("section", { "aria-label": "Results" }, warning, list.node);
   const submit = (event) => {
     event.preventDefault();
-    open((now) => now);
+    open((now) => now, true);
   };
   const keep = (name) => filters[name] || [];
   const number = Object.entries(filters).filter(([name]) => name !== "q" && name !== "mode").flatMap(([, list_]) => list_).length;

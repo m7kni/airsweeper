@@ -1,4 +1,4 @@
-"""Search coverage, local estimates and explicit requests to the meaning stand-in."""
+"""Search coverage, estimates and explicit requests for meaning search."""
 
 from typing import Any
 
@@ -8,10 +8,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from airsweeper.viewer import meaning, refresh
+from airsweeper.viewer import embedding, meaning, refresh
 from airsweeper.viewer.api.changes import body, tables
 from airsweeper.viewer.api.items import _placeless
 from airsweeper.viewer.api.search import _filter
+from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.query import Filter
 from airsweeper.viewer.refresh import coverage as counts
 
@@ -102,9 +103,15 @@ async def coverage(request: Request) -> JSONResponse:
     async with tables(request.app.state.db.read()) as conn:
         # Compiling the field counts can take as long as the indexed reads.
         await conn.execute("SET LOCAL jit=off")
-        options = await meaning.settings(conn)
+        options = await embedding.settings(conn, request.app.state.settings)
         status = await counts.status(conn)
-        preview, _ = await meaning.plan(conn, options, status=status)
+        preview, _ = await meaning.plan(
+            conn,
+            options,
+            status=status,
+            scans=request.app.state.meaning_scans,
+            after=request.query_params.get("after", ""),
+        )
         rows = await _fields(conn, status["summary"])
         replica = await _replica(conn)
     return JSONResponse(
@@ -148,8 +155,11 @@ async def gaps(request: Request) -> JSONResponse:
 async def save(request: Request) -> JSONResponse:
     """Set the allowance, permitted types and consent. Send nothing."""
     asked = await body(request)
+    # The old page promised local simulation. Its Save cannot give permission to send.
+    if asked.get("enabled") and asked.get("server") is not True:
+        raise Problem("off", "Reload coverage before enabling the embedding server.", 409)
     async with tables(request.app.state.db.edit()) as conn:
-        await meaning.configure(conn, asked)
+        await embedding.configure(conn, request.app.state.settings, asked)
     return JSONResponse({})
 
 
@@ -158,19 +168,28 @@ async def index(request: Request) -> JSONResponse:
     return JSONResponse(
         {
             "indexed": await meaning.index(
-                request.app.state.db, (await body(request)).get("quote", "")
+                request.app.state.db,
+                request.app.state.settings,
+                (await body(request)).get("quote", ""),
+                request.app.state.meaning_scans,
             )
         }
     )
 
 
 async def query(request: Request) -> JSONResponse:
-    """Preview the query locally, or send the words on explicit confirmation."""
+    """Reuse a cached query, or send new words when Search is pressed."""
     asked = await body(request)
     typed, _ = _filter({"q": asked.get("q", ""), "zone": asked.get("zone", "")})
     given = Filter.read(asked.get("filter", {}))
     return JSONResponse(
-        await meaning.find(request.app.state.db, typed, given, asked.get("send") is True)
+        await embedding.find(
+            request.app.state.db,
+            request.app.state.settings,
+            typed,
+            given,
+            asked.get("send") is True,
+        )
     )
 
 

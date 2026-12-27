@@ -16,31 +16,36 @@ function table(title, rows, loading) {
 }
 
 function choices(data, run, changed) {
-  const { enabled, speech, allowed, daily, editable } = data;
+  const { enabled, speech, allowed, daily, editable, configured } = data;
   const save = (event) => {
     event.preventDefault();
     const form = new FormData(event.target);
-    run("settings", { enabled: form.has("enabled"), speech: form.has("speech"), allowed: form.getAll("type"), daily: Number(form.get("daily")) });
+    run("settings", { server: true, enabled: form.has("enabled"), speech: form.has("speech"), allowed: form.getAll("type"), daily: Number(form.get("daily")) });
   };
   return h("form", { class: "card", on: { submit: save, input: changed } }, h("h2", {}, "Meaning settings"),
-    h("fieldset", { disabled: !editable },
+    h("fieldset", { disabled: !editable || !configured },
       h("legend", {}, "Only allow these types"),
       h("div", { class: "acts" }, data.types.map((type) => check(type.toUpperCase(), { name: "type", value: type, checked: allowed.includes(type) }))),
-      check("Also include automatic transcripts", { name: "speech", checked: speech }),
+      check("Include transcripts, even short English sentences from calls with unknown privacy", { name: "speech", checked: speech }),
       check("Enable meaning search and sending typed words", { name: "enabled", checked: enabled }),
-      h("div", { class: "controls" }, field("Daily word limit", { name: "daily", value: daily, type: "number", min: 1, max: 1000000, required: true }),
+      h("div", { class: "controls" }, field("Daily token limit", { name: "daily", value: daily, type: "number", min: 1, max: data.maximum, required: true }),
         h("button", { class: "btn" }, "Save and estimate"))),
-    h("small", { class: "quiet" }, editable ? "Saving does not send text. Check the new estimate before indexing." : "Read only. Set up editing to change these settings."));
+    enabled && editable && button("Turn off meaning search", () => run("settings", { enabled: false, speech, allowed, daily })),
+    h("small", { class: "quiet" }, !configured ? "Set up the embedding server in the settings file first."
+      : editable ? "Saving sends no text. Check the estimate before indexing." : "Read only. Set up editing to change these settings."));
 }
 
 function summary(data, run, filters) {
   const { enabled, speech, allowed, preview, editable } = data;
   return h("section", { class: "card" }, h("h2", {}, `Search by meaning is ${enabled ? "on" : "off"}`),
-    h("p", {}, `Local simulation: ${data.model}. Only checked message prose${speech ? " and automatic transcript prose" : ""} from ${allowed.join(", ") || "no types"}. No encrypted items or positions.`),
-    note("Your typed words also go to the stand-in when you confirm a meaning search. Nothing goes to an outside service."),
+    h("p", {}, `${data.model} · ${data.dimensions} dimensions · $${data.price} per million tokens`),
+    h("p", {}, `Indexing sends plain sentences from checked messages${speech ? " and eligible call transcripts" : ""} from ${allowed.join(", ") || "no types"}. Text can include numbers, names, addresses and health details.`),
+    note("Encrypted and protected items, position reports, recordings and metadata stay here. The sender checks for test pages, coordinates, links and email addresses."),
+    note("When enabled, Search in Meaning mode sends new query words to the configured server. Filters stay here."),
     h("h3", {}, data.loading ? "Estimate pending" : `Next batch: ${preview.count} distinct passages`),
-    !data.loading && h("p", { class: "quiet" }, estimate(preview, data)),
-    h("div", { class: "acts" }, button("Send batch for indexing", () => run("index", { quote: preview.quote }), { cls: "main", disabled: !enabled || !editable || !preview.count }),
+    h("p", { class: "quiet" }, estimate(preview, data)),
+    preview.too_long && note("Some passages are too long for the daily token limit. They will stay unindexed unless you raise it."),
+    h("div", { class: "acts" }, button("Send batch for indexing", () => run("index", { quote: preview.quote }), { cls: "main", disabled: !enabled || !editable || !data.configured || !preview.count }),
       anchor("Back to search", link("search", { filters }))));
 }
 
@@ -66,7 +71,11 @@ function render(view, ctx) {
         draft = null;
         warning.textContent = "";
       }
-      const data = await get("/coverage", {}, ctx.signal);
+      let data = await get("/coverage", {}, ctx.signal);
+      while (data.preview.after) {
+        status.textContent = "Checking older passages against the remaining allowance…";
+        data = await get("/coverage", { after: data.preview.after }, ctx.signal);
+      }
       status.textContent = "";
       batch = summary(data, run, ctx.address.filters);
       if (draft) batch.querySelector("button").disabled = true;
@@ -74,8 +83,8 @@ function render(view, ctx) {
         h("div", { class: "two" }, batch, draft || choices(data, run, changed)),
         ...(data.as_of ? [h("p", { class: "quiet" }, `Oldest recording count: ${new Date(data.as_of).toISOString()}. Speech changes can take a worker pass to appear.`)] : []),
         table("Exact and fuzzy search", data.rows, data.loading), table("Meaning search", data.preview.rows, data.loading),
-        ...(data.replica ? [h("section", { class: "card" }, h("h2", {}, "Separate listener index"),
-          h("p", {}, `${data.replica.tokens} tokens reserved today (UTC). The viewer does not use this allowance.`),
+        ...(data.replica ? [h("section", { class: "card" }, h("h2", {}, "Shared vector index"),
+          h("p", {}, "Indexing and typed queries share one budget with the listener."),
           data.replica.as_of && h("small", { class: "quiet" }, data.replica.as_of === "pending" ? "Waiting for the viewer worker." : `Counted ${new Date(data.replica.as_of).toISOString()}.`),
           data.replica.models.map((model) => h("p", {}, `${model.name} (${model.dimensions} dimensions): ${model.texts ?? "Pending"} texts`)))] : []));
     } catch (error) {
