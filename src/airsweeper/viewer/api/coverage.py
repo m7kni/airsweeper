@@ -105,7 +105,13 @@ async def coverage(request: Request) -> JSONResponse:
         await conn.execute("SET LOCAL jit=off")
         options = await embedding.settings(conn, request.app.state.settings)
         status = await counts.status(conn)
-        preview, _ = await meaning.plan(conn, options, status=status)
+        preview, _ = await meaning.plan(
+            conn,
+            options,
+            status=status,
+            scans=request.app.state.meaning_scans,
+            after=request.query_params.get("after", ""),
+        )
         rows = await _fields(conn, status["summary"])
         replica = await _replica(conn)
     return JSONResponse(
@@ -165,6 +171,7 @@ async def index(request: Request) -> JSONResponse:
                 request.app.state.db,
                 request.app.state.settings,
                 (await body(request)).get("quote", ""),
+                request.app.state.meaning_scans,
             )
         }
     )

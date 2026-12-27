@@ -16,12 +16,18 @@ TEXT = "Please move the vehicle"
 
 @contextmanager
 def viewer_settings(folder, pg):
-    # Give one checked, invented pager message a natural sentence.
+    # Only the oldest message fits after the single-word search.
     pg.execute(
-        """UPDATE radio.document SET text=%s,text_hash=left(encode(sha256(convert_to(%s,'UTF8')),'hex'),32)::uuid
-        WHERE event_id=(SELECT e.id FROM radio.event e JOIN radio.protocol p ON p.id=e.protocol_id
-        WHERE p.name='pocsag' AND e.kind='message' AND e.checked='passed' AND NOT e.encrypted LIMIT 1)""",
-        (TEXT, TEXT),
+        """WITH pages AS (
+          SELECT e.id, row_number() OVER (ORDER BY e.t,e.id) AS n
+          FROM radio.event e JOIN radio.protocol p ON p.id=e.protocol_id
+          WHERE p.name='pocsag' AND e.kind='message' AND e.checked='passed' AND NOT e.encrypted
+        ), texts AS (
+          SELECT id, CASE WHEN n=1 THEN %s ELSE 'Please send the equipment to gate ' || n END AS body
+          FROM pages
+        ) UPDATE radio.document SET text=body,text_hash=left(encode(sha256(convert_to(body,'UTF8')),'hex'),32)::uuid
+          FROM texts WHERE event_id=texts.id""",
+        (TEXT,),
     )
     with gateway(folder):
         yield "embedding_file='embedding.json'\n"
@@ -42,6 +48,8 @@ def check(page: Page, viewer: Viewer) -> None:
         "check": ["none"],
         "receiver": ["EX-Receiver-1"],
     }
+    arrive(viewer, "large", *("Example text" for _ in range(1001)))
+    catch_up(viewer)
     page.get_by_role("link", name="Search coverage", exact=True).click()
     expect(page.get_by_role("table", name="Exact and fuzzy search")).to_be_visible()
     batch = page.get_by_role("button", name="Send batch for indexing")
@@ -49,7 +57,10 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(page.get_by_text("names, addresses and health details", exact=False)).to_be_visible()
     expect(page.get_by_role("checkbox", name="Include transcripts", exact=False)).to_be_visible()
     page.get_by_role("checkbox", name="Enable meaning search", exact=False).check()
-    page.get_by_role("button", name="Save and estimate").click()
+    page.get_by_role("spinbutton", name="Daily token limit").fill("6")
+    with page.expect_request("**/coverage?after=*"):
+        page.get_by_role("button", name="Save and estimate").click()
+    expect(page.get_by_text("too long for the daily token limit", exact=False)).to_be_visible()
     expect(batch).to_be_enabled()
     page.goto(viewer.url + "#/search?q=car&mode=meaning&kind=message")
     expect(page.get_by_text("Choose Search to send", exact=False)).to_be_visible()

@@ -20,6 +20,7 @@ from airsweeper.viewer.query import Filter, match
 from airsweeper.viewer.settings import Settings
 
 BATCH = 100
+SCAN = 2 * BATCH  # distinct new texts checked per estimate request
 TYPES = ("pocsag", "flex", "dmr", "nxdn48", "nxdn96", "nfm", "marine-fm", "airband-am", "fusion")
 
 
@@ -148,6 +149,7 @@ async def passages(
     *,
     recording: UUID | None = None,
     events: list[int] | None = None,
+    candidates: dict[bytes, int] | None = None,
 ):
     """Recheck current source flags and original text, even on a hit in a previous load."""
     speech = options["speech"] and bool(await refresh.existing(conn, "radio.transcript"))
@@ -157,7 +159,14 @@ async def passages(
         found.add(f"r.uid={found.value(recording)}")
     if events is not None:
         found.add(f"e.id=ANY({found.value(events)}::bigint[])")
-    raw = f"""SELECT e.event_key,e.id,p.name,r.uid,e.fields,r.path,c.mp3,e.t,e.t::date AS day,
+    distinct = ""
+    if candidates is not None:
+        # One call can have many readings. Only fetch the exact pairs in this slice.
+        ids = found.value(list(candidates.values()))
+        digests = found.value(list(candidates))
+        found.add(f"(e.id,h.digest) IN (SELECT * FROM unnest({ids}::bigint[],{digests}::bytea[]))")
+        distinct = "DISTINCT ON (e.id,h.digest)"
+    raw = f"""SELECT {distinct} e.event_key,e.id,p.name,r.uid,e.fields,r.path,c.mp3,e.t,e.t::date AS day,
         a.text,a.field,h.digest {sender.source(speech, by_recording=recording is not None)} AND {found.where}"""
     # Counting a recording needs neither the sender's tables nor any tokenizer files.
     sql = (
@@ -232,7 +241,7 @@ async def ranked(
     return items, partial
 
 
-async def summary(conn: AsyncConnection, options: dict):
+async def summary(conn: AsyncConnection, options: dict, position: tuple | None = None):
     """Use the worker's keys but read vector state live, including sends by the CLI."""
     fields = ["Message", "Transcript"] if options["speech"] else ["Message"]
     params = (options["allowed"], fields)
@@ -248,16 +257,28 @@ async def summary(conn: AsyncConnection, options: dict):
             (sender.MODEL, *params),
         )
         rows = await cur.fetchall()
-    # One live source check per distinct candidate, even when many calls repeat it.
+    # Freeze arrivals. Seek *after* choosing the newest copy so an older copy
+    # cannot reappear on every page. Tied times and multiple readings need both keys.
+    seek = ""
+    values = ()
+    if position:
+        marker, t, event, digest = position
+        seek = "WHERE t<%s OR (t=%s AND (event,digest)>(%s,%s))"
+        values = (t, t, event, digest)
+    else:
+        latest = await (await conn.execute("SELECT coalesce(max(id),0) FROM event")).fetchone()
+        assert latest
+        marker = latest[0]
     candidates = await (
         await conn.execute(
-            f"""SELECT digest,event FROM (SELECT DISTINCT ON(x.digest) x.digest,x.event,x.t
-        {source} AND b.text_hash IS NULL AND s.reserved IS NULL
-        ORDER BY x.digest,x.t DESC,x.event) q ORDER BY t DESC,event,digest LIMIT %s""".encode(),
-            (*params, BATCH),
+            f"""SELECT t,event,digest FROM (SELECT DISTINCT ON(x.digest) x.digest,x.event,x.t
+        {source} AND b.text_hash IS NULL AND s.reserved IS NULL AND x.event<=%s
+        ORDER BY x.digest,x.t DESC,x.event) q {seek} ORDER BY t DESC,event,digest LIMIT %s""".encode(),
+            (*params, marker, *values, SCAN + 1),
         )
     ).fetchall()
-    return rows, dict(candidates)
+    following = (marker, *candidates[SCAN - 1]) if len(candidates) > SCAN else None
+    return rows, {digest: event for _, event, digest in candidates[:SCAN]}, following
 
 
 async def find(

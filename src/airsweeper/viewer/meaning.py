@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import secrets
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
@@ -42,6 +44,17 @@ async def collect(conn: AsyncConnection, recording: UUID, *, has_items: bool) ->
         )
 
 
+@dataclass(frozen=True)
+class Scan:
+    """An unfinished estimate retains only a position and at most one batch of keys."""
+
+    position: tuple
+    revision: int
+    remaining: int
+    parts: dict[bytes, int]
+    too_long: bool
+
+
 def _quote(options: dict, parts: dict, tokens: int, rows: list, words: int = 0):
     quote = hashlib.sha256(str(options["revision"]).encode() + b"".join(parts)).hexdigest()
     return {
@@ -50,10 +63,19 @@ def _quote(options: dict, parts: dict, tokens: int, rows: list, words: int = 0):
         "words": words,
         "count": len(parts),
         "quote": quote,
+        "too_long": False,
+        "after": None,
     }, parts
 
 
-async def plan(conn: AsyncConnection, options: dict[str, Any], *, status: dict | None = None):
+async def plan(
+    conn: AsyncConnection,
+    options: dict[str, Any],
+    *,
+    scans: dict[str, Scan],
+    status: dict | None = None,
+    after: str = "",
+):
     """Quote the next bounded batch without sending text, once per distinct passage."""
     if not options["allowed"] or not options["configured"]:
         return _quote(options, {}, 0, [])
@@ -63,20 +85,29 @@ async def plan(conn: AsyncConnection, options: dict[str, Any], *, status: dict |
         return _quote(options, {}, 0, [])
     groups: dict[tuple, dict] = {}
     rows = []
-    candidates = None
-    events = None
-    if status["summary"]:
-        rows, candidates = await embedding.summary(conn, options)
-        events = list(candidates.values())
-    chosen = {}
-    tokens = words = 0
     remaining = min(
         options["daily"] - options["spent"], int(options["left"] * 1000000 / options["price"])
     )
-    async for part in embedding.passages(conn, options, events=events):
+    scan = scans.get(after)
+    if after and (
+        not scan
+        or not status["summary"]
+        or scan.revision != options["revision"]
+        or scan.remaining != remaining
+    ):
+        raise Problem("changed", "The estimate expired. Refresh coverage.", 409)
+    candidates = following = None
+    if status["summary"]:
+        rows, candidates, following = await embedding.summary(
+            conn, options, scan.position if scan else None
+        )
+        if scan:
+            candidates.update(scan.parts)
+    chosen = {}
+    tokens = words = 0
+    too_long = scan.too_long if scan else False
+    async for part in embedding.passages(conn, options, candidates=candidates):
         digest = part["digest"]
-        if candidates is not None and candidates.get(digest) != part["id"]:
-            continue
         state = "ready" if part["ready"] else "failed" if part["updated"] else "waiting"
         if candidates is None:
             key = (part["day"], part["field"])
@@ -98,25 +129,42 @@ async def plan(conn: AsyncConnection, options: dict[str, Any], *, status: dict |
             row["updated"] = max(
                 row["updated"], part["updated"].isoformat() if part["updated"] else ""
             )
-        if (
-            state == "waiting"
-            and digest not in chosen
-            and len(chosen) < embedding.BATCH
-            and tokens < remaining
-        ):
-            n = sender.tokens(part["text"])
-            if tokens + n <= remaining:
-                tokens += n
-                words += len(part["text"].split())
-                chosen[digest] = part["id"]
-    return _quote(options, chosen, tokens, rows or list(groups.values()), words)
+        if state != "waiting" or digest in chosen:
+            continue
+        # Even after today's tokens run out, distinguish a passage that
+        # cannot fit on a fresh day from one that can wait until tomorrow.
+        room = len(chosen) < embedding.BATCH and tokens < remaining
+        if not room and too_long:
+            continue
+        n = sender.tokens(part["text"])
+        if n > options["daily"]:
+            too_long = True
+        elif room and tokens + n <= remaining:
+            tokens += n
+            words += len(part["text"].split())
+            chosen[digest] = part["id"]
+    preview, parts = _quote(options, chosen, tokens, rows or list(groups.values()), words)
+    preview["too_long"] = too_long
+    if following and len(chosen) < embedding.BATCH and tokens < remaining:
+        # Keep cursors private to this viewer. A restart or eviction asks for a fresh estimate.
+        if len(scans) >= 32:
+            del scans[next(iter(scans))]
+        key = secrets.token_urlsafe()
+        scans[key] = Scan(following, options["revision"], remaining, chosen, too_long)
+        preview.update(after=key, quote="")
+    elif after:
+        # Indexing replays just this last slice and rechecks all earlier picks.
+        preview["quote"] = after + "." + preview["quote"]
+    return preview, parts
 
 
-async def index(db: Database, config: Settings, quote: str) -> int:
+async def index(db: Database, config: Settings, quote: str, scans: dict[str, Scan]) -> int:
     """Reject a changed preview. An uncertain send is never refunded."""
+    if not isinstance(quote, str) or not quote:
+        raise Problem("changed", "Check the estimate again before indexing.", 409)
     async with tables(db.read()) as conn:
         options = await embedding.settings(conn, config)
-        preview, parts = await plan(conn, options)
+        preview, parts = await plan(conn, options, scans=scans, after=quote.rpartition(".")[0])
     if not parts or quote != preview["quote"]:
         raise Problem("changed", "Check the estimate again before indexing.", 409)
     count, _ = await embedding.send(config, options, parts)

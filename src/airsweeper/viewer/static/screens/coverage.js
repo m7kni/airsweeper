@@ -44,6 +44,7 @@ function summary(data, run, filters) {
     note("When enabled, Search in Meaning mode sends new query words to the configured server. Filters stay here."),
     h("h3", {}, data.loading ? "Estimate pending" : `Next batch: ${preview.count} distinct passages`),
     h("p", { class: "quiet" }, estimate(preview, data)),
+    preview.too_long && note("Some passages are too long for the daily token limit. They will stay unindexed unless you raise it."),
     h("div", { class: "acts" }, button("Send batch for indexing", () => run("index", { quote: preview.quote }), { cls: "main", disabled: !enabled || !editable || !data.configured || !preview.count }),
       anchor("Back to search", link("search", { filters }))));
 }
@@ -70,7 +71,11 @@ function render(view, ctx) {
         draft = null;
         warning.textContent = "";
       }
-      const data = await get("/coverage", {}, ctx.signal);
+      let data = await get("/coverage", {}, ctx.signal);
+      while (data.preview.after) {
+        status.textContent = "Checking older passages against the remaining allowance…";
+        data = await get("/coverage", { after: data.preview.after }, ctx.signal);
+      }
       status.textContent = "";
       batch = summary(data, run, ctx.address.filters);
       if (draft) batch.querySelector("button").disabled = true;
