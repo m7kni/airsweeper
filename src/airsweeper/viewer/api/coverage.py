@@ -23,15 +23,14 @@ async def _fields(conn: AsyncConnection) -> list[dict[str, Any]]:
     # A missing field is a gap, not necessarily a job in the queue. Count current edits
     # directly, as query.match does, not the refresh worker's possibly older copies.
     models = ""
-    if len(await refresh.existing(conn, "radio.transcript", "radio.transcript_model")) == 2:
-        models = f"""UNION ALL SELECT e.t::date,'Speech',m.model,
+    if await refresh.existing(conn, "radio.call_transcript"):
+        # The copy decides which calls can be transcribed. A finished reading can
+        # still be waiting for the viewer's word index.
+        models = f"""UNION ALL SELECT e.t::date,'Speech',t.model,
             t.state='done' AND strpos(s.transcript,t.text)>0,
-            t.state='failed', t.state IS NULL OR (t.state='done' AND coalesce(strpos(s.transcript,t.text),0)=0),t.loaded
-            {_JOIN} LEFT JOIN protocol p ON e.protocol_id=p.id
-            CROSS JOIN LATERAL (SELECT model FROM transcript_model WHERE protocols IS NULL OR p.name=ANY(protocols)
-                UNION SELECT model FROM transcript WHERE event_key=e.event_key) m
-            LEFT JOIN transcript t ON e.event_key=t.event_key AND t.model=m.model
-            WHERE e.kind='call' AND NOT e.encrypted"""
+            t.state='failed', t.state='waiting' OR (t.state='done' AND coalesce(strpos(s.transcript,t.text),0)=0),t.loaded
+            {_JOIN} JOIN radio.call_transcript t ON t.event_id=e.id
+            WHERE t.state<>'not allowed'"""
     sql = f"""WITH worth AS ({search_items._WORTH} UNION {search_items._EDITED}), fields AS (
         SELECT e.t::date AS day,v.field,'Words' AS model,v.ready,
             l.failed IS NOT NULL AND s.id IS NULL AS failed,
