@@ -14,3 +14,4 @@
 .period .track { min-width: 58px; flex: 1; background: var(--grid); border-radius: 3px; overflow: hidden; }
 .period .track span { display: block; height: 11px; background: var(--series); }
 .period ul { padding-left: 18px; font-size: 14px; }
+.period li a { display: inline-flex; align-items: center; min-height: 24px; }
