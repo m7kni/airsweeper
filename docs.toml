@@ -27,6 +27,9 @@ Settings = "configuration.md"
 Telemetry = "telemetry.md"
 
 [[site.nav]]
+"Job dashboard" = "job-dashboard.md"
+
+[[site.nav]]
 "What it recognises" = "detectors.md"
 
 [[site.nav]]
@@ -35,6 +38,7 @@ Telemetry = "telemetry.md"
 [[site.nav]]
 Viewer = [
     { "Set up the viewer" = "viewer/setup.md" },
+    { "Connect an app" = "viewer/api.md" },
     { "Deploy the viewer" = "viewer/deploy.md" },
     { "Edits and backup" = "viewer/edits-and-backup.md" },
     { "Everyday tasks" = "viewer/everyday-tasks.md" },
@@ -69,6 +73,3 @@ Extending = [{ "Add a detector" = "adding-a-detector.md" }, { "Country packs" = 
 icon = "fontawesome/brands/github"
 link = "https://github.com/rknightion/airsweeper"
 name = "GitHub Repository"
-
-[[site.nav]]
-"Job dashboard" = "job-dashboard.md"

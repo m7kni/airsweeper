@@ -9,7 +9,10 @@ from pathlib import Path
 import pytest
 
 from tests.viewer import data
+from tests.viewer.contract import check_api
 from tests.viewer.data import servers
+
+__all__ = ["check_api"]
 
 
 @pytest.fixture(scope="session")

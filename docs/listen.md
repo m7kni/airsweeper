@@ -8,14 +8,14 @@ reader: operator
 
 Run `listen` only on recordings you have authority to decode. It saves speech, identifiers, times and positions in a private folder. Read [law and privacy](law-and-privacy.md) first.
 
-Install airsweeper on the computer holding the recordings. For digital voice install [dsd-fme](https://github.com/lwvmobile/dsd-fme) with support for per-call WAV files, its event journal and Codec2 for M17. Install [FFmpeg](https://ffmpeg.org/) with the libmp3lame encoder for MP3 or the AAC encoder for AAC. Check the [licences and patent notice](https://github.com/rknightion/airsweeper/blob/main/THIRD_PARTY.md) before installing. These are separate programs on your PATH. The standard container omits them. APRS works without either program.
+Install airsweeper beside the recordings. The container includes [FFmpeg](https://ffmpeg.org/) with MP3 and AAC encoders. Outside the container, put FFmpeg with libmp3lame or AAC on your PATH. For digital voice install [dsd-fme](https://github.com/lwvmobile/dsd-fme) separately with per-call WAV files, the event journal and Codec2 for M17. Check the [licences and patent notice](https://github.com/rknightion/airsweeper/blob/main/THIRD_PARTY.md). APRS needs neither program.
 
 External radio decoders use your `PATH` and the settings supplied for that decoder. Install their libraries where the system can find them without extra shell variables. The standalone and pooled voice readers still accept `AIRSWEEPER_VOCODER=legacy`.
 
 For Yaesu System Fusion, install `dsd-neo` on PATH to retain short voice
 fragments that `dsd-fme` can miss. Both automatic and explicit Fusion replay
 prefer this executable, including when a DSD-FME pool is configured. If it
-is absent, Fusion uses `dsd-fme`. A failed Neo run stays eligible for retry.
+is absent, standalone replay tries `dsd-fme-neo` if installed, then `dsd-fme`. A failed Neo run stays eligible for retry.
 
 Give the centre frequency in MHz. To include extra recordings, repeat `--in` with a folder, a metadata file or its data file. For example, with invented frequencies and dates, run
 
@@ -213,22 +213,19 @@ failure totals. The decoder name and version travel with each row.
 ## Save paging data
 
 For authorised recordings, use `--mode pocsag` or `--mode flex` with both
-`--save-data` and `--database calls/listen.db`. Install multimon-ng separately
-with the POCSAG and FLEX_NEXT demodulators. Tests used version 1.6.2.
-The reader sends it raw demodulated samples on standard input. It saves private
-pages and recipient addresses in SQLite, with no decoder output on the console.
+`--save-data` and `--database calls/listen.db`. POCSAG is built in and can correct up to two bits per word.
+For FLEX, install multimon-ng with the FLEX_NEXT demodulator. Tests used
+version 1.6.2. The reader saves private pages and recipient addresses in
+SQLite without printing decoder output.
 
-The reader times a POCSAG address word by its exact BCH and parity and a
-FLEX frame by its sync and checked cycle and frame number. It pairs repeats
-in order. If the match is ambiguous, `time_basis=range` marks the start of
-the input and `time_window_s` gives its length. Every clock gets one
-continuous stream, even across 30-second
-filter blocks. Long inputs need temporary space for two PCM streams (about
-320 MB per hour per channel). The reader keeps the
-fixed clock and a clock fitted to the signal. It counts checked words once per
-rate and window and takes pages from just one clock with BCH evidence. This
-check does not guarantee every character. The reader keeps the modulation,
-routing and service fields separately from FLEX text.
+A checked POCSAG address word or FLEX frame gives the time. When a page
+cannot be placed unambiguously, `time_basis=range` marks the start of the
+examined cut and `time_window_s` gives its length. Long inputs need temporary
+space for two PCM streams (about 320 MB per hour per channel). The reader
+compares a fixed clock with one fitted to the signal for each POCSAG
+address slot or FLEX phase. Conflicting text may be withheld. A word check
+does not guarantee every character. FLEX routing and service fields are
+kept separately from text.
 
 ## Read amateur transmissions
 
@@ -311,11 +308,15 @@ Omit `--decoder-pool` to retry with the standalone decoder. Use separate output 
 
 ## What it reads
 
-Use one-channel SigMF with a sample rate, frequency and start time. The reader follows links and accepts plain or zstd-compressed samples in `ci8`, `ci16_le` and `cf32_le`. An index in `listen.sqlite` under the data folder caches folder listings and recording headers. You can remove it between runs. If a narrow recording covers a whole requested interval, the reader prefers it. It takes simultaneous channels from one transform of each block. Allow scratch space for 384 kB per second per selected channel (1.92 MB for broadcast FM) in the largest recording, plus the decoder's temporary files.
+Use one-channel SigMF at 12 kS/s to 1 GS/s with a frequency and start time. Keep the data beside its metadata. The reader follows links and accepts plain or zstd-compressed `ci8`, `cu8`, `ci16_le` and `cf32_le`. The `listen.sqlite` index in the data folder caches folder listings and recording headers. You can remove it between runs.
+
+The reader prefers a narrow recording that covers the whole requested interval. It takes simultaneous channels from one transform of each block. For the largest recording, allow eight scratch bytes per channel sample plus decoder files. That is 384 kB/s at 48 kS/s, 1.92 MB/s for broadcast FM and 64 MB/s at 8 MS/s for television.
 
 The default `--mode auto` checks sync before running a decoder. To restrict the check, choose `dmr`, `dpmr`, `nxdn48`, `nxdn96`, `p25-1`, `p25-2`, `ysf`, `dstar`, `m17`, `x2-tdma` or `aprs`. A short fragment may have too few sync words. For trunked systems you need recordings of the voice channels. A control channel alone cannot supply audio. Phase 2 decoding can also require system parameters unavailable in a voice cut.
 
 ## What it saves
+
+The filenames and reports below apply to exports without `--database`. Database exports use stable audio names and store the results in SQLite.
 
 - The `encrypted` field in JSON is `true` for encrypted calls, `false` for calls explicitly signalled as clear and `null` when encryption was not stated. CSV leaves the last case blank. Encrypted calls keep their metadata with status `encrypted-skip` and no audio file.
 - Other calls get audio, including calls with no encryption information. Their MP3s are eligible for transcription and search as usual. Each file is named with UTC time, frequency in Hz, format, slot, destination, source and a sequence number. A missing slot is shown as `s0`.
@@ -324,13 +325,17 @@ The default `--mode auto` checks sync before running a decoder. To restrict the 
 
 Times use the recording clock and sample offsets. The first onset is estimated from the received envelope to a millisecond. When the format changes without a gap, the two decoders share the samples around the change. The new call is timed from its first recognised sync. When a recording starts during a call, the earliest possible time is the first sample. The dsd-fme journal uses the computer clock and supplies no sample offsets. For successive calls with no detectable gap on one slot, the reader estimates the next start from the preceding audio length. Location reports from decoder logs use the transmission onset. Audio length can differ from time on air if frames were lost.
 
-Temporary channels, logs and WAVs are removed on exit. After a forced kill, the next run in the same output folder clears abandoned scratch. The command checks for required programs before reading any recordings. If the DMR voice decoder times out, whether standalone or pooled, the reader tries once more with the same input in a fresh scratch folder. It discards partial results from the first attempt. This also applies to DMR found in `auto` mode and to harvest voice readers. Other pooled failures are not retried automatically. If a decoder fails or times out after any retry, the reports show `failed` for that stretch without the program's diagnostic text. The command continues and exits with a failure count and a non-zero status. Missing samples, damaged recordings and unreadable headers also get a failed row. Unknown times and frequencies are blank. A broken narrow recording leaves a wider copy available. Repair the input and rerun to replace its failed row.
+Temporary channels, logs and WAVs are removed on exit. After a forced kill, the next run clears abandoned scratch in the same output folder. Voice tools are checked up front. Data readers can report missing tools later.
+
+A DMR voice timeout triggers one retry in fresh scratch, including in automatic mode and harvest. Partial results are discarded. This applies to both standalone and pooled decoding. Other pool failures get no automatic retry.
+
+A failed stretch gets a `failed` row without diagnostic text. The command continues and returns a non-zero status. Missing samples, damaged recordings and unreadable headers also get a failed row. A wider recording can still cover a broken narrow one. Repair the input and rerun to replace the failed row.
 
 ## Continue an export
 
 The command creates a private output folder. If you supply an existing folder, only its owner may have access. The command leaves its permissions alone.
 
-After each recording, the command saves the audio, updates the reports and writes a private checkpoint in `.listen.jsonl`. Keep it with the reports. It contains the same sensitive information, including positions. Run the same command again to retry failed stretches and skip completed work, including silent channels. You can add frequencies or recordings. Changing the time cut, input file, mode or output format can create a new export of the same call. Use a new folder if you have reports without a checkpoint.
+Keep the private `.listen.jsonl` checkpoint with the reports. It includes sensitive data such as positions. Database exports keep checkpoints in SQLite. Repeat the command to retry failures and skip completed stretches, including silent channels. You can add recordings or frequencies. Changing inputs, time limits, mode or format can export a call twice. Start a new folder if the checkpoint is missing.
 
 Synthetic tests cover sync for all listed voice modes, output handling and the M17 audio path. The DMR timeout retry is tested with a synthetic channel and a simulated voice reader. The optional FreeDV test exercises the Codec2 modem separately. FreeDV is not yet a listen mode.
 
@@ -511,7 +516,7 @@ For a service, add `--loop 300` to either command to wait five minutes between p
 
 ### Short-range data
 
-Use `airsweeper listen 868.300 --mode e9ca --save-data --database private.db --out private`.
+Use `airsweeper listen 868.300 --mode e9ca --save-data --database private/listen.db --out private`.
 The mode selects a channel rate. A narrow voice cut cannot replace a wider packet recording.
 Use `--mode` with one of the following names.
 

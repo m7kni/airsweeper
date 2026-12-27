@@ -1,0 +1,402 @@
+"""Activity summaries, trunked radio, unknown signals, devices and packets."""
+
+from airsweeper.viewer.openapi.schema import (
+    AFTER,
+    KEY,
+    MARKER,
+    REC,
+    SEARCH,
+    UUID,
+    B,
+    I,
+    N,
+    S,
+    T,
+    arr,
+    either,
+    enum,
+    nullable,
+    obj,
+    op,
+    ref,
+    required,
+    response,
+)
+
+_STATE = {"refreshed": nullable(T), "loading": B}
+_SPAN = {
+    "from": T | {"description": "Inclusive start."},
+    "to": T | {"description": "Exclusive end."},
+}
+_HOURS = {
+    name: required(schema | {"description": schema["description"] + " Use a whole UTC hour."})
+    for name, schema in _SPAN.items()
+}
+_LIMIT = I | {"minimum": 1, "default": 100, "description": "Capped at 1000 rows."}
+_HZ = I | {"minimum": 0, "maximum": 999_999_999_999_999}
+_WHO = S | {"description": "Public identity in scheme::value form. Leave the network empty."}
+_PEOPLE = {
+    **_HOURS,
+    "identity": _WHO,
+    "days": S | {"description": "Group by local day in this time zone, such as Europe/London."},
+    "limit": _LIMIT,
+}
+_WHEN = {"day": nullable(S | {"format": "date"}), "first": T, "last": T}
+_IDENTITY = ref("SummaryIdentity")
+_CHECK = enum("passed", "failed", "none")
+_COUNTS = obj(
+    **_STATE,
+    events=I,
+    encrypted=I,
+    kinds=arr(obj(kind=S, events=I)),
+    types=arr(obj(type=S, title=S, events=I)),
+    receivers=arr(obj(receiver=nullable(S), events=I)),
+    checks=arr(obj(checked=_CHECK, events=I)),
+    hours=arr(obj(hour=T, kinds={"type": "object", "additionalProperties": I})),
+    faint=obj(
+        bursts=I,
+        windows=I,
+        hours=arr(obj(hour=T, receiver=nullable(S), bursts=I, windows=I)),
+    ),
+)
+_CHANNEL = obj(freq_hz=I, events=I, first=T, last=T, types=arr(obj(type=S, kind=S, events=I)))
+_IDENTITY_USE = obj(**_WHEN, identity=_IDENTITY, uses=arr(obj(role=S, kind=S, events=I)))
+_PAIR = obj(**_WHEN, **{"from": _IDENTITY, "to": _IDENTITY}, events=I, calls=I)
+
+_FIVE = {"minItems": 5, "maxItems": 5}
+_CHANGE = {
+    "increase": N,
+    "samples": arr(obj(receptions=I, transmissions=I, seconds=N)) | _FIVE,
+}
+_CHANGED_ID = arr(obj(**_CHANGE, identity=obj(id=S, scheme=S, value=S, network=nullable(S))))
+
+_SYSTEM = enum("DMR", "NXDN", "TETRA", "MPT 1327", "P25", "EDACS", "SmartNet")
+_TRUNKED = {
+    **_SPAN,
+    "before": S | {"description": "Exclusive upper cursor from the same marker."},
+    "through": S | {"description": "Inclusive lower cursor from the same marker."},
+    "system": _SYSTEM,
+    "freq": I
+    | {"minimum": 0, "maximum": 9_999_999_999_999, "description": "Exact frequency in Hz."},
+    **dict.fromkeys(("group", "radio", "sender", "recipient"), _WHO),
+    **dict.fromkeys(("slot", "network", "site", "opcode", "service", "colour", "frame"), S),
+    "protection": S | {"description": "Match true or false as text."},
+    "kind": enum("frame", "call", "message"),
+}
+_VIEW = enum("frames", "timeline") | {"default": "frames"}
+_PERSON = ref("TrunkedPerson")
+_EXACT = enum("exact", "at least")
+_ARRIVALS = obj(count=I, state=_EXACT)
+_PAGE = {"after": nullable(S), "marker": S, "searched_back_to": nullable(T)}
+_TRUNKED_ITEM = obj(
+    key=KEY,
+    recording=REC,
+    t=T,
+    system=_SYSTEM,
+    kind=S,
+    freq_hz=I,
+    frame_type=nullable(S),
+    encrypted=B,
+    slot=nullable(S),
+    activity=S,
+    **{"from": arr(_PERSON), "to": arr(_PERSON)},
+)
+_RANK = {"events": I, "first": T, "last": T}
+_SUMMARY = {**_PAGE, "events": I, "count_state": _EXACT, "as_of": T, "optional": {"pending": I}}
+_TRUNKED_SUMMARY = either(
+    obj(
+        **_SUMMARY,
+        frames=I,
+        systems=I,
+        channels=obj(rows=arr(ref("TrunkedChannel")), total=I),
+        groups=obj(rows=arr(ref("TrunkedRadio")), total=I),
+        handsets=obj(rows=arr(ref("TrunkedRadio")), total=I),
+    ),
+    obj(**_SUMMARY, breakdown=arr(obj(label=S, events=I))),
+    obj(
+        **_SUMMARY,
+        rows=arr(either(ref("TrunkedChannel"), ref("TrunkedRadio"), ref("TrunkedPair"))),
+        total=I,
+    ),
+)
+
+_MEASURES = {
+    "freq_hz": I,
+    "bandwidth_hz": N,
+    "seconds": N,
+    "snr_db": N,
+    "symbol_rate": N,
+    "deviation_hz": N,
+    "repeat_seconds": N,
+}
+_MEASURED = {
+    "recording": REC,
+    "t": T,
+    "modulation": nullable(S),
+    **{name: nullable(schema) for name, schema in _MEASURES.items()},
+}
+_DIFFERENCE = obj(optional={**_MEASURES, "modulation": B})
+_MEMBER = ref("UnknownMember")
+_FULL = KEY | {"minLength": 64}
+_OVERLAP = obj(key=KEY, protocol=S, title=S)
+_REVIEW = {"explained": B, "membership": S}
+_OMIT = arr(either(obj(key=_FULL, recording=REC), _MEMBER)) | {"maxItems": 10_000}
+_UNKNOWN = obj(
+    **_STATE,
+    after=nullable(S),
+    through=nullable(T),
+    writable=B,
+    explained=arr(obj(protocol=S, title=S, count=I)),
+    optional={"members": I, "membership": S},
+    names={"type": "object", "additionalProperties": S},
+    reference=nullable(obj(**_MEASURED, key=_FULL, optional={"overlap": _OVERLAP})),
+    items=arr(
+        either(
+            _MEMBER,
+            obj(
+                **_MEASURED,
+                key=_FULL,
+                group=UUID,
+                members=I,
+                best_snr_db=nullable(N),
+                structured=B,
+                repeating=B,
+                optional={"overlap": _OVERLAP},
+            ),
+            obj(**_MEASURED, uid=REC),
+            obj(key=_FULL, recording=REC, t=T, group=UUID, joined=B),
+        )
+    ),
+)
+
+_TEXT = S | {"maxLength": 256}
+_HEARD = {"key": KEY, "recording": REC, "t": T, "checked": _CHECK}
+_RECEPTION = ref("DeviceReception")
+_DEVICE = obj(
+    device=_IDENTITY,
+    receptions=I,
+    readings=I,
+    freq_hz=I,
+    interval_s=nullable(N),
+    names=arr(S),
+    units=arr(S),
+    also_heard=nullable(_RECEPTION),
+    last_heard=_RECEPTION,
+    last_measured=nullable(_RECEPTION),
+)
+_SERIES = obj(
+    name=S,
+    unit=nullable(S),
+    readings=I,
+    points=arr(obj(**_HEARD, value=N, break_before=B)),
+    optional={"buckets": arr(obj(t=T, until=T, min=N, max=N, samples=I))},
+)
+_PACKETS = {
+    **_SPAN,
+    "after": AFTER,
+    "type": _TEXT,
+    "check": _CHECK,
+    "symbol_rate": N | {"exclusiveMinimum": 0},
+    "tolerance": N | {"minimum": 0, "default": 0, "description": "Symbol rate tolerance in baud."},
+    "variant": _TEXT,
+    "address": _TEXT,
+    "path": _TEXT | {"description": "Match any one hop."},
+}
+_PACKET = obj(
+    **_HEARD,
+    type=S,
+    title=S,
+    encrypted=B,
+    symbol_rate=nullable(N),
+    variant=nullable(S),
+    address=nullable(S),
+    path=arr(S),
+    path_hidden=B,
+    payload_check=nullable(obj(present=nullable(B), passed=nullable(B))),
+)
+
+SCHEMAS = {
+    "AnalysisCell": obj(
+        **_SPAN,
+        hz=nullable(I),
+        receptions=I,
+        transmissions=I,
+        frames=I,
+        covered_seconds=N,
+        receptions_per_hour=nullable(N),
+        transmissions_per_hour=nullable(N),
+    ),
+    "SummaryIdentity": obj(id=S, scheme=S, value=S, name=nullable(S)),
+    "TrunkedPerson": obj(id=S, value=S, name=nullable(S)),
+    "TrunkedChannel": obj(**_RANK, freq_hz=I, system=_SYSTEM, frames=I, calls=I),
+    "TrunkedRadio": obj(**_RANK, who=_PERSON, frames=I, calls=I, encrypted=I),
+    "TrunkedPair": obj(**_RANK, **{"from": _PERSON, "to": _PERSON}, kind=S),
+    "UnknownMember": obj(
+        **_MEASURED,
+        key=_FULL,
+        group=UUID,
+        optional={"difference": _DIFFERENCE, "overlap": _OVERLAP},
+    ),
+    "DeviceReception": obj(
+        **_HEARD,
+        reading_state=enum("encrypted", "measured", "not_decoded", "missing"),
+        name=nullable(S),
+        unit=nullable(S),
+        value=nullable(N),
+    ),
+}
+
+_CELL = ref("AnalysisCell")
+OPERATIONS = {
+    "GET /unusual": op(
+        either(
+            obj(**_STATE, complete={"const": False}, message=S),
+            obj(
+                **_STATE,
+                complete={"const": True},
+                periods=arr(obj(**_SPAN, seconds=N)) | _FIVE,
+                kinds=arr(enum("call", "message", "signal")),
+                omitted=I,
+                totals=obj(channels=I, busier=I, new=I),
+                channels=arr(obj(**_CHANGE, hz=I)),
+                busier=_CHANGED_ID,
+                new=_CHANGED_ID,
+            ),
+        ),
+        query={
+            "date": required(S | {"format": "date"}),
+            "zone": S | {"default": "Europe/London"},
+        },
+        description="Compare 18:00 to midnight with the four previous weeks. "
+        "Samples follow periods, newest first. Increase is in transmissions per covered hour.",
+    ),
+    "GET /analysis/choices": op(obj(receivers=arr(S), latest=nullable(T))),
+    "GET /analysis": op(
+        either(
+            obj(complete={"const": False}, message=S),
+            obj(
+                complete={"const": True},
+                **_STATE,
+                filter=ref("Filter"),
+                read=arr(ref("SearchTerm")),
+                total=_CELL,
+                hours=arr(_CELL),
+                days=arr(_CELL),
+                channels=arr(_CELL),
+                gaps=arr(obj(**_SPAN, hz=I, seconds=N)),
+            ),
+        ),
+        query=SEARCH,
+        description="Supply from and to in q or filter, up to eight days apart. "
+        "Narrow the search if complete is false. A period can hold up to 25000 matches.",
+    ),
+    "GET /summary/counts": op(_COUNTS, query=_HOURS),
+    "GET /summary/channels": op(
+        obj(**_STATE, channels=arr(_CHANNEL), more=B),
+        query={"low": _HZ, "high": _HZ, "limit": _LIMIT},
+        description="Include low and exclude high. If more is true, the limit cut the list short.",
+    ),
+    "GET /summary/identities": op(
+        obj(**_STATE, identities=arr(_IDENTITY_USE), more=B), query=_PEOPLE
+    ),
+    "GET /summary/pairs": op(obj(**_STATE, pairs=arr(_PAIR), more=B), query=_PEOPLE),
+    "GET /trunked/items": op(
+        obj(**_PAGE, items=arr(_TRUNKED_ITEM), arrivals=_ARRIVALS),
+        query={
+            **_TRUNKED,
+            "view": _VIEW,
+            "after": AFTER,
+            "marker": MARKER,
+            "limit": I | {"minimum": 1, "maximum": 100, "default": 40},
+        },
+        description="Give each filter once. Continue with after even when the page is empty.",
+    ),
+    "GET /trunked/summary": op(
+        _TRUNKED_SUMMARY,
+        query={
+            **_TRUNKED,
+            "after": AFTER,
+            "marker": MARKER,
+            "view": enum(
+                "overview", "channels", "groups", "pairs", "handsets", "frames", "timeline"
+            )
+            | {"default": "overview"},
+            "all": S
+            | {
+                "description": "Use yes for all ranks instead of 40. Overview always returns up to 7."
+            },
+        },
+        description="Hourly summaries omit pending recordings. Otherwise pass after to continue "
+        "through sections of up to 10000 items.",
+    ),
+    "GET /trunked/arrivals": op(
+        _ARRIVALS,
+        query={**_TRUNKED, "view": _VIEW, "marker": required(MARKER)},
+    ),
+    "GET /unknown": op(
+        _UNKNOWN,
+        query={
+            "view": enum("clear", "faint", "moves", "groups") | {"default": "clear"},
+            "group": UUID | {"description": "Only for clear readings and membership changes."},
+            "explained": enum("1") | {"description": "Include overlaps with checked signals."},
+            "after": AFTER,
+            "modulation": S | {"description": "Exact match ignoring case."},
+            **{
+                name: S | {"description": "Number or inclusive range such as 10..30."}
+                for name in _MEASURES
+            },
+        },
+        description="Groups rank all matching members. Clear and faint filter 50 candidates at a "
+        "time. The moves view ignores measurements.",
+    ),
+    "POST /unknown/preview": op(
+        obj(selection=UUID, items=I, target=nullable(UUID)),
+        body=either(
+            obj(group=UUID, action=enum("merge"), target=UUID, optional={**_REVIEW, "omit": _OMIT}),
+            obj(
+                group=UUID,
+                action=enum("split"),
+                omit=_OMIT | {"minItems": 1},
+                optional={**_REVIEW, "target": nullable(UUID)},
+            ),
+            obj(
+                group=UUID,
+                action=enum("tag"),
+                optional={**_REVIEW, "omit": _OMIT, "target": nullable(UUID)},
+            ),
+        ),
+        responses={"409": response(ref("Error"), description="Review the current members again.")},
+        description="Use full item keys in omit. A merge needs a different group with members.",
+    ),
+    "GET /devices": op(
+        obj(
+            devices=arr(_DEVICE),
+            next=nullable(S),
+            series=arr(_SERIES),
+            more_series=B,
+            recent=arr(_RECEPTION),
+        ),
+        query={
+            **_SPAN,
+            "tab": enum("sensors", "meters") | {"default": "sensors"},
+            "device": _WHO,
+            "name": _TEXT,
+            "unit": _TEXT,
+            "after": AFTER,
+        },
+        description="Pass next as after. A device adds up to 12 series and 25 recent receptions. "
+        "Series above 240 readings use buckets instead of points. Name and unit filter readings "
+        "without lowering reception counts.",
+    ),
+    "GET /packets": op(
+        obj(items=arr(_PACKET), next=nullable(S), types=arr(obj(type=S, title=S))),
+        query=_PACKETS,
+        description="Pass next as after, even if none of the 60 candidates matched.",
+    ),
+    "GET /packets/count": op(
+        obj(count=I, complete=B),
+        query=_PACKETS,
+        description="With a symbol rate, variant, address or path, count matches in up to 1000 "
+        "candidates after the cursor. Otherwise ignore after and count up to 10000.",
+    ),
+}
