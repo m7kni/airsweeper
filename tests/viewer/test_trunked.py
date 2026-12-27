@@ -183,3 +183,49 @@ def test_trunked_half_open_dates(world: World) -> None:
     assert len(found["items"]) == 1
     assert found["items"][0]["t"] == "2025-01-05T00:00:01.000000Z"
     assert found["items"][0]["freq_hz"] == data.TRUNKED
+
+
+def test_trunked_nxdn_voice_uses_both_stored_protocols(world: World) -> None:
+    made = trunked.recording("ex-nxdn-voice")
+    for channel, mode in enumerate(("dmr", "nxdn48", "nxdn96")):
+        made.add("calls", mode, 10 + channel, channel, source="EX-Radio", destination="EX-Group",
+            seconds=3, status="audio")  # fmt: skip
+    trunked.install(world.pg, world.folder, made, replica=True)
+    stored = dict(
+        world.pg.execute("""SELECT p.name,e.event_key FROM radio.event e
+        JOIN radio.protocol p ON p.id=e.protocol_id WHERE e.kind='call'""")
+    )
+    assert stored.keys() == {"dmr", "nxdn48", "nxdn96"}
+    nxdn_keys = {stored["nxdn48"], stored["nxdn96"]}
+    client = world.browser()
+
+    overview = ask(client, "summary", view="overview")
+    assert overview["events"] == 3, "unfiltered trunked counts must include both NXDN voice modes"
+    assert overview["systems"] == 2
+    timeline = ask(client, "items", view="timeline")
+    assert {row["key"]: row["system"] for row in timeline["items"]} == {
+        stored["dmr"]: "DMR",
+        stored["nxdn48"]: "NXDN",
+        stored["nxdn96"]: "NXDN",
+    }
+
+    scoped = ask(client, "summary", view="channels", system="NXDN")
+    assert scoped["total"] == 2
+    assert {(row["system"], row["freq_hz"], row["calls"]) for row in scoped["rows"]} == {
+        ("NXDN", data.TRUNKED + 12_500, 1),
+        ("NXDN", data.TRUNKED + 25_000, 1),
+    }
+    timeline = ask(client, "items", view="timeline", system="NXDN")
+    assert {row["key"] for row in timeline["items"]} == nxdn_keys
+
+    # The importer gives voice identities their mode as a scheme. Leave the public IDs distinct.
+    for view, suffix, value in (("handsets", "radio", "EX-Radio"), ("groups", "group", "EX-Group")):
+        ranked = ask(client, "summary", view=view, system="NXDN")
+        assert {row["who"]["id"]: row["calls"] for row in ranked["rows"]} == {
+            f"nxdn48-{suffix}::{value}": 1,
+            f"nxdn96-{suffix}::{value}": 1,
+        }
+    for mode in ("nxdn48", "nxdn96"):
+        radio = f"{mode}-radio::EX-Radio"
+        result = ask(client, "items", view="timeline", system="NXDN", radio=radio)
+        assert [row["key"] for row in result["items"]] == [stored[mode]]
