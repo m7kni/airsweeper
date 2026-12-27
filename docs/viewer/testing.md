@@ -6,16 +6,19 @@ reader: contributor
 
 # Test the viewer
 
-Every check runs against a real ParadeDB in Docker and the real `airsweeper viewer` command. The data is invented and made by code.
+Browser checks run the real `airsweeper viewer` command against ParadeDB in Docker. The checks and timing runs use invented data, not recordings from a radio.
 
 ## Before you start
 
-- Run `just setup`, and have Docker running.
-- For browser checks, install the browser once:
+- Run `just setup`, start Docker and install FFmpeg for the media tests.
+- For browser checks, install the Playwright browsers you want to test. Chromium is the default:
 
     ```sh
     uv run --locked --with playwright==1.66.1 playwright install --only-shell chromium
+    uv run --locked --with playwright==1.66.1 playwright install firefox webkit
     ```
+
+On Linux, check the audio setup before testing playback. Firefox needs a working sound output, which can be a virtual sink on a headless machine. For WebKit, check that GStreamer has both an ID3 demuxer (`id3demux`) and an MP3 decoder. A decoder alone may not handle the tagged files.
 
 ## The invented evening
 
@@ -53,10 +56,24 @@ just test-search 2/4    # the second of four shares, as in CI
 ## Check a screen in a browser
 
 ```sh
-just viewer-check                      # every check
-just viewer-check frame                # one check
+just viewer-check                      # every check in Chromium
+just viewer-check-share 2/4            # the second of four shares in Chromium
 just viewer-check frame --shots /tmp/shots
+just viewer-check frame --browser firefox
+just viewer-check frame --browser webkit
 ```
+
+Use `just viewer-check --help` for check names. Each invocation selects one engine. A pass in one engine says nothing about the others.
+
+For an accessibility check, supply the unmodified `axe.min.js` from the `axe-core@4.14.1` npm package locally:
+
+```sh
+just viewer-check frame --axe ./node_modules/axe-core/axe.min.js
+```
+
+The runner verifies the file's checksum. It fails on violations reported by the selected WCAG A and AA rules on the final page of each run. It does not audit every intermediate state or prove conformance. Check keyboard use and visual appearance separately.
+
+## Add a browser check
 
 To add a check, add one file, `tools/viewer/check_NAME.py`. Nothing lists it. It needs two functions:
 
@@ -81,18 +98,18 @@ def keyboard(page: Page, viewer: Viewer) -> None:
 
 Both run at 1440 px in light and in dark. Each of the four runs has its own copy of the database, its own server and a new browser profile, so a check may change data.
 
-A run fails if the page raises an error, a request fails, or the page asks another site for something. `page.route` is refused, so that no check can fake the API. In `keyboard`, a click, a hover or any other pointer use fails the run, also when the page has changed since. `just viewer-check-pointer` tests that rule. New tabs that a check opens are watched in the same way.
+A run fails if the page raises an error, a request fails unexpectedly, or the page asks another site for something. `page.route` is refused, so that no check can fake the API. In `keyboard`, a click, a hover or any other pointer use fails the run, also when the page has changed since. `just viewer-check-pointer` tests that rule. New tabs that a check opens are watched in the same way.
 
-On Linux, install a C compiler (`cc`) and the Linux development headers. When Docker adds or removes a bridge address, Chromium can cancel even requests to the local viewer. The runner builds a small library in a temporary directory and loads it only in the test browser. It keeps Chromium from subscribing to host route changes. The viewer and database use the network as usual. Each check runs once per theme and input path. A network failure fails the run.
+For Chromium on Linux, install a C compiler (`cc`) and the Linux development headers. When Docker adds or removes a bridge address, Chromium can cancel even requests to the local viewer. The runner builds a small library in a temporary directory and loads it only in the test browser. It keeps Chromium from subscribing to host route changes. The viewer and database use the network as usual. Each check runs once per theme and input path. A network failure fails the run.
 
 ## Time the queries at full size
 
 ```sh
 just viewer-scale --cpus 16 --memory 32
-just viewer-scale "one frequency" --rows 5000000
+just viewer-scale messages --rows 5000000
 ```
 
-This makes 70 million rows, about 99% of them control frames, and needs about 80 GB of disk where Docker keeps its data. Start it by hand, on a large machine. Hosted CI does not run it. The run stops if any row lacks its recording, type, decoder or identity, because the viewer's joins would hide such rows.
+By default the run makes 70 million rows, about 99% of them control frames, and needs about 80 GB of disk where Docker keeps its data. Start it by hand, on a large machine. Hosted CI does not run it. The run stops if any row lacks its recording, type, decoder or identity, because the viewer's joins would hide such rows.
 
 It times each named query through the viewer's own code. The cold time is one run after PostgreSQL's memory and the file cache of this database are emptied. The warm times are the median and the 95th percentile of 20 runs, or of fewer for a query that uses up its 30 seconds. The output then says how many. A warm 95th percentile above the target is a miss, and the plans of its statements are printed at the end. A miss does not make the command fail, because the run only measures.
 
@@ -101,3 +118,14 @@ Before the queries, the run makes the summaries and search rows through the view
 The names that start with "search:" or "count:" go through the search service. It stops looking after 0.8 seconds and says how far it got, so a time near that means an unfinished answer. The other lists go straight to the items, and show what the service gains.
 
 To time another query, add it to `QUERIES` in `tools/viewer/scale.py` with its target.
+
+## Time first pages instead of queries
+
+```sh
+just viewer-scale --screens
+just viewer-scale --screens messages --rows 5000000
+```
+
+`--screens` uses a different mix, with 80% trunked frames. It times the first page of each selected API request in the application, not browser rendering or network travel. `just viewer-scale --help` lists the page names. The full run lists and omits unavailable routes. Naming an unavailable route is an error.
+
+A page misses its target if the warm 95th percentile reaches 1 second, any request times out (including the cold one), or the run cannot finish all the warm readings in time. Read the `MISS` marks even if the command succeeds. This mode prints no query plans.
