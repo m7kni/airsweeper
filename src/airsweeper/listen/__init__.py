@@ -54,6 +54,7 @@ FIELDS = (
     "recording",
     "headers",
     "encrypted",
+    "privacy_evidence",
     "frequency_hz",
     "dbfs",
     "code",

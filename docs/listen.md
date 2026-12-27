@@ -124,6 +124,13 @@ An untimed decoder event needs a known source and destination and one
 matching WAV. The reader also checks the event’s slot and colour code
 where available.
 
+The DMR call field `privacy_evidence` names the checked link, indication or
+copy that decided the verdict. A complete voice superframe can carry a
+checked link after late entry. The privacy header is optional, so its absence
+alone leaves the state unknown. The harvest can also confirm clear from a
+directly overlapping copy with matching parties, slot and colour. Another
+transmission in the same conversation cannot settle it.
+
 ## Read DMR data without exporting voice
 
 For recordings you may decode, run

@@ -538,6 +538,44 @@ def test_short_link_stored_once(tmp_path):
         assert json.loads(fields)["decoded"]["network"] == 303
 
 
+@pytest.mark.parametrize("options", [0x02, 0x42])
+@pytest.mark.parametrize("evidence", ["voice LC header", "embedded LC", "terminator LC"])
+def test_correctable_voice_signalling(tmp_path, options, evidence):
+    from airsweeper.listen.decoder import Call
+    from airsweeper.listen.sync import Transmission
+    from airsweeper.synth import fourfsk as f
+
+    rng = np.random.default_rng(14)
+    idle = f.dmr_data(f.DATA_IDLE, f.IDLE, f.BS_DATA)
+    if evidence == "embedded LC":
+        # Late entry. No header, two bad bits in the B burst's EMB code.
+        bursts = f.dmr_superframe(rng, f.BS_VOICE, options)
+        bursts[1][[108, 149]] ^= 1
+    else:
+        kind = f.LC_HEADER if evidence == "voice LC header" else f.TERMINATOR
+        bursts = [f.dmr_header(kind, f.BS_DATA, options)]
+        bursts[0][[98, 101, 159]] ^= 1  # damaged slot type, intact full LC
+    first = [idle, *bursts, idle]
+    iq = f.dmr_iq(f.dmr_downlink(rng, first, [idle] * len(first)))
+    tx = Transmission(0, len(iq), 0, "dmr")
+    call = Call(tmp_path / "voice.wav", 0, len(iq) / 48000, slot=1)
+    rows, _ = listen_dmr.read(iq, 48000)
+    [(voice, fields)] = listen_dmr.voice_calls([call], rows, tx)
+    assert voice.encrypted is bool(options & 64)
+    assert fields["privacy_evidence"] == evidence
+    assert voice.wav == (None if options & 64 else call.wav)
+    assert voice.source == str(f.SOURCE) and voice.talkgroup == str(f.TALKGROUP)
+
+    # Even a complete superframe with no PI cannot substitute for a failed LC.
+    if evidence == "embedded LC":
+        bursts[2][116:148] ^= 1
+    else:
+        bursts[0][:80] ^= 1
+    rows, _ = listen_dmr.read(f.dmr_iq(f.dmr_downlink(rng, first, [idle] * len(first))), 48000)
+    [(voice, fields)] = listen_dmr.voice_calls([call], rows, tx)
+    assert voice == call and "privacy_evidence" not in fields
+
+
 def test_only_checked_encryption_blocks_voice(tmp_path):
     from dataclasses import replace
 

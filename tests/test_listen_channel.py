@@ -224,6 +224,7 @@ with wave.open("calls/20010101_000000_TGT_0_SRC_0.wav","wb") as wav:
         assert (slot, source, dest) == (1, str(fourfsk.SOURCE), str(fourfsk.TALKGROUP))
         row = json.loads(fields)
         assert row["colour"] == 5 and row["group"] is True
+        assert row["encrypted"] is False and row["privacy_evidence"] == "voice LC header"
         assert row["parties"][1]["scheme"] == "dmr-group"
         assert conn.execute("select count(*) from positions").fetchone()[0] == int(save_data)
         assert conn.execute(
