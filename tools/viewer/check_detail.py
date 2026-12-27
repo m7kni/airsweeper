@@ -11,6 +11,7 @@ from playwright.sync_api import Browser, Locator, Page, expect
 
 from airsweeper.viewer import migrate
 from tests.viewer.data import servers
+from tools.viewer.check_search import prepare, rows, settled, shown
 from tools.viewer.run import CHANGED, HEIGHT, TRIES, WIDTH, Viewer
 
 # A name that leads here. As on a home network, the browser then has no clipboard API.
@@ -195,11 +196,52 @@ def _query(page: Page) -> tuple[str, str]:
     return found["q"][0], found["item"][0]
 
 
+def _from_rows(page: Page, viewer: Viewer) -> None:
+    """A row that is on the page opens its item, by each way that leads to rows."""
+
+    def first() -> None:
+        settled(page)
+        row = rows(page).first
+        key = shown(page)[0]
+        row.click()
+        panel = page.locator("#panel")
+        expect(panel.get_by_text("Stored spectrum")).to_be_attached()
+        expect(panel.locator("section", has_text="Payload check")).to_be_visible()
+        address = parse_qs(urlsplit(page.url).fragment.partition("?")[2])
+        [(recording,)] = viewer.pg.execute(
+            "SELECT r.uid FROM event e JOIN recording r ON r.id=e.recording_id WHERE e.event_key=%s",
+            (key,),
+        )
+        assert (address["item"], address["rec"]) == ([key], [recording.hex])
+        _unfold(panel)
+        expect(panel).to_contain_text(key)
+
+    def visit(hash_: str) -> None:
+        page.goto("about:blank")
+        page.goto(viewer.url + hash_)
+
+    visit("#/search?q=kettle")
+    first()
+    for tile in ("Calls", "Messages", "Unknown signals", "Encrypted"):
+        visit("#/home?night=2025-10-25")
+        page.get_by_role("region", name="Counts").get_by_role("link", name=tile).click()
+        first()
+    visit("#/recordings")
+    table = page.get_by_role("table", name="Recordings", exact=True)
+    table.locator("tbody tr").last.get_by_role("link").click()
+    page.get_by_role("link", name="See its items").click()
+    first()
+
+
 def check(page: Page, viewer: Viewer) -> None:
     message = _message(viewer)
+    prepare(viewer)
     panel = _open(page, viewer.url, message)
     expect(panel.locator(".p-type")).to_have_text("POCSAG pager")
     expect(panel.locator("h2")).to_contain_text("Test 7:")
+    # The pager that the message is for, which is not the radio that heard it.
+    expect(panel.locator("dl").first.locator("dt")).to_have_text(["Pager"])
+    expect(panel.get_by_text("Receiver", exact=True)).to_be_hidden()
     # Simple at first: the long parts are closed.
     expect(panel.get_by_text("Start sample")).to_be_hidden()
     fixed = panel.locator("table.corrected tbody tr")
@@ -231,6 +273,8 @@ def check(page: Page, viewer: Viewer) -> None:
     panel.get_by_role("button", name="Find items with Length 12").click()
     expect(page.locator("#view h1")).to_have_text("Search")
     assert _query(page) == ("field.header.length:12", message[0])
+    settled(page)
+    assert shown(page) == [message[0]], "the filter does not find the item it came from"
     page.evaluate("document.querySelectorAll('#panel details').forEach((one) => (one.open = true))")
     panel.get_by_role("button", name="Find items with Last no").click()
     assert _query(page) == ("field.header.length:12 field.header.flags.last:false", message[0])
@@ -261,6 +305,8 @@ def check(page: Page, viewer: Viewer) -> None:
                   "EXISTS(SELECT FROM position o WHERE o.event_id=e.id)"):  # fmt: skip
         item = _pick(viewer, where)
         _complete(page, _open(page, viewer.url, item), item)
+
+    _from_rows(page, viewer)
 
     # One key in two recordings: the owner chooses, and the address then says which.
     twice = _pick(viewer, "d.text='Heard twice 0' AND r.radio='EX-Receiver-1'")
@@ -295,7 +341,9 @@ def check(page: Page, viewer: Viewer) -> None:
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
-    panel = _open(page, viewer.url, _message(viewer))
+    message = _message(viewer)
+    prepare(viewer)
+    panel = _open(page, viewer.url, message)
     for name in ("All other fields", "Header"):
         viewer.tab_to(page, panel.locator("summary", has_text=name))
         page.keyboard.press("Enter")

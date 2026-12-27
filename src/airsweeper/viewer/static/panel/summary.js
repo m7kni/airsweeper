@@ -11,7 +11,10 @@ const FROM = ["sender", "source", "device"];
 const LONG = 90;
 
 const called = (who) => who.name || who.value;
-const role = (text) => text.charAt(0).toUpperCase() + text.slice(1).replaceAll(/[-_]/g, " ");
+const PAGERS = ["pocsag", "flex"];
+// "Receiver" would read as the radio that heard the message, and a page is for a pager.
+const role = ({ role: text, scheme }) => (text === "receiver" && PAGERS.includes(scheme) ? "Pager"
+  : text.charAt(0).toUpperCase() + text.slice(1).replaceAll(/[-_]/g, " "));
 
 function heading({ kind, identities, texts, heard }) {
   const [text] = texts;
@@ -46,7 +49,7 @@ const said = (one) => h("div", { class: "said" },
 
 const people = (list) => h("dl", {}, list.map((who) => {
   const more = [who.name && who.value, who.scheme].filter(Boolean).join(", ");
-  return line(role(who.role), show({ label: role(who.role), value: called(who), find: who.find }), h("small", { class: "quiet" }, ` ${more}`));
+  return line(role(who), show({ label: role(who), value: called(who), find: who.find }), h("small", { class: "quiet" }, ` ${more}`));
 }));
 
 export default {

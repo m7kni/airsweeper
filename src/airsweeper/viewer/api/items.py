@@ -21,7 +21,6 @@ import re
 import struct
 from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
-from functools import cache
 from typing import Any
 from uuid import UUID
 
@@ -31,12 +30,12 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from airsweeper import taxonomy
 from airsweeper.viewer import ids, refresh
 from airsweeper.viewer.api.changes import tables
 from airsweeper.viewer.api.summary import _name, _public
 from airsweeper.viewer.edits.store import copy_there
 from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query import parse
 
@@ -47,21 +46,6 @@ def _names(text: str) -> frozenset[str]:
     return frozenset(text.split())
 
 
-# Types that the list of signal types does not have under the decoder's own name.
-_TITLES = {
-    "am": "AM voice",
-    "dcs": "Digital squelch code (DCS)",
-    "dmr-lrrp": "DMR location report",
-    "fm": "FM voice",
-    "mpt": "MPT 1327 signalling",
-    "nfm": "Narrow FM voice",
-    "nxdn-data": "NXDN data",
-    "pocsag-512-batch": "POCSAG pager batch",
-    "sensor-rtl433": "Sensor",
-    "tetra": "TETRA",
-    "tyre-rtl433": "Tyre pressure sensor",
-    "unknown": "Unknown signal",
-}
 _BASES = {
     "onset": "The start of the transmission",
     "link": "A link message that names the call",
@@ -103,18 +87,6 @@ _STATES = {
     "storage_busy": "waiting",
     "audio_busy": "waiting",
 }  # any other reason means that the file is not there as it was stored
-
-
-@cache
-def title(name: str | None) -> str:
-    """The plain name of a type."""
-    if not name:
-        return "Unknown type"
-    known = taxonomy.load()
-    if name in _TITLES or name in known:
-        return _TITLES.get(name) or known[name].label
-    first, *rest = re.split("[-_ ]+", name)
-    return " ".join([first.upper() if len(first) < 5 else first.capitalize(), *rest])
 
 
 def _label(name: str) -> str:
