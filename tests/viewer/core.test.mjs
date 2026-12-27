@@ -283,6 +283,20 @@ test("Enter saves, and the focus returns to a control that was drawn again", asy
   assert.equal(document.activeElement.textContent, "Rename");
 });
 
+test("a delayed dialog close leaves focus on the next control", () => {
+  const { view } = page();
+  const calls = button("Calls", () => {});
+  view.append(calls);
+  const box = edit({ title: "Choose a time range", body: field("From", { name: "from" }) });
+  // Escape returns focus before the browser delivers the close event. Tab can arrive in between.
+  box.open = false;
+  view.querySelector("button").focus();
+  calls.focus();
+  box.dispatchEvent(new Event("close"));
+  assert.equal(box.isConnected, false);
+  assert.equal(document.activeElement, calls, "delayed close stole focus from Calls");
+});
+
 test("Cancel, Close and Escape save nothing", async () => {
   for (const leave of [(box) => click(named(box, "Cancel")), (box) => click(named(box, "Close")), (box) => box.close()]) {
     const { view } = page();
