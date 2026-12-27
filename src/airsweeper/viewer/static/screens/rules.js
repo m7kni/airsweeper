@@ -18,25 +18,33 @@ function previewLists(reply, more) {
   const list = h("ul", { class: "plain rule-items" });
   const foot = h("div", { class: "acts" });
   const choices = h("div", { class: "acts", role: "group", "aria-label": "Preview lists" });
-  function show(name) {
+  function show(name, start = 0, trigger) {
     const part = reply.lists[name];
     for (const b of choices.children) b.setAttribute("aria-pressed", String(b.dataset.name === name));
     list.setAttribute("aria-label", labels[name]);
-    list.replaceChildren(...part.items.map((one) => h("li", {},
+    if (!start) list.replaceChildren();
+    const rows = part.items.slice(start).map((one) => h("li", {},
       anchor(`${full(one.t)}, ${mhz(one.freq_hz)} · ${one.kind}`, itemLink(one), { cls: "" }),
-      one.shared && h("span", { class: "quiet" }, " Also tagged elsewhere"))));
+      one.shared && h("span", { class: "quiet" }, " Also tagged elsewhere")));
+    list.append(...rows);
+    if (trigger === document.activeElement) rows[0]?.querySelector("a").focus();
     if (!part.count) list.append(h("li", { class: "quiet" }, "No items in this list."));
     foot.replaceChildren();
     if (part.more) foot.append(button("Show more", async (event) => {
-      event.currentTarget.disabled = true;
+      if (part.loading) return;
+      part.loading = true;
+      const clicked = event.currentTarget;
+      clicked.setAttribute("aria-disabled", "true");
       const last = part.items.at(-1);
       const next = await more(last.key + last.recording);
+      part.loading = false;
       if (next) {
+        const shown = part.items.length;
         part.items.push(...next.lists[name].items);
         part.more = next.lists[name].more;
-        if (choices.querySelector('[aria-pressed="true"]').dataset.name === name) show(name);
+        if (choices.querySelector('[aria-pressed="true"]').dataset.name === name) show(name, shown, clicked);
       }
-    }));
+    }, { disabled: part.loading }));
   }
   for (const [name, label] of Object.entries(labels)) {
     choices.append(button(`${label}: ${count(reply.lists[name].count)}`, () => show(name), { name, pressed: false }));

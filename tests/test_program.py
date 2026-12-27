@@ -6,6 +6,7 @@ import itertools
 import json
 import os
 import signal
+from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -105,12 +106,35 @@ def test_a_rate_too_low_to_move_on_is_refused() -> None:
 def test_a_long_stay_is_several_recordings() -> None:
     assert parts(150) == [60, 60, 30]
     assert parts(60) == [60]
+    assert parts(60.5) == [60, 0.5]
 
 
 def test_needs_add_up() -> None:
     total = needs([PLAN], [(RADIO, INFO)])
     assert (total.slices, total.recordings) == (2, 4)
     assert 0 < total.low_bytes < total.high_bytes
+    lossless = needs([PLAN], [(RADIO, INFO)], lossless=True)
+    assert lossless.low_bytes == lossless.high_bytes == total.high_bytes
+    for format_ in ("cu8", "ci8"):
+        eight = needs([PLAN], [(RADIO, replace(INFO, format=format_))])
+        assert eight.low_bytes == eight.high_bytes
+        assert eight.waiting_bytes == total.waiting_bytes / 2
+
+
+def test_a_short_dwell_still_needs_room_for_the_gain_probe(tmp_path: Path) -> None:
+    # A 0.4 s probe needs 3.84 MB. The recording itself fits in 1 MB.
+    plan = replace(PLAN, seconds=0.1, gain="auto")
+    assert needs([plan], [(RADIO, INFO)]).waiting_bytes == 3 * 960_000 + 3_840_000
+    config = Config(storage=Storage(reserve_gb=0, limit_gb=0.002))
+    source = Fake()
+
+    def paused(message: str) -> None:
+        raise InterruptedError(message)
+
+    job = Recorder(Folder(tmp_path), config, RADIO, [(RADIO, INFO)], source, say=paused)
+    with closing(job.catalogue), pytest.raises(InterruptedError, match="limit"):
+        job.run([plan])
+    assert source.captures == 0
 
 
 def test_a_pass_continues_where_it_stopped(tmp_path: Path) -> None:

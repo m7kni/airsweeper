@@ -7,7 +7,7 @@ import numpy as np
 from scipy import ndimage, signal
 
 from airsweeper.detectors import sensors
-from airsweeper.diagnostics import run_program
+from airsweeper.diagnostics import decoder_env, run_program
 from airsweeper.listen_bursts import spans
 from airsweeper.listen_readers import ReaderError
 from airsweeper.listen_srd import frames
@@ -138,7 +138,14 @@ def _external(iq, rate, model, *, native=False):
     if repeated:
         cmd.extend(["-R", "129"])
     try:
-        out = run_program(cmd, input=pcm.tobytes(), capture_output=True, check=True, timeout=120)
+        out = run_program(
+            cmd,
+            input=pcm.tobytes(),
+            env=decoder_env(),
+            capture_output=True,
+            check=True,
+            timeout=120,
+        )
     except OSError, subprocess.SubprocessError:
         raise ReaderError("rtl_433 failed to read the channel") from None
     accepted = []

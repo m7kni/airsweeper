@@ -312,7 +312,11 @@ class LongPacketJoin:
             elif self.prefix.size or right.size:
                 iq = np.concatenate((self.prefix, iq, right))
             raw = []
-            for delay, check, fields in listen_fields.packets(iq, rate, decoder[7:]):
+            # LoRa can reject other cuts' onsets before searching every chirp rate.
+            owned = (self.prefix.size + self.owned, self.prefix.size + size)
+            for delay, check, fields in listen_fields.packets(
+                iq, rate, decoder[7:], owned=None if sigfox else owned
+            ):
                 at = round(delay * rate) - self.prefix.size
                 if self.owned <= at < size:
                     raw.append((at / rate, check, fields))

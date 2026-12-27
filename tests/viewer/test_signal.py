@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -281,6 +282,27 @@ def test_a_tile_reads_only_its_own_bytes(bench: Bench, monkeypatch: pytest.Monke
     assert bench.get(f"{base}/0/mean/1/2").content == reply.content
     shutil.rmtree(folder)
     assert bench.failed(bench.get(f"{base}/0/mean/1/2", 404)) == "folder_missing"
+
+
+def test_a_spectrum_with_gap_durations_in_seconds(bench: Bench) -> None:
+    bench.load(message(20))
+    bench.huge = {"gaps": [[2, 0.125], [11, 1.0]]}
+    bench.set()
+    path = f"/recordings/{bench.recording().hex}/spectrum"
+    assert bench.get(path).json()["gaps"] == [
+        {"second": 2, "samples": RATE // 8},
+        {"second": 11, "samples": RATE},
+    ]
+    assert bench.get(path + "/0/mean/0/0").content == bench.cells[0, "mean"][:256, :256].tobytes()
+
+
+@pytest.mark.parametrize("lost", [-0.25, 1e300, "0.125", True])
+def test_an_invalid_gap_length_is_refused(bench: Bench, lost: object) -> None:
+    bench.load(message(20))
+    bench.huge = {"gaps": [[2, lost]]}
+    bench.set()
+    path = f"/recordings/{bench.recording().hex}/spectrum"
+    assert bench.failed(bench.get(path, 500)) == "bad_format"
 
 
 def test_a_spectrum_that_cannot_be_checked_or_is_not_there(bench: Bench) -> None:
@@ -955,8 +977,10 @@ def test_an_index_without_levels(shelf: Shelf) -> None:
 
 
 def test_the_largest_index_has_a_bound(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
-    # This is about memory. Measuring that slows the reading down, past the limit on a busy machine.
-    monkeypatch.setattr(signal.files.Lane.__init__, "__defaults__", (60.0,))
+    # Decode the whole index, even when JSON decoding alone takes longer than
+    # the storage deadline. Only the storage clock stands still for this memory
+    # test. test_a_share_that_hangs checks the deadline with the real clock.
+    monkeypatch.setattr(signal.files, "time", SimpleNamespace(monotonic=lambda: 0.0))
     fine = Fine(shelf.world, shelf.root)
     fine.high, fine.across, fine.there = 60_000, 4, 180_000
     fine.load(message(20))
@@ -965,7 +989,7 @@ def test_the_largest_index_has_a_bound(shelf: Shelf, monkeypatch: pytest.MonkeyP
     began = time.monotonic()
     fine.get(path)
     print(f"index read in {time.monotonic() - began:.1f} s")
-    fine.world.clients.clear()  # a new viewer has not read it yet
+    fine.world.clients.pop().__exit__(None, None, None)  # the next viewer reads a cold index
     _, most = peak(lambda: fine.get(path))
     print(f"largest index {most:.0f} MB")
     assert most < 300

@@ -35,6 +35,7 @@ class Item(NamedTuple):
     kind: str
     seconds: float | None
     transmission: int
+    event: int  # for joining identity roles, never part of a reply
 
 
 async def choices(request: Request) -> JSONResponse:
@@ -121,7 +122,7 @@ async def _items(conn: AsyncConnection, given: Filter) -> list[Item] | None:
         copies AS (SELECT h.id,c.peer FROM candidates h CROSS JOIN LATERAL (
             {_MEMBERS if grouped else ""}
             SELECT peer FROM ({links}) linked WHERE preferred AND NOT separate) c)
-        SELECT h.t,h.freq_hz,h.kind::text,h.seconds,coalesce(c.peer,h.id)
+        SELECT h.t,h.freq_hz,h.kind::text,h.seconds,coalesce(c.peer,h.id),h.id
         FROM hits h LEFT JOIN copies c ON c.id=h.id
         ORDER BY h.t,h.id"""
     try:

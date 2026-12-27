@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any
@@ -13,6 +14,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from airsweeper.harvest.copies import CARRIER
 from airsweeper.viewer.api.changes import tables
 from airsweeper.viewer.api.search import _filter, _limit, _there
 from airsweeper.viewer.api.summary import _name, _public
@@ -21,13 +23,15 @@ from airsweeper.viewer.query import search
 from airsweeper.viewer.query.match import Match
 
 _GAP = timedelta(hours=6)
+_SAME = timedelta(seconds=0.1)  # a radio does not send its next report this soon
+_SECONDS = 2 * search.SECONDS  # to start another read of the same page
 _HANDSET = frozenset(("dmr-gps", "dmr-udt", "dmr-lip", "dmr-lrrp", "dmr-hytera", "dmr-locn"))
 
 # Do not read decoder fields, text or raw bytes. The loader attaches a party only when exactly
 # one source, sender or device was recorded for the checked fix. A destination is not evidence.
 _POINTS = """SELECT e.event_key AS key,r.uid AS recording,e.t,e.kind::text AS kind,
     ST_Y(o.geog::geometry) AS latitude,ST_X(o.geog::geometry) AS longitude,
-    o.altitude_m,o.speed_kmh,o.course_deg,o.format,p.scheme,p.value
+    o.altitude_m,o.speed_kmh,o.course_deg,o.format,p.scheme,p.value,e.freq_hz,e.snr_db
     FROM radio.position o JOIN event e ON e.id=o.event_id JOIN recording r ON r.id=e.recording_id
     LEFT JOIN party p ON p.id=o.party_id
     WHERE e.id=ANY(%s) ORDER BY e.t DESC,e.uid DESC,r.uid DESC"""
@@ -38,15 +42,39 @@ async def _points(conn: AsyncConnection, _: Match, events: list[int]) -> list[di
         return []
     async with conn.cursor(row_factory=dict_row) as cursor:
         await cursor.execute(_POINTS, (events,))
-        rows = await cursor.fetchall()
+        return await cursor.fetchall()
+
+
+def _once(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each report once, by its clearest reading. A recording is read at several tunings.
+
+    This looks at one page, so a filter for one of the tunings still finds the report.
+    """
+    kept: dict[tuple, list[dict[str, Any]]] = {}
+    for row in sorted(
+        rows, key=lambda row: -math.inf if row["snr_db"] is None else row["snr_db"], reverse=True
+    ):
+        names = ("recording", "format", "latitude", "longitude", "scheme", "value")
+        same = kept.setdefault(tuple(row[name] for name in names), [])
+        if not any(
+            abs(one["t"] - row["t"]) < _SAME and abs(one["freq_hz"] - row["freq_hz"]) < CARRIER
+            for one in same
+        ):
+            same.append(row)
+    chosen = {id(row) for same in kept.values() for row in same}
+    return [row for row in rows if id(row) in chosen]
+
+
+async def _trails(conn: AsyncConnection, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What the screen gets of these reports, newest first."""
     stations: dict[str, dict[str, Any]] = {}
     earlier: dict[str, dict[str, Any]] = {}
     for row in reversed(rows):
         who = _public(row) if row["scheme"] and row["value"] else None
         if who:
             who = stations.setdefault(who["id"], who)
-        row.pop("scheme", None)
-        row.pop("value", None)
+        for name in ("scheme", "value", "freq_hz", "snr_db"):
+            row.pop(name, None)
         form, kind = row.pop("format"), row.pop("kind")
         row["report"] = (
             "Handset location" if form in _HANDSET else
@@ -77,15 +105,22 @@ async def positions(request: Request) -> JSONResponse:
     """List checked position reports for the search filter. Give 'after' back for earlier reports."""
     given, _ = _filter(request.query_params)
     given = replace(given, has=(*given.has, "position"))
-    limit = _limit(request)
+    limit, after = _limit(request), request.query_params.get("after")
+    points: list[dict[str, Any]] = []
+    end = time.monotonic() + _SECONDS
     async with tables(request.app.state.db.read()) as conn:
         await _there(conn)
-        reply = await search.page(
-            conn, given, request.query_params.get("after"), limit, project=_points
-        )
-    return JSONResponse(
-        {"points": reply.pop("items"), "gap_seconds": int(_GAP.total_seconds()), **reply}
-    )
+        while True:
+            reply = await search.page(conn, given, after, limit - len(points), project=_points)
+            points = _once(points + reply.pop("items"))
+            after = reply["after"]
+            # Copies leave room on the page. Half full is enough, so that each read is worth it.
+            if reply["complete"] or 2 * len(points) >= limit or time.monotonic() > end:
+                break
+        points = await _trails(conn, points)
+    if points:
+        reply["empty"] = None
+    return JSONResponse({"points": points, "gap_seconds": int(_GAP.total_seconds()), **reply})
 
 
 routes = [Route("/positions", positions)]

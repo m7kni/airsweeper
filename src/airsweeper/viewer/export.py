@@ -570,7 +570,7 @@ async def _export(conn: AsyncConnection, job: jobs.Job) -> bool:
     if await _disk(done.exists):  # the step that ended the file was not saved
         await _disk(os.replace, done, part)
     # "size" and "waiting" are the sizes of the two files, and "read" how far the second pass is.
-    at = job.result or {"size": 0, "waiting": 0, "read": 0, "columns": []}
+    at: dict[str, Any] = job.result or {"size": 0, "waiting": 0, "read": 0, "columns": []}
     job.result = at
     if spec["format"] == "json":
         ended = await _write_json(conn, job, at, part)
@@ -580,8 +580,13 @@ async def _export(conn: AsyncConnection, job: jobs.Job) -> bool:
     else:
         ended = await _write_csv(job, at, part, rows)
     if ended:
+        # Each row also has one byte in the file of withheld content.
+        left = jobs.settings.export_limit_bytes - at["size"] - spec["items"]
+        if left < 0:
+            raise Problem("too_large", "This file exceeds the limit for finished exports.")
         # The name of a whole file comes last of all.
         await _disk(os.replace, part, done)
+        await _trim(conn, here, left)
         job.result = {"size": at["size"]}
     return ended
 
@@ -764,6 +769,11 @@ async def show(conn: AsyncConnection, number: UUID) -> dict[str, Any]:
     message = None
     if state == "done" and row["until"] <= row["now"]:
         state, message = "expired", "This file was removed after a day. Export the items again."
+    elif state == "done" and row["result"].get("expired"):
+        state, message = (
+            "expired",
+            "The viewer made room for newer exports. Export the items again.",
+        )
     elif state == "failed":
         message = f"The export failed. {row['error']} {stopped}"
     elif state == "cancelled":
@@ -826,6 +836,30 @@ async def ready(conn: AsyncConnection, settings: Settings, number: UUID) -> dict
 # ---- Cleaning up
 
 
+async def _trim(conn: AsyncConnection, here: Path, budget: int) -> None:
+    """Keep the newest finished exports that fit. Serialise workers until the job commits."""
+    await conn.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK,))
+    rows = await conn.execute(
+        """WITH kept AS (
+            SELECT id,sum((result->>'size')::bigint + (spec->>'items')::bigint)
+                OVER (ORDER BY finished DESC,seq DESC) AS bytes
+            FROM viewer.job WHERE kind=%s AND state='done'
+                AND finished>now()-%s AND result->>'expired' IS NULL)
+        UPDATE viewer.job j SET result=j.result || '{"expired":true}'::jsonb
+        FROM kept k WHERE j.id=k.id AND k.bytes>%s RETURNING j.id""",
+        (KIND, KEEP, budget),
+    )
+    expired = await rows.fetchall()
+
+    def remove() -> None:
+        for (number,) in expired:
+            for suffix in (*FORMATS, "withheld", "rows"):
+                (here / f"{number}.{suffix}").unlink(missing_ok=True)
+
+    if expired:
+        await _disk(remove)
+
+
 @jobs.every(60)
 async def tidy(db: Database) -> None:
     """Remove the files of exports that failed, were stopped or are a day old, and their lists."""
@@ -837,9 +871,11 @@ async def tidy(db: Database) -> None:
     async with db.edit(60) as conn:
         if not await refresh.existing(conn, "viewer.job"):
             return
+        await _trim(conn, here, jobs.settings.export_limit_bytes)
         rows = await conn.execute(
             """SELECT id,state='done' FROM viewer.job WHERE kind=%s
-            AND (state IN ('waiting','running') OR state='done' AND finished>now()-%s)""",
+            AND (state IN ('waiting','running') OR state='done'
+                AND result->>'expired' IS NULL AND finished>now()-%s)""",
             (KIND, KEEP),
         )
         wanted = {str(number): done async for number, done in rows}
@@ -860,7 +896,8 @@ async def tidy(db: Database) -> None:
             WHERE NOT EXISTS(SELECT FROM viewer.change_set c WHERE c.selection=s.id)
                 AND NOT EXISTS(SELECT FROM viewer.job j WHERE j.kind=%(kind)s
                     AND j.spec->>'selection'=s.id::text AND (j.state IN ('waiting','running')
-                        OR j.state='done' AND j.finished>now()-%(keep)s))
+                        OR j.state='done' AND j.result->>'expired' IS NULL
+                            AND j.finished>now()-%(keep)s))
                 AND (s.made<now()-%(keep)s OR EXISTS(SELECT FROM viewer.job j
                     WHERE j.kind=%(kind)s AND j.spec->>'selection'=s.id::text))""",
             {"kind": KIND, "keep": KEEP},

@@ -21,15 +21,19 @@ READABLE = "NOT h.encrypted AND h.checked<>'failed' AND NOT h.incomplete"
 ONE_READING: LiteralString = f"""SELECT m.name,m.unit,m.value FROM measurement m
     WHERE m.event_id=h.event_id AND m.party_id=h.party_id AND {READABLE} ORDER BY m.name LIMIT 1"""
 
+
 # Start from this recording's events. OFFSET 0 keeps PostgreSQL from joining the whole
 # history of parties or measurements once per recording. A device can appear in both tabs.
-_TOTALS: LiteralString = f"""WITH heard AS MATERIALIZED (
+def for_recording(uid: LiteralString) -> LiteralString:
+    """The worker and the list must count an unrefreshed recording identically."""
+    return f"""WITH heard AS MATERIALIZED (
     SELECT {REPORT},{METER} AS meters
-    FROM recording r JOIN event e ON e.recording_id=r.id
+    FROM recording r CROSS JOIN LATERAL (SELECT * FROM event
+        WHERE recording_id=r.id AND kind IN ('frame','message') OFFSET 0) e
     CROSS JOIN LATERAL (SELECT party_id FROM event_party
         WHERE event_id=e.id AND role='device' OFFSET 0) x
     JOIN party p ON p.id=x.party_id LEFT JOIN protocol k ON k.id=e.protocol_id
-    WHERE r.uid=%(recording)s AND e.kind IN ('frame','message')
+    WHERE r.uid={uid}
 ), heads AS (
     SELECT DISTINCT ON (meters,party_id) *,count(*) OVER (PARTITION BY meters,party_id) AS reports
     FROM heard ORDER BY meters,party_id,t DESC,key DESC
@@ -40,8 +44,7 @@ _TOTALS: LiteralString = f"""WITH heard AS MATERIALIZED (
         WHERE event_id=h.event_id AND party_id=h.party_id OFFSET 0) m
     WHERE {READABLE} ORDER BY meters,h.party_id,m.name,m.unit,t DESC,key DESC
 )
-INSERT INTO viewer_derived.device_total
-    SELECT recording,meters,scheme,device,false,reports,t,key,checked,encrypted,incomplete,
+    SELECT recording,meters,scheme,device,false AS measured,reports,t,key,checked,encrypted,incomplete,
         m.name,m.unit,m.value FROM heads h LEFT JOIN LATERAL ({ONE_READING}) m ON true
     UNION ALL
     SELECT recording,meters,scheme,device,true,reports,t,key,checked,encrypted,incomplete,
@@ -51,4 +54,7 @@ INSERT INTO viewer_derived.device_total
 @refresh.step(STEP)
 async def _devices(conn: AsyncConnection, recording: UUID) -> None:
     await conn.execute("DELETE FROM viewer_derived.device_total WHERE recording=%s", (recording,))
-    await conn.execute(_TOTALS, {"recording": recording, "meter_types": list(METERS)})
+    await conn.execute(
+        f"INSERT INTO viewer_derived.device_total {for_recording('%(recording)s')}",
+        {"recording": recording, "meter_types": list(METERS)},
+    )

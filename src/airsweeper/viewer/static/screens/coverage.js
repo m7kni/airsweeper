@@ -47,21 +47,31 @@ function summary(data, run, filters) {
 function render(view, ctx) {
   const status = h("div", { role: "status" });
   const content = h("div");
+  const refresh = button("Refresh coverage", () => run());
+  const warning = h("div", { role: "status" });
+  let batch, draft;
+  function changed(event) {
+    draft = event.currentTarget;
+    batch.querySelector("button").disabled = true;
+    warning.textContent = "Unsaved changes. Save to refresh the estimate.";
+  }
   async function run(action, body) {
+    if (content.inert) return;
     status.textContent = "Checking coverage…";
+    refresh.setAttribute("aria-disabled", "true");
     content.inert = true;
     try {
       if (action) await send("POST", `/meaning/${action}`, body);
+      if (action === "settings") {
+        draft = null;
+        warning.textContent = "";
+      }
       const data = await get("/coverage", {}, ctx.signal);
       status.textContent = "";
-      const batch = summary(data, run, ctx.address.filters);
-      const changed = () => {
-        batch.querySelector("button").disabled = true;
-        status.textContent = "Unsaved changes. Save to refresh the estimate.";
-      };
-      content.replaceChildren(...(data.loading ? [note(`Coverage is incomplete. ${data.counted} of ${data.recordings} recordings counted, ${data.failures} failed. Waiting for the viewer worker. `,
-        button("Refresh coverage", () => run()))] : []),
-        h("div", { class: "two" }, batch, choices(data, run, changed)),
+      batch = summary(data, run, ctx.address.filters);
+      if (draft) batch.querySelector("button").disabled = true;
+      content.replaceChildren(...(data.loading ? [note(`Coverage is incomplete. ${data.counted} of ${data.recordings} recordings counted, ${data.failures} failed. Waiting for the viewer worker.`)] : []),
+        h("div", { class: "two" }, batch, draft || choices(data, run, changed)),
         ...(data.as_of ? [h("p", { class: "quiet" }, `Oldest recording count: ${new Date(data.as_of).toISOString()}. Speech changes can take a worker pass to appear.`)] : []),
         table("Exact and fuzzy search", data.rows, data.loading), table("Meaning search", data.preview.rows, data.loading),
         ...(data.replica ? [h("section", { class: "card" }, h("h2", {}, "Separate listener index"),
@@ -69,12 +79,13 @@ function render(view, ctx) {
           data.replica.as_of && h("small", { class: "quiet" }, data.replica.as_of === "pending" ? "Waiting for the viewer worker." : `Counted ${new Date(data.replica.as_of).toISOString()}.`),
           data.replica.models.map((model) => h("p", {}, `${model.name} (${model.dimensions} dimensions): ${model.texts ?? "Pending"} texts`)))] : []));
     } catch (error) {
-      if (!ctx.signal.aborted) status.replaceChildren(note(error.message, " ", button("Refresh coverage", () => run())));
+      if (!ctx.signal.aborted) status.replaceChildren(note(error.message));
     } finally {
       content.inert = false;
+      refresh.removeAttribute("aria-disabled");
     }
   }
-  view.append(...ctx.head("Missing text can mean nothing was kept. Waiting and failed count work still to do."), status, content);
+  view.append(...ctx.head("Missing text can mean nothing was kept. Waiting and failed count work still to do.", refresh), status, warning, content);
   run();
 }
 

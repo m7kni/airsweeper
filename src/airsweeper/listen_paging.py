@@ -8,12 +8,11 @@ import tempfile
 from collections import defaultdict
 from fractions import Fraction
 from functools import lru_cache
-from math import gcd
 
 import numpy as np
 from scipy import ndimage, signal
 
-from airsweeper.diagnostics import run_program
+from airsweeper.diagnostics import decoder_env, run_program
 from airsweeper.listen_bursts import bounds, spans
 from airsweeper.listen_fields import page
 from airsweeper.listen_readers import ReaderError
@@ -26,17 +25,36 @@ TOLERANCE = 0.011
 MAX_RATE = 1 + TOLERANCE
 
 
-def spectral_peak(samples, frequency, tolerance=TOLERANCE):
+def _peak_bound(values, frequency, size, lo, hi):
+    """Upper bound on every requested FFT bin, using one point per eight samples."""
+    # Use the nominal frequency within each group, but the exact bin frequency
+    # between groups. The shorter FFT wraps at size/8, hence the modulo.
+    weights = np.exp(-2j * np.pi * frequency * np.arange(8))
+    groups = np.pad(values, (0, -len(values) % 8)).reshape(-1, 8)
+    coarse = np.fft.fft(np.einsum("ij,j->i", groups, weights), size // 8)
+    peak = abs(coarse[np.arange(lo, hi + 1) % len(coarse)]).max()
+    # A common phase rotation does not change magnitude. Relative to the
+    # group centre the phase error is at most 2*pi*3.5 times the frequency
+    # error. Bound the sum by the triangle inequality, with room for float32.
+    delta = max(frequency - lo / size, hi / size - frequency)
+    return peak + (7 * np.pi * delta + 1e-4) * np.abs(values).sum()
+
+
+def spectral_peak(samples, frequency, tolerance=TOLERANCE, *, minimum=0.0):
     """Return frequency relative to the expected peak, and its coherent fraction."""
     if len(samples) * frequency < 24 or frequency >= 0.5:
         return 1.0, 0.0
     size = 1 << (8 * len(samples) - 1).bit_length()
     centre = size * frequency
-    spectrum = abs(np.fft.rfft(samples - samples.mean(), size))
     lo = max(1, round(centre * (1 - tolerance)))
-    hi = min(len(spectrum) - 2, round(centre * (1 + tolerance)))
+    hi = min(size // 2 - 1, round(centre * (1 + tolerance)))
     if hi < lo:
         return 1.0, 0.0
+    values = samples - samples.mean()
+    total = np.abs(samples).sum()
+    if minimum and _peak_bound(values, frequency, size, lo, hi) < minimum * total:
+        return 1.0, 0.0
+    spectrum = abs(np.fft.rfft(values, size))
     peak = lo + np.argmax(spectrum[lo : hi + 1])
     left, top, right = spectrum[peak - 1 : peak + 2]
     if top == 0:
@@ -44,10 +62,10 @@ def spectral_peak(samples, frequency, tolerance=TOLERANCE):
     # Interpolate to keep bin rounding from accumulating across long frames.
     shift = 0.5 * (right - left) / (2 * top - left - right) if top > max(left, right) else 0.0
     ratio = np.clip((peak + shift) / centre, 1 - tolerance, 1 + tolerance)
-    return float(ratio), float(top / np.abs(samples).sum())
+    return float(ratio), float(top / total)
 
 
-def clock(level, nominal):
+def clock(level, nominal, minimum=0.0):
     """Both directions of tone change contribute energy at the symbol rate."""
     # Bound the FFT on a long continuous channel. This still covers the
     # complete longest packet (the 5376-symbol test train).
@@ -55,7 +73,7 @@ def clock(level, nominal):
     step = max(1, int(nominal / 8))
     delay = max(1, round(nominal / 2))
     edges = (level[delay::step] - level[:-delay:step]) ** 2
-    return spectral_peak(edges, step / nominal)
+    return spectral_peak(edges, step / nominal, minimum=minimum)
 
 
 def windows(iq, fs, min_symbols, nominal):
@@ -88,13 +106,23 @@ CHANNEL_HZ = 9_000  # low-pass either side of the channel centre
 CHUNK_SECONDS = 30  # DSP workspace only. Never restart the decoder at this interval.
 
 
-def _resample(x, up_rate, down_rate):
-    r = Fraction(up_rate / down_rate).limit_denominator(5000)
-    return signal.resample_poly(x, r.numerator, r.denominator)
+@lru_cache(maxsize=6)
+def _pager_window(scale, dtype):
+    # Match resample_poly's default Kaiser design and input dtype. The three
+    # POCSAG rates, FLEX and the two audio precisions use six designs.
+    taps = signal.firwin(20 * scale + 1, 1 / scale, window=("kaiser", 5.0)).astype(dtype)
+    taps.flags.writeable = False
+    return taps
 
 
-def _audio(part, chunk, rate, clock_map):
-    """Correct the clock before sending audio to the fixed-rate pager demodulators."""
+def _resample_audio(x, up_rate, down_rate):
+    ratio = Fraction(up_rate, down_rate)
+    up, down = ratio.numerator, ratio.denominator
+    return signal.resample_poly(x, up, down, window=_pager_window(max(up, down), x.dtype))
+
+
+def _fit_clock(part, chunk, rate, clock_map):
+    """Leave the original samples in place if no burst needs a clock correction."""
     pieces = []
     fitted, real = clock_map
     origin, source = fitted[-1], real[-1]
@@ -103,13 +131,13 @@ def _audio(part, chunk, rate, clock_map):
     for a, b in windows(chunk, rate, 100, rate / 3200):
         # Choose one clock by transition energy, without trying multiple decodes.
         track = part[a + rate // 500 : min(b - rate // 500, a + rate * 3)]
-        best = 0.0
+        best = 0.10
         ratio = 1.0
         for baud in (512, 1200, 1600, 2400, 3200):
             nominal = rate / baud
             smooth = ndimage.uniform_filter1d(track, round(nominal * 0.5))
-            candidate, score = clock(smooth, nominal)
-            if score > max(best, 0.10):
+            candidate, score = clock(smooth, nominal, best)
+            if score > best:
                 ratio, best = candidate, score
         # A continuous page can fill the cut. Its weakest symbols then look
         # like the noise floor. Use the windows only to fit clocks, never to
@@ -123,9 +151,12 @@ def _audio(part, chunk, rate, clock_map):
             fitted.append(origin + (b + shift) / rate)
             real.append(source + b / rate)
             last = b
-    if pieces:
-        part = np.concatenate([*pieces, part[last:]])
-    return _resample(part, AUDIO_RATE, rate)
+    return np.concatenate([*pieces, part[last:]]) if pieces else part
+
+
+def _pcm(part, rate):
+    audio = _resample_audio(part, AUDIO_RATE, rate)
+    return np.clip(audio / MAX_DEVIATION_HZ * 24_000, -32_000, 32_000).astype("<i2")
 
 
 def _segments(iq, fs, clock_map):
@@ -139,7 +170,8 @@ def _segments(iq, fs, clock_map):
         first = max(0, pos - guard)
         x = np.asarray(iq[first : pos + size + guard], np.complex64)
         if fs != rate:
-            x = _resample(x, rate, fs).astype(np.complex64)
+            ratio = Fraction(rate / fs).limit_denominator(5000)
+            x = signal.resample_poly(x, ratio.numerator, ratio.denominator).astype(np.complex64)
         x = signal.oaconvolve(x, taps, mode="same")
         left = round((pos - first) * rate / fs)
         x = x[left : left + CHUNK_SECONDS * rate + 1]
@@ -163,12 +195,11 @@ def _segments(iq, fs, clock_map):
         offset = float(np.mean(np.percentile(live, [15, 85])))  # midway between the two tones
         offset = float(np.clip(offset, -MAX_DEVIATION_HZ / 2, MAX_DEVIATION_HZ / 2))
         centered = part - offset
-        audio = _resample(centered, AUDIO_RATE, rate)
-        pcm = np.clip(audio / MAX_DEVIATION_HZ * 24_000, -32_000, 32_000).astype("<i2")
-        clocked = _audio(centered, chunk, rate, clock_map)
-        fitted_time.append(origin + len(clocked) / AUDIO_RATE)
+        clocked = _fit_clock(centered, chunk, rate, clock_map)
+        pcm = _pcm(centered, rate)
+        fitted = pcm if clocked is centered else _pcm(clocked, rate)
+        fitted_time.append(origin + len(fitted) / AUDIO_RATE)
         real_time.append(pos / fs + len(part) / rate)
-        fitted = np.clip(clocked / MAX_DEVIATION_HZ * 24_000, -32_000, 32_000).astype("<i2")
         yield fitted, pcm
 
 
@@ -180,16 +211,6 @@ def codeword(data21):
             rem ^= 0x769 << (bit - 10)
     word = (data21 << 10 | rem) << 1
     return word | word.bit_count() & 1
-
-
-@lru_cache(maxsize=3)
-def _pager_window(speed):
-    # Match scipy.signal.resample_poly's default Kaiser design and input dtype.
-    # The 512 baud window alone has 220501 taps. Only three ratios are used.
-    scale = 22050 // gcd(speed * 8, 22050)
-    taps = signal.firwin(20 * scale + 1, 1 / scale, window=("kaiser", 5.0)).astype("f4")
-    taps.flags.writeable = False
-    return taps
 
 
 @lru_cache(maxsize=1)
@@ -224,9 +245,7 @@ def _batches(pcm, speed):
 
 def _block(pcm, speed):
     """Lock to exact sync. Compare sampling phases on this batch alone."""
-    samples = signal.resample_poly(
-        pcm.astype("f4"), speed * 8, AUDIO_RATE, window=_pager_window(speed)
-    )
+    samples = _resample_audio(pcm.astype("f4"), speed * 8, AUDIO_RATE)
     bits = (ndimage.uniform_filter1d(samples, 8) < 0).astype("u1")
     sync = np.unpackbits(np.frombuffer((0x7CD215D8).to_bytes(4, "big"), "u1"))
     batches = {}
@@ -363,7 +382,7 @@ _STATS = re.compile(r"^FLEX_NEXT\|(\d+)/\d+\|[^|]+\|BCH\|[^|]+\|0:(\d+)\|1:(\d+)
 
 def _flex_times(pcm, limit):
     """FLEX sync A and exact BCH frame information. Match by cycle and frame."""
-    samples = signal.resample_poly(pcm.astype("f4"), 6400, AUDIO_RATE)
+    samples = _resample_audio(pcm.astype("f4"), 6400, AUDIO_RATE)
     bits = (ndimage.uniform_filter1d(samples, 4) > 0).astype("u1")
     marker = np.unpackbits(np.frombuffer(bytes.fromhex("59395555"), "u1"))
     seen = set()
@@ -402,15 +421,6 @@ def _read(pcm, mode, stream=None, clock_map=None):
         return _pocsag(pcm, clock_map)
     pages = defaultdict(list)
     words = defaultdict(lambda: [0, 0])
-    anchors = defaultdict(list)
-    step = CHUNK_SECONDS * AUDIO_RATE
-    for start in range(0, len(pcm), step):
-        left = max(0, start - AUDIO_RATE // 10)
-        for key, t in _flex_times(
-            pcm[left : start + step + AUDIO_RATE], (start + step - left) / AUDIO_RATE
-        ):
-            if t * AUDIO_RATE >= start - left:
-                anchors[key].append(t + left / AUDIO_RATE)
     if stream is not None:
         stream.seek(0)
         source = {"stdin": stream}
@@ -432,6 +442,7 @@ def _read(pcm, mode, stream=None, clock_map=None):
                 "-",
             ],
             **source,
+            env=decoder_env(),
             capture_output=True,
             check=True,
             timeout=45 + len(pcm) // AUDIO_RATE,
@@ -455,6 +466,18 @@ def _read(pcm, mode, stream=None, clock_map=None):
             item = page(line)
             if "address" in item:
                 pending[line.split("|")[2], item["routing"]].append(item)
+    # Only checked pages need timestamps. Keep the BCH totals even on an empty read.
+    if not pages:
+        return pages, words
+    anchors = defaultdict(list)
+    step = CHUNK_SECONDS * AUDIO_RATE
+    for start in range(0, len(pcm), step):
+        left = max(0, start - AUDIO_RATE // 10)
+        for key, t in _flex_times(
+            pcm[left : start + step + AUDIO_RATE], (start + step - left) / AUDIO_RATE
+        ):
+            if t * AUDIO_RATE >= start - left:
+                anchors[key].append(t + left / AUDIO_RATE)
     for items in pages.values():
         _place(items, anchors, clock_map)
     return pages, words
@@ -465,7 +488,7 @@ def _variants(iq, rate, mode):
     if len(iq) <= rate * CHUNK_SECONDS:
         for fitted, fixed in _segments(iq, rate, clock_map):
             yield _read(fitted, mode, clock_map=clock_map)
-            if not np.array_equal(fitted, fixed):
+            if fitted is not fixed and not np.array_equal(fitted, fixed):
                 yield _read(fixed, mode)
         return
     # One uninterrupted decoder per clock. Anonymous files bound resident PCM
@@ -477,7 +500,8 @@ def _variants(iq, rate, mode):
             stream.write(pad)
         distinct = False
         for fitted, fixed in _segments(iq, rate, clock_map):
-            distinct |= not np.array_equal(fitted, fixed)
+            if not distinct and fitted is not fixed:
+                distinct = not np.array_equal(fitted, fixed)
             fitted_file.write(fitted)
             fixed_file.write(fixed)
         for stream in streams[: 2 if distinct else 1]:

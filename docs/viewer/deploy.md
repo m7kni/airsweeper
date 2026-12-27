@@ -107,6 +107,8 @@ If you drop the `radio` schema to rebuild the search copy, its grants go with it
 
 ### Settings of the example
 
+The example limits the viewer container to 4 GiB of memory, including its temporary files. Each JSON write to the viewer can carry up to 2 MiB. The viewer replies with HTTP 413 if the body is larger.
+
 | Variable in `.env` | Default | Meaning |
 | --- | --- | --- |
 | `VIEWER_IMAGE` | required | Image and release |
@@ -200,6 +202,50 @@ The original waits in `/tmp` while it is cleaned. That folder is in memory and h
     ```
 
 The viewer and the search copy must have the same schema version. When the release notes name a new one, upgrade the program that loads the search copy as well.
+
+## After a large load or an upgrade
+
+The loader owns the search tables. The viewer cannot refresh their planner statistics.
+Before the first refresh, run these statements as the loader in `psql` outside a
+transaction. Only shared harvests store the minutes that a decoder searched. The
+timeline uses them to identify silent recordings. A copy made by `listen sync`
+skips that index. Both kinds of copy use the second index to find calls and messages
+without reading the control frames.
+
+```sql
+SELECT to_regclass('radio.reading_minute') IS NOT NULL AS has_minutes \gset
+\if :has_minutes
+CREATE INDEX CONCURRENTLY IF NOT EXISTS reading_searched
+    ON radio.reading_minute (recording_id, decoder_id, minute) INCLUDE (state)
+    WHERE state IN ('empty','found');
+\endif
+
+CREATE INDEX CONCURRENTLY IF NOT EXISTS event_words
+    ON radio.event (recording_id, id) WHERE kind IN ('call','message');
+```
+
+Repeat the following step after each bulk load or restore. In `psql` as the
+database administrator, run it once after loading and again when the viewer
+worker has caught up. It only analyses tables present in this copy.
+
+```sql
+SELECT format('ANALYZE %I.%I', schemaname, tablename)
+FROM pg_tables WHERE schemaname IN ('radio','viewer_derived')
+\gexec
+```
+
+After deployment, warm the first page before handing the viewer over. Set
+`from` and `to` to whole UTC hours around a recent recording. Check that the
+timeline contains the recording and the totals agree. Readiness alone only
+checks the connection and schema.
+
+```sh
+api=http://127.0.0.1:8090/api/v1
+span='from=2025-01-01T18:00Z&to=2025-01-02T08:00Z'
+curl -fsS "$api/recordings?limit=1"
+curl -fsS "$api/recordings/timeline?$span"
+curl -fsS "$api/summary/counts?$span"
+```
 
 ## Roll back
 
