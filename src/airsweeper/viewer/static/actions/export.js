@@ -1,1 +1,196 @@
-export default null;
+// Export items to a CSV or JSON file. The server writes the file as a job, so a card at the foot of
+// the page shows how far it is. The card stays when the screen changes or the page is loaded again.
+//
+// What is exported is a fixed list. For every match it is made with the marker of the list on the
+// page, so items that arrived since are not in it. If its number is not the one on the button, the
+// dialog says the number and waits for a second press.
+import { ApiError, get, send } from "../core/api.js";
+import { edit } from "../core/dialog.js";
+import { $, h, styles } from "../core/dom.js";
+import { count } from "../core/format.js";
+import { anchor, button, field } from "../core/parts.js";
+import { many, question } from "../core/results.js";
+
+const KEY = "airsweeper-exports"; // the exports that this browser shows, shared by its tabs
+const PAUSE = 1000;
+const LONG_PAUSE = 5000; // while the viewer cannot be reached
+const items = (n) => many(n, ["item", "items"]);
+const OVER = ["done", "failed", "cancelled", "expired"];
+
+// ---- The cards
+
+const cards = new Map(); // by the id of the export
+const mine = new Set(); // started in this page, so the file is fetched as soon as it is there
+let timer;
+let asking = false;
+
+function known() {
+  try {
+    const list = JSON.parse(localStorage.getItem(KEY));
+    return Array.isArray(list) ? list.filter((id) => /^[0-9a-f-]{36}$/.test(id)) : [];
+  } catch {
+    return [...cards.keys()];
+  }
+}
+
+function remember(list) {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(list));
+  } catch {
+    // The cards last until the page closes.
+  }
+}
+
+function box() {
+  let found = $("#exports");
+  if (!found) {
+    styles("actions/export.css");
+    found = h("section", { id: "exports", "aria-label": "Exports" });
+    document.body.append(found);
+  }
+  return found;
+}
+
+function add(id) {
+  if (cards.has(id)) return;
+  const title = h("b", {}, "Export");
+  const text = h("p", { class: "small", role: "status" });
+  const bar = h("progress", { max: 1, value: 0, "aria-label": "Progress of the export" });
+  const rows = h("p", { class: "quiet small num" });
+  const acts = h("div", { class: "acts" });
+  const node = h("article", { "data-id": id }, title, text, bar, rows, acts);
+  cards.set(id, { node, title, text, bar, rows, acts, state: null });
+  box().append(node);
+}
+
+function drop(id) {
+  const card = cards.get(id);
+  if (!card) return;
+  const had = card.node.contains(document.activeElement);
+  card.node.remove();
+  cards.delete(id);
+  if (!cards.size) $("#exports")?.remove();
+  if (had) ($("#exports button, #exports a") || $("#main")).focus();
+}
+
+function dismiss(id) {
+  remember(known().filter((one) => one !== id));
+  drop(id);
+}
+
+async function cancel(id, pressed) {
+  pressed.disabled = true;
+  const card = cards.get(id);
+  try {
+    await send("POST", `/jobs/${id}/cancel`);
+    look();
+  } catch (error) {
+    card.rows.textContent = `Not cancelled. ${error.message}`;
+    pressed.disabled = false;
+  }
+}
+
+function draw(id, found) {
+  const card = cards.get(id);
+  if (!card) return;
+  const { state, written, items: n } = found;
+  card.title.textContent = `Export of ${items(n)} as ${found.format.toUpperCase()}`;
+  card.bar.value = found.share;
+  card.bar.hidden = OVER.includes(state);
+  card.rows.textContent = OVER.includes(state) ? "" : `${count(written)} of ${count(n)} rows written`;
+  if (card.state === state) return;
+  card.state = state;
+  const had = card.acts.contains(document.activeElement);
+  // Only a change of the state is read out, and not each step.
+  card.text.textContent = found.message ||
+    { waiting: "It waits for its turn.", running: "It is being written.", done: `The file has ${many(n, ["row", "rows"])}. It is kept for a day.` }[state];
+  card.text.classList.toggle("problem", state === "failed" || state === "expired");
+  const done = found.file && anchor("Download", `/api/v1/exports/${id}/file`, { cls: "btn small main", icon: "down" });
+  if (done) done.setAttribute("download", "");
+  card.acts.replaceChildren(...(OVER.includes(state)
+    ? [done, button("Dismiss", () => dismiss(id), { cls: "small", aria: `Dismiss the export of ${items(n)}` })].filter(Boolean)
+    : [button("Cancel", (event) => cancel(id, event.currentTarget), { cls: "small", aria: `Cancel the export of ${items(n)}` })]));
+  if (had) card.acts.firstElementChild.focus();
+  if (done && mine.delete(id)) done.click();
+}
+
+/** Ask for every export that is not over. While one is left, a next time is always planned. */
+async function look() {
+  if (asking) return;
+  asking = true;
+  clearTimeout(timer);
+  let pause = PAUSE;
+  for (const [id, card] of [...cards]) {
+    if (OVER.includes(card.state)) continue;
+    try {
+      draw(id, await get(`/exports/${id}`));
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) dismiss(id); // the viewer has other tables now
+      else {
+        card.rows.textContent = `${error.message} The export goes on without this page.`;
+        pause = LONG_PAUSE;
+      }
+    }
+  }
+  asking = false;
+  if ([...cards.values()].some((card) => !OVER.includes(card.state))) timer = setTimeout(look, pause);
+}
+
+/** Show the exports that this browser knows, also those that another tab started or dismissed. */
+function show() {
+  const list = known();
+  for (const id of [...cards.keys()]) if (!list.includes(id)) drop(id);
+  list.forEach(add);
+  look();
+}
+
+// ---- Asking for one
+
+async function start(target, fixed, format) {
+  let given;
+  if (target.items) given = { items: target.items.map(({ key, rec }) => ({ key, recording: rec })) };
+  else {
+    if (!fixed.list) {
+      const list = await send("POST", target.freeze || "/search/freeze", { ...question(target.address.filters), marker: target.marker });
+      fixed.list = list;
+      if (list.items !== target.count) {
+        const now = target.count === null ? `There are ${many(list.items, ["match", "matches"])}.` : `This list now has ${items(list.items)}, and not ${count(target.count)}.`;
+        throw new Error(`${now} Press Export again to export ${list.items === 1 ? "it" : "them"}.`);
+      }
+    }
+    given = { selection: fixed.list.selection };
+  }
+  const { id } = await send("POST", "/exports", { format, ...given });
+  mine.add(id);
+  remember([...known(), id]);
+  show();
+}
+
+function label({ items: chosen, count: n }) {
+  if (chosen) return chosen.length === 1 ? "Export 1 item" : `Export ${count(n)} selected`;
+  return n === null ? "Export every match" : `Export ${many(n, ["match", "matches"])}`;
+}
+
+function run(target) {
+  const fixed = {};
+  edit({
+    title: label(target),
+    body: [
+      field("Format", {
+        name: "format",
+        options: [["csv", "CSV, for a spreadsheet"], ["json", "JSON, for a program"]],
+        hint: "Both hold the same rows. JSON keeps lists and groups of values as they are.",
+      }),
+      h("p", { class: "quiet small" }, "The file has one row for each item, with times in UTC. It has no sound and no samples, only links to them."),
+    ],
+    save: "Export",
+    onSave: ({ format }) => start(target, fixed, format),
+  });
+}
+
+if (globalThis.window) { // a test loads this file without a page
+  addEventListener("storage", (event) => (event.key === KEY || event.key === null) && show());
+  show();
+}
+
+export default { icon: "down", label, run };

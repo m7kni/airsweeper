@@ -1,0 +1,186 @@
+"""Exporting a search result, against the real service, worker and database."""
+
+from __future__ import annotations
+
+import csv
+import json
+import re
+from typing import Any
+
+from playwright.sync_api import Download, Locator, Page, expect
+
+from tools.viewer.check_search import arrive, catch_up, prepare, rows, settled, stored, visit
+from tools.viewer.run import Viewer
+
+EDITS = True
+MANY = 12_000  # the page stops counting at 10,000
+EVERY = "Export every match"
+FAILED = "p.name='pocsag' AND e.checked='failed'"
+
+
+def read(download: Download) -> list[dict[str, Any]]:
+    assert re.fullmatch(
+        r"airsweeper-\d+-items?-\d{8}T\d{6}Z\.(csv|json)", download.suggested_filename
+    )
+    text = download.path().read_text()
+    if download.suggested_filename.endswith(".json"):
+        return json.loads(text)["items"]
+    return list(csv.DictReader(text.splitlines()))
+
+
+def keys(download: Download) -> list[str]:
+    return [row["key"] for row in read(download)]
+
+
+def ask(page: Page, button: str, format_: str) -> None:
+    page.get_by_role("button", name=button, exact=True).click()
+    dialog = page.get_by_role("dialog", name=button)
+    dialog.get_by_label("Format").select_option(format_)
+    dialog.get_by_role("button", name="Export", exact=True).click()
+    if button == EVERY:  # the exact number is only known now
+        said = f"There are {MANY:,} matches. Press Export again to export them."
+        expect(dialog.get_by_role("alert")).to_have_text(said, timeout=15_000)
+        dialog.get_by_role("button", name="Export", exact=True).click()
+    expect(dialog).to_have_count(0)
+
+
+def card(page: Page, text: str = "") -> Locator:
+    return page.locator("#exports article").filter(has_text=text)
+
+
+def fetch(page: Page, button: str, format_: str) -> Download:
+    """Export, and get the file that the page downloads by itself when it is done."""
+    with page.expect_download(timeout=20_000) as waiting:
+        ask(page, button, format_)
+    return waiting.value
+
+
+def many(viewer: Viewer) -> None:
+    """Enough items to look at an export while it is written."""
+    viewer.pg.execute(
+        """INSERT INTO event(t,sample_start,freq_hz,uid,event_key,recording_id,protocol_id,
+            decoder_id,kind,checked,fields)
+        SELECT t-n*interval '1 second',n,200000000,left(k,32)::uuid,k,recording_id,protocol_id,
+            decoder_id,kind,checked,'{"words":"invented"}'
+        FROM (SELECT * FROM event WHERE kind='message' ORDER BY id LIMIT 1) e
+        CROSS JOIN LATERAL (SELECT n,md5('a'||n)||md5('b'||n) AS k FROM generate_series(1,%s) n) x""",
+        (MANY,),
+    )
+    viewer.pg.execute("ANALYZE event")
+    catch_up(viewer)
+    viewer.pg.execute("SET search_path=radio,public")
+
+
+def check(page: Page, viewer: Viewer) -> None:
+    prepare(viewer)
+    visit(page, viewer, "#/search?type=pocsag&check=failed")
+    settled(page)
+    wanted = stored(viewer, FAILED)
+    assert len(wanted) == 15
+    # Items that arrive after the list are in neither the number nor the file.
+    arrive(viewer, "arrived", "invented and late")
+    catch_up(viewer)
+    file = fetch(page, "Export 15 matches", "json")
+    assert keys(file) == wanted
+    link = read(file)[0]["links"]["item"]
+    assert link.startswith(viewer.url)
+
+    # Chosen items. The card of the first export stays until it is dismissed.
+    for place in (0, 2, 3, 5, 8):
+        page.locator("#view .pick input").nth(place).check()
+    assert keys(fetch(page, "Export 5 selected", "csv")) == [wanted[i] for i in (0, 2, 3, 5, 8)]
+    expect(card(page)).to_have_count(2)
+    expect(card(page, "The file has 5 rows")).to_have_count(1)
+    with page.expect_download() as again:
+        card(page, "15 items").get_by_role("link", name="Download").click()
+    assert keys(again.value) == wanted
+    for text in ("15 items", "5 items as CSV"):
+        card(page, text).get_by_role("button", name="Dismiss").click()
+    expect(page.locator("#exports")).to_have_count(0)
+
+    # The link in a row leads to the item.
+    visit(page, viewer, link.removeprefix(viewer.url))
+    settled(page)
+    expect(page.locator(f'#view .rows [data-key="{wanted[0]}"]')).to_have_count(1)
+    interrupted(page, viewer)
+    failure(page, viewer)
+    narrow(page, viewer)
+
+
+def interrupted(page: Page, viewer: Viewer) -> None:
+    """Leave the screen and load the page again during an export, then cancel it."""
+    many(viewer)
+    visit(page, viewer, "#/search?freq=200000000")
+    settled(page, "at least")
+    ask(page, EVERY, "csv")
+    one = card(page, f"{MANY:,} items as CSV")
+    expect(one.get_by_text("It is being written.")).to_be_visible(timeout=15_000)
+    page.get_by_role("link", name="Home", exact=True).first.click()
+    expect(page.get_by_role("heading", level=1)).to_be_focused()
+    expect(one).to_be_visible()
+    page.reload()
+    expect(one.get_by_role("progressbar")).to_be_visible()
+    before = float(one.get_by_role("progressbar").get_attribute("value") or 0)
+    page.wait_for_function(
+        "(before) => document.querySelector('#exports progress').value > before", arg=before
+    )
+    one.get_by_role("button", name="Cancel").click()
+    said = one.get_by_text(
+        re.compile(r"The export was stopped\. [\d,]+ of 12,000 rows were written")
+    )
+    expect(said).to_be_visible(timeout=15_000)
+    expect(one.get_by_role("link", name="Download")).to_have_count(0)
+    one.get_by_role("button", name="Dismiss").click()
+
+
+def failure(page: Page, viewer: Viewer) -> None:
+    visit(page, viewer, "#/search?freq=200000000")
+    settled(page, "at least")
+    ask(page, EVERY, "json")
+    one = card(page, f"{MANY:,} items as JSON")
+    viewer.pg.execute("DELETE FROM viewer.selection_item WHERE place>11500")
+    expect(
+        one.get_by_text(
+            re.compile(
+                "The export failed.* 11,500 of 12,000 rows were written, and there is no file"
+            )
+        )
+    ).to_be_visible(timeout=60_000)
+    expect(one.get_by_role("link", name="Download")).to_have_count(0)
+    page.reload()
+    expect(one.get_by_text("The export failed")).to_be_visible()
+
+
+def narrow(page: Page, viewer: Viewer) -> None:
+    """The button and the card can be reached at every width of the window."""
+    for width in (1180, 900, 700):
+        page.set_viewport_size({"width": width, "height": 900})
+        visit(page, viewer, "#/search?type=pocsag&check=failed")
+        settled(page)
+        expect(page.get_by_role("button", name="Export 15 matches")).to_be_in_viewport()
+        place = card(page).first.bounding_box()
+        assert place and place["x"] >= 0 and place["x"] + place["width"] <= width
+        last = page.locator("#view .foot")
+        last.scroll_into_view_if_needed()
+        page.evaluate("scrollTo(0, document.body.scrollHeight)")
+        foot, cards = last.bounding_box(), page.locator("#exports").bounding_box()
+        assert foot and cards and foot["y"] + foot["height"] <= cards["y"], (width, foot, cards)
+
+
+def keyboard(page: Page, viewer: Viewer) -> None:
+    prepare(viewer)
+    visit(page, viewer, "#/search?type=pocsag&check=failed")
+    settled(page)
+    expect(rows(page)).to_have_count(15)
+    viewer.tab_to(page, page.get_by_role("button", name="Export 15 matches"))
+    page.keyboard.press("Enter")
+    expect(page.get_by_label("Format")).to_be_focused()
+    page.keyboard.press("j")  # chooses JSON
+    viewer.tab_to(page, page.get_by_role("dialog").get_by_role("button", name="Export", exact=True))
+    with page.expect_download(timeout=20_000) as waiting:
+        page.keyboard.press("Enter")
+    assert keys(waiting.value) == stored(viewer, FAILED)
+    viewer.tab_to(page, card(page).get_by_role("button", name="Dismiss"))
+    page.keyboard.press("Enter")
+    expect(page.locator("#exports")).to_have_count(0)
+    expect(page.locator("#main")).to_be_focused()
