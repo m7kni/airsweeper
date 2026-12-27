@@ -14,6 +14,7 @@ COLUMNS = (
     "event_key,model,version,state,text,language,segments,score,failure,attempts,priority,settings,"
     "run_started,source,digest"
 )
+_UPDATES = ",".join(f"{c}=excluded.{c}" for c in COLUMNS.split(",")[2:])
 
 
 def initialise(pg):
@@ -63,6 +64,54 @@ def _time(seconds):
     return datetime.fromtimestamp(seconds, UTC)
 
 
+def reading(
+    key,
+    model,
+    version,
+    text,
+    language,
+    segments,
+    score,
+    failure,
+    attempts,
+    priority,
+    settings,
+    started,
+    source,
+):
+    """Prepare a reading for the search copy, including its content digest."""
+    text = _clean(text or "").strip()
+    done = bool(text) and failure is None
+    row = (
+        key,
+        _clean(model),
+        _clean(version),
+        "failed" if failure is not None else "done" if done else "no speech",
+        text if done else None,
+        _clean(language) if language and failure is None else None,
+        json.dumps(_segments(segments) if done else []),
+        score if done else None,
+        None if failure is None else _clean(failure),
+        attempts,
+        priority,
+        json.dumps(settings),
+        started,
+        source,
+    )
+    digest = hashlib.sha256(json.dumps(row, default=str).encode()).hexdigest()
+    return (*row, digest)
+
+
+def write(pg, row):
+    """Write one reading after the caller has checked its currency under the loader lock."""
+    values = ",".join(["%s"] * len(row))
+    pg.execute(
+        f"""INSERT INTO transcript({COLUMNS}) VALUES({values})
+        ON CONFLICT(event_key,model) DO UPDATE SET {_UPDATES},loaded=now()""",
+        row,
+    )
+
+
 def _readings(db, schemas, source):
     """One reading per call and model: the newest run's, except that a failure never hides a reading."""
     found = {}
@@ -77,26 +126,22 @@ def _readings(db, schemas, source):
             attempts, priority, started, settings = rest
             if not re.fullmatch("[0-9a-f]{64}", key):
                 raise ValueError("invalid call key")
-            text = _clean(text or "").strip()
-            done = bool(text) and failure is None
-            row = (
+            row = reading(
                 key,
-                _clean(model),
-                _clean(version),
-                "failed" if failure is not None else "done" if done else "no speech",
-                text if done else None,
-                _clean(language) if language and failure is None else None,
-                json.dumps(_segments(segments) if done else []),
-                score if done else None,
-                None if failure is None else _clean(failure),
+                model,
+                version,
+                text,
+                language,
+                segments,
+                score,
+                failure,
                 attempts,
                 priority,
-                json.dumps(_settings(settings, model)),
+                _settings(settings, model),
                 _time(started),
                 source,
             )
-            digest = hashlib.sha256(json.dumps(row, default=str).encode()).hexdigest()
-            found[row[:2]] = (*row, digest)
+            found[row[:2]] = row
     return found
 
 
@@ -177,12 +222,11 @@ def load(pg, db, source, *, schemas=("main",), whole=False):
                 copy.write_row(row)
         # Two sources can hold one call. A reading beats a failure, then the newer run wins.
         # The database refuses encrypted calls itself. Leaving them out here keeps a repeat load idle.
-        updates = ",".join(f"{c}=excluded.{c}" for c in COLUMNS.split(",")[2:])
         written = pg.execute(
             f"""INSERT INTO transcript AS t({COLUMNS}) SELECT {COLUMNS} FROM heard_text h
             WHERE NOT EXISTS(SELECT FROM event e WHERE e.event_key=h.event_key
              AND e.uid=left(h.event_key,32)::uuid AND e.kind='call' AND e.encrypted)
-            ON CONFLICT(event_key,model) DO UPDATE SET {updates},loaded=now()
+            ON CONFLICT(event_key,model) DO UPDATE SET {_UPDATES},loaded=now()
             WHERE t.source=excluded.source OR (excluded.state<>'failed',excluded.run_started,excluded.source)
             >(t.state<>'failed',t.run_started,t.source)"""
         ).rowcount

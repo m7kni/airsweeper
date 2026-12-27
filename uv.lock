@@ -15,6 +15,13 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+openvino = [
+    { name = "opentelemetry-exporter-otlp-proto-http" },
+    { name = "opentelemetry-sdk" },
+    { name = "psycopg", extra = ["binary"] },
+    { name = "psycopg-pool" },
+    { name = "tiktoken" },
+]
 otel = [
     { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "opentelemetry-sdk" },
@@ -41,6 +48,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "airsweeper", extras = ["search", "otel"], marker = "extra == 'openvino'" },
     { name = "numpy", specifier = ">=2.5" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'otel'", specifier = "==1.46.2" },
     { name = "opentelemetry-sdk", marker = "extra == 'otel'", specifier = "==1.46.2" },
@@ -53,7 +61,7 @@ requires-dist = [
     { name = "tiktoken", marker = "extra == 'search'", specifier = ">=0.9" },
     { name = "uvicorn", specifier = ">=0.58" },
 ]
-provides-extras = ["speech", "otel", "search"]
+provides-extras = ["openvino", "speech", "otel", "search"]
 
 [package.metadata.requires-dev]
 dev = [
