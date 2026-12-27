@@ -521,6 +521,65 @@ def test_the_models_name_is_not_what_was_said(world: World, client: Any) -> None
     assert len(ask(client, q='said:"ring the lantern"')["items"]) == 1
 
 
+@pytest.fixture(scope="module")
+def early(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
+    """A viewer whose worker never ran. It starts without a single recording."""
+    if os.getenv("TEST_PARADEDB") != "1":
+        pytest.skip("set TEST_PARADEDB=1 with Docker and the search extra")
+    folder = tmp_path_factory.mktemp("early")
+    folder.chmod(0o700)
+    with servers.paradedb() as (_, dsn), servers.connect(dsn) as pg:
+        made = made_world(folder, pg, dsn)
+        yield made
+        for client in made.clients:
+            client.__exit__(None, None, None)
+
+
+ODD: dict[str, dict[str, Any]] = {
+    "fuzzy": {"words": [{"text": "kettel"}], "mode": "fuzzy"},
+    "fuzzy name": {"words": [{"text": "depto", "place": "name"}], "mode": "fuzzy"},
+    "missing type": {"types": ["zeppelin"]},
+    "missing tag": {"tags": ["zeppelin"]},
+    "missing identity": {"identities": [{"id": "dmr-radio::EX-9999"}]},
+    "missing identity and a word": {
+        "identities": [{"value": "EX-9999"}],
+        "words": [{"text": "kettle"}],
+    },
+    "missing recording": {"recordings": ["0" * 32]},
+    "missing receiver": {"receivers": ["EX-Receiver-9"], "words": [{"text": "kettle"}]},
+}
+
+
+@pytest.mark.parametrize("loaded", [False, True])
+def test_every_filter_before_the_worker_ran(early: World, loaded: bool) -> None:
+    client = early.browser()
+    if loaded:
+        for recording in (*data.recordings(), extra()):
+            load(early, recording)
+    items = every_item(early)
+    assert bool(items) == loaded
+    # Words are found in the search rows, which the worker makes. All else must be there at once.
+    for name, given in {**{name: given for name, (given, _) in CASES.items()}, **ODD}.items():
+        rows = everything(client, filter=given)
+        assert total(client, filter=given)["count"] == len(rows), name
+        total(client, filter=given, routine="")
+        ask(client, "/identities", filter=given)
+        marker = ask(client, filter=given)["marker"]
+        if marker:
+            assert ask(client, "/arrivals", filter=given, marker=marker)["count"] == 0, name
+        frozen = client.post("/api/v1/search/freeze", json={"filter": given})
+        assert frozen.status_code in (200, 201), (name, frozen.text)
+        assert frozen.json()["items"] == len(rows), name
+        if name in CASES and "words" not in given:
+            assert places(rows) == expected(items, given, CASES[name][1]), name
+        elif name in ODD:
+            assert rows == [], name
+    if loaded:
+        found = ask(client, q="EX-101")
+        assert found["items"] and found["indexing"]
+        assert found["items"][0]["matched"][0]["in"] == ["identity"]
+
+
 def test_an_identity(client: Any) -> None:
     found = ask(client, q="dmr-radio::EX-101")
     assert len(found["items"]) == data.EXPECTED["EX-101 ordinary items"] + 1  # and an edited frame
@@ -655,3 +714,12 @@ def test_a_frozen_list_stays(world: World, client: Any, items: list[Item]) -> No
         (frozen["selection"],),
     ).fetchall()
     assert [(key, uid.hex) for key, uid in kept] == wanted
+
+
+def test_a_very_small_number(world: World, client: Any, items: list[Item]) -> None:
+    """Python writes 0.00001 as 1e-05, and each way of writing it must find the same item."""
+    change(client, "correction", 0.00001, items=[{"key": items[0].key}], subject="opcode")
+    for value in (0.00001, "0.00001", "1e-05", "1E-5"):
+        given = {"fields": [{"name": "opcode", "value": value}], "routine": True}
+        assert [row["key"] for row in everything(client, filter=given)] == [items[0].key], value
+        assert total(client, filter=given)["count"] == 1, value

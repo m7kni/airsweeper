@@ -1,0 +1,27 @@
+.states { display: inline-flex; flex-wrap: wrap; gap: 2px 10px; }
+.controls.card .fld { flex: 1 1 150px; }
+.pills { margin-bottom: 12px; }
+.pills [aria-current] { background: var(--wash); border-color: var(--s1); font-weight: 600; }
+.one-acts { margin-bottom: 16px; }
+section > h2 { margin-bottom: 10px; }
+td details > summary { padding: 0; font-weight: 400; font-size: 13px; }
+
+.timeline { display: grid; gap: 8px; }
+.tl-row { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 10px; align-items: center; }
+.tl-name { font-size: 13px; overflow-wrap: anywhere; }
+.tl-track { position: relative; height: 24px; background: var(--page); border-radius: 4px; overflow: hidden; }
+.tl-track + .tl-track { margin-top: 3px; }
+.tl-track > * { position: absolute; top: 0; bottom: 0; min-width: 2px; }
+.tl-rec { background: var(--s1); border-right: 1px solid var(--surface); }
+.tl-rec.silent { background: color-mix(in oklab, var(--s1) 35%, var(--page)); }
+.tl-rec.bad { background: var(--danger); }
+.tl-rec.waiting { background: repeating-linear-gradient(-45deg, var(--s1) 0 4px, var(--surface) 4px 7px); }
+.tl-gap.not_loaded { border: 1px dashed var(--axis); }
+.tl-gap.unknown { background: repeating-linear-gradient(-45deg, transparent 0 5px, var(--grid) 5px 7px); }
+.tl-gap.not_recorded { border: 2px solid var(--bad); background: repeating-linear-gradient(-45deg, transparent 0 5px, var(--bad) 5px 6px); }
+.tl-gap.idle { border-bottom: 2px dotted var(--axis); }
+.tl-over { background: var(--s2); }
+.xax.tl-axis { margin: 0; }
+.tl-key { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 10px 0; font-size: 13px; }
+.tl-key span { display: inline-flex; align-items: center; gap: 6px; }
+.tl-key i { width: 22px; height: 14px; border-radius: 2px; }

@@ -17,17 +17,19 @@ from tests.viewer.test_search import (
     EDGE,
     HOUR,
     NOON,
+    Item,
     ask,
     client,
     every_item,
     everything,
     expected,
+    items,
     places,
     total,
     world,
 )
 
-__all__ = ["client", "world"]
+__all__ = ["client", "items", "world"]
 
 
 def late(name: str, *texts: str, hours: int = 1) -> data.Recording:
@@ -153,6 +155,184 @@ def test_a_name_is_found_at_once_and_an_old_one_is_not(world: World, client: Any
         assert places(ask(client, q="name:mill")["items"]) == calls
     finally:
         change(client, "name", None, subject=group, was="Mill crew")
+        follow_edits(world)
+
+
+def frozen(client: Any, given: dict[str, Any]) -> int:
+    reply = client.post("/api/v1/search/freeze", json={"filter": given})
+    assert reply.status_code in (200, 201), reply.text
+    return reply.json()["items"]
+
+
+# What the owner can write, a value and a later one. Each has a word that is nowhere else.
+WRITTEN = {
+    "name": ("Windmill crew", "Walnut crew"),
+    "tag": ("windmill", "walnut"),
+    "note": ("near the windmill", "near the walnut"),
+    "correction": ("windmill master", {"text": ["walnut master"]}),
+}
+# The same word, and one with two letters that changed places.
+ASKED = {"exact": ("windmill", "walnut"), "fuzzy": ("windmlil", "walntu")}
+
+
+class Owner:
+    """Writes one kind of edit, and says what a search for a word finds in it."""
+
+    def __init__(self, client: Any, kind: str, mode: str) -> None:
+        self.client, self.kind, self.mode = client, kind, mode
+        q = "id:dmr-group::EX-TG9" if kind == "name" else "type:pocsag kind:message"
+        rows = ask(client, q=q, limit=200)["items"]
+        self.rows = rows if kind == "name" else rows[:1]
+        self.now: Any = None
+
+    def write(self, value: Any) -> None:
+        items = [{"key": row["key"], "recording": row["recording"]} for row in self.rows]
+        if self.kind == "tag":
+            for name, there in ((self.now, None), (value, True)):
+                if name:
+                    change(self.client, "tag", there, items=items, tag=name)
+        elif self.kind == "name":
+            change(self.client, "name", value, subject="dmr-group::EX-TG9", was=self.now)
+        else:
+            more: dict[str, Any] = {"subject": "text"} if self.kind == "correction" else {}
+            change(self.client, self.kind, value, items=items, was=self.now, **more)
+        self.now = value
+
+    def check(self, word: str, *, there: bool) -> None:
+        """Pages, places, counts and frozen lists must all say the same."""
+        for place in ({}, {"place": self.kind}):
+            given = {"words": [{"text": word, **place}], "mode": self.mode}
+            found = everything(self.client, filter=given)
+            assert places(found) == (places(self.rows) if there else []), given
+            assert all(row["matched"][0]["in"] == [self.kind] for row in found), given
+            assert total(self.client, filter=given)["count"] == len(found), given
+            assert frozen(self.client, given) == len(found), given
+
+
+@pytest.fixture(params=[(kind, mode) for kind in WRITTEN for mode in ASKED], ids="-".join)
+def owner(world: World, client: Any, request: pytest.FixtureRequest) -> Iterator[Owner]:
+    made = Owner(client, *request.param)
+    yield made
+    if made.now:
+        made.write(None)
+    follow_edits(world)
+
+
+def test_what_the_owner_just_wrote_is_found(owner: Owner) -> None:
+    owner.write(WRITTEN[owner.kind][0])
+    owner.check(ASKED[owner.mode][0], there=True)
+
+
+def test_what_the_owner_changed_is_not_found_by_the_old_word(world: World, owner: Owner) -> None:
+    (old, new), (was, now) = WRITTEN[owner.kind], ASKED[owner.mode]
+    owner.write(old)
+    follow_edits(world)  # the search rows know the old one, and the worker does not look again
+    owner.check(was, there=True)
+    owner.write(new)
+    owner.check(was, there=False)
+    owner.check(now, there=True)
+
+
+def test_what_the_owner_removed_is_not_found(world: World, owner: Owner) -> None:
+    owner.write(WRITTEN[owner.kind][0])
+    follow_edits(world)
+    owner.write(None)
+    owner.check(ASKED[owner.mode][0], there=False)
+
+
+@pytest.mark.parametrize("mode", ASKED)
+def test_words_in_the_text_and_in_a_new_edit(
+    world: World, client: Any, small_steps: None, mode: str
+) -> None:
+    """Each word can be in another place, and one of the places is newer than the search rows."""
+    rows = ask(client, q="text:kettle", limit=200)["items"]
+    items = [{"key": row["key"], "recording": row["recording"]} for row in rows[::3]]
+    change(client, "note", "near the windmill", items=items)
+    try:
+        given = parse(f"kettle {ASKED[mode][0]}")[0].json() | {"mode": mode}
+        found = [row for page in pages(client, 3, filter=given) for row in page["items"]]
+        assert places(found) == places(rows[::3])
+        assert all(row["matched"][0]["in"] == ["text"] for row in found)
+        assert all(row["matched"][1]["in"] == ["note"] for row in found)
+        assert total(client, filter=given)["count"] == len(items)
+    finally:
+        change(client, "note", None, items=items, was="near the windmill")
+        follow_edits(world)
+
+
+@pytest.mark.parametrize(
+    "mode,text",
+    [
+        *(
+            ("exact", one)
+            for one in ("EX-10", "EX 10", "10 calls", "CALLS", "ex.10", "version 1.5")
+        ),
+        *(("fuzzy", one) for one in ("kettel", "kettles", "kettl", "clals", "verson", "capitasl")),
+    ],
+)
+def test_a_note_is_searched_like_the_text(
+    world: World, client: Any, items: list[Item], mode: str, text: str
+) -> None:
+    """The word index looks through the text, and match.py through a note. Both must agree."""
+    [holder] = ask(client, q="type:pocsag kind:message", limit=1)["items"]
+    holder = {"key": holder["key"], "recording": holder["recording"]}
+    texts = {
+        one.said["text"][0]: one
+        for one in items
+        if one.values["receiver"] == "EX-Receiver-3" and "text" in one.said
+    }
+    given = lambda place: {"words": [{"text": text, "place": place}], "mode": mode}
+    by_text = set(places(everything(client, filter=given("text"))))
+    before: str | None = None
+    found = {True: 0, False: 0}
+    for said, item in texts.items():
+        change(client, "note", said, items=[holder], was=before)
+        before = said
+        there = (item.key, item.recording.hex) in by_text
+        assert bool(ask(client, filter=given("note"))["items"]) == there, said
+        found[there] += 1
+    change(client, "note", None, items=[holder], was=before)
+    follow_edits(world)
+    assert found[True] and found[False]
+
+
+def test_a_routine_frame_with_a_new_edit_is_found_by_its_identity(
+    world: World, client: Any
+) -> None:
+    q = "id:dmr-radio::EX-101"
+    before = places(everything(client, q=q))
+    row = next(
+        row
+        for row in everything(client, q=f"{q} routine:yes")
+        if row["kind"] == "frame" and places([row])[0] not in before
+    )
+    items = [{"key": row["key"], "recording": row["recording"]}]
+    change(client, "favourite", True, items=items)
+    try:
+        assert set(places(everything(client, q=q))) == {*before, *places([row])}
+        assert total(client, q=q)["count"] == frozen(client, parse(q)[0].json()) == len(before) + 1
+    finally:
+        change(client, "favourite", None, items=items)
+        follow_edits(world)
+
+
+def test_edited_items_keep_their_order_when_a_start_is_corrected(
+    world: World, client: Any, small_steps: None
+) -> None:
+    """The time that is kept with an edit is then older than the item's own."""
+    rows = ask(client, q="text:kettle", limit=9)["items"]
+    items = [{"key": one["key"], "recording": one["recording"]} for one in rows]
+    change(client, "tag", True, items=items, tag="windmill")
+    world.pg.execute(
+        "UPDATE viewer.item SET event=0,t=t+(id%%3-1)*interval '3 days' WHERE key=ANY(%s)",
+        ([one["key"] for one in rows],),
+    )
+    try:
+        for q in ("tag:windmill", "windmill"):
+            found = [one for page in pages(client, 2, q=q) for one in places(page["items"])]
+            assert found == places(rows), q
+    finally:
+        change(client, "tag", None, items=items, tag="windmill")
         follow_edits(world)
 
 

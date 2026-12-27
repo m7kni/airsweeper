@@ -1,5 +1,4 @@
-"""One row for each item that is worth finding by words, with the owner's tags, names, notes
-and corrections.
+"""One row for each item that is worth finding by words, with the owner's tags, names and notes.
 
 Control frames and unidentified signals have a row only while they carry an edit.
 """
@@ -31,7 +30,7 @@ _WORTH: LiteralString = """SELECT e.id FROM radio.recording r JOIN radio.event e
 _HEARD: LiteralString = """(SELECT string_agg(concat(d.part,d.text_hash),',' ORDER BY d.part)
     FROM radio.document d WHERE d.event_id=e.id AND d.part<>'message')"""
 _ROWS: LiteralString = """INSERT INTO viewer_derived.search_item(recording,uid,event,t,freq_hz,kind,protocol,
-        checked,encrypted,who,text,transcript,identities,names,tags,note,title,place,corrected,heard)
+        checked,encrypted,who,text,transcript,identities,names,tags,note,title,place,heard)
     SELECT r.uid,e.uid,e.id,e.t,e.freq_hz,e.kind::text,coalesce(p.name,''),e.checked::text,e.encrypted,
         coalesce(w.ids,'{}'),(SELECT d.text FROM radio.document d
             WHERE d.event_id=e.id AND d.part='message' AND NOT e.encrypted),
@@ -42,10 +41,7 @@ _ROWS: LiteralString = """INSERT INTO viewer_derived.search_item(recording,uid,e
         (SELECT n.text FROM viewer.note n WHERE n.key=e.event_key AND n.recording=r.uid),
         concat_ws(' ',p.title,p.name,nullif(p.family,p.name)),
         nullif(concat_ws(' ',f.v->>'place',f.v->>'area',f.v->>'station',f.v->>'locator'),''),
-        ARRAY(SELECT DISTINCT part#>>'{}' FROM viewer.correction c
-            CROSS JOIN LATERAL jsonb_path_query(c.value,'strict $.**') part
-            WHERE c.key=e.event_key AND c.recording=r.uid
-                AND jsonb_typeof(part) NOT IN ('object','array','null') ORDER BY 1),{heard}
+        {heard}
     FROM wanted JOIN radio.event e USING(id) JOIN radio.recording r ON r.id=e.recording_id
     LEFT JOIN radio.protocol p ON p.id=e.protocol_id
     CROSS JOIN LATERAL (SELECT coalesce(e.fields,'{}')||CASE jsonb_typeof(e.fields->'decoded')

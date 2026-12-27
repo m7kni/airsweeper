@@ -67,7 +67,7 @@ def postgres(tmp_path):
             conn.execute("CREATE SCHEMA radio")
             yield conn, dsn
     finally:
-        docker("rm", "-f", container)
+        docker("rm", "--force", "--volumes", container)
 
 
 def test_search_sync(postgres, tmp_path, monkeypatch, capsys):

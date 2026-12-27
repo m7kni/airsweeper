@@ -232,6 +232,7 @@ QUERIES: dict[str, Query] = {
     "search: nothing fits": _search("width>1MHz"),
     "search: nothing fits, frames too": _search("width>1MHz routine:yes"),
     "search: many tagged items": _search("tag:many"),
+    "search: a word in many edits": _search("many"),
     "count: everything": _count(""),
     "count: routine frames left out": _count("", routine=True),
     "count: words": _count("kettle"),
@@ -326,6 +327,12 @@ INSERT INTO viewer.item(key,recording,kind,protocol,freq_hz,t,sample,event,alone
   WHERE e.kind='call' ORDER BY e.t DESC LIMIT 20000;
 INSERT INTO viewer.edit(item,kind,subject,source,value)
   SELECT i.id,'tag',t.id::text,'hand','true' FROM viewer.item i,viewer.tag t;
+INSERT INTO viewer.item(key,recording,kind,protocol,freq_hz,t,sample,event,alone)
+  SELECT e.event_key,r.uid,e.kind::text,'example',e.freq_hz,e.t,e.sample_start,e.id,true
+  FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
+  WHERE e.kind='frame' ORDER BY e.t DESC LIMIT 5000;
+INSERT INTO viewer.edit(item,kind,subject,source,value)
+  SELECT id,'note','','hand',to_jsonb('Invented note '||id||' about a frame') FROM viewer.item WHERE kind='frame';
 """
 
 
