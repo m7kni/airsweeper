@@ -1,4 +1,4 @@
-"""Radio locks of the tests never meet those of the machine."""
+"""Private radio locks and a disposable search server for each test worker."""
 
 from __future__ import annotations
 
@@ -14,3 +14,13 @@ def radio_locks(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
         if "AIRSWEEPER_LOCKS" not in os.environ:
             patch.setenv("AIRSWEEPER_LOCKS", str(tmp_path_factory.mktemp("locks")))
         yield
+
+
+@pytest.fixture(scope="session")
+def postgres_template() -> Iterator[str]:
+    if os.getenv("TEST_PARADEDB") != "1":
+        pytest.skip("set TEST_PARADEDB=1 with Docker and the search extra")
+    from tests.viewer.data import servers
+
+    with servers.paradedb() as (_, dsn):
+        yield dsn

@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -955,8 +956,10 @@ def test_an_index_without_levels(shelf: Shelf) -> None:
 
 
 def test_the_largest_index_has_a_bound(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
-    # This is about memory. Measuring that slows the reading down, past the limit on a busy machine.
-    monkeypatch.setattr(signal.files.Lane.__init__, "__defaults__", (60.0,))
+    # Decode the whole index, even when JSON decoding alone takes longer than
+    # the storage deadline. Only the storage clock stands still for this memory
+    # test. test_a_share_that_hangs checks the deadline with the real clock.
+    monkeypatch.setattr(signal.files, "time", SimpleNamespace(monotonic=lambda: 0.0))
     fine = Fine(shelf.world, shelf.root)
     fine.high, fine.across, fine.there = 60_000, 4, 180_000
     fine.load(message(20))
@@ -965,7 +968,7 @@ def test_the_largest_index_has_a_bound(shelf: Shelf, monkeypatch: pytest.MonkeyP
     began = time.monotonic()
     fine.get(path)
     print(f"index read in {time.monotonic() - began:.1f} s")
-    fine.world.clients.clear()  # a new viewer has not read it yet
+    fine.world.clients.pop().__exit__(None, None, None)  # the next viewer reads a cold index
     _, most = peak(lambda: fine.get(path))
     print(f"largest index {most:.0f} MB")
     assert most < 300
