@@ -88,8 +88,6 @@ COLUMNS = tuple(
     links.item links.audio links.clips links.spectrum""".split()  # noqa: SIM905 - easier to read
 )
 
-_PLACES = frozenset(("file", "recording"))  # decoder fields that name a stored file
-
 _HERE = """WITH listed AS MATERIALIZED (
         SELECT place,key,recording FROM viewer.selection_item
         WHERE selection=%(selection)s AND place>%(after)s ORDER BY place LIMIT %(most)s),
@@ -206,7 +204,7 @@ def _time(value: Any) -> str | None:
 def _stored(row: dict[str, Any], prefixes: Iterable[str]) -> re.Pattern[str] | None:
     """What finds the stored places of this item, whole or inside a longer text."""
     found = {prefix.rstrip("/") for prefix in prefixes}
-    for place in (row["path"], row["mp3"]):
+    for place in (row["path"], row["mp3"], *content.stored_names(row["fields"])):
         if place and ("/" in place or "." in place):  # any other name can be a word of a message
             folder, _, name = place.rpartition("/")
             found |= {place, folder} | ({name} if "." in name else set())
@@ -235,7 +233,8 @@ def _fields(value: Any, encrypted: bool, path: tuple[str, ...] = ()) -> Any:
         return {
             name: _fields(one, encrypted, (*path, name))
             for name, one in value.items()
-            if name not in _PLACES and (not encrypted or content.shows((*path, name), one))
+            if name.lower() not in content.STORED_FIELDS
+            and (not encrypted or content.shows((*path, name), one))
         }
     if isinstance(value, list):
         return [
