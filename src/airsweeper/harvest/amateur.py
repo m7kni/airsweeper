@@ -194,7 +194,12 @@ def extended(
                 buffer = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ, trackfd=False)
                 mapped = np.ndarray(channel.iq.shape, dtype=channel.iq.dtype, buffer=buffer)
             channel = Channel(
-                channel.candidate, channel.rate_hz, mapped, channel.times, channel.noise_power
+                channel.candidate,
+                channel.rate_hz,
+                mapped,
+                channel.times,
+                channel.noise_power,
+                noise_density=channel.noise_density,
             )
             frame = (minute, tune, channel, stop)
         elif not isinstance(channel.iq, np.memmap) and not isinstance(channel.iq.base, mmap.mmap):
