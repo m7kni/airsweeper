@@ -66,7 +66,7 @@ def keyboard(page: Page, viewer: Viewer) -> None:
 def _sparse_window(page: Page, viewer: Viewer, key: str, recording: str) -> None:
     """Earlier decoder windows do not turn a sparse view into a density plot."""
     viewer.pg.execute(
-        """INSERT INTO event(t,sample_start,freq_hz,uid,event_key,recording_id,decoder_id,
+        """WITH added AS (INSERT INTO event(t,sample_start,freq_hz,uid,event_key,recording_id,decoder_id,
             protocol_id,kind,checked,seconds,fields)
         SELECT e.t - (10+i*0.001)*interval '1 second',e.sample_start-24000000-i*2400,
             e.freq_hz,g.key::uuid,g.key||g.key,e.recording_id,e.decoder_id,e.protocol_id,
@@ -75,7 +75,12 @@ def _sparse_window(page: Page, viewer: Viewer, key: str, recording: str) -> None
                 WHEN 1 THEN '{"decoded":{"metadata_only":true}}'::jsonb
                 ELSE '{"facts":{"time_basis":"range","time_window_s":30}}'::jsonb END
         FROM event e CROSS JOIN (SELECT i,md5('invented earlier window '||i) AS key
-            FROM generate_series(0,270) s(i)) g WHERE e.event_key=%s""",
+            FROM generate_series(0,270) s(i)) g WHERE e.event_key=%s
+        RETURNING recording_id,decoder_id)
+        -- Publish the changed batch with the events, as the loader does.
+        UPDATE batch b SET rows=b.rows+a.n,copied=clock_timestamp()
+        FROM (SELECT recording_id,decoder_id,count(*) n FROM added GROUP BY 1,2) a
+        WHERE b.recording_id=a.recording_id AND b.decoder_id=a.decoder_id""",
         (key,),
     )
     page.goto("about:blank")
