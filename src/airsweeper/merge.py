@@ -10,6 +10,7 @@ import itertools
 import json
 import sqlite3
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from statistics import median
 from typing import Any
@@ -191,6 +192,23 @@ def _parent_certainty(row: sqlite3.Row, parents: dict[int, int]) -> int:
     return max(row["certainty"], parents.get(row["id"], 0))
 
 
+def _disputed_tie(kinds: Iterable[str], taxonomy: Taxonomy) -> bool:
+    contenders = [taxonomy[kind] for kind in kinds]
+    # As in naming, an exact signal can explain a general label. Separate visits can
+    # hear different signals, so only do this for wide names based on the same measurement.
+    exact_bases = {
+        spec.told_by
+        for spec in contenders
+        if spec.wide and spec.told_by and not spec.general and spec.kind == "signal"
+    }
+    rivals = [
+        spec.id
+        for spec in contenders
+        if not (spec.wide and spec.general and spec.told_by in exact_bases)
+    ]
+    return bool(rivals) and any(not taxonomy.related(rivals[0], other) for other in rivals[1:])
+
+
 def _types(
     group: _Group, taxonomy: Taxonomy, parents: dict[int, int]
 ) -> tuple[list[tuple[str, int, int, str]], bool]:
@@ -225,12 +243,12 @@ def _types(
     # A settings name displays its own certainty, but wins (and can be disputed) at its parent's rank.
     winner = _settings_parent(main, taxonomy) or main
     top, visits, _ = seen[winner]
-    disputed = any(
-        sure == top
-        and len(heard_in) == len(visits)
-        and not taxonomy.related(winner, _settings_parent(kind, taxonomy) or kind)
+    tied = (
+        _settings_parent(kind, taxonomy) or kind
         for kind, sure, heard_in, _ in ranked
-    ) or any(
+        if sure == top and len(heard_in) == len(visits)
+    )
+    disputed = _disputed_tie(tied, taxonomy) or any(
         row["disputed"]
         and (
             (row["type"] == winner and row["certainty"] == top)

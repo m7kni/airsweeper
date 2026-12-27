@@ -1070,8 +1070,9 @@ A **merged signal** can carry several types, because channels are shared. Each t
 any visit is kept with its count, certainty and last date. The signal's main name is the one with the highest certainty,
 then the most visits; the others are listed as "also heard as". A name therefore survives a visit when the signal was
 too weak, and a single decode does not hide a different type heard many times. The merged name is disputed when an
-unrelated type ties on both certainty and visits, or a visit disputes the name at its winning certainty. A name told
-by settings still carries disputes at its parent's winning rank. Examine jobs save observations without rebuilding
+unrelated type ties on both certainty and visits, or a visit disputes the name at its winning certainty. A general
+wide name such as OFDM is not a rival to an exact name based on the same measurement, but both names are kept. A name
+told by settings still carries disputes at its parent's winning rank. Examine jobs save observations without rebuilding
 signals or groups, so they hold the catalogue write lock for less time. The analyser rebuilds both from all
 observations in frequency and time order at startup, when work drains, and at short intervals while busy. This catches
 results left unmerged after a stop, keeps the result independent of the order of analysis, and means new signals may take
