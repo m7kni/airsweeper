@@ -67,10 +67,18 @@ def conversation(page: Page, viewer: Viewer, press: Press, keys: dict[str, str])
     search(page, press, "lantern", in_calls=True)
     expect(count(page)).to_have_text("1 item")
     check_player.watch(page)  # listen for actual audio playing, not just queue changes
+    # A browser can report a sink error and still fire both playing and ended.
+    page.locator("#player audio").evaluate("""audio => {
+        window.playbackErrors = [];
+        audio.addEventListener('error', () => {
+            window.playbackErrors.push([audio.error?.code, audio.error?.message]);
+        });
+    }""")
     press(page.get_by_role("button", name="Play conversation:"))
     check_calls.is_whole(page, keys)
     check_calls.has_edge(page, keys)
     check_player.says(page, "The end of the queue.")
+    assert not (errors := page.evaluate("window.playbackErrors")), errors
     assert check_player.starts(page) == [
         keys[f"ex-lamp-{part}.mp3"] for part in ("one", "two", "three")
     ]
