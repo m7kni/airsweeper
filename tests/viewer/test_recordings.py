@@ -224,9 +224,8 @@ def test_filters_and_pages(night: Night) -> None:
     # One that ends as the time begins is outside it. One without a length is inside from its start.
     assert night.found(**{"from": at(120)}) == ["open"]
     assert night.found(**{"from": at(200)}) == ["open"]
-    span = {"from": at(120), "to": at(240)}
-    inside = [night.names[r["recording"]] for r in night.get("/timeline", **span)["recordings"]]
-    assert inside == ["open"]
+    timeline = night.get("/timeline", **{"from": at(120), "to": at(240)})
+    assert [night.names[r["recording"]] for r in timeline["recordings"]] == ["open"]
     assert night.found(min_seconds=1200) == ["middle", "long"]
     assert night.found(max_seconds=120) == ["short"]
     assert night.found(low=data.SENSOR, high=data.TRUNKED) == ["middle", "long"]
