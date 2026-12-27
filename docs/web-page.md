@@ -8,6 +8,8 @@ reader: user
 
 airsweeper serves its own page, on port 8080 unless you change it. To look round without a radio, start the [demo](getting-started.md). Every picture here shows invented signals, calls and messages.
 
+If you also have a private search copy, see [how to find the same item in the viewer](viewer/replacing-old-pages.md).
+
 ## Spectrum
 
 The first view charts everything heard, with a mark under the chart for each signal. Drag across the chart to look closer.
