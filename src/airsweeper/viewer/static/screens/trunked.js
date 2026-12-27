@@ -100,22 +100,48 @@ function handsets(rows, href) {
 const RANKINGS = { channels, groups, pairs, handsets };
 
 function ranking(ctx, selected, href, filters) {
-  return region(ctx, {
+  let after;
+  let marker;
+  let all = ctx.sort === "all";
+  const move = (cursor, snapshot, expand = false) => {
+    after = cursor;
+    marker = snapshot;
+    all = expand;
+    part.reload();
+  };
+  const part = region(ctx, {
     label,
     async load(signal) {
-      const data = await get("/trunked/summary", { ...filters, view: selected, all: ctx.sort === "all" ? "yes" : undefined }, signal);
-      return data.rows?.length || data.events ? data : { state: "empty", title: "No matching trunked activity", text: "Widen the date range or remove a filter." };
+      try {
+        const data = await get("/trunked/summary", { ...filters, view: selected, all: all ? "yes" : undefined, after, marker }, signal);
+        return data.rows?.length || data.events || data.after || after ? data : { state: "empty", title: "No matching trunked activity", text: "Widen the date range or remove a filter." };
+      } catch (error) {
+        if (!marker) throw error;
+        return { failure: error.message };
+      }
     },
     show(data) {
-      if (selected === "overview") return overview(data, href);
+      const restart = () => button("Start again", () => move(), { cls: "small" });
+      if (data.failure) return note(data.failure, " ", restart());
+      const partial = data.after || after;
+      const scope = partial && note(
+        `Counts and ranks cover ${quantity(data.events, "matching item")} in this section only. `,
+        data.after ? `Searched back to ${full(data.searched_back_to)}. ` : "End of history. ",
+        data.after && button("Older activity", () => move(data.after, data.marker), { cls: "small" }),
+        after && restart());
+      if (selected === "overview") return [scope, overview(data, href)];
+      if (!data.rows.length) return [scope, message("empty", { title: "No matching entries", text: partial ? "None in this section." : "Widen the date range or remove a filter." })];
       const short = data.rows.length < data.total;
       const noun = { channels: "channel", groups: "talkgroup", pairs: "entry", handsets: "handset" }[selected];
       const total = short ? `Top ${count(data.rows.length)} of ${count(data.total)}`
         : noun === "entry" ? `${count(data.total)} by direction and type` : quantity(data.total, noun);
-      return [h("div", { class: "controls trunk-rank" }, h("b", {}, total),
-        (short || ctx.sort === "all") && anchor(short ? "Show all" : "Show top 40", href(selected, {}, short ? "all" : undefined), { cls: "btn small" })), RANKINGS[selected](data.rows, href)];
+      const toggle = short ? "Show all" : "Show top 40";
+      return [scope, h("div", { class: "controls trunk-rank" }, h("b", {}, total),
+        (short || all) && (partial ? button(toggle, () => move(after, data.marker, short), { cls: "small" })
+          : anchor(toggle, href(selected, {}, short ? "all" : undefined), { cls: "btn small" }))), RANKINGS[selected](data.rows, href)];
     },
   });
+  return part;
 }
 
 function itemTable(rows, frames) {
@@ -145,20 +171,29 @@ function activity(view, ctx, selected, href, filters) {
       let checking = false;
       const finished = h("p", { class: "quiet small", role: "status", tabindex: "-1" });
       const failure = h("div", { role: "alert" });
-      const list = page.items.length && itemTable(page.items, frames);
+      const list = itemTable(page.items, frames);
       let after = page.after;
       let length = page.items.length;
       let timer;
       let running = false;
+      const counts = new Map();
+      let counted = 0;
+      let cursor;
       const countRows = async () => {
         summary.replaceChildren(h("p", { class: "quiet" }, "Counting…"));
         try {
-          const data = await get("/trunked/summary", { ...query, marker }, ctx.signal);
+          const data = await get("/trunked/summary", { ...query, marker, after: cursor }, ctx.signal);
           if (ctx.signal.aborted) return;
+          cursor = data.after;
+          counted += data.events;
+          for (const { label, events } of data.breakdown) counts.set(label, (counts.get(label) || 0) + events);
+          const sorted = [...counts].sort(([a, n], [b, m]) => m - n || a.localeCompare(b));
           redraw(() => summary.replaceChildren(
-            h("p", { id: "trunk-total" }, h("b", {}, quantity(data.events, frames ? "frame" : "item"))),
-            data.breakdown.length ? h("div", { class: "acts", "aria-label": frames ? "Frame type counts" : "Activity counts", role: "group" },
-              data.breakdown.map(({ label: type, events }) => {
+            h("p", { id: "trunk-total" }, h("b", {}, cursor && "At least ", quantity(counted, frames ? "frame" : "item")),
+              cursor && ` · Counts through ${full(data.searched_back_to)} only. `,
+              cursor && button("Count further", countRows, { cls: "small" })),
+            sorted.length ? h("div", { class: "acts", "aria-label": frames ? "Frame type counts" : "Activity counts", role: "group" },
+              sorted.map(([type, events]) => {
                 const text = `${frames ? type : activityName(type)} (${count(events)})`;
                 return frames && !one(filters, "frame") ? anchor(text, href("frames", { frame: type }), { cls: "btn small" }) : badge(text);
               })) : h("span", { hidden: true })));
@@ -207,7 +242,7 @@ function activity(view, ctx, selected, href, filters) {
           length += found.items.length;
           after = found.after;
           arrivals(found.arrivals);
-          finished.textContent = after ? `${count(length)} shown` : `End of list · ${count(length)} shown`;
+          finished.textContent = after ? `${count(length)} shown · Searched back to ${full(found.searched_back_to)}` : `End of list · ${count(length)} shown`;
           if (document.activeElement === more) (first || finished).focus();
           more.hidden = !after;
         } catch (error) {
@@ -218,8 +253,9 @@ function activity(view, ctx, selected, href, filters) {
         }
       }
       more.hidden = !after;
+      if (after && !length) finished.textContent = `No matches yet. Searched back to ${full(page.searched_back_to)}.`;
       countRows();
-      return [summary, news, list || message("empty", { title: frames ? "No frames matched" : "No activity matched", text: "Widen the date range or remove a filter." }),
+      return [summary, news, length || after ? list : message("empty", { title: frames ? "No frames matched" : "No activity matched", text: "Widen the date range or remove a filter." }),
         h("div", { class: "trunk-page" }, more, finished), failure];
     },
   });
