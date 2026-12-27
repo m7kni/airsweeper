@@ -1,0 +1,18 @@
+.edit-body { max-width: 72rem; }
+.edit-body .edit-list { padding: 0; }
+.edit-body .edit-list > li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+  padding: .75rem 1rem;
+}
+.edit-body .edit-list > li + li { border-top: 1px solid var(--grid); }
+.edit-body .edit-list > li > :first-child { margin-right: auto; }
+.edit-body .edit-list p { margin: .25rem 0 0; }
+.edit-body .edit-list p:empty { display: none; }
+.edit-body .edit-table { padding: 0; overflow: auto; }
+.edit-body .edit-table table { width: 100%; border-collapse: collapse; }
+.edit-body .edit-table th, .edit-body .edit-table td { padding: .7rem 1rem; text-align: left; }
+.edit-body .edit-table tbody tr { border-top: 1px solid var(--grid); }
+.edit-body .edit-change > h2 { margin-top: .8rem; }

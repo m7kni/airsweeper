@@ -1,1 +1,88 @@
-export default null;
+// Edits sit beside the decoded item; the original and any correction use the item reply.
+import { link } from "../core/address.js";
+import { edit } from "../core/dialog.js";
+import { $, h } from "../core/dom.js";
+import { apply, askName, publicItem } from "../core/editing.js";
+import { anchor, button, chip, field } from "../core/parts.js";
+import { command } from "../core/shortcuts.js";
+import { toast } from "../core/toast.js";
+import { about } from "./shared/item.js";
+
+const securely = async (work) => {
+  try { await work(); } catch (error) { toast(error.message); }
+};
+const tagLink = (tag) => link("search", { filters: { tag, routine: "yes" } });
+
+function correct(found, save) {
+  // The detail API has already removed hidden parts. They are not offered in the editor.
+  const message = found.texts.find((text) => text.part === "message" && !text.hidden);
+  const options = new Map([["type", ["Type", found.type]]]);
+  if (message) options.set("text", ["Text", message.text]);
+  function add(parts) {
+    for (const part of parts) {
+      if (part.parts) add(part.parts);
+      const match = /^field\.([\w.-]+):/.exec(part.find || "");
+      if (match && !part.hidden && part.value !== null) options.set(match[1], [part.label, part.value]);
+    }
+  }
+  add(found.fields);
+  add(found.call);
+  add(found.signal);
+  const corrections = new Map(found.corrections.map((one) => [one.field, one]));
+  const initial = message ? "text" : "type";
+  const value = field("Corrected value", { name: "value", maxlength: 3000, hint: "Leave blank to use the decoded original." });
+  const input = $("input", value);
+  const original = h("p", { class: "quiet" });
+  function choose(name) {
+    const correction = corrections.get(name);
+    const from = options.get(name)[1];
+    input.value = correction?.corrected ?? from;
+    original.textContent = `The decoder said: ${from}`;
+  }
+  const subject = field("Field", {
+    name: "subject", value: initial, options: [...options].map(([name, [label]]) => [name, label]),
+    on: { change: ({ target }) => choose(target.value) },
+  });
+  choose(initial);
+  const dialog = edit({
+    title: "Correct this item",
+    body: [subject, original, value],
+    onSave: ({ subject, value }) => save("correction", value.trim() || null,
+      { subject, was: corrections.get(subject)?.corrected ?? null }),
+  });
+  input.focus();
+  input.select();
+  return dialog;
+}
+
+command("favourite", () => $("#item-star")?.click());
+
+export default {
+  title: "Your edits",
+  async render(item, ctx) {
+    const found = await about(item, ctx);
+    if (!found) return null;
+    const selected = publicItem(found);
+    const current = await ctx.load(`/edits/items/${selected.key}`, { recording: selected.recording });
+    if (!current.available) return null;
+    const save = (kind, value, extra) => apply({ kind, value, items: [selected], ...extra });
+    const star = button("Favourite", () => securely(() => save("favourite", current.favourite ? null : true)),
+      { id: "item-star", cls: "small", icon: "star", pressed: current.favourite });
+    const note = () => edit({
+      title: "Edit the note",
+      body: field("Note", { name: "note", value: current.note || "", rows: 3, hint: "Leave blank to remove the note." }),
+      onSave: ({ note }) => save("note", note, { was: current.note }),
+    });
+    return h("div", {},
+      current.writable && h("div", { class: "acts" }, star, button(current.note ? "Edit note" : "Add note", note, { cls: "small", name: "edit note" }),
+        button("Correct", () => correct(found, save), { cls: "small" })),
+      current.note && h("p", { class: "note-box" }, current.note),
+      current.tags.length > 0 && h("div", { class: "acts", "aria-label": "Tags" }, current.tags.map((tag) => [
+        tag.manual && chip(tag.name, { href: tagLink(tag.name), remove: current.writable && (() => securely(() => save("tag", null, { tag: tag.name }))) }),
+        tag.automatic && chip(tag.name, { href: tagLink(tag.name), auto: true }),
+      ])),
+      found.identities.length > 0 && h("ul", { class: "plain" }, found.identities.map((who) => h("li", {},
+        anchor(who.name ? `${who.name} (${who.value})` : who.value, link("identity", { filters: { id: who.id } }), { cls: "" }),
+        current.writable && button(who.name ? "Rename" : "Name it", () => askName(who), { cls: "link", aria: `Name ${who.value} on ${who.scheme}` })))));
+  },
+};
