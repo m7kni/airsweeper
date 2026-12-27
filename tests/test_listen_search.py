@@ -1,5 +1,6 @@
 """Private search sync against a disposable server. All inputs are invented."""
 
+import hashlib
 import importlib
 import json
 import os
@@ -457,7 +458,7 @@ def test_web_conversation_message_match(postgres, tmp_path):
         check_message_matches(client)
 
 
-def test_embedding_scan_is_bounded(postgres, tmp_path, monkeypatch):
+def test_embedding_scan_is_bounded(postgres, tmp_path, monkeypatch, capsys):
     """Only distinct, unreserved cache misses cross the database boundary in the initial scan."""
     import psycopg
 
@@ -497,6 +498,21 @@ def test_embedding_scan_is_bounded(postgres, tmp_path, monkeypatch):
         FROM radio.document WHERE text=%s LIMIT 1""",
         (model, texts[1]),
     )
+    # The first copy carries a position in a decoder field, the second is
+    # protected and the third is clear. Eligibility belongs to a source.
+    ids = [
+        i
+        for (i,) in pg.execute(
+            "SELECT event_id FROM radio.document WHERE text=%s ORDER BY event_id", (texts[2],)
+        )
+    ]
+    pg.execute(
+        """UPDATE radio.event SET fields='{"decoded":{"position_format":"example"}}' WHERE id=%s""",
+        (ids[0],),
+    )
+    pg.execute(
+        """UPDATE radio.event SET fields='{"facts":{"protected":true}}' WHERE id=%s""", (ids[1],)
+    )
     fetched = []
     sent = []
     fetch = psycopg.ServerCursor.fetchmany
@@ -521,7 +537,15 @@ def test_embedding_scan_is_bounded(postgres, tmp_path, monkeypatch):
         "address": "http://localhost",
     }
     listen_embed.embed(pg, options, False)
+    assert "distinct 129 tokens" in capsys.readouterr().out
     assert not sent and sum(fetched) == 129 and max(fetched) <= 64
+    # The final reread must still reject a quoted source that is no longer
+    # safe. Another event with the same words cannot authorise that send.
+    digest = hashlib.sha256(texts[2].encode()).digest()
+    for event in ids[:2]:
+        with pytest.raises(listen_embed.Refused, match="source changed"):
+            listen_embed.send(pg, options, {digest: event})
+    assert not sent
     fetched.clear()
     listen_embed.embed(pg, options, True)
     assert sorted(sent) == sorted(texts[2:]) and sum(fetched) == 129

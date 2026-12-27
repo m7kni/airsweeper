@@ -218,6 +218,35 @@ def _passages(speech, allowed):
     return sql, params
 
 
+def _eligible(pg, rows, sql, params):
+    """Find one safe source per digest. A different event can carry different private fields."""
+    from psycopg.rows import dict_row
+
+    retry = set()
+    for row in rows:
+        if safe(row):
+            yield row
+        elif row["copies"] > 1 and prose(row["text"]):
+            retry.add(row["digest"])
+    if not retry:
+        return
+
+    # Only revisit failed representatives in this batch. Even if every event
+    # has the same text, hold at most one fetch and a batch of digest keys.
+    with pg.transaction(), pg.cursor("copies", row_factory=dict_row) as copies:
+        copies.itersize = 64
+        copies.execute(
+            f"SELECT {_COLUMNS} {sql} AND h.digest=ANY(%s::bytea[])".encode(),
+            (*params, list(retry)),
+        )
+        for row in copies:
+            if row["digest"] in retry and safe(row):
+                retry.remove(row["digest"])
+                yield row
+                if not retry:
+                    break
+
+
 def _live(pg, speech, allowed, passages):
     """Re-read only the requested event and digest pairs, even for multi-model calls."""
     from psycopg.rows import dict_row
@@ -313,13 +342,13 @@ def embed(pg, settings, execute):
 
     rate = validate(settings)
     speech, allowed, _ = _policy(pg, settings)
-    sql, params = _passages(speech, allowed)
+    sources, params = _passages(speech, allowed)
     # PostgreSQL holds the result across the separate commits for each send.
     # Prefer a confirmed clear source when different events carry the same text.
     # Discard both successful and uncertain sends before fetching.
     sql = f"""WITH chosen AS (SELECT id FROM radio.embedding_model WHERE name=%s AND dimensions=%s)
-        SELECT DISTINCT ON (h.digest) {_COLUMNS}
-        {sql}
+        SELECT DISTINCT ON (h.digest) {_COLUMNS},count(*) OVER (PARTITION BY h.digest) copies
+        {sources}
         AND NOT EXISTS (SELECT FROM radio.embedding WHERE model=(SELECT id FROM chosen)
             AND text_hash=left(encode(h.digest,'hex'),32)::uuid)
         AND NOT EXISTS (SELECT FROM radio.embedding_send WHERE model=(SELECT id FROM chosen)
@@ -332,10 +361,9 @@ def embed(pg, settings, execute):
         while rows := cur.fetchmany(64):
             with activity("embed") as totals:
                 candidates = {}
-                for row in rows:
-                    if safe(row):
-                        candidates[row["digest"]] = row["id"]
-                        count += tokens(row["text"], settings.get("encoding", "cl100k_base"))
+                for row in _eligible(pg, rows, sources, params):
+                    candidates[row["digest"]] = row["id"]
+                    count += tokens(row["text"], settings.get("encoding", "cl100k_base"))
                 totals[0] = len(rows)
                 distinct += len(candidates)
                 if execute and candidates:
