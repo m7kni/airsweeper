@@ -45,7 +45,7 @@ reader: operator
 | --- | --- |
 | `/healthz` | 200 while the process runs. It does not use the database |
 | `/readyz` | 200 when the database answers and has the right schema, otherwise 503. Files and live radio do not count |
-| `/api/v1/health` | The state of the database and when it was checked |
+| `/api/v1/health` | The state of the database and of each [folder of files](files.md), and when each was checked |
 | `/api/v1/openapi.json` | Every address of this server |
 
 ```sh

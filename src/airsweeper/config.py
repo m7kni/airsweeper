@@ -49,6 +49,7 @@ class FileRoot:
 @dataclass(frozen=True, slots=True)
 class FileRoots:
     audio: FileRoot = field(default_factory=FileRoot)
+    older_audio: FileRoot = field(default_factory=FileRoot)
     clips: FileRoot = field(default_factory=FileRoot)
     spectrums: FileRoot = field(default_factory=FileRoot)
     pictures: FileRoot = field(default_factory=FileRoot)
@@ -63,6 +64,7 @@ class Viewer:
     edit_dsn_file: str = ""
     roots: FileRoots = field(default_factory=FileRoots)
     copies: str = ""
+    cleaner: tuple[str, ...] = ()
     live: str = ""
 
 
