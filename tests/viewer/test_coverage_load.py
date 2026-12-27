@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from typing import Any
+from uuid import UUID
 
 from airsweeper.viewer import meaning
 from airsweeper.viewer.refresh import coverage, search_items
@@ -86,6 +87,41 @@ def test_coverage_reads_less_than_one_pass(world, browser, monkeypatch):
         catch_up(world)
 
 
+def test_replacing_the_last_message_clears_passages_without_reading_text(world):
+    recording = data.Recording("last-message", "EX-Receiver-2", NOON, data.PAGER)
+    recording.heard("pocsag", 1, decoded={"text": "Please bring the ladder"})
+    uid = UUID(recording.source["uid"][:32])
+
+    async def refresh(conn):
+        await conn.execute("SET LOCAL lock_timeout='300ms'")
+        await coverage._recording(conn, uid)
+
+    def totals():
+        return world.pg.execute(
+            """SELECT field,sum(items) FROM viewer_derived.coverage_passage
+                WHERE recording=%s GROUP BY field""",
+            (uid,),
+        ).fetchall()
+
+    try:
+        load(world, recording)
+        world.run(refresh)
+        assert totals() == [("Message", 1)]
+        recording.rows.clear()
+        recording.heard("pocsag", 2, decoded={"type": "state"})
+        load(world, recording, version="2")
+        with world.pg.transaction():
+            world.pg.execute("LOCK radio.document IN ACCESS EXCLUSIVE MODE")
+            world.run(refresh)
+        assert not totals()
+        assert not world.pg.execute(
+            "SELECT FROM viewer_derived.coverage_passage WHERE recording=%s", (uid,)
+        ).fetchall()
+    finally:
+        remove(world, recording.name)
+        catch_up(world)
+
+
 def test_large_quote_and_listener_totals(world, browser):
     client, received = browser
     report = lambda: client.get(BASE + "coverage").json()
@@ -104,7 +140,7 @@ def test_large_quote_and_listener_totals(world, browser):
             (model,),
         )
         catch_up(world)
-        settings = OPTIONS | {"daily": 404, "allowed": ["flex"]}
+        settings = OPTIONS | {"daily": 493, "allowed": ["flex"]}
         assert client.post(BASE + "meaning/settings", json=settings).is_success
         first = report()
         assert first["replica"]["models"] == [{"name": "invented", "texts": 1100, "dimensions": 2}]
@@ -118,7 +154,9 @@ def test_large_quote_and_listener_totals(world, browser):
         )
         on(world, coverage._compare)
         second = report()
-        assert second["replica"]["models"][0]["texts"] == 1099
+        assert (
+            next(m for m in second["replica"]["models"] if m["name"] == "invented")["texts"] == 1099
+        )
         assert second["preview"]["words"] == 4 and second["preview"]["rows"][0]["ready"] == 100
     finally:
         pg.execute("DELETE FROM radio.embedding WHERE model=%s", (model,))

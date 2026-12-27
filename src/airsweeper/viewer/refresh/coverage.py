@@ -134,7 +134,7 @@ async def _recording(conn: AsyncConnection, recording: UUID) -> None:
         INSERT INTO viewer_derived.coverage_field SELECT %(recording)s,x.* FROM ({COUNTS}) x""".encode(),
         values,
     )
-    await conn.execute(
+    gaps = await conn.execute(
         f"""WITH {loads} INSERT INTO viewer_derived.coverage_gap
         SELECT %(recording)s,date_trunc('hour',e.t),{TEXT},count(*),array_agg(e.t)
         {JOIN} WHERE e.kind IN ('message','call') {where} GROUP BY 2,3""".encode(),
@@ -149,7 +149,8 @@ async def _recording(conn: AsyncConnection, recording: UUID) -> None:
         AND x.parties IS NOT NULL GROUP BY 2,3""",
         values,
     )
-    await meaning.collect(conn, recording)
+    # Gaps include every call and message, even those without searchable text.
+    await meaning.collect(conn, recording, has_items=gaps.rowcount > 0)
 
 
 @refresh.whole(MODELS)

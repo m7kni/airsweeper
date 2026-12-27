@@ -22,49 +22,124 @@ SPEND = """SELECT coalesce(sum(dollars),0),
     coalesce(sum(tokens) FILTER(WHERE day=(statement_timestamp() AT TIME ZONE 'UTC')::date),0),statement_timestamp()
     FROM radio.budget"""
 _CONTROL = "SELECT enabled,speech,allowed,daily,revision,gateway FROM radio.embedding_control"
-_COMMON = {
-    "and",
-    "are",
-    "can",
-    "for",
-    "from",
-    "have",
-    "in",
-    "is",
-    "it",
-    "of",
-    "on",
-    "please",
-    "that",
-    "the",
-    "there",
-    "this",
-    "to",
-    "will",
-    "with",
-    "you",
-}
+_COMMON = frozenset(
+    """and are can for from have in is it of on please that the there this to will with you
+    by at near go bring attend contact ring call send urgent help report return respond now
+    needs need pick deliver check request come get collect has was were been about into access""".split()  # noqa: SIM905 - keep the vocabulary readable
+)
+_TEST = re.compile(
+    r"\b(?:tests?|testing|testpage|testcall|testmessage|testalarm|proving|testbed|heartbeat|selftest)\b",
+    re.IGNORECASE,
+)
+# Reject the whole text, including any words around a fix or contact details.
+_CONTACT = re.compile(
+    r"@|://|\b(?:www\.|mailto:|[\w-]+\.(?:co\.uk|com|org|net|uk|example|[a-z]{2,}(?=/))\b)"
+    r"|\bdot (?:com|org|net|co uk)\b",
+    re.IGNORECASE,
+)
+# A pager may use a slash for a date, dots without spaces or a short routing
+# code. Speech has no such layout, so treat ambiguous forms as private too.
+_SPOKEN = re.compile(
+    r"\b[\w-]+\.[a-z]{2,}\b|\b\d{1,2}\s*/\s*\d{1,3}\b"
+    r"|\b[A-R]{2}\d{2}\b|\b[HJNOST][A-HJ-Z]\s*\d{4}\b",
+    re.IGNORECASE,
+)
+_POSITION = re.compile(
+    r"""
+    \b(?:latitude|longitude|easting|northing|coordinates?|grid\s*(?:ref(?:erence)?|square)|locator)\b
+    | \b(?:lat|long?|grid|gps|position|location)\s*[:=]?\s*[+-]?\d
+    # Pairs, including signed decimals and compass directions. Do not read a time as a pair.
+    | (?<![\w.:])[+-]?\d{1,2}(?:\.\d+)?\s*[,;]\s*[+-]?\d{1,3}(?:\.\d+)?(?![\d:]|\.\d)
+    | (?<![\w.])[+-]?\d{1,2}\.\d+[\s/]+[+-]?\d{1,3}(?:\.\d+)?\b
+    | \b\d{1,2}\s*/\s*(?:[+-]\d|\d{1,3}\.\d)
+    | \b(?:gps|grid|position|location)\b\s*[:=]?\s*[A-Z]{2}\s*\d
+    | \b(?:north|south|[NS])\s*\d.{0,32}?(?:east|west|[EW])\s*\d
+    | \d\s*(?:N(?:orth)?|S(?:outh)?)\b.{0,40}?\d\s*(?:E(?:ast)?|W(?:est)?)\b
+    | \b\d{4}\.\d+[ns].{0,16}\d{5}\.\d+[ew]\b
+    | \b\d{5,6}\s*[,/]\s*\d{5,6}\b
+    | ///\w+\.\w+\.\w+ | maps?\. | /maps\b | w3w\. | what3words
+    # Degrees and minutes, written or spoken.
+    | °\s*\d | (?:°|\bdeg(?:rees?)?\b)\s*(?:\w+[\s.]+){0,4}\w+\s*(?:min(?:utes?)?\b|['\u2032])
+    | \d+\s*°\s*[NS]\b.{0,32}?\d+\s*°\s*[EW]\b
+    # Maidenhead locators, British grid references and military grids.
+    | \b[A-R]{2}\d{2}[A-X]{2}(?:\d{2})?\b
+    | \b[HJNOST][A-HJ-Z]\s*\d{2}\s+\d{2}\b
+    | \b(?:\d{1,2}[A-Z]\s*)?[A-Z]{2}\s*\d{3,5}\s*\d{3,5}\b
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+# Six identical words or four consecutive copies of a short phrase.
+_REPEAT = re.compile(r"(?:^| )(?:(\S+ )\1{5}|((?:\S+ ){2,16})\2{3})")
 
 
 def prose(text: str) -> bool:
-    """Allow one small quantity in a sentence. No codes, links, routing or coordinate pairs."""
-    if not 16 <= len(text) <= 4096 or not re.fullmatch(
-        r"[A-Za-z]+(?:[,.!?]? (?:[A-Za-z]+(?:'[a-z]+)?|[0-9]{1,2})){3,}[.!?]?", text
+    """Four words, including a common English word or request. Numbers can occur anywhere."""
+    if (
+        not 1 <= len(text) <= 4096
+        or _TEST.search(text)
+        or _CONTACT.search(text)
+        or _POSITION.search(text)
+        or "°" in text
     ):
         return False
-    words = re.findall("[a-zA-Z]+", text)
-    if len(words) < 3 or any(len(w) > 22 for w in words):
-        return False
-    if not text.isupper() and any(len(w) > 1 and not w[1:].islower() for w in words):
-        return False
-    terms = {word.lower() for word in words}
-    return (
-        bool(_COMMON & terms)
-        and len(re.findall("[0-9]+", text)) <= 1
-        and not terms.intersection(
-            ("latitude", "longitude", "grid", "gps", "coordinates", "locator")
-        )
+    words = re.findall(r"\b[a-z]{2,}\b", text.lower())
+    return len(words) >= 4 and not _COMMON.isdisjoint(words)
+
+
+# Unknown digital privacy needs more evidence than a word count. Use a small
+# English vocabulary so that arbitrary syllables do not count as real words.
+_ACTION = frozenset(
+    """acknowledge advise arrive arrived ask attend bring call calling change check clear
+    cleared close collect come confirm contact continue copy deliver done drive drop expect find
+    follow get give go going got hear help hold keep know leave let listen look make meet move
+    need needs open pass pick proceed read ready receive received repeat report request respond
+    return ring run say see send sent show speak stand start stay stop take tell thank think try
+    turn understand wait want work working""".split()  # noqa: SIM905 - keep the vocabulary readable
+)
+_LINK = {"am", "is", "are", "was", "were", "have", "has"}
+_ENGLISH = (
+    _COMMON
+    | _ACTION
+    | _LINK
+    | frozenset(
+        """a again all am an any as away be before but car channel do down end every fine fire first
+        gate good had he here how i if just last left like me more morning my next no not off ok okay
+        one or our out over radio right road she site smoke so some station still team thanks then
+        they time up us vehicle very way we well what when where who yes your""".split()  # noqa: SIM905 - keep the vocabulary readable
     )
+)
+
+
+def _legible(text: str) -> bool:
+    """Require short sentences with distinct English words and reject loops across sentences."""
+    if not re.fullmatch(r"[\w\s.,:!?'+/\u2019()-]+", text):
+        return False
+    words = re.findall(r"\w+", text.casefold())
+    if re.search(r"(?:^| )((?:\S+ ){1,24})\1", " ".join(words) + " "):
+        return False
+    for sentence in re.split(r"[.!?]+(?:\s+|$)", text.strip()):
+        if not sentence:
+            continue
+        terms = re.findall(r"\w+", sentence.casefold())
+        known = _ENGLISH.intersection(terms)
+        if len(terms) > 24 or len(known) < 3 or len(known) * 2 < len(terms):
+            return False
+        if known.isdisjoint(_ACTION) and (known.isdisjoint(_LINK) or not known - _COMMON - _LINK):
+            return False
+    return True
+
+
+def speech(text: str) -> bool:
+    """Count numbers as words, including a single time, frequency or hyphenated call sign."""
+    if (
+        not 1 <= len(text) <= 4096
+        or _CONTACT.search(text)
+        or _SPOKEN.search(text)
+        or _POSITION.search(text)
+    ):
+        return False
+    words = re.findall(r"[^\W_]+(?:['\u2019:.+-][^\W_]+)*", text.casefold())
+    return len(words) >= 3 and not _REPEAT.search(" ".join(words) + " ")
 
 
 def safe(row):
@@ -72,17 +147,36 @@ def safe(row):
     from airsweeper.viewer import content
 
     fields = row["fields"] or {}
+    reading = row["field"] == "Transcript"
+    digital = False
+    if reading:
+        from airsweeper.listen.analogue import PROFILES
+
+        # The importer stores unknown encryption as false in the event column.
+        # Only analogue receivers have no digital privacy indication by design.
+        digital = row["name"] not in PROFILES
+    unknown = digital and fields.get("encrypted") is not False
     for level in (fields, fields.get("decoded"), fields.get("facts")):
-        if isinstance(level, dict) and (
+        if not isinstance(level, dict):
+            continue
+        privacy = level.get("privacy", "clear")
+        if (
             level.get("encrypted")
             or level.get("protected")
+            or privacy not in ("clear", "unknown", None)
             or {"latitude", "longitude", "position", "position_format", "lat", "lon"} & level.keys()
         ):
             return False
-    return prose(row["text"]) and content.words(row, row["text"]) == row["text"]
+        if reading and (
+            privacy != "clear" or (digital and level.get("encrypted", False) is not False)
+        ):
+            unknown = True
+    allowed = speech if reading else prose
+    text = row["text"]
+    return allowed(text) and (not unknown or _legible(text)) and content.words(row, text) == text
 
 
-def source(speech):
+def source(speech, *, by_recording=False):
     """SQL shared by the loader, the estimate, the pre-send check and retrieval."""
     from airsweeper.viewer import content
 
@@ -91,14 +185,21 @@ def source(speech):
         'Message' AS field WHERE e.kind='message' AND d.part='message' AND e.checked='passed'"""
     if speech:
         texts += """ UNION ALL SELECT t.text,'Transcript' FROM radio.transcript t
-            WHERE e.kind='call' AND c.event_id IS NOT NULL AND d.part='transcript'
+            WHERE e.kind='call' AND c.status IN ('audio','ok') AND d.part='transcript'
             AND t.event_key=e.event_key AND t.state='done'"""
-    return f"""FROM radio.document d JOIN radio.event e ON e.id=d.event_id
-        JOIN radio.recording r ON r.id=e.recording_id JOIN radio.protocol p ON p.id=e.protocol_id
+    if by_recording:
+        # Restrict the events before joining protocols across the entire archive.
+        rows = """radio.recording r CROSS JOIN LATERAL (SELECT * FROM radio.event
+            WHERE recording_id=r.id AND kind IN ('message','call') OFFSET 0) e
+            JOIN radio.document d ON d.event_id=e.id"""
+    else:
+        rows = """radio.document d JOIN radio.event e ON e.id=d.event_id
+            JOIN radio.recording r ON r.id=e.recording_id"""
+    return f"""FROM {rows} JOIN radio.protocol p ON p.id=e.protocol_id
         LEFT JOIN radio.call c ON c.event_id=e.id CROSS JOIN LATERAL ({texts}) a
         CROSS JOIN LATERAL (SELECT sha256(convert_to(a.text,'UTF8')) AS digest) h
         WHERE NOT {content.ENCRYPTED} AND NOT EXISTS(SELECT FROM radio.position o WHERE o.event_id=e.id)
-        AND length(a.text) BETWEEN 16 AND 4096"""
+        AND length(a.text) <= 4096"""
 
 
 def tokens(text, encoding="cl100k_base"):
@@ -206,7 +307,7 @@ def _policy(pg, settings, revision=None):
     return speech, allowed, min(limit, daily)
 
 
-_COLUMNS = "e.id,a.text,a.field,e.fields,r.path,c.mp3,h.digest"
+_COLUMNS = "e.id,a.text,a.field,p.name,e.fields,r.path,c.mp3,h.digest"
 
 
 def _passages(speech, allowed):
@@ -218,7 +319,7 @@ def _passages(speech, allowed):
     return sql, params
 
 
-def _eligible(pg, rows, sql, params):
+def _eligible(pg, rows, sql, params, *, include_speech):
     """Find one safe source per digest. A different event can carry different private fields."""
     from psycopg.rows import dict_row
 
@@ -226,7 +327,7 @@ def _eligible(pg, rows, sql, params):
     for row in rows:
         if safe(row):
             yield row
-        elif row["copies"] > 1 and prose(row["text"]):
+        elif row["copies"] > 1 and (prose(row["text"]) or (include_speech and speech(row["text"]))):
             retry.add(row["digest"])
     if not retry:
         return
@@ -361,7 +462,7 @@ def embed(pg, settings, execute):
         while rows := cur.fetchmany(64):
             with activity("embed") as totals:
                 candidates = {}
-                for row in _eligible(pg, rows, sources, params):
+                for row in _eligible(pg, rows, sources, params, include_speech=speech):
                     candidates[row["digest"]] = row["id"]
                     count += tokens(row["text"], settings.get("encoding", "cl100k_base"))
                 totals[0] = len(rows)

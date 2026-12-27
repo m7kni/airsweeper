@@ -65,6 +65,7 @@ class Viewer:
     hosts: tuple[str, ...] = ()
     read_dsn_file: str = ""
     edit_dsn_file: str = ""
+    embedding_file: str = ""
     roots: FileRoots = field(default_factory=FileRoots)
     copies: str = ""
     cleaner: tuple[str, ...] = ()
