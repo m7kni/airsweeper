@@ -167,7 +167,7 @@ async def _items(conn: AsyncConnection, match: Match, events: list[int]) -> list
     marks = [
         f"CASE WHEN {sql} THEN '{place}' END"
         for term in match.terms
-        for place, sql in term.columns.items()
+        for place, sql in term.marks.items()
     ]
     corrected = [
         f"EXISTS(SELECT FROM viewer.item v WHERE v.recording=r.uid AND v.key=e.event_key AND {sql})"
@@ -201,7 +201,7 @@ def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[st
     roles = match.filter.roles
     matched: list[dict[str, Any]] = []
     for term in match.terms:
-        places = [place for place in [next(marks) for _ in term.columns] if place]
+        places = [place for place in [next(marks) for _ in term.marks] if place]
         parties = {one.party for one in term.people}
         here = [
             one
