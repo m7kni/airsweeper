@@ -18,6 +18,35 @@ def _owner(previous, ordinal):
     return hashlib.sha256(f"recording:{previous}:{ordinal}".encode()).hexdigest()
 
 
+def lock(pg):
+    """Take the operator lock before taking a snapshot. Closing the connection releases it."""
+    if not pg.execute("SELECT pg_try_advisory_lock(119323302)").fetchone()[0]:
+        raise leases.PlanError("another release move is active")
+
+
+def history(pg, plan, *, moving=None):
+    """Require the entire live chain to end here, apart from the move being switched."""
+    if not pg.execute("SELECT to_regclass('radio.harvest_move')").fetchone()[0]:
+        return [plan]
+    parents = {
+        target: (previous, phase)
+        for target, previous, phase in pg.execute(
+            "SELECT plan,previous,phase FROM radio.harvest_move WHERE phase<>'reverted' OR plan=%s",
+            (plan,),
+        )
+        if target != moving
+    }
+    chain = [plan]
+    while chain[-1] in parents:
+        previous, phase = parents.pop(chain[-1])
+        if phase != "accepted" or previous in chain:
+            raise leases.PlanError("expected the latest accepted plan")
+        chain.append(previous)
+    if parents:
+        raise leases.PlanError("another release move is active or has superseded this plan")
+    return chain[::-1]
+
+
 def guard(pg, plan, action):
     """Ordinary loaders cannot interpret a multi-source recording."""
     if not pg.execute("SELECT to_regclass('radio.harvest_move')").fetchone()[0]:
@@ -63,11 +92,11 @@ def work_entries(pg, plan, entries):
     return selected
 
 
-def stage(pg, cfg, entries, report, evidence, expand):
+def stage(pg, cfg, entries, report, evidence, expand, base):
     plan, previous = report["plan"], report["previous"]
     if not expand and any(r["dependencies"] for r in report["recordings"]):
         raise leases.PlanError("overlapping readers require --expand")
-    guard(pg, previous, "stage")
+    original = history(pg, previous)[0]
     if leases.mode_of(pg, previous, "") == "resume":
         raise leases.PlanError("drain the previous queue first")
     rows = pg.execute(
@@ -85,8 +114,21 @@ def stage(pg, cfg, entries, report, evidence, expand):
     ):
         if state in {"running", "kept"}:
             raise leases.PlanError("finish open leases and reservations first")
+        # An accepted job can have no attempt of its own, or only a subset
+        # of the readers. Freeze the same complete sources the browser sees.
+        prior = (digest, artifact, legacy)
+        frozen = decision
+        expected = digest if loaded else None
+        if base:
+            if state != "done" or not loaded:
+                raise leases.PlanError(f"incomplete accepted job at ordinal {i}")
+            frozen = {**decision, "base": base[i], "prior_job": prior}
+            expected = overlay.fingerprint(base[i]["layers"])
+            prior = (None, None, None)  # the single-source columns are for the original queue
         # Reject clears the queue's loaded mark, not the last visible replica source.
-        if published.get(_owner(previous, i)) != (digest if loaded else None):
+        if published.get(_owner(original, i)) != expected:
+            if base:
+                raise leases.PlanError(f"accepted recording differs from replica at ordinal {i}")
             raise leases.PlanError(
                 f"finish and load the previous queue replacement at ordinal {i}, then drain and stage again"
             )
@@ -94,7 +136,7 @@ def stage(pg, cfg, entries, report, evidence, expand):
             if digest is None:
                 raise leases.PlanError(f"unfinished recording unavailable at ordinal {i}")
             completed[i] = digest, legacy
-        selections.append((plan, i, digest, artifact, legacy, loaded, json.dumps(decision)))
+        selections.append((plan, i, *prior, loaded, json.dumps(frozen)))
     pg.execute(move_schema.SCHEMA, prepare=False)
     leases.seed(pg, plan, entries, completed, nodes=cfg.get("nodes", {cfg["node"]: cfg}))
     pg.execute(
@@ -107,7 +149,8 @@ def stage(pg, cfg, entries, report, evidence, expand):
         )
 
 
-def _layer(plan, artifact, legacy, digest, readers):
+def source_layer(plan, artifact, legacy, digest, readers):
+    """Describe one immutable recording source in publication order."""
     return {
         "plan": plan,
         "artifact": artifact,
@@ -117,13 +160,33 @@ def _layer(plan, artifact, legacy, digest, readers):
     }
 
 
-def _publish(pg, cfg, plan, previous, i, legacy, revert, snapshots):
+def _prior(previous, digest, artifact, rid, decision):
+    if "base" in decision:
+        return decision["base"]["layers"]
+    if not digest:
+        return []
+    return [source_layer(previous, artifact, rid, digest, decision["readers"])]
+
+
+def select(layers, readers):
+    """Keep only covered readers, in the same source order for preview and publication."""
+    changed = {name for name, info in readers.items() if info["action"] == "rerun"}
+    inherited = readers.keys() - changed
+    kept = [
+        {**layer, "readers": sorted(names)}
+        for layer in layers
+        if (names := inherited.intersection(layer["readers"]))
+    ]
+    return kept, changed
+
+
+def _publish(pg, cfg, plan, previous, original, i, legacy, revert, snapshots):
     with pg.transaction():
         pg.execute("SELECT pg_advisory_xact_lock(119323301)")
         row = pg.execute(
             f"""SELECT s.prior_digest,s.prior_artifact,s.prior_legacy,s.prior_loaded,s.decision,
                 j.state,j.artifact,j.digest,j.loaded IS NOT NULL,({replica.TRUST}),
-                p.digest,p.artifact,p.legacy_id,p.node
+                p.digest,p.artifact,p.legacy_id
             FROM radio.harvest_selection s JOIN radio.harvest_job j USING(plan,ordinal)
             JOIN radio.harvest_job p ON p.plan=%s AND p.ordinal=s.ordinal
             WHERE s.plan=%s AND s.ordinal=%s FOR UPDATE OF j,p""",
@@ -142,35 +205,30 @@ def _publish(pg, cfg, plan, previous, i, legacy, revert, snapshots):
             trusted,
             *prior,
         ) = row
-        if prior[:3] != [digest, artifact, rid]:
+        if prior != decision.get("prior_job", [digest, artifact, rid]):
             raise leases.PlanError(f"source changed at ordinal {i}")
         if loaded != revert:
             return False
         if not revert and (state != "done" or not trusted):
             raise leases.PlanError(f"incomplete or held result at ordinal {i}")
-        if (
-            digest
-            and pg.execute(
-                "SELECT 1 FROM radio.harvest_control WHERE plan=%s AND node=%s AND hold_load",
-                (previous, prior[3]),
-            ).fetchone()
-        ):
-            raise leases.PlanError(f"source held at ordinal {i}")
-        readers = decision["readers"]
-        changed = {
-            name for name, info in readers.items() if not revert and info["action"] == "rerun"
-        }
-        layers = []
-        if digest and readers.keys() - changed:
-            layers.append(_layer(previous, artifact, rid, digest, readers.keys() - changed))
+        base = _prior(previous, digest, artifact, rid, decision)
+        for layer in base:
+            if not pg.execute(
+                f"""SELECT 1 FROM radio.harvest_job j WHERE plan=%s AND ordinal=%s
+                    AND digest=%s AND artifact IS NOT DISTINCT FROM %s
+                    AND legacy_id IS NOT DISTINCT FROM %s AND {replica.TRUST} FOR SHARE""",
+                (layer["plan"], i, layer["digest"], layer["artifact"], layer["legacy"]),
+            ).fetchone():
+                raise leases.PlanError(f"source held or changed at ordinal {i}")
+        layers, changed = (base, set()) if revert else select(base, decision["readers"])
         if changed:
-            layers.append(_layer(plan, attempt, None, fresh, changed))
-        owner = _owner(previous, i)
+            layers.append(source_layer(plan, attempt, None, fresh, changed))
+        owner = _owner(original, i)
         if not revert:
             source = pg.execute(
                 "SELECT digest FROM harvest_source WHERE source=%s", (owner,)
             ).fetchone()
-            if source != ((digest,) if was_loaded else None):
+            if source != ((overlay.fingerprint(base),) if was_loaded else None):
                 raise leases.PlanError(f"unexpected replica source at ordinal {i}")
         if revert and not was_loaded:
             pg.execute(
@@ -256,6 +314,8 @@ def _lost(pg, plan, ordinal, entry):
         WHERE plan=%s AND ordinal=%s""",
         (plan, ordinal),
     ).fetchone()
+    if "prior_job" in decision:
+        digest, _, legacy = decision["prior_job"]
     if not digest:
         return False
     for item in decision["readers"].values():
@@ -274,8 +334,7 @@ def _lost(pg, plan, ordinal, entry):
 
 def switch(pg, cfg, plan, entries, legacy, *, revert):
     """Serialise operators on their dedicated connection. Resume at the first uncommitted recording."""
-    if not pg.execute("SELECT pg_try_advisory_lock(119323302)").fetchone()[0]:
-        raise leases.PlanError("another release move is active")
+    lock(pg)
     replica.initialise(pg)
     with pg.transaction():
         row = pg.execute(
@@ -286,6 +345,7 @@ def switch(pg, cfg, plan, entries, legacy, *, revert):
         previous, phase = row
         if phase == "reverted" or (phase == "accepted" and not revert):
             return
+        original = history(pg, previous, moving=plan)[0]
         if phase == "reverting" and not revert:
             raise leases.PlanError("finish reverting first")
         leases.control(pg, plan, "", "drain")
@@ -308,7 +368,7 @@ def switch(pg, cfg, plan, entries, legacy, *, revert):
         with pg.transaction():
             changed = False
             for ordinal, _ in batch:
-                if _publish(pg, cfg, plan, previous, ordinal, legacy, revert, snapshots):
+                if _publish(pg, cfg, plan, previous, original, ordinal, legacy, revert, snapshots):
                     changed = True
             last = batch[-1] == jobs[-1]
             # Replacing events cascades to conversation_members. Never expose the gap,
@@ -330,6 +390,38 @@ def switch(pg, cfg, plan, entries, legacy, *, revert):
                 replica.refresh(pg, target, rollup=True)
 
 
+def recordings(pg, chain, *, reverted=False):
+    """Read the ordered sources for both planning and browser publication."""
+    previous, plan = chain[-2:]
+    jobs = []
+    for i, legacy, digest, artifact, decision in pg.execute(
+        "SELECT ordinal,prior_legacy,prior_digest,prior_artifact,decision FROM radio.harvest_selection WHERE plan=%s ORDER BY ordinal",
+        (plan,),
+    ).fetchall():
+        if "base" in decision:
+            legacy = decision["base"]["legacy"]
+        if reverted:
+            layers = _prior(previous, digest, artifact, legacy, decision)
+            if not layers:
+                continue
+        else:
+            layers = [
+                source_layer(*values)
+                for values in pg.execute(
+                    """SELECT source_plan,artifact,legacy_id,digest,array_agg(reader) FROM radio.harvest_winner
+                WHERE plan=%s AND ordinal=%s GROUP BY source_plan,artifact,legacy_id,digest
+                ORDER BY array_position(%s::text[],source_plan)""",
+                    (plan, i, chain),
+                )
+            ]
+            if {name for layer in layers for name in layer["readers"]} != decision[
+                "readers"
+            ].keys():
+                raise leases.PlanError("incomplete recording index")
+        jobs.append({"ordinal": i, "legacy": legacy, "layers": layers})
+    return jobs
+
+
 def index(pg, plan):
     """Export a complete, ordered set. Never infer missing reader ownership from events."""
     row = pg.execute(
@@ -338,27 +430,6 @@ def index(pg, plan):
     if not row or row[1] not in {"accepted", "reverted"}:
         raise leases.PlanError("finish accepting or reverting before export")
     previous, phase = row
-    jobs = []
-    for i, legacy, digest, artifact, decision in pg.execute(
-        "SELECT ordinal,prior_legacy,prior_digest,prior_artifact,decision FROM radio.harvest_selection WHERE plan=%s ORDER BY ordinal",
-        (plan,),
-    ).fetchall():
-        if phase == "reverted":
-            if not digest:
-                continue
-            layers = [_layer(previous, artifact, legacy, digest, decision["readers"])]
-        else:
-            layers = [
-                _layer(*values)
-                for values in pg.execute(
-                    """SELECT source_plan,artifact,legacy_id,digest,array_agg(reader) FROM radio.harvest_winner
-                WHERE plan=%s AND ordinal=%s GROUP BY source_plan,artifact,legacy_id,digest ORDER BY source_plan=%s""",
-                    (plan, i, plan),
-                )
-            ]
-            if {name for layer in layers for name in layer["readers"]} != decision[
-                "readers"
-            ].keys():
-                raise leases.PlanError("incomplete recording index")
-        jobs.append({"ordinal": i, "legacy": legacy, "layers": layers})
+    chain = [*history(pg, previous, moving=plan), plan]
+    jobs = recordings(pg, chain, reverted=phase == "reverted")
     return {"plan": plan, "phase": phase, "recordings": jobs}

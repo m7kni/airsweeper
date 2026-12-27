@@ -15,7 +15,7 @@ from tests.test_harvest_cluster import example
 pytest_plugins = ["tests.test_listen_search"]
 
 
-def half_finished(pg, dsn, tmp_path, *, frozen=False, overlap=False):
+def half_finished(pg, dsn, tmp_path, *, frozen=False, overlap=False, third_reader=False):
     entries = [example(tmp_path, n) for n in (3, 4)]
     for entry in entries:
         entry.update(
@@ -23,6 +23,8 @@ def half_finished(pg, dsn, tmp_path, *, frozen=False, overlap=False):
         )
     if overlap:
         entries[0]["channels"][1] = "200000000:15000:observe"
+    if third_reader:
+        entries[0]["channels"].append("199986000:11000:pocsag")
     plan = tmp_path / "plan"
     plan.write_text("".join(json.dumps(row) + "\n" for row in entries))
     settings = tmp_path / "settings"
@@ -73,6 +75,8 @@ def half_finished(pg, dsn, tmp_path, *, frozen=False, overlap=False):
         "readers": {"listen-am": {"ffmpeg": "one"}, "observe": {}},
     }
     package = Path(harvest.__file__).parents[1]
+    if third_reader:
+        versions["readers"]["pocsag"] = {}
     args = [str(settings)]
     for release in ("old", "new"):
         evidence = tmp_path / release
@@ -102,6 +106,14 @@ def test_move_dry_run(postgres, tmp_path, capsys):
         pg.execute(move_schema.SCHEMA, prepare=False)
     assert leases.counts(pg, old) == {"done": 1, "ready": 1, "loaded": 0}
     assert cluster.settings(Path(args[0]))["release"] == "new"
+
+
+def successor(args, release):
+    settings = Path(args[0]).with_name(release + "-settings")
+    settings.write_text(json.dumps({**json.loads(Path(args[0]).read_bytes()), "release": release}))
+    inventory = settings.with_name(release)
+    inventory.write_text(json.dumps({**json.loads(Path(args[2]).read_bytes()), "release": release}))
+    return [str(settings), args[2], str(inventory)]
 
 
 def run_queue(args):
@@ -296,7 +308,7 @@ def test_zero_replacement_and_failed_move(postgres, tmp_path, capsys, monkeypatc
 def test_legacy_retention(postgres, tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(listen_feed, "_quiet", lambda name, root: False)
     pg, dsn = postgres
-    args, old, _ = half_finished(pg, dsn, tmp_path, frozen=True)
+    args, old, entries = half_finished(pg, dsn, tmp_path, frozen=True)
     root = tmp_path / "results"
     legacy = root / "legacy/harvest.db"
     seed = tmp_path / "seed.db"
@@ -335,6 +347,32 @@ def test_legacy_retention(postgres, tmp_path, capsys, monkeypatch):
             (str(legacy.parent / "audio" / Path(audio).name),)
         ]
         assert db.execute("SELECT count(*) FROM calls").fetchone() == (2,)
+
+    def publish(settings):
+        capsys.readouterr()
+        move.command(["index", settings])
+        index.write_text(capsys.readouterr().out)
+        listen_shared.publish(index, page, root, legacy.parent, seed=seed)
+        with bundles.immutable(page) as db:
+            [(name,)] = db.execute("SELECT mp3 FROM calls WHERE event_key=?", (key,))
+        return Path(name).relative_to(root).parts[0]
+
+    # C replaces the last legacy reader. Its index must still match the frozen seed.
+    second = successor(args, "third")
+    move.command(["stage", *second, "--legacy", str(legacy)])
+    run_queue(second)
+    move.command(["accept", second[0], "--legacy", str(legacy)])
+    third_plan, _ = leases.read_plan(tmp_path / "plan", "third")
+    assert publish(second[0]) == third_plan
+    # D inherits both recordings, including C's second job with no attempt of its own.
+    Path(entries[0]["metadata"]).unlink()
+    third = successor(second, "fourth")
+    move.command(["stage", *third])
+    move.command(["accept", third[0]])
+    assert publish(third[0]) == third_plan
+    move.command(["revert", third[0]])
+    move.command(["revert", second[0], "--legacy", str(legacy)])
+    assert publish(second[0]) == "legacy"
 
 
 def test_expansion_and_abort(postgres, tmp_path):

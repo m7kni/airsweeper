@@ -6,6 +6,7 @@ import json
 import os
 import sys
 from collections import Counter
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from airsweeper.listen_devices import FLDIGI
 from airsweeper.listen_sondes import PROGRAMS
 from airsweeper.sigmf import RecordingError
 
-from . import bundles, changeover, cluster, decode, leases, parse, store
+from . import bundles, changeover, cluster, decode, leases, overlay, parse, store
 
 
 def inventory(release, package, tools):
@@ -194,7 +195,14 @@ def _work(db, path, request):
 
 
 def decide(entry, db, old, new, *, rerun, keep, legacy=False, arithmetic=None):
-    """Classify every covered reader, never treating an operator override as proof."""
+    """Check a recording from one release, including unfinished jobs."""
+    names = {r.decoder for r in parse(entry["channels"])}
+    sources = dict.fromkeys(names, (db, old, legacy, arithmetic))
+    return _decide(entry, sources, new, rerun=rerun, keep=keep)
+
+
+def _decide(entry, sources, new, *, rerun, keep):
+    """Check each winner separately, then expand overlaps across the entire recording."""
     path = Path(entry["metadata"])
     requests = parse(entry["channels"])
     try:
@@ -207,19 +215,22 @@ def decide(entry, db, old, new, *, rerun, keep, legacy=False, arithmetic=None):
         reason = "missing original" if missing else "unusable original"
         return {
             "dependencies": [],
-            "readers": {r.decoder: {"action": "unavailable", "reason": reason} for r in requests},
+            "readers": {name: {"action": "unavailable", "reason": reason} for name in sources},
         }
     requests = tuple(r for r in requests if r.tuning.covered(meta))
     if not requests:
         raise ValueError("no covered readers")
-    if db is not None:
-        prior = db.execute("SELECT stamp FROM indexed_input WHERE path=?", (str(path),)).fetchone()
+    for source in {s[0] for s in sources.values()} - {None}:
+        prior = source.execute(
+            "SELECT stamp FROM indexed_input WHERE path=?", (str(path),)
+        ).fetchone()
         if not prior or prior[0] != stamp:
             raise ValueError("original recording identity changed")
     readers = {}
     for name in sorted({r.decoder for r in requests}):
-        reasons = differences(old, new, name)
-        if db is None:
+        source, release, legacy, arithmetic = sources[name]
+        reasons = differences(release, new, name)
+        if source is None:
             reasons = ["unfinished"]
         elif legacy:
             reasons.append("legacy snapshot, not individually sealed")
@@ -231,14 +242,14 @@ def decide(entry, db, old, new, *, rerun, keep, legacy=False, arithmetic=None):
                     {
                         reason
                         for r in requests
-                        if r.decoder == name and (reason := _work(db, path, r))
+                        if r.decoder == name and (reason := _work(source, path, r))
                     }
                 )
             )
         if name in rerun:
             reasons.append("requested")
         action = "rerun" if reasons else "adopt"
-        if db is not None and reasons and name in keep and name not in rerun:
+        if source is not None and reasons and name in keep and name not in rerun:
             action = "kept, not proved"
             reasons.append(keep[name])
         readers[name] = {"action": action, "reason": "; ".join(reasons) or "matching evidence"}
@@ -269,6 +280,32 @@ def summary(entries, decisions):
     return {"counts": dict(counts), **totals}
 
 
+def _inspect(entry, layers, inputs, releases, new, options):
+    """Check the release, stamp and work that actually supplied each reader."""
+    sources = {}
+    with ExitStack() as stack:
+        for layer, (source, rid, names, folder) in zip(layers, inputs, strict=True):
+            db = stack.enter_context(bundles.immutable(source))
+            legacy = layer["legacy"] is not None
+            arithmetic = None
+            if legacy:
+                location = db.execute(
+                    "SELECT location FROM recording_identity WHERE recording=?", (rid,)
+                ).fetchone()
+                stamp = db.execute(
+                    "SELECT stamp FROM indexed_input WHERE path=?", (entry["metadata"],)
+                ).fetchone()
+                if not stamp or location != (
+                    str(Path(entry["metadata"]).parent / json.loads(stamp[0])[1]),
+                ):
+                    raise leases.PlanError("legacy recording mismatch")
+            else:
+                arithmetic = json.loads((folder / "manifest.json").read_bytes())["arithmetic"]
+            for name in names:
+                sources[name] = db, releases[layer["plan"]], legacy, arithmetic
+        return _decide(entry, sources, new, **options)
+
+
 def inspect_plan(pg, cfg, entries, old, new, args):
     plan, previous = leases.read_plan(Path(cfg["plan"]), old["release"])
     if entries != previous:
@@ -289,42 +326,41 @@ def inspect_plan(pg, cfg, entries, old, new, args):
     known = {r.decoder for i in selected for r in parse(entries[i - 1]["channels"])}
     if (set(args.rerun) | keep.keys()) - known:
         raise ValueError("unknown selected reader")
+    chain = changeover.history(pg, plan)
+    base = {}
+    releases = {plan: old}
+    if len(chain) > 1:
+        evidence = dict(
+            pg.execute("SELECT plan,evidence FROM radio.harvest_move WHERE phase='accepted'")
+        )
+        if old != evidence[plan][1]:
+            raise leases.PlanError("use the accepted release inventory")
+        releases = {p: evidence[p][1] for p in chain[1:]}
+        releases[chain[0]] = evidence[chain[1]][0]
+        base = {job["ordinal"]: job for job in changeover.recordings(pg, chain)}
+        if set(base) != {r[0] for r in rows}:
+            raise leases.PlanError("incomplete accepted index")
     decisions = []
-    snapshot = None
+    snapshots = {}
     for (i, state, digest, artifact, legacy, loaded), entry in zip(rows, entries, strict=True):
         options = {
             "rerun": set(args.rerun) if i in selected else set(),
             "keep": keep if i in selected else {},
         }
         if state == "done":
-            if legacy is not None:
-                if not args.legacy:
-                    raise ValueError("provide frozen legacy store")
-                source = args.legacy.absolute()
-                snapshot = snapshot or bundles.sha(source)
-                if digest != snapshot:
-                    raise ValueError("legacy store changed")
-                arithmetic = None
+            if base:
+                layers = base[i]["layers"]
             else:
-                folder = Path(cfg["results"]) / plan / str(i) / str(artifact)
-                bundles.verify(folder, digest)
-                source = folder / "harvest.db"
-                arithmetic = json.loads((folder / "manifest.json").read_bytes())["arithmetic"]
-            with bundles.immutable(source) as db:
-                if legacy is not None:
-                    location = db.execute(
-                        "SELECT location FROM recording_identity WHERE recording=?", (legacy,)
-                    ).fetchone()
-                    stamp = db.execute(
-                        "SELECT stamp FROM indexed_input WHERE path=?", (entry["metadata"],)
-                    ).fetchone()
-                    if not stamp or location != (
-                        str(Path(entry["metadata"]).parent / json.loads(stamp[0])[1]),
-                    ):
-                        raise leases.PlanError(f"legacy recording mismatch at ordinal {i}")
-                decision = decide(
-                    entry, db, old, new, legacy=legacy is not None, arithmetic=arithmetic, **options
-                )
+                names = {r.decoder for r in parse(entry["channels"])}
+                layers = [changeover.source_layer(plan, artifact, legacy, digest, names)]
+            legacy = layers[0]["legacy"]
+            with overlay.sources(
+                Path(cfg["results"]), i, layers, args.legacy, snapshots=snapshots
+            ) as inputs:
+                decision = _inspect(entry, layers, inputs, releases, new, options)
+            kept, rerun = changeover.select(layers, decision["readers"])
+            if len(kept) + bool(rerun) > overlay.MAX_SOURCES:
+                raise leases.PlanError(f"rerun more readers together at ordinal {i}")
         else:
             decision = decide(entry, None, old, new, **options)
         decisions.append(
@@ -336,7 +372,7 @@ def inspect_plan(pg, cfg, entries, old, new, args):
                 **decision,
             }
         )
-    return {"previous": plan, "recordings": decisions, **summary(entries, decisions)}
+    return {"previous": plan, "recordings": decisions, **summary(entries, decisions)}, base
 
 
 def command(argv=None):
@@ -387,16 +423,19 @@ def command(argv=None):
         if new != inventory(cfg["release"], Path(__file__).parents[1], new["tools"]):
             raise ValueError("target inventory does not match installed package")
         plan, entries = leases.read_plan(Path(cfg["plan"]), cfg["release"])
-        with cluster.connect(cfg) as pg, pg.transaction():
+        with cluster.connect(cfg) as pg:
             if args.action == "stage":
-                pg.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-                pg.execute("SELECT pg_advisory_xact_lock(119323301)")
-            else:
-                pg.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            result = inspect_plan(pg, cfg, entries, old, new, args)
-            result["plan"] = plan
-            if args.action == "stage":
-                changeover.stage(pg, cfg, entries, result, [old, new], args.expand)
+                changeover.lock(pg)
+            with pg.transaction():
+                if args.action == "stage":
+                    pg.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                    pg.execute("SELECT pg_advisory_xact_lock(119323301)")
+                else:
+                    pg.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                result, base = inspect_plan(pg, cfg, entries, old, new, args)
+                result["plan"] = plan
+                if args.action == "stage":
+                    changeover.stage(pg, cfg, entries, result, [old, new], args.expand, base)
     print(json.dumps(result, sort_keys=True))
 
 

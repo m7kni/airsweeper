@@ -420,11 +420,11 @@ Silence in a gated run cannot justify discarding a recording.
 
 Use the new installation for all the commands below. Keep the exact same plan
 file, dedicated PostgreSQL replica and results mount. Only the release changes.
-Keep both releases, the old queue, immutable results, frozen legacy database
-and browser seed until you no longer need a way back. This procedure moves
-one original queue to one successor. It does not chain moves or transfer clip
-stores. Do not use the ordinary loader or the single-plan browser export for a
-moved queue.
+You can move again from the latest accepted release. Keep every queue,
+inventory, sealed result, frozen legacy database and browser seed that supplies
+a reader or a way back. A reader can still use a result from the first release
+after several moves. The procedure does not transfer clip stores. Do not use
+the ordinary loader or the single-plan browser export for a moved queue.
 
 ### Check the two releases
 
@@ -495,13 +495,15 @@ python -m airsweeper.harvest.cluster NEW_NODE.json status
 python -m airsweeper.harvest.move accept NEW_NODE.json
 ```
 
-Stage needs permission to create tables and an index in `radio`. It adds
+Stage needs permission to create tables and indexes in `radio`. It adds
 `harvest_move` for the release evidence and phase, `harvest_selection` for
 frozen source references and decisions, and `harvest_winner` for the reader
 index. It installs a separate paused queue in the existing job and control
 tables. Give supervisors read access to the move and selection tables.
 The operator needs read and write access to the new tables and the usual
-loader rights. No old job or seal is rewritten.
+loader rights. On the first stage after an upgrade, run as the owner of the
+old move index. Stage replaces that index in the same transaction, keeping the
+accepted move and its winners. No old job or seal is rewritten.
 
 Run a supervisor on each new worker. Check for errors before accepting.
 Pass the same `--legacy PATH` to `accept` and `revert` when needed.
@@ -511,6 +513,22 @@ switch together. A new reader with no rows still replaces the old reader.
 A failed batch keeps its old view. Earlier batches can already have committed.
 Fix the cause and repeat `accept`, or revert directly. Do not export until
 the switch completes.
+
+### Move again
+
+For a move from B to C, use B's saved target inventory as `old.json` and
+make a fresh inventory for C. Repeat the preview and stage steps with C's
+settings. Keep B drained. The preview compares each reader with the release
+that produced it, which can still be A. Supply the frozen database whenever
+a reader still uses it or a rollback would restore it. A missing original
+keeps the previous set of readers. If a recording would need more than
+eleven result databases at once, rerun more of its readers together to fit
+the SQLite attachment limit.
+
+Only one move can be in progress. Finish or revert it before starting another.
+A load hold belongs to a particular plan and node. Check the producing queues
+as well as the new queue if a hold interrupts publication. Resolve each hold
+on its own queue and repeat the interrupted command.
 
 ### Publish or go back
 
@@ -539,7 +557,10 @@ python -m airsweeper.harvest.move revert NEW_NODE.json
 ```
 
 Repeat the index and feed commands with the same new settings to publish the
-old view. Resume the old release and its schedules only after reverting.
+old view. Reverting C restores B's accepted readers and media paths without
+decoding. Leave B drained and use its move index for subsequent exports.
+To go back further, revert B next. Resume ordinary loads and workers only
+when you have returned to the original queue.
 Before staging, a dry run needs no rollback.
 
 ## Free the disk

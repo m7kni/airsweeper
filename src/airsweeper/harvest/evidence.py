@@ -6,6 +6,8 @@ from pathlib import Path
 
 from airsweeper import listen_search
 
+from . import overlay
+
 # Raise this when a loaded recording needs more rows. The next load tops it up.
 LOADER = 2
 # A null strength is not strong. Facts alone can describe a search that found nothing.
@@ -64,7 +66,7 @@ def parts(db, recording, layers):
     """List each attached store with its recording and, for a release move, its chosen readers."""
     if layers:
         return [
-            ("extra" if i else "main", int(rid), set(names))
+            (overlay.schema_name(i), int(rid), set(names))
             for i, (_, rid, names, _) in enumerate(layers)
         ]
     if recording is None:
@@ -81,11 +83,11 @@ def project(db, sources):
         if names is not None and len(sources) > 1:
             db.create_function(f"reads{i}", 1, names.__contains__)
             chosen += f" AND reads{i}(json_extract(fields,'$.decoder'))"
-        run = "-run" if i else "run"
+        run = overlay.local_id("run", i, len(sources))
         pieces.append(f"""SELECT event_key,{run} AS run,{sources[0][1]} AS recording,sample_offset,utc,
             frequency_hz,protocol,width_hz,duration_s,level_db,modulation,symbol_rate,deviation_hz,
             sync,layout,group_id,fields FROM {schema}.observations WHERE {chosen}{earlier}""")
-        earlier = (
+        earlier += (
             f" AND event_key NOT IN (SELECT event_key FROM {schema}.observations WHERE {chosen})"
         )
     db.execute("CREATE TEMP VIEW heard AS " + " UNION ALL ".join(pieces))
