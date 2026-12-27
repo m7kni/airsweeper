@@ -453,6 +453,31 @@ The transcription settings file is separate from the sweep configuration. Choose
 | `speakers.version` | `"1"` | Speaker model version. |
 | `speakers.threshold` | `0.55` | Minimum anonymous speaker match score. |
 
+### Transcribe a grouped search copy on Intel graphics
+
+Install the `openvino` extra for the job and FFmpeg for the original MP3s. The
+model process needs its own Python 3.12 with the pins in
+[`openvino_speech.py`](https://github.com/rknightion/airsweeper/blob/main/src/airsweeper/listen/openvino_speech.py).
+Expose one discrete Intel GPU. Under the model directory put the
+[INT8 Cohere conversion](https://huggingface.co/chadouming/cohere-transcribe-2.0-int8-ov/tree/e5a131989f2d1f2a80e09fb50d0092c1d5ec7f75)
+in `cohere` and the OpenVINO GenAI INT8 export of the
+[ATC fine-tune](https://huggingface.co/jacktol/whisper-large-v3-finetuned-for-ATC/tree/d82c726fc7021239f28988126005285ee91c338e)
+in `atc`. The worker runs offline.
+
+```sh
+python -m airsweeper.listen.openvino_job --dsn-file writer.dsn \
+  --root /stored/results=/media/results --models /models --python /opt/speech/bin/python --check 20
+```
+
+Repeat `--root` once for a second audio mount. The check compares existing
+readings without writing. Stop the previous writer before removing `--check 20`
+to catch up. Add `--watch` to poll every five minutes when idle. Use
+`--status` with the private login file alone for counts. Keep grouping the
+calls as results arrive. The job processes one reception per group and links
+its text to the other copies. Airband and military AM use ATC, the other
+eligible calls use Cohere. A call has 180 seconds by default and three attempts.
+Restarting resumes unfinished work. Automatic words can be wrong.
+
 ## Search a private copy
 
 Install the optional `search` extra. The database needs PostgreSQL with pg_search, PostGIS and vector. Give the writer a private `radio` schema and permission to create temporary tables. Keep that schema out of the web application's search path. The login file contains one libpq connection string. Restrict it and the settings file to the account running the command.

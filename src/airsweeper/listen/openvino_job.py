@@ -1,0 +1,260 @@
+"""Read clear calls from a search replica and publish automatic readings locally."""
+
+import argparse
+import asyncio
+import json
+import os
+import struct
+import subprocess
+import sys
+import time
+from collections import Counter
+from contextlib import asynccontextmanager, suppress
+from itertools import zip_longest
+from pathlib import Path
+
+import psycopg
+
+from airsweeper import config, listen_automatic, listen_transcribe, telemetry
+from airsweeper.listen import transcript_queue as queue
+from airsweeper.viewer import db, files, settings
+from airsweeper.viewer.errors import Problem
+
+MODELS = ("cohere-transcribe-2", "atc-whisper")
+VERSION = "openvino-int8-1"
+
+
+def _root(value):
+    prefix, _, folder = value.partition("=")
+    if not Path(prefix).is_absolute() or not Path(folder).is_absolute():
+        raise argparse.ArgumentTypeError("expected /stored/prefix=/mounted/folder")
+    return config.FileRoot(prefix, folder)
+
+
+def _options(argv):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dsn-file", required=True)
+    parser.add_argument("--root", type=_root, action="append", default=[])
+    parser.add_argument("--models", type=Path)
+    parser.add_argument("--python", type=Path)
+    parser.add_argument("--timeout", type=int, default=180, help="maximum seconds per call")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--watch",
+        type=int,
+        nargs="?",
+        const=300,
+        metavar="SECONDS",
+        help="check again when idle (default every 300 seconds)",
+    )
+    mode.add_argument("--check", type=int, metavar="N", help="compare N saved readings read-only")
+    mode.add_argument("--status", action="store_true", help="count distinct transmissions only")
+    args = parser.parse_args(argv)
+    if len(args.root) > 2 or (not args.status and not (args.python and args.models and args.root)):
+        parser.error("give --python, --models and one or two --root mappings")
+    if args.timeout < 1 or (args.watch is not None and args.watch < 1):
+        parser.error("use positive seconds")
+    if args.check is not None and not 1 <= args.check <= 200:
+        parser.error("check 1 to 200 calls")
+    return args
+
+
+@asynccontextmanager
+async def _worker(args, model):
+    # One model owns the device until the end of its batch. Never give it a login or a path to audio.
+    child = await asyncio.create_subprocess_exec(
+        args.python,
+        "-u",
+        Path(__file__).with_name("openvino_speech.py"),
+        model,
+        args.models,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        limit=4 << 20,
+        env={
+            **os.environ,
+            "HF_HUB_OFFLINE": "1",
+            "TOKENIZERS_PARALLELISM": "false",
+            "OTEL_SDK_DISABLED": "true",
+        },
+    )
+    try:
+        async with asyncio.timeout(300):
+            if not child.stdout or json.loads(await child.stdout.readline()) != {"ready": True}:
+                raise RuntimeError("model unavailable")
+        yield child
+    finally:
+        if child.returncode is None:
+            with suppress(ProcessLookupError):
+                child.kill()
+        # Drain unread output after a cancelled call so a full pipe cannot block exit.
+        await child.communicate()
+        telemetry.update(gpu_memory=0)
+
+
+async def _read(child, store, job):
+    audio = await store.audio(job.key, job.recording)
+    try:
+        samples = await asyncio.to_thread(listen_transcribe._pcm, bytes(audio.data), 16000)
+    finally:
+        audio.space.free()
+    payload = samples.astype("<f4").tobytes()
+    assert child.stdin and child.stdout
+    child.stdin.write(struct.pack("<I", len(payload)))
+    child.stdin.write(payload)
+    await child.stdin.drain()
+    answer = json.loads(await child.stdout.readline())
+    if not isinstance(answer, dict):
+        raise TypeError
+    if answer.get("failure"):
+        raise ValueError
+    if answer.get("gpu_mib") is not None:
+        telemetry.update(gpu_memory=int(answer["gpu_mib"] * 1048576))
+    text, segments = answer["text"], answer["segments"]
+    if not isinstance(text, str) or not isinstance(segments, list):
+        raise TypeError
+    # Reuse the local automatic reader's bounds and confidence checks before writing.
+    listen_automatic._result(text, segments, "en")
+    seconds = len(samples) / 16000
+    if any(part["end"] > seconds + 0.01 for part in segments):
+        raise ValueError
+    return text.strip() or None, segments, seconds
+
+
+def _compare(report, reference, text):
+    original = listen_transcribe._words(reference or "")
+    words = listen_transcribe._words(text or "")
+    prev = list(range(len(words) + 1))
+    for i, word in enumerate(original, 1):
+        row = [i]
+        for j, other in enumerate(words, 1):
+            row.append(min(row[-1] + 1, prev[j] + 1, prev[j - 1] + (word != other)))
+        prev = row
+    report.update(compared=1, words=len(original), edits=prev[-1], identical=int(prev[-1] == 0))
+
+
+def _counts(pg):
+    done, waiting, failed = queue.count(pg)
+    telemetry.update(calls_done=done, calls_waiting=waiting, calls_failed=failed)
+    print(json.dumps({"done": done, "waiting": waiting, "failed": failed}), flush=True)
+    return waiting
+
+
+async def _batch(pg, store, args, model, jobs, report):
+    for job in jobs:
+        if job.reuse:
+            queue.save(pg, job, "", None, [], None)
+    jobs = [job for job in reversed(jobs) if not job.reuse]
+    refresh = time.monotonic() + 60
+    # A timed-out response must never be consumed for the next call.
+    while jobs:
+        async with _worker(args, model) as child:
+            while jobs:
+                job = jobs.pop()
+                started = time.monotonic()
+                trace = telemetry.start(kind="worker")
+                trace.phase("decode")
+                failure = None
+                text, segments = None, []
+                try:
+                    async with asyncio.timeout(args.timeout):
+                        text, segments, seconds = await _read(child, store, job)
+                    telemetry.update(speed=seconds / max(time.monotonic() - started, 0.001))
+                except TimeoutError, subprocess.TimeoutExpired:
+                    failure = "timeout"
+                except Problem as error:
+                    if error.status >= 500:
+                        raise
+                    failure = "invalid_audio"
+                except subprocess.CalledProcessError, listen_transcribe.EmptyAudio:
+                    failure = "invalid_audio"
+                except ValueError, KeyError, TypeError, OverflowError, ConnectionError:
+                    failure = "invalid_response"
+                finally:
+                    trace.finish(error=RuntimeError() if failure else None)
+                if failure:
+                    report["failures"] += 1
+                if not args.check:
+                    queue.save(pg, job, VERSION, text, segments, failure)
+                elif not failure:
+                    _compare(report, job.reference, text)
+                if time.monotonic() >= refresh:
+                    _counts(pg)
+                    refresh = time.monotonic() + 60
+                if failure and failure != "invalid_audio":
+                    break
+
+
+async def _run(pg, store, args):
+    if not pg.execute("SELECT pg_try_advisory_lock(119323303)").fetchone()[0]:
+        raise RuntimeError("another local transcription job is active")
+    if not args.check:
+        queue.register(pg, VERSION)
+    while True:
+        waiting = _counts(pg)
+        if not waiting and not args.check:
+            if not args.watch:
+                return
+            telemetry.update(speed=0)
+            await asyncio.sleep(args.watch)
+            continue
+        batches = [queue.pending(pg, m, args.check or 200, check=bool(args.check)) for m in MODELS]
+        if args.check:
+            # Alternate models while choosing the sample. Run them serially on the card.
+            chosen = [job for pair in zip_longest(*batches) for job in pair if job][: args.check]
+            batches = [[j for j in chosen if j.model == m] for m in MODELS]
+        reports = {}
+        for model, jobs in zip(MODELS, batches, strict=True):
+            if jobs:
+                reports[model] = Counter()
+                await _batch(pg, store, args, model, jobs, reports[model])
+        if args.check:
+            print(json.dumps(reports), flush=True)
+            if sum(r["compared"] for r in reports.values()) != args.check:
+                raise RuntimeError("incomplete comparison")
+            return
+        if not reports:
+            if not args.watch:
+                return
+            await asyncio.sleep(args.watch)
+
+
+async def _command(args):
+    cfg = settings.resolve(
+        config.Viewer(read_dsn_file=args.dsn_file, roots=config.FileRoots(*args.root)), Path.cwd()
+    )
+    with psycopg.connect(cfg.read_dsn, autocommit=True, connect_timeout=5) as pg:
+        if args.status or args.check:
+            pg.execute("SET default_transaction_read_only=on")
+        pg.execute("SET search_path=radio,public")
+        pg.execute("SET jit=off")
+        pg.execute("SET max_parallel_workers_per_gather=0")
+        pg.execute("SET statement_timeout='15s'")
+        pg.execute("SET lock_timeout='1s'")
+        if args.status:
+            _counts(pg)
+            return
+        pool = db.Database(cfg.read_dsn)
+        store = files.Files(cfg, pool)
+        await pool.open()
+        try:
+            await _run(pg, store, args)
+        finally:
+            await store.close()
+            await pool.close()
+
+
+def main(argv=None):
+    args = _options(argv)
+    telemetry.init("radio-transcribe", source=__file__)
+    try:
+        asyncio.run(_command(args))
+    except Exception as error:  # noqa: BLE001 - database and model errors can contain private data
+        sys.exit("Transcription stopped: " + type(error).__name__)
+    finally:
+        telemetry.shutdown()
+
+
+if __name__ == "__main__":
+    main()
