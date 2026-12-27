@@ -13,8 +13,10 @@ export function estimate({ words }, { daily, spent }) {
 /** Report missing text independently of the time the ordinary search takes. */
 export async function gaps(node, { from, to }, signal) {
   try {
-    const { possible, ready } = await get("/coverage/gaps", { from, to }, signal);
-    if (possible && ready <= possible * 0.8) {
+    const { possible, ready, loading } = await get("/coverage/gaps", { from, to }, signal);
+    if (loading) {
+      node.replaceChildren(note("Text coverage is still being counted. ", anchor("Check coverage", link("coverage"), { cls: "" })));
+    } else if (possible && ready <= possible * 0.8) {
       node.replaceChildren(note(`${possible - ready} of ${possible} messages and calls in this period have no searchable text. `,
         anchor("Check coverage", link("coverage"), { cls: "" })));
     }

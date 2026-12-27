@@ -10,6 +10,10 @@ Choose **Search coverage** on the search page. The table groups items by UTC dat
 
 A gap is not always a queue. **Waiting** means the index or speech model still has work to do. **Failed** counts attempts that did not work. The last update is the most recent one in that group. Word counts cover items eligible for the word index. Edit counts cover items with that edit. Speech rows separate the automatic readings by model.
 
+On a large copy the viewer worker counts each recording alongside the word index. After an upgrade, run `airsweeper viewer migrate` with your viewer configuration and start the worker as in the [deployment guide](deploy.md). The first pass reads the existing recordings. Later passes replace counts for new or changed recordings. The page shows the age of the oldest count. While the worker catches up, the table is partial and estimates and gap totals wait. Choose **Refresh coverage** to check again.
+
+Edits and names are read when you open the page. A new speech reading can take two worker passes to appear as searchable: one to find the reading and another to see the word index catch up. The separate listener index has its own count time. Neither count sends text. The viewer checks the original passages again before using an estimate.
+
 ## Try meaning search
 
 This is a local simulation, off by default. It groups a few related words, so a search for *car* can find *vehicle*. It does not contact a provider, use the listener's index or spend money. Editing must be set up to reserve an allowance.
