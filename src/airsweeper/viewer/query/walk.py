@@ -8,6 +8,7 @@ part of the answer and never a blank page.
 The tables, from the most to the least selective:
 
 - Edits, for a tag or another edit of the owner.
+- Positions, for a checked report even when all the recent traffic is unrelated.
 - Links, the loader's index by identity and time, for identities together with routine frames.
 - Rows, the search rows, for words and for identities without routine frames.
 - Items, the big table itself, one stretch of time after another.
@@ -193,6 +194,30 @@ class _Smaller:
         return rows, Place(*seen[-1][:3]) if len(seen) >= size else None
 
 
+class Positions(_Smaller):
+    """Only reports propose items. Take the time and both cursor keys from the current load."""
+
+    def propose(self, place: Place) -> tuple[str, dict[str, Any], str]:
+        before, values = _before(place, "e", "e.uid", "r.uid")
+        if self.match.filter.start:
+            before += " AND e.t>=%(_start)s"
+            values["_start"] = self.match.filter.start
+        if self.match.marker is not None:
+            before += " AND o.event_id<=%(_marker)s"
+            values["_marker"] = self.match.marker
+        # Position has no index by time alone. Sort the sparse reports, not a stretch
+        # of all traffic. OFFSET 0 keeps the event lookup driven by each report's id.
+        return (
+            f"""SELECT e.t,e.uid,r.uid AS recording,o.event_id AS event
+                FROM radio.position o CROSS JOIN LATERAL (
+                    SELECT t,uid,recording_id FROM event WHERE id=o.event_id OFFSET 0
+                ) e JOIN recording r ON r.id=e.recording_id
+                WHERE {before} ORDER BY e.t DESC,e.uid DESC,r.uid DESC""",
+            values,
+            f"e.id=c.event AND {self.match.where}",
+        )
+
+
 class Rows(_Smaller):
     def propose(self, place: Place) -> tuple[str, dict[str, Any], str]:
         before, values = _before(place, "s", "s.uid", "s.recording")
@@ -282,6 +307,8 @@ async def tables(
         return []
     if match.edits:
         return [Edits(match, chosen=" AND ".join(match.edits))]
+    if "position" in match.filter.has:
+        return [Positions(match)]
     if match.terms:
         found: list[Table] = []
         by_row, parties = await _ways(conn, match)

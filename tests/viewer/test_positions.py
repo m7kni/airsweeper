@@ -97,6 +97,15 @@ def test_sparse_first_page_and_backfill(world: World) -> None:
         after = {"after": page["after"]}
     assert pages == [_pair(p) for p in all_points]
     assert len({p["recording"] for p in pages}) == 2
+    scope = {
+        "recordings": [latest["recording"]],
+        "identities": [{"value": made.A}],
+        "encrypted": False,
+    }
+    selected = _get(client, "positions", filter=json.dumps(scope))
+    assert [_pair(p) for p in selected["points"]] == [_pair(latest), _pair(earlier)]
+    scope["encrypted"] = True
+    assert not _get(client, "positions", filter=json.dumps(scope))["points"]
 
 
 def test_position_filter_and_trails(world: World) -> None:
