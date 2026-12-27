@@ -53,6 +53,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions: {contents: read}
+    strategy:
+      fail-fast: false
+      matrix: {share: [1/4, 2/4, 3/4, 4/4]}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
@@ -67,7 +70,8 @@ jobs:
       - run: docker pull paradedb/paradedb:18-v0.28.0
       - run: uv run --locked --with playwright==1.66.1 playwright install --with-deps --only-shell chromium
       - run: just viewer-check-pointer
-      - run: just viewer-check
+      - run: just viewer-check-share "$SHARE"
+        env: {SHARE: '${{ matrix.share }}'}
   # The benchmark measures how well signals are recognised, and nothing below these folders takes part in that.
   # A pull request that touches only them skips it. Every push to main still runs it.
   changes:
