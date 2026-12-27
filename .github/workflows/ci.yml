@@ -32,6 +32,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions: {contents: read}
+    strategy:
+      fail-fast: false
+      matrix: {share: [1/4, 2/4, 3/4, 4/4]}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
@@ -44,7 +47,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends ffmpeg
       - run: docker pull paradedb/paradedb:18-v0.28.0
-      - run: just test-search
+      - run: just test-search "$SHARE"
+        env: {SHARE: '${{ matrix.share }}'}
   viewer-browser:
     runs-on: ubuntu-latest
     timeout-minutes: 20
