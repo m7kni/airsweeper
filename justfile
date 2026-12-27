@@ -129,17 +129,20 @@ decoder-neo directory prefix output:
 image:
     docker build --tag airsweeper:dev .
 
+# Both parallel legs run Bash directly. Executing temporary scripts can fail
+# with ETXTBSY if the other child still holds a writable descriptor.
+
 # Run the demo in the image and check that every expected signal is found
 [group('build')]
+[script('bash')]
 image-demo tag="airsweeper:dev":
-    #!/usr/bin/env bash
     set -euo pipefail
     docker run --rm {{ tag }} demo --no-web --check
 
 # Run the tests that need rtl_433 inside the image, then the viewer from the image beside a database
 [group('build')]
+[script('bash')]
 image-test tag="airsweeper:dev":
-    #!/usr/bin/env bash
     set -euo pipefail
     docker run --rm --user root --volume "$PWD/tests:/work/tests:ro" --workdir /work --entrypoint bash {{ tag }} -ec '
         if ! command -v rtl_433 >/dev/null; then
