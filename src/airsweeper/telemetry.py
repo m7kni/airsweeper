@@ -44,6 +44,10 @@ _PHASES = (
     "error",
 )
 _GAUGES = {
+    "calls_done": ("calls.done", "{call}"),
+    "calls_waiting": ("calls.waiting", "{call}"),
+    "calls_failed": ("calls.failed", "{call}"),
+    "gpu_memory": ("gpu.memory", "By"),
     "paused": ("paused", "1"),
     "oldest": ("queue.oldest", "s"),
     "files_done": ("files.done", "{file}"),

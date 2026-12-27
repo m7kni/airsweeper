@@ -429,6 +429,23 @@ def test_processing_phase_and_speed(receiver):
     )
 
 
+def test_transcription_queue_counts_and_device_memory(receiver):
+    ot.init("radio-transcribe")
+    ot.update(calls_done=12, calls_waiting=9, calls_failed=2, speed=3.5, gpu_memory=1048576)
+    ot.shutdown()
+    _, _, metrics = signals(receiver)
+    values = {
+        m.name: m.gauge.data_points[-1]
+        for m in metrics
+        if m.HasField("gauge") and m.gauge.data_points
+    }
+    assert values["radio.job.calls.done"].as_int == 12
+    assert values["radio.job.calls.waiting"].as_int == 9
+    assert values["radio.job.calls.failed"].as_int == 2
+    assert values["radio.job.speed"].as_double == 3.5
+    assert values["radio.job.gpu.memory"].as_int == 1048576
+
+
 def test_worker_has_no_synthetic_speed(receiver):
     ot.init("example", "worker-1")
     ot.start(kind="worker").finish(seconds=10)
