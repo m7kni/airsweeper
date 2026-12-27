@@ -8,9 +8,10 @@ from uuid import UUID
 from starlette.testclient import TestClient
 
 from airsweeper.viewer import rules
+from tests.viewer import data
 from tests.viewer.test_edit_api import pair
 from tests.viewer.test_edits import World, change, world
-from tests.viewer.test_refresh import catch_up
+from tests.viewer.test_refresh import catch_up, load
 
 pytest_plugins = ["tests.test_listen_search"]
 __all__ = ["world"]
@@ -58,6 +59,99 @@ def test_preview_groups_restored_slots_across_cursor_batches() -> None:
     assert parts["add"]["count"] == 1
     assert parts["remove"]["count"] == 1
     assert [item["key"] for item in parts["add"]["items"]] == [event[0]]
+
+
+def test_frame_tag_write_updates_its_search_row() -> None:
+    """A single worker write with only the PostgreSQL driver replaced."""
+    rec = UUID(int=5)
+    key = "ab" * 32
+    event = (key, rec, "frame", datetime(2025, 1, 1, tzinfo=UTC), 100000, True)
+    row = (*event, None, None, None, False, False)
+    indexed = []
+
+    async def execute(query, params=None):
+        cursor = MagicMock(
+            fetchone=AsyncMock(return_value=None), fetchall=AsyncMock(return_value=[])
+        )
+        if "INSERT INTO viewer.change_set" in query:
+            cursor.fetchone.return_value = (1, UUID(int=1))
+        elif "FROM pg_class c" in query:
+            cursor.fetchone.return_value = (True,)
+        elif "SELECT w.item,i.key,i.recording" in query:
+            cursor.fetchall.return_value = [(7, key, rec, False, None, False)]
+        elif "SELECT w.key,w.recording FROM unnest" in query:
+            cursor.__aiter__.return_value = [(key, rec)]
+        elif "SELECT DISTINCT ON (w.key,w.recording)" in query:
+            cursor.__aiter__.return_value = [(key, rec, 7)]
+        elif "SELECT id FROM viewer.tag" in query:
+            cursor.fetchone.return_value = (UUID(int=2),)
+        elif "INSERT INTO viewer.change(" in query:
+            cursor.__aiter__.return_value = [(7,)]
+        elif "INSERT INTO viewer_derived.search_item" in query:
+            indexed.extend(zip(params["recordings"], params["uids"], strict=True))
+        return cursor
+
+    conn = MagicMock(execute=execute)
+    cursor = conn.cursor.return_value.__aenter__.return_value
+    cursor.execute = AsyncMock()
+    cursor.fetchmany = AsyncMock(side_effect=[[row], []])
+    seed = {
+        "id": str(UUID(int=6)),
+        "name": "Frames",
+        "version": 1,
+        "tag": "Seed",
+        "enabled": True,
+        "filter": {"kinds": ["frame"]},
+    }
+    asyncio.run(rules.evaluate(conn, seed, seed, save=True, recording=rec))
+    assert len(indexed) == 1
+    assert indexed == [(rec, UUID(hex=key[:32]))]
+
+
+def test_newly_indexable_frame_settles_word_rules_before_refresh_finishes(world: World) -> None:
+    client = world.browser()
+    seed = DRAFT | {"name": "Seed frames", "tag": "Seed", "search": {"q": "kind:frame"}}
+    saved = save(client, seed)["rule"]
+    save(client, DRAFT | {"name": "Archive", "tag": "Filed", "search": {"q": "dmr"}})
+    # Asking explicitly for frames bypasses the default routine-frame exclusion. A stale
+    # search row must not let this reader supply the edit that makes itself eligible.
+    save(client, DRAFT | {"name": "Protocol", "tag": "Matched", "search": {"q": "kind:frame dmr"}})
+    recording = data.Recording(
+        "word", "EX-Receiver", datetime(2025, 1, 1, tzinfo=UTC), data.TRUNKED
+    )
+    recording.heard("dmr", 1, decoded={"type": "control"})
+    load(world, recording)
+    catch_up(world)
+
+    def tags():
+        return [
+            name for (name,) in world.pg.execute("SELECT name FROM viewer.item_tag ORDER BY name")
+        ]
+
+    def indexed():
+        return world.pg.execute(
+            "SELECT tags FROM viewer_derived.search_item WHERE kind='frame'"
+        ).fetchall()
+
+    def found():
+        return client.get("/api/v1/search", params={"q": "dmr"}).json()["items"]
+
+    expected = ["Filed", "Matched", "Seed"]
+    assert tags() == expected
+    assert indexed() == [(expected,)]
+    assert [item["kind"] for item in found()] == ["frame"]
+    history = client.get("/api/v1/changes").json()
+    load(world, recording, "again")
+    catch_up(world)
+    assert tags() == expected
+    assert indexed() == [(expected,)]
+    assert client.get("/api/v1/changes").json() == history
+    save(client, seed | {"id": saved["id"], "version": 1, "enabled": False})
+    load(world, recording, "without")
+    catch_up(world)
+    assert tags() == []
+    assert indexed() == []
+    assert not found()
 
 
 def test_load_resolves_tag_dependencies(world: World) -> None:
