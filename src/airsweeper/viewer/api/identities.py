@@ -168,7 +168,7 @@ class Reader:
             self.conn,
             """SELECT count(*) AS n FROM viewer.item v JOIN recording r ON r.uid=v.recording
             JOIN event e ON e.recording_id=r.id AND e.uid=left(v.key,32)::uuid AND e.event_key=v.key
-            WHERE e.kind='frame' AND e.id<=%(marker)s
+            WHERE v.kind='frame' AND e.kind='frame' AND e.id<=%(marker)s
                 AND (%(_start)s::timestamptz IS NULL OR e.t>=%(_start)s)
                 AND (%(_end)s::timestamptz IS NULL OR e.t<%(_end)s)
                 AND EXISTS(SELECT FROM viewer.edit d WHERE d.item=v.id)
