@@ -12,9 +12,31 @@ from airsweeper.channel import Channel
 from airsweeper.cli import main
 from airsweeper.detectors.base import Context
 from airsweeper.detectors.sample_clock import SampleClock
+from airsweeper.examine import Examiner
 from airsweeper.model import Candidate, Certainty, Span
+from airsweeper.sigmf import Reader
 from airsweeper.synth.sample_clock import clock_line
-from airsweeper.synth.scene import write_scene
+from airsweeper.synth.scene import mix, write_scene
+
+
+@pytest.mark.parametrize(
+    ("depth", "expected", "certainty"),
+    [(0.02, "sample-clock-line", Certainty.LIKELY), (0.0, "carrier", Certainty.MEASURED)],
+)
+def test_clock_line_with_default_detectors(
+    tmp_path: Path, depth: float, expected: str, certainty: Certainty
+) -> None:
+    rate, centre = 512_000, 320_000_000
+    iq = mix([], centre, rate, 2, np.random.default_rng(42))
+    iq += clock_line(rate, 2, rate // 10, depth=depth)
+    meta = write_scene(tmp_path, "tone", iq, centre, rate)
+    with Reader(tmp_path, meta) as reader:
+        (line,) = Examiner(reader).run().observations
+    evidence = {f.evidence.type: f.evidence.certainty for f in line.findings if f.evidence}
+    assert evidence["carrier"] == Certainty.MEASURED
+    if depth:
+        assert evidence["sample-clock-line"] == Certainty.LIKELY
+    assert (line.named.type, line.named.certainty) == (expected, certainty)
 
 
 def test_harvest_clock_line(tmp_path: Path) -> None:
