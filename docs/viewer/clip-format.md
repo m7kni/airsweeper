@@ -82,7 +82,7 @@ The sidecar is standard SigMF. The viewer reads one field of it, and only for cl
 `index.json` has `"version": 1`, `rate_hz`, `centre_hz`, `levels` and `tiles`. The spectrum covers the full rate of the recording, from its start.
 
 - Each level has `bins`, `rows`, `bin_hz`, `row_seconds` and `planes` (`mean`, `peak`). The first level is the finest.
-- Each tile is `[level, plane, row, column, offset, length, rows]`. `offset` and `length` are bytes in `tiles.bin`.
+- Each tile is `[level, plane, row, column, offset, length, rows]`. `offset` and `length` are bytes in `tiles.bin`. More values may follow.
 
 ## removed.json
 
@@ -92,7 +92,7 @@ An optional list of recordings whose original has been deleted, by plan.
 {"<plan>": [4, 17]}
 ```
 
-If this file goes, the viewer keeps the last list. To take a recording off, write a list without it.
+If this file goes or has another layout, the viewer keeps the last list. To take a recording off, write a list without it.
 
 ## Files that go or change
 

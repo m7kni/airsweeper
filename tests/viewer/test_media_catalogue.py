@@ -116,6 +116,7 @@ class Shelf:
     world: World
     root: Path
     keys: dict[str, str] = field(default_factory=dict)
+    beside: tuple = ()  # more values after those of a tile that the format names
 
     def place(self, ordinal: int = 1, attempt: int = 1, plan: str = PLAN) -> Path:
         return self.root / plan / str(ordinal) / str(attempt)
@@ -187,7 +188,9 @@ class Shelf:
             for plane in planes:
                 for column in range(bins // 256):
                     tile = zlib.compress(bytes(n % 251 for n in range(rows * 256)))
-                    tiles.append([level, plane, 0, column, len(body), len(tile), rows])
+                    tiles.append(
+                        [level, plane, 0, column, len(body), len(tile), rows, *self.beside]
+                    )
                     body += tile
         (folder / "tiles.bin").write_bytes(body)
         index = {
@@ -413,6 +416,10 @@ def test_why_there_is_no_clip(shelf: Shelf) -> None:
     (shelf.root / "removed.json").write_text(json.dumps({PLAN: [2]}))
     assert shelf.read()
     assert shelf.item(CENTRE, 5).why == ["original_removed"]
+    for other in ({"version": 1, "removed": []}, {"removed": [{"plan": PLAN}]}, [PLAN], 5):
+        (shelf.root / "removed.json").write_text(json.dumps(other))
+        assert shelf.read()
+        assert shelf.item(CENTRE, 5).why == ["original_removed"]
     (shelf.root / "removed.json").unlink()
     assert shelf.read()
     assert shelf.item(CENTRE, 5).why == ["original_removed"]
@@ -465,6 +472,24 @@ def test_silence_is_not_a_signal(shelf: Shelf) -> None:
     assert shelf.read()
     assert [found.whole for found in shelf.item(CENTRE, 20).clips] == [True]
     assert shelf.item(CENTRE, 23).why == ["other"]
+
+
+def test_a_set_may_say_more_than_the_format_names(shelf: Shelf) -> None:
+    shelf.load(message(20), message(20, BUSY))
+    shelf.beside = (digest("a tile"),)
+
+    def more(db: sqlite3.Connection) -> None:
+        for table in ("clip", "clip_item", "skipped"):
+            db.execute(f"alter table {table} add column later text default 'new'")
+        db.execute("create table later(one text)")
+
+    skipped = (("message", "example", BUSY, "busy channel: outside the kept sample", 1),)
+    shelf.write([Made(19, 3)], skipped=skipped, info={"later": "new"}, spoil=more)
+    assert shelf.read()
+    assert [clip.whole for clip in shelf.item(CENTRE, 20).clips] == [True]
+    assert shelf.item(CENTRE, 20).clips[0].state == "available"
+    assert shelf.item(BUSY, 20).why == ["sampled"]
+    assert shelf.health()["sets_refused"] == 0
 
 
 def test_a_spectrum_without_clips(shelf: Shelf) -> None:

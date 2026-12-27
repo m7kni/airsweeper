@@ -345,7 +345,7 @@ def _picture(data: bytearray, tiles: int, info: dict[str, Any]) -> dict[str, Any
         }
         for level in index["levels"]
     ]
-    for level, _, _, _, offset, length, _ in index["tiles"]:
+    for level, _, _, _, offset, length, _, *_ in index["tiles"]:
         if _whole(level) >= len(levels) or _whole(offset) + _whole(length, 1) > tiles:
             raise ValueError
     finest = index["levels"][0] if levels else {"rows": 0, "row_seconds": 0.0}
@@ -609,12 +609,15 @@ async def _removed(db: Database, root: Path) -> None:
 
     try:
         listed = json.loads(await _lane.run(read))
+        # Another layout must not pass for an empty list.
+        if not all(_DIGEST.fullmatch(plan) for plan in listed):
+            raise ValueError
         rows = sorted(
             {
                 (plan, _whole(ordinal, 1))
                 for plan, ordinals in listed.items()
                 for ordinal in ordinals
-                if _DIGEST.fullmatch(plan) and ordinal < 1 << 31
+                if ordinal < 1 << 31
             }
         )
     except Problem as problem:
