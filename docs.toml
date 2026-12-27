@@ -38,6 +38,7 @@ Viewer = [
     { "Deploy the viewer" = "viewer/deploy.md" },
     { "Edits and backup" = "viewer/edits-and-backup.md" },
     { "Search in the viewer" = "viewer/search.md" },
+    { "One radio or device" = "viewer/identities.md" },
     { "Test the viewer" = "viewer/testing.md" },
     { "Give the viewer its files" = "viewer/files.md" },
     { "Clip sets" = "viewer/clip-format.md" },

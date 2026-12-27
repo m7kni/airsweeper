@@ -1,0 +1,10 @@
+/* The page of one radio or device. The list has the styles of search.css. */
+.dates { display: flex; flex-wrap: wrap; gap: 6px; align-items: end; margin-bottom: 14px; }
+.dates fieldset { margin: 0; }
+.dates .presets { display: flex; flex-wrap: wrap; }
+.numbers { margin-bottom: 20px; }
+.numbers > h2 { margin: 16px 0 8px; }
+.sum { font-size: 17px; }
+.sum b { font-size: 22px; }
+.part { padding-left: 16px; color: var(--ink-2); }
+.numbers th .btn.link { min-height: 0; padding: 0; }
