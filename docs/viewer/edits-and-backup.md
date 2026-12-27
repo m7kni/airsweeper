@@ -73,6 +73,14 @@ The decoded original is never changed. A correction is stored beside it.
 
 If two windows edit the same note, name or correction, the second save is refused. The reply holds both versions.
 
+## Following
+
+Choose **Follow** on a filtered list in Calls, Search or an identity, or beside a saved search. The viewer keeps the filters, including dates, even if you later remove the saved search. Leave dates open to include future calls. Go to **Home** and open **Following** to check for matches.
+
+Only **Mark all as seen** advances the read position. It covers the whole result, not just the newest items shown. All browsers share it. A recording loaded afterwards but heard before the snapshot appears as imported late. The chart counts matches by day heard, including late imports. New participants are senders not seen in previous matches.
+
+The queue takes the latest hundred unseen calls with sound, including late ones. It uses the preferred reception. Calls without sound still count but never take up queue places. It does not mark anything as seen. Stopping a follow forgets its read position. The backup includes both follows and their read positions.
+
 ## Automatic rules
 
 Try an exact or fuzzy search, then choose **Make a rule** with no individual items selected. Name it, choose a tag and preview it. The preview checks all current matches, not just the page you saw. Select a count to inspect its items. Changing a condition clears the preview. Save checks the rule version, conditions and the whole list again, including items on later pages. If they changed, preview again.

@@ -88,8 +88,12 @@ export default {
           })),
         })),
       ])),
-      found.identities.length > 0 && h("ul", { class: "plain" }, found.identities.map((who) => h("li", {},
-        anchor(who.name ? `${who.name} (${who.value})` : who.value, link("identity", { filters: { id: who.id } }), { cls: "" }),
-        current.writable && button(who.name ? "Rename" : "Name it", () => askName(who), { cls: "link", aria: `Name ${who.value} on ${who.scheme}` })))));
+      found.identities.length > 0 && h("ul", { class: "plain" }, found.identities.map((who) => {
+        const action = who.name ? "Rename" : "Name";
+        const target = `${who.value} on ${who.scheme}`;
+        return h("li", {},
+          anchor(who.name ? `${who.name} (${who.value})` : who.value, link("identity", { filters: { id: who.id } }), { cls: "" }),
+          current.writable && button(action, () => askName(who), { cls: "link", name: `Name ${target}`, aria: `${action} ${target}` }));
+      })));
   },
 };

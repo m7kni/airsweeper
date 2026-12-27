@@ -12,6 +12,7 @@ export default {
     const total = (one) => `${state === "stale" ? "at least " : ""}${many(one.events, ["item", "items"])}`;
     return h("ul", { class: "plain" }, identities.map((one) =>
       h("li", {}, h("span", {}, one.name ? `${one.name} (${one.value})` : one.value, h("span", { class: "quiet small" }, ` on ${one.scheme}, ${one.roles.join(" and ")}`)),
-        anchor(`All activity: ${total(one)}`, link("identity", { filters: { id: one.id } }), { cls: "", aria: `All activity of ${one.value} on ${one.scheme}: ${total(one)}` }))));
+        h("span", {}, anchor("All activity", link("identity", { filters: { id: one.id } }),
+          { cls: "", aria: `All activity of ${one.value} on ${one.scheme}` }), `: ${total(one)}`))));
   },
 };
