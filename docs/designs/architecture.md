@@ -2087,7 +2087,12 @@ They are sealed, so `python -m airsweeper.harvest.mark_copies NODE.json` correct
 | `--undo` | List what an undo would change. With `--apply`, put the calls back as the last load had them. |
 | `--recording UID` | Only this recording. |
 
-- No row and no MP3 is deleted. The `fields` of a call stay as the reader wrote them.
+- No row and no MP3 is deleted. Encryption marks leave the reader's `fields` intact.
+- Use `--clear` separately to check unknown DMR readings against a directly overlapping clear
+  copy at another tuning. Both parties, slot and colour must match. An encryption mark wins.
+  With `--apply` this changes only the call's JSON verdict from null to false and records
+  `privacy_evidence` as `stored clear copy`. Use `--clear --undo --apply` to reverse it.
+  Rerun after replacing a recording. A copied verdict cannot confirm another reading.
 - `encrypted_copy` holds the marked calls by recording and call key, with the state that the last
   load gave them. A trigger on `call` marks them again after each load, also one by an older release.
 - Readers hide the transcripts of a marked call at once. The next load of that recording removes them,

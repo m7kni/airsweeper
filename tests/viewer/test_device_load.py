@@ -5,12 +5,14 @@ import re
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+from uuid import UUID
 
 import pytest
 from starlette.requests import Request
 
 from airsweeper.viewer import refresh
 from airsweeper.viewer.api import devices
+from airsweeper.viewer.refresh import devices as totals
 from tests.viewer.data import devices as reports
 from tests.viewer.test_devices import ask
 from tests.viewer.test_edits import World, world
@@ -37,7 +39,6 @@ def list_queries(monkeypatch: pytest.MonkeyPatch, *, loading: bool) -> list[str]
     app = SimpleNamespace(state=SimpleNamespace(db=db))
     monkeypatch.setattr(devices, "_there", AsyncMock())
     monkeypatch.setattr(refresh, "existing", AsyncMock(side_effect=lambda _, *tables: set(tables)))
-    monkeypatch.setattr(refresh, "status", AsyncMock(return_value={"loading": loading}))
     request = Request({"type": "http", "app": app, "query_string": b""})
     assert asyncio.run(devices.devices(request)).status_code == 200
     cursor.execute.assert_awaited()
@@ -80,8 +81,17 @@ def test_device_list_matches_reports_through_loads(world: World) -> None:
 
     direct = from_reports()
     assert [ask(client, "devices", **params) for params in filters] == direct
-    assert [item["readings"] for item in direct[0]["devices"]] == [6, 1, 5]
+    hour = {"from": "2026-02-01T08:00Z", "to": "2026-02-01T09:00Z"}
+    timed = ask(client, "devices", **hour)
+    assert [item["readings"] for item in direct[0]["devices"]] == [1, 6, 5, 2]
+    assert direct[0]["devices"][1]["interval_s"] == 90  # exclude gaps between recordings
     catch_up(world)
+    # Work queued for a receiver has not changed the copy the viewer actually reads.
+    world.pg.execute("""INSERT INTO radio.harvest_job(plan,ordinal,cost,memory_mib,threads,state)
+        VALUES('example',1,1,1,1,'ready')""")
+    assert ask(client, "devices", **hour) == timed
+    assert timed["devices"][0]["readings"] == 2
+    assert ask(client, "packets/count", type="ax25", check="none") == {"count": 1, "complete": True}
     # A current list must work without touching the individual measurements at all.
     world.pg.execute("REVOKE SELECT ON radio.measurement FROM example_read")
     try:
@@ -97,7 +107,7 @@ def test_device_list_matches_reports_through_loads(world: World) -> None:
         world.pg.execute("ALTER TABLE radio.event_party DISABLE ROW LEVEL SECURITY")
     remove(world, shifts[-1].name)
     changed = ask(client, "devices")
-    assert [item["readings"] for item in changed["devices"]] == [4, 5]
+    assert [item["readings"] for item in changed["devices"]] == [4, 5, 2]
     catch_up(world)
     assert ask(client, "devices") == changed
     load(world, shifts[-1], "2")
@@ -110,14 +120,58 @@ def test_device_list_matches_reports_through_loads(world: World) -> None:
     for _, row in shifts[-1].rows:
         row["protected"] = True
     load(world, shifts[-1], "3")
-    uid = world.pg.execute(
-        "SELECT uid FROM radio.recording ORDER BY start DESC LIMIT 1"
-    ).fetchone()[0]
-    on(world, lambda db: refresh._failed(db, "devices", uid, None, ValueError()))
+    uid = UUID(hex=shifts[-1].source["uid"][:32])
+
+    async def fail(db):
+        async with db.read() as conn:
+            stamp = await refresh._stamp(conn, uid)
+        assert stamp
+        await refresh._failed(db, totals.STEP, uid, stamp, ValueError())
+        async with db.read() as conn:
+            assert (totals.STEP, uid, stamp) not in await refresh._due(conn)
+
+    on(world, fail)
     assert [ask(client, "devices", **params) for params in filters] == from_reports()
     protected = ask(client, "devices")
-    assert [item["readings"] for item in protected["devices"]] == [4, 0, 5]
-    assert protected["devices"][1]["last_measured"] is None
-    world.pg.execute("UPDATE viewer_derived.loaded SET retry=now() WHERE step='devices'")
+    assert [item["readings"] for item in protected["devices"]] == [0, 4, 5, 2]
+    assert protected["devices"][0]["last_measured"] is None
+    world.pg.execute("UPDATE viewer_derived.loaded SET retry=now() WHERE step=%s", (totals.STEP,))
     catch_up(world)
     assert ask(client, "devices") == protected
+
+
+def test_newest_device_pages_and_multiple_tunings(world: World) -> None:
+    recording = reports._rows()[0]
+    recording.rows.clear()
+    for i in range(61):
+        scheme = "example" if i == 0 else "sensor"
+        device = {"scheme": scheme, "value": f"EX-{max(1, i):02}", "role": "device"}
+        recording.heard("sensor", max(1, i), channel=i, parties=[device],
+                        measurements=[{"name": "speed", "unit": "m/s", "value": 0}])  # fmt: skip
+    # One frame at neighbouring tunings, a different frame and a repeat a minute later.
+    for offset, value, second in [(0, 1, 120), (1500, 1, 120), (3000, 2, 120), (0, 0, 180)]:
+        recording.heard("sensor", second, frequency_hz=recording.centre + offset,
+                        parties=[device], measurements=[{"name": "speed", "unit": "m/s", "value": value}])  # fmt: skip
+    load(world, recording)
+    client = world.browser()
+
+    def pages():
+        first = ask(client, "devices", unit="m/s")
+        second = ask(client, "devices", unit="m/s", after=first["next"])
+        assert second["next"] is None
+        return first["devices"] + second["devices"]
+
+    detail = ask(client, "devices", device="sensor::EX-60")
+    assert sorted(r["value"] for r in detail["recent"]) == [0, 0, 1, 2]
+    assert sorted(p["value"] for p in detail["series"][0]["points"]) == [0, 0, 1, 2]
+    direct = pages()
+    assert [d["device"]["id"] for d in direct] == [
+        *(f"sensor::EX-{i:02}" for i in range(60, 0, -1)), "example::EX-01",
+    ]  # fmt: skip
+    newest = direct[0]
+    assert newest["receptions"] == newest["readings"] == 4
+    assert newest["last_heard"] == newest["last_measured"]
+    assert newest["last_measured"]["value"] == 0
+    assert newest["freq_hz"] == recording.centre
+    catch_up(world)
+    assert pages() == direct

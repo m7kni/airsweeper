@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from playwright.sync_api import Page, expect
 
 from tests.viewer.data import devices, pictures
+from tools.viewer.check_devices import SPARSE
 from tools.viewer.check_edits import activate
 from tools.viewer.check_recordings import HOME, NIGHT
 from tools.viewer.check_search import count, prepare, rows, settled, shown, stored, visit
@@ -48,7 +49,7 @@ def data_tabs(page: Page, viewer: Viewer, keys: bool) -> None:
     expect(count(page)).to_have_text("330 items")
     tabs = page.get_by_role("navigation", name="Kind of data")
     press(tabs.get_by_role("link", name="Sensors"))
-    expect(page.get_by_role("link", name="EX-Sparse", exact=True)).to_be_visible()
+    expect(page.get_by_role("link", name=SPARSE, exact=True)).to_be_visible()
     press(tabs.get_by_role("link", name="Meters"))
     expect(page.get_by_text("12 receptions, 0 readings", exact=True)).to_be_visible()
     press(tabs.get_by_role("link", name="Packets"))

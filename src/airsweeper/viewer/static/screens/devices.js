@@ -3,7 +3,7 @@ import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { line } from "../core/chart.js";
 import { h } from "../core/dom.js";
-import { count } from "../core/format.js";
+import { count, mhz, seconds } from "../core/format.js";
 import { anchor, badge, CHECKS, field } from "../core/parts.js";
 import { table } from "../core/rows.js";
 import { message, region } from "../core/states.js";
@@ -19,7 +19,7 @@ const STATES = {
 const units = (unit) => unit || "Unit unknown";
 const number = new Intl.NumberFormat("en-GB", { maximumSignificantDigits: 12 });
 const measured = (value, unit) => unit ? `${number.format(value)} ${unit}` : number.format(value);
-const who = ({ name, value }) => name || value;
+const who = ({ name, scheme, value }) => [name, scheme, value].filter(Boolean).join(" · ");
 const quantity = (n, noun) => `${count(n)} ${noun}${n === 1 ? "" : "s"}`;
 const totals = ({ receptions, readings }) => `${quantity(receptions, "reception")}, ${quantity(readings, "reading")}`;
 const use = (ctx, filters, item) => link("devices", { tab: ctx.tab, filters, item });
@@ -63,22 +63,37 @@ function controls(ctx, kind) {
     h("button", { type: "submit", class: "btn main" }, "Filter readings"));
 }
 
-function last(ctx, label, row) {
+const reading = (row) => h("div", { class: "device-state" }, row.name, words(row), CHECKS[row.checked](),
+  !row.unit && h("small", { class: "quiet" }, units(row.unit)));
+
+function last(ctx, label, row, other) {
   return h("div", { class: "device-last" }, h("dt", {}, label),
     h("dd", {}, row ? [
+      reading(row), other && reading(other),
       h("a", { href: use(ctx, ctx.filters, source(row)) }, full(row.t)),
-      h("div", { class: "device-state" }, words(row), CHECKS[row.checked](),
-        (row.reading_state !== "measured" || !row.unit) && h("small", { class: "quiet" }, units(row.unit))),
-    ] : h("span", { class: "quiet" }, "No reading, no check or unit")));
+    ] : h("span", { class: "quiet" }, "No matching reading")));
 }
 
-const latest = (ctx, row) => h("dl", { class: "device-latest" },
-  last(ctx, "Last heard", row.last_heard), last(ctx, "Last measured", row.last_measured));
+function latest(ctx, row) {
+  const { last_heard: heard, last_measured: value, freq_hz, interval_s } = row;
+  const same = value && heard.key === value.key && heard.recording === value.recording;
+  const both = same && (heard.name !== value.name || heard.unit !== value.unit || heard.checked !== value.checked);
+  const others = row.names.filter((name) => name !== heard.name && name !== value?.name);
+  const gap = interval_s > 0 ? `Mean gap ${seconds(interval_s)}` : "Interval unknown";
+  return [
+    h("dl", { class: "device-latest" }, same
+      ? last(ctx, "Last heard and measured", value, both && heard)
+      : [last(ctx, "Last heard", heard), last(ctx, "Last measured", value)]),
+    others.length > 0 && h("p", {}, `Also measures ${others.join(", ")}`),
+    h("p", { class: "quiet" }, `${mhz(freq_hz)} · ${gap}`),
+    h("p", { class: "quiet" }, totals(row)),
+  ];
+}
 
 function card(ctx, row) {
   return h("li", { class: "card device-summary" },
     h("h2", {}, h("a", { href: use(ctx, { ...ctx.filters, device: row.device.id }) }, who(row.device))),
-    h("p", { class: "quiet" }, totals(row)), latest(ctx, row));
+    latest(ctx, row));
 }
 
 function series(ctx, { name, unit, readings, points }) {
@@ -99,7 +114,7 @@ function detail(ctx, kind, data) {
     h("section", { class: "card device-detail", "aria-label": name },
       h("div", { class: "acts spread" }, h("h2", {}, name),
         anchor("Open identity", link("identity", { filters: { id: row.device.id } }), { cls: "small" })),
-      h("p", { class: "quiet" }, totals(row)), latest(ctx, row),
+      latest(ctx, row),
       data.series.length ? [data.series.map((one) => series(ctx, one)),
         h("p", { class: "quiet" }, "Up to four readings are shown as points. Lines break at gaps between source recordings or after more than six hours without a reading."),
         data.more_series && h("p", { class: "quiet" }, "More series are available. Filter by reading name or unit.")]

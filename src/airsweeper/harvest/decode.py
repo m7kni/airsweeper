@@ -459,8 +459,14 @@ def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str |
             for found in heard.values()
             for _, item in listen_dmr.summarise_headers(found, work.meta.rate_hz)
         ]
-        for place in copies.twins(copies.reading(item, work.meta.rate_hz) for item in calls):
+        readings = [copies.reading(item, work.meta.rate_hz) for item in calls]
+        encrypted = copies.twins(readings)
+        for place in copies.clear_copies(readings, encrypted):
+            calls[place].update(encrypted=False, privacy_evidence="clear copy")
+        for place in encrypted:
             calls[place].update(encrypted=True, status="encrypted-skip", file="")
+            if calls[place]["mode"] == "dmr":
+                calls[place]["privacy_evidence"] = "encrypted copy"
             calls[place].setdefault("event_index", 0)  # the key that it has as a clear call
         blocked = {(hz, width) for hz, width, _, _ in work.protected}
         for (request, _), row in rows.items():

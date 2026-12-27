@@ -5,6 +5,7 @@ import json
 import shutil
 import sqlite3
 from contextlib import closing
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -679,8 +680,12 @@ def heard_twice(finished, tmp_path):
 
 def everything(pg):
     names = ("event", "call", "transcript", "document", "recording_activity", "activity_hour")
+    # An alias of t would select just the timestamp column in event and document.
     return {
-        name: rows(pg, f"SELECT to_jsonb(t) FROM radio.{name} t ORDER BY t::text") for name in names
+        name: rows(
+            pg, f"SELECT to_jsonb(item_row) FROM radio.{name} item_row ORDER BY item_row::text"
+        )
+        for name in names
     }
 
 
@@ -691,6 +696,46 @@ def reload(pg, act, folder):
     reseal(pg, folder)
     pg.execute("UPDATE radio.harvest_job SET loaded=NULL WHERE ordinal=1")
     act("load")
+
+
+def test_confirm_loaded_clear_copy(heard_twice, capsys):
+    pg, _, folders, correct = heard_twice
+    # Two readings of a call also present on an encrypted tuning. Until that
+    # correction runs, even a checked clear donor must not clear the other.
+    pg.execute(
+        """UPDATE radio.call SET colour=5 WHERE event_id IN
+        (SELECT id FROM radio.event WHERE fields ? 'made_up')"""
+    )
+    pg.execute(
+        """UPDATE radio.event SET fields=fields || jsonb_build_object('encrypted',
+        CASE fields->>'made_up' WHEN 'near' THEN false WHEN 'flagged' THEN true END)
+        WHERE fields ? 'made_up'"""
+    )
+    before = everything(pg)
+    correct("--clear", "--apply")
+    assert everything(pg) == before
+    pg.execute("UPDATE radio.event SET freq_hz=freq_hz+25000 WHERE fields->>'made_up'='flagged'")
+    before = everything(pg)
+    files = {p: p.read_bytes() for p in (folders[0] / "audio").iterdir()}
+    capsys.readouterr()
+    correct("--clear")
+    assert "dry run: recordings 1 calls 1 " in capsys.readouterr().out
+    assert everything(pg) == before
+    correct("--clear", "--apply")
+    after = everything(pg)
+    expected = deepcopy(before)
+    [target] = [
+        e["fields"] for (e,) in expected["event"] if (e["fields"] or {}).get("made_up") == "nearer"
+    ]
+    target.update(encrypted=False, privacy_evidence="stored clear copy")
+    assert after == expected
+    capsys.readouterr()
+    correct("--clear", "--apply")
+    assert "recordings 0 calls 0 " in capsys.readouterr().out
+    assert everything(pg) == after
+    correct("--clear", "--undo", "--apply")
+    assert everything(pg) == before
+    assert {p: p.read_bytes() for p in (folders[0] / "audio").iterdir()} == files
 
 
 def test_loaded_copies_of_an_encrypted_call(heard_twice, capsys):

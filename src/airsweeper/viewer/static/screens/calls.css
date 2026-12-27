@@ -9,11 +9,12 @@
 }
 
 .talk { display: grid; margin: 8px 0; }
-.talk > li { display: flex; gap: 6px; align-items: flex-start; padding: 5px 4px; border-left: 3px solid transparent; }
-.talk > .mine { background: var(--wash); border-left-color: var(--s1); }
-.talk > .now .btn.icon { color: var(--link); }
-.talk > .now .line > .btn { font-weight: 640; }
-.talk > .copy { padding-left: 18px; }
+.talk li { display: flex; gap: 6px; align-items: flex-start; padding: 5px 4px; border-left: 3px solid transparent; }
+.talk .mine { background: var(--wash); border-left-color: var(--s1); }
+.talk .now .btn.icon { color: var(--link); }
+.talk .now .line > .btn { font-weight: 640; }
+.talk > .copies { padding: 0 0 4px 40px; }
+.talk .copies summary { padding: 3px 0; font-size: 13px; color: var(--link); }
 .talk .btn.icon { width: 30px; min-height: 30px; }
 .talk .btn.off { cursor: default; color: var(--ink-2); }
 .talk .line { display: grid; justify-items: start; min-width: 0; gap: 2px; }
