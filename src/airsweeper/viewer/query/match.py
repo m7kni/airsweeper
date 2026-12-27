@@ -1,0 +1,433 @@
+"""Turn a filter into the one SQL condition that decides what matches.
+
+Every page, count, frozen list, rule and export uses "where" from here. walk.py may look for items
+in a cheaper table first, but it always lets this condition decide. So a filter cannot be lost on
+the way, whichever table was read.
+
+A routine frame is a control frame. It is left out unless the filter asks for it. A frame with an
+edit of the owner is shown whenever the filter has words, an identity or an edit.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from dataclasses import dataclass, field
+from datetime import timedelta
+from typing import Any
+
+from psycopg import AsyncConnection
+
+from airsweeper.viewer import ids
+from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.paging import stamp
+from airsweeper.viewer.query.filter import Exactly, Field, Filter, Range, Who, Word
+
+STRONG_DB = 30  # the loader keeps an index of items from this strength on
+# The columns of a search row, by the public name of the place.
+COLUMNS = {
+    "text": "text",
+    "said": "transcript",
+    "note": "note",
+    "name": "names",
+    "tag": "tags",
+    "type": "title",
+    "place": "place",
+    "correction": "corrected",
+}
+_ARRAYS = ("names", "tags", "corrected")
+_EDITED = "EXISTS(SELECT FROM viewer.edit d WHERE d.item=v.id{})"
+_ITEM = "EXISTS(SELECT FROM viewer.item v WHERE v.recording=r.uid AND v.key=e.event_key AND {})"
+# As a value and not as EXISTS: with OR around it, the search extension cannot plan the latter.
+_ROW = """coalesce((SELECT {} FROM viewer_derived.search_item s
+    WHERE s.recording=r.uid AND s.uid=e.uid AND s.event=e.id AND s.t=e.t),false)"""
+# OFFSET 0 keeps PostgreSQL from reading every link of a busy identity at once.
+_PARTY = """EXISTS(SELECT FROM event_party x
+    WHERE x.event_id=e.id AND x.party_id IN ({}){} OFFSET 0)"""
+_SHAPE = "EXISTS(SELECT FROM signal_shape h WHERE h.event_id=e.id AND {})"
+# Measurements of a signal have columns of their own, and are not repeated in its fields.
+_SHAPES = ("symbol_rate", "deviation_hz", "sync", "layout", "frame_bits", "repeat_seconds")
+
+
+@dataclass(frozen=True, slots=True)
+class Person:
+    """An identity that a word or an identity filter means, by its value or by its name."""
+
+    party: int
+    number: int | None  # in viewer_derived.identity; none until the worker has seen it
+    scheme: str
+    value: str
+    name: str | None
+
+    @property
+    def id(self) -> str:
+        return str(ids.Identity(self.scheme, self.value))
+
+
+@dataclass(slots=True)
+class Term:
+    """A word or an identity. An item fits if a column has the word or if it names a person."""
+
+    asked: Word | Who
+    people: list[Person]
+    columns: dict[str, str] = field(default_factory=dict)  # SQL over s, by place
+
+    @property
+    def words(self) -> str:
+        return f"({' OR '.join(self.columns.values())})" if self.columns else ""
+
+
+@dataclass(slots=True)
+class Match:
+    filter: Filter
+    marker: int | None
+    params: dict[str, Any] = field(default_factory=dict)
+    conditions: list[str] = field(default_factory=list)
+    received: list[str] = field(default_factory=list)  # the same, without corrected fields
+    unproven: list[str] = field(default_factory=list)  # what a search row does not settle itself
+    terms: list[Term] = field(default_factory=list)
+    hints: list[str] = field(default_factory=list)  # over s; can only leave out what cannot match
+    edits: list[str] = field(default_factory=list)  # over v (viewer.item)
+    corrected: list[str] = field(default_factory=list)  # over v, one for each decoder field
+    kinds: tuple[str, ...] | None = None  # of the items to look at; None for every kind
+    nothing: bool = False  # some part of the filter fits no item at all
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def where(self) -> str:
+        """SQL over e (event) and r (recording), with its values in "params"."""
+        return " AND ".join(self.conditions) if not self.nothing else "FALSE"
+
+    def value(self, value: Any) -> str:
+        name = f"q{len(self.params)}"
+        self.params[name] = value
+        return f"%({name})s"
+
+    def add(self, sql: str, *, plain: str | None = None, proven: bool = False) -> None:
+        self.conditions.append(sql)
+        self.received.append(plain or sql)
+        if not proven:
+            self.unproven.append(sql)
+
+
+def _numbers(values: list[int]) -> str:
+    return ",".join(str(int(value)) for value in values) or "NULL"
+
+
+def _between(match: Match, column: str, part: Range) -> str:
+    signs = {"low": ">=", "above": ">", "high": "<", "upto": "<="}
+    found = {name: getattr(part, name) for name in signs}
+    return " AND ".join(
+        f"{column}{signs[name]}{match.value(float(edge))}::float8"
+        for name, edge in found.items()
+        if edge is not None
+    )
+
+
+def _frequency(match: Match, table: str, part: Exactly | Range) -> str:
+    """In whole hertz, so that the index on the frequency serves it."""
+    column = f"{table}.freq_hz"
+    if isinstance(part, Exactly):
+        if not part.tolerance:
+            return f"{column}={match.value(part.hz)}::bigint"
+        low, high = part.hz - part.tolerance, part.hz + part.tolerance + 1
+    else:
+        low = part.low if part.low is None else math.ceil(part.low)
+        low = low if part.above is None else math.floor(part.above) + 1
+        high = part.high if part.high is None else math.ceil(part.high)
+        high = high if part.upto is None else math.floor(part.upto) + 1
+    edges = [f"{column}>={match.value(low)}::bigint"] if low is not None else []
+    edges += [f"{column}<{match.value(high)}::bigint"] if high is not None else []
+    return f"({' AND '.join(edges)})"
+
+
+def _variants(value: str | float | bool) -> list[str]:
+    """The JSON values that this text can stand for. Decoders write some numbers as text."""
+    if isinstance(value, bool):
+        return [json.dumps(value)]
+    text = value if isinstance(value, str) else json.dumps(value)
+    found = [json.dumps(text)]
+    if re.fullmatch(r"-?(0|[1-9]\d{0,30})(\.\d{1,30})?", text) or text in ("true", "false"):
+        found.append(text)
+    return found
+
+
+def _field(match: Match, part: Field) -> tuple[str, str]:
+    """The item's own value, beside the call's own fields or inside "decoded", and a corrected one."""
+    path = part.name.split(".")
+    values = _variants(part.value)
+
+    def nest(value: str, *outer: str) -> str:
+        for name in reversed((*outer, *path)):
+            value = f"{{{json.dumps(name)}:{value}}}"
+        return value
+
+    # A list matches when it holds the value.
+    held = [form for value in values for form in (value, f"[{value}]")]
+    wanted = [nest(value, *outer) for outer in ((), ("decoded",)) for value in held]
+    if part.name == "colour":  # a call keeps its colour code in words
+        wanted.append(json.dumps({"code": f"CC {part.value}"}))
+    own = [f"e.fields @> {match.value(one)}::jsonb" for one in wanted]
+    if part.name in _SHAPES:
+        texts = match.value([json.loads(one) if one[0] == '"' else one for one in values])
+        same = f"to_jsonb(h.{part.name})=ANY({match.value(values)}::jsonb[])"
+        own.append(
+            f"e.kind='signal' AND {_SHAPE.format(f'({same} OR h.{part.name}::text=ANY({texts}))')}"
+        )
+    names = match.value([part.name, f"field.{part.name}", f"decoded.{part.name}"])
+    corrected = _EDITED.format(
+        f""" AND d.kind='correction' AND d.subject=ANY({names})
+        AND d.value=ANY({match.value(values)}::jsonb[])"""
+    )
+    return f"({' OR '.join(own)})", corrected
+
+
+def _whole(text: str) -> str:
+    """A pattern for PostgreSQL: this text with no letter or digit beside it."""
+    return rf"(^|[^[:alnum:]]){r'\s+'.join(map(re.escape, text.split()))}($|[^[:alnum:]])"
+
+
+def _columns(match: Match, word: Word, mode: str) -> dict[str, str]:
+    """How each place of a search row is asked for this word."""
+    places = [word.place] if word.place else list(COLUMNS)
+    text = match.value(word.text)
+    letters = word.text.isalpha()
+    if mode == "fuzzy" and letters and len(word.text) >= 4:
+        # A number or a call sign is never fuzzy: one digit more is another radio.
+        distance = 2 if len(word.text) >= 8 else 1
+        # Two letters that changed places count as one mistake.
+        near = f"{text}::pdb.fuzzy({distance},f,t)"
+        return {place: f"s.{COLUMNS[place]} &&& {near}" for place in places}
+    found = {place: f"s.{COLUMNS[place]} ### {text}" for place in places}
+    if word.text.replace(" ", "").isalnum():
+        return found
+    # The index drops points, slashes and dashes, so EX-10 would also find EX/10.
+    exact = match.value(_whole(word.text))
+    for place, sql in found.items():
+        column = f"s.{COLUMNS[place]}"
+        if COLUMNS[place] in _ARRAYS:
+            column = f"array_to_string({column},chr(10))"
+        found[place] = f"({sql} AND {column} ~* {exact})"
+    return found
+
+
+async def _people(conn: AsyncConnection, terms: list[Term]) -> None:
+    """Find every identity that a term means. Equal numbers on two systems are two identities."""
+    values: set[str] = set()
+    names: dict[str, str] = {}  # the pattern of each word that can be in a name
+    for term in terms:
+        match term.asked:
+            case Who(id=full, value=value):
+                values.add((ids.Identity.parse(full).value if full else value).lower())
+            case Word(text=text, place=place) if place in ("", "name"):
+                names[text] = _whole(text)
+                if not place:
+                    values.add(text.lower())
+    if not values and not names:
+        return
+    rows = await conn.execute(
+        """SELECT p.id,i.id,p.scheme,p.value,i.name,ARRAY(SELECT word FROM
+            unnest(%(words)s::text[],%(patterns)s::text[]) w(word,pattern) WHERE i.name~*pattern)
+        FROM party p LEFT JOIN viewer_derived.identity i ON i.scheme=p.scheme AND i.value=p.value
+        WHERE lower(p.value)=ANY(%(values)s) OR i.name~*ANY(%(patterns)s::text[])
+        ORDER BY p.scheme,p.value""",
+        {"values": list(values), "words": list(names), "patterns": list(names.values())},
+    )
+    found: list[Person] = []
+    called: dict[str, set[int]] = {}  # who has this word in the name that the owner gave
+    for *person, words in await rows.fetchall():
+        found.append(Person(*person))
+        for word in words:
+            called.setdefault(word, set()).add(person[0])
+    for term in terms:
+        match term.asked:
+            case Who(id=full) if full:
+                term.people = [one for one in found if one.id == full]
+            case Who(value=value):
+                term.people = [one for one in found if one.value.lower() == value.lower()]
+            case Word(text=text, place=place) if place in ("", "name"):
+                term.people = [
+                    one
+                    for one in found
+                    if (not place and one.value.lower() == text.lower())
+                    or one.party in called.get(text, ())
+                ]
+
+
+async def _needs_a_time(conn: AsyncConnection, given: Filter) -> None:
+    """Weak items are nearly all items and have no index, so a search for them needs a time."""
+    strength = given.snr_db
+    if not strength or given.start or (strength.bottom or -math.inf) >= STRONG_DB:
+        return
+    problem = Problem(
+        "need_time",
+        f"A strength below {STRONG_DB} dB needs a time range. Say when to start, or ask for {STRONG_DB} dB or more.",
+    )
+    row = await (await conn.execute("SELECT max(t) FROM event")).fetchone()
+    if row and row[0]:
+        end = row[0] + timedelta(seconds=1)
+        suggested: dict[str, Any] = {"from": stamp(end - timedelta(days=1)), "to": stamp(end)}
+        detail: dict[str, Any] = {"suggest": suggested}
+        problem.body["error"] |= detail
+    raise problem
+
+
+async def _named(
+    conn: AsyncConnection, match: Match, query: str, asked: tuple[str, ...], what: str
+) -> list[Any]:
+    """The numbers behind these names. A name that is not there fits no item, and is noted."""
+    rows = await (await conn.execute(query.encode(), (list(asked),))).fetchall()
+    known = {name for name, _ in rows}
+    match.notes += [
+        f"There is no {what} called {name} here." for name in asked if name.lower() not in known
+    ]
+    return [number for _, number in rows]
+
+
+async def compile(
+    conn: AsyncConnection, given: Filter, marker: int | None = None, *, hidden: bool = False
+) -> Match:
+    """Look up the names in a filter and build its condition.
+
+    With a marker, items that were loaded later do not count. "hidden" turns the filter to the
+    routine frames that it leaves out.
+    """
+    await _needs_a_time(conn, given)
+    match = Match(given, marker)
+    if marker is not None:
+        edge = match.value(marker)
+        match.add(f"e.id<={edge}")
+        match.hints.append(f"s.event<={edge}")
+    for column, own, values in (
+        ("e.t>=", "s.t>=", given.start),
+        ("e.t<", "s.t<", given.end),
+    ):
+        if values:
+            moment = match.value(values)
+            match.add(f"{column}{moment}")
+            match.hints.append(f"{own}{moment}")
+    if given.frequencies:
+        match.add(f"({' OR '.join(_frequency(match, 'e', one) for one in given.frequencies)})")
+        match.hints.append(
+            f"({' OR '.join(_frequency(match, 's', one) for one in given.frequencies)})"
+        )
+    if given.types:
+        query = "SELECT lower(name),id FROM protocol WHERE lower(name)=ANY(SELECT lower(unnest(%s::text[])))"
+        numbers = await _named(conn, match, query, given.types, "type")
+        match.nothing |= not numbers
+        match.add(f"e.protocol_id IN ({_numbers(numbers)})")
+        names = match.value([name.lower() for name in given.types])
+        match.hints.append(f"s.protocol=ANY({names})") if all(
+            n.islower() or not n.isalpha() for n in given.types
+        ) else None
+    if given.checks:
+        checks = ",".join(f"'{one}'" for one in given.checks)  # from a fixed list
+        match.add(f"e.checked IN ({checks})")
+        match.hints.append(f"s.checked IN ({checks})")
+    if given.encrypted is not None:
+        no = "" if given.encrypted else "NOT "
+        match.add(f"{no}e.encrypted")
+        match.hints.append(f"{no}s.encrypted")
+    if given.receivers:
+        match.add(f"r.radio=ANY({match.value(list(given.receivers))})")
+    if given.recordings:
+        chosen = match.value(list(given.recordings))
+        match.add(f"r.uid=ANY({chosen}::uuid[])")
+    if given.decoders:
+        chosen = match.value(list(given.decoders))
+        match.add(
+            f"""e.decoder_id IN (SELECT id FROM decoder
+            WHERE name=ANY({chosen}) OR name||'/'||version=ANY({chosen}))"""
+        )
+    if given.frame_types:
+        match.add(f"e.frame_type=ANY({match.value(list(given.frame_types))})")
+    for name, column in (
+        ("snr_db", "snr_db"),
+        ("level_db", "level_db"),
+        ("width_hz", "bandwidth_hz"),
+        ("seconds", "seconds"),
+    ):
+        if part := getattr(given, name):
+            match.add(_between(match, f"e.{column}", part))
+    if (part := given.snr_db) and (part.bottom or -math.inf) >= STRONG_DB:
+        match.add(f"e.snr_db>={STRONG_DB}")  # the condition of the index, word for word
+    if given.modulations:
+        match.add(_SHAPE.format(f"h.modulation=ANY({match.value(list(given.modulations))})"))
+    if given.signal_groups:
+        chosen = match.value(list(given.signal_groups))
+        match.add(
+            _SHAPE.format(f"h.group_id IN (SELECT id FROM signal_group WHERE label=ANY({chosen}))")
+        )
+    for part in given.fields:
+        own, corrected = _field(match, part)
+        match.corrected.append(corrected)
+        match.add(f"({own} OR {_ITEM.format(corrected)})", plain=own)
+    await _edits(conn, match)
+    await _terms(conn, match)
+    _kinds(match, hidden=hidden)
+    return match
+
+
+async def _edits(conn: AsyncConnection, match: Match) -> None:
+    given = match.filter
+    if "audio" in given.has:
+        match.add("EXISTS(SELECT FROM call c WHERE c.event_id=e.id AND c.mp3 IS NOT NULL)")
+    for name in given.tags:
+        query = "SELECT lower(name),id::text FROM viewer.tag WHERE lower(name)=ANY(SELECT lower(unnest(%s::text[])))"
+        numbers = await _named(conn, match, query, (name,), "tag")
+        match.nothing |= not numbers
+        match.edits.append(
+            _EDITED.format(f" AND d.kind='tag' AND d.subject=ANY({match.value(numbers)})")
+        )
+    for kind in given.has:
+        if kind != "audio":
+            match.edits.append(_EDITED.format(f" AND d.kind='{kind}'"))
+    if match.edits:
+        match.add(_ITEM.format(" AND ".join(match.edits)))
+
+
+async def _terms(conn: AsyncConnection, match: Match) -> None:
+    given = match.filter
+    match.terms = [Term(one, []) for one in (*given.identities, *given.words)]
+    await _people(conn, match.terms)
+    role = f" AND x.role=ANY({match.value(list(given.roles))})" if given.roles else ""
+    for term in match.terms:
+        named = _numbers([one.party for one in term.people])
+        numbers = _numbers([one.number for one in term.people if one.number is not None])
+        in_row = f"s.who @@@ pdb.term_set(ARRAY[{numbers}]::bigint[])"
+        if isinstance(term.asked, Who):
+            if not term.people:
+                match.nothing = True
+                name = term.asked.value or ids.Identity.parse(term.asked.id).value
+                match.notes.append(f"There is no identity {name} here.")
+            match.add(_PARTY.format(named, role))
+            match.hints.append(in_row)
+            continue
+        term.columns = _columns(match, term.asked, given.mode)
+        if term.people:
+            match.add(f"({_PARTY.format(named, '')} OR {_ROW.format(term.words)})")
+            match.hints.append(f"({term.words} OR {in_row})")
+        else:
+            match.add(_ROW.format(term.words), proven=True)
+            match.hints.append(term.words)
+
+
+def _kinds(match: Match, *, hidden: bool) -> None:
+    given = match.filter
+    edited = _ITEM.format(_EDITED.format(""))
+    special = bool(match.terms or match.edits)
+    if hidden:
+        # Whatever asks for an edit already shows the frames that have one.
+        match.nothing |= bool(given.kinds or given.routine or match.edits)
+        match.nothing |= any(not term.people for term in match.terms)
+        match.kinds = ("frame",)
+        match.add("e.kind='frame'" + (f" AND NOT {edited}" if special else ""))
+    elif given.kinds:
+        match.kinds = given.kinds
+        chosen = ",".join(f"'{one}'" for one in given.kinds)  # from a fixed list
+        match.add(f"e.kind IN ({chosen})")
+        match.hints.append(f"s.kind IN ({chosen})")
+    elif not given.routine:
+        match.kinds = ("call", "message", "signal")
+        match.add(f"(e.kind<>'frame' OR {edited})" if special else "e.kind<>'frame'")

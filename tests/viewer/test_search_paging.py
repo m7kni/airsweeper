@@ -1,0 +1,246 @@
+"""Lists that go on over many requests, while the data changes. All rows are invented."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+
+from airsweeper.viewer import paging
+from airsweeper.viewer.query import Filter, parse, search, walk
+from tests.viewer import data
+from tests.viewer.test_edits import World, change
+from tests.viewer.test_refresh import catch_up, follow_edits, load, remove
+from tests.viewer.test_search import (
+    CASES,
+    EDGE,
+    HOUR,
+    NOON,
+    ask,
+    client,
+    every_item,
+    everything,
+    expected,
+    places,
+    total,
+    world,
+)
+
+__all__ = ["client", "world"]
+
+
+def late(name: str, *texts: str, hours: int = 1) -> data.Recording:
+    made = data.Recording(name, "EX-Receiver-3", NOON - hours * HOUR, EDGE)
+    for i, text in enumerate(texts):
+        made.heard("example", 5 + i, decoded={"text": text})
+    return made
+
+
+@pytest.fixture
+def small_steps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every table is then read in many steps, as it is at full size."""
+    for name, value in (("_LEAST", 2), ("_FIRST", 3), ("_MOST", 5)):
+        monkeypatch.setattr(walk, name, value)
+
+
+def pages(client: Any, limit: int, **params: Any) -> list[dict[str, Any]]:
+    found, after = [], {}
+    while True:
+        page = ask(client, limit=limit, **params, **after)
+        found.append(page)
+        if not page["after"]:
+            return found
+        assert page["items"] or page["searched_back_to"]
+        after = {"after": page["after"]}
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_small_pages_are_the_whole_list(
+    world: World, client: Any, small_steps: None, name: str
+) -> None:
+    given, fits = CASES[name]
+    wanted = expected(every_item(world), given, fits)
+    limit = max(3, len(wanted) // 12)
+    found = [row for page in pages(client, limit, filter=given) for row in page["items"]]
+    assert places(found) == wanted
+    assert total(client, filter=given)["count"] == len(wanted)
+
+
+@pytest.mark.parametrize("q", ["", "routine:yes", "kettle", "id:EX-TG7", "id:EX-TG7 routine:yes"])
+def test_the_list_holds_still_while_items_arrive(world: World, client: Any, q: str) -> None:
+    before = places(everything(client, q=q))
+    first = ask(client, q=q, limit=5)
+    made = late("arrived", "a new kettle", "another kettle")
+    for i in range(2):
+        source = {"source": "EX-101", "talkgroup": "EX-TG7", "group": True}
+        made.heard("dmr", 50 + i, decoded={"text": f"kettle {i}", **source})
+    load(world, made)
+    try:
+        catch_up(world)
+        found, after = first["items"], first["after"]
+        while after:
+            page = ask(client, q=q, limit=100, after=after)
+            found, after = found + page["items"], page["after"]
+        assert places(found) == before
+        arrived = ask(client, "/arrivals", q=q, marker=first["marker"])
+        assert arrived == {"count": 2 if "id:" in q else 4, "state": "exact"}
+        assert len(everything(client, q=q)) == len(before) + arrived["count"]
+    finally:
+        remove(world, made.name)
+        catch_up(world)
+
+
+@pytest.mark.parametrize("read_again", [False, True])
+def test_an_item_that_went_or_changed(world: World, client: Any, read_again: bool) -> None:
+    """A search row can be older than its item for a moment, and must not show it then."""
+    made = late("going", "kettle stays", "kettle goes", "kettle alone")
+    load(world, made)
+    try:
+        catch_up(world)
+        texts = lambda q, **more: [row["text"] for row in ask(client, q=q, **more)["items"]]
+        there = "kettle receiver:EX-Receiver-3 to:2025-10-27T11:30Z"
+        assert texts(there) == ["kettle alone", "kettle goes", "kettle stays"]
+        first = ask(client, q=there, limit=1)
+        load(world, late("going", "kettle stays", "a boat"), "2")
+        if read_again:
+            catch_up(world)
+        # The words of the old load are never shown on the items of the new one.
+        assert "kettle goes" not in texts(there)
+        assert "kettle alone" not in texts(there)
+        assert ask(client, q=there)["indexing"] is not read_again
+        # The rest of an old list has nothing that was loaded after its first page.
+        assert texts(there, after=first["after"]) == []
+        assert texts("boat receiver:EX-Receiver-3") == (["a boat"] if read_again else [])
+        remove(world, made.name)
+        assert texts(there) == []
+    finally:
+        remove(world, made.name)
+        catch_up(world)
+
+
+def test_an_edit_is_found_at_once_and_after_an_undo(world: World, client: Any) -> None:
+    row = ask(client, q="type:pocsag", limit=1)["items"][0]
+    place = [{"key": row["key"], "recording": row["recording"]}]
+    made = change(client, "tag", True, items=place, tag="fresh")
+    assert places(ask(client, q="tag:fresh")["items"]) == places([row])  # before the worker ran
+    follow_edits(world)
+    assert places(ask(client, q="fresh")["items"]) == places([row])
+    client.post(f"/api/v1/changes/{made['id']}/undo", json={})
+    assert ask(client, q="tag:fresh")["items"] == []
+    follow_edits(world)
+    assert ask(client, q="fresh")["items"] == []
+
+
+def test_a_place_belongs_to_one_search(client: Any) -> None:
+    after = ask(client, q="kettle", limit=2)["after"]
+    ask(client, q="kettle", limit=5, after=after)
+    ask(client, q=" kettle  ", limit=5, after=after)  # the same filter
+    for path, params in (
+        ("", {"q": "boat"}),
+        ("", {"q": "kettle routine:yes"}),
+        ("", {"q": "kettle", "mode": "fuzzy"}),
+        ("/count", {"q": "kettle"}),
+    ):
+        error = ask(client, path, status=409, after=after, **params)["error"]
+        assert error["code"] == "other_search"
+    changed = after.replace(".0.", ".5.")
+    assert changed != after
+    ask(client, status=409, q="kettle", after=changed)
+    ask(
+        client,
+        status=410,
+        q="kettle",
+        after="A" + after[1:] if after[0] != "A" else "B" + after[1:],
+    )
+
+
+@pytest.mark.parametrize("q", ["", "kettle", "id:EX-TG7 routine:yes", "has:note", "opcode:77"])
+def test_an_unfinished_answer_goes_on(
+    world: World, client: Any, monkeypatch: pytest.MonkeyPatch, q: str
+) -> None:
+    """The first request finds a busy database. What was found and how far it looked is still told."""
+    given, _ = parse(q)
+    plain, busy = walk._rows, [True]
+
+    async def slow(conn: Any, query: str, values: dict[str, Any]) -> list[Any]:
+        if busy and "_t" in values:
+            await conn.execute("SELECT pg_sleep(30)")
+        return await plain(conn, query, values)
+
+    wanted = places(everything(client, q=q))
+    monkeypatch.setattr(walk, "_rows", slow)
+
+    async def go(conn: Any) -> list[dict[str, Any]]:
+        found, after = [], None
+        while True:
+            page = await search.page(conn, given, after, 100, 0.2 if not found else 5)
+            found.append(page)
+            busy.clear()
+            after = page["after"]
+            if not after:
+                return found
+
+    found = world.run(go)
+    first = found[0]
+    assert (first["complete"], first["empty"], first["items"]) == (False, None, [])
+    assert first["searched_back_to"]
+    assert [place for page in found for place in places(page["items"])] == wanted
+
+
+def test_the_states_of_a_count(
+    world: World, client: Any, monkeypatch: pytest.MonkeyPatch, small_steps: None
+) -> None:
+    exact = total(client, q="kettle")["count"]
+
+    async def go(conn: Any) -> list[dict[str, Any]]:
+        found, after = [], None
+        while True:
+            found.append(await search.count(conn, parse("kettle")[0], after, seconds=0.07))
+            after = found[-1]["after"]
+            if not after:
+                return found
+
+    states = world.run(go)
+    assert states[0]["state"] == "working"
+    numbers = [one["count"] for one in states]
+    assert numbers == sorted(numbers)
+    assert (states[-1]["count"], states[-1]["state"]) == (exact, "exact")
+    monkeypatch.setattr(search, "COUNTED", 10)
+    assert total(client, q="kettle") == {"count": 10, "state": "at least", "after": None}
+    # The loader's totals know this one, however many there are.
+    assert total(client, q="type:pocsag")["count"] == data.EXPECTED["pager messages"]
+
+
+@pytest.fixture
+def twice(world: World) -> Iterator[None]:
+    """The same items in two recordings, all at one moment."""
+    names = ("copy-1", "copy-2")
+    for name in names:
+        made = data.Recording(name, "EX-Receiver-3", NOON - 5 * HOUR, EDGE)
+        for i in range(9):
+            source = {"source": "EX-T1", "text": f"tied {i}"}
+            made.heard("dmr", 30, channel=i, decoded=source)
+        load(world, made)
+    catch_up(world)
+    yield
+    for name in names:
+        remove(world, name)
+    catch_up(world)
+
+
+@pytest.mark.parametrize("q", ["tied", "id:EX-T1 routine:yes", "snr<99 from:2025-10-27T06:00Z", ""])
+def test_items_at_one_moment(client: Any, twice: None, small_steps: None, q: str) -> None:
+    span = "from:2025-10-27T06:59Z to:2025-10-27T07:01Z"
+    text = q if "from:" in q else f"{q} {span}"
+    if "snr" in q:
+        text = f"kind:message {span}"
+    found = [place for page in pages(client, 4, q=text) for place in places(page["items"])]
+    assert len(found) == len(set(found)) == 18
+
+
+def test_the_same_filter_everywhere() -> None:
+    """The place is bound to what the filter means and not to how it was typed."""
+    one, two = parse("kettle type:dmr")[0], parse("type:dmr   kettle")[0]
+    assert one == two == Filter.read({"types": ["dmr"], "words": [{"text": "kettle"}]})
+    assert paging.COUNTED == 10_000
