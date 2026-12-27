@@ -46,7 +46,8 @@ If you add a case, keep the fixed numbers. Later checks rely on them.
 A test that only reads takes the `evening` fixture, which is the connection string of a read-only user. A test that changes data starts its own database.
 
 ```sh
-just test-search
+just test-search        # every file
+just test-search 2/4    # the second of four shares, as in CI
 ```
 
 ## Check a screen in a browser
