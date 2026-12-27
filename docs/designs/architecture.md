@@ -969,10 +969,11 @@ it stopped. When all slices are done the pass is marked finished and `record` en
 8.  **Merge and group.** Observations at the same frequency and width join one signal. Unknown signals are grouped.
 
 **Signals wider than a slice.** Television, LTE and NR carriers can be wider than the usable part of a slice, and then
-no quiet floor is visible. Cyclic-prefix tests do not need one, so they run on every slice. A wide type's entry in the
-type list gives its possible widths. Merging joins observations of the same wide type in neighbouring slices into one
-signal up to that width. From a 2 MHz slice these types can be recognised as a family (LTE or NR, DVB-T), but their
-exact width and edges are only as good as the slices around them.
+no quiet floor is visible. Cyclic-prefix tests do not need one, so they run on every slice. Wide visits that agree on
+place can join even when their names or certainties differ. The tightest width limit of their types still applies. A
+small gap is not enough to join neighbouring channels: measured pieces of the same type can cross it when they end at
+facing slice edges. From a 2 MHz slice these types can be recognised as a family (LTE or NR, DVB-T), but their exact
+width and edges are only as good as the slices around them.
 
 Channels are examined in a fixed order: strongest first, but every fourth place goes to a weak or short candidate, and
 candidates already measured as interference go last. If the time limit is near, the rest are stored as "not examined"
@@ -1069,8 +1070,11 @@ Naming is a short, fixed procedure. It knows about certainty, parents and interf
 A **merged signal** can carry several types, because channels are shared. Each type that was `measured` or `decoded` in
 any visit is kept with its count, certainty and last date. The signal's main name is the one with the highest certainty,
 then the most visits; the others are listed as "also heard as". A name therefore survives a visit when the signal was
-too weak, and a single decode does not hide a different type heard many times. Examine jobs save observations without
-rebuilding signals or groups, so they hold the catalogue write lock for less time. The analyser rebuilds both from all
+too weak, and a single decode does not hide a different type heard many times. The merged name is disputed when an
+unrelated type ties on both certainty and visits, or a visit disputes the name at its winning certainty. A general
+wide name such as OFDM is not a rival to an exact name based on the same measurement, but both names are kept. A name
+told by settings still carries disputes at its parent's winning rank. Examine jobs save observations without rebuilding
+signals or groups, so they hold the catalogue write lock for less time. The analyser rebuilds both from all
 observations in frequency and time order at startup, when work drains, and at short intervals while busy. This catches
 results left unmerged after a stop, keeps the result independent of the order of analysis, and means new signals may take
 a short time to appear. Matched signals keep their ids across rebuilds, but ids can differ when jobs are batched.
