@@ -31,7 +31,8 @@ async def health(request: Request) -> JSONResponse:
         state = "ready"
     except Problem, psycopg.Error:
         state = "unavailable"
-    return JSONResponse({"database": {"state": state, "checked": stamp(datetime.now(UTC))}})
+    database = {"state": state, "checked": stamp(datetime.now(UTC))}
+    return JSONResponse({"database": database, "files": await request.app.state.files.states()})
 
 
 routes = [Route("/health", health)]
