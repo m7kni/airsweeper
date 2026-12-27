@@ -12,7 +12,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from airsweeper.viewer import ids, refresh
+from airsweeper.viewer import content, ids, refresh
 from airsweeper.viewer.api.items import known_length, place
 from airsweeper.viewer.api.recordings import _band, _rows
 from airsweeper.viewer.api.signal import _count, _number, _only, _signals
@@ -27,7 +27,7 @@ _MOST = 250
 # Prefer the recording sample clock, which is also the clock of the spectrum and clips.
 _AT = "coalesce(e.sample_start/r.rate::float8,extract(epoch FROM e.t-r.start)::float8)"
 _SHAPE = f"""e.id,e.event_key AS key,{_AT} AS second,e.freq_hz,e.seconds,e.bandwidth_hz,
-    e.kind::text AS kind,e.checked::text AS checked,e.encrypted,
+    e.kind::text AS kind,e.checked::text AS checked,{content.ENCRYPTED} AS encrypted,
     p.name AS type,p.title,e.fields->'timing' AS timing,e.fields->'time_basis' AS basis,
     e.fields->'metadata_only' AS metadata_only,e.fields->'time_window_s' AS window_seconds,
     e.fields->'decoded'->'timing' AS dt,e.fields->'decoded'->'time_basis' AS db,
@@ -87,7 +87,7 @@ async def source(request: Request) -> JSONResponse:
             [item] = await _rows(
                 conn,
                 f"""SELECT {_SHAPE} FROM event e JOIN recording r ON r.id=e.recording_id
-                LEFT JOIN protocol p ON p.id=e.protocol_id
+                LEFT JOIN protocol p ON p.id=e.protocol_id LEFT JOIN call c ON c.event_id=e.id
                 WHERE e.uid=%(short)s AND e.event_key=%(key)s AND r.uid=%(uid)s""",
                 {"uid": uid, "key": found, "short": found[:32]},
             )
@@ -151,9 +151,9 @@ def _window(request: Request) -> dict[str, Any]:
     }
 
 
-_FILTERS = """FROM recording r JOIN event e ON e.recording_id=r.id
-    LEFT JOIN protocol p ON p.id=e.protocol_id
-    WHERE r.uid=%(uid)s AND r.rate>0
+_FROM = """FROM recording r JOIN event e ON e.recording_id=r.id
+    LEFT JOIN protocol p ON p.id=e.protocol_id"""
+_FILTERS = """WHERE r.uid=%(uid)s AND r.rate>0
         AND (%(check)s::text IS NULL OR e.checked=%(check)s::check_state)
         AND (%(type)s::text IS NULL OR p.name=%(type)s)
         AND (%(frames)s<>'hide' OR e.kind<>'frame')
@@ -191,7 +191,8 @@ async def _visible_items(
             # The database can find candidate overlaps using the stored duration. Some of those
             # durations are search windows. Apply the panel's length rule before counting marks.
             await cursor.execute(
-                f"""WITH near AS (SELECT {_SHAPE} {_FILTERS}
+                f"""WITH near AS (SELECT {_SHAPE} {_FROM}
+                    LEFT JOIN call c ON c.event_id=e.id {_FILTERS}
                     AND e.freq_hz+greatest(0,e.bandwidth_hz::float8)/2 >= %(low)s
                     AND e.freq_hz-greatest(0,e.bandwidth_hz::float8)/2 < %(high)s)
                 SELECT * FROM near WHERE second < %(stop)s
@@ -230,7 +231,7 @@ async def overlay(request: Request) -> JSONResponse:
         cells = await _rows(
             conn,
             f"""WITH starts AS (
-                SELECT {_AT} AS second,e.freq_hz,p.name,p.title {_FILTERS}
+                SELECT {_AT} AS second,e.freq_hz,p.name,p.title {_FROM} {_FILTERS}
                 AND e.freq_hz >= %(low)s AND e.freq_hz < %(high)s)
             SELECT g.x,g.y,g.name,g.title,count(*) AS count FROM starts
             CROSS JOIN LATERAL (SELECT

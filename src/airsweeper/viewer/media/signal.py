@@ -37,7 +37,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from scipy import fft
 
-from airsweeper.viewer import files, ids, refresh
+from airsweeper.viewer import content, files, ids, refresh
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.files import Space, Step
@@ -253,10 +253,10 @@ async def _channels(conn: AsyncConnection, known: catalogue._Set, one: Cleared) 
         if catalogue.meaning(detail, short)[0] in ("encrypted", "excluded")
     }
     rows = await conn.execute(
-        f"""SELECT DISTINCT e.freq_hz,{catalogue._SECRET} FROM event e
+        f"""SELECT DISTINCT e.freq_hz,{content.ENCRYPTED} FROM event e
         LEFT JOIN call c ON c.event_id=e.id
         WHERE e.recording_id=(SELECT id FROM recording WHERE uid=%(recording)s)
-            AND e.freq_hz BETWEEN %(low)s AND %(high)s AND (e.kind='call' OR {catalogue._MARKED})""",
+            AND e.freq_hz BETWEEN %(low)s AND %(high)s AND (e.kind='call' OR {content.MARKED})""",
         {"recording": one.recording, "low": low - hidden.REACH, "high": high + hidden.REACH},
     )
     heard = await rows.fetchall()
