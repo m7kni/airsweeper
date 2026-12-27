@@ -1,0 +1,14 @@
+/* Only what the sections of the panel need beyond core/style.css. */
+#panel .value { text-align: left; white-space: normal; overflow-wrap: anywhere; min-height: 24px; padding: 0; justify-content: start; }
+#panel .text { font-size: 16px; white-space: pre-wrap; margin: 0 0 12px; }
+#panel .why { display: block; }
+#panel .tree { margin-left: 2px; }
+#panel .tree > :not(summary) { margin-left: 12px; }
+#panel .tree > summary { font-weight: 400; padding: 5px 0; }
+#panel .said { margin-bottom: 8px; }
+#panel .corrected { margin-bottom: 10px; }
+#panel .corrected :is(th, td) { padding: 6px 8px 6px 0; }
+#panel .clip { margin: 6px 0; }
+#panel .length { display: inline-flex; align-items: center; gap: 6px; }
+/* The start is known and the end is not: one edge, and a line that fades out. */
+#panel .start { width: 34px; height: 12px; border-left: 3px solid var(--s1); background: linear-gradient(90deg, var(--s1), transparent) 0 50% / 100% 2px no-repeat; }

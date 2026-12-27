@@ -23,7 +23,7 @@ import { ApiError, get } from "./api.js";
 import { edit } from "./dialog.js";
 import { h, styles } from "./dom.js";
 import { redraw } from "./focus.js";
-import { count, hz, mhz, seconds } from "./format.js";
+import { count, hz, mhz, roleName, seconds } from "./format.js";
 import { icon } from "./icons.js";
 import { anchor, badge, button, check, CHECKS, chip, field, note } from "./parts.js";
 import { itemList, itemRow } from "./rows.js";
@@ -113,6 +113,7 @@ export function describe(name, value) {
   if (name === "kind") return KINDS[value] || value;
   if (name === "check") return STATES[value] || value;
   if (name === "type") return `Type: ${typeName(value)}`;
+  if (name === "role") return `Role: ${roleName(value)}`;
   if (name === "has") return `Has: ${HAS[value] || value}`;
   if (name === "mode") return value === "fuzzy" ? "Fuzzy" : value;
   if (name === "encrypted") return FLAGS[value] ? "Encrypted" : "Not encrypted";
@@ -171,7 +172,7 @@ function title(row) {
 /** Why a row fits: each part of the search with the places where it was found. */
 function reasons(row) {
   return row.matched.filter((one) => one.in.length).map((one) => {
-    const roles = (one.identities || []).map(({ id, role }) => `${role} on ${decodeURIComponent(id.split(":")[0])}`);
+    const roles = (one.identities || []).map(({ id, role }) => `${roleName(role, decodeURIComponent(id.split(":")[0]))} on ${decodeURIComponent(id.split(":")[0])}`);
     const places = one.in.filter((place) => place !== "identity").map((place) => FOUND_IN[place] || place);
     return h("span", { class: "why" }, `Found ${one.asked}: ${[...new Set([...roles, ...places])].join(", ")}`);
   });
