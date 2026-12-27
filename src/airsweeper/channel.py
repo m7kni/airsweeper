@@ -197,16 +197,24 @@ def _occupied(channel: Channel) -> tuple[float, float]:
         _, power = signal.welch(iq, rate_hz, nperseg=size, return_onesided=False, detrend=False)
     density = channel.noise_density
     power = np.fft.fftshift(power)
-    power = np.where(power > 2 * density, power - density, 0)
-    total = float(power.sum())
-    if total <= 0:
-        return 0.0, 0.0
-    running = np.cumsum(power) / total
+    net = np.where(power > 2 * density, power - density, 0)
+    total = float(net.sum())
     step = rate_hz / size
-    width = (np.searchsorted(running, 0.995) - np.searchsorted(running, 0.005) + 1) * step
-    top = int(np.argmax(power))
+    width = 0.0
+    if total > 0:
+        running = np.cumsum(net) / total
+        bins = np.searchsorted(running, 0.995) - np.searchsorted(running, 0.005) + 1
+        width = float(bins * step)
+    # Waveform and detector gates use the carrier share calibrated to the full-rate floor.
+    carrier_density = channel.noise_power / rate_hz
+    if carrier_density != density:
+        net = np.where(power > 2 * carrier_density, power - carrier_density, 0)
+        total = float(net.sum())
+    if total <= 0:
+        return width, 0.0
+    top = int(np.argmax(net))
     near = max(1, round(40 / step))
-    return float(width), float(power[max(0, top - near) : top + near + 1].sum()) / total
+    return width, float(net[max(0, top - near) : top + near + 1].sum()) / total
 
 
 def measure(channel: Channel) -> Measurements:
