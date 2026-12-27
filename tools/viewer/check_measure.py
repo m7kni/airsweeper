@@ -15,13 +15,15 @@ from playwright.sync_api import Page, expect
 from sigmf import sigmffile
 
 from airsweeper.synth.base import fm
+from airsweeper.viewer.edits import items
 from tests.viewer.data import servers
+from tests.viewer.test_edits import World
 from tests.viewer.test_signal import CENTRE, RATE, Bench, Cut, digest, message, tone
 from tools.viewer.check_search import prepare
 from tools.viewer.run import Viewer, _run
 
 if TYPE_CHECKING:
-    from tests.viewer.test_edits import World
+    from airsweeper.viewer.settings import Settings
 
 
 FIRST = 20 * RATE
@@ -161,7 +163,7 @@ def _run_signal(page: Page, viewer: Viewer, keyboard: bool) -> None:
         folder = Path(temp)
         dsn = viewer.pg.info.dsn
         settings = SimpleNamespace(read_dsn=dsn, edit_dsn=dsn)
-        world = cast("World", SimpleNamespace(pg=viewer.pg, folder=folder, settings=settings))
+        world = World(viewer.pg, folder, folder / "viewer.toml", cast("Settings", settings))
         bench = Bench(world, folder / "sets")
         bench.load(message(20, seconds=0.02), message(25, seconds=0.02), alone=True)
         bench.write(
@@ -193,6 +195,13 @@ def _run_signal(page: Page, viewer: Viewer, keyboard: bool) -> None:
                 other.goto(links[0])
                 a = other.get_by_role("region", name="Signal A")
                 expect(a.get_by_label("Symbols")).to_have_value("16" if keyboard else "13")
+                other.reload()
+                expect(a.get_by_label("Symbols")).to_have_value("16" if keyboard else "13")
+                for i, side in enumerate(
+                    [a] if keyboard else [a, other.get_by_role("region", name="Signal B")]
+                ):
+                    href = side.get_by_role("link", name="Workbench").get_attribute("href")
+                    assert href and f"key={moved[i]}" in href and f"recording={rec}" in href
                 if keyboard:
                     return
                 b = other.get_by_role("region", name="Signal B")
@@ -224,6 +233,17 @@ def _run_signal(page: Page, viewer: Viewer, keyboard: bool) -> None:
             folder_name = os.getenv("MEASURE_SHOTS")
             shot = Path(folder_name) / f"{name}-{viewer.theme}.png" if folder_name else None
             _run(first, path, browser, configured, None)
+            # Both new decodes start beyond the retained cuts. Reopen the original address.
+            moved = [digest(f"later {key}") for key in keys]
+            with viewer.pg.transaction():
+                for old, new in zip(keys, moved, strict=True):
+                    viewer.pg.execute(
+                        """UPDATE radio.event SET t=t+interval '100 milliseconds',
+                        sample_start=sample_start+%s,uid=%s,event_key=%s WHERE event_key=%s""",
+                        (RATE // 10, new[:32], new, old),
+                    )
+            with ThreadPoolExecutor(1) as pool:
+                pool.submit(world.run, items.relink).result(90)
             _run(second, path, browser, configured, shot)
 
 

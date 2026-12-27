@@ -1,12 +1,102 @@
 """A sample window survives a fresh decode but is not a permit to read samples."""
 
+import asyncio
 from typing import Any
+from unittest.mock import AsyncMock
 
+import pytest
+
+from airsweeper.viewer.api import bookmarks
 from airsweeper.viewer.edits import items
+from airsweeper.viewer.media import catalogue, signal
 from tests.viewer.test_signal import CENTRE, RATE, Bench, Cut, bench, message, shelf, world
 
 pytest_plugins = ["tests.test_listen_search"]
 __all__ = ["bench", "shelf", "world"]
+
+
+def test_saved_window_after_item_moves(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The catalogue has a cut at the bookmark but none at the new item."""
+    uid, key = Bench.recording(), "a" * 64
+    view = {
+        "recording": uid.hex,
+        "key": key,
+        "frequency": CENTRE,
+        "first": 20 * RATE,
+        "samples": 960,
+        "clip": "b" * 32,
+    }
+    moved = catalogue._Asked(uid, CENTRE, 20 * RATE + 9600, 21 * RATE, "message", "example", 1)
+    monkeypatch.setattr(signal.ids, "find", AsyncMock(return_value={"items": [view]}))
+    monkeypatch.setattr(signal, "_item", AsyncMock(return_value=moved))
+    monkeypatch.setattr(catalogue, "_set", AsyncMock(return_value=catalogue._Set(1, RATE, RATE)))
+    monkeypatch.setattr(
+        catalogue, "for_item", AsyncMock(return_value=catalogue.Found(why=["other"]))
+    )
+
+    # An exclusion on the saved range must be reported, not the absence of a clip at the new item.
+    async def lookup(conn, known, asked):
+        if (asked.recording, asked.freq_hz, asked.first, asked.stop) == (
+            uid,
+            CENTRE,
+            20 * RATE,
+            20 * RATE + 960,
+        ):
+            return catalogue.Found(why=["excluded"])
+        return catalogue.Found(why=["other"])
+
+    monkeypatch.setattr(catalogue, "_look", lookup)
+    result = asyncio.run(signal._find(AsyncMock(), bookmarks._where(view)))
+    assert [why["code"] for why in result.why] == ["excluded"], "bookmark missed the saved window"
+
+
+def test_bookmark_beyond_retained_interval(bench: Bench) -> None:
+    bench.load(message(20, seconds=0.01))
+    bench.set(Cut(20, 0.04))
+    client = bench.world.browser()
+    [clip] = bench.of("clips", CENTRE, 20).json()["clips"]
+    view = {
+        "recording": bench.recording().hex,
+        "key": bench.keys[f"{CENTRE} 20"],
+        "frequency": CENTRE,
+        "clip": clip["clip"],
+        "first": 20 * RATE,
+        "samples": 1920,
+        "start": 20 * RATE + 6,
+        "stop": 20 * RATE + 966,
+        "low": CENTRE - 4000,
+        "high": CENTRE + 4000,
+        "lower": CENTRE - 500,
+        "upper": CENTRE + 500,
+        "symbols": 12,
+        "contrast": 1,
+    }
+    value = {
+        "views": [view, view],
+        "locks": {"time": False, "width": False, "contrast": False},
+        "note": "Short cut",
+    }
+    saved = client.post("/api/v1/bookmarks", json=value)
+    assert saved.status_code == 200, saved.text
+    url = f"/api/v1/bookmarks/{saved.json()['id']}"
+    bench.load(message(20.1, seconds=0.01), version="2")
+    bench.world.run(items.relink)
+    moved = bench.keys[f"{CENTRE} 20"]
+    assert moved != view["key"]
+    assert bench.of("clips", CENTRE, 20).json()["clips"] == []
+    assert bench.stretch("clips", CENTRE, 20, 0.02).json()["clips"][0]["clip"] == view["clip"]
+    restored = client.get(url).json()
+    assert restored["views"] == [view | {"key": moved}] * 2
+    for side in "AB":
+        download = client.get(f"{url}/{side}/clip.sigmf-meta")
+        assert download.status_code == 200, "bookmark lost the retained cut after relinking"
+        [mark] = download.json()["annotations"]
+        assert (mark["core:sample_start"], mark["core:sample_count"]) == (1, 160)
+    assert client.post("/api/v1/bookmarks", json=restored).status_code == 200
+    bench.world.pg.execute("UPDATE radio.event SET encrypted=true WHERE event_key=%s", (moved,))
+    for side in "AB":
+        assert client.get(f"{url}/{side}/clip.sigmf-meta").status_code == 403
+    assert client.post("/api/v1/bookmarks", json=restored).status_code == 409
 
 
 def test_bookmark_after_reprocessing(bench: Bench) -> None:
