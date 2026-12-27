@@ -1,16 +1,47 @@
 """Handset texts with missing parts, through the real command and database."""
 
+import asyncio
 import json
 import os
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import urlencode
 from urllib.request import urlopen
+from uuid import UUID
 
 import pytest
+from psycopg.types.json import Jsonb
 
 from airsweeper import listen_search
 from airsweeper.viewer import migrate
+from airsweeper.viewer.api import messages as api
 from tests.viewer.data import messages, servers
+
+
+def test_message_preview_uses_item_policy() -> None:
+    """Exercise the list projection with a known encrypted item at the database seam."""
+    key = "a" * 64
+    recording = UUID(int=2)
+    row = {
+        "key": key, "recording": recording.hex, "type": "dmr-data", "title": "Example radio",
+        "t": "2025-10-28T12:00:00Z", "checked": "passed", "encrypted": True,
+        "matched": [{"asked": "example", "in": ["field"]}],
+    }  # fmt: skip
+    cursor = AsyncMock()
+    cursor.fetchall.return_value = [{
+        "key": key, "recording": recording, "kind": "message", "encrypted": True,
+        "fields": None, "path": None, "mp3": None, "text": "Example message",
+    }]  # fmt: skip
+    cursor.__aenter__.return_value = cursor
+    conn = Mock()
+    conn.cursor.return_value = cursor
+
+    asyncio.run(api._previews(conn, [row], "messages"))
+
+    assert row["matched"] == [], "Message preview did not use the item policy."
+    assert row["text"] is None and row["text_state"] == "hidden"
+    assert row["t"] == "2025-10-28T12:00:00Z" and row["title"] == "Example radio"
+    assert row["checked"] == "passed"
 
 
 def test_handset_texts_keep_header_state_without_inventing_text(tmp_path: Path) -> None:
@@ -57,3 +88,20 @@ def test_handset_texts_keep_header_state_without_inventing_text(tmp_path: Path) 
             assert hidden["text_state"] == "hidden" and hidden["text"] is None
             [part] = get(f"items/{keys[9]}", recording=recording)["texts"]
             assert part["hidden"] and part["text"] is None
+
+            pg.execute(
+                """UPDATE radio.document d SET text=%s FROM radio.event e
+                WHERE d.event_id=e.id AND e.event_key=%s""",
+                ("Windmill ready", keys[9]),
+            )
+            for fields in ({"protected": True}, {"decoded": {"protected": True}}):
+                pg.execute(
+                    "UPDATE radio.event SET fields=%s WHERE event_key=%s", (Jsonb(fields), keys[9])
+                )
+                [_, row] = get("messages", filter=asked)["items"]
+                detail = get(f"items/{keys[9]}", recording=recording)
+                assert row["encrypted"] == detail["encrypted"], "Messages and item state differ."
+                assert row["encrypted"] and row["payload_state"] == "encrypted"
+                assert row["text"] is None and row["text_state"] == "hidden" and not detail["texts"]
+                assert (row["key"], row["recording"]) == (keys[9], recording)
+                assert row["identities"] == complete["identities"]
