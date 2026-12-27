@@ -14,6 +14,7 @@ import time
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from functools import partial
 from math import ceil
 from statistics import median
@@ -24,8 +25,10 @@ from psycopg import AsyncConnection
 from psycopg.conninfo import make_conninfo
 
 from airsweeper.harvest import leases, replica
-from airsweeper.viewer import ids, paging
+from airsweeper.viewer import ids, migrate, paging, refresh
+from airsweeper.viewer.api import summary
 from airsweeper.viewer.db import Database
+from airsweeper.viewer.refresh import search_items
 from tests.viewer.data import servers
 
 ROWS = 70_000_000
@@ -91,6 +94,12 @@ FINISH = """
 SELECT setval(pg_get_serial_sequence('event','id'),(SELECT max(id) FROM event));
 INSERT INTO activity_hour SELECT date_trunc('hour',t),protocol_id,(freq_hz/1000000)::smallint,kind,
   count(*),coalesce(sum(seconds),0) FROM event GROUP BY 1,2,3,4;
+INSERT INTO recording_activity SELECT recording_id,date_trunc('hour',t),freq_hz,protocol_id,kind,
+  encrypted,checked,count(*),coalesce(sum(seconds),0),min(t),max(t),max(snr_db)
+  FROM event GROUP BY 1,2,3,4,5,6,7;
+INSERT INTO burst_activity SELECT recording_id,hour,freq_hz,20,1,1,4 FROM recording_activity
+  GROUP BY 1,2,3;
+INSERT INTO batch SELECT recording_id,1,'example',now(),sum(events) FROM recording_activity GROUP BY 1;
 """
 
 
@@ -128,6 +137,47 @@ async def _activity(conn: AsyncConnection) -> None:
     ).fetchall()
 
 
+def _by_words(target_ms: int, where: str, **params: Any) -> Query:
+    """The newest page, chosen in the search rows and only then read from the items."""
+
+    async def run(conn: AsyncConnection) -> None:
+        rows = await conn.execute(
+            f"""SELECT e.event_key,r.uid,e.t FROM (SELECT recording,uid FROM viewer_derived.search_item s
+                WHERE s.event<=(SELECT max(id) FROM event) AND {where}
+                ORDER BY s.t DESC,s.uid DESC,s.recording DESC LIMIT 101) s
+            JOIN recording r ON r.uid=s.recording
+            JOIN event e ON e.recording_id=r.id AND e.uid=s.uid
+            ORDER BY e.t DESC,e.uid DESC,r.uid DESC""".encode(),
+            params,
+        )
+        assert await rows.fetchall()
+
+    return Query(target_ms, run)
+
+
+async def _by_party(conn: AsyncConnection) -> None:
+    """The newest page of a quiet identity, from the loader's own index by identity and time."""
+    rows = await conn.execute(
+        """SELECT e.event_key,r.uid,e.t FROM (SELECT event_id FROM event_party
+            WHERE party_id=(SELECT id FROM party WHERE scheme='example-radio' AND value='EX-101')
+            ORDER BY t DESC FETCH FIRST 101 ROWS WITH TIES) x
+        JOIN event e ON e.id=x.event_id JOIN recording r ON r.id=e.recording_id
+        ORDER BY e.t DESC,e.uid DESC,r.uid DESC LIMIT 101"""
+    )
+    assert await rows.fetchall()
+
+
+DAY = datetime(2025, 1, 20, tzinfo=UTC), datetime(2025, 1, 21, tzinfo=UTC)
+_WHO = "s.who @> ARRAY[(SELECT id FROM viewer_derived.identity WHERE scheme=%(scheme)s AND value=%(value)s)]"
+
+
+def _summary(target_ms: int, work: Callable[..., Awaitable[Any]], *values: Any) -> Query:
+    async def run(conn: AsyncConnection) -> None:
+        assert await work(conn, *values)
+
+    return Query(target_ms, run)
+
+
 # Places inside the list, found once before the timing starts.
 _places: dict[str, str] = {}
 
@@ -158,6 +208,19 @@ QUERIES: dict[str, Query] = {
     "item by key": Query(100, _key),
     "new arrivals": Query(300, _arrivals),
     "activity by hour": Query(300, _activity),
+    "filter counts, one day": _summary(300, summary.counts, DAY),
+    "who talks to whom, one day": _summary(300, summary.pairs, DAY),
+    "identities, one day": _summary(300, summary.identities, DAY),
+    "channels": _summary(300, summary.channels),
+    "age of a summary": _summary(300, refresh.status, "parties"),
+    "words, by search rows": _by_words(200, "s.text &&& %(words)s", words="kettle"),
+    "identity, calls only, by search rows": _by_words(
+        500, f"{_WHO} AND s.kind='call'", scheme="example-group", value="EX-TG150"
+    ),
+    "busy identity, calls only, by search rows": _by_words(
+        500, f"{_WHO} AND s.kind='call'", scheme="example-group", value="EX-TG1"
+    ),
+    "quiet identity, by its own index": Query(100, _by_party),
 }
 
 
@@ -236,14 +299,63 @@ def build(dsn: str, rows: int, workers: int) -> None:
         note(f"ready: {size[1]:,} rows, {size[2]:.1f}% control frames, {size[0]}")
 
 
+async def summarise(dsn: str) -> None:
+    """Make the viewer's own tables through its own code, and time what the worker does later."""
+    db = Database(dsn, dsn)
+    await db.open()
+
+    async def timed(text: str, work: Callable[[], Awaitable[Any]]) -> None:
+        begun = time.monotonic()
+        await work()
+        print(f"{time.monotonic() - begun:9.2f} s  {text}", flush=True)
+
+    async def again() -> None:
+        assert await refresh.refresh(db, 3600)
+
+    async def loaded() -> None:
+        async with db.edit() as conn:
+            await conn.execute(
+                "UPDATE radio.batch SET copied=now()+interval '1 s' WHERE recording_id=1"
+            )
+        await again()
+
+    async def renamed() -> None:
+        async with db.edit() as conn:
+            await conn.execute(
+                """UPDATE viewer_derived.identity SET name='Example name',
+                    rename_below=(SELECT max(id)+1 FROM viewer_derived.search_item)
+                WHERE scheme='example-group' AND value='EX-TG1'"""
+            )
+        await search_items._follow_edits(db)
+
+    try:
+        await timed("all summaries made", again)
+        await timed("nothing new", again)
+        await timed("one recording loaded again", loaded)
+        await timed("nothing new", again)
+        await timed("the busiest identity gets a name", renamed)
+        await timed("transcripts compared", lambda: search_items.transcripts(db))
+    finally:
+        await db.close()
+    with servers.connect(dsn) as pg:
+        for table in ("search_item", "party_hour", "pair_hour", "channel"):
+            row = pg.execute(
+                f"""SELECT count(*),pg_size_pretty(pg_total_relation_size('viewer_derived.{table}'))
+                FROM viewer_derived.{table}""".encode()
+            ).fetchone()
+            assert row
+            print(f"{row[0]:12,} rows in {table}, {row[1]}")
+        pg.execute("VACUUM (ANALYZE)")
+
+
 def cool(container: str, dsn: str) -> None:
     """Empty PostgreSQL's memory and the machine's file cache of this database, and of no other."""
     with servers.connect(dsn) as pg:
         pg.execute("CHECKPOINT")
         pg.execute("SELECT pg_buffercache_evict_all()")
-    # xargs passes on a failure, which find -exec would not.
+    # xargs passes on a failure, which find -exec would not. PostgreSQL may replace its init file.
     each = "xargs -0 -I@ dd if=@ iflag=nocache count=0 status=none"
-    drop = f'find "$PGDATA/base" -type f -print0 | {each}'
+    drop = f'find "$PGDATA/base" -type f ! -name pg_internal.init -print0 | {each}'
     servers.docker("exec", container, "sh", "-c", drop)
 
 
@@ -310,7 +422,7 @@ async def measure(container: str, dsn: str, chosen: list[str], repeat: int) -> l
     """Print a line for each query. Returns the names that missed."""
     await _find_places(dsn)
     show = lambda ms: f"{'over ' + str(round(LIMIT_S)) + ' s' if ms is None else f'{ms:.1f}':>10}"
-    print(f"\n{'milliseconds':26}{'target':>8}{'cold':>10}{'warm':>10}{'warm 95%':>10}")
+    print(f"\n{'milliseconds':42}{'target':>8}{'cold':>10}{'warm':>10}{'warm 95%':>10}")
     missed = []
     for name in chosen:
         query = QUERIES[name]
@@ -333,7 +445,7 @@ async def measure(container: str, dsn: str, chosen: list[str], repeat: int) -> l
         mark = "  MISS" if miss else ""
         if len(warm) < repeat:
             mark += f"  (only {len(warm)} warm runs in {round(WARM_BUDGET_S)} s)"
-        print(f"{name:26}{query.target_ms:8}{show(cold)}{''.join(shown)}{mark}", flush=True)
+        print(f"{name:42}{query.target_ms:8}{show(cold)}{''.join(shown)}{mark}", flush=True)
         if miss:
             missed.append(name)
     return missed
@@ -364,6 +476,10 @@ def main() -> None:
     print(f"{options.rows:,} rows, {options.cpus} processors, {options.memory} GB of memory")
     with servers.paradedb(*limits, settings=("postgres", *flags)) as (container, dsn):
         build(dsn, options.rows, options.cpus)
+        with servers.connect(dsn) as pg, pg.transaction():
+            for group in migrate.SCHEMAS:
+                migrate.apply(pg, group)
+        asyncio.run(summarise(dsn))
         missed = asyncio.run(
             measure(container, dsn, options.query or list(QUERIES), options.repeat)
         )
