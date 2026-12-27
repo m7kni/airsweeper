@@ -969,10 +969,11 @@ it stopped. When all slices are done the pass is marked finished and `record` en
 8.  **Merge and group.** Observations at the same frequency and width join one signal. Unknown signals are grouped.
 
 **Signals wider than a slice.** Television, LTE and NR carriers can be wider than the usable part of a slice, and then
-no quiet floor is visible. Cyclic-prefix tests do not need one, so they run on every slice. A wide type's entry in the
-type list gives its possible widths. Merging joins observations of the same wide type in neighbouring slices into one
-signal up to that width. From a 2 MHz slice these types can be recognised as a family (LTE or NR, DVB-T), but their
-exact width and edges are only as good as the slices around them.
+no quiet floor is visible. Cyclic-prefix tests do not need one, so they run on every slice. Wide visits that agree on
+place can join even when their names or certainties differ. The tightest width limit of their types still applies. A
+small gap is not enough to join neighbouring channels: measured pieces of the same type can cross it when they end at
+facing slice edges. From a 2 MHz slice these types can be recognised as a family (LTE or NR, DVB-T), but their exact
+width and edges are only as good as the slices around them.
 
 Channels are examined in a fixed order: strongest first, but every fourth place goes to a weak or short candidate, and
 candidates already measured as interference go last. If the time limit is near, the rest are stored as "not examined"
@@ -1047,10 +1048,11 @@ Naming is a short, fixed procedure. It knows about certainty, parents and interf
     If only width fits, it is stored as a hint and the observation stays unknown.
 2.  A measured receiver image wins even over a decoded name because the copy can decode too. Otherwise cap
     evidence for experimental types at `likely` and take the highest certainty.
-3.  **Interference usually wins a tie.** A measured or decoded signal beats a bare carrier and keeps its own
-    name and row on a comb line. The comb keeps a separate row listing its teeth. Only steady lines establish
-    a steady comb, including idle Ethernet. A broken line can join it if it is less than 3 dB above the
-    strongest steady tooth.
+3.  **Interference usually wins a tie.** Measured modulation rules out a centre spike, even if the signal's
+    displayed certainty is capped. Without measured modulation, a centre spike is a more specific explanation
+    than a bare carrier. A measured or decoded signal beats a bare carrier and keeps its own name and row on a
+    comb line. The comb keeps a separate row listing its teeth. Only steady lines establish a steady comb,
+    including idle Ethernet. A broken line can join it if it is less than 3 dB above the strongest steady tooth.
 4.  Among signals at equal certainty, a type beats its own parent ("DMR" beats "4,800 baud digital voice"). Then the
     detector's score decides. A score is the margin of the deciding measurement above its threshold: 0 at the threshold
     and 1 at 10 dB or more above it, or for counted checks such as repeated sync words, 0 at the required count and 1 at
@@ -1070,8 +1072,11 @@ any visit is kept with its count, certainty and last date. The signal's main nam
 then the most visits; the others are listed as "also heard as". The list and detail also show equally certain,
 unrelated rivals from disputed visits when they were measured or decoded. These extra names do not change the
 ranking, counts for ranked names or filters. A name therefore survives a visit when the signal was too weak, and a
-single decode does not hide a different type heard many times. Examine jobs save observations without
-rebuilding signals or groups, so they hold the catalogue write lock for less time. The analyser rebuilds both from all
+single decode does not hide a different type heard many times. The merged name is disputed when an
+unrelated type ties on both certainty and visits, or a visit disputes the name at its winning certainty. A general
+wide name such as OFDM is not a rival to an exact name based on the same measurement, but both names are kept. A name
+told by settings still carries disputes at its parent's winning rank. Examine jobs save observations without rebuilding
+signals or groups, so they hold the catalogue write lock for less time. The analyser rebuilds both from all
 observations in frequency and time order at startup, when work drains, and at short intervals while busy. This catches
 results left unmerged after a stop, keeps the result independent of the order of analysis, and means new signals may take
 a short time to appear. Matched signals keep their ids across rebuilds, but ids can differ when jobs are batched.
@@ -1681,7 +1686,7 @@ correlated in both polarities. Each lane adds its declared facts from the last c
 | --- | --- | --- | --- | --- |
 | timing | hopping, repeating | no standard; the clock is measured | measured: see "Core methods" | cycle, hop time, slots, channels, spacing, order; interval, bursts heard and expected |
 | interference | comb-steady, comb-pulsed, pulses, carrier | see "Core methods" | as there; carrier: over 85% on air, and no modulation: 99% of power within 10 Hz of the centre over 1 second, no line in the envelope within 30 dB of the carrier | spacing, teeth, repeat rate |
-| artefact | centre-spike, image, overload | the recording's own centre and rate | spike: within 2 bins of the centre in every row; image: a mirror at least 25 dB weaker, measured when its conjugate modulation matches; overload: clipping over 1 in 1,000 | level |
+| artefact | centre-spike, image, overload | the recording's own centre and rate | spike: a steady, narrow candidate with a dominant unmodulated line at the recording centre; a fixed width cap keeps coarser survey bins from admitting wider signals. Image: a mirror at least 25 dB weaker, measured when its conjugate modulation matches. Overload: clipping over 1 in 1,000 | level |
 | analogue | am-voice, nfm-voice, ssb-voice, with tones | CTCSS list and DCS 134.4 bit/s, 23-bit Golay (ETSI TS 103 236) | AM: carrier with matching sidebands and speech-like envelope over 300 to 3,000 Hz; FM: constant envelope with speech-like audio; a tone held for 0.7 s confirms | tone, code, deviation |
 | broadcast | wfm, rds | pilot 19 kHz, RDS 57 kHz, 1,187.5 bit/s, block syndromes (IEC 62106) | wfm measured by pilot; rds decoded by 5 blocks in sequence | stereo, blocks |
 | fourfsk | dmr, dpmr, nxdn, p25-1, p25-2, ysf, dstar, m17 | sync words from ETSI TS 102 361-1, TS 102 658, TIA-102 and the M17 specification; rates 2,400, 4,800 and 6,000 a second | measured: 3 syncs at frame spacing with at most 2 symbol errors. decoded: DMR slot type (Golay) and CSBK checksum, P25 NID (BCH), YSF FICH, D-STAR header and M17 LSF checksums | rate, deviation, slots, colour code |
