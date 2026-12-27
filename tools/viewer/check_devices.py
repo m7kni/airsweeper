@@ -14,6 +14,8 @@ from tests.viewer.data import devices
 from tools.viewer.check_search import prepare
 from tools.viewer.run import Viewer
 
+SPARSE = "rtl433/example · EX-Sparse"
+
 
 def _open(page: Page, viewer: Viewer, screen: str, **filters: str) -> None:
     page.goto(f"{viewer.url}#/{screen}?{urlencode(filters)}")
@@ -48,7 +50,25 @@ def _opened(page: Page, href: str, device: str) -> None:
 def check(page: Page, viewer: Viewer) -> None:
     _prepare(viewer)
     _open(page, viewer, "devices", tab="sensors")
-    page.get_by_role("link", name="EX-Sparse", exact=True).click()
+    sensor = page.get_by_role("link", name=SPARSE, exact=True)
+    card = page.get_by_role("listitem").filter(has=sensor)
+    expect(card.get_by_role("link")).to_have_count(2)  # device and one source for both times
+    expect(card).to_contain_text("temperature")
+    expect(card).to_contain_text("15 C")
+    expect(card).to_contain_text("433.000 MHz")
+    recent = page.get_by_role("listitem").filter(has_text="EX-Reports")
+    expect(recent.get_by_role("link")).to_have_count(3)
+    expect(recent).to_contain_text("0 C")
+    expect(recent).to_contain_text("Encrypted")
+    dual = page.get_by_role("listitem").filter(has_text="rtl433/EX-Dual · EX-Sparse")
+    expect(dual).to_contain_text("temperature")
+    _open(page, viewer, "devices", tab="sensors", name="temperature")
+    expect(dual.get_by_role("link")).to_have_count(2)
+    expect(dual).to_contain_text("0 C")
+    expect(dual).to_contain_text("30 %")
+    expect(dual.get_by_text("Check passed", exact=True)).to_have_count(2)
+    _open(page, viewer, "devices", tab="sensors")
+    sensor.click()
     chart = _chart(page, "C")
     expect(chart).to_be_visible()
     expect(_chart(page, "F")).to_be_visible()
@@ -91,7 +111,7 @@ def check(page: Page, viewer: Viewer) -> None:
     _open(page, viewer, "devices", tab="meters")
     expect(page.get_by_text("12 receptions, 0 readings", exact=True)).to_be_visible()
     _shot(page, viewer, "meters")
-    page.get_by_role("link", name="EX-States", exact=True).click()
+    page.get_by_role("link", name="wmbus · EX-States", exact=True).click()
     recent = page.get_by_role("table", name="Recent receptions")
     expect(recent.get_by_role("row", name=re.compile("Not decoded.*Check failed"))).to_have_count(1)
     expect(recent.get_by_role("row", name=re.compile("Not decoded.*No check"))).to_have_count(1)
@@ -133,7 +153,7 @@ def check(page: Page, viewer: Viewer) -> None:
 def keyboard(page: Page, viewer: Viewer) -> None:
     _prepare(viewer)
     _open(page, viewer, "devices", tab="sensors")
-    card = page.get_by_role("link", name="EX-Sparse", exact=True)
+    card = page.get_by_role("link", name=SPARSE, exact=True)
     expect(card).to_be_visible()
     viewer.tab_to(page, card)
     page.keyboard.press("Enter")

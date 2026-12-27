@@ -6,27 +6,41 @@ from uuid import UUID
 from psycopg import AsyncConnection
 
 from airsweeper.viewer import content, refresh
+from airsweeper.viewer.media.hidden import CARRIER
 
-STEP = "devices"
+STEP = "devices-v2"
 METERS = ("mbus-2400", "mbus-n-b", "wmbus", "wmbus-c", "wmbus-t", "wize-ld1200")
 METER = "(p.scheme='wmbus' OR coalesce(k.name=ANY(%(meter_types)s),false))"
 # The M-Bus transport header marks protected readings independently of the link check.
 SECURED = """coalesce(e.fields#>>'{decoded,security_mode}',
     e.fields->>'security_mode','0') ~ '^[1-9][0-9]*$'"""
+# Neighbouring tunings of the same frame differ in receiver metadata. Keep the lowest
+# tuning, but never combine distinct payloads, checks, instants, devices or recordings.
 REPORT: LiteralString = f"""x.party_id,p.scheme,p.value AS device,e.id AS event_id,e.t,e.event_key AS key,
+    e.freq_hz,lag(e.freq_hz) OVER (PARTITION BY x.party_id,r.uid,e.t,e.sample_start,
+        e.protocol_id,e.checked,e.encrypted,e.raw,
+        e.fields-ARRAY['file','frequency_hz','mhz','level_db','snr_db']
+        ORDER BY e.freq_hz,e.event_key) AS previous_hz,
     r.uid AS recording,e.checked::text AS checked,
     coalesce({content.MARKED},false) OR ({METER} AND {SECURED}) AS encrypted,
     coalesce(e.fields#>>'{{decoded,complete}}',e.fields->>'complete','true')='false' AS incomplete"""
 READABLE = "NOT h.encrypted AND h.checked<>'failed' AND NOT h.incomplete"
 ONE_READING: LiteralString = f"""SELECT m.name,m.unit,m.value FROM measurement m
     WHERE m.event_id=h.event_id AND m.party_id=h.party_id AND {READABLE} ORDER BY m.name LIMIT 1"""
+HEARD: LiteralString = f"""heard AS MATERIALIZED (
+    SELECT * FROM reports WHERE previous_hz IS NULL OR freq_hz-previous_hz>{CARRIER}
+)"""
+HEADS = """SELECT DISTINCT ON (meters,party_id,recording) *,
+        count(*) OVER w AS reports,min(t) OVER w AS first_t
+    FROM heard WINDOW w AS (PARTITION BY meters,party_id,recording)
+    ORDER BY meters,party_id,recording,t DESC,key DESC"""
 
 
 # Start from this recording's events. OFFSET 0 keeps PostgreSQL from joining the whole
 # history of parties or measurements once per recording. A device can appear in both tabs.
 def for_recording(uid: LiteralString) -> LiteralString:
     """The worker and the list must count an unrefreshed recording identically."""
-    return f"""WITH heard AS MATERIALIZED (
+    return f"""WITH reports AS (
     SELECT {REPORT},{METER} AS meters
     FROM recording r CROSS JOIN LATERAL (SELECT * FROM event
         WHERE recording_id=r.id AND kind IN ('frame','message') OFFSET 0) e
@@ -34,10 +48,7 @@ def for_recording(uid: LiteralString) -> LiteralString:
         WHERE event_id=e.id AND role='device' OFFSET 0) x
     JOIN party p ON p.id=x.party_id LEFT JOIN protocol k ON k.id=e.protocol_id
     WHERE r.uid={uid}
-), heads AS (
-    SELECT DISTINCT ON (meters,party_id) *,count(*) OVER (PARTITION BY meters,party_id) AS reports
-    FROM heard ORDER BY meters,party_id,t DESC,key DESC
-), latest AS (
+), {HEARD}, heads AS ({HEADS}), latest AS (
     SELECT DISTINCT ON (meters,h.party_id,m.name,m.unit) h.*,m.name,m.unit,m.value,
         count(*) OVER (PARTITION BY meters,h.party_id,m.name,m.unit) AS reports
     FROM heard h CROSS JOIN LATERAL (SELECT name,unit,value FROM measurement
@@ -45,10 +56,10 @@ def for_recording(uid: LiteralString) -> LiteralString:
     WHERE {READABLE} ORDER BY meters,h.party_id,m.name,m.unit,t DESC,key DESC
 )
     SELECT recording,meters,scheme,device,false AS measured,reports,t,key,checked,encrypted,incomplete,
-        m.name,m.unit,m.value FROM heads h LEFT JOIN LATERAL ({ONE_READING}) m ON true
+        m.name,m.unit,m.value,freq_hz,first_t FROM heads h LEFT JOIN LATERAL ({ONE_READING}) m ON true
     UNION ALL
     SELECT recording,meters,scheme,device,true,reports,t,key,checked,encrypted,incomplete,
-        name,unit,value FROM latest"""
+        name,unit,value,freq_hz,NULL FROM latest"""
 
 
 @refresh.step(STEP)

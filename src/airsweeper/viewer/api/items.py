@@ -40,7 +40,7 @@ from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.media.signal import Signals, Where
 from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
-from airsweeper.viewer.query import parse
+from airsweeper.viewer.query import parse, tunings
 
 Part = dict[str, Any]
 
@@ -868,6 +868,7 @@ async def show(request: Request) -> JSONResponse:
             return JSONResponse({"several": True, "items": await _choice(conn, places)})
         [(key, recording)] = places
         found = await details(conn, key, recording)
+        found["copies"] = await tunings.copies(conn, key, recording)
     return JSONResponse({"several": False, "moved": moved, **found})
 
 
