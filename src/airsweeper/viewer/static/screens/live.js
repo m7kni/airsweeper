@@ -51,6 +51,7 @@ function live(view, ctx) {
   let finished = false;
   let here = false;
   const radio = (label) => status?.radios?.find((r) => r.radio === label);
+  const drafts = new Map(); // Only edited fields override the latest service status.
 
   function silence(message) {
     listening = null;
@@ -116,7 +117,14 @@ function live(view, ctx) {
     let started;
     try {
       const reply = await send("POST", `${path(label)}/${action}`, body);
-      if (action === "record") started = reply.recording;
+      const draft = drafts.get(label);
+      if (action === "record") {
+        started = reply.recording;
+        delete draft.seconds;
+      } else if (action === "tune") {
+        delete draft.mhz;
+        delete draft.mode;
+      }
     } catch (error) {
       toast(error.message);
     } finally {
@@ -127,16 +135,20 @@ function live(view, ctx) {
 
   function tuner(r) {
     const label = r.radio;
+    const draft = drafts.get(label) ?? {};
+    drafts.set(label, draft);
     const lock = busy(r) || Boolean(r.recording) || Boolean(r.warning);
     const off = lock || Boolean(pending);
     const current = status.recordings.find(active);
     const reason = busy(r) ? r.state === "opening" ? "The radio is opening." : "This radio is busy with a plan."
       : r.recording ? "Tuning and release are locked while this radio records."
       : !ready(r) ? "Tune this radio before listening or recording." : "";
-    const form = h("form", { class: "live-controls controls" },
-      field("Frequency (MHz)", { name: "mhz", type: "number", required: true, min: 0.000001, max: 100000, step: 0.000001,
-        disabled: off, value: r.hz ? r.hz / 1e6 : "" }),
-      field("Mode", { name: "mode", options: modes, value: r.mode, disabled: off }),
+    const form = h("form", { class: "live-controls controls", on: {
+      input: ({ target }) => { draft[target.name] = target.value; },
+    } },
+      field("Frequency (MHz)", { id: "live-mhz", name: "mhz", type: "number", required: true, min: 0.000001, max: 100000, step: 0.000001,
+        disabled: off, value: draft.mhz ?? (r.hz ? r.hz / 1e6 : "") }),
+      field("Mode", { id: "live-mode", name: "mode", options: modes, value: draft.mode ?? r.mode, disabled: off }),
       h("button", { type: "submit", class: "btn", disabled: off }, "Tune"),
       button("Release", () => change(label, "release"), { disabled: off || !ready(r) }),
       button(listening === label ? "Stop listening" : "Listen", () => listen(label),
@@ -147,7 +159,7 @@ function live(view, ctx) {
       if (!off) change(label, "tune", { hz: Math.round(form.elements.mhz.value * 1e6), mode: form.elements.mode.value });
     };
     const cannot = off || !ready(r) || Boolean(current);
-    const duration = field("Seconds", { name: "seconds", type: "number", value: Math.min(60, status.longest_s),
+    const duration = field("Seconds", { id: "live-seconds", name: "seconds", type: "number", value: draft.seconds ?? Math.min(60, status.longest_s),
       min: 1, max: status.longest_s, required: true, disabled: cannot });
     const input = $("input", duration);
     form.append(duration, button(`Record ${label}`, () => {
