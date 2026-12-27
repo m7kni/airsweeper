@@ -1,6 +1,7 @@
 // What the item is, who it is from and what it says.
 import { change, link } from "../core/address.js";
 import { h } from "../core/dom.js";
+import { roleName } from "../core/format.js";
 import { anchor, note } from "../core/parts.js";
 import { address } from "../core/router.js";
 import { date, full, time } from "../core/time.js";
@@ -11,10 +12,7 @@ const FROM = ["sender", "source", "device"];
 const LONG = 90;
 
 const called = (who) => who.name || who.value;
-const PAGERS = ["pocsag", "flex"];
-// "Receiver" would read as the radio that heard the message, and a page is for a pager.
-const role = ({ role: text, scheme }) => (text === "receiver" && PAGERS.includes(scheme) ? "Pager"
-  : text.charAt(0).toUpperCase() + text.slice(1).replaceAll(/[-_]/g, " "));
+const role = (who) => roleName(who.role, who.scheme).replace(/^./, (first) => first.toUpperCase());
 
 function heading({ kind, identities, texts, heard }) {
   const [text] = texts;

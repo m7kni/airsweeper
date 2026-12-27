@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
@@ -56,6 +57,48 @@ def _message(viewer: Viewer) -> tuple[str, str]:
         (recording, key),
     )
     return key, recording
+
+
+def _direct(viewer: Viewer) -> list[tuple[str, str]]:
+    """A message and a call from one radio to another. The invented data has only groups."""
+    # Two radios of their own, so that a search for the one called finds just these two.
+    viewer.pg.execute("INSERT INTO party(scheme,value) VALUES('dmr-radio','EX-190')")
+    made = []
+    for where in ("e.kind='message'", "e.kind='call' AND NOT e.encrypted"):
+        item = _pick(
+            viewer,
+            f"""{where} AND EXISTS(SELECT FROM event_party x JOIN party p ON p.id=x.party_id
+                WHERE x.event_id=e.id AND x.role='group' AND p.value='EX-TG8')""",
+        )
+        viewer.pg.execute(
+            """UPDATE event_party SET role='receiver',
+                party_id=(SELECT id FROM party WHERE scheme='dmr-radio' AND value='EX-190')
+            WHERE role='group' AND event_id=(SELECT id FROM event WHERE event_key=%s)""",
+            (item[0],),
+        )
+        made.append(item)
+    return made
+
+
+def _addressed(page: Page, viewer: Viewer, direct: list[tuple[str, str]]) -> None:
+    """The panel, the rows and the identities have one name for whom an item was for."""
+    for item in direct:
+        panel = _open(page, viewer.url, item)
+        expect(panel.locator("dl").first.locator("dt")).to_have_text(["Sender", "Recipient"])
+        expect(panel.get_by_text("Receiver", exact=True)).to_have_count(0)
+    pager = viewer.pg.execute("SELECT min(value) FROM party WHERE scheme='pocsag'").fetchone()
+    assert pager
+    for who, name in (("dmr-radio::EX-190", "recipient"), (f"pocsag::{pager[0]}", "pager")):
+        page.goto("about:blank")
+        page.goto(f"{viewer.url}#/search?id={who}&role=receiver")
+        settled(page)
+        scheme = who.split(":")[0]
+        expect(rows(page).first.locator(".why")).to_contain_text(f": {name} on {scheme}")
+        if name == "recipient":
+            assert sorted(shown(page)) == sorted(key for key, _ in direct)
+        expect(page.locator(".who li")).to_have_text([re.compile(f"^As {name}: ")])
+        said = page.locator("#view .results, #view .who").all_inner_texts()
+        assert "receiver" not in " ".join(said).lower().replace("ex-receiver", ""), said
 
 
 def _open(page: Page, url: str, item: tuple[str, str], screen: str = "calls") -> Locator:
@@ -235,7 +278,9 @@ def _from_rows(page: Page, viewer: Viewer) -> None:
 
 def check(page: Page, viewer: Viewer) -> None:
     message = _message(viewer)
+    direct = _direct(viewer)
     prepare(viewer)
+    _addressed(page, viewer, direct)
     panel = _open(page, viewer.url, message)
     expect(panel.locator(".p-type")).to_have_text("POCSAG pager")
     expect(panel.locator("h2")).to_contain_text("Test 7:")
