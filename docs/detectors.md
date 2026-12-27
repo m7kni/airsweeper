@@ -304,18 +304,18 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | Analogue television | The sweep checks slow-scan pictures, not the line and field timing of analogue television. | PAL, SECAM or NTSC pictures. |
 | Argos | Burst timing alone does not identify a tracker. The sweep does not check the Argos message format. | Trackers for animals and buoys at 401.6 MHz. |
 | ATSC | The digital television checks cover DVB-T and DVB-T2, not ATSC. | Terrestrial digital television. |
-| Bluetooth | It is above the tuning range of the supported radios. | Short links at 2.4 GHz. |
+| Bluetooth | The sweep does not check for Bluetooth packets. | Short links at 2.4 GHz. |
 | CDMA2000 | The mobile network checks do not cover the 3G CDMA2000 waveform. | Third-generation mobile networks using CDMA2000. |
-| DECT | It is above the tuning range of the supported radios. | Cordless phones and baby monitors at 1,880 to 1,900 MHz. |
-| DRM | The radios cannot tune below 24 MHz. In range, the sweep does not check the DRM frame pattern. | Digital radio on long, medium and short wave and at VHF. |
+| DECT | The sweep does not check the timing of DECT bursts. | Cordless phones and baby monitors at 1,880 to 1,900 MHz. |
+| DRM | The sweep does not check the DRM frame pattern. | Digital radio on long, medium and short wave and at VHF. |
 | DVB-S and DVB-S2 | Satellite TV reception usually needs a dish and a converter to bring the signal into range. | Satellite television. |
 | FreeDV | FreeDV has several modes. The sweep does not check their different frame patterns. | Digital voice for amateur radio. |
 | FRMCS | A 5G signal alone does not identify a railway network. | The 5G system that will replace GSM-R. |
 | FT4 | You can select FT4 when listening. The sweep checks FT8 timing and tones, not the faster four-tone FT4 pattern. | A faster relative of FT8, used in contests. |
 | Globalstar | The sweep does not check the spreading codes used by Globalstar transmitters. | Satellite phones and trackers. |
-| GSM at 1,800 MHz | The base station downlink is above the tuning range of the supported radios. | The same system as GSM, on a higher band. |
+| GSM at 1,800 MHz | The sweep reports GSM on this band without a separate name for the band. | The same system as GSM, on a higher band. |
 | HD Radio | The FM broadcast check does not identify the digital sidebands. | Digital radio alongside an analogue broadcast. |
-| HFDL | The supported radios cannot tune to HFDL channels below 24 MHz. | Aircraft data link on short wave. |
+| HFDL | The sweep does not check for HFDL frame patterns. | Aircraft data link on short wave. |
 | Homematic, EnOcean and similar | You can select EnOcean when listening. The sweep groups devices that rtl_433 recognises by function, not by home automation protocol. | Home automation at 868 MHz. |
 | HRIT | Reception usually needs a dish aimed at the satellite. | Pictures from weather satellites that stay in one place. |
 | HRPT | Reception usually needs a directional aerial that follows the satellite. | Full-quality weather satellite pictures near 1.7 GHz. |
@@ -329,9 +329,9 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | Mobile phone transmissions | Phones use only parts of the channel for short times, so the proof used for base stations does not work. | Phones sending to an LTE or NR network. |
 | Mode A and C replies | The replies have no checksum. Pulse spacing alone cannot rule out unrelated pulses. | Older radar transponder replies. |
 | Navigation satellites | The sweep does not search for each satellite’s spreading code below the noise level. | GPS, Galileo, GLONASS and BeiDou. |
-| NAVTEX | It is below the tuning range of the supported radios. | Safety messages for ships at 518 kHz and 490 kHz. |
+| NAVTEX | The sweep does not check for NAVTEX signalling. | Safety messages for ships at 518 kHz and 490 kHz. |
 | NB-IoT | The LTE check does not look for the narrowband sync signals used by NB-IoT. | Narrow mobile network channel for meters and sensors. |
-| Non-directional beacon | It is below the tuning range of the supported radios. | Morse beacons on medium wave. |
+| Non-directional beacon | A Morse signal alone does not identify a navigation beacon. | Morse beacons on medium wave. |
 | Olivia and other MFSK | You can select an Olivia tone count and bandwidth when listening. Those settings alone do not identify the mode. | Keyboard modes with many tones. |
 | Orbcomm | Other satellite signals share this band. The sweep does not check Orbcomm frame timing. | Short messages from satellites at 137 MHz. |
 | ProVoice | The EDACS check identifies the control channel, not the voice format on a traffic channel. | Digital voice on EDACS networks. |
@@ -346,8 +346,8 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | VDES | An AIS signal alone does not identify the additional VDES data channels. | Maritime data links that include AIS. |
 | VDL mode 4 | The VDL mode 2 check does not cover this aircraft data link. | Aircraft position data link. |
 | Weather satellite picture (NOAA APT) | NOAA switched off the last satellites that sent it in 2025. | Analogue pictures of the Earth from the older NOAA weather satellites. |
-| Wi-Fi | It is above the tuning range of the supported radios. | Wireless networks at 2.4, 5 and 6 GHz. |
+| Wi-Fi | The sweep does not check for Wi-Fi packet preambles. | Wireless networks at 2.4, 5 and 6 GHz. |
 | Wi-SUN | Other networks also use SUN-FSK. Identifying that waveform does not establish that the network is Wi-SUN. | Mesh networks for meters and street lights. |
 | Wind profiler and meteor radar | A repeating radar pulse pattern alone does not tell you what the radar measures. | Wind profilers and meteor radars between 30 and 65 MHz. |
 | WSPR | A transmission lasts nearly two minutes, longer than a typical sweep recording. You can select WSPR when listening. | Very weak and slow amateur beacons. |
-| Zigbee and Thread | The 2.4 GHz channels are above the tuning range of the supported radios. | Smart home networks at 2.4 GHz. Smart meters near 868 MHz are a type of their own. |
+| Zigbee and Thread | The smart meter check does not cover Zigbee or Thread at 2.4 GHz. | Smart home networks at 2.4 GHz. Smart meters near 868 MHz are a type of their own. |
