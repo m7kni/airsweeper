@@ -170,6 +170,45 @@ def test_trunked_scope_and_frozen_pages(world: World) -> None:
     assert bad.status_code == 400 and bad.json()["error"]["code"] == "bad_filter"
 
 
+def test_trunked_busy_history(world: World) -> None:
+    """Each ranking and breakdown covers one bounded, repeatable stretch of history."""
+    made = trunked.recording("ex-busy")
+    made.heard("dmr", 0, decoded={"type": "early", "slot": 1, **trunked.GROUP_FIELDS})
+    trunked.install(world.pg, world.folder, made, replica=True)
+    world.pg.execute("""WITH original AS (SELECT * FROM radio.event), copies AS (
+        INSERT INTO radio.event(t,freq_hz,uid,event_key,recording_id,protocol_id,decoder_id,
+            kind,checked,frame_type,fields)
+        SELECT t+(n/3)*interval '1 millisecond',freq_hz,left(k,32)::uuid,k,recording_id,
+            protocol_id,decoder_id,kind,checked,'busy',fields FROM original,
+            (SELECT n,encode(sha256(int8send(n)),'hex') k FROM generate_series(1,20004) n) numbers
+        RETURNING id,t)
+        INSERT INTO radio.event_party SELECT c.id,x.party_id,x.role,c.t
+        FROM copies c CROSS JOIN radio.event_party x""")
+    world.pg.execute("ANALYSE radio.event; ANALYSE radio.event_party")
+    client = world.browser()
+    first = ask(client, "summary", view="overview")
+    assert first["events"] == 10_000, "overview must not rank the whole history"
+    assert first["count_state"] == "at least" and first["after"]
+    assert first["frames"] == 10_000
+    for view in ("channels", "groups", "handsets", "pairs"):
+        part = ask(client, "summary", view=view)
+        assert part["after"] == first["after"]
+        assert part["rows"][0]["events"] == 10_000
+    tail = ask(client, "summary", view="frames", **GROUP, slot=1)
+    assert tail["breakdown"] == [{"label": "busy", "events": 10_000}]
+    late = trunked.recording("ex-new-busy")
+    late.heard("dmr", 0, decoded={"type": "arrival", "slot": 1, **trunked.GROUP_FIELDS})
+    trunked.install(world.pg, world.folder, late, replica=True)
+    for expected in (10_000, 5):
+        tail = ask(client, "summary", view="frames", **GROUP, slot=1, after=tail["after"])
+        assert tail["events"] == expected
+    assert not tail["after"] and tail["marker"] == first["marker"]
+    assert {r["label"]: r["events"] for r in tail["breakdown"]} == {"busy": 4, "early": 1}
+    assert ask(client, "summary", view="timeline", radio=trunked.RADIO)["events"] == 10_000
+    assert ask(client, "summary", view="frames", frame="early")["events"] == 1
+    assert client.get("/api/v1/trunked/summary?after=expired").status_code == 410
+
+
 def test_trunked_half_open_dates(world: World) -> None:
     made = trunked.recording("ex-boundaries")
     for t in (0, 1, 2):
