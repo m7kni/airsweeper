@@ -11,8 +11,8 @@ RUN UV_PROJECT_ENVIRONMENT=/opt/airsweeper UV_PYTHON=/usr/local/bin/python UV_PY
 FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS ffmpeg
 RUN apt-get update && \
     apt-get install -y --no-install-recommends gcc libc6-dev libmp3lame-dev make nasm xz-utils
-# To change the release: check its .asc signature with the key on https://ffmpeg.org/download.html, then put its checksum
-# here. "just image-sources" reads this line too.
+# Renovate offers new releases (see renovate.json), but the checksum needs a hand: check the release's .asc signature with
+# the key on https://ffmpeg.org/download.html, then put its checksum here. "just image-sources" reads this line too.
 ADD --checksum=sha256:8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz /ffmpeg.tar.xz
 WORKDIR /ffmpeg
 # LGPL only, and no network. The adts and aac parts are for "listen --format aac".

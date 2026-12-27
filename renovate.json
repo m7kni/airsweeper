@@ -1,5 +1,23 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
-  "prFooter": "Task: none, dependency update"
+  "prFooter": "Task: none, dependency update",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The FFmpeg release that the image is built from. FFmpeg tags are like n8.1.4.",
+      "managerFilePatterns": ["/^Dockerfile$/"],
+      "matchStrings": ["https://ffmpeg\\.org/releases/ffmpeg-(?<currentValue>[0-9.]+)\\.tar\\.xz"],
+      "depNameTemplate": "FFmpeg/FFmpeg",
+      "datasourceTemplate": "github-tags",
+      "extractVersionTemplate": "^n(?<version>\\d+(\\.\\d+)+)$",
+      "versioningTemplate": "semver-coerced"
+    }
+  ],
+  "packageRules": [
+    {
+      "matchPackageNames": ["FFmpeg/FFmpeg"],
+      "prBodyNotes": ["The build fails until the checksum in the `Dockerfile` is changed by hand. Check the signature of the release first, as the comment there says."]
+    }
+  ]
 }
