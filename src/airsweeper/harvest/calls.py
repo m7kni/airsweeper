@@ -155,6 +155,9 @@ class Calls:
                     if item.get("encrypted") is False and not part.row.get("encrypted"):
                         part.row["encrypted"] = False
                     part.audio.append((self.root / item["file"], start - onset, until - start))
+                reason = item.get("privacy_evidence")
+                if reason and part.row.get("encrypted") is item.get("encrypted"):
+                    part.row["privacy_evidence"] = reason
                 part.end = until
                 seconds = (part.end - part.first) / RATE
                 part.row.update(

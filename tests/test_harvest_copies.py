@@ -207,6 +207,46 @@ def test_whole_call_decides(tmp_path, monkeypatch, name):
     assert [row[3] for row in rows] == CASES[name][1]
 
 
+def test_only_an_identified_direct_copy_can_confirm_clear(tmp_path, monkeypatch):
+    rows = run(
+        tmp_path,
+        monkeypatch,
+        [
+            call(flag=False, colour=5, group=True, privacy_evidence="embedded LC"),
+            call(400, colour=5),
+            call(800, colour=6),
+            call(1200, colour=5, slot=None),
+            call(1600, colour=5, parties=OTHER),
+            call(2000, colour=5, group=False),
+            call(2400),
+            call(3200, colour=5),  # through another copy only
+            call(400, start=5.1, seconds=1, colour=5),  # next transmission
+        ],
+    )
+    fields = [json.loads(row[6]) for row in rows]
+    assert [f["encrypted"] for f in fields] == [False, False] + [None] * 7
+    assert [f.get("privacy_evidence") for f in fields] == ["embedded LC", "clear copy"] + [None] * 7
+    assert all(row[5] for row in rows)
+
+
+def test_encrypted_copy_overrules_clear_evidence(tmp_path, monkeypatch):
+    rows = run(
+        tmp_path,
+        monkeypatch,
+        [
+            call(flag=False, colour=5, privacy_evidence="embedded LC"),
+            call(400, colour=5),
+            call(800, colour=5, flag=True, privacy_evidence="PI header"),
+        ],
+    )
+    assert [row[3] for row in rows] == [1, 1, 1]
+    assert [json.loads(row[6])["privacy_evidence"] for row in rows] == [
+        "encrypted copy",
+        "encrypted copy",
+        "PI header",
+    ]
+
+
 def corrected(pg, tmp_path, monkeypatch, recordings, split=66):
     """The answer for results from before the rule, after store, load and correction.
 
