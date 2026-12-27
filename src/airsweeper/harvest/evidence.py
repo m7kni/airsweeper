@@ -13,6 +13,7 @@ SIGNAL = f"""(protocol<>'unknown' OR symbol_rate IS NOT NULL OR sync IS NOT NULL
  OR coalesce(json_extract(fields,'$.snr_db'),-999)>={listen_search.STRONG_DB})"""
 VIEWER = {
     "event_calls": "event(t) WHERE kind='call'",
+    "event_call_key": "event(event_key) WHERE kind='call'",
     "event_messages": "event(t) WHERE kind='message'",
     "event_signals": "event(t) WHERE kind='signal'",
     "event_encrypted": "event(t) WHERE encrypted",
