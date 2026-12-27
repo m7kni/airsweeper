@@ -14,8 +14,24 @@ const NO_RAW = "Raw settings need a view wholly inside a clip with retained samp
 const NO_STORE = "No clip storage is set up. Decoded items can still be explored.";
 const SOURCE = { raw: "Raw samples", stored: "Stored spectrum", none: "No spectrum" };
 const blank = () => ({ mode: "items", items: [] });
-const labelOffset = (t) => `${Number(t.toFixed(t < 60 ? 3 : 1))} s`;
-const rangeText = ({ t0, t1, f0, f1 }) => `${labelOffset(t0)} to ${labelOffset(t1)} · ${mhz(f0)} to ${mhz(f1)}`;
+const labelOffset = (t, digits = t < 60 ? 3 : 1) => `${Number(t.toFixed(digits))} s`;
+const precision = (span) => span < 1 ? Math.max(3, Math.ceil(-Math.log10(span)) + 1) : undefined;
+function rangeText({ t0, t1, f0, f1 }) {
+  const digits = precision(t1 - t0);
+  return `${labelOffset(t0, digits)} to ${labelOffset(t1, digits)} · ${mhz(f0)} to ${mhz(f1)}`;
+}
+
+function linkedRange({ first, samples }, { seconds, rate }) {
+  if (first === undefined && samples === undefined) return null;
+  // Match the decimal sample counts accepted by the clip endpoints. Never round a link to fit.
+  const one = (values) => values?.length === 1 && /^\d{1,15}$/.test(values[0]);
+  if (!one(first) || !one(samples) || Number(samples[0]) === 0) {
+    throw new Error("Give one start sample and one positive sample count.");
+  }
+  const start = Number(first[0]), stop = start + Number(samples[0]);
+  if (stop > Math.round(seconds * rate)) throw new Error("That sample range is outside this recording.");
+  return { t0: start / rate, t1: stop / rate };
+}
 
 function around(item) {
   const dt = Math.max(2, (item.seconds || 0) * 2), df = Math.max(5000, (item.bandwidth_hz || 0) * 2);
@@ -106,7 +122,8 @@ function build(view, ctx, source) {
   const path = `/recordings/${encodeURIComponent(recording)}`;
   const itemPath = item && `/items/${encodeURIComponent(item.key)}`;
   const bounds = { t0: 0, t1: source.seconds, f0: source.low_hz, f1: source.high_hz };
-  const startView = item ? fitView(around(item), bounds) : bounds;
+  const range = linkedRange(ctx.filters, source);
+  const startView = { ...(item ? fitView(around(item), bounds) : bounds), ...range };
   let area = startView, shown = blank(), marks = [], previousHits = "", settingClip;
   let layers = { frames: "fold" }, settings = { palette: "Viridis", contrast: 1, average: 1, floor: -115, ceiling: -55 };
   let active, flight, timer, readTiles, metadata, metadataWork, mediaError = "", drag;
@@ -183,7 +200,7 @@ function build(view, ctx, source) {
       button("+", () => move(zoomView(area, 0.5)), { aria: "Zoom in" }),
       button("−", () => move(zoomView(area, 2)), { aria: "Zoom out" }),
       button("Everything", () => move(bounds))),
-    item && button("Back to the item", () => move(startView)), rawButton),
+    (item || range) && button(range ? "Back to the linked range" : "Back to the item", () => move(startView)), rawButton),
   h("details", { class: "card wb-settings", open: true }, h("summary", {}, "Picture settings"),
     h("div", { class: "wb-controls" },
       control("Colours", palettes.map((name) => [name, name]), settings.palette, (palette) => { settings = { ...settings, palette }; colour(); }),
@@ -418,7 +435,8 @@ function build(view, ctx, source) {
     message.textContent = source.storage ? "Loading the spectrum…" : NO_STORE;
     windowText.textContent = rangeText(area);
     scaleF.replaceChildren(...ticks((part) => h("span", {}, (axes(area).hz(WIDTH * part) / 1e6).toFixed(5))));
-    scaleT.replaceChildren(...ticks((part) => h("span", {}, labelOffset(axes(area).second(HEIGHT * part)))));
+    const digits = precision(area.t1 - area.t0);
+    scaleT.replaceChildren(...ticks((part) => h("span", {}, labelOffset(axes(area).second(HEIGHT * part), digits))));
     paintMarks();
     const at = area, signal = flight.signal, layerSignal = layerFlight.signal;
     timer = setTimeout(() => {
@@ -428,7 +446,8 @@ function build(view, ctx, source) {
   }
 
   function move(next) {
-    const fitted = fitView(next, bounds);
+    // A linked range can be shorter than the minimum for manual zooming.
+    const fitted = next === startView ? startView : fitView(next, bounds);
     if (Object.keys(fitted).every((name) => area[name] === fitted[name])) return;
     area = fitted;
     update(false);
@@ -529,7 +548,7 @@ function ready(view, ctx) {
       }
       const source = await get(`/recordings/${encodeURIComponent(uid)}/overlay-source`, { key }, signal);
       if (signal.aborted) return;
-      if (!source.rate || !source.seconds || source.high_hz <= source.low_hz) {
+      if (!(source.rate > 0 && source.seconds > 0 && source.high_hz > source.low_hz)) {
         view.replaceChildren(...ctx.head(), note("This recording has no known time or frequency bounds for a waterfall."));
         return;
       }

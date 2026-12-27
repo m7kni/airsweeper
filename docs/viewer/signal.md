@@ -103,7 +103,7 @@ The stored spectrum has levels and no samples. It covers all frequencies, also t
 
 ## Workbench
 
-Links to one item carry its public key and recording, so they survive a reload and do not pick a different reception. The overlay uses the recording sample clock like the tiles, with a time offset only when the copy has no start sample. Full views count starts in time and frequency cells. Detailed views show a box only when the length is known. Folding groups routine frames on the same channel into display marks without claiming their bytes match.
+Links to one item carry its public key and recording, so they survive a reload and do not pick a different reception. A link can also give `first` and `samples` to open an exact interval on the recording clock, such as a missing picture line. These counts select the view; they do not grant access to raw samples. The overlay uses the recording sample clock like the tiles, with a time offset only when the copy has no start sample. Full views count starts in time and frequency cells. Detailed views show a box only when the length is known. Folding groups routine frames on the same channel into display marks without claiming their bytes match.
 
 The raw outlines are a bounded sample of the clips in the view, not an inventory. The clip policy checks them before they are drawn. A raw redraw checks again and only replaces the stored picture when it covers the view. A stored picture cannot be used to recover samples.
 
