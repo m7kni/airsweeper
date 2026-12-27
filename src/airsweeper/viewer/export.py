@@ -514,6 +514,17 @@ def _put(place: Path, size: int, data: bytes) -> int:
     return size + len(data)
 
 
+def _note(settings: Settings, number: UUID, size: int, without: bytes) -> None:
+    _put(withheld(settings, number), size, without)
+
+
+def _kept(settings: Settings, number: UUID, format_: str) -> tuple[bytes, int]:
+    """The notes of what was withheld, and the size of the file itself."""
+    here = folder(settings)
+    notes = (here / f"{number}.withheld").read_bytes()
+    return notes, (here / f"{number}.{format_}").lstat().st_size
+
+
 def _lines(place: Path, start: int, most: int) -> tuple[list[dict[str, Any]], int]:
     with place.open("rb") as file:
         file.seek(start)
@@ -522,6 +533,9 @@ def _lines(place: Path, start: int, most: int) -> tuple[list[dict[str, Any]], in
 
 
 async def _disk[T](work: Callable[..., T], *given: Any) -> T:
+    """Work on files in a thread. folder(), path() and withheld() are such work too: they wait up to
+    a second for a root that does not answer, so async code never calls them itself.
+    """
     try:
         return await asyncio.to_thread(work, *given)
     except OSError:
@@ -538,7 +552,7 @@ async def _export(conn: AsyncConnection, job: jobs.Job) -> bool:
     here = await _disk(folder, jobs.settings)
     done = here / f"{job.id}.{spec['format']}"
     part, rows = here / f"{job.id}.part", here / f"{job.id}.rows"
-    if done.exists():  # the step that ended the file was not saved
+    if await _disk(done.exists):  # the step that ended the file was not saved
         await _disk(os.replace, done, part)
     # "size" and "waiting" are the sizes of the two files, and "read" how far the second pass is.
     at = job.result or {"size": 0, "waiting": 0, "read": 0, "columns": []}
@@ -575,7 +589,7 @@ async def _next(conn: AsyncConnection, job: jobs.Job) -> list[dict[str, Any]]:
         raise Problem("list_changed", "The fixed list of this export is not whole any more.")
     if found:
         without = bytes(not row["present"] or row["encrypted"] for row in found)
-        await _disk(_put, withheld(jobs.settings, job.id), job.progress, without)
+        await _disk(_note, jobs.settings, job.id, job.progress, without)
         job.place = places[-1]
     job.progress += len(found)
     base = job.spec["base"]
@@ -590,7 +604,7 @@ def _json(value: Any) -> str:
 async def _write_json(conn: AsyncConnection, job: jobs.Job, at: dict[str, Any], part: Path) -> bool:
     first = not job.progress
     found = await _next(conn, job)
-    text = ",\n".join(map(_json, found))
+    text = await asyncio.to_thread(lambda: ",\n".join(map(_json, found)))
     if first:
         about = {"version": 1, "made": stamp(datetime.now(UTC)), "items": job.spec["items"]}
         text = f'{{"export":{_json(about)},\n"items":[\n{text}'
@@ -610,23 +624,28 @@ async def _write_waiting(
         at["listed"] = True
         at["columns"] = [*COLUMNS, *sorted(at["columns"])]
         return
-    more = set(at["columns"]).union(*map(flat, found)).difference(COLUMNS)
+
+    def lines() -> tuple[set[str], bytes]:
+        fields = set(at["columns"]).union(*map(flat, found)).difference(COLUMNS)
+        return fields, "".join(f"{_json(row)}\n" for row in found).encode()
+
+    more, text = await asyncio.to_thread(lines)
     if len(more) + len(COLUMNS) > MOST_COLUMNS:
         message = f"These items have more than {MOST_COLUMNS:,} different fields, which is too many for a table. Export them as JSON, or one type at a time."
         raise Problem("too_many_columns", message)
     at["columns"] = sorted(more)
-    text = "".join(f"{_json(row)}\n" for row in found)
-    at["waiting"] = await _disk(_put, rows, at["waiting"], text.encode())
+    at["waiting"] = await _disk(_put, rows, at["waiting"], text)
 
 
 async def _write_csv(job: jobs.Job, at: dict[str, Any], part: Path, rows: Path) -> bool:
     columns = at["columns"]
     found, end = await _disk(_lines, rows, at["read"], BATCH)
-    table = [] if at["size"] else [columns]
-    for row in found:
-        cells = flat(row)
-        table.append([cells.get(name) for name in columns])
-    at["size"] = await _disk(_put, part, at["size"], await asyncio.to_thread(_csv, table))
+
+    def table() -> bytes:
+        rows = [[cells.get(name) for name in columns] for cells in map(flat, found)]
+        return _csv(rows if at["size"] else [columns, *rows])
+
+    at["size"] = await _disk(_put, part, at["size"], await asyncio.to_thread(table))
     at["read"] = end
     job.progress += len(found)
     if job.progress < job.spec["items"] * 2:
@@ -645,7 +664,7 @@ async def start(
     """Export every item of a frozen list."""
     if format_ not in tuple(FORMATS):  # which also takes a value that has no hash
         raise Problem("bad_format", f"The format is {' or '.join(FORMATS)}.")
-    folder(settings)
+    await asyncio.to_thread(folder, settings)
     await conn.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK,))
     row = await (
         await conn.execute(
@@ -762,8 +781,7 @@ async def ready(conn: AsyncConnection, settings: Settings, number: UUID) -> dict
     row = await _found(conn, number)
     # An item can turn out to be encrypted after it was written, for example by a better decoder.
     try:
-        without = await asyncio.to_thread(withheld(settings, number).read_bytes)
-        size = (await asyncio.to_thread(path(settings, number, found["format"]).lstat)).st_size
+        without, size = await asyncio.to_thread(_kept, settings, number, found["format"])
     except OSError:
         raise Problem("no_file", "The file of this export is no longer there.", 410) from None
     if size != found["bytes"] or len(without) != found["items"]:

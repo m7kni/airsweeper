@@ -13,10 +13,12 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
+from threading import Event
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+from psycopg.rows import class_row
 from starlette.testclient import TestClient
 
 from airsweeper import listen_conversations, listen_search
@@ -491,6 +493,69 @@ def test_a_worker_that_dies_leaves_no_double_rows(exports: Exports, format_: str
     # Each JSON file says when it was made.
     made_at = re.compile(r'"made":"[^"]*"')
     assert made_at.sub("", text) == made_at.sub("", wanted.replace("\r\n", "\r\n"))
+
+
+@pytest.mark.parametrize("part", ["start", "next", "ready"])
+def test_a_slow_root_does_not_hold_up_the_others(
+    exports: Exports, monkeypatch: pytest.MonkeyPatch, part: str
+) -> None:
+    """The folder check waits for a root that does not answer. Other work goes on meanwhile."""
+    settings, items = exports.world.settings, exports.items("e.kind='call'")[:3]
+    made = exports.ask(format="json", items=items)
+    number = UUID(made["id"])
+    exports.claim()
+    if part == "ready":
+        exports.finish(made)
+
+    async def work(conn: Any) -> Any:
+        if part == "start":
+            selection = await export.fix(conn, items)
+            return await export.start(conn, settings, "json", selection, "http://invented")
+        if part == "ready":
+            return await export.ready(conn, settings, number)
+        async with conn.cursor(row_factory=class_row(jobs.Job)) as cursor:
+            await cursor.execute(
+                """SELECT id,kind,spec,cancel,progress,total,place,result FROM viewer.job
+                WHERE id=%s""",
+                (number,),
+            )
+            return await export._next(conn, await cursor.fetchone())
+
+    async def beside(conn: Any) -> tuple[Any, float]:
+        """The result of the work, and the longest pause of a heartbeat that ran beside it."""
+        pause, last = 0.0, time.monotonic()
+
+        async def beat() -> None:
+            nonlocal pause, last
+            while True:
+                await asyncio.sleep(0.01)
+                now = time.monotonic()
+                pause, last = max(pause, now - last), now
+
+        heart = asyncio.create_task(beat())
+        await asyncio.sleep(0.05)
+        found = await work(conn)
+        await asyncio.sleep(0.05)
+        heart.cancel()
+        return found, pause
+
+    away, asked = Event(), []
+    root, real = settings.roots["audio"].folder, Path.resolve
+
+    def resolve_slowly(path: Path, strict: bool = False) -> Path:
+        if path == root:
+            asked.append(path)
+            away.wait(30)
+        return real(path, strict)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "resolve", resolve_slowly)
+        try:
+            found, pause = exports.world.run(beside)
+        finally:
+            away.set()
+    assert found and asked
+    assert pause < 0.5, f"everything else stood still for {pause:.2f} s"
 
 
 @pytest.mark.parametrize("format_", ["csv", "json"])
