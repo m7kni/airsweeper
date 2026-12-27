@@ -36,22 +36,30 @@ _MARKED: LiteralString = f"coalesce({content.MARKED},false)"
 _SECURED = totals.SECURED
 _ONE_READING = totals.ONE_READING
 
-# Choose a page before combining its recording totals. Reading filters select the devices
-# and the measured rows but never change their reception counts or last heard report.
-_PAGE = """WITH page AS (
-    SELECT DISTINCT scheme,device FROM viewer_derived.device_total
-    WHERE meters=%(meters)s AND measured=%(only_matching)s
-        AND (%(after_scheme)s::text IS NULL OR (scheme,device)>(%(after_scheme)s,%(after_device)s))
-        AND (%(name)s::text IS NULL OR name=%(name)s)
-        AND (%(unit)s::text IS NULL OR unit=%(unit)s)
-    ORDER BY scheme,device LIMIT 61
+# Sum only gaps within recordings. The time between recordings is not listening time.
+_STATS = """sum(reports) OVER w::bigint AS receptions,
+    sum(extract(epoch FROM t-first_t)) OVER w/nullif(sum(reports-1) OVER w,0) AS interval_s"""
+_AFTER = """(%(after_scheme)s::text IS NULL OR (h.t,h.scheme,h.device)<
+    (SELECT t,scheme,device FROM heads WHERE (scheme,device)=(%(after_scheme)s,%(after_device)s)))"""
+_ORDER = "ORDER BY h.t DESC,h.scheme DESC,h.device DESC"
+
+# Rank by reception time even when a filter selects devices by an earlier measurement.
+_PAGE = f"""WITH heads AS (
+    SELECT scheme,device,max(t) AS t,array_agg(DISTINCT name) FILTER (WHERE measured) AS names
+    FROM viewer_derived.device_total
+    WHERE meters=%(meters)s GROUP BY scheme,device
+    HAVING NOT %(only_matching)s OR bool_or(measured AND (%(name)s::text IS NULL OR name=%(name)s)
+        AND (%(unit)s::text IS NULL OR unit=%(unit)s))
+), page AS (
+    SELECT * FROM heads h WHERE {_AFTER} {_ORDER} LIMIT 61
 )
-SELECT p.scheme,p.device AS value,h.n AS receptions,to_jsonb(h) AS last_heard,
+SELECT p.scheme,p.device AS value,p.names,h.receptions,to_jsonb(h) AS last_heard,
     CASE WHEN h.name IS NOT NULL THEN to_jsonb(h) END AS heard_value,
     coalesce(m.n,0) AS readings,to_jsonb(m) AS last_measured
 FROM page p CROSS JOIN LATERAL (
-    SELECT d.*,sum(reports) OVER ()::bigint AS n FROM viewer_derived.device_total d
+    SELECT d.*,{_STATS} FROM viewer_derived.device_total d
     WHERE meters=%(meters)s AND NOT measured AND (scheme,device)=(p.scheme,p.device)
+    WINDOW w AS ()
     ORDER BY t DESC,key DESC,recording DESC LIMIT 1
 ) h LEFT JOIN LATERAL (
     SELECT d.*,sum(reports) OVER ()::bigint AS n FROM viewer_derived.device_total d
@@ -59,21 +67,19 @@ FROM page p CROSS JOIN LATERAL (
         AND (%(name)s::text IS NULL OR name=%(name)s)
         AND (%(unit)s::text IS NULL OR unit=%(unit)s)
     ORDER BY t DESC,key DESC,recording DESC,name LIMIT 1
-) m ON true ORDER BY p.scheme,p.device"""
+) m ON true {_ORDER}"""
 
-# A reception is an item that names a device, not a row of measurement.
-_DEVICES = f"""WITH heard AS MATERIALIZED (
-    SELECT {totals.REPORT},r.start AS source_start,r.seconds AS source_seconds
+_DEVICES = f"""WITH reports AS (
+    SELECT {totals.REPORT},%(meters)s AS meters,r.start AS source_start,r.seconds AS source_seconds
     FROM event_party x JOIN party p ON p.id=x.party_id
     JOIN event e ON e.id=x.event_id JOIN recording r ON r.id=e.recording_id
     LEFT JOIN protocol k ON k.id=e.protocol_id
     WHERE x.role='device' AND e.kind IN ('frame','message')
         AND %(meters)s={totals.METER}
         AND (%(scheme)s::text IS NULL OR (p.scheme,p.value)=(%(scheme)s,%(device)s))
-        AND (%(after_scheme)s::text IS NULL OR (p.scheme,p.value)>(%(after_scheme)s,%(after_device)s))
         AND (%(start)s::timestamptz IS NULL OR x.t>=%(start)s)
         AND (%(end)s::timestamptz IS NULL OR x.t<%(end)s) AND {_TIME}
-), available AS (
+), {totals.HEARD}, available AS (
     SELECT h.*,m.name,m.unit,m.value FROM heard h
     CROSS JOIN LATERAL (SELECT name,unit,value FROM measurement
         WHERE event_id=h.event_id AND party_id=h.party_id OFFSET 0) m
@@ -83,18 +89,19 @@ _DEVICES = f"""WITH heard AS MATERIALIZED (
         AND (%(unit)s::text IS NULL OR unit=%(unit)s)
 )"""
 _DEVICE_LIST = f""", heads AS (
-    SELECT DISTINCT ON (party_id) *,count(*) OVER (PARTITION BY party_id) AS receptions
-    FROM heard ORDER BY party_id,t DESC,key DESC,recording DESC
+    SELECT DISTINCT ON (party_id) *,{_STATS} FROM ({totals.HEADS}) shifts
+    WINDOW w AS (PARTITION BY party_id) ORDER BY party_id,t DESC,key DESC,recording DESC
 ), latest AS (
     SELECT DISTINCT ON (party_id) *,count(*) OVER (PARTITION BY party_id) AS readings
     FROM readings ORDER BY party_id,t DESC,key DESC,recording DESC,name
 )
-    SELECT h.scheme,h.device AS value,h.receptions,to_jsonb(h) AS last_heard,
+    SELECT h.scheme,h.device AS value,a.names,h.receptions,to_jsonb(h) AS last_heard,
         to_jsonb(heard_value) AS heard_value,coalesce(m.readings,0) AS readings,to_jsonb(m) AS last_measured
     FROM heads h LEFT JOIN latest m USING(party_id)
+    LEFT JOIN (SELECT party_id,array_agg(DISTINCT name) AS names FROM available GROUP BY party_id) a USING(party_id)
     LEFT JOIN LATERAL ({_ONE_READING}) heard_value ON true
-    WHERE NOT %(only_matching)s OR m.readings>0
-    ORDER BY h.scheme,h.device LIMIT 61"""
+    WHERE {_AFTER} AND (NOT %(only_matching)s OR m.readings>0)
+    {_ORDER} LIMIT 61"""
 # Keep the latest points, but return them in time order so each plotted section can be followed.
 _SERIES = """SELECT * FROM (SELECT readings.*,
         row_number() OVER (PARTITION BY name,unit ORDER BY t DESC,key DESC,recording DESC) AS n,
@@ -229,8 +236,10 @@ async def devices(request: Request) -> JSONResponse:
         for row in rows[:60]:
             device = _public(row)
             last = row["last_measured"]
+            heard = row["last_heard"]
             found.append({"device": device, "receptions": row["receptions"], "readings": row["readings"],
-                          "last_heard": _reception(row["last_heard"], row["heard_value"]),
+                          "freq_hz": heard["freq_hz"], "interval_s": heard["interval_s"], "names": row["names"] or [],
+                          "last_heard": _reception(heard, row["heard_value"]),
                           "last_measured": _reception(last, last) if last else None})  # fmt: skip
         if found and await refresh.existing(conn, "viewer.name"):
             await _name(conn, [row["device"] for row in found])

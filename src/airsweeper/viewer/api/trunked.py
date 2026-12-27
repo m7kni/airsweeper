@@ -21,6 +21,7 @@ from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query.filter import Filter, Who
 from airsweeper.viewer.query.match import Match, Person, Term
 from airsweeper.viewer.query.walk import Clock, Place, walk
+from airsweeper.viewer.refresh import trunked as hours
 from airsweeper.viewer.refresh.identities import WHAT
 
 # The voice and packet readers can give the same system different protocol names.
@@ -118,6 +119,7 @@ def _scope(request: Request, *, frames: bool = False) -> tuple[LiteralString, di
         "e.protocol_id IN (SELECT id FROM protocol WHERE name=ANY(%(protocols)s))",
         "e.kind='frame'" if frames else "e.kind IN ('frame','call','message')",
     ]
+    conditions.append(hours.ONE)
     system = asked.get("system")
     if system and system not in _SYSTEMS:
         raise Problem("bad_filter", "Choose a system from the list.")
