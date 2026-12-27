@@ -1069,8 +1069,10 @@ Naming is a short, fixed procedure. It knows about certainty, parents and interf
 
 A **merged signal** can carry several types, because channels are shared. Each type that was `measured` or `decoded` in
 any visit is kept with its count, certainty and last date. The signal's main name is the one with the highest certainty,
-then the most visits; the others are listed as "also heard as". A name therefore survives a visit when the signal was
-too weak, and a single decode does not hide a different type heard many times. The merged name is disputed when an
+then the most visits; the others are listed as "also heard as". The list and detail also show equally certain,
+unrelated rivals from disputed visits when they were measured or decoded. These extra names do not change the
+ranking, counts for ranked names or filters. A name therefore survives a visit when the signal was too weak, and a
+single decode does not hide a different type heard many times. The merged name is disputed when an
 unrelated type ties on both certainty and visits, or a visit disputes the name at its winning certainty. A general
 wide name such as OFDM is not a rival to an exact name based on the same measurement, but both names are kept. A name
 told by settings still carries disputes at its parent's winning rank. Examine jobs save observations without rebuilding
@@ -1256,7 +1258,8 @@ other things were given this name. "Named correctly" means the type itself or on
 90% of trials, its type is given to other signals in at most 1% of trials, and it gives no `decoded` or `measured` name
 in a negative scene. A type that misses the bar is **experimental**. That status, the CI floor and the CI false-name
 limit for each type live in `data/quality/<family>.toml`, which ships with the program. The naming step reads it and
-caps evidence for an experimental type at `likely`; the page says when a cap was applied.
+caps evidence for an experimental type at `likely`. The page shows the cap on each affected visit. The signal summary
+explains the cap if it was applied to the name shown there.
 
 *   **CI profile**: small slices at 2.4 million samples a second, two ratios (10 and 20 dB) and fixed random seeds.
     CI runs four trials per type and ratio, or eight for types with a positive floor below 90%. Types that need more
