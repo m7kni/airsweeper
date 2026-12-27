@@ -7,8 +7,9 @@ services:
     # The owner of the connection files and of the copies folder.
     user: ${VIEWER_USER:-10001:10001}
     read_only: true
-    # Temporary files, in memory. One call of up to 64 MiB is written here while it is cleaned.
-    tmpfs: ["/tmp:size=128m"]
+    # Temporary files, in memory. The index of a clip set is copied here while it is read, and a call while it is
+    # cleaned. The size is a limit, not a reservation. Raise it if a set is skipped with file_unreadable.
+    tmpfs: ["/tmp:size=1g"]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
