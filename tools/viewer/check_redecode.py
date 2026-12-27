@@ -78,6 +78,14 @@ def _try(page: Page, viewer: Viewer, *, keys: bool) -> None:
             expect(table).to_contain_text(TEXT, timeout=20000)
             expect(table).to_contain_text("First reading")
             expect(table).to_contain_text("1200")
+            # Matching protocol names must not be flagged merely because one was a code.
+            cells = (
+                table.get_by_role("row")
+                .filter(has=on.get_by_role("rowheader", name="type", exact=True))
+                .get_by_role("cell")
+            )
+            expect(cells).to_have_count(2)
+            assert cells.nth(0).inner_text() == cells.nth(1).inner_text()
             adopt = on.get_by_role("button", name="Adopt text as correction")
             if keys:
                 env.tab_to(on, adopt)

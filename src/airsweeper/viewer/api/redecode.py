@@ -15,6 +15,7 @@ from airsweeper.viewer.api.changes import body, tables
 from airsweeper.viewer.api.signal import _signals
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.media.signal import Where
+from airsweeper.viewer.names import title
 
 _DISABLED = "Reading a clip again needs a local viewer with editing on."
 
@@ -47,6 +48,8 @@ async def history(request: Request) -> JSONResponse:
             if not choices[spec["clip"]].items() <= spec.items():
                 continue
             shown = await jobs.show(conn, number)
+            if answer and "type" in answer:
+                answer["type"] = title(answer["type"])
             runs.append(
                 shown | {"input": spec, "answer": answer if shown["state"] == "done" else None}
             )
