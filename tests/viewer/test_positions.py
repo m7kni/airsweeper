@@ -1,10 +1,15 @@
 """Check positions and the Search filter against the imported, invented reports."""
 
+import asyncio
 import json
 from typing import Any
+from unittest.mock import AsyncMock
 
+from psycopg import AsyncConnection
 from starlette.testclient import TestClient
 
+from airsweeper.viewer import content
+from airsweeper.viewer.query import Filter, match
 from tests.viewer.data import positions as made
 from tests.viewer.test_edits import World, world
 from tests.viewer.test_refresh import load
@@ -23,18 +28,28 @@ def _pair(point: dict) -> dict[str, str]:
     return {k: point[k] for k in ("key", "recording")}
 
 
+def test_position_filter_uses_item_visibility() -> None:
+    # Compile the shared row condition at the database boundary, without requiring a server.
+    conn = AsyncMock(spec=AsyncConnection)
+    conn.execute.return_value.__aiter__.return_value = []  # there are no saved names
+    compiled = asyncio.run(match.compile(conn, Filter(has=("position",))))
+    assert content.ENCRYPTED in compiled.where, "position filter must use the shared item policy"
+
+
 def test_position_filter_and_trails(world: World) -> None:
     for rec in made.recordings():
         load(world, rec)
+    excluded = made.mark_ineligible(world.pg)
     client = world.browser()
     filt = {"from": made.START, "to": made.END, "receivers": [made.RECEIVER]}
     query = {"filter": json.dumps(filt), "q": f"type:{made.MODE} has:position"}
     reply = _get(client, "positions", **query)
     points = reply["points"]
     assert reply["complete"] and reply["after"] is None
-    assert [_pair(p) for p in points] == [
-        _pair(i) for i in _get(client, "search", **query)["items"]
-    ]
+    items = _get(client, "search", **query)["items"]
+    eligible = excluded.isdisjoint(p["key"] for p in [*points, *items])
+    assert eligible, "position results include ineligible reports"
+    assert [_pair(p) for p in points] == [_pair(i) for i in items]
     assert _get(client, "search/count", **query)["count"] == 7
     assert _get(client, "search/count", **query, routine="yes")["count"] == 0
     ambiguous, destination, b2, b1, a3, a2, a1 = points
