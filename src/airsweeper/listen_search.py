@@ -12,7 +12,7 @@ from contextlib import closing, contextmanager
 from itertools import batched
 from pathlib import Path
 
-from airsweeper import listen_store, telemetry
+from airsweeper import listen_store, listen_transcripts, telemetry
 from airsweeper.listen_metadata import normalise
 
 
@@ -76,23 +76,16 @@ def initialise(pg):
             pg.execute("""ALTER TABLE signal_shape ADD COLUMN occupied_hz real, ADD COLUMN line_hz real,
                 ADD COLUMN layout text, ADD COLUMN evidence text
                 CHECK(evidence IN ('named','structured','strong'))""")
+        listen_transcripts.initialise(pg)
 
 
 def _rows(db, table, query=None):
     query = query or f"SELECT * FROM {table}"
-    if (
-        table == "calls"
-        and db.execute("SELECT 1 FROM sqlite_schema WHERE name='automatic_search'").fetchone()
-    ):
-        query = """SELECT c.*,d.text AS transcript FROM calls c
-        LEFT JOIN automatic_search d ON d.call=c.id AND c.encrypted=0"""
     if table == "messages":
         query = """SELECT m.*,p.latitude,p.longitude,p.altitude,p.speed,p.course,p.format,p.call
                  FROM messages m LEFT JOIN positions p ON p.message=m.id"""
     for row in db.execute(query):
         doc = dict(row)
-        if doc.get("transcript") is None:
-            doc.pop("transcript", None)
         if doc.get("raw") is not None:
             doc["raw"] = doc["raw"].hex()
         fields = normalise(json.loads(doc.pop("fields")), doc["protocol"], table)
@@ -149,9 +142,11 @@ def _replace_recording(pg, owner, rid, digest, topup):
               SELECT id FROM event WHERE recording_id=%s AND (kind='signal' OR NOT %s)""",
             (rid, topup),
         )
+        # Text with no model behind it, from an earlier release. The database rebuilds the rest.
         pg.execute("""INSERT INTO harvest_transcript SELECT e.event_key,d.text,d.text_hash
             FROM removed r JOIN event e ON r.id=e.id JOIN document d ON d.event_id=e.id
             WHERE d.part='transcript' AND e.kind='call' AND NOT e.encrypted
+            AND NOT EXISTS(SELECT FROM transcript t WHERE t.event_key=e.event_key)
             ON CONFLICT(event_key) DO UPDATE SET body=excluded.body,body_hash=excluded.body_hash""")
         pg.execute("""CREATE TEMP TABLE affected_party ON COMMIT DROP AS
             SELECT DISTINCT party_id FROM event_party JOIN removed ON removed.id=event_id""")
@@ -173,7 +168,8 @@ def _replace_recording(pg, owner, rid, digest, topup):
     pg.execute("""INSERT INTO document(event_id,part,t,freq_hz,protocol_id,text,text_hash)
           SELECT r.eid,'transcript',r.t,r.hz,r.pid,h.body,h.body_hash
           FROM ready r JOIN harvest_transcript h USING(event_key)
-          WHERE kind='call' AND v->>'encrypted'='0' ON CONFLICT(event_id,part) DO NOTHING""")
+          WHERE kind='call' AND v->>'encrypted'='0'
+          AND NOT EXISTS(SELECT FROM transcript t WHERE t.event_key=r.event_key) ON CONFLICT(event_id,part) DO NOTHING""")
     if prior:
         pg.execute(repair, prepare=False)
 
@@ -331,6 +327,7 @@ def sync(
             _replace_recording(pg, owner, rid, digest, topup)
             versions = {i: run["version"] for i, run in runs.items()}
             counts[1] += evidence.load(pg, db, sources, rid, versions, sidecars)
+            listen_transcripts.load(pg, db, source, schemas=[schema for schema, *_ in sources])
             pg.execute(
                 "UPDATE harvest_source SET loader=%s WHERE source=%s", (evidence.LOADER, owner)
             )
@@ -340,6 +337,8 @@ def sync(
                 pg.execute("""DROP TABLE IF EXISTS pg_temp.seen, pg_temp.changed, pg_temp.incoming,
                     pg_temp.removed, pg_temp.affected_party, pg_temp.ready, pg_temp.people, pg_temp.owners""")
             return counts
+        # Separate from the calls: a new transcript must not replace an event.
+        listen_transcripts.load(pg, db, source, whole=True)
         db.rollback()
         pg.execute(
             """INSERT INTO import_source SELECT %s,uid,digest FROM incoming
