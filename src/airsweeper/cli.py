@@ -223,9 +223,17 @@ def _parser() -> argparse.ArgumentParser:
         "viewer", "serve the viewer of a search database, which needs no data folder or radio"
     )
     command.add_argument(
-        "action", nargs="?", choices=("migrate", "backup", "restore"), help="look after its tables"
+        "action",
+        nargs="?",
+        choices=("migrate", "backup", "restore", "import-suggestions"),
+        help="look after its tables",
     )
-    command.add_argument("path", nargs="?", type=Path, help="backup folder, or file to restore")
+    command.add_argument(
+        "path",
+        nargs="?",
+        type=Path,
+        help="backup folder, backup to restore or private suggestions file",
+    )
     add("live", "lend radios to the viewer, until a planned recording needs them")
     command = add("demo", "try it with invented signals and no radio")
     command.add_argument("--seconds", type=float, default=6.0, help="length of each recording")

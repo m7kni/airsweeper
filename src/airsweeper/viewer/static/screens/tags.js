@@ -10,6 +10,8 @@ import { count, mhz } from "../core/format.js";
 import { anchor, button, chip, field } from "../core/parts.js";
 import { message } from "../core/states.js";
 import { full } from "../core/time.js";
+import { path as suggestions, target } from "../core/suggestions.js";
+import { review as reviewNames } from "./tags/suggestions.js";
 
 const labels = { __proto__: null, tag: "Tag", name: "Name", note: "Note", correction: "Correction", favourite: "Favourite", link: "Link", saved_search: "Saved search", bookmark: "Bookmark" };
 const plural = (n, word) => `${count(n)} ${word}${n === 1 ? "" : "s"}`;
@@ -31,12 +33,22 @@ async function tags(_, signal) {
     : empty("No tags yet", "Open an item and press T, or tag a list of results.");
 }
 
-async function names(_, signal) {
-  const list = (await get("/edits/names", {}, signal)).names;
-  return list.length ? table("Names", ["Name", "Identity", "Kind", ""], list.map((who) => [
-    who.name, anchor(who.value, link("identity", { filters: { id: who.id } }), { cls: "", aria: `All activity of ${who.value} on ${who.scheme}` }),
-    [who.scheme, who.network && ` (${who.network})`], button("Rename", () => askName(who), { cls: "link", aria: `Rename ${who.value} on ${who.scheme}` }),
-  ])) : empty("No names yet", "Open an item to name one of its identities.");
+async function names(ctx, signal) {
+  const [{ names: list }, suggestionsReply] = await Promise.all([get("/edits/names", {}, signal), get(suggestions, {}, signal)]);
+  if (signal.aborted) return null;
+  const queue = reviewNames(ctx, signal, suggestionsReply);
+  const saved = list.length ? table("Names", ["Name", "Identity", "Kind", ""], list.map((who) => {
+    const channel = who.scheme === "channel" && who.network && /^\d+$/.test(who.value);
+    const subject = channel ? target(who.id) : null;
+    return [
+      who.name,
+      subject ? anchor(subject.label, subject.href, { cls: "" }) :
+        anchor(who.value, link("identity", { filters: { id: who.id } }), { cls: "", aria: `All activity of ${who.value} on ${who.scheme}` }),
+      subject ? "Channel" : [who.scheme, who.network && ` (${who.network})`],
+      suggestionsReply.writable && button("Rename", () => askName(who), { cls: "link", aria: `Rename ${subject?.label || `${who.value} on ${who.scheme}`}` }),
+    ];
+  })) : empty("No names yet", "Open an item or accept a suggestion to save a name.");
+  return h("div", {}, queue, h("h2", { class: "saved-names" }, "Saved names"), saved);
 }
 
 async function corrections(_, signal) {

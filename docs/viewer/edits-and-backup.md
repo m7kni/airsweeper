@@ -42,6 +42,82 @@ Run `migrate` again after each upgrade. It adds only what is missing.
 !!! note "After a rebuild of the search copy"
     Dropping the `radio` schema also drops the rights on it. Grant `USAGE` and `SELECT` again to both users.
 
+## Review possible names
+
+Open **Tags and rules**, then **Names**. A link marked **Possibly** in an item's edits or on an identity page opens that suggestion. The list starts with the most calls and messages at import time. Frame counts break ties. These numbers come from the file. Repeated receptions can raise them.
+
+Select a row to see the source, its version and the evidence for and against. Select another candidate to compare. **Accept** saves the displayed proposal. **Edit** lets you change it before saving. Check the scope first. A channel name applies to its protocol and frequency. A radio or talkgroup name follows that identity across channels. Different networks can share a number when the network is unknown.
+
+- In the list, press Up or Down to move, Home or End to jump, and Left or Right to compare candidates. Enter opens the name for editing. Enter again saves. Escape cancels.
+- **Refuse** hides that candidate for the same evidence in every browser. Press R then Enter to refuse from the list. A refusal is permanent for that evidence. A change to the reasons on either side can bring a candidate back. A new version, source label, rank, capitalisation, spacing or order of the same reasons cannot.
+- Saved names appear in History. While a name exists, its other suggestions stay hidden. Undo or remove the name to see the open suggestions again. Refusals stay in place.
+
+### Import a private review
+
+Keep the file on the owner's machine, outside the project and outside any served folder. Use only sources you may keep and display. Anyone with access to this viewer can read suggestions. Backups include the evidence and refusals. Leave sensitive data out of every field, including the reasons. Use `null` for a withheld name and omit all identifying details. The importer cannot detect private text.
+
+After [setting up edits](#set-it-up), give the command a UTF-8 JSON file. These examples are invented.
+
+```json
+{
+  "version": 1,
+  "suggestions": [
+    {
+      "channel": {"protocol": "dmr", "hz": 451000000},
+      "tunings": [{"protocol": "dmr", "hz": 451000400}],
+      "uses": 12,
+      "frames": 62,
+      "candidates": [
+        {
+          "name": "EX Lantern",
+          "source": "Example notebook",
+          "version": "1",
+          "for": ["Same shift", "Same channel"],
+          "against": ["A shared channel"]
+        },
+        {
+          "name": null,
+          "source": "Example comparison",
+          "version": "2",
+          "for": ["Same signalling"],
+          "against": ["Another site also uses this code"]
+        }
+      ]
+    },
+    {
+      "identity": "dmr-group::EX-TG7",
+      "uses": 4,
+      "candidates": [
+        {
+          "name": "EX Lamps",
+          "source": "Example log",
+          "version": "3",
+          "for": ["The same group checked in twice"],
+          "against": ["The network is unknown"]
+        }
+      ]
+    }
+  ]
+}
+```
+
+```sh
+chmod 600 /private/suggestions.json
+airsweeper viewer import-suggestions /private/suggestions.json --config viewer.toml
+```
+
+The file must belong to you and fit in 32 MiB. The command validates the whole file before it replaces each listed target's candidates in order. An empty candidate list clears that target. Targets left out, refusals and saved names stay as they were. Importing never saves a name.
+
+- Give each target once. Use either a channel with a lower-case protocol and a positive whole number of Hz, or an [identity](identities.md) copied from the viewer, such as `dmr-radio::EX-101`. Only a channel may list extra exact protocol and frequency pairs in `tunings`. The item panel checks those pairs too. It never rounds to a nearby frequency.
+- `uses` counts calls and messages. Optional `frames` counts signalling frames. Both are non-negative whole numbers.
+- Give each candidate a name of up to 120 characters or null, source text of up to 200 characters and version text of up to 80. Each side needs 1 to 32 reasons of up to 500 characters each. Use non-empty single lines. Set `context_only` to true for background that cannot be accepted or edited. A withheld name always has this restriction.
+
+### Read and decide from an app
+
+`GET /api/v1/edits/suggestions` returns `writable` and an ordered `suggestions` list. `possible` is a proposal, never a saved name. Repeat the `match` parameter to look up exact identities and tunings together. A match can include a saved `name`. A channel subject looks like `channel:dmr:451000000`. Use `subject` alone for one open target with its candidates and their current IDs.
+
+Send `{"action":"accept"}` or `{"action":"refuse"}` to `POST /api/v1/edits/suggestions/{id}` as JSON from the viewer's origin. An optional `value` on acceptance supplies the edited name. Acceptance returns the normal change with its undo ID. Refusal returns `{"refused":true}`. Refresh after a 409. Another browser may have decided first or an import may have replaced the list.
+
 ## Back up
 
 ```sh

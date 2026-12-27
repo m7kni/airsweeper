@@ -16,3 +16,53 @@
 .edit-body .edit-table th, .edit-body .edit-table td { padding: .7rem 1rem; text-align: left; }
 .edit-body .edit-table tbody tr { border-top: 1px solid var(--grid); }
 .edit-body .edit-change > h2 { margin-top: .8rem; }
+
+.saved-names { margin: 1.2rem 0 .6rem; }
+.review-names > p { margin: .3rem 0 .65rem; }
+.review-grid {
+  display: grid;
+  grid-template-columns: minmax(16rem, 34%) minmax(0, 1fr);
+  padding: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.review-list {
+  position: relative;
+  max-height: min(55vh, 36rem);
+  overflow: auto;
+  border-right: 1px solid var(--grid);
+}
+.review-list button {
+  display: grid;
+  width: 100%;
+  gap: .2rem;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+  padding: .7rem .9rem;
+  border: 0;
+  border-bottom: 1px solid var(--grid);
+  outline-offset: -3px;
+}
+.review-list button > span { display: flex; justify-content: space-between; gap: .6rem; }
+.review-list button .small { white-space: nowrap; }
+.review-list button:hover, .review-list [aria-pressed=true] { background: var(--wash); }
+.review-list [aria-pressed=true] { box-shadow: inset 3px 0 var(--link); }
+.review-detail { padding: 1rem 1.2rem; }
+.review-detail h2 { margin-top: .65rem; font-size: 19px; }
+.review-detail .acts { margin-top: .5rem; }
+.review-detail .acts:first-child { margin-top: 0; justify-content: space-between; }
+.review-reasons { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr)); gap: 0 1.3rem; margin-bottom: 1rem; }
+.review-reasons ul { padding-left: 1rem; list-style: disc; font-size: 14px; }
+.review-reasons li + li { margin-top: .35rem; }
+.review-others { max-height: 12rem; overflow: auto; }
+.review-others li { border-top: 1px solid var(--grid); display: flex; align-items: baseline; gap: .6rem; justify-content: space-between; }
+.review-others .btn { text-align: left; white-space: normal; }
+.review-others .quiet { text-align: right; }
+@media (max-width: 950px) {
+  .review-grid { grid-template-columns: minmax(0, 1fr); }
+  .review-list { max-height: 12rem; border: 0; border-bottom: 1px solid var(--grid); }
+}
