@@ -1,0 +1,74 @@
+"""Recover Short LC independently of the traffic sync. Never relay its contents."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from airsweeper.channel import Channel
+from airsweeper.cli import main
+from airsweeper.detectors.base import Context
+from airsweeper.detectors.dmr_short_lc import ShortLink
+from airsweeper.model import Candidate, Certainty, Evidence, Span
+from airsweeper.synth.base import IQ
+from airsweeper.synth.dmr_short_lc import without_sync
+from airsweeper.synth.fourfsk import make_dmr_base
+from airsweeper.synth.scene import write_scene
+from tests.harness import assert_named, evidence
+
+
+def test_common_channel_without_burst_sync() -> None:
+    observed = assert_named("dmr-short-lc", Certainty.DECODED, detectors=["dmr-short-lc"])
+    result = evidence(observed, "dmr-short-lc")
+    assert result and not result.content
+    assert result.facts == {"check": "Four TACT, BPTC(68,36) and CRC-8", "symbol_rate": 4800}
+
+
+def test_harvest_keeps_only_the_check(tmp_path: Path) -> None:
+    centre = 410_000_000
+    iq = without_sync(np.random.default_rng(1), 1)
+    write_scene(tmp_path, "common", 0.2 * iq, centre, 48_000)
+    args = ["harvest", "--data", str(tmp_path), "--retain"]
+    for reader in ("packet-dmr", "dmr-short-lc"):
+        args.extend(["--channel", f"{centre}:12500:{reader}"])
+    assert main([*args, str(tmp_path)]) == 0
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        query = "SELECT decoder, passed, text, raw, fields FROM messages"
+        ((reader, passed, text, raw, fields),) = db.execute(query)
+        assert reader == "dmr-short-lc" and passed
+        assert not text and not raw
+        result = json.loads(fields)
+        assert result["timing"] == "window"
+        assert set(result["decoded"]) == {"check", "symbol_rate"}
+
+
+def examine(iq: IQ, *, split: bool = False) -> list[Evidence]:
+    seconds = len(iq) / 48_000
+    pieces = (Span(0, 0.12), Span(1, 1.12)) if split else (Span(0, seconds),)
+    candidate = Candidate(0, -6250, 6250, 0, 18, 20, 1, pieces)
+    subject = Channel(candidate, 48_000, iq, pieces, 0.01)
+    return list(ShortLink().examine(subject, Context(0, 48_000, seconds)))
+
+
+@pytest.mark.parametrize("damage", ["crc", "tact", "parity"])
+def test_reject_invalid_short_control(damage: str) -> None:
+    assert not examine(without_sync(np.random.default_rng(35), 1, damage=damage))
+
+
+def test_offset_and_polarity_but_no_join_across_a_gap() -> None:
+    iq = without_sync(np.random.default_rng(28), 0.24).conj()
+    iq *= np.exp(2j * np.pi * 710 * np.arange(iq.size) / 48_000)
+    assert examine(iq)
+    assert not examine(iq, split=True)
+
+
+def test_reject_unrelated_traffic_and_noise() -> None:
+    rng = np.random.default_rng(376)
+    assert not examine(make_dmr_base(rng, 1.5))
+    noise = rng.standard_normal((48_000, 2), np.float32).view(np.complex64).ravel()
+    assert not examine(noise)

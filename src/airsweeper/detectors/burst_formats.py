@@ -28,7 +28,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import ndimage, signal
 
-from airsweeper.channel import Channel
+from airsweeper.channel import Channel, percentile
 from airsweeper.detectors.base import Context
 from airsweeper.model import Candidate, Certainty, Evidence, Fact
 
@@ -127,7 +127,7 @@ def _fsk_bursts(x: IQ, fs: int) -> Iterator[tuple[int, float, int]]:
     taps = signal.firwin(round(fs / 7500) | 1, 45_000, fs=fs).astype("f4")
     y = signal.fftconvolve(x, taps, mode="same")
     power = ndimage.uniform_filter1d(abs(y) ** 2, round(3 * step))
-    floor = np.percentile(power, 10)
+    floor = percentile(power, 10)
     active = ndimage.binary_closing(power > 8 * floor, iterations=round(2 * step))
     edges = np.flatnonzero(np.diff(np.r_[False, active, False])).reshape(-1, 2)
     for lo, hi in edges:
@@ -189,7 +189,7 @@ def _bursts(iq: IQ, fs: int) -> Iterator[tuple[int, int]]:
     x = signal.oaconvolve(x, signal.firwin(91, 6000, fs=RATE).astype(np.float32), mode="same")
     power = (abs(x[: len(x) // 25 * 25]) ** 2).reshape(-1, 25).mean(1)
     # Keep filter ringing out of the burst edges when the quiet interval is silent.
-    threshold = max(3.2 * np.percentile(power, 15), 0.005 * np.percentile(power, 99))
+    threshold = max(3.2 * percentile(power, 15), 0.005 * percentile(power, 99))
     active = np.flatnonzero(power > threshold)
     if not len(active):
         return

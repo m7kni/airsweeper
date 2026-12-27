@@ -14,7 +14,7 @@ reader: operator
 | bladeRF | `soapy` | 2 MS/s, 1.6 MHz used when available | experimental, generated samples through a stand-in, untested on a real radio |
 | None | `synthetic` | 2.4 MS/s | in CI, on every change |
 
-The rate is what each radio lists as its best. Set `rate_hz` to use another. It need not be a listed one: an Airspy Mini lists 6 and 3 MS/s, and has been seen to give 10 MS/s when asked. airsweeper measures the rate that arrives and stops with an error if it is more than 10% off. It needs recordings of about 10 seconds for that. In shorter ones it only finds larger errors.
+Use `rate_hz` to override the preferred rate. It need not be a listed rate. The clock check can detect a rate error over 10% after four whole seconds of measurements excluding the final second. Shorter recordings may reveal only larger errors.
 
 Airspy and RTL-SDR cover 24 MHz to 1,766 MHz. For other unsupported radios, [import](operations.md#import-recordings) what other programs record as SigMF.
 
@@ -22,11 +22,15 @@ Airspy and RTL-SDR cover 24 MHz to 1,766 MHz. For other unsupported radios, [imp
 
 The image includes the SoapySDR 0.8 bladeRF module only. It receives on channel zero. Run `airsweeper doctor` to see the tuning range and rate. If the radio is missing, check USB permissions for the container user and that the radio's programmable logic (FPGA) is ready. The image does not supply or flash firmware or FPGA images. Outside the container on Debian trixie, install `soapysdr0.8-module-bladerf`.
 
+SoapySDR discovery looks only for bladeRF. With no radio list, `airsweeper doctor` reports discovery failures. Native drivers can still find their radios. For multiple bladeRFs, configure each with its full serial number.
+
+The driver offers 2 MS/s and 1 MS/s where available. A rate mismatch fails the attempt before recording.
+
 The recorder saves floating-point samples, eight bytes per IQ pair. At 2 MS/s that needs 16 MB/s before compression. An overflow reports no exact count, so the recorder rejects that attempt rather than marking the recording as complete. The usual clock check still applies.
 
 ## Several radios
 
-Every radio that is plugged in is used, and the slices are dealt out between them. That shortens a sweep and changes nothing else.
+By default the sweep shares slices among the radios it discovers, using each within its tuning range.
 
 To give radios names, limits or a fixed gain, list them. Once there is a list, only the radios on it are used.
 
@@ -48,7 +52,7 @@ gain = 28.0
 
 ## Gain
 
-With `gain = "auto"` each slice gets a short test, and the highest gain at which the receiver is not overloaded is used. A strong transmitter close by can still overload it. airsweeper then says "overload" for that slice, because some of what it shows there may not be real.
+With `gain = "auto"` the recorder tries up to six settings per slice. It normally chooses the lowest gain within 1 dB of the best signal-to-noise ratio before clipping. For weak signals it takes a middle setting. A strong transmitter close by can still overload it. airsweeper then says "overload" for that slice, because some of what it shows there may not be real.
 
 ## Lost samples
 
@@ -61,7 +65,7 @@ The clock has limits. It cannot tell a gap shorter than about 25 ms from a late 
 Samples wait in memory while the disk is slow, up to 512 MB for each radio. That is about 12 seconds at 10 MS/s. It does not help when the computer is too busy to take samples from the driver in time, which is the more common cause. The Airspy library holds only 8 blocks, about 50 ms at 10 MS/s, and drops what comes after that. What helps:
 
 - Leave the computer enough free memory. A shortage makes every program stall.
-- Record first and analyse later: `airsweeper record`, then `airsweeper analyse --once`.
+- Record first with `airsweeper record`, then run `airsweeper analyse --once`. With several radios run `airsweeper record --radio LABEL` once for each.
 - Build the library with a longer queue. Its length is fixed when it is built and must be a power of two. This makes an image that holds 128 blocks, about 0.8 seconds:
 
 ```dockerfile

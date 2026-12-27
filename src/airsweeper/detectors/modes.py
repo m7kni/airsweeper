@@ -18,8 +18,9 @@ from scipy import ndimage, signal
 
 from airsweeper.detectors.base import Context, SliceSubject
 from airsweeper.model import Candidate, Certainty, Evidence, Fact, Span, score_count
+from airsweeper.slicing import MODE_S
 
-CENTRE_HZ = 1_090_000_000
+CENTRE_HZ = MODE_S.hz
 WIDTH_HZ = 2_000_000
 RATE = 10_000_000  # five samples to half a microsecond
 CHIP = 5
@@ -65,8 +66,7 @@ class ModeS:
 
     def examine(self, subject: SliceSubject, context: Context) -> Iterable[Evidence]:
         survey = subject.survey
-        part = survey.freqs[survey.usable]
-        if not part[0] + 0.7e6 <= CENTRE_HZ <= part[-1] - 0.7e6:
+        if not MODE_S.fits(survey.centre_hz, survey.usable_hz, survey.rate_hz):
             return
         noise = survey.noise_density(CENTRE_HZ - 8e5, CENTRE_HZ + 8e5)
         budget = min(self.SECONDS, self.MOST_SAMPLES / survey.rate_hz, survey.seconds)

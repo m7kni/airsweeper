@@ -15,7 +15,7 @@ from collections.abc import Iterator, Mapping
 import numpy as np
 from scipy import ndimage, signal
 
-from airsweeper.channel import Channel
+from airsweeper.channel import Channel, percentile
 from airsweeper.detectors.hdlc import checked_frames, unique
 from airsweeper.detectors.srd import Bits, Floats, _bursts, _packet_period
 from airsweeper.model import Candidate, Certainty, Evidence, Fact, score_count
@@ -305,7 +305,7 @@ def _structures(subject: Channel) -> tuple[int, int]:
         narrow = signal.oaconvolve(cut, taps, mode="same")
         width = round(rate * 0.005)
         power = ndimage.uniform_filter1d(abs(narrow) ** 2, width)
-        active = power > 5 * np.percentile(power[::width], 10)
+        active = power > 5 * percentile(power[::width], 10)
         if not active.any():
             active[:] = True
         edges = np.flatnonzero(np.diff(np.r_[False, active, False])).reshape(-1, 2)

@@ -37,7 +37,7 @@ airsweeper reanalyse --names                  # only decide on names again; take
 
 The page says how each signal was found and what its name rests on. For results from an older version, `--names` fills in the second; the first needs the whole analysis again.
 
-A running airsweeper does the work. If none runs, start `airsweeper analyse --once`.
+Without `--names`, this queues matching finished or failed recordings that still have samples. If no analyser is running, start `airsweeper analyse --once`. The `--names` option works immediately across the whole catalogue and ignores the filters.
 Signals and unknown groups are rebuilt at startup, when analysis becomes idle and at intervals while it is busy. New results can take a short time to appear on the page after a recording is analysed.
 
 ## Take a signal out
@@ -64,7 +64,7 @@ The command also lists signals that were perhaps made in the receiver or by elec
 airsweeper import /path/to/folder
 ```
 
-Any SigMF recording with one channel and one capture works. Only the frequency, rate, time and format are taken over: an author's name or a position in the file is not copied.
+Use a single SigMF channel and capture, with at least 0.1 seconds of samples beside the metadata. Rates from 1 kS/s to 1 GS/s and formats `ci8`, `cu8`, `ci16_le` and `cf32_le` are accepted. Import keeps recognised fields such as gain, scale and gaps. It omits the author and position.
 
 ## Check known channels
 
@@ -138,6 +138,10 @@ admission and the optional signal gate. It adds no
 readers by default. A frequency alone cannot distinguish a voice call,
 a control channel and a packet burst. Repeat `--channel` to request all
 applicable readers in the same pass. A voice reader alone can miss data.
+
+Use `--retain` for `observe`, any `listen-` reader or `--from-cache`.
+Channels for `packet-pocsag`, `packet-flex`, `packet-dmr`, `packet-dcs` and
+long amateur slots must be at most 25 kHz wide.
 
 | Input | Readers to request |
 | --- | --- |
@@ -225,7 +229,7 @@ An encrypted call keeps its metadata without audio. A missing encryption
 flag does not suppress audio or trigger a second pass. The interval
 index lets you replay from the original. The harvest withholds new sample
 caches on overlapping channels during the affected minutes. Use
-`--read-from original` to revisit an indexed window from its parent.
+`backfill --read-from original` to revisit an indexed window from its parent.
 
 An unverified result is an observation. A picture from SSTV, Feld Hell,
 analogue television or a checked digital television message is listed under `decoded.file` and `decoded.sha256`. A table check does not verify video.
@@ -281,10 +285,9 @@ ordinal for identical events at the same sample. The
 `pocsag` and `flex` detectors have different acceptance rules.
 
 Short E9CA and hopping FSK packets use 100 kS/s, and telemetry with
-CRC-8 uses 150 kS/s. One-second detection intervals keep a loud neighbour
-from setting the threshold for an entire cut. Their overlap is 100 ms for
-E9CA and 200 ms for the others. Repeated checks on the same bytes within
-a millisecond count once in retained output.
+CRC-8 uses 150 kS/s. E9CA finds individual transmissions. The other two
+readers step forward one second at a time with 200 ms of overlap.
+Repeated checks on the same bytes less than a millisecond apart count once.
 
 For `packet-sensor-rtl433`, matching checked reports at the same sample with the
 same decoded fields are counted once across neighbouring overlapping cuts of
@@ -400,8 +403,10 @@ The connection reads the radio schema in a read-only transaction. The
 local harvest database still supplies sample ranges and receives all
 writes. Resynchronise the replica after a successful run.
 
-Run the same command after an interruption. The `work` table records each
-attempt's state. A changed input or detector version makes its checks due again.
+## Resume a harvest
+
+Repeat the `harvest` command after an interruption. The `work` table records
+each attempt. A changed reader build can require a new folder or a backfill.
 Adding a channel leaves the previous results in place. Use a separate data folder
 for independent experiments.
 
@@ -547,7 +552,7 @@ This deletes samples and keeps their results. It says how much it will delete, a
 
 ## Ask who might use a frequency
 
-The UK pack comes with a cut-down copy of Ofcom's licence register. A signal's page lists licence holders whose entry matches its frequency and type, nearest first when you have set a location. A match is a possibility, not proof. To get the current register:
+The UK pack comes with a cut-down copy of Ofcom's licence register. A signal's page lists up to 20 possible matches by frequency. Named entries come first, then compatible emissions, then nearer sites if you set a location. A match is a possibility, not proof. To get the current register:
 
 ```sh
 airsweeper fetch-register
@@ -555,8 +560,8 @@ airsweeper fetch-register
 
 ## When something fails
 
-- **Recordings, "failed".** The page says why. A recording that takes too long or too much memory fails alone; the others go on. Raise `time_factor` or `memory_mb` and run `reanalyse`.
-- **Detectors that failed.** A recording's page names them. A detector that crashes is never counted as "nothing heard".
+- **Recordings, "failed".** The page says why. A recording that takes too long or too much memory fails alone; the others go on. For examination failures, raise `time_factor` or `memory_mb` and run `reanalyse`.
+- **Detectors that failed.** A recording's page names them. If parallel examination crashes or stalls, the analyser retries on one thread with all selected detectors. A failure traced to one detector triggers a retry without it for that recording.
 - **"This host name is not allowed".** Add the name to `hosts` under `[web]`. The page only answers to names that it knows, so that a web site you visit cannot read it through your browser.
 - **Everything looks weak, or "overload" is everywhere.** See [gain](radios.md#gain).
 

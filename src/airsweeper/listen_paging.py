@@ -543,13 +543,19 @@ def _combine(choices, mode):
         yield best
 
 
-def read(iq, rate, mode):
-    """Locate addresses and frame markers independently of decoder output buffering."""
+def read(iq, rate, mode, *, owned=None):
+    """Locate addresses and frame markers. Only seam reads may restrict the sample range."""
     if mode not in MODES or rate <= 0:
         raise ValueError("expected paging mode and positive sample rate")
     if len(iq) < rate // 10:
         return [], (0, 0)
     cuts = list(spans(iq, rate, paging=True))
+    if owned is not None and mode == "pocsag":
+        # Locate bursts on the whole seam, then omit independent cuts that
+        # cannot own an address. Rounding can move the last sample up to b.
+        # FLEX also needs the other routes to reconcile its continuous pass.
+        first, stop = owned
+        cuts = [(a, b) for a, b in cuts if b >= first and a < stop]
     rows, stats = _read_cuts(iq, rate, mode, cuts)
     if mode == "flex":
         # Restarting multimon-ng can lose sync even with the entire phase

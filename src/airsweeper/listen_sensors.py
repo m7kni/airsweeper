@@ -6,6 +6,7 @@ import subprocess
 import numpy as np
 from scipy import ndimage, signal
 
+from airsweeper.channel import percentile
 from airsweeper.detectors import sensors
 from airsweeper.diagnostics import decoder_env, run_program
 from airsweeper.listen_bursts import spans
@@ -223,7 +224,7 @@ def tyres(iq, rate):
     if count < 8:
         return
     power = (abs(iq[: count * step]) ** 2).reshape(count, step).mean(axis=1)
-    active = ndimage.maximum_filter1d(power > 4 * np.percentile(power, 10), 3)
+    active = ndimage.maximum_filter1d(power > 4 * percentile(power, 10), 3)
     edges = np.flatnonzero(np.diff(np.r_[False, active, False])).reshape(-1, 2)
     for first, stop in edges:
         # A 5.5 ms transmission plus one half-ms block at each edge.

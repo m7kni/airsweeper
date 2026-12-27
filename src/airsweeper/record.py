@@ -18,6 +18,7 @@ from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config, PassPlan, Radio
 from airsweeper.plan import BACKLOG, BYTES, GAIN_TEST_S, Slice, parts, slices
 from airsweeper.sigmf import DTYPES, FULL_SCALE, Meta, recording_name, sync_folder, write_meta
+from airsweeper.sources import shared
 from airsweeper.sources.base import Capture, RadioInfo, Source, SourceError
 from airsweeper.storage import Folder, lacks_room, remove_oldest
 
@@ -99,7 +100,8 @@ class Recorder:
         self.catalogue.status(f"record:{self.radio.label}", state, detail)
 
     def _pass(self, plan: PassPlan, on_recorded: Callable[[int, int], None] | None) -> None:
-        everything = slices(plan, self.everyone)
+        # Under "run" the supervisor already printed the coverage warnings.
+        everything = slices(plan, self.everyone, warn=None if shared() else self.say)
         settings = json.dumps({"pass": asdict(plan), "slices": len(everything)}, sort_keys=True)
         pass_id = self.catalogue.open_pass(plan.name, settings)
         mine = [item for item in everything if item.radio == self.radio.label]

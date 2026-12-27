@@ -1,0 +1,5 @@
+[dmr-short-lc]
+experimental = true
+weak = true
+floor = 0.48
+tested = "synthetic"

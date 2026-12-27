@@ -66,6 +66,23 @@ def test_cli_control_saved_once(tmp_path):
     assert not list(out.glob("*.mp3"))
 
 
+@pytest.mark.parametrize(("rate", "count"), [(48000, 33009), (50000, 34384)])
+def test_packet_with_a_short_final_sync_block(rate, count):
+    from airsweeper.synth.dmr_data import packet
+    from airsweeper.synth.scene import resample
+
+    # Five final search positions give a contiguous but read-only window.
+    rng = np.random.default_rng(23)
+    tx = resample(packet(rng, confirmed=True), 48000, rate)
+    iq = mix([], 0, rate, count / rate, rng, noise_rms=0.003)
+    iq[-len(tx) :] += tx
+    rows, counts = listen_dmr.read(np.repeat(iq, 2)[::2], rate)
+    [(delay, _, fields)] = rows
+    assert counts == (1, 0)
+    assert delay == pytest.approx((count - len(tx)) / rate + 0.07375, abs=2 / rate)
+    assert fields["message_check"] == "CRC-32"
+
+
 def test_packet_checks_at_each_rate():
     from airsweeper.synth.dmr_data import packet
 
