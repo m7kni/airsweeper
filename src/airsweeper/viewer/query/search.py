@@ -13,7 +13,7 @@ from uuid import UUID
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
-from airsweeper.viewer import paging, refresh
+from airsweeper.viewer import content, paging, refresh
 from airsweeper.viewer.edits import bulk
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.ids import Identity
@@ -181,7 +181,8 @@ async def _items(conn: AsyncConnection, match: Match, events: list[int]) -> list
         conn,
         f"""SELECT e.event_key AS key,r.uid AS recording,e.t,e.kind::text AS kind,
             coalesce(p.name,'') AS type,p.title,e.freq_hz,e.seconds,e.snr_db,e.checked::text AS checked,
-            e.encrypted,e.frame_type,r.radio AS receiver,left(coalesce(s.text,s.transcript),{_SNIPPET}) AS text,
+            {content.ENCRYPTED} AS encrypted,e.frame_type,r.radio AS receiver,
+            coalesce(s.text,s.transcript) AS text,r.path,c.mp3,e.fields,
             ARRAY(SELECT DISTINCT g.name FROM viewer.item_tag g
                 WHERE g.key=e.event_key AND g.recording=r.uid ORDER BY 1) AS tags,
             ARRAY[{",".join(marks) or "NULL"}]::text[] AS marks,
@@ -191,6 +192,7 @@ async def _items(conn: AsyncConnection, match: Match, events: list[int]) -> list
                 FROM event_party x JOIN party q ON q.id=x.party_id
                 WHERE x.event_id=e.id) AS who
         FROM event e JOIN recording r ON r.id=e.recording_id LEFT JOIN protocol p ON p.id=e.protocol_id
+        LEFT JOIN call c ON c.event_id=e.id
         LEFT JOIN viewer_derived.search_item s ON s.recording=r.uid AND s.uid=e.uid
             AND s.event=e.id AND s.t=e.t
         WHERE e.id=ANY(%(_events)s) ORDER BY e.t DESC,e.uid DESC,r.uid DESC""",
@@ -235,7 +237,14 @@ def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[st
         }
         for one in who
     ]
-    row |= {"recording": row["recording"].hex, "t": stamp(row["t"])}
+    text = None if row["encrypted"] else content.words(row, row["text"])
+    row |= {
+        "recording": row["recording"].hex,
+        "t": stamp(row["t"]),
+        "text": text and text[:_SNIPPET],
+    }
+    for name in ("path", "mp3", "fields"):
+        del row[name]
     return {**row, "identities": identities, "matched": matched}
 
 

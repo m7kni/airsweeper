@@ -40,7 +40,7 @@ _CARDS = """WITH line AS MATERIALIZED (
         UNION ALL SELECT 'call '||one,0,one,NULL FROM unnest(%(_alone)s::bigint[]) one),
     known AS MATERIALIZED (SELECT line.*,e.event_key AS key,r.uid AS recording,e.uid,e.t,e.seconds,e.freq_hz,
             {encrypted} AS encrypted,coalesce(p.name,'') AS type,
-            p.title,w_c.mp3 IS NOT NULL AS stored,nullif(w_s.transcript,'') AS said,({where}) AS fits
+            p.title,w_c.mp3 IS NOT NULL AS stored,coalesce(w_s.transcript,'')<>'' AS said,({where}) AS fits
         FROM line JOIN event e ON e.id=line.call JOIN recording r ON r.id=e.recording_id
         LEFT JOIN call w_c ON w_c.event_id=e.id LEFT JOIN protocol p ON p.id=e.protocol_id
         LEFT JOIN viewer_derived.search_item w_s ON w_s.recording=r.uid AND w_s.uid=e.uid
@@ -53,11 +53,10 @@ _CARDS = """WITH line AS MATERIALIZED (
         bool_or(encrypted) AS some_encrypted,
         bool_or(stored AND copy_of IS NULL AND NOT encrypted) AS stored,(array_agg(freq_hz ORDER BY ordinal))[1] AS freq_hz,
         (array_agg(type ORDER BY ordinal))[1] AS type,(array_agg(title ORDER BY ordinal))[1] AS title,
-        (array_agg(left(said,{length}) ORDER BY ordinal) FILTER (WHERE said IS NOT NULL AND NOT encrypted))[1]
-            AS first_words,
+        (array_agg(call ORDER BY ordinal) FILTER (WHERE said AND NOT encrypted))[1] AS first_said,
         array_agg(key ORDER BY ordinal) FILTER (WHERE copy_of IS NULL) AS keys,
         array_agg(recording ORDER BY ordinal) FILTER (WHERE copy_of IS NULL) AS recordings
-    FROM known GROUP BY id""".replace("{length}", str(_WORDS)).replace(
+    FROM known GROUP BY id""".replace(
     "{encrypted}", content.ENCRYPTED.replace("c.status", "w_c.status")
 )
 # One call for each speaker is enough to know who it is, however long they talked.
@@ -209,21 +208,18 @@ def _around(text: str, words: list[str]) -> dict[str, Any]:
     }
 
 
-async def _found(conn: AsyncConnection, match: Match, events: list[int]) -> dict[int, dict]:
-    """The words of the call that stands for each card, if the search was for words."""
-    words = [term.asked.text for term in match.terms if isinstance(term.asked, Word)]
-    if not words or not events:
-        return {}
+async def _said(conn: AsyncConnection, events: set[int]) -> dict[int, str]:
+    """What was said in these calls, as far as a card may show it."""
     rows = await _dicts(
         conn,
-        f"""SELECT e.id,s.transcript FROM event e JOIN recording r ON r.id=e.recording_id
+        f"""SELECT e.id,s.transcript,r.path,c.mp3,e.fields FROM event e
+        JOIN recording r ON r.id=e.recording_id
         JOIN viewer_derived.search_item s ON s.recording=r.uid AND s.uid=e.uid AND s.event=e.id AND s.t=e.t
         LEFT JOIN call c ON c.event_id=e.id
-        WHERE e.id=ANY(%(_events)s) AND s.transcript<>''
-            AND NOT {content.ENCRYPTED}""",
-        {"_events": events},
+        WHERE e.id=ANY(%(_events)s) AND s.transcript<>'' AND NOT {content.ENCRYPTED}""",
+        {"_events": sorted(events)},
     )
-    return {row["id"]: _around(row["transcript"], words) for row in rows}
+    return {row["id"]: content.words(row, row["transcript"]) or "" for row in rows}
 
 
 async def _cards(
@@ -250,10 +246,16 @@ async def _cards(
         {"_e": events},
     )
     keys = {one["id"]: (one["event_key"], one["uid"].hex) for one in numbers}
-    found = await _found(conn, match, events)
+    said = await _said(conn, {row["first_said"] for row in rows.values()} - {None} | set(events))
+    words = [term.asked.text for term in match.terms if isinstance(term.asked, Word)]
     return [
         _card(
-            rows[name], people.get(name, []), named, first[keys[rows[name]["first_match"]]], found
+            rows[name],
+            people.get(name, []),
+            named,
+            first[keys[rows[name]["first_match"]]],
+            said,
+            words,
         )
         for name in chosen
     ]
@@ -264,7 +266,8 @@ def _card(
     people: list[dict[str, Any]],
     named: dict[str, str],
     call: dict[str, Any],
-    found: dict[int, dict[str, Any]],
+    spoken: dict[int, str],
+    words: list[str],
 ) -> dict[str, Any]:
     speakers: dict[str, dict[str, Any]] = {}
     to = None
@@ -276,6 +279,7 @@ def _card(
         elif one["role"] in ("group", "receiver") and not to:
             to = said
     secret = row["encrypted"]
+    begins, matched = spoken.get(row["first_said"]), spoken.get(row["first_match"])
     return {
         "key": call["key"],
         "recording": call["recording"],
@@ -294,8 +298,9 @@ def _card(
         "encrypted": secret,
         "some_encrypted": row["some_encrypted"],
         "sound": not secret and row["stored"] and row["type"] in files.AUDIBLE,
-        "first_words": None if secret else row["first_words"],
-        "found": None if secret else found.get(row["first_match"]),
+        "first_words": begins[:_WORDS] if begins else None,
+        # The words of the call that stands for the card, if the search was for words.
+        "found": _around(matched, words) if words and matched else None,
         # What an action on the card gets. A copy is the same call, so it is not among them.
         "members": [
             {"key": key, "recording": uid.hex}

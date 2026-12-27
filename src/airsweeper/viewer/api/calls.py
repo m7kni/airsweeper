@@ -112,10 +112,7 @@ def _said(row: Row, readings: list[Row]) -> Row:
         done.append((row["joined_text"], None))
     if done:
         text, model = done[0]
-        places = content.stored_places(row["path"], row["mp3"], row["fields"])
-        if text and any(place in text for place in places):
-            text = content.STORED
-        return {"state": "done", "text": text, "model": model}
+        return {"state": "done", "text": content.words(row, text), "model": model}
     states = {one["state"] for one in readings}
     for state in ("waiting", "no speech", "failed"):
         if state in states:
