@@ -69,6 +69,13 @@ class Viewer:
         raise AssertionError(f"Tab does not reach {target}")
 
 
+def _settings(module: Any, folder: Path, pg: psycopg.Connection) -> str:
+    """A check may prepare its own database and local media before the viewer starts."""
+    if prepare := getattr(module, "viewer_settings", None):
+        return prepare(folder, pg)
+    return ""
+
+
 def names() -> list[str]:
     return sorted(p.stem.removeprefix("check_") for p in Path(__file__).parent.glob("check_*.py"))
 
@@ -200,17 +207,18 @@ def main(arguments: list[str] | None = None) -> int:
                             TemporaryDirectory(dir=folder) as copies,  # has mode 700
                             servers.copy(dsn, "one_run") as own,
                             servers.connect(own) as pg,
-                            servers.viewer(
-                                folder,
-                                servers.as_reader(own),
-                                sound,
-                                edit=own if edits else None,
-                                copies=Path(copies) if edits else None,
-                            ) as url,
                         ):
                             pg.execute("SET search_path=radio,public")
-                            viewer = Viewer(url, theme, pg, audio=audio)
-                            _run(getattr(module, path), path, browser, viewer, shot)
+                            more = _settings(module, folder, pg)
+                            with servers.viewer(
+                                folder,
+                                servers.as_reader(own),
+                                more + sound,
+                                edit=own if edits else None,
+                                copies=Path(copies) if edits else None,
+                            ) as url:
+                                viewer = Viewer(url, theme, pg, audio=audio)
+                                _run(getattr(module, path), path, browser, viewer, shot)
                         print("passed ", title, flush=True)
                     except Exception:  # noqa: BLE001 - report every check, then fail at the end
                         failed += 1
