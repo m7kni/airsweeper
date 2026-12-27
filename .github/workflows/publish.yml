@@ -12,8 +12,30 @@ concurrency:
   group: publish
   cancel-in-progress: false
 jobs:
+  checked:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {actions: read, contents: read}
+    steps:
+      - name: Check the revision before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          # A manual run has no ci-success dependency. Look up the same main push once.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+              -X GET -f event=push -f branch=main -f head_sha="$GITHUB_SHA")
+            jq -e 'any(.workflow_runs[]; .event == "push" and .head_branch == "main" and
+              .head_sha == env.GITHUB_SHA and .conclusion == "success")' <<< "$runs"
+          fi
+          if [ -n "$TAG" ]; then
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+            test "$sha" = "$GITHUB_SHA"
+          fi
   image:
-    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    needs: checked
     permissions:
       contents: write # attaches the lists of contents to the release
       packages: write # pushes the image
@@ -22,6 +44,7 @@ jobs:
       security-events: write # uploads container scan results
     uses: rknightion/.github/.github/workflows/container-publish.yml@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
     with:
+      checkout-ref: ${{ github.sha }}
       release-tag: ${{ inputs.release_tag }}
       image-licenses: MIT AND GPL-2.0-or-later AND GPL-3.0-or-later AND LGPL-2.0-or-later AND LGPL-2.1-or-later AND LGPL-3.0-only AND Apache-2.0 AND MPL-2.0 AND BSD-3-Clause AND BSL-1.0
       trivy-ignore-unfixed: true
@@ -36,7 +59,7 @@ jobs:
       packages: read # pulls the image that was just pushed
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {ref: "${{ inputs.release_tag }}", persist-credentials: false}
+        with: {ref: "${{ github.sha }}", persist-credentials: false}
       - uses: rknightion/.github/.github/actions/setup-just@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
