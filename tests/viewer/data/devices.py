@@ -12,6 +12,7 @@ SPARSE = "rtl433%2Fexample::EX-Sparse"
 LONG = "rtl433%2Fexample::EX-Long"
 METER = "wmbus::EX-Meter"
 STATES = "wmbus::EX-States"
+REPORTS = "rtl433%2Fexample::EX-Reports"
 
 
 def _rows() -> list[Recording]:
@@ -57,6 +58,17 @@ def _rows() -> list[Recording]:
         heard(
             first, 700 + i, value, name="EX-States", mode="wmbus", unit="Wh", passed=passed, **more
         )
+
+    # Reports with the same checks but different stored states.
+    device = {"scheme": "rtl433/example", "value": "EX-Reports", "role": "device"}
+    for i, (top, details, value) in enumerate([
+        ({}, {}, 0), ({"protected": True}, {}, 5), ({}, {"protected": True}, 10),
+    ]):  # fmt: skip
+        last.heard(
+            "sensor-rtl433", 800 + i, decoded={"type": "EX report", **details},
+            parties=[device], measurements=[{"name": "temperature", "unit": "C", "value": value}],
+            **top,
+        )  # fmt: skip
 
     def packet(second, mode, passed, **fields):
         last.heard(mode, second, passed, decoded=fields)
@@ -121,6 +133,14 @@ def _rows() -> list[Recording]:
     )
     packet(970, "lora", None, type="PHY header", symbol_rate=125)
     packet(980, "aprs", True, type="position", speed=7)
+    packet(
+        990, "il2p", True, type="UI", variant="EX Frame", address="EX06", path=["EX07"], speed=2400
+    )
+    packet(1000, "il2p", True, type="UI", variant="EX Frame", address="EX08", path=["EX09"],
+           symbol_rate=4800, protected=True)  # fmt: skip
+    last.heard("il2p", 1010, True, protected=True, decoded={
+        "type": "UI", "variant": "EX Frame", "address": "EX10", "path": ["EX11"], "speed": 9600,
+    })  # fmt: skip
     return shifts
 
 

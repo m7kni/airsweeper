@@ -82,6 +82,12 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(long_path).to_have_attribute("d", re.compile(r"^(M[^ML]+L[^ML]+){3}$"))
     _shot(page, viewer, "sensor-gaps")
 
+    _open(page, viewer, "devices", tab="sensors", device=devices.REPORTS)
+    expect(page.get_by_text("3 receptions, 1 reading", exact=True)).to_be_visible()
+    reports = page.get_by_role("table", name="Recent receptions")
+    expect(reports.get_by_role("row", name=re.compile("Encrypted.*Check passed"))).to_have_count(2)
+    expect(reports.get_by_role("row", name=re.compile("0 C.*Check passed"))).to_have_count(1)
+
     _open(page, viewer, "devices", tab="meters")
     expect(page.get_by_text("12 receptions, 0 readings", exact=True)).to_be_visible()
     _shot(page, viewer, "meters")
@@ -100,6 +106,10 @@ def check(page: Page, viewer: Viewer) -> None:
     rows = page.get_by_role("table", name="Packets")
     expect(rows.get_by_role("row", name=re.compile("EX A.*Check failed"))).to_have_count(1)
     expect(rows.get_by_role("row", name=re.compile("EX A.*No check"))).to_have_count(1)
+    disclosed = rows.get_by_role("row", name=re.compile("EX Frame.*EX08"))
+    expect(disclosed.get_by_text("Encrypted", exact=True)).to_be_visible()
+    expect(disclosed.get_by_text("Not shown", exact=True)).to_be_visible()
+    expect(disclosed.get_by_text("4800 Bd", exact=True)).to_be_visible()
     for words in (
         "No payload check",
         "Present · Passed",

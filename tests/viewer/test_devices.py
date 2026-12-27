@@ -9,6 +9,7 @@ from starlette.testclient import TestClient
 
 from airsweeper import listen_search
 from airsweeper.viewer import create_app
+from airsweeper.viewer.api.devices import _packet
 from airsweeper.viewer.settings import Settings
 from tests.viewer.data import devices, servers
 
@@ -131,3 +132,48 @@ def test_packets_filter_only_metadata_shown_in_the_list(browser: TestClient) -> 
         ("passed", {"present": True, "passed": None}),
         ("passed", {"present": False, "passed": None}),
     ]
+
+
+def test_packet_distinguishes_unavailable_path() -> None:
+    """The list can say why it does not show a path without depending on the hops."""
+    frame = {
+        "key": "a" * 64, "recording": "b" * 32, "t": "2026-02-01T20:00Z",
+        "type": "il2p", "kind": "frame", "checked": "none", "path": None, "mp3": None,
+        "fields": {"decoded": {"address": "EX06", "symbol_rate": 4800}},
+    }  # fmt: skip
+    encrypted = _packet(frame | {"encrypted": True})
+    clear = _packet(frame | {"encrypted": False})
+    assert encrypted.get("path_hidden") is True
+    assert clear.get("path_hidden") is False
+    for row in (encrypted, clear):
+        assert (row["path"], row["address"], row["symbol_rate"], row["checked"]) == (
+            [], "EX06", 4800, "none",
+        )  # fmt: skip
+
+
+def test_device_and_packet_report_states(browser: TestClient) -> None:
+    found = ask(browser, "devices", tab="sensors", device=devices.REPORTS)
+    [device] = found["devices"]
+    assert (device["receptions"], device["readings"]) == (3, 1)
+    assert device["last_heard"]["reading_state"] == "encrypted"
+    assert device["last_measured"]["value"] == 0
+    assert [(r["reading_state"], r["value"], r["unit"], r["checked"]) for r in found["recent"]] == [
+        ("encrypted", None, None, "passed"), ("encrypted", None, None, "passed"),
+        ("measured", 0, "C", "passed"),
+    ]  # fmt: skip
+    [series] = found["series"]
+    assert [point["value"] for point in series["points"]] == [0]
+
+    packets = ask(browser, "packets", type="il2p")["items"]
+    assert [(r["address"], r["encrypted"], r["path"], r["symbol_rate"]) for r in packets] == [
+        ("EX10", True, [], None), ("EX08", True, [], 4800), ("EX06", False, ["EX07"], 2400),
+    ]  # fmt: skip
+    for query, want in [
+        ({"path": "EX09"}, []), ({"symbol_rate": "9600"}, []), ({"path": "EX07"}, packets[2:]),
+        ({"address": "EX08", "variant": "EX Frame", "check": "passed", "symbol_rate": "4800"}, packets[1:2]),
+    ]:  # fmt: skip
+        assert ask(browser, "packets", type="il2p", **query)["items"] == want
+        assert ask(browser, "packets/count", type="il2p", **query) == {
+            "count": len(want),
+            "complete": True,
+        }
