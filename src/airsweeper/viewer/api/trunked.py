@@ -199,7 +199,7 @@ async def _window(
         number = top["id"]
     given = Filter(start=values.get("from"), end=values.get("to"), routine=True)
     match = Match(given, number, {**values, "marker": number})
-    match.add(f"e.id<=%(marker)s AND ({where}) AND {hours.FROZEN}")
+    match.add(hours.one(f"e.id<=%(marker)s AND ({where})"))
     # Every matching event must have this link. Prefer a handset to a potentially busy
     # group. The full predicate still checks roles, ambiguous directions and other filters.
     for key in ("radio", "sender", "recipient", "group"):
@@ -273,7 +273,7 @@ async def items(request: Request) -> JSONResponse:
         later = {"count": 0, "state": "exact"}
         if request.query_params.get("after") or request.query_params.get("marker"):
             later = await paging.arrivals(
-                conn, page["marker"], where=f"({where}) AND {hours.ONE}", params=values
+                conn, page["marker"], where=hours.one(where), params=values
             )
     return JSONResponse({**page, "items": rows, "arrivals": later})
 
@@ -388,7 +388,7 @@ async def arrivals(request: Request) -> JSONResponse:
         found = await paging.arrivals(
             conn,
             request.query_params.get("marker", ""),
-            where=f"({where}) AND {hours.ONE}",
+            where=hours.one(where),
             params=values,
         )
     return JSONResponse(found)

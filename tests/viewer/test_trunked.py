@@ -10,6 +10,7 @@ from starlette.testclient import TestClient
 
 from tests.viewer import data
 from tests.viewer.data import trunked
+from tests.viewer.test_devices import ask as devices
 from tests.viewer.test_edits import World, world
 from tests.viewer.test_refresh import catch_up
 
@@ -248,6 +249,63 @@ def test_frame_tunings_across_pages_and_refresh(world: World) -> None:
             900,
             12500,
         ]
+
+
+def test_device_and_trunked_counts_agree(world: World) -> None:
+    made = trunked.recording("ex-device-frame")
+    for offset in (0, 700):
+        made.heard(
+            "dmr",
+            1,
+            frequency_hz=data.TRUNKED + offset,
+            decoded={"type": "control", "frame_hex": "abcd"},
+            parties=[{"role": "device", "scheme": "sensor", "value": "EX-Sensor"}],
+            measurements=[{"name": "speed", "unit": "m/s", "value": 2}],
+        )
+    trunked.install(world.pg, world.folder, made, replica=True)
+    client = world.browser()
+    for refreshed in (False, True):
+        if refreshed:
+            catch_up(world)
+        [card] = devices(client, "devices")["devices"]
+        assert card["receptions"] == card["readings"] == ask(client, "summary")["frames"] == 1
+
+
+def test_only_matching_tunings_compete(world: World) -> None:
+    client = world.browser()
+    before = ask(client, "items")["marker"]
+    made = trunked.recording("ex-filtered-tunings")
+    for offset, second, site in ((0, 1, 2), (700, 1.00002, 2), (900, 0.99998, 3)):
+        made.heard(
+            "dmr",
+            second,
+            frequency_hz=data.TRUNKED + offset,
+            decoded={"type": "control", "frame_hex": "abcd", "site": site},
+        )
+    trunked.install(world.pg, world.folder, made, replica=True)
+    at = trunked.START + timedelta(seconds=1)
+
+    def seen(**filters: Any) -> tuple[list[int], int, int, int]:
+        page = ask(client, "items", **filters)
+        summary = ask(client, "summary", **filters, marker=page["marker"])
+        arrivals = ask(client, "arrivals", **filters, marker=before)
+        frozen = ask(client, "items", **filters, marker=before)
+        assert not frozen["items"]
+        offsets = [row["freq_hz"] - data.TRUNKED for row in page["items"]]
+        return offsets, summary["frames"], arrivals["count"], frozen["arrivals"]["count"]
+
+    assert seen() == ([0], 1, 1, 1)
+    assert {
+        "frequency": seen(freq=data.TRUNKED + 700),
+        "from": seen(**{"from": (at + timedelta(microseconds=1)).isoformat()}),
+        "to": seen(to=at.isoformat()),
+        "site": seen(site=3),
+    } == {
+        "frequency": ([700], 1, 1, 1),
+        "from": ([700], 1, 1, 1),
+        "to": ([900], 1, 1, 1),
+        "site": ([900], 1, 1, 1),
+    }
 
 
 def test_later_lower_tuning_keeps_the_frozen_frame(world: World) -> None:
