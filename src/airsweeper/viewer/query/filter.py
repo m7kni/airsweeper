@@ -25,7 +25,7 @@ KINDS = ("call", "message", "frame", "signal")
 CHECKS = ("passed", "failed", "none")
 # Where a word can be looked for, by its public name.
 PLACES = ("text", "said", "note", "name", "tag", "type", "place", "correction")
-HAS = ("audio", "note", "tag", "favourite", "correction")
+HAS = ("audio", "note", "tag", "favourite", "correction", "position")
 MODES = ("exact", "fuzzy")
 _MOST_WORDS = 10
 _MOST = 100
