@@ -17,7 +17,7 @@ from uuid import UUID
 
 from psycopg import AsyncConnection
 
-from airsweeper.viewer import files, paging, refresh
+from airsweeper.viewer import content, files, paging, refresh
 from airsweeper.viewer.edits import bulk
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import COUNTED, stamp
@@ -39,7 +39,7 @@ _CARDS = """WITH line AS MATERIALIZED (
             WHERE m.conversation=ANY(%(_groups)s)
         UNION ALL SELECT 'call '||one,0,one,NULL FROM unnest(%(_alone)s::bigint[]) one),
     known AS MATERIALIZED (SELECT line.*,e.event_key AS key,r.uid AS recording,e.uid,e.t,e.seconds,e.freq_hz,
-            e.encrypted OR w_c.status LIKE 'encrypted%%' AS encrypted,coalesce(p.name,'') AS type,
+            {encrypted} AS encrypted,coalesce(p.name,'') AS type,
             p.title,w_c.mp3 IS NOT NULL AS stored,nullif(w_s.transcript,'') AS said,({where}) AS fits
         FROM line JOIN event e ON e.id=line.call JOIN recording r ON r.id=e.recording_id
         LEFT JOIN call w_c ON w_c.event_id=e.id LEFT JOIN protocol p ON p.id=e.protocol_id
@@ -57,7 +57,9 @@ _CARDS = """WITH line AS MATERIALIZED (
             AS first_words,
         array_agg(key ORDER BY ordinal) FILTER (WHERE copy_of IS NULL) AS keys,
         array_agg(recording ORDER BY ordinal) FILTER (WHERE copy_of IS NULL) AS recordings
-    FROM known GROUP BY id""".replace("{length}", str(_WORDS))
+    FROM known GROUP BY id""".replace("{length}", str(_WORDS)).replace(
+    "{encrypted}", content.ENCRYPTED.replace("c.status", "w_c.status")
+)
 # One call for each speaker is enough to know who it is, however long they talked.
 _PEOPLE = """SELECT o.id,o.first,q.scheme,q.value,x.role FROM (
         SELECT m.conversation AS id,min(m.ordinal) AS first,min(m.call) AS call FROM {members} m
@@ -214,11 +216,11 @@ async def _found(conn: AsyncConnection, match: Match, events: list[int]) -> dict
         return {}
     rows = await _dicts(
         conn,
-        """SELECT e.id,s.transcript FROM event e JOIN recording r ON r.id=e.recording_id
+        f"""SELECT e.id,s.transcript FROM event e JOIN recording r ON r.id=e.recording_id
         JOIN viewer_derived.search_item s ON s.recording=r.uid AND s.uid=e.uid AND s.event=e.id AND s.t=e.t
         LEFT JOIN call c ON c.event_id=e.id
         WHERE e.id=ANY(%(_events)s) AND s.transcript<>''
-            AND NOT e.encrypted AND coalesce(c.status,'') NOT LIKE 'encrypted%%'""",
+            AND NOT {content.ENCRYPTED}""",
         {"_events": events},
     )
     return {row["id"]: _around(row["transcript"], words) for row in rows}
