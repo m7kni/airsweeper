@@ -11,7 +11,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
 from airsweeper.listen_embed import prose
-from airsweeper.viewer import refresh
+from airsweeper.viewer import content, refresh
 from airsweeper.viewer.api.changes import tables
 from airsweeper.viewer.api.items import _Item
 from airsweeper.viewer.db import Database
@@ -151,13 +151,13 @@ async def passages(
         sources += """ UNION ALL SELECT t.text,'Transcript' FROM transcript t
             WHERE e.kind='call' AND t.event_key=e.event_key AND t.state='done'"""
     extra = "" if concepts is None else f"AND i.concepts && {found.value(concepts)}::text[]"
-    sql = f"""SELECT e.event_key,r.uid,e.kind,e.fields,e.encrypted,r.path,c.mp3,e.t::date AS day,
+    sql = f"""SELECT e.event_key,r.uid,e.kind,e.fields,{content.ENCRYPTED} AS encrypted,r.path,c.mp3,e.t::date AS day,
         a.text,a.field,sha256(convert_to(a.text,'UTF8')) AS digest,i.updated,i.concepts IS NOT NULL AS ready
         FROM event e JOIN recording r ON e.recording_id=r.id JOIN protocol p ON p.id=e.protocol_id
         LEFT JOIN call c ON c.event_id=e.id CROSS JOIN LATERAL ({sources}) a
         LEFT JOIN viewer_derived.meaning_index i ON i.model={found.value(MODEL)}
             AND i.digest=sha256(convert_to(a.text,'UTF8'))
-        WHERE NOT e.encrypted AND p.name=ANY({found.value(options["allowed"])}::text[])
+        WHERE NOT {content.ENCRYPTED} AND p.name=ANY({found.value(options["allowed"])}::text[])
         AND NOT EXISTS(SELECT FROM position o WHERE o.event_id=e.id)
         AND length(a.text) BETWEEN 16 AND 4096 AND ({found.where}) {extra}
         ORDER BY e.t DESC,e.uid,r.uid,a.field,a.text"""

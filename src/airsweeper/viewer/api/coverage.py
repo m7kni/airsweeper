@@ -8,14 +8,14 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from airsweeper.viewer import meaning, refresh
+from airsweeper.viewer import content, meaning, refresh
 from airsweeper.viewer.api.changes import body, tables
 from airsweeper.viewer.api.items import _placeless
 from airsweeper.viewer.api.search import _filter
 from airsweeper.viewer.query import Filter
 from airsweeper.viewer.refresh import search_items
 
-_JOIN = """FROM event e JOIN recording r ON e.recording_id=r.id
+_JOIN = """FROM event e JOIN recording r ON e.recording_id=r.id LEFT JOIN call c ON c.event_id=e.id
     LEFT JOIN viewer_derived.search_item s ON s.recording=r.uid AND s.uid=e.uid AND s.event=e.id AND s.t=e.t"""
 
 
@@ -30,17 +30,17 @@ async def _fields(conn: AsyncConnection) -> list[dict[str, Any]]:
             t.state='done' AND strpos(s.transcript,t.text)>0,
             t.state='failed', t.state='waiting' OR (t.state='done' AND coalesce(strpos(s.transcript,t.text),0)=0),t.loaded
             {_JOIN} JOIN radio.call_transcript t ON t.event_id=e.id
-            WHERE t.state<>'not allowed'"""
+            WHERE t.state<>'not allowed' AND NOT {content.ENCRYPTED}"""
     sql = f"""WITH worth AS ({search_items._WORTH} UNION {search_items._EDITED}), fields AS (
         SELECT e.t::date AS day,v.field,'Words' AS model,v.ready,
             l.failed IS NOT NULL AND s.id IS NULL AS failed,
             l.failed IS NULL AND s.id IS NULL AS waiting,l.at AS updated
         {_JOIN} LEFT JOIN viewer_derived.loaded l ON l.recording=r.uid AND l.step='search'
         CROSS JOIN LATERAL (VALUES
-            ('Message',e.kind='message' AND NOT e.encrypted,s.text<>''),
-            ('Transcript',e.kind='call' AND NOT e.encrypted,s.transcript<>''),
+            ('Message',e.kind='message' AND NOT {content.ENCRYPTED},s.text<>''),
+            ('Transcript',e.kind='call' AND NOT {content.ENCRYPTED},s.transcript<>''),
             ('Type',e.protocol_id IS NOT NULL,s.title<>''),
-            ('Place',true,s.place<>''),('Identity',true,cardinality(s.identities)>0)
+            ('Place',NOT {content.ENCRYPTED},s.place<>''),('Identity',true,cardinality(s.identities)>0)
         ) v(field,possible,ready) WHERE v.possible AND e.id IN (SELECT id FROM worth)
         UNION ALL SELECT e.t::date,initcap(d.kind),'Edits',true,false,false,max(d.at)
         FROM viewer.edit d JOIN viewer.item i ON d.item=i.id JOIN recording r ON i.recording=r.uid
@@ -109,7 +109,7 @@ async def gaps(request: Request) -> JSONResponse:
     async with tables(request.app.state.db.read()) as conn:
         row = await (
             await conn.execute(
-                f"""SELECT count(*),count(*) FILTER(WHERE NOT e.encrypted AND
+                f"""SELECT count(*),count(*) FILTER(WHERE NOT {content.ENCRYPTED} AND
             CASE WHEN e.kind='call' THEN s.transcript<>'' ELSE s.text<>'' END) {_JOIN}
             WHERE e.kind IN ('message','call') AND (%(start)s::timestamptz IS NULL OR e.t>=%(start)s)
             AND (%(end)s::timestamptz IS NULL OR e.t<%(end)s)""",
