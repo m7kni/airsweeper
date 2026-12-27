@@ -29,7 +29,7 @@ const QUICK = [["home", "Home", "home"], ["search", "Search", "search"], ["calls
 // Screens that are reached from another one, and the menu entry they belong to.
 const UNDER = {
   __proto__: null, // the screen comes from the address, so it may be called "constructor"
-  coverage: "search", identity: "search", following: "home", devices: "messages", packets: "messages",
+  coverage: "search", identity: "search", following: "home", day: "home", devices: "messages", packets: "messages",
   measure: "workbench", compare: "workbench", unusual: "analysis", rules: "tags",
 };
 // Tabs that lead to more than one screen: [label, screen, tab].

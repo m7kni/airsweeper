@@ -1,0 +1,41 @@
+.day-layout {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(285px, 26%); gap: 16px;
+  overflow-wrap: anywhere;
+}
+.day-controls, .day-report > .note-box { margin-bottom: 16px; }
+.day-controls form + a { margin-right: auto; }
+.day-report .controls { margin: 14px 0 4px; }
+.day-report details { margin: 10px 0; }
+.day-report summary { cursor: pointer; color: var(--link); }
+.day-report .plain + .small, .day-report dl + .small, .day-table + .small { margin-top: 8px; }
+.day-report .card > .plain { margin-bottom: 8px; }
+.day-report .card .plain p + p { margin-top: 2px; }
+.day-lead { border-top: 3px solid var(--s1); }
+.day-lead h2 { font-size: 21px; }
+.day-lead p:not(.small) { font-size: 17px; line-height: 1.55; margin-bottom: 12px; max-width: 72ch; }
+.day-first dd { display: flex; gap: 3px 16px; flex-wrap: wrap; align-items: baseline; }
+.day-table td, .day-table th { text-align: right; padding: 7px 8px; white-space: nowrap; }
+.day-table th:first-child { text-align: left; padding-left: 0; }
+.day-calendar .acts { justify-content: space-between; }
+.day-month { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; margin: 8px 0; text-align: center; }
+.day-month span { color: var(--ink-2); font-size: 13px; }
+.day-month a { display: grid; place-items: center; min-height: 30px; border-radius: 5px; color: var(--ink-2); text-decoration: none; }
+.day-month a.recorded { color: var(--link); font-weight: 650; text-decoration: underline; text-underline-offset: 3px; }
+.day-month a:hover { background: var(--wash); }
+.day-month a[aria-current] { background: var(--main); color: white; }
+@media (max-width: 1160px) {
+  .day-layout { display: flex; flex-wrap: wrap; }
+  .day-layout > div:first-child { width: 100%; }
+  .day-layout > div + div { width: 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 12px; align-items: start; }
+}
+@media print {
+  body:has(.day-report) { display: block; background: white; color: black; font-size: 10pt; color-scheme: light; }
+  body:has(.day-report) :is(#side, #top, #bottom, #panel, #player, #strip, #toast, .head-r, .day-calendar, .day-controls, form, button) { display: none; }
+  body:has(.day-report) #main { padding: 0; max-width: none; }
+  .day-layout { display: block; }
+  .day-layout > div + div { display: block; }
+  .day-report .card { padding: 8px 0; margin-bottom: 6px; break-inside: avoid; border: 0; background: white; }
+  .day-report .scroll { overflow: visible; }
+  .day-report .day-table :is(td, th) { font-size: 9pt; padding: 4px; white-space: normal; }
+  .day-report a { color: black; text-decoration: none; }
+}

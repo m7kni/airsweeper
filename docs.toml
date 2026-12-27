@@ -43,6 +43,7 @@ Viewer = [
     { "Edits and backup" = "viewer/edits-and-backup.md" },
     { "Everyday tasks" = "viewer/everyday-tasks.md" },
     { "From the web page to the viewer" = "viewer/replacing-old-pages.md" },
+    { "Daily summary" = "viewer/day.md" },
     { "Search in the viewer" = "viewer/search.md" },
     { "Search coverage and meaning" = "viewer/search-coverage.md" },
     { "Compare receptions" = "viewer/receptions.md" },
