@@ -104,6 +104,7 @@ async function searches(ctx, signal) {
 
 function heading(one) {
   const { edit, source } = one;
+  if (edit.kind === "rule" || edit.kind === "veto") return `${edit.kind === "veto" ? "Exclude from" : "Run"} rule: ${edit.name} v${edit.version}`;
   const label = edit.tag ? `Tag: ${edit.tag}` : labels[edit.kind] || edit.kind;
   return [label, source !== "hand" && ` (${source === "worker" ? "after reprocessing" : "automatic"})`].filter(Boolean).join("");
 }

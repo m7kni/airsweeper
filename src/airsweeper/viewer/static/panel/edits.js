@@ -2,7 +2,7 @@
 import { link } from "../core/address.js";
 import { edit } from "../core/dialog.js";
 import { $, h } from "../core/dom.js";
-import { apply, askName, publicItem } from "../core/editing.js";
+import { apply, askName, edited, publicItem, put, turn } from "../core/editing.js";
 import { anchor, button, chip, field } from "../core/parts.js";
 import { command } from "../core/shortcuts.js";
 import { toast } from "../core/toast.js";
@@ -79,7 +79,14 @@ export default {
       current.note && h("p", { class: "note-box" }, current.note),
       current.tags.length > 0 && h("div", { class: "acts", "aria-label": "Tags" }, current.tags.map((tag) => [
         tag.manual && chip(tag.name, { href: tagLink(tag.name), remove: current.writable && (() => securely(() => save("tag", null, { tag: tag.name }))) }),
-        tag.automatic && chip(tag.name, { href: tagLink(tag.name), auto: true }),
+        tag.rules?.map((rule) => chip(`${tag.name} · ${rule.name} v${rule.version}`, {
+          href: tagLink(tag.name), auto: true,
+          remove: current.writable && (() => securely(async () => {
+            const reply = await put(`/rules/${rule.id}/exclude`, { item: selected, tag: tag.id, version: rule.version });
+            edited();
+            toast("This rule will leave the tag off this item.", { label: "Undo", run: () => turn(reply.change, "undo") });
+          })),
+        })),
       ])),
       found.identities.length > 0 && h("ul", { class: "plain" }, found.identities.map((who) => h("li", {},
         anchor(who.name ? `${who.name} (${who.value})` : who.value, link("identity", { filters: { id: who.id } }), { cls: "" }),
