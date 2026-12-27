@@ -87,9 +87,16 @@ If you drop the `radio` schema to rebuild the search copy, its grants go with it
     ```sh
     sudo chown -R 10001:10001 config copies
     sudo chmod 600 config/read.dsn config/edit.dsn
+    sudo chmod 700 copies
     ```
 
-6. Start it.
+6. Create the viewer's own tables. You can run this again at any time: it adds only what is missing.
+
+    ```sh
+    docker compose run --rm viewer viewer migrate --config /etc/airsweeper/viewer.toml
+    ```
+
+7. Start it.
 
     ```sh
     docker compose up --detach --wait
@@ -140,10 +147,11 @@ The viewer starts without its media, and an absent share does not affect `/ready
 1. [Back up](#back-up) the edits.
 2. Read the release notes.
 3. Write down the present `VIEWER_IMAGE`, then put the new release there.
-4. Fetch it, start it and check it.
+4. Fetch it, bring its tables up to date, start it and check it.
 
     ```sh
     docker compose pull
+    docker compose run --rm viewer viewer migrate --config /etc/airsweeper/viewer.toml
     docker compose up --detach --wait
     curl http://127.0.0.1:8090/readyz
     ```
@@ -152,9 +160,9 @@ The viewer and the search copy must have the same schema version. When the relea
 
 ## Roll back
 
-Put the earlier release in `VIEWER_IMAGE` and run `docker compose up --detach --wait`. The settings, connection files and folders stay as they are. If `/readyz` then says `wrong_schema`, the search copy has already moved on: go forward again, or rebuild the search copy with the earlier release.
+Put the earlier release in `VIEWER_IMAGE` and run `docker compose up --detach --wait`. The settings, connection files and folders stay as they are. The tables of the newer release stay too, and the earlier one ignores what it does not know. If `/readyz` then says `wrong_schema`, the search copy has already moved on: go forward again, or rebuild the search copy with the earlier release.
 
-Restore the edits only if they are damaged. A restore loses every edit made since the backup.
+[Restore](#back-up) the edits only if they are damaged. A restore loses every edit made since the backup.
 
 ## Back up
 
@@ -165,22 +173,31 @@ Restore the edits only if they are damaged. A restore loses every edit made sinc
 | Schemas `radio` and `viewer_derived` | No. They can be made again |
 | The copies folder | Only the exports that you want to keep |
 
-Run these as an administrator of the database, with the PostgreSQL programs of the same major version as the server:
+The command below writes one dated file to the copies folder, the only folder the container can write to. The viewer may keep running. Copy the file to another disk.
 
 ```sh
-pg_dump --host=database.example --username=postgres --dbname=search --schema=viewer --format=custom --file=viewer.dump
-pg_restore --list viewer.dump
+docker compose run --rm viewer viewer backup /data --config /etc/airsweeper/viewer.toml
 ```
 
-To restore, stop the viewer first. This replaces the whole schema:
+A restore needs a database without edits. To replace edits that are damaged, stop the viewer and move them aside as an administrator of the database:
 
 ```sh
 docker compose stop
-pg_restore --host=database.example --username=postgres --dbname=search --clean --if-exists --single-transaction viewer.dump
+```
+
+```text
+ALTER SCHEMA viewer RENAME TO viewer_damaged;
+CREATE SCHEMA viewer AUTHORIZATION viewer_edit;
+```
+
+Then restore and start again:
+
+```sh
+docker compose run --rm viewer viewer restore /data/<file> --config /etc/airsweeper/viewer.toml
 docker compose start
 ```
 
-On a new database server, [create the roles](#create-the-database-roles) before you restore.
+On a new database server, [create the roles](#create-the-database-roles) before you restore. [Edits and backup](edits-and-backup.md) says what the file holds.
 
 ## Move to another machine
 

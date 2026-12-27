@@ -96,11 +96,11 @@ The following settings use the table names shown above. There is no default loca
 | `viewer.hosts` | `[]` | Additional host names accepted by the viewer. |
 | `viewer.read_dsn_file` | `""` | PostgreSQL connection file for reading. The viewer does not start without it. |
 | `viewer.edit_dsn_file` | `""` | PostgreSQL connection file for edits. Empty turns editing off. See [Edits and backup](viewer/edits-and-backup.md). |
-| `viewer.roots.audio` | none | `prefix` and `folder` of the audio files. Not used yet. |
-| `viewer.roots.clips` | none | The same for signal clips. Not used yet. |
-| `viewer.roots.spectrums` | none | The same for spectrums. Not used yet. |
-| `viewer.roots.pictures` | none | The same for pictures. Not used yet. |
-| `viewer.copies` | `""` | Folder for cleaned copies and exports. Not used yet. |
+| `viewer.roots.audio` | none | `prefix` and `folder` of the audio files. Health reports whether the folder can be read. |
+| `viewer.roots.clips` | none | The same for signal clips. |
+| `viewer.roots.spectrums` | none | The same for spectrums. |
+| `viewer.roots.pictures` | none | The same for pictures. |
+| `viewer.copies` | `""` | Folder for cleaned copies and exports. Health reports whether it can be written. |
 | `viewer.live` | `""` | Address of a live radio service. Not used yet. |
 | `content.store_for` | `[]` | Types whose messages may be stored. |
 | `location.latitude` | required | Latitude used to sort the licence register. |

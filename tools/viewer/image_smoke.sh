@@ -214,8 +214,7 @@ if may viewer_read 'DELETE FROM viewer.example'; then fail "viewer_read can chan
 say "each role has only its own rights"
 
 # A job goes on when the container is stopped or killed in the middle. It ends only when told to.
-if docker run --rm --network none --entrypoint python "$image" -c 'import airsweeper.viewer.jobs' 2>/dev/null; then
-    cat >"$work/invented.py" <<'EOF'
+cat >"$work/invented.py" <<'EOF'
 import asyncio
 from airsweeper.viewer import jobs
 @jobs.handler("invented")
@@ -224,28 +223,25 @@ async def step(conn, job):
     job.progress += 1
     return "end" in job.spec
 EOF
-    package=$(docker run --rm --network none --entrypoint python "$image" -c 'import airsweeper.viewer as v; print(v.__path__[0])')
-    printf 'services: {viewer: {volumes: ["%s:%s/invented.py:ro"]}}\n' "$work/invented.py" "$package" >>"$work/compose.override.yml"
-    compose run --rm viewer viewer migrate --config /etc/airsweeper/viewer.toml >/dev/null 2>&1 || fail "viewer migrate"
-    compose up --detach --wait 2>/dev/null
-    sql -c "INSERT INTO viewer.job(kind,spec) VALUES('invented','{}')"
-    job() { sql -At -F ' ' -c "SELECT state,progress FROM viewer.job WHERE kind='invented'"; }
-    beyond() { [ "$(job | cut -d ' ' -f 2)" -gt "$1" ]; }
-    until_ok beyond 5
-    compose restart viewer 2>/dev/null
-    stopped=$(job)
-    until_ok beyond "${stopped#* }"
-    compose kill viewer 2>/dev/null
-    killed=$(job)
-    compose up --detach --wait 2>/dev/null
-    until_ok beyond "${killed#* }"
-    sql -c "UPDATE viewer.job SET spec='{\"end\": true}' WHERE kind='invented'"
-    ended() { [[ "$(job)" = done* ]]; }
-    until_ok ended
-    say "a job goes on after a stop ($stopped) and a kill ($killed), and ends ($(job))"
-else
-    say "NOT CHECKED: a restart during a job, because this image has no background jobs"
-fi
+package=$(docker run --rm --network none --entrypoint python "$image" -c 'import airsweeper.viewer as v; print(v.__path__[0])')
+printf 'services: {viewer: {volumes: ["%s:%s/invented.py:ro"]}}\n' "$work/invented.py" "$package" >>"$work/compose.override.yml"
+compose run --rm viewer viewer migrate --config /etc/airsweeper/viewer.toml >/dev/null 2>&1 || fail "viewer migrate"
+compose up --detach --wait 2>/dev/null
+sql -c "INSERT INTO viewer.job(kind,spec) VALUES('invented','{}')"
+job() { sql -At -F ' ' -c "SELECT state,progress FROM viewer.job WHERE kind='invented'"; }
+beyond() { [ "$(job | cut -d ' ' -f 2)" -gt "$1" ]; }
+until_ok beyond 5
+compose restart viewer 2>/dev/null
+stopped=$(job)
+until_ok beyond "${stopped#* }"
+compose kill viewer 2>/dev/null
+killed=$(job)
+compose up --detach --wait 2>/dev/null
+until_ok beyond "${killed#* }"
+sql -c "UPDATE viewer.job SET spec='{\"end\": true}' WHERE kind='invented'"
+ended() { [[ "$(job)" = done* ]]; }
+until_ok ended
+say "a job goes on after a stop ($stopped) and a kill ($killed), and ends ($(job))"
 
 # The database goes away, and then the container starts again without it
 docker stop "$name-db" >/dev/null
