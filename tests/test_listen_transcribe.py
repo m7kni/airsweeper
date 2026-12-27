@@ -187,6 +187,62 @@ def test_speakers_reset_and_prefer_radio(tmp_path, monkeypatch):
         assert db.execute("select count(*) from transcript_speakers").fetchone() == (0,)
 
 
+def test_speakers_automatic_status_lookup():
+    from airsweeper import listen_automatic
+    from airsweeper.listen_speakers import Speakers
+
+    speakers = Speakers()
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.executescript(
+            """
+        PRAGMA foreign_keys=ON;
+        CREATE TABLE runs(id INTEGER PRIMARY KEY);
+        INSERT INTO runs VALUES(1);
+        CREATE TABLE calls(id INTEGER PRIMARY KEY, protocol, source, mp3, encrypted);
+        CREATE TABLE conversation_members(conversation TEXT, ordinal INTEGER,
+            call BIGINT PRIMARY KEY REFERENCES calls(id), copy_of, UNIQUE(conversation,ordinal));
+        """
+            + listen_transcribe._SCHEMA
+            + listen_automatic._SCHEMA
+        )
+        with db:
+            db.executemany(
+                "INSERT INTO calls VALUES(?,'nfm',NULL,NULL,?)",
+                ((i, i == 6) for i in range(1, 2001)),
+            )
+            db.execute("""INSERT INTO conversation_members
+                SELECT CASE WHEN id=3 THEN 'automatic-only' ELSE 'mixed' END,
+                    id,id,CASE WHEN id=7 THEN 1 END FROM calls WHERE id<=8""")
+            db.execute("""INSERT INTO call_transcripts
+                SELECT id,1,'reader','primary','v1','secondary','v1','no_speech',NULL,NULL,'[]',1
+                FROM calls WHERE id IN (1,2,8)""")
+            db.execute("""INSERT INTO automatic_transcripts
+                SELECT id,'model','v1',1,1,NULL,NULL,'[]',NULL,
+                    CASE WHEN id IN (2,4) THEN 'failed' END,1 FROM calls WHERE id NOT IN (5,8)""")
+            db.execute("""INSERT INTO automatic_transcripts
+                VALUES(1,'other','v1',1,1,NULL,NULL,'[]',NULL,NULL,1)""")
+
+        # Count SQLite work inside write transactions, excluding the one discovery pass.
+        locked_steps = 0
+
+        def progress():
+            nonlocal locked_steps
+            locked_steps += db.in_transaction
+            return 0
+
+        db.set_progress_handler(progress, 100)
+        try:
+            assert speakers.update(db, 1) == 4
+        finally:
+            db.set_progress_handler(None, 0)
+
+        assert db.execute(
+            "SELECT call,reason FROM transcript_speakers ORDER BY call"
+        ).fetchall() == [(1, "disabled"), (2, "no_speech"), (3, "disabled"), (8, "no_speech")]
+        assert locked_steps < 10, "speaker recheck scans unrelated automatic transcripts"
+        assert speakers.update(db, 1) == 0
+
+
 def test_gpu_budget_defers_before_inference(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess, "check_output", lambda *args, **kwargs: b"5100")
     with pytest.raises(BlockingIOError), listen_transcribe._gpu(tmp_path / "gpu.lock"):

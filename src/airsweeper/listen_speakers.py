@@ -105,6 +105,8 @@ class Speakers:
         db.execute("""CREATE TABLE IF NOT EXISTS transcript_speakers(
             conversation TEXT NOT NULL, call INTEGER PRIMARY KEY REFERENCES conversation_members(call) ON DELETE CASCADE,
             label TEXT, method TEXT NOT NULL)""")
+        db.execute("""CREATE INDEX IF NOT EXISTS transcript_speakers_conversation
+            ON transcript_speakers(conversation)""")
         columns = {r[1] for r in db.execute("PRAGMA table_info(transcript_speakers)")}
         for name in ("profile", "reason"):
             if name not in columns:
@@ -123,24 +125,32 @@ class Speakers:
             BEGIN DELETE FROM transcript_speakers WHERE call=OLD.call; END""")
         db.execute("""CREATE TRIGGER IF NOT EXISTS refresh_speaker AFTER UPDATE ON call_transcripts
             BEGIN DELETE FROM transcript_speakers WHERE call=NEW.call; END""")
-        source_table = "call_transcripts"
+        transcripts = "JOIN call_transcripts t ON t.call=m.call"
+        status = "t.status"
+        ready = ""
         if db.execute("SELECT 1 FROM sqlite_schema WHERE name='automatic_status'").fetchone():
-            source_table = "automatic_status"
+            # Match automatic_status without grouping the whole store. Even an empty
+            # successful reading takes precedence over the classic transcript.
+            automatic = """EXISTS (SELECT 1 FROM automatic_transcripts a
+                WHERE a.call=m.call AND a.failure IS NULL)"""
+            transcripts = f"LEFT {transcripts}"
+            status = f"CASE WHEN {automatic} THEN 'automatic' ELSE t.status END"
+            ready = f"AND (t.call IS NOT NULL OR {automatic})"
             db.execute("""CREATE TRIGGER IF NOT EXISTS drop_auto_speaker AFTER DELETE ON automatic_transcripts
                 BEGIN DELETE FROM transcript_speakers WHERE call=OLD.call; END""")
         groups = db.execute(
             f"""SELECT DISTINCT m.conversation FROM conversation_members m
-            JOIN {source_table} t ON t.call=m.call
+            {transcripts}
             LEFT JOIN transcript_speakers s ON s.call=m.call AND s.conversation=m.conversation
             JOIN calls c ON c.id=m.call AND c.encrypted=0
             WHERE m.copy_of IS NULL AND (s.call IS NULL OR
-            (s.method<>'radio' AND s.profile IS NOT ?))""",
+            (s.method<>'radio' AND s.profile IS NOT ?)) {ready}""",
             (self.profile,),
         ).fetchall()
         total = 0
-        sql = f"""SELECT c.id,c.protocol,c.source,c.mp3,t.status FROM conversation_members m
-            JOIN calls c ON m.call=c.id JOIN {source_table} t ON t.call=c.id
-            WHERE m.conversation=? AND m.copy_of IS NULL AND c.encrypted=0 ORDER BY m.ordinal"""
+        sql = f"""SELECT c.id,c.protocol,c.source,c.mp3,{status} FROM conversation_members m
+            JOIN calls c ON m.call=c.id {transcripts}
+            WHERE m.conversation=? AND m.copy_of IS NULL AND c.encrypted=0 {ready} ORDER BY m.ordinal"""
         for group in groups:
             rows = db.execute(sql, tuple(group)).fetchall()
             # Keep existing radio numbers even when an earlier anonymous turn gains a label.
