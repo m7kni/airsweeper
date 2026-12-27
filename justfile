@@ -126,7 +126,7 @@ image-demo tag="airsweeper:dev":
     set -euo pipefail
     docker run --rm {{ tag }} demo --no-web --check
 
-# Run the tests that need rtl_433, inside the image
+# Run the tests that need rtl_433 inside the image, then the viewer from the image beside a database
 [group('build')]
 image-test tag="airsweeper:dev":
     #!/usr/bin/env bash
@@ -141,6 +141,7 @@ image-test tag="airsweeper:dev":
         PYTHONPATH=/tmp/dev:/opt/airsweeper/lib/python3.15/site-packages:/work python -m pytest -q -p no:cacheprovider \
             tests/detectors/test_sensors.py tests/test_listen_home.py tests/test_listen_sensors.py tests/test_listen_devices.py
     '
+    tools/viewer/image_smoke.sh {{ tag }}
 
 # Fetch the source of the programs in an image, for a release
 [group('release')]
