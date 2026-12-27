@@ -62,3 +62,9 @@ The first page also fixes a marker, the highest event number at that moment. Lat
 The marker is safe because loads commit in number order. Every loader takes the same transaction lock before it draws event numbers, and holds it until it commits. A new loader must do the same. `tests/viewer/test_paging.py` runs two loads at once to prove it.
 
 Loading a recording again replaces its rows. Its items then leave an open list and count as new arrivals.
+
+## Alert delivery
+
+[Alerts](../viewer/edits-and-backup.md#alerts) extend follows with a condition and two shared summaries. A rule preview and save read the same search predicate as the worker. Saving records existing matches in the edit schema, so rebuilding the search copy keeps the baseline. The worker rechecks only the recording being refreshed, after the tag rules, search rows and copy decisions are ready. A later transcript also makes that recording due.
+
+A preferred reception may change. Remember every linked public reference, including those outside the filter, and the subject for a first sighting. A match involving any remembered copy is already accounted for. Commit the keys, summary and refresh stamp together. Claim a pending webhook count in a separate transaction before sending it. A lost delivery leaves the inbox intact and a restart cannot resend a claimed count.

@@ -1,0 +1,267 @@
+// Alerts use the filters of Search and the preview and save sequence of Automatic rules.
+import { link } from "../core/address.js";
+import { get, send } from "../core/api.js";
+import { confirm } from "../core/dialog.js";
+import { h } from "../core/dom.js";
+import { itemLink, put } from "../core/editing.js";
+import { count, mhz } from "../core/format.js";
+import { anchor, button, chip, field, note, tabs } from "../core/parts.js";
+import { describe, question } from "../core/results.js";
+import { message, region } from "../core/states.js";
+import { full } from "../core/time.js";
+import { toast } from "../core/toast.js";
+
+const here = (tab, filters) => link("alerts", { tab, filters });
+const labels = {
+  match: "Every matching transmission", group: "A new talkgroup", identity: "A new identifier",
+  protocol: "A new protocol", rare: "A rare signal type", word: "A word in a message or transcript",
+  pause: "Activity after a pause", similar: "An unknown signal like this",
+};
+const hints = {
+  match: "Use the search conditions below.",
+  group: "The first time a group appears anywhere in the archive.",
+  identity: "The first time an identifier appears on its system, in any role.",
+  protocol: "The first recording of a named protocol in the archive.",
+  rare: "A type heard on at most two of the previous 30 UTC days. Gaps in recording can make a type look rare.",
+  word: "Match whole words in readable text. Encrypted calls have no searchable speech.",
+  pause: "For one full identity, check all its channels. Otherwise check each frequency separately. A gap can include time without a recording.",
+  similar: "Use the same family as Unknown signals, including your changes to the group.",
+};
+const amount = (n) => `${count(n)} ${n === 1 ? "transmission" : "transmissions"}`;
+const changed = () => document.dispatchEvent(new Event("alerts-changed"));
+
+function examples({ items, count: total }) {
+  return h("div", {}, total > items.length && h("p", { class: "quiet small" }, `Showing ${items.length} examples`),
+    h("ul", { class: "plain alert-items" }, items.map((item) => h("li", {},
+      anchor(full(item.t), itemLink(item), { cls: "" }),
+      h("span", {}, item.first.join(", ") || item.type || item.kind), h("span", { class: "quiet num" }, mhz(item.freq_hz))))));
+}
+
+function conditions(filter) {
+  const values = (value) => {
+    if (typeof value !== "object") return String(value);
+    if (value.hz) return [mhz(value.hz), value.tolerance && `± ${value.tolerance} Hz`].filter(Boolean).join(" ");
+    if (value.text) return [value.place, value.text].filter(Boolean).join(" · ");
+    if (value.name) return `${value.name} = ${value.value}`;
+    if (value.id || value.value) return value.id || value.value;
+    const signs = { low: "≥", above: ">", high: "<", upto: "≤" };
+    return Object.entries(value).map(([key, v]) => `${signs[key] || key} ${v}`).join(" ");
+  };
+  return Object.entries(filter).map(([key, parts]) =>
+    h("p", { class: "small" }, key.replaceAll("_", " "), " · ", [parts].flat().map(values).join(", ")));
+}
+
+function inbox(ctx, data, reload) {
+  const { alerts, loading, writable } = data;
+  const enabled = alerts.filter((a) => a.enabled);
+  const lists = {
+    unread: enabled.filter((a) => a.unread), seen: enabled.filter((a) => a.seen),
+    on: enabled, off: alerts.filter((a) => !a.enabled),
+  };
+  const tab = Object.hasOwn(lists, ctx.tab) ? ctx.tab : "unread";
+  const views = { unread: "Unread", seen: "Seen", on: "Rules on", off: "Off" };
+  async function update(path, values, method = "POST") {
+    try {
+      await send(method, path, values);
+      changed();
+      await reload();
+    } catch (error) {
+      toast(error.message);
+      if (error.status === 409) await reload();
+    }
+  }
+  function entry(alert) {
+    const { id, name, when, word, minutes, group, listed } = alert;
+    const batch = tab === "unread" || tab === "seen" ? alert[tab] : null;
+    const path = `/alerts/${id}`;
+    const remove = () => confirm({ title: "Remove this alert?", action: "Remove alert",
+      text: `Forget the matches for ${name}.${listed ? " You will still follow it." : ""}`,
+      onConfirm: () => update(path, {}, "DELETE"),
+    });
+    const description = [labels[when], word, minutes && `${minutes} min`].filter(Boolean).join(" · ");
+    return h("section", { class: "card alert-row" },
+      h("div", { class: "acts" }, h("h2", { class: "grow" }, name), batch && h("b", { class: "num" }, amount(batch.count)),
+        tab === "unread" && writable && button("Mark seen", () => update(`${path}/seen`, { marker: batch.marker }), { cls: "small" }),
+        writable && (alert.enabled ? button("Turn off", () => update(`${path}/off`, {}), { cls: "small" })
+          : anchor("Turn on", here("follow", { id }), { cls: "btn small" }))),
+      h("p", { class: "quiet" }, description),
+      batch && examples(batch),
+      h("details", {}, h("summary", {}, "Rule details"), h("p", {}, hints[when]),
+        group && anchor("Open group", link("unknown", { filters: { group } }), { cls: "" }),
+        conditions(alert.filter),
+        h("div", { class: "acts" }, listed && anchor("Open follow", link("following", { filters: { id } }), { cls: "btn small" }),
+          writable && button("Remove alert", remove, { cls: "small" }))));
+  }
+  const empty = { unread: "No unread alerts", seen: "Nothing marked seen", on: "No active rules", off: "No alerts turned off" };
+  return h("div", { class: "alerts" },
+    tabs("Alerts", Object.entries(views).map(([key, label]) => [`${label} (${lists[key].length})`, here(key), tab === key])),
+    !writable && note("Editing is not set up on this viewer."),
+    loading && note("Recordings are still being checked. Refresh to see later matches."),
+    lists[tab].length ? lists[tab].map(entry) : message("empty", { title: empty[tab],
+      text: alerts.length ? "Each rule holds its unread matches and the last summary you marked seen." : "Start with a search, an item or a new alert rule.",
+      actions: [anchor("Search", link("search")), anchor("Following", link("following"))] }));
+}
+
+function sources(item) {
+  const list = [];
+  if (!item) return list;
+  const type = item.source.find((part) => part.name === "type")?.value;
+  const freq = item.heard.find((part) => part.name === "freq_hz")?.value;
+  const routine = item.kind === "frame" ? { routine: ["yes"] } : {};
+  for (const who of item.identities) {
+    list.push({ label: `${who.name || who.value} · ${who.role}`, filters: { id: [who.id], ...routine } });
+  }
+  if (freq) list.push({ label: mhz(freq), filters: { freq: [String(freq)], ...routine } });
+  if (type) list.push({ label: item.type, filters: { type: [type], ...routine } });
+  if (!list.length) list.push({ label: item.kind, filters: { kind: [item.kind] } });
+  return list;
+}
+
+function editor(ctx, data, item) {
+  const source = sources(item);
+  const follow = ctx.tab === "follow" && ctx.filters.id?.[0];
+  const old = follow && data.alerts.find((a) => a.id === follow);
+  if (old?.enabled) return note("This follow already has an alert. ", anchor("Manage alerts", here("on")));
+  const group = ctx.tab === "family" && ctx.filters.group?.[0];
+  const similar = group || item?.source.some((part) => part.name === "type" && part.value === "unknown");
+  const filters = structuredClone(ctx.tab === "new" ? ctx.filters : {});
+  const meaning = filters.mode?.includes("meaning");
+  if (meaning) delete filters.mode;
+  const defaultWhen = old?.when || (similar ? "similar" : follow || item || Object.keys(filters).length ? "match" : "group");
+  const input = field("Alert name", { name: "name", required: true, maxlength: 120, value: source[0]?.label || (group ? "Similar signals" : "") });
+  const select = field("Tell me about", { name: "when", options: Object.entries(labels).filter(([key]) => key !== "similar" || similar),
+    value: defaultWhen });
+  const target = field("Match this item by", { name: "target", options: source.map((s, i) => [i, s.label]), value: 0 });
+  const word = field("Word or phrase", { name: "word", maxlength: 500 });
+  const pause = field("Pause in minutes", { name: "minutes", type: "number", min: 1, max: 525600, value: 60 });
+  const explain = h("p", { class: "small quiet" });
+  const chips = h("div", { class: "acts" });
+  const status = h("p", { role: "status", class: "quiet" });
+  const output = h("div", { class: "card alert-preview" });
+  const save = button("Save alert", commit, { cls: "main", disabled: true });
+  const controls = h("fieldset", {}, h("h2", {}, old ? `Turn on ${old.name}` : data.followName ? `Alert for ${data.followName}` : "Create alert"),
+    data.loading && note("The worker is still checking recordings. More matches can appear as indexing finishes."),
+    !follow && input, old ? h("p", {}, labels[old.when]) : select, explain,
+    item && target, !old && [word, pause],
+    !follow && !group && [meaning && note("Meaning searches need your permission each time. This preview uses your exact words and filters locally."),
+      field("Search conditions", { name: "q", value: filters.q?.join(" "), placeholder: "Optional words or search filters" }), chips,
+      (filters.to || filters.recording) && note("Dates and recording filters can exclude new results. Remove them to keep watching.")],
+    h("div", { class: "acts" }, button("Preview", preview), save, anchor("Cancel", here())), status);
+  if (item) {
+    const name = input.querySelector("input");
+    const by = target.querySelector("select");
+    let suggestion = name.value;
+    by.addEventListener("change", () => {
+      if (name.value === suggestion) name.value = suggestion = source[Number(by.value)].label;
+    });
+  }
+  const form = h("form", { class: "card", on: { input: reset, change: reset, submit: (e) => { e.preventDefault(); preview(); } } }, controls);
+  let version = 0;
+  let approved;
+  function reset() {
+    version++;
+    approved = null;
+    save.disabled = true;
+    const when = old?.when || select.querySelector("select").value;
+    explain.textContent = hints[when];
+    word.hidden = when !== "word";
+    pause.hidden = when !== "pause";
+    target.hidden = when === "similar";
+    word.querySelector("input").required = !word.hidden;
+    word.querySelector("input").disabled = word.hidden;
+    pause.querySelector("input").disabled = pause.hidden;
+    output.replaceChildren(h("h2", {}, "Past matches"), h("p", { class: "quiet" }, "Preview this rule to see the count and a few examples. Only new matches will raise an alert."));
+    status.textContent = "";
+  }
+  function drawChips() {
+    chips.replaceChildren();
+    for (const [key, values] of Object.entries(filters)) {
+      if (key === "q") continue;
+      values.forEach((value, index) => chips.append(chip(describe(key, value), { remove: () => {
+        values.splice(index, 1);
+        if (!values.length) delete filters[key];
+        drawChips();
+        reset();
+      } })));
+    }
+  }
+  function draft() {
+    if (old) return { follow };
+    const { name, when, q, word, minutes, target } = Object.fromEntries(new FormData(form));
+    const extra = when === "pause" ? { minutes: Number(minutes) } : when === "word" ? { word }
+      : when === "similar" ? group ? { group } : { source: { key: item.key, recording: item.recording } } : {};
+    if (follow) return { follow, when, ...extra };
+    const scope = item && when !== "similar" ? source[Number(target)].filters : filters;
+    return { name, when, ...extra, search: question({ ...scope, q }) };
+  }
+  async function preview() {
+    reset();
+    if (!form.reportValidity()) return;
+    const mine = version;
+    status.textContent = "Checking past matches…";
+    try {
+      const request = draft();
+      const result = await put("/alerts/preview", request);
+      if (mine !== version) return;
+      approved = { ...request, token: result.token };
+      output.replaceChildren(h("h2", {}, `Past matches · ${amount(result.count)}`), examples(result),
+        h("p", { class: "quiet" }, "Only new matches will raise an alert."));
+      status.textContent = "Ready to save.";
+      save.disabled = false;
+    } catch (error) {
+      if (mine === version) status.textContent = error.message;
+    }
+  }
+  async function commit() {
+    if (!approved || controls.disabled) return;
+    controls.disabled = true;
+    status.textContent = "Checking and saving…";
+    try {
+      await put("/alerts/save", approved);
+      changed();
+      if (form.isConnected) ctx.go(here("on"), { replace: true });
+      toast("Alert is on.");
+    } catch (error) {
+      reset();
+      status.textContent = error.message;
+    } finally {
+      controls.disabled = false;
+    }
+  }
+  drawChips();
+  reset();
+  return h("div", { class: "alert-editor" }, form, output);
+}
+
+export default {
+  title: "Alerts",
+  styles: true,
+  render(view, ctx) {
+    const creating = ["new", "source", "family", "follow"].includes(ctx.tab);
+    const list = region({ ...ctx, address: { ...ctx.address, filters: {} } }, {
+      async load(signal) {
+        const data = await get("/alerts", {}, signal);
+        if (ctx.tab === "source") {
+          const key = ctx.filters.key?.[0];
+          if (!key || !ctx.filters.recording?.[0]) throw new Error("Choose an item to start with.");
+          data.item = await get(`/items/${encodeURIComponent(key)}`, { recording: ctx.filters.recording }, signal);
+        }
+        if (ctx.tab === "follow") {
+          const { follows } = await get("/follows", {}, signal);
+          data.followName = follows.find((one) => one.id === ctx.filters.id?.[0])?.name;
+        }
+        return data;
+      },
+      show(data) {
+        if (creating) return data.writable ? editor(ctx, data, data.item) : note("Editing is not set up on this viewer.");
+        changed();
+        return inbox(ctx, data, list.reload);
+      },
+    });
+    view.refreshAlerts = list.reload;
+    view.append(...ctx.head("One summary per rule, shared across your browsers.", creating ? anchor("All alerts", here()) :
+      h("div", { class: "acts" }, button("Refresh", list.reload), anchor("New alert", here("new"), { cls: "btn main", icon: "plus" }))), list.node);
+    list.reload();
+  },
+  resume: (view) => view.refreshAlerts(),
+};

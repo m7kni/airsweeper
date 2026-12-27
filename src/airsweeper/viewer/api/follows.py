@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -66,11 +67,19 @@ async def index(request: Request) -> JSONResponse:
     """List the owner's choices without running their searches."""
     async with tables(request.app.state.db.read()) as conn:
         rows = await conn.execute(
-            "SELECT id,name FROM viewer.follow ORDER BY lower(name),id LIMIT %s", (_MOST,)
+            "SELECT id,name FROM viewer.follow WHERE listed ORDER BY lower(name),id LIMIT %s",
+            (_MOST,),
         )
         return JSONResponse(
             {"follows": [{"id": str(key), "name": name} async for key, name in rows]}
         )
+
+
+async def room(conn: AsyncConnection) -> None:
+    """Apply one limit to all follows, including those made in Alerts."""
+    [(size,)] = await (await conn.execute("SELECT count(*) FROM viewer.follow")).fetchall()
+    if size >= _MOST:
+        raise Problem("full", f"You can follow up to {_MOST} things. Stop following one first.")
 
 
 async def follow(request: Request) -> JSONResponse:
@@ -85,9 +94,7 @@ async def follow(request: Request) -> JSONResponse:
     async with tables(request.app.state.db.edit()) as conn:
         await match.compile(conn, given)
         await store.lock(conn)
-        [(size,)] = await (await conn.execute("SELECT count(*) FROM viewer.follow")).fetchall()
-        if size >= _MOST:
-            raise Problem("full", f"You can follow up to {_MOST} things. Stop following one first.")
+        await room(conn)
         key = uuid4()
         await conn.execute(
             "INSERT INTO viewer.follow(id,name,filters,revision) VALUES (%s,%s,%s,%s)",
@@ -102,7 +109,7 @@ async def report(request: Request) -> JSONResponse:
     async with _open(request) as conn:
         rows = await conn.execute(
             """SELECT name,filters,marked,revision,now(),(SELECT coalesce(max(id),0) FROM event)
-            FROM viewer.follow WHERE id=%s""",
+            FROM viewer.follow WHERE listed AND id=%s""",
             (key,),
         )
         if not (row := await rows.fetchone()):
@@ -153,7 +160,7 @@ async def seen(request: Request) -> JSONResponse:
     place = paging._open(str((await body(request)).get("marker", "")))
     async with tables(request.app.state.db.edit()) as conn:
         rows = await conn.execute(
-            """UPDATE viewer.follow SET marked=%s,revision=%s WHERE id=%s AND revision=%s
+            """UPDATE viewer.follow SET marked=%s,revision=%s WHERE listed AND id=%s AND revision=%s
             RETURNING filters""",
             (place.t, uuid4(), key, place.recording),
         )
@@ -173,7 +180,9 @@ async def seen(request: Request) -> JSONResponse:
 async def remove(request: Request) -> JSONResponse:
     """Stop following this choice and forget its read position."""
     async with tables(request.app.state.db.edit()) as conn:
-        await conn.execute("DELETE FROM viewer.follow WHERE id=%s", (request.path_params["id"],))
+        await conn.execute(
+            "DELETE FROM viewer.follow WHERE listed AND id=%s", (request.path_params["id"],)
+        )
     return JSONResponse({})
 
 
