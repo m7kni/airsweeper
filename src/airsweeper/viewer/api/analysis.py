@@ -9,7 +9,7 @@ from itertools import groupby
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, errors
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
@@ -23,7 +23,8 @@ from airsweeper.viewer.query import Filter, match, walk
 from airsweeper.viewer.query.filter import Exactly, Range
 from airsweeper.viewer.refresh.receptions import STEP
 
-_LIMIT = 5000
+# A busy six-hour period has about 19,000 ordinary items in the mixed fixture.
+_LIMIT = 25_000
 _HOUR = timedelta(hours=1)
 Row = dict[str, Any]
 
@@ -50,27 +51,87 @@ async def choices(request: Request) -> JSONResponse:
     )
 
 
+# The loader indexes members by call and by conversation, not by copy_of.
+# Give the shared resolver just the pairs from relevant conversations. Include
+# neighbours outside the filter: a known copy cannot also be a likely match.
+_KNOWN = """(h.kind='call' AND EXISTS (
+    SELECT FROM radio.conversation_members m WHERE m.call=h.id AND
+        (m.copy_of IS NOT NULL OR EXISTS (SELECT FROM radio.conversation_members p
+            WHERE p.conversation=m.conversation AND p.copy_of=m.call OFFSET 0)) OFFSET 0))"""
+_MEMBERS = """WITH nearby AS (
+        SELECT DISTINCT m.conversation FROM event e
+        CROSS JOIN LATERAL (SELECT conversation FROM radio.conversation_members
+            WHERE call=e.id OFFSET 0) m
+        WHERE h.kind='call' AND e.kind='call'
+            AND e.t BETWEEN h.t-interval '100 ms' AND h.t+interval '100 ms'),
+    pairs AS MATERIALIZED (
+        SELECT p.* FROM nearby n CROSS JOIN LATERAL (SELECT call,copy_of
+            FROM radio.conversation_members WHERE conversation=n.conversation
+            AND copy_of IS NOT NULL OFFSET 0) p),
+    conversation_members AS MATERIALIZED (
+        SELECT call,copy_of FROM pairs UNION SELECT copy_of,NULL::bigint FROM pairs)"""
+
+
 async def _items(conn: AsyncConnection, given: Filter) -> list[Item] | None:
-    # The same time walk and kind-specific indexes as Search. Never present the
-    # first page (or an interrupted walk) as the whole period.
-    found = await walk.walk(
-        conn, await match.compile(conn, given), None, _LIMIT + 1, walk.Clock(1.5)
-    )
-    if found.place or len(found.rows) > _LIMIT:
-        return None
-    if not found.rows:
+    await conn.execute("SET LOCAL jit=off")
+    compiled = await match.compile(conn, given)
+    if compiled.nothing:
         return []
-    ids = [row.event for row in found.rows]
-    links = await receptions.links(conn, "SELECT id FROM hits WHERE kind IN ('call','message')")
+    clock = walk.Clock(1.5)
+    select = """SELECT e.id,e.t,e.freq_hz,e.kind,e.seconds,r.uid AS recording,e.event_key
+        FROM event e JOIN recording r ON r.id=e.recording_id"""
+    if compiled.kinds and not (
+        compiled.terms or compiled.edits or compiled.corrected or "position" in given.has
+    ):
+        # Separate branches let the planner use the partial time index of each
+        # kind. Keep the hits in this statement, without sorting them for paging
+        # and fetching each event a second time by id. Kinds are a closed list.
+        source = " UNION ALL ".join(
+            f"{select} WHERE e.kind='{kind}' AND {compiled.where}" for kind in compiled.kinds
+        )
+        params = compiled.params
+    else:
+        # Search also considers other sources for edits, words and positions.
+        found = await walk.walk(conn, compiled, None, _LIMIT + 1, clock)
+        if found.place or len(found.rows) > _LIMIT:
+            return None
+        if not found.rows:
+            return []
+        source = f"{select} WHERE e.id=ANY(%(ids)s::bigint[])"
+        params = {"ids": [row.event for row in found.rows]}
+    # Without a known link, only another recording of the signature can match.
+    # Use the worker's indexes, including peers outside this filter. OFFSET 0
+    # keeps these probes local rather than joining all pairs of like messages.
+    # Calls can also be linked by the loader without any comparable evidence.
+    grouped = await refresh.existing(conn, "radio.conversation_members")
+    links = await receptions.links(conn, "SELECT h.id")
+    candidates = f"""SELECT h.id,h.kind,h.t FROM hits h
+        WHERE (SELECT count(*) FROM hits)<=%(limit)s AND ({_KNOWN if grouped else "FALSE"} OR
+            (h.kind IN ('message','call') AND EXISTS (SELECT FROM viewer_derived.reception a
+                WHERE a.recording=h.recording AND a.key=h.event_key AND EXISTS (
+                    SELECT FROM viewer_derived.reception b WHERE b.signature=a.signature
+                    AND b.t BETWEEN a.t-interval '100 ms' AND a.t+interval '100 ms'
+                    AND b.recording<>a.recording OFFSET 0) OFFSET 0)))"""
+    # Resolve only one candidate at a time with LATERAL. With a single wide
+    # join the planner may read all events before testing the candidates.
     # A choice outside this filter still identifies the transmission. It must
     # not move its receptions to a different hour or change the Search link.
-    query = f"""WITH hits AS MATERIALIZED (
-        SELECT id,t,freq_hz,kind,seconds FROM event WHERE id=ANY(%s::bigint[])),
-        copies AS ({links})
+    query = f"""WITH hits AS MATERIALIZED ({source} LIMIT %(limit)s+1),
+        candidates AS MATERIALIZED ({candidates}),
+        copies AS (SELECT h.id,c.peer FROM candidates h CROSS JOIN LATERAL (
+            {_MEMBERS if grouped else ""}
+            SELECT peer FROM ({links}) linked WHERE preferred AND NOT separate) c)
         SELECT h.t,h.freq_hz,h.kind::text,h.seconds,coalesce(c.peer,h.id)
-        FROM hits h LEFT JOIN copies c ON c.call=h.id AND c.preferred AND NOT c.separate
+        FROM hits h LEFT JOIN copies c ON c.id=h.id
         ORDER BY h.t,h.id"""
-    return [Item(*row) async for row in await conn.execute(query.encode(), (ids,), prepare=False)]
+    try:
+        async with clock.limit(conn):
+            cursor = await conn.execute(query.encode(), params | {"limit": _LIMIT}, prepare=False)
+            if cursor.rowcount > _LIMIT:
+                return None
+            return [Item(*row) async for row in cursor]
+    except errors.QueryCanceled:
+        return None
 
 
 def _band(frequency: Exactly | Range) -> str:
@@ -143,8 +204,9 @@ def _gaps(items: list[Item]) -> list[Row]:
             last.pop(item.hz, None)
         else:
             until = item.t + timedelta(seconds=item.seconds)
-            if item.hz not in last or until >= last[item.hz][1]:
-                last[item.hz] = (item.t, until)
+            # Open the full preceding cluster, not just its last reception.
+            start, end = last.get(item.hz, (item.t, until))
+            last[item.hz] = (item.t, until) if item.t > end else (start, max(end, until))
     return sorted(gaps, key=lambda g: g["seconds"], reverse=True)[:5]
 
 
