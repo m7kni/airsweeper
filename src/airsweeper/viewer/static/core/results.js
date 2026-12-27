@@ -103,12 +103,16 @@ export function question(filters) {
 
 export const firstPage = (filters, signal) => get("/search", { ...question(filters), limit: PAGE }, signal);
 
+const titles = new Map(); // the plain names of types, as the service gave them
+const typeName = (type) => titles.get(type) || type;
+
 const near = (tolerance) => (tolerance ? `, ${hz(tolerance)} on both sides` : ", exactly");
 
 /** A filter of an address in words, for its chip. */
 export function describe(name, value) {
   if (name === "kind") return KINDS[value] || value;
   if (name === "check") return STATES[value] || value;
+  if (name === "type") return `Type: ${typeName(value)}`;
   if (name === "has") return `Has: ${HAS[value] || value}`;
   if (name === "mode") return value === "fuzzy" ? "Fuzzy" : value;
   if (name === "encrypted") return FLAGS[value] ? "Encrypted" : "Not encrypted";
@@ -183,7 +187,7 @@ export function asRow(row, extra) {
     dashed: row.kind === "signal",
     title: title(row),
     sub: [
-      row.title || row.type || "Unknown type",
+      row.title !== title(row) && row.title, // an unknown signal has said it already
       row.freq_hz !== null && h("span", { class: "freq" }, mhz(row.freq_hz)),
       row.seconds !== null && seconds(row.seconds),
       row.encrypted && "Encrypted",
@@ -277,7 +281,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered } =
     const typed = [...parts.values()].map(({ at, says }) => {
       const frequencies = says.flatMap((one) => one.filter.frequencies || []);
       const exact = says.length === 1 && frequencies.length === 1 && frequencies[0].hz !== undefined && frequencies[0];
-      const label = exact ? describe("freq", `${exact.hz}~${exact.tolerance}`) : says.map((one) => one.says).join(", ");
+      const label = exact ? describe("freq", `${exact.hz}~${exact.tolerance}`) : says.map((one) => (one.filter.types ? one.filter.types.map((type) => describe("type", type)).join(", ") : one.says)).join(", ");
       const write = (centre, tolerance) => show((now) => ({ ...now, q: retype(q, at, `freq:${mhz(centre).replace(" MHz", "")}${tolerance ? `~${tolerance / 1e3}kHz` : ""}`) }));
       return pill(label, () => show((now) => ({ ...now, q: retype(q, at) })), exact && (() => editFrequency(exact, write)));
     });
@@ -356,6 +360,10 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered } =
     const clear = button("Clear all filters", () => show(() => ({})));
     if (why === "no_capture") return message("no-capture", { actions: [clear] });
     if (why === "indexing") return message("indexing", { title: "Nothing found yet", actions: [again] });
+    if (run.routine.count > 0) {
+      const frames = button("Show the routine frames", () => show((now) => ({ ...now, routine: "yes" })), { cls: "main" });
+      return message("empty", { title: "Only routine frames matched", text: "They are left out until you ask for them.", actions: [frames, clear] });
+    }
     const fuzzy = run.reply.filter.words && run.reply.filter.mode !== "fuzzy" &&
       button("Allow small spelling differences", () => show((now) => ({ ...now, mode: "fuzzy" })));
     return message("empty", { actions: [fuzzy, clear].filter(Boolean) });
@@ -401,6 +409,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered } =
   function took(reply) {
     if (!run.reply) {
       run.reply = reply;
+      for (const [type, name] of Object.entries(reply.titles)) titles.set(type, name);
       if (reply.filter.routine || reply.filter.kinds) run.routine = { state: "exact", count: 0 };
       picks.clear();
       redraw(() => rows.replaceChildren());
@@ -478,6 +487,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered } =
         // The number is a total already. The list may have ended meanwhile, and then it knows better.
         if (["pending", "working"].includes(run[name].state)) run[name] = found;
         drawCounts();
+        if (name === "routine" && !run.shown && run.after === null) drawFoot(); // they may be all there is
       }
     }
     mine.counting = false;

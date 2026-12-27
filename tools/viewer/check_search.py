@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from playwright.sync_api import Locator, Page, expect
 
@@ -353,25 +353,86 @@ def replaced_search(page: Page, viewer: Viewer) -> None:
 
 
 def links_from_other_screens(page: Page, viewer: Viewer) -> None:
-    """The filters that Home and Recordings put in their links to this screen."""
-    night = "from=2025-10-25T17%3A00%3A00.000Z&to=2025-10-26T08%3A00%3A00.000Z"
+    """Every link from Home and Recordings opens the items that it speaks of."""
     inside = "e.t>='2025-10-25T17:00Z' AND e.t<'2025-10-26T08:00Z'"
+    home = "#/home?night=2025-10-25"
+
+    def follow(link: Locator, where: str) -> list[str]:
+        link.click()
+        expect(page.get_by_role("heading", name="Search", level=1)).to_be_visible()
+        wanted = stored(viewer, where)
+        assert wanted
+        assert everything(page) == wanted, page.url
+        return wanted
+
+    tiles = {
+        "Calls": f"e.kind='call' AND {inside}",
+        "Messages": f"e.kind='message' AND {inside}",
+        "Unknown signals": f"e.kind='signal' AND {inside}",
+        "Encrypted": f"e.encrypted AND {inside}",  # its routine frames too
+    }
+    # The store refuses such a frame today. If one ever comes, the tile and the search must agree.
+    frames = "SELECT id FROM event e WHERE kind='frame' AND " + inside + " ORDER BY id LIMIT 3"
+    viewer.pg.execute(
+        f"UPDATE viewer_derived.search_item SET encrypted=true WHERE event IN ({frames})"
+    )
+    viewer.pg.execute(f"UPDATE event SET encrypted=true WHERE id IN ({frames})")
+    assert len(stored(viewer, f"{tiles['Encrypted']} AND e.kind='frame'")) == 3
+    for name, where in tiles.items():
+        visit(page, viewer, home)
+        tile = page.get_by_role("region", name="Counts").get_by_role("link", name=name)
+        number = tile.locator("b").inner_text()
+        assert number == f"{len(follow(tile, where)):,}", f"{name} has another number on Home"
+
+    visit(page, viewer, home)
+    hours = page.locator("#view a[href*='from=2025-10-25T22']").first
+    hour = "e.t>='2025-10-25T22:00Z' AND e.t<'2025-10-25T23:00Z'"
+    follow(hours, f"{ORDINARY} AND {hour}")
+
+    visit(page, viewer, home)
+    new = page.locator("section.card").filter(has_text="Heard for the first time")
+    expect(new.get_by_role("link")).to_have_count(5)
+    only_frames = 0
+    for i in range(5):
+        visit(page, viewer, home)
+        link = new.get_by_role("link").nth(i)
+        scheme, _, value = unquote(unquote(link.get_attribute("href").split("id=")[1])).split(":")
+        ordinary = f"{ORDINARY} AND {of(value, scheme)}"
+        if stored(viewer, ordinary):
+            follow(link, ordinary)
+            continue
+        # A sensor sends nothing but routine frames. The page says so and offers them.
+        link.click()
+        expect(page.get_by_role("heading", name="Only routine frames matched")).to_be_visible()
+        follow(page.get_by_role("button", name="Show the routine frames"), of(value, scheme))
+        only_frames += 1
+    assert only_frames
+
     [(uid,)] = viewer.pg.execute(
         "SELECT replace(uid::text,'-','') FROM recording WHERE path LIKE '%/trunk.iq'"
     )
-    for query, where in {
-        night: f"{ORDINARY} AND {inside}",
-        f"{night}&kind=call": f"e.kind='call' AND {inside}",
-        f"{night}&kind=message": f"e.kind='message' AND {inside}",
-        f"{night}&kind=signal": f"e.kind='signal' AND {inside}",
-        f"{night}&encrypted=true": f"{ORDINARY} AND e.encrypted AND {inside}",
-        f"recording={uid}": f"{ORDINARY} AND r.uid='{uid}'",
-        "id=dmr-radio%3A%3AEX-10": f"{ORDINARY} AND {of('EX-10', 'dmr-radio')}",
-    }.items():
-        visit(page, viewer, f"#/search?{query}")
-        wanted = stored(viewer, where)
-        assert wanted
-        assert everything(page) == wanted, query
+    visit(page, viewer, f"#/recordings?recording={uid}")
+    follow(page.get_by_role("link", name="See its items"), f"{ORDINARY} AND r.uid='{uid}'")
+
+
+def names_of_types(page: Page, viewer: Viewer) -> None:
+    """Types have their plain names in the list, the rows and the chips, never the decoder's own."""
+    visit(page, viewer)
+    settled(page)
+    types = page.get_by_role("group", name="Type", exact=True)
+    expect(types.get_by_role("checkbox", name="POCSAG pager", exact=True)).to_be_visible()
+    expect(types).not_to_contain_text("pocsag")
+    expect(types).not_to_contain_text("nknown")  # that is a kind already
+    everything(page)
+    expect(page.locator("#view .rows")).not_to_contain_text("pocsag")
+    expect(page.locator("#view .rows")).not_to_contain_text("GMT+0")
+    expect(page.locator("#view .rows")).to_contain_text(" GMT")
+    types.get_by_role("checkbox", name="POCSAG pager", exact=True).check()
+    expect(page).to_have_url(re.compile("type=pocsag"))
+    expect(page.get_by_role("button", name="Remove the filter Type: POCSAG pager")).to_be_visible()
+    assert everything(page) == stored(viewer, f"{ORDINARY} AND p.name='pocsag'")
+    visit(page, viewer, "#/search?q=type:pocsag")
+    expect(page.get_by_role("button", name="Remove the filter Type: POCSAG pager")).to_be_visible()
 
 
 def quick_changes_add_up(page: Page, viewer: Viewer) -> None:
@@ -589,6 +650,7 @@ def check(page: Page, viewer: Viewer) -> None:
         same_items_elsewhere,
         one_radio,
         links_from_other_screens,
+        names_of_types,
         replaced_search,
         quick_changes_add_up,
         timeout_and_retry,

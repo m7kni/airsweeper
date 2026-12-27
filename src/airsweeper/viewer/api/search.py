@@ -19,6 +19,7 @@ from airsweeper.viewer import fields
 from airsweeper.viewer.api.changes import body, tables
 from airsweeper.viewer.edits.store import copy_there
 from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.names import title
 from airsweeper.viewer.query import Filter, parse, search
 from airsweeper.viewer.query.parse import NAMES
 
@@ -65,7 +66,12 @@ async def show(request: Request) -> JSONResponse:
         await _there(conn)
         found = await search.page(conn, given, request.query_params.get("after"), limit)
         same = await search.same_number(conn, numbers)
-    return JSONResponse({"read": read, "filter": given.json(), "also_identities": same, **found})
+    for item in found["items"]:
+        item["title"] = item["title"] or title(item["type"])
+    titles = {name: title(name) for name in given.types}
+    return JSONResponse(
+        {"read": read, "filter": given.json(), "titles": titles, "also_identities": same, **found}
+    )
 
 
 async def show_count(request: Request) -> JSONResponse:

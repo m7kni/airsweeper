@@ -121,7 +121,7 @@ const counted = (when) => ({
     return h("div", {},
       counts.loading && note(LOADING),
       h("section", { class: "tiles", "aria-label": "Counts" }, KINDS.map(([kind, label]) => tile(label, of[kind] || 0, { kind })),
-        tile("Encrypted", counts.encrypted, { encrypted: "true" })),
+        tile("Encrypted", counts.encrypted, { encrypted: "yes", routine: "yes" })),
       h("section", { class: "card" }, h("h2", {}, "Hour by hour"), columns({ label: "Items in each hour", rows, x: "Hour" })),
       h("p", { class: "quiet small frames" }, "Repeating control frames are left out here. ",
         h("a", { href: link("trunked") }, `${count(of.frame || 0)} control frames`), " were heard this night."));
@@ -132,7 +132,7 @@ const first = (when) => ({
   load: (signal) => get("/recordings/first-heard", { ...when, limit: 5 }, signal),
   show: ({ identities, more }) => (identities.length
     ? h("div", {}, h("ul", { class: "plain" }, identities.map((one) =>
-      h("li", {}, h("a", { href: link("search", { filters: { who: one.id } }) }, one.name || one.value),
+      h("li", {}, h("a", { href: link("search", { filters: { id: one.id } }) }, one.name || one.value),
         h("span", { class: "quiet", "data-tip": full(one.first) }, ago(one.first))))),
     more && h("p", { class: "quiet small" }, "Only the latest five are shown."))
     : h("p", { class: "quiet" }, "Nobody new was heard.")),

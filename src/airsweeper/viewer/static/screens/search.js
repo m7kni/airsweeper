@@ -84,8 +84,10 @@ function lists(filters, open, answered) {
   async function load() {
     try {
       const { types, receivers } = await readChoices();
-      const names = (rows, name) => rows.map((row) => row[name]).filter(Boolean).map((value) => [value, value]);
-      draw(names(types, "type"), names(receivers, "receiver"));
+      const names = (rows, name) => rows.filter((row) => row[name]).map((row) => [row[name], row.title || row[name]]);
+      // Unknown signals are a kind already. An address can still choose that type.
+      const known = types.filter(({ type }) => type !== "unknown" || filters.type?.includes(type));
+      draw(names(known, "type"), names(receivers, "receiver"));
     } catch (error) {
       if (error.retry === undefined) console.error(error);
       draw([], [], true);
