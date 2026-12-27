@@ -6,13 +6,13 @@ import numpy as np
 import pytest
 from scipy import fft
 
+from airsweeper import examine
 from airsweeper.channel import Channeliser
-from airsweeper.examine import Examiner
 from airsweeper.model import Candidate, Certainty, Span
 from airsweeper.naming import Named
 from airsweeper.packs import Band, BandPlan
 from airsweeper.sigmf import Reader
-from airsweeper.survey import make_survey
+from airsweeper.survey import Survey, make_survey
 from airsweeper.synth.base import Generator, fm, unit
 from airsweeper.synth.scene import Placement, mix, write_scene
 from airsweeper.taxonomy import SignalType, Taxonomy
@@ -20,22 +20,20 @@ from tests.helpers import record, tone
 
 
 @pytest.mark.parametrize(
-    ("type_id", "waveform", "amounts", "named"),
+    ("type_id", "waveform", "amounts"),
     [
-        (
-            "nfm-voice",
-            "constant_envelope",
-            (0.332, 0.3222, 0.332, 0.320, 0.320, 0.3138, 0.332),
-            {0, 1, 2, 6},
-        ),
-        ("ssb-voice", "noise_like", (0.1607, 0.171, 0.172, 0.1803, 0.168, 0.1836, 0.170), {0}),
+        ("nfm-voice", "constant_envelope", (0.332, 0.3222, 0.332, 0.320, 0.320, 0.3138, 0.332)),
+        ("ssb-voice", "noise_like", (0.1607, 0.171, 0.172, 0.1803, 0.168, 0.1836, 0.170)),
     ],
 )
 def test_fft_grid_keeps_bandplan_names(
-    tmp_path: Path, type_id: str, waveform: str, amounts: tuple[float, ...], named: set[int]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    type_id: str,
+    waveform: str,
+    amounts: tuple[float, ...],
 ) -> None:
-    # These two synthetic scenes straddle the waveform cut-offs. A name on one
-    # side and only a hint on the other both have to survive the FFT change.
+    # Compare both banks on the same IQ with the same measurements and naming rules.
     rate, centre, seconds = 2_400_000, 431_000_127, 1.28
     carriers = [430_625_000 + i * 125_000 + i - 2 for i in range(7)]
     gen_rate = 50_000
@@ -71,27 +69,42 @@ def test_fft_grid_keeps_bandplan_names(
         waveform=frozenset({waveform}),
     )
     taxonomy = Taxonomy({type_id: spec}, {})
-    with Reader(tmp_path, meta) as reader:
-        result = Examiner(
-            reader,
-            plan=BandPlan("fixture", (band,)),
-            taxonomy=taxonomy,
-            only=("am-voice", "ssb-voice", "nfm-voice", "carrier"),
-        ).run()
+    likely = Named(type_id, Certainty.LIKELY, basis="band-plan")
+    hint = Named(None, Certainty.UNKNOWN, hint=type_id)
 
-    assert not result.errors and not result.not_examined
-    rows = sorted(result.observations, key=lambda row: row.candidate.centre_hz)
-    for i, (row, hz) in enumerate(zip(rows, carriers, strict=True)):
-        assert abs(row.candidate.centre_hz - hz) < 1500
-        assert not row.findings
-        expected = (
-            Named(type_id, Certainty.LIKELY, basis="band-plan")
-            if i in named
-            else Named(None, Certainty.UNKNOWN, hint=type_id)
-        )
-        assert row.named == expected, (
-            f"FFT grid changed the {type_id} band-plan result for signal {i}"
-        )
+    def names() -> list[Named]:
+        with Reader(tmp_path, meta) as reader:
+            result = examine.Examiner(
+                reader,
+                plan=BandPlan("fixture", (band,)),
+                taxonomy=taxonomy,
+                only=("am-voice", "ssb-voice", "nfm-voice", "carrier"),
+            ).run()
+        assert not result.errors and not result.not_examined
+        rows = sorted(result.observations, key=lambda row: row.candidate.centre_hz)
+        for row, hz in zip(rows, carriers, strict=True):
+            assert abs(row.candidate.centre_hz - hz) < 1500
+            assert not row.findings
+            assert row.named in (likely, hint)
+        return [row.named for row in rows]
+
+    class ReferenceBank(Channeliser):
+        def __init__(self, reader: Reader, survey: Survey) -> None:
+            super().__init__(reader, survey)
+            # At this recording rate, the original bank tuned on its own FFT bins.
+            self.size = self.tune_size = 1_000_320
+            self.count = self.size // self.quantum
+            self.guard = self.count // 20
+
+    actual = names()
+    with monkeypatch.context() as reference:
+        reference.setattr(examine, "Channeliser", ReferenceBank)
+        expected = names()
+    for i, (got, want) in enumerate(zip(actual, expected, strict=True)):
+        assert got == want, f"FFT grid changed the {type_id} band-plan result for signal {i}"
+    if not is_pm:
+        # Keep a positive and negative control for promotion from hint to name.
+        assert actual == [likely] + [hint] * 6
 
 
 @pytest.mark.parametrize(
