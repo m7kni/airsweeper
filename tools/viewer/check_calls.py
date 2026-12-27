@@ -617,6 +617,8 @@ def a_long_one(page: Page, viewer: Viewer) -> None:
     every = [keys(viewer)[f"ex-long-{i}.mp3"] for i in range(450)]
     visit(page, viewer, f"#/calls?item={every[225]}")
     expect(line(page, every[225])).to_have_attribute("aria-current", "true")
+    # The start of the whole conversation, not of the part that is loaded.
+    expect(page.locator(".conversation > p", has_text="Began")).to_contain_text("21:00:10")
     first = order(page)
     assert every[225] in first and len(first) < 450
     page.get_by_role("button", name="earlier calls").click()
