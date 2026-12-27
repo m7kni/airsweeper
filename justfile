@@ -77,6 +77,11 @@ check-spectrum-bands:
 viewer-check *ARGS:
     uv run --locked --with playwright==1.66.1 python -m tools.viewer.run {{ ARGS }}
 
+# Run one share of the viewer checks, for example 2/4
+[group('check')]
+viewer-check-share share:
+    python3 tools/viewer/share.py {{ quote(share) }}
+
 # Prove that a keyboard check fails when it used the pointer
 [group('check')]
 viewer-check-pointer:
