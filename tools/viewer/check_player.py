@@ -284,9 +284,16 @@ def screens_and_reload(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
         page.get_by_role("navigation", name="Main").get_by_role("link", name=name).click()
         expect(page.get_by_role("heading", name=name, level=1)).to_be_visible()
         assert not paused(page)
+    open_queue(page)
     page.go_back()
+    expect(page.get_by_role("dialog")).to_have_count(
+        0
+    )  # it goes with the page that it was opened on
     reaches(page, before + 1)
     assert starts(page) == []  # nothing started again
+    open_queue(page)
+    expect(queue(page)).to_have_count(2)
+    shut(page)
     then = place(page)
     page.reload()
     says(page, re.compile(r"Stopped when the page was loaded again\. Resume at 0:\d\d\."))
