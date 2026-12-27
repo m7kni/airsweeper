@@ -150,6 +150,46 @@ def exercise(page, url, snapshot):
     assert not any(path.endswith(".mp3") for path in requests), "A search fetched audio"
 
 
+def keyboard(page, url):
+    page.goto(url + "#/conversations")
+    rows = page.locator(".call-row")
+    expect(rows).to_have_count(12)
+    words = page.get_by_role("searchbox")
+    include = page.get_by_role("checkbox")
+
+    def reload_from(control, expected, key="Enter", text=""):
+        # Wait for a new result even when both pages have the same number of rows.
+        previous = page.locator(".call-list").locator("button").first.element_handle()
+        for _ in range(50):
+            if control.evaluate("node => node === document.activeElement"):
+                break
+            page.keyboard.press("Tab")
+        expect(control).to_be_focused()
+        if text:
+            page.keyboard.type(text)
+        page.keyboard.press(key)
+        previous.wait_for_element_state("hidden")
+        expect(expected).to_be_focused()
+
+    def button(name):
+        return page.get_by_role("button", name=name, exact=True)
+
+    reload_from(include, include, "Space")
+    expect(include).to_be_checked()
+    reload_from(words, words, text="fixture")
+    reload_from(button("Search"), button("Search"))
+    reload_from(button("Clear"), button("Clear"))
+    expect(words).to_have_value("")
+    expect(include).not_to_be_checked()
+    reload_from(button("Older"), rows.first)
+    expect(button("Newer")).to_be_visible()
+    reload_from(button("Newer"), rows.first)
+    expect(button("Newer")).to_have_count(0)
+    reload_from(words, words, text="no such fixture")
+    reload_from(button("Clear filters"), rows.first)
+    print("Keyboard focus survived filtering, clearing, short calls and both directions of paging")
+
+
 def main():
     with TemporaryDirectory() as scratch, sync_playwright() as playwright:
         folder = make_recording_calls(Path(scratch))
@@ -159,6 +199,8 @@ def main():
             ) as context:
                 page = context.new_page()
                 with serve(folder, Web(conversation_database=STORE)) as url:
+                    with browser.new_page(viewport={"width": 1440, "height": 900}) as desktop:
+                        keyboard(desktop, url)
                     exercise(page, url, folder.root / STORE)
                     signal = page.request.get(url.rstrip("/") + SIGNAL).json()
             with browser.new_context() as context, serve(folder, Web()) as url:
