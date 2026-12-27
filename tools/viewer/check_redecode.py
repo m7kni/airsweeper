@@ -64,12 +64,13 @@ def _try(page: Page, viewer: Viewer, *, keys: bool) -> None:
                 on.keyboard.press("Enter")
             else:
                 on.get_by_label("End (ms)").fill("1700")
-                on.get_by_label("Decoder", exact=True).select_option("flex")
+                decoder = on.get_by_role("combobox", name="Decoder", exact=True)
+                decoder.select_option("flex")
                 launch.click()
                 expect(on.get_by_role("table", name="Decode comparison")).to_contain_text(
                     "no match", timeout=20000
                 )
-                on.get_by_label("Decoder", exact=True).select_option("pocsag")
+                decoder.select_option("pocsag")
                 launch.click()
             table = on.get_by_role("table", name="Decode comparison")
             expect(table).to_contain_text(TEXT, timeout=20000)
