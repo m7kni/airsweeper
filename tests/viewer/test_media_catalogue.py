@@ -654,6 +654,29 @@ def test_a_clear_call_does_not_excuse_an_encrypted_one_beside_it(shelf: Shelf) -
     assert [clip.key for clip in stretch(shelf, 8, 20).clips] == [clean.key]
 
 
+def test_a_call_that_was_cut_beside_an_encrypted_one(shelf: Shelf) -> None:
+    """The set left out a call here, and no clip holds all of either clear one."""
+    clear = {"seconds": 6, "status": "ok"}
+    shelf.load(
+        (
+            "a",
+            "calls",
+            "dmr",
+            SECRET,
+            10,
+            {"seconds": 5, "encrypted": "yes", "status": "encrypted"},
+        ),
+        ("b", "calls", "dmr", SECRET, 17, clear),
+        ("c", "calls", "dmr", SECRET, 40, clear),
+    )
+    near, far = Made(18, 6, centre=SECRET), Made(41, 6, centre=SECRET)
+    shelf.write([near, far], skipped=(("call", "dmr", SECRET, "inside an encrypted call", 1),))
+    assert shelf.read()
+    # The encrypted call says why the first was cut. Nothing says it for the other.
+    assert [(clip.key, clip.whole) for clip in shelf.item(SECRET, 17).clips] == [(near.key, False)]
+    assert shelf.item(SECRET, 40) == catalogue.Found(why=["encrypted"])
+
+
 def test_no_clip_with_an_encrypted_sample_is_given_out(shelf: Shelf) -> None:
     """Random calls and clips on many channels, against a model that looks at each half second."""
     chance = random.Random(26)

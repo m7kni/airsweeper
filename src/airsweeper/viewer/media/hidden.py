@@ -14,6 +14,7 @@ Range = tuple[int, int]
 CARRIER = 6250  # Hz. One signal is read at several tunings up to this far apart
 REACH = 5 * CARRIER  # Hz. Calls as far as this can show that one on the channel was read both ways
 END = 1 << 60  # later than any sample
+CUT = 3.0  # seconds. Clips are cut this far from encrypted samples, such as in a pause between two calls
 # A DMR burst lasts 30 ms, and its time is that of the sync in its middle. The next one in its slot
 # comes 60 ms after it.
 _BEFORE, _BURST = 0.015, 0.06

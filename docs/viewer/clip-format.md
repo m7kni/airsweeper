@@ -80,7 +80,7 @@ The viewer works out which samples of a channel are encrypted, and offers no cli
 - An encrypted call, or a message with a protected body, hides all samples from its start to its end. This includes the same signal read at another tuning, up to 6.25 kHz away.
 - A clear call uncovers the samples it is on the air in, but only if it is a signal of its own: in the other DMR slot, or on another carrier. So a clip can hold both slots while the clear call lasts.
 - A call that was read as clear and as encrypted is encrypted. That is a clear call at the same time as an encrypted one, between the same two parties, up to 12.5 kHz away.
-- A set counts the items that it leaves out as encrypted, but does not name them. So a call of the same type on that frequency, or an item like the one asked for, counts as encrypted if no clip holds all of it.
+- A set counts the items that it leaves out as encrypted, but does not name them. So a call of the same type on that frequency, or an item like the one asked for, counts as encrypted if no clip holds all of it and no encrypted sample is within 3 seconds of it. Nearer than that, the clip was cut because of those samples.
 - An item without a sample position uses its time.
 - An item without a length hides as much as it could fill. A single DMR burst hides 60 ms. Any other DMR message hides 7.68 s, because a packet has a header and up to 127 blocks, 60 ms apart. For everything else nothing says when it ends, so it hides the rest of the recording.
 

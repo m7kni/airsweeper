@@ -230,8 +230,10 @@ async def _hidden(
         heard.append(hidden.Heard(id_, freq, *span, secret, *who))
         if call and not secret:
             places[id_] = "call", protocol, freq
-    # Where the set left out items as encrypted, it does not say which. A clear one has a clip with
-    # all of it, so one without such a clip counts as encrypted.
+    ranges, secret = hidden.hidden(heard, asked.freq_hz)
+    # Where the set left out items as encrypted, it does not say which. Mostly the search copy shows
+    # why: there are encrypted samples in the item or so near that its clip was cut there. If not,
+    # and no clip holds all of the item, the set knows more about it, and it counts as encrypted.
     rows = await conn.execute(
         """SELECT DISTINCT kind,protocol,freq_hz,detail,short FROM viewer_derived.clip_skip
         WHERE set_id=%s AND freq_hz BETWEEN %s AND %s""",
@@ -243,10 +245,14 @@ async def _hidden(
         async for *place, detail, short in rows
         if "encrypted" not in (detail, short) and meaning(detail, short)[0] == "encrypted"
     }
+    near = round(hidden.CUT * known.rate_hz)
+    clear = lambda first, stop: not any(a - near < stop and b + near > first for a, b in ranges)
     doubtful = {
-        one.id: (one.freq_hz, one.first, one.stop) for one in heard if places.get(one.id) in marked
+        one.id: (one.freq_hz, one.first, one.stop)
+        for one in heard
+        if places.get(one.id) in marked and one.id not in secret and clear(one.first, one.stop)
     }
-    if (asked.kind, asked.protocol, asked.freq_hz) in marked:
+    if (asked.kind, asked.protocol, asked.freq_hz) in marked and clear(asked.first, asked.stop):
         doubtful[asked.id or 0] = asked.freq_hz, asked.first, asked.stop
     if doubtful:
         without = await _left_out(conn, known, list(doubtful.values()))
@@ -254,7 +260,7 @@ async def _hidden(
         heard = [replace(one, encrypted=True) if one.id in lost else one for one in heard]
         if (asked.id or 0) in lost:
             return [], True
-    ranges, secret = hidden.hidden(heard, asked.freq_hz)
+        ranges, secret = hidden.hidden(heard, asked.freq_hz)
     return ranges, asked.id in secret
 
 
