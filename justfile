@@ -44,7 +44,7 @@ test-search:
         tests/test_listen_search.py tests/test_leases.py \
         tests/test_harvest_cluster.py tests/test_listen_automatic.py \
         tests/test_harvest_move_pg.py tests/test_harvest_move_repair.py \
-        tests/test_harvest_evidence.py tests/viewer
+        tests/test_harvest_evidence.py tests/test_harvest_copies.py tests/viewer
 
 # Prove the waterfalls in headless Chromium (install Playwright's Chromium first)
 [group('check')]

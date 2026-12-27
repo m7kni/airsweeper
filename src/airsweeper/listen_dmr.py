@@ -1729,7 +1729,14 @@ def voice_calls(decoded, rows, tx, privacy=(), *, defer_until_store=None):
             seconds = min(0.0275, (tx.stop - sample) / RATE)
             code = f"CC {link['colour']:02d}" if link.get("colour") is not None else ""
             event = Call(
-                None, sample, seconds, link["slot"], code=code, encrypted=True, basis="link"
+                None,
+                sample,
+                seconds,
+                link["slot"],
+                code=code,
+                encrypted=True,
+                basis="link",
+                burst=True,
             )
             if unique and not owners and (key := _repeat_key(link)):
                 timeline[sample] = len(separate), key
