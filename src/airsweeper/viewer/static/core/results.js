@@ -238,7 +238,8 @@ const rest = (ms, signal) =>
  * open(update): what to do when the filters change here. update(filters) returns the new ones, so
  *   that two quick changes add up. Without it the address changes.
  * refused(error): told when the search itself is wrong, to say so beside the box.
- * answered(reply, signal): told about the first page, once its rows are drawn.
+ * answered(reply, signal): told about the first page, once its rows are drawn, and again each time
+ *   the list goes on after pause(), because that stopped the signal and all that was asked with it.
  * of: what the list holds, such as conversations. Without it, items.
  *
  * Call pause() from the screen's leave() and resume() from its resume(). A list that was thrown away
@@ -273,7 +274,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
 
   const begin = () => ({
     after: undefined, shown: 0, want: PAGE, held: false, back: null, behind: false, loading: false, empty: null, reply: null, trouble: null,
-    count: { state: "pending" }, routine: { state: "pending" },
+    count: { state: "pending" }, routine: { state: "pending" }, news: "", due: Date.now() + LOOK_AGAIN,
   });
 
   // ---- The filters in use
@@ -530,12 +531,14 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     const mine = live;
     if (!mine || mine.watching) return;
     mine.watching = true;
-    let said = "";
     while (!mine.signal.aborted) {
-      await rest(LOOK_AGAIN, mine.signal);
+      await rest(run.due - Date.now(), mine.signal); // the time goes on while another screen is open
       if (mine.signal.aborted) return;
-      if (document.hidden) continue;
-      let words = said;
+      if (document.hidden) {
+        run.due = Date.now() + LOOK_AGAIN;
+        continue;
+      }
+      let words = run.news;
       try {
         const { count: n, state } = await get(`${of.path}/arrivals`, { ...question(filters), marker: run.reply.marker }, mine.signal);
         if (n) words = state === "exact" ? many(n, of.fresh) : `${count(n)}+ ${of.fresh[1]}`;
@@ -544,8 +547,9 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
         if (error.code === "list_expired") words = "This list is from before a restart";
         // Anything else may be over the next time.
       }
-      if (words === said) continue;
-      said = words;
+      run.due = Date.now() + LOOK_AGAIN;
+      if (words === run.news) continue;
+      run.news = words;
       redraw(() => news.replaceChildren(words, button("Load again", () => { reload(); scrollTo(0, 0); }, { cls: "link", name: "load again" })));
     }
   }
@@ -559,6 +563,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     if (live || ctx.signal.aborted) return;
     const stop = new AbortController();
     live = { stop, signal: stop.signal, counting: new Set() };
+    if (run.reply) answered?.(run.reply, live.signal);
     if (!run.trouble) look();
     else if (run.reply) {
       tally(); // the rows stopped, and the counts of what is there go on
