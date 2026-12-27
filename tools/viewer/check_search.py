@@ -456,6 +456,13 @@ def times(page: Page, viewer: Viewer) -> None:
     expect(dialog).to_be_hidden()
     expect(count(page)).to_have_text(f"{len(inside)} items")
     assert everything(page) == inside
+    # An address can name another zone. 23:00 at +05:00 is 19:00 in London, so before 19:30.
+    visit(page, viewer, f"#/search?from={quote('2025-10-25T23:00:00+05:00')}")
+    settled(page)
+    page.get_by_role("button", name="Choose a time range").click()
+    dialog.get_by_label("Before").fill("2025-10-25T19:30")
+    dialog.get_by_label("Before").press("Enter")
+    expect(dialog).to_be_hidden()
     # No receiver was on for one hour, which is not the same as nothing found.
     empty = data.EMPTY_HOUR + timedelta(minutes=10)
     span = (
