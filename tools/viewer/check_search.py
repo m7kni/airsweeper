@@ -41,12 +41,12 @@ new MutationObserver(() => {
 # real service, and an expired one carries a place that the service itself refuses.
 HOLD = """const real = window.fetch;
 window.hold = {};
-window.open_ = { count: 0, routine: 0, page: 0, identities: 0, choices: 0, arrivals: 0 }; // requests without an answer, the held ones too
+window.open_ = { count: 0, routine: 0, page: 0, identities: 0, choices: 0, arrivals: 0, panel: 0 }; // requests without an answer, the held ones too
 window.going = 0; // those that are not held
 window.fetch = async (url, options = {}) => {
   const to = new URL(url, location.href);
-  const name = to.pathname.endsWith('/search/count') ? (to.searchParams.has('routine') ? 'routine' : 'count')
-    : { search: 'page', identities: 'identities', arrivals: 'arrivals', counts: 'choices' }[to.pathname.split('/').at(-1)];
+  const name = to.pathname.endsWith('/count') ? (to.searchParams.has('routine') ? 'routine' : 'count')
+    : { search: 'page', conversations: 'page', conversation: 'panel', identities: 'identities', arrivals: 'arrivals', counts: 'choices', choices: 'choices' }[to.pathname.split('/').at(-1)];
   if (!name) return real(url, options);
   const { signal } = options;
   const stopped = new Promise((_, stop) => signal?.addEventListener('abort', () => stop(signal.reason), { once: true }));

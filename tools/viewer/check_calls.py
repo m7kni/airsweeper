@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import subprocess
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
 from playwright.sync_api import Locator, Page, expect
 
@@ -15,6 +18,7 @@ from airsweeper.viewer.db import Database
 from airsweeper.viewer.refresh import search_items
 from tests.viewer import data
 from tests.viewer.data import calls
+from tools.viewer import check_search
 from tools.viewer.check_search import (
     catch_up,
     count,
@@ -25,6 +29,7 @@ from tools.viewer.check_search import (
     shown,
     stored,
     visit,
+    wait_for,
 )
 from tools.viewer.run import Viewer
 
@@ -310,6 +315,11 @@ def check(page: Page, viewer: Viewer) -> None:
     filters(page, viewer)
     a_long_one(page, viewer)
     words_of_a_copy(page, viewer, key)
+    page.add_init_script(check_search.HOLD)
+    if viewer.theme == "light":  # colours change nothing here, and it takes minutes
+        left_and_back(page, viewer)
+    a_sound_ends_with_its_page(page, viewer, key)
+    a_dialog_ends_with_its_page(page, viewer)
     # Search has the same button.
     visit(page, viewer, "#/search?q=lantern")
     page.get_by_role("button", name="Play conversation:").click()
@@ -373,6 +383,232 @@ def midnight(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     expect(days).to_have_text(["Thu 10 Jul", "Fri 11 Jul"])
     expect(talk(page).locator(".edge")).to_contain_text("Your time range ends here, Fri 11 Jul")
     expect(talk(page).locator(".join")).to_have_text("4.0 s pause. Joined by a guess")
+
+
+# What check_search.STATE says, with the lists to choose from and the panel. Not what is playing.
+STATE = f"""() => {{
+  const panel = document.querySelector('#panel');
+  return {{
+    ...({check_search.STATE})(),
+    chosen: [...document.querySelectorAll('#view select')].map((one) => one.id + ' ' + one.value),
+    picked: [...document.querySelectorAll('#view .pick input:checked')].map((one) => one.value),
+    panel: panel.innerText,
+    unfolded: [...panel.querySelectorAll('details')].map((one) => String(one.open)),
+  }};
+}}"""
+
+
+def come_back(page: Page) -> None:
+    page.evaluate("history.back()")
+    expect(page.get_by_role("heading", name="Calls and conversations", level=1)).to_be_visible()
+
+
+def left_and_back(page: Page, viewer: Viewer) -> None:
+    """Leaving while any one request is open, and coming back, gives the page of who never left."""
+    search = page.get_by_role("searchbox", name="Search the calls")
+    status_ = page.get_by_role("combobox", name="Status", exact=True)
+    more = page.get_by_role("button", name="Show more")
+    problems = []
+
+    def ask(text: str) -> None:
+        search.fill(text)
+        search.press("Enter")
+
+    def both() -> None:
+        search.fill("EX-301")
+        status_.select_option("audio")
+
+    def person(label: str, value: str) -> None:
+        page.get_by_label(f"{label}, number or name").fill(value)
+        page.get_by_label(f"{label}, number or name").press("Enter")
+
+    def switch(name: str) -> None:
+        page.get_by_role("group", name="What to list").get_by_role("button", name=name).click()
+
+    def earlier() -> None:
+        page.get_by_role("button", name="earlier calls").click()
+
+    def why() -> None:
+        page.get_by_text("Why these calls are together").click()
+        search.fill("half a wo")
+
+    every = [keys(viewer)[f"ex-long-{i}.mp3"] for i in range(451)]
+    cards_, calls_, long = "#/calls", "#/calls?tab=calls", f"#/calls?item={every[225]}"
+    # The address, what is done once the page is there, and the requests that are held.
+    cases: dict[str, tuple[str, Callable[[], Any] | None, tuple[str, ...]]] = {
+        "the first cards": (cards_, None, ("page",)),
+        "the count of cards": (cards_, None, ("count",)),
+        "the choices": (cards_, None, ("choices",)),
+        "further cards": (cards_, more.click, ("page",)),
+        "a filter": (cards_, lambda: status_.select_option("failed"), ("page",)),
+        "words": (cards_, lambda: ask("lantern"), ("page",)),
+        "words and a filter": (cards_, both, ("page",)),
+        "the answer to a mistake": (cards_, lambda: ask('"wool'), ("page",)),
+        "the switch to calls": (cards_, lambda: switch("Calls"), ("page",)),
+        "a talkgroup by its name": (cards_, lambda: person("Talkgroup", calls.GROUP), ("choices",)),
+        "a radio that is not there": (cards_, lambda: person("Radio", "EX-nobody"), ("choices",)),
+        "text that was not sent": (cards_, lambda: search.fill("half a wo"), ()),
+        "a chosen card": (cards_, lambda: cards(page).first.get_by_role("checkbox").check(), ()),
+        "the first calls": (calls_, None, ("page",)),
+        "the count of calls": (calls_, None, ("count",)),
+        "further calls": (calls_, more.click, ("page",)),
+        "the switch to cards": (calls_, lambda: switch("Conversations"), ("page",)),
+        "the conversation": (long, None, ("panel",)),
+        "a conversation from its card": (cards_, rows(page).first.click, ("panel",)),
+        "earlier calls": (long, earlier, ("panel",)),
+        "the reason, and text that was not sent": (long, why, ()),
+    }
+    wrong = {
+        f"400 for /api/v1/{name}" for name in ("search", "calls/conversations")
+    } - viewer.expected
+    viewer.expected.update(wrong)
+
+    def start(address: str, held: tuple[str, ...]) -> None:
+        visit(page, viewer, "#/messages")
+        page.get_by_text("Not built yet.").wait_for()
+        page.evaluate(check_search.HOLD_THESE, held)
+        page.evaluate("(to) => { location.hash = to; }", address)
+        expect(page.get_by_role("heading", name="Calls and conversations")).to_be_visible()
+
+    def ready(address: str) -> None:
+        settled(page)
+        expect(page.get_by_role("group", name="Type")).to_be_visible()
+        if address == long:
+            expect(line(page, every[225])).to_be_visible()
+        page.evaluate(check_search.QUIET)
+
+    def same(case: str, wanted: dict[str, Any]) -> None:
+        found: dict[str, Any] = {}
+        for _ in range(40):
+            page.evaluate(check_search.QUIET)
+            found = page.evaluate(STATE)
+            if found == wanted:
+                return
+            page.wait_for_timeout(50)
+        other = []
+        for name in (name for name in wanted if found[name] != wanted[name]):
+            old, new = (
+                one.splitlines() if isinstance(one, str) else [str(part) for part in one]
+                for one in (wanted[name], found[name])
+            )
+            other.append(
+                f"{name}: more {sorted({*new} - {*old})}, missing {sorted({*old} - {*new})}"
+            )
+        problems.append(f"{case}: {'; '.join(other)}")
+
+    for name, (address, act, held) in cases.items():
+        start(address, ())
+        ready(address)
+        if act:
+            before = page.evaluate(STATE)
+            act()
+            wait_for(
+                page, lambda old=before: page.evaluate(STATE) != old, f"{name}: nothing changed"
+            )
+            page.evaluate(check_search.QUIET)
+            page.wait_for_timeout(300)
+        page.evaluate(check_search.QUIET)
+        never_left = page.evaluate(STATE)
+        for times, answered in ((1, "away"), (1, "back"), (2, "back")):
+            start(address, () if act else held)
+            if act:
+                ready(address)
+                page.evaluate(check_search.HOLD_THESE, held)
+                act()
+            for one in held:
+                wait_for(
+                    page, lambda one=one: page.evaluate("(n) => window.open_[n]", one) > 0, one
+                )
+            page.evaluate(check_search.QUIET)
+            for _ in range(times):
+                check_search.leave(page)
+                if answered == "away":
+                    page.evaluate("window.letGo('go')")
+                    page.evaluate(check_search.QUIET)
+                    if not page.url.endswith("#/messages"):
+                        problems.append(f"{name}: it changed the address of the next screen")
+                        break
+                come_back(page)
+                page.evaluate(check_search.QUIET)
+            page.evaluate("window.letGo('go')")
+            same(f"{name}, left {times}, answered when {answered}", never_left)
+
+    # Back from a search by words and filter shows the page before, in its boxes too.
+    start(cards_, ())
+    ready(cards_)
+    before = page.evaluate(STATE)
+    both()
+    expect(page).to_have_url(re.compile("field.status=audio"))
+    settled(page)
+    page.evaluate("history.back()")
+    expect(page).not_to_have_url(re.compile("field.status=audio"))
+    same("Back from words and a filter", before)
+    assert not problems, f"{len(problems)} problems:\n" + "\n".join(one[:900] for one in problems)
+    viewer.expected.difference_update(wrong)
+
+
+def a_sound_ends_with_its_page(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
+    """Leaving stops the sound, also before all calls are loaded. Coming back does not start it."""
+    visit(page, viewer, f"#/calls?item={key['ex-lamp-three.mp3']}")
+    expect(line(page, key["ex-lamp-three.mp3"])).to_be_visible()
+    page.evaluate(
+        "window.sounds = []; document.addEventListener('play', (event) => window.sounds.push(event.target), true)"
+    )
+    page.get_by_role("button", name="Play conversation", exact=True).click()
+    wait_for(page, lambda: page.evaluate("window.sounds.length") > 0, "no sound")
+    check_search.leave(page)
+    number = page.evaluate("window.sounds.length")
+    assert page.evaluate("window.sounds.every((one) => one.paused)")
+    come_back(page)
+    expect(line(page, key["ex-lamp-three.mp3"])).to_be_visible()
+    page.wait_for_timeout(1000)
+    assert page.evaluate("window.sounds.length") == number
+    # The long one loads the rest first, and the reader leaves meanwhile.
+    middle = keys(viewer)["ex-long-225.mp3"]
+    visit(page, viewer, f"#/calls?item={middle}")
+    expect(line(page, middle)).to_be_visible()
+    page.evaluate(
+        "window.played = 0; document.addEventListener('viewer:play', () => { window.played++; })"
+    )
+    page.evaluate(check_search.HOLD_THESE, ["panel"])
+    page.get_by_role("button", name="Play conversation", exact=True).click()
+    wait_for(page, lambda: page.evaluate("window.open_.panel") > 0, "nothing was asked for")
+    check_search.leave(page)
+    page.evaluate("window.letGo('go')")
+    come_back(page)
+    expect(line(page, middle)).to_be_visible()
+    page.evaluate(check_search.QUIET)
+    assert page.evaluate("window.played") == 0
+
+
+def a_dialog_ends_with_its_page(page: Page, viewer: Viewer) -> None:
+    """It would act on the page under it, from another one. Every way to another screen closes it."""
+    dialog = page.get_by_role("dialog")
+    for screen, title in (("calls", "Calls and conversations"), ("search", "Search")):
+        visit(page, viewer, "#/messages")
+        page.evaluate(f"location.hash = '#/{screen}'")
+        opener = page.get_by_role("button", name="Choose a time range")
+        here = page.get_by_role("heading", name=title, level=1)
+        next_ = page.get_by_role("heading", name="Messages and data", level=1)
+        for way, back in (
+            ("history.back()", "history.forward()"),
+            ("location.hash = '#/messages'", "history.back()"),
+        ):
+            opener.click()
+            expect(dialog).to_be_visible()
+            page.evaluate(way)
+            expect(next_).to_be_visible()
+            expect(dialog).to_have_count(0)
+            page.evaluate(back)
+            expect(here).to_be_visible()
+            expect(dialog).to_have_count(0)
+            expect(opener).to_be_focused()
+        # The same screen with other filters is another page too.
+        opener.click()
+        expect(dialog).to_be_visible()
+        page.evaluate(f"location.hash = '#/{screen}?q=lantern'")
+        expect(page.locator(".active")).to_contain_text("lantern")
+        expect(dialog).to_have_count(0)
 
 
 def a_long_one(page: Page, viewer: Viewer) -> None:
@@ -471,8 +707,8 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     switch = page.get_by_role("group", name="What to list")
     viewer.tab_to(page, switch.get_by_role("button", name="Calls"))
     page.keyboard.press("Enter")
+    expect(page).to_have_url(re.compile("tab=calls"))  # it asks first, like every change
     settled(page)
-    assert "tab=calls" in page.url
     viewer.tab_to(page, page.get_by_role("button", name="Yesterday evening"))
     page.keyboard.press("Enter")
     expect(page.locator(".active")).to_contain_text("From")
