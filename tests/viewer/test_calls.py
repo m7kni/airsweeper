@@ -550,6 +550,51 @@ def test_one_transmission_at_several_tunings_is_one_call(world: World, client: T
     assert joined == [2]  # one pause, however many readings there are
 
 
+def test_other_tunings_can_support_different_words(world: World, client: TestClient) -> None:
+    load(world, calls.tuned())
+    group(world)
+    key = keys(world)
+    calls.tuned_words(world.pg, key)
+    lead = key["ex-tuned-first-400.mp3"]
+
+    def readings():
+        return {c["key"]: c["transcript"] for c in ask(client, lead)["calls"]}
+
+    said = readings()
+    assert said[lead]["text"] == "Polish the bell."
+    alternative = said[lead]["alternative"]
+    assert alternative["text"].casefold().rstrip(".") == "polish the bowl"
+    assert (alternative["agreeing"], alternative["tunings"]) == (2, 3)
+    assert all("alternative" not in v for k, v in said.items() if k != lead)
+
+    # Another model version is not another tuning of the same reading.
+    peer = key["ex-tuned-first-900.mp3"]
+    world.pg.execute("UPDATE radio.transcript SET version='2' WHERE event_key=%s", (peer,))
+    assert "alternative" not in readings()[lead]
+    world.pg.execute("UPDATE radio.transcript SET version='1' WHERE event_key=%s", (peer,))
+
+    # A partial clip from another tuning can be a copy without covering this whole turn.
+    world.pg.execute(
+        "UPDATE radio.call SET audio_seconds=1 WHERE mp3 LIKE '%ex-tuned-first-900.mp3'"
+    )
+    assert "alternative" not in readings()[lead]
+
+
+def test_an_alternative_cannot_name_the_leads_file(world: World, client: TestClient) -> None:
+    load(world, calls.tuned())
+    group(world)
+    key = keys(world)
+    calls.tuned_words(world.pg, key)
+    lead = key["ex-tuned-first-400.mp3"]
+    world.pg.execute(
+        "UPDATE radio.transcript SET text='play ex-tuned-first-400.mp3' WHERE event_key IN (%s,%s)",
+        (key["ex-tuned-first-0.mp3"], key["ex-tuned-first-900.mp3"]),
+    )
+    first = next(c for c in ask(client, lead)["calls"] if c["key"] == lead)
+    assert first["transcript"]["text"] == "Polish the bell."
+    assert "alternative" not in first["transcript"]
+
+
 def test_a_long_conversation_is_one_card(world: World, client: TestClient) -> None:
     load(world, calls.long())
     group(world)

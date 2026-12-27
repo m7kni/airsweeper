@@ -62,6 +62,21 @@ def tuned() -> Recording:
     return made
 
 
+def tuned_words(pg, keys: dict[str, str]) -> None:
+    """Two tunings disagree with the preferred one, then all three disagree."""
+    for turn, texts in (
+        ("first", ("Polish the bowl.", "Polish the bell.", "polish the bowl")),
+        ("second", ("Lower the sail.", "Lower the rail.", "Lower the pail.")),
+    ):
+        for step, text in zip((0, 400, 900), texts, strict=True):
+            pg.execute(
+                """INSERT INTO radio.transcript(event_key,model,version,state,text,attempts,
+                priority,settings,run_started,source,digest)
+                VALUES(%s,'model-a','1','done',%s,1,1,'{}',now(),'example','example')""",
+                (keys[f"ex-tuned-{turn}-{step}.mp3"], text),
+            )
+
+
 def long(number: int = 450, first: int = 10) -> Recording:
     """One conversation that is too long for one reply. Every call has 2 seconds, then a pause of 2."""
     made = Recording("long", "EX-Receiver-1", _at(20), CHANNEL)

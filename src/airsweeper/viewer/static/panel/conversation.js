@@ -226,8 +226,10 @@ export default {
       const problem = broken.get(call.key) || playing.problem;
       const words = [called(call.speaker) || "Speaker not known", time(call.t), seconds(call.seconds)].join(", ");
       const spoken = said.state === "done" && h("span", { class: "said", "data-tip": said.model && `Automatic text by ${said.model}` }, said.text);
+      const alt = said.alternative;
       const text = call.copy_of ? [call.key === mine && spoken, badge(`Copy: the same call, ${other(call)}`)]
         : [spoken || !call.encrypted && state(SAID[said.state] || SAID.none),
+          alt && h("span", { class: "said" }, h("small", {}, `Alternative from ${alt.agreeing} of ${alt.tunings} tunings. `), alt.text),
           AUDIO[call.audio] && state(AUDIO[call.audio]), problem && state(["warn", problem], "bad")];
       const cls = [call.key === mine && "mine", now && "now", call.copy_of && "copy"].filter(Boolean).join(" ");
       return h("li", { class: cls || undefined, "aria-current": call.key === mine && "true", "data-call": call.key },

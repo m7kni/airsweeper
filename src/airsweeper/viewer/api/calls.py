@@ -9,6 +9,8 @@ its audio is only for showing.
 
 from __future__ import annotations
 
+import re
+from collections import Counter
 from typing import Any
 from uuid import UUID
 
@@ -40,12 +42,13 @@ _GROUP = """SELECT m.conversation,g.version,g.reason,g.uncertain<>0 AS uncertain
     WHERE m.call=%(id)s"""
 # "before" is the call or the best copy of it that comes just before. The same one means a copy.
 _LINE = """SELECT call,copy_of,speaker,gap_seconds,row_number() OVER w AS n,count(*) OVER () AS total,count(copy_of) OVER () AS copies,
+    count(*) OVER (PARTITION BY coalesce(copy_of,call)) AS tunings,
     lag(coalesce(copy_of,call)) OVER w AS before FROM ({playback}) members
     WINDOW w AS (ORDER BY ordinal)"""
 _ALONE = """SELECT %(id)s::bigint AS call,NULL::bigint AS copy_of,NULL::text AS speaker,
-    0::float8 AS gap_seconds,1::bigint AS n,1::bigint AS total,0::bigint AS copies,NULL::bigint AS before"""
+    0::float8 AS gap_seconds,1::bigint AS n,1::bigint AS total,0::bigint AS copies,1 AS tunings,NULL::bigint AS before"""
 _CALLS = """WITH line AS ({line})
-    SELECT l.call AS id,l.n,l.total,l.copies,l.gap_seconds,l.speaker,
+    SELECT l.call AS id,l.copy_of AS original,l.tunings,c.audio_seconds,l.n,l.total,l.copies,l.gap_seconds,l.speaker,
         l.before IS NOT NULL AND l.before<>coalesce(l.copy_of,l.call) AS joined,
         o.event_key AS copy_of,e.event_key AS key,r.uid AS recording,e.t,e.seconds,e.freq_hz,
         p.name AS type,p.title,c.status,c.slot,c.colour,c.mp3 IS NOT NULL AS stored,
@@ -61,7 +64,7 @@ _CALLS = """WITH line AS ({line})
         AND (SELECT n FROM line WHERE call=%(id)s)+%(high)s ORDER BY l.n""".replace(
     "{encrypted}", content.ENCRYPTED
 )
-_HEARD = """SELECT v.event_id,v.model,v.state,v.text,v.segments FROM call_transcript v
+_HEARD = """SELECT v.event_id,v.model,v.version,v.state,v.text,v.segments FROM call_transcript v
     LEFT JOIN transcript t ON t.event_key=v.event_key AND t.model=v.model
     WHERE v.event_id=ANY(%(ids)s) ORDER BY t.priority,v.model"""
 
@@ -147,6 +150,49 @@ def _call(row: Row, uncertain: bool, readings: list[Row], named: dict[str, str])
     }
 
 
+def _alternatives(rows: list[Row], calls: list[Row], readings: dict[int, list[Row]]) -> None:
+    """Show an existing reading beside the original when most tunings agree on different words."""
+    groups: dict[int, list[Row]] = {}
+    said = {row["id"]: call["transcript"] for row, call in zip(rows, calls, strict=True)}
+    versions = {(r["event_id"], r["model"]): r["version"] for rs in readings.values() for r in rs}
+    for row in rows:
+        if row["tunings"] >= 3:
+            groups.setdefault(row["original"] or row["id"], []).append(row)
+    for lead, group in groups.items():
+        # A page can end in the middle of a transmission. Never vote on a partial set.
+        if lead not in said or len(group) != group[0]["tunings"]:
+            continue
+        if len({r["recording"] for r in group}) != 1:
+            continue
+        if len({r["freq_hz"] for r in group}) != len(group):
+            continue
+        # A short fragment may count as a copy. Compare only whole turns with a common span.
+        if any((r["audio_seconds"] or 0) < 1 for r in group):
+            continue
+        start = max(r["t"] for r in group)
+        shared = min(r["audio_seconds"] - (start - r["t"]).total_seconds() for r in group)
+        if shared < 0.9 * max(r["audio_seconds"] for r in group):
+            continue
+        # Only compare words already safe to show, from one version of one model.
+        words = {r["id"]: said[r["id"]] for r in group}
+        if any(not s["model"] or s["text"] in (None, content.STORED) for s in words.values()):
+            continue
+        if len({(s["model"], versions[i, s["model"]]) for i, s in words.items()}) != 1:
+            continue
+        keys = {
+            i: tuple(
+                re.findall(r"[^\W_]+(?:'[^\W_]+)*", s["text"].casefold().replace("\u2019", "'"))
+            )
+            for i, s in words.items()
+        }
+        [(best, count)] = Counter(keys.values()).most_common(1)
+        if all(keys.values()) and best != keys[lead] and 2 * count > len(group):
+            text = next(words[i]["text"] for i, key in keys.items() if key == best)
+            original = next(r for r in group if r["id"] == lead)
+            if content.words(original, text) != content.STORED:
+                said[lead]["alternative"] = {"text": text, "agreeing": count, "tunings": len(group)}
+
+
 async def _grouping(conn: AsyncConnection, group: Row, protocol: str | None) -> Row:
     """Why the calls are together. The limits are known only for the version that this code has."""
     limit = None
@@ -198,6 +244,7 @@ async def conversation(
     named = await names(conn) if await refresh.existing(conn, "viewer.name") else {}
     uncertain = bool(group and group["uncertain"])
     calls = [_call(row, uncertain, readings.get(row["id"], []), named) for row in rows]
+    _alternatives(rows, calls, readings)
     return {
         "kind": "call",
         "grouping": await _grouping(conn, group, item["type"]) if group else None,
