@@ -528,8 +528,9 @@ def command(argv=None):
         "allow-load": "Remove the load hold from a producer.",
         "audit": "Replay another node's result or compare a closed store offline.",
         "verify": "Check the digests of accepted results.",
-        "load": "Load eligible results or import a closed clip store.",
+        "load": "Load eligible results, then top up earlier loads, or import a closed clip store.",
         "conversations": "Rebuild call groups on the partial replica.",
+        "indexes": "Build missing search indexes without blocking loads.",
         "finalise": "Check loaded totals, build hourly counts and regroup calls.",
     }
     parser = argparse.ArgumentParser(
@@ -628,6 +629,11 @@ def command(argv=None):
                 replica.clips(pg, plan, args.clips.absolute())
             else:
                 replica.consume(pg, cfg, plan, args.legacy, args.action == "load", args.ordinal)
+        elif args.action == "indexes":
+            from . import evidence, replica
+
+            replica.initialise(pg)
+            evidence.indexes(pg)
         elif args.action in ("conversations", "finalise"):
             from . import replica
 

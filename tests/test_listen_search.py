@@ -290,6 +290,43 @@ def test_shared_source_repair(postgres, tmp_path):
     assert listen_search.sync(pg, paths[0]) == [1, 0, 0]
 
 
+def test_signal_evidence(postgres, tmp_path):
+    """An ordinary store keeps faint observations beside real signals, so the label must differ."""
+    pg, _ = postgres
+    path = tmp_path / "signals.db"
+    examples = [
+        ({"snr_db": 2.0}, None),
+        ({}, None),
+        ({"snr_db": 9.99999999}, None),
+        ({"snr_db": 10.0}, "strong"),
+        ({"snr_db": 2.0, "symbol_rate": 4800.0}, "structured"),
+        ({"snr_db": 2.0, "mode": "made-up"}, "named"),
+    ]
+    with listen_store.run(path, {}) as (db, run):
+        rows = [
+            (
+                "observations",
+                {
+                    "mode": "unknown",
+                    "utc": "2025-01-01T00:00:00Z",
+                    "frequency_hz": 100000,
+                    "sample_offset": i,
+                    **measured,
+                },
+            )
+            for i, (measured, _) in enumerate(examples)
+        ]
+        listen_store.insert(db, run, tmp_path, rows, {"path": "common"})
+    listen_search.initialise(pg)
+    listen_search.sync(pg, path)
+    assert pg.execute(
+        """select s.evidence from radio.event e join radio.signal_shape s on s.event_id=e.id
+        order by e.sample_start"""
+    ).fetchall() == [(label,) for _, label in examples]
+    # Faint ones are still counted as heard.
+    assert pg.execute("select sum(events) from radio.activity_hour").fetchone() == (6,)
+
+
 def test_position_columns(postgres, tmp_path):
     pg, _ = postgres
     path = tmp_path / "fix.db"

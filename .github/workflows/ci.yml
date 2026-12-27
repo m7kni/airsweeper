@@ -16,10 +16,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false, fetch-depth: 0}
-      - uses: rknightion/.github/.github/actions/setup-just@97bf28985eafdc3d0eeddeff9c639e27c7a04ecf # v1.67.2
+      - uses: rknightion/.github/.github/actions/setup-just@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
-      - uses: rknightion/.github/.github/actions/setup-uv@97bf28985eafdc3d0eeddeff9c639e27c7a04ecf # v1.67.2
+      - uses: rknightion/.github/.github/actions/setup-uv@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
       - name: Install FFmpeg
         run: |
           sudo apt-get update
@@ -35,16 +35,31 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - uses: rknightion/.github/.github/actions/setup-just@97bf28985eafdc3d0eeddeff9c639e27c7a04ecf # v1.67.2
+      - uses: rknightion/.github/.github/actions/setup-just@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
-      - uses: rknightion/.github/.github/actions/setup-uv@97bf28985eafdc3d0eeddeff9c639e27c7a04ecf # v1.67.2
+      - uses: rknightion/.github/.github/actions/setup-uv@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
       - name: Install FFmpeg
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends ffmpeg
       - run: docker pull paradedb/paradedb:18-v0.28.0
       - run: just test-search
+  viewer-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: rknightion/.github/.github/actions/setup-just@565a17310d5329160c7fcedacd5c4e1006db71b3 # v1.67.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version-file: .python-version}
+      - uses: rknightion/.github/.github/actions/setup-uv@565a17310d5329160c7fcedacd5c4e1006db71b3 # v1.67.1
+      - run: docker pull paradedb/paradedb:18-v0.28.0
+      - run: uv run --locked --with playwright==1.66.1 playwright install --with-deps --only-shell chromium
+      - run: just viewer-check-pointer
+      - run: just viewer-check
   bench:
     name: bench (${{ matrix.shard }} of 4)
     runs-on: ubuntu-latest
@@ -74,7 +89,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - uses: rknightion/.github/.github/actions/setup-just@97bf28985eafdc3d0eeddeff9c639e27c7a04ecf # v1.67.2
+      - uses: rknightion/.github/.github/actions/setup-just@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
       - run: docker build --tag airsweeper:ci .
       - run: just image-demo airsweeper:ci
       - run: just image-test airsweeper:ci
@@ -98,31 +113,31 @@ jobs:
           python3 bin/leak-scan --path . --public-only
   secret-scan:
     permissions: {contents: read}
-    uses: rknightion/.github/.github/workflows/secret-scan.yml@97bf28985eafdc3d0eeddeff9c639e27c7a04ecf # v1.67.2
+    uses: rknightion/.github/.github/workflows/secret-scan.yml@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
   actionlint:
     if: ${{ github.event_name == 'pull_request' }}
     permissions: {contents: read}
-    uses: rknightion/.github/.github/workflows/actionlint.yml@97bf28985eafdc3d0eeddeff9c639e27c7a04ecf # v1.67.2
+    uses: rknightion/.github/.github/workflows/actionlint.yml@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
   privacy-sweep:
     if: ${{ github.event_name == 'pull_request' }}
     permissions: {contents: read}
-    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@97bf28985eafdc3d0eeddeff9c639e27c7a04ecf # v1.67.2
+    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
   dependency-review:
     if: ${{ github.event_name == 'pull_request' }}
     permissions: {contents: read, pull-requests: write}
-    uses: rknightion/.github/.github/workflows/dependency-review.yml@97bf28985eafdc3d0eeddeff9c639e27c7a04ecf # v1.67.2
+    uses: rknightion/.github/.github/workflows/dependency-review.yml@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
   zizmor:
     permissions: {security-events: write, contents: read, actions: read}
-    uses: rknightion/.github/.github/workflows/zizmor.yml@97bf28985eafdc3d0eeddeff9c639e27c7a04ecf # v1.67.2
+    uses: rknightion/.github/.github/workflows/zizmor.yml@2a7445a6d28b0e02e7cc315ec42d1e670746f35e # v1.68.0
   ci-success:
     if: ${{ always() }}
-    needs: [check, search-integration, bench, image, history-scans, secret-scan, actionlint, privacy-sweep, dependency-review, zizmor]
+    needs: [check, search-integration, viewer-browser, bench, image, history-scans, secret-scan, actionlint, privacy-sweep, dependency-review, zizmor]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
       - env:
-          RESULTS: ${{ needs.check.result }} ${{ needs.search-integration.result }} ${{ needs.bench.result }} ${{ needs.image.result }} ${{ needs.history-scans.result }} ${{ needs.secret-scan.result }} ${{ needs.zizmor.result }}
+          RESULTS: ${{ needs.check.result }} ${{ needs.search-integration.result }} ${{ needs.viewer-browser.result }} ${{ needs.bench.result }} ${{ needs.image.result }} ${{ needs.history-scans.result }} ${{ needs.secret-scan.result }} ${{ needs.zizmor.result }}
           ACTIONLINT: ${{ needs.actionlint.result }}
           PRIVACY_SWEEP: ${{ needs.privacy-sweep.result }}
           DEPENDENCY_REVIEW: ${{ needs.dependency-review.result }}

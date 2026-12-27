@@ -33,7 +33,11 @@ Telemetry = "telemetry.md"
 "Export calls" = "listen.md"
 
 [[site.nav]]
-Viewer = [{ "Set up the viewer" = "viewer/setup.md" }, { "Give the viewer its files" = "viewer/files.md" }]
+Viewer = [
+    { "Set up the viewer" = "viewer/setup.md" },
+    { "Test the viewer" = "viewer/testing.md" },
+    { "Give the viewer its files" = "viewer/files.md" },
+]
 
 [[site.nav]]
 Benchmark = "benchmark.md"

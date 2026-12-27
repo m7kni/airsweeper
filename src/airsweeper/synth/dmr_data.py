@@ -45,7 +45,27 @@ def _air(kind, data):
     return np.r_[bits[:98], slot[:10], BS_DATA, slot[10:], bits[98:]]
 
 
-def packet(rng, kind=7, *, confirmed=False, damage="", udt=False, protected=False, service=None):
+def packet(
+    rng,
+    kind=7,
+    *,
+    confirmed=False,
+    damage="",
+    udt=False,
+    protected=False,
+    service=None,
+    answer=None,
+    extended=None,
+    only=None,
+    lost=(),
+    blurred=(),
+    no_sync=(),
+):
+    """One packet. An extended header is sent as given and never encrypts the made-up data.
+
+    Bursts count from 1 after the first header. A lost one is noise, a blurred one has a
+    wrong symbol and one without sync keeps its data. Give only to send a retry of blocks.
+    An answer is the block flags of a response packet."""
     size = {7: 12, 8: 18, 10: 24}[kind] - 2 * confirmed
     if udt:
         values = (int(protected), 1, 0, 1, 4, 1, 2, 3, 4, 5, 6, 7, 8, 1)
@@ -56,11 +76,17 @@ def packet(rng, kind=7, *, confirmed=False, damage="", udt=False, protected=Fals
         check = crc(np.unpackbits(np.frombuffer(data, np.uint8)), 0x1021, 16) ^ 0xFFFF
         body = data + check.to_bytes(2)
         header = bytes([0, 5, 0, 0, 2, 0, 0, 1, 0, 0])
+    elif answer:
+        header = bytes([1, 64, 0, 0, 2, 0, 0, 1, (len(answer) + 4) // size, 128])
+        swapped = np.frombuffer(answer, np.uint8).reshape(-1, 2)[:, ::-1]
+        body = answer + crc(np.unpackbits(swapped), 0x04C11DB7, 32).to_bytes(4, "little")
     else:
         text = b"synthetic message"
         if service:
             port, payload, compressed = service
-            if compressed:
+            if port is None:
+                text = payload
+            elif compressed:
                 text = bytes([0, 1, 0, 1, 1]) + payload
             else:
                 import struct
@@ -69,37 +95,53 @@ def packet(rng, kind=7, *, confirmed=False, damage="", udt=False, protected=Fals
                 text = struct.pack(">BBHHHBBHII", 69, 0, len(udp) + 20, 1, 0, 64, 17, 0, 1, 2) + udp
         count = (len(text) + 4 + size - 1) // size
         pad = count * size - len(text) - 4
+        sent = (count if only is None else len(only)) + bool(extended)
         header = bytes([13 + 64 * confirmed, 160 + count, 0, 0, 2, 0, 0, 1, 18 * 4 + 1, pad * 8])
         if service:
             header = bytes(
                 [
                     2 + confirmed + (pad & 16),
-                    ((3 if service[2] else 4) << 4) | (pad & 15),
+                    ((9 if extended else 3 if service[2] else 4) << 4) | (pad & 15),
                     0,
                     0,
                     2,
                     0,
                     0,
                     1,
-                    128 + count,
+                    128 * (only is None) + sent,
                     8,
                 ]
             )
         data = text + bytes(pad)
-        swapped = np.frombuffer(data, np.uint8).reshape(-1, 2)[:, ::-1]
+        checked = data
+        if extended and extended[:2] == b"\x1f\x10":
+            checked = (extended[3:] + data)[:-1]
+        swapped = np.frombuffer(checked, np.uint8).reshape(-1, 2)[:, ::-1]
         body = data + crc(np.unpackbits(swapped), 0x04C11DB7, 32).to_bytes(4, "little")
     h = np.unpackbits(np.frombuffer(header, np.uint8))
     parity = crc(h, 0x1021, 16) ^ 0xFFFF ^ 0xCCCC
     slots = [dmr_data(6, np.r_[h, bits_of(parity, 16)], BS_DATA)]
+    if extended:
+        h = np.unpackbits(np.frombuffer(extended, np.uint8))
+        parity = crc(h, 0x1021, 16) ^ 0xFFFF ^ 0xCCCC
+        slots.append(dmr_data(6, np.r_[h, bits_of(parity, 16)], BS_DATA))
     if damage == "message":
         body = body[:-1] + bytes([body[-1] ^ 1])
-    for i in range(len(body) // size):
+    for i in range(len(body) // size) if only is None else only:
         data = body[i * size : (i + 1) * size]
         if confirmed:
             b = np.r_[np.unpackbits(np.frombuffer(data, np.uint8)), bits_of(i, 7)]
             parity = crc(b, 0x59, 9) ^ 511 ^ {7: 240, 8: 511, 10: 271}[kind]
             data = (i * 512 + parity ^ (damage == "block")).to_bytes(2) + data
         slots.append(_air(kind, data))
+    for index in lost:
+        slots[index] = rng.integers(0, 2, 264, np.uint8)
+    for index in blurred:
+        slots[index] = slots[index].copy()
+        slots[index][31] ^= 1  # to the next level, as noise does
+    for index in no_sync:
+        slots[index] = slots[index].copy()
+        slots[index][108:118:2] ^= 1
     idle = dmr_data(DATA_IDLE, IDLE, BS_DATA)
     return dmr_iq(dmr_downlink(rng, [idle, *slots, idle], [idle] * (len(slots) + 2)))
 

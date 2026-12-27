@@ -128,8 +128,8 @@ For recordings you may decode, run
 `airsweeper listen 440 --mode dmr-data --database calls/listen.db --save-data`.
 This mode needs neither a vocoder nor FFmpeg. It timestamps each checked burst
 at sync. The reader checks the slot type and CRC before saving control, data
-headers and status. Protected blocks, unrecognised manufacturer extensions and unknown
-single-block services supply header fields only. A checked packet header
+headers and status. A clear frame in an unknown manufacturer or service format keeps
+its raw bytes in `frame_hex` and says why in `undecoded`. A checked packet header
 alone gives no assurance about the following data blocks.
 
 The reader follows each slot and colour separately. A complete clear packet
@@ -137,9 +137,38 @@ needs a message CRC, plus the serial and CRC of each confirmed block.
 Unconfirmed delivery still requires the message CRC. It omits the per-block
 serial and CRC-9. The checked blocks stay in `blocks_hex`. Short data can carry text, binary
 data or a status code. The reader also recognises IPv4 endpoints, LRRP,
-UDT NMEA and single-block LIP positions. A missing or damaged block leaves
-the checked header. Tests generate all three coding rates and both delivery
-modes. A real replay checked Capacity Plus controls and ARS packets.
+UDT NMEA, LIP and Hytera positions, with speed, course and time where the radio
+sends them.
+
+`payload_state` tells what became of each packet: `complete`, `incomplete` or
+`encrypted`. An incomplete one gives `payload_reason` and `blocks_received`.
+Confirmed blocks that passed their own CRC-9 stay in `checked_blocks`. The first
+header fixes the time of every later burst. The reader goes back to that time for a
+burst whose sync or slot code was damaged, and reads rate 3/4 blocks again from the
+symbol levels. A sender’s retry within 15 seconds can fill the gaps of a confirmed
+packet heard in the same cut. The message CRC decides in every case.
+
+An extended header can follow the first one. If it signals encryption, the row keeps
+the radios, block count, algorithm and key number, and no content. Motorola’s other
+extended header (MNIS) names an application in place of an IP header. Its message CRC
+starts at the fourth octet of that header. The open decoders do not describe this. It was
+measured on real packets in one recording and then confirmed on others. ARS over
+MNIS, LRRP requests, one response with block flags and the encryption headers were
+checked on real recordings. Location reports, text, Hytera formats, LIP over UDP and
+joined retries have only been tested on made-up transmissions, as have all three coding
+rates in both delivery modes.
+
+LRRP reports are read whether they answer one request, follow a trigger or come
+unasked. They can arrive over IP, compressed UDP or MNIS. The reader takes the place,
+accuracy, altitude, time, horizontal and vertical speed, and heading. A response packet
+keeps its block flags as sent.
+
+When the voice and packet readers both find the same position in one transmission, the
+database keeps the packet reader’s row, because it names the radio. Two packet rows from
+neighbouring channels are one report only if their time, colour code, slot, radios,
+request and content all agree. In doubt both rows stay. The same place reported again
+at another time is a new row.
+
 The reader also handles selected Tier III and Connect Plus grants, registration,
 status, call alerts, radio checks, Hytera XPT activity and UDP text services.
 It keeps the network indices in compressed IP headers. Their local mappings
@@ -282,7 +311,7 @@ The default `--mode auto` checks sync before running a decoder. To restrict the 
 - The `encrypted` field in JSON is `true` for encrypted calls, `false` for calls explicitly signalled as clear and `null` when encryption was not stated. CSV leaves the last case blank. Encrypted calls keep their metadata with status `encrypted-skip` and no audio file.
 - Other calls get audio, including calls with no encryption information. Their MP3s are eligible for transcription and search as usual. Each file is named with UTC time, frequency in Hz, format, slot, destination, source and a sequence number. A missing slot is shown as `s0`.
 - `calls.csv` and `calls.jsonl` list calls, including those skipped for encryption. The level is received power in dB relative to full scale. The code field can hold a colour code, RAN, NAC or CAN. Unknown fields are left empty. Decoders may report zero for an unknown address.
-- `positions.jsonl` and `positions.geojson` contain only reports that pass a frame or message check. The reader understands uncompressed APRS, D-PRS, M17 GNSS, YSF GPS, DMR location link control and a subset of LRRP. It ignores unsupported fields and unchecked location logs.
+- `positions.jsonl` and `positions.geojson` contain only reports that pass a frame or message check. The reader understands uncompressed APRS, D-PRS, M17 GNSS, YSF GPS, DMR location link control and LRRP. It ignores unsupported fields and unchecked location logs.
 
 Times use the recording clock and sample offsets. The first onset is estimated from the received envelope to a millisecond. When the format changes without a gap, the two decoders share the samples around the change. The new call is timed from its first recognised sync. When a recording starts during a call, the earliest possible time is the first sample. The dsd-fme journal uses the computer clock and supplies no sample offsets. For successive calls with no detectable gap on one slot, the reader estimates the next start from the preceding audio length. Location reports from decoder logs use the transmission onset. Audio length can differ from time on air if frames were lost.
 
