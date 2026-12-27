@@ -10,6 +10,7 @@ from uuid import UUID
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
+from airsweeper.viewer import content
 from airsweeper.viewer.refresh import step
 from airsweeper.web.message_feed import CHECKS, PICTURES, PNG
 
@@ -50,11 +51,12 @@ async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
     """Replace the catalogue for one recording from its current load."""
     await conn.execute("DELETE FROM viewer_derived.picture WHERE recording=%s", (recording,))
     rows = await conn.execute(
-        """SELECT e.event_key,e.id,e.t,e.sample_start,e.freq_hz,p.name,d.name,d.version,
+        f"""SELECT e.event_key,e.id,e.t,e.sample_start,e.freq_hz,p.name,d.name,d.version,
                   e.fields->>'check', e.fields->'decoded', r.rate,r.seconds
         FROM recording r JOIN event e ON e.recording_id=r.id
         JOIN protocol p ON p.id=e.protocol_id JOIN decoder d ON d.id=e.decoder_id
-        WHERE r.uid=%s AND e.kind='frame' AND e.checked='passed' AND NOT e.encrypted
+        LEFT JOIN call c ON c.event_id=e.id
+        WHERE r.uid=%s AND e.kind='frame' AND e.checked='passed' AND NOT {content.ENCRYPTED}
           AND p.name=ANY(%s) AND e.fields->'decoded' ? 'image'
           AND octet_length((e.fields->'decoded')::text)<=65536""",
         (recording, list(PICTURES)),

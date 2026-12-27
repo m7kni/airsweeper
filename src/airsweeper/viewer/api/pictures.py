@@ -16,7 +16,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from airsweeper.viewer import files, ids, refresh
+from airsweeper.viewer import content, files, ids, refresh
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.refresh.pictures import MOST_EDGE, MOST_PIXELS
@@ -30,13 +30,14 @@ MOST_BYTES = 16 << 20
 PAGE = 12
 _RUNS = 64
 _TABLE = "viewer_derived.picture"
-_FIELDS = "c.key,c.recording,c.t,c.frequency,c.source,c.version,c.channel,c.width,c.height,c.frames"
+_FIELDS = "a.key,a.recording,a.t,a.frequency,a.source,a.version,a.channel,a.width,a.height,a.frames"
 # A load can withdraw a picture before the worker sees it. Never serve an old reference then.
-_CURRENT = """FROM viewer_derived.picture c
-    JOIN radio.event e ON e.id=c.event AND e.event_key=c.key
-    JOIN radio.recording r ON r.id=e.recording_id AND r.uid=c.recording
-    WHERE NOT e.encrypted AND e.checked='passed' AND e.kind='frame'
-      AND e.fields->'decoded'->>'image'=c.filename"""
+_CURRENT = f"""FROM viewer_derived.picture a
+    JOIN radio.event e ON e.id=a.event AND e.event_key=a.key
+    JOIN radio.recording r ON r.id=e.recording_id AND r.uid=a.recording
+    LEFT JOIN radio.call c ON c.event_id=e.id
+    WHERE NOT {content.ENCRYPTED} AND e.checked='passed' AND e.kind='frame'
+      AND e.fields->'decoded'->>'image'=a.filename"""
 
 
 async def _rows(conn: AsyncConnection, query: str, params: tuple[Any, ...]) -> list[dict[str, Any]]:
@@ -71,7 +72,7 @@ async def gallery(request: Request) -> JSONResponse:
         found = []
         if await refresh.existing(conn, _TABLE):
             older = (
-                """AND (c.t,c.key,c.recording)<(SELECT t,key,recording
+                """AND (a.t,a.key,a.recording)<(SELECT t,key,recording
                 FROM viewer_derived.picture WHERE recording=%s AND key=%s)"""
                 if before
                 else ""
@@ -79,7 +80,7 @@ async def gallery(request: Request) -> JSONResponse:
             found = await _rows(
                 conn,
                 f"""SELECT {_FIELDS} {_CURRENT} {older}
-                    ORDER BY c.t DESC,c.key DESC,c.recording DESC LIMIT %s""",
+                    ORDER BY a.t DESC,a.key DESC,a.recording DESC LIMIT %s""",
                 (*before, PAGE + 1),
             )
     items = [_published(row) for row in found[:PAGE]]
@@ -103,19 +104,19 @@ async def runs(request: Request) -> JSONResponse:
             raise _no_picture()
         found = await _rows(
             conn,
-            f"""SELECT {_FIELDS},c.lines,c.first {_CURRENT} AND c.recording=%s AND c.key=%s""",
+            f"""SELECT {_FIELDS},a.lines,a.first {_CURRENT} AND a.recording=%s AND a.key=%s""",
             place,
         )
         if not found:
             raise _no_picture()
         [main] = found
         first = main.pop("first")
-        same = "c.first=%s" if first is not None else "c.first IS NULL AND c.t=%s"
+        same = "a.first=%s" if first is not None else "a.first IS NULL AND a.t=%s"
         others = await _rows(
             conn,
-            f"""SELECT {_FIELDS},c.lines {_CURRENT} AND c.recording=%s AND c.key<>%s
-            AND c.source=%s AND c.frequency=%s AND {same}
-            ORDER BY c.t DESC,c.key DESC LIMIT %s""",
+            f"""SELECT {_FIELDS},a.lines {_CURRENT} AND a.recording=%s AND a.key<>%s
+            AND a.source=%s AND a.frequency=%s AND {same}
+            ORDER BY a.t DESC,a.key DESC LIMIT %s""",
             (
                 *place,
                 main["source"],
@@ -202,7 +203,7 @@ async def _reference(request: Request, recording: UUID, key: str) -> dict[str, A
             return None
         found = await _rows(
             conn,
-            f"""SELECT c.filename,c.width,c.height {_CURRENT} AND c.recording=%s AND c.key=%s""",
+            f"""SELECT a.filename,a.width,a.height {_CURRENT} AND a.recording=%s AND a.key=%s""",
             (recording, key),
         )
     return found[0] if found else None
@@ -250,8 +251,8 @@ async def image(request: Request) -> Response:
         )
     if not (row := await _reference(request, recording, key)):
         raise _no_picture()
-    content = await _pixels(request, row, view, preview == "1")
-    return Response(content, media_type="image/png", headers={"cache-control": "private, no-store"})
+    png = await _pixels(request, row, view, preview == "1")
+    return Response(png, media_type="image/png", headers={"cache-control": "private, no-store"})
 
 
 routes = [
