@@ -16,7 +16,8 @@ from airsweeper import __version__, packs, reference
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config
 from airsweeper.detectors import detectors, missing_programs
-from airsweeper.model import FOUND_BY, NAMED_BY
+from airsweeper.model import FOUND_BY, NAMED_BY, Certainty, Evidence
+from airsweeper.naming import disputed_rivals
 from airsweeper.quiet import slices
 from airsweeper.receiver import Suspect
 from airsweeper.sigmf import RecordingError, meta_path, read_meta
@@ -146,6 +147,52 @@ class Queries:
             ],
         }
 
+    def _heard(self, ids: list[int]) -> dict[int, list[dict[str, Any]]]:
+        if not ids:
+            return {}
+        marks = ",".join("?" * len(ids))
+        heard: dict[int, list[dict[str, Any]]] = {}
+        # The merge writes names in rank order, not in the index's type order.
+        for item in self._rows(
+            f"SELECT * FROM signal_type WHERE signal IN ({marks}) ORDER BY signal, rowid", ids
+        ):
+            heard.setdefault(item["signal"], []).append(item)
+
+        known = load()
+
+        def visit_rivals(winner: str | None, certainty: int, individual: int, findings: str) -> str:
+            # The catalogue writes findings in detector order. Only the teeth fact affects naming.
+            evidence = [
+                Evidence(kind, Certainty(level), score, {"teeth": True} if has_teeth else {})
+                for _, kind, level, score, has_teeth in sorted(json.loads(findings))
+                if kind in known
+            ]
+            return json.dumps(
+                disputed_rivals(
+                    evidence, known, individual=bool(individual), shown=(winner, certainty)
+                )
+            )
+
+        # Batch this page's disputed visits and return one row per extra name and signal.
+        # Keep these extra names out of signal_type, which also feeds receiver checks and filters.
+        self.catalogue.db.create_function("visit_rivals", 4, visit_rivals, deterministic=True)
+        for item in self._rows(
+            "WITH visits AS (SELECT o.signal, o.recording, visit_rivals(o.type, o.certainty,"
+            " o.teeth IS NULL, json_group_array(json_array(e.id, e.type, e.certainty, e.score,"
+            " json_type(e.facts, '$.teeth') IS NOT NULL))) AS rivals"
+            " FROM observation o JOIN evidence e ON e.observation = o.id"
+            f" WHERE o.signal IN ({marks}) AND o.inside = 0 AND o.disputed = 1 AND e.type IS NOT NULL"
+            " GROUP BY o.signal, o.id), extra AS ("
+            " SELECT v.signal, r.key AS type, max(r.value) AS certainty,"
+            " count(DISTINCT v.recording) AS visits FROM visits v CROSS JOIN json_each(v.rivals) r"
+            " GROUP BY v.signal, r.key)"
+            " SELECT x.* FROM extra x LEFT JOIN signal_type h ON h.signal = x.signal AND h.type = x.type"
+            " WHERE h.signal IS NULL ORDER BY x.signal, x.certainty DESC, x.visits DESC, x.type",
+            ids,
+        ):
+            heard.setdefault(item["signal"], []).append(item)
+        return heard
+
     def signals(
         self,
         low: int = 0,
@@ -224,15 +271,7 @@ class Queries:
                 (*values, limit, offset),
             )
             ids = [row["id"] for row in rows]
-            heard: dict[int, list[dict[str, Any]]] = {}
-            if ids:
-                marks = ",".join("?" * len(ids))
-                # The merge writes names in rank order, not in the index's type order.
-                for item in self._rows(
-                    f"SELECT * FROM signal_type WHERE signal IN ({marks}) ORDER BY signal, rowid",
-                    ids,
-                ):
-                    heard.setdefault(item["signal"], []).append(item)
+            heard = self._heard(ids)
             prefix = None
             if check_prefix and offset <= count["count"]:
                 digest = sha256()
@@ -258,13 +297,16 @@ class Queries:
     def signal(self, signal_id: int) -> dict[str, Any]:
         rows = self._rows(
             "SELECT s.*, (SELECT hint FROM observation o WHERE o.signal = s.id AND hint IS NOT NULL"
-            f" LIMIT 1) AS hint, {METHODS} FROM signal s WHERE id = ?",
-            (signal_id,),
+            f" LIMIT 1) AS hint, {METHODS}, s.certainty = ? AND EXISTS ("
+            " SELECT 1 FROM observation o WHERE o.signal = s.id AND o.type = s.type"
+            " AND o.certainty = s.certainty AND o.capped = 1) AS capped"
+            " FROM signal s WHERE id = ?",
+            (Certainty.LIKELY, signal_id),
         )
         if not rows:
             raise NotFound("no such signal")
         row = rows[0]
-        heard = self._rows("SELECT * FROM signal_type WHERE signal = ?", (signal_id,))
+        heard = self._heard([signal_id]).get(signal_id, [])
         observations = self._rows(
             "SELECT o.*, r.name AS recording_name, r.start, r.seconds, r.state FROM observation o"
             " JOIN recording r ON r.id = o.recording WHERE o.signal = ? ORDER BY r.start DESC LIMIT 200",
@@ -309,6 +351,7 @@ class Queries:
         )
         return {
             **self._signal(row, heard),
+            "capped": bool(row["capped"]),
             "description": known[row["type"]].description if row["type"] in known else None,
             "band_detail": _band(band) if band else None,
             "allocated_to": reference.allocations(country, row["centre_hz"]),
