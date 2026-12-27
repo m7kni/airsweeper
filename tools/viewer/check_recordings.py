@@ -117,6 +117,25 @@ def _edges(page: Page, viewer: Viewer) -> None:
         expect(page.get_by_text(words)).to_be_visible()
 
 
+def _newest_night(page: Page, viewer: Viewer) -> None:
+    """Home opens where there is something to see. The invented recordings are older than last night."""
+    page.goto(viewer.url + "#/home")
+    expect(page.get_by_text("Nothing was recorded last night.")).to_be_visible()
+    expect(_card(page, "The night of Sat 25 Oct 2025")).to_be_visible()
+    page.get_by_role("link", name="Later night").click()
+    expect(_card(page, "The night of Sun 26 Oct 2025")).to_be_visible()
+    expect(page.get_by_text("Nothing was recorded last night.")).to_have_count(0)
+    viewer.pg.execute(
+        """INSERT INTO recording(uid,path,radio,start,seconds,centre_hz,rate)
+        VALUES(%s,'/invented/now','EX-Receiver-1',date_trunc('day',now())-interval '1 hour',600,150000000,2400000)""",
+        ("0" * 31 + "6",),
+    )
+    page.goto(viewer.url + "#/recordings")
+    page.goto(viewer.url + "#/home")
+    expect(_card(page, "Last night")).to_be_visible()
+    expect(page.get_by_text("Nothing was recorded last night.")).to_have_count(0)
+
+
 def _no_schedule(page: Page, viewer: Viewer) -> None:
     """The Planned column needs a schedule. Without one, the page says so once."""
     page.goto(viewer.url + "#/recordings?" + NIGHT)
@@ -211,6 +230,7 @@ def check(page: Page, viewer: Viewer) -> None:
 
     _edges(page, viewer)
     _no_schedule(page, viewer)
+    _newest_night(page, viewer)
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:

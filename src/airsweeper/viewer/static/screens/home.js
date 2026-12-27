@@ -3,6 +3,7 @@ import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { columns } from "../core/chart.js";
 import { h } from "../core/dom.js";
+import { redraw } from "../core/focus.js";
 import { count } from "../core/format.js";
 import { anchor, note } from "../core/parts.js";
 import { region } from "../core/states.js";
@@ -23,6 +24,25 @@ function night(given) {
   const from = Math.floor(moment(`${day}T18:00`) / HOUR) * HOUR;
   const to = Math.ceil(moment(`${shift(day, 1)}T08:00`) / HOUR) * HOUR;
   return { day, last, from: new Date(from).toISOString(), to: new Date(to).toISOString() };
+}
+
+/** The night that a recording belongs to: its own evening, or the one before if it began in the morning. */
+function nightOf(start) {
+  const { from } = night(dateOf(start));
+  return Date.parse(start) < Date.parse(from) ? shift(dateOf(start), -1) : dateOf(start);
+}
+
+/** Last night, or the newest night with a recording if nothing was recorded since. */
+async function newestNight(signal) {
+  const { last } = night();
+  try {
+    const [newest] = (await get("/recordings", { limit: 1 }, signal)).recordings;
+    const day = newest && nightOf(newest.start);
+    return day && day < last ? day : last;
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return last; // the parts of the page say what is wrong
+  }
 }
 
 /** One line for each problem, with a link to it. */
@@ -142,7 +162,19 @@ export default {
   title: "Home",
   styles: true,
   render(view, ctx) {
-    const { day, last, from, to } = night(ctx.filters.night?.[0]);
+    const [asked] = ctx.filters.night || [];
+    if (asked) {
+      this.draw(view, ctx, night(asked));
+      return;
+    }
+    view.append(...ctx.head());
+    newestNight(ctx.signal).then((day) => redraw(() => {
+      view.replaceChildren();
+      this.draw(view, ctx, night(day));
+    }), () => {}); // the reader has left
+  },
+  draw(view, ctx, { day, last, from, to }) {
+    const older = !ctx.filters.night && day !== last;
     const when = { from, to };
     const plain = { ...ctx, address: { ...ctx.address, filters: {} } }; // the night is a place, not a filter
     const go = (by) => link("home", { filters: { night: shift(day, by) } });
@@ -155,6 +187,7 @@ export default {
     counts.reload();
     view.append(
       ...ctx.head(moments(from, to), h("div", { class: "acts" }, anchor("Earlier night", go(-1), { cls: "btn small" }), day < last && anchor("Later night", go(1), { cls: "btn small" }))),
+      ...(older ? [note("Nothing was recorded last night. This is the newest night with a recording.")] : []),
       h("div", { class: "two" },
         h("div", {}, card(day === last ? "Last night" : `The night of ${date(from)}`, lastNight(when), missing(when)),
           card("Heard for the first time", first(when)), card("What can be reached", parts(ctx))),
