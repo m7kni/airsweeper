@@ -1,7 +1,10 @@
 """Invented readings of a pager slot in overlapping cuts."""
 
+import csv
 import json
 from contextlib import closing
+
+import pytest
 
 from airsweeper import cli, listen_paging, listen_search, listen_store
 
@@ -76,6 +79,70 @@ def test_prefer_fewer_repairs_across_tunings_without_voting(tmp_path):
         )
         == 0
     )
+    assert not out.read_text()
+
+
+@pytest.mark.parametrize("option", ["--words", "--text"])
+def test_query_respects_the_stored_clock_decision(tmp_path, option):
+    # The first copy takes the 4 ms reading into a different slot from
+    # the clean reading. The original decoder saw both on the same tuning.
+    copy = page(0, 440001000, 8, "pear", 2)
+    weak = page(4000, 440000000, 8, "pear", 2)
+    clean = page(6000, 440000000, 8, "plum", 0)
+    weak["decoded"]["certainty"] = "alternative"
+    clean["decoded"]["certainty"] = "preferred"
+    rows = project(tmp_path, [copy, weak, clean])
+    assert rows[4000][0]["text"] is None and not rows[4000][1].get("parties")
+    assert rows[6000][0]["text"] == "plum"
+    args = ["listen", "query", "--database", str(tmp_path / "listen.db"), option, "pear"]
+    out = tmp_path / "filtered"
+    assert cli.main([*args, "--mhz", "440", "--output", str(out)]) == 0
+    assert not out.read_text()
+    # No chain across 6 ms. The other tuning has no decision against it.
+    out = tmp_path / "all"
+    assert cli.main([*args, "--limit", "1", "--output", str(out)]) == 0
+    assert json.loads(out.read_text())["sample_offset"] == 0
+
+
+def test_query_and_replica_use_the_same_pager_decision(tmp_path):
+    alone = page(0, 440000000, 8, "pear", 2)
+    alone["decoded"]["certainty"] = "alternative"
+    reconsidered = page(20000, 440000000, 8, "pear", 1)
+    reconsidered["decoded"]["certainty"] = "alternative"
+    rival = page(21000, 440002000, 8, "plum", 2)
+    rival["decoded"]["certainty"] = "preferred"
+    rows = project(tmp_path, [alone, reconsidered, rival])
+    args = ["listen", "query", "--database", str(tmp_path / "listen.db"), "--format", "csv"]
+    out = tmp_path / "all"
+    assert cli.main([*args, "--output", str(out)]) == 0
+    with out.open() as stream:
+        found = list(csv.DictReader(stream))
+    assert [r["text"] for r in found] == ["", "pear", ""]
+    for r in found:
+        fields = json.loads(r["fields"])
+        doc, replica = rows[fields["sample_offset"]]
+        assert r["text"] == (doc["text"] or "")
+        assert fields["decoded"] == replica["decoded"]
+        assert fields.get("parties") == replica.get("parties")
+    assert rows[0][1]["decoded"]["text"] == "pear"
+    assert rows[20000][1]["decoded"]["certainty"] == "preferred"
+    assert rows[21000][1]["decoded"]["certainty"] == "alternative"
+
+
+def test_import_also_honours_certainty_in_flat_reports(tmp_path):
+    weak = page(1000, 440000000, 8, "pear", 2)
+    weak.update(weak.pop("decoded"), certainty="alternative")
+    rival = page(22000, 440000000, 8, "pear", 2)
+    rival.update(rival.pop("decoded"), certainty="preferred")
+    rows = project(tmp_path, [weak, rival, page(23000, 440001000, 8, "plum", 0)])
+    doc, fields = rows[1000]
+    assert doc["text"] is None and not fields.get("parties")
+    assert fields["text"] == "pear" and fields["certainty"] == "alternative"
+    assert rows[22000][1]["certainty"] == "alternative"
+    assert rows[23000][1]["decoded"]["certainty"] == "preferred"
+    args = ["listen", "query", "--database", str(tmp_path / "listen.db")]
+    out = tmp_path / "match"
+    assert cli.main([*args, "--words", "pear", "--output", str(out)]) == 0
     assert not out.read_text()
 
 

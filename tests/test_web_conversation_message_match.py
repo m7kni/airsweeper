@@ -129,3 +129,27 @@ def test_conversation_message_match(tmp_path, published):
         path = feed
     with _client(tmp_path, conversation_database=path.name) as client:
         check_message_matches(client)
+
+
+@pytest.mark.parametrize("published", [False, True], ids=["local", "feed"])
+def test_conversation_cannot_match_an_alternative_page(tmp_path, published):
+    path = message_store(tmp_path)
+    with listen_store.run(path, {}) as (db, run):
+        row = {
+            "mode": "pocsag",
+            "frequency_hz": 440000000,
+            "utc": "2025-01-01T09:00:00.250Z",
+            "recording": "scene",
+            "passed": True,
+            "check": "synthetic",
+            "decoded": {"text": "pear", "certainty": "alternative"},
+        }
+        listen_store.write(db, run, tmp_path, [("messages", row)])
+    if published:
+        feed = tmp_path / "feed.db"
+        listen_feed.publish(path, feed, tmp_path)
+        path = feed
+    with _client(tmp_path, conversation_database=path.name) as client:
+        assert client.get(API, params={"words": "pear"}).json()["items"] == []
+        [ordinary] = client.get(API).json()["items"]
+        assert "pear" not in {m["text"] for m in ordinary["messages"]}

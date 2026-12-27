@@ -140,6 +140,43 @@ def test_disputed_pages_keep_distinct_readings_without_a_recipient(world: World)
     assert total(client, filter=given)["count"] == 2
 
 
+def test_pager_clock_decision_survives_sync_and_refresh(world: World) -> None:
+    made = Recording("clock", "EX-T", calls.SIX, calls.CHANNEL)
+    page = {"address": "EX-5", "time_basis": "address", "speed": 1200, "function": 3}
+    made.heard(
+        "pocsag",
+        1,
+        decoded=page | {"text": "pear", "corrected_bits": 2, "certainty": "alternative"},
+    )
+    made.heard(
+        "pocsag", 2, decoded=page | {"text": "plum", "corrected_bits": 1, "certainty": "preferred"}
+    )
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    assert not everything(client, q="text:pear")
+    [kept] = everything(client, q="text:plum")
+    assert kept["identities"]
+    [other] = everything(client, filter={"message_group": "pages"})
+    assert not other["identities"] and other["text"] is None
+
+    # Another tuning supplies a better reading. A refresh must withdraw
+    # the earlier document and its party, and publish the newly preferred one.
+    made.heard(
+        "pocsag",
+        2.002,
+        frequency_hz=made.centre + 500,
+        decoded=page | {"text": "pear", "corrected_bits": 0},
+    )
+    load(world, made, "2")
+    catch_up(world)
+    assert not everything(client, q="text:plum")
+    [winner] = everything(client, q="text:pear")
+    assert winner["freq_hz"] == made.centre + 500 and winner["identities"]
+    others = everything(client, filter={"message_group": "pages"})
+    assert len(others) == 2 and all(not row["identities"] for row in others)
+
+
 def test_message_candidates_include_handset_headers_before_refresh(world: World) -> None:
     made = Recording("headers", "EX-T", calls.SIX, calls.CHANNEL)
     made.heard("dmr-data", 1, decoded={"type": "text"})

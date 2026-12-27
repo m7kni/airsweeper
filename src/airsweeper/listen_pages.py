@@ -4,6 +4,7 @@ import json
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import cache, lru_cache
 from itertools import groupby
 
 # At 2400 bit/s successive address words are still 13.3 ms apart.
@@ -46,10 +47,11 @@ class _Window:
 
 def conflicts(db) -> dict[int, str]:
     """Return only changed labels. Compare across cuts before filtering or paging."""
-    rows = db.execute("""SELECT id,recording,utc,frequency_hz,json_extract(fields,'$.decoded')
-        FROM messages WHERE protocol='pocsag' AND passed=1 AND check_kind<>'' AND encrypted=0
-        AND json_extract(fields,'$.decoded.time_basis')='address'
-        ORDER BY recording,json_extract(fields,'$.decoded.speed'),utc,frequency_hz,id""")
+    rows = db.execute("""WITH pages AS (
+        SELECT id,recording,utc,frequency_hz,coalesce(json_extract(fields,'$.decoded'),fields) AS page
+        FROM messages WHERE protocol='pocsag' AND passed=1 AND check_kind<>'' AND encrypted=0)
+        SELECT * FROM pages WHERE json_extract(page,'$.time_basis')='address'
+        ORDER BY recording,json_extract(page,'$.speed'),utc,frequency_hz,id""")
     result = {}
 
     def checked():
@@ -86,9 +88,31 @@ def conflicts(db) -> dict[int, str]:
 
 def project(fields, passed, label):
     """Keep disputed and losing readings available for inspection without a party link."""
-    data = fields.get("decoded", {})
+    data = fields.get("decoded", fields)
     if label:
         data["certainty"] = label
     if not passed or data.get("certainty") in ("alternative", "disputed"):
         fields.pop("parties", None)
     return data.get("certainty") == "alternative"
+
+
+def register(db, *, feed=False):
+    """Expose the replica's pager decision to SQLite queries on one read snapshot."""
+
+    @cache
+    def labels():
+        # A browser feed holds only messages overlapping calls. It cannot
+        # reconstruct the original competition between tunings.
+        return {} if feed else conflicts(db)
+
+    @lru_cache(maxsize=1)
+    def projected(mid, passed, raw):
+        # The filter, the displayed text and the fields can need the same row.
+        fields = json.loads(raw)
+        alternative = project(fields, passed, labels().get(mid))
+        return fields, alternative
+
+    db.create_function(
+        "page_fields", 3, lambda *row: json.dumps(projected(*row)[0], ensure_ascii=False)
+    )
+    db.create_function("alternative", 3, lambda *row: projected(*row)[1])
