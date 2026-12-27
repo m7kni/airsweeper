@@ -1,9 +1,9 @@
 // What the item is, who it is from and what it says.
-import { change, link } from "../core/address.js";
+import { link } from "../core/address.js";
 import { h } from "../core/dom.js";
 import { roleName } from "../core/format.js";
-import { anchor, note } from "../core/parts.js";
-import { address } from "../core/router.js";
+import { anchor, button, note } from "../core/parts.js";
+import { openItem } from "../core/router.js";
 import { date, full, time } from "../core/time.js";
 import { about, line, lines, show, words } from "./shared/item.js";
 
@@ -25,10 +25,10 @@ function heading({ kind, identities, texts, heard }) {
 }
 
 function choose(item, { items }) {
-  const to = (one) => link(address().screen, change(address(), { item: { key: one.key, rec: one.recording } }));
+  const to = (one) => () => openItem({ key: one.key, rec: one.recording });
   return [h("p", {}, "This key is in more than one recording. Choose one."),
     h("ul", { class: "plain" }, items.map((one) =>
-      h("li", {}, anchor(`${date(one.t)}, ${time(one.t)}, ${one.receiver || "receiver not known"}`, to(one), { cls: "" }))))];
+      h("li", {}, button(`${date(one.t)}, ${time(one.t)}, ${one.receiver || "receiver not known"}`, to(one), { cls: "link" }))))];
 }
 
 const plain = (value) => (value === null ? h("span", { class: "quiet" }, "nothing stored") : typeof value.hidden === "string" ? h("span", { class: "quiet" }, value.hidden) : typeof value === "object" ? h("code", {}, JSON.stringify(value)) : words({ value }));
@@ -60,13 +60,15 @@ export default {
       type: found.type, title: heading(found),
     });
     return h("div", {},
+      kind === "call" && h("h3", {}, "This call"),
       found.moved && note("A newer decoder gave this item a new key. This is where it is now."),
       encrypted && note(found.reason),
       h("div", { class: "acts" }, anchor("See the signal",
         link("workbench", { filters: { recording: found.recording, key: found.key } }), { cls: "btn small", icon: "wave" })),
       // A short text is the heading already.
       texts.filter((one, i) => i > 0 || one.hidden || one.text.length > LONG || one.text.includes("\n")).map((one) => h("p", { class: one.hidden ? "quiet" : "text" }, one.hidden || one.text)),
-      transcripts.length > 0 && [h("h3", {}, "What was said"), h("p", { class: "quiet small" }, "Automatic, and may contain mistakes."), transcripts.map(said)],
+      // The conversation above shows the words of a call. Here is what each of several models heard.
+      transcripts.length > (kind === "call" ? 1 : 0) && [h("h3", {}, "What was said"), h("p", { class: "quiet small" }, "Automatic, and may contain mistakes."), transcripts.map(said)],
       corrections.length > 0 && corrected(corrections),
       identities.length > 0 && people(identities),
       lines([...found.heard, ...found.call, ...found.signal]),

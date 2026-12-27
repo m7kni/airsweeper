@@ -9,10 +9,13 @@ import { full } from "../../core/time.js";
 
 const LONG = 20; // a version can be a digest of 64 digits
 
+/** Where the service has a part of the item, such as its conversation. */
+export const path = ({ key }, ...end) => ["/items", encodeURIComponent(key), ...end].join("/");
+
 /** Everything about the item. null when its key is in two recordings, and summary.js then asks which. */
 export async function about(item, ctx) {
   styles("panel/item.css");
-  const found = await ctx.load(`/items/${encodeURIComponent(item.key)}`, { recording: item.rec });
+  const found = await ctx.load(path(item), { recording: item.rec });
   return found.several ? null : found;
 }
 

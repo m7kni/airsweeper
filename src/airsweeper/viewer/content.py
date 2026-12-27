@@ -56,6 +56,7 @@ PARTS = frozenset(
     fields corrections tags favourite note
     """.split()  # noqa: SIM905
 )
+STORED = "It names a stored file."  # instead of a text that does
 STORED_FIELDS = frozenset(("file", "recording", "image"))
 _PARTY = frozenset(("scheme", "value", "role"))
 _AROUND = ("decoded", "facts")  # a decoder's fields can lie in one of these
@@ -69,6 +70,13 @@ def stored_names(fields: Any) -> Iterator[str]:
                 for name, value in level.items():
                     if name.lower() in STORED_FIELDS and isinstance(value, str) and value:
                         yield value
+
+
+def stored_places(path: str | None, mp3: str | None, fields: Any) -> list[str]:
+    """What no text of an item may hold: its whole places, and a name if it looks like a file's."""
+    places = [place for place in (path, mp3, *stored_names(fields)) if place]
+    names = [name for place in places if "." in (name := place.rsplit("/", 1)[-1])]
+    return [place for place in places if "/" in place] + names
 
 
 def shows(path: Sequence[str], value: Any, allowed: frozenset[str] = FIELDS) -> bool:

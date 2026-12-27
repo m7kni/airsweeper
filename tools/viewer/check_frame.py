@@ -89,6 +89,8 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     # The page takes a closed dialog out a moment later, and gives the focus back as it does so.
     expect(page.locator("dialog")).to_have_count(0)
     expect(calls).to_be_focused()
+    page.goto(viewer.url + "#/home")  # a screen with its own search box keeps the key for that
+    _arrived(page, "Home")
     page.keyboard.press("/")
     page.keyboard.type("blue kettle")
     page.keyboard.press("Enter")
