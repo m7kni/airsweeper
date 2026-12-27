@@ -41,38 +41,48 @@ async def _channels(conn: AsyncConnection) -> None:
     )
 
 
-_HEARD: LiteralString = """radio.recording r JOIN radio.event e ON e.recording_id=r.id
-    JOIN radio.event_party x ON x.event_id=e.id JOIN radio.party p ON p.id=x.party_id
-    JOIN viewer_derived.identity i ON i.scheme=p.scheme AND i.value=p.value"""
+# The items of the recording are read first, and then the names of each. As a plain join, PostgreSQL
+# can start from the few identities and go through every item that they ever had, or read all links.
+_HEARD: LiteralString = """heard AS MATERIALIZED (SELECT e.id,date_trunc('hour',e.t) AS hour,e.t,
+    e.kind::text AS kind,x.role,x.party_id FROM radio.event e CROSS JOIN LATERAL
+        (SELECT role,party_id FROM radio.event_party WHERE event_id=e.id OFFSET 0) x
+    WHERE e.recording_id=(SELECT id FROM radio.recording WHERE uid=%(recording)s))"""
+_KNOWN: LiteralString = """(SELECT p.id AS party_id,i.id FROM radio.party p
+    JOIN viewer_derived.identity i ON i.scheme=p.scheme AND i.value=p.value)"""
 
 
 @refresh.step(PARTIES)
 async def _parties(conn: AsyncConnection, recording: UUID) -> None:
+    values = {"recording": recording}
     for table in ("party_hour", "pair_hour"):
         await conn.execute(
-            f"DELETE FROM viewer_derived.{table} WHERE recording=%s".encode(), (recording,)
+            f"DELETE FROM viewer_derived.{table} WHERE recording=%(recording)s".encode(), values
         )
     await conn.execute(
-        f"""INSERT INTO viewer_derived.party_hour
-        SELECT r.uid,date_trunc('hour',e.t),i.id,x.role,e.kind::text,count(*),min(e.t),max(e.t)
-        FROM {_HEARD} WHERE r.uid=%s GROUP BY 1,2,3,4,5""",
-        (recording,),
+        f"""WITH {_HEARD}, counted AS MATERIALIZED (SELECT hour,party_id,role,kind,count(*) AS events,
+            min(t) AS first_t,max(t) AS last_t FROM heard GROUP BY 1,2,3,4)
+        INSERT INTO viewer_derived.party_hour
+        SELECT %(recording)s,hour,i.id,role,kind,events,first_t,last_t
+        FROM counted JOIN {_KNOWN} i USING(party_id)""",
+        values,
     )
     # An item can name several senders or groups, such as a frame that lists the calls of a whole
     # site. It does not say who talks to whom, so it makes no pair. A radio's network address goes
     # with the other network address, not with the group.
     await conn.execute(
-        f"""INSERT INTO viewer_derived.pair_hour
-        SELECT recording,date_trunc('hour',t),sender,receiver,kind,count(*),min(t),max(t)
-        FROM (SELECT r.uid AS recording,e.t,e.kind::text AS kind,
-                min(i.id) FILTER (WHERE x.role IN ('sender','source')) AS sender,
-                max(i.id) FILTER (WHERE x.role IN ('sender','source')) AS other_sender,
-                min(i.id) FILTER (WHERE x.role IN ('group','receiver','destination')) AS receiver,
-                max(i.id) FILTER (WHERE x.role IN ('group','receiver','destination')) AS other_receiver
-            FROM {_HEARD}
-            WHERE r.uid=%s AND x.role IN ('sender','source','group','receiver','destination')
-            GROUP BY e.id,r.uid,p.scheme='ip') named
-        WHERE sender=other_sender AND receiver=other_receiver AND sender<>receiver
-        GROUP BY 1,2,3,4,5""",
-        (recording,),
+        f"""WITH {_HEARD}, named AS (SELECT h.id,h.hour,h.t,h.kind,
+                min(h.party_id) FILTER (WHERE h.role IN ('sender','source')) AS sender,
+                max(h.party_id) FILTER (WHERE h.role IN ('sender','source')) AS other_sender,
+                min(h.party_id) FILTER (WHERE h.role IN ('group','receiver','destination')) AS receiver,
+                max(h.party_id) FILTER (WHERE h.role IN ('group','receiver','destination')) AS other_receiver
+            FROM heard h JOIN radio.party p ON p.id=h.party_id
+            WHERE h.role IN ('sender','source','group','receiver','destination')
+            GROUP BY h.id,h.hour,h.t,h.kind,p.scheme='ip'),
+        counted AS MATERIALIZED (SELECT hour,sender,receiver,kind,count(*) AS events,
+            min(t) AS first_t,max(t) AS last_t FROM named
+            WHERE sender=other_sender AND receiver=other_receiver AND sender<>receiver GROUP BY 1,2,3,4)
+        INSERT INTO viewer_derived.pair_hour
+        SELECT %(recording)s,hour,a.id,b.id,kind,events,first_t,last_t
+        FROM counted JOIN {_KNOWN} a ON a.party_id=sender JOIN {_KNOWN} b ON b.party_id=receiver""",
+        values,
     )

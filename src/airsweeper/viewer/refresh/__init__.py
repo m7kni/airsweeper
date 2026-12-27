@@ -338,10 +338,12 @@ async def status(conn: AsyncConnection, name: str = "") -> dict[str, Any]:
 async def know(conn: AsyncConnection, recording: UUID) -> None:
     """Give every identity of a recording a number that a reload does not change."""
     await conn.execute(
-        """INSERT INTO viewer_derived.identity(scheme,value) SELECT DISTINCT p.scheme,p.value
-        FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
-        JOIN radio.event_party x ON x.event_id=e.id JOIN radio.party p ON p.id=x.party_id
-        WHERE r.uid=%s AND NOT EXISTS(SELECT FROM viewer_derived.identity i
+        """WITH heard AS MATERIALIZED (SELECT DISTINCT x.party_id FROM radio.event e
+            CROSS JOIN LATERAL (SELECT party_id FROM radio.event_party WHERE event_id=e.id OFFSET 0) x
+            WHERE e.recording_id=(SELECT id FROM radio.recording WHERE uid=%s))
+        INSERT INTO viewer_derived.identity(scheme,value) SELECT p.scheme,p.value
+        FROM heard JOIN radio.party p ON p.id=heard.party_id
+        WHERE NOT EXISTS(SELECT FROM viewer_derived.identity i
             WHERE i.scheme=p.scheme AND i.value=p.value)
         ORDER BY 1,2 ON CONFLICT DO NOTHING""",
         (recording,),
