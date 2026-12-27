@@ -19,6 +19,7 @@ from airsweeper.live import records
 from airsweeper.live.records import Recording, Records
 from airsweeper.sigmf import RecordingError
 from airsweeper.sources import lock
+from airsweeper.sources.base import RadioInfo
 from airsweeper.storage import Folder
 
 COMMAND = (sys.executable, "-m", "airsweeper.live.radio")
@@ -316,6 +317,7 @@ class Station:
         match message.kind:
             case "open":
                 self.info = head["info"]
+                self.service.records.infos[self.radio.label] = RadioInfo(**self.info)
                 if self._opened and not self._opened.done():
                     self._opened.set_result(None)
             case "tuned":

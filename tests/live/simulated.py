@@ -52,9 +52,9 @@ class Simulated:
             raise SourceError("the radio is busy") from error
 
     def describe(self) -> RadioInfo:
-        return RadioInfo(
-            "synthetic", 24_000_000, 1_766_000_000, (RATE,), 0.8, (0.0, 10.0), "ci16_le"
-        )
+        best = int(os.environ.get("SIMULATED_BEST_RATE", RATE))  # what a plan would record at
+        rates = tuple(sorted({best, RATE}, reverse=True))
+        return RadioInfo("synthetic", 24_000_000, 1_766_000_000, rates, 0.8, (0.0, 10.0), "ci16_le")
 
     def _fault(self) -> str:
         try:

@@ -17,13 +17,21 @@ from typing import Any
 
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config
-from airsweeper.plan import BACKLOG, BYTES, LONGEST_S, parts
+from airsweeper.plan import BACKLOG, BYTES, LONGEST_S, parts, planned_rate
 from airsweeper.sigmf import Meta, meta_path, read_meta, recording_name, sync_folder, write_meta
+from airsweeper.sources.base import RadioInfo
 from airsweeper.storage import Folder, lacks_room
 
 ID = re.compile(r"[A-Za-z0-9_-]{1,120}")
 RUNNING, SAVING = "running", "saving"
 COMPLETE, PARTIAL, FAILED = "complete", "partial", "failed"
+# The best rate and the sample size of the largest radio of each driver, for one that was not opened yet.
+LARGEST = {
+    "airspy": (10_000_000, 4),
+    "rtlsdr": (2_400_000, 2),
+    "soapy": (2_000_000, 8),
+    "synthetic": (2_400_000, 4),
+}
 
 
 @dataclass(slots=True)
@@ -83,6 +91,7 @@ class Records:
         self.place.mkdir(parents=True, exist_ok=True)
         folder.make()
         self.known: dict[str, Recording] = {}
+        self.infos: dict[str, RadioInfo] = {}  # by label, of the radios that were opened
         names = {f.name for f in fields(Recording)}
         for path in sorted(self.place.glob("*.json")):
             try:
@@ -112,9 +121,19 @@ class Records:
 
     def lacks_room(self, facts: dict[str, Any], seconds: float) -> str | None:
         """Why there is no room for a recording and for what a plan needs beside it."""
-        a_second = facts["rate_hz"] * BYTES[facts["format"]]
-        plan = (BACKLOG + 1) * LONGEST_S
-        return lacks_room(self.folder, self.config, a_second * (seconds + plan))
+        mine = facts["rate_hz"] * BYTES[facts["format"]] * seconds
+        return lacks_room(self.folder, self.config, mine + self._planned())
+
+    def _planned(self) -> float:
+        """Bytes that a plan may have waiting. It can use every radio at once, each at its own best rate."""
+        a_second = 0
+        for radio in self.config.radios:
+            if info := self.infos.get(radio.label):
+                a_second += planned_rate(radio, info) * BYTES[info.format]
+            elif radio.driver in LARGEST:
+                rate, unit = LARGEST[radio.driver]
+                a_second += (radio.rate_hz or rate) * unit
+        return a_second * (BACKLOG + 1) * LONGEST_S
 
     def begin(self, radio: str, driver: str, facts: dict[str, Any], seconds: float) -> Recording:
         names = ("hz", "mode", "centre_hz", "rate_hz", "usable_hz", "gain", "format")

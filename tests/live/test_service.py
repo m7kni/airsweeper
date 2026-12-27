@@ -251,7 +251,9 @@ def test_a_full_disk_keeps_what_was_recorded(bench: Bench) -> None:
 
 def test_a_recording_stops_before_the_plan_runs_out_of_room(bench: Bench) -> None:
     path = bench.folder.config
-    path.write_text(path.read_text().replace("[live]", "limit_gb = 0.3\n[live]"))
+    text = path.read_text().replace("gain = 0.0", f"gain = 0.0\nrate_hz = {RATE}")
+    # four minutes on each of two radios are 0.49 GB, and this recording is 0.03 GB
+    path.write_text(text.replace("[live]", "limit_gb = 0.55\n[live]"))
     bench.start()
     bench.tune("a", VOICE_HZ)
     name = bench.begin("a", 30)
@@ -273,6 +275,24 @@ def test_a_program_without_the_lock_keeps_the_radio_that_it_has(bench: Bench) ->
         assert "the radio is busy" in found["error"]["message"]
         assert bench.radio("a")["state"] == "fault"
     bench.tune("a", VOICE_HZ)
+
+
+@pytest.mark.parametrize(("limit", "code"), [(0.9, 409), (1.1, 201)])
+def test_the_room_for_a_plan_is_at_the_rate_of_the_plan(
+    bench: Bench, limit: float, code: int
+) -> None:
+    """A plan records at the best rate and a live user at the lowest, here a quarter of it."""
+    bench.env["SIMULATED_BEST_RATE"] = str(4 * RATE)
+    path = bench.folder.config
+    text = path.read_text().replace("[live]", f"limit_gb = {limit}\n[live]")
+    text = text.replace('labels = ["a", "b"]', 'labels = ["a"]')
+    before, _, rest = text.partition('[[radio]]\nlabel = "b"')
+    path.write_text(before + rest[rest.index("[[pass]]") :])
+    bench.start()
+    assert bench.tune("a", VOICE_HZ)["rate_hz"] == RATE
+    # four minutes at the planned rate are 0.98 GB, at the live rate 0.25 GB
+    found = bench.post("/radios/a/record", {"seconds": 5})
+    assert found[0] == code, found
 
 
 def test_no_recording_starts_without_room_for_the_plan(bench: Bench) -> None:

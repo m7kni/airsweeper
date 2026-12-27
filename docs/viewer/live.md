@@ -66,7 +66,7 @@ A recording on request that a plan interrupts is kept as partial.
 
 - A recording keeps one identifier from start to end. Longer ones are saved in parts of 60 seconds that all carry it as their pass.
 - It goes into the normal queue of the data folder under the label of the radio with `-live` behind it. So it never counts towards the backlog that makes a planned recording pause.
-- It needs room for itself, for the reserve and for four minutes of planned samples. It stops early when that room is lost.
+- It needs room for itself, for the reserve and for four minutes of planned samples from every radio in `config.toml`, each at the rate that a plan uses. An Airspy R2 at 10 MS/s needs 9.6 GB for that. A recording stops early when that room is lost.
 - Closing the browser does not stop it. When nobody listens and nothing records for `idle_s` seconds, the radio is given back.
 
 | State | Meaning |

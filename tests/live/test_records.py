@@ -9,10 +9,11 @@ from typing import Any
 import pytest
 
 from airsweeper.catalogue import Catalogue
-from airsweeper.config import Config, Storage
+from airsweeper.config import Config, Radio, Storage
 from airsweeper.live import records
 from airsweeper.live.records import Recording, Records
 from airsweeper.sigmf import read_meta
+from airsweeper.sources.base import RadioInfo
 from airsweeper.storage import Folder, adopt
 
 RATE = 1000
@@ -96,3 +97,32 @@ def test_a_state_file_cannot_name_another_place(tmp_path: Path) -> None:
     path = tmp_path / "live" / f"{one.id}.json"
     path.write_text(path.read_text().replace(one.id, "../elsewhere"))
     assert Records(store.folder, store.config).known == {}
+
+
+@pytest.mark.parametrize("seconds", [0, 100])
+def test_room_is_kept_for_every_radio_of_a_plan(tmp_path: Path, seconds: int) -> None:
+    radios = (
+        Radio("a", "synthetic"),
+        Radio("b", "synthetic"),
+        Radio("c", "synthetic", rate_hz=500),
+    )
+    store = Records(Folder(tmp_path), Config(radios=radios))
+    # as the radios list them: best first, and samples of 4, 8 and 2 bytes
+    for label, rates, format_ in (
+        ("a", (10_000, RATE), "ci16_le"),
+        ("b", (3_000, 2_000), "cf32_le"),
+        ("c", (9_000,), "cu8"),
+    ):
+        store.infos[label] = RadioInfo("synthetic", 1, 2, rates, 0.8, (0.0,), format_)
+    plan = 4 * 60 * (10_000 * 4 + 3_000 * 8 + 500 * 2)
+    live = seconds * RATE * 4
+
+    def lacks(limit: int) -> str | None:
+        storage = Storage(reserve_gb=0, limit_gb=limit / 1e9)
+        store.config = Config(storage=storage, radios=radios)
+        return store.lacks_room(FACTS, seconds)
+
+    assert lacks(plan + live + 1000) is None
+    assert lacks(plan + live - 1000)
+    del store.infos["b"]  # not opened yet, so it may be the largest of its kind
+    assert lacks(plan + live + 1000)
