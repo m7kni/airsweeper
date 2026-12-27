@@ -1,4 +1,10 @@
 .ms-panel { margin: 12px 0; }
+.ms-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.ms-pair .ms-labels { flex-wrap: wrap; gap: 4px; }
+.ms-pair .ms-settings .fld { flex: 1; min-width: 92px; }
+.ms-pair .ms-body { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.ms-pair .ms-plot { height: clamp(185px, 24vh, 290px); }
+.ms-pair .ms-inputs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .ms-labels, .ms-axis { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .ms-labels h2, .ms-panel p { margin: 4px 0; }
 .ms-axis { font-size: 12px; font-variant-numeric: tabular-nums; }

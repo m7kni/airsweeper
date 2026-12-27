@@ -6,22 +6,33 @@
 .map-info { margin-bottom: 8px; }
 .map-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 235px); gap: 12px; }
 .map-grid {
-  position: relative; height: 420px; overflow: hidden; cursor: grab; touch-action: none;
+  position: relative; height: 420px; overflow: clip; cursor: grab; touch-action: none; user-select: none;
   border: 1px solid var(--grid); border-radius: 8px;
   background: linear-gradient(to right, var(--grid) 1px, transparent 1px) center / 32px 32px,
               linear-gradient(to bottom, var(--grid) 1px, transparent 1px) center / 32px 32px, var(--surface);
 }
 .map-grid:active { cursor: grabbing; }
-.map-layer, .map-layer svg { position: absolute; inset: 0; width: 100%; height: 100%; }
-.map-north { position: absolute; inset: 8px 12px auto auto; font-size: 13px; color: var(--ink-2); pointer-events: none; }
-:is(.map-layer line, .map-dot, .map-legend li) {
-  --station-colour: light-dark(hsl(var(--station-hue, 0) 73% 36%), hsl(var(--station-hue, 0) 77% 71%));
+.map-grid canvas, .map-layer, .map-layer svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+/* Keep the water blue when reversing the brightness of the paper and ink. */
+:root[data-theme=dark] .map-grid canvas { filter: invert(1) hue-rotate(180deg); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme=light]) .map-grid canvas { filter: invert(1) hue-rotate(180deg); }
 }
-.map-layer line { stroke: var(--station-colour); stroke-width: 2px; }
+.map-credit, .map-north {
+  position: absolute; background: var(--surface); padding: 2px 6px; border-radius: 4px;
+  font-size: 12px; color: var(--ink); pointer-events: none; z-index: 2;
+}
+.map-credit { right: 0; bottom: 0; }
+.map-north { top: 8px; right: 8px; }
+:is(.map-layer line, .map-dot, .map-legend li) {
+  --station-colour: light-dark(hsl(var(--station-hue, 0) 78% 28%), hsl(var(--station-hue, 0) 82% 75%));
+}
+.map-layer path { stroke: var(--surface); stroke-width: 6px; fill: none; }
+.map-layer line { stroke: var(--station-colour); stroke-width: 3px; }
 .map-dot {
   position: absolute; display: grid; place-items: center; cursor: pointer; overflow: visible;
   width: 24px; height: 24px; padding: 0; border: 0; background: transparent;
-  transform: translate(-50%, -50%) scale(var(--inverse, 1));
+  transform: translate(-50%, -50%);
 }
 .map-dot::before, .map-legend i {
   content: ""; width: 11px; height: 11px; background: var(--station-colour); border: 2px solid var(--surface);
@@ -32,6 +43,20 @@
 }
 .map-dot.current, .map-dot:focus-visible { z-index: 1; }
 .map-dot.current::before { outline: 3px solid var(--station-colour); }
+.map-dot.cluster {
+  width: 32px; height: 32px; border: 2px solid var(--surface); border-radius: 50%;
+  background: var(--main); color: #fff; font: 600 13px system-ui; box-shadow: 0 1px 4px #0005;
+}
+.map-dot.cluster::before { content: none; }
+.map-dot.cluster.current { box-shadow: 0 0 0 3px var(--ink); }
+.map-reports {
+  display: grid; gap: 6px; list-style: decimal; padding: 5px 6px 5px 38px;
+  max-height: 65vh; overflow: auto;
+}
+.map-reports .btn {
+  display: grid; width: 100%; justify-content: start; text-align: left;
+  white-space: normal; overflow-wrap: anywhere;
+}
 .map-dot span {
   position: absolute; left: calc(100% - 2px); padding: 2px 5px; white-space: nowrap; pointer-events: none;
   color: var(--ink); background: var(--surface); border: 1px solid var(--grid); border-radius: 4px;
@@ -46,4 +71,3 @@
 @media (max-width: 760px) {
   .map-layout { grid-template-columns: 1fr; }
 }
-EOF

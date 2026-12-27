@@ -26,6 +26,16 @@ const loaded = new Map(); // the screens that are here already, by name
 export const address = () => current.address;
 export const isOpen = (key) => current.address.item?.key === key;
 
+/** Record controls already applied by this screen without rebuilding it or losing focus. */
+export function rememberFilters(ctx, filters) {
+  if (ctx !== current.ctx || ctx.signal.aborted) return;
+  const hash = link(ctx.screen, { ...current.address, filters });
+  if (current.hash === hash) return;
+  history.replaceState(history.state, "", hash);
+  current.hash = hash;
+  current.address.filters = ctx.filters = parse(hash).filters;
+}
+
 const fresh = () => `${Date.now()}-${++serial}`; // randomUUID needs https
 
 /** Open a link. replace: change this entry instead of adding one for Back. */

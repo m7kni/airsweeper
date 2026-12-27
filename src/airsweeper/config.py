@@ -70,6 +70,7 @@ class Viewer:
     cleaner: tuple[str, ...] = ()
     live: str = ""
     export_limit_bytes: int = EXPORT_LIMIT_BYTES
+    map_file: str = ""
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,6 +1,7 @@
 // Messages, address-only pages and batch checks are three views of the shared Search list.
 import { link } from "../core/address.js";
 import { h } from "../core/dom.js";
+import { mhz } from "../core/format.js";
 import { anchor, badge, CHECKS, field, tabs } from "../core/parts.js";
 import { MESSAGE_GROUPS, resultList } from "../core/results.js";
 import { date, full, time } from "../core/time.js";
@@ -20,7 +21,7 @@ const STATE = { __proto__: null, complete: "Complete", incomplete: "Incomplete",
 
 function controls(ctx, group) {
   const now = ctx.address.filters;
-  const names = (name) => now[name]?.[0];
+  const names = (name) => name === "q" ? now.q?.join(" ") : now[name]?.[0];
   function apply(event) {
     event.preventDefault();
     const filters = { ...now };
@@ -28,9 +29,12 @@ function controls(ctx, group) {
       // An unchanged single-value control must not replace a repeated filter from a link.
       if (value.trim() !== (names(name) || "")) filters[name] = value.trim();
     }
+    if (filters.mode === "exact") delete filters.mode;
     ctx.go(link("messages", { tab: ctx.tab, filters }), { replace: true });
   }
   return h("form", { class: "message-controls controls", "aria-label": "Filter messages", on: { submit: apply } },
+    group === "messages" && field("Words", { name: "q", type: "search", value: names("q") }),
+    group === "messages" && field("Match", { name: "mode", "aria-label": "Match", value: names("mode"), options: [["exact", "Exact"], ["fuzzy", "Fuzzy"]] }),
     field("Check", { name: "check", "aria-label": "Check", value: names("check"), options: CHECK }),
     group !== "batches" && h("fieldset", {}, h("legend", {}, "Pager filters"),
       PAGER.map(([label, key]) => field(label, { name: `field.${key}`, value: names(`field.${key}`), ...FORM[key] }))),
@@ -40,7 +44,13 @@ function controls(ctx, group) {
 const when = (row) => h("time", { datetime: row.t, "data-tip": full(row.t) }, h("span", {}, date(row.t)), h("span", {}, time(row.t)));
 const check = (row) => row.payload_state === "incomplete" && row.checked === "passed"
   ? badge("Header check passed", { icon: "check", tone: "good" }) : CHECKS[row.checked]();
-const signal = ({ recording, key }) => anchor("View signal", link("workbench", { filters: { recording, key } }), { cls: "message-signal" });
+function signal({ recording, key, t, freq_hz }) {
+  // The service gives microseconds. A Date would lose the last three digits.
+  const precise = full(t).replace(/\d\d:\d\d:\d\d/, (clock) => clock + t.slice(19, -1));
+  return h("div", { class: "message-signal" }, h("div", { class: "acts small" },
+    h("time", { datetime: t }, precise), h("span", {}, mhz(freq_hz)),
+    anchor("View signal", link("workbench", { filters: { recording, key } }), { cls: "" })));
+}
 
 const people = (row, roles) => row.identities.filter((who) => roles.includes(who.role)).map((who) => who.name ? `${who.name} (${who.value})` : who.value).join(", ") || "Not known";
 
@@ -69,13 +79,21 @@ function render(view, ctx) {
     fixed: { message_group: group }, endpoint: "/messages", grid: { label: MESSAGE_GROUPS[group], columns: columns(group) },
   });
   const words = {
-    messages: "Read the text, and check how it was received. A passed header check does not mean the handset text was assembled.",
+    messages: "Choose Fuzzy to allow small spelling differences. A passed header check does not mean the handset text was assembled.",
     pages: "These pages have an address, but no message text was read.",
     batches: "These checks cover words in a batch. They do not establish a page or a message.",
   };
+  function address(tab) {
+    const filters = { ...ctx.address.filters };
+    if (tab !== "messages") {
+      delete filters.q;
+      delete filters.mode;
+    }
+    if (tab === "batches") for (const [, key] of PAGER) delete filters[`field.${key}`];
+    return link("messages", { tab: tab === "messages" ? undefined : tab, filters });
+  }
   view.append(...ctx.head(), h("section", { class: "message-list", "aria-label": MESSAGE_GROUPS[group] },
-    tabs("Message lists", Object.entries(MESSAGE_GROUPS).map(([value, label]) => [label,
-      link("messages", { tab: value === "messages" ? undefined : value, filters: ctx.address.filters }), value === group])),
+    tabs("Message lists", Object.entries(MESSAGE_GROUPS).map(([value, label]) => [label, address(value), value === group])),
     h("p", { class: "quiet" }, words[group]), controls(ctx, group), list.node));
   views.set(view, list);
 }

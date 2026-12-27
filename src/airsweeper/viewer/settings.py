@@ -31,6 +31,7 @@ class Settings:
     cleaner: tuple[Path, ...]  # the Python and the model for cleaned copies, or empty
     live: str
     export_limit_bytes: int = EXPORT_LIMIT_BYTES
+    map_file: Path | None = None
 
 
 def _dsn(name: str, value: str, base: Path) -> str:
@@ -104,4 +105,5 @@ def resolve(raw: Viewer, base: Path) -> Settings:
         cleaner=tuple(base / part for part in raw.cleaner),
         live=raw.live,
         export_limit_bytes=raw.export_limit_bytes,
+        map_file=base / raw.map_file if raw.map_file else None,
     )

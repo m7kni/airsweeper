@@ -149,6 +149,25 @@ curl http://127.0.0.1:8090/api/v1/health
 
 The viewer starts without its media, and an absent share does not affect `/readyz`. If you mount a share after the container started, run `docker compose restart` so that the container sees it.
 
+## Offline map
+
+The [position map](map.md) can use one local PMTiles v3 file with [Protomaps vector tiles](https://docs.protomaps.com/basemaps/downloads). Only the machine that makes the file needs internet access. Install [pmtiles](https://docs.protomaps.com/pmtiles/cli), `curl` and `jq` there. In an empty folder, extract Great Britain up to zoom 12 for towns and roads. Allow about 300 MB for the file. The size varies with the daily build.
+
+```sh
+key=$(curl -fsSL https://build-metadata.protomaps.dev/builds.json | jq -er 'max_by(.key).key')
+curl -fsSL https://download.geofabrik.de/europe/great-britain/great-britain.geojson -o gb.geojson
+pmtiles extract "https://build.protomaps.com/$key" map.pmtiles --region=gb.geojson --maxzoom=12
+pmtiles verify map.pmtiles
+```
+
+Copy `map.pmtiles` into the viewer's `config/` folder. The example mounts it read-only. Make it readable by the container user and add this line under `[viewer]` in `config/viewer.toml`.
+
+```toml
+map_file = "map.pmtiles"
+```
+
+Restart with `docker compose restart viewer`. The path starts at the settings file's folder. Anyone with access to the viewer can read the map file. To return to a plain grid, remove the setting and restart. A missing or unreadable file also gives a grid.
+
 ## Cleaned copies
 
 Cleaning is off. The image has neither the model nor the Python packages that make a [cleaned copy](files.md#cleaned-copies) of an analogue call. The viewer then answers `cleaning_off` with "Cleaning is not set up on this viewer.", and everything else works, the original audio included.

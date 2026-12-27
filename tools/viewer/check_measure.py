@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -78,6 +79,10 @@ def _keys(page: Page, viewer: Viewer, rec: str, key: str) -> None:
     )
     assert len(positions) == 17 and positions[0] < positions[-1]
     np.testing.assert_allclose(positions, np.linspace(positions[0], positions[-1], 17))
+    page.reload()
+    expect(symbols).to_have_value("16")
+    expect(page.get_by_label("Start sample")).to_have_value(str(start))
+    expect(page.get_by_label("Lower Hz")).to_have_value(str(CENTRE - 2500))
     _input(page, viewer, "Bookmark note", "Alternating levels")
     viewer.tab_to(page, page.get_by_role("button", name="Save bookmark"))
     page.keyboard.press("Enter")
@@ -94,10 +99,18 @@ def _compare(page: Page, viewer: Viewer, rec: str, keys: list[str]) -> None:
     for side, key in zip("AB", keys, strict=True):
         page.goto(f"{viewer.url}#/home?item={key}&rec={rec}")
         page.get_by_role("button", name="Pin for comparison").click()
+        if side == "B":
+            expect(page.get_by_role("dialog")).to_contain_text("150.000 MHz")
         page.get_by_role("button", name=f"Pin {side}", exact=True).click()
     a, b = [page.get_by_role("region", name=f"Signal {side}") for side in "AB"]
     expect(a.get_by_label("Start sample")).to_have_value(str(FIRST))
     expect(b.get_by_label("Start sample")).to_have_value(str(25 * RATE))
+    for width, height in ((1500, 950), (1920, 1080)):
+        page.set_viewport_size({"width": width, "height": height})
+        for side_panel in (a, b):
+            expect(side_panel.locator("canvas")).to_be_in_viewport(ratio=1)
+            expect(side_panel.get_by_role("button", name="Apply")).to_be_in_viewport(ratio=1)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     b.get_by_label("Span (ms)").fill("28")
     b.get_by_role("button", name="Apply").click()
     expect(b.get_by_label("Stop sample")).to_have_value(str(25 * RATE + 2688))
@@ -149,6 +162,25 @@ def _compare(page: Page, viewer: Viewer, rec: str, keys: list[str]) -> None:
     )
     a.get_by_label("Symbols").fill("13")
     expect(b.get_by_label("Symbols")).to_have_value("")
+    start = a.get_by_label("Start sample").input_value()
+    with closing(page.context.new_page()) as other:
+        other.goto(page.url)
+        other_a = other.get_by_role("region", name="Signal A")
+        expect(other_a.get_by_label("Symbols")).to_have_value("13")
+        expect(other_a.get_by_label("Start sample")).to_have_value(start)
+        expect(other_a.get_by_label("Span (ms)")).to_have_value("18")
+        expect(other.get_by_role("checkbox", checked=True)).to_have_count(3)
+        other.get_by_role("checkbox", name="Span: independent").check()
+        other_b = other.get_by_role("region", name="Signal B")
+        expect(other_b.get_by_label("Span (ms)")).to_have_value("18")
+        other_a.get_by_label("Offset (ms)").fill("13")
+        other_a.get_by_role("button", name="Apply").click()
+        expect(other.get_by_role("alert")).to_contain_text("Signal B")
+        expect(other_b.get_by_label("Offset (ms)")).to_have_value("1")
+        other.reload()
+        expect(other.get_by_role("checkbox", checked=True)).to_have_count(4)
+        expect(other_a.get_by_label("Offset (ms)")).to_have_value("1")
+        expect(other_b.get_by_label("Span (ms)")).to_have_value("18")
     page.get_by_label("Bookmark note").fill("Two carriers")
     page.get_by_role("button", name="Save bookmark").click()
     expect(page.get_by_role("link", name="Permanent link")).to_be_visible()
@@ -215,6 +247,14 @@ def _run_signal(page: Page, viewer: Viewer, keyboard: bool) -> None:
                             for r in reads
                         )
                 if keyboard:
+                    env.tab_to(other, a.get_by_role("link", name="Workbench"))
+                    with other.expect_response(lambda r: "/redraw?" in r.url) as raw:
+                        other.keyboard.press("Enter")
+                    assert parse_qs(urlsplit(raw.value.url).query)["guard"] == [moved[0]]
+                    assert raw.value.json()["first"] == FIRST
+                    expect(
+                        other.get_by_role("status").filter(has_text="Raw samples")
+                    ).to_be_visible()
                     return
                 b = other.get_by_role("region", name="Signal B")
                 expect(b.get_by_label("Contrast")).to_have_value("1.5")
