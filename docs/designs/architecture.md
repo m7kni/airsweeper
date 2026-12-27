@@ -1667,8 +1667,8 @@ and 503 when its snapshot is unavailable.
 | `/api/status` | | version, synthetic, parts (from `status`), recordings by state, disk used and free, pass and recording counts; `messages: true` when the Messages snapshot is configured |
 | `/api/messages` | `type`, `from`, `to`, `low`, `high` | selected reports and picture references from the private [Messages snapshot](../web-page.md#messages) |
 | `/api/messages/pictures/{name}` | | the referenced satellite picture as PNG |
-| `/api/signals` | `low`, `high`, `type`, `certainty`, `kind`, `group`, `found`, `basis`, `sort`, `limit` (500, at most 5,000), `offset`, `prefix` | total and signal rows with label, family, kind, band and "also heard as"; with `prefix=1`, ordered-id checks for joining pages |
-| `/api/signals/{id}` | | the signal, its observations with measurements and evidence, covering recordings, neighbours, band and channel, possible users, and content for the types switched on |
+| `/api/signals` | `low`, `high`, `type`, `certainty`, `kind`, `group`, `found`, `basis`, `radio` (label), `sort`, `limit` (500, at most 5,000), `offset`, `prefix` | total and signal rows with label, family, kind, band and "also heard as"; with `prefix=1`, ordered-id checks for joining pages |
+| `/api/signals/{id}` | | the signal, its observations with radio, recording quality, measurements and evidence, covering recordings, neighbours, band and channel, possible users, and content for the types switched on |
 | `/api/groups` | `limit`, `offset` | unknown groups with size, signature and signal ids |
 | `/api/recordings` | `state`, `low`, `high`, `limit`, `offset` | total and a page of recordings: times, gain, scale, dropped samples, state, counts, whether samples are still kept |
 | `/api/recordings/{id}` | | one recording with the same fields as a list entry, even when it is outside the first page |

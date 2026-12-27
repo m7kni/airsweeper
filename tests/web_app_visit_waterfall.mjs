@@ -110,6 +110,10 @@ async function exercise() {
   check(requests.length === 1, "The signal page prefetched a second waterfall");
   const [weakDetails, strongDetails] = descendants(view).filter((c) => c.tagName === "DETAILS");
   check(strongDetails.open && !weakDetails.open, "The strongest visit must be expanded by default");
+  check(includes(strongDetails, "test-1") && includes(weakDetails, "test-2"), "Missing radio on a visit");
+  for (const fact of ["128", "2.500%", "probe", "reader: failed"]) {
+    check(includes(weakDetails, fact) && !includes(strongDetails, fact), `Wrong visit for capture problem: ${fact}`);
+  }
   if (node) weakDetails.open = true;
   else find(weakDetails, "SUMMARY").click();
   const weaker = action(weakDetails), stronger = action(strongDetails);
