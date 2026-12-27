@@ -119,8 +119,17 @@ def _watch(context: BrowserContext, url: str, wanted: set[str]) -> list[str]:
         if response.status >= 400 and response.url not in expected and fault not in wanted:
             faults.append(fault)
 
+    # AbortController.abort() and navigation cancel pending requests in the page.
+    cancelled = {
+        "chromium": "net::ERR_ABORTED",
+        "firefox": "NS_BINDING_ABORTED",
+        "webkit": "Load request cancelled",
+    }
+    assert context.browser is not None
+    abort = cancelled[context.browser.browser_type.name]
+
     def failed(request: Request) -> None:
-        if request.failure != "net::ERR_ABORTED":  # the page itself may drop a request
+        if request.failure != abort:
             faults.append(f"{request.failure} for {urlsplit(request.url).path}")
 
     expected: set[str] = {url + "favicon.ico"}

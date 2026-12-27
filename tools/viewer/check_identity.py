@@ -74,7 +74,8 @@ def three_ways_in(page: Page, viewer: Viewer) -> None:
     rows(page).first.click()
     panel = page.get_by_role("complementary", name="Details")
     way = panel.get_by_role("link", name="All activity of EX-101 on dmr-radio")
-    expect(way).to_have_text(f"All activity: {ALL_ITEMS} items")
+    expect(way).to_have_text("All activity")
+    expect(way.locator("..")).to_have_text(f"All activity: {ALL_ITEMS} items")
     # Another identity of the item, and from an item of that page back to the first.
     panel.get_by_role("link", name="All activity of EX-TG8 on dmr-group").click()
     expect(page.locator("#who")).to_have_text("EX-TG8")
