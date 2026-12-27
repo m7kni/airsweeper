@@ -707,7 +707,8 @@ def observations(
             sync=facts.get("sync"),
             layout=facts.get("layout"),
             group_id=f"{c.centre_hz}:{c.width_hz}:{m.levels}",
-            facts=facts,
+            # An association belongs to this burst alone.
+            facts=dict(facts) if mode == "unknown" else facts,
         )
         yield "observations", item
 

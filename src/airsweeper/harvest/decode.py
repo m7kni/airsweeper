@@ -29,6 +29,7 @@ from airsweeper.taxonomy import load
 from . import (
     amateur,
     amateur_policy,
+    association,
     checkpoint,
     copies,
     events,
@@ -140,6 +141,7 @@ def build(name: str) -> str:
     files = [
         Path(__file__),
         Path(events.__file__),
+        Path(association.__file__),
         Path(slices.__file__),
         Path(__file__).with_name("stream.py"),
     ]
@@ -448,7 +450,8 @@ def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str |
         checkpoint.staging(work) as staging,
         ThreadPoolExecutor(max_workers=width) if parallel else nullcontext() as pool,
     ):
-        rows, errors, elapsed, digest = _scan(work, parent, staging, pool, width)
+        neighbours = association.Neighbours(work)
+        rows, errors, elapsed, digest = _scan(work, parent, staging, pool, width, neighbours)
         # Only now is every reading of a call known, and no audio has left the staging folder yet.
         # They are compared as the store will write them, where a run of headers is one row.
         heard = defaultdict(list)
@@ -523,6 +526,7 @@ def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str |
             for cut in row.cuts:
                 if cut.get("sigmf"):
                     publish_pair(staging, work, cut)
+        neighbours.join(rows)
         return rows, errors, elapsed, digest
 
 
@@ -574,7 +578,7 @@ def publish(staging: Path, folder: Path, group: str, name: str) -> None:
 
 
 def _scan(
-    work: Work, parent: dict | None, staging: Path, pool, width: int
+    work: Work, parent: dict | None, staging: Path, pool, width: int, neighbours
 ) -> tuple[Results, Errors, float, str | None]:
     job = telemetry.start(parent=parent, kind="worker")
     rows: Results = {}
@@ -757,6 +761,8 @@ def _scan(
             # general observation reader on the same passband.
             restricted = _restricted(tune, protected)
             metadata_only = False
+            if work.retain and not restricted and active:
+                neighbours.hear(tune, channel, first)
             for request in sorted(by_tune[tune], key=lambda r: not recogniser(r.decoder)):
                 if request in errors:
                     continue

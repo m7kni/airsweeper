@@ -798,6 +798,16 @@ fallback measurements. Only a timed result on the same centre covers a
 burst. The energy measurement uses five-millisecond bins, so the comparison
 allows one bin for rounding. A detector's search window or a pager's
 timing uncertainty cannot account for every burst in that window.
+
+A neighbouring tuning can explain an unknown burst without removing it.
+After filtering restricted rows, the worker compares the same samples of
+both frequency traces inside a checked data slot or paging frame. It
+discards the traces and saves only the reason, timing, tuning and degree of
+agreement in `facts.association`. The observation stays unknown and the
+association is only likely. A search window, the rounding margin above or
+a chain of links through other bursts cannot supply a check. Replacing a
+checked interval withdraws its old associations.
+
 When a checked packet takes the place of a burst on a predicted track,
 a signal replay still needs the adjacent cuts for Doppler correction.
 It reads the pass as context and writes only the selected samples.
