@@ -30,7 +30,8 @@ def _block(lines, rows, reduced):
         yield word & 15
 
 
-def payload(chips, hit):
+def payload(chips, hit, *, rate=None, inverted=False):
+    """Check a packet at two samples a chip, or filter just that packet at the given rate."""
     if hit.clock is None or hit.header is None:
         return None
     length, cr, has_crc = hit.header
@@ -47,9 +48,13 @@ def payload(chips, hit):
     count = 8 + blocks * (cr + 4)
     begin = 2 * begin + int(half) - (carrier % 2)
     end = begin + 2 * size * count
+    if rate is not None:
+        chips = lora._chips(chips, rate, 2 * hit.bandwidth_hz, end)
     if end > len(chips):
         return None
     data = chips[begin:end:2]
+    if inverted:
+        data = data.conj()
     bins = np.arange(size)
     ref = np.exp(
         -1j * np.pi * (bins * bins / size - bins + 2 * (frac + carrier // 2) * bins / size)

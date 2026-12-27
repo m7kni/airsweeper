@@ -216,12 +216,14 @@ def narrow(iq: np.ndarray, rate: int, mode: str) -> Iterator[tuple[float, str, d
 PACKET_MODES = tuple(PACKET_READERS)
 
 
-def packets(iq, rate, mode, *, centre=None):
+def packets(iq, rate, mode, *, centre=None, owned=None):
     """Yield a checked event or an explicitly unverified measurement for harvest."""
     module = reader(mode)
     if rate <= 0 or iq.ndim != 1:
         raise ValueError("expected one channel at a positive sample rate")
     options = {"centre": centre} if mode == "iridium" and centre is not None else {}
+    if mode == "lora" and owned is not None:
+        options["owned"] = owned
     result = module.read(iq, rate, mode, **options)
     for delay, check, item in result[0] if mode in ("pocsag", "flex") else result:
         if item.get("encrypted") or item.get("protected"):

@@ -5,6 +5,37 @@ from airsweeper import listen_mesh
 from airsweeper.synth.lora import packet
 
 
+def test_owned_onsets_keep_the_whole_packet():
+    from airsweeper import listen_fields
+
+    rate = 500_000
+    waves = [packet(list(range(n)), 8, 250_000, 18) for n in (16, 17, 18)]
+    iq = np.concatenate([np.pad(w, 2500) for w in waves])
+    first, middle, last = listen_fields.packets(iq, rate, "lora")
+    assert [row[2]["payload_bytes"] for row in (first, middle, last)] == [16, 17, 18]
+    assert middle[2]["payload_checked"]
+    # A cut may own only the first sample of a packet. Both neighbours
+    # contribute to the power threshold but neither belongs to this cut.
+    start = round(middle[0] * rate)
+    stop = round(last[0] * rate)
+    for right in (start + 1, stop):
+        assert list(listen_fields.packets(iq, rate, "lora", owned=(start, right))) == [middle]
+
+
+def test_long_carrier_still_needs_enough_power_in_band():
+    from scipy.signal import resample_poly
+
+    # The packet fits in the search prefix. What follows determines whether
+    # the narrow channel accounts for enough power over the entire burst.
+    prefix = resample_poly(packet(list(range(19)), 9, 125_000, 18), 2, 1)
+    tail = np.ones(1_100_000, np.complex64)
+    iq = np.concatenate([prefix, tail])
+    [(delay, check, row)] = listen_mesh.read(iq, 500_000, "lora")
+    assert delay == 0 and check == "LoRa PHY CRC-16" and row["payload_bytes"] == 19
+    iq[len(prefix) :: 2] *= -1
+    assert not list(listen_mesh.read(iq, 500_000, "lora"))
+
+
 @pytest.mark.parametrize(
     ("sf", "bw", "sync", "mode"),
     [(5, 125000, 18, "lora"), (8, 62500, 18, "meshcore"), (9, 250000, 43, "meshtastic")],
