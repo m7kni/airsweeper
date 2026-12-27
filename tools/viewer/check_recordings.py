@@ -125,6 +125,15 @@ def _newest_night(page: Page, viewer: Viewer) -> None:
     page.get_by_role("link", name="Later night").click()
     expect(_card(page, "The night of Sun 26 Oct 2025")).to_be_visible()
     expect(page.get_by_text("Nothing was recorded last night.")).to_have_count(0)
+    viewer.pg.execute(  # by day, two days in a row: it belongs to no night
+        """INSERT INTO recording(uid,path,radio,start,seconds,centre_hz,rate)
+        SELECT lpad(n::text,32,'0')::uuid,'/invented/day'||n,'EX-Receiver-1',
+            '2025-10-20T12:00Z'::timestamptz+n*interval '1 day',600,150000000,2400000
+        FROM generate_series(7,8) n"""
+    )
+    page.goto(viewer.url + "#/recordings")
+    page.goto(viewer.url + "#/home")
+    expect(_card(page, "The night of Sat 25 Oct 2025")).to_be_visible()
     viewer.pg.execute(
         """INSERT INTO recording(uid,path,radio,start,seconds,centre_hz,rate)
         VALUES(%s,'/invented/now','EX-Receiver-1',date_trunc('day',now())-interval '1 hour',600,150000000,2400000)""",
