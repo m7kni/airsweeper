@@ -161,6 +161,7 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--once", action="store_true", help="stop when nothing is left to do")
     commands.add_parser("cluster", help="run and control a shared harvest across machines")
     commands.add_parser("cluster-plan", help="plan a shared harvest from recordings or a catalogue")
+    commands.add_parser("cluster-check", help="check a shared harvest node before seeding")
     command = add(
         "harvest", "check specified channels in SigMF recordings, resuming incomplete work"
     )
@@ -925,6 +926,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from airsweeper.harvest import planner
 
         return planner.main(values[1:])
+    if values[:1] == ["cluster-check"]:
+        from airsweeper.harvest import preflight
+
+        return preflight.main(values[1:])
     if values[:2] == ["listen", "modes"]:
         return _listen_modes(values[2:])
     if values[:2] == ["listen", "conversations"]:

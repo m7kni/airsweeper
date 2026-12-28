@@ -9,7 +9,7 @@ from airsweeper.listen_bursts import spans as transmissions
 from airsweeper.model import Candidate, Span
 
 NAME = "listen_srd"
-VERSION = 3
+VERSION = 4
 MODES = {
     "cc-50000": ("CRC-16/CMS", "unwhitened length, body, big-endian CRC", 1),
     "fhss-23000": ("CRC-16/ARC", "58 octets, little-endian CRC", 0),
@@ -19,6 +19,7 @@ MODES = {
     "paired-fsk": ("CRC-16/IBM-3740", "length, body, little-endian CRC", 1),
     "paired-2400": ("sum8", "11 octets, modulo 256 sum", 0),
     "v23-kermit": ("CRC-16/KERMIT", "8N1 body, little-endian CRC", 0),
+    "manchester-7812": ("CRC-8", "14 or 17 octets, CRC", 0),
 }
 
 
@@ -82,7 +83,13 @@ def bursts(iq, rate, mode):
         noise = max(noise, 1e-12 * float(np.max(abs(x))) ** 2)
     channel = Channel(candidate, rate, x, spans, noise)
     narrow = mode in {"mbus-2400", "mbus-n-b", "v23-kermit", "wize-ld1200"}
-    pad = {"paired-fsk": 0.001, "paired-2400": 0.001, "mbus-n-b": 0.003}.get(mode)
+    # A key is pressed at any distance, so its repeats can differ by 10 dB within a second.
+    pad = {
+        "paired-fsk": 0.001,
+        "paired-2400": 0.001,
+        "mbus-n-b": 0.003,
+        "manchester-7812": 0.001,
+    }.get(mode)
     bursts = srd._bursts(
         channel, slow=narrow, background=bool(pad), pad_s=pad or 0.00015, maximum=None
     )
@@ -132,6 +139,19 @@ def read(iq, rate, mode):
     check, layout, skip = MODES[mode]
     for delay, frame, baud in frames(iq, rate, mode):
         b = frame.wire
+        if mode == "manchester-7812":
+            # Every new message looks random, like the changing code of a key. Keep none of it.
+            yield (
+                delay,
+                check,
+                {
+                    "layout": layout,
+                    "variant": frame.mode,
+                    "symbol_rate": baud,
+                    "payload_bytes": frame.size,
+                },
+            )
+            continue
         start = skip
         if mode == "si443x" and frame.mode == "length":
             start = 5

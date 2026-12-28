@@ -10,7 +10,8 @@ from airsweeper.detectors.modes import DETECTORS
 from airsweeper.model import Certainty
 from airsweeper.synth import generators
 from airsweeper.synth.base import IQ, Generator, fm, speech, unit
-from airsweeper.synth.scene import Placement
+from airsweeper.synth.scene import Placement, mix
+from airsweeper.trial import examine_iq
 from tests.harness import analyse, assert_named, evidence
 
 NAMES = [d.name for d in DETECTORS]
@@ -45,6 +46,28 @@ def test_named(type_id: str, snr_db: float) -> None:
 def test_named_at_ten_million_samples() -> None:
     observed = assert_named("ads-b", Certainty.DECODED, detectors=NAMES, rate_hz=10_000_000)
     assert observed.named.type == "ads-b"
+
+
+@pytest.mark.parametrize("rate_hz", [2_000_000, 2_400_000])
+def test_receiver_dc_offset_preserves_decoded_frames(rate_hz: int) -> None:
+    placed = [Placement(generators()["ads-b"], HZ, 20.0)]
+    iq = mix(placed, HZ, rate_hz, 0.5, np.random.default_rng(1))
+    iq *= 0.5 / np.abs(iq).max()  # leave headroom for an offset 6 dB below the peak
+    counts = []
+    for samples in (iq, iq + np.complex64(0.25j)):
+        observations = examine_iq(samples, HZ, rate_hz, detectors=NAMES)
+        counts.append(
+            {
+                item.type: item.facts["frames"]
+                for observed in observations
+                for finding in observed.findings
+                if (item := finding.evidence) and item.certainty == Certainty.DECODED
+            }
+        )
+    clean, biased = counts
+    assert clean.keys() == {"ads-b", "mode-s"}
+    assert biased, "receiver DC offset prevented decoding"
+    assert biased == clean
 
 
 def test_no_address_in_the_result() -> None:

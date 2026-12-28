@@ -70,8 +70,10 @@ class _Frequency:
     def holds(self, first: float, count: int, baud: float) -> bool:
         return first >= 0 and first + count * self.rate_hz / baud < self.sum.size
 
-    def search(self, word: str, baud: float, least: float) -> list[_Hit]:
-        """Every place where the correlation with a word of outer symbols reaches least."""
+    def search(
+        self, word: str, baud: float, least: float, *, polarity: Literal[-1, 1] | None = None
+    ) -> list[_Hit]:
+        """Every qualifying sync, optionally limited to one correlation sign."""
         samples = self.rate_hz / baud
         count = int((self.sum.size - 1) / samples) - 1
         size = len(word)
@@ -92,7 +94,8 @@ class _Frequency:
         mean = (sums[size:] - sums[:-size]) / size
         power = np.maximum(squares[size:] - squares[:-size] - size * mean**2, 1.0)
         match = (product / np.sqrt(power * spread)).reshape(-1)
-        peaks, _ = signal.find_peaks(np.abs(match), height=least, distance=STEPS * size // 2)
+        strength = np.abs(match) if polarity is None else match * polarity
+        peaks, _ = signal.find_peaks(strength, height=least, distance=STEPS * size // 2)
         gain = np.abs(product).reshape(-1) / spread
         hits = []
         for peak in peaks[:MAX_HITS].tolist():
@@ -180,6 +183,10 @@ class Pocsag:
     BATCH = 17 * 32
     WORDS_NEEDED = 8  # of 16; a random batch does it once in 10^10
 
+    def __init__(self, *, normal_only: bool = False) -> None:
+        # M.584: POCSAG sends a 1 on the lower frequency.
+        self._polarity: Literal[-1, 1] | None = -1 if normal_only else None
+
     def wants(self, candidate: Candidate) -> bool:
         return _wants(candidate)
 
@@ -223,7 +230,8 @@ class Pocsag:
                 if bits.size < self.BATCH:
                     continue
                 score = np.correlate(bits, sync)[: bits.size - self.BATCH + 1]
-                for start in np.flatnonzero(np.abs(score) >= 30)[:MAX_HITS]:
+                strength = np.abs(score) if self._polarity is None else score * self._polarity
+                for start in np.flatnonzero(strength >= 30)[:MAX_HITS]:
                     at = int(indices[start])
                     raw = bits[start + 32 : start + self.BATCH]
                     words = (raw * np.sign(score[start]) > 0).astype(np.uint8).reshape(16, 32)
@@ -255,7 +263,7 @@ class Pocsag:
         )
 
     def _at_rate(self, frequency: _Frequency, baud: int, longest_s: float) -> Evidence | None:
-        hits = frequency.search(self.SYNC, baud, 0.8)
+        hits = frequency.search(self.SYNC, baud, 0.8, polarity=self._polarity)
         if not hits:
             return None
         symbol = frequency.rate_hz / baud
@@ -361,6 +369,9 @@ class Flex:
     BAUD = 1600
     FRAME_S = 1.875
 
+    def __init__(self, *, normal_only: bool = False) -> None:
+        self._polarity: Literal[-1, 1] | None = 1 if normal_only else None
+
     def wants(self, candidate: Candidate) -> bool:
         return _wants(candidate)
 
@@ -370,7 +381,7 @@ class Flex:
         frames: list[tuple[_Hit, int]] = []
         checked = words = empty = 0
         short = subject.candidate.longest_s < 112 / self.BAUD
-        for hit in frequency.search(self.MARKER, self.BAUD, 0.75):
+        for hit in frequency.search(self.MARKER, self.BAUD, 0.75, polarity=self._polarity):
             start = hit.at - 16 * symbol
             if not frequency.holds(start, 64, self.BAUD):
                 continue
@@ -457,7 +468,7 @@ class Flex:
         """Seconds to the sync word, mode, cycle and number of each frame without an address."""
         frequency = _Frequency(subject)
         symbol = frequency.rate_hz / self.BAUD
-        for hit in frequency.search(self.MARKER, self.BAUD, 0.75):
+        for hit in frequency.search(self.MARKER, self.BAUD, 0.75, polarity=self._polarity):
             start = hit.at - 16 * symbol
             if not frequency.holds(start, 64, self.BAUD):
                 continue

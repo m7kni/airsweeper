@@ -129,7 +129,7 @@ function opened(id, hash) {
   current.screen?.resume?.(view, current.ctx);
 }
 
-const title = () => (document.title = `${current.screen?.title || "Not found"} - airwaves`);
+const title = () => (document.title = `${current.screen?.title || "Not found"} - airsweeper`);
 
 async function load(name) {
   const screen = (await import(`../screens/${name}.js`)).default;

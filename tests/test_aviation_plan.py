@@ -62,22 +62,16 @@ def test_dme_boundary_moves_only_on_request_and_saves_a_recording() -> None:
     assert not warnings
 
 
-def test_dme_gaps_on_a_second_radio_share_recordings_and_count_towards_cost() -> None:
-    # The first radio takes the whole range. The second can fit exactly three channels per slice.
+def test_dme_coverage_on_the_first_radio_does_not_add_to_cost() -> None:
     second = replace(RADIO, label="second", rate_hz=3_000_000, low_hz=1_000_000_000)
     radios = [(RADIO, INFO), (second, INFO)]
     plan = PassPlan("air", ((999.8, 1006),), seconds=65, visits=2, gain=12, aviation=True)
-    made = slices(plan, radios)
-    assert [(s.centre_hz, s.gain) for s in made if s.radio == "second"] == [
-        (1_001_000_000, 12),
-        (1_004_000_000, 12),
-    ]
+    (item,) = slices(plan, radios)
+    assert (item.radio, item.centre_hz, item.gain) == ("test", 1_002_900_000, 12)
     total = needs([plan], radios)
-    assert (total.slices, total.recordings) == (3, 12)
-    assert total.hours == pytest.approx(2 * 2 * (65 + 3) / 3600)
-    ordinary = needs([replace(plan, aviation=False)], radios)
-    assert total.low_bytes == pytest.approx(ordinary.low_bytes * 1.6)
-    assert total.high_bytes == pytest.approx(ordinary.high_bytes * 1.6)
+    assert (total.slices, total.recordings) == (1, 4)
+    assert total.hours == pytest.approx(2 * (65 + 3) / 3600)
+    assert total == needs([replace(plan, aviation=False)], radios)
 
 
 def test_dme_exact_fit_and_narrow_radio_count_only_requested_channels() -> None:
@@ -87,16 +81,21 @@ def test_dme_exact_fit_and_narrow_radio_count_only_requested_channels() -> None:
     exact = replace(RADIO, rate_hz=500_000)
     made = slices(plan, [(narrow, INFO), (exact, INFO)], warn=warnings.append)
     assert {960_000_000, 1_215_000_000} <= {s.centre_hz for s in made if s.radio == "test"}
+    assert not warnings
+    slices(plan, [(narrow, INFO)], warn=warnings.append)
     assert len(warnings) == 1
     assert "narrow" in warnings[0] and "2 DME channels" in warnings[0] and "400 kHz" in warnings[0]
 
 
 def test_dme_and_uat_share_a_tuning_only_with_the_full_uat_margin() -> None:
-    other = replace(RADIO, label="second", rate_hz=3_500_000)
-    plan = PassPlan("air", ((976, 979),), aviation=True)
-    made = slices(plan, [(RADIO, INFO), (other, INFO)])
-    # With 2.8 MHz usable, only 977.2 includes both 975.8 and 978.6 MHz.
-    assert [s.centre_hz for s in made if s.radio == "second"] == [977_200_000]
+    narrow = replace(RADIO, rate_hz=475_000)
+    wide = replace(RADIO, label="wide", rate_hz=3_500_000)
+    radios = [(narrow, INFO), (replace(narrow, label="other"), INFO), (wide, INFO)]
+    plan = PassPlan("air", ((975.95, 976.02), (977.95, 978.02)), aviation=True)
+    made = slices(plan, radios)
+    # The sweep cannot fit either channel. With 2.8 MHz usable, only 977.2 includes both edges.
+    assert [s.centre_hz for s in made if s.radio == "wide"] == [977_200_000]
+    assert needs([plan], radios).recordings == len(made) == 3
 
 
 def test_dme_overlapping_ranges_share_a_resume_key() -> None:
@@ -163,13 +162,14 @@ def test_each_radio_gets_the_whole_channel(rate: int) -> None:
             assert any(abs(s.centre_hz - hz) + margin <= s.usable_hz / 2 for s in made), (start, hz)
 
 
-def test_supplement_only_the_radios_that_need_and_can_tune_it() -> None:
+def test_supplement_on_one_radio_that_can_tune_it() -> None:
     radios = [
-        (RADIO, INFO),
-        (replace(RADIO, label="second"), INFO),
+        (replace(RADIO, rate_hz=1_000_000), INFO),
         (replace(RADIO, label="restricted", high_hz=1_089_000_000), INFO),
+        (replace(RADIO, label="second"), INFO),
+        (replace(RADIO, label="third"), INFO),
     ]
-    plan = PassPlan("test", ((1089, 1091),))
+    plan = PassPlan("test", ((1089.9, 1090.1),))
     assert [(s.radio, s.centre_hz) for s in slices(plan, radios)] == [
         ("test", 1_090_000_000),
         ("second", 1_090_000_000),
