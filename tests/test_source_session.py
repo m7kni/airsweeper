@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -9,7 +10,8 @@ import numpy as np
 import pytest
 
 from airsweeper import sigmf
-from airsweeper.sources.base import SourceError
+from airsweeper.sources.base import RadioInfo, SourceError
+from airsweeper.sources.push import PushSource
 from airsweeper.sources.recording_session import RecordingSession
 from airsweeper.sources.session import SessionConfig
 from airsweeper.sources.synthetic_session import SyntheticStream
@@ -159,3 +161,102 @@ def test_missing_chunk_does_not_publish_a_gap_free_clip(tmp_path: Path) -> None:
         stream.stop()
     assert not list(tmp_path.glob("*.sigmf-*"))
     assert next(source, None) is None
+
+
+class _CallbackRadio(PushSource):
+    """Feed the real settling queue with an invented carrier, one callback at a time."""
+
+    def describe(self) -> RadioInfo:
+        return RadioInfo("synthetic", 1, 200_000_000, (1000,), 1.0, (0, 10), "cf32_le")
+
+    def _begin(self, config: SessionConfig, deliver: Callable[[bytes], None]) -> None:
+        self.carrier = SyntheticStream(CARRIER, chunk_samples=57).start(config)
+        self.deliver = deliver
+
+    def emit(self) -> np.ndarray:
+        iq = next(self.carrier).iq
+        self.deliver(iq.tobytes())
+        return iq
+
+    def _tune(self, centre_hz: int) -> None:
+        self.carrier.retune(centre_hz)
+
+    def _gain(self, gain: float) -> None:
+        self.carrier.set_gain(gain)
+
+    def _end(self) -> None:
+        self.carrier.stop()
+
+
+@pytest.mark.parametrize("control", ["retune", "gain"])
+@pytest.mark.parametrize("immediate", [False, True])
+def test_record_after_idle_settling(tmp_path: Path, control: str, immediate: bool) -> None:
+    epoch = datetime(2026, 1, 1, tzinfo=UTC)
+    config = SessionConfig(CARRIER - 137, 1000, 0)
+    radio = _CallbackRadio()
+    stream = RecordingSession(
+        radio.start(config), config, epoch=epoch, synthetic=True, max_bytes=11 * 8
+    )
+    try:
+        radio.emit()
+        assert next(stream).first == 0  # initial settling precedes the session clock
+        radio.emit()  # queued old tuning, discarded by the control
+        if control == "retune":
+            stream.retune(CARRIER)
+        else:
+            stream.set_gain(10)
+        if immediate:
+            stream.start_recording(tmp_path)
+        settled = radio.emit()[50:]
+        assert next(stream).first == 114  # 7 kept, 57 queued, 50 settling
+        if not immediate:
+            stream.start_recording(tmp_path)
+        following = radio.emit()
+        assert next(stream).first == 121
+        clip = stream.stop_recording()
+        stream.start_recording(tmp_path)
+        ring = stream.stop_recording()
+    finally:
+        stream.stop()
+    for saved, first, expected in (
+        (clip, 114, np.concatenate([settled, following])),
+        (ring, 167, following[-11:]),
+    ):
+        assert saved is not None
+        meta = sigmf.read_meta(sigmf.meta_path(tmp_path, saved.name))
+        assert datetime.fromisoformat(meta.start) == epoch + timedelta(milliseconds=first)
+        assert meta.samples == expected.size
+        assert (meta.centre_hz, meta.gain) == (
+            (CARRIER, 0) if control == "retune" else (CARRIER - 137, 10)
+        )
+        with sigmf.Reader(tmp_path, meta) as reader:
+            np.testing.assert_array_equal(reader.read(0, meta.samples), expected)
+
+
+@pytest.mark.parametrize("fault", ["loss", "backwards", "recording"])
+def test_idle_settling_does_not_mask_clock_errors(tmp_path: Path, fault: str) -> None:
+    config = SessionConfig(CARRIER, 1000, 0)
+    radio = _CallbackRadio()
+    raw = radio.start(config)
+    stream = RecordingSession(raw, config, epoch=datetime(2026, 1, 1, tzinfo=UTC), synthetic=True)
+    try:
+        radio.emit()
+        next(stream)
+        if fault == "recording":
+            stream.start_recording(tmp_path)
+            # An unexpected driver change returns to the same tuning but skips IQ.
+            raw.set_gain(10)
+            raw.set_gain(0)
+        else:
+            stream.set_gain(10)
+            if fault == "loss":
+                radio.emit()
+                next(raw)  # the first settled chunk never reached the recorder
+            else:
+                raw.first = 0  # receiver clock restarted
+        radio.emit()
+        with pytest.raises(SourceError, match="gap"):
+            next(stream)
+    finally:
+        stream.stop()
+    assert not list(tmp_path.glob("*.sigmf-*"))
