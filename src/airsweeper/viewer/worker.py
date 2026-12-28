@@ -136,9 +136,20 @@ class _Lanes:
                             await conn.execute("SELECT kind FROM viewer.job WHERE id=%s", (number,))
                         ).fetchone() != ("edit",):
                             raise Problem("wrong_schema", "The search copy is not attached.", 503)
-                    if number:
-                        await self.run(quick, number, me)
-                    return
+                    if not number:
+                        return
+                    await self.run(quick, number, me)
+                    # A standalone worker has no supervisor to restart it after the
+                    # rebuild. Wait for both ledgers before resuming normal work.
+                    while not self.over:
+                        await self.rest(2)
+                        try:
+                            await checks.check()
+                        except Problem, psycopg.Error:
+                            continue
+                        break
+                    if self.over:
+                        return
             except (Problem, psycopg.Error) as error:
                 _say("cannot verify database migrations", error)
                 return

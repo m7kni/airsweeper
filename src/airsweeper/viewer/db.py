@@ -143,9 +143,7 @@ class Database:
         except (Problem, Error) as error:
             self._pending.update(pools)
             # A completely absent edit schema still allows search-only routes.
-            if isinstance(
-                error.__cause__, (ValueError, errors.UndefinedTable, errors.UndefinedColumn)
-            ):
+            if isinstance(error.__cause__, (ValueError, errors.UndefinedColumn)):
                 self.incompatible = True
             raise
         self._pending.clear()
