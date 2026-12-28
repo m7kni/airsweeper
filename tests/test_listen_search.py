@@ -4,6 +4,7 @@ import hashlib
 import json
 from datetime import datetime
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
@@ -309,7 +310,17 @@ def test_sync_recording_replay(postgres, tmp_path, capsys):
     assert pg.execute(parties).fetchall() == [extended]
 
 
-def test_embedding_service_reservation_telemetry(postgres, tmp_path, receiver, service):
+def test_embedding_service_reservation_telemetry(
+    postgres, tmp_path, local_otlp, service, monkeypatch
+):
+    import tiktoken
+
+    # The real encoding loader can fetch a vocabulary. Counts for this proof
+    # come from a small local stand-in; the database and sender are real.
+    monkeypatch.setattr(
+        tiktoken, "get_encoding", lambda _: SimpleNamespace(encode_ordinary=str.split)
+    )
+    receiver = local_otlp
     pg, dsn = postgres
     address, replies, requests = service
     config = tmp_path / "settings"

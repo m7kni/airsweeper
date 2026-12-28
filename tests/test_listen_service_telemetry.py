@@ -1,6 +1,7 @@
 """Read real OTLP exports from invented speech and embedding workloads."""
 
 import json
+import os
 import sqlite3
 import subprocess
 from contextlib import closing, suppress
@@ -23,6 +24,14 @@ MARKERS = (
     "hidden-reply-marker",
     "hidden-header-marker",
 )
+
+
+@pytest.fixture
+def local_otlp(monkeypatch, request):
+    for key in tuple(os.environ):
+        if key.startswith("OTEL_"):
+            monkeypatch.delenv(key)
+    return request.getfixturevalue("receiver")
 
 
 @pytest.fixture
@@ -76,7 +85,8 @@ def assert_no_payload(seen, requests):
             assert marker.encode() not in body
 
 
-def test_speech_service_outcomes(tmp_path, monkeypatch, receiver, service):
+def test_speech_service_outcomes(tmp_path, monkeypatch, local_otlp, service):
+    receiver = local_otlp
     address, replies, requests = service
     db_path = tmp_path / "listen.db"
     config = tmp_path / "speech.toml"
@@ -216,7 +226,8 @@ verifier_version = "1"
 
 
 @pytest.mark.parametrize("mode", ["sync", "embed"])
-def test_search_failure_keeps_class_and_frames(tmp_path, receiver, capsys, mode):
+def test_search_failure_keeps_class_and_frames(tmp_path, local_otlp, capsys, mode):
+    receiver = local_otlp
     source = "--database" if mode == "sync" else "--settings"
     missing = tmp_path / MARKERS[0]
     assert cli.main(["listen", mode, "--dsn-file", str(missing), source, str(missing)]) == 1
