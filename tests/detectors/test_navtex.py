@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
 from airsweeper.detectors.navtex import bulletin
 from airsweeper.model import Certainty
 from airsweeper.synth import generators
-from airsweeper.synth.navtex import sequence
+from airsweeper.synth.base import IQ, fm
+from airsweeper.synth.navtex import RATE, sequence
 from airsweeper.synth.scene import Placement
 from tests.harness import analyse, evidence
 
@@ -30,6 +33,47 @@ def test_bulletin_without_content(frequency: int) -> None:
     assert found.content == ()
     assert found.facts == {"carries": "data"}
     assert evidence(observed, "dsc-mf") is None
+
+
+@pytest.mark.parametrize("damage", ["none", "erasure", "truncated"])
+def test_long_bulletin_requires_checked_body_and_end(damage: str) -> None:
+    def long_bulletin(rng: np.random.Generator, seconds: float) -> IQ:
+        # Extend the four-word test pattern, rebuilding the 350 ms delayed copies.
+        bits = np.array(sequence(rng), np.uint8).reshape(-1, 7)
+        words = np.vstack((bits[20:46:2], np.tile(bits[46:54:2], (38, 1)), bits[54:70:2]))
+        sent = np.empty((2 * len(words) + 4, 7), np.uint8)
+        sent[:-4:2] = words
+        sent[5::2] = words
+        sent[1:5:2] = bits[1]
+        sent[-4::2] = bits[0]
+        if damage == "erasure":
+            sent[[100, 105], 0] ^= 1
+        if damage == "truncated":
+            sent = sent[:-32]
+        tones = np.where(np.repeat(np.vstack((bits[:20], sent)), RATE // 100), -85.0, 85.0)
+        iq = np.zeros(round(seconds * RATE), np.complex64)
+        iq[: tones.size] = fm(tones, RATE)
+        return iq
+
+    gen = replace(generators()["navtex"], make=long_bulletin)
+    obs = analyse(
+        [Placement(gen, 518_000, 24.0)],
+        514_000,
+        34.0,
+        rate_hz=48_000,
+        detectors=["navtex", "navtex-long"],
+        store_content_for=("navtex",),
+    )
+    assert not any(f.error for o in obs for f in o.findings)
+    found = [e for o in obs if (e := evidence(o, "navtex"))]
+    if damage == "none":
+        assert found, "complete NAVTEX bulletin outlasted the channel window"
+        assert all(
+            e.certainty == Certainty.DECODED and not e.content and e.facts == {"carries": "data"}
+            for e in found
+        )
+    else:
+        assert not found
 
 
 def test_repair_only_an_erasure() -> None:
