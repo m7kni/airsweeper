@@ -212,11 +212,38 @@ class Bench:
         return found["recording"]
 
     def ended(self, name: str, seconds: float = 20) -> dict[str, Any]:
-        until(
-            lambda: self.recording(name)["state"] not in ("running", "saving"),
-            seconds,
-            f"the end of {name}",
-        )
+        state = "unknown"
+        changed = previous = time.monotonic()
+        longest = 0.0
+        polls = 0
+
+        def finished() -> bool:
+            nonlocal state, changed, previous, longest, polls
+            current = self.recording(name)["state"]
+            now = time.monotonic()
+            polls += 1
+            longest = max(longest, now - previous)
+            previous = now
+            if current != state:
+                state, changed = current, now
+            return state not in ("running", "saving")
+
+        try:
+            until(finished, seconds, f"the end of {name}")
+        except AssertionError as error:
+            # Do not make another request: it could block or hide the state at the deadline.
+            sizes = {}
+            for suffix in ("sigmf-data", "0.live", "sigmf-meta"):
+                try:
+                    sizes[suffix] = (self.folder.recordings / f"{name}.{suffix}").stat().st_size
+                except OSError:
+                    sizes[suffix] = None
+            error.add_note(
+                f"state={state}, data_bytes={sizes['sigmf-data']}, live_bytes={sizes['0.live']}, "
+                f"metadata_bytes={sizes['sigmf-meta']}, observed_for={previous - changed:.2f}s, "
+                f"polls={polls}, longest_poll_interval={longest:.2f}s"
+            )
+            raise
         return self.recording(name)
 
     def radio(self, label: str) -> dict[str, Any]:
