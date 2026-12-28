@@ -22,6 +22,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import fft, ndimage
 
+from airsweeper.candidates import times_on_air
 from airsweeper.detectors.base import Context, SliceSubject
 from airsweeper.model import (
     Candidate,
@@ -29,7 +30,6 @@ from airsweeper.model import (
     Evidence,
     Fact,
     FactValue,
-    Span,
     score_db,
 )
 from airsweeper.survey import Survey
@@ -238,13 +238,14 @@ def extent(
 
 
 def patch(survey: Survey, low_hz: float, high_hz: float, prefix: Prefix) -> Candidate:
-    """A new candidate that is on air all the time.
+    """A new candidate with activity measured across its occupied band.
 
     Where the signal hides the floor, its ratio to the noise comes from how alike the two ends of a
     symbol are.
     """
     i, j = survey.index(low_hz), survey.index(high_hz) + 1
     raised = float(np.mean(survey.mean_db[i:j] - survey.floor_db[i:j]))
+    spans, duty = times_on_air(survey, low_hz, high_hz)
     alike = min(prefix.alike, 0.99)
     ratio = max(10 ** (raised / 10) - 1, alike / (1 - alike))
     return Candidate(
@@ -254,8 +255,8 @@ def patch(survey: Survey, low_hz: float, high_hz: float, prefix: Prefix) -> Cand
         centre_hz=round((low_hz + high_hz) / 2),
         snr_db=10 * float(np.log10(max(ratio, 1e-3))),
         peak_db=float(survey.max_db[i:j].max()),
-        duty=1.0,
-        spans=(Span(0.0, survey.seconds),),
+        duty=duty,
+        spans=spans,
         origin="detector",
     )
 
