@@ -14,6 +14,7 @@ from airsweeper.viewer.errors import Problem
 SCHEMA = 1  # the search_version this code reads
 READ_SECONDS = 10.0
 
+log = logging.getLogger(__name__)
 # Its warnings quote the server's address and user. /readyz reports the same fault without them.
 logging.getLogger("psycopg.pool").setLevel(logging.CRITICAL)
 
@@ -40,6 +41,11 @@ def _pool(dsn: str, size: int, configure=None) -> AsyncConnectionPool:
 @asynccontextmanager
 async def _limited(pool: AsyncConnectionPool, seconds: float) -> AsyncGenerator[AsyncConnection]:
     async with pool.connection() as conn:
+        # The pool switches to autocommit for its check. One connection was once found stuck like
+        # that. Its statements lose the settings below, and an edit would not be one transaction.
+        if conn.autocommit:
+            log.warning("a pooled connection was left in autocommit mode")
+            await conn.set_autocommit(False)
         await conn.execute(
             """SELECT set_config('statement_timeout',%s,true),
                 set_config('search_path','radio,public',true),set_config('TimeZone','UTC',true),
