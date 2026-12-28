@@ -91,7 +91,7 @@ serial = "two"
 rate_hz = 250000
 low_hz = 50100000
 [[pass]]""",
-    ).replace("50.1]]", "50.2]]")
+    ).replace("50.1]]", "50.1], [51.0, 51.1]]")
     (tmp_path / "config.toml").write_text(settings)
     options = ["record", "--data", str(tmp_path), "--radio"]
     started = False
