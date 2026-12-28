@@ -16,20 +16,19 @@ BEGIN
 END $$;
 
 -- Monthly tables can already exist on upgrade, or be installed after this
--- migration. Replace the wide recording-first trees rather than duplicating
--- the UUIDs. A narrow recording key admits B-tree deduplication and still
--- serves whole-recording replacement and foreign key probes (including anchors).
+-- migration. Keep frame(recording_id,uid): before a new partition has
+-- statistics, the duplicate check can otherwise scan every frame of a
+-- recording on each insert. Other recording lookups can use narrower keys.
 CREATE PROCEDURE install_monthly_lookups() LANGUAGE plpgsql SET search_path=pg_catalog,radio AS $$
 BEGIN
     IF to_regclass('radio.frame_by_uid') IS NOT NULL THEN
         RETURN;
     END IF;
-    DROP INDEX radio.event_uid, radio.frame_recording_id_uid_idx, radio.archived_fact_recording_id_uid_idx;
+    DROP INDEX radio.event_uid, radio.archived_fact_recording_id_uid_idx;
     CREATE UNIQUE INDEX event_uid ON radio.hot_event(uid,recording_id);
     CREATE INDEX frame_by_uid ON radio.frame(uid,recording_id);
     CREATE INDEX archived_fact_by_uid ON radio.archived_fact(uid,recording_id);
     CREATE INDEX hot_event_by_recording ON radio.hot_event(recording_id);
-    CREATE INDEX frame_by_recording ON radio.frame(recording_id);
     CREATE INDEX archived_fact_by_recording ON radio.archived_fact(recording_id);
 END $$;
 REVOKE EXECUTE ON PROCEDURE install_monthly_lookups() FROM PUBLIC;
