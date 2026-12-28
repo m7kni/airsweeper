@@ -18,7 +18,7 @@ CENTRE = 200_000_000
 
 
 def test_channel_too_wide_is_named(tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr(stream, "PASS_RATE", 100_000)
+    monkeypatch.setattr(stream, "HARD_RATE", 100_000)
     iq = mix([], CENTRE, 200_000, 0.5, np.random.default_rng(4))
     write_scene(tmp_path, "wide", iq, CENTRE, 200_000)
     channel = ["--channel", f"{CENTRE}:90000:observe"]
@@ -42,6 +42,14 @@ def test_split_preserves_results_and_replay_fingerprints(tmp_path, monkeypatch):
         ]
     )
     seen = []
+    feeds = []
+    read = stream.sequential_blocks
+
+    def watch(folder, meta, size, on_bytes, on_disk, **options):
+        feeds.append((on_bytes is not None, on_disk is not None))
+        yield from read(folder, meta, size, on_bytes, on_disk, **options)
+
+    monkeypatch.setattr(stream, "sequential_blocks", watch)
 
     @contextmanager
     def observer(path, meta):
@@ -62,6 +70,7 @@ def test_split_preserves_results_and_replay_fingerprints(tmp_path, monkeypatch):
     def harvest(limit):
         monkeypatch.setattr(stream, "PASS_RATE", limit)
         seen.clear()
+        feeds.clear()
         rows, errors, seconds, digest = decode.scan(work, None)
         assert sum(seen) == meta.samples
         assert not errors and seconds == 4 and digest
@@ -71,7 +80,9 @@ def test_split_preserves_results_and_replay_fingerprints(tmp_path, monkeypatch):
         return rows, digest, keys
 
     single = harvest(250000)
+    assert feeds == [(True, True)]
     assert harvest(100000) == single
+    assert feeds == [(True, True), (False, False), (False, False)]
 
 
 def test_busy_narrow_windows_stay_together(tmp_path, monkeypatch):
@@ -94,6 +105,14 @@ def test_busy_narrow_windows_stay_together(tmp_path, monkeypatch):
     assert split == single
     assert {t for t, end, _, _ in split if end == 4 * meta.rate_hz} == tunes
     assert {t for t, _, start, _ in split if start == 3.5} == tunes
+
+
+def test_large_tuning_runs_alone_and_narrow_tail_stays_busy(monkeypatch):
+    monkeypatch.setattr(stream, "PASS_RATE", 1_000_000)
+    narrow = {stream.Tuning(CENTRE + i * 5000, 15000) for i in range(-10, 11)}
+    wide = stream.Tuning(CENTRE, 1_100_000)
+    groups = stream.passes(narrow | {wide}, 4_000_000, {})
+    assert groups == [{wide: 2_400_000}, dict.fromkeys(narrow, 50_000)]
 
 
 def test_pass_cap_counts_shared_tunings_once(monkeypatch):

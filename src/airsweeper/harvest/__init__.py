@@ -342,15 +342,16 @@ def run(
                         publish()
                         continue
                     try:
-                        if not work.saved:
-                            channel_passes(work.requests, work.meta.rate_hz)
+                        groups = (
+                            [] if work.saved else channel_passes(work.requests, work.meta.rate_hz)
+                        )
                     except RecordingError as exc:
                         print(str(exc), file=sys.stderr)
                         last_error = type(exc).__name__
                         errors += 1
                         publish()
                         continue
-                    work = replace(work, checkpoint=checkpoint)
+                    work = replace(work, checkpoint=checkpoint or len(groups) > 1)
                     job = telemetry.start()
                     job.phase("queue")
                     slots = {w.slot for *_, w in pending.values()}

@@ -80,9 +80,10 @@ Repeat the channel option to share a recording pass. Use channel detector names,
 not signal types. Only complete passbands inside the recording's usable width run.
 Plain files and zstd streams are read in place. Rates must be whole kS/s up to
 50 MS/s. The worker shares the FFT across readers and reads the input again
-for each extra pass. Each pass produces at most 16 MS/s in total. Outputs up
-to 50 kS/s stay together to preserve the reader windows. If that group or a
-single channel exceeds the limit, narrow the selection or width. Give each
+for each extra pass. The target is 16 MS/s of output per pass. A wider
+channel runs alone. Outputs up to 50 kS/s stay together to preserve the
+reader windows. If that group or a single channel exceeds the hard limit
+of 64 MS/s, narrow the selection or width. Give each
 frequency and decoder a single width. Use a new private output folder
 (mode 0700) for the shared listen and harvest database.
 
@@ -95,7 +96,12 @@ the last result. Repeat the command with the same output folder to retry
 unfinished recordings. The writer keeps already committed results.
 For DMR voice decoder timeouts, see [what listen saves](listen.md#what-it-saves).
 
-Add `--checkpoint` to keep completed voice batches, including PCM for calls
+Recordings that need several passes use checkpoints automatically. Retry with
+the same input and settings on the same worker storage. The worker restores
+finished passes without reading their samples again. Allow space for private
+results until the recording commits.
+
+For a single pass, add `--checkpoint` to keep completed voice batches, including PCM for calls
 in progress, and independent packet batches under `.unfinished` in the
 private output directory. A restart reads the input again, rebuilds the
 channel bank and stateful histories, and reuses matching batches. An
@@ -472,8 +478,7 @@ to change channels, processing seconds (`cost`) or memory (`memory_mib`).
 The `passes` count is an estimate, not a setting. The cost allows one second
 per channel per second of recording, plus the recording length for each extra
 pass. Memory covers the largest pass. Check these estimates against a trial
-run. Keep the finished file
-unchanged on all machines. The release and every byte of the plan determine
+run. Keep the finished file unchanged on all machines. The release and every byte of the plan determine
 which queue the nodes use.
 
 ## Check a shared harvest node

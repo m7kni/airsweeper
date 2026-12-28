@@ -32,6 +32,7 @@ class Tuning:
 
 
 PASS_RATE = 16_000_000
+HARD_RATE = 64_000_000
 
 
 def passes(tunings: set[Tuning], rate: int, minimum: dict[Tuning, int]) -> list[dict[Tuning, int]]:
@@ -40,9 +41,9 @@ def passes(tunings: set[Tuning], rate: int, minimum: dict[Tuning, int]) -> list[
     wide = []
     for tune in sorted(tunings):
         output = channel_rate(max(tune.width, minimum.get(tune, 0) // 2), rate)
-        if output > PASS_RATE:
+        if output > HARD_RATE:
             raise RecordingError(
-                f"channel {tune.centre}:{tune.width} needs {output} S/s, limit {PASS_RATE} S/s"
+                f"channel {tune.centre}:{tune.width} needs {output} S/s, limit {HARD_RATE} S/s"
             )
         if output <= 50_000:
             narrow[tune] = output
@@ -50,10 +51,11 @@ def passes(tunings: set[Tuning], rate: int, minimum: dict[Tuning, int]) -> list[
             wide.append((tune, output))
     # The sum determines window length. Never split this group to make it fit.
     total = sum(narrow.values())
-    if total > PASS_RATE:
-        raise RecordingError(f"narrow channels together need {total} S/s, limit {PASS_RATE} S/s")
-    groups = [narrow]
-    remaining = [PASS_RATE - total]
+    if total > HARD_RATE:
+        raise RecordingError(f"narrow channels together need {total} S/s, limit {HARD_RATE} S/s")
+    target = min(PASS_RATE, HARD_RATE)
+    groups = [narrow] if narrow else []
+    remaining = [target - total] if narrow else []
     for tune, output in sorted(wide, key=lambda item: -item[1]):
         for index, room in enumerate(remaining):
             if output <= room:
@@ -62,8 +64,10 @@ def passes(tunings: set[Tuning], rate: int, minimum: dict[Tuning, int]) -> list[
                 break
         else:
             groups.append({tune: output})
-            remaining.append(PASS_RATE - output)
-    return groups[1:] + groups[:1] if total else groups
+            remaining.append(target - output)
+    # A single wider tuning gets a pass of its own. The narrow group
+    # finishes last so no neighbour traces have to survive a restart.
+    return groups[1:] + groups[:1] if total else groups or [{}]
 
 
 def busy_bank(group: dict[Tuning, int]) -> bool:
