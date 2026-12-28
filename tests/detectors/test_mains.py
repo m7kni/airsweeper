@@ -71,7 +71,7 @@ def test_omit_implausible_values_and_withhold_on_excessive_search():
     assert hit.certainty == Certainty.MEASURED and not hit.facts and not hit.content
 
 
-@pytest.mark.parametrize("flip", [0, 23, 24, 55, 62, 100, 552, 567])
+@pytest.mark.parametrize("flip", [*range(56), 62, 100, 552, 567])
 def test_no_bit_repairs(flip):
     assert not _read(mains.burst(np.random.default_rng(42), flip=flip))
 

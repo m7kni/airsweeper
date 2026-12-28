@@ -28,7 +28,7 @@ def burst(
         crc ^= octet << 8
         for _ in range(8):
             crc = (crc << 1 ^ (0x1021 if crc & 0x8000 else 0)) & 0xFFFF
-    wire = b"\x55" * 3 + bytes.fromhex("69817e96") + data + (65535 - crc).to_bytes(2, "big")
+    wire = b"\xaa" * 3 + bytes.fromhex("69817e96") + data + (65535 - crc).to_bytes(2, "big")
     bits = np.unpackbits(np.frombuffer(wire + b"\x55" * padding, dtype=np.uint8))
     if flip is not None:
         bits[flip] ^= 1

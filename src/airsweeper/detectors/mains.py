@@ -9,18 +9,22 @@ from __future__ import annotations
 import binascii
 import math
 from collections.abc import Iterator, Mapping
+from fractions import Fraction
 from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.signal import resample_poly
 
 from airsweeper.channel import Channel
 from airsweeper.detectors.base import Context
 from airsweeper.model import Candidate, Certainty, Evidence, Fact, FactValue
 
-BAUD = 32_000_000 / 417
-_PHASES = 4
-_PREFIX = np.unpackbits(np.frombuffer(bytes.fromhex("55555569817e96"), dtype=np.uint8)).tobytes()
+_CLOCK = Fraction(32_000_000, 417)
+BAUD = float(_CLOCK)
+_PHASES = 8
+_OFFSETS = (0, -1000, 1000, -2000, 2000)
+_PREFIX = np.unpackbits(np.frombuffer(bytes.fromhex("aaaaaa69817e96"), dtype=np.uint8)).tobytes()
 _TYPES = {30: "short", 34: "medium", 61: "long"}
 _VOLTAGE = Fact("V", 90, 265)
 _FREQUENCY = Fact("Hz", 45, 65)
@@ -31,7 +35,7 @@ def _certainty(context: Context) -> Certainty:
     # 32 sync and 16 check bits, plus one of three lengths in eight bits.
     # Union bound, not assuming independent trials. Charge the entire recording
     # at every integer Hz of tuning, all phases and double for window overlap.
-    trials = 2 * context.rate_hz * _PHASES * math.ceil(context.seconds * BAUD)
+    trials = 2 * context.rate_hz * _PHASES * len(_OFFSETS) * math.ceil(context.seconds * BAUD)
     if 0 < trials * len(_TYPES) * 1_000_000 < 2**80:
         return Certainty.DECODED
     return Certainty.MEASURED
@@ -59,38 +63,48 @@ def _facts(frame: bytes) -> dict[str, FactValue]:
     return result
 
 
-def _frame(x: NDArray[np.complex64], rate: int) -> bytes | None:
-    if rate < 200_000 or len(x) < 320 * rate / BAUD:
-        return None
-    # Integrate successive phase increments over disjoint symbol intervals.
-    # Slice once per timing hypothesis, without inverting or repairing bits.
-    angles = np.angle(x[1:] * x[:-1].conj())
-    integral = np.r_[0, np.cumsum(angles, dtype=np.float64)]
-    step = rate / BAUD
-    edges = np.arange(0, len(integral) - 0.5, step / _PHASES).round().astype(np.intp)
-    for phase in range(_PHASES):
-        symbols = np.diff(integral[edges[phase::_PHASES]])
-        bits = (symbols > 0).tobytes()
+def _checked(high: NDArray, low: NDArray) -> bytes | None:
+    for phase in range(4):
+        ones = high[phase::4] > low[phase::4]
+        bits = ones.tobytes()
         start = bits.find(_PREFIX)
         while start >= 0:
             first = start + len(_PREFIX)
             # No trailing partial octet may be zero-filled by packbits.
             available = min(64, (len(bits) - first) // 8)
-            wire = np.packbits(symbols[first : first + 8 * available] > 0).tobytes()
+            wire = np.packbits(ones[first : first + 8 * available]).tobytes()
             if wire and wire[0] in _TYPES and available >= wire[0] + 3:
                 end = wire[0] + 1
                 check = binascii.crc_hqx(wire[:end], 0x1D0F) ^ 0xFFFF
                 stop = first + 8 * (end + 2)
-                # Silence also slices as zero. Require actual excursions at both
-                # ends and reject gaps, even if the missing bits would be zeros.
-                complete = (
-                    abs(symbols[start]) > np.pi / 2
-                    and abs(symbols[stop - 1]) > np.pi / 2
-                    and np.all(symbols[start:stop] != 0)
-                )
-                if complete and check.to_bytes(2, "big") == wire[end : end + 2]:
-                    return wire[:end]
+                if check.to_bytes(2, "big") == wire[end : end + 2]:
+                    # Filter tails into a silent gap must not supply missing bits.
+                    cells = slice(phase + 4 * start, phase + 4 * stop, 4)
+                    power = np.maximum(high[cells], low[cells])
+                    level = np.median(power)
+                    if min(power[0], power[-1]) > level / 2 and np.all(power > 0.05 * level):
+                        return wire[:end]
             start = bits.find(_PREFIX, start + 1)
+    return None
+
+
+def _frame(x: NDArray[np.complex64], rate: int) -> bytes | None:
+    if rate < 200_000 or len(x) < 320 * rate / BAUD:
+        return None
+    # Two interleaved streams at four samples per symbol give eight phases.
+    # Bound the polyphase filter size even for unusual source sample rates.
+    ratio = (_PHASES * _CLOCK / rate).limit_denominator(8192)
+    samples = resample_poly(x, ratio.numerator, ratio.denominator)
+    times = np.arange(4) / (4 * BAUD)
+    for offset in _OFFSETS:
+        # Compare squared projections on the two tones over one symbol.
+        tones = (offset + np.array([0.5, -0.5]) * BAUD)[:, None]
+        taps = np.exp(-2j * np.pi * tones * times).astype(np.complex64)
+        for half in range(2):
+            stream = samples[half::2]
+            high, low = (abs(np.convolve(stream, tap[::-1], "valid")) ** 2 for tap in taps)
+            if frame := _checked(high, low):
+                return frame
     return None
 
 
