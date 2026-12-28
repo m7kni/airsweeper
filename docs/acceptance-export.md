@@ -50,8 +50,13 @@ sent or imported automatically.
 Use a separate, empty database with the search extensions installed. Set the
 cluster settings to use that database, the original plan and release, and the
 results root that holds the sealed folders. Keep the source read-only. Do not
-seed or resume this plan. If any selected entry comes from a closed store, use
-the same frozen file at every step:
+seed or resume this plan.
+
+If any selected entry comes from a closed store, run every step as the owner
+of the private store and its folder. Otherwise, copy the frozen store into a
+private local folder (mode `0700`) with file mode `0600`. You must own both
+the copy and its folder. Do not change permissions on the original. Use the
+same path for `STORE` throughout:
 
 ```sh
 airsweeper cluster SETTINGS import-acceptance --acceptance EXPORT --expected COUNT --legacy STORE
