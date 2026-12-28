@@ -8,11 +8,12 @@ from typing import Any
 
 from starlette.testclient import TestClient
 
+from airsweeper.viewer.refresh import search_items
 from tests.viewer.data import Recording, calls
 from tests.viewer.test_calls import ask, group, keys
-from tests.viewer.test_edits import World, world
+from tests.viewer.test_edits import World, change, world
 from tests.viewer.test_export import Exports, exports, table
-from tests.viewer.test_refresh import catch_up, load, remove
+from tests.viewer.test_refresh import catch_up, follow_edits, load, on, remove
 
 pytest_plugins = ["tests.test_listen_search"]
 __all__ = ["exports", "world"]
@@ -88,6 +89,71 @@ def test_one_receiver_overlapping_times_and_a_different_band(world: World) -> No
     response = client.post(_url(stale), json={"items": previous, "choice": "separate"})
     assert response.status_code == 409 and response.json()["error"]["code"] == "changed_copies"
     assert found(first)[0]["items"] == []
+
+
+def test_late_transcripts_change_reception_matches(world: World) -> None:
+    refs = []
+    for index, name in enumerate(("first", "second")):
+        recording = Recording(name, f"EX-Receiver-{index}", calls.SIX, calls.CHANNEL)
+        recording.add("calls", "dmr", **calls.lamp(5 + index / 50, name))
+        load(world, recording)
+        refs.append(
+            {"key": keys(world)[f"ex-lamp-{name}.mp3"], "recording": recording.source["uid"][:32]}
+        )
+    first, second = refs
+    client = world.browser()
+
+    def say(item: dict, text: str) -> None:
+        world.pg.execute(
+            """INSERT INTO radio.transcript(event_key,model,version,state,text,attempts,
+            priority,settings,run_started,source,digest)
+            VALUES(%s,'model-a','1','done',%s,1,1,'{}',now(),'example','example')
+            ON CONFLICT(event_key,model) DO UPDATE SET text=excluded.text""",
+            (item["key"], text),
+        )
+
+    def follow() -> None:
+        on(world, search_items.transcripts)
+        catch_up(world)
+
+    def matches() -> set[tuple[str, str]]:
+        return {(row["key"], row["recording"]) for row in _read(client, second)["items"]}
+
+    phrase = "carry the paper lantern"
+    say(first, phrase)
+    catch_up(world)
+    assert matches() == set()
+
+    say(second, phrase)
+    follow()
+    expected = {(item["key"], item["recording"]) for item in refs}
+    assert matches() == expected, "late transcript did not link both recordings"
+    assert _read(client, second)["reason"] == "words"
+
+    # A search edit can read the new words before the transcript follower runs.
+    revised = "fold the paper boat"
+    say(second, revised)
+    change(client, "favourite", True, second["key"])
+    follow_edits(world)
+    follow()
+    assert matches() == set()
+
+    say(first, revised)
+    follow()
+    assert matches() == expected
+    world.pg.execute("DELETE FROM radio.transcript WHERE event_key=%s", (second["key"],))
+    follow()
+    assert matches() == set()
+
+    # A quiet tick must not rewrite either recording after the removal was read.
+    def versions() -> list[tuple]:
+        return world.pg.execute(
+            "SELECT recording,at FROM viewer_derived.loaded WHERE step='receptions' ORDER BY recording"
+        ).fetchall()
+
+    settled = versions()
+    follow()
+    assert versions() == settled and matches() == set()
 
 
 def test_a_chain_of_repeats_is_not_a_match(world: World) -> None:
