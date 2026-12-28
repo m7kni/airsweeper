@@ -588,7 +588,7 @@ airsweeper sweeps a wide stretch of radio spectrum with one or more software-def
 samples, works out what every signal is, and shows the result on a built-in web page. It is a public, MIT-licensed
 product that ships as a container. A user without a radio can try it on a synthetic recording that comes with it.
 
-The repository is `rknightion/airsweeper`; the container image, the Python package and the command are also called
+The repository is `m7kni/airsweeper`; the container image, the Python package and the command are also called
 `airsweeper`. It replaces a private prototype that did the same job for one radio model and one machine. This document
 records the structure of the product: its parts, the data that passes between them, how a signal gets its name, and how
 we measure whether the names are right.
@@ -1683,8 +1683,8 @@ offsets. `spectra/<name>.npz` stores `version`, `numbers`, `mean_db`, `floor_db`
 ### Catalogue schema
 
 The original schema below predates the `analysis.errors` column and the index on `content.observation`.
-See the [current schema](https://github.com/rknightion/airsweeper/blob/main/src/airsweeper/schema.sql)
-and [version 4 migration](https://github.com/rknightion/airsweeper/blob/main/src/airsweeper/catalogue.py).
+See the [current schema](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/schema.sql)
+and [version 4 migration](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/catalogue.py).
 
 ```sql
 PRAGMA user_version = 3;      -- raised by the numbered statements in CHANGES in catalogue.py

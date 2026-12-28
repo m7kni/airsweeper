@@ -6,7 +6,7 @@ reader: operator
 
 # Follow jobs in Grafana
 
-Use a Grafana installation that accepts the v2 dashboard resource with tabs. In **Dashboards**, choose **New**, **Import**, then upload [the dashboard JSON](https://github.com/rknightion/airsweeper/blob/main/deploy/airsweeper-jobs.json) from your checkout. Select your Prometheus, Loki, Tempo and Pyroscope data sources in the dashboard selectors. Save those selections as defaults.
+Use a Grafana installation that accepts the v2 dashboard resource with tabs. In **Dashboards**, choose **New**, **Import**, then upload [the dashboard JSON](https://github.com/m7kni/airsweeper/blob/main/deploy/airsweeper-jobs.json) from your checkout. Select your Prometheus, Loki, Tempo and Pyroscope data sources in the dashboard selectors. Save those selections as defaults.
 
 Install the optional SDK and set the HTTP base URL of your OpenTelemetry receiver in the environment of each process. For example, with a local collector, run this from a checkout.
 
