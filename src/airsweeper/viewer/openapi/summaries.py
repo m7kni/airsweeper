@@ -138,7 +138,18 @@ _MEASURED = {
 _DIFFERENCE = obj(optional={**_MEASURES, "modulation": B})
 _MEMBER = ref("UnknownMember")
 _FULL = KEY | {"minLength": 64}
-_OVERLAP = obj(key=KEY, protocol=S, title=S)
+_OVERLAP = obj(
+    key=KEY,
+    protocol=S,
+    title=S,
+    reason=enum("overlap", "packet", "sideband")
+    | {
+        "description": "overlap: same time and frequency as a checked signal. packet: starts and "
+        "stops with a checked packet beside it. sideband: inside a measured pulse train."
+    },
+    offset_hz=I
+    | {"description": "How far the unknown signal lies above the item that explains it."},
+)
 _REVIEW = {"explained": B, "membership": S}
 _OMIT = arr(either(obj(key=_FULL, recording=REC), _MEMBER)) | {"maxItems": 10_000}
 _UNKNOWN = obj(
@@ -391,7 +402,8 @@ OPERATIONS = {
         query={
             "view": enum("clear", "faint", "moves", "groups") | {"default": "clear"},
             "group": UUID | {"description": "Only for clear readings and membership changes."},
-            "explained": enum("1") | {"description": "Include overlaps with checked signals."},
+            "explained": enum("1")
+            | {"description": "Include readings that a known signal explains."},
             "after": AFTER,
             "modulation": S | {"description": "Exact match ignoring case."},
             **{

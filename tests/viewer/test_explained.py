@@ -71,6 +71,7 @@ def test_direct_only_and_measured(world: World) -> None:
     all_rows = client.get(URL, params={"explained": 1}).json()["items"]
     (linked,) = [item for item in all_rows if "overlap" in item]
     assert linked["freq_hz"] == HZ + 2000
+    assert (linked["overlap"]["reason"], linked["overlap"]["offset_hz"]) == ("overlap", 2000)
     assert hidden["items"] == [item for item in all_rows if item != linked]
     assert len(all_rows) == 14
     assert world.pg.execute("SELECT count(*) FROM radio.event WHERE kind='signal'").fetchone() == (
@@ -158,5 +159,97 @@ def test_pager_anchors_are_not_search_windows(world: World) -> None:
         None,
         None,
         "flex",
+        None,
+    ]
+
+
+def packet(made, second, hz=HZ, *, protocol="si443x", size=28, **fields):
+    """A packet with no stored length, as the harvest keeps it. 28 octets last 26.7 ms here."""
+    decoded = {"symbol_rate": 9600, "frame_hex": "5a" * size}
+    if protocol == "paired-fsk":
+        decoded["symbol_rate"] = 19200
+    made.heard(
+        protocol,
+        second,
+        frequency_hz=hz,
+        width_hz=125000,
+        decoder=f"packet-{protocol}",
+        **{"decoded": decoded, **fields},
+    )
+
+
+def explained(world, made):
+    """What explains each unknown signal, in order of time."""
+    load(world, made)
+    catch_up(world)
+    items = world.browser().get(URL, params={"explained": 1}).json()["items"]
+    return [
+        (o["protocol"], o["reason"], o["offset_hz"]) if (o := item.get("overlap")) else None
+        for item in reversed(items)
+    ]
+
+
+def test_a_packet_explains_energy_that_starts_and_stops_with_it(world: World) -> None:
+    made = recording()
+    cases = [  # offset, delay, length, explained
+        (-110_000, 0, 0.025, True),
+        (300_000, 0, 0.025, True),
+        (300_001, 0, 0.025, False),
+        (-110_000, -0.01, 0.035, True),
+        (-110_000, -0.011, 0.035, False),  # on the air before the packet
+        (-110_000, 0.01, 0.0265, True),
+        (-110_000, 0.01, 0.0268, False),  # and after it
+        (-110_000, 0.005, 0.011, True),
+        (-110_000, 0.005, 0.01, False),  # too short to follow the packet
+    ]
+    for i, (offset, delay, length, _) in enumerate(cases, 1):
+        packet(made, i)
+        unknown(made, i + delay, HZ + offset, width=125000, duration=length)
+    assert explained(world, made) == [
+        ("si443x", "packet", offset) if good else None for offset, _, _, good in cases
+    ]
+    hidden = world.browser().get(URL).json()
+    assert len(hidden["items"]) == sum(not good for *_, good in cases)
+
+
+def test_each_packet_type_has_its_own_reach_and_length(world: World) -> None:
+    made = recording()
+    packet(made, 1, protocol="paired-fsk", size=43)  # 21.25 ms
+    unknown(made, 1, HZ + 160_000, width=125000, duration=0.01)
+    packet(made, 2, protocol="paired-fsk", size=43)
+    unknown(made, 2, HZ + 160_001, width=125000, duration=0.01)
+    assert explained(world, made) == [
+        ("paired-fsk", "packet", 160_000),
+        None,
+    ]
+
+
+def test_only_a_checked_packet_and_the_nearest_one_explains(world: World) -> None:
+    made = recording()
+    packet(made, 1, passed=False, decoded={"symbol_rate": 9600})  # only a passed one keeps bytes
+    unknown(made, 1, HZ + 50_000, duration=0.025)
+    packet(made, 2, protocol="toyota-tpms")  # no rule for this type
+    unknown(made, 2, HZ + 50_000, duration=0.025)
+    packet(made, 3, timing="window", time_basis="", decoded={"symbol_rate": 9600})  # no octets
+    unknown(made, 3, HZ + 50_000, duration=0.025)
+    packet(made, 4, HZ + 200_000)
+    packet(made, 4, HZ + 20_000)
+    unknown(made, 4, HZ + 50_000, duration=0.025)
+    packet(made, 5, HZ + 1000)
+    checked(made, 5, HZ + 2000, duration=0.025, protocol="pocsag")
+    unknown(made, 5, HZ, duration=0.025)  # a direct match comes first
+    unknown(made, 6, HZ + 50_000, duration=0.025, timing="window")
+    packet(made, 6)
+    other = recording("other")
+    unknown(other, 7, HZ + 50_000, duration=0.025)
+    packet(made, 7)
+    load(world, other)
+    assert explained(world, made) == [
+        None,
+        None,
+        None,
+        ("si443x", "packet", 30_000),
+        ("pocsag", "overlap", -2000),
+        None,
         None,
     ]

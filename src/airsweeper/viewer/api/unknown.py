@@ -148,7 +148,8 @@ async def index(request: Request) -> JSONResponse:
 
     group opens every member with the newest as reference. moves shows the last replacement
     per recording. faint returns only non-empty energy bursts, without item keys or families.
-    explained=1 includes clear readings that overlap a checked signal. Counts cover all clear readings.
+    explained=1 includes clear readings that a known signal explains. Its overlap field names that
+    signal and the reason. Counts cover all clear readings.
     """
     params = request.query_params
     mode = params.get("view", "clear")

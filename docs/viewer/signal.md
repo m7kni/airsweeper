@@ -18,6 +18,15 @@ For an existing harvest, run `python -m airsweeper.harvest.cluster NODE.json ind
 
 Clear signals and faint energy run newest first. Filters apply to a bounded page. Follow `after` even for an empty page until it is null.
 
+The list leaves out readings that a known signal explains. Add `explained=1`, or select **Show explained**, to see them. Each has an `overlap` with the key of the signal that explains it, a `reason` and `offset_hz`, which is how far the reading lies above that signal.
+
+| Reason | What it means |
+| --- | --- |
+| `overlap` | A checked signal at the same time and frequency |
+| `packet` | The reading starts and stops with a checked Si443x or paired-tone packet beside it. The limit is 300 or 160 kHz on either side. The reading must last at least 40% of the packet and stay within 10 ms of both its ends |
+
+A direct overlap comes before the other two, and then the nearest packet or train. The reading stays unknown and the harvest's own rows do not change. The worker rebuilds the reasons from those rows, so removing a rule brings the readings back.
+
 Use `view=groups` for one card per group. The viewer ranks the matching readings across all pages. A measured repeat period or separate bursts come first, then a clear pattern, higher peak strength and more matching readings. Open **Latest measurements** for the precise values. Select the modulation to filter by it. Open a card with `group` to compare all its members with the newest reading, including members outside the filters.
 
 The viewer keeps a recorded signature. For unlabelled signals it starts with frequency, modulation and rounded symbol rate or width. Some harvest labels include the tuning itself. For these and unlabelled signals it also compares readings in the same recording. They must be less than 3,125 Hz apart, overlap for at least half the shorter burst and agree on measured shape. Missing measurements give no evidence of agreement. Each match is direct, so small steps cannot lead to another channel. The worker revisits existing groups after migration.

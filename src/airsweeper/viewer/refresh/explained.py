@@ -1,8 +1,12 @@
-"""Direct time and frequency coincidences, independent of the proposed or edited family."""
+"""What explains an unknown signal, independent of the proposed or edited family.
+
+A direct coincidence in time and frequency comes first. Otherwise a transmission beside the
+signal may explain it. Only derived rows change, so removing a rule and rebuilding undoes it.
+"""
 
 from __future__ import annotations
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from uuid import UUID
@@ -49,6 +53,81 @@ WHERE r.uid=%s AND e.checked='passed' AND e.kind IN ('message','frame')
   AND e.seconds>0 AND e.seconds<'Infinity' AND {_field("metadata_only")} NOT IN ('true','1')"""
 
 
+@dataclass(frozen=True, slots=True)
+class _Beside:
+    """Where a transmission of one type leaves energy, from its own centre in Hz."""
+
+    reason: str
+    low: int
+    high: int
+    fill: float  # the least share of the transmission that the signal must last
+
+
+# The harvest cuts several channels at once, and a strong packet shows in all of them. That energy
+# starts and stops with the packet.
+# Offsets belong to the type of signal, never to a place in the spectrum.
+_RULES = {
+    "si443x": _Beside("packet", -300_000, 300_000, 0.4),
+    "paired-fsk": _Beside("packet", -160_000, 160_000, 0.4),
+}
+# Energy is timed in steps of 5 ms, and a preamble may start before the symbols that a reader needs.
+_SLACK = 10_000
+_BESIDE = f"""SELECT {ONSET},e.freq_hz,e.event_key,p.name,
+    CASE WHEN {_OBSERVED} THEN e.seconds END,octet_length(e.raw),e.fields->'decoded'
+FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
+JOIN radio.protocol p ON p.id=e.protocol_id
+WHERE r.uid=%s AND p.name=ANY(%s) AND e.freq_hz>0 AND {_field("metadata_only")} NOT IN ('true','1')
+  AND e.checked='passed' AND e.kind IN ('message','frame')"""
+
+
+def _airtime(protocol: str, octets: int | None, decoded: dict) -> float | None:
+    """Seconds from the first symbol read to the end of a checked packet, from its own length."""
+    try:
+        if not octets or protocol not in ("si443x", "paired-fsk"):
+            return None
+        symbols = {"si443x": 32, "paired-fsk": 64}[protocol] + 8 * octets
+        return symbols / float(decoded["symbol_rate"])
+    except KeyError, TypeError, ValueError, ZeroDivisionError:
+        return None  # without a length there is nothing to compare
+
+
+@dataclass(frozen=True, slots=True, order=True)
+class _Sent:
+    start: int
+    hz: int
+    key: str
+    protocol: str
+    length: int
+
+
+async def _sent(conn: AsyncConnection, recording: UUID) -> list[_Sent]:
+    found = await conn.execute(_BESIDE.encode(), (recording, list(_RULES)))
+    sent = []
+    async for start, hz, key, protocol, seconds, octets, decoded in found:
+        seconds = seconds or _airtime(protocol, octets, decoded or {})
+        if start is not None and seconds and 0 < seconds < 3600:
+            sent.append(_Sent(start, hz, key, protocol, round(seconds * 1_000_000)))
+    return sorted(sent)
+
+
+def _beside(sent: list[_Sent], longest: int, start: int, hz: int, length: int) -> _Sent | None:
+    """The nearest transmission that was on the air for the whole of this signal."""
+    best = None
+    first = bisect_left(sent, start - longest - _SLACK, key=lambda s: s.start)
+    last = bisect_right(sent, start + _SLACK, key=lambda s: s.start)
+    for other in sent[first:last]:
+        rule = _RULES[other.protocol]
+        if (
+            start + length <= other.start + other.length + _SLACK
+            and rule.low <= hz - other.hz <= rule.high
+            and length >= rule.fill * other.length
+        ):
+            rank = abs(hz - other.hz), other.start, other.key
+            if best is None or rank < best[0]:
+                best = rank, other
+    return best and best[1]
+
+
 @dataclass(frozen=True, slots=True, order=True)
 class _Span:
     start: int
@@ -60,8 +139,13 @@ class _Span:
     paging: bool
 
 
+def _explain(row: dict, other: _Span | _Sent, reason: str) -> None:
+    row["checked_key"], row["checked_protocol"] = other.key, other.protocol
+    row["checked_reason"], row["checked_offset_hz"] = reason, row["freq_hz"] - other.hz
+
+
 async def link(conn: AsyncConnection, recording: UUID, rows: list[dict]) -> None:
-    """Append a single best direct witness to each row before the worker copies it."""
+    """Append the single best witness and the reason to each row before the worker copies it."""
     bands: dict[int, list[_Span]] = defaultdict(list)
     longest = 0
     checked = await conn.execute(_CHECKED.encode(), (recording, MAX_WIDTH))
@@ -72,13 +156,21 @@ async def link(conn: AsyncConnection, recording: UUID, rows: list[dict]) -> None
         longest = max(longest, length)
     for band in bands.values():
         band.sort()
+    sent = await _sent(conn, recording)
+    longest_sent = max((s.length for s in sent), default=0)
 
     for row in rows:
         start, centre = row.pop("onset"), row.pop("centre_hz")
-        row["checked_key"] = row["checked_protocol"] = None
+        row |= dict.fromkeys(
+            ("checked_key", "checked_protocol", "checked_reason", "checked_offset_hz")
+        )
         hz, width = row["freq_hz"], row["bandwidth_hz"]
         length = round((row["seconds"] or 0) * 1_000_000)
-        if start is None or not hz or not width or width > MAX_WIDTH or not length:
+        if start is None or not hz or not length:
+            continue
+        if other := _beside(sent, longest_sent, start, hz, length):
+            _explain(row, other, _RULES[other.protocol].reason)
+        if not width or width > MAX_WIDTH:
             continue
         best = None
         for index in range(hz // CARRIER - 1, hz // CARRIER + 2):
@@ -106,4 +198,4 @@ async def link(conn: AsyncConnection, recording: UUID, rows: list[dict]) -> None
                 rank = gap, -shared, other.key
                 if best is None or rank < best:
                     best = rank
-                    row["checked_key"], row["checked_protocol"] = other.key, other.protocol
+                    _explain(row, other, "overlap")  # a direct match replaces one beside it

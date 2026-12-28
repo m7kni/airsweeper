@@ -820,6 +820,14 @@ association is only likely. A search window, the rounding margin above or
 a chain of links through other bursts cannot supply a check. Replacing a
 checked interval withdraws its old associations.
 
+The viewer keeps a second, wider explanation apart from the harvest. A
+strong packet shows in every channel cut at the same time, so energy that
+starts and stops with a checked packet beside it needs no search of its
+own. The limits belong to the packet's type and count from its centre. The
+packet's own length gives its time on air, and energy on the air before or
+after the packet is not explained. The key, reason and offset stay in the
+viewer's derived tables, which it can rebuild without the rule.
+
 For narrow `observe` cuts, the worker can also keep evidence from the
 individual burst in `facts.fragment`. A whole DMR base data sync fits
 in five milliseconds. It says nothing about the slot type without the
