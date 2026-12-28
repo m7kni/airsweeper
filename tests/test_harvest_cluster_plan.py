@@ -9,11 +9,12 @@ import pytest
 from airsweeper import cli
 from airsweeper.catalogue import Catalogue
 from airsweeper.examine import Examiner
-from airsweeper.harvest import bundles, leases, recording
+from airsweeper.harvest import bundles, decode, leases, recording
 from airsweeper.sigmf import Reader
 from airsweeper.storage import Folder
 from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement, mix, write_scene
+from airsweeper.taxonomy import load
 
 
 @pytest.fixture
@@ -52,6 +53,61 @@ def test_scan_and_catalogue_feed_the_same_plan_to_a_worker(scan, tmp_path, capsy
         )
 
 
+def test_default_plan_seals_pager_messages(tmp_path):
+    # Four seconds carry complete batches as well as the checked words used for naming.
+    page = Placement(generators()["pocsag"], 200031000, 28)
+    iq = mix([page], 200000000, 192000, 4, np.random.default_rng(1))
+    write_scene(tmp_path, "batches", iq, 200000000, 192000)
+    plan = tmp_path / "plan.jsonl"
+    assert cli.main(["cluster-plan", str(tmp_path), "--output", str(plan)]) == 0
+    _, (entry,) = leases.read_plan(plan, "synthetic")
+    result = tmp_path / "result"
+    recording.record({"release": "synthetic"}, entry, result, result)
+    with bundles.immutable(result / "harvest.db") as db:
+        assert db.execute(
+            "SELECT 1 FROM messages WHERE decoder='packet-pocsag' AND passed"
+        ).fetchone()
+
+
+def test_every_reader_has_a_selection_rule():
+    from airsweeper.harvest import readers
+
+    mapped = set().union(*readers.BY_TYPE.values())
+    assert readers.BY_TYPE.keys() <= load().keys()
+    assert not mapped.intersection(readers.MANUAL)
+    assert all(reason.strip() for reason in readers.MANUAL.values())
+    assert mapped | readers.MANUAL.keys() == decode.EXTRA
+    assert set().union(*readers.selection(True).values()) == decode.registry().keys()
+
+
+def test_reader_preview_reports_tools_without_changing_the_plan(
+    scan, capsys, monkeypatch, tmp_path
+):
+    with closing(Catalogue(scan.catalogue)) as db:
+        db.db.execute("UPDATE observation SET type='flex'")
+    args = ["cluster-plan", str(scan.catalogue), "--reader", "packet-flex"]
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert cli.main(args) == 0
+    missing = capsys.readouterr()
+    assert "packet-flex" in missing.err and "multimon-ng (missing" in missing.err
+    program = tmp_path / "multimon-ng"
+    program.write_text("#!/bin/sh\nexit 1\n")
+    program.chmod(0o700)
+    assert cli.main(args) == 0
+    available = capsys.readouterr()
+    assert available.out == missing.out
+    assert "multimon-ng (installed" in available.err
+
+
+@pytest.mark.parametrize("kind", ["wfm", "rds", "dab", "lte", "nr", "gsm", "umts"])
+def test_protected_scan_types_never_select_audio(kind):
+    from airsweeper.harvest import readers
+
+    names = readers.selection(False)[kind]
+    assert "metadata-" + kind in names
+    assert not any(name.startswith("listen-") for name in names)
+
+
 def test_review_choices_before_seeding(scan, capsys):
     # One detector covers several types. The type name alone is not a reader name.
     with closing(Catalogue(scan.catalogue)) as db:
@@ -60,6 +116,8 @@ def test_review_choices_before_seeding(scan, capsys):
     assert cli.main(args) == 0
     row = json.loads(capsys.readouterr().out)
     assert any(channel.endswith(":fourfsk") for channel in row["channels"])
+    assert any(channel.endswith(":listen-dmr") for channel in row["channels"])
+    assert any(channel.endswith(":packet-dmr") for channel in row["channels"])
     custom = "200001000:10000:observe"
     assert cli.main([*args, "--reader", "pocsag", "--channel", custom]) == 0
     changed = capsys.readouterr()
@@ -103,7 +161,7 @@ def test_same_choice_in_different_orders_is_one_plan(scan, capsys):
     assert capsys.readouterr().out == a
     row = json.loads(a)
     assert row["channels"][:2] == [first[1], second[1]]
-    assert row["cost"] == 6
+    assert row["cost"] == 8
 
 
 def test_manual_width_replaces_duplicate_tunings(scan, capsys):
@@ -115,7 +173,7 @@ def test_manual_width_replaces_duplicate_tunings(scan, capsys):
                    snr_db, peak_db, duty, bursts, certainty, disputed, examined, spans
             FROM observation
         """)
-    args = ["cluster-plan", str(scan.catalogue)]
+    args = ["cluster-plan", str(scan.catalogue), "--detectors-only"]
     assert cli.main(args) == 0
     automatic = capsys.readouterr()
     (channel,) = json.loads(automatic.out)["channels"]

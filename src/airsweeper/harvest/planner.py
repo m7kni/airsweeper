@@ -11,14 +11,13 @@ from itertools import groupby
 from pathlib import Path
 
 from airsweeper.channel import channel_rate
-from airsweeper.detectors import detectors_by_type
 from airsweeper.examine import Examiner
 from airsweeper.sigmf import Reader, RecordingError, meta_path, read_meta
 from airsweeper.storage import Folder
 from airsweeper.taxonomy import load
 
-from . import parse
-from .decode import reader_minimum_rate, registry
+from . import parse, readers
+from .decode import EXTRA, reader_minimum_rate, registry
 from .leases import PlanError
 from .stream import Tuning
 
@@ -82,23 +81,27 @@ def _channels(meta, findings, mapping, selected, extra, note):
         if known[kind].kind != "signal":
             note(f"{label} {known[kind].kind}")
             continue
-        readers = [name for name in mapping.get(kind, ()) if name in registry()]
-        if not readers:
-            note(f"{label} no channel detector for {kind}")
+        if not mapping.get(kind):
+            note(f"{label} no channel reader for {kind}")
             continue
         if hz <= 0 or width <= 0 or not Tuning(hz, width).covered(meta):
             note(f"{label} outside usable recording")
             continue
-        for name in readers:
+        for name in mapping[kind]:
             if selected and name not in selected:
                 note(f"{label} filtered out {name}")
                 continue
             # The ordinary harvest accepts one width per centre and reader.
             key = hz, name
             chosen_width = width
+            if name in {"packet-pocsag", "packet-flex", "packet-dmr", "packet-dcs"}:
+                chosen_width = min(width, 25000)
+            if name in {"gen2-query", "packet-dme"} and meta.rate_hz < 2_000_000:
+                note(f"{label} {name} needs at least 2 MS/s")
+                continue
             if key in choices:
                 note(f"{label} duplicate {name}, keeping the wider channel")
-                chosen_width = max(width, choices[key][0])
+                chosen_width = max(chosen_width, choices[key][0])
             choices[key] = chosen_width, None
 
     for request in extra:
@@ -139,8 +142,8 @@ def _entry(path, meta, channels):
     }
 
 
-def _plan(source, selected, extra):
-    mapping = detectors_by_type()
+def _plan(source, selected, extra, detectors_only):
+    mapping = readers.selection(detectors_only)
     for ordinal, (path, saved) in enumerate(_inputs(source), 1):
 
         def note(reason, ordinal=ordinal):
@@ -184,7 +187,12 @@ def main(argv) -> int:
     )
     parser.add_argument("--output", type=Path, help="new private file (default: standard output)")
     parser.add_argument(
-        "--reader", action="append", default=[], help="keep this scan detector (repeatable)"
+        "--reader", action="append", default=[], help="keep this reader or detector (repeatable)"
+    )
+    parser.add_argument(
+        "--detectors-only",
+        action="store_true",
+        help="select only the original channel detectors from the scan",
     )
     parser.add_argument(
         "--channel",
@@ -193,8 +201,8 @@ def main(argv) -> int:
         help="add or override HZ:WIDTH:DETECTOR for every covered recording (repeatable)",
     )
     args = parser.parse_args(argv)
-    if set(args.reader) - registry().keys():
-        parser.error("unknown channel detector in --reader")
+    if set(args.reader) - registry().keys() - EXTRA:
+        parser.error("unknown channel reader in --reader")
     try:
         extra = parse(args.channel)
     except ValueError as error:
@@ -206,7 +214,8 @@ def main(argv) -> int:
     )
     try:
         rows = sorted(
-            _plan(args.source.absolute(), args.reader, extra), key=lambda row: row["metadata"]
+            _plan(args.source.absolute(), args.reader, extra, args.detectors_only),
+            key=lambda row: row["metadata"],
         )
     except sqlite3.Error, OSError, ValueError, TypeError:
         print(
@@ -216,6 +225,10 @@ def main(argv) -> int:
     if not rows:
         print("No work. Check the input or add a covered --channel.", file=sys.stderr)
         return 1
+    names = {channel.split(":")[2] for row in rows for channel in row["channels"]}
+    for name, program, installed in readers.tools(names):
+        availability = "installed" if installed else "missing"
+        print(f"{name} needs {program} ({availability} on this machine)", file=sys.stderr)
     text = "".join(json.dumps(row, separators=(",", ":"), allow_nan=False) + "\n" for row in rows)
     if args.output is None:
         sys.stdout.write(text)

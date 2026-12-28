@@ -1925,7 +1925,9 @@ job to ready. A later claim always gets a higher attempt.
 
 [`airsweeper cluster-plan`](../operations.md#plan-a-shared-harvest) feeds
 observations from the serial examiner or the read-only scan catalogue through
-the detector declarations and the harvest's channel registry. It writes
+the detector declarations and the harvest's channel registry. The type
+mapping in `harvest/readers.py` also selects content and measurement readers.
+Installed programs affect the preview notes only. The planner writes
 the same input that a hand-written plan supplies. Only `seed` installs it.
 
 Use UTF-8 JSON lines in plan order, one distinct original metadata path per
