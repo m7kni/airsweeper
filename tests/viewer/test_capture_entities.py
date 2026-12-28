@@ -20,7 +20,7 @@ pytest_plugins = ["tests.test_listen_search"]
 def _capture(root: Path) -> sigmf.Meta:
     folder = root / "samples"
     folder.mkdir()
-    iq = fm(np.arange(128), 8000)
+    iq = fm(np.arange(128, dtype=float), 8000)
     meta = sigmf.Meta(
         "example",
         "cf32_le",
@@ -115,6 +115,21 @@ def test_capture_refusal(postgres, tmp_path: Path) -> None:
         "SELECT receiver_profile_id,capture_pass_key FROM radio.recording"
     ).fetchall() == [(None, None)]
     assert pg.execute("SELECT count(*) FROM radio.media_asset").fetchone() == (0,)
+
+    # Unknown loss and unknown gain are not zero. Replaying a passless file shares
+    # one profile. An attempt to change the profile must roll back the new rows.
+    bare = replace(meta, pass_name="", gain=None, dropped=None, gaps=())
+    sigmf.write_meta(sidecar.parent, bare)
+    for _ in range(2):
+        listen_capture.ingest(pg, recording, sidecar, root=tmp_path, tier="local")
+    sigmf.write_meta(sidecar.parent, meta)
+    with pytest.raises(ValueError, match="conflicting capture"):
+        listen_capture.ingest(pg, recording, sidecar, root=tmp_path, tier="local", pass_key="run-a")
+    assert pg.execute("SELECT gain FROM radio.receiver_profile").fetchall() == [(None,)]
+    assert pg.execute("SELECT dropped,capture_pass_key FROM radio.recording").fetchall() == [
+        (None, None)
+    ]
+    assert pg.execute("SELECT name FROM radio.capture_pass").fetchall() == []
 
 
 def test_capture_upgrade(postgres, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
