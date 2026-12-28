@@ -511,13 +511,81 @@ def _network(take, info):
     return True
 
 
-def _broadcast(bits: np.ndarray, cell: dict) -> dict | None:
+def _fragment(bits, place, pending):
+    # EN 300 392-2 tables 21.55, 21.57 and 21.59, clause 23.4.3 and
+    # its fill bit deletion rule. Only consecutive SCH/F blocks in the same cell and slot.
+    # A missing or bad block breaks the chain, even across a reader window.
+    step = 4 * radio.SLOT
+    tolerance = 2 * radio.SPS
+    previous = None
+    for start in list(pending):
+        age = place - start
+        if age >= step - tolerance:
+            part = pending.pop(start)
+            if age <= step + tolerance:
+                previous = part
+    kind = int(fourfsk.number(bits[:3]))
+    if kind < 2:
+        # Plain SSI, no optional MAC fields, BL-UDATA, CMCE D-SDS-DATA,
+        # 24-bit sender, type 4 short text. Do not queue other applications.
+        if (
+            bits[4:6].any()
+            or int(fourfsk.number(bits[7:16])) != 0b111111001
+            or int(fourfsk.number(bits[40:57])) != 0b00000100100111101
+            or not bits[81:83].all()
+            or int(fourfsk.number(bits[94:102])) not in (2, 9)
+        ):
+            return None
+        offset, count, fill = 0, 1, bits[2]
+    elif previous is not None:
+        earlier, count = previous
+        count += 1
+        fill = bits[3]
+        offset = 4
+        if kind == 3:
+            # No slot grant or channel allocation. Ignore any following PDU.
+            length = int(fourfsk.number(bits[5:11])) * 8
+            if not 13 <= length <= len(bits) or bits[11:13].any():
+                return None
+            bits = bits[:length]
+            offset = 13
+    else:
+        return None
+    if fill:
+        markers = np.flatnonzero(bits[offset:])
+        if not markers.size:
+            return None
+        bits = bits[: offset + markers[-1]]
+    if kind < 2:
+        if len(bits) < 102:
+            return None
+    else:
+        if kind == 2 and len(bits) == offset:
+            return None
+        bits = np.concatenate((earlier, bits[offset:]))
+    if len(bits) > 43 + 2632:  # MAC header plus N.202
+        return None
+    if kind == 3:
+        return bits, count
+    pending[place] = bits, count
+    return None
+
+
+def _broadcast(bits: np.ndarray, cell: dict, pending=None, place=0) -> dict | None:
     if fourfsk.crc16(bits, start=65535) != 0x1D0F:
         return None
-    if len(bits) == 140 and int(fourfsk.number(bits[:4])) == 8:
+    half = len(bits) == 140
+    if half and int(fourfsk.number(bits[:4])) == 8:
         return _sysinfo(bits, cell)
+    bits = bits[:-16]
+    fragments = 0
+    if pending is not None and not bits[0] and (bits[1] or bits[7:13].all()):
+        joined = _fragment(bits, place, pending)
+        if joined is None:
+            return None
+        bits, fragments = joined
     at = 0
-    limit = len(bits) - 16
+    limit = len(bits)
 
     def take(n):
         nonlocal at
@@ -527,7 +595,7 @@ def _broadcast(bits: np.ndarray, cell: dict) -> dict | None:
         return int(fourfsk.number(bits[at - n : at]))
 
     info: dict = {
-        "variant": "sch-hd" if len(bits) == 140 else "sch-f",
+        "variant": "sch-hd" if half else "sch-f",
         "parties": cell["parties"].copy(),
         "measurements": [],
     }
@@ -549,9 +617,14 @@ def _broadcast(bits: np.ndarray, cell: dict) -> dict | None:
                 return None
             limit = at
         elif kind == 0:
-            limit = 8 * int(fourfsk.number(bits[7:13]))
-            if limit > len(bits) - 16 or not _network(take, info):
+            if not fragments:
+                limit = 8 * int(fourfsk.number(bits[7:13]))
+            if limit > len(bits) or not _network(take, info):
                 return None
+            if fragments:
+                if at != limit or info["optional_elements"]:
+                    return None
+                info["fragments"] = fragments
         else:
             return None
     except ValueError:
@@ -591,9 +664,10 @@ def _normal(step, anchors):
             values *= np.exp(-1j * np.angle(match[places]))[:, None]
             if name == "p":
                 values = values.reshape(-1, 108)
+            pending = {} if name == "n" else None
             for i, bits in enumerate(_sch(values, cell)):
-                if info := _broadcast(bits, cell):
-                    burst = i if name == "n" else i // 2
+                burst = i if name == "n" else i // 2
+                if info := _broadcast(bits, cell, pending, int(places[burst])):
                     offset = 19 if name == "p" and i % 2 else -115
                     yield int(places[burst]) + offset * radio.SPS, info
 
@@ -775,7 +849,7 @@ def read(iq: IQ, cut: Cut, hz: int) -> Batch:
                 "frequency_hz": hz,
                 "sample_offset": cut.first + round(sample * cut.rate / RATE),
                 "decoder": "tetra-bsch",
-                "decoder_version": "6",
+                "decoder_version": "7",
                 "mode": "tetra",
                 "check": "BSCH RCPC and CRC16"
                 if fields["type"] == "sync"
