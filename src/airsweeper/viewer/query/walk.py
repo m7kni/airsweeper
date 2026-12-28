@@ -263,20 +263,13 @@ class Edits(_Smaller):
     chosen: str = "TRUE"
 
     def propose(self, place: Place) -> tuple[str, dict[str, Any], str]:
-        before, values = _before(place, "w", "w.uid", "w.recording")
-        # The time that is kept with an edit is old if the recording was loaded again with another
-        # start. All its items then have new numbers, so its lowest one tells, and one look will do.
+        # A reader replacement can move just one edited item. Resolve each full
+        # key before applying the time boundary, even before edits are relinked.
+        before, values = _before(place, "e", "e.uid", "r.uid")
         return (
-            f"""WITH v AS MATERIALIZED (SELECT v.t,v.key,v.recording,v.event
-                    FROM viewer.item v WHERE {self.chosen}),
-                same AS MATERIALIZED (SELECT recording FROM (SELECT recording,min(event) AS lowest
-                    FROM v GROUP BY 1) m WHERE (SELECT true FROM event o WHERE o.id=m.lowest)),
-                w AS (SELECT left(v.key,32)::uuid AS uid,v.recording,CASE WHEN same.recording IS NOT NULL
-                    THEN v.t ELSE (SELECT e.t FROM recording r JOIN event e ON e.recording_id=r.id
-                        AND e.uid=left(v.key,32)::uuid AND e.event_key=v.key WHERE r.uid=v.recording) END AS t
-                    FROM v LEFT JOIN same USING(recording))
-            SELECT w.t,w.uid,w.recording FROM w WHERE {before}
-            ORDER BY w.t DESC,w.uid DESC,w.recording DESC""",
+            f"""SELECT e.t,e.uid,r.uid AS recording FROM {_OWNED}
+            WHERE ({self.chosen}) AND {before}
+            ORDER BY e.t DESC,e.uid DESC,r.uid DESC""",
             values,
             self.match.where,
         )
