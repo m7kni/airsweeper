@@ -23,10 +23,20 @@ const STATE = { __proto__: null, complete: "Complete", incomplete: "Incomplete",
 function controls(ctx, group) {
   const now = ctx.address.filters;
   const names = (name) => name === "q" ? now.q?.join(" ") : now[name]?.[0];
+  const reports = group === "reports";
+  const clear = reports && ["yes", "true"].includes(names("checked_clear"));
   function apply(event) {
     event.preventDefault();
     const filters = { ...now };
     for (const [name, value] of new FormData(event.target)) {
+      if (reports && name === "check") {
+        if (value === "clear") {
+          delete filters.check;
+          filters.checked_clear = "yes";
+          continue;
+        }
+        delete filters.checked_clear;
+      }
       // An unchanged single-value control must not replace a repeated filter from a link.
       if (value.trim() !== (names(name) || "")) filters[name] = value.trim();
     }
@@ -36,7 +46,8 @@ function controls(ctx, group) {
   return h("form", { class: "message-controls controls", "aria-label": "Filter messages", on: { submit: apply } },
     group === "messages" && field("Words", { name: "q", type: "search", value: names("q") }),
     group === "messages" && field("Match", { name: "mode", "aria-label": "Match", value: names("mode"), options: [["exact", "Exact"], ["fuzzy", "Fuzzy"]] }),
-    field("Check", { name: "check", "aria-label": "Check", value: names("check"), options: CHECK }),
+    field("Check", { name: "check", "aria-label": "Check", value: clear ? "clear" : names("check"),
+      options: reports ? [...CHECK, ["clear", "Checked and clear"]] : CHECK }),
     (group === "messages" || group === "pages") && h("fieldset", {}, h("legend", {}, "Pager filters"),
       PAGER.map(([label, key]) => field(label, { name: `field.${key}`, value: names(`field.${key}`), ...FORM[key] }))),
     h("button", { class: "btn main", type: "submit" }, "Apply filters"));
@@ -67,7 +78,7 @@ function columns(group) {
   return [
     { label: "Time", cell: when, cls: "message-time" },
     group === "reports" && { label: "Report", cls: "message-words",
-      cell: (row) => [STATE[row.payload_state] || row.report || "No summary available", signal(row)] },
+      cell: (row) => [h("span", {}, STATE[row.payload_state] || row.report || "No summary available"), signal(row)] },
     (group === "messages" || group === "pages") && { label: "Text", cell: preview, cls: "message-words" },
     { label: "Type", cell: (row) => [row.title, group === "batches" && signal(row)] },
     group === "messages" && { label: roleHeading("sender"), cell: (row) => people(row, ["sender", "source"]) },
@@ -83,12 +94,13 @@ function render(view, ctx) {
   });
   const words = {
     messages: "Choose Fuzzy to allow small spelling differences. A passed header check does not mean the handset text was assembled.",
-    reports: "APRS, ACARS, VDL2, LoRa, mesh and radiosonde reports. Select a row for details.",
+    reports: "Choose Checked and clear to leave out failed checks, missing checks and reports that are not clear. Select a row for details.",
     pages: "These pages have an address, but no message text was read.",
     batches: "These checks cover words in a batch. They do not establish a page or a message.",
   };
   function address(tab) {
     const filters = { ...ctx.address.filters };
+    if (tab !== "reports") delete filters.checked_clear;
     if (tab !== "messages") {
       delete filters.q;
       delete filters.mode;
