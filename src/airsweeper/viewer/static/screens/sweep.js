@@ -39,7 +39,7 @@ function events(freq, signal) {
   get("/sweep/events", { hz: freq }, signal).then(({ events, more }) => {
     results.replaceChildren(events.length ?
       table("Individual events", ["Time", "Type", "Kind", "Check", "Radio", "Level", "Width"],
-        events.map((r) => [when(r.t), r.type || "Unknown", r.kind, r.checked, r.radio || "Unknown", db(r.level_db), width(r.bandwidth_hz)])) :
+        events.map((r) => [when(r.t), r.type || "Unknown", r.kind, r.unconfirmed ? "Unconfirmed" : r.checked, r.radio || "Unknown", db(r.level_db), width(r.bandwidth_hz)])) :
       "No events at this exact frequency in the search copy. Coverage may be incomplete.",
       more ? h("small", {}, "Showing the latest 20 events.") : "");
   }).catch((error) => { results.textContent = error.message; });

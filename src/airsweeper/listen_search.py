@@ -15,7 +15,7 @@ from pathlib import Path
 
 from airsweeper import listen_pages, listen_store, listen_transcripts, telemetry
 from airsweeper import listen_service_metrics as service_metrics
-from airsweeper.listen_metadata import normalise
+from airsweeper.listen_metadata import normalise, unconfirmed_sensor
 
 _command_reports: ContextVar[bool] = ContextVar("search_command_reports", default=False)
 
@@ -85,6 +85,14 @@ def _rows(db, table, query=None):
             and listen_pages.project(fields, doc["passed"], labels.get(doc["id"]))
         ):
             doc["text"] = None
+        # Preserve the short check in the source. It does not certify the report.
+        if (
+            table == "messages"
+            and doc["passed"] == 1
+            and unconfirmed_sensor(doc["protocol"], fields)
+        ):
+            doc["passed"] = None
+            fields.pop("passed", None)
         key = doc["event_key"]
         body = json.dumps(doc, sort_keys=True, allow_nan=False)
         detail = json.dumps(fields, sort_keys=True, allow_nan=False)

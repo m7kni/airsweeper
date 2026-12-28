@@ -161,6 +161,17 @@ OPERATIONS = {
             "An empty page can still have a next page."
         ),
     ),
+    "GET /recordings/latest-night": op(
+        obj(night=nullable(_DAY)),
+        query={
+            "last": required(_DAY | {"description": "Latest eligible local evening, inclusive."}),
+            "zone": required(S | {"description": "IANA time zone used to find local nights."}),
+        },
+        description=(
+            "A night runs from 18:00 to 08:00 the next day, rounded out to whole UTC hours. "
+            "Returns the evening date of the latest night overlapping a recording, or null."
+        ),
+    ),
     "GET /recordings/choices": op(
         obj(receivers=arr(S), stages=arr(S), rates=arr(I), states=arr(_STATE))
     ),

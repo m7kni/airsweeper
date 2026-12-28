@@ -1192,6 +1192,9 @@ class Evidence:
 *   `context` gives the recording's centre, rate and length, and `run_tool` for external programs. It never holds the
     band plan.
 *   A detector that raises an exception is recorded as an error for that candidate. The others still run.
+*   The 30 kbaud length format reports framing measurements on each channel. The offline examiner collects distinct
+    complete checks across all channels and windows, including failures. It applies the [recording-wide test](../listen.md#how-much-does-a-30-kbaud-match-tell-you)
+    once before naming. It discards the temporary packet set even if the run fails.
 *   A detector whose `needs` are not installed is skipped, and the page lists it as unavailable.
 *   Detectors and generators are found by scanning the modules in `detectors/` and `synth/`. A module lists its objects
     in a tuple named `DETECTORS` or `GENERATORS`; no registry in the code changes. A new type also needs an entry in a
@@ -1645,6 +1648,7 @@ class SliceSubject:
     def tune(self, centre_hz: float, width_hz: float, start_s: float, seconds: float, rate_hz: float) -> NDArray[complex64]
 class Context:
     centre_hz: int; rate_hz: int; seconds: float
+    packet_trials: PacketTrials | None = None
     def run_tool(self, argv: Sequence[str], data: bytes, suffix: str, timeout: float) -> bytes
         # writes data to input<suffix> in a new folder, puts its path where argv has "{input}", returns at most 4 MB of stdout
 

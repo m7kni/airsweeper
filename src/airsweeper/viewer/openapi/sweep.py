@@ -91,6 +91,7 @@ OPERATIONS = {
                     radio=nullable(S),
                     level_db=_LEVEL,
                     bandwidth_hz=_LEVEL,
+                    optional={"unconfirmed": B},
                 )
             )
             | {"maxItems": 20},

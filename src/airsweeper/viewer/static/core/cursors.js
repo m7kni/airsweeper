@@ -20,13 +20,13 @@ function waveform(trace, scale) {
 }
 
 /** Draw a checked trace beside the waterfall, and edit the selection without rereading samples. */
-export function cursors(one, rate, trace, image) {
+export function cursors(one, rate, trace, image, appearance) {
   const { first, samples, low, high } = one;
   const view = { t0: first / rate, t1: (first + samples) / rate, f0: low, f1: high };
   const scale = axes(view);
   const plot = h("canvas", { width: WIDTH, height: HEIGHT, "aria-hidden": "true" });
   const paint = painter(plot), tile = rawPicture(image);
-  const colour = () => paint(tile, view, { palette: "Viridis", floor: -115, ceiling: -40, contrast: one.contrast });
+  const colour = () => paint(tile, view, { ...appearance, contrast: one.contrast });
   colour();
   const lines = layer(), wave = layer();
   const output = h("output", { "aria-label": "Rate estimate" });

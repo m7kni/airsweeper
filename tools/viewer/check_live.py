@@ -18,7 +18,7 @@ from playwright.sync_api import Page, expect
 from airsweeper.live.app import _wav
 from tests.viewer.data import calls
 from tools.viewer.check_calls import keys, load
-from tools.viewer.check_player import play, reaches, tone, where
+from tools.viewer.check_player import play, reaches, tone, until, where
 from tools.viewer.check_search import prepare, settled
 from tools.viewer.run import Viewer
 
@@ -31,6 +31,7 @@ class Radios(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), Handler)
         self.closed = Event()
         self.off = False
+        self.close_status = False
         self.a: dict[str, Any] = {"radio": "A", "state": "free", "hz": None, "mode": None}
         self.b = {"radio": "B", "state": "planned", "owner": "plan", "reason": ""}
         self.recordings: list[dict[str, Any]] = []
@@ -54,7 +55,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         peer = self.server
         if peer.off:
-            self.reply({}, 503)
+            if self.path != "/v1/status" or not peer.close_status:
+                self.reply({}, 503)
         elif self.path == "/v1/status":
             self.reply(
                 {
@@ -165,27 +167,41 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
     with service() as peer:
         peer.off = True
         status = viewer.url + "api/v1/live"
-        # Let the strip finish its first check before opening Live, which checks again.
-        page.clock.install()
+        # Pause before the first page loads, so no Home retry is in flight when Live opens.
+        now = datetime.now(UTC)
+        page.clock.install(time=now)
+        page.clock.pause_at(now + timedelta(minutes=1))
         with page.expect_response(status) as first:
             page.goto(viewer.url + "#/home")
-        assert first.value.json()["available"] is False
-        page.clock.pause_at(datetime.now(UTC) + timedelta(minutes=1))
-        with page.expect_response(status) as opened:
+        home_status = first.value.json()
+        assert home_status["available"] is False
+        # Live first draws the cached Home result. Change the offline cause so we can
+        # wait for Live's own result to be drawn before advancing its retry clock.
+        peer.close_status = True
+        with page.expect_request(status) as opened:
             press("Live radio", "link")
-        assert opened.value.json()["available"] is False
+        live_status = opened.value.response().json()
+        assert live_status["available"] is False
+        assert live_status["reason"] != home_status["reason"]
+        until(
+            page,
+            "reason => document.querySelector('#view').innerText.includes(reason)",
+            arg=live_status["reason"],
+        )
         expect(page.get_by_role("link", name="Search saved items")).to_have_attribute(
             "href", "#/search"
         )
-        # An automatic poll can land after the button appears but before activation.
-        with page.expect_response(status) as poll:
+        with page.expect_request(status) as poll:
             page.clock.fast_forward("00:01:00")
-        assert poll.value.json()["available"] is False, "automatic poll recovered before activation"
+        assert poll.value.response().json()["available"] is False, (
+            "automatic poll recovered before activation"
+        )
         # With timers still paused, only the real button can make this request.
         with page.expect_request(status) as manual:
             peer.off = False
             press("Check again")
         assert manual.value.response().json()["available"] is True
+        peer.close_status = False
         page.clock.resume()
         freq = page.get_by_label("Frequency (MHz)")
         expect(freq).to_be_enabled()

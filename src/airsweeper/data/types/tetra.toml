@@ -6,6 +6,15 @@ description = "The base station side of a TETRA radio network, used by emergency
 widths_hz = [16000, 30000]
 waveform = ["noise_like"]
 
+[tetra-dmo]
+label = "TETRA direct mode"
+kind = "signal"
+parent = "digital-voice"
+told_by = "marker"
+description = "TETRA radios talking without a network."
+widths_hz = [16000, 30000]
+waveform = ["noise_like", "on_off"]
+
 [tetra-up]
 label = "TETRA radio"
 kind = "signal"
