@@ -129,6 +129,11 @@ decoder-neo directory prefix output:
 image:
     docker build --tag airsweeper:dev .
 
+# Create a private two-node project from a local image built with the repository Dockerfile
+[group('infra')]
+cluster-setup directory image="airsweeper:dev":
+    python3 deploy/cluster/setup.py {{ quote(directory) }} {{ quote(image) }}
+
 # Run the demo in the image and check that every expected signal is found
 [group('build')]
 [script("bash")]

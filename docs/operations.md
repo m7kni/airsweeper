@@ -467,6 +467,56 @@ These are estimates. Check them against a trial run. Keep the finished file
 unchanged on all machines. The release and every byte of the plan determine
 which queue the nodes use.
 
+## Check a shared harvest node
+
+Run `airsweeper cluster-check NODE.json` on each machine as the worker user,
+with the worker's mounts. Give only that user access to the settings and
+connection files (mode 0600) and local spool (0700). Create the results folder
+on the shared disk first. To catch an empty mount or a different share,
+put a unique line in `.airsweeper-share` there and set the optional
+`share_id` in each node's settings to that line without its newline.
+
+The check reads the plan and inputs, checks directory access, space for the
+first job, reader programs, database permissions and extensions. It flags a
+clock difference of more than two seconds. It uses a read-only transaction,
+writes no test files and starts no decoders. Match the printed plan key on
+all nodes. A match confirms the plan bytes and release label. It cannot
+prove identical binaries or that a future write will succeed. Correct any
+errors and repeat until the command exits zero before seeding.
+
+### Start the example database
+
+Run these commands from a checkout with Docker Compose, Python 3.9 or later and
+`just`. Use an ordinary account that can run Docker.
+
+```sh
+just image
+just cluster-setup "$HOME/cluster-setup"
+cd "$HOME/cluster-setup"
+docker compose up -d --wait db
+```
+
+The recipe creates a new private folder outside the checkout. It pins
+the built image by ID and generates separate passwords for the database
+owner and harvest writer. The database starts on the Compose network
+without publishing a port. Its initialisation SQL runs on a fresh database.
+Keep `database/` private and local. The two workers use only the writer login.
+
+Put SigMF pairs in `shared/input/recordings/`. The `prepare` service can
+write there. The workers mount the input read-only. Each worker has its
+own `config/` and `spool/`. Only the inputs and results belong on a shared
+disk. To use separate machines, mount the same `shared/` folder on both,
+load the same image, and set the second worker's private connection file
+to reach the first database over a private network or tunnel. Start only
+one copy of each worker. The example user service takes the worker name
+as its instance and checks the node on every start.
+
+```sh
+docker compose run --rm prepare cluster-plan /input/recordings --output /input/jobs.jsonl
+docker compose run --rm one cluster-check /config/node.json
+docker compose run --rm two cluster-check /config/node.json
+```
+
 ## Move a shared harvest to another release
 
 Use the new installation for all the commands below. Keep the exact same plan
