@@ -867,8 +867,63 @@ def _range(one: Cleared, first: int, stop: int) -> dict[str, Any]:
     return {"first": a, "samples": b - a, "start": stamp(start), "seconds": seconds}
 
 
+def _mix(samples: np.ndarray, first: int, offset: int, rate: int, step: Step) -> None:
+    """Shift in place, reusing whole cycles where the float32 coefficients are identical."""
+    if not offset:
+        return
+    shift = offset / rate
+    period = rate // math.gcd(offset, rate)
+
+    def oscillator(indices: np.ndarray) -> np.ndarray:
+        cycles = indices * shift
+        cycles -= np.floor(cycles)
+        return np.exp(2j * np.pi * cycles)
+
+    if period > min(_BATCH, samples.size // 2):
+        for at in range(0, samples.size, _BATCH):
+            step()
+            part = samples[at : at + _BATCH]
+            part *= oscillator(np.arange(first + at, first + at + part.size)).astype(np.complex64)
+        return
+
+    cycle = oscillator(np.arange(first, first + period))
+    # The rounded shift and the two index products can differ from an integer
+    # number of turns by up to two ulps at the largest index product. Allow
+    # another factor of two beyond 2*pi for conversion to sine and cosine.
+    error = 32 * math.ulp(max(1.0, abs(shift) * (first + samples.size)))
+    parts = cycle.view(np.float64)
+    varies = (parts - error).astype(np.float32) != (parts + error).astype(np.float32)
+    uncertain = np.flatnonzero(varies.reshape(-1, 2).any(axis=1))
+    table = cycle.astype(np.complex64)
+    batch = (_BATCH // period) * period
+    for at in range(0, samples.size, batch):
+        step()
+        part = samples[at : at + batch]
+        rows = -(-part.size // period)
+        factors = np.tile(table, rows)[: part.size]
+        # Near a rounding boundary use the original absolute sample positions.
+        indices = (np.arange(rows)[:, None] * period + uncertain).ravel()
+        indices = indices[indices < part.size]
+        factors[indices] = oscillator(first + at + indices)
+        part *= factors
+
+
+def _filter_channel(found: np.ndarray, rate: int, width: float) -> None:
+    """Apply the symmetric cosine taper only where the passband rolls off."""
+    spacing = 1 / (found.size * (1 / rate))
+    # Keep the same bin centres and arithmetic as fftfreq, including odd lengths.
+    first = max(1, int(0.4 * width / spacing))
+    stop = min((found.size + 1) // 2, int(0.5 * width / spacing) + 1)
+    away = np.arange(first, stop) * spacing
+    slope = np.clip((away / (width / 2) - 0.8) / 0.2, 0, 1)
+    weights = (0.5 + 0.5 * np.cos(np.pi * slope)).astype(np.float32)
+    found[first:stop] *= weights
+    found[-first:-stop:-1] *= weights
+    found[stop : found.size - stop + 1] = 0
+
+
 def _trace(
-    root: Path, raw: _Raw, freq: float, width: float | None, points: int,
+    root: Path, raw: _Raw, freq: int, width: float | None, points: int,
     first: int, stop: int, step: Step, *, picture: View | None = None,
 ) -> dict[str, Any]:  # fmt: skip
     """A full channel trace, or the frequency trace and waterfall used for measuring."""
@@ -898,34 +953,35 @@ def _trace(
         held = samples[begin - base : end - base]
         del samples
     step()
-    shift = (clip.centre_hz - freq) / clip.rate_hz
-    if shift or picture is None:
-        places = np.arange(begin, end, dtype=np.float64)
-        held *= np.exp(2j * np.pi * np.remainder(shift * places, 1.0)).astype(np.complex64)
-        del places
+    _mix(held, begin, clip.centre_hz - freq, clip.rate_hz, step)
     step()
     size = fft.next_fast_len(held.size + 2 * beside)
     found = fft.fft(held, size, overwrite_x=True)
     step()
-    away = np.abs(np.fft.fftfreq(size, 1 / clip.rate_hz))
-    # Level over most of the width, and nothing beyond it.
-    slope = np.clip((away / (width / 2) - 0.8) / 0.2, 0, 1)
-    found *= (0.5 + 0.5 * np.cos(np.pi * slope)).astype(np.float32)
-    del away, slope
+    _filter_channel(found, clip.rate_hz, width)
     step()
     held = fft.ifft(found, overwrite_x=True)[first - begin : stop - begin]
     del found
     step()
-    there = np.ones(held.size, bool)
-    for a, b in silent:
-        there[a - first : b - first] = False
     points = min(points, held.size)
     edges = np.linspace(0, held.size, points + 1).astype(np.int64)
-    known = np.add.reduceat(there, edges[:-1], dtype=np.int64)
-    strength = np.add.reduceat((held.real**2 + held.imag**2) * there, edges[:-1], dtype=np.float64)
+    power = held.real**2 + held.imag**2
+    there = None
+    if silent:
+        there = np.ones(held.size, bool)
+        for a, b in silent:
+            there[a - first : b - first] = False
+        power *= there
+    known = np.diff(edges) if there is None else np.add.reduceat(there, edges[:-1], dtype=np.int64)
+    strength = np.add.reduceat(power, edges[:-1], dtype=np.float64)
+    del power
     step()
-    turns = np.zeros(held.size, np.complex64)
-    turns[1:] = held[1:] * held[:-1].conj() * (there[1:] & there[:-1])
+    turns = np.empty(held.size, np.complex64)
+    turns[0] = 0
+    # An in-place product changes the last digit of some frequency points.
+    turns[1:] = held[1:] * held[:-1].conj()
+    if there is not None:
+        turns[1:] *= there[1:] & there[:-1]
     turn = np.add.reduceat(turns, edges[:-1], dtype=np.complex128)
     del turns
     step()
@@ -966,7 +1022,7 @@ def _trace(
     return {
         **trace,
         "strength_db": listed(level, seen, 2),
-        "phase_radians": listed(phase, seen & there[middle], 4),
+        "phase_radians": listed(phase, seen if there is None else seen & there[middle], 4),
     }
 
 
