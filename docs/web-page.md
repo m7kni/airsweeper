@@ -88,7 +88,8 @@ positions. Keep the server on loopback. Use only your own trusted harvest and pi
 you may lawfully read.
 
 Choose a separate output in a private folder outside the results. After a local harvest
-with retained data finishes and its database is closed and checkpointed, publish its Messages snapshot:
+with retained data finishes, publish its Messages snapshot. A transcription watcher can
+keep running. Publish from the original database so SQLite can read its write-ahead log:
 
 ```sh
 python -m airsweeper.web.message_feed local /private/export/harvest.db /private/page/messages.db

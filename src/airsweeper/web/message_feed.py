@@ -295,15 +295,16 @@ def local(source, output):
     """Rebuild from a completed, private harvest, never the calls feed."""
     if source.resolve() == output.resolve() or not source.is_file():
         raise ValueError("choose separate input and output files")
-    wal = source.with_name(source.name + "-wal")
-    if source.with_name(source.name + "-journal").exists() or (wal.exists() and wal.stat().st_size):
-        raise ValueError("publish from a closed, checkpointed harvest")
-    with (
-        _stage(output) as db,
-        closing(listen_store._open(source, read_only=True, immutable=True)) as src,
-    ):
+    if source.with_name(source.name + "-journal").exists():
+        raise ValueError("publish after the rollback journal clears")
+    with _stage(output) as db, closing(listen_store._open(source, read_only=True)) as src:
         src.execute("PRAGMA trusted_schema=OFF")
-        if src.execute("SELECT 1 FROM runs WHERE result='running' LIMIT 1").fetchone():
+        # A transcription watcher may keep the WAL open. Read its committed
+        # pages and check the harvest against the same snapshot we publish.
+        src.execute("BEGIN")
+        if src.execute(
+            "SELECT 1 FROM runs WHERE program='harvest' AND result='running' LIMIT 1"
+        ).fetchone():
             raise ValueError("publish after the harvest finishes")
         _copy(src, db, {"packet-" + mode for mode in CHECKS})
 
