@@ -1,0 +1,182 @@
+"""Restore selected receipts, not samples, workers or previous load marks."""
+
+import json
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from airsweeper import cli
+from airsweeper.harvest import cluster, leases
+from tests.viewer.test_harvest_legacy import capture, digest, queue, result, snapshot
+
+pytest_plugins = ["tests.test_listen_search"]
+
+
+def export(root, dsn):
+    entries = [capture(root, i) for i in range(1, 6)]
+    cfg, key, settings = queue(root, dsn, entries)
+    results = Path(cfg["results"])
+    # Unselected recordings in both layouts. Local ids differ from plan ordinals.
+    store = result(results / "store", "loose", [(i, entries[i - 1]) for i in (4, 1, 2)])
+    result(results / key / "3/1", "first", [(3, entries[2])])
+    manifest = result(results / key / "5/2", "indexed", [(5, entries[4])])
+    time = "2026-01-02T00:00:00Z"
+    header = {
+        "version": 1,
+        "plan": key,
+        "release": "old",
+        "plan_sha256": digest(Path(cfg["plan"])),
+        "expected": 3,
+        "artifacts": 1,
+        "legacy": 2,
+        "exported_at": time,
+        "controls": [
+            {"node": "", "mode": "resume", "hold_load": False},
+            {"node": "test", "mode": "drain", "hold_load": False},
+        ],
+    }
+    worker = {
+        "ordinal": 5,
+        "metadata": entries[4]["metadata"],
+        "state": "done",
+        "node": "test",
+        "attempt": 2,
+        "artifact": 2,
+        "digest": digest(manifest),
+        "accepted": "2026-01-01T13:00:00+01:00",
+        "legacy_id": None,
+        "loaded": time,
+        "load_error": None,
+        "error": None,
+    }
+    old = dict(worker, node=None, attempt=0, artifact=None, digest=digest(store), accepted=None)
+    rows = [
+        dict(old, ordinal=i, metadata=entries[i - 1]["metadata"], legacy_id=rid)
+        for i, rid in ((2, 3), (4, 1))
+    ]
+    return settings, store, manifest, [header, worker, *rows]
+
+
+def arguments(path, records, store):
+    path.write_text("".join(json.dumps(row) + "\n" for row in records))
+    return [
+        "import-acceptance",
+        "--acceptance",
+        str(path),
+        "--expected",
+        "3",
+        "--legacy",
+        str(store),
+    ]
+
+
+def test_import_acceptance(postgres, tmp_path, capsys):
+    pg, dsn = postgres
+    settings, store, _, records = export(tmp_path, dsn)
+    cfg = cluster.settings(Path(settings))
+    plan = records[0]["plan"]
+    before = snapshot(Path(cfg["results"]))
+    args = arguments(tmp_path / "export", records, store)
+
+    def act(*options):
+        assert cli.main(["cluster", settings, *options]) == 0
+        return capsys.readouterr().out
+
+    def jobs():
+        return pg.execute("SELECT * FROM radio.harvest_job ORDER BY ordinal").fetchall()
+
+    act(*args)
+    assert leases.counts(pg, plan) == {"done": 3, "loaded": 0}
+    assert leases.mode_of(pg, plan, "test") == "pause"
+    assert leases.claim(pg, plan, cfg, []) is None
+    assert not Path(cfg["spool"]).exists()
+    assert pg.execute("""SELECT ordinal,node,attempt,artifact,accepted,legacy_id,digest
+          FROM radio.harvest_job ORDER BY ordinal""").fetchall() == [
+        (2, None, 0, None, None, 3, records[2]["digest"]),
+        (4, None, 0, None, None, 1, records[3]["digest"]),
+        (
+            5,
+            "test",
+            2,
+            2,
+            datetime.fromisoformat("2026-01-01T12:00:00Z"),
+            None,
+            records[1]["digest"],
+        ),
+    ]
+    initial = jobs()
+    act(*args)
+    assert jobs() == initial
+    assert "verified 3 failed 0" in act("verify", "--legacy", str(store))
+    assert "loaded 3 failed 0" in act("load", "--legacy", str(store))
+    assert "calls 0 messages 0 signals 3" in act("finalise", "--legacy", str(store))
+    assert leases.counts(pg, plan) == {"done": 3, "loaded": 3}
+    loaded = jobs()
+    act(*args)
+    assert "loaded 0 failed 0" in act("load", "--legacy", str(store))
+    assert pg.execute("SELECT version FROM radio.decoder ORDER BY version").fetchall() == [
+        ("old-2",),
+        ("old-4",),
+        ("old-5",),
+    ]
+    records[1]["node"] = "other"
+    with pytest.raises(leases.PlanError):
+        cluster.command([settings, *arguments(tmp_path / "export", records, store)])
+    assert jobs() == loaded
+    assert snapshot(Path(cfg["results"])) == before
+
+
+def test_import_acceptance_refusals(postgres, tmp_path):
+    pg, dsn = postgres
+    settings, store, manifest, records = export(tmp_path, dsn)
+    header, worker, old, last = records
+    pg.execute(leases.SCHEMA, prepare=False)
+
+    def refuse(*rows):
+        args = arguments(tmp_path / "export", rows or records, store)
+        with pytest.raises(leases.PlanError):
+            cluster.command([settings, *args])
+        for table in ("harvest_plan", "harvest_control", "harvest_job"):
+            assert not pg.execute(f"SELECT 1 FROM radio.{table}").fetchone()
+
+    wide, local = header["controls"]
+    for change in (
+        {"plan": "0" * 64},
+        {"release": "different"},
+        {"plan_sha256": "0" * 64},
+        {"expected": 2},
+        {"legacy": 1, "artifacts": 2},
+        {"controls": []},
+        {"controls": [local]},
+        {"controls": [dict(wide, hold_load=True)]},
+        {"controls": [wide, dict(local, hold_load=True)]},
+        {"controls": [dict(wide, hold_load=0)]},
+        {"controls": [dict(wide, mode="other")]},
+    ):
+        refuse(header | change, worker, old, last)
+    for change in (
+        {"ordinal": 6},
+        {"metadata": old["metadata"]},
+        {"state": "ready"},
+        {"error": "failed"},
+        {"load_error": "failed"},
+        {"digest": "0" * 64},
+        {"attempt": 1},
+        {"accepted": None},
+        {"legacy_id": 1},
+        {"artifact": 3, "attempt": 3},
+        {"extra": None},
+    ):
+        refuse(header, worker | change, old, last)
+    refuse(header, worker, old)
+    refuse(header, worker, old, old)
+    for change in ({"node": "test"}, {"legacy_id": 2}, {"digest": "a" * 64}, {"attempt": 1}):
+        refuse(header, worker, old, last | change)
+    # A genuine manifest for a different recording must not suffice.
+    other = result(manifest.parent.parent / "4", "first", [(2, {"metadata": old["metadata"]})])
+    refuse(header, dict(worker, attempt=4, artifact=4, digest=digest(other)), old, last)
+    (manifest.parent / "checks/read.json").write_text("{}")
+    refuse()
+    manifest.unlink()
+    refuse()
