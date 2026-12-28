@@ -16,7 +16,7 @@ from airsweeper.viewer.api.search import _filter
 from airsweeper.viewer.api.summary import _name, _open, _public
 from airsweeper.viewer.edits import items, store
 from airsweeper.viewer.errors import Problem
-from airsweeper.viewer.query import Filter, match, search
+from airsweeper.viewer.query import Filter, match, search, walk
 
 _MOST = 50
 _MISSING = "You no longer follow this."
@@ -26,20 +26,22 @@ _STALE = "This list changed. Refresh it before marking it as seen."
 _CHECK = """SELECT (lpad(to_hex(count(*)),16,'0') ||
     lpad(to_hex(coalesce(bit_xor(hashtextextended(key||recording::text,0)),0)),16,'0'))::uuid FROM fits"""
 _FITS = """SELECT e.id,e.event_key AS key,r.uid AS recording,e.kind,e.t
-    FROM event e JOIN recording r ON r.id=e.recording_id WHERE {where}"""
+    FROM {source} e JOIN recording r ON r.id=e.recording_id WHERE {where}"""
 # A match in ANY copy counts. Queue the preferred one, but remember that the
 # owner has seen the transmission even when a better copy arrives later.
 # Apply the conversation's sound policy before the cap, not to the totals.
 # The player still checks the file itself at playback.
-_REPORT = """WITH fits AS MATERIALIZED ({fits}), copies AS ({links}),
+_REPORT = """WITH fits AS MATERIALIZED ({fits}), copies AS MATERIALIZED ({links}),
     units AS (SELECT coalesce(x.peer,f.id) AS id,bool_or(s.key IS NOT NULL) AS seen
         FROM fits f LEFT JOIN copies x ON x.call=f.id AND x.preferred AND NOT x.separate
         LEFT JOIN viewer.follow_seen s ON s.follow=%(follow)s AND s.key=f.key AND s.recording=f.recording
         GROUP BY 1),
     heard AS MATERIALIZED (SELECT u.id,u.seen,e.kind,e.t,e.event_key AS key,r.uid AS recording,
             coalesce(e.t<%(marked)s::timestamptz,false) AS late
-        FROM units u JOIN event e ON e.id=u.id JOIN recording r ON r.id=e.recording_id),
-    audible AS (SELECT h.key,h.recording,h.t FROM heard h JOIN event e ON e.id=h.id
+        FROM units u CROSS JOIN LATERAL (SELECT * FROM event WHERE id=u.id OFFSET 0) e
+        JOIN recording r ON r.id=e.recording_id),
+    audible AS (SELECT h.key,h.recording,h.t FROM heard h
+        CROSS JOIN LATERAL (SELECT * FROM event WHERE id=h.id OFFSET 0) e
         JOIN call c ON c.event_id=h.id JOIN protocol p ON p.id=e.protocol_id
         WHERE NOT h.seen AND h.kind='call' AND c.mp3<>'' AND p.name=ANY(%(audible)s)
             AND NOT {encrypted}),
@@ -61,6 +63,11 @@ _REPORT = """WITH fits AS MATERIALIZED ({fits}), copies AS ({links}),
         ARRAY(SELECT jsonb_build_object('key',key,'rec',replace(recording::text,'-',''),
             'kind',kind,'t',t,'late',late) FROM heard WHERE NOT seen ORDER BY t DESC,key,recording LIMIT 20)
     FROM heard"""
+
+
+async def _fits(conn: AsyncConnection, found: match.Match) -> str:
+    source = await walk.follow_source(conn, found, live=True)
+    return _FITS.format(source=source, where=found.where)
 
 
 async def index(request: Request) -> JSONResponse:
@@ -118,9 +125,11 @@ async def report(request: Request) -> JSONResponse:
         await conn.execute("SET LOCAL jit=off")
         found = await match.compile(conn, Filter.read(filters))
         _, age = await search._age(conn, found)
-        links = await receptions.links(conn, "SELECT id FROM fits WHERE kind IN ('call','message')")
+        links = await receptions.links(
+            conn, "SELECT id,key,recording FROM fits WHERE kind IN ('call','message')", keyed=True
+        )
         query = _REPORT.format(
-            fits=_FITS.format(where=found.where),
+            fits=await _fits(conn, found),
             links=links,
             check=_CHECK,
             encrypted=content.ENCRYPTED,
@@ -168,7 +177,7 @@ async def seen(request: Request) -> JSONResponse:
         if not (row := await rows.fetchone()):
             raise Problem("stale", _STALE, 409)
         found = await match.compile(conn, Filter.read(row[0]), place.marker)
-        sql = f"""WITH fits AS MATERIALIZED ({_FITS.format(where=found.where)}),
+        sql = f"""WITH fits AS MATERIALIZED ({await _fits(conn, found)}),
             {items.remembering("SELECT id FROM fits")},
             remember AS (INSERT INTO viewer.follow_seen(follow,recording,key)
                 SELECT %(follow)s,recording,key FROM fits ON CONFLICT DO NOTHING)
