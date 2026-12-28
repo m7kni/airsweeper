@@ -8,7 +8,8 @@ from contextlib import closing
 
 import pytest
 
-from airsweeper import cli, listen_store
+from airsweeper import cli, listen_store, listen_transcribe
+from airsweeper.listen_speakers import Speakers
 
 
 def _calls(folder, *events):
@@ -214,6 +215,52 @@ def test_list_without_transcripts_and_replacement(tmp_path):
         db.execute("DELETE FROM calls WHERE id=1")
     assert cli.main(args) == 0
     assert _read(tmp_path) == [("group", 1, "2")]
+
+
+def test_rebuild_preserves_speaker_labels(tmp_path):
+    talk = {"source": "left", "destination": "test group", "group": True}
+    args = _calls(tmp_path, (0, talk), (2, dict(talk, source="right")), (10, {"mode": "am"}))
+    assert cli.main([*args, "--gap", "dmr=2"]) == 0
+    path = tmp_path / "listen.db"
+    speakers = Speakers()
+    with listen_store.run(path, {}, program="transcribe") as (db, run):
+        db.executescript(listen_transcribe._SCHEMA)
+        with db:
+            db.execute(
+                """INSERT INTO call_transcripts
+                SELECT id,?,'fixture','first','1','second','1','no_speech',NULL,NULL,'[]',1
+                FROM calls""",
+                (run,),
+            )
+        assert speakers.update(db, run) == 3
+
+    def saved_labels():
+        with closing(sqlite3.connect(path)) as db:
+            assert not db.execute("PRAGMA foreign_key_check").fetchall()
+            return db.execute("SELECT * FROM transcript_speakers ORDER BY call").fetchall()
+
+    saved = saved_labels()
+    assert [row[1:] for row in saved] == [
+        (1, "speaker 1", "radio", None, None),
+        (2, "speaker 2", "radio", None, None),
+        (3, None, "unknown", "off", "no_speech"),
+    ]
+    assert cli.main(args) == 0
+    assert saved_labels() == saved, "rebuild erased cached speaker labels"
+    output = tmp_path / "labelled-parts"
+    assert cli.main([*args, "--list", "--output", str(output)]) == 0
+    assert [json.loads(line)["speaker"] for line in output.read_text().splitlines()] == [
+        "speaker 1",
+        "speaker 2",
+        None,
+    ]
+
+    # A number from the old conversation must not follow a turn into a new one.
+    assert cli.main([*args, "--gap", "dmr=0.5"]) == 0
+    assert saved_labels() == [saved[0], saved[2]]
+    with listen_store.run(path, {}, program="transcribe") as (db, run):
+        assert speakers.update(db, run) == 1
+    assert saved_labels()[1][1:] == (2, "speaker 1", "radio", None, None)
 
 
 def test_missing_audio_keeps_paths_private(tmp_path, capsys):
