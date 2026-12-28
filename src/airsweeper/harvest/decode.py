@@ -24,6 +24,7 @@ from airsweeper import diagnostics, listen_dmr, listen_fields, telemetry
 from airsweeper.channel import Channel
 from airsweeper.detectors import detectors, missing_programs
 from airsweeper.detectors.base import ChannelDetector, Context
+from airsweeper.detectors.mains import MainsBurst
 from airsweeper.model import Certainty, Evidence
 from airsweeper.naming import check
 from airsweeper.sigmf import Meta, RecordingError
@@ -858,6 +859,7 @@ def _scan(
         retained = {(c["hz"], c["width"], c["start"]): c for c in work.saved}
         histories = {}
         sensor_history: dict[Request, events.SensorOverlap] = defaultdict(events.SensorOverlap)
+        mains_onsets: dict[Request, list[int]] = {}
         frames_before = {}
         future = {}
         long_future = {}
@@ -1176,6 +1178,7 @@ def _scan(
                                 out = list(events.voice(meta, channel, mode, staging, work.path))
                         elif name != "observe" and name not in DECLARED:
                             detector = readers[name]
+                            onsets: list[int] = []
                             for item in detector.examine(channel, context):
                                 keep = detector.types if work.retain else ()
                                 evidence = check(
@@ -1195,11 +1198,27 @@ def _scan(
                                     for kind, message in events.messages(
                                         meta, channel, name, evidence, work.retain
                                     ):
-                                        if name == "mains-energy":
-                                            # Distinct frames share a window timestamp and
-                                            # can have identical public measurements.
-                                            message["event_index"] = len(out)
+                                        if isinstance(item, MainsBurst):
+                                            message.update(
+                                                events.stamp(meta, channel, name, name, item.delay)
+                                            )
+                                            at = message["sample_offset"]
+                                            onsets.append(at)
+                                            # The previous window owns bursts it read in full.
+                                            # A seam-crossing burst may only be readable here.
+                                            if any(
+                                                abs(at - old) < meta.rate_hz / 1000
+                                                for old in mains_onsets.get(request, ())
+                                            ):
+                                                continue
+                                            message.update(
+                                                timing="measurement",
+                                                duration_s=item.duration,
+                                                event_index=len(out),
+                                            )
                                         out.append((kind, message))
+                            if onsets:
+                                mains_onsets[request] = onsets
                     # A stateful reader may require earlier input to verify a
                     # selected event. Never publish or checkpoint this prefix.
                     if saved and saved.get("warm_up"):

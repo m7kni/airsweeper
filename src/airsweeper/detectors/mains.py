@@ -9,6 +9,7 @@ from __future__ import annotations
 import binascii
 import math
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from fractions import Fraction
 from typing import Literal
 
@@ -88,7 +89,15 @@ def _checked(high: NDArray, low: NDArray) -> Iterator[tuple[int, bytes]]:
             start = bits.find(_PREFIX, start + 1)
 
 
-def _frames(x: NDArray[np.complex64], rate: int, seen: set[bytes]) -> Iterator[bytes]:
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MainsBurst(Evidence):
+    """Timing within the channel, without attaching the private frame bytes."""
+
+    delay: float
+    duration: float
+
+
+def _frames(x: NDArray[np.complex64], rate: int, seen: set[bytes]) -> Iterator[tuple[float, bytes]]:
     if rate < 200_000 or len(x) < 320 * rate / BAUD:
         return
     # Several symbol clocks can read the same burst. Keep the earliest
@@ -109,12 +118,13 @@ def _frames(x: NDArray[np.complex64], rate: int, seen: set[bytes]) -> Iterator[b
                 starts[frame] = min(at, starts.get(frame, at))
                 if len(starts) + len(seen) > _MAX_REPORTS:
                     del starts[max(starts, key=starts.__getitem__)]
-    yield from sorted(starts, key=starts.__getitem__)
+    for frame in sorted(starts, key=starts.__getitem__):
+        yield starts[frame] / (rate * float(ratio)), frame
 
 
 class MainsEnergy:
     name = "mains-energy"
-    version = 2
+    version = 3
     types = ("mains-energy",)
     scope: Literal["channel"] = "channel"
     needs = ()
@@ -133,13 +143,20 @@ class MainsEnergy:
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
         certainty = _certainty(context)
         seen: set[bytes] = set()
-        for piece in subject.pieces:
-            for frame in _frames(subject.iq[piece], subject.rate_hz, seen):
+        for span, piece in zip(subject.times, subject.pieces, strict=True):
+            for at, frame in _frames(subject.iq[piece], subject.rate_hz, seen):
                 if certainty != Certainty.DECODED:
                     yield Evidence(self.types[0], certainty, 1.0)
                     return
                 seen.add(frame)
-                yield Evidence(self.types[0], certainty, 1.0, _facts(frame))
+                yield MainsBurst(
+                    self.types[0],
+                    certainty,
+                    1.0,
+                    _facts(frame),
+                    delay=span.start - subject.times[0].start + at,
+                    duration=(len(_PREFIX) + 8 * (len(frame) + 2)) / BAUD,
+                )
                 if len(seen) == _MAX_REPORTS:
                     return
 
