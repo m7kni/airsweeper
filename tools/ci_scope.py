@@ -15,7 +15,6 @@ DETECTORS = {
     f"src/airsweeper/detectors/{name}.py"
     for name in [
         "alternation",
-        "burst_formats",
         "cc50",
         "cellular",
         "dmr_short_lc",
@@ -210,6 +209,9 @@ def consumers(path: str, change: str) -> set[str]:
         return {"database"}
     if path in {"src/airsweeper/bench.py", "README.md"}:
         return {"ordinary", "image", "bench"}
+    # A database test imports this browser check.
+    if path == "tools/viewer/check_search.py":
+        return {"database", "browser"}
     if re.fullmatch(r"tools/viewer/check_\w+\.py", path):
         return {"browser"}
     if path == "tests/viewer/test_pointer.py":
