@@ -984,6 +984,36 @@ def test_a_control_message_survives_two_wrong_bits_in_its_slot_code(wrong, read)
         assert (fields["slot_check"], fields["crc"]) == ("corrected", "pass")
 
 
+@pytest.mark.parametrize("inner_hz", [500, 800])
+def test_control_at_off_nominal_deviation(inner_hz):
+    rng = np.random.default_rng(3)
+    message = fourfsk.csbk(61, fourfsk.bits_of(0x123456789A, 64))
+    burst = fourfsk.dmr_data(fourfsk.CSBK, message, fourfsk.BS_DATA)
+    burst[99] ^= 1
+    idle = fourfsk.dmr_data(fourfsk.DATA_IDLE, fourfsk.IDLE, fourfsk.BS_DATA)
+    bits = fourfsk.dmr_downlink(rng, [idle, *[burst] * 8, idle], [idle] * 10)
+    iq = fourfsk.four_level(bits, 10, 48000, inner_hz, fourfsk.rrc_taps(10, 0.2, 12))
+    noise = mix([], 0, 48000, iq.size / 48000, rng, noise_rms=0.5)
+    rows, counts = listen_dmr.read(iq + noise, 48000)
+    assert counts == (8, 0)
+    assert [(f["slot"], f["opcode"], f["slot_check"], f["crc"]) for _, _, f in rows] == [
+        (1, 61, "corrected", "pass")
+    ] * 8
+
+
+def test_alternating_slot_calls_keep_air_order():
+    idle = fourfsk.dmr_data(fourfsk.DATA_IDLE, fourfsk.IDLE, fourfsk.BS_DATA)
+    start = fourfsk.dmr_header(fourfsk.LC_HEADER, fourfsk.BS_DATA)
+    end = fourfsk.dmr_header(fourfsk.TERMINATOR, fourfsk.BS_DATA)
+    rows, _ = listen_dmr.read(_downlink([idle, start, end, idle]), 48000)
+    assert [(f["slot"], f["type"]) for _, _, f in rows] == [
+        (1, "voice link header"),
+        (2, "voice link header"),
+        (1, "voice link terminator"),
+        (2, "voice link terminator"),
+    ]
+
+
 def test_a_repaired_slot_code_proves_nothing_alone():
     idle = fourfsk.dmr_data(fourfsk.DATA_IDLE, fourfsk.IDLE, fourfsk.BS_DATA)
     message = fourfsk.csbk(61, fourfsk.bits_of(0x123456789A, 64))
