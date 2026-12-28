@@ -237,14 +237,23 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument(
         "action",
         nargs="?",
-        choices=("migrate", "backup", "restore", "import-suggestions"),
-        help="look after its tables",
+        choices=(
+            "migrate",
+            "backup",
+            "restore",
+            "import-suggestions",
+            "mqtt",
+            "cot",
+            "satnogs",
+            "sondehub",
+        ),
+        help="look after viewer tables or run an optional local integration",
     )
     command.add_argument(
         "path",
         nargs="?",
         type=Path,
-        help="backup folder, backup to restore or private suggestions file",
+        help="backup folder, private suggestions, CoT input export or offline reference JSON",
     )
     add("live", "lend radios to the viewer, until a planned recording needs them")
     command = add("demo", "try it with invented signals and no radio")
@@ -626,8 +635,23 @@ class App:
             raise Failure(f"the viewer needs the search extra: {error.name} is missing") from error
 
         if self.args.action:
-            found = settings.resolve(self.config.viewer, self.config_path.parent)
             try:
+                if self.args.action == "cot":
+                    from airsweeper.viewer.cot import send_export
+
+                    print(f"Sent {send_export(self.config.viewer, self.args.path)} position events")
+                    return OK
+                found = settings.resolve(self.config.viewer, self.config_path.parent)
+                if self.args.action in ("satnogs", "sondehub"):
+                    from airsweeper.viewer.references import mirror
+
+                    print(mirror(found, self.args.action, self.args.path))
+                    return OK
+                if self.args.action == "mqtt":
+                    from airsweeper.viewer.mqtt_export import snapshot
+
+                    snapshot(found, self.config.viewer)
+                    return OK
                 print(migrate.command(found, self.args.action, self.args.path))
             except ConfigError:
                 raise

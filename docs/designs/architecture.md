@@ -1385,6 +1385,10 @@ public-body word (the full list is in the plan), and blanks the rest. Rows with 
 One-person companies can still appear, because they are on the register as organisations. The snapshot has its own
 licence notice, date and attribution, and is not covered by MIT.
 
+The separate search viewer can [mirror local reference files](../viewer/local-exports.md#offline-reference-snapshots) into its catalogue. The CLI writes attributed entries. The viewer reads them without using them as detector evidence. SigIDWiki links on selected types open only on request. No wiki content is copied.
+
+The viewer's [local exports](../viewer/local-exports.md) are explicit CLI operations, not part of recording or decoding. MQTT reads selected sensor measurements and aggregates. Cursor on Target reads an operator-selected JSON export and requires separate position permission. The only automatic integration is the [alert worker](viewer.md), which queues counts only when local listeners are configured.
+
 ### Web page
 
 Python serves it with Starlette and uvicorn. The front end is plain JavaScript modules and canvas, with no build step

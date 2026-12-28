@@ -14,7 +14,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from airsweeper import synth, taxonomy
-from airsweeper.viewer import files, refresh
+from airsweeper.viewer import files, references, refresh
 from airsweeper.viewer.api import collections, media
 from airsweeper.viewer.api.changes import body, tables
 from airsweeper.viewer.edits import store
@@ -165,7 +165,9 @@ async def show(request: Request) -> JSONResponse:
     return JSONResponse(
         {
             **entry,
-            "writable": bool(ready and request.app.state.settings.edit_dsn),
+            "writable": bool(
+                ready and request.app.state.settings.edit_dsn and not references.reference(entry)
+            ),
         }
     )
 
@@ -184,6 +186,8 @@ async def edit(request: Request) -> JSONResponse:
     async with tables(request.app.state.db.edit()) as conn:
         await store.lock(conn)
         entry = await _entry(conn, key)
+        if references.reference(entry):
+            raise Problem("read_only", "Reference snapshots are read-only.", 403)
         old = await collections.current(conn, "catalogue", key)
         choices = {str(i) for i in range(len(entry["examples"]))}
         check(links.keys() <= choices)
