@@ -2,6 +2,9 @@ name: CI
 on:
   push: {branches: [main]}
   pull_request:
+  merge_group:
+    types: [checks_requested]
+    branches: [main]
   workflow_dispatch:
 permissions: {}
 concurrency:
@@ -104,6 +107,7 @@ jobs:
       - id: paths
         env: {EVENT: "${{ github.event_name }}", BEFORE: "${{ github.event.before }}"}
         run: |
+          # Merge groups and manual runs take the full gate, without publishing.
           ordinary=true database=true browser=true image=true bench=true release=false
           if [ "$EVENT" = pull_request ]; then
             # Both sides of a rename count. Git quotes paths with line breaks.
@@ -230,10 +234,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false, fetch-depth: 0}
       - if: ${{ !github.event.pull_request.head.repo.fork }}
-        env: {LEAK_TERMS: "${{ secrets.LEAK_TERMS }}"}
+        env:
+          LEAK_TERMS: ${{ secrets.LEAK_TERMS }}
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.merge_group.base_sha }}
         run: |
-          python3 bin/leak-scan --history
-          python3 bin/leak-scan --path .
+          scanner=bin/leak-scan
+          if [ "$EVENT" = merge_group ]; then
+            # A group can contain fork changes. Scan its tree and history with
+            # the scanner and patterns from the trusted base, not the group.
+            [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] || exit 1
+            trusted=$(mktemp -d)
+            git archive "$BASE" bin/leak-scan 'leak-*' | tar -x -C "$trusted"
+            scanner="$trusted/bin/leak-scan"
+          fi
+          python3 -I "$scanner" --history
+          python3 -I "$scanner" --path .
       - if: ${{ github.event.pull_request.head.repo.fork }}
         run: |
           python3 bin/leak-scan --history --public-only
