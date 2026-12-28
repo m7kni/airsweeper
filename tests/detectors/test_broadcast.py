@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import json
+from datetime import UTC, datetime
+
 import numpy as np
+import pytest
 
 from airsweeper.catalogue import Observed
 from airsweeper.model import Certainty
@@ -82,6 +86,90 @@ def test_rds_checked_metadata():
         "pty": 0,
         "af_khz": [87600],
     }
+
+
+def test_rds_reader_default_metadata():
+    from airsweeper.detectors.broadcast import _blocks, metadata
+    from airsweeper.synth.broadcast import _rds_bits
+
+    _, _, good = _blocks(_rds_bits(16 * 104))
+    assert "radiotext" not in metadata(good), "RadioText requires explicit content opt-in"
+
+
+def _service_signal(monkeypatch):
+    """Pilot and service data only. Put one invented FM alternative in each 0A group."""
+    from airsweeper.synth import broadcast
+    from airsweeper.synth.base import bits_of, crc
+
+    original = broadcast._rds_bits
+
+    def with_frequency(count):
+        bits = original(count)
+        data = bits_of(0xE101, 16)
+        check = bits_of(crc(data, 0x1B9, 10) ^ 0x168, 10)
+        for offset in range(52, count - 25, 208):
+            bits[offset : offset + 26] = np.concatenate([data, check])
+        return bits
+
+    monkeypatch.setattr(broadcast, "_rds_bits", with_frequency)
+    rate = int(broadcast.RATE)
+    phase = 2 * np.pi * 19000 * np.arange(2 * rate) / rate
+    multiplex = 6800 * np.sin(phase) + 3000 * broadcast._rds(2)[: len(phase)] * np.cos(3 * phase)
+    return fm(multiplex, rate), rate
+
+
+@pytest.mark.parametrize("selected", [(), ("other",), ("rds",), ("wfm",)])
+def test_rds_reader_content(tmp_path, monkeypatch, caplog, capsys, selected):
+    from airsweeper import listen, listen_store
+    from airsweeper.config import Content
+    from airsweeper.listen.recordings import Cut
+
+    iq, rate = _service_signal(monkeypatch)
+    cut = Cut(
+        tmp_path / "example.sigmf-data",
+        datetime(2026, 1, 1, tzinfo=UTC),
+        rate,
+        CENTRE,
+        rate,
+        "ci8",
+        128,
+        0,
+        None,
+        (),
+    )
+    mode = "rds"
+    kwargs = {"content": Content(store_for=selected)} if selected else {}
+    batch = listen.decode_channel(cut, CENTRE, iq, mode, work=tmp_path, channel_rate=rate, **kwargs)
+    assert not batch.calls and not batch.observations and not batch.positions
+    (row,) = batch.messages
+    assert row["passed"] and row["check"]
+    data = row["decoded"]
+    assert (data["pi"], data["pty"], data["af_khz"]) == ("FACE", 10, [87600])
+    allowed = selected in (("rds",), ("wfm",))
+    expected = "TEST1 RADIOTEXT ON AIRSWEEPER" if allowed else None
+    assert data.get("radiotext") == expected
+    assert "frame_hex" not in data
+    if not allowed:
+        assert "radiotext" not in json.dumps(row).lower()
+    path = tmp_path / "private.db"
+    with listen_store.run(path, {}) as store:
+        listen_store.save_batch(store, tmp_path, {"path": str(cut.data)}, "example", vars(batch))
+        db, _ = store
+        text, fields, raw = db.execute(
+            "SELECT text,fields,raw FROM messages WHERE passed=1"
+        ).fetchone()
+        assert raw is None and text == expected and json.loads(fields)["decoded"] == data
+        assert db.execute(
+            "SELECT count(*) FROM search WHERE search MATCH 'RADIOTEXT'"
+        ).fetchone() == (int(allowed),)
+        if not allowed:
+            assert "radiotext" not in "".join(db.iterdump()).lower()
+    assert "RADIOTEXT" not in caplog.text + str(capsys.readouterr())
+    assert not list(tmp_path.glob("*.mp3"))
+    damaged = np.random.default_rng(8).permutation(iq)
+    assert not listen.decode_channel(
+        cut, CENTRE, damaged, mode, work=tmp_path, channel_rate=rate, **kwargs
+    ).messages
 
 
 def test_mono_is_only_likely() -> None:
