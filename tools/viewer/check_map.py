@@ -16,6 +16,7 @@ from playwright.sync_api import Locator, Page, expect
 from airsweeper import listen_search, listen_store
 from tests.viewer import data
 from tests.viewer.data import positions as made
+from tools.viewer import check_shortcuts
 from tools.viewer.check_player import until
 from tools.viewer.check_search import prepare, rows
 from tools.viewer.run import Viewer
@@ -333,6 +334,39 @@ def _layers(page: Page, grid: Locator) -> None:
     page.get_by_text("Reception and terrain", exact=True).click()
 
 
+def _shortcuts(page: Page, grid: Locator, point: Locator) -> None:
+    def enable(value: bool) -> None:
+        check_shortcuts.help_button(page).click()
+        check_shortcuts.option(page).set_checked(value)
+        check_shortcuts.close_help(page)
+
+    enable(False)
+    # Focused navigation still works. Leave the map off centre so a reset is visible.
+    fitted = point.evaluate("node => node.style.left")
+    grid.press("ArrowRight")
+    until(page, "([n, x]) => n.style.left !== x", arg=[point.element_handle(), fitted])
+    moved = point.evaluate("node => node.style.left")
+    point.focus()
+    check_shortcuts.press(page, "t", "l", "h")
+    expect(page.get_by_role("button", name="Tracks (T)")).to_have_attribute("aria-pressed", "true")
+    expect(page.get_by_role("button", name="Labels (L)")).to_have_attribute("aria-pressed", "true")
+    assert point.evaluate("node => node.style.left") == moved
+    page.keyboard.press("i")
+    expect(page.get_by_label("Station on this page")).to_have_value("")
+    expect(point).to_be_focused()
+
+    enable(True)
+    search = page.get_by_role("searchbox", name="Search everything")
+    query = search.input_value()
+    search.fill("")
+    check_shortcuts.press(page, "t", "l", "h", "i")
+    expect(search).to_have_value("tlhi")
+    search.fill(query)
+    assert point.evaluate("node => node.style.left") == moved
+    grid.press("h")
+    until(page, "([n, x]) => n.style.left === x", arg=[point.element_handle(), fitted])
+
+
 def _playback(page: Page, grid: Locator) -> None:
     east = grid.get_by_role("button", name=re.compile(f"^Open point: {made.A}")).last
     expect(east).to_have_attribute("data-tip", re.compile("0 m.*300 km/h.*90 °"))
@@ -348,6 +382,7 @@ def _playback(page: Page, grid: Locator) -> None:
     height = east.evaluate(hue)
     colour.select_option("speed_kmh")
     until(page, f"n => ({hue})(n) !== '{height}'", arg=east.element_handle())
+    _shortcuts(page, grid, east)
     grid.focus()
     page.keyboard.press("t")
     expect(grid.locator("svg line")).to_have_count(0)
@@ -504,6 +539,10 @@ def check(page: Page, viewer: Viewer) -> None:
     page.get_by_role("link", name="List", exact=True).click()
     _kept(page)
     expect(page.get_by_role("table", name="Position reports").locator("tbody tr")).to_have_count(2)
+    expect(station).to_have_value(f"dmr-radio::{made.B}")
+    # Leaving the map removes its shortcuts, including station isolation.
+    page.get_by_role("link", name="List", exact=True).focus()
+    page.keyboard.press("i")
     expect(station).to_have_value(f"dmr-radio::{made.B}")
     requests.clear()
     station.select_option("")
