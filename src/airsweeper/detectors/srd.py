@@ -715,9 +715,12 @@ def _telemetry(bits: Bits) -> Iterator[_Frame]:
 def _manchester(bits: Bits) -> Iterator[_Frame]:
     """Whole octets in Manchester pairs up to a CRC-8, ended by a carrier without pairs."""
     for at in _find(bits, SYNC_MANCHESTER, 1):
-        chips = bits[at : at + 16 * (MANCHESTER_OCTETS[0] + 1) + 2]
+        most = 16 * (MANCHESTER_OCTETS[0] + 1) + 2
+        chips = bits[at : at + most]
         pairs = chips[: chips.size // 2 * 2].reshape(-1, 2)
         broken = np.flatnonzero(pairs[:, 0] == pairs[:, 1])
+        if not broken.size and chips.size == most:
+            continue  # the pairs go on, so this is a longer packet
         size = (int(broken[0]) if broken.size else len(pairs)) // 8 - 1
         # The length must come from the end of the pairs, so that the check gets one trial.
         if size not in MANCHESTER_OCTETS or (broken.size and broken[0] % 8):

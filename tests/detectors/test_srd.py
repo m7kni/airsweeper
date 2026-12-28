@@ -387,6 +387,7 @@ def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
         (short,) = read(packet(partial(synth.manchester, size=14)))
         assert short.facts["bytes"] == 14
         assert not read(packet(partial(synth.manchester, size=15)))
+        assert not read(packet(partial(synth.manchester, longer=True)))
     elif name == "paired-2400":
         assert not read(packet(partial(synth.paired_slow, lead=False)))
     elif name == "cc-76800":

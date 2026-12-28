@@ -453,9 +453,13 @@ def telemetry(rng: np.random.Generator, *, bad: bool = False, sequence: int | No
     return gfsk(chips, 160, 387_240, 30_000, 0)
 
 
-def manchester(rng: np.random.Generator, *, bad: bool = False, size: int = 17) -> IQ:
+def manchester(
+    rng: np.random.Generator, *, bad: bool = False, size: int = 17, longer: bool = False
+) -> IQ:
     """Manchester pairs at 7812.5 bit/s behind a mark that breaks the pair rule, with a CRC-8."""
     body = _bits(list(rng.bytes(size)))
+    if longer:  # one octet more, whose first part ends in a check that fits
+        body = np.concatenate([body, bits_of(crc(body, 0x07, 8, 0xFF), 8)])
     check = bits_of(crc(body, 0x07, 8, 0xFF) ^ int(bad), 8)
     data = np.concatenate([_text("1100110000010"), body, check])
     pairs = np.column_stack((data, 1 - data)).ravel()
