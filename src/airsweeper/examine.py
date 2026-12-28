@@ -318,7 +318,9 @@ class Examiner:
         ):
             # A late failure on another channel can overturn an early match.
             # No cut, including a live first cut, makes this decision itself.
-            for channel_id in trials.confirmed_channels():
+            verifying = time.monotonic() if active else 0.0
+            confirmed = trials.confirmed_channels()
+            for channel_id in confirmed:
                 rows = findings[channel_id]
                 for index, row in enumerate(rows):
                     item = row.evidence
@@ -326,8 +328,11 @@ class Examiner:
                         rows[index] = replace(
                             row, evidence=replace(item, certainty=Certainty.DECODED)
                         )
-                        if active := diagnostics.current():
-                            active.checks[LENGTH_FORMAT] += 1
+            if active and confirmed:
+                active.checks[LENGTH_FORMAT] += len(confirmed)
+                active.checking[LENGTH_FORMAT] = active.checking.get(LENGTH_FORMAT, 0) + (
+                    time.monotonic() - verifying
+                )
         inside |= self._explained(found, findings)
         self.step("naming")
         observations = []
