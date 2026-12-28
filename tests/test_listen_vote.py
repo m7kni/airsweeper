@@ -70,6 +70,16 @@ def test_vote_complementary_fades(tmp_path):
         assert path.read_bytes() == originals[path]
 
 
+def test_vote_preserves_trim_and_uses_c0_only_for_ties():
+    primary = frames.Frame(2450, 0, 32, 100, 2, 3, bytes(7))
+    tied = frames.Frame(2450, 0, 0, 160, 1, 3, b"a" * 7)
+    worse = frames.Frame(2450, 0, 0, 160, 0, 4, b"b" * 7)
+    data = frames.vote([primary], [(-32, [tied]), (-32, [worse])])
+    assert list(frames.records(data)) == [frames.Frame(2450, 0, 32, 100, 1, 3, tied.bits)]
+    with pytest.raises(ValueError, match="aligned"):
+        frames.vote([primary], [(-31, [tied])])
+
+
 def test_vote_rejects_different_codecs(tmp_path):
     args = _args(tmp_path, mode=2)
     with pytest.raises(SystemExit, match="2"):

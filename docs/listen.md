@@ -437,6 +437,21 @@ Paths are absolute or relative to the data folder. For the search copy, use `con
 
 Open **Conversations** on the web page. Search by words, UTC time, frequency, type, talk group or radio ID. A matching transcript or checked message returns the whole conversation. The page lists up to 100 related messages per conversation. When a word search matches a message beyond that list but none in it, the page shows a matching excerpt separately. The web server has no login: anyone who can reach it can read this private data and play its audio. Keep it on a private interface. If the store is unavailable, check the paths and regroup it. If audio is unavailable, check the audio root and original files.
 
+### Combine clear digital voice records
+
+When two receivers recorded the same call, use the `event_key` of the primary transmission
+(the row with no `copy_of` in the conversation listing):
+
+```sh
+airsweeper listen conversations --database calls/listen.db --vote EVENT_KEY --output voted.mbe
+```
+
+This writes private binary records for `airsweeper.listen.frames.records`, not playable audio.
+The receivers need aligned clocks and explicit clear calls with saved frame parameters.
+For each matching 20 ms frame the command prefers fewer total corrections, then fewer
+first-block corrections. It retains the primary timing and does not replace either recording.
+Tests use invented parameters and complementary receiver errors, not speech.
+
 ### Match control grants to calls
 
 For calls that change frequency between replies, save the checked control messages with
