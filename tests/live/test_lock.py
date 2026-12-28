@@ -188,6 +188,19 @@ def test_live_asks_and_a_plan_takes(locks: Path) -> None:
     assert not any("one" in path.name for path in locks.iterdir()), "a serial number is private"
 
 
+def test_capabilities_arriving_during_discovery_expire_with_the_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with closing(lock.Planned(RADIO)) as owner:
+        # The owner is opening its device when the other recorder asks about it.
+        monkeypatch.setattr(time, "sleep", lambda _: owner.publish(INFO))
+        assert sources.describe(RADIO, other=True) == INFO
+        assert in_use()
+        with pytest.raises(lock.Refused, match="planned"):
+            sources.open_source(RADIO)
+    assert lock.published(RADIO, recording=True) is None
+
+
 def test_missing_rtl_serial_is_not_the_remaining_radio(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rtlsdr, "serials", lambda: ["present"])
     missing = Radio("x", "rtlsdr", "absent")

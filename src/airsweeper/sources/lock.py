@@ -44,6 +44,10 @@ class Refused(SourceError):
     """The caller cannot have this radio now."""
 
 
+class Busy(Refused):
+    """Another plan holds the radio and may be publishing its capabilities."""
+
+
 def folder() -> Path:
     if chosen := os.environ.get(FOLDER):
         return Path(chosen)
@@ -414,7 +418,7 @@ def _reserve(key: str, inherited: Sequence[int]) -> int:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError as error:
         os.close(handle)
-        raise Refused("another planned recording has this radio") from error
+        raise Busy("another planned recording has this radio") from error
     except BaseException:
         os.close(handle)
         raise
@@ -435,6 +439,7 @@ class Planned:
                 known = {path.stem for path in folder().glob(f"{radio.driver}-*.live")}
                 names = sorted({*names, *known})
         self._names = names
+        self._starts = starts
         try:
             for name in names:
                 try:
@@ -470,18 +475,25 @@ class Planned:
             except OSError:
                 continue  # the driver has the last word
 
+    def publish(self, info: RadioInfo) -> None:
+        """Let independent recorders plan around this radio without opening it."""
+        if len(self._names) == 1 and self.guards and self._held:
+            handle, _ = self._held[0]
+            with suppress(OSError):  # failure to share must not stop this recording
+                _write(handle, {"starts": self._starts, "info": asdict(info)})
+
     def pass_fds(self) -> tuple[int, ...]:
         """Keep both claims and exclusion alive even if the supervisor dies during spawn."""
         return (*self.guards, *(handle for handle, _ in self._held))
 
     def close(self) -> None:
-        while self.guards:
-            os.close(self.guards.pop())
         while self._held:
             handle, path = self._held.pop()
             with suppress(OSError):
                 path.unlink()
             os.close(handle)
+        while self.guards:
+            os.close(self.guards.pop())
 
 
 class Live:
@@ -558,13 +570,21 @@ class Live:
         os.close(self.handle)
 
 
-def published(radio: Radio) -> RadioInfo | None:
-    """What a live user says about the radio that it holds."""
+def published(radio: Radio, *, recording: bool = False) -> RadioInfo | None:
+    """What the current holder says. A future announcement has no capabilities."""
     names = keys(radio)
     if len(names) != 1:
         return None
+    if recording:
+        for path in folder().glob(f"{names[0]}.plan-*"):
+            if info := _published(path, wait=False):
+                return info
+    return _published(folder() / f"{names[0]}.live", wait=True)
+
+
+def _published(path: Path, *, wait: bool) -> RadioInfo | None:
     try:
-        handle = _look_at(folder() / f"{names[0]}.live")
+        handle = _look_at(path)
     except OSError:
         return None
     try:
@@ -578,7 +598,7 @@ def published(radio: Radio) -> RadioInfo | None:
                     return RadioInfo(**known)
                 except TypeError, KeyError:
                     return None
-            if time.monotonic() > limit:
+            if not wait or time.monotonic() > limit:
                 break
             time.sleep(0.02)
         return None

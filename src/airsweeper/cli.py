@@ -339,22 +339,32 @@ class App:
             raise ConfigError(f"no pass called {', '.join(missing)}; there is: {', '.join(known)}")
         return [known[name] for name in names]
 
-    def everyone(self, plans: dict[str, Planned] | None = None):
+    def everyone(self, plans: dict[str, Planned] | None = None, *, recording: str | None = None):
         """Every radio with what it can do."""
         from airsweeper.sources import SourceError, describe, radios, shared
 
         if found := shared():
             return found
-        for radio in radios(self.config):
+        configured = radios(self.config)
+        # Concurrent record commands must each publish their own radio before asking the other.
+        # Restore configuration order below because it decides which radio gets each slice.
+        capabilities = {}
+        for radio in sorted(configured, key=lambda item: item.label != recording):
             try:
                 plan = plans.get(radio.label) if plans else None
-                info = describe(radio, inherited=plan.guards) if plan else describe(radio)
-                found.append((radio, info))
+                info = describe(
+                    radio,
+                    inherited=plan.guards if plan else (),
+                    other=recording is not None and radio.label != recording,
+                )
+                if plan:
+                    plan.publish(info)
+                capabilities[radio.label] = info
             except SourceError as error:
                 raise Failure(f"{radio.label}: {error}") from error
-        if not found:
+        if not configured:
             raise Failure("no radio found. Is it plugged in? Try: airsweeper doctor")
-        return found
+        return [(radio, capabilities[radio.label]) for radio in configured]
 
     # commands
 
@@ -433,15 +443,16 @@ class App:
 
     @contextmanager
     def _wait(self, label: str | None = None) -> Generator[dict[str, Planned]]:
-        """Wait for the time given with --at. The radios are announced, so a live user gets a warning."""
-        if not self.args.at:
+        """Keep the selected radio from discovery onwards, unless a supervisor did discovery."""
+        from airsweeper.sources import lock, radios, shared
+
+        if not self.args.at and (label is None or shared()):
             yield {}
             return
         from airsweeper.listen.recordings import utc
-        from airsweeper.sources import lock, radios
 
         try:
-            at = utc(self.args.at).timestamp()
+            at = utc(self.args.at).timestamp() if self.args.at else 0.0
         except ValueError as error:
             raise ConfigError(f"--at: {error}") from error
         selected = [r for r in radios(self.config) if label in (None, r.label)]
@@ -485,9 +496,9 @@ class App:
 
     def _record(self, plans: dict[str, Planned]) -> int:
         from airsweeper.record import Recorder
-        from airsweeper.sources import SourceError, lock, open_source
+        from airsweeper.sources import Locked, SourceError, lock, open_source
 
-        everyone = self.everyone(plans)
+        everyone = self.everyone(plans, recording=self.args.radio)
         labels = [radio.label for radio, _ in everyone]
         wanted = self.args.radio or (labels[0] if len(labels) == 1 else "")
         if wanted not in labels:
@@ -498,7 +509,10 @@ class App:
         try:
             opened = open_source(radio, inherited=inherited) if inherited else open_source(radio)
             with closing(opened) as source:
-                Recorder(self.folder, self.config, radio, everyone, source).run(self.passes())
+                recorder = Recorder(self.folder, self.config, radio, everyone, source)
+                if not plan and isinstance(source, Locked):
+                    source.held.publish(recorder.info)
+                recorder.run(self.passes())
         except SourceError as error:
             raise Failure(f"{radio.label}: {error}") from error
         return OK
