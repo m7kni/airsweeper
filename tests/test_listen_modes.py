@@ -6,6 +6,7 @@ import pytest
 from airsweeper import listen_metadata, listen_modes
 from airsweeper.synth import listen_modes as tx
 from airsweeper.synth import modes
+from airsweeper.synth.base import bits_of
 
 RATE = 4_000_000
 
@@ -102,6 +103,50 @@ def test_radar_all_calls_never_bootstrap_or_cross_recordings():
     assert [data["df"] for _, _, data in listen_modes.read(iq, RATE, "mode-s")] == [18, 11]
     assert not list(listen_modes.read(tx.traffic(_all_call(3, modes.AIRCRAFT[1])), RATE, "mode-s"))
     assert not list(listen_modes.read(np.zeros_like(iq), RATE, "mode-s"))
+
+
+def _ap(df, field, address=modes.AIRCRAFT[0]):
+    extra = 56 if df >= 16 else 0
+    return modes._frame(bits_of(((df << 27) | field) << extra, 32 + extra), address)
+
+
+def test_ap_values_need_a_second_matching_reply():
+    # Q=1, M=0: binary 40 gives sea level, 41 gives 25 feet.
+    iq = tx.traffic(
+        _all_call(0),
+        _ap(4, 0x1F),
+        _ap(0, 0x98),
+        _ap(16, 0x99),
+        _ap(20, 0x99),
+        _ap(5, 1),
+        _ap(21, 2),
+        _ap(5, 2),
+    )
+    rows = list(listen_modes.read(iq, RATE, "mode-s"))[1:]
+    assert [data["df"] for _, _, data in rows] == [4, 0, 16, 20, 5, 21, 5]
+    assert all(check == "CRC-24/AP" for _, check, _ in rows)
+    for index in (0, 1, 4, 5):
+        assert set(rows[index][2]) == {"type", "df"}
+    assert rows[2][2]["altitude_ft"] == rows[3][2]["altitude_ft"] == 25
+    assert rows[3][2]["altitude_m"] == pytest.approx(7.62)
+    assert rows[-1][2]["squawk"] == "0400"
+    assert all(not {"parties", "icao", "frame_hex"}.intersection(data) for _, _, data in rows)
+
+
+def test_ap_values_do_not_cross_aircraft_or_accept_df18_as_proof():
+    a, b, c = modes.AIRCRAFT[:3]
+    iq = tx.traffic(
+        tx.squitter(0, df=18, address=c),
+        _ap(4, 0x98, c),
+        _ap(4, 0x98, c),
+        tx.squitter(0, address=a),
+        _all_call(0, b),
+        _ap(4, 0x98, a),
+        _ap(4, 0x98, b),
+    )
+    rows = [data for _, _, data in listen_modes.read(iq, RATE, "mode-s")]
+    assert [data["df"] for data in rows] == [18, 17, 11, 4, 4]
+    assert all("altitude_ft" not in data for data in rows)
 
 
 def test_address_parity_needs_prior_proof():
