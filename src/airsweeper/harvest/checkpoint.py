@@ -31,6 +31,11 @@ def discard(work):
         shutil.rmtree(path(work))
 
 
+def _connect(root: Path) -> sqlite3.Connection:
+    # Each thread owns its connection, but WAL still permits only one writer.
+    return sqlite3.connect(root / "windows.db", timeout=60)
+
+
 @contextmanager
 def staging(work):
     if not work.checkpoint or work.saved:
@@ -70,7 +75,7 @@ def staging(work):
             raise ValueError("recording, settings or readers changed since interruption")
     else:
         write(config, {"key": key})
-    with closing(sqlite3.connect(root / "windows.db")) as db:
+    with closing(_connect(root)) as db:
         db.execute("pragma journal_mode=wal")
         db.execute(
             "create table if not exists batches(key text primary key, result text) without rowid"
@@ -90,7 +95,7 @@ def submit(pool, run, *args, **kwargs):
     def read():
         if root is None:
             return run(*args, **kwargs)
-        with closing(sqlite3.connect(root / "windows.db")) as db:
+        with closing(_connect(root)) as db:
             token = _current.set((db, root))
             try:
                 return run(*args, **kwargs)
