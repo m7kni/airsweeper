@@ -49,7 +49,7 @@ def _save(path: Path, folder: Path) -> list[tuple[str, float | None]]:
         ),
         start=2,
     ):
-        made.add("calls", "dmr", 30 * n, seconds=1, file="marker.mp3", status="audio", **policy)
+        made.add("calls", "dmr", 30 * n, 0, seconds=1, file="marker.mp3", status="audio", **policy)
     made.add("calls", "dmr", 210, seconds=1, status="audio", encrypted=False, file="missing.mp3")
     with listen_store.run(path, {}, program="harvest") as (db, run):
 
