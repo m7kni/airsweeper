@@ -832,6 +832,8 @@ For narrow `observe` cuts, the worker can also keep evidence from the
 individual burst in `facts.fragment`. A whole DMR base data sync fits
 in five milliseconds. It says nothing about the slot type without the
 symbols on either side. FLEX needs its mode, sync and frame information.
+A FLEX frame whose first block says that no address follows is no fragment: the paging reader
+gives it as a checked idle frame, even when the transmitter stops there.
 The respective packet readers use the same fragment checks on leftover
 energy. Neither path creates a message from a fragment.
 
