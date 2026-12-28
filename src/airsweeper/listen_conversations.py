@@ -66,6 +66,7 @@ class Part:
     reason: str
     recording: int
     clues: tuple  # what another reading of the same transmission may lack, but not contradict
+    conflict: bool
     copy_of: int | None = None
     gap: float = 0
     tunings: list[Part] = field(default_factory=list)  # other readings of the same transmission
@@ -133,9 +134,10 @@ def _part(row):
         reason = "channel"
     # The channel is compared on its own, unless the network says where the call belongs.
     anywhere = bool(system and (reference or audience[0] != "unknown"))
-    route = (anywhere, mode, system, reference, slot, code, tone, audience, encrypted)
+    route = (anywhere, mode, system, reference, slot, code, tone, audience)
     if end <= start or (f.get("group") is False and not (src and dst)):
         route += (key,)
+    route += (encrypted,)
     snr = f.get("snr_db")
     quality = (
         bool(mp3),
@@ -160,6 +162,7 @@ def _part(row):
             *(encrypted or False, slot, code, src, group or dst, tone[0], tone[1] or None),
             *(system, reference, f.get("group")),
         ),
+        bool(conflict),
     )
 
 
@@ -201,7 +204,7 @@ def _best(parts):
     return max(whole, key=lambda one: (sum(c is not None for c in one.clues), one.quality))
 
 
-def _transmissions(parts):
+def _transmissions(parts, *, local):
     """Each transmission once, in UTC order, by its best reading. The others are its tunings.
 
     The harvest reads one signal at several tunings. All are compared with the best one and not with
@@ -223,7 +226,8 @@ def _transmissions(parts):
                 left = [one for one in left if id(one) not in taken]
                 found.append(best)
         waiting.clear()
-        return sorted(found, key=lambda one: (one.start, one.key))
+        found.sort(key=lambda one: (one.start, one.key))
+        return _receiver_groups(found) if local else ([part] for part in found)
 
     for part in parts:
         if until and part.start >= until:
@@ -247,7 +251,49 @@ def _copy(first, part):
     )
 
 
-def _groups(rows, limits, gaps):
+def _receiver_groups(parts):
+    """Match local receivers before splitting conversations by access and audience."""
+    groups = []
+    for part in parts:
+        matched = None
+        for group in reversed(groups):
+            if part.start - group[0].start > timedelta(milliseconds=100):
+                break
+            if all(_compatible(other, part) for other in group):
+                matched = group
+                break
+        if matched is None:
+            groups.append([part])
+        else:
+            matched.append(part)
+    for group in groups:
+        if len(group) > 1:
+            known = max(group, key=lambda p: sum(c is not None for c in p.clues[1:]))
+            marked = any(p.clues[0] for p in group)
+            group[0].route = (*known.route[:-1], marked)
+            group[0].reason = known.reason
+            best = max(group, key=lambda c: c.quality[1:] if marked else c.quality)
+            for item in group:
+                item.copy_of = None if item is best else best.call
+        yield group
+
+
+def _compatible(first, part):
+    return (
+        first.mode == part.mode
+        and not first.conflict
+        and not part.conflict
+        and first.end > first.start
+        and part.end > part.start
+        and _copy(first, part)
+        and all(
+            a is None or b is None or a == b
+            for a, b in zip(first.clues[1:], part.clues[1:], strict=True)
+        )
+    )
+
+
+def _groups(rows, limits, gaps, *, local):
     """Consume calls in UTC order. An ambiguous overlap breaks the chain."""
     active = {}
 
@@ -263,12 +309,13 @@ def _groups(rows, limits, gaps):
         ]
         return min(near)[1] if near else (p.route, step)
 
-    for p in _transmissions(map(_part, rows)):
+    for readings in _transmissions(map(_part, rows), local=local):
+        p = readings[0]
         at = place(p)
         while at in active:
             members, last, channel = active[at]
             gap = (p.start - max(other.end for other in last)).total_seconds()
-            if gap < 0 and all(_copy(other, p) for other in last):
+            if not local and gap < 0 and all(_copy(other, p) for other in last):
                 last.append(p)
                 best = max(last, key=lambda c: c.quality)
                 for item in last:
@@ -282,15 +329,16 @@ def _groups(rows, limits, gaps):
                 bucket = min(121, math.ceil(gap * 2))
                 gaps[p.mode, p.reason, bucket] += 1
             if 0 <= gap <= limits.get(p.mode, 4):
-                p.gap = gap
-                members.append(p)
-                active[at] = members, [p], channel
+                for one in readings:
+                    one.gap = gap
+                members.extend(readings)
+                active[at] = members, readings, channel
                 break
             yield _all(members)
             del active[at]
             at = place(p)  # another may be near, or the next one starts with its own tuning
         else:
-            active[at] = [p], [p], p.channel
+            active[at] = list(readings), readings, p.channel
     for members, _, _ in active.values():
         yield _all(members)
 
@@ -413,7 +461,8 @@ def _rebuild(db, replica, overrides):
                     )
                     rows.clear()
 
-        for group in _groups(db.execute(_POSTGRES if replica else _SQLITE), limits, gaps):
+        rows = db.execute(_POSTGRES if replica else _SQLITE)
+        for group in _groups(rows, limits, gaps, local=not replica):
             first = group[0]
             end = max(p.end for p in group)
             parent = (
@@ -434,6 +483,18 @@ def _rebuild(db, replica, overrides):
                     if len(members) == _REPLICA_BATCH_ROWS:
                         flush()
             else:
+                marked = {p.copy_of or p.call for p in group if p.clues[0]}
+                if marked:
+                    cur.executemany(
+                        """UPDATE calls SET encrypted=1,mp3=NULL,status='encrypted-skip',
+                        fields=json_set(fields,'$.encrypted',json('true'),'$.file','',
+                            '$.status','encrypted-skip') WHERE id=?""",
+                        [
+                            (p.call,)
+                            for p in group
+                            if (p.copy_of or p.call) in marked and not p.clues[0]
+                        ],
+                    )
                 cur.execute(f"INSERT INTO conversations VALUES ({values})", parent)
                 cur.executemany(f"INSERT INTO conversation_members VALUES ({values})", list(parts))
             counts[first.reason] += 1
