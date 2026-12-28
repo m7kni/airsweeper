@@ -21,6 +21,7 @@ from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
 
 _PAGE = 50
+_LOOK = 1000  # how many rows a page may pass over as likely noise
 _ORDER = " ORDER BY t DESC,key DESC,recording DESC"
 _SIGNALS = "viewer_derived.unknown_signal"
 
@@ -29,7 +30,8 @@ _SIGNALS = "viewer_derived.unknown_signal"
 _MEMBERSHIP = """SELECT concat(count(*),':',bit_xor(hashtextextended(
     key||recording::text||t::text,0))) FROM ({}) members"""
 
-_FAINT = """SELECT r.uid recording,b.uid::text key,b.t,NULL family,
+_FAINT = """SELECT b.uid,b.recording_id,b.freq_hz channel,b.bandwidth_hz width,b.level_db,r.start,
+    r.uid recording,b.uid::text key,b.t,NULL family,
     CASE WHEN b.freq_hz>0 THEN b.freq_hz END freq_hz,
     CASE WHEN b.bandwidth_hz>0 AND b.bandwidth_hz<'Infinity' THEN b.bandwidth_hz END bandwidth_hz,
     CASE WHEN b.seconds>0 AND b.seconds<'Infinity' THEN b.seconds END seconds,
@@ -39,6 +41,20 @@ _FAINT = """SELECT r.uid recording,b.uid::text key,b.t,NULL family,
     CASE WHEN b.deviation_hz>0 AND b.deviation_hz<'Infinity' THEN b.deviation_hz END deviation_hz
 FROM radio.burst b JOIN radio.recording r ON r.id=b.recording_id
 LEFT JOIN radio.modulation m ON m.id=b.modulation_id WHERE NOT b.empty"""
+
+# Earlier harvests started a burst so low that noise crossed the line. They gave each burst the
+# mean strength of its window, which a later one does not. That equality tells the rows apart
+# without a list of decoder versions. The limits come from raw samples: at most 100 ms, a window
+# under 4 dB, and a burst less than 1.5 dB above the mean of its window.
+_NOISE = """SELECT f.*,CASE WHEN round(f.seconds*1000)<=100 AND f.snr_db<4
+    AND abs(f.level_db)<'Infinity' THEN (
+    SELECT min(f.level_db-10*log(w.noise)-w.mean) FROM radio.channel_level c
+    CROSS JOIN LATERAL unnest(c.first_s,c.last_s,c.noise,c.mean) w(first,last,noise,mean)
+    WHERE c.recording_id=f.recording_id AND c.freq_hz=f.channel AND c.width_hz::real=f.width
+    AND w.noise>0 AND abs(w.mean-f.snr_db)<0.001
+    AND date_part('epoch',f.t-f.start) BETWEEN w.first-0.01 AND w.last+0.01) END above_window_db
+FROM ({}) f ORDER BY f.t DESC,f.uid DESC,f.recording DESC"""
+_NOISE_DB = 1.5
 
 
 def _place(row: dict) -> dict:
@@ -77,7 +93,7 @@ async def _read(conn: AsyncConnection, sql: str, args: dict) -> list[dict[str, A
         return await cur.fetchall()
 
 
-async def _faint(conn: AsyncConnection, args: dict) -> list[dict]:
+async def _faint(conn: AsyncConnection, args: dict, limit: int) -> list[dict]:
     if not await refresh.existing(conn, "radio.burst"):
         return []
     sql = _FAINT
@@ -87,9 +103,13 @@ async def _faint(conn: AsyncConnection, args: dict) -> list[dict]:
         # Seek on the index pair, keeping ties for the recording to settle.
         sql += """ AND (b.t,b.uid)<=(%(t)s,%(key)s::uuid)
             AND (b.t,b.uid,r.uid)<(%(t)s,%(key)s::uuid,%(rec)s)"""
-    return await _read(
-        conn, sql + f" ORDER BY b.t DESC,b.uid DESC,r.uid DESC LIMIT {_PAGE + 1}", args
-    )
+    sql += f" ORDER BY b.t DESC,b.uid DESC,r.uid DESC LIMIT {limit + 1}"
+    return await _read(conn, _NOISE.format(sql), args)
+
+
+def _likely_noise(row: dict) -> bool:
+    above = row.get("above_window_db")
+    return above is not None and above < _NOISE_DB
 
 
 async def _groups(conn: AsyncConnection, params: Mapping[str, str]) -> list[dict]:
@@ -148,6 +168,7 @@ async def index(request: Request) -> JSONResponse:
 
     group opens every member with the newest as reference. moves shows the last replacement
     per recording. faint returns only non-empty energy bursts, without item keys or families.
+    It leaves out likely noise and counts what this page passed over. noise=1 includes it, marked.
     explained=1 includes clear readings that overlap a checked signal. Counts cover all clear readings.
     """
     params = request.query_params
@@ -164,7 +185,9 @@ async def index(request: Request) -> JSONResponse:
     order = _ORDER + (",joined DESC" if mode == "moves" else "")
     test = unknown.matches(params)
     reference = None
+    hidden = None
     include = params.get("explained") == "1"
+    noise = params.get("noise") == "1"
     explained = []
     async with tables(request.app.state.db.read()) as conn:
         if mode in ("clear", "groups"):
@@ -173,7 +196,7 @@ async def index(request: Request) -> JSONResponse:
                 GROUP BY checked_protocol ORDER BY count(*) DESC,checked_protocol""")
             explained = [{"protocol": p, "title": title(p), "count": n} async for p, n in counts]
         if mode == "faint":
-            rows = await _faint(conn, args)
+            rows = await _faint(conn, args, _PAGE if noise else _LOOK)
         elif mode == "groups":
             rows = await _groups(conn, params)
         else:
@@ -195,8 +218,20 @@ async def index(request: Request) -> JSONResponse:
                     f"SELECT u.*,coalesce({unknown.CHOICE},family) AS chosen FROM ({sql}) u{_ORDER}"
                 )
             rows = await _read(conn, sql, args)
+        page = rows[:_PAGE]
+        end = len(page)
+        if mode == "faint" and not noise:
+            page, hidden, end = [], 0, 0
+            for row in rows[:_LOOK]:
+                end += 1
+                if _likely_noise(row):
+                    hidden += test(row)
+                else:
+                    page.append(row)
+                if len(page) == _PAGE:
+                    break
         items = []
-        for row in rows[:_PAGE]:
+        for row in page:
             item = _place(row)
             if row["family"]:
                 item["group"] = group or str(row.get("chosen", row["family"]))
@@ -209,6 +244,8 @@ async def index(request: Request) -> JSONResponse:
                 )
             elif test(row):
                 item.update(unknown.measurements(row, reference))
+                if _likely_noise(row):
+                    item["noise"] = {"above_window_db": row["above_window_db"]}
             else:
                 continue
             items.append(item)
@@ -223,8 +260,8 @@ async def index(request: Request) -> JSONResponse:
             assert membership
             state.update(membership=membership[0], members=int(membership[0].split(":")[0]))
     after = None
-    if len(rows) > _PAGE:
-        last = rows[_PAGE - 1]
+    if len(rows) > end:
+        last = rows[end - 1]
         after = "|".join((stamp(last["t"]), last["key"], last["recording"].hex))
         if mode == "groups":
             after = str(last["chosen"])
@@ -237,7 +274,8 @@ async def index(request: Request) -> JSONResponse:
             "explained": explained,
             "names": names,
             "after": after,
-            "through": stamp(rows[:_PAGE][-1]["t"]) if rows else None,
+            "through": stamp(rows[end - 1]["t"]) if rows else None,
+            "hidden": hidden,
             "reference": _place(reference) | unknown.measurements(reference, None)
             if reference
             else None,
