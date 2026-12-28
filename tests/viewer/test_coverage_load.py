@@ -95,6 +95,7 @@ def test_replacing_the_last_message_clears_passages_without_reading_text(world):
     async def refresh(conn):
         await conn.execute("SET LOCAL lock_timeout='300ms'")
         await coverage._recording(conn, uid)
+        await coverage._passages(conn, uid)
 
     def totals():
         return world.pg.execute(
