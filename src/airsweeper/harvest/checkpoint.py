@@ -287,4 +287,5 @@ def valid(file, expected):
     with file.open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest() == expected
 
+
 # Scratch change to select the browser smoke job. Never merge.
