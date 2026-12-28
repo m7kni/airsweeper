@@ -59,7 +59,7 @@ NAMED: dict[str, tuple[str, ...]] = {
 OTHER = frozenset(
     _names(
         """
-    access_code_1 access_code_2 access_parameter access_restricted acknowledgement activity
+    access_code_1 access_code_2 access_label access_parameter access_restricted acknowledgement activity
     additional_info
     address_corrected address_mode addresses advanced_link alternatives announcement
     application arguments asynchronous attempts backoff band bandwidth_hz base_length_1

@@ -231,6 +231,15 @@ def _decide(entry, sources, new, *, rerun, keep):
         ).fetchone()
         if not prior or prior[0] != stamp:
             raise ValueError("original recording identity changed")
+    # Another machine's keyring, or none, must not decide what is out of date. Naming the
+    # reader with --rerun or --keep is the operator's own decision.
+    for name, (source, *_) in sources.items():
+        if source is None or name in rerun or name in keep:
+            continue
+        if problem := store.keyring_problem(source, name, str(path)):
+            raise leases.PlanError(
+                f"{problem}. Bring that keyring, or decide with --rerun or --keep"
+            )
     readers = {}
     for name in sorted({r.decoder for r in requests}):
         source, release, legacy, arithmetic = sources[name]

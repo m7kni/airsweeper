@@ -394,6 +394,15 @@ def run(folder: Path, args: argparse.Namespace) -> bool:
     info = Plan()
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("begin")
+        # Replaying replaces rows, so rows read with a word that is not here would be lost.
+        if (
+            args.apply
+            and not getattr(args, "replace_keyring_results", False)
+            and (problem := store.keyring_problem(db, args.reader, adding=True))
+        ):
+            raise store.KeyringMismatch(
+                f"{problem}. Bring that keyring, or pass --replace-keyring-results"
+            )
         jobs = select(db, args, folder, info)
         rate = None
         if db.execute("select 1 from sqlite_schema where name='replay_times'").fetchone():

@@ -62,6 +62,9 @@ longest_s = 600            # longest recording on request
 [content]
 store_for = []             # types whose messages are stored: read "Law and privacy" first
 
+[dmr]                      # optional
+keyring_file = ""          # private file of your own DMR access words
+
 [location]                 # optional: sorts possible users of a channel by distance
 latitude = 0.0
 longitude = 0.0
@@ -101,6 +104,7 @@ The following settings use the table names shown above. There is no default loca
 | `retention.auto_pin` | `[]` | Keep wide copies containing `decoded`, `unknown` or `rare` signals. Rare means at most one visit or not yet merged. |
 | `storage.delete_oldest` | `false` | Delete oldest analysed samples to make room. |
 | `storage.collection` | `""` | Private collection folder, relative to the configuration file. See [the collection guide](operations.md#keep-a-personal-signal-collection). |
+| `dmr.keyring_file` | `""` | Private file of access words for DMR systems you run or may test. See [your own access words](listen.md#use-your-own-access-words). |
 | `analysis.memory_mb` | `2048` | Data limit per examiner in MiB. Preparation uses a separate 1,024 MiB limit. |
 | `analysis.time_factor` | `10.0` | Examination budget in multiples of the recording length, with a minimum of 300 seconds. |
 | `web.listen` | `127.0.0.1` | Page listen address. |
@@ -223,6 +227,7 @@ pass. Leave it off to resume an ordinary sweep.
 
 | Variable | Meaning |
 | --- | --- |
+| `AIRSWEEPER_DMR_KEYRING` | path of the private [DMR keyring](listen.md#use-your-own-access-words). `dmr.keyring_file` overrides it. |
 | `AIRSWEEPER_DATA` | the data folder. The container uses `/data` |
 | `AIRSWEEPER_LISTEN` | overrides `listen` for the web page, viewer and live service |
 | `AIRSWEEPER_MESSAGES` | private Messages snapshot, absolute or relative to the data folder. Unset by default. See [Messages](web-page.md#messages). |

@@ -15,7 +15,7 @@ from airsweeper import listen_store
 from airsweeper.sigmf import Meta, read_meta
 
 from . import checkpoint, copies
-from .decode import SENSOR, Errors, Request, Results, Work, build
+from .decode import SENSOR, Errors, Request, Results, Work, build, keyring_input
 
 SCHEMA = """
 pragma journal_mode=WAL;
@@ -77,6 +77,38 @@ create index if not exists harvest_signal_build on observations(json_extract(fie
 _prior: ContextVar[tuple] = ContextVar("harvest_prior", default=())
 
 
+class KeyringMismatch(ValueError):
+    """The keyring here is not the one that made stored results. No content of either."""
+
+
+def keyring_problem(
+    db: sqlite3.Connection, name: str, path: str | None = None, *, adding: bool = False
+) -> str:
+    """Why this machine must not judge a reader's stored results by its own keyring, or nothing.
+
+    With adding, results made without a keyring are no problem: reading them with one loses none."""
+    local = keyring_input(name).decode()
+    marked = bool(db.execute("select 1 from sqlite_schema where name='dmr_keyring'").fetchone())
+    where, values = "decoder=?", [name]
+    if path is not None:
+        where, values = where + " and path=?", [*values, path]
+    if marked:
+        for (made,) in db.execute(f"select digest from dmr_keyring where {where}", values):
+            if not local:
+                return "the DMR keyring is missing here, and results were made with one"
+            if made != local:
+                return "the DMR keyring here is different from the one that made results"
+    if local and not adding:
+        unmarked = (
+            " and not exists(select 1 from dmr_keyring k where k.path=w.path and k.hz=w.hz"
+            " and k.width=w.width and k.decoder=w.decoder)"
+        )
+        query = f"select 1 from work w where state='done' and {where}"
+        if db.execute(query + (unmarked if marked else ""), values).fetchone():
+            return "there is a DMR keyring here, and results were made without one"
+    return ""
+
+
 def compatible(path: Path, readers: set[str], history=(), *, previous_only=False) -> None:
     """Inspect before the shared writer can migrate a file or record a run."""
     with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as db:
@@ -89,6 +121,9 @@ def compatible(path: Path, readers: set[str], history=(), *, previous_only=False
         ):
             raise ValueError("use a new harvest database for this schema")
         for name in readers:
+            # Apart from the builds: an approved earlier one says nothing about the keyring.
+            if problem := keyring_problem(db, name):
+                raise KeyringMismatch(problem)
             accepted = {item["builds"][name] for item in history if name in item["builds"]}
             if not previous_only:
                 accepted.add(build(name))
@@ -379,6 +414,29 @@ def _merged(bounds: list[tuple[int, int]]) -> list[tuple[int, int]]:
     return spans
 
 
+def _mark_keyring(db: sqlite3.Connection, work: Work, request: Request, identity: tuple) -> None:
+    """Note that a keyring made stored results, by its keyed digest and nothing else of it."""
+    made = keyring_input(request.decoder).decode()
+    marked = bool(db.execute("select 1 from sqlite_schema where name='dmr_keyring'").fetchone())
+    if not (made or marked):
+        return
+    db.execute(
+        "create table if not exists dmr_keyring(path text,hz integer,width integer,"
+        "decoder text,digest text,primary key(path,hz,width,decoder,digest)) without rowid"
+    )
+    # A replay of some of the saved cuts leaves other rows, so their marks must stay.
+    replayed = sum((c["hz"], c["width"]) == identity[1:3] for c in work.saved)
+    stored = db.execute(
+        "select count(*) from intervals where path=? and hz=? and width=?", identity[:3]
+    ).fetchone()[0]
+    if not request.reason and (not work.saved or replayed >= stored):
+        db.execute(
+            "delete from dmr_keyring where path=? and hz=? and width=? and decoder=?", identity
+        )
+    if made:
+        db.execute("insert or ignore into dmr_keyring values(?,?,?,?,?)", (*identity, made))
+
+
 def finish(
     db: sqlite3.Connection,
     run_id: int,
@@ -604,6 +662,8 @@ def finish(
                                     for c in value.cuts
                                 ],
                             )
+            if not error:
+                _mark_keyring(db, work, request, identity)
             if not error and request.decoder.startswith("packet-"):
                 if not work.saved:
                     db.execute(

@@ -4,6 +4,7 @@ Sync and the slot code locate a burst. Neither validates its content.
 """
 
 import binascii
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from functools import cache, lru_cache, partial
@@ -11,6 +12,7 @@ from functools import cache, lru_cache, partial
 import numpy as np
 from scipy import signal
 
+from airsweeper import dmr_keyring
 from airsweeper import listen_dmr_data as applications
 from airsweeper.detectors import fourfsk as radio
 
@@ -459,16 +461,16 @@ _REPAIR = {0: 3, 1: 3, 2: 3, 3: 2, 4: 2, 6: 2, 11: 2}  # wrong slot code bits by
 # octets of an access word, and all 104 bits are put in an order that the word sets. The reserved
 # bit R(2) marks such a block. Method: US patent 9071964 B2 and DSD-FME (ISC), whose public source
 # also gives this word: the vendor's default, not the choice of any one system. With another word
-# the check fails, and the block counts as failed.
+# the check fails, and the block counts as failed, unless the owner's keyring holds that word.
 _ACCESS_WORD = bytes.fromhex("6df241bc4ae2ec")
 _RESTRICTED = [1, 0, 0]  # R(2), R(1) and R(0)
 _RESTRICTED_KINDS = (0, 3, 6)  # privacy header, CSBK and data header
 
 
-@cache
-def _access_order():
+@lru_cache(maxsize=dmr_keyring.LIMIT + 1)
+def _access_order(word):
     """Take the bits off a ring. The last four octets of the word give the step."""
-    step = int.from_bytes(_ACCESS_WORD[3:])
+    step = int.from_bytes(word[3:])
     ring = list(range(104))
     order, at = [], 0
     while ring:
@@ -477,43 +479,113 @@ def _access_order():
     return np.array(order)
 
 
-def _access_data(message):
+def _access_data(message, word):
     """The 13 octets that a restricted check covers."""
-    data = np.frombuffer(message + _ACCESS_WORD[: 13 - len(message)], np.uint8)
-    return np.packbits(np.unpackbits(data)[_access_order()]).tobytes()
+    data = np.frombuffer(message + word[: 13 - len(message)], np.uint8)
+    return np.packbits(np.unpackbits(data)[_access_order(word)]).tobytes()
 
 
 def _crc_passes(data, raw, kind):
     return binascii.crc_hqx(data, 0) ^ 0xFFFF ^ _MASKS[kind] == int.from_bytes(raw[10:])
 
 
-def _restricted_control(rows):
+def _restricted_control(rows, word):
     """The link control of a marked voice header, once its Reed-Solomon check passes."""
     data = radio.number(rows[3:].reshape(12, 8))
-    covered = np.frombuffer(_access_data(data[:9].astype(np.uint8).tobytes()), np.uint8)
+    covered = np.frombuffer(_access_data(data[:9].astype(np.uint8).tobytes(), word), np.uint8)
     checked = np.r_[covered.astype(data.dtype), data[9:] ^ 0x96]
     return data[:9] if radio.reed_solomon_passes(checked) else None
 
 
-def _checked(dibits, kind):
-    """Keep the systematic read even if parity symbols were damaged."""
+def _header_rows(dibits, kind):
+    """The rows of a voice header or terminator, with the terminator's mask taken off."""
+    rows = radio.block_rows(np.unpackbits(dibits[:, None], axis=1)[:, -2:].ravel())
+    if rows is not None and kind == 2:
+        rows[75:] ^= np.tile(np.unpackbits(np.array([15], dtype="u1")), 3)
+    return rows
+
+
+def _reads(dibits):
+    """The direct and the corrected read of a block, as rows."""
     air = np.unpackbits(dibits[:, None], axis=1)[:, -2:].ravel()
     v = air[np.arange(196) * 181 % 196]
     direct = np.r_[v[1:12], v[16:136].reshape(8, 15)[:, :11].ravel()]
+    return [rows for rows in (direct, radio.block_rows(air)) if rows is not None]
+
+
+def _checked(dibits, kind, word=None):
+    """Keep the systematic read even if parity symbols were damaged."""
     reads = []
-    for rows in (direct, radio.block_rows(air)):
-        if rows is None:
-            continue
+    for rows in _reads(dibits):
         raw = np.packbits(rows[3:]).tobytes()
         if _crc_passes(raw[:10], raw, kind):
             return raw
         reads.append((rows[:3].tolist(), raw))
     # Only after the standard check failed on both reads.
-    for mark, raw in reads:
-        marked = mark == _RESTRICTED and kind in _RESTRICTED_KINDS
-        if marked and _crc_passes(_access_data(raw[:10]), raw, kind):
-            return raw
+    for access in (_ACCESS_WORD, word):
+        for mark, raw in reads:
+            marked = access and mark == _RESTRICTED and kind in _RESTRICTED_KINDS
+            if marked and _crc_passes(_access_data(raw[:10], access), raw, kind):
+                return raw
     return None
+
+
+# A wrong word passes a 16-bit check once in 65,536 blocks. Three different messages, and a tenth
+# of the blocks that the default did not explain, keep a long recording from adding up to a match.
+_MESSAGES, _SHARE = 3, 10
+
+
+def _bind(entries, chunks):
+    """Which of the owner's entries each colour code on this channel uses."""
+    marked = Counter()
+    passed = defaultdict(list)  # (colour, entry number): the message and the network it names
+    networks = defaultdict(set)  # colour: from the short link control, which needs no word
+    for bursts in chunks:
+        for _, attrs, dibits in bursts:
+            kind, colour = attrs["slot_type"], attrs["colour"]
+            if kind == -1:
+                if dibits.get("variant") == "Tier III":
+                    networks[colour].add(dibits["network"])
+            elif kind in (1, 2):
+                rows = _header_rows(dibits, kind)
+                if rows is None or rows[:3].tolist() != _RESTRICTED:
+                    continue
+                if radio._header_control(rows[3:]) is not None:
+                    continue
+                if _restricted_control(rows, _ACCESS_WORD) is not None:
+                    continue
+                marked[colour] += 1
+                for number, entry in enumerate(entries):
+                    control = _restricted_control(rows, entry.value)
+                    if control is not None:
+                        message = bytes(control.astype(np.uint8))
+                        passed[colour, number].append((message, None))
+            elif kind in _RESTRICTED_KINDS:
+                if not any(rows[:3].tolist() == _RESTRICTED for rows in _reads(dibits)):
+                    continue
+                if _checked(dibits, kind) is not None:
+                    continue
+                marked[colour] += 1
+                for number, entry in enumerate(entries):
+                    if (raw := _checked(dibits, kind, entry.value)) is not None:
+                        network = _fields(raw, kind).get("network")
+                        passed[colour, number].append((raw[:10], network))
+    bound = {}
+    for (colour, number), found in sorted(
+        passed.items(), key=lambda item: (-len(item[1]), item[0][1])
+    ):
+        entry = entries[number]
+        if len({message for message, _ in found}) < _MESSAGES:
+            continue
+        if len(found) * _SHARE < marked[colour]:
+            continue
+        if entry.network is not None:
+            named = {network for _, network in found if network is not None}
+            named |= networks[colour] | networks[None]
+            if named != {entry.network}:
+                continue
+        bound.setdefault(colour, entry)
+    return bound
 
 
 def _header(b):
@@ -884,6 +956,7 @@ class _Packet:
     colour: int
     header: dict
     bursts: dict = field(default_factory=dict)
+    word: bytes | None = field(default=None, repr=False)  # the owner's, for later headers
 
     def place(self, t, colour):
         index = round((t - self.at) / 0.06)
@@ -913,7 +986,7 @@ def _record(packets, t, colour, kind, dibits):
         return
     packet, index = place
     if kind == 6:
-        raw = _checked(dibits, kind)
+        raw = _checked(dibits, kind, packet.word)
         if raw is None:
             return
         dibits = raw[:10] if raw[0] & 15 == 15 else None
@@ -1005,7 +1078,7 @@ def _extended_headers(packet, again):
             continue
         if index == 1 and packet.header["sap"] == 9:
             if kind is None and (heard := again(packet.at + 0.06)):
-                raw = _checked(_hard(heard[0]), 6)
+                raw = _checked(_hard(heard[0]), 6, packet.word)
                 if raw and raw[0] & 15 == 15:
                     found.append(raw[:10])
                     continue
@@ -1161,8 +1234,20 @@ def _idle_rows(iq, rate, idle):
             yield start, check, fields
 
 
-def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=None, data_owned=0.0):
-    """Return sync-timed rows and CRC totals. Optional guards belong only to packet data."""
+def read(
+    iq,
+    rate,
+    mode="dmr",
+    *,
+    hz=None,
+    privacy=None,
+    data_before=None,
+    data_after=None,
+    data_owned=0.0,
+):
+    """Return sync-timed rows and CRC totals. Optional guards belong only to packet data.
+
+    The channel's frequency lets the keyring's entries with a range be tried."""
     if mode not in ("dmr", NAME) or rate <= 0:
         raise ValueError("expected DMR mode and positive sample rate")
     rows = []
@@ -1171,7 +1256,12 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
     controls = {}
     calls, aliases, activity = {}, {}, {}
     idle = {}
-    for bursts in _timed_bursts(iq, rate, data_before, data_after):
+    chunks = _timed_bursts(iq, rate, data_before, data_after)
+    bound = {}
+    if entries := [entry for entry in dmr_keyring.load().entries if entry.covers(hz)]:
+        chunks = [list(bursts) for bursts in chunks]
+        bound = _bind(entries, chunks)
+    for bursts in chunks:
         for t, attrs, dibits in bursts:
             kind = attrs["slot_type"]
             if kind == -1:
@@ -1192,6 +1282,7 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                 good += 1
                 continue
             key = attrs.get("slot"), attrs["colour"]
+            access, keyed = bound.get(attrs["colour"]), None
             if kind is None and dibits is None:
                 if privacy is not None:
                     # The A sync owns this chunk, but EMB is on B through F.
@@ -1266,15 +1357,15 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                     if kind == 2 and not repaired:
                         calls.pop(key, None)
                         aliases.pop(key, None)
-                    air = np.unpackbits(dibits[:, None], axis=1)[:, -2:].ravel()
-                    rows_read = radio.block_rows(air)
+                    rows_read = _header_rows(dibits, kind)
                     if rows_read is None:
                         continue
-                    if kind == 2:
-                        rows_read[75:] ^= np.tile(np.unpackbits(np.array([15], dtype="u1")), 3)
                     control = radio._header_control(rows_read[3:])
                     if control is None and rows_read[:3].tolist() == _RESTRICTED:
-                        control = _restricted_control(rows_read)
+                        control = _restricted_control(rows_read, _ACCESS_WORD)
+                        if control is None and access:
+                            control = _restricted_control(rows_read, access.value)
+                            keyed = access if control is not None else None
                         restricted = control is not None
                     if control is None or (repaired and radio._is_private(control) is None):
                         continue
@@ -1296,7 +1387,7 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
             else:
                 if kind not in _MASKS:
                     continue
-                raw = _checked(dibits, kind)
+                raw = _checked(dibits, kind, access and access.value)
                 if raw is None:
                     bad += not repaired
                     continue
@@ -1305,7 +1396,12 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                 check = "DMR slot Golay and CRC-16"
                 if restricted:
                     check = "DMR slot Golay and restricted access CRC-16"
+                    covered = _access_data(raw[:10], _ACCESS_WORD)
+                    if not _crc_passes(covered, raw, kind):
+                        keyed = access
                 fields = _fields(raw, kind)
+                # The check of the owner's word is a test for a guess at it. It is not kept.
+                kept = raw[:10] if keyed else raw
                 if kind == 0:
                     calls.pop(key, None)
                     aliases.pop(key, None)
@@ -1313,7 +1409,7 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                     segment = fields["segment"]
                     previous, blocks = activity.pop(key, (-1, []))
                     if segment == 2:
-                        activity[key] = (t, [raw])
+                        activity[key] = (t, [kept])
                     elif (
                         segment in (0, 1)
                         and blocks
@@ -1321,7 +1417,7 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                         and abs(t - previous - 0.06) < 0.004
                         and blocks[0][2] & 31 == raw[2] & 31
                     ):
-                        blocks.append(raw)
+                        blocks.append(kept)
                         if segment == 1:
                             fields.update(_activity(b"".join(block[3:10] for block in blocks)))
                             fields["blocks_hex"] = [block.hex() for block in blocks]
@@ -1333,10 +1429,15 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                     ):
                         fields["undecoded"] = "manufacturer or service format"
                     fields.update(
-                        frame_hex=raw.hex(), layout="80 information bits and masked CRC-16"
+                        frame_hex=kept.hex(),
+                        layout="80 information bits"
+                        if keyed
+                        else "80 information bits and masked CRC-16",
                     )
             if restricted:
                 fields["access_restricted"] = True
+            if keyed:
+                fields["access_label"] = keyed.label
             begin = max(0, round((t - 0.01125) * rate))
             power = float(np.mean(np.abs(iq[begin : begin + round(rate * 0.0275)]) ** 2))
             fields.update(
@@ -1369,7 +1470,7 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                 and not fields.get("protected")
                 and fields["packet_format"] in (0, 1, 2, 3, 13, 14)
             ):
-                packets.append(_Packet(t, key[1], fields))
+                packets.append(_Packet(t, key[1], fields, word=access and access.value))
     rows.extend(_idle_rows(iq, rate, idle))
     _finish_data(iq, rate, data_after, packets)
     earlier = {}

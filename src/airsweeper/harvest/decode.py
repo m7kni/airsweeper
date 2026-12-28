@@ -20,7 +20,7 @@ from tempfile import TemporaryFile
 
 import numpy as np
 
-from airsweeper import diagnostics, listen_dmr, listen_fields, telemetry
+from airsweeper import diagnostics, dmr_keyring, listen_dmr, listen_fields, telemetry
 from airsweeper.channel import Channel
 from airsweeper.detectors import detectors, missing_programs
 from airsweeper.detectors.base import ChannelDetector, Context
@@ -138,6 +138,14 @@ def reader_context(name: str) -> ReaderContext:
         module = import_module("airsweeper." + MODULES[name[7:]])
         return ReaderContext(module.HISTORY_SECONDS, packet_history=module.History)
     return ReaderContext()
+
+
+def keyring_input(name: str) -> bytes:
+    """One more input of the readers that use the owner's DMR access words: a keyed digest of
+    them, so that a change reads again. Empty without a keyring."""
+    if name not in ("packet-dmr", "listen-dmr", "listen-auto"):
+        return b""
+    return dmr_keyring.load().fingerprint().encode()
 
 
 @cache
@@ -295,6 +303,7 @@ def build(name: str) -> str:
         if path.is_relative_to(package):
             source = path.relative_to(package).as_posix()
             pending.extend(package / dep for dep in helpers.get(source, ()))
+    digest.update(keyring_input(name))
     return digest.hexdigest()
 
 
