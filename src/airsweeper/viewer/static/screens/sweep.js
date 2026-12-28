@@ -285,6 +285,28 @@ function compare(rows, radios, p, url) {
       note("No shared trace for these radios."));
 }
 
+function outcomes(data, url) {
+  const { position, total, centre_hz, radio, start_t, not_examined, outcomes: rows } = data;
+  const jump = (slice) => url({ slice }, "outcomes");
+  const controls = h("form", { class: "controls", on: { submit(event) {
+    event.preventDefault();
+    location.hash = jump(event.target.elements.slice.value);
+  } } }, field("Slice number", { type: "number", name: "slice", value: position, min: 1, max: total, required: true }),
+    h("button", { class: "btn" }, "Go to slice"),
+    position > 1 && anchor("Previous slice", jump(position - 1)),
+    position < total && anchor("Next slice", jump(position + 1)));
+  return h("section", { class: "card" },
+    h("h2", {}, `Slice ${count(position)} of ${count(total)} · ${mhz(centre_hz)} · ${radio}`),
+    h("p", {}, `${start_t ? full(start_t) : "Start unknown"} · Candidates not examined: ${label(not_examined)}`), controls,
+    rows.length ? h("div", {},
+      h("div", { class: "acts sweep-info" }, ["failed", "disabled", "ran", "not examined"].map((state) =>
+        badge(`${count(rows.filter((r) => r.state === state).length)} ${state}`))),
+      h("p", { class: "quiet" }, "Count shows faults for failed detectors and findings for those that ran. A run with no findings is inferred from the saved analysis. Not examined means no evidence of a check."),
+      table("Detector outcomes", ["Detector", "Stage", "State", "Count", "Fault"], rows.map((r) =>
+        [r.detector, r.stage, r.state, count(r.count), r.fault || "None"]))) :
+      note("No detector outcomes were saved. Import the survey again to include them."));
+}
+
 function plan(rows) {
   if (!rows.length) return note("No plan rows were saved.");
   return h("section", { class: "card" }, h("h2", {}, "Visits done"),
@@ -332,12 +354,18 @@ async function render(view, ctx) {
     p.b ||= s.radios.find((r) => r !== p.a);
     p.order ||= "-last";
     const list = h("div", {}, message("loading"));
-    const panels = [["signals", "Signals"], ["growth", "New finds"], ["compare", "Radio comparison"], ["plan", "Plan"]];
+    const panels = [["signals", "Signals"], ["growth", "New finds"], ["compare", "Radio comparison"], ["plan", "Plan"], ["outcomes", "Detector outcomes"]];
     body.append(tabs("Sweep views", panels.map(([name, title]) => [title, url({}, name), tab === name])),
       h("div", { class: "acts sweep-info" },
         badge(`${label(s.main)} main`), badge(`${label(s.sensitive)} sensitive · ${label(s.additional)} new`),
         h("span", { class: "small quiet grow" }, `${label(s.main_visits)} main and ${label(s.sensitive_visits)} sensitive visits`),
         h("span", { class: "small quiet" }, `Imported ${full(s.imported)}`)));
+    if (tab === "outcomes") {
+      body.append(list);
+      const data = await get(`${root}/outcomes`, { slice: p.slice }, ctx.signal);
+      list.replaceChildren(outcomes(data, url));
+      return;
+    }
     const offset = Number(p.offset || 0);
     const paging = { offset, a: p.a, b: p.b };
     if (["growth", "compare", "plan"].includes(tab)) {

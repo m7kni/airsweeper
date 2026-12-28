@@ -183,6 +183,28 @@ OPERATIONS = {
         ),
         query=_PAGE,
     ),
+    "GET /sweep/{snapshot}/outcomes": op(
+        obj(
+            position=I,
+            total=I,
+            centre_hz=I,
+            radio=S,
+            start_t=nullable(T),
+            not_examined=nullable(I),
+            outcomes=arr(
+                obj(
+                    detector=S,
+                    stage=enum("slice", "channel"),
+                    state=enum("ran", "failed", "disabled", "not examined"),
+                    count=I,
+                    fault=nullable(
+                        enum("timeout", "missing tool", "tool failure", "other", "multiple")
+                    ),
+                )
+            ),
+        ),
+        query={"slice": I | {"minimum": 1, "maximum": 100000}},
+    ),
     "GET /sweep/{snapshot}/compare": op(
         obj(
             comparison=arr(obj(centre_hz=I, bins=I, difference_db=_LEVEL)) | {"maxItems": 50},

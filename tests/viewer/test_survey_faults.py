@@ -53,6 +53,8 @@ def test_slice_outcomes(world: World, data: Folder) -> None:
         assert result["centre_hz"] == one["centre_hz"]
         rows = {r["detector"]: r for r in result["outcomes"]}
         assert rows["carrier"]["state"] == "ran" and rows["carrier"]["count"] >= 1
+        # A steady narrow carrier qualifies for the AM check but has no voice.
+        assert (rows["am-voice"]["state"], rows["am-voice"]["count"]) == ("ran", 0)
         assert rows["flex"]["state"] == "disabled"
         assert rows["ofdm"]["stage"] == "slice" and rows["ofdm"]["fault"] == "other"
         assert rows["pocsag"] == {

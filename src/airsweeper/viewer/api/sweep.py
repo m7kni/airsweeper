@@ -219,6 +219,31 @@ async def plan(request: Request) -> JSONResponse:
     return _page("plan", rows, values)
 
 
+async def outcomes(request: Request) -> JSONResponse:
+    """Detector results for one recorded slice in sweep plan order."""
+    position = _number(request, "slice", 1, 100001)
+    async with _open(request) as conn:
+        values = {"id": request.path_params["snapshot"], "position": position}
+        plan = await _rows(
+            conn,
+            """SELECT position,centre_hz,radio,start_t,not_examined,
+            (SELECT max(position) FROM viewer_derived.sweep_plan WHERE sweep=%(id)s) AS total
+            FROM viewer_derived.sweep_plan WHERE sweep=%(id)s AND position=%(position)s""",
+            values,
+        )
+        if not plan:
+            raise Problem("gone", "This slice was not saved in the sweep.", 404)
+        rows = await _rows(
+            conn,
+            """SELECT detector,stage,state,count,fault FROM viewer_derived.sweep_outcome
+            WHERE sweep=%(id)s AND position=%(position)s
+            ORDER BY array_position(ARRAY['failed','disabled','ran','not examined'],state),
+            count DESC,detector""",
+            values,
+        )
+    return JSONResponse({**plan[0], "outcomes": rows})
+
+
 async def compare(request: Request) -> JSONResponse:
     """First receiver minus second in dB across comparable bins of each tuning."""
     async with _open(request) as conn:
@@ -283,6 +308,7 @@ routes = [
     Route("/sweep/{snapshot:uuid}/signals", signals),
     Route("/sweep/{snapshot:uuid}/signals/{key:uuid}", history),
     Route("/sweep/{snapshot:uuid}/plan", plan),
+    Route("/sweep/{snapshot:uuid}/outcomes", outcomes),
     Route("/sweep/{snapshot:uuid}/compare", compare),
     Route("/sweep/{snapshot:uuid}/growth", growth),
 ]

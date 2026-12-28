@@ -38,6 +38,14 @@ airsweeper viewer import-sweep DATA --config viewer.toml
 
 The command reads `DATA/catalogue.db` without changing it. It uses the survey's own band plan and reads saved traces from `DATA/spectra`. A missing trace leaves a gap. An unreadable trace stops the import. The command uses the viewer's edit connection to publish all the rows together and prints a fresh snapshot ID. Keep the source for reimport after rebuilding the derived tables. A backup of viewer edits does not include them.
 
+## Check a slice
+
+In **Sweep history**, choose **Detector outcomes** and enter a slice number in plan order. Each visit has its own results, even at a repeated tuning. The count of candidates not examined belongs to the whole slice. It is unknown if analysis never finished.
+
+Failed detectors come first. Their counts are faults, not findings. The same fault in a candidate and the slice summary counts once. The viewer keeps only broad fault classes and recognises detector names from the importer’s registry. Disabled means the survey explicitly turned the detector off.
+
+For detectors that ran, the count is saved findings. The catalogue has no log of checks that found nothing. For the same analyser version, the importer infers those runs from the slice stage and the saved channels that qualified for each built-in check. It cannot do that for outside programs or a different version. **Not examined** means there is no evidence of a check, not that the band was quiet. Import older sweeps again after migrating to see these results.
+
 ## Check detectors and licences
 
 Choose **Detectors** in Sweep history to see the types the viewer host can recognise. Filter by name, family or detector. The benchmark marks describe published tests, not the current survey. A separate harvest worker may have different programs installed. The same panel shows how many finished harvest results are published and how many still need importing. The waiting total includes failed imports, not unfinished recordings. Missing permission or no shared queue gives no counts.

@@ -18,6 +18,7 @@ from airsweeper.catalogue import SCHEMA, Catalogue
 from airsweeper.model import NAMED_BY, Certainty
 from airsweeper.storage import Folder, survey_path
 from airsweeper.survey import Survey
+from airsweeper.viewer import survey_faults
 from airsweeper.viewer.settings import resolve
 
 _BINS = 128
@@ -38,7 +39,7 @@ def _label(kind: str | None) -> str:
 
 
 _VISITS = """SELECT r.id,r.name,r.centre_hz,r.rate_hz,r.usable_hz,start_utc(r.start) AS at,
-    r.seconds,r.gain,r.dropped,q.label,p.name AS stage,a.recording IS NOT NULL AS done
+    r.seconds,r.gain,r.dropped,q.label,p.name AS stage,a.recording IS NOT NULL AS done,a.not_examined
     FROM recording r JOIN radio q ON q.id=r.radio LEFT JOIN pass p ON p.id=r.pass
     LEFT JOIN analysis a ON a.recording=r.id ORDER BY r.centre_hz,at,r.id"""
 
@@ -230,8 +231,10 @@ def import_sweep(pg: psycopg.Connection, folder: Folder) -> UUID:
             VALUES (%s,%s,%s,%s,%s,%s)""",
             (snapshot, low, cell, radios, sum(r["done"] for r in visits.values()), count),
         )
-        with pg.cursor().copy("""COPY viewer_derived.sweep_plan
-            (sweep,position,centre_hz,radio,stage,start_t,seconds,lost,done) FROM STDIN""") as copy:
+        with (
+            pg.cursor().copy("""COPY viewer_derived.sweep_plan
+            (sweep,position,centre_hz,radio,stage,start_t,seconds,lost,done,not_examined) FROM STDIN""") as copy
+        ):
             for pos, r in enumerate(visits.values(), 1):
                 lost = None if r["dropped"] is None else r["dropped"] / r["rate_hz"]
                 copy.write_row(
@@ -245,8 +248,10 @@ def import_sweep(pg: psycopg.Connection, folder: Folder) -> UUID:
                         r["seconds"],
                         lost,
                         r["done"],
+                        r["not_examined"],
                     )
                 )
+        survey_faults.publish(pg, db, snapshot, visits)
         _signals(pg, db, snapshot, visits, plan)
         _spectrum(pg, folder, snapshot, visits, low, cell, markers)
     return snapshot
