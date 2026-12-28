@@ -2,16 +2,11 @@
 
 import hashlib
 import json
-from itertools import batched
 from pathlib import Path
 
-from airsweeper import listen_search
 from airsweeper.sigmf import RecordingError
 
-from . import bundles, leases, move_schema, overlay, replica, store
-
-# Limit the number of recordings locked while refreshing the derived views.
-PUBLISH_BATCH = 128
+from . import bundles, leases, move_schema, replica, store, winners
 
 
 def _owner(previous, ordinal):
@@ -130,7 +125,7 @@ def stage(pg, cfg, entries, report, evidence, expand, base):
             if state != "done" or not loaded:
                 raise leases.PlanError(f"incomplete accepted job at ordinal {i}")
             frozen = {**decision, "base": base[i], "prior_job": prior}
-            expected = overlay.fingerprint(base[i]["layers"])
+            expected = winners.fingerprint(base[i]["layers"])
             prior = (None, None, None)  # the single-source columns are for the original queue
         # Reject clears the queue's loaded mark, not the last visible replica source.
         if published.get(_owner(original, i)) != expected:
@@ -162,7 +157,8 @@ def stage(pg, cfg, entries, report, evidence, expand, base):
     )
     with pg.cursor() as cur:
         cur.executemany(
-            "INSERT INTO radio.harvest_selection VALUES(%s,%s,%s,%s,%s,%s,%s)", selections
+            "INSERT INTO radio.harvest_selection(plan,ordinal,prior_digest,prior_artifact,prior_legacy,prior_loaded,decision) VALUES(%s,%s,%s,%s,%s,%s,%s)",
+            selections,
         )
 
 
@@ -241,9 +237,11 @@ def _publish(pg, cfg, plan, previous, original, i, legacy, revert, snapshots):
                 (layer["plan"], i, layer["digest"], layer["artifact"], layer["legacy"]),
             ).fetchone():
                 raise leases.PlanError(f"source held or changed at ordinal {i}")
-        layers, changed = (base, set()) if revert else select(base, decision["readers"])
-        if changed:
-            layers.append(source_layer(plan, attempt, None, fresh, changed))
+        kept, rerun = select(base, decision["readers"])
+        layers = base if revert else kept
+        changed = set(decision["readers"]) if not was_loaded else rerun
+        if rerun and not revert:
+            layers.append(source_layer(plan, attempt, None, fresh, rerun))
         owner = _owner(original, i)
         # A kept recording already in the replica needs only its winner index.
         unchanged = was_loaded and decision.get("keep_others")
@@ -251,7 +249,7 @@ def _publish(pg, cfg, plan, previous, original, i, legacy, revert, snapshots):
             source = pg.execute(
                 "SELECT digest FROM harvest_source WHERE source=%s", (owner,)
             ).fetchone()
-            if source != ((overlay.fingerprint(base),) if was_loaded else None):
+            if source != ((winners.fingerprint(base),) if was_loaded else None):
                 raise leases.PlanError(f"unexpected replica source at ordinal {i}")
         if revert and not was_loaded:
             pg.execute(
@@ -260,9 +258,11 @@ def _publish(pg, cfg, plan, previous, original, i, legacy, revert, snapshots):
             )
             pg.execute("DELETE FROM import_run WHERE source=%s", (owner,))
         elif not unchanged:
+            from airsweeper.listen_replace import replace_sources
+
             spool = Path(cfg["spool"])
             spool.mkdir(mode=0o700, parents=True, exist_ok=True)
-            with overlay.sources(
+            with winners.sources(
                 Path(cfg["results"]),
                 i,
                 layers,
@@ -271,24 +271,25 @@ def _publish(pg, cfg, plan, previous, original, i, legacy, revert, snapshots):
                 floor=cfg["floor_bytes"],
                 snapshots=snapshots,
             ) as inputs:
-                if changed:
+                for path, *_ in inputs:
+                    replica._check_layout(path)
+                if rerun and not revert:
                     with bundles.immutable(inputs[-1][0]) as db:
                         [(stamp,)] = db.execute("SELECT stamp FROM indexed_input")
                         if decision["input_digest"] != hashlib.sha256(stamp.encode()).hexdigest():
                             raise leases.PlanError(f"input changed at ordinal {i}")
-                        expected = {tuple(r) for r in decision["requests"] if r[2] in changed}
+                        expected = {tuple(r) for r in decision["requests"] if r[2] in rerun}
                         actual = set(
                             db.execute("SELECT hz,width,decoder FROM work WHERE state='done'")
                         )
                         if expected != actual:
                             raise leases.PlanError(f"incomplete reader set at ordinal {i}")
-                listen_search.sync(
+                replace_sources(
                     pg,
-                    inputs[0][0],
-                    owner=owner,
-                    digest=overlay.fingerprint(layers),
-                    part="events",
-                    layers=inputs,
+                    owner,
+                    winners.fingerprint(layers),
+                    inputs,
+                    changed,
                     # The frozen store is one database and has no files beside it.
                     sidecars=replica.sidecars(
                         (source[3], layer["digest"])
@@ -299,7 +300,7 @@ def _publish(pg, cfg, plan, previous, original, i, legacy, revert, snapshots):
         pg.execute("DELETE FROM radio.harvest_winner WHERE plan=%s AND ordinal=%s", (plan, i))
         with pg.cursor() as cur:
             cur.executemany(
-                "INSERT INTO radio.harvest_winner VALUES(%s,%s,%s,%s,%s,%s,%s)",
+                "INSERT INTO radio.harvest_winner(plan,ordinal,reader,source_plan,artifact,legacy_id,digest) VALUES(%s,%s,%s,%s,%s,%s,%s)",
                 [
                     (
                         plan,
@@ -387,16 +388,13 @@ def switch(pg, cfg, plan, entries, legacy, *, revert):
         )
     snapshots = {}
     target = previous if revert else plan
-    for batch in batched(jobs, PUBLISH_BATCH, strict=False):
+    for ordinal, _ in jobs:
         with pg.transaction():
-            changed = False
-            for ordinal, _ in batch:
-                if _publish(pg, cfg, plan, previous, original, ordinal, legacy, revert, snapshots):
-                    changed = True
-            last = batch[-1] == jobs[-1]
-            # Replacing events cascades to conversation_members. Never expose the gap,
-            # including if the next batch fails or the operator goes straight to revert.
-            if last:
+            changed = _publish(
+                pg, cfg, plan, previous, original, ordinal, legacy, revert, snapshots
+            )
+            # Publish membership with the recording, even when a later result fails.
+            if ordinal == jobs[-1][0]:
                 final = (
                     not revert
                     or pg.execute(

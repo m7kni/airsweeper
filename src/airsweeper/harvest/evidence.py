@@ -8,7 +8,7 @@ from pathlib import Path
 
 from airsweeper import listen_search
 
-from . import move_schema, overlay
+from . import move_schema
 
 # Raise this when a loaded recording needs more rows. The next load tops it up.
 LOADER = 2
@@ -24,7 +24,7 @@ VIEWER = {
     "event_encrypted": "event(t) WHERE encrypted",
     "event_strong": "event(t) WHERE snr_db>=30",
 }
-ACTIVITY = """INSERT INTO activity_hour SELECT hour,protocol_id,(freq_hz/1000000)::smallint,kind,
+ACTIVITY = """INSERT INTO activity_hour(hour,protocol_id,freq_mhz,kind,events,seconds) SELECT hour,protocol_id,(freq_hz/1000000)::smallint,kind,
  sum(events),sum(seconds::float8) FROM recording_activity {} GROUP BY 1,2,3,4"""
 
 
@@ -62,37 +62,6 @@ def outdated(pg):
     return pg.execute(
         "SELECT EXISTS(SELECT FROM harvest_source WHERE loader<%s)", (LOADER,)
     ).fetchone()[0]
-
-
-def parts(db, recording, layers):
-    """List each attached store with its recording and, for a release move, its chosen readers."""
-    if layers:
-        return [
-            (overlay.schema_name(i), int(rid), set(names))
-            for i, (_, rid, names, _) in enumerate(layers)
-        ]
-    if recording is None:
-        [(recording,)] = db.execute("SELECT id FROM recordings")
-    return [("main", int(recording), None)]
-
-
-def project(db, sources):
-    """One view of the observations. Readers share a fallback row, so the first store keeps it."""
-    pieces = []
-    earlier = ""
-    for i, (schema, rid, names) in enumerate(sources):
-        chosen = f"recording={rid}"
-        if names is not None and len(sources) > 1:
-            db.create_function(f"reads{i}", 1, names.__contains__)
-            chosen += f" AND reads{i}(json_extract(fields,'$.decoder'))"
-        run = overlay.local_id("run", i, len(sources))
-        pieces.append(f"""SELECT event_key,{run} AS run,{sources[0][1]} AS recording,sample_offset,utc,
-            frequency_hz,protocol,width_hz,duration_s,level_db,modulation,symbol_rate,deviation_hz,
-            sync,layout,group_id,fields FROM {schema}.observations WHERE {chosen}{earlier}""")
-        earlier += (
-            f" AND event_key NOT IN (SELECT event_key FROM {schema}.observations WHERE {chosen})"
-        )
-    db.execute("CREATE TEMP VIEW heard AS " + " UNION ALL ".join(pieces))
 
 
 class _Names:
@@ -185,7 +154,10 @@ def _bursts(pg, db, rid, names, versions):
                     facts,
                 ) in chunk
             ]
-            with cur.copy("COPY burst FROM STDIN") as copy:
+            with (
+                cur.copy("""COPY burst(uid,t,sample_start,freq_hz,recording_id,seconds,bandwidth_hz,
+                level_db,snr_db,deviation_hz,occupied_hz,line_hz,decoder_id,modulation_id,levels,empty,detail) FROM STDIN""") as copy
+            ):
                 for row in ready:
                     copy.write_row(row)
             copied += len(ready)
@@ -386,6 +358,36 @@ def repeats(pg, parent):
     ).fetchone()
 
 
+_COLUMNS = {
+    "reading": "recording_id,freq_hz,width_hz,decoder_id,generation,reason,refused",
+    "reading_minute": "recording_id,freq_hz,width_hz,decoder_id,minute,state,certainty,protocol_id,sampled,visits,peak_db,checked_words,frames,passed,failed",
+    "channel_level": "recording_id,freq_hz,width_hz,first_s,last_s,noise,mean,peak",
+    "metadata_range": "recording_id,freq_hz,width_hz,first,stop",
+}
+
+
+def coverage(pg, db, source, rid, names, setup):
+    """Reuse the writer's staging tables across sealed sources and recording commits."""
+    for table, rows in _coverage(pg, db, source, rid, names, setup):
+        if rows:
+            columns = _COLUMNS[table]
+            stage = f"arriving_{table}"
+            with pg.cursor() as cur:
+                if (
+                    cur.execute("SELECT to_regclass(%s)", ("pg_temp." + stage,)).fetchone()[0]
+                    is None
+                ):
+                    cur.execute(f"CREATE TEMP TABLE {stage} (LIKE {table})")
+                else:
+                    cur.execute(f"TRUNCATE pg_temp.{stage}")
+                with cur.copy(f"COPY pg_temp.{stage}({columns}) FROM STDIN") as copy:
+                    for row in rows:
+                        copy.write_row(row)
+                cur.execute(
+                    f"INSERT INTO {table}({columns}) SELECT {columns} FROM pg_temp.{stage} ON CONFLICT DO NOTHING"
+                )
+
+
 def load(pg, db, sources, rid, versions, sidecars=None, *, parent=None, repeated=None):
     """Replace every row this module owns for one recording, then its counts."""
     for table in ("burst", "reading", "channel_level", "metadata_range"):
@@ -405,20 +407,7 @@ def load(pg, db, sources, rid, versions, sidecars=None, *, parent=None, repeated
         ).rowcount
         setup["clip_repeats"] = [calls, messages, signals]
     for source in sources:
-        for table, rows in _coverage(pg, db, source, rid, names, setup):
-            if rows:
-                # Both halves of a release move can describe the same channel.
-                with pg.cursor() as cur:
-                    cur.execute(
-                        f"CREATE TEMP TABLE arriving (LIKE {table}) ON COMMIT DROP", prepare=False
-                    )
-                    with cur.copy("COPY arriving FROM STDIN") as copy:
-                        for row in rows:
-                            copy.write_row(row)
-                    cur.execute(
-                        f"INSERT INTO {table} SELECT * FROM arriving ON CONFLICT DO NOTHING"
-                    )
-                    cur.execute("DROP TABLE arriving")
+        coverage(pg, db, source, rid, names, setup)
     pg.execute("UPDATE recording SET setup=%s WHERE id=%s", (json.dumps(setup), rid))
     _summarise(pg, rid)
     return copied
@@ -434,7 +423,7 @@ def _summarise(pg, rid):
     hours.update(
         h
         for (h,) in pg.execute(
-            """INSERT INTO recording_activity
+            """INSERT INTO recording_activity(recording_id,hour,freq_hz,protocol_id,kind,encrypted,checked,events,seconds,first_t,last_t,best_snr_db)
         SELECT recording_id,date_trunc('hour',t),freq_hz,coalesce(protocol_id,0),kind,encrypted,checked,
          count(*),coalesce(sum(seconds::float8),0),min(t),max(t),max(snr_db)
         FROM event WHERE recording_id=%s GROUP BY 1,2,3,4,5,6,7 RETURNING hour""",
@@ -443,7 +432,7 @@ def _summarise(pg, rid):
     )
     pg.execute("DELETE FROM burst_activity WHERE recording_id=%s", (rid,))
     pg.execute(
-        """INSERT INTO burst_activity SELECT recording_id,date_trunc('hour',t),freq_hz,
+        """INSERT INTO burst_activity(recording_id,hour,freq_hz,bursts,empty,seconds,best_snr_db) SELECT recording_id,date_trunc('hour',t),freq_hz,
         count(*) FILTER(WHERE NOT empty),count(*) FILTER(WHERE empty),
         coalesce(sum(seconds::float8) FILTER(WHERE NOT empty),0),max(snr_db) FILTER(WHERE NOT empty)
         FROM burst WHERE recording_id=%s GROUP BY 1,2,3""",
