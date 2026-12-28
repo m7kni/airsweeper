@@ -210,6 +210,7 @@ def consumers(path: str, change: str) -> set[str]:
         "tests/test_harvest_move_repair.py",
         "tests/test_harvest_evidence.py",
         "tests/test_harvest_copies.py",
+        "tests/test_copy_policy.py",
     }:
         return {"database"}
     if path in {"docs/viewer/deploy.md", "docs/viewer/compose.example.yml"}:
