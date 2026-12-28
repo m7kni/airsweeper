@@ -49,7 +49,7 @@ class Cohere:
         return Parakeet(self.parakeet, self.verifier_version)
 
     def decode(self, samples):
-        return decode_batch(self.python, self.directory, samples, len(samples))
+        return decode_batch(self.python, self.directory, samples)
 
     def decide(self, audio, first, repeat, verifier):
         from airsweeper.listen_transcribe import _plausible, _words
@@ -66,6 +66,8 @@ class Cohere:
             raise ValueError
         trust = min(scores)
         segment["confidence"] = trust
+        if any(part.get("complete", True) is not True for part in (first, repeat)):
+            return "speech_not_understood", None, None, "[]", 0.0
         if words != _words(verifier):
             segment["verifier_text"] = verifier
             return "uncertain", None, "en", json.dumps([segment]), 0.0
@@ -81,7 +83,7 @@ class Cohere:
         return "transcribed", text, "en", json.dumps([segment]), trust
 
     def read(self, rows, lock):
-        from airsweeper.listen_transcribe import _heard, _pcm, _read_mp3
+        from airsweeper.listen_transcribe import _decoded, _heard, _read_mp3
 
         pending = []
         for row in rows:
@@ -90,13 +92,13 @@ class Cohere:
                 yield row, mp3
                 continue
             try:
-                audio = _pcm(mp3)
+                samples, audio = _decoded(mp3)
                 if not _heard(audio):
                     yield row, ("no_speech", None, None, "[]", 0.0)
                 elif len(audio) > 30 * 8000:
                     yield row, ("speech_not_understood", None, None, "[]", 0.0)
                 else:
-                    pending.append((row, audio, _pcm(mp3, 16000).astype(np.float32)))
+                    pending.append((row, audio, samples))
             except subprocess.CalledProcessError, ValueError:
                 yield row, "invalid_audio"
             except subprocess.TimeoutExpired:

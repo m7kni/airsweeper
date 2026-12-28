@@ -151,6 +151,12 @@ as the event index. The check detects radio errors and leaves the MAC unverified
 
 ## Local speech transcription
 
+Choose a local reader with `speech.backend`. The transcription command shares
+batch admission and retry rules across SQLite and the OpenVINO replica. Each
+store rechecks ownership before saving a result. The local decoder reads an MP3
+once at 16 kHz per attempt. The speech gate uses a resampled copy, never the
+other way round. A separate speaker labelling job can read the recording again.
+
 ### Automatic transcripts for search
 
 Point the transcription service at the harvest SQLite database. It reads completed clear
@@ -203,7 +209,7 @@ The private search copy keeps each model's own reading. `listen_transcripts.py` 
 | Object | What it holds |
 | --- | --- |
 | `transcript` | One row per call key and model: version, state, text, language, timed segments, score, failure, attempts, settings, the start of the model run and the time it was loaded |
-| `transcript_model` | The models that the latest transcription run was set to use, and for which types |
+| `transcript_model` | The models that the latest automatic transcription run was set to use, and for which types |
 | `call_transcript` | A view with one row per call and model, and one state |
 | `document` with part `transcript` | The joined text of a call for search, with the warning, model names and versions |
 
@@ -225,7 +231,8 @@ works out `waiting` and `not allowed` when it is read, so they are right as soon
   because the audio changed.
 
 Quality is a model score, not a probability that the text is right. For Cohere it is
-the lowest generated token probability, or zero for an incomplete span. For ATC use
+the lowest generated token probability across non-empty spans. Incomplete
+readings and decoder loops are rejected. For ATC use
 the lower of the geometric mean token probability and one minus the no-speech probability.
 Keep the lowest segment score. Empty results and missing scores have no quality value.
 Do not compare raw scores across models.

@@ -151,7 +151,8 @@ def _models(pg, db, source):
 
     rows = []
     latest = db.execute("""SELECT unixepoch(started),settings FROM runs
-        WHERE program='transcribe' ORDER BY id DESC LIMIT 1""").fetchone()
+        WHERE program='transcribe' AND json_type(settings,'$.airband')='object'
+        ORDER BY id DESC LIMIT 1""").fetchone()
     if latest and (config := json.loads(latest[1])).get("airband"):
         airband = config["airband"]
         for model, version, protocols in (

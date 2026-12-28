@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import numpy as np
+from scipy.signal import resample_poly
 
 from airsweeper import diagnostics, listen_store, telemetry
 from airsweeper.detectors.analogue import AUDIO_HZ, speech
@@ -145,6 +146,12 @@ def _pcm(mp3: bytes, rate: int = AUDIO_HZ) -> np.ndarray:
     return np.frombuffer(raw, "<i2").astype(float) / 32768
 
 
+def _decoded(mp3: bytes) -> tuple[np.ndarray, np.ndarray]:
+    """Keep the model input intact. Only the speech gate needs an 8 kHz copy."""
+    samples = _pcm(mp3, 16000).astype(np.float32)
+    return samples, resample_poly(samples, AUDIO_HZ, 16000)
+
+
 def _heard(audio: np.ndarray) -> bool:
     if np.max(np.abs(audio), initial=0) <= 0.001 or not speech(audio, "flat").margin_db > 0:
         return False
@@ -163,19 +170,24 @@ def _words(text: str) -> list[str]:
     return re.findall(r"\w+", text.casefold())
 
 
+def _hallucination(text):
+    words = _words(text)
+    triples = Counter(zip(words, words[1:], words[2:], strict=False))
+    return max(triples.values(), default=0) >= max(8, len(words) / 5) or " ".join(words) in {
+        "thank you",
+        "thanks",
+        "thanks for watching",
+        "thank you for watching",
+        "goodbye",
+        "bye",
+    }
+
+
 def _plausible(text, start, end, audio):
     words = _words(text)
     return not (
         not words
-        or " ".join(words)
-        in {
-            "thank you",
-            "thanks",
-            "thanks for watching",
-            "thank you for watching",
-            "goodbye",
-            "bye",
-        }
+        or _hallucination(text)
         or len(words) > 6 * (end - start) + 1
         or len(set(words)) * 2 < len(words)
         or not _heard(audio[int(start * AUDIO_HZ) : int(end * AUDIO_HZ)])
@@ -217,12 +229,12 @@ def _candidate(result: dict, audio: np.ndarray) -> tuple[str, list[dict], float]
 
 
 def _read(mp3: bytes, config: Settings | Parakeet) -> tuple:
-    audio = _pcm(mp3)
+    samples, audio = _decoded(mp3)
     if not _heard(audio):
         return "no_speech", None, None, "[]", 0.0
     unclear = ("speech_not_understood", None, None, "[]", 0.0)
     if isinstance(config, Parakeet):
-        proposal = config.candidate(mp3)
+        proposal = config.candidate(samples)
         if not proposal:
             return unclear
         segment, trust = proposal
@@ -476,7 +488,7 @@ def _profile(*, backend=None, **settings) -> Automatic | Cohere | Parakeet | Set
 def command(argv: list[str]) -> int:
     """Process each pending MP3 once, reporting only counts and elapsed time."""
     parser = argparse.ArgumentParser(prog="airsweeper listen transcribe")
-    parser.add_argument("--database", type=Path, required=True)
+    parser.add_argument("--database", type=Path, help="SQLite store (not for OpenVINO)")
     parser.add_argument(
         "--config", type=Path, required=True, help="TOML file with a [speech] section"
     )
@@ -488,7 +500,19 @@ def command(argv: list[str]) -> int:
 
     try:
         settings = tomllib.loads(args.config.read_text())
-        config = _profile(**settings["speech"])
+        speech_settings = settings["speech"]
+        if not isinstance(speech_settings, dict):
+            raise TypeError
+        if speech_settings.get("backend") == "openvino":
+            from airsweeper.listen import openvino_job
+
+            if args.database or args.call is not None:
+                raise ValueError
+            openvino_job.profile(args.watch, **speech_settings)
+            return 0
+        if not args.database:
+            raise ValueError
+        config = _profile(**speech_settings)
         lock = settings.get("gpu", {}).get("lock")
         if not lock and (
             isinstance(config, (Cohere, Automatic)) or (args.watch and isinstance(config, Settings))

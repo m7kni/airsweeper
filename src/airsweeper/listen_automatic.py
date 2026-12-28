@@ -110,14 +110,23 @@ def _atc(config, mp3):
 
 
 def _result(text, segments, language):
+    from airsweeper.listen_transcribe import _hallucination
+
     if language is not None and not isinstance(language, str):
         raise TypeError
+    if text and _hallucination(text):
+        raise ValueError
     for part in segments:
         if not isinstance(part["text"], str):
             raise TypeError
+        if part["text"].strip() and (
+            part.get("complete", True) is not True or _hallucination(part["text"])
+        ):
+            raise ValueError
         start, end, quality = part["start"], part["end"], part["confidence"]
         if not 0 <= start <= end < math.inf or (quality is not None and not 0 <= quality <= 1):
             raise ValueError
+    segments = [s for s in segments if s["text"].strip()]
     scores = [s["confidence"] for s in segments]
     quality = min(scores) if text and scores and None not in scores else None
     return text or None, language, json.dumps(segments, allow_nan=False), quality

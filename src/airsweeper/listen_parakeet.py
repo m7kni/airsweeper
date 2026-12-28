@@ -49,10 +49,9 @@ class Parakeet:
         self.recognizer.decode_stream(stream)
         return stream.result
 
-    def candidate(self, mp3: bytes):
-        from airsweeper.listen_transcribe import _pcm, _words
+    def candidate(self, samples: np.ndarray):
+        from airsweeper.listen_transcribe import _words
 
-        samples = _pcm(mp3, 16000).astype(np.float32)
         if len(samples) > 16000 * 30:
             return None
         first = self._decode(samples)

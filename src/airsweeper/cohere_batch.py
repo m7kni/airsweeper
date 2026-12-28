@@ -20,7 +20,9 @@ def budget(seconds):
 
 def decode(model, processor, samples, torch):
     batch = processor.apply_transcription_request(
-        samples, language="en", transcript_mode="verbatim"
+        [np.pad(x, (0, 480 - len(x))) if len(x) < 480 else x for x in samples],
+        language="en",
+        transcript_mode="verbatim",
     ).to("cuda", dtype=model.dtype)
     limits = [budget(len(x) / 16000) for x in samples]
     output = model.generate(
@@ -52,6 +54,7 @@ def decode(model, processor, samples, torch):
         results.append(
             {
                 "text": texts[i].strip(),
+                "complete": complete,
                 "start": max(0, (active[0] - 2) * 0.08) if active else 0,
                 "end": min(len(samples[i]) / 16000, (active[-1] + 3) * 0.08) if active else 0,
                 "confidence": min(scores[i][:count]) if complete else 0.0,

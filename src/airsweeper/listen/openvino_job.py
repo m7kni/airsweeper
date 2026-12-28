@@ -290,13 +290,42 @@ async def _command(args):
             await pool.close()
 
 
-def main(argv=None):
-    args = _options(argv)
+def profile(watch, *, backend, dsn_file, root, python, models, timeout=180):
+    """Use the same validated replica options from listen transcribe."""
+    if (
+        backend != "openvino"
+        or not isinstance(root, list)
+        or not 1 <= len(root) <= 2
+        or not all(isinstance(v, str) and v.strip() for v in (dsn_file, python, models, *root))
+        or type(timeout) is not int
+        or timeout < 1
+    ):
+        raise ValueError
+    options = [
+        f"--dsn-file={dsn_file}",
+        f"--python={python}",
+        f"--models={models}",
+        f"--timeout={timeout}",
+        *[f"--root={item}" for item in root],
+    ]
+    if watch:
+        options.append("--watch")
+    _execute(_options(options))
+
+
+def _execute(args):
     telemetry.init("radio-transcribe", source=__file__)
     try:
         asyncio.run(_command(args))
     except Exception as error:  # noqa: BLE001 - database and model errors can contain private data
-        sys.exit("Transcription stopped: " + type(error).__name__)
+        raise RuntimeError("Transcription stopped: " + type(error).__name__) from None
+
+
+def main(argv=None):
+    try:
+        _execute(_options(argv))
+    except RuntimeError as error:
+        sys.exit(str(error))
     finally:
         telemetry.shutdown()
 

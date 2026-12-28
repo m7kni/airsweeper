@@ -471,7 +471,7 @@ The transcription settings file is separate from the sweep configuration. Choose
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `speech.backend` | inferred from the other settings | Choose `parakeet` (CPU), `http` (local server), `cohere` (verified GPU) or `automatic` (unverified search). Existing files need no change. Naming the same profile does not reprocess completed calls. |
+| `speech.backend` | inferred from the other settings | Choose `parakeet` (CPU), `http` (local server), `cohere` (verified GPU) `automatic` (unverified search) or `openvino` (grouped replica). Existing files need no change. Naming the same profile does not reprocess completed calls. |
 | `speech.directory` | required | Local model directory for Parakeet or Cohere. |
 | `speech.version` | required | Operator-supplied model version. |
 | `speech.python` | required for Cohere | Python executable for the GPU worker. |
@@ -501,6 +501,21 @@ Expose one discrete Intel GPU. Under the model directory put the
 in `cohere` and the OpenVINO GenAI INT8 export of the
 [ATC fine-tune](https://huggingface.co/jacktol/whisper-large-v3-finetuned-for-ATC/tree/d82c726fc7021239f28988126005285ee91c338e)
 in `atc`. The worker runs offline.
+
+Stop the previous writer. Use `airsweeper listen transcribe --config speech.toml`
+without a SQLite database. The root list takes one or two audio mounts.
+
+```toml
+[speech]
+backend = "openvino"
+dsn_file = "writer.dsn"
+root = ["/stored/results=/media/results"]
+models = "/models"
+python = "/opt/speech/bin/python"
+timeout = 180
+```
+
+For a read-only comparison use the module command:
 
 ```sh
 python -m airsweeper.listen.openvino_job --dsn-file writer.dsn \
