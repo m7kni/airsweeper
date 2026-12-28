@@ -1,0 +1,220 @@
+"""Synthetic node spool, storage outage and lease handover. No radio or database."""
+
+import fcntl
+import os
+import signal
+import time
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from airsweeper.harvest import bundles, cluster, leases, progress, recording
+import itertools
+
+
+@pytest.fixture
+def node(tmp_path):
+    plan_file = tmp_path / "plan"
+    entry = {
+        "metadata": str(tmp_path / "scene.sigmf-meta"),
+        "channels": ["200000000:15000:listen-am"],
+        "memory_mib": 1,
+    }
+    progress.write(plan_file, entry)
+    plan, _ = leases.read_plan(plan_file, "synthetic")
+    cfg = {
+        "node": "worker",
+        "spool": str(tmp_path / "spool"),
+        "results": str(tmp_path / "shared"),
+        "dsn_file": str(tmp_path / "unused"),
+        "plan": str(plan_file),
+        "release": "synthetic",
+        "result_floor_bytes": 0,
+        "floor_bytes": 0,
+        "workers": 2,
+        "threads": 2,
+        "copy_slots": 1,
+        "budget_mib": 2,
+        "lease_seconds": 10,
+        "timeout_seconds": 60,
+        "idle_seconds": 30,
+    }
+    progress.write(tmp_path / "settings", cfg)
+    spool = Path(cfg["spool"]) / plan
+    spool.mkdir(parents=True)
+    marks = spool / "marks/1"
+    marks.mkdir(parents=True)
+    (marks / "lock").touch()
+    lease = leases.Lease(1, 1, 1, 1)
+    root = cluster.setup(cfg, plan, entry, lease, 1, spool)
+    folder = root / "result"
+    folder.mkdir()
+    (folder / "harvest.db").write_bytes(b"synthetic")
+    return SimpleNamespace(
+        cfg=cfg,
+        plan=plan,
+        spool=spool,
+        root=root,
+        marks=marks,
+        lease=lease,
+        folder=folder,
+        target=Path(cfg["results"]) / plan / "1/1",
+    )
+
+
+def seal(node):
+    manifest = node.folder / "manifest.json"
+    progress.write(manifest, {"files": bundles.manifest(node.folder)})
+    return bundles.sha(manifest)
+
+
+def test_publication_outage(node, monkeypatch):
+    digest = seal(node)
+    delays = []
+
+    def wait(delay):
+        delays.append(delay)
+        assert len(delays) <= 5, "unbounded publication retries"
+
+    monkeypatch.setattr(recording, "time", SimpleNamespace(sleep=wait))
+    with pytest.raises(OSError):
+        recording.execute(node.root)
+    assert len(delays) >= 2 and all(a < b for a, b in itertools.pairwise(delays))
+    assert not (node.root / "receipt.json").exists()
+    bundles.verify(node.folder, digest)
+    node.target.parents[2].mkdir()
+    recording.execute(node.root)
+    assert progress.read(node.root / "receipt.json")["digest"] == digest
+    bundles.verify(node.target, digest)
+
+
+def test_crash_after_atomic_publish(node, monkeypatch):
+    digest = seal(node)
+    node.target.parents[2].mkdir()
+    rename = Path.rename
+
+    def crash(path, target):
+        result = rename(path, target)
+        if target == node.target:
+            raise SystemExit
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", crash)
+        with pytest.raises(SystemExit):
+            recording.execute(node.root)
+    assert not (node.root / "receipt.json").exists()
+    inode = node.target.stat().st_ino
+    recording.execute(node.root)
+    assert node.target.stat().st_ino == inode
+    assert progress.read(node.root / "receipt.json")["digest"] == digest
+    bundles.verify(node.target, digest)
+
+
+class Queue:
+    """A completed second attempt, or a running first attempt already out of retries."""
+
+    done = True
+    failed = False
+    artifact = 2
+
+    def transaction(self):
+        return nullcontext()
+
+    def execute(self, sql, params=()):
+        if sql.startswith("SELECT to_regclass"):
+            return SimpleNamespace(fetchone=lambda: (None,))
+        if sql.startswith("SELECT node,mode FROM"):
+            return [("", "drain")]
+        if sql.startswith("UPDATE radio.harvest_job j SET heartbeat"):
+            return [(1, 1)]
+        if sql.startswith("UPDATE radio.harvest_job SET crashes"):
+            return SimpleNamespace(rowcount=0)
+        if "state=CASE" in sql:
+            assert params[7] is None, "a failed publisher cannot supply a digest"
+            self.failed = bool(params[0] or params[1] == "error")
+            return SimpleNamespace(rowcount=1)
+        if sql.startswith("SELECT state,count"):
+            return [("error" if self.failed else "running", 1)]
+        if sql.startswith("SELECT ordinal FROM"):
+            return [(1,)] if self.done else []
+        if "FOR UPDATE" in sql:
+            assert "state='done'" in sql and "expires IS NULL" in sql
+            return SimpleNamespace(fetchone=lambda: (self.artifact,) if self.done else None)
+        raise AssertionError(sql)
+
+
+@pytest.mark.parametrize("elapsed", ["idle", "wall"])
+def test_sealed_timeout(node, monkeypatch, elapsed):
+    digest = seal(node)
+    pg = Queue()
+    pg.done = False
+    proc = Mock(returncode=-signal.SIGKILL)
+    proc.poll.return_value = None
+    monkeypatch.setattr(os, "killpg", Mock())
+    child = cluster.Child(node.root, proc, 1, oom=10**12)
+    if elapsed == "idle":
+        child.last = time.monotonic() - 31
+    else:
+        child.began = time.monotonic() - 61
+    active = {node.lease: child}
+    cluster.supervise(pg, node.cfg, node.plan, [], node.spool, active, None, False, False)
+    assert not active and pg.failed, "sealed worker escaped its deadline"
+    bundles.verify(node.root.with_suffix(".interrupted") / "result", digest)
+
+
+def test_expired_writer_and_unrelated_worker(node, capsys):
+    stale = node.root.rename(node.root.with_suffix(".stale"))
+    other = leases.Lease(2, 1, 1, 1)
+    pg = Queue()
+    pg.done = False
+
+    def clean(active):
+        cluster.clean_marks(pg, node.plan, node.spool, active, node.cfg)
+
+    clean([])
+    with (node.marks / "lock").open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        pg.done = True
+        clean([other])
+        # A worker that slept through expiry can still finish writing its private spool.
+        (stale / "result/harvest.db").write_bytes(b"awake")
+    clean([node.lease, leases.Lease(1, 2, 1, 1)])
+    assert (stale / "result/harvest.db").read_bytes() == b"awake"
+    clean([other])
+    assert not stale.exists()
+    log = capsys.readouterr().err
+    assert "ordinal=1" in log and "bytes=" in log and str(node.root) not in log
+
+
+@pytest.mark.parametrize("protected", ["sealed", "accepted", "symlink", "hardlink", "unknown"])
+def test_retain_uncertain_or_protected_work(node, protected):
+    pg = Queue()
+    original = node.spool.parent / "original"
+    original.write_bytes(b"keep")
+    if protected == "sealed":
+        seal(node)
+    elif protected == "accepted":
+        pg.artifact = 1
+    elif protected == "symlink":
+        (node.folder / "marks").symlink_to(original.parent, target_is_directory=True)
+    elif protected == "hardlink":
+        (node.folder / "harvest.db").unlink()
+        (node.folder / "harvest.db").hardlink_to(original)
+    else:
+        (node.folder / "unknown").write_bytes(b"keep")
+    stale = node.root.rename(node.root.with_suffix(".interrupted"))
+    cluster.clean_marks(pg, node.plan, node.spool, [], node.cfg)
+    assert (stale / "result/harvest.db").exists()
+    assert original.read_bytes() == b"keep"
+
+
+def test_cleanup_preview(node, tmp_path, monkeypatch, capsys):
+    stale = node.root.rename(node.root.with_suffix(".stale"))
+    monkeypatch.setattr(cluster, "connect", lambda cfg: nullcontext(Queue()))
+    assert cluster.main([str(tmp_path / "settings"), "clean-preview"]) == 0
+    assert (stale / "result/harvest.db").read_bytes() == b"synthetic"
+    assert "ordinal=1" in capsys.readouterr().out
