@@ -85,6 +85,14 @@ The condition `when` is `match`, `group`, `identity`, `protocol`, `rare`, `pause
 
 ### Messages and batch checks
 
+Choose **Protocol reports** in **Messages and data** to see APRS, ACARS, VDL2, LoRa, mesh and
+radiosonde reports, including frames without message text. Select a row for details. The default
+message list stays the same.
+
+For the same list through `GET /messages`, set `message_group` to `"reports"` in the JSON filter.
+The optional `report` field summarises visible metadata, such as a spreading factor or frame number.
+This list does not include text previews.
+
 `GET /messages` adds message previews and the handset payload state to the same paged list.
 It defaults to `message_group: "messages"` in the JSON filter. Use `"pages"` for pager addresses
 without text or `"batches"` for checks of whole batches. A checked batch does not establish a
