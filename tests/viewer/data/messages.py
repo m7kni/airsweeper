@@ -18,6 +18,15 @@ VARIANTS = {
 }  # fmt: skip
 
 
+def reports(made: data.Recording) -> None:
+    """Add invented public frame metadata without message documents."""
+    made.heard("acars", 15, decoded={"type": "downlink", "label": "EX"})
+    made.heard("vdl2", 16, decoded={"type": "AVLC", "block_id": 3})
+    made.heard("lora", 17, decoded={"type": "PHY", "factor": 8})
+    made.heard("meshcore", 18, decoded={"type": "relay", "hop_limit": 2})
+    made.heard("rs41", 19, decoded={"type": "weather", "frame": 52})
+
+
 def load(pg: psycopg.Connection, folder: Path) -> tuple[str, dict[int, str]]:
     """Return the public recording and the key at each fixture offset in seconds."""
     made = data.Recording(
@@ -52,6 +61,7 @@ def load(pg: psycopg.Connection, folder: Path) -> tuple[str, dict[int, str]]:
     )  # fmt: skip
     made.heard("aprs", 13, decoded={"type": "comment", "text": "Invented packet comment"})
     made.heard("pocsag", 14, decoded={**PAGER, "text": "   "})
+    reports(made)
     path = folder / "messages.db"
     with listen_store.run(path, {}) as (db, run):
         listen_store.insert(db, run, data.AUDIO, made.rows, made.source)

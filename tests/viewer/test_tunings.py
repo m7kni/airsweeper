@@ -6,7 +6,7 @@ import pytest
 
 from airsweeper.viewer import jobs
 from airsweeper.viewer.query import Filter, search
-from tests.viewer.data import Recording, calls
+from tests.viewer.data import Recording, calls, messages
 from tests.viewer.test_calls import group
 from tests.viewer.test_edits import EVENT_READS, World, change, world
 from tests.viewer.test_export import Exports, exports
@@ -97,6 +97,32 @@ def test_grouped_calls(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
         one["snr_db"]
         for one in everything(client, filter={"frequencies": [{"hz": made.centre + 900}]})
     ] == [12, 12]
+
+
+def test_protocol_reports(world: World) -> None:
+    made = Recording("reports", "EX-T", calls.SIX, calls.CHANNEL)
+    messages.reports(made)
+    made.heard("aprs", 20, decoded={"type": "weather", "symbol": {"nested": 1}})
+    made.heard("pocsag", 21, decoded={"type": "tone"})
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    scope = {"recordings": [made.source["uid"][:32]]}
+    wanted = scope | {"message_group": "reports"}
+    reply = client.get("/api/v1/messages", params={"filter": json.dumps(wanted)})
+    assert reply.status_code == 200, reply.text
+    page = reply.json()
+    assert [row["report"] for row in page["items"]] == [
+        "Report: weather",
+        "Sonde: weather · Frame: 52",
+        "Packet: relay · Hop limit: 2",
+        "Packet: PHY · Spreading factor: 8",
+        "Frame: AVLC · Block: 3",
+        "Frame: downlink · Label: EX",
+    ]
+    assert total(client, filter=page["filter"], marker=page["marker"])["count"] == 6
+    default = client.get("/api/v1/messages", params={"filter": json.dumps(scope)})
+    assert default.json()["items"] == []
 
 
 def test_pager_frames_and_named_signals(world: World) -> None:
