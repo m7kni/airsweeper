@@ -205,11 +205,23 @@ def _cu8_dc(iq: NDArray[np.complex64], window: NDArray[np.float32], step: float)
     if not 0.25 * step <= max(abs(mean.real), abs(mean.imag)) <= 2.5 * step:
         return 0j
     residual = (iq - mean).reshape(-1, window.size)
-    power = np.mean(np.abs(fft.fft(residual * window, axis=1)) ** 2, axis=0)
+    bins = fft.fft(residual * window, axis=1)
+    power = np.mean(np.abs(bins) ** 2, axis=0)
     # Require a peak at least 6 dB over the local background after DC removal.
     nearby = np.r_[power[-4:], power[:5]]
     background = np.r_[power[-64:-8], power[9:65]]
-    return mean if nearby.max() > 4 * np.median(background) else 0j
+    peak = int(nearby.argmax()) - 4
+    if power[peak] <= 4 * np.median(background):
+        return 0j
+
+    # With AM at the tuning point, the mean is the carrier. In its phase
+    # frame the envelope is real, so opposite sidebands are conjugates.
+    # Keep the carrier if over half the pair's power is coherent this way.
+    rotate = mean.conjugate() / abs(mean)
+    paired = np.mean(bins[:, peak] * bins[:, -peak]) * rotate**2
+    if paired.real > 0.5 * (power[peak] + power[-peak]) / 2:
+        return 0j
+    return mean
 
 
 def make_survey(reader: Reader, usable_hz: int = 0, burst_map: bool = True) -> Survey:
@@ -249,7 +261,8 @@ def make_survey(reader: Reader, usable_hz: int = 0, burst_map: bool = True) -> S
             iq = iq[: block + size // 2]
         parts = iq[:block].view(np.float32)
         clipped += int(np.count_nonzero(np.abs(parts) >= limit))
-        if row == 0 and meta.format == "cu8":
+        # One estimate cannot be assumed to hold across a capture gap.
+        if row == 0 and meta.format == "cu8" and not meta.gaps:
             full = meta.full_scale or FULL_SCALE[meta.format]
             dc = _cu8_dc(iq[:block], window, 1 / (meta.scale * full))
         if dc:
