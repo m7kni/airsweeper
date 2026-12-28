@@ -370,6 +370,8 @@ snapshot to the viewer's derived schema. Its merged signal keys have meaning onl
 that snapshot. The viewer reads search events independently by frequency, so reloading
 the search copy cannot attach an old identification to a different event.
 
+For recordings already in the search copy, the viewer can also read [prepared survey media](../viewer/signal.md) from a mapped clips root. A clip set takes precedence. Without one, bounded cuts of the original archive pass the same whole-band sample policy before the viewer reads any samples. The viewer never opens the survey catalogue on this path.
+
 The `listen sync` command reads one SQLite snapshot per source and transaction. It compares digests
 in batches, copies changed rows to staging tables and removes missing events after a complete scan.
 The original event key stays in the search copy. Its first 128 bits identify the event in PostgreSQL.
