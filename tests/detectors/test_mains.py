@@ -1,6 +1,8 @@
 """Invented mains energy device links through the normal readers."""
 
 import binascii
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
 
 import numpy as np
@@ -11,7 +13,7 @@ from airsweeper.channel import Channel
 from airsweeper.detectors.base import Context
 from airsweeper.detectors.fast_pair import FastPair
 from airsweeper.detectors.mains import MainsEnergy
-from airsweeper.harvest import decode, parse
+from airsweeper.harvest import decode, parse, store
 from airsweeper.harvest.stream import Tuning, windows
 from airsweeper.model import Candidate, Certainty, Span
 from airsweeper.synth import mains
@@ -151,6 +153,49 @@ def test_weak_frame_sample_shift(shift):
     hits = _read(np.pad(weak, (shift, 3 - shift)))
     assert [hit.certainty for hit in hits] == [Certainty.DECODED]
     assert hits[0].facts == {"frame_type": "short", "voltage_v": 230.1}
+
+
+def test_distinct_checked_frames_saved_once(tmp_path):
+    rng = np.random.default_rng(34)
+    first = mains.burst(rng, 34)
+    again = mains.burst(rng, 34)  # Different body, same public facts.
+    damaged = mains.burst(rng, 61, flip=200)
+    waves = [first, damaged, first, again, mains.burst(rng, 30), mains.burst(rng, 61)]
+    iq = np.concatenate([np.pad(wave, 14000) for wave in waves])
+    write_scene(tmp_path, "several", iq, 868000000, mains.RATE)
+    path = tmp_path / "several.sigmf-meta"
+    requests = parse(["868000000:200000:mains-energy"])
+    with store.connect(tmp_path, {}) as (db, run):
+        work = store.claim(db, path, requests, 0, False, False, tmp_path, True, False)
+        assert work
+        result = decode.scan(work, None)
+        assert not result[1]
+        store.finish(db, run, work, *result)
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        saved = db.execute(
+            """SELECT json_extract(fields,'$.decoded.frame_type'),
+            json_extract(fields,'$.decoded.voltage_v'),json_extract(fields,'$.decoded.frequency_hz')
+            FROM messages WHERE passed=1 AND raw IS NULL AND text IS NULL ORDER BY id"""
+        ).fetchall()
+    assert saved == [
+        ("medium", None, None),
+        ("medium", None, None),
+        ("short", 230.1, None),
+        ("long", None, 50.02),
+    ]
+
+
+def test_distinct_checked_frames_across_pieces_and_limit():
+    rng = np.random.default_rng(64)
+    first = np.pad(mains.burst(rng, 38), 500)
+    later = [np.pad(mains.burst(rng, 30, readings=(2100 + i,)), 500) for i in range(20)]
+    channel = _channel(np.concatenate([first, first, *later]))
+    split = len(first) / mains.RATE
+    channel.times = (Span(0, split), Span(1, 1 + channel.seconds - split))
+    hits = list(MainsEnergy().examine(channel, Context(0, mains.RATE, 60)))
+    assert hits[0].facts == {"frame_type": "length-38"}
+    assert [h.facts["voltage_v"] for h in hits[1:]] == [210 + i / 10 for i in range(15)]
+    assert len(_read(channel.iq, seconds=10**7)) == 1
 
 
 def test_full_recording_budget(tmp_path):
