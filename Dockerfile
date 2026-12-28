@@ -27,7 +27,7 @@ RUN tar -xJf /ffmpeg.tar.xz --strip-components=1 && \
     make -j"$(nproc)" ffmpeg
 
 FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
-LABEL org.opencontainers.image.source=https://github.com/rknightion/airsweeper \
+LABEL org.opencontainers.image.source=https://github.com/m7kni/airsweeper \
       org.opencontainers.image.description="Sweeps radio spectrum and works out what every signal is"
 # Debian radio packages keep their own licences: see THIRD_PARTY.md
 RUN apt-get update && \

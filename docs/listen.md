@@ -8,7 +8,7 @@ reader: operator
 
 Run `listen` only on recordings you have authority to decode. It saves speech, identifiers, times and positions in a private folder. Read [law and privacy](law-and-privacy.md) first.
 
-Install airsweeper beside the recordings. The container includes [FFmpeg](https://ffmpeg.org/) with MP3 and AAC encoders. Outside the container, put FFmpeg with libmp3lame or AAC on your PATH. For digital voice install [dsd-fme](https://github.com/lwvmobile/dsd-fme) separately with per-call WAV files, the event journal and Codec2 for M17. Check the [licences and patent notice](https://github.com/rknightion/airsweeper/blob/main/THIRD_PARTY.md). APRS needs neither program.
+Install airsweeper beside the recordings. The container includes [FFmpeg](https://ffmpeg.org/) with MP3 and AAC encoders. Outside the container, put FFmpeg with libmp3lame or AAC on your PATH. For digital voice install [dsd-fme](https://github.com/lwvmobile/dsd-fme) separately with per-call WAV files, the event journal and Codec2 for M17. Check the [licences and patent notice](https://github.com/m7kni/airsweeper/blob/main/THIRD_PARTY.md). APRS needs neither program.
 
 External radio decoders use your `PATH` and the settings supplied for that decoder. Install their libraries where the system can find them without extra shell variables. The standalone and pooled voice readers still accept `AIRSWEEPER_VOCODER=legacy`.
 
@@ -212,6 +212,10 @@ colour code and the time on air in `duration_s`. Every idle burst must pass its 
 code and product code and hold the exact message of the standard. The message has no
 CRC, so it does not count in the CRC totals. If one slot is busy there is no idle row.
 
+Some systems change the checksum of their signalling to keep other radios out. Every
+such message counts as a failed CRC, and the reader saves nothing of it. Clear signals
+with failures only point to this. Weak signals fail now and then and pass in between.
+
 An offline caller can use `listen_dmr.read(iq, rate, "dmr")` on one channel
 or cut. It returns rows with offsets in seconds and separate CRC pass and
 failure totals. The decoder name and version travel with each row.
@@ -313,7 +317,7 @@ airsweeper listen 440 --decoder-pool ../dsd-pool --out pooled
 ```
 
 The build uses the upstream linker command and a copy of its main object. Keep this executable
-local. Check the [component terms](https://github.com/rknightion/airsweeper/blob/main/THIRD_PARTY.md)
+local. Check the [component terms](https://github.com/m7kni/airsweeper/blob/main/THIRD_PARTY.md)
 before building. Each of up to four busy channel threads keeps one parent alive. A fresh child
 handles each stretch. Requests that still fail after any automatic retry appear in the normal retry list.
 Omit `--decoder-pool` to retry with the standalone decoder. Use separate output folders to compare both runs from scratch.
@@ -428,6 +432,7 @@ For a CPU-only English profile, install `airsweeper[speech]` and FFmpeg. Obtain 
 
 ```toml
 [speech]
+backend = "parakeet"
 directory = "/opt/speech/parakeet"
 version = "v3-int8"
 ```
@@ -437,11 +442,13 @@ airsweeper listen transcribe --database calls/listen.db --config speech.toml
 airsweeper listen transcribe --database calls/listen.db --config speech.toml --watch
 ```
 
-The first command processes pending calls and exits. The watcher checks every 15 seconds. `--call ID` retries one call and cannot be combined with `--watch`. The CPU profile compares two readings at different speeds and withholds uncertain text and calls over 30 seconds. It records the result, model version and timed segments in `call_transcripts`. After three failed attempts for the same settings, repair the problem and use `--call` to retry. A changed model version permits fresh attempts.
+The first command processes pending calls and exits. The watcher checks every 15 seconds. `--call ID` retries one call and cannot be combined with `--watch`. The CPU profile compares two readings at different speeds and withholds uncertain text and calls over 30 seconds. It records the result, model version and timed segments in `call_transcripts`.
+
+For verified profiles, the watcher waits at least 60 seconds after the first temporary failure and 120 seconds after the second. It adds up to 14 seconds to each delay and retries on the next poll. Restarting clears the delay but not the limit of three attempts. Invalid audio and HTTP responses 400, 413, 415 and 422 stop automatic retries immediately. After a repair, retry the individual call. Replacing the audio or changing the model version permits fresh attempts.
 
 An alternative uses a local OpenAI-compatible transcription server. Set `endpoint`, `model`, `version`, `verifier` and `verifier_version` under `[speech]`. The two model names must differ. The endpoint must be numeric loopback HTTP with a port and path. Both readings must agree before text is accepted. Watching this profile also requires `[gpu]` with a shared `lock` path and `nvidia-smi`; the worker defers when the card has less than 6144 MiB free.
 
-For automatic search readings, use `python`, `directory`, `version` and optional `batch_size` under `[speech]`, plus `[speech.airband]` with `endpoint`, `model` and `version`, and `[gpu]` with `lock`. The default batch size is 24, with a maximum of 32. The separate Python 3.12 GPU environment and pinned dependencies are listed in [the batch worker](https://github.com/rknightion/airsweeper/blob/main/src/airsweeper/cohere_batch.py). Cohere reads every eligible call and the local airband server also reads `airband-am` and `military-am` by default. These readings are not verified. Each model and version has its own row in `automatic_transcripts`; change the version when weights change. Search shows their model names and warns that the text may contain mistakes. Search sync copies each model's reading with its state and settings, and joins them into one searchable text per call, marked as automatic; the optional embedding sender can read individual transcripts when you enable speech.
+For automatic search readings, use `python`, `directory`, `version` and optional `batch_size` under `[speech]`, plus `[speech.airband]` with `endpoint`, `model` and `version`, and `[gpu]` with `lock`. The default batch size is 24, with a maximum of 32. The separate Python 3.12 GPU environment and pinned dependencies are listed in [the batch worker](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/cohere_batch.py). Cohere reads every eligible call and the local airband server also reads `airband-am` and `military-am` by default. These readings are not verified. Each model and version has its own row in `automatic_transcripts`; change the version when weights change. Search shows their model names and warns that the text may contain mistakes. Search sync copies each model's reading with its state and settings, and joins them into one searchable text per call, marked as automatic; the optional embedding sender can read individual transcripts when you enable speech.
 
 For a verified GPU profile, use `python`, `directory`, `version`, `parakeet` and `verifier_version` under `[speech]`, plus the GPU `lock`. Install the `speech` extra for the CPU verifier. This profile compares two Cohere readings with Parakeet and withholds text unless `minimum` is set above zero and at most one. Measure that threshold on labelled local calls before relying on it. The default batch size is 16, with a maximum of 32, and calls over 30 seconds remain unclear.
 
@@ -451,6 +458,7 @@ The transcription settings file is separate from the sweep configuration. Choose
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
+| `speech.backend` | inferred from the other settings | Choose `parakeet` (CPU), `http` (local server), `cohere` (verified GPU) or `automatic` (unverified search). Existing files need no change. Naming the same profile does not reprocess completed calls. |
 | `speech.directory` | required | Local model directory for Parakeet or Cohere. |
 | `speech.version` | required | Operator-supplied model version. |
 | `speech.python` | required for Cohere | Python executable for the GPU worker. |
@@ -474,7 +482,7 @@ The transcription settings file is separate from the sweep configuration. Choose
 
 Install the `openvino` extra for the job and FFmpeg for the original MP3s. The
 model process needs its own Python 3.12 with the pins in
-[`openvino_speech.py`](https://github.com/rknightion/airsweeper/blob/main/src/airsweeper/listen/openvino_speech.py).
+[`openvino_speech.py`](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/listen/openvino_speech.py).
 Expose one discrete Intel GPU. Under the model directory put the
 [INT8 Cohere conversion](https://huggingface.co/chadouming/cohere-transcribe-2.0-int8-ov/tree/e5a131989f2d1f2a80e09fb50d0092c1d5ec7f75)
 in `cohere` and the OpenVINO GenAI INT8 export of the
@@ -532,7 +540,7 @@ Use `airsweeper listen 868.300 --mode e9ca --save-data --database private/listen
 The mode selects a channel rate. A narrow voice cut cannot replace a wider packet recording.
 Use `--mode` with one of the following names.
 
-* Packet formats include `e9ca`, `fhss-23000`, `cc-76800`, `paired-fsk`, `paired-2400`, `si443x` and `v23-kermit`.
+* Packet formats include `e9ca`, `fhss-23000`, `cc-76800`, `paired-fsk`, `paired-2400`, `si443x`, `v23-kermit` and `manchester-7812`. The last keeps the time, size and check of a message but none of its contents, which look like the changing code of a key.
 * Meter formats include `mbus-2400`, `mbus-n-b`, `wmbus`, `wize-ld1200` and `zigbee-subghz`.
 * Home and sensor formats include `ramses2`, `zwave`, `x3d`, `toyota-tpms`, `telemetry-crc8`, `sensor-rtl433` and `eurochron`. The external rtl_433 program supplies X3D, Toyota, sensor-rtl433 and Eurochron. Eurochron lacks a checksum and goes into observations.
 * Radio profiles include `lora`, `meshtastic` and `meshcore`. Check the scope of the integrity result on each row. A valid header alone cannot verify a payload. With a passing PHY CRC-16, the reader returns clear LoRa APRS text or public Meshtastic and LoRaWAN data headers. The Meshtastic application port is inside the protected body. LoRaWAN exposes the low 16 bits of the counter and an optional port. Its MIC is unchecked. Other bodies stay private.

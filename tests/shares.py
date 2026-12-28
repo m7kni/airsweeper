@@ -36,17 +36,45 @@ SECONDS = {
     "tests/test_harvest_long_packets.py": 55,
     "tests/detectors/test_ofdm.py": 55,
     "tests/detectors/test_interference.py": 50,
+    # Search integration: medians of at least 9s rounded to 5s, otherwise use
+    # the 6s fallback. Pytest only prints the slowest 15 phases per shard, so
+    # these sums from four successful runs are lower bounds, not full times.
+    "tests/test_harvest_copies.py": 35,
+    "tests/test_harvest_move_pg.py": 15,
+    "tests/test_harvest_move_repair.py": 15,
+    "tests/viewer/test_alerts.py": 15,
+    "tests/viewer/test_app.py": 10,
+    "tests/viewer/test_audit_coverage.py": 20,
+    "tests/viewer/test_coverage_load.py": 35,
+    "tests/viewer/test_export.py": 85,
+    "tests/viewer/test_items.py": 10,
+    "tests/viewer/test_jobs.py": 10,
+    "tests/viewer/test_live.py": 10,
+    "tests/viewer/test_media_catalogue.py": 20,
+    "tests/viewer/test_openapi.py": 10,
+    "tests/viewer/test_scale.py": 10,
+    "tests/viewer/test_search.py": 60,
+    "tests/viewer/test_signal.py": 30,
+    "tests/viewer/test_unusual.py": 30,
 }
 
 
 def share(names: list[str], part: str, times: dict[str, int], default: int) -> list[str]:
-    """Put the longest files first, always giving the next to the lightest share."""
+    """Select a test share, rejecting a split that would leave empty shares."""
     if not re.fullmatch(r"[1-9]/[1-9]", part):
         raise ValueError("share must look like 2/4")
     number, count = map(int, part.split("/"))
     if not number <= count <= len(names):
         raise ValueError("each share must have at least one file")
-    totals = [0] * count
+    return balanced_share(names, number, count, times, default)
+
+
+def balanced_share(
+    names: list[str], number: int, count: int, times: dict[str, int], default: int
+) -> list[str]:
+    """Give the longest work first to the lightest share, using positive weights."""
+    # Extra shares cannot have any files; do not allocate a slot for each one.
+    totals = [0] * min(count, len(names))
     chosen = []
     for name in sorted(names, key=lambda n: (-times.get(n, default), n)):
         slot = totals.index(min(totals))

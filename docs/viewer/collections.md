@@ -1,12 +1,12 @@
 ---
-description: Find a signal type in airwaves, keep examples with your own evidence and share or export an ordered collection.
+description: Find a signal type in airsweeper, keep examples with your own evidence and share or export an ordered collection.
 kind: guide
 reader: user
 ---
 
 # Recognise and save signals
 
-Open **Catalogue** in airwaves. Choose **Type guide** to read about a signal, see its usual width and compare that with what the receivers heard. Where an invented example is available, the picture shows frequency over time. Its sound makes changes in frequency audible.
+Open **Catalogue** in airsweeper. Choose **Type guide** to read about a signal, see its usual width and compare that with what the receivers heard. Where an invented example is available, the picture shows frequency over time. Its sound makes changes in frequency audible.
 
 **All in Search** opens that type with routine frames included. The catalogue counts receptions, including copies. [Search](search.md) can group copies together. A gap can also mean that no receiver was listening. Wait for indexing to finish before drawing conclusions from a zero count.
 

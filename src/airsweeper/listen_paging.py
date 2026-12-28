@@ -408,7 +408,7 @@ def _flex_times(pcm, limit):
                 key = (value >> 4 & 15, value >> 8 & 127)
                 if not any((key, at + d) in seen for d in (-1, 0, 1)):
                     seen.add((key, at))
-                    yield key, at / 1600
+                    yield key, at / 1600, inv == 0
 
 
 def _place(items, anchors, clock_map):
@@ -420,7 +420,7 @@ def _place(items, anchors, clock_map):
                 item["at"] = float(np.interp(times[0], *clock_map)) if clock_map else times[0]
 
 
-def _read(pcm, mode, stream=None, clock_map=None):
+def _read(pcm, mode, stream=None, clock_map=None, *, clip_tool=None):
     if mode == "pocsag":
         return _pocsag(pcm, clock_map)
     pages = defaultdict(list)
@@ -446,10 +446,11 @@ def _read(pcm, mode, stream=None, clock_map=None):
                 "-",
             ],
             **source,
+            executable=clip_tool,
             env=decoder_env(),
             capture_output=True,
             check=True,
-            timeout=45 + len(pcm) // AUDIO_RATE,
+            timeout=3 if clip_tool is not None else 45 + len(pcm) // AUDIO_RATE,
         )
     except OSError, subprocess.SubprocessError:
         raise ReaderError("multimon-ng failed to read the channel") from None
@@ -473,27 +474,37 @@ def _read(pcm, mode, stream=None, clock_map=None):
     # Only checked pages need timestamps. Keep the BCH totals even on an empty read.
     if not pages:
         return pages, words
-    anchors = defaultdict(list)
+    found = defaultdict(list)
     step = CHUNK_SECONDS * AUDIO_RATE
     for start in range(0, len(pcm), step):
         left = max(0, start - AUDIO_RATE // 10)
-        for key, t in _flex_times(
+        for key, t, positive in _flex_times(
             pcm[left : start + step + AUDIO_RATE], (start + step - left) / AUDIO_RATE
         ):
             if t * AUDIO_RATE >= start - left:
-                anchors[key].append(t + left / AUDIO_RATE)
+                found[key].append((t + left / AUDIO_RATE, positive))
+    # The tool reads either polarity. For a clip, require one matching frame
+    # anchor in the selected polarity. Mixed or ambiguous routes supply no text.
+    anchors = {
+        key: [t for t, _ in hits]
+        for key, hits in found.items()
+        if clip_tool is None or (len(hits) == 1 and hits[0][1])
+    }
     for items in pages.values():
         _place(items, anchors, clock_map)
+        if clip_tool is not None:
+            items[:] = [item for item in items if "at" in item]
     return pages, words
 
 
-def _variants(iq, rate, mode):
+def _variants(iq, rate, mode, *, clip_tool=None):
     clock_map = ([0.0], [0.0])
     if len(iq) <= rate * CHUNK_SECONDS:
+        options = {} if clip_tool is None else {"clip_tool": clip_tool}
         for fitted, fixed in _segments(iq, rate, clock_map):
-            yield _read(fitted, mode, clock_map=clock_map)
+            yield _read(fitted, mode, clock_map=clock_map, **options)
             if fitted is not fixed and not np.array_equal(fitted, fixed):
-                yield _read(fixed, mode)
+                yield _read(fixed, mode, **options)
         return
     # One uninterrupted decoder per clock. Anonymous files bound resident PCM
     # memory and disappear on close, including on a timeout or failed reader.
@@ -550,6 +561,22 @@ def _combine(choices, mode):
             if key not in seen:
                 yield dict(item, certainty=labels[key]) if labels else item
                 seen.add(key)
+
+
+def flex_clip_text(iq: np.ndarray, rate: int, executable: str) -> tuple[str, ...]:
+    """Checked FLEX text in normal IQ from a short clip, without addresses or raw bodies."""
+    if len(iq) > rate * CHUNK_SECONDS:
+        raise ValueError("FLEX clip exceeds one decoder chunk")
+    variants = [
+        [item for items in pages.values() for item in items]
+        for pages, _ in _variants(iq, rate, "flex", clip_tool=executable)
+    ]
+    pages = sorted(_combine(variants, "flex"), key=lambda item: item["at"])
+    return tuple(
+        item["text"].replace("\0", "\ufffd")
+        for item in pages
+        if item["type"] in ("ALN", "NUM") and item["text"]
+    )
 
 
 def read(iq, rate, mode, *, owned=None):
