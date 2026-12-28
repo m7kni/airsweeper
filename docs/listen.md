@@ -373,17 +373,13 @@ Query defaults to JSON lines from `calls/listen.db`. Use `--from` and `--to` for
 
 The packet modes `mpt` and `telemetry-4fsk` require both storage options. MPT checks the word after each sync and reads its category or channel assignment. When the preceding system word also passes its own check, the row includes the control system code. Aloha and acknowledgement rows include their function and parameters. Where direction is unknown, both request and ahoy interpretations are labelled separately. The telemetry reader saves unstuffed octets after checking the HDLC frame. Neither interprets proprietary applications. Tests use generated signals.
 
-### Read aviation messages
+### Read VHF aviation messages
 
-Use the private database and data export options together, as in the `mpt` example above. These readers need no external decoder. They have been tested on invented recordings only.
+Use the private database and data export options together, as in the `mpt` example above. Neither reader needs an external decoder.
 
-At 1090 MHz, `ads-b` reads direct extended squitters. `mode-s` also reads all-call replies. For a reply carrying a radar code, it needs a clean DF17 or zero-code DF11 with the same aircraft address anywhere in the cut. It does not save the radar code or the raw reply carrying it.
+`acars` keeps checked blocks including text. It recognises some Q1 times and explicit POS reports. For ground station squitters it omits station details and raw bytes.
 
-Address parity (AP) matches an address but does not independently check the message. `mode-s` counts an AP reply only after a clean DF17 or zero-code DF11 from that aircraft in the previous 60 seconds. AP replies cannot confirm an address or renew that time limit. They carry no saved identity or raw frame. The first reply gives a count only. A second reply from the same aircraft within 60 seconds can give a matching squawk or an altitude consistent with the time between replies.
-
-An airborne position needs an even and an odd report from the same source within ten seconds of each other in one cut. Neither mode guesses a surface position. At 978 MHz, `uat` reads aircraft state vectors and FIS-B product headers, not product bodies.
-
-On the recorded VHF channel, `acars` keeps checked blocks including text. It recognises some Q1 times and explicit POS reports. `vdl2` keeps checked link addresses and frame details, including XID groups, ISO 8208 headers and ACARS envelope lengths. These addresses are not verified aircraft identities. It does not read application messages or positions.
+`vdl2` keeps checked link addresses and frame details, including XID groups, ISO 8208 headers and ACARS envelope lengths. These addresses are not verified aircraft identities. It does not read application messages or positions.
 
 ### Writing results from a recording
 
@@ -396,6 +392,16 @@ The writer keeps reader fields under `decoded` and copies typed lists to the top
 With both `--database` and `--save-data`, use `--mode ax25` for packet radio, including APRS. Centre 300 baud SSB between the two tones. For 1200 baud Bell 202 and 4800 or 9600 baud scrambled direct FSK, tune to the FM carrier. The `il2p` and `fx25` modes also require the inner AX.25 frame check after Reed–Solomon correction. The private store keeps the addresses, path, control, information and frame bytes without the FCS. An IL2P frame without a valid trailer can still count as a detection.
 
 Use `--mode pocsag-512-batch` with the same storage options to recover individual words when a full page is unavailable. Each batch needs at least four uncorrected words with valid BCH and parity, or five if the sync has one error. At least two words must differ. The reader saves their indices and values without guessing missing words.
+
+### Read Mode S and UAT
+
+Use the private database and data export options together. These readers need no external decoder. The tests use invented recordings.
+
+At 1090 MHz, `ads-b` reads direct extended squitters. `mode-s` also reads all-call replies. For a reply carrying a radar code, it needs a clean DF17 or zero-code DF11 with the same aircraft address anywhere in the cut. It does not save the radar code or the raw reply carrying it.
+
+Address parity (AP) matches an address but does not independently check the message. `mode-s` counts an AP reply only after a clean DF17 or zero-code DF11 from that aircraft in the previous 60 seconds. AP replies cannot confirm an address or renew that time limit. They carry no saved identity or raw frame. The first reply gives a count only. A second reply from the same aircraft within 60 seconds can give a matching squawk or an altitude consistent with the time between replies.
+
+An airborne position needs an even and an odd report from the same source within ten seconds of each other in one cut. Neither mode guesses a surface position. At 978 MHz, `uat` reads aircraft state vectors and FIS-B product headers, not product bodies.
 
 ## Decode a channel in memory
 

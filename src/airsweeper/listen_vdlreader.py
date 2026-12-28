@@ -10,7 +10,7 @@ from airsweeper.detectors import aviation as air
 from airsweeper.detectors import hdlc
 
 NAME = "vdl2"
-VERSION = 1
+VERSION = 2
 MODES = (NAME,)
 _SPS = 8
 _RATE = air.VDL_BAUD * _SPS
@@ -95,9 +95,9 @@ def _xid(info):
 
 
 def _fields(raw):
-    # AVLC uses two four-octet HDLC addresses. Keep the wire addresses
-    # distinct from ICAO identities, including for ground stations.
-    if bytes(b & 1 for b in raw[:8]) != b"\0\0\0\1" * 2:
+    # ICAO Doc 9776: destination and source share one HDLC address field.
+    # Only the last source octet ends it. Keep both as wire addresses, not ICAO IDs.
+    if bytes(b & 1 for b in raw[:8]) != b"\0" * 7 + b"\1":
         return None
     control = raw[8]
     info = raw[9:]

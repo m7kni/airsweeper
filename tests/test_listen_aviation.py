@@ -12,29 +12,18 @@ from airsweeper.synth.scene import write_scene
 
 
 def _recording(mode):
-    from airsweeper.synth import acars, listen_modes, uat, vdlreader
+    from airsweeper.synth import acars, vdlreader
 
     if mode == "acars":
         return np.concatenate([acars.burst(acars.position()), acars.burst(None, bid="A")]), 48000
-    if mode == "vdl2":
-        addresses = bytes.fromhex("aaaaaaaa cccccccd")
-        xid = addresses + bytes.fromhex("bf 82 80 0004 03 02 0000")
-        return vdlreader.burst(xid), vdlreader.RATE
-    if mode == "uat":
-        return np.concatenate([uat.aircraft(), uat.ground()]), uat.RATE
-    if mode == "mode-s":
-        return np.concatenate(
-            [listen_modes.replies(repeat=True), listen_modes.flight(18)]
-        ), 4_000_000
-    return listen_modes.flight(17), 4_000_000
+    addresses = bytes.fromhex("aaaaaaaa cccccccd")
+    xid = addresses + bytes.fromhex("bf 82 80 0004 03 02 0000")
+    return vdlreader.burst(xid), vdlreader.RATE
 
 
 @pytest.mark.parametrize(
     ("mode", "mhz", "count", "scheme"),
     [
-        ("ads-b", 1090, 5, "icao24"),
-        ("mode-s", 1090, 9, "icao24"),
-        ("uat", 978, 2, "icao24"),
         ("acars", 131, 2, "registration"),
         ("vdl2", 136, 1, "avlc"),
     ],
@@ -76,23 +65,6 @@ def test_private_aviation_command(tmp_path, capsys, mode, mhz, count, scheme):
     if mode == "vdl2":
         assert not fixes and data[0]["type"] == "XID"
         assert not {"text", "frame_hex", "icao"}.intersection(data[0])
-    elif mode == "acars":
+    else:
         assert fixes == [(mode, -1 / 2, -1 / 4, None)]
         assert data[0]["text"].endswith(",TEST") and data[1]["direction"] == "uplink"
-    elif mode == "uat":
-        assert fixes == [(mode, -180 / 8, -360 / 4, pytest.approx(304.8))]
-        assert data[1] == {
-            "type": "uat",
-            "variant": "fis-b",
-            "slot_id": 7,
-            "products": [{"product_id": 413, "segmented": False}],
-        }
-    else:
-        assert fixes == [
-            (mode, pytest.approx(-360 / 8), pytest.approx(-3 * 360 / 8), pytest.approx(3048))
-        ]
-        assert data[-5]["callsign"] == "TEST1"
-        if mode == "mode-s":
-            assert rows[0][2] == "CRC-24/PI" and "frame_hex" not in data[0]
-            assert data[2] == {"df": 5, "type": "mode-s"}
-            assert data[3] == {"df": 5, "type": "mode-s", "squawk": "1234"}

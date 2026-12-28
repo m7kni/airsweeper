@@ -12,7 +12,7 @@ from scipy import ndimage, signal
 from airsweeper.detectors import aviation as air
 
 NAME = "listen_acars"
-VERSION = 1
+VERSION = 2
 MODES = ("acars",)
 CHECK = "ARINC 618 odd parity and CRC-16/KERMIT"
 
@@ -51,6 +51,26 @@ def fields(frame: bytes) -> dict | None:
     if data[-1] not in "\x03\x17" or (len(data) > 13 and data[12] != "\x02"):
         return None
     mode, address, ack, label, bid = data[0], data[1:8], data[8], data[9:11], data[11]
+    if label == "SQ":
+        # ARINC 618 ground station squitter: no addressed aircraft or block
+        # number. Check the ARINC 620 version, provider and station fields,
+        # but do not keep the station identity or position, even as raw bytes.
+        if (
+            mode != "2"
+            or address not in (".......", "\0" * 7)
+            or ack != "\x15"
+            or bid != "\0"
+            or not re.fullmatch(r"\x020[0-9]X[A-Z][A-Z0-9]{7}[ -~]*\x03", data[12:])
+        ):
+            return None
+        return {
+            "mode": mode,
+            "label": label,
+            "direction": "uplink",
+            "ack": "NAK",
+            "more": False,
+            "parties": [],
+        }
     if not mode.isalnum() or not bid.isalnum() or not (ack.isalnum() or ack == "\x15"):
         return None
     tail = address.lstrip(".")

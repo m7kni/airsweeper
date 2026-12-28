@@ -843,9 +843,6 @@ def command(argv: list[str], default: Path = Path("calls/listen.db")) -> int:
 
 
 POSITION_CHECKS = {
-    "ads-b": "CRC-24",
-    "mode-s": "CRC-24",
-    "uat": "Reed-Solomon",
     "acars": "ARINC 618 odd parity and CRC-16/KERMIT",
     "rs41": "block CRC",
     "dfm": "Hamming",
@@ -853,6 +850,9 @@ POSITION_CHECKS = {
     "m20": "Meteomodem checksum",
     "beacon-406": "BCH-1 and BCH-2",
     "beacon-406-sgb": "BCH(250,202)",
+    "ads-b": "CRC-24",
+    "mode-s": "CRC-24",
+    "uat": "Reed-Solomon",
     "aprs": "AX.25 FCS",
     "dmr-lrrp": "DMR CRC32",
     "ysf": "YSF GPS sum",
