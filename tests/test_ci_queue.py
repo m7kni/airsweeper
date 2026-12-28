@@ -9,6 +9,8 @@ from textwrap import dedent
 
 import pytest
 
+from tests.test_ci_paths import FULL, classify
+
 SHA = "a" * 40
 REPO = "example/project"
 MAIN = "refs/heads/main"
@@ -63,7 +65,7 @@ def test_unknown_queue_result(tmp_path: Path, response: str, code: int) -> None:
     assert not lookup(tmp_path, response, code)
 
 
-def lookup(tmp_path: Path, response: str, code: int = 0) -> str:
+def lookup(tmp_path: Path, response: str, code: int = 0, event: str = "push") -> str:
     gh = tmp_path / "gh"
     gh.write_text('#!/bin/sh\necho "$@" > request\nprintf %s "$RESPONSE"\nexit "$CODE"\n')
     gh.chmod(0o700)
@@ -78,6 +80,7 @@ def lookup(tmp_path: Path, response: str, code: int = 0) -> str:
             "CODE": str(code),
             "GITHUB_OUTPUT": str(output),
             "GITHUB_REPOSITORY": REPO,
+            "GITHUB_EVENT_NAME": event,
             "GITHUB_SHA": SHA,
         },
         check=True,
@@ -85,7 +88,8 @@ def lookup(tmp_path: Path, response: str, code: int = 0) -> str:
     )
     request = (tmp_path / "request").read_text()
     assert f"repos/{REPO}/actions/workflows/ci.yml/runs" in request
-    assert "event=merge_group" in request and f"head_sha={SHA}" in request
+    want = "schedule" if event == "schedule" else "merge_group"
+    assert f"event={want}" in request and f"head_sha={SHA}" in request
     return output.read_text().strip()
 
 
@@ -100,7 +104,8 @@ def gate(**changes: str) -> bool:
         "RESULTS": "success success success success",
         "ORDINARY": "false:skipped",
         "DATABASE": "false:skipped",
-        "BROWSER": "false:skipped",
+        "BROWSER": "none:skipped:skipped",
+        "VERSION": "false",
         "IMAGE": "true:success",
         "BUILD": "false:skipped",
         "BENCH": "false:skipped",
@@ -117,40 +122,25 @@ def gate(**changes: str) -> bool:
 
 
 @pytest.mark.parametrize(
-    ("event", "proof", "file", "run", "release"),
+    ("event", "proof", "file", "run", "image", "release"),
     [
-        ("push", f"success:{SHA}", "src/example.py", False, True),
-        ("push", f"success:{SHA}", ".github/workflows/ci.yml", False, False),
-        ("push", "success:", "src/example.py", True, True),
-        ("push", f"failure:{SHA}", "src/example.py", True, True),
-        ("merge_group", f"success:{SHA}", "docs/example.md", True, False),
-        ("workflow_dispatch", "skipped:", "docs/example.md", True, False),
-        ("pull_request", "skipped:", "src/example.py", True, False),
+        ("push", f"success:{SHA}", "src/example.py", False, True, True),
+        ("push", f"success:{SHA}", ".github/workflows/ci.yml", False, True, False),
+        ("push", "success:", "src/example.py", True, True, True),
+        ("push", f"failure:{SHA}", "src/example.py", True, True, True),
+        ("merge_group", f"success:{SHA}", "docs/example.md", False, False, False),
+        ("workflow_dispatch", "skipped:", "docs/example.md", True, True, False),
+        ("pull_request", "skipped:", "src/example.py", True, True, False),
     ],
 )
 def test_queue_selection(
-    tmp_path: Path, event: str, proof: str, file: str, run: bool, release: bool
+    tmp_path: Path, event: str, proof: str, file: str, run: bool, image: bool, release: bool
 ) -> None:
-    output = tmp_path / "output"
-    subprocess.run(
-        ["bash", "-e", "-c", 'git() { echo "$FILE"; }\n' + script("changes")],
-        env={
-            "PATH": os.defpath,
-            "EVENT": event,
-            "PROOF": proof,
-            "FILE": file,
-            "GITHUB_REF": MAIN,
-            "GITHUB_SHA": SHA,
-            "GITHUB_OUTPUT": str(output),
-        },
-        check=True,
-        timeout=5,
-    )
-    selected = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    selected = classify(tmp_path, (file,), event, proof=proof)
     for shard in ("ordinary", "database", "browser", "bench"):
-        assert selected[shard] == str(run).lower()
-    assert selected["image"] == "true"
-    assert selected["release"] == str(release).lower()
+        assert (shard in selected) == run
+    assert ("image" in selected) == image
+    assert ("release" in selected) == release
 
 
 def test_queue_gate() -> None:
@@ -169,9 +159,83 @@ def test_queue_gate() -> None:
 
 def test_full_gate() -> None:
     full = dict.fromkeys(["ORDINARY", "DATABASE", "BROWSER", "BUILD", "BENCH"], "true:success")
-    full.update(PROOF="success:", QUICK="success")
+    full.update(PROOF="success:", QUICK="success", BROWSER="full:success:skipped")
     assert gate(**full)
+    assert gate(**(full | {"EVENT": "schedule"}))
+    assert gate(**(full | {"VERSION": "true", "PROOF": f"success:{SHA}"}))
+    assert not gate(VERSION="true")
+    assert not gate(**(full | {"BROWSER": "smoke:skipped:success"}))
+    assert not gate(**(full | {"EVENT": "schedule", "BROWSER": "none:skipped:skipped"}))
+    for result in ("failure:", "cancelled:", "skipped:"):
+        assert not gate(**(full | {"PROOF": result}))
     assert gate(**(full | {"EVENT": "merge_group", "PROOF": "skipped:"}))
     for key in ("ORDINARY", "DATABASE", "BROWSER", "IMAGE", "BUILD", "BENCH"):
         assert not gate(**(full | {key: "false:skipped"}))
     assert not gate(**(full | {"QUICK": "skipped"}))
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+def test_scoped_gate(event: str) -> None:
+    extra = "success" if event == "pull_request" else "skipped"
+    env = {
+        "EVENT": event,
+        "PROOF": "skipped:",
+        "QUICK": "success",
+        "TOOLS": "skipped",
+        "IMAGE": "false:skipped",
+        "ACTIONLINT": extra,
+        "PRIVACY_SWEEP": extra,
+        "DEPENDENCY_REVIEW": extra,
+    }
+    assert gate(**env)
+    assert not gate(**(env | {"TOOLS": "failure"}))
+    assert not gate(**(env | {"QUICK": "skipped"}))
+    assert not gate(**(env | {"IMAGE": "false:success"}))
+    assert not gate(**(env | {"DATABASE": ""}))
+    selected = env | {"BROWSER": "full:success:skipped", "TOOLS": "success"}
+    assert gate(**selected)
+    assert gate(**(selected | {"BROWSER": "smoke:skipped:success"}))
+    for result in ("skipped", "cancelled", "failure"):
+        assert not gate(**(selected | {"BROWSER": f"smoke:skipped:{result}"}))
+        assert not gate(**(selected | {"BROWSER": f"full:{result}:skipped"}))
+    for mismatch in ("full:skipped:success", "smoke:success:skipped", "none:success:skipped", ""):
+        assert not gate(**(selected | {"BROWSER": mismatch}))
+    assert not gate(**(selected | {"TOOLS": "skipped"}))
+    for result in ("cancelled", "failure", "skipped"):
+        for job in ("ORDINARY", "DATABASE", "BROWSER", "IMAGE", "BENCH", "BUILD"):
+            assert not gate(**(selected | {job: "true:" + result}))
+
+
+@pytest.mark.parametrize(
+    ("change", "proved"),
+    [
+        ({}, True),
+        ({"head_sha": "b" * 40}, False),
+        ({"head_branch": "other"}, False),
+        ({"event": "push"}, False),
+        ({"conclusion": "failure"}, False),
+    ],
+)
+def test_schedule_proof(tmp_path: Path, change: dict, proved: bool) -> None:
+    run = RUN | {"event": "schedule", "head_branch": "main"} | change
+    proof = lookup(tmp_path, json.dumps({"workflow_runs": [run]}), event="schedule")
+    assert proof == (f"sha={SHA}" if proved else "")
+
+
+def test_unchanged_schedule(tmp_path: Path) -> None:
+    proof = f"success:{SHA}"
+    assert classify(tmp_path, ("docs/guide.md",), "schedule", proof=proof) == set()
+    skipped = {
+        "EVENT": "schedule",
+        "QUICK": "success",
+        "TOOLS": "skipped",
+        "IMAGE": "false:skipped",
+    }
+    assert gate(**skipped)
+    assert not gate(**skipped, PROOF="success:")
+    assert not gate(**skipped, PROOF="success:" + "b" * 40)
+
+
+def test_release_requires_full_gate_even_after_queue_success(tmp_path: Path) -> None:
+    actual = classify(tmp_path, (".release-please-manifest.json",), "push", proof=f"success:{SHA}")
+    assert actual == FULL | {"version", "release"}
