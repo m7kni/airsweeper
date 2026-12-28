@@ -1,4 +1,4 @@
-"""Invented MDC1200 and FleetSync calling bursts. See listen.calling for wire references."""
+"""Invented MDC1200 and FleetSync calling bursts. See airsweeper.calling for wire references."""
 
 from functools import partial
 
