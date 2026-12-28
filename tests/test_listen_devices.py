@@ -51,6 +51,7 @@ def generated(mode):
         "enocean",
         "knx-rf",
         "telemetry-crc8",
+        "manchester-7812",
         "mbus-n-b",
         "ramses2",
         "mbus-2400",

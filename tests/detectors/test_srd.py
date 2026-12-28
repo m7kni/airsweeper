@@ -270,6 +270,7 @@ def test_nothing_on_noise() -> None:
         ("toyota-tpms", "CRC-8", 9),
         ("si443x", "length", 29),
         ("telemetry-crc8", "MAXIM-DOW", 11),
+        ("manchester-7812", "CRC-8", 17),
         ("e9ca", "PN9", 23),
         ("paired-fsk", "IBM-3740", 43),
         ("paired-2400", "sum8", 12),
@@ -303,6 +304,7 @@ def test_checked_packet(name: str, mode: str, size: int) -> None:
         "toyota-tpms",
         "si443x",
         "telemetry-crc8",
+        "manchester-7812",
         "x3d",
         "e9ca",
         "paired-fsk",
@@ -360,6 +362,7 @@ def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
         "toyota-tpms": synth.toyota,
         "si443x": synth.si443x,
         "telemetry-crc8": synth.telemetry,
+        "manchester-7812": synth.manchester,
         "e9ca": synth.e9ca,
         "paired-fsk": synth.paired_packet,
         "paired-2400": synth.paired_slow,
@@ -380,6 +383,10 @@ def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
         (fixed,) = read(packet(partial(synth.si443x, baud=4800, length=False)))
         assert fixed.facts["mode"] == "fixed" and fixed.facts["rate"] == 4800
         assert not read(packet(partial(synth.si443x, length=False)))
+    elif name == "manchester-7812":
+        (short,) = read(packet(partial(synth.manchester, size=14)))
+        assert short.facts["bytes"] == 14
+        assert not read(packet(partial(synth.manchester, size=15)))
     elif name == "paired-2400":
         assert not read(packet(partial(synth.paired_slow, lead=False)))
     elif name == "cc-76800":
@@ -461,6 +468,7 @@ def test_ramses_length_after_one_address_and_one_parameter(malformed: bool) -> N
         ("si443x", 9600, 260),
         ("si443x", 4800, 255),
         ("telemetry-crc8", 2420.25, 11),
+        ("manchester-7812", 15_625, 17),
         ("e9ca", 10_000, 255),
         ("paired-fsk", 19_200, 43),
         ("paired-2400", 2400, 12),
@@ -498,6 +506,7 @@ def test_packet_clock_tolerance(name: str, baud: float, size: int, error: float)
         "toyota-tpms": synth.toyota,
         "si443x": partial(synth.si443x, baud=int(baud), length=baud == 9600, payload=size - 5),
         "telemetry-crc8": synth.telemetry,
+        "manchester-7812": synth.manchester,
     }
     make = partial(synth.repeat, rate_hz=generator.rate_hz, burst=makers[name], pause_s=(2, 2))
     # Change the transmitter clock independently of the receiver sample rate.

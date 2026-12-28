@@ -453,6 +453,16 @@ def telemetry(rng: np.random.Generator, *, bad: bool = False, sequence: int | No
     return gfsk(chips, 160, 387_240, 30_000, 0)
 
 
+def manchester(rng: np.random.Generator, *, bad: bool = False, size: int = 17) -> IQ:
+    """Manchester pairs at 7812.5 bit/s behind a mark that breaks the pair rule, with a CRC-8."""
+    body = _bits(list(rng.bytes(size)))
+    check = bits_of(crc(body, 0x07, 8, 0xFF) ^ int(bad), 8)
+    data = np.concatenate([_text("1100110000010"), body, check])
+    pairs = np.column_stack((data, 1 - data)).ravel()
+    chips = np.concatenate([_text("10" * 16 + "10110100"), pairs, np.ones(5, np.uint8)])
+    return gfsk(chips, 32, 500_000, 39_000, 0)
+
+
 def telemetry_series(rng: np.random.Generator, seconds: float, *, step: int = 1) -> IQ:
     """One burst per period with a rolling three-bit sequence count."""
     rate = 387_240
@@ -656,6 +666,9 @@ GENERATORS = (
     _generator("mbus-n-b", 48_000, 10_000, (169_400_000, 169_475_000), mbus_n_b, (0.3, 0.5)),
     _generator("si443x", 480_000, 105_000, (434_200_000, 434_200_000), si443x, (0.2, 0.4)),
     Generator("telemetry-crc8", 387_240, 75_000, (433_916_000, 433_916_000), telemetry_series),
+    _generator(
+        "manchester-7812", 500_000, 110_000, (433_920_000, 433_920_000), manchester, (0.1, 0.2)
+    ),
     _generator("e9ca", 240_000, 55_000, (868_300_000, 868_300_000), e9ca, (0.2, 0.4)),
     Generator(
         "fhss-23000",

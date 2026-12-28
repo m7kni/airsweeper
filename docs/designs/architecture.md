@@ -509,6 +509,9 @@ These checks run in process and have synthetic tests. None needs another program
     blocks. A louder short transmission can otherwise hide the sensor. Only spans long enough
     for the carrier, preamble and Manchester data reach clock recovery. The reader checks the
     tone spacing and centre to reject shifted copies that wrap around the sampling band.
+*   The 7812.5 bit/s Manchester reader needs an alternating lead, a mark that breaks the pair rule and
+    thirteen fixed bits. The end of the pairs gives the length, so the CRC-8 gets one trial. The
+    octets look like the changing code of a key: the private reader keeps their number only.
 *   The 19,200 baud paired-tone reader measures background power so a nearby short burst does not
     hide the packet. It compares energy at the two tones, checks an alternating lead and fixed size,
     then verifies CRC-16/IBM-3740. It discards the prefix and body.

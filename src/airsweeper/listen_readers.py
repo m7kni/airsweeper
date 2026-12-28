@@ -24,6 +24,7 @@ _FAMILIES = {
         "cc-50000",
         "cc-76800",
         "v23-kermit",
+        "manchester-7812",
     ),
     "listen_qam_packet": ("qam-10000",),
     "listen_enocean": ("enocean",),
