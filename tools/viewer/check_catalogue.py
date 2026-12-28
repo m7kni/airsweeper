@@ -62,6 +62,14 @@ def check(page: Page, viewer: Viewer) -> None:
         "INSERT INTO viewer.catalogue_entry(id,source,slug,detail) VALUES(%s,%s,%s,%s)", site
     )
     visit(page, viewer, "#/catalogue")
+    box = page.get_by_role("searchbox", name="Find a signal")
+    dmr = page.get_by_role("link", name="DMR", exact=True)
+    for query in ("450,000,000", "450000000", "450 062 500 Hz", "450.0625 MHz"):
+        box.fill(query)
+        expect(dmr, f"Type guide should find DMR for {query}").to_be_visible()
+    box.fill("450,062,501")
+    expect(dmr).to_have_count(0)
+    box.clear()
     page.get_by_role("combobox", name="Show", exact=True).select_option("unlinked")
     page.get_by_role("link", name="Garden radio").click()
     assert entry in page.url
