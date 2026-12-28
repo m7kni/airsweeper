@@ -378,6 +378,7 @@ def test_refresh_dependencies_reset_chain(world: World, monkeypatch: pytest.Monk
     world.load("first", ("Example one", 1))
     refresh.discover()
     monkeypatch.setattr(refresh, "_STEPS", refresh._STEPS.copy())
+    monkeypatch.setattr(refresh, "_DEPENDS", refresh._DEPENDS.copy())
     order = []
 
     @refresh.step("a", depends=("b",))
@@ -397,6 +398,22 @@ def test_refresh_dependencies_reset_chain(world: World, monkeypatch: pytest.Monk
     remove(world, "first")
     catch_up(world)
     assert order[-2:] == ["b", "a"] and len(order) == 6
+
+
+@pytest.mark.parametrize("dependency", ["missing", "cycle"])
+def test_refresh_rejects_invalid_dependencies(
+    world: World, monkeypatch: pytest.MonkeyPatch, dependency: str
+) -> None:
+    refresh.discover()
+    monkeypatch.setattr(refresh, "_STEPS", refresh._STEPS.copy())
+    monkeypatch.setattr(refresh, "_DEPENDS", refresh._DEPENDS.copy())
+
+    @refresh.step("cycle", depends=(dependency,))
+    async def invalid(conn: Any, recording: UUID) -> None:
+        pytest.fail("Invalid graph must be rejected before refresh starts")
+
+    with pytest.raises(ValueError, match=dependency):
+        catch_up(world)
 
 
 def test_idle_refresh_reads_each_load_once(world: World) -> None:
