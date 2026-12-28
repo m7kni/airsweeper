@@ -113,6 +113,32 @@ models='{command[10]}'
     ]
 
 
+def test_nano_profile_keeps_both_models(postgres, tmp_path):
+    pg, _ = postgres
+    command = _command(postgres, tmp_path, "marine-fm")
+    assert _run(command)["done"] == 1
+    config = tmp_path / "nano.toml"
+    config.write_text(f"""[speech]
+backend='openvino'
+model='cohere-transcribe-2-nano'
+dsn_file='{command[4]}'
+root=['{command[6]}']
+python='{command[8]}'
+models='{command[10]}'
+""")
+    args = [sys.executable, "-m", "airsweeper", "listen", "transcribe", "--config", str(config)]
+    for _ in range(2):
+        assert _run(args)["done"] == 1
+    assert (tmp_path / "invocations").read_text().splitlines() == [
+        "cohere-transcribe-2",
+        "cohere-transcribe-2-nano",
+    ]
+    assert pg.execute("SELECT model FROM radio.transcript ORDER BY model").fetchall() == [
+        ("cohere-transcribe-2",),
+        ("cohere-transcribe-2-nano",),
+    ]
+
+
 def test_timeout_stops_reader_and_exhaustion_survives_restart(postgres, tmp_path):
     pg, _ = postgres
     command = _command(postgres, tmp_path, "nfm")

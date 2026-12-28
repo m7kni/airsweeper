@@ -240,6 +240,56 @@ def test_ten_vad_overlap(automatic, monkeypatch):
     assert [part["start"] for part in json.loads(parts)] == [1, 25]
 
 
+def test_nano_word_times(automatic, monkeypatch):
+    path, file, args = automatic
+    file.write_text(
+        file.read_text().replace(
+            "[speech]",
+            '[speech]\nbackend="automatic"\nmodel="cohere-transcribe-2-nano"\nword_timestamps=true',
+        )
+    )
+
+    def decode(python, folder, samples, *, word_timestamps):
+        assert word_timestamps
+        return [
+            {
+                "text": "one two",
+                "start": 2,
+                "end": 30,
+                "confidence": 0.9,
+                "complete": True,
+                "words": [
+                    {"text": "one", "start": 2, "end": 3},
+                    {"text": "two", "start": 28.2, "end": 28.9},
+                ],
+            },
+            {
+                "text": "two three",
+                "start": 0,
+                "end": 4,
+                "confidence": 0.8,
+                "complete": True,
+                "words": [
+                    {"text": "two", "start": 0.2, "end": 0.9},
+                    {"text": "three", "start": 2, "end": 3},
+                ],
+            },
+        ]
+
+    monkeypatch.setattr(listen_automatic, "decode_batch", decode)
+    assert cli.main([*args, "--call", "2"]) == 0
+    with closing(sqlite3.connect(path)) as db:
+        model, text, parts = db.execute(
+            "select model,text,segments from automatic_transcripts"
+        ).fetchone()
+    assert (model, text) == ("cohere-transcribe-2-nano", "one two three")
+    assert [(p["text"], p["start"], p["end"]) for p in json.loads(parts)] == [
+        ("one", 2, 3),
+        ("two", 28.2, 28.9),
+        ("three", 30, 31),
+    ]
+
+
 def test_automatic_history_search_and_replacement(automatic, tmp_path, capsys):
     path, file, args = automatic
     assert cli.main(args) == 0
