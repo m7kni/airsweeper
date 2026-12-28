@@ -509,7 +509,7 @@ def node_argument(value):
         raise argparse.ArgumentTypeError(str(error)) from None
 
 
-def command(argv=None):
+def command(argv=None, *, prog=None):
     actions = {
         "reference-build": "Publish reference answers from an idle node.",
         "reference-check": "Check reference answers and record the receipt needed to join.",
@@ -534,6 +534,7 @@ def command(argv=None):
         "finalise": "Check loaded totals, build hourly counts and regroup calls.",
     }
     parser = argparse.ArgumentParser(
+        prog=prog,
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="actions:\n" + "\n".join(f"  {name:<16} {help}" for name, help in actions.items()),
@@ -689,11 +690,19 @@ def command(argv=None):
         print(json.dumps(stats))
 
 
-if __name__ == "__main__":
-    os.umask(0o077)
+def main(argv=None, *, prog=None) -> int:
+    """Use the same private file permissions and safe errors from either entry point."""
+    previous = os.umask(0o077)
     try:
-        command()
+        command(argv, prog=prog)
+        return 0
     except leases.PlanError as error:
         sys.exit(str(error))
     except Exception as error:  # noqa: BLE001 - database errors can include private rows
         sys.exit("Cluster command failed: " + type(error).__name__)
+    finally:
+        os.umask(previous)
+
+
+if __name__ == "__main__":
+    main()

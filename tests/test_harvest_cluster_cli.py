@@ -1,5 +1,6 @@
 """Exercise the cluster module entry point without a live queue."""
 
+import hashlib
 import json
 import os
 import re
@@ -49,14 +50,54 @@ def node(tmp_path):
     return tmp_path / "node.json", cfg, plan, entry
 
 
-def cli(*args):
+def cli(*args, public=False):
     return subprocess.run(
-        [sys.executable, "-m", MODULE, *args],
+        [sys.executable, "-m", *(["airsweeper", "cluster"] if public else [MODULE]), *args],
         capture_output=True,
         text=True,
         timeout=20,
         check=False,
     )
+
+
+def test_cluster_entry_points_share_a_reference(node, tmp_path):
+    path, cfg, plan, _ = node
+    raw = plan.read_bytes()
+    key = hashlib.sha256(b"synthetic\0" + raw).hexdigest()
+    answers = tmp_path / "answers"
+    cfg.update(reference_plan=str(plan), reference_results=str(answers))
+    path.write_text(json.dumps(cfg))
+    noise = mix([], 0, 48000, 1, np.random.default_rng(1))
+    write_scene(tmp_path, "example", noise, 200000000, 48000)
+    built = cli(path, "reference-build")
+    assert built.returncode == 0, built.stderr
+    assert json.loads((answers / "answers.json").read_bytes())["plan"] == key
+    for public in (True, False):
+        checked = cli(path, "reference-check", public=public)
+        assert (checked.returncode, checked.stdout, checked.stderr) == (
+            0,
+            "reference success\n",
+            "",
+        )
+        receipt = tmp_path / "spool" / key / "reference.json"
+        assert receipt.stat().st_mode & 0o077 == 0
+        receipt.unlink()
+    assert plan.read_bytes() == raw
+
+
+def test_cluster_entry_points_refuse_the_same_input(node):
+    path, _, _, _ = node
+    path.write_text("{}")
+    for public in (True, False):
+        refused = cli(path, "status", public=public)
+        assert (refused.returncode, refused.stdout, refused.stderr) == (
+            1,
+            "",
+            "missing node setting: node\n",
+        )
+        conflict = cli(path, "stop", "--all", "--node", "other", public=public)
+        assert conflict.returncode == 2
+        assert conflict.stderr.endswith("error: --node conflicts with --all\n")
 
 
 def test_cluster_cli_settings_names_the_key(node):
