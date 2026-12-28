@@ -70,6 +70,7 @@ class _Beside:
 _RULES = {
     "si443x": _Beside("packet", -300_000, 300_000, 0.4),
     "paired-fsk": _Beside("packet", -160_000, 160_000, 0.4),
+    "manchester-7812": _Beside("packet", -300_000, 300_000, 0.4),
     "lora": _Beside("packet", -400_000, 400_000, 0.4),
     "pulse-12": _Beside("sideband", 3_000, 6_500, 0),
 }
@@ -105,6 +106,10 @@ def _airtime(protocol: str, octets: int | None, decoded: dict) -> float | None:
                 + 8
                 + ceil(max(bits, 0) / (4 * (factor - 2 * slow))) * coding
             )
+        elif protocol == "manchester-7812":
+            # The rate counts half bits. The reader keeps the number of octets, never the octets.
+            # Lead 32, mark 34, sixteen for each octet and the check, tail up to 7.
+            symbols = 73 + 16 * (int(decoded["payload_bytes"]) + 1)
         elif octets and protocol in ("si443x", "paired-fsk"):
             symbols = {"si443x": 32, "paired-fsk": 64}[protocol] + 8 * octets
         else:
