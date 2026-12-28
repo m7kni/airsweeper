@@ -1995,6 +1995,10 @@ node. Optional wall and idle limits above show the defaults in seconds.
 An optional `env` maps strings to child environment values. Arithmetic settings
 must be exported before Python starts. The distributed worker hides CUDA.
 Set `reference_plan` and `reference_results` together to gate joining.
+An optional `share_id` lets the [pre-flight check](../operations.md#check-a-shared-harvest-node)
+compare a marker on the result share before seeding. The supervisor needs
+no new settings. Pre-flight reads the database in a read-only transaction
+and never calls the queue or replica initialisers.
 
 `input` and `processor` are optional trusted module:callable strings.
 `input(entry, cfg)` returns a context manager making the original paths available.

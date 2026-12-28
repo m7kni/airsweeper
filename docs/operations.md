@@ -467,6 +467,23 @@ These are estimates. Check them against a trial run. Keep the finished file
 unchanged on all machines. The release and every byte of the plan determine
 which queue the nodes use.
 
+## Check a shared harvest node
+
+Run `airsweeper cluster-check NODE.json` on each machine as the worker user,
+with the worker's mounts. Give only that user access to the settings and
+connection files (mode 0600) and local spool (0700). Create the results folder
+on the shared disk first. To catch an empty mount or a different share,
+put a unique line in `.airsweeper-share` there and set the optional
+`share_id` in each node's settings to that line without its newline.
+
+The check reads the plan and inputs, checks directory access, space for the
+first job, reader programs, database permissions and extensions. It flags a
+clock difference of more than two seconds. It uses a read-only transaction,
+writes no test files and starts no decoders. Match the printed plan key on
+all nodes. A match confirms the plan bytes and release label. It cannot
+prove identical binaries or that a future write will succeed. Correct any
+errors and repeat until the command exits zero before seeding.
+
 ## Move a shared harvest to another release
 
 Use the new installation for all the commands below. Keep the exact same plan
