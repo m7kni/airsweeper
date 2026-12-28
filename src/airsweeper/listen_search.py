@@ -76,9 +76,10 @@ def _rows(db, table, query=None):
         doc = dict(row)
         if doc.get("raw") is not None:
             doc["raw"] = doc["raw"].hex()
-        fields = normalise(json.loads(doc.pop("fields")), doc["protocol"], table)
+        fields = normalise(json.loads(doc.pop("fields")), doc["protocol"], table, columns=doc)
         if (
             table == "messages"
+            and "partial_decode" not in fields
             and doc["protocol"] == "pocsag"
             and listen_pages.project(fields, doc["passed"], labels.get(doc["id"]))
         ):
