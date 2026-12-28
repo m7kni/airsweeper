@@ -1,7 +1,8 @@
 """What explains an unknown signal, independent of the proposed or edited family.
 
 A direct coincidence in time and frequency comes first. Otherwise a transmission beside the
-signal may explain it. Only derived rows change, so removing a rule and rebuilding undoes it.
+signal may explain it. A line that never stops and fits a clock comes last and names no item.
+Only derived rows change, so removing a rule and rebuilding undoes it.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from uuid import UUID
 from psycopg import AsyncConnection
 
 from airsweeper.harvest.copies import CARRIER, SHARE
+from airsweeper.viewer.refresh import steady
 
 # Keep both centres inside both narrow passbands. A wide search can contain several services.
 MAX_WIDTH = 18_000
@@ -156,6 +158,38 @@ def _beside(sent: list[_Sent], longest: int, start: int, hz: int, length: int) -
     return best and best[1]
 
 
+# Every checked frequency counts here, whatever its width and whenever it was heard.
+_HEARD = """SELECT DISTINCT e.freq_hz FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
+JOIN radio.protocol p ON p.id=e.protocol_id
+WHERE r.uid=%s AND e.checked='passed' AND e.freq_hz>0 AND p.name NOT IN ('unknown','')
+ORDER BY 1"""
+
+
+def _carrier(row: dict) -> bool:
+    """Only a carrier was measured: no symbols and nothing that repeats."""
+    kinds = (row["modulation"] or "").casefold().split(",")
+    return "carrier" in kinds and not row["symbol_rate"] and not row["repeat_seconds"]
+
+
+async def _lines(
+    conn: AsyncConnection, recording: UUID, carriers: list[tuple[dict, int, int]]
+) -> None:
+    if not carriers:
+        return
+    tuned = await conn.execute(
+        "SELECT seconds,centre_hz,rate FROM radio.recording WHERE uid=%s", (recording,)
+    )
+    [(seconds, centre, rate)] = await tuned.fetchall()
+    places = steady.places([(row["freq_hz"], start, n) for row, start, n in carriers], seconds)
+    if not (found := steady.lines(places, centre, rate)):
+        return
+    checked = [hz async for (hz,) in await conn.execute(_HEARD, (recording,))]
+    found = {hz: line for hz, line in found.items() if not steady.beside(hz, checked)}
+    for row, *_ in carriers:
+        if not row["checked_reason"] and (line := found.get(row["freq_hz"])):
+            row["checked_reason"], row["checked_clock"] = line
+
+
 @dataclass(frozen=True, slots=True, order=True)
 class _Span:
     start: int
@@ -173,7 +207,7 @@ def _explain(row: dict, other: _Span | _Sent, reason: str) -> None:
 
 
 async def link(conn: AsyncConnection, recording: UUID, rows: list[dict]) -> None:
-    """Append the single best witness and the reason to each row before the worker copies it."""
+    """Append the reason and the single best witness, if any, before the worker copies the rows."""
     bands: dict[int, list[_Span]] = defaultdict(list)
     longest = 0
     checked = await conn.execute(_CHECKED.encode(), (recording, MAX_WIDTH))
@@ -187,15 +221,24 @@ async def link(conn: AsyncConnection, recording: UUID, rows: list[dict]) -> None
     sent = await _sent(conn, recording)
     longest_sent = max((s.length for s in sent), default=0)
 
+    carriers: list[tuple[dict, int, int]] = []
     for row in rows:
         start, centre = row.pop("onset"), row.pop("centre_hz")
         row |= dict.fromkeys(
-            ("checked_key", "checked_protocol", "checked_reason", "checked_offset_hz")
+            (
+                "checked_key",
+                "checked_protocol",
+                "checked_reason",
+                "checked_offset_hz",
+                "checked_clock",
+            )
         )
         hz, width = row["freq_hz"], row["bandwidth_hz"]
         length = round((row["seconds"] or 0) * 1_000_000)
         if start is None or not hz or not length:
             continue
+        if _carrier(row):
+            carriers.append((row, start, length))
         if other := _beside(sent, longest_sent, start, hz, length):
             _explain(row, other, _RULES[other.protocol].reason)
         if not width or width > MAX_WIDTH:
@@ -227,3 +270,4 @@ async def link(conn: AsyncConnection, recording: UUID, rows: list[dict]) -> None
                 if best is None or rank < best:
                     best = rank
                     _explain(row, other, "overlap")  # a direct match replaces one beside it
+    await _lines(conn, recording, carriers)

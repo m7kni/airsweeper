@@ -534,7 +534,8 @@ def decode_channel(
                 copies[key] = ordinal + 1
                 metadata["event_index"] = f"{identity}:{ordinal}"
                 start = round(delay * RATE)
-                stop = start + round(fields["time_window_s"] * RATE)
+                length = fields.get("time_window_s", fields.get("duration_s"))
+                stop = start + round(length * RATE)
                 if start not in levels:
                     power = analogue.mean_power(iq[start:stop])
                     levels[start] = round(10 * np.log10(max(power, 1e-15)), 2)

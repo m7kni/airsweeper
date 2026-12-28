@@ -155,7 +155,7 @@ long amateur slots must be at most 25 kHz wide.
 | Metering and home devices | Prefix `packet-` to `mbus-2400`, `mbus-n-b`, `wmbus`, `wize-ld1200`, `zigbee-subghz`, `zwave`, `ramses2` or `x3d` |
 | Chirps and mesh | `packet-lora`, `packet-meshtastic`, `packet-meshcore` |
 | QAM packet radio | `packet-qam-10000` |
-| Pulse measurements | `packet-repeated-ppm`, `packet-fsk-30000`, `packet-fsk-2504`, `packet-polled-20000` |
+| Pulse measurements | `packet-repeated-ppm`, `packet-fsk-30000`, `packet-fsk-2504`, `packet-polled-20000`, `packet-pulse-12` |
 | Navigation measurements | `packet-dme` needs at least 2 MS/s. Use `packet-nav-ident` for identifiers. |
 
 Use the canonical names `ysf`, `p25-1`, `p25-2` and `x2-tdma` for
@@ -207,8 +207,9 @@ ARDOP the previous 20 seconds. Each gets one more second for decoder
 output. Only the interval containing the end owns the result. Replay
 stops at gaps and leaves adjacent results in place.
 
-For LoRa and Sigfox packets, the interval containing the onset owns the result.
-The reader can use samples from later cuts to finish a packet. A saved-cut
+For LoRa and Sigfox packets and pulse-width trains, the interval containing
+the onset owns the result.
+The reader can use samples from later cuts to finish one. A saved-cut
 replay uses adjacent cuts as context without replacing their results. A gap
 can leave a packet incomplete.
 
@@ -259,8 +260,12 @@ starting the audio encoder. Include the voice reader separately for calls.
 
 For short-range packets choose `packet-` followed by a mode from an installed
 reader's `MODES`, for example `packet-cc-50000` or `packet-wmbus`. The
-`packet-repeated-ppm`, `packet-fsk-30000`, `packet-fsk-2504` and `packet-polled-20000` readers
-supply measurements without a check. Find them under observations.
+`packet-repeated-ppm`, `packet-fsk-30000`, `packet-fsk-2504`,
+`packet-polled-20000` and `packet-pulse-12` readers supply measurements
+without a check. Find them under observations. `packet-pulse-12` gives one
+row for each time the transmitter is on the air, with the measured length.
+A carrier that runs on for more than six seconds after its interval is
+measured up to there, and its row says `complete: false`.
 `packet-qam-10000` gives a checked message where the code of a burst passes
 and an observation where it does not. When `observe` runs in the same pass,
 both take the place of the unknown burst on that channel. Run the reader
@@ -470,6 +475,19 @@ an uncertain reader, including a known policy or tool change, name it with
 `--keep READER 'reason for retaining this result between the two releases'`.
 It is recorded as `kept, not proved`. A forced rerun wins. Supply
 `--legacy PATH` to the frozen database for a queue with legacy rows.
+
+To limit a move to the ordinals you name, add `--keep-others 'reason'` to
+both `dry-run` and `stage`. Give at least one `--ordinal`. Each other finished
+recording keeps all its readers with that reason, marked `kept, not proved`.
+Other unfinished recordings stay out of the new queue. Their ordinals stay
+reserved in the plan, so you can name them in a later move. An ordinary
+later move includes them again. Open leases and reservations still need
+settling before staging.
+
+The preview's `recording_counts` gives `kept`, `rerun` and `left_out`.
+A recording with any work to do counts once under `rerun`. Check the
+individual reasons too. An unavailable unfinished input still blocks
+staging unless you leave it out.
 
 Check each reason and the dependency list. Overlapping passbands can share
 protection decisions. The preview includes those extra readers and counts
