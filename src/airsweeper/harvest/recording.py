@@ -97,6 +97,16 @@ def execute(root: Path):
     """Recover a sealed spool without reading the input or re-running a decoder."""
     spec = progress.read(root / "attempt.json")
     cfg = spec["settings"]
+    journal = root.parent / "marks" / str(spec["lease"]["ordinal"]) / "result"
+    journal.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # A sleeping worker may outlive its lease. Keep the same ordinal lock through
+    # publication, including when restarting directly from a sealed result.
+    with (journal.parent / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _execute(root, cfg, spec, journal)
+
+
+def _execute(root, cfg, spec, journal):
     target = Path(spec["target"])
     entry = json.loads((root / "input.jsonl").read_bytes())
     folder = root / "result"
@@ -111,12 +121,8 @@ def execute(root: Path):
                 source=__file__,
                 decoders=set(decode.registry()) | decode.EXTRA,
             )
-            journal = root.parent / "marks" / str(spec["lease"]["ordinal"]) / "result"
-            journal.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            with (journal.parent / "lock").open("a") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                record(cfg, entry, folder, target, journal=journal)
-    while True:
+            record(cfg, entry, folder, target, journal=journal)
+    for retry in range(5):
         try:
             digest = bundles.publish(folder, target, cfg["result_floor_bytes"])
             progress.write(
@@ -130,8 +136,11 @@ def execute(root: Path):
             )
             return
         except OSError:
+            if retry == 4:
+                # Report an error, not a crash or a receipt. The operator can retry.
+                raise
             print("Waiting for result storage", file=sys.stderr, flush=True)
-            time.sleep(10)
+            time.sleep(2**retry)
 
 
 def references(cfg, *, build=False):

@@ -1,6 +1,7 @@
 """Synthetic node spool, storage outage and lease handover. No radio or database."""
 
 import fcntl
+import itertools
 import os
 import signal
 import time
@@ -11,8 +12,8 @@ from unittest.mock import Mock
 
 import pytest
 
+from airsweeper import cli
 from airsweeper.harvest import bundles, cluster, leases, progress, recording
-import itertools
 
 
 @pytest.fixture
@@ -45,6 +46,7 @@ def node(tmp_path):
     progress.write(tmp_path / "settings", cfg)
     spool = Path(cfg["spool"]) / plan
     spool.mkdir(parents=True)
+    (spool / "node.lock").touch()
     marks = spool / "marks/1"
     marks.mkdir(parents=True)
     (marks / "lock").touch()
@@ -91,6 +93,24 @@ def test_publication_outage(node, monkeypatch):
     bundles.verify(node.target, digest)
 
 
+def test_two_publishers_share_the_ordinal_lock(node, monkeypatch):
+    digest = seal(node)
+    other = cluster.setup(node.cfg, node.plan, {}, leases.Lease(1, 2, 1, 1), 2, node.spool)
+    (other / "result").mkdir()
+    (other / "result/harvest.db").write_bytes(b"another attempt")
+    progress.write(other / "result/manifest.json", {"files": bundles.manifest(other / "result")})
+
+    def wake(_delay):
+        node.target.parents[2].mkdir()
+        with pytest.raises(BlockingIOError):
+            recording.execute(other)
+
+    monkeypatch.setattr(recording, "time", SimpleNamespace(sleep=wake))
+    recording.execute(node.root)
+    assert not (other / "receipt.json").exists()
+    bundles.verify(node.target, digest)
+
+
 def test_crash_after_atomic_publish(node, monkeypatch):
     digest = seal(node)
     node.target.parents[2].mkdir()
@@ -124,7 +144,7 @@ class Queue:
     def transaction(self):
         return nullcontext()
 
-    def execute(self, sql, params=()):
+    def execute(self, sql, params: tuple = ()):
         if sql.startswith("SELECT to_regclass"):
             return SimpleNamespace(fetchone=lambda: (None,))
         if sql.startswith("SELECT node,mode FROM"):
@@ -212,9 +232,45 @@ def test_retain_uncertain_or_protected_work(node, protected):
     assert original.read_bytes() == b"keep"
 
 
+def test_journal_cleanup_requires_a_finished_ordinal(node):
+    checkpoint = node.marks / "result/.unfinished" / ("a" * 64)
+    checkpoint.mkdir(parents=True)
+    (checkpoint / "windows.db").write_bytes(b"journal")
+    pg = Queue()
+    pg.done = False
+    cluster.clean_marks(pg, node.plan, node.spool, [], node.cfg)
+    assert (checkpoint / "windows.db").read_bytes() == b"journal"
+    pg.done = True
+    cluster.clean_marks(pg, node.plan, node.spool, [], node.cfg)
+    assert not checkpoint.exists()
+    assert (node.marks / "lock").is_file()
+
+
+def test_seal_arriving_during_lease_recheck(node):
+    stale = node.root.rename(node.root.with_suffix(".stale"))
+    node.folder = stale / "result"
+
+    class LateSeal(Queue):
+        def execute(self, sql, params: tuple = ()):
+            if "FOR UPDATE" in sql:
+                seal(node)
+            return super().execute(sql, params)
+
+    cluster.clean_marks(LateSeal(), node.plan, node.spool, [], node.cfg)
+    bundles.verify(node.folder, bundles.sha(node.folder / "manifest.json"))
+
+
+def test_retain_linked_spool(node):
+    stale = node.root.rename(node.root.with_suffix(".stale"))
+    real = node.spool.rename(node.spool.with_name("other"))
+    node.spool.symlink_to(real, target_is_directory=True)
+    cluster.clean_marks(Queue(), node.plan, node.spool, [], node.cfg)
+    assert (real / stale.name / "result/harvest.db").read_bytes() == b"synthetic"
+
+
 def test_cleanup_preview(node, tmp_path, monkeypatch, capsys):
     stale = node.root.rename(node.root.with_suffix(".stale"))
     monkeypatch.setattr(cluster, "connect", lambda cfg: nullcontext(Queue()))
-    assert cluster.main([str(tmp_path / "settings"), "clean-preview"]) == 0
+    assert cli.main(["cluster", str(tmp_path / "settings"), "clean-preview"]) == 0
     assert (stale / "result/harvest.db").read_bytes() == b"synthetic"
     assert "ordinal=1" in capsys.readouterr().out

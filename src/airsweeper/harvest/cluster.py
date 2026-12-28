@@ -5,14 +5,16 @@ import fcntl
 import importlib
 import json
 import os
+import re
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
 import tempfile
 import time
-from contextlib import suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -157,7 +159,8 @@ def reconcile(pg, plan, cfg, root, lease):
         fetched=receipt.get("fetched", 0),
         published=receipt.get("published", 0),
     ):
-        shutil.rmtree(root)
+        # Retire the attempt from recovery without deleting its sealed copy.
+        root.rename(root.with_suffix(".accepted"))
     else:
         root.rename(root.with_suffix(".stale"))
     return True
@@ -216,31 +219,176 @@ def memory_kills():
         return 0
 
 
-def clean_marks(pg, plan, spool, active, cfg):
-    leftovers = [p for p in spool.iterdir() if p.suffix in (".stale", ".interrupted")]
-    pending = (
-        {int(p.name) for p in (spool / "marks").glob("*") if p.name.isdecimal()}
-        | {int(p.name.split("-")[0]) for p in leftovers}
-    ) - {x.ordinal for x in active}
-    if pending:
-        for (i,) in pg.execute(
-            "SELECT ordinal FROM radio.harvest_job WHERE plan=%s AND state='done' AND ordinal=ANY(%s::int[])",
-            (plan, list(pending)),
+@contextmanager
+def _directory(parent, name):
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _spool_fd(spool):
+    # Never resolve links, even in a parent of the configured spool.
+    if not spool.is_absolute() or ".." in spool.parts:
+        raise leases.PlanError("unexpected spool path")
+    with ExitStack() as stack:
+        fd = None
+        for part in spool.parts:
+            fd = stack.enter_context(_directory(fd, part))
+        yield fd
+
+
+@contextmanager
+def _existing_lock(parent, name):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(name, flags, dir_fd=parent)) as lock:
+        info = os.fstat(lock.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise OSError("unexpected lock")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+# Only the supervisor's envelopes and the decoder's disposable SQLite work.
+# An unexpected file (including a receipt, manifest or media) protects the tree.
+_WORK = re.compile(
+    r"(?:attempt\.json|input\.jsonl|clock|error\.json|result/harvest\.db(?:-wal|-shm|-journal)?|"
+    r"result/\.unfinished/(?:[a-f0-9]{64}/){1,2}(?:settings\.json|windows\.db(?:-wal|-shm|-journal)?))"
+)
+_DIR = re.compile(r"result(?:/(?:marks|checks|audio|\.unfinished(?:/[a-f0-9]{64}){0,2}))?")
+
+
+def _inventory(fd, prefix, device):
+    if os.fstat(fd).st_dev != device:
+        raise ValueError
+    inventory = {}
+    for name in os.listdir(fd):
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        path = prefix + name
+        if info.st_dev != device:
+            raise ValueError
+        if stat.S_ISDIR(info.st_mode) and _DIR.fullmatch(path):
+            with _directory(fd, name) as child:
+                inventory[name] = _inventory(child, path + "/", device)
+        elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and _WORK.fullmatch(path):
+            inventory[name] = info
+        else:
+            raise ValueError
+    return inventory
+
+
+def _discard(fd, inventory, preview):
+    # Only unlink the exact inventory. Never recursively remove an unchecked tree.
+    size = 0
+    for name, item in inventory.items():
+        if isinstance(item, dict):
+            with _directory(fd, name) as child:
+                size += _discard(child, item, preview)
+            if not preview:
+                os.rmdir(name, dir_fd=fd)
+        else:
+            if os.stat(name, dir_fd=fd, follow_symlinks=False) != item:
+                raise ValueError
+            size += item.st_size
+            if not preview:
+                os.unlink(name, dir_fd=fd)
+    return size
+
+
+def _clean_tree(pg, plan, ordinal, parent, name, attempt, preview):
+    with _directory(parent, name) as fd:
+        prefix = "result/" if attempt is None else ""
+        device = os.fstat(parent).st_dev
+        if attempt is not None:
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open("attempt.json", flags, dir_fd=fd)) as src:
+                info = os.fstat(src.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_dev != device:
+                    raise ValueError
+                spec = json.load(src)
+            if not isinstance(spec, dict) or not isinstance(spec.get("lease"), dict):
+                raise ValueError
+            lease = spec["lease"]
+            if (lease.get("ordinal"), lease.get("attempt")) != (ordinal, attempt):
+                raise ValueError
+        inventory = _inventory(fd, prefix, device)
+        # The node lock excludes another supervisor, the journal lock excludes a
+        # late writer and the row lock fences a concurrent reject or reclaim.
+        with pg.transaction():
+            row = pg.execute(
+                """SELECT artifact FROM radio.harvest_job WHERE plan=%s AND ordinal=%s
+                   AND state='done' AND expires IS NULL FOR UPDATE SKIP LOCKED""",
+                (plan, ordinal),
+            ).fetchone()
+            if not row:
+                return
+            if attempt is not None and row[0] == attempt:
+                raise ValueError
+            if not os.path.samestat(
+                os.fstat(fd), os.stat(name, dir_fd=parent, follow_symlinks=False)
+            ):
+                raise ValueError
+            if _inventory(fd, prefix, device) != inventory:
+                raise ValueError
+            size = _discard(fd, inventory, preview)
+            if not preview:
+                os.rmdir(name, dir_fd=parent)
+            action = "would-remove" if preview else "removed"
+            print(
+                f"{action} ordinal={ordinal} bytes={size}",
+                file=sys.stdout if preview else sys.stderr,
+            )
+
+
+def clean_marks(pg, plan, spool, active, cfg, *, preview=False):
+    """Run under the node lock. Leave the lock inode in place for future writers."""
+    if not cfg.get("spool") or spool != Path(cfg["spool"]) / plan:
+        print("retained work outside configured spool", file=sys.stderr)
+        return
+    try:
+        with _spool_fd(spool) as base:
+            _clean_pending(pg, plan, base, {lease.ordinal for lease in active}, preview)
+    except OSError:
+        print("retained inaccessible spool work", file=sys.stderr)
+
+
+def _clean_pending(pg, plan, base, busy, preview):
+    pending = {}
+    names = os.listdir(base)
+    for name in names:
+        if match := re.fullmatch(
+            r"([1-9][0-9]{0,9})-([1-9][0-9]{0,18})\.(?:stale|interrupted)", name
         ):
-            folder = spool / "marks" / str(i)
-            if folder.exists():
-                with (folder / "lock").open("a") as lock:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    shutil.rmtree(folder)
-            for path in leftovers:
-                if path.name.startswith(f"{i}-"):
-                    if (path / "result/manifest.json").exists():
-                        if active:
-                            continue
-                        target = Path(progress.read(path / "attempt.json")["target"])
-                        bundles.quarantine(path, path / "result", target, cfg["result_floor_bytes"])
-                    else:
-                        shutil.rmtree(path)
+            ordinal, attempt = map(int, match.groups())
+            pending.setdefault(ordinal, []).append((name, attempt))
+    if "marks" not in names:
+        if pending:
+            print("retained work without journal locks", file=sys.stderr)
+        return
+    with _directory(base, "marks") as marks:
+        for name in os.listdir(marks):
+            if re.fullmatch(r"[1-9][0-9]{0,9}", name):
+                pending.setdefault(int(name), [])
+        for ordinal in pending.keys() - busy:
+            try:
+                with _directory(marks, str(ordinal)) as journal:
+                    work = [(base, path, attempt) for path, attempt in pending[ordinal]]
+                    if "result" in os.listdir(journal):
+                        work.append((journal, "result", None))
+                    if not work:
+                        continue
+                    with _existing_lock(journal, "lock"):
+                        for parent, path, attempt in work:
+                            try:
+                                _clean_tree(pg, plan, ordinal, parent, path, attempt, preview)
+                            except ValueError, OSError:
+                                print(f"retained protected work ordinal={ordinal}", file=sys.stderr)
+            except BlockingIOError:
+                continue
+            except OSError:
+                print(f"retained unlocked work ordinal={ordinal}", file=sys.stderr)
 
 
 def _public_slot(worker):
@@ -307,11 +455,7 @@ def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover):
         stopping = mode == "stop"
         if child.proc.poll() is None:
             freeze(child, mode == "pause")
-            timeout = (
-                not child.paused
-                and child.stalled(cfg)
-                and not (root / "result/manifest.json").exists()
-            )
+            timeout = not child.paused and child.stalled(cfg)
             if not stopping and not timeout:
                 continue
             reap(child)
@@ -342,7 +486,6 @@ def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover):
         del active[lease]
     if restoring and mode in ("resume", "drain"):
         restoring = not recovery(pg, plan, cfg, spool, lock, active)
-    clean_marks(pg, plan, spool, active, cfg)
     stats = leases.counts(pg, plan)
     closing = (
         not active and not stats.get("running") and not stats.get("ready") and not stats.get("kept")
@@ -392,6 +535,7 @@ def run(cfg, plan, entries):
     ) != bundles.sha(Path(cfg["reference_results"]) / "answers.json"):
         raise leases.PlanError("run reference-check before joining")
     connected = last = time.monotonic()
+    next_cleanup = connected
     with (spool / "node.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
@@ -420,6 +564,10 @@ def run(cfg, plan, entries):
                         restoring,
                         now - connected >= cfg["lease_seconds"],
                     )
+                    # Do not scan protected leftovers on every heartbeat.
+                    if done or now >= next_cleanup:
+                        clean_marks(pg, plan, spool, active, cfg)
+                        next_cleanup = time.monotonic() + 60
                     if telemetry.enabled():
                         (remaining,) = pg.execute(
                             "SELECT coalesce(sum(cost),0) FROM radio.harvest_job WHERE plan=%s AND state<>'done'",
@@ -517,6 +665,7 @@ def command(argv=None, *, prog=None):
         "adopt": "Adopt completed work from a closed store and release kept rows.",
         "status": "Print JSON totals, controls, errors and node counts.",
         "run": "Recover and supervise work until stopped, drained or complete.",
+        "clean-preview": "Show removable unsealed work on an idle node without deleting it.",
         "pause": "Freeze children while renewing leases.",
         "resume": "Clear the control at the selected scope.",
         "drain": "Finish open jobs without claiming more, then exit.",
@@ -606,6 +755,11 @@ def command(argv=None, *, prog=None):
         from .changeover import guard
 
         guard(pg, plan, args.action)
+        if args.action == "clean-preview":
+            spool = Path(cfg["spool"]) / plan
+            with _spool_fd(spool) as base, _existing_lock(base, "node.lock"):
+                _clean_pending(pg, plan, base, set(), True)
+            return
         if args.action == "seed":
             prior = bundles.carry_over(args.legacy.absolute(), entries) if args.legacy else {}
             kept = ()
