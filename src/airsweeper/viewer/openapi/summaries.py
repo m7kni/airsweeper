@@ -139,18 +139,22 @@ _DIFFERENCE = obj(optional={**_MEASURES, "modulation": B})
 _MEMBER = ref("UnknownMember")
 _FULL = KEY | {"minLength": 64}
 _OVERLAP = obj(
-    key=KEY,
-    recording=REC,
-    protocol=S,
+    key=nullable(KEY),
+    recording=nullable(REC),
+    protocol=nullable(S),
     title=S,
-    reason=enum("overlap", "measured", "packet", "sideband")
+    reason=enum("overlap", "measured", "packet", "sideband", "steady", "receiver")
     | {
-        "description": "overlap: same time and frequency as a checked signal. measured: same time and "
-        "frequency as a measurement. packet: starts and "
-        "stops with a checked packet beside it. sideband: inside a measured pulse train."
+        "description": "overlap: same time and frequency as a checked signal. measured: a direct "
+        "measurement in a clip. packet: starts and stops with a checked packet beside it. "
+        "sideband: inside a measured pulse train. steady: a carrier without data that never stops "
+        "and fits a common clock. receiver: the same, at a fixed place in the receiver's own "
+        "sample rate. The last two name no item, so recording, key, protocol and offset_hz are null."
     },
-    offset_hz=I
+    offset_hz=nullable(I)
     | {"description": "How far the unknown signal lies above the item that explains it."},
+    clock=nullable(S)
+    | {"description": "The clock that a steady line fits. It may still have another source."},
 )
 _REVIEW = {"explained": B, "membership": S}
 _OMIT = arr(either(obj(key=_FULL, recording=REC), _MEMBER)) | {"maxItems": 10_000}
@@ -159,7 +163,7 @@ _UNKNOWN = obj(
     after=nullable(S),
     through=nullable(T),
     writable=B,
-    explained=arr(obj(protocol=S, title=S, count=I)),
+    explained=arr(obj(protocol=nullable(S), title=S, count=I)),
     hidden=nullable(I)
     | {
         "description": "Matching rows that this page of faint energy left out as likely noise. "
@@ -410,7 +414,7 @@ OPERATIONS = {
             "view": enum("clear", "faint", "moves", "groups") | {"default": "clear"},
             "group": UUID | {"description": "Only for clear readings and membership changes."},
             "explained": enum("1")
-            | {"description": "Include readings that a known signal explains."},
+            | {"description": "Include readings that a known signal or a clock explains."},
             "noise": enum("1") | {"description": "Include likely noise in faint energy, marked."},
             "after": AFTER,
             "modulation": S | {"description": "Exact match ignoring case."},

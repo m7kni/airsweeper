@@ -1,8 +1,9 @@
-"""The Unknown page only hides direct overlaps and never changes the loaded events."""
+"""The Unknown page hides only what a rule explains and never changes the loaded events."""
 
 from datetime import UTC, datetime
 
 from airsweeper.viewer import migrate
+from airsweeper.viewer.refresh import steady
 from tests.viewer import data
 from tests.viewer.test_edits import World, change, world
 from tests.viewer.test_refresh import catch_up, load, remove
@@ -14,11 +15,24 @@ URL = "/api/v1/unknown"
 HZ = data.TRUNKED + 100_000
 
 
-def recording(name="test"):
-    return data.Recording(name, "EX-radio", datetime(2026, 1, 1, tzinfo=UTC), data.TRUNKED)
+def recording(name="test", **fields):
+    return data.Recording(
+        name, "EX-radio", datetime(2026, 1, 1, tzinfo=UTC), data.TRUNKED, **fields
+    )
 
 
-def unknown(made, second, hz=HZ, *, width=12000, group="EX-one", timing="energy", duration=0.2):
+def unknown(
+    made,
+    second,
+    hz=HZ,
+    *,
+    width=12000,
+    group="EX-one",
+    timing="energy",
+    duration=0.2,
+    modulation="fsk",
+    **fields,
+):
     made.add(
         "observations",
         "unknown",
@@ -29,7 +43,8 @@ def unknown(made, second, hz=HZ, *, width=12000, group="EX-one", timing="energy"
         duration_s=duration,
         snr_db=20,
         timing=timing,
-        modulation="fsk",
+        modulation=modulation,
+        **fields,
     )
 
 
@@ -252,10 +267,15 @@ def test_upgrade_serves_no_explanation_without_its_reason(world: World) -> None:
     checked(made, 1)
     unknown(made, 1, HZ + 500)
     assert explained(world, made) == [("dmr", "overlap", 500)]
-    # Recreate the schema and the row from before the reasons.
+    # Recreate the schema and the row from before the reasons, and so from before the clocks.
     world.pg.execute("""ALTER TABLE viewer_derived.unknown_signal
-        DROP COLUMN checked_reason, DROP COLUMN checked_offset_hz""")
-    world.pg.execute("DELETE FROM viewer_derived.migration WHERE name='0071_explained-reason'")
+        DROP COLUMN checked_reason, DROP COLUMN checked_offset_hz, DROP COLUMN checked_clock""")
+    world.pg.execute("""CREATE INDEX unknown_explanations
+        ON viewer_derived.unknown_signal(checked_protocol) WHERE checked_protocol IS NOT NULL""")
+    world.pg.execute("""ALTER TABLE viewer_derived.unknown_signal DROP COLUMN checked_recording;
+        ALTER TABLE viewer_derived.loaded DROP COLUMN clips;
+        DELETE FROM viewer_derived.migration
+        WHERE name IN ('0071_explained-reason','0072_steady-lines','0073_clip-parents')""")
     migrate.migrate(world.settings)
     client = world.browser()
     [item] = client.get(URL, params={"explained": 1}).json()["items"]
@@ -339,3 +359,164 @@ def test_a_pulse_train_explains_its_upper_sideband(world: World) -> None:
         None,
         None,
     ]
+
+
+def line(made, hz, *, seconds=60, **fields):
+    """A bare carrier, cut into readings of four seconds as the harvest does."""
+    for second in range(0, seconds, 4):
+        fields = {"modulation": "carrier,sidebands", "group": None} | fields
+        unknown(made, second, hz, duration=4, **fields)
+
+
+def lines(world, made, version="1"):
+    """What the page says about each frequency."""
+    load(world, made, version)
+    catch_up(world)
+    client, found, after = world.browser(), {}, None
+    while True:
+        page = client.get(URL, params={"explained": 1} | ({"after": after} if after else {})).json()
+        for item in page["items"]:
+            match = item.get("overlap")
+            found.setdefault(item["freq_hz"], set()).add(
+                (match["reason"], match["clock"]) if match else None
+            )
+        if not (after := page["after"]):
+            return found
+
+
+def test_a_steady_line_needs_a_clock_that_fits(world: World) -> None:
+    made = recording(minutes=1)
+    fits = {
+        10 * 27_000_000 + 1000: "27 MHz",
+        148_500_000: "148.5 MHz",
+        11 * 25_000_000 - 1000: "25 MHz",
+    }
+    for hz in fits:
+        line(made, hz)
+    other = [13 * 25_000_000 + 10_000, 12 * 25_000_000 + 6_250]
+    for hz in other:  # a beacon or an idle base station looks the same but fits no clock
+        line(made, hz)
+    assert lines(world, made) == {hz: {("steady", clock)} for hz, clock in fits.items()} | {
+        hz: {None} for hz in other
+    }
+
+
+def test_a_steady_line_never_stops_and_carries_nothing(world: World) -> None:
+    made = recording(minutes=1)
+    clock = 27_000_000
+    line(made, 10 * clock, seconds=40)  # stops
+    line(made, 11 * clock, symbol_rate=1200)
+    line(made, 12 * clock, repeat_seconds=0.03)
+    line(made, 13 * clock, modulation="fsk")
+    line(made, 14 * clock, timing="window")  # no measured times
+    assert set.union(*lines(world, made).values()) == {None}
+
+
+def test_a_short_recording_cannot_show_a_steady_line(world: World) -> None:
+    made = recording(minutes=0.2)
+    line(made, 270_000_000, seconds=12)
+    assert lines(world, made) == {270_000_000: {None}}
+
+
+def test_two_tunings_make_one_steady_line(world: World) -> None:
+    made = recording(minutes=1)
+    line(made, 270_000_000, seconds=32)
+    for second in range(32, 60, 4):
+        unknown(made, second, 270_001_000, duration=4, modulation="carrier", group=None)
+    assert lines(world, made) == {
+        270_000_000: {("steady", "27 MHz")},
+        270_001_000: {("steady", "27 MHz")},
+    }
+
+
+def test_a_line_beside_checked_frames_is_not_explained(world: World) -> None:
+    made = recording(minutes=1)
+    clock = 27_000_000
+    for number in range(10, 14):
+        line(made, number * clock)
+    checked(made, 50, 10 * clock + 9_000, width=100_000)  # once, and wide
+    checked(made, 50, 11 * clock - 9_000)
+    checked(made, 50, 12 * clock + 9_000, passed=False)
+    checked(made, 50, 13 * clock + 25_000)  # another channel
+    line(made, data.TRUNKED + data.RATE // 10)
+    checked(made, 50, data.TRUNKED + data.RATE // 10 + 6_250)
+    found = lines(world, made)
+    assert [found[number * clock] for number in range(10, 14)] == [
+        {None},
+        {None},
+        {("steady", "27 MHz")},
+        {("steady", "27 MHz")},
+    ]
+    assert found[data.TRUNKED + data.RATE // 10] == {None}
+
+
+def test_a_line_at_a_tenth_of_the_sample_rate_is_the_receivers(world: World) -> None:
+    made = recording(minutes=1)
+    tenth = data.RATE // 10
+    places = {1: True, -1: True, 3: True, -3: True, 2: False, 4: False}
+    for step in places:
+        line(made, data.TRUNKED + step * tenth)
+    line(made, data.TRUNKED + tenth + 5_000)
+    assert lines(world, made) == {
+        data.TRUNKED + step * tenth: {("receiver", None) if own else None}
+        for step, own in places.items()
+    } | {data.TRUNKED + tenth + 5_000: {None}}
+
+
+def test_a_packet_comes_before_a_steady_line(world: World) -> None:
+    made = recording(minutes=1)
+    line(made, 270_000_000)
+    packet(made, 5, 270_110_000)
+    unknown(made, 5, 270_000_000, duration=0.025, modulation="carrier")
+    assert lines(world, made) == {270_000_000: {("steady", "27 MHz"), ("packet", None)}}
+
+
+def test_a_steady_line_is_hidden_and_comes_back_without_the_rule(world: World, monkeypatch) -> None:
+    made = recording(minutes=1)
+    line(made, 270_000_000)
+    line(made, data.TRUNKED + data.RATE // 10)
+    unknown(made, 1)
+    assert len(lines(world, made)) == 3
+    client = world.browser()
+    page = client.get(URL).json()
+    assert [item["freq_hz"] for item in page["items"]] == [HZ]
+    assert [(e["protocol"], e["count"]) for e in page["explained"]] == [(None, 15), (None, 15)]
+    assert len({e["title"] for e in page["explained"]}) == 2
+    [card] = client.get(URL, params={"view": "groups"}).json()["items"]
+    assert card["freq_hz"] == HZ
+    shown = client.get(URL, params={"explained": 1}).json()["items"]
+    match = next(i["overlap"] for i in shown if i["freq_hz"] == 270_000_000)
+    assert (match["key"], match["protocol"], match["offset_hz"]) == (None, None, None)
+    assert all(i["overlap"]["recording"] is None for i in shown if "overlap" in i)
+    [stored] = world.pg.execute("""SELECT array_agg(DISTINCT p.name) FROM radio.event e
+        JOIN radio.protocol p ON p.id=e.protocol_id""").fetchall()
+    assert stored == (["unknown"],)
+
+    monkeypatch.setattr(steady, "CLOCKS", {})
+    assert lines(world, made, "2")[270_000_000] == {None}
+    assert {i["freq_hz"] for i in client.get(URL).json()["items"]} == {HZ, 270_000_000}
+
+
+def test_upgrade_explains_steady_lines_in_loaded_recordings(world: World) -> None:
+    made = recording(minutes=1)
+    line(made, 270_000_000)
+    checked(made, 5)
+    unknown(made, 5, HZ + 500)
+    lines(world, made)
+    # Recreate the schema and the rows from before the clocks.
+    world.pg.execute("""UPDATE viewer_derived.unknown_signal SET checked_reason=NULL
+        WHERE checked_key IS NULL""")
+    world.pg.execute("""ALTER TABLE viewer_derived.unknown_signal DROP COLUMN checked_clock,
+        DROP CONSTRAINT unknown_signal_checked_reason_check,
+        ADD CONSTRAINT unknown_signal_checked_reason_check
+            CHECK (checked_reason IN ('overlap','packet','sideband'))""")
+    world.pg.execute("""ALTER TABLE viewer_derived.unknown_signal DROP COLUMN checked_recording;
+        ALTER TABLE viewer_derived.loaded DROP COLUMN clips;
+        DELETE FROM viewer_derived.migration WHERE name IN ('0072_steady-lines','0073_clip-parents')""")
+    migrate.migrate(world.settings)
+    [item] = world.browser().get(URL).json()["items"][:1]
+    assert item["freq_hz"] == 270_000_000  # until the worker has explained it
+    catch_up(world)
+    page = world.browser().get(URL).json()
+    assert not page["items"]
+    assert sum(e["count"] for e in page["explained"]) == 16

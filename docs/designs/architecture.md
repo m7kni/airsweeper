@@ -828,6 +828,13 @@ packet's own length gives its time on air, and energy on the air before or
 after the packet is not explained. The key, reason and offset stay in the
 viewer's derived tables, which it can rebuild without the rule.
 
+A line that never stops and carries no data has no item to name. Its stored
+values are also those of a beacon or an idle transmitter, so the viewer
+asks for a second sign: the place of the line must fit a common clock or
+the receiver's own sample rate. It then says which clock fits, and never
+that the line is interference. A steady line that fits none, or lies
+beside a checked signal in the recording or one of its linked clips, stays unknown.
+
 For narrow `observe` cuts, the worker can also keep evidence from the
 individual burst in `facts.fragment`. A whole DMR base data sync fits
 in five milliseconds. It says nothing about the slot type without the

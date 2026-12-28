@@ -7,7 +7,7 @@ from airsweeper.harvest import replica, store
 from tests.viewer import data
 from tests.viewer.test_edits import digest, world
 from tests.viewer.test_explained import URL
-from tests.viewer.test_media_catalogue import CENTRE, START, Made, Shelf, shelf
+from tests.viewer.test_media_catalogue import CENTRE, RATE, START, Made, Shelf, shelf
 from tests.viewer.test_refresh import catch_up, remove
 
 pytest_plugins = ["tests.test_listen_search"]
@@ -169,3 +169,68 @@ def test_repeat_reader_counts_only_new_transmissions(shelf: Shelf):
     assert [r["recording"] for r in shelf.world.browser().get(URL).json()["items"]] == [
         shelf.recording().hex
     ]
+
+
+def test_checked_clip_vetoes_both_clocks_until_removed(shelf: Shelf):
+    # A clock harmonic and a receiver line, both beside the clip's tuning.
+    shelf.load(
+        *[
+            (
+                "",
+                "observations",
+                "unknown",
+                hz,
+                0,
+                {
+                    "width_hz": 2000,
+                    "duration_s": 60,
+                    "snr_db": 20,
+                    "timing": "energy",
+                    "modulation": "carrier",
+                },
+            )
+            for hz in (CENTRE, CENTRE + RATE // 10)
+        ]
+    )
+    clip = Made(10, 2, centre=HZ, rate=64000, width=50000)
+    folder = shelf.write([clip])
+    assert shelf.read()
+    client = shelf.world.browser()
+
+    def reasons():
+        catch_up(shelf.world)
+        items = client.get(URL, params={"explained": 1}).json()["items"]
+        return {item["freq_hz"]: item.get("overlap", {}).get("reason") for item in items}
+
+    clocks = {CENTRE: "steady", CENTRE + RATE // 10: "receiver"}
+    assert reasons() == clocks
+    # A wide checked message cannot be a direct narrow overlap.
+    result(shelf, clip, folder, [(1, "messages", "dmr", {"width_hz": 40000})])
+    assert reasons() == dict.fromkeys(clocks)
+    remove(shelf.world, "clip")
+    assert reasons() == clocks
+
+
+def test_clip_measurement_outranks_a_packet_but_not_a_checked_overlap(shelf: Shelf):
+    shelf.load(energy(11), energy(12), energy(13))
+    clip = Made(10, 5, centre=HZ, rate=64000, width=50000)
+    folder = shelf.write([clip])
+    assert shelf.read()
+    result(
+        shelf,
+        clip,
+        folder,
+        [
+            (1, "messages", "dmr", {"frequency_hz": HZ + 1000}),
+            *(
+                (second, "observations", "qam-10000", {"timing": "measurement"})
+                for second in (1, 2)
+            ),
+            *((second, "messages", "si443x", {"frequency_hz": HZ + 12500}) for second in (1, 2, 3)),
+        ],
+    )
+    catch_up(shelf.world)
+    items = shelf.world.browser().get(URL, params={"explained": 1}).json()["items"]
+    matches = [i["overlap"] for i in reversed(items)]
+    assert [m["reason"] for m in matches] == ["overlap", "measured", "packet"]
+    assert all(m["recording"] == digest("clip")[:32] and m["clock"] is None for m in matches)
