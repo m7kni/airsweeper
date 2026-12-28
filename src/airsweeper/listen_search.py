@@ -161,6 +161,7 @@ def _replace_recording(pg, owner, rid, digest, topup):
           SELECT r.eid,'transcript',r.t,r.hz,r.pid,h.body,h.body_hash
           FROM ready r JOIN harvest_transcript h USING(event_key)
           WHERE kind='call' AND v->>'encrypted'='0'
+          AND EXISTS(SELECT FROM event WHERE id=r.eid AND NOT encrypted)
           AND NOT EXISTS(SELECT FROM transcript t WHERE t.event_key=r.event_key) ON CONFLICT(event_id,part) DO NOTHING""")
     if prior:
         pg.execute(repair, prepare=False)
@@ -181,6 +182,8 @@ def sync(
     """For a sealed recording, scope the source and every input table together."""
     if (recording is not None or part != "all") and not owner:
         raise ValueError("scoped recording needs an independent owner")
+    from airsweeper.viewer import migrate
+
     source = owner or _source(path)
     counts = [0, 0, 0]
     with (
@@ -189,6 +192,7 @@ def sync(
         pg.transaction(),
     ):
         pg.execute("SELECT pg_advisory_xact_lock(119323301)")
+        migrate.require_copy_marks(pg)
         cluster = pg.execute("SELECT to_regclass('radio.harvest_source')").fetchone()[0] is not None
         if bool(owner) != cluster:
             raise ValueError("use a separate schema for single-source recordings")

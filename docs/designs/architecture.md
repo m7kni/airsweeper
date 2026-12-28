@@ -386,6 +386,13 @@ SHA-256 of each file in `migration`. Readiness compares these with the installed
 A search-only viewer does not need the edit or summary tables. A missing file or different
 checksum calls for checking the installed release, not editing the history.
 
+A loader that has the original SigMF sidecar and samples can attach them with
+`listen_capture.ingest`. A result alone needs neither. Each named pass needs a stable
+key for that run. An asset path is relative to its tier root. Replaying the import checks
+the sample digest and refuses a different file. Recording spans use UTC and exclude the
+end. Party numbers belong to a network when the reader supplies one. Unknown networks
+stay in their own group. Older viewer summaries still group by scheme and value.
+
 The `listen sync` command reads one SQLite snapshot per source and transaction. It compares digests
 in batches, copies changed rows to staging tables and removes missing events after a complete scan.
 The original event key stays in the search copy. Its first 128 bits identify the event in PostgreSQL.
@@ -2219,6 +2226,8 @@ They are sealed, so `python -m airsweeper.harvest.mark_copies NODE.json` correct
   Rerun after replacing a recording. A copied verdict cannot confirm another reading.
 - `encrypted_copy` holds the marked calls by recording and call key, with the state that the last
   load gave them. A trigger on `call` marks them again after each load, also one by an older release.
+  The ledger belongs to the initial schema even before the first mark. If it or its trigger is
+  missing, restore the database before loading or serving. An empty replacement loses decisions.
 - Readers hide the transcripts of a marked call at once. The next load of that recording removes them,
   as for each encrypted call. After an undo, run `airsweeper.harvest.transcripts` to bring them back.
 - An undo removes the mark, so a later `--apply` marks the call again. A repeat changes nothing.

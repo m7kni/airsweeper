@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from airsweeper import listen_search
 from airsweeper.harvest import evidence
+from airsweeper.viewer import migrate
 
 
 @dataclass(frozen=True)
@@ -92,6 +93,7 @@ def replace_reader(pg, recording_id: int, decoder_id: int, events: Iterable[Even
     """
     with pg.transaction():
         pg.execute("SELECT pg_advisory_xact_lock(119323301)")
+        migrate.require_copy_marks(pg)
         pair = (recording_id, decoder_id)
         decoder = pg.execute(
             """SELECT d.name,d.version FROM recording r CROSS JOIN decoder d
@@ -127,6 +129,7 @@ def replace_reader(pg, recording_id: int, decoder_id: int, events: Iterable[Even
                 SELECT r.eid,'transcript',r.t,r.hz,r.pid,h.body,h.body_hash
                 FROM pg_temp.ready r JOIN harvest_transcript h USING(event_key)
                 WHERE kind='call' AND v->>'encrypted'='0'
+                AND EXISTS(SELECT FROM event WHERE id=r.eid AND NOT encrypted)
                 AND NOT EXISTS(SELECT FROM transcript t WHERE t.event_key=r.event_key)
                 ON CONFLICT(event_id,part) DO NOTHING""")
         evidence._summarise(pg, recording_id)
