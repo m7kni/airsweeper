@@ -26,7 +26,7 @@ jobs:
       # token. One opened by an app gets them as usual.
       - name: Get a short-lived token for this repository
         id: app
-        uses: rknightion/.github/.github/actions/broker-token@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
+        uses: rknightion/.github/.github/actions/broker-token@61247492823cb231400390e041f7221e23783f04 # v1.69.12
         with:
           permission-set: release-please-airsweeper
           role: release-please-airsweeper
