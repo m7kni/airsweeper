@@ -42,7 +42,9 @@ def test_private_aviation_command(tmp_path, capsys, mode, mhz, count, scheme):
     assert mode in capsys.readouterr().out.split(), "aviation reader not listed"
     iq, rate = _recording(mode)
     source = tmp_path / "recordings"
-    write_scene(source, "test", np.pad(iq, 1000).astype("c8"), mhz * 1_000_000, rate)
+    # Keep AM and shaped symbol peaks inside the signed 16-bit recording range.
+    samples = np.pad(iq / (2 * np.abs(iq).max()), 1000).astype("c8")
+    write_scene(source, "test", samples, mhz * 1_000_000, rate)
     db = tmp_path / "private.db"
     args = [
         "listen",
@@ -50,7 +52,7 @@ def test_private_aviation_command(tmp_path, capsys, mode, mhz, count, scheme):
         "--mode",
         mode,
         "--data",
-        str(source),
+        str(tmp_path),
         "--out",
         str(tmp_path / "out"),
         "--database",
