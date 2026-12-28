@@ -53,15 +53,16 @@ def test_tone_sequence(tmp_path, tone):
     ]
 
 
-@pytest.mark.parametrize("kind", ["ctcss", "dcs"])
+@pytest.mark.parametrize("kind", ["ctcss", "ctcss120", "dcs"])
 def test_release_before_squelch_crash(kind):
     rng = np.random.default_rng(7)
     samples = 2 * 48000
     release = 8640
     t = np.arange(samples + release) / 48000
-    if kind == "ctcss":
-        audio = np.sin(2 * np.pi * 103.5 * t)
-        audio[samples:] *= -1
+    if kind.startswith("ctcss"):
+        phase = 2 * np.pi * 103.5 * t
+        phase[samples:] += np.pi if kind == "ctcss" else 2 * np.pi / 3
+        audio = np.sin(phase)
     else:
         audio = np.r_[
             analogue.access_tone(rng, samples, "dcs"), np.sin(2 * np.pi * 134.4 * t[samples:])
@@ -76,6 +77,35 @@ def test_steady_tone_and_discriminator_noise():
     t = np.arange(96000) / 48000
     [tx] = intervals(fm(380 * np.sin(2 * np.pi * 103.5 * t), 48000), "nfm")
     assert tx.stop == len(t)
+    [drifting] = intervals(fm(380 * np.sin(2 * np.pi * 104.25 * t), 48000), "nfm")
+    assert drifting.stop == len(t)
     # Constant envelope, but all the modulation is above the voice band.
     noisy = fm(1900 * np.sin(2 * np.pi * 4800 * t), 48000)
     assert not list(intervals(noisy, "nfm"))
+
+
+def test_boundary_and_short_sequences(tmp_path):
+    from airsweeper.listen import tones as reader
+    from airsweeper.listen.recordings import Cut, utc
+
+    cut = Cut(
+        tmp_path / "demo",
+        utc("2025-01-01T00:00:00Z"),
+        48000,
+        440000000,
+        48000,
+        "ci8",
+        128,
+        0,
+        None,
+        (),
+    )
+    rng = np.random.default_rng(3)
+    audio = tones._dial(rng, "1213")
+    iq = fm(1200 * np.pad(audio, (round(3.8 * 48000), 9600)), 48000)
+    [item] = reader.messages(iq, cut, 440000000)
+    assert item["decoded"]["digits"] == "1213"
+    assert abs(item["sample_offset"] - 3.8 * 48000) < 960
+    for short in (tones._dial(rng, "12"), tones._five_tone("1234", tones.EEA, 0.04)):
+        assert not list(reader.messages(fm(1200 * np.pad(short, 9600), 48000), cut, 440000000))
+    assert not list(reader.messages(mix([], 0, 48000, 2, rng, noise_rms=0.1), cut, 440000000))

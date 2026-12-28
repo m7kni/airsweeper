@@ -1110,6 +1110,12 @@ def listen(
                 ]
                 for hz, job, path in zip(pending, jobs, files, strict=True):
                     batch = job.result()
+                    if save_data and mode == "nfm" and path.stat().st_size:
+                        from airsweeper.listen import tones
+
+                        channel = np.memmap(path, dtype=np.complex64, mode="r")
+                        batch.messages.extend(tones.messages(channel, cut, hz))
+                        del channel
                     path.unlink()
                     positions += len(batch.positions)
                     saved += sum(row["status"] == "audio" for row in batch.calls)

@@ -50,6 +50,17 @@ Give the suppressed carrier frequency for sideband speech. Broadcast FM needs
 The reader filters and levels each file and rejects unmodulated carriers. It checks
 longer narrow channels for speech. Weak calls and short access tones can be missed.
 
+In `nfm`, strong noise above the speech band can close squelch even when the
+carrier strength is steady. A sustained phase reversal after a confirmed CTCSS
+tone or a turn-off tone after a confirmed DCS code can end the clip before the
+noise burst. The recording stays intact.
+
+To keep private calling sequences, use `--mode nfm --database calls/listen.db --save-data`.
+The reader looks for DTMF sequences of at least three keys and five numeric
+ZVEI, CCIR or EEA tones, including repeats. It stores `decoded.digits` in
+messages even if there is no speech. These readings have no checksum. Keep
+them private and expect occasional mistakes. Tests use invented tones only.
+
 The call fields include the file start, carrier onset, duration, input level in
 dBFS and any recognised `ctcss_hz` or `dcs_code`. DCS has no start marker.
 The same repeating bits can describe more than one code and polarity.
