@@ -141,7 +141,9 @@ def read(path):
     secrets |= {str(item.get("word", item.get("value"))).casefold() for item in access}
     for number, entry in enumerate(entries, 1):
         if any(secret in entry.label.casefold() for secret in secrets):
-            raise KeyringError(f"DMR keyring entry {number}: the label must not contain a word or the salt")
+            raise KeyringError(
+                f"DMR keyring entry {number}: the label must not contain a word or the salt"
+            )
     if len({entry.label for entry in entries}) != len(entries):
         raise KeyringError("two DMR keyring entries have the same label")
     return Keyring(entries, bytes.fromhex(salt))
