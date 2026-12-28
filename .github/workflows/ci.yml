@@ -211,7 +211,14 @@ jobs:
     permissions: {contents: read}
     strategy:
       fail-fast: false
-      matrix: {share: [1/4, 2/4, 3/4, 4/4]}
+      # Search occupies the first share. Pair shorter shares on the other
+      # three runners, each with its own browser, server and database.
+      matrix:
+        include:
+          - {share: 1/7, partner: ''}
+          - {share: 2/7, partner: 7/7}
+          - {share: 3/7, partner: 6/7}
+          - {share: 4/7, partner: 5/7}
     steps:
       - &browser-checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -237,10 +244,17 @@ jobs:
           with sync_playwright() as api, api.chromium.launch() as browser:
               print(browser.version)
           PY
-      - if: matrix.share == '3/4'
+      - if: matrix.share == '3/7'
         run: just viewer-check-pointer
-      - run: just viewer-check-share "$SHARE"
-        env: {SHARE: '${{ matrix.share }}'}
+      - env:
+          SHARE: ${{ matrix.share }}
+          PARTNER: ${{ matrix.partner }}
+        run: |
+          if [ -n "$PARTNER" ]; then
+            just viewer-check-pair "$SHARE" "$PARTNER"
+          else
+            just viewer-check-share "$SHARE"
+          fi
   viewer-smoke:
     needs: [changes, test-tools]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.test-tools.result == 'success' && needs.changes.outputs.browser == 'smoke' }}
