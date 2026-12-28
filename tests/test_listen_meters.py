@@ -71,15 +71,29 @@ def test_security_and_truncation(layout):
     assert listen_meters.meter(bytes(b), layout) is None
 
 
-@pytest.mark.parametrize("ci", [0x8C, 0x8D, 0x8E, 0x8F, 0x90, 0x7A])
-def test_wmbus_header_formats(monkeypatch, ci):
+def _wmbus_iq(monkeypatch, body):
     rng = np.random.default_rng(7)
     head = srd.mbus_frame(rng, "B")[1:10]
-    body = [ci, 0, 0, 0, 0, 2, 0x13, 3, 0]
     wire = srd.mbus_format_b(head + body)
     monkeypatch.setattr(srd, "mbus_frame", lambda rng, layout: wire)
     chips = srd.mbus_chips(rng, "C", "B")
-    iq = np.pad(srd.gfsk(chips, 5, 500000, 45000, 0.5), 3000)
+    return np.pad(srd.gfsk(chips, 5, 500000, 45000, 0.5), 3000)
+
+
+def test_wmbus_vife_units(monkeypatch):
+    # Three litres with a VIFE, a plain temperature and an unfinished extension.
+    iq = _wmbus_iq(monkeypatch, [0x78, 2, 0x93, 0x3B, 3, 0, 1, 0x5B, 254, 2, 0x93, 0xBB])
+    [(_, _, item, *_)] = listen_fields.packets(iq, 500000, "wmbus")
+    assert [r["vif"] for r in item["records"]] == ["933b", "5b"]
+    assert item["measurements"] == [
+        {"name": "volume_1", "unit": "m³", "value": 0.003},
+        {"name": "flow_temperature_2", "unit": "°C", "value": -2},
+    ]
+
+
+@pytest.mark.parametrize("ci", [0x8C, 0x8D, 0x8E, 0x8F, 0x90, 0x7A])
+def test_wmbus_header_formats(monkeypatch, ci):
+    iq = _wmbus_iq(monkeypatch, [ci, 0, 0, 0, 0, 2, 0x13, 3, 0])
     frames = list(listen_meters.frames(iq, 500000, "wmbus"))
     [(_, _, item)] = listen_meters.read(iq, 500000, "wmbus")
     assert item["ci"] == ci and item["complete"]
