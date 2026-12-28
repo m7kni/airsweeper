@@ -237,7 +237,7 @@ async def one(conn: AsyncConnection, given: Filter, marker: str | None, most: in
     others = [_shown(other) | tally.json() | {"kinds": by} for other, (tally, by) in often[:most]]
     same = await _rows(
         conn,
-        "SELECT scheme,value FROM party WHERE value=%(value)s AND scheme<>%(scheme)s ORDER BY scheme LIMIT 20",
+        "SELECT DISTINCT scheme,value FROM party WHERE value=%(value)s AND scheme<>%(scheme)s ORDER BY scheme LIMIT 20",
         {"scheme": who.scheme, "value": who.value},
     )
     twins = [_shown(Identity(row["scheme"], row["value"])) for row in same]
@@ -299,7 +299,7 @@ async def show_list(request: Request) -> JSONResponse:
         found: list[Identity] = []
         if value is not None:
             rows = await conn.execute(
-                "SELECT scheme,value FROM party WHERE lower(value)=lower(%s) ORDER BY 1,2 LIMIT %s",
+                "SELECT DISTINCT scheme,value FROM party WHERE lower(value)=lower(%s) ORDER BY 1,2 LIMIT %s",
                 (value.strip(), _MOST + 1),
             )
             found = [Identity(*row) async for row in rows]
