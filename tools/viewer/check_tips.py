@@ -89,12 +89,23 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     page.keyboard.press("Escape")
     expect(panel).to_be_hidden()
 
-    page.set_viewport_size({"width": 900, "height": 900})
+    # Keep the narrow menu layout, but fit its links so tabbing does not scroll it.
+    # Scroll dismisses hints itself, so finish laying out Analysis before testing Escape.
+    page.set_viewport_size({"width": 900, "height": 1100})
     visit(page, viewer, "#/analysis")
+    until(
+        page,
+        "document.querySelector('#side a[aria-current=page]') && "
+        "document.querySelectorAll('.comparisons section.period').length === 2",
+    )
+    expect(trigger).to_be_in_viewport(ratio=1)
     menu = page.get_by_role("button", name="Menu", exact=True)
     viewer.tab_to(page, menu)
     page.keyboard.press("Enter")
     expect(menu).to_have_attribute("aria-expanded", "true")
+    links = page.get_by_role("navigation", name="Main").get_by_role("link")
+    expect(links.first).to_be_focused()
+    expect(links.last).to_be_in_viewport(ratio=1)
     viewer.tab_to(page, trigger)
     shown(page)
     page.keyboard.press("Escape")
