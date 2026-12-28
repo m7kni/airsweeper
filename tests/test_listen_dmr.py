@@ -33,6 +33,17 @@ def test_control_across_chunks_and_rejection():
     assert listen_dmr.read(noise[:90], 48000) == ([], (0, 0))
 
 
+def test_a_weak_signal_is_read_through_the_filter_of_the_standard():
+    rng = np.random.default_rng(1)
+    iq = trunking.make_dmr_tier3(rng, 6)
+    weak = iq + mix([], 0, 48000, 6, rng, noise_rms=0.6)
+    rows, (passed, failed) = listen_dmr.read(weak, 48000)
+    # A plain average over the symbol reads 65 of these 99 messages.
+    assert passed >= 95 and not failed
+    sent = {(f["opcode"], f["frame_hex"]) for _, _, f in listen_dmr.read(iq, 48000)[0]}
+    assert {(f["opcode"], f["frame_hex"]) for _, _, f in rows} <= sent
+
+
 def test_cli_control_saved_once(tmp_path):
     x = trunking.make_dmr_tier3(np.random.default_rng(1), 1)
     write_scene(tmp_path / "recordings", "dmr", x, 440000000, 48000)
@@ -957,6 +968,41 @@ def _downlink(bursts, second=None, *, seed=3, noise=0.05, offset=150):
     iq = fourfsk.dmr_iq(fourfsk.dmr_downlink(rng, bursts, second or bursts))
     iq = iq * np.exp(2j * np.pi * offset * np.arange(iq.size) / 48000)
     return iq + mix([], 0, 48000, iq.size / 48000, rng, noise_rms=noise)
+
+
+@pytest.mark.parametrize(("wrong", "read"), [((99,), 1), ((99, 160), 1), ((99, 103, 160), 0)])
+def test_a_control_message_survives_two_wrong_bits_in_its_slot_code(wrong, read):
+    message = fourfsk.csbk(61, fourfsk.bits_of(0x123456789A, 64))
+    burst = fourfsk.dmr_data(3, message, fourfsk.BS_DATA)
+    burst[list(wrong)] ^= 1
+    idle = fourfsk.dmr_data(fourfsk.DATA_IDLE, fourfsk.IDLE, fourfsk.BS_DATA)
+    rows, counts = listen_dmr.read(_downlink([idle, burst, idle]), 48000)
+    assert counts == (2 * read, 0)
+    assert len(rows) == 2 * read
+    for _, _, fields in rows:
+        assert (fields["opcode"], fields["colour"]) == (61, fourfsk.COLOUR)
+        assert (fields["slot_check"], fields["crc"]) == ("corrected", "pass")
+
+
+def test_a_repaired_slot_code_proves_nothing_alone():
+    idle = fourfsk.dmr_data(fourfsk.DATA_IDLE, fourfsk.IDLE, fourfsk.BS_DATA)
+    message = fourfsk.csbk(61, fourfsk.bits_of(0x123456789A, 64))
+    message[-1] ^= 1  # a CRC that does not match
+    broken = fourfsk.dmr_data(3, message, fourfsk.BS_DATA)
+    broken[99] ^= 1
+    # The type of the burst is only a guess here, so this is no failed CRC either.
+    assert listen_dmr.read(_downlink([idle, *[broken] * 4, idle]), 48000) == ([], (0, 0))
+    idle[99] ^= 1
+    assert listen_dmr.read(_downlink([idle] * 100), 48000) == ([], (0, 0))
+
+
+def test_a_packet_is_read_when_the_slot_code_of_its_header_is_damaged():
+    from airsweeper.synth.dmr_data import packet
+
+    iq = packet(np.random.default_rng(23), confirmed=True, wrong_code=(0,))
+    [(_, _, fields)] = listen_dmr.read(iq, 48000)[0]
+    assert fields["slot_check"] == "corrected"
+    assert (fields["payload_state"], fields["text"]) == ("complete", "synthetic message")
 
 
 def test_an_idle_base_station_is_named_once_with_its_time_on_air():

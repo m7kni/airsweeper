@@ -297,7 +297,7 @@ def test_voice_program_settings(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv("AIRSWEEPER_VOCODER", "legacy")
     monkeypatch.setenv("EXAMPLE_PARENT", "parent only")
-    for program in ("dsd-fme-neo", "ffmpeg"):
+    for program in ("dsd-fme", "dsd-fme-neo", "dsd-neo", "ffmpeg"):
         _tool(
             tmp_path,
             program,
@@ -309,10 +309,66 @@ print(json.dumps(["EXAMPLE_PARENT" in os.environ, os.getenv("AIRSWEEPER_VOCODER"
         run([program], tmp_path, 1)
         inherited, vocoder, home, config = json.loads((tmp_path / "diagnostics").read_text())
         assert not inherited
-        if program == "dsd-fme-neo":
-            assert (vocoder, home, config) == ("legacy", True, True)
-        else:
-            assert vocoder is None
+        assert home and config
+        assert vocoder == ("legacy" if program in ("dsd-fme", "dsd-fme-neo") else None)
+
+
+def test_voice_program_budget(tmp_path):
+    from airsweeper.listen.decoder import run
+
+    _tool(
+        tmp_path,
+        "reader",
+        """import json, os, resource
+print(json.dumps([os.getsid(0) == os.getpid(), resource.getrlimit(resource.RLIMIT_CORE),
+                  resource.getrlimit(resource.RLIMIT_AS), resource.getrlimit(resource.RLIMIT_CPU)]))
+""",
+    )
+    run([str(tmp_path / "reader")], tmp_path, 1)
+    leader, core, memory, cpu = json.loads((tmp_path / "diagnostics").read_text())
+    assert leader, "reader should lead its own session"
+    assert core == [0, 0]
+    assert 0 < memory[0] <= memory[1] <= 4 * 1024**3
+    assert 0 < cpu[0] <= cpu[1] <= 30
+
+
+def test_voice_program_timeout(tmp_path, monkeypatch):
+    import socket
+
+    from airsweeper.listen import decoder
+
+    invoke = decoder.run_program
+
+    def short_run(command, **kwargs):
+        kwargs["timeout"] = 2
+        return invoke(command, **kwargs)
+
+    monkeypatch.setattr(decoder, "run_program", short_run)
+    monkeypatch.chdir(tmp_path)
+    _tool(
+        tmp_path,
+        "reader",
+        """import subprocess, sys
+subprocess.run([sys.executable, 'helper'], timeout=15, check=True)
+""",
+    )
+    (tmp_path / "helper").write_text("""import socket
+with socket.socket(socket.AF_UNIX) as client:
+    client.settimeout(10)
+    client.connect('ready')
+    client.recv(1)
+""")
+    # Only the helper holds the connection. Closing our end also releases it on failure.
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind("ready")
+        server.listen()
+        server.settimeout(1)
+        with pytest.raises(ValueError, match="timed out") as caught:
+            decoder.run(["./reader"], tmp_path, 1)
+        assert isinstance(caught.value.__cause__, subprocess.TimeoutExpired)
+        with server.accept()[0] as connection:
+            connection.settimeout(1)
+            assert connection.recv(1) == b""
 
 
 def test_cli_both_slots_two_frequencies_and_cleanup(programs):

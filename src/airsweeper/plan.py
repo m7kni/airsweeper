@@ -104,13 +104,18 @@ def slices(
     """Cover the ranges of a pass from the bottom up, dealing slices in turn to the radios that reach them."""
     if not radios:
         return []
-    ranges = [(round(a * 1e6), round(b * 1e6)) for a, b in plan.ranges_mhz]
+    ranges: list[tuple[int, int]] = []
+    for low, high in sorted((round(a * MHZ), round(b * MHZ)) for a, b in plan.ranges_mhz):
+        if ranges and low < ranges[-1][1]:
+            ranges[-1] = (ranges[-1][0], max(ranges[-1][1], high))
+        else:
+            ranges.append((low, high))
     if not ranges:
         ends = [reach(radio, info) for radio, info in radios]
         ranges = [(min(low for low, _ in ends), max(high for _, high in ends))]
     out: list[Slice] = []
     turn = 0
-    for low, high in sorted(ranges):
+    for low, high in ranges:
         place = low
         while place < high:
             able = [
@@ -149,58 +154,97 @@ def slices(
             if top >= high:
                 break
             place = top - OVERLAP_HZ
-    if plan.aviation:
-        # Adjacent ranges can shift to the same tuning. It has only one resume key.
-        out = list(dict.fromkeys(out))
-    # A detector cannot join the halves of a channel recorded by different radios.
+    # A tuning has only one resume key per radio, visit and recording part.
+    out = list(dict.fromkeys(out))
+    _fill_aviation_gaps(out, plan, ranges, radios, warn)
+    return out
+
+
+def _fill_aviation_gaps(
+    out: list[Slice],
+    plan: PassPlan,
+    ranges: Sequence[tuple[int, int]],
+    radios: Sequence[tuple[Radio, RadioInfo]],
+    warn: Callable[[str], None] | None,
+) -> None:
+    # The whole channel must fit in one recording, but that recording can come from any radio.
+    fixed = {
+        ch.hz: ch
+        for ch in (UAT, MODE_S)
+        if any(a <= ch.hz < b for a, b in ranges)
+        and not any(ch.fits(s.centre_hz, s.usable_hz, s.rate_hz) for s in out)
+    }
+    tunings = []
+    dme: set[int] = set()
     for radio, info in radios:
         low, high = reach(radio, info)
         rate = planned_rate(radio, info)
         usable = round(rate * info.usable)
-        gain = plan.gain if plan.gain != "" else radio.gain
-        mine = [s for s in out if s.radio == radio.label]
-        gaps: dict[int, int] = {}
-        for channel in (UAT, MODE_S):
-            hz = channel.hz
-            if not (low <= hz < high and any(a <= hz < b for a, b in ranges)):
-                continue
-            if not channel.fits(hz, usable, rate):
-                if warn:
-                    reason = f"needs {2 * channel.margin_hz / 1e6:g} MHz of usable width"
-                    if rate <= 2 * channel.filter_hz:
-                        reason = f"needs a rate above {2 * channel.filter_hz / 1e6:g} MS/s"
-                    warn(
-                        f"warning: {plan.name}, {radio.label}: {channel.name} at {hz / 1e6:g} MHz {reason}"
-                    )
-            elif not any(channel.fits(s.centre_hz, usable, rate) for s in mine):
-                if plan.aviation:
-                    gaps[hz] = channel.margin_hz
-                else:
-                    extra = Slice(radio.label, hz, rate, usable, gain)
-                    mine.append(extra)
-                    out.append(extra)
+        tunings.append((radio, low, high, rate, usable))
         if plan.aviation or warn:
-            missing = _requested_dme(ranges, low, high)
-            for item in mine:
-                missing.difference_update(dme_channels(item.centre_hz, usable))
-            if plan.aviation and usable >= 2 * DME_MARGIN_HZ:
-                for mhz in missing:
-                    # UAT and Mode S need more room at the same centre.
-                    gaps.setdefault(mhz * MHZ, DME_MARGIN_HZ)
-                for centre in _packed_centres(gaps, usable):
-                    out.append(Slice(radio.label, centre, rate, usable, gain))
-            elif missing and warn:
-                noun = "channel" if len(missing) == 1 else "channels"
-                reason = (
-                    "The radio needs at least 400 kHz of usable width"
-                    if usable < 2 * DME_MARGIN_HZ
-                    else "Each needs 200 kHz on both sides in one slice"
-                )
-                warn(
-                    f"warning: {plan.name}, {radio.label} misses {len(missing)} DME {noun}, "
-                    f"including {min(missing)} MHz. {reason}"
-                )
-    return out
+            dme.update(_requested_dme(ranges, low, high))
+    for item in out:
+        if not dme:
+            break
+        dme.difference_update(dme_channels(item.centre_hz, item.usable_hz))
+
+    def dme_gaps(low: int, high: int) -> dict[int, int]:
+        return {mhz * MHZ: DME_MARGIN_HZ for mhz in dme if low <= mhz * MHZ < high}
+
+    def add(radio: Radio, centre: int, rate: int, usable: int) -> None:
+        gain = plan.gain if plan.gain != "" else radio.gain
+        out.append(Slice(radio.label, centre, rate, usable, gain))
+        dme.difference_update(dme_channels(centre, usable))
+
+    # A recording for UAT or Mode S can fill nearby DME gaps too. Add these first,
+    # then plan DME-only recordings for channels still missing across all radios.
+    for radio, low, high, rate, usable in tunings:
+        gaps = {
+            hz: ch.margin_hz
+            for hz, ch in fixed.items()
+            if low <= hz < high and ch.fits(hz, usable, rate)
+        }
+        if not gaps:
+            continue
+        if plan.aviation:
+            # At a shared centre the larger UAT or Mode S margin takes precedence.
+            centres = _packed_centres(dme_gaps(low, high) | gaps, usable)
+        else:
+            centres = list(gaps)
+        for centre in centres:
+            covered = [hz for hz, ch in fixed.items() if ch.fits(centre, usable, rate)]
+            if covered:
+                add(radio, centre, rate, usable)
+                for hz in covered:
+                    del fixed[hz]
+
+    if plan.aviation:
+        for radio, low, high, rate, usable in tunings:
+            if usable >= 2 * DME_MARGIN_HZ:
+                for centre in _packed_centres(dme_gaps(low, high), usable):
+                    add(radio, centre, rate, usable)
+
+    if not warn:
+        return
+    for radio, low, high, rate, usable in tunings:
+        for hz, ch in fixed.items():
+            if low <= hz < high:
+                reason = f"needs {2 * ch.margin_hz / MHZ:g} MHz of usable width"
+                if rate <= 2 * ch.filter_hz:
+                    reason = f"needs a rate above {2 * ch.filter_hz / MHZ:g} MS/s"
+                warn(f"warning: {plan.name}, {radio.label}: {ch.name} at {hz / MHZ:g} MHz {reason}")
+        missing = {mhz for mhz in dme if low <= mhz * MHZ < high}
+        if missing:
+            noun = "channel" if len(missing) == 1 else "channels"
+            reason = (
+                "The radio needs at least 400 kHz of usable width"
+                if usable < 2 * DME_MARGIN_HZ
+                else "Each needs 200 kHz on both sides in one slice"
+            )
+            warn(
+                f"warning: {plan.name}, {radio.label} misses {len(missing)} DME {noun}, "
+                f"including {min(missing)} MHz. {reason}"
+            )
 
 
 def parts(seconds: float) -> list[float]:

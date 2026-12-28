@@ -56,9 +56,9 @@ async def _limited(pool: AsyncConnectionPool, seconds: float) -> AsyncGenerator[
 
 
 class Database:
-    def __init__(self, read_dsn: str, edit_dsn: str = "") -> None:
+    def __init__(self, read_dsn: str, edit_dsn: str = "", *, edit_size: int = 2) -> None:
         self._read = _pool(read_dsn, 8, _read_only)
-        self._edit = _pool(edit_dsn, 2) if edit_dsn else None
+        self._edit = _pool(edit_dsn, edit_size) if edit_dsn else None
 
     async def open(self) -> None:
         """Start without waiting, so that the viewer can say that the database is away."""

@@ -509,6 +509,9 @@ These checks run in process and have synthetic tests. None needs another program
     blocks. A louder short transmission can otherwise hide the sensor. Only spans long enough
     for the carrier, preamble and Manchester data reach clock recovery. The reader checks the
     tone spacing and centre to reject shifted copies that wrap around the sampling band.
+*   The 7812.5 bit/s Manchester reader needs an alternating lead, a mark that breaks the pair rule and
+    thirteen fixed bits. The end of the pairs gives the length, so the CRC-8 gets one trial. The
+    octets look like the changing code of a key: the private reader keeps their number only.
 *   The 19,200 baud paired-tone reader measures background power so a nearby short burst does not
     hide the packet. It compares energy at the two tones, checks an alternating lead and fixed size,
     then verifies CRC-16/IBM-3740. It discards the prefix and body.
@@ -588,7 +591,7 @@ airsweeper sweeps a wide stretch of radio spectrum with one or more software-def
 samples, works out what every signal is, and shows the result on a built-in web page. It is a public, MIT-licensed
 product that ships as a container. A user without a radio can try it on a synthetic recording that comes with it.
 
-The repository is `rknightion/airsweeper`; the container image, the Python package and the command are also called
+The repository is `m7kni/airsweeper`; the container image, the Python package and the command are also called
 `airsweeper`. It replaces a private prototype that did the same job for one radio model and one machine. This document
 records the structure of the product: its parts, the data that passes between them, how a signal gets its name, and how
 we measure whether the names are right.
@@ -990,22 +993,20 @@ A **pass** is a named list of frequency ranges, a dwell time, how many times to 
 `dwell` (60 seconds a slice). A slice is as wide as the part of the radio's spectrum that is flat and free of aliases (8
 MHz of 10 on an Airspy R2, 2 MHz of 2.4 on an RTL-SDR). Slices overlap by at least 100 kHz, so a narrower signal
 is whole in at least one of them. Wider ones are joined later (see "Signals wider than a slice"). Dwells longer than 60
-seconds are several recordings. With several radios, each slice goes to a radio whose configured range covers it. Slices
-that more than one radio covers are dealt out in turn, in frequency order, so each radio can work out its own share from
-the configuration.
+seconds are several recordings. Overlapping requested ranges are swept as one range on each visit. With several
+radios, each slice goes to a radio whose configured range covers it. Slices that more than one radio covers are dealt
+out in turn, in frequency order, so each radio can work out its own share from the configuration.
 
-Each aviation detector needs the whole channel in one recording. The planner checks each radio within its
-requested ranges for UAT at 978 MHz and Mode S at 1,090 MHz. They need 600 kHz and 700 kHz respectively
-on each side. An ordinary pass adds a centred slice for each missing channel when possible. It reports how many
-requested DME channels lack 200 kHz on each side, without changing the schedule for DME.
+An aviation detector needs the whole channel in one recording. That recording can come from any radio in the pass.
+An ordinary pass adds one centred slice for each missing UAT or Mode S channel when possible. It reports any requested
+DME channels that still lack 200 kHz on each side in one recording, without adding DME slices.
 
-An [aviation pass](../configuration.md#aviation-passes) also covers each whole MHz from 960 through 1215 MHz
-in the intersection of the pass and radio ranges. The lower limit is included and the upper limit excluded.
-The planner can move the last slice up to cover the last channel while keeping the overlap. It shifts a slice
-back to include a channel split at its lower edge. Each radio then gets the fewest extra recordings for
-its remaining gaps. In frequency order, the planner groups channels while their allowed tuning ranges intersect
-and tunes to the middle of that intersection. UAT and Mode S take precedence over the smaller DME margin.
-The commands warn when a radio is too narrow. Time and space estimates include every extra recording.
+An [aviation pass](../configuration.md#aviation-passes) also covers the DME channels in the intersection of the pass
+and radio ranges. The planner can move a slice to avoid splitting a channel. For the gaps that remain, it groups
+channels whose allowed tuning ranges intersect. UAT and Mode S take precedence over the smaller DME margin, since
+one of their recordings can cover nearby DME channels too. A radio only adds a slice for a gap that no planned
+recording already fills. The commands warn about channels still missing. Time and space estimates include every
+extra recording.
 
 Settings live in one file, `config.toml` in the data folder: the radios (a label, a driver, optional serial number,
 optional range), the passes, the country pack, storage limits, an optional location, and the `[content]` list. With no
@@ -1683,8 +1684,8 @@ offsets. `spectra/<name>.npz` stores `version`, `numbers`, `mean_db`, `floor_db`
 ### Catalogue schema
 
 The original schema below predates the `analysis.errors` column and the index on `content.observation`.
-See the [current schema](https://github.com/rknightion/airsweeper/blob/main/src/airsweeper/schema.sql)
-and [version 4 migration](https://github.com/rknightion/airsweeper/blob/main/src/airsweeper/catalogue.py).
+See the [current schema](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/schema.sql)
+and [version 4 migration](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/catalogue.py).
 
 ```sql
 PRAGMA user_version = 3;      -- raised by the numbered statements in CHANGES in catalogue.py
@@ -1995,6 +1996,10 @@ node. Optional wall and idle limits above show the defaults in seconds.
 An optional `env` maps strings to child environment values. Arithmetic settings
 must be exported before Python starts. The distributed worker hides CUDA.
 Set `reference_plan` and `reference_results` together to gate joining.
+An optional `share_id` lets the [pre-flight check](../operations.md#check-a-shared-harvest-node)
+compare a marker on the result share before seeding. The supervisor needs
+no new settings. Pre-flight reads the database in a read-only transaction
+and never calls the queue or replica initialisers.
 
 `input` and `processor` are optional trusted module:callable strings.
 `input(entry, cfg)` returns a context manager making the original paths available.

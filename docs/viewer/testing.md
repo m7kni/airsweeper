@@ -20,6 +20,24 @@ Browser checks run the real `airsweeper viewer` command against ParadeDB in Dock
 
 On Linux, check the audio setup before testing playback. Firefox needs a working sound output, which can be a virtual sink on a headless machine. For WebKit, check that GStreamer has both an ID3 demuxer (`id3demux`) and an MP3 decoder. A decoder alone may not handle the tagged files.
 
+## Run the development viewer
+
+With Docker running at `/var/run/docker.sock`, run `just viewer-dev` from the checkout.
+Open the printed loopback address. Search for `type:pocsag` to see pager items from the
+invented evening. In **Live radio**, tune `EX-dev` to `144.05` MHz in USB to see
+its spectrum. The radio generates samples in software and never opens a device.
+
+Each run has its own ParadeDB container, database volume, settings and data folder.
+It does not use your airsweeper settings, Docker context or an existing database.
+The viewer, live service and database ports are only published on loopback. They
+are for development and have no login. Press Ctrl+C to stop the services and remove
+the database, volume and scratch data, including recordings made during the run.
+New live recordings are not analysed or loaded into the viewer's search copy.
+
+Run `just test-viewer-dev` to check the same stack in headless Chromium. It searches
+for an invented item, tunes the radio and waits for the live spectrum. It also checks
+that the database container and its volumes are gone at the end.
+
 ## The invented evening
 
 `tests/viewer/data/` makes the same evening every time from a fixed seed. Names look like EX-101, and positions lie in the open sea around 0, 0. The rows go through the same store and importer as real ones.

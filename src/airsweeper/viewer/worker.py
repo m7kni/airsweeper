@@ -10,14 +10,14 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from uuid import UUID, uuid4
 
 import psycopg
 
 from airsweeper import viewer
-from airsweeper.viewer import jobs
+from airsweeper.viewer import jobs, refresh
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.settings import Settings
@@ -84,37 +84,64 @@ class _Lanes:
                     )
                 await self.rest(1)
 
-    async def ticks(self, db: Database) -> None:
-        due = [(0.0, seconds, tick) for seconds, tick in jobs.TICKS]
+    async def _repeat(self, db: Database, seconds: float, tick: jobs.Tick) -> None:
+        # Wait after each run, so a slow check never overlaps itself or queues up retries.
         while not self.over:
-            for place, (when, seconds, tick) in enumerate(due):
-                if self.over or time.monotonic() < when:
-                    continue
-                try:
-                    await tick(db)
-                except Exception as error:  # noqa: BLE001 - the same for a regular check
-                    _say("a regular check had an error", error)
-                due[place] = (time.monotonic() + seconds, seconds, tick)
-            await self.rest()
+            try:
+                await tick(db)
+            except Exception as error:  # noqa: BLE001 - the same for a regular check
+                _say("a regular check had an error", error)
+            await self.rest(seconds)
+
+    async def ticks(self, db: Database) -> None:
+        running = [
+            asyncio.create_task(self._repeat(db, seconds, tick)) for seconds, tick in jobs.TICKS
+        ]
+        try:
+            while not self.over:
+                await self.rest()
+        finally:
+            self.stop.set()
+            # Give active checks time to finish, including refresh.beside work. Stop the
+            # registrations first so none can start another refresh while we drain them.
+            deadline = time.monotonic() + _STEP_SECONDS
+            await _finish_checks(running, deadline)
+            await _finish_checks(list(refresh._running.values()), deadline)
+            refresh._running.clear()
 
     async def all(self) -> None:
+        # The queues have their own pools. The checks need one edit slot each, including
+        # any delegated refresh: a lock holder and its waiter must not use up the pool.
+        read, edit = self.settings.read_dsn, self.settings.edit_dsn
+        quick, slow = Database(read, edit), Database(read, edit)
+        checks = Database(read, edit, edit_size=max(1, len(jobs.TICKS)))
+        databases = (quick, slow, checks)
         loop = asyncio.get_running_loop()
         loop.add_signal_handler(signal.SIGTERM, self.stop.set)
         # Ctrl-C reaches the whole group. The server then ends this process in good order.
         loop.add_signal_handler(signal.SIGINT, lambda: None)
-        # Each lane has its own connections, so none can wait for another's.
-        databases = [Database(self.settings.read_dsn, self.settings.edit_dsn) for _ in range(3)]
-        for db in databases:
-            await db.open()
         try:
-            await asyncio.gather(
-                self.queue(databases[0], "quick"),
-                self.queue(databases[1], "slow"),
-                self.ticks(databases[2]),
-            )
+            for db in databases:
+                await db.open()
+            async with asyncio.TaskGroup() as group:
+                group.create_task(self.queue(quick, "quick"))
+                group.create_task(self.queue(slow, "slow"))
+                group.create_task(self.ticks(checks))
         finally:
+            loop.remove_signal_handler(signal.SIGTERM)
+            loop.remove_signal_handler(signal.SIGINT)
             for db in databases:
                 await db.close()
+
+
+async def _finish_checks(tasks: Sequence[asyncio.Task[None]], deadline: float) -> None:
+    if tasks:
+        _, pending = await asyncio.wait(tasks, timeout=max(0, deadline - time.monotonic()))
+        for task in pending:
+            task.cancel()
+        for result in await asyncio.gather(*tasks, return_exceptions=True):
+            if isinstance(result, Exception):
+                _say("a regular check had an error", result)
 
 
 def _say(what: str, error: Exception) -> None:

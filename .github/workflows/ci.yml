@@ -12,6 +12,8 @@ concurrency:
 jobs:
   check:
     name: just check (${{ matrix.share }})
+    needs: changes
+    if: needs.changes.outputs.ordinary == 'true'
     strategy:
       fail-fast: false
       matrix: {share: [1/3, 2/3, 3/3]}
@@ -20,9 +22,7 @@ jobs:
     permissions: {contents: read}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: ${{ matrix.share == '1/3' && '0' || '1' }}
+        with: {persist-credentials: false}
       - uses: rknightion/.github/.github/actions/setup-just@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
@@ -31,13 +31,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends ffmpeg
-      # Run the non-pytest parts of just check once. Keep private terms in history-scans.
-      - if: matrix.share == '1/3'
-        run: just hooks fmt-check lint typecheck test-leak leak
-        env: {LEAK_SCAN_PUBLIC_ONLY: '1'}
       - run: just test-share "$SHARE"
         env: {SHARE: '${{ matrix.share }}'}
   search-integration:
+    needs: changes
+    if: needs.changes.outputs.database == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions: {contents: read}
@@ -61,6 +59,8 @@ jobs:
       - run: just test-search "$SHARE"
         env: {SHARE: '${{ matrix.share }}'}
   viewer-browser:
+    needs: changes
+    if: needs.changes.outputs.browser == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions: {contents: read}
@@ -86,41 +86,70 @@ jobs:
         run: just viewer-check-pointer
       - run: just viewer-check-share "$SHARE"
         env: {SHARE: '${{ matrix.share }}'}
-  # Build amd64 here only when several runners need the same image.
-  # Viewer and documentation changes alone do not affect the benchmark.
+  # Run the quick checks once, before allocating runners to any expensive work.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions: {contents: read}
     outputs:
+      ordinary: ${{ steps.paths.outputs.ordinary }}
+      database: ${{ steps.paths.outputs.database }}
+      browser: ${{ steps.paths.outputs.browser }}
+      image: ${{ steps.paths.outputs.image }}
       bench: ${{ steps.paths.outputs.bench }}
       release: ${{ steps.paths.outputs.release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
+        with: {persist-credentials: false, fetch-depth: 0}
       - id: paths
         env: {EVENT: "${{ github.event_name }}", BEFORE: "${{ github.event.before }}"}
         run: |
-          bench=true
-          release=false
+          ordinary=true database=true browser=true image=true bench=true release=false
           if [ "$EVENT" = pull_request ]; then
-            files=$(git diff --name-only --no-renames HEAD^1 HEAD)   # HEAD is the merge into the base branch
-            if [ -n "$files" ] && ! grep -qvE '^(src/airsweeper/viewer|tests/viewer|tools/viewer|docs)/|^docs\.toml$' <<< "$files"; then
-              bench=false
+            # Both sides of a rename count. Git quotes paths with line breaks.
+            files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+            if [ -n "$files" ]; then
+              ordinary=false database=false browser=false image=false bench=false
+              while IFS= read -r file; do
+                case "$file" in
+                  # The export tests and image smoke test consume these guides.
+                  docs/viewer/export.md) database=true ;;
+                  docs/viewer/deploy.md|docs/viewer/compose.example.yml) image=true ;;
+                  docs/*.md|docs.toml) ;;
+                  tools/viewer/check_*.py) browser=true ;;
+                  # Browser fixtures import helpers from viewer test modules.
+                  tests/viewer/test_*.py) database=true browser=true ;;
+                  src/airsweeper/viewer/*|tests/viewer/*|tools/viewer/*|docs/*)
+                    ordinary=true database=true browser=true image=true ;;
+                  *) ordinary=true database=true browser=true image=true bench=true ;;
+                esac
+              done <<< "$files"
             fi
           elif [ "$EVENT" = push ]; then
-            # Keep the release workflow's previous paths-ignore rule on the full push.
             files=$(git diff --name-only --no-renames "$BEFORE" HEAD)
             if [ -n "$files" ] && grep -qvE '^(\.github/|renovate\.json$)' <<< "$files"; then release=true; fi
           fi
-          echo "bench=$bench" >> "$GITHUB_OUTPUT"
-          echo "release=$release" >> "$GITHUB_OUTPUT"
-      - if: steps.paths.outputs.bench == 'true'
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - if: steps.paths.outputs.bench == 'true'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+          printf '%s\n' "ordinary=$ordinary" "database=$database" "browser=$browser" \
+            "image=$image" "bench=$bench" "release=$release" >> "$GITHUB_OUTPUT"
+      - uses: rknightion/.github/.github/actions/setup-just@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version-file: .python-version}
+      - uses: rknightion/.github/.github/actions/setup-uv@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
+      - run: just hooks fmt-check lint typecheck test-leak leak
+        env: {LEAK_SCAN_PUBLIC_ONLY: '1'}
+
+  # Build amd64 once when the benchmark and image checks need the same image.
+  build:
+    needs: changes
+    if: needs.changes.outputs.bench == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env: {DOCKER_BUILD_RECORD_UPLOAD: 'false'}
         with:
           context: .
@@ -128,8 +157,7 @@ jobs:
           outputs: type=docker,dest=${{ runner.temp }}/image.tar
           cache-from: type=gha,scope=ci-amd64
           cache-to: ${{ github.event_name == 'push' && 'type=gha,scope=ci-amd64,mode=max' || '' }}
-      - if: steps.paths.outputs.bench == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-amd64
           path: ${{ runner.temp }}/image.tar
@@ -138,8 +166,7 @@ jobs:
           compression-level: 1
   bench:
     name: bench (${{ matrix.shard }} of 6)
-    needs: changes
-    if: needs.changes.outputs.bench == 'true'
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -155,7 +182,10 @@ jobs:
         run: docker run --rm airsweeper:ci bench --shard "$SHARD/6" --trials 4 | tee -a "$GITHUB_STEP_SUMMARY"
   image:
     name: image (${{ matrix.arch }})
-    needs: changes
+    needs: [changes, build]
+    if: >-
+      !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.image == 'true' &&
+      (needs.build.result == 'success' || needs.changes.outputs.bench == 'false')
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -186,6 +216,10 @@ jobs:
           cache-from: type=gha,scope=ci-${{ matrix.arch }}
           cache-to: ${{ github.event_name == 'push' && format('type=gha,scope=ci-{0},mode=max', matrix.arch) || '' }}
       - run: just image-check airsweeper:ci
+      - name: Check shared harvest recovery
+        if: matrix.arch == 'arm64'
+        timeout-minutes: 6
+        run: just test-cluster airsweeper:ci
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with: {image-ref: "airsweeper:ci", severity: "CRITICAL,HIGH", ignore-unfixed: true, exit-code: "1", cache: false}
   history-scans:
@@ -224,23 +258,31 @@ jobs:
     uses: rknightion/.github/.github/workflows/zizmor.yml@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
   ci-success:
     if: ${{ always() }}
-    needs: [check, search-integration, viewer-browser, changes, bench, image, history-scans, secret-scan, actionlint, privacy-sweep, dependency-review, zizmor]
+    needs: [check, search-integration, viewer-browser, changes, build, bench, image, history-scans, secret-scan, actionlint, privacy-sweep, dependency-review, zizmor]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
       - env:
-          RESULTS: ${{ needs.check.result }} ${{ needs.search-integration.result }} ${{ needs.viewer-browser.result }} ${{ needs.changes.result }} ${{ needs.image.result }} ${{ needs.history-scans.result }} ${{ needs.secret-scan.result }} ${{ needs.zizmor.result }}
-          BENCH: ${{ needs.bench.result }}
-          BENCH_NEEDED: ${{ needs.changes.outputs.bench }}
+          RESULTS: ${{ needs.changes.result }} ${{ needs.history-scans.result }} ${{ needs.secret-scan.result }} ${{ needs.zizmor.result }}
+          ORDINARY: ${{ needs.changes.outputs.ordinary }}:${{ needs.check.result }}
+          DATABASE: ${{ needs.changes.outputs.database }}:${{ needs.search-integration.result }}
+          BROWSER: ${{ needs.changes.outputs.browser }}:${{ needs.viewer-browser.result }}
+          IMAGE: ${{ needs.changes.outputs.image }}:${{ needs.image.result }}
+          BUILD: ${{ needs.changes.outputs.bench }}:${{ needs.build.result }}
+          BENCH: ${{ needs.changes.outputs.bench }}:${{ needs.bench.result }}
           ACTIONLINT: ${{ needs.actionlint.result }}
           PRIVACY_SWEEP: ${{ needs.privacy-sweep.result }}
           DEPENDENCY_REVIEW: ${{ needs.dependency-review.result }}
           EVENT: ${{ github.event_name }}
         run: |
-          for r in $RESULTS; do [ "$r" = success ] || exit 1; done
-          want=skipped; [ "$BENCH_NEEDED" = false ] || want=success
-          [ "$BENCH" = "$want" ] || exit 1
+          [ "$RESULTS" = 'success success success success' ] || exit 1
+          for result in "$ORDINARY" "$DATABASE" "$BROWSER" "$IMAGE" "$BUILD" "$BENCH"; do
+            case "$result" in
+              true:success|false:skipped) ;;
+              *) echo "Unexpected gate result: $result"; exit 1 ;;
+            esac
+          done
           want=success; [ "$EVENT" = pull_request ] || want=skipped
           for r in "$ACTIONLINT" "$PRIVACY_SWEEP" "$DEPENDENCY_REVIEW"; do [ "$r" = "$want" ] || exit 1; done
 

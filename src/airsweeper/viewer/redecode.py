@@ -6,7 +6,10 @@ import asyncio
 import base64
 import json
 import os
+import shutil
+import signal
 import sys
+from contextlib import suppress
 from typing import Any
 
 import numpy as np
@@ -20,6 +23,7 @@ from airsweeper.viewer.media.signal import Signals, Where
 from airsweeper.viewer.settings import Settings
 
 READERS = ("pocsag", "flex")
+VERSION = 6  # clip reader version, independent of the sweep detectors
 MAX_MS = 8000
 MAX_RATE = 48_000
 KIND = "clip_decode"
@@ -92,18 +96,13 @@ def listen(data: bytes, spec: dict[str, Any]) -> str:
     return base64.b64encode((audio * 0.15).astype("<f4").tobytes()).decode("ascii")
 
 
-def _reader(name: str):
-    from airsweeper.detectors.paging import Flex, Pocsag
-
-    return {"pocsag": Pocsag, "flex": Flex}[name]()
-
-
-def _read(data: bytes, spec: dict[str, Any]) -> dict[str, Any]:
+def _read(data: bytes, spec: dict[str, Any], flex_tool: str) -> dict[str, Any]:
     from airsweeper.channel import Channel
     from airsweeper.detectors.base import Context
+    from airsweeper.detectors.paging import Flex, Pocsag
     from airsweeper.model import Candidate, Certainty, Span
 
-    reader = _reader(spec["decoder"])
+    reader = {"pocsag": Pocsag, "flex": Flex}[spec["decoder"]](normal_only=True)
     iq = _tuned(data, spec)
     if spec["mode"] == "inverted":
         iq = iq.conj()
@@ -112,13 +111,20 @@ def _read(data: bytes, spec: dict[str, Any]) -> dict[str, Any]:
     times = (Span(0, seconds),)
     source = Candidate(1, -6000, 6000, 0, 0, 0, 1, times)
     channel = Channel(source, rate, iq, times, 0)
-    result: dict[str, Any] = {"version": reader.version, "checked": "no match"}
+    result: dict[str, Any] = {"version": VERSION, "checked": "no match"}
     for hit in reader.examine(channel, Context(0, rate, seconds)):
         if hit.certainty == Certainty.DECODED:
+            text = hit.content
+            if reader.name == "flex" and hit.facts["carries"] == "paging":
+                if not flex_tool:
+                    return {"error": "decoder_missing"}
+                from airsweeper.listen_paging import flex_clip_text
+
+                text = flex_clip_text(iq, rate, flex_tool)
             return (
                 result
                 | dict(hit.facts)
-                | {"type": hit.type, "checked": "passed", "text": "\n".join(hit.content)}
+                | {"type": hit.type, "checked": "passed", "text": "\n".join(text)}
             )
     return result
 
@@ -133,7 +139,7 @@ resource.setrlimit(resource.RLIMIT_CPU, (6,6))
 """
 _CHILD = """
 from airsweeper.viewer.redecode import _read
-print(json.dumps(_read(sys.stdin.buffer.read(), json.loads(sys.argv[1]))))
+print(json.dumps(_read(sys.stdin.buffer.read(), json.loads(sys.argv[1]), sys.argv[2])))
 """
 
 
@@ -146,6 +152,12 @@ async def decode(data: bytes, spec: dict[str, Any]) -> dict[str, Any]:
         or len(data) % 4
     ):
         raise Problem("unsupported_clip", "Unsupported clip length or sample rate.")
+    # The worker's executable search path is trusted configuration, not a request field.
+    # Ignore relative entries, including the current directory.
+    tool = None
+    if spec.get("decoder") == "flex":
+        path = os.pathsep.join(part for part in os.get_exec_path() if os.path.isabs(part))
+        tool = shutil.which("multimon-ng", path=path)
     child = await asyncio.create_subprocess_exec(
         sys.executable,
         "-I",
@@ -158,7 +170,9 @@ async def decode(data: bytes, spec: dict[str, Any]) -> dict[str, Any]:
                 if k in ("decoder", "mode", "start_ms", "end_ms", "offset_hz", "rate_hz")
             }
         ),
+        tool or "",
         env={"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
+        start_new_session=True,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
@@ -167,12 +181,19 @@ async def decode(data: bytes, spec: dict[str, Any]) -> dict[str, Any]:
         out, _ = await asyncio.wait_for(child.communicate(data), 10)
         if child.returncode:
             raise Problem("decoder_failed", "The decoder stopped or reached its resource limit.")
-        return json.loads(out)
+        answer = json.loads(out)
+        if answer.get("error") == "decoder_missing":
+            raise Problem(
+                "decoder_missing", "Install multimon-ng with FLEX_NEXT to read FLEX text."
+            )
+        return answer
     except TimeoutError as error:
         raise Problem("decoder_timeout", "The decoder ran out of time.") from error
     finally:
-        if child.returncode is None:
-            child.kill()
+        if child.returncode != 0:
+            # A cancelled or failed Python reader must not leave its FLEX tool running.
+            with suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
             await child.wait()
 
 
@@ -186,10 +207,7 @@ async def step(conn: AsyncConnection, job: jobs.Job) -> bool:
     # publication. The middle step may finish its bounded read, but its answer stays private.
     job.progress += 1
     if job.progress == 1:
-        reader = await asyncio.to_thread(_reader, job.spec["decoder"])
-        await conn.execute(
-            "UPDATE viewer.clip_run SET version=%s WHERE job=%s", (reader.version, job.id)
-        )
+        await conn.execute("UPDATE viewer.clip_run SET version=%s WHERE job=%s", (VERSION, job.id))
         return False
     if job.progress == 2:
         spec = job.spec

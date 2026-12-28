@@ -47,7 +47,7 @@ def send(value: str, count: int, link: str) -> None:
     connect = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
     connection = connect(url.hostname, url.port, timeout=3)
     try:
-        payload = json.dumps({"title": "airwaves alerts", "count": count, "link": link})
+        payload = json.dumps({"title": "airsweeper alerts", "count": count, "link": link})
         connection.request("POST", url.path or "/", payload, {"Content-Type": "application/json"})
         with connection.getresponse() as reply:
             if not 200 <= reply.status < 300:

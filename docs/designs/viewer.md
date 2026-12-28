@@ -41,6 +41,18 @@ Fields may be added to a reply. Changing or removing one needs `/api/v2`.
 - There is no login. A write needs the content type `application/json` and an `Origin` that matches the `Host` header. The host name check and the security headers are those of the `web` page.
 - Raise `Problem` for an error. Every error reply is `{"error": {"code", "message", "retry"}}`. The database driver's own text is never sent.
 
+## Background work
+
+The worker gives the quick and slow job queues separate connection pools. Periodic checks run
+independently, with no overlap between runs of the same check. Their pool allows one edit
+connection per check, including work handed off to a refresh task. Each check must use at most
+one edit connection at a time. A search lock holder and its waiter can then keep their
+transactions open without stopping unrelated checks from borrowing a connection.
+
+On shutdown the worker stops starting checks and gives active checks and refreshes time to
+finish. It cancels any that outlast that grace period and waits for their cleanup before closing
+the pools. The job queues still finish their current step and give unfinished jobs back.
+
 ## Public identifiers
 
 `viewer/ids.py` defines them. A database row number can change on a reload, so no reply holds one.
@@ -62,6 +74,10 @@ The first page also fixes a marker, the highest event number at that moment. Lat
 The marker is safe because loads commit in number order. Every loader takes the same transaction lock before it draws event numbers, and holds it until it commits. A new loader must do the same. `tests/viewer/test_paging.py` runs two loads at once to prove it.
 
 Loading a recording again replaces its rows. Its items then leave an open list and count as new arrivals.
+
+## Reception matches
+
+A transcript can change without a new load of its recording. The transcript follower checks the words used by the reception index separately from search rows, because a search edit can already have read the new words. It makes only the affected recordings due, and the refresh reads their current evidence rather than replaying the follower's view.
 
 ## Alert delivery
 

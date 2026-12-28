@@ -4,6 +4,49 @@ import numpy as np
 import pytest
 
 from airsweeper.live import dsp
+from airsweeper.synth.base import fm
+
+
+def _carrier(count: int, rate: int) -> dsp.IQ:
+    return np.complex64(0.25) * fm(np.full(count, -rate * 3 / 32), rate)
+
+
+def _assert_burst(db: list[int], start: int) -> None:
+    carrier = len(db) * 13 // 32  # the tone is 3/32 of the sampled band below centre
+    assert db[carrier] >= -18, f"burst missing at the carrier bin (sample {start})"
+    assert np.argmax(db) == carrier
+
+
+@pytest.mark.parametrize("rate", [2_400_000, 10_000_000])
+def test_short_burst_is_visible(rate: int) -> None:
+    iq = np.zeros(rate // 5, dtype=np.complex64)
+    burst = _carrier(rate // 200, rate)
+    # Sweep a single burst across the interval. Include exact edges and an off-grid start.
+    for start in (0, 1, *range(len(burst), len(iq), len(burst))):
+        stop = start + len(burst)
+        iq[start:stop] = burst
+        _assert_burst(dsp.spectrum(iq), start)
+        iq[start:stop] = 0
+
+
+def test_tail_burst_is_visible() -> None:
+    # A burst wholly in the last partial FFT block must not disappear either.
+    start = 8192
+    burst = _carrier(1024, 2_400_000)
+    iq = np.zeros(start + len(burst), dtype=np.complex64)
+    iq[start:] = burst
+    _assert_burst(dsp.spectrum(iq), start)
+
+
+def test_mean_spectrum_counts_quiet_time() -> None:
+    rate = 2_400_000
+    iq = np.zeros(rate // 5, dtype=np.complex64)
+    burst = _carrier(rate // 200, rate)
+    iq[-len(burst) :] = burst
+    peak, mean = dsp.spectrum_levels(iq)
+    carrier = len(peak) * 13 // 32
+    assert -13 <= peak[carrier] <= -11  # 0.25 of full-scale amplitude is about -12 dBFS
+    assert -30 <= mean[carrier] <= -26  # a 1/40 duty cycle reduces mean power by about 16 dB
 
 
 @pytest.mark.parametrize("rate", [250_000, 2_400_000, 10_000_000])
