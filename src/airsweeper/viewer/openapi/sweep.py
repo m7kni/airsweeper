@@ -96,6 +96,7 @@ OPERATIONS = {
     "GET /register": op(
         obj(
             dated=nullable(S),
+            attribution=nullable(S),
             possible_users=arr(obj(name=S, licence=S, hz=I, km=nullable(I), fits=B)),
         ),
         query={"hz": required(I | {"minimum": 1, "maximum": 6_000_000_000}), "type": S},

@@ -83,6 +83,10 @@ Once there are enough short exchanges and long pauses to distinguish them, use
 Repeat the option for more modes. The search copy keeps its own settings, so repeat with
 `--dsn-file FILE` in place of `--database PATH` there.
 
+### Prepared survey media
+
+For recordings already in the search copy, the viewer can also read [prepared survey media](../viewer/signal.md) from a mapped clips root. A clip set takes precedence. Without one, bounded cuts of the original archive pass the same whole-band sample policy before the viewer reads any samples. The viewer never opens the survey catalogue on this path.
+
 ### Live recordings in the search copy
 
 A live service with a loader connection keeps a publication mark per part in the recording's state file. It runs the channel detector and observation reader in a child process, then passes the sealed result to `listen_search.sync` with a stable source key. Only a committed part gets a mark. The viewer finds the public recording IDs by capture pass, without knowing a file path. The separate survey analyser still owns the catalogue queue. See [automatic publication](../viewer/live.md#publish-saved-items-automatically).
@@ -373,8 +377,6 @@ The viewer also reads [saved sweeps](../viewer/sweep.md). An importer writes a s
 snapshot to the viewer's derived schema. Its merged signal keys have meaning only within
 that snapshot. The viewer reads search events independently by frequency, so reloading
 the search copy cannot attach an old identification to a different event.
-
-For recordings already in the search copy, the viewer can also read [prepared survey media](../viewer/signal.md) from a mapped clips root. A clip set takes precedence. Without one, bounded cuts of the original archive pass the same whole-band sample policy before the viewer reads any samples. The viewer never opens the survey catalogue on this path.
 
 The `listen sync` command reads one SQLite snapshot per source and transaction. It compares digests
 in batches, copies changed rows to staging tables and removes missing events after a complete scan.

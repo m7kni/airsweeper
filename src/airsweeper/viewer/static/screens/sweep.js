@@ -68,10 +68,11 @@ function register(freq, signal) {
   const ask = button("Check Ofcom register", async () => {
     ask.disabled = true;
     try {
-      const { dated, possible_users: users } = await get("/register", { hz: freq }, signal);
+      const { dated, possible_users: users, attribution } = await get("/register", { hz: freq }, signal);
       list.replaceChildren(note(dated ? `Register dated ${dated}. A licence does not identify a signal.` : "No register available."),
         users.length ? table("Possible users", ["Organisation", "Licence", "Frequency"],
-          users.map((r) => [r.name || "Not published", r.licence, mhz(r.hz)])) : dated ? "No matching licences." : "");
+          users.map((r) => [r.name || "Not published", r.licence, mhz(r.hz)])) : dated ? "No matching licences." : "",
+        attribution ? h("p", { class: "small quiet" }, attribution) : "");
     } catch (error) {
       list.textContent = error.message;
       ask.disabled = false;

@@ -53,6 +53,7 @@ def exercise(url: str, shots: Path | None) -> None:
                 lambda route: route.fulfill(
                     json={
                         "dated": "2026-01-02",
+                        "attribution": "Contains information from the Ofcom Wireless Telegraphy Register, © Ofcom, licensed under the Open Government Licence v3.0.",
                         "possible_users": [
                             {
                                 "name": "Example Council",

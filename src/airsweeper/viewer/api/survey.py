@@ -13,6 +13,11 @@ from airsweeper import detectors, reference, taxonomy
 from airsweeper.viewer.api.recordings import _jobs, _may_read
 from airsweeper.viewer.errors import Problem
 
+_ATTRIBUTION = (
+    "Contains information from the Ofcom Wireless Telegraphy Register, © Ofcom, "
+    "licensed under the Open Government Licence v3.0."
+)
+
 
 def _capabilities() -> JSONResponse:
     known = taxonomy.load()
@@ -48,10 +53,14 @@ def _lookup(hz: int, kind: str | None) -> JSONResponse:
     # Only the reduced public UK pack. Never fetch, consult the receiver location or
     # expose the underlying register rows. A licence is not evidence of reception.
     register = reference.register("uk")
-    if register is None:
-        return JSONResponse({"dated": None, "possible_users": []})
-    found = register.possible_users(hz, kind)
-    return JSONResponse({"dated": register.dated, "possible_users": [asdict(row) for row in found]})
+    found = register.possible_users(hz, kind) if register else []
+    return JSONResponse(
+        {
+            "dated": register.dated if register else None,
+            "possible_users": [asdict(row) for row in found],
+            "attribution": _ATTRIBUTION if found else None,
+        }
+    )
 
 
 async def register(request: Request) -> JSONResponse:
