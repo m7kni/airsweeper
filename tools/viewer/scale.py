@@ -341,7 +341,7 @@ def fill(dsn: str, rows: int, first: int, *, mixed: bool = False, night: int = 0
     """Add one chunk of a database that will have this many rows."""
     with servers.connect(dsn) as pg:
         pg.execute("SET search_path=radio,public")
-        pg.execute("SET session_replication_role=replica")  # skips the foreign key checks
+        # Keep the event router and frame projections active, as in the loader.
         cursor = psycopg.ClientCursor(pg)  # many statements with values in one go
         last = min(first + CHUNK - 1, rows)
         params = {"rows": rows, "first": first, "last": last, "screens": mixed, "night": night}
@@ -349,7 +349,7 @@ def fill(dsn: str, rows: int, first: int, *, mixed: bool = False, night: int = 0
 
 
 def verify(pg: psycopg.Connection) -> None:
-    """Check what fill() skipped. The viewer's joins would leave such rows out and hide them."""
+    """Check the time bounds as well as the links the viewer relies on."""
     faults = {
         "items lie outside their recording": """SELECT count(*) FROM event e WHERE NOT EXISTS(
             SELECT FROM recording r WHERE r.id=e.recording_id

@@ -51,6 +51,11 @@ test-share share:
 test-search share="1/1":
     TEST_PARADEDB=1 OPENBLAS_NUM_THREADS=1 uv run --locked --extra search python -m tests.shares {{ quote(share) }} -n 2 --dist loadfile
 
+# Check an exported replica against an isolated pg_duckdb container
+[group('check')]
+test-archive:
+    TEST_PARADEDB=1 uv run --locked --extra archive python -m pytest -q tests/viewer/archive_duckdb.py
+
 # Start an isolated viewer with the invented evening and a synthetic live radio
 [group('dev')]
 viewer-dev:

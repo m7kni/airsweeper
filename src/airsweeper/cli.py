@@ -168,6 +168,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     command = add("analyse", "only analyse")
     command.add_argument("--once", action="store_true", help="stop when nothing is left to do")
+    commands.add_parser("archive", help="export complete months of control frames and bursts")
     integrations = commands.add_parser("integrations", help="run an opt-in integration")
     integrations.add_subparsers(required=True).add_parser(
         "sondehub", help="preview or send checked weather balloon telemetry to a local receiver"
@@ -1072,6 +1073,10 @@ def _listen_modes(argv: Sequence[str]) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     values = list(sys.argv[1:] if argv is None else argv)
+    if values[:1] == ["archive"]:
+        from airsweeper import archive
+
+        return archive.command(values[1:])
     if values[:2] == ["integrations", "sondehub"]:
         from airsweeper.sondehub_command import command as sondehub
 

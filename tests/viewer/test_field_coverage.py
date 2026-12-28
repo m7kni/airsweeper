@@ -21,6 +21,8 @@ INDEX = "for the search index"
 INTERNAL = {
     "event.id": NUMBER,
     "event.uid": "the first half of the key",
+    "event.xmin": "the PostgreSQL row version, not part of the report",
+    "event.ctid": "the PostgreSQL row location, not part of the report",
     "event.event_key_bytes": "the binary form of the item's address",
     "party.network": "the scope of an identity, also kept in reader fields",
     "recording.receiver_profile_id": NUMBER,
@@ -74,6 +76,7 @@ INTERNAL = {
 }
 # Tables and views that say nothing about one item, or that repeat what other tables hold.
 OTHER = {
+    "archived_fact", "archived_month", "frame", "hot_event",
     "activity_hour", "batch", "budget", "burst", "burst_activity", "call_transcript",
     "channel_level", "embedding", "embedding_control", "embedding_model", "embedding_send", "harvest_control", "harvest_job",
     "harvest_source", "harvest_transcript", "import_source", "metadata_range", "modulation", "reading", "reading_minute",
@@ -122,6 +125,23 @@ def test_every_column_is_shown_once_or_internal(world: World) -> None:
     columns = _columns(pg)
     tables = {name.split(".")[0] for name in columns}
     assert {*INTERNAL, *WORDS} <= columns.keys() and tables >= OTHER, "listed and not there"
+
+    # The event view owns field coverage across the three physical stores.
+    def fields(table: str) -> set[str]:
+        return {name.split(".")[1] for name in columns if name.startswith(table + ".")}
+
+    event_fields = fields("event") - {"xmin", "ctid"}
+    assert fields("hot_event") == fields("archived_fact") == event_fields
+    # The frame reader also projects these fields from the stored JSON for indexing.
+    assert fields("frame") == event_fields | {
+        "slot",
+        "colour",
+        "opcode",
+        "manufacturer",
+        "grant",
+        "service",
+    }
+    assert fields("archived_month") == {"first_day", "manifest_sha256", "detached_at"}
     recording = data.Recording("one", "EX-1", datetime(2025, 1, 1, tzinfo=UTC), 100_000_000)
     recording.add("calls", "dmr", 1, status="ok", seconds=1)
     load(world, recording)

@@ -132,11 +132,12 @@ def test_dense_positions_bound_event_lookups_and_keep_ties(world: World) -> None
     ).fetchone()[0][0]["Plan"]
 
     def visits(node: dict) -> int:
-        if node.get("Relation Name") == "event":
+        relation = node.get("Relation Name", "")
+        if relation in ("event", "hot_event", "archived_fact") or relation.startswith("frame_"):
             return node["Actual Loops"] * node["Actual Rows"]
         return sum(visits(child) for child in node.get("Plans", []))
 
-    assert visits(plan) <= 211, "the first step read events beyond the time boundary"
+    assert 0 < visits(plan) <= 211, "the first step must read only events inside the time boundary"
     expected = [
         row[0]
         for row in pg.execute("SELECT event_key FROM event ORDER BY t DESC,uid DESC LIMIT 250")

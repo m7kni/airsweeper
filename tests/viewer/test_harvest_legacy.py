@@ -199,7 +199,9 @@ def replay_matrix(pg, root):
             digest=seal,
             sidecars={} if layout == "loose" else replica.sidecars([(folder, seal)]),
         )
-    tables = pg.execute("SELECT tablename FROM pg_tables WHERE schemaname='radio'").fetchall()
+    # Snapshot every physical table and the logical event rows across partitions.
+    tables = pg.execute("""SELECT tablename FROM pg_tables WHERE schemaname='radio'
+        UNION SELECT viewname FROM pg_views WHERE schemaname='radio' AND viewname='event'""").fetchall()
     return {
         table: [
             row

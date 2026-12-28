@@ -16,6 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+archive = ["airsweeper[search]", "pyarrow==27.0.0"]
 openvino = ["airsweeper[search,otel]"]
 speech = ["sherpa-onnx==2.0.4"]
 otel = [
@@ -29,7 +30,7 @@ airsweeper = "airsweeper.cli:main"
 
 [dependency-groups]
 dev = [
-    "airsweeper[otel,search]",
+    "airsweeper[archive,otel,search]",
     "httpx>=0.28",
     "pytest>=8",
     "pytest-xdist>=3.9.0",

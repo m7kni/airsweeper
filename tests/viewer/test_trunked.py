@@ -394,7 +394,8 @@ def test_trunked_busy_history(world: World) -> None:
         RETURNING id,t)
         INSERT INTO radio.event_party SELECT c.id,x.party_id,x.role,c.t
         FROM copies c CROSS JOIN radio.event_party x""")
-    world.pg.execute("ANALYSE radio.event; ANALYSE radio.event_party")
+    # Include the physical frame partitions when event is the compatibility view.
+    world.pg.execute("ANALYSE")
     client = world.browser()
     first = ask(client, "summary", view="overview")
     assert first["events"] == 10_000, "overview must not rank the whole history"
@@ -536,7 +537,7 @@ def test_copies_are_found_by_time_in_a_large_recording(world: World) -> None:
         SELECT t+(n/2)*interval '30 milliseconds',freq_hz+n%2*900,left(k,32)::uuid,decode(k,'hex'),recording_id,
             protocol_id,decoder_id,kind,checked,frame_type,fields FROM radio.event,
             (SELECT n,encode(sha256(int8send(n)),'hex') k FROM generate_series(2,20001) n) numbers""")
-    world.pg.execute("ANALYSE radio.event")
+    world.pg.execute("ANALYSE")
     world.pg.execute("SET search_path=radio")
     query = f"FROM event e WHERE {hours.one('true')}"
     [[found]] = world.pg.execute(f"EXPLAIN (FORMAT JSON) SELECT e.id {query}".encode())
@@ -545,7 +546,12 @@ def test_copies_are_found_by_time_in_a_large_recording(world: World) -> None:
         node = waiting.pop()
         waiting.extend(node.get("Plans", ()))
         used.add(node.get("Index Name"))
-    assert used - {None} and used <= {None, "event_protocol", "event_time"}
+    # Accept only time lookups, including a partition's equivalent (protocol_id,t).
+    timed = world.pg.execute("""SELECT c.relname FROM pg_inherits i
+        JOIN pg_class c ON c.oid=i.inhrelid WHERE i.inhparent=to_regclass('radio.frame_protocol')
+        AND pg_get_indexdef(c.oid,1,true)='protocol_id' AND pg_get_indexdef(c.oid,2,true)='t'
+        """).fetchall()
+    assert used - {None} and used <= {None, "event_protocol", "event_time", *(n for (n,) in timed)}
     # The first frame has no copy, and then one of every two frames is one.
     assert world.pg.execute(f"SELECT count(*) {query}".encode()).fetchone() == (10_001,)
     world.pg.execute("RESET search_path")
