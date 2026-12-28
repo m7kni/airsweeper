@@ -23,6 +23,8 @@ Job totals include workers that export only once, when they exit. The panels sub
 
 Do not reuse a fixed `service.instance.id` across process runs, including through a static alias in `OTEL_RESOURCE_ATTRIBUTES`. If a process restarts with the same ID, its counters can reset within the same series. The dashboard's subtraction does not correct for resets and can undercount work or report negative values. It also cannot count work that was never exported.
 
+For **Telemetry delivery failures (all programs)**, also copy `service.namespace` and `service.name` to `service_namespace` and `service_name`. Enable [SDK delivery metrics](telemetry.md#tell-local-losses-from-delivery-failures) for the commands you want to monitor. An empty panel does not confirm delivery.
+
 Choose a program in **Overview**. If its queue stops moving:
 
 1. Check **Health and telemetry** for a pause before treating old worker progress as a stall. A retired slot disappears when it reports zero. Compare crashes and expired claims with free spool space and the delay before results load.
