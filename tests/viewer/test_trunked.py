@@ -6,14 +6,15 @@ from collections import Counter
 from datetime import timedelta
 from typing import Any
 
+import pytest
 from starlette.testclient import TestClient
 
-from airsweeper.viewer import paging
+from airsweeper.viewer import paging, refresh
 from tests.viewer import data
 from tests.viewer.data import trunked
 from tests.viewer.test_devices import ask as devices
 from tests.viewer.test_edits import World, world
-from tests.viewer.test_refresh import catch_up
+from tests.viewer.test_refresh import catch_up, load, remove
 
 pytest_plugins = ["tests.test_listen_search"]
 __all__ = ["world"]
@@ -179,6 +180,65 @@ def test_trunked_scope_and_frozen_pages(world: World) -> None:
     assert bad.status_code == 400 and bad.json()["error"]["code"] == "bad_filter"
 
 
+def test_whole_archive_rankings_survive_replacement_and_removal(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trunked.fill(world.pg, world.folder, replica=True)
+    client = world.browser()
+    views = ("overview", "channels", "groups", "handsets", "pairs", "frames", "timeline")
+
+    def answers() -> dict[str, dict]:
+        result = {}
+        for view in views:
+            page = ask(client, "summary", view=view)
+            assert page["count_state"] == "exact" and page["after"] is None
+            result[view] = {
+                k: v for k, v in page.items() if k not in ("as_of", "marker", "pending")
+            }
+        return result
+
+    # The small archive fits in one page of original events. Its full replies,
+    # including ties, names and time bounds, must survive the change of source.
+    original = answers()
+    catch_up(world)
+    world.pg.execute("REVOKE SELECT ON viewer_derived.trunked_hour FROM example_read")
+    assert answers() == original
+    first = trunked.recording("extra")
+    for offset in (0, 700):
+        first.heard("dmr", 1, frequency_hz=data.TRUNKED + offset,
+                    decoded={"type": "control", "frame_hex": "abcd", **trunked.GROUP_FIELDS})  # fmt: skip
+    load(world, first)
+    catch_up(world)
+    added = ask(client, "summary")
+    frames = original["overview"]["frames"]
+    assert added["frames"] == frames + 1
+    assert (
+        added["groups"]["rows"][0]["frames"]
+        == original["overview"]["groups"]["rows"][0]["frames"] + 1
+    )
+
+    other = trunked.recording("extra")
+    for second in (1, 2):
+        other.heard("dmr", second, decoded={"type": "control"})
+    load(world, other, "2")
+    pending = ask(client, "summary")
+    assert pending["count_state"] == "at least" and pending["pending"] == 1
+    assert pending["frames"] == frames and pending["groups"] == original["overview"]["groups"]
+    # A deferred hourly refresh must not let the next step stamp old rows as current.
+    with monkeypatch.context() as waiting:
+        waiting.delitem(refresh._STEPS, "trunked")
+        catch_up(world)
+    waiting_for_hours = ask(client, "summary")
+    assert waiting_for_hours["pending"] == 1 and waiting_for_hours["frames"] == frames
+    world.pg.execute("UPDATE viewer_derived.loaded SET retry=now() WHERE step='trunked-totals'")
+    catch_up(world)
+    assert ask(client, "summary")["frames"] == frames + 2
+    remove(world, "extra")
+    assert ask(client, "summary")["frames"] == frames
+    catch_up(world)
+    assert answers() == original
+
+
 def test_trunked_busy_history(world: World) -> None:
     """Before the first refresh, each section is bounded and repeatable."""
     made = trunked.recording("ex-busy")
@@ -255,6 +315,10 @@ def test_whole_period_changes_the_leader(world: World) -> None:
     world.pg.execute("ANALYSE radio.event; ANALYSE radio.event_party")
     catch_up(world)
     client = world.browser()
+    archive = ask(client, "summary")
+    assert archive["after"] is None and archive["count_state"] == "exact"
+    assert archive["frames"] == 22_002
+    assert archive["groups"]["rows"][0]["who"]["value"] == "EX-Older"
     span = {"from": "2025-01-05T00:00:01Z", "to": "2025-01-05T01:00:10Z"}
     expected = world.pg.execute(
         """SELECT freq_hz,count(*),min(t),max(t) FROM radio.event WHERE t>=%s AND t<%s
