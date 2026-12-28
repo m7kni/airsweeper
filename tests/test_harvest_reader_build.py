@@ -10,6 +10,7 @@ from scipy.signal import resample_poly
 
 from airsweeper.cli import main
 from airsweeper.harvest.decode import build, reader_inputs
+from airsweeper.harvest.move import differences
 from airsweeper.harvest.store import fingerprint
 from airsweeper.synth import amateur, polled_fsk, pulses, srd, telemetry
 from airsweeper.synth.scene import mix, write_scene
@@ -93,7 +94,17 @@ def test_unclassified_release_inputs_are_shared():
     [
         ("detectors/aviation.py", {"packet-acars", "packet-uat", "packet-vdl2", "vdl2"}),
         ("detectors/reed_solomon.py", {"packet-uat", "packet-vdl2", "vdl2"}),
-        ("detectors/hdlc.py", {"packet-vdl2", "listen-aprs", "packet-ax25"}),
+        pytest.param(
+            "detectors/hdlc.py",
+            {"packet-vdl2", "listen-aprs", "packet-ax25", "listen-dstar", "listen-dstar-data"},
+            id="clear-hdlc",
+        ),
+        pytest.param(
+            "listen_aprs.py",
+            {"listen-aprs", "packet-ax25", "listen-dstar", "listen-dstar-data"},
+            id="clear-aprs",
+        ),
+        pytest.param("detectors/amateur.py", {"listen-sstv"}, id="clear-sstv"),
         ("listen_wefax.py", {"listen-wefax"}),
         ("gen2.py", {"gen2-query"}),
     ],
@@ -106,6 +117,9 @@ def test_reader_input_families(monkeypatch, dependency, affected):
         "vdl2",
         "packet-ax25",
         "listen-aprs",
+        "listen-dstar",
+        "listen-dstar-data",
+        "listen-sstv",
         "listen-wefax",
         "listen-am",
         "observe",
@@ -122,7 +136,12 @@ def test_reader_input_families(monkeypatch, dependency, affected):
     build.cache_clear()
     try:
         monkeypatch.setattr(Path, "read_bytes", edited)
-        assert {name for name in readers if build(name) != before[name]} == affected
+        saved = {name for name in readers if build(name) != before[name]}
+        tools = {"runtime": {"python": "synthetic"}, "readers": {name: {} for name in readers}}
+        old = {"files": {dependency: "a" * 64}, "tools": tools}
+        new = {"files": {dependency: "b" * 64}, "tools": tools}
+        planned = {name for name in readers if dependency in differences(old, new, name)}
+        assert (saved, planned) == (affected, affected), "wrong saved or planned helper consumers"
     finally:
         build.cache_clear()
 
