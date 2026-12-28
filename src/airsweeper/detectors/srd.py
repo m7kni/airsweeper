@@ -1279,7 +1279,8 @@ def _keying(subject: Channel, smooth_s: float) -> Evidence | None:
     pulses, gaps = found
     typical = float(np.median(gaps))
     inside = gaps < 6 * typical
-    if not 40e-6 < np.median(pulses) < 5e-3 or typical > 10e-3 or inside.mean() < 0.7:
+    typical_pulse = float(np.median(pulses))
+    if not 40e-6 < typical_pulse < 5e-3 or typical > 10e-3 or inside.mean() < 0.7:
         return None
     pulse_group, pulse_kinds, pulse_share = _groups(pulses)
     gap_group, gap_kinds, gap_share = _groups(gaps[inside])
@@ -1307,8 +1308,25 @@ def _keying(subject: Channel, smooth_s: float) -> Evidence | None:
     }
     if same:
         return Evidence("ook-device", Certainty.MEASURED, score_count(same + 1, 2), facts)
-    if sorted_share < 0.95:
+    # Frequency shifts can look like keying when neither state lasts long
+    # enough for the smoothing filter to settle.
+    window_s = round(smooth_s * subject.rate_hz) / subject.rate_hz
+    if sorted_share < 0.95 or max(typical_pulse, typical) < window_s:
         return None
+    # Regular bursts separated by random pauses (such as RFID inventory
+    # rounds) can fill several adjacent timing groups without distinct symbols.
+    # Ignore the opening and closing marks, which can have their own timing.
+    # When only one state varies, look for a break between its sizes at the
+    # same log resolution used by _groups. Short words count too.
+    if pulse_kinds == 1 or gap_kinds == 1:
+        if gap_kinds == 1:
+            body = inside & np.r_[False, inside[:-1]]
+            lengths, groups = pulses[body], pulse_group[body]
+        else:
+            lengths, groups = gaps[inside], gap_group
+        split = np.unique(groups[groups >= 0]).size > 1
+        if split and not np.any(np.diff(np.sort(np.log(lengths))) > 0.2):
+            return None
     return Evidence("ook-device", Certainty.LIKELY, 0.0, facts)
 
 
