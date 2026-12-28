@@ -613,6 +613,27 @@ def finish(
                         first=start,
                         stop=stop,
                     )
+                if incomplete and written != len(events):
+                    # A sensor can timestamp a report exactly at its cut's stop,
+                    # even at EOF. Insert it without extending replacement into
+                    # the failed cut. Give it a stable key distinct from reports
+                    # from the next cut at the same sample.
+                    ends = {stop for _, stop in bounds}
+                    counts: dict[int, int] = {}
+                    boundary = []
+                    for kind, item in events:
+                        at = item["sample_offset"]
+                        if (
+                            at in ends
+                            and item["frequency_hz"] == identity[1]
+                            and item["window_first"] + item["window_samples"] == at
+                        ):
+                            ordinal = counts.get(at, 0)
+                            counts[at] = ordinal + 1
+                            boundary.append((kind, dict(item, event_index=f"stop:{ordinal}")))
+                    written += listen_store.insert(
+                        db, run_id, work.folder / "audio", boundary, recording
+                    )
                 if written != len(events):
                     raise ValueError("event outside recording")
                 for (r, _), value in rows.items():
