@@ -9,16 +9,32 @@ from airsweeper.channel import Channel
 from airsweeper.detectors.alternation import Alternation
 from airsweeper.detectors.base import Context
 from airsweeper.model import Candidate, Certainty, Evidence, Span
-from airsweeper.synth.alternation import pair
+from airsweeper.synth.alternation import isolated, pair
 from airsweeper.synth.base import IQ, fm
 from tests.harness import assert_named, evidence
 
 
-def read_channel(iq: IQ, *, split: bool = False) -> list[Evidence]:
-    spans = (Span(0, 0.003), Span(1, 1.005)) if split else (Span(0, iq.size / 512000),)
+def read_channel(iq: IQ, *, split: bool = False, rate: int = 512000) -> list[Evidence]:
+    spans = (Span(0, 0.003), Span(1, 1.005)) if split else (Span(0, iq.size / rate),)
     candidate = Candidate(0, -60000, 60000, 0, 20, -20, 0.2, spans)
-    channel = Channel(candidate, 512000, iq, spans, 0.0018)
-    return list(Alternation().examine(channel, Context(0, 512000, iq.size / 512000)))
+    channel = Channel(candidate, rate, iq, spans, 0.0018)
+    return list(Alternation().examine(channel, Context(0, rate, iq.size / rate)))
+
+
+@pytest.mark.parametrize(("length", "form"), [(130, "short"), (270, "extended")])
+@pytest.mark.parametrize("level", [0.5, 1.0])
+def test_whole_pulse(length: int, form: str, level: float) -> None:
+    for seed in np.random.SeedSequence(816).spawn(8):
+        for dip in (slice(0, 0), slice(148, 160)):
+            iq = isolated(np.random.default_rng(seed), length, level, dip=dip)
+            (found,) = read_channel(iq, rate=250000)
+            assert found.facts["form"] == form
+            assert found.certainty == Certainty.MEASURED and not found.content
+
+
+def test_missing_middle() -> None:
+    iq = isolated(np.random.default_rng(787), 270, 1.0, dip=slice(180, 230))
+    assert not read_channel(iq, rate=250000)
 
 
 @pytest.mark.parametrize("extended_first", [False, True])

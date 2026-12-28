@@ -33,6 +33,25 @@ def pair(
     return out
 
 
+def isolated(
+    rng: np.random.Generator,
+    length: int,
+    level: float,
+    *,
+    dip: slice = slice(0, 0),
+) -> IQ:
+    """One invented 250 ksample/s pulse with a controllable power dip."""
+    t = np.arange(130) / 250000
+    lead = 34000 * np.sin(2 * np.pi * 32000 * t + rng.uniform(0, 2 * np.pi))
+    hz = np.r_[lead, np.full(length - lead.size, 16000)]
+    burst = level * fm(hz, 250000)
+    burst[dip] = 0
+    noise = rng.normal(size=800) + 1j * rng.normal(size=800)
+    out = (0.03 * noise).astype(np.complex64)
+    out[200 : 200 + length] += burst
+    return out
+
+
 def pulses(rng: np.random.Generator, seconds: float) -> IQ:
     out = np.zeros(round(512000 * seconds), np.complex64)
     for at in range(8000, len(out) - 600, 6000):
