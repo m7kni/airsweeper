@@ -270,11 +270,32 @@ def _incident(viewer: Viewer) -> list[str]:
     return [by_name[name] for name in files]
 
 
-def _listen(page: Page, viewer: Viewer) -> None:
-    first, _, _, last = _incident(viewer)
+def _listen(page: Page, viewer: Viewer, calls: list[str]) -> None:
+    first, _, _, last = calls
     page.goto(viewer.url + address(tab="timeline", **INCIDENT))
     activity = page.get_by_role("table", name="Activity timeline")
     expect(activity.locator("tbody tr")).to_have_count(5)
+    plot = page.get_by_role("region", name="Timeline chart")
+    positions = []
+    for lane, group in (
+        ("450.025 MHz · Slot 1", "Amber"),
+        ("450.025 MHz · Slot 2", "Blue"),
+        ("450.050 MHz · Slot 1", "Green"),
+    ):
+        row = plot.get_by_role("group", name=lane, exact=True)
+        box = row.get_by_role("link", name=f"Call: EX-{group}").first.bounding_box()
+        assert box
+        positions.append(box)
+    amber, blue, green = positions
+    assert amber["y"] < blue["y"] < green["y"]
+    for n, box in enumerate(positions):
+        assert abs(box["width"] - amber["width"]) < 1
+        assert abs(box["x"] - amber["x"] - n * amber["width"] / 4) < 1
+    shot(page, viewer, "incident")
+    plot.get_by_role("link", name="Grant: EX-Amber").click()
+    expect(page.locator("#panel").get_by_role("heading", name="This call")).to_be_visible()
+    assert f"item={first}" in page.url
+    page.go_back()
     page.get_by_label("Talkgroup", exact=True).fill("EX-Amber")
     page.get_by_role("button", name="Apply filters").click()
     expect(activity.locator("tbody tr")).to_have_count(3)
@@ -309,11 +330,45 @@ def _listen(page: Page, viewer: Viewer) -> None:
     assert results.evaluate_all("rows => rows.map(row => row.dataset.key)") == [last, first]
 
 
+def _scanner(page: Page, viewer: Viewer, calls: list[str]) -> None:
+    page.goto(viewer.url + address(tab="scanner", **INCIDENT))
+    wall = page.get_by_role("region", name="Scanner wall")
+    start = wall.get_by_role("button", name="Play incident")
+    expect(start).to_be_enabled()
+    # This is a hash navigation. The player and its listener from _listen persist.
+
+    def listen(*order: int) -> None:
+        page.evaluate("window.starts = []")
+        start.click()
+        until(page, "n => window.starts.length >= n", arg=len(order))
+        expect(
+            page.get_by_role("button", name=f"Queue: {len(order)} of {len(order)}", exact=True)
+        ).to_be_visible()
+        observed = page.evaluate("window.starts.map(([key]) => key)")
+        assert [calls.index(key) for key in observed] == list(order)
+        press(page, "Clear the queue and close the player")
+
+    listen(0, 1, 2, 3)
+    hold = wall.get_by_role("button", name="Hold DMR EX-Amber")
+    hold.click()
+    listen(0, 3)
+    hold.click()
+    wall.get_by_role("button", name="Avoid DMR EX-Green").click()
+    wall.get_by_role("button", name="Priority DMR EX-Blue").click()
+    shot(page, viewer, "scanner")
+    listen(1, 0, 3)
+    wall.get_by_role("button", name="Avoid DMR EX-Amber").click()
+    wall.get_by_role("button", name="Avoid DMR EX-Blue").click()
+    expect(start).to_be_disabled()
+
+
 def check(page: Page, viewer: Viewer) -> None:
     initialise(viewer)
     page.goto(viewer.url + address())
     _tabs(page, viewer)
-    _listen(page, viewer)
+    calls = _incident(viewer)
+    _listen(page, viewer, calls)
+    _scanner(page, viewer, calls)
     _paging(page, viewer)
     _filters(page, viewer)
     _busy(page, viewer)
@@ -426,5 +481,16 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     panel = page.get_by_role("complementary", name="Details")
     expect(panel).to_be_visible()
     expect(panel.get_by_role("heading", name="EX-Handset to EX-Group", exact=True)).to_be_visible()
+    calls = _incident(viewer)
+    page.goto(viewer.url + address(tab="timeline", **INCIDENT))
+    viewer.tab_to(page, page.get_by_text("Timeline as a table", exact=True))
+    page.keyboard.press("Enter")
+    events = page.get_by_role("table", name="Timeline events")
+    expect(events.get_by_role("row").filter(has_text="EX-Blue")).to_contain_text("Slot 2")
+    shot(page, viewer, "incident-table")
+    viewer.tab_to(page, events.get_by_role("link", name="Open call: Call: EX-Blue"))
+    page.keyboard.press("Enter")
+    expect(page.locator("#panel").get_by_role("heading", name="This call")).to_be_visible()
+    assert f"item={calls[1]}" in page.url
     _busy_keyboard(page, viewer)
     _burst(page, viewer)

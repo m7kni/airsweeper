@@ -11,6 +11,11 @@
 .trunked .active, .trunked .trunk-breakdown, .trunked .trunk-news:not(:empty) { margin-bottom: 12px; }
 .trunked .trunk-breakdown p { margin: 4px 0 8px; }
 .trunked .trunk-rank { align-items: center; }
+.trunked .trunk-incident { margin-block: 16px; }
+.trunked .trunk-incident h3 { margin: 0 0 4px; }
+.trunked .trunk-incident .acts { margin-top: 10px; }
+.trunked .trunk-incident button[aria-pressed=true] { color: var(--link); border-color: currentColor; background: var(--wash); font-weight: 700; }
+.trunked .trunk-incident button[aria-pressed=true]::before { content: "✓"; }
 .trunked .trunk-groups { list-style: none; padding: 0; }
 .trunked .trunk-stats dl { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .trunked .trunk-stats dl > div { display: block; border: 0; padding: 0; }

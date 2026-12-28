@@ -10,11 +10,12 @@ import { table } from "../core/rows.js";
 import { message, region } from "../core/states.js";
 import { full } from "../core/time.js";
 import { times } from "./search.js";
+import { channels as channelChart, scanner } from "./trunked-incident.js";
 import { called, groupPlayer, play, playable } from "./trunked-play.js";
 
 const TABS = [["overview", "Overview"], ["channels", "Channels"], ["groups", "Talkgroups"],
   ["pairs", "Who talks to whom"], ["handsets", "Handsets"], ["affiliations", "Affiliations"],
-  ["frames", "Frames"], ["timeline", "Timeline"]];
+  ["frames", "Frames"], ["timeline", "Timeline"], ["scanner", "Scanner wall"]];
 const SYSTEMS = ["DMR", "NXDN", "TETRA", "MPT 1327", "P25", "EDACS", "SmartNet"];
 const RADIOS = new Set(["dmr-radio", "nxdn-radio", "nxdn48-radio", "nxdn96-radio", "idas-radio",
   "tetra-ssi", "tetra-tsi", "mpt-radio", "p25-radio", "edacs-radio", "smartnet-radio"]);
@@ -229,6 +230,7 @@ function itemTable(rows, frames, ctx) {
 function activity(view, ctx, selected, href, filters) {
   const frames = selected === "frames";
   const query = { ...filters, ...ctx.range, view: frames ? "frames" : "timeline" };
+  if (selected === "scanner" && !query.kind) query.kind = "call";
   let run;
   const part = region(ctx, {
     label,
@@ -249,6 +251,8 @@ function activity(view, ctx, selected, href, filters) {
       let checking = false;
       const finished = h("p", { class: "quiet small", role: "status", tabindex: "-1" });
       const failure = h("div", { role: "alert" });
+      const incident = selected === "timeline" ? channelChart(ctx.callLink) : selected === "scanner" ? scanner() : null;
+      incident?.append(page.items, page.after);
       const list = itemTable(page.items, frames, ctx);
       let after = page.after;
       let length = page.items.length;
@@ -328,6 +332,7 @@ function activity(view, ctx, selected, href, filters) {
           const rows = itemTable(found.items, frames, ctx).querySelector("tbody");
           const first = rows.querySelector("button[data-open]");
           tbody.append(...rows.children);
+          incident?.append(found.items, found.after);
           length += found.items.length;
           after = found.after;
           arrivals(found.arrivals);
@@ -351,7 +356,7 @@ function activity(view, ctx, selected, href, filters) {
       if (after && !length) finished.textContent = `No matches yet. Searched back to ${full(page.searched_back_to)}.`;
       countRows();
       return [ctx.section && note("Showing the selected section only. ", button("Search the whole period", ctx.reload, { cls: "small" })),
-        summary, news, length || after ? list : message("empty", { title: frames ? "No frames matched" : "No activity matched", text: "Widen the date range or remove a filter." }),
+        summary, news, incident?.node, length || after ? list : message("empty", { title: frames ? "No frames matched" : "No activity matched", text: "Widen the date range or remove a filter." }),
         h("div", { class: "trunk-page" }, more, finished), failure];
     },
   });
@@ -385,7 +390,7 @@ function render(view, source) {
     if (url !== location.hash) ctx.go(url);
   };
   const timeline = (selected === "groups" && one(filters, "group")) || (selected === "handsets" && one(filters, "radio"));
-  const chosen = ["frames", "timeline"].includes(selected) || timeline ? activity(view, ctx, selected, href, filters) : ranking(ctx, selected, href, filters);
+  const chosen = ["frames", "timeline", "scanner"].includes(selected) || timeline ? activity(view, ctx, selected, href, filters) : ranking(ctx, selected, href, filters);
   const title = selected === "groups" ? "Talkgroup timeline" : "Handset timeline";
   view.append(...ctx.head("Follow a system, channel, talkgroup or radio down to the individual frames."),
     nav, h("div", { class: "trunked" }, controls(filters, apply, ctx.signal), timeline && h("h2", {}, title), chosen.node));
