@@ -260,6 +260,46 @@ def test_clear_fragmented_sds():
     assert not receive(start, middle, end[:5] + "111111" + end[11:])
 
 
+def test_fragmented_sds_window_boundary():
+    # Eight consecutive full slots span 397 ms. Find the end in an uncut
+    # recording, then put the very same bursts across the four-second boundary.
+    text = b"ABCDEFGHIJKLMNO" * 15
+    payload = np.unpackbits(np.frombuffer(b"\x02\x01" + text, dtype=np.uint8))
+    resource = f"0000000111111001{42:024b}0000010010"
+    sds = f"0111101{123:024b}11{len(payload):011b}" + "".join(map(str, payload)) + "0"
+    parts = [(resource + sds)[:268]]
+    rest = (resource + sds)[268:]
+    while len(rest) > 251:
+        parts.append("0100" + rest[:264])
+        rest = rest[264:]
+    size = (13 + len(rest) + 1 + 7) // 8
+    parts.append((f"01110{size:06b}00" + rest + "1").ljust(268, "0"))
+    series = tuple(np.array(list(map(int, part)), np.uint8) for part in parts)
+    iq = resample_poly(make_down(np.random.default_rng(8), 3, sequence=series), 2, 3)
+    rate = 48_000
+
+    def messages(samples):
+        return [(at, d["text"], d["fragments"]) for at, d in blocks(samples) if d["type"] == "sds"]
+
+    original = messages(iq)
+    at = next(
+        at
+        for at, value, count in original
+        if rate < at < 2 * rate and value == text.decode() and count == 8
+    )
+    target = 4 * rate + 7200
+    shifted = np.pad(iq, (target - at, 0))
+    hits = [row for row in messages(shifted) if abs(row[0] - target) < rate // 4]
+    assert hits, "lost a clear short message spanning the reader boundary"
+    assert hits == [(target, text.decode(), 8)]
+
+    # Erase one whole burst just before the boundary. No later continuation
+    # may revive the original start, even when the surviving bursts are valid.
+    gap = target - 3 * 2720
+    shifted[gap - 32 : gap + 650] = 0
+    assert not any(abs(pos - target) < rate // 4 for pos, _, _ in messages(shifted))
+
+
 def test_aach_three_uncertain_bits():
     from airsweeper.listen.tetra import _assign
     from airsweeper.synth.tetra import _scrambling, _turns
