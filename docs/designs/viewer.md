@@ -63,6 +63,10 @@ The marker is safe because loads commit in number order. Every loader takes the 
 
 Loading a recording again replaces its rows. Its items then leave an open list and count as new arrivals.
 
+## Reception matches
+
+A transcript can change without a new load of its recording. The transcript follower checks the words used by the reception index separately from search rows, because a search edit can already have read the new words. It makes only the affected recordings due, and the refresh reads their current evidence rather than replaying the follower's view.
+
 ## Alert delivery
 
 [Alerts](../viewer/edits-and-backup.md#alerts) extend follows with a condition and two shared summaries. A rule preview and save read the same search predicate as the worker. Saving records existing matches in the edit schema, so rebuilding the search copy keeps the baseline. The worker rechecks only the recording being refreshed, after the tag rules, search rows and copy decisions are ready. A later transcript also makes that recording due.
