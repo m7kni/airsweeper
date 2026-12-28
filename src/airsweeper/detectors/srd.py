@@ -2,7 +2,8 @@
 
 Wireless M-Bus: EN 13757-4 as set out in Texas Instruments SWRA234 (modes S and T: chip rates with their tolerances,
 sync words, blocks, CRC) and SWRA522 (mode C sync words); the 3-of-6 table and frame format B were checked against the
-decoder in rtl_433. Z-Wave: ITU-T G.9959 (01/2015), clauses 7.1.2, 7.1.3 and 8.1.3. Sigfox: rates and modulation from
+decoder in rtl_433. ELL and AFL control information: EN 13757-4 and EN 13757-7, see also OMS volume 2.
+Z-Wave: ITU-T G.9959 (01/2015), clauses 7.1.2, 7.1.3 and 8.1.3. Sigfox: rates and modulation from
 draft-zuniga-lpwan-sigfox-system-description, frame types from the renard project. Delta Dore X3D: the maker publishes
 nothing, so the frame is as the notes in rtl_433 (deltadore_x3d.c) describe it, and the whitening is the CCITT one of NXP
 AN5070, clause 5.2. Smart meter Zigbee: Zigbee specification 05-3474-23, annex D.12 (channels, rate, start of a frame).
@@ -379,6 +380,10 @@ def _format_b_good(data: bytes) -> bool:
     return len(data) >= 131 and _mbus_good(data[:128]) and _mbus_good(data[128:])
 
 
+# Treat ELL and AFL as protected without interpreting the inner layers.
+MBUS_PROTECTED_CI = frozenset({0x8C, 0x8D, 0x8E, 0x8F, 0x90})
+
+
 def _mbus(data: bytes, mode: str, layout: str) -> _Frame | None:
     """Check a frame that starts at its length byte. Format A has a CRC for each block, B one for up to 128 bytes."""
     if len(data) < 12 or data[0] < 10:
@@ -393,6 +398,9 @@ def _mbus(data: bytes, mode: str, layout: str) -> _Frame | None:
         second = data[12 : 12 + min(length - 9, 16) + 2]
         body = second[:-2] if len(second) > 2 and _mbus_good(second) else b""
     encrypted = None
+    knx = layout == "A" and data[2:4] == b"\xff\x03"
+    if good and not knx and body and body[0] in MBUS_PROTECTED_CI:
+        encrypted = True
     # the short and the long header of the transport layer hold the security mode
     for control, at in ((0x7A, 4), (0x72, 12)):
         if good and len(body) > at and body[0] == control:

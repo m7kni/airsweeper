@@ -71,6 +71,30 @@ def test_security_and_truncation(layout):
     assert listen_meters.meter(bytes(b), layout) is None
 
 
+@pytest.mark.parametrize("ci", [0x8C, 0x8D, 0x8E, 0x8F, 0x90, 0x7A])
+def test_wmbus_header_formats(monkeypatch, ci):
+    rng = np.random.default_rng(7)
+    head = srd.mbus_frame(rng, "B")[1:10]
+    body = [ci, 0, 0, 0, 0, 2, 0x13, 3, 0]
+    wire = srd.mbus_format_b(head + body)
+    monkeypatch.setattr(srd, "mbus_frame", lambda rng, layout: wire)
+    chips = srd.mbus_chips(rng, "C", "B")
+    iq = np.pad(srd.gfsk(chips, 5, 500000, 45000, 0.5), 3000)
+    frames = list(listen_meters.frames(iq, 500000, "wmbus"))
+    [(_, _, item)] = listen_meters.read(iq, 500000, "wmbus")
+    assert item["ci"] == ci and item["complete"]
+    rows = list(listen_fields.packets(iq, 500000, "wmbus"))
+    if ci == 0x7A:
+        assert frames and all(frame.encrypted is False for _, frame, _ in frames)
+        assert rows[0][2]["body_hex"] == "02130300"
+        assert rows[0][2]["measurements"][0]["value"] == 0.003
+    else:
+        assert item.get("protected") is True
+        assert not {"body_hex", "frame_hex", "records", "measurements"}.intersection(item)
+        assert frames and all(frame.encrypted is True for _, frame, _ in frames)
+        assert not rows
+
+
 def test_variable_data():
     # Three litres and two signed degrees below zero, followed by opaque bytes.
     b = bytes(
