@@ -125,9 +125,9 @@ def test_meter_signed_bcd():
 @pytest.mark.parametrize("length", [51, 63])
 def test_wize_device_party(length):
     class Link(np.random.Generator):
-        def bytes(self, size):
+        def bytes(self, length):
             # SND-NR, invented manufacturer and address, version and medium.
-            return bytes.fromhex("44 74 52 01 02 03 04 01 07") + super().bytes(size - 9)
+            return bytes.fromhex("44 74 52 01 02 03 04 01 07") + super().bytes(length - 9)
 
     rng = Link(np.random.PCG64(51))
     waves = [telemetry.wize(rng, length=length) for _ in range(2)]
