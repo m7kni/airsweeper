@@ -59,6 +59,18 @@ def destination(value: str) -> SplitResult:
     )
 
 
+def local_endpoint(host: str, port: int) -> tuple[str, int]:
+    """Apply the listener address policy to an explicit TCP or UDP destination."""
+    try:
+        address = ip_address(host)
+        destination(
+            f"http://[{address}]:{port}" if address.version == 6 else f"http://{address}:{port}"
+        )
+    except ValueError as error:
+        raise ConfigError("Choose a local IP address and port.") from error
+    return str(address), port
+
+
 def send(value: str | Listener, count: int, link: str) -> None:
     """One attempt. Avoid redirect handling, environment proxies and response bodies."""
     listener = Listener(value) if isinstance(value, str) else value

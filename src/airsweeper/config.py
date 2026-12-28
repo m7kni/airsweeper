@@ -82,6 +82,10 @@ class Viewer:
     map_file: str = ""
     alert_webhook: str = ""
     alert_targets: tuple[AlertTarget, ...] = ()
+    mqtt_host: str = ""
+    mqtt_port: int = 1883
+    mqtt_tags: tuple[str, ...] = ()
+    mqtt_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

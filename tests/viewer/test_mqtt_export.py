@@ -1,0 +1,73 @@
+"""A local broker receives a snapshot from the CLI and the real viewer tables."""
+
+import json
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from socket import socket
+
+from airsweeper import cli
+from tests.viewer.data import SENSOR, Recording
+from tests.viewer.test_edits import World, change, world
+from tests.viewer.test_refresh import catch_up, load
+
+pytest_plugins = ["tests.test_listen_search"]
+__all__ = ["world"]
+
+
+def _broker(listener: socket) -> dict:
+    received = {}
+    with listener.accept()[0] as sock, sock.makefile("rb") as stream:
+        sock.settimeout(5)
+        assert stream.read(14) == b"\x10\x0c\x00\x04MQTT\x04\x02\x00\x3c\x00\x00"
+        sock.sendall(b"\x20\x02\x00\x00")
+        while (kind := stream.read(1)) != b"\xe0":
+            assert kind == b"0"
+            length = stream.read(1)[0]
+            if length >= 128:
+                length = length - 128 + 128 * stream.read(1)[0]
+            body = stream.read(length)
+            end = int.from_bytes(body[:2]) + 2
+            received[body[2:end].decode()] = json.loads(body[end:])
+        assert stream.read(1) == b"\x00"
+    return received
+
+
+def test_local_snapshot(world: World) -> None:
+    recording = Recording("bench", "EX-Receiver", datetime.now(UTC) - timedelta(minutes=10), SENSOR)
+    for i, device in enumerate(("EX-A", "EX-B", "EX-C"), 1):
+        recording.heard(
+            "sensor-rtl433",
+            i,
+            parties=[{"scheme": "rtl433/example", "value": device, "role": "device"}],
+            measurements=[{"name": "temperature", "unit": "C", "value": i + 10}],
+        )
+    load(world, recording)
+    catch_up(world)
+    client = world.browser()
+    change(client, "name", "Workbench", subject="rtl433%2Fexample::EX-A")
+    [(key,)] = world.pg.execute(
+        "SELECT event_key FROM radio.event ORDER BY t LIMIT 1 OFFSET 1"
+    ).fetchall()
+    change(client, "tag", True, key, tag="ha-export")
+    world.pg.execute("""INSERT INTO radio.channel_level(recording_id,freq_hz,width_hz,first_s,last_s,noise,mean,peak)
+        SELECT id,100000,1000,'{0}','{1}','{0.001}','{1}','{1}' FROM radio.recording""")
+    args = ["viewer", "mqtt", "--config", str(world.config)]
+    assert cli.main(args) != cli.OK
+    with socket() as listener, ThreadPoolExecutor(1) as pool:
+        listener.bind(("127.0.0.1", 0))
+        listener.settimeout(6)
+        listener.listen()
+        with world.config.open("a") as file:
+            file.write(f"""mqtt_host='127.0.0.1'
+mqtt_port={listener.getsockname()[1]}
+mqtt_names=['Workbench']
+mqtt_tags=['ha-export']
+""")
+        received = pool.submit(_broker, listener)
+        assert cli.main(args) == cli.OK
+        messages = received.result()
+    assert messages["airsweeper/rf_recordings_per_hour/state"] == 1
+    assert messages["airsweeper/rf_alert_count/state"] == 0
+    assert round(messages["airsweeper/rf_noise_floor/state"]) == -30
+    assert sorted(v for k, v in messages.items() if k.startswith("airsweeper/device_")) == [11, 12]
+    assert len(messages) == 10 and "EX-" not in str(messages)

@@ -232,7 +232,7 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument(
         "action",
         nargs="?",
-        choices=("migrate", "backup", "restore", "import-suggestions"),
+        choices=("migrate", "backup", "restore", "import-suggestions", "mqtt"),
         help="look after its tables",
     )
     command.add_argument(
@@ -623,6 +623,11 @@ class App:
         if self.args.action:
             found = settings.resolve(self.config.viewer, self.config_path.parent)
             try:
+                if self.args.action == "mqtt":
+                    from airsweeper.viewer.mqtt_export import snapshot
+
+                    snapshot(found, self.config.viewer)
+                    return OK
                 print(migrate.command(found, self.args.action, self.args.path))
             except ConfigError:
                 raise
