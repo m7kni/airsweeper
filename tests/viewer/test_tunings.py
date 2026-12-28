@@ -102,7 +102,10 @@ def test_grouped_calls(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_protocol_reports(world: World) -> None:
     made = Recording("reports", "EX-T", calls.SIX, calls.CHANNEL)
     messages.reports(made)
-    made.heard("aprs", 20, decoded={"type": "weather", "symbol": {"nested": 1}})
+    made.heard("aprs", 20, decoded={"type": "UI", "report": {"kind": "weather"}})
+    made.heard(
+        "dfm", 22, decoded={"type": "dfm", "telemetry": {"frame": {"nested": 1}, "temp": True}}
+    )
     made.heard("pocsag", 21, decoded={"type": "tone"})
     load(world, made)
     catch_up(world)
@@ -113,14 +116,15 @@ def test_protocol_reports(world: World) -> None:
     assert reply.status_code == 200, reply.text
     page = reply.json()
     assert [row["report"] for row in page["items"]] == [
-        "Report: weather",
-        "Sonde: weather · Frame: 52",
-        "Packet: relay · Hop limit: 2",
-        "Packet: PHY · Spreading factor: 8",
-        "Frame: AVLC · Block: 3",
-        "Frame: downlink · Label: EX",
+        "Sonde: dfm",
+        "Report: UI",
+        "Sonde: rs41 · Frame: 52 · Temperature (C): -4.5",
+        "Packet: PHY frame · Hop limit: 2",
+        "Packet: PHY frame · Spreading factor: 8 · Baud: 488.28125",
+        "Frame: AVLC",
+        "Label: EX · Mode: 2 · Block: 3",
     ]
-    assert total(client, filter=page["filter"], marker=page["marker"])["count"] == 6
+    assert total(client, filter=page["filter"], marker=page["marker"])["count"] == 7
     default = client.get("/api/v1/messages", params={"filter": json.dumps(scope)})
     assert default.json()["items"] == []
 

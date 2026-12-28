@@ -198,12 +198,13 @@ def check(page: Page, viewer: Viewer) -> None:
     assert listed(page, 6) == [(keys[i], recording) for i in (19, 18, 17, 16, 15, 13)]
     reports = page.get_by_role("table", name="Protocol reports")
     for part in (
-        "Report: comment",
+        "Report: UI",
+        "Frame: AVLC",
         "Label: EX",
         "Block: 3",
         "Spreading factor: 8",
         "Hop limit: 2",
-        "Frame: 52",
+        "Frame: 52 · Temperature (C): -4.5",
     ):
         expect(reports).to_contain_text(part)
     expect(page.get_by_role("group", name="Pager filters")).to_be_hidden()
