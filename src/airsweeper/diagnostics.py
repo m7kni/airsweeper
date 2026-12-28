@@ -115,6 +115,7 @@ def command(role: str, *, worker: bool = False, once: bool = False) -> Generator
             supervised = isinstance(parent, dict) and parent.get("linkOnly") is True
             if (
                 run
+                and run.job.token is not None
                 and not worker
                 and (
                     role in ("run", "watch", "viewer", "serve", "web", "live")
