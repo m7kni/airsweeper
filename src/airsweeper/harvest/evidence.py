@@ -18,7 +18,7 @@ SIGNAL = f"""(protocol<>'unknown' OR symbol_rate IS NOT NULL OR sync IS NOT NULL
 VIEWER = {
     "burst_page": "burst(t,uid) WHERE NOT empty",
     "event_calls": "event(t) WHERE kind='call'",
-    "event_call_key": "event(event_key) WHERE kind='call'",
+    "event_call_key": "event(encode(event_key_bytes,'hex')) WHERE kind='call'",
     "event_messages": "event(t) WHERE kind='message'",
     "event_signals": "event(t) WHERE kind='signal'",
     "event_encrypted": "event(t) WHERE encrypted",
