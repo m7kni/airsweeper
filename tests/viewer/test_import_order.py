@@ -1,6 +1,7 @@
 """Public lists must not depend on which reader the recording writer publishes first."""
 
 from dataclasses import replace
+from datetime import datetime
 
 import pytest
 
@@ -8,13 +9,14 @@ from airsweeper.listen_replace import Event, replace_reader
 from tests.viewer.test_alerts import enable, inbox, post
 from tests.viewer.test_devices import ask as devices
 from tests.viewer.test_edits import World, change, digest, world
+from tests.viewer.test_export import Exports, exports
 from tests.viewer.test_identities import ask as identity_page
 from tests.viewer.test_refresh import catch_up, get
 from tests.viewer.test_search import ask
 from tests.viewer.test_trunked import ask as trunked
 
 pytest_plugins = ["tests.test_listen_search"]
-__all__ = ["world"]
+__all__ = ["exports", "world"]
 
 
 def _writers(world: World):
@@ -118,6 +120,69 @@ def test_public_event_roles(world: World, refreshed: bool, view: str) -> None:
         assert not client.get(path, params={**span, "from": "2025-01-01T10:00:00Z"}).json()[
             "identities"
         ]
+
+
+def _calls_with_roles(world: World) -> None:
+    recording, readers = _writers(world)
+    rows = []
+    for n in range(3):
+        row = _frame(f"call-{n}", 9 + n, "one")
+        row.fields["parties"] = [{"scheme": "dmr-radio", "role": "sender", "value": "EX-B"}]
+        if n < 2:
+            row.fields["parties"] += [
+                {"scheme": "dmr-radio", "value": "EX-A", "role": role, "network": network}
+                for role, network in [("sender", "one"), ("sender", "two"), ("receiver", "two")]
+            ]
+        rows.append(replace(row, kind="call", body={"status": "example", "seconds": 1}))
+    replace_reader(world.pg, recording, readers[0], rows)
+
+
+@pytest.mark.parametrize("view", ["calls", "rank", "index", "evening"])
+def test_public_event_projections(world: World, view: str) -> None:
+    from airsweeper.viewer.api import unusual
+    from airsweeper.viewer.ids import Identity
+
+    _calls_with_roles(world)
+    catch_up(world)
+    client = world.browser()
+    span = {"from": "2025-01-01T09:00:00Z", "to": "2025-01-01T12:00:00Z"}
+    if view == "calls":
+        choices = client.get("/api/v1/calls/choices").json()["radios"]
+        assert [(p["value"], p["calls"]) for p in choices] == [("EX-B", 3), ("EX-A", 2)]
+    elif view == "rank":
+        [winner] = get(client, "identities", 200, limit=1, **span)["identities"]
+        assert winner["identity"]["value"] == "EX-B"
+    elif view == "index":
+        assert world.pg.execute(
+            "SELECT cardinality(who) FROM viewer_derived.search_item ORDER BY t"
+        ).fetchall() == [(2,), (2,), (1,)]
+    else:
+        bounds = (datetime.fromisoformat(span["from"]), datetime.fromisoformat(span["to"]))
+        evening = world.run(lambda conn: unusual._evening(conn, bounds))
+        assert len(evening.groups[Identity("dmr-radio", "EX-A")]) == 2
+
+
+def test_public_event_export(exports: Exports) -> None:
+    _calls_with_roles(exports.world)
+    rows = exports.rows("r.path='example'")
+    assert [len(row["identities"]) for row in rows] == [3, 3, 1]
+
+
+def test_public_event_device(world: World) -> None:
+    recording, readers = _writers(world)
+    event = _frame("device", 9, "one")
+    event.fields["parties"] = [
+        {"scheme": "sensor", "value": "EX-A", "role": "device", "network": net}
+        for net in ("one", "two")
+    ]
+    replace_reader(world.pg, recording, readers[0], [replace(event, protocol="sensor")])
+    client = world.browser()
+    for refreshed in (False, True):
+        if refreshed:
+            catch_up(world)
+        for filters in ({}, {"from": "2025-01-01T00:00:00Z"}):
+            page = devices(client, "devices", device="sensor::EX-A", **filters)
+            assert page["devices"][0]["receptions"] == len(page["recent"]) == 1
 
 
 @pytest.mark.parametrize("refreshed", [False, True])
