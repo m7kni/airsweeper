@@ -136,7 +136,7 @@ The following settings use the table names shown above. There is no default loca
 | `radio.low_hz` | `0` | Lower frequency limit; zero uses the radio limit. |
 | `radio.high_hz` | `0` | Upper frequency limit; zero uses the radio limit. |
 | `pass.name` | required | Pass name. |
-| `pass.ranges_mhz` | `[]` | Frequency ranges. |
+| `pass.ranges_mhz` | `[]` | Frequency ranges. Overlapping ranges are swept as one. |
 | `pass.seconds` | `10.0` | Seconds per slice. |
 | `pass.visits` | `1` | Number of visits. |
 | `pass.gain` | `""` | Empty uses the radio gain; otherwise automatic or numeric gain. |
@@ -155,9 +155,10 @@ When the disk reaches its limit, recording pauses. Nothing is deleted unless `de
 ## Aviation passes
 
 Every pass checks UAT at 978 MHz and Mode S at 1090 MHz when you include those
-frequencies. An ordinary pass also reports how many distance measuring equipment
-(DME) channels each radio would miss at slice edges. To cover those channels,
-set `aviation = true` in the relevant `[[pass]]` table. The name alone has no effect.
+frequencies. A full channel in one slice from any radio counts as coverage.
+An ordinary pass also reports any requested distance measuring equipment (DME)
+channels that no planned slice covers. To fill those gaps, set `aviation = true`
+in the relevant `[[pass]]` table. The name alone has no effect.
 
 ```toml
 [[pass]]
@@ -167,10 +168,10 @@ aviation = true
 ```
 
 The example includes all 256 whole MHz channels from 960 to 1215 MHz. The upper
-end of a range is excluded. Each radio needs at least 400 kHz of usable width
-to give a channel in its range 200 kHz on each side in one recording. With
-less, the planner reports how many it misses. At 200 kHz or below, planning
-stops because the slices cannot advance with the required overlap.
+end of a range is excluded. A radio needs at least 400 kHz of usable width
+to give a channel 200 kHz on each side in one recording. The planner warns if
+no radio covers a requested channel. At 200 kHz or below, planning stops
+because the slices cannot advance with the required overlap.
 
 Run `airsweeper plan` before recording. Moving slice boundaries can close gaps
 without extra recordings. Any extra slices take time and disk space on every

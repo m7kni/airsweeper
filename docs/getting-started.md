@@ -31,7 +31,7 @@ Make a folder for the settings and fetch the Compose file:
 
 ```sh
 mkdir airsweeper && cd airsweeper
-curl -O https://raw.githubusercontent.com/rknightion/airsweeper/main/compose.yml
+curl -O https://raw.githubusercontent.com/m7kni/airsweeper/main/compose.yml
 ```
 
 The Compose file gives the container a read-only system, a temporary folder at `/tmp` and a volume at `/data`. Keep settings and results under `/data` so they survive a restart. Commands in the same Compose project share the radio locks in `/data/locks`. If you also run [live radio](viewer/live.md), give both services the same lock folder.

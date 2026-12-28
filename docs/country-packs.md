@@ -10,7 +10,7 @@ Use a local band plan to name frequency ranges that the bundled plans do not cov
 
 ## Write a plan
 
-Copy the [commented template](https://github.com/rknightion/airsweeper/blob/main/docs/examples/bandplan.toml) to a file outside the installed package, such as `plans/local.toml` in your data folder. Its labels and ranges are invented, not allocations.
+Copy the [commented template](https://github.com/m7kni/airsweeper/blob/main/docs/examples/bandplan.toml) to a file outside the installed package, such as `plans/local.toml` in your data folder. Its labels and ranges are invented, not allocations.
 
 Each `[[band]]` table has these settings. Bands can touch but must not overlap. Gaps are fine.
 
@@ -66,4 +66,4 @@ Set `bandplan = "/plans/local.toml"` in the `config.toml` under `/data` and rest
 
 Cite the source for each band and confirm that its terms allow redistribution. Use published documents and omit personal data. Do not copy from a database whose terms forbid it, such as RadioReference.
 
-A bundled country pack is a folder under [`src/airsweeper/data/packs/`](https://github.com/rknightion/airsweeper/tree/main/src/airsweeper/data/packs). Its `bandplan.toml` uses the same schema as your local file. Before proposing a pack, check that file with `check-bandplan` and add a `NOTICE.md` explaining its sources and terms. Channel names, allocations and licence registers are separate reference files; you do not need them to contribute a band plan.
+A bundled country pack is a folder under [`src/airsweeper/data/packs/`](https://github.com/m7kni/airsweeper/tree/main/src/airsweeper/data/packs). Its `bandplan.toml` uses the same schema as your local file. Before proposing a pack, check that file with `check-bandplan` and add a `NOTICE.md` explaining its sources and terms. Channel names, allocations and licence registers are separate reference files; you do not need them to contribute a band plan.

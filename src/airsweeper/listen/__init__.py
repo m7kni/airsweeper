@@ -26,7 +26,7 @@ import numpy as np
 from airsweeper import diagnostics, listen_dmr, listen_store, telemetry
 from airsweeper.listen import analogue
 from airsweeper.listen import frames as speech
-from airsweeper.listen.bank import IQ, RATE, extract, stretches
+from airsweeper.listen.bank import IQ, RATE, TETRA_PASSBAND_HZ, extract, stretches
 from airsweeper.listen.decoder import FLAGS, Call, Decoder, Dsd, decode, run
 from airsweeper.listen.positions import Fix, aprs, embedded
 from airsweeper.listen.recordings import Cut, find
@@ -190,6 +190,9 @@ def _checkpoint(
         "mode": mode,
         "codec": codec,
     }
+    if mode == "tetra-bsch":
+        # Recut completed inputs that used the narrow voice filter.
+        settings["passband_hz"] = TETRA_PASSBAND_HZ
     if out is None:
         info = cut.data.stat()
         settings.update(
@@ -1003,10 +1006,15 @@ def listen(
                         continue
                     with diagnostics.phase("cut"):
                         output_rate = DEVICES[mode][1] if mode in DEVICES else analogue.rate(mode)
-                        if output_rate != RATE:
-                            files = extract(cut, pending, work, max(1, workers - 1), output_rate)
+                        fft_workers = max(1, workers - 1)
+                        if mode == "tetra-bsch":
+                            files = extract(
+                                cut, pending, work, fft_workers, passband_hz=TETRA_PASSBAND_HZ
+                            )
+                        elif output_rate != RATE:
+                            files = extract(cut, pending, work, fft_workers, output_rate)
                         else:
-                            files = extract(cut, pending, work, max(1, workers - 1))
+                            files = extract(cut, pending, work, fft_workers)
                     if store:
                         # Archiving may change the target inode and mtime. Hash the
                         # already extracted channel, never reread the wide recording.

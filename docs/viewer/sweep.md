@@ -6,7 +6,7 @@ reader: user
 
 # Read a sweep
 
-Open **Sweep history** under **Examine** in airwaves. Enter a frequency in MHz and choose **Look up**. This opens the exact frequency, including normally hidden results. You can do this before anyone imports a sweep.
+Open **Sweep history** under **Examine** in airsweeper. Enter a frequency in MHz and choose **Look up**. This opens the exact frequency, including normally hidden results. You can do this before anyone imports a sweep.
 
 You may see two kinds of evidence.
 
@@ -30,6 +30,6 @@ The **Main** and **Sensitive** scans can both report a signal. **Side by side** 
 
 ## Where the history comes from
 
-The viewer can read an optional survey snapshot. The operator runs `airsweeper viewer migrate` and loads a snapshot with a local importer. The [table definitions](https://github.com/rknightion/airsweeper/blob/main/src/airsweeper/viewer/sql/derived/0069_sweep.sql) describe the input. Give each import a fresh UUID and write its rows in one transaction. Keep the source for reimport after rebuilding the derived tables. A backup of viewer edits does not include them.
+The viewer can read an optional survey snapshot. The operator runs `airsweeper viewer migrate` and loads a snapshot with a local importer. The [table definitions](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/viewer/sql/derived/0069_sweep.sql) describe the input. Give each import a fresh UUID and write its rows in one transaction. Keep the source for reimport after rebuilding the derived tables. A backup of viewer edits does not include them.
 
 A snapshot holds at most 100,000 merged results, 512 band cells and 16 radios. Each cell has 128 bins in increasing frequency order. Its lower edge is `low_hz + cell * cell_hz` and its upper edge belongs to the next cell. Use null for missing levels. The viewer reads the newest import when you open the screen. Filter and page links keep the snapshot identifier so a newer import cannot change the list part way through.

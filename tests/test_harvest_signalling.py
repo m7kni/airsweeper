@@ -10,11 +10,13 @@ import pytest
 from scipy import fft
 from scipy.signal import resample_poly
 
+from airsweeper import dvbt
 from airsweeper.channel import Channel
 from airsweeper.cli import main
 from airsweeper.harvest.signalling import measure
 from airsweeper.model import Candidate, Span
-from airsweeper.synth.base import IQ, Generator
+from airsweeper.synth import ofdm
+from airsweeper.synth.base import IQ, Bits, Generator, bits_of, crc
 from airsweeper.synth.gen2 import query
 from airsweeper.synth.keying import train
 from airsweeper.synth.ofdm import ELEMENT_HZ, dvb_t
@@ -66,6 +68,44 @@ def test_signalling_only(tmp_path, reader):
             assert db.execute(f"select count(*) from {table}").fetchone() == (0,)
 
 
+def test_dvbt_tps_reads_cell_id(tmp_path, monkeypatch):
+    cell_id = 0x1234
+    tps_block = ofdm._tps_block
+
+    def block_with_cell(frame: int, guard: int, is_8k: bool) -> Bits:
+        block = tps_block(frame, guard, is_8k)
+        # ETSI EN 300 744 §4.6.2: length 31 includes one cell-ID byte per frame.
+        block[17:23] = bits_of(31, 6)
+        block[40:48] = bits_of((cell_id if frame % 2 else cell_id >> 8) & 0xFF, 8)
+        block[54:] = bits_of(crc(block[1:54], 0x377, 14), 14)
+        return block
+
+    monkeypatch.setattr(ofdm, "_tps_block", block_with_cell)
+    # Seed 11 starts partway through frame 0. At 250 ms frame 3 is incomplete;
+    # at 320 ms frames 2 and 3 provide the two halves of the cell ID.
+    iq = resample_poly(dvb_t(np.random.default_rng(11), 0.4, 4, True), 35, 32)
+    write_scene(tmp_path, "long_guard", iq, CENTRE, 10_000_000)
+    assert (
+        main(
+            [
+                "harvest",
+                "--data",
+                str(tmp_path),
+                "--retain",
+                "--channel",
+                f"{CENTRE}:8000000:dvbt-tps",
+                str(tmp_path),
+            ]
+        )
+        == 0
+    )
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        (fields,) = db.execute("select fields from observations").fetchone()
+    facts = json.loads(fields)["facts"]
+    assert (facts["mode"], facts["guard"]) == ("8k", 4)
+    assert facts["cell"] == cell_id
+
+
 def _tps_channel(iq: IQ, rate: int) -> Channel:
     spans = (Span(0, len(iq) / rate),)
     candidate = Candidate(-1, CENTRE - rate // 2, CENTRE + rate // 2, CENTRE, 0, 0, 0, spans)
@@ -74,9 +114,16 @@ def _tps_channel(iq: IQ, rate: int) -> Channel:
 
 @pytest.mark.parametrize("rate", [8_000_000, 10_000_000])
 def test_dvbt_tps_bounds_quiet_slice_work(monkeypatch, rate):
-    iq = mix([], CENTRE, rate, 0.25, np.random.default_rng(375))
+    iq = mix([], CENTRE, rate, 0.4, np.random.default_rng(375))
+    search = dvbt.search
     transform = fft.fft
+    samples_searched = 0
     symbol_passes = 0
+
+    def track_search(samples, rate_hz):
+        nonlocal samples_searched
+        samples_searched += len(samples)
+        return search(samples, rate_hz)
 
     def track_fft(x, *args, **kwargs):
         nonlocal symbol_passes
@@ -84,8 +131,10 @@ def test_dvbt_tps_bounds_quiet_slice_work(monkeypatch, rate):
             symbol_passes += 1
         return transform(x, *args, **kwargs)
 
+    monkeypatch.setattr(dvbt, "search", track_search)
     monkeypatch.setattr(fft, "fft", track_fft)
     assert measure("dvbt-tps", _tps_channel(iq, rate), None) == ({"blocks": 0}, 0)
+    assert 0 < samples_searched <= rate * 320 // 1000
     # Count full symbol-transform passes, not wall time on a shared runner.
     assert symbol_passes <= 1, "quiet TPS slice should avoid repeated symbol transforms"
 

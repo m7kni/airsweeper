@@ -22,7 +22,7 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.model import Candidate, Span
 
 NAME = "listen_amateur"
-VERSION = 3
+VERSION = 4
 SSTV_LOOKAHEAD_S = 296
 _TEXT = {"cw": amateur.Cw, "rtty": amateur.Rtty, "psk31": amateur.Psk31}
 _WSJT = {
@@ -201,7 +201,8 @@ def _fldigi(iq, rate, mode):
 
 def _run(audio, slot, mode, hz):
     flag, period = _WSJT[mode]
-    filename = datetime.fromtimestamp(slot, UTC).strftime("%y%m%d_%H%M%S.wav")
+    stamp = "%y%m%d_%H%M.wav" if mode == "wspr" else "%y%m%d_%H%M%S.wav"
+    filename = datetime.fromtimestamp(slot, UTC).strftime(stamp)
     args = (
         ["wsprd", "-H", "-f", str(hz / 1e6)]
         if mode == "wspr"
@@ -281,6 +282,27 @@ def _directed(words, fields, parties, metrics):
         parties.append({"scheme": "callsign", "role": "receiver", "value": to})
 
 
+def _wspr_message(words):
+    # WSJT-X WSPR types: a plain call and grid, a compound call without a grid,
+    # or a bracketed result of a hash lookup (possibly unresolved) and a grid.
+    compound = r"[A-Z0-9]+/[A-Z0-9]+"
+    if len(words) == 2 and re.fullmatch(compound, words[0]):
+        return words[0], None
+    if len(words) != 3:
+        return None
+    call, locator, _ = words
+    grid = r"[A-R]{2}[0-9]{2}"
+    if re.fullmatch(rf"<(?:{compound}|[A-Z0-9]+|\.\.\.)>", call):
+        call = call[1:-1]
+        # wsprd can also print a four-character locator for a Type 3 message.
+        grid += r"(?:[A-X]{2})?"
+    elif not re.fullmatch(r"[A-Z0-9]+", call):
+        return None
+    if re.fullmatch(grid, locator, re.IGNORECASE):
+        return "" if call == "..." else call, locator
+    return None
+
+
 def _slots(iq, rate, mode, start, hz):
     period = _WSJT[mode][1]
     epoch = start.timestamp()
@@ -330,21 +352,24 @@ def _slots(iq, rate, mode, start, hz):
                     if fields.get(key):
                         parties.append({"scheme": "callsign", "role": role, "value": fields[key]})
             elif mode == "wspr":
-                if len(row) != 8 or not row[-2].isdigit():
+                # wsprd stdout is HHMM SNR DT MHz DRIFT MESSAGE, not ALL_WSPR.TXT.
+                message = _wspr_message(row[5:])
+                if len(row[0]) != 4 or message is None:
                     continue
-                text = " ".join(row[4:7])
                 try:
-                    metrics.extend(
-                        [
-                            _measure("drift", int(row[7]), "Hz/min"),
-                            _measure("power", int(row[6]), "dBm"),
-                        ]
-                    )
+                    drift, power = int(row[4]), int(row[-1])
                 except ValueError:
                     continue
+                metrics.extend(
+                    [_measure("drift", drift, "Hz/min"), _measure("power", power, "dBm")]
+                )
+                text = " ".join(row[5:])
                 freq = freq * 1e6 - hz
-                fields["locator"] = row[5]
-                parties.append({"scheme": "callsign", "role": "sender", "value": row[4]})
+                sender, locator = message
+                if locator is not None:
+                    fields["locator"] = locator
+                if sender:
+                    parties.append({"scheme": "callsign", "role": "sender", "value": sender})
             else:
                 if mode == "q65" and re.fullmatch(r"q\d+", row[-1]):
                     fields["quality"] = row.pop()
@@ -704,18 +729,23 @@ def _pixels(track, k, code):
 
 
 def _pictures(iq, rate, work):
+    # Keep SSTV's 1100 to 2300 Hz tones, with a short filter to preserve line sync.
+    offsets = np.arange(-12, 13)
+    lowpass = signal.firwin(offsets.size, 1400, window=("kaiser", 8.6), fs=12000)
+    taps = (lowpass * np.exp(2j * np.pi * 1700 / 12000 * offsets)).astype("c8")
     for pos in range(0, len(iq), 120 * rate):
         x = iq[pos : pos + (120 + SSTV_LOOKAHEAD_S) * rate]
         if len(x) < 36 * rate:
             break
+        ssb = signal.resample_poly(x, 12000, rate)
         for modulation in ("usb", "lsb", "fm"):
             if modulation == "fm":
                 audio = np.angle(x[1:] * x[:-1].conj())
                 base = signal.hilbert(signal.resample_poly(audio, 12000, rate))
-            elif modulation == "usb":
-                base = signal.resample_poly(x, 12000, rate)
             else:
-                base = base.conj()
+                # Conjugate LSB before filtering so its tone frequencies are positive too.
+                side = ssb if modulation == "usb" else ssb.conj()
+                base = signal.oaconvolve(side, taps, mode="same")
             track = np.angle(base[1:] * base[:-1].conj()) * (12000 / (2 * np.pi))
             for k, code in _headers(track):
                 if k >= 120000:

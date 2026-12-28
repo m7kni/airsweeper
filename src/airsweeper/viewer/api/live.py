@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.live import Live
@@ -17,6 +20,26 @@ from airsweeper.viewer.paging import stamp
 
 _NAMES = {"radio": re.compile(r"[A-Za-z0-9-]{1,64}"), "id": re.compile(r"[A-Za-z0-9_-]{1,120}")}
 _BODY = 4096
+_STREAMS = 16  # Room for eight pages taking both events and sound.
+
+
+class _StreamPlace:
+    """Hold a place from opening the radio connection to the end of the response."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        state = scope["app"].state
+        places = getattr(state, "live_streams", None)
+        if places is None:
+            state.live_streams = places = asyncio.BoundedSemaphore(_STREAMS)
+        if places.locked():
+            raise Problem(
+                "live_busy", "All live streams are in use. Try again later.", 503, retry=True
+            )
+        async with places:
+            await self.app(scope, receive, send)
 
 
 def _live(request: Request) -> Live:
@@ -123,8 +146,8 @@ async def stop(request: Request) -> JSONResponse:
 _RADIO = "/live/radios/{radio}"
 routes = [
     Route("/live", status),
-    Route(f"{_RADIO}/events", events),
-    Route(f"{_RADIO}/sound", sound),
+    Route(f"{_RADIO}/events", events, middleware=[Middleware(_StreamPlace)]),
+    Route(f"{_RADIO}/sound", sound, middleware=[Middleware(_StreamPlace)]),
     Route(f"{_RADIO}/tune", tune, methods=["POST"]),
     Route(f"{_RADIO}/release", release, methods=["POST"]),
     Route(f"{_RADIO}/record", record, methods=["POST"]),

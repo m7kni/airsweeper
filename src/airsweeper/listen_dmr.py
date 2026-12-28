@@ -4,7 +4,7 @@ Sync and the slot code locate a burst. Neither validates its content.
 """
 
 import binascii
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from functools import cache, lru_cache
 
@@ -15,7 +15,7 @@ from airsweeper import listen_dmr_data as applications
 from airsweeper.detectors import fourfsk as radio
 
 NAME = "dmr-data"
-VERSION = 9
+VERSION = 11
 RATE = 48_000
 SPS = 10  # 4800 symbols/s
 DATA_LOOKAHEAD = 8.25  # At most 127 blocks, each up to 64 ms from the last, plus the burst tail.
@@ -44,7 +44,14 @@ def _symbols(word):
 
 @cache
 def _receive_filter():
-    return signal.firwin(201, 6000, fs=RATE).astype(np.float32)
+    # Noise outside the signal breaks the phase steps of a weak one before any later filter helps.
+    return signal.firwin(201, 5000, fs=RATE).astype(np.float32)
+
+
+@cache
+def _symbol_filter():
+    # Part 1, clause 10.2.2: the receiver holds the other half of the Nyquist filter.
+    return radio._taps(replace(radio.DMR, sps=SPS))
 
 
 @lru_cache(maxsize=4)
@@ -73,7 +80,7 @@ def _discriminator(iq, fs):
         x = resample_iq(x, r.numerator, r.denominator)
     x = signal.oaconvolve(x, _receive_filter(), mode="same")
     fm = np.angle(x[1:] * np.conj(x[:-1])) * (RATE / (2 * np.pi))
-    return signal.oaconvolve(fm, np.ones(8) / 8, mode="same")
+    return signal.oaconvolve(fm, _symbol_filter(), mode="same")
 
 
 @cache
@@ -411,9 +418,9 @@ def _bursts(x, fs):
             for v in np.r_[dibits(-5, 5), dibits(24, 5)]:
                 code = code * 4 + int(v)
             word, distance = radio.golay_20_8().nearest(code)
-            # Golay(20,8,8) corrects three bits. Only use a repair for PI
-            # and full LC, which still have to pass their own CRC or RS check.
-            if not distance or (distance <= 3 and word & 15 in (0, 1, 2)):
+            # Golay(20,8,8) corrects three bits. Only use a repair where the burst
+            # still has to pass its own CRC or RS check. Never for an idle burst.
+            if not distance or distance <= _REPAIR.get(word & 15, 0):
                 attrs["colour"] = word >> 4
                 attrs["slot_check"] = "corrected" if distance else "pass"
                 attrs["slot_type"] = word & 15
@@ -435,6 +442,7 @@ def _idle(dibits):
 
 
 _MASKS = {0: 0x6969, 3: 0xA5A5, 4: 0xAAAA, 6: 0xCCCC, 11: 0x3333}
+_REPAIR = {0: 3, 1: 3, 2: 3, 3: 2, 4: 2, 6: 2, 11: 2}  # wrong slot code bits by slot type
 
 
 def _checked(dibits, kind):
@@ -1226,7 +1234,7 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                     continue
                 raw = _checked(dibits, kind)
                 if raw is None:
-                    bad += 1
+                    bad += not repaired
                     continue
                 good += 1
                 check = "DMR slot Golay and CRC-16"

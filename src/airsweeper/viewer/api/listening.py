@@ -26,12 +26,11 @@ from airsweeper.viewer.query import conversations, search
 
 Row = dict[str, Any]
 _SOUND = ("sound", "ratings")
-# Both new selections and saved rounds join by the *whole* key and recording. An
-# encrypted, protected or subsequently missing call never releases a saved text.
-_CALL = f"""JOIN recording r ON r.uid=s.recording
-    JOIN event e ON e.recording_id=r.id AND e.uid=left(s.key,32)::uuid AND e.event_key=s.key
-    JOIN call c ON c.event_id=e.id JOIN protocol p ON p.id=e.protocol_id
-    AND p.name=ANY(%(audible)s) AND e.kind='call' AND NOT {content.ENCRYPTED}"""
+# Check the whole key and recording, not just the short key.
+_EVENT = "e.recording_id=r.id AND e.uid=left(s.key,32)::uuid AND e.event_key=s.key"
+_ALLOWED = f"p.name=ANY(%(audible)s) AND e.kind='call' AND NOT {content.ENCRYPTED}"
+_CALL = f"""JOIN recording r ON r.uid=s.recording JOIN event e ON {_EVENT}
+    JOIN call c ON c.event_id=e.id JOIN protocol p ON p.id=e.protocol_id AND {_ALLOWED}"""
 _POOL = f"""FROM viewer.selection_item s {_CALL}
     WHERE s.selection=%(selection)s AND c.mp3<>''"""
 _READING = "t.state IN ('done','no speech')"
@@ -321,12 +320,19 @@ async def results(request: Request) -> JSONResponse:
         row = await _test(conn, key)
         info = _info(row)
         source = "FROM viewer.listening_round s"
+        visible = ""
         if not info["archived"]:
             await _there(conn)
-            source += " " + _CALL
+            # A missing source does not erase a saved judgement. Check protection
+            # after joining so that a present, protected call cannot look missing.
+            source += f""" LEFT JOIN recording r ON r.uid=s.recording
+                LEFT JOIN event e ON {_EVENT} LEFT JOIN call c ON c.event_id=e.id
+                LEFT JOIN protocol p ON p.id=e.protocol_id"""
+            visible = f"AND (e.id IS NULL OR (c.event_id IS NOT NULL AND {_ALLOWED}))"
         rows = await conn.execute(
             f"""SELECT s.place,s.mode,s.snr_db,s.key,s.recording,s.source_number,s.choices,s.answer,s.answered
-                {source} WHERE s.test=%(test)s AND s.answer IS NOT NULL ORDER BY s.place""".encode(),
+                {source} WHERE s.test=%(test)s AND s.answer IS NOT NULL {visible}
+                ORDER BY s.place""".encode(),
             {"test": key, "audible": _AUDIBLE},
         )
         rounds = [
