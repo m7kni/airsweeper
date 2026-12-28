@@ -23,9 +23,11 @@ def packet(seed, *, damaged=False, short=False, header=0):
     return resample(gfsk(bits, 8, 240000, 18000, 0), 240000, 500000)
 
 
-def sweep(monkeypatch, groups):
+def sweep(monkeypatch, groups, *, extra_sample=False, other_width=None):
     centre, rate = 440000000, 500000
     iq = mix([], centre, rate, 2, np.random.default_rng(741))
+    if extra_sample:
+        iq = np.pad(iq, (0, 1))
     cuts = []
     for index, packets in enumerate(groups):
         offset = (index - 1) * 140000
@@ -36,14 +38,37 @@ def sweep(monkeypatch, groups):
             iq[start : start + wave.size] += (
                 0.15 * wave * np.exp(2j * np.pi * offset * np.arange(wave.size) / rate)
             )
+    if other_width is not None:
+        half = other_width // 2
+        cuts.append(
+            Candidate(len(groups), centre - half, centre + half, centre, 20, 25, 1, (Span(0, 2),))
+        )
     # Control which channels the search hands over. The bank, packet reader,
     # recording-wide decision and naming all run on the same synthetic file.
     monkeypatch.setattr(candidates, "find", lambda survey: cuts)
     observed = examine_iq(iq, centre, rate, ["burst-formats"])
     assert all(not f.error for o in observed for f in o.findings)
     assert len(observed) == len(cuts)
+    if other_width is not None:
+        observed = [o for o in observed if o.named.type == "fsk-length-30k"]
+        assert len(observed) == len(groups)
     assert all(o.named.type == "fsk-length-30k" for o in observed)
     return [o.named.certainty for o in observed]
+
+
+@pytest.mark.parametrize(
+    ("extra_sample", "other_width", "expected"),
+    [
+        (False, 10000, Certainty.DECODED),
+        (True, None, Certainty.DECODED),
+        # Wide enough for both tones but too few samples per symbol to check.
+        (False, 25000, Certainty.MEASURED),
+    ],
+)
+def test_recording_packet_coverage(monkeypatch, extra_sample, other_width, expected):
+    groups = [[packet(i) for i in range(3)]]
+    levels = sweep(monkeypatch, groups, extra_sample=extra_sample, other_width=other_width)
+    assert levels == [expected], "packet coverage does not match channel bounds"
 
 
 @pytest.mark.parametrize("failures", [2, 3])
