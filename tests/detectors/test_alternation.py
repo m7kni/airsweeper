@@ -33,9 +33,11 @@ def test_whole_pulse(length: int, form: str, level: float) -> None:
             assert found.certainty == Certainty.MEASURED and not found.content
 
 
-def opening(extended: bool) -> IQ:
-    tones = np.r_[np.tile([-1, 1], 16), 1 if extended else -1]
-    return fm(np.repeat(tones, 8) * 26000.0, 512000)
+def opening(extended: bool, errors: tuple[int, ...] = ()) -> IQ:
+    tones = np.array([1] * 4 + [-1, 1] * 13 + [-1, -1, 1 if extended else -1])
+    tones[list(errors)] *= -1
+    hz = np.repeat(tones, 8) * 24000.0 + np.linspace(-9000, 9000, 264)
+    return fm(hz, 512000)
 
 
 @pytest.mark.parametrize("gap", [8, 32, 56])
@@ -50,7 +52,8 @@ def test_joined_openings(gap: int) -> None:
 
 
 def test_extended_indicator() -> None:
-    tail = fm(np.full(39 * 8, 26000.0), 512000)
+    rng = np.random.default_rng(734)
+    tail = fm(np.repeat(rng.choice([-24000.0, 24000.0], 36), 8), 512000)
     for indicator in (True, False):
         iq = np.pad(np.r_[opening(indicator), tail], 512)
         if not indicator:
@@ -65,11 +68,25 @@ def test_extended_indicator() -> None:
 
 def test_incomplete_opening() -> None:
     assert not read_channel(np.pad(opening(False)[: 31 * 8], 512))
-    # One wrong tone in an otherwise coherent opening.
-    tones = np.tile([-1, 1], 16)
-    tones[14] = 1
-    damaged = fm(np.repeat(tones, 8) * 26000.0, 512000)
-    assert not read_channel(np.pad(damaged, 512))
+    assert not read_channel(np.pad(opening(True), 512))
+    assert not read_channel(np.pad(opening(False, (0, 1, 30)), 512))
+    assert not read_channel(np.pad(opening(False, (8, 14, 22)), 512))
+    for errors in ((), (14,), (8, 22), (0, 30)):
+        (found,) = read_channel(np.pad(opening(False, errors), 512))
+        assert found.facts["form"] == "short"
+
+
+def test_independent_clock() -> None:
+    # Ten samples per symbol. The next opening starts 33.8 symbols later.
+    symbols = np.array([1] * 4 + [-1, 1] * 13 + [-1] * 3)
+    deviations = np.repeat(symbols, 10) * 24000.0
+    first = fm(deviations + 4000, 640000)
+    second = fm(deviations - 4000, 640000)
+    iq = np.pad(np.r_[first, np.zeros(8, np.complex64), second], 640)
+    (found,) = read_channel(iq, rate=640000)
+    assert found.facts["form"] == "short"
+    assert found.facts["spacing"] == pytest.approx(33.8 / 64000, abs=0.000005)
+    assert found.facts["next_duration"] == pytest.approx(33 / 64000, abs=0.000005)
 
 
 def test_template_controls() -> None:
