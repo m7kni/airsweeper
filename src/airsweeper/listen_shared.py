@@ -39,10 +39,13 @@ def _jobs(path):
     return jobs
 
 
-def _seed(db, jobs, legacy):
-    ids = [rid for _, _, rid, _ in jobs.values() if rid]
+def _check_legacy(db, ids):
     if sorted(ids) != [r[0] for r in db.execute("SELECT id FROM recordings ORDER BY id")]:
         raise ValueError("legacy recordings do not match the seed")
+
+
+def _seed(db, jobs, legacy):
+    _check_legacy(db, [rid for _, _, rid, _ in jobs.values() if rid])
     db.executescript("""
         CREATE TABLE accepted(ordinal INTEGER PRIMARY KEY,plan,attempt,legacy,digest);
         CREATE UNIQUE INDEX one_call ON calls(event_key);
@@ -170,17 +173,31 @@ def _rebuild(index, seed, output, root, legacy, transcripts):
         stage.touch(mode=0o600)
         shutil.copyfile(seed, stage)
         with closing(sqlite3.connect(stage, uri=True)) as db:
-            ids = sorted(job["legacy"] for job in jobs if job["legacy"] is not None)
-            if ids != [r[0] for r in db.execute("SELECT id FROM recordings ORDER BY id")]:
-                raise ValueError("legacy recordings do not match the seed")
+            ids = [job["legacy"] for job in jobs if job["legacy"] is not None]
+            shared = db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='shared_publication'"
+            ).fetchone()
+            if shared:
+                # Release pages number all recordings anew, including non-legacy jobs.
+                # Only the frozen legacy store still has the original recording IDs.
+                if db.execute("SELECT count(*) FROM recordings").fetchone() != (len(jobs),):
+                    raise ValueError("recordings do not match the shared seed")
+                if ids:
+                    with immutable(legacy / "harvest.db") as source:
+                        _check_legacy(source, ids)
+            else:
+                _check_legacy(db, ids)
             db.executescript("""
                 PRAGMA foreign_keys=ON;
                 CREATE TEMP TABLE seed_text AS
                     SELECT event_key,text FROM calls JOIN documents ON calls.id=documents.call WHERE NOT calls.encrypted;
                 DELETE FROM documents; DELETE FROM messages; DELETE FROM calls; DELETE FROM recordings;
-                CREATE UNIQUE INDEX one_call ON calls(event_key);
-                ALTER TABLE calls ADD COLUMN cleaned INTEGER DEFAULT 0;
+                -- A CSV seed's acceptance list no longer describes this release.
+                DROP TABLE IF EXISTS accepted;
+                CREATE UNIQUE INDEX IF NOT EXISTS one_call ON calls(event_key);
             """)
+            if not shared:
+                db.execute("ALTER TABLE calls ADD COLUMN cleaned INTEGER DEFAULT 0")
             snapshots = {}
             for job in jobs:
                 with overlay.sources(
