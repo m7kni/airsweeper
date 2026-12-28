@@ -152,6 +152,9 @@ def test_tyre_native_retry(monkeypatch):
 
     assert read(iq) == [(0.020, "Renault"), (0.0794, "Renault"), (0.1388, "Renault")]
     assert calls == [1_000_000, 250_000]
+    replies.append(dict(replies[0], time=0.0201))
+    assert read(iq) == [(0.020, "Renault"), (0.0794, "Renault"), (0.1388, "Renault")]
+    replies.pop()
     assert not read(np.ones_like(iq))
     assert calls == [1_000_000]
     replies.pop()

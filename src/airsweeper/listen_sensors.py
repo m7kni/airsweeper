@@ -15,7 +15,7 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.listen_srd import frames
 
 NAME = "listen_sensors"
-VERSION = 8
+VERSION = 9
 MODES = ("toyota-tpms", "sensor-rtl433", "tyre-rtl433", "telemetry-crc8", "eurochron")
 UNITS = {
     "C": "°C",
@@ -280,7 +280,9 @@ def tyres(iq, rate):
     # Keep BMW-GEN5 on the separately scaled path below to preserve its burst
     # timing and avoid reporting the same frame twice.
     models = sensors.table()
+    found = False
     for row in external(iq, rate):
+        found = True
         model = row[2]["model"]
         if model != "BMW-GEN5" and models.get(model, ("", 0))[0] == "tyre":
             yield row
@@ -302,7 +304,29 @@ def tyres(iq, rate):
         # burst at the first active block before the maximum filter.
         onset = (first + 1) * step if first else 0
         for _, check, fields in external(samples, 500000, "BMW-GEN5"):
+            found = True
             yield float(onset / rate), check, fields
+
+    # A padded 1 MS/s pass can miss a whole Renault train. Short cuts
+    # already got a native pass in external(). Never combine passes to
+    # confirm a repeat, or rerun for each burst in a busy window.
+    if found or rate not in (250_000, 500_000) or len(iq) * 10 < rate:
+        return
+    # Renault TPMS: about 180 chips at 52 us, with a half-ms block
+    # either side from the maximum filter. Require two separate bursts.
+    lengths = edges[:, 1] - edges[:, 0]
+    bursts = edges[(lengths >= 18) & (lengths <= 24)]
+    if len(bursts) < 2:
+        return
+    seen = set()
+    for at, check, fields in _external(iq, rate, None, native=True):
+        if fields["model"] != "Renault" or fields.get("certainty"):
+            continue
+        block = round(at * rate) // step
+        i = bisect_right(bursts[:, 0], block) - 1
+        if i >= 0 and block < bursts[i, 1] and i not in seen:
+            seen.add(i)
+            yield at, check, fields
 
 
 def observations(iq, rate):
