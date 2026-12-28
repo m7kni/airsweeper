@@ -21,13 +21,13 @@ Keep both sets of links private. Filters can contain names or message text.
 
 ## Catalogue tasks
 
-- **Spectrum** (`#/`). Use the catalogue for the sweep chart, band names, zoom history and sorted CSV of filtered, loaded signals. **Radio** limits the curve, marks and rows, but names, strengths and visit counts still cover all radios. Viewer **Search** and [Export](export.md) work on items, not those signal rows.
+- **Spectrum** (`#/`). With an imported survey, viewer [Sweep history](sweep.md) has the chart, band names, visits and receiver comparisons. Without one, use the catalogue. Its sorted CSV of filtered, loaded signals exists only there. In the catalogue, **Radio** limits the curve, marks and rows, but names, strengths and visit counts still cover all radios. Viewer **Search** and [Export](export.md) work on items, not those signal rows.
 - **One signal** (`#/signal/ID`). Keep this page for the identification evidence, rival names, nearby signals and visits with capture and detector faults. **Find calls in this recording interval** gives candidates, not a recording link. Use the search above to look for them in the viewer.
 - **Unknown** (`#/unknown` and `#/unknown/ID`). The catalogue groups similar shapes and links to all unknown signals, including isolated ones. The viewer groups saved readings independently in [Unknown signals](signal.md#unknown-signals). Compare measurements, not group numbers.
 - **Recordings** (`#/recordings` and `#/recordings/ID`). Filter the catalogue list even for empty recordings. Keep the detail page for sample loss, storage, quiet averages and signals heard across the range. In viewer **Recordings**, open a start time and choose **See its items** for that recording alone or **See its spectrum** for the [Workbench](signal.md#workbench).
 - **Waterfalls and samples**. The catalogue lets you switch visits, zoom, adjust colours and cut a timed SigMF archive from retained samples. The viewer can zoom and adjust contrast on available spectra. [SigMF downloads](signal.md#sigmf-files) need a raw clip. They do not recover the original recording from a picture.
-- **What it knows** (`#/types`). Keep the searchable detector tables for recognition limits, test evidence and heard counts. Viewer search coverage does not rate detectors.
-- **Signal collection**. The [offline gallery](../web-page.md#signal-collection) and its entries with measurements, previews and downloads are separate files, not viewer pages.
+- **What it knows** (`#/types`). The type guide in the viewer's [Catalogue](collections.md) describes each signal type and counts its receptions. Keep the searchable detector tables for recognition limits and test evidence. Viewer search coverage does not rate detectors.
+- **Signal collection**. The [offline gallery](../web-page.md#signal-collection) is a set of separate files. The viewer can show entries with their measurements, previews and downloads under **Catalogue** once an operator has imported them, and keeps your verdicts under [Collections](collections.md).
 
 ## Private snapshots
 
