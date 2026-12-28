@@ -181,7 +181,7 @@ def test_closed_store_privacy(postgres, tmp_path, capsys, monkeypatch, folder, f
         if fault == "owner":
             fields[4] = info.st_uid + 1
         else:
-            fields[0] |= 0o040
+            fields[0] = info.st_mode | 0o040
         return os.stat_result(fields)
 
     def run(*args):
