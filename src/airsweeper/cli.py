@@ -218,6 +218,14 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--repeat", action="store_true", help="repeat completed checks")
     command = add("backfill", "preview or apply a new reader to selected private intervals")
     command.add_argument(
+        "--jobs",
+        type=int,
+        choices=range(1, 65),
+        metavar="N",
+        default=1,
+        help="parallel recordings (1 to 64, default: 1)",
+    )
+    command.add_argument(
         "--read-from", choices=["auto", "cache", "original", "slice"], default="auto"
     )
     command.add_argument("--slices", type=Path, help="root of full-length SigMF slices")
@@ -638,7 +646,7 @@ class App:
 
         try:
             return OK if run(self.folder.root, self.args) else FAILED
-        except KeyringMismatch as exc:
+        except (KeyringMismatch, dmr_keyring.KeyringError) as exc:
             raise Failure(str(exc)) from exc
         except (OSError, ValueError, sqlite3.Error) as exc:
             raise Failure(f"backfill failed ({type(exc).__name__})") from exc

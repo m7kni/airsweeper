@@ -188,6 +188,14 @@ async function overview(mine, _id, prepared) {
     count.textContent = total + partial + filtered;
     download.disabled = matches === 0;
   }
+  const bandList = el("details", { class: "bands", hidden: true });
+  function bandChoice({ name, low_hz, high_hz }) {
+    const button = el("button", { type: "button", onclick: () => {
+      spectrum.onRange(low_hz, high_hz);
+      back.focus();
+    } }, `${name}: ${low_hz / 1e6} to ${high_hz / 1e6} MHz`);
+    return el("li", {}, button);
+  }
   const spectrum = new Spectrum(chart, {
     onRange: (low, high) => {
       if (mine !== turn || low >= high || (low === shown.low && high === shown.high)) return;
@@ -205,7 +213,7 @@ async function overview(mine, _id, prepared) {
   for (const event of ["pointerup", "pointercancel", "lostpointercapture"]) {
     chart.addEventListener(event, (e) => held.delete(e.pointerId));
   }
-  chartBusy = () => hovering.size > 0 || held.size > 0;
+  chartBusy = () => hovering.size > 0 || held.size > 0 || bandList.open;
   const field = (name) => el("input", { class: "mhz", inputMode: "decimal", placeholder: name === "low" ? "lowest" : "highest", onchange: (e) => {
     const value = Math.round(Number(e.target.value) * 1e6) || 0;
     if (shown[name] !== value) rangeHistory.length = 0;
@@ -239,7 +247,7 @@ async function overview(mine, _id, prepared) {
     } }, "Show everything"));
   view.replaceChildren(
     tiles(status),
-    el("section", { class: "panel" }, heading, el("p", { class: "quiet" }, "Highest level heard, in dB over the noise. Drag across the chart to look closer. Frequencies that were not recorded are left out."), controls, refreshError, chart,
+    el("section", { class: "panel" }, heading, el("p", { class: "quiet" }, "Highest level heard, in dB over the noise. Drag across the chart to look closer. Frequencies that were not recorded are left out."), controls, refreshError, chart, bandList,
       el("ul", { class: "legend" }, el("li", {}, categoryMark("named"), "Named signal"), el("li", {}, categoryMark("unknown"), "Unknown"), el("li", {}, categoryMark("interference"), "Interference and receiver artefacts"))),
     el("section", { class: "panel" }, el("div", { class: "controls" }, filter, download),
       radios.length > 1 && el("p", { class: "quiet" }, "Radio selects signals heard by that radio. Names, strengths and visit counts include all radios."), count, list));
@@ -248,10 +256,12 @@ async function overview(mine, _id, prepared) {
     if (mine !== turn) return;
     const call = (fill.count = (fill.count || 0) + 1);
     back.setAttribute("aria-disabled", String(!rangeHistory.length));
+    bandList.open = false;
+    bandList.hidden = true;
     if (more) more.disabled = true;
     try {
-      low.value = shown.low ? mhz(shown.low, 3) : "";
-      high.value = shown.high ? mhz(shown.high, 3) : "";
+      low.value = shown.low ? mhz(shown.low, shown.low % 1000 ? 6 : 3) : "";
+      high.value = shown.high ? mhz(shown.high, shown.high % 1000 ? 6 : 3) : "";
       const { gaps, text, ...query } = shown;
       const own = slices.slices.filter((s) => !query.radio || s.radio === query.radio);
       const all = stretches(own, query.low, query.high, true);
@@ -296,6 +306,8 @@ async function overview(mine, _id, prepared) {
           if (mine !== turn || call !== fill.count || !Array.isArray(plan?.bands) || !plan.bands.length) return;
           bands = plan.bands;
           repaint();
+          bandList.replaceChildren(el("summary", {}, "Bands in this range"), el("ul", {}, bands.map(bandChoice)));
+          bandList.hidden = false;
         });
       }
       shown.limit = target;
@@ -415,21 +427,50 @@ function waterfallView(picture, initial, recording, current, marks = []) {
     ceiling.value = defaultCeiling;
     updateScale();
   } }, "Reset scale");
+  const frequency = () => el("input", { class: "mhz", type: "number", step: "any", inputMode: "decimal",
+    oninput: () => {
+      ++request; // A pending zoom must not overwrite a new edit.
+      status.textContent = "";
+      resetZoom.disabled = false;
+    },
+    onkeydown: (e) => { if (e.key === "Enter") applyRange(); },
+  });
+  const from = frequency(), to = frequency();
   const resetZoom = el("button", { type: "button", onclick: () => {
     ++request;
     if (data !== initial) chart.show(initial);
     data = initial;
+    showRange();
     resetZoom.disabled = true;
     status.textContent = "";
   } }, "Reset zoom");
-  picture.replaceChildren(el("p", { class: "quiet" }, "Drag across the waterfall to zoom in frequency. Lower the ceiling to bring out weak signals."),
-    el("div", { class: "controls" }, el("label", {}, floorLabel, floor), el("label", {}, ceilingLabel, ceiling), resetScale, resetZoom), host, status);
+  picture.replaceChildren(el("p", { class: "quiet" }, "Enter a range or drag across the waterfall to zoom in frequency. Lower the ceiling to bring out weak signals."),
+    el("div", { class: "controls" }, el("label", {}, floorLabel, floor), el("label", {}, ceilingLabel, ceiling), resetScale,
+      el("label", {}, "From (MHz)", from), el("label", {}, "To (MHz)", to),
+      el("button", { type: "button", onclick: applyRange }, "Apply range"), resetZoom), host, status);
   let data = initial, request = 0;
   const chart = waterfall(host, marks, zoom, Number(floor.value), Number(ceiling.value));
   resetZoom.disabled = true;
   labelScale();
   chart.show(data);
+  showRange();
   return chart.paint;
+
+  function showRange() {
+    from.value = String(data.low / 1e6);
+    to.value = String(data.high / 1e6);
+  }
+
+  function applyRange() {
+    const low = Math.round(Number(from.value) * 1e6), high = Math.round(Number(to.value) * 1e6);
+    if (!from.value || !to.value || !(low < high)) {
+      status.textContent = "Enter both frequencies with From below To.";
+    } else if (low < Math.round(initial.low) || high > Math.round(initial.high)) {
+      status.textContent = `Choose a range within ${initial.low / 1e6} to ${initial.high / 1e6} MHz.`;
+    } else {
+      zoom(low, high);
+    }
+  }
 
   function labelScale() {
     floorLabel.textContent = `Floor: ${floor.value} dB`;
@@ -455,9 +496,11 @@ function waterfallView(picture, initial, recording, current, marks = []) {
       if (!current() || call !== request) return;
       chart.show(next);
       data = next;
-      status.textContent = "";
+      showRange();
+      status.textContent = `Showing ${from.value} to ${to.value} MHz.`;
     } catch (error) {
       if (!current() || call !== request) return;
+      showRange();
       status.textContent = `Could not zoom the waterfall: ${error.message}`;
       resetZoom.disabled = data === initial;
     }
@@ -737,6 +780,11 @@ async function pulse() {
   setTimeout(pulse, 5000);
 }
 
+addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    for (const tip of document.querySelectorAll(".chart .tip")) tip.hidden = true;
+  }
+});
 addEventListener("hashchange", () => route(true));
 let resizing;
 addEventListener("resize", () => { clearTimeout(resizing); resizing = setTimeout(() => repaint(), 100); });

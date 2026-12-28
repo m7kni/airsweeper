@@ -27,6 +27,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -42,6 +43,7 @@ from playwright.sync_api import (
     sync_playwright,
 )
 
+from tests.shares import report_cost
 from tests.viewer import data
 from tests.viewer.data import servers
 from tools.viewer.audit import axe_source
@@ -289,6 +291,19 @@ def _isolated(dsn: str, module: Any, theme: Literal["light", "dark"]) -> Generat
             yield Viewer(url, theme, pg, audio=audio, copies=private)
 
 
+@dataclass
+class _Timer:
+    seconds: float = 0.0
+
+    @contextmanager
+    def measure(self) -> Generator[None]:
+        start = perf_counter()
+        try:
+            yield
+        finally:
+            self.seconds += perf_counter() - start
+
+
 def main(arguments: list[str] | None = None) -> int:
     known = names()
     parser = argparse.ArgumentParser(prog="just viewer-check", description="Run browser checks.")
@@ -311,6 +326,11 @@ def main(arguments: list[str] | None = None) -> int:
         if missing := [path for path in PATHS if not hasattr(module, path)]:
             parser.error(f"check_{name}.py has no function {' or '.join(missing)}")
     failed = 0
+    setup = _Timer()
+    teardown = _Timer()
+    checks = 0.0
+    first_module = None
+    started = perf_counter()
     with (
         TemporaryDirectory() as scratch,
         servers.paradedb() as (_, dsn),
@@ -328,15 +348,18 @@ def main(arguments: list[str] | None = None) -> int:
             servers.reader(pg, dsn)
         snapshot = None
         for name, module in modules.items():
+            attempts = _Timer()
+            previous_setup = setup.seconds
             for theme in THEMES:
                 for path in PATHS:
                     title = f"{name} {theme} {path}"
                     shot = options.shots and options.shots / f"{title.replace(' ', '-')}.png"
                     try:
-                        with ExitStack() as resources:
+                        with attempts.measure(), ExitStack() as resources:
                             if _share(name, path, module):
                                 if snapshot is None:
-                                    snapshot = shard.enter_context(_snapshot(dsn))
+                                    with setup.measure():
+                                        snapshot = shard.enter_context(_snapshot(dsn))
                                 url, reader = snapshot
                                 pg = resources.enter_context(servers.connect(reader))
                                 pg.execute("SET search_path=radio,public")
@@ -351,6 +374,26 @@ def main(arguments: list[str] | None = None) -> int:
                         failed += 1
                         print("FAILED ", title, flush=True)
                         traceback.print_exc()
+            # The first shared check opens the snapshot for the entire shard.
+            # Its scheduling weight should not depend on which check went first.
+            total = attempts.seconds - (setup.seconds - previous_setup)
+            checks += total
+            path_name = f"tools/viewer/check_{name}.py"
+            first_module = first_module or path_name
+            report_cost(module=path_name, raw_s=attempts.seconds, total_s=total)
+        if snapshot is not None:
+            with teardown.measure():
+                shard.close()
+    elapsed = perf_counter() - started
+    # Overhead includes both snapshot phases and the outer setup and cleanup.
+    report_cost(
+        # Paired browser shares write to the same job log.
+        first_module=first_module,
+        elapsed_s=elapsed,
+        overhead_s=elapsed - checks,
+        snapshot_setup_s=setup.seconds,
+        snapshot_teardown_s=teardown.seconds,
+    )
     print(f"{failed} of {len(modules) * len(THEMES) * len(PATHS)} runs failed")
     return 1 if failed else 0
 

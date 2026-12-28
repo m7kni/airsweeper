@@ -43,3 +43,9 @@ A sweep also says something about you: what is on air at your home, how strongly
 ## What leaves your computer
 
 The page loads nothing from elsewhere, and telemetry is off by default. `fetch-register` downloads a public file from Ofcom. If you configure [telemetry](telemetry.md), diagnostics go to your chosen receiver. The optional [embedding command](listen.md#search-a-private-copy) sends selected message text to your chosen server when you use `--execute`. The speech service sends audio to a local server only when you configure that profile. Fetching optional noise-reduction weights also uses the network.
+
+### Browser reports
+
+If you enable [Grafana Faro](viewer/deploy.md#browser-reports), each sampled browser sends reports directly to your collector. It sees the browser's network address and request headers, including the viewer's origin. Reports include a session identifier, application and version, environment, screen names, times, performance measurements, response status and error counts. They omit error text, console arguments, page addresses, item keys and query strings. Optional traces link requests by identifier. A collector key in the URL is public to everyone who can read the page.
+
+Replay is a separate choice. It sends the structure of the viewer's controls, changes, pointer movements and interaction times. It masks text and typed input by default. Full text mode sends readable navigation and **what people type in the main search box**, even if they never submit it. That can include private identifiers. Password fields, the results area, details, messages and audio controls stay excluded. Do not enable full text where people might enter confidential information. Tell readers before enabling reports and limit access to the collector and how long it keeps them.

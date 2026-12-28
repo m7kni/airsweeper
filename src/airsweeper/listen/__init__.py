@@ -179,6 +179,7 @@ class Batch:
     messages: list[dict] = field(default_factory=list)
     observations: list[dict] = field(default_factory=list)
     data_saved: bool = False
+    checks: tuple[int, int] | None = None  # Passed and failed RDS blocks, not service rows.
 
 
 def _rds_text(content: Content | None) -> bool:
@@ -314,7 +315,17 @@ def _worker(
             batch = read()
         count = sum(map(len, (batch.calls, batch.positions, batch.messages, batch.observations)))
         active.job.rows(count)
-        active.job.stage("decode", time.monotonic() - began, decoder=mode, results=count)
+        passed, failed = 0, 0
+        if mode == "rds":
+            passed, failed = batch.checks if batch.checks is not None else (0, None)
+        active.job.stage(
+            "decode",
+            time.monotonic() - began,
+            decoder=mode,
+            passed=passed,
+            failed=failed,
+            results=count,
+        )
         active.job.outcome(mode, count, failed=bool(batch.retry))
         if batch.retry:
             active.error = "ExitCode"
@@ -413,6 +424,7 @@ def decode_channel(
 
     Device modes use their bank rate unless channel_rate is supplied. The rds API takes
     a centred FM channel (240 kHz by default) and the caller's content configuration.
+    A narrow RDS channel returns no rows and unavailable checks rather than zero trials.
     It never writes audio and returns RadioText only for an explicit RDS or WFM opt-in.
     Sample zero is cut.start. The source file is never reopened. Give each job a
     private staging directory. The APRS position reader remains fixes-only unless
@@ -445,9 +457,9 @@ def decode_channel(
         from airsweeper.detectors import broadcast
 
         rate = 240000 if channel_rate is None else channel_rate
-        if rate < 120000 or not database:
-            raise ValueError("RDS needs a wide FM channel and database output")
-        rows, _ = rds_with_checks(iq, rate, content=content)
+        if rate <= 0 or not database:
+            raise ValueError("RDS needs a positive channel rate and database output")
+        rows, batch.checks = rds_with_checks(iq, rate, content=content)
         for first, fields in rows:
             batch.messages.append(
                 {

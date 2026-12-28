@@ -41,12 +41,12 @@
             {
               "refId": "A",
               "datasourceUid": "job-prometheus",
-              "relativeTimeRange": {"from": 600, "to": 0},
+              "relativeTimeRange": {"from": 10800, "to": 0},
               "model": {
                 "refId": "A",
                 "instant": true,
                 "range": false,
-                "expr": "(time() - (radio_job_worker_last_progress_seconds > 0) > bool 7200) and ignoring (radio_slot) (radio_job_paused_ratio == 0)"
+                "expr": "(time() - (last_over_time(radio_job_worker_last_progress_seconds[3h]) > 0) > bool 7200) and ignoring (radio_slot) (last_over_time(radio_job_paused_ratio[3h]) == 0) unless ignoring (radio_slot) (last_over_time(radio_job_heartbeat_seconds[3h]) unless topk by (radio_program, radio_role, radio_node) (1, last_over_time(radio_job_heartbeat_seconds[3h])))"
               }
             },
             {
@@ -99,6 +99,58 @@
                 "instant": true,
                 "range": false,
                 "expr": "time() - max(last_over_time(radio_job_heartbeat_seconds{radio_program=\"airsweeper\",radio_role=\"viewer\"}[1d])) >= bool 600"
+              }
+            },
+            {
+              "refId": "B",
+              "datasourceUid": "__expr__",
+              "model": {"refId": "B", "type": "math", "expression": "$A > 0"}
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "0s"
+        },
+        {
+          "uid": "airsweeper-export-failed",
+          "title": "Telemetry export failed",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "datasourceUid": "job-prometheus",
+              "relativeTimeRange": {"from": 600, "to": 0},
+              "model": {
+                "refId": "A",
+                "instant": true,
+                "range": false,
+                "expr": "((last_over_time(otel_sdk_exporter_operation_duration_seconds_count{error_type!=\"\"}[10m]) or last_over_time(otel_sdk_exporter_operation_duration_seconds_count{http_response_status_code=~\"[45]..\"}[10m])) > 0) unless (last_over_time(otel_sdk_exporter_operation_duration_seconds_count[10m]) == last_over_time(otel_sdk_exporter_operation_duration_seconds_count[1d] offset 10m))"
+              }
+            },
+            {
+              "refId": "B",
+              "datasourceUid": "__expr__",
+              "model": {"refId": "B", "type": "math", "expression": "$A > 0"}
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "0s"
+        },
+        {
+          "uid": "airsweeper-viewer-error",
+          "title": "Viewer request failed",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "datasourceUid": "job-prometheus",
+              "relativeTimeRange": {"from": 600, "to": 0},
+              "model": {
+                "refId": "A",
+                "instant": true,
+                "range": false,
+                "expr": "(last_over_time(http_server_request_duration_seconds_count{radio_viewer_request_kind!=\"\",error_type!=\"\"}[10m]) > 0) unless (last_over_time(http_server_request_duration_seconds_count{radio_viewer_request_kind!=\"\",error_type!=\"\"}[10m]) == last_over_time(http_server_request_duration_seconds_count{radio_viewer_request_kind!=\"\",error_type!=\"\"}[1d] offset 10m))"
               }
             },
             {

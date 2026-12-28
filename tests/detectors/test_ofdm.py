@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+import tracemalloc
+from pathlib import Path
+
 import numpy as np
 import pytest
 
+from airsweeper.detectors.base import SliceSubject
+from airsweeper.detectors.ofdm import Piece, p1_symbols
 from airsweeper.model import Certainty
+from airsweeper.sigmf import Reader
+from airsweeper.survey import make_survey
 from airsweeper.synth import generators, ofdm
 from airsweeper.synth.base import IQ, Bits, Generator, bits_of, crc, fm, speech, unit
 from airsweeper.synth.ofdm import ELEMENT_HZ, dvb_t, dvb_t2
-from airsweeper.synth.scene import Placement
+from airsweeper.synth.scene import Placement, mix, write_scene
 from tests.harness import analyse, assert_named, evidence
 
 OWN = ["ofdm"]
@@ -104,6 +111,27 @@ def test_dvb_t_checked_parameters(
         assert isinstance(blocks, int) and 2 <= blocks <= 4
         keys.update(("code_rate", "blocks"))
     assert set(reading.facts) == keys
+
+
+def test_p1_scan_working_memory(tmp_path: Path) -> None:
+    # Two frames at low SNR. Budget 96 bytes per 1.9 MS/s sample for the
+    # entire scan including the cut, excluding synthesis and the shared piece.
+    seconds = 0.45
+    rate = 2_400_000
+    signal = Placement(generators()["dvb-t2"], CENTRE, 5)
+    iq = mix([signal], CENTRE, rate, seconds, np.random.default_rng(1))
+    meta = write_scene(tmp_path, "scene", iq, CENTRE, rate)
+    with Reader(tmp_path, meta) as reader:
+        piece = Piece(SliceSubject(make_survey(reader), (), reader), 0, seconds)
+        tracemalloc.start()
+        try:
+            times = p1_symbols(piece, CENTRE, 7_770_000)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+    first, second = times
+    assert second - first == pytest.approx(0.21694, abs=0.00005)
+    assert peak < 96 * round(seconds * 1_900_000), "P1 scan exceeds working memory budget"
 
 
 def test_dvb_t2_finds_the_preamble_of_every_frame() -> None:

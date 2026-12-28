@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import itertools
+import os
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
@@ -14,6 +16,7 @@ from airsweeper.maintain import rename
 from airsweeper.model import Candidate, Certainty, Evidence, Finding, Measurements, Span
 from airsweeper.naming import Named, name
 from airsweeper.sigmf import Meta
+from airsweeper.storage import Folder
 from airsweeper.taxonomy import Taxonomy, load
 
 M = Certainty.MEASURED
@@ -68,6 +71,42 @@ def recording(catalogue: Catalogue, number: int, centre: int = 446_000_000) -> i
 @pytest.fixture
 def catalogue(tmp_path: Path) -> Catalogue:
     return Catalogue(tmp_path / "catalogue.db")
+
+
+def test_catalogue_layout(tmp_path: Path) -> None:
+    folder = Folder(tmp_path / "data")
+    previous = os.umask(0o022)
+    try:
+        folder.make()
+        for directory in (folder.root, folder.recordings, folder.root / "spectra", folder.working):
+            assert directory.stat().st_mode & 0o777 == 0o700
+        direct = tmp_path / "direct" / "catalogue.db"
+        with closing(Catalogue(direct)):
+            assert direct.parent.stat().st_mode & 0o777 == 0o700
+            for suffix in ("", "-wal", "-shm"):
+                assert Path(f"{direct}{suffix}").stat().st_mode & 0o777 == 0o600
+    finally:
+        os.umask(previous)
+
+
+def test_catalogue_layout_reopen(tmp_path: Path) -> None:
+    folder = Folder(tmp_path / "volume")
+    folder.root.mkdir()
+    folder.root.chmod(0o755)
+    folder.make()
+    files = [Path(f"{folder.catalogue}{suffix}") for suffix in ("", "-wal", "-shm")]
+    with closing(Catalogue(folder.catalogue)) as writer:
+        writer.radio("fixture", "file")
+        for path in files:
+            path.chmod(0o644)
+        with closing(Catalogue(folder.catalogue, readonly=True)) as reader:
+            assert reader.rows("SELECT label FROM radio")[0][0] == "fixture"
+            assert all(path.stat().st_mode & 0o777 == 0o644 for path in files)
+        with closing(Catalogue(folder.catalogue)) as reopened:
+            assert reopened.rows("SELECT label FROM radio")[0][0] == "fixture"
+            for path in files:
+                assert path.stat().st_mode & 0o777 == 0o600
+    assert folder.root.stat().st_mode & 0o777 == 0o755
 
 
 def test_storing_twice_changes_nothing(catalogue: Catalogue) -> None:
@@ -199,6 +238,42 @@ def test_visits_of_a_parent_and_of_its_network_count_together(catalogue: Catalog
     types = catalogue.rows("SELECT type, visits FROM signal_type ORDER BY type")
     assert [r["type"] for r in catalogue.rows("SELECT type FROM signal")] == ["lorawan"]
     assert [tuple(r) for r in types] == [("fsk-device", 2), ("lora", 3), ("lorawan", 2)]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("first", "second", "winner"),
+    [("repeating", "sigfox", "sigfox"), ("lora", "meshtastic", "meshtastic")],
+)
+def test_cross_visit_tied_names(
+    catalogue: Catalogue, first: str, second: str, winner: str, reverse: bool
+) -> None:
+    hz = 868_100_000
+    kinds = (second, first) if reverse else (first, second)
+    for number, kind in enumerate(kinds):
+        catalogue.store(recording(catalogue, number, hz), analysed(heard(hz, kind)))
+    rows = catalogue.rows("SELECT type, certainty, visits FROM signal")
+    assert [tuple(row) for row in rows] == [(winner, M, 2)]
+    types = catalogue.rows("SELECT type, visits FROM signal_type")
+    assert {tuple(row) for row in types} == {(first, 1), (second, 1)}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("parent", "child", "expected"), [(M, M, 1), (M, LIKELY, 1), (LIKELY, LIKELY, 0)]
+)
+def test_cross_visit_settings_sibling_dispute(
+    catalogue: Catalogue, parent: Certainty, child: Certainty, expected: int, reverse: bool
+) -> None:
+    hz = 868_100_000
+    common = visit(hz, ("lora", M), ("meshcore", M))
+    sibling = visit(hz, ("lora", parent), ("lorawan", child))
+    disputed = replace(sibling, named=replace(sibling.named, disputed=True))
+    visits = [common, common, disputed]
+    for number, item in enumerate(reversed(visits) if reverse else visits):
+        catalogue.store(recording(catalogue, number, hz), analysed(item))
+    rows = catalogue.rows("SELECT type, certainty, visits, disputed FROM signal")
+    assert [tuple(row) for row in rows] == [("meshcore", M, 3, expected)]
 
 
 def test_a_network_shows_the_dispute_over_its_parent(catalogue: Catalogue) -> None:

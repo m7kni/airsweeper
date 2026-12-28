@@ -337,6 +337,14 @@ The length is a candidate even if individual hard decisions disagree.
 The raw bits keep those decisions, with one for the high tone, packed most
 significant bit first. Use `frame_bits` to discard final padding.
 
+Two more partial readers need an explicit channel. Choose
+`packet-short-sync-fsk` with a 100 kHz width for the short two-tone burst.
+The raw decisions start at the first alternating chip after the carrier.
+Its score is the fit to the alternating lead and sync word.
+Use `packet-paired-mark-ook` with a 20 kHz width for the keyed train.
+It keeps the last unpaired mark and scores how closely the edges fit the
+clock. Neither reader assigns meaning to the bits.
+
 For short-range packets choose `packet-` followed by a mode from an installed
 reader's `MODES`, for example `packet-cc-50000` or `packet-wmbus`. The
 `packet-repeated-ppm`, `packet-fsk-30000`, `packet-fsk-2504`,
@@ -453,6 +461,13 @@ time for the first pass. Supply `--speed` to override the estimate.
 airsweeper backfill --data results --kind signal --frequency-hz 200031000 --reader pocsag
 airsweeper backfill --data results --kind signal --frequency-hz 200031000 --reader pocsag --apply
 ```
+
+Backfill reads one recording at a time by default. Add `--jobs 2` to
+`--apply` to read up to two different recordings at once. Choose 1 to 64
+according to available memory. Each worker holds its own samples and results.
+The writer saves results in selection order. Tunings of the same recording
+run in sequence so each sees the restrictions saved by the previous one.
+The preview estimates time for one reader, not a parallel run.
 
 Combine `--decoder`, `--version` (the previous build digest), `--protocol`,
 `--kind` (signal, call, frame or message), `--group`, `--frequency-hz` and

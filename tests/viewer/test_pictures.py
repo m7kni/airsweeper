@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
 from collections import defaultdict
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import current_thread
+from typing import Any, Self
 from uuid import uuid4
 
 import pytest
@@ -40,6 +45,161 @@ def test_picture_export_contains_metadata_only() -> None:
     assert found["fields"]["decoded"]["width"] == 640
     if filename in json.dumps(found):
         pytest.fail("Export contains a stored media reference.", pytrace=False)
+
+
+def test_picture_availability_reuses_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = pictures._raster(0)
+    name = hashlib.sha256(payload).hexdigest() + ".png"
+    root = tmp_path / "pictures"
+    root.mkdir()
+    target = root / name
+    target.write_bytes(payload)
+    (root / "other").touch()  # removal from a mounted, non-empty folder
+    key, recording = "a2" * 32, uuid4()
+    current = True
+    lifecycle: list[str] = []
+
+    class Copy:
+        """Stand in for the database protocol, not the HTTP handlers or file checks."""
+
+        incompatible = False
+
+        async def open(self) -> None:
+            lifecycle.append("open")
+
+        async def start_serving(self) -> None:
+            lifecycle.append("start")
+
+        async def check(self) -> None:
+            lifecycle.append("check")
+
+        async def close(self) -> None:
+            lifecycle.append("close")
+
+        @asynccontextmanager
+        async def read(self) -> AsyncGenerator[Self]:
+            assert lifecycle == ["open", "start", "check"]
+            yield self
+
+        @asynccontextmanager
+        async def cursor(self, *, row_factory: Any) -> AsyncGenerator[Self]:
+            yield self
+
+        async def execute(self, sql: str | bytes, args: Any = ()) -> Self:
+            query = sql.decode() if isinstance(sql, bytes) else sql
+            if query.startswith("SELECT EXISTS(SELECT FROM pg_class"):
+                self.rows = [(True,)]
+            elif query.startswith("SELECT e.event_key,r.uid"):
+                self.rows = [(key, recording)]
+            elif query.startswith("SELECT e.id,e.event_key AS key"):
+                self.rows = [{"encrypted": False, "raw": None, "checked": "passed"}]
+            elif query.startswith("SELECT e.kind::text,"):
+                self.rows = [("frame", False, "hrpt", None)]
+            elif query.startswith("SELECT name FROM unnest"):
+                self.rows = [(table,) for table in args[0] if table == "viewer_derived.picture"]
+            elif query.startswith("SELECT a.filename,a.width,a.height"):
+                assert args == (recording, key)
+                self.rows = (
+                    [{"filename": name, "width": pictures.WIDTH, "height": pictures.HEIGHT}]
+                    if current
+                    else []
+                )
+            else:
+                pytest.fail(f"Unexpected query: {query}")
+            return self
+
+        async def fetchone(self) -> Any:
+            return self.rows[0]
+
+        async def fetchall(self) -> list[Any]:
+            return self.rows
+
+        async def __aiter__(self) -> AsyncIterator[Any]:
+            for row in self.rows:
+                yield row
+
+    monkeypatch.setattr("airsweeper.viewer.app.Database", lambda *_, meter: Copy())
+    opened, saved, read_bytes = 0, 0, 0
+    open_image, save_image, read = Image.open, Image.Image.save, os.read
+
+    def opening(*args: Any, **kwargs: Any) -> Image.Image:
+        nonlocal opened
+        opened += 1
+        return open_image(*args, **kwargs)
+
+    def saving(image: Image.Image, *args: Any, **kwargs: Any) -> None:
+        nonlocal saved
+        saved += 1
+        save_image(image, *args, **kwargs)
+
+    def reading(fd: int, count: int) -> bytes:
+        nonlocal read_bytes
+        chunk = read(fd, count)
+        if current_thread().name == "viewer-files":
+            read_bytes += len(chunk)
+        return chunk
+
+    monkeypatch.setattr(Image, "open", opening)
+    monkeypatch.setattr(Image.Image, "save", saving)
+    monkeypatch.setattr(os, "read", reading)
+    with TestClient(create_app(settings(tmp_path, pictures.ROOT)), "http://localhost") as client:
+        ready = client.get("/readyz")
+        assert ready.status_code == 200 and ready.json() == {"status": "ready"}
+
+        def expect(state: str, requests: int) -> None:
+            for _ in range(requests):
+                reply = client.get(
+                    f"/api/v1/items/{key}/media", params={"recording": recording.hex}
+                )
+                assert reply.status_code == 200
+                assert reply.json()["pictures"]["state"] == state
+                assert name not in reply.text
+
+        expect("available", 4)
+        assert saved == 0, "availability encoded a PNG"
+        assert 0 < opened <= 2 and read_bytes == len(payload)
+        first_opens = opened
+
+        # A rename over the old name can preserve size and mtime. It must still miss the cache.
+        saved_times = target.stat()
+        times = (saved_times.st_atime_ns, saved_times.st_mtime_ns)
+        replacement = root / "replacement"
+        replacement.write_bytes(b"X" + payload[1:])
+        os.utime(replacement, ns=times)
+        replacement.replace(target)
+        expect("damaged", 2)
+        assert opened == first_opens and read_bytes == 2 * len(payload)
+
+        # Repair in place, again without changing the apparent mtime or size.
+        target.write_bytes(payload)
+        os.utime(target, ns=times)
+        expect("available", 2)
+        assert opened == 2 * first_opens and read_bytes == 3 * len(payload)
+
+        current = False
+        expect("never", 1)  # an available file must not bypass a withdrawn reference
+        current = True
+        target.unlink()
+        expect("missing", 2)
+        target.symlink_to(root / "other")
+        expect("damaged", 1)
+        assert saved == 0 and opened == 2 * first_opens and read_bytes == 3 * len(payload)
+
+        target.unlink()
+        target.write_bytes(payload)
+        url = f"/api/v1/pictures/{recording.hex}/{key}/image?preview=1"
+        colour = client.get(url)
+        assert colour.status_code == 200 and client.get(url).content == colour.content
+        assert saved == 1, "repeated preview encoded a PNG"
+        assert client.get(url + "&view=heat").content != colour.content and saved == 2
+        current = False
+        assert client.get(url).status_code == 404
+        current = True
+        target.write_bytes(b"X" + payload[1:])
+        assert client.get(url).status_code == 422
+    assert lifecycle == ["open", "start", "check", "close"]
 
 
 @pytest.mark.skipif(os.getenv("TEST_PARADEDB") != "1", reason="needs the disposable ParadeDB")

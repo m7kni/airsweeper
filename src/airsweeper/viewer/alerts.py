@@ -126,7 +126,9 @@ async def _copies(conn: AsyncConnection) -> str:
         if grouped
         else ""
     )
-    links = await receptions.links(conn, "SELECT id FROM hits WHERE kind IN ('call','message')")
+    links = await receptions.links(
+        conn, "SELECT id,key,recording FROM hits WHERE kind IN ('call','message')", keyed=True
+    )
     tunes = await tunings.readings(conn, "SELECT id FROM hits WHERE kind<>'call'", None)
     return f"""{nearby}
         copies AS MATERIALIZED ({links}),
@@ -156,8 +158,6 @@ async def evaluate(
     # A partial frame must neither fire a follow nor change its history. Party
     # probes already exclude these frames because the writer creates no party.
     where = [compiled.where or "TRUE", "e.fields->'partial_decode' IS NULL", _extra(rule, compiled)]
-    if not local:
-        where.append(await walk.candidates(conn, compiled))
     # Never let stale index text or a place in a protected body trigger an alert.
     for term in compiled.terms:
         if not isinstance(term.asked, Word) or term.asked.place not in (
@@ -191,6 +191,12 @@ async def evaluate(
         prefix += f"""days AS MATERIALIZED (
             SELECT DISTINCT protocol_id,t::date AS t FROM {source} WHERE protocol_id IS NOT NULL),
             rare AS MATERIALIZED (SELECT e.* FROM days e WHERE {_rare()}),"""
+    if not local:
+        # Restrict preview and save to the usual candidates, not the day counts above.
+        if compiled.terms and not compiled.edits:
+            source = await walk.follow_source(conn, compiled, live=False)
+        else:
+            where.append(await walk.candidates(conn, compiled))
     remember = "SELECT ref FROM refs"
     if local:
         # A peer can be known before its recording is checked. Either receipt

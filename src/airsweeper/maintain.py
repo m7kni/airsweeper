@@ -38,6 +38,7 @@ from airsweeper.sigmf import (
     Reader,
     RecordingError,
     file_sha512,
+    import_sidecar,
     read_meta,
     write_meta,
 )
@@ -70,12 +71,15 @@ _STANDARDS = {
 
 def bring_in(folder: Folder, catalogue: Catalogue, path: Path, move: bool = False) -> str:
     """Check a SigMF recording and copy it into the data folder. Returns its name there."""
-    source = path if path.name.endswith(".sigmf-meta") else path.with_suffix(".sigmf-meta")
+    source = import_sidecar(path)
     meta = read_meta(source)
+    original = source.parent / meta.file
+    if original.is_symlink():
+        raise RecordingError(f"{original.name}: cannot import a symbolic link")
     if meta.removed:
         raise RecordingError(f"{source.name}: metadata only")
     expected = json.loads(source.read_text("utf-8"))["global"].get("core:sha512")
-    if expected is not None and expected != file_sha512(source.parent / meta.file):
+    if expected is not None and expected != file_sha512(original):
         raise RecordingError(f"{source.name}: dataset hash mismatch")
     if start_utc(meta.start) is None:
         raise RecordingError(f"{source.name}: invalid capture start")
@@ -109,7 +113,6 @@ def bring_in(folder: Folder, catalogue: Catalogue, path: Path, move: bool = Fals
         name = f"{base}-{number}"
     ending = ".sigmf-data.zst" if meta.frames else ".sigmf-data"
     target = folder.recordings / f"{name}{ending}"
-    original = source.parent / meta.file
     if move and original.stat().st_size != meta.samples * meta.sample_bytes:
         raise RecordingError(f"{source.name}: sample count does not match metadata")
     # A cross-device move must not discard the source before the copy is durable.

@@ -13,10 +13,11 @@ from threading import Thread
 from urllib.parse import urlsplit
 
 from airsweeper import listen_embed
-from airsweeper.config import EXPORT_LIMIT_BYTES, ConfigError, Viewer
+from airsweeper.config import EXPORT_LIMIT_BYTES, ConfigError, Faro, Viewer
 from airsweeper.listen_search import private
 from airsweeper.viewer import auth as viewer_auth
 from airsweeper.viewer import webhook
+from airsweeper.web.app import authority
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +45,7 @@ class Settings:
     embedding: dict | None = None
     auth: viewer_auth.Policy | None = field(default=None, kw_only=True, repr=False)
     rate_limits: dict[str, int] = field(default_factory=dict, kw_only=True)
+    faro: Faro = field(default_factory=Faro, kw_only=True)
 
     @property
     def listeners(self) -> tuple[webhook.Listener, ...]:
@@ -51,6 +53,26 @@ class Settings:
         if self.alert_webhook:
             return (webhook.Listener(self.alert_webhook), *self.alert_targets)
         return self.alert_targets
+
+
+def collector_origin(faro: Faro) -> str:
+    """Return only a checked scheme and authority for the viewer's connect-src."""
+    if not all(0 <= rate <= 1 for rate in (faro.sampling_rate, faro.replay_sampling_rate)):
+        raise ConfigError("viewer.faro sampling rates must be from 0 to 1")
+    if not faro.url:
+        return ""
+    message = "viewer.faro.url needs an HTTP or HTTPS address without credentials or a fragment"
+    try:
+        address = urlsplit(faro.url)
+    except ValueError as error:
+        raise ConfigError(message) from error
+    if (
+        address.scheme not in ("http", "https")
+        or not authority(address.netloc)
+        or any(not c.isprintable() or c in " \\#" for c in faro.url)
+    ):
+        raise ConfigError(message)
+    return f"{address.scheme}://{address.netloc}" if faro.sampling_rate else ""
 
 
 def _dsn(name: str, value: str, base: Path) -> str:
@@ -92,6 +114,7 @@ def _overlapping(copies: Path, roots: dict[str, Root]) -> str | None:
 def resolve(raw: Viewer, base: Path, *, auth_supported: bool = False) -> Settings:
     """Resolve paths beside the settings file. Only an enforcing caller may opt into auth."""
     policy = None
+    collector_origin(raw.faro)
     if raw.auth is not None:
         table = {key: value for key, value in asdict(raw.auth).items() if value is not None}
         policy = viewer_auth.resolve(table, listen=raw.listen, base=base)
@@ -181,4 +204,5 @@ def resolve(raw: Viewer, base: Path, *, auth_supported: bool = False) -> Setting
         embedding=embedding,
         auth=policy,
         rate_limits=raw.rate_limits.copy(),
+        faro=raw.faro,
     )

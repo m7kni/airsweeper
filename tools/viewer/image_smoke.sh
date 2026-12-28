@@ -115,9 +115,10 @@ say "driver, telemetry and FFmpeg work, and the image does not run as root"
 
 # A database with invented rows, filled by the image's own command
 # Only the database, loader and viewer share this private network.
+database_image=$(python3 "$here/src/airsweeper/viewer/database_image.py")
 docker network create --internal "$name" >/dev/null
 docker run --pull never -d --name "$name-db" --network "$name" --network-alias database \
-    -e POSTGRES_PASSWORD="$secret" paradedb/paradedb:18-v0.28.0 >/dev/null
+    -e POSTGRES_PASSWORD="$secret" "$database_image" >/dev/null
 until_ok docker exec "$name-db" pg_isready -h 127.0.0.1 -U postgres
 sql -c 'CREATE EXTENSION IF NOT EXISTS vector' -c 'CREATE EXTENSION IF NOT EXISTS pg_search' \
     -c 'CREATE EXTENSION IF NOT EXISTS postgis' -c 'CREATE SCHEMA radio' 2>/dev/null

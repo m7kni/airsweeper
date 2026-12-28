@@ -149,7 +149,7 @@ def test_otlp_resource_instance(receiver, monkeypatch, alias, role, expected):
 
 
 @pytest.mark.parametrize("sdk_diagnostics", ["false", "true"], ids=["job-metrics", "with-sdk"])
-def test_dashboard_uses_exported_metrics(receiver, monkeypatch, sdk_diagnostics):
+def test_dashboard_uses_exported_metrics(receiver, monkeypatch, sdk_diagnostics, tmp_path):
     import json
     import re
     import time
@@ -210,6 +210,24 @@ def test_dashboard_uses_exported_metrics(receiver, monkeypatch, sdk_diagnostics)
     job.finish(seconds=3)
     ot.start().finish(error="ExitCode")
     ot.shutdown()
+
+    # The Viewer tab consumes the same receiver's HTTP and pool histograms.
+    from psycopg_pool import AsyncConnectionPool, PoolTimeout
+    from starlette.testclient import TestClient
+
+    from airsweeper import diagnostics
+    from airsweeper.viewer import create_app
+    from tests.viewer.test_app import settings
+
+    async def unavailable(*args, **kwargs):
+        raise PoolTimeout
+
+    monkeypatch.setattr(AsyncConnectionPool, "getconn", unavailable)
+    with (
+        diagnostics.command("viewer"),
+        TestClient(create_app(settings(tmp_path)), "http://localhost") as client,
+    ):
+        assert client.get("/api/v1/health").json()["database"]["state"] == "unavailable"
     _, _, metrics = signals(receiver)
     root = Path(__file__).parents[1]
     reference = (root / "docs" / "telemetry.md").read_text()
@@ -217,6 +235,16 @@ def test_dashboard_uses_exported_metrics(receiver, monkeypatch, sdk_diagnostics)
     assert registered, "No job metrics registered"
     assert not (missing := registered - documented), f"Undocumented job metrics: {sorted(missing)}"
     assert not (stale := documented - registered), f"Unregistered job metrics: {sorted(stale)}"
+
+    if sdk_diagnostics == "false":
+        # The delivery panel is opt-in. Keep the ordinary job proof independent
+        # and supply only SDK measurements from a second, opted-in command.
+        assert not any(m.name.startswith("otel.sdk.") for m in metrics)
+        monkeypatch.setenv("OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED", "true")
+        ot.init("example")
+        ot.start().finish()
+        ot.shutdown()
+        metrics.extend(m for m in signals(receiver)[2] if m.name.startswith("otel.sdk."))
 
     exported = set()
     for metric in metrics:

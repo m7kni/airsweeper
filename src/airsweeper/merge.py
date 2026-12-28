@@ -364,22 +364,29 @@ def _types(
     )
     if not ranked:
         return [], False
-    main = shown_as(ranked[0][0], [item[0] for item in ranked], taxonomy)
+    # A settings name contributes to its parent's rank, but does not compete separately.
+    _, top, visits, _ = ranked[0]
+    tied = [
+        kind
+        for kind, sure, heard_in, _ in ranked
+        if sure == top and len(heard_in) == len(visits) and not taxonomy[kind].settings
+    ]
+    contenders = [kind for kind in tied if not taxonomy[kind].timing] or tied
+    ancestors = {parent for kind in contenders for parent in taxonomy.ancestors(kind)}
+    winner = next(kind for kind in contenders if kind not in ancestors)
+    main = shown_as(winner, [item[0] for item in ranked], taxonomy)
     ranked.sort(key=lambda item: item[0] != main)
 
-    # A settings name displays its own certainty, but wins (and can be disputed) at its parent's rank.
-    winner = _settings_parent(main, taxonomy) or main
-    top, visits, _ = seen[winner]
-    tied = (
-        _settings_parent(kind, taxonomy) or kind
-        for kind, sure, heard_in, _ in ranked
-        if sure == top and len(heard_in) == len(visits)
-    )
+    tied.sort(key=lambda kind: kind != winner)
     disputed = _disputed_tie(tied, taxonomy) or any(
         row["disputed"]
         and (
             (row["type"] == winner and row["certainty"] == top)
-            or (main != winner and row["type"] == main and _parent_certainty(row, parents) == top)
+            or (
+                row["type"] is not None
+                and _settings_parent(row["type"], taxonomy) == winner
+                and _parent_certainty(row, parents) == top
+            )
         )
         for row in group.observations
     )

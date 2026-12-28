@@ -146,15 +146,24 @@ _RANGE_HEADERS = [
 ]
 
 
-def stream(path: str, media: str, *other: str, query: Schema | None = None) -> Schema:
-    """Stored calls, listening questions and catalogue files use the same byte ranges."""
+def stream(
+    path: str,
+    media: str,
+    *other: str,
+    query: Schema | None = None,
+    headers: Schema | None = None,
+    description: str = "",
+) -> Schema:
+    """Stored calls, listening questions, clips and catalogue files use the same byte ranges."""
+    fields = _HEADERS | (headers or {})
     get = op(
         BINARY,
         query=query,
-        headers=_HEADERS,
+        headers=fields,
+        description=description,
         media=media,
         responses={
-            "206": response(BINARY, media, _HEADERS | _PART, "One byte range"),
+            "206": response(BINARY, media, fields | _PART, "One byte range"),
             "416": response(
                 ref("Error"),
                 description="Range starts beyond the end or asks for the last zero bytes.",
@@ -166,7 +175,7 @@ def stream(path: str, media: str, *other: str, query: Schema | None = None) -> S
     head = op(
         BINARY,
         query=query,
-        headers=_HEADERS,
+        headers=fields,
         media=media,
         description="Headers for the whole file. Ignores Range.",
     )
@@ -177,6 +186,22 @@ def stream(path: str, media: str, *other: str, query: Schema | None = None) -> S
 
 
 OPERATIONS = {
+    "GET /client.json": op(
+        either(
+            {"type": "null"},
+            obj(
+                version=S,
+                url=S,
+                name=S,
+                environment=S,
+                samplingRate=N,
+                tracing=B,
+                replay=B,
+                replaySamplingRate=N,
+                fullText=B,
+            ),
+        )
+    ),
     "GET /healthz": op(obj(status=enum("ok"))),
     "GET /readyz": op(
         obj(status=enum("ready")),

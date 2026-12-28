@@ -163,6 +163,19 @@ watchSettings((saved) => {
     reset();
   }
 });
+// Optional reporting never holds up the first route or a later navigation.
+let reportView;
+let current;
+fetch("/client.json").then((reply) => reply.json()).then(async (options) => {
+  if (!options) return;
+  const { startFaro } = await import("./core/faro.js");
+  reportView = startFaro(options, {
+    screens, version: options.version,
+    load: async (policy) => (await import("./core/faro-loader.js")).load(policy, screens),
+  });
+  if (current) reportView(current);
+}).catch(() => { /* The viewer also works without reporting. */ });
+
 startTips();
 startShortcuts((screen) => go(link(screen)));
 const [sections, actions, bars] = await Promise.all([loadAll("panel", SECTIONS), loadAll("actions", ACTIONS), loadAll("core", Object.keys(BARS))]);
@@ -176,6 +189,8 @@ startRouter({
   screens,
   head: top,
   changed(at, how) {
+    current = at;
+    reportView?.(at);
     if (menuOpen()) menu(false);
     drawMenu(at);
     showPanel(at, how);

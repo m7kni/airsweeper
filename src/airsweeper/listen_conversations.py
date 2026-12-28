@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import chain
 from pathlib import Path
 
-from airsweeper import diagnostics, telemetry
+from airsweeper import diagnostics, listen_store, telemetry
 from airsweeper.harvest.copies import CARRIER, SHARE
 
 VERSION = 4
@@ -70,6 +70,8 @@ class Part:
     gap: float = 0
     tunings: list[Part] = field(default_factory=list)  # other readings of the same transmission
     grant_system: str | None = None
+    restricted: bool = False
+    conflicting_address: bool = False
 
 
 def _part(row, grants=None):
@@ -175,6 +177,8 @@ def _part(row, grants=None):
             *(system, reference, f.get("group")),
         ),
         grant_system=grant_system,
+        restricted=bool(encrypted),
+        conflicting_address=bool(conflict),
     )
 
 
@@ -183,10 +187,7 @@ def _near(first, part):
 
 
 def _same(first, part):
-    """Two readings of one transmission, as in harvest/copies.py, which needs both parties.
-
-    Nothing is withheld here, so a reading without them can be a copy too.
-    """
+    """Two tunings of the same recording with compatible observations."""
     seconds = min((one.end - one.start).total_seconds() for one in (first, part))
     shared = (min(first.end, part.end) - max(first.start, part.start)).total_seconds()
     return (
@@ -194,9 +195,7 @@ def _same(first, part):
         and shared > 0
         and shared >= SHARE * seconds
         and first.clues[0] == part.clues[0]
-        and all(
-            a is None or b is None or a == b for a, b in zip(first.clues, part.clues, strict=True)
-        )
+        and _compatible(first, part)
     )
 
 
@@ -216,12 +215,98 @@ def _best(parts):
     return max(whole, key=lambda one: (sum(c is not None for c in one.clues), one.quality))
 
 
-def _transmissions(parts):
+def _compatible(a, b):
+    # Check all known clues except the reader's restriction. A tuning with a
+    # missing slot must not bridge two different slots.
+    return all(
+        x is None or y is None or x == y for x, y in zip(a.clues[1:], b.clues[1:], strict=True)
+    )
+
+
+def _route_reading(readings):
+    """Use one observed route covering every known clue, never a composite."""
+    if any(one.conflicting_address for one in readings):
+        return None
+
+    # A bare destination and an identified talk group can have the same value.
+    # Include the actual audience too, so a private pair cannot stand for a group.
+    def evidence(one):
+        audience = one.route[7]
+        clues = (*one.clues[1:], audience if audience[0] != "unknown" else None)
+        return {(i, value) for i, value in enumerate(clues) if value is not None}
+
+    facts = [evidence(one) for one in readings]
+    required = set().union(*facts)
+    return next((one for one, seen in zip(readings, facts, strict=True) if seen == required), None)
+
+
+def _receivers(parts):
+    """Match entire transmissions, not just the first tuning that happens to fit."""
+    groups = []
+    for part in parts:
+        match = None
+        for group in reversed(groups):
+            if part.start - group[0].start > timedelta(milliseconds=100):
+                break
+            if all(
+                other.mode == part.mode
+                and _copy(other, part)
+                and all(
+                    _compatible(a, b)
+                    for a in (other, *other.tunings)
+                    for b in (part, *part.tunings)
+                )
+                for other in group
+            ):
+                match = group
+                break
+        if match is None:
+            groups.append([part])
+        else:
+            match.append(part)
+    for group in groups:
+        readings = [one for p in group for one in (p, *p.tunings)]
+        if len(readings) == 1:
+            yield readings[0]
+            continue
+        if any(one.clues[0] for one in readings):
+            best = max(group, key=lambda one: one.quality)
+            for one in readings:
+                one.restricted = True
+                one.grant_system = None
+            # Only positive-duration calls can be copies. Keep any extra
+            # disambiguating suffix after the route's restriction flag.
+            best.route = (*best.route[:8], True, *best.route[9:])
+        else:
+            # The best tuning for matching may have won on its route clues.
+            # Prefer stronger sound from an equally whole turn by the same speaker.
+            best = max(
+                (
+                    one
+                    for part in group
+                    for one in (part, *part.tunings)
+                    if one.speaker == part.speaker and one.end - one.start >= part.end - part.start
+                ),
+                key=lambda one: one.quality,
+            )
+            route = _route_reading(readings)
+            if route is None:
+                best.route += (best.key,)
+            else:
+                best.route = route.route
+                for one in readings:
+                    one.reason = route.reason
+        for one in readings:
+            one.tunings = []
+        best.tunings = [one for one in readings if one is not best]
+        yield best
+
+
+def _transmissions(parts, *, local=False):
     """Each transmission once, in UTC order, by its best reading. The others are its tunings.
 
-    The harvest reads one signal at several tunings. All are compared with the best one and not with
-    each other, so small steps cannot lead to the next channel, and a call that only one tuning cut
-    in two stays whole.
+    Compare timing and channel to the best tuning so small steps cannot reach the next
+    channel. Local receiver matches also need agreement on all known tuning clues.
     """
     waiting, until = [], None
 
@@ -233,12 +318,21 @@ def _transmissions(parts):
         for left in places.values():
             while left:
                 best = _best(left)
-                best.tunings = [one for one in left if one is not best and _same(best, one)]
+                for one in left:
+                    if (
+                        one is not best
+                        and _same(best, one)
+                        and (not local or all(_compatible(one, t) for t in best.tunings))
+                    ):
+                        best.tunings.append(one)
                 taken = {id(best), *map(id, best.tunings)}
                 left = [one for one in left if id(one) not in taken]
                 found.append(best)
         waiting.clear()
-        return sorted(found, key=lambda one: (one.start, one.key))
+        found.sort(key=lambda one: (one.start, one.key))
+        if local:
+            return sorted(_receivers(found), key=lambda one: (one.start, one.key))
+        return found
 
     for part in parts:
         if until and part.start >= until:
@@ -262,7 +356,7 @@ def _copy(first, part):
     )
 
 
-def _groups(rows, limits, gaps, grants=None):
+def _groups(rows, limits, gaps, grants=None, *, local=False):
     """Consume calls in UTC order. An ambiguous overlap breaks the chain."""
     active = {}
 
@@ -278,12 +372,12 @@ def _groups(rows, limits, gaps, grants=None):
         ]
         return min(near)[1] if near else (p.route, step)
 
-    for p in _transmissions(_part(row, grants) for row in rows):
+    for p in _transmissions((_part(row, grants) for row in rows), local=local):
         at = place(p)
         while at in active:
             members, last, channel = active[at]
             gap = (p.start - max(other.end for other in last)).total_seconds()
-            if gap < 0 and all(_copy(other, p) for other in last):
+            if not local and gap < 0 and all(_copy(other, p) for other in last):
                 last.append(p)
                 best = max(last, key=lambda c: c.quality)
                 for item in last:
@@ -321,6 +415,12 @@ def _all(members):
 
 
 _SQLITE = """SELECT c.id,c.event_key,c.utc,c.frequency_hz,c.protocol,c.slot,c.seconds,
+ c.source,c.destination,o.available,json_remove(c.fields,'$.file','$.mp3','$.encrypted','$.status'),
+ r.radio,o.encrypted,c.recording FROM calls c JOIN call_observations o ON o.call=c.id
+ JOIN recordings r ON r.id=c.recording WHERE coalesce(c.status,'')!='failed'
+ ORDER BY c.utc,c.event_key"""
+# Browser feeds are read models, not listen stores. They only rebuild membership.
+_FEED = """SELECT c.id,c.event_key,c.utc,c.frequency_hz,c.protocol,c.slot,c.seconds,
  c.source,c.destination,c.mp3,c.fields,r.radio,c.encrypted,c.recording FROM calls c
  JOIN recordings r ON r.id=c.recording WHERE coalesce(c.status,'')!='failed'
  ORDER BY c.utc,c.event_key"""
@@ -387,6 +487,15 @@ def upgrade_members(db: sqlite3.Connection) -> None:
 def _rebuild(db, replica, overrides, grants):
     if not replica and not db.in_transaction:
         db.execute("BEGIN IMMEDIATE")
+    local = (
+        not replica
+        and not db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='feed'"
+        ).fetchone()
+    )
+    if local:
+        listen_store.require_observations(db)
+        db.execute("UPDATE call_observations SET restricted=encrypted WHERE restricted!=encrypted")
     stamp = "timestamptz" if replica else "TEXT"
     db.execute(f"""CREATE TABLE IF NOT EXISTS conversations(
       id TEXT PRIMARY KEY, version INTEGER NOT NULL, reason TEXT NOT NULL,
@@ -394,6 +503,8 @@ def _rebuild(db, replica, overrides, grants):
     _create_members(db, replica)
     saved_speakers = False
     if replica:
+        db.execute("""CREATE INDEX IF NOT EXISTS conversation_member_copy
+            ON conversation_members(copy_of) WHERE copy_of IS NOT NULL""")
         db.execute("""CREATE OR REPLACE VIEW conversation_parts AS
           SELECT g.id,g.version,g.start_utc,g.end_utc,g.reason,g.uncertain,m.ordinal,
             m.call,m.copy_of,m.speaker,m.gap_seconds,e.t,e.seconds,e.freq_hz,c.mp3
@@ -453,7 +564,11 @@ def _rebuild(db, replica, overrides, grants):
                     )
                     rows.clear()
 
-        for group in _groups(db.execute(_POSTGRES if replica else _SQLITE), limits, gaps, grants):
+        query = _POSTGRES if replica else _SQLITE if local else _FEED
+        withheld = []
+        for group in _groups(db.execute(query), limits, gaps, grants, local=local):
+            if local:
+                withheld.extend((p.call,) for p in group if p.restricted and not p.clues[0])
             if grants:
                 grants.emit(group)
             first = group[0]
@@ -483,6 +598,15 @@ def _rebuild(db, replica, overrides, grants):
             counts["calls"] += len(group)
         if replica:
             flush()
+        elif withheld:
+            # Finish the input cursor before changing either of its tables.
+            cur.executemany("UPDATE call_observations SET restricted=1 WHERE call=?", withheld)
+            db.execute(
+                listen_store.WITHHOLD
+                + """ WHERE id IN (
+                SELECT call FROM call_observations WHERE restricted AND NOT encrypted)
+                AND (NOT encrypted OR mp3 IS NOT NULL)"""
+            )
         cur.executemany(
             f"INSERT INTO conversation_gaps VALUES ({','.join([mark] * 4)})",
             [(*key, n) for key, n in gaps.items()],
@@ -562,10 +686,23 @@ def _vote(db, key, output):
 
 
 def _render(db, key, output):
+    # Test the whole transmission before filtering playable rows. A primary
+    # chosen from original observations can now have no published file.
     rows = db.execute(
-        """SELECT c.mp3,c.utc,c.seconds FROM conversation_members m
-        JOIN calls c ON c.id=m.call WHERE m.conversation=? AND m.copy_of IS NULL
-        AND c.mp3 IS NOT NULL AND c.encrypted=0 ORDER BY m.ordinal""",
+        """WITH parts AS (
+            SELECT m.call,m.copy_of,m.ordinal,coalesce(m.copy_of,m.call) AS root,
+                   min(o.encrypted IS 0 AND o.restricted IS 0) OVER transmission AS clear,
+                   max(m.copy_of IS NULL) OVER transmission AS has_primary
+            FROM conversation_members m LEFT JOIN call_observations o ON o.call=m.call
+            WHERE m.conversation=?
+            WINDOW transmission AS (PARTITION BY coalesce(m.copy_of,m.call))
+        ), playable AS (
+            SELECT c.mp3,c.utc,c.seconds,p.ordinal,
+                   row_number() OVER (PARTITION BY p.root ORDER BY p.copy_of IS NOT NULL,p.ordinal) AS choice
+            FROM parts p JOIN calls c ON c.id=p.call
+            WHERE p.clear AND p.has_primary AND c.encrypted=0 AND c.mp3 IS NOT NULL
+              AND (p.copy_of IS NULL OR (c.status='audio' AND json_extract(c.fields,'$.encrypted')=0))
+        ) SELECT mp3,utc,seconds FROM playable WHERE choice=1 ORDER BY ordinal""",
         (key,),
     )
     render_parts(rows, output)
@@ -640,6 +777,8 @@ def command(argv):
     try:
         with diagnostics.command("conversations"):
             return _run(args, query)
+    except listen_store.MissingObservations as error:
+        parser.error(str(error))
     except (OSError, ValueError, subprocess.SubprocessError, sqlite3.Error) as error:
         parser.error(f"conversation operation failed ({type(error).__name__})")
 
@@ -664,7 +803,7 @@ def _histogram(db):
 
 
 def _run(args, query):
-    from airsweeper import listen_search, listen_store
+    from airsweeper import listen_search
 
     if args.dsn_file:
         pg = importlib.import_module("psycopg")

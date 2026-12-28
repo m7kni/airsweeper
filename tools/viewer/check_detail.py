@@ -24,6 +24,7 @@ from tests.viewer.data import servers
 from tests.viewer.test_edits import digest
 from tests.viewer.test_media_catalogue import CENTRE, FAINT, SECRET, message
 from tests.viewer.test_signal import HIDDEN, Bench, Cut
+from tools.viewer.check_player import until
 from tools.viewer.check_search import prepare, rows, settled, shown
 from tools.viewer.run import HEIGHT, WIDTH, Viewer, launch
 
@@ -130,7 +131,6 @@ def _open(page: Page, url: str, item: tuple[str, str], screen: str = "calls") ->
     page.goto(f"{url}#/{screen}?item={item[0]}&rec={item[1]}")
     panel = page.locator("#panel")
     expect(panel.locator("section", has_text="Payload check")).to_be_visible()
-    # The last section to answer.
     expect(panel.get_by_text("Stored spectrum")).to_be_attached()
     return panel
 
@@ -487,7 +487,26 @@ def check(page: Page, viewer: Viewer) -> None:
 
     # The same link in a browser that has never been here.
     link = f"{viewer.url}#/calls?item={message[0]}&rec={message[1]}"
-    here = _open(page, viewer.url, message).inner_text()
+    # Let the stored data arrive before the real edits reply on the original page.
+    page.add_init_script("""{
+        const real = window.fetch;
+        window.fetch = async (url, options) => {
+            const reply = await real(url, options);
+            if (new URL(url, location.href).pathname.includes('/edits/items/')) {
+                await new Promise(done => { window.releaseEdits = done; });
+            }
+            return reply;
+        };
+    }""")
+    original = _open(page, viewer.url, message)
+    until(page, "!!window.releaseEdits")
+    page.evaluate("window.releaseEdits()")
+    # These sections fetch their own data. Stored spectrum only settles the media request.
+    for title in ("Your edits", "Radios and devices", "Receptions"):
+        expect(original.get_by_role("heading", name=title, exact=True)).to_be_visible()
+    expect(original.locator("summary", has_text="Decode again")).to_be_visible()
+    here = original.inner_text()
+    content = original.text_content() or ""
     assert page.url == link
     browser = page.context.browser
     assert browser
@@ -495,7 +514,7 @@ def check(page: Page, viewer: Viewer) -> None:
     def same(fresh: Page) -> None:
         fresh.goto(link)
         expect(fresh.locator("#panel").get_by_text("Stored spectrum")).to_be_attached()
-        expect(fresh.locator("#panel")).to_have_text(page.locator("#panel").text_content() or "")
+        expect(fresh.locator("#panel")).to_have_text(content)
         assert fresh.locator("#panel").inner_text() == here
 
     _apart(browser, same)

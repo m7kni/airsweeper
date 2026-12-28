@@ -51,22 +51,28 @@ def page_identity(fields: dict) -> str:
     )
 
 
-def check_private(path: Path) -> None:
-    """Check ownership and permissions of existing store paths without creating anything."""
-    for p in [path.parent, path, Path(str(path) + "-shm"), Path(str(path) + "-wal")]:
+def check_private(path: Path, *, immutable: bool = False) -> None:
+    """Check private paths and reject a non-empty WAL for an immutable snapshot."""
+    wal = Path(str(path) + "-wal")
+    for p in [path.parent, path, Path(str(path) + "-shm"), wal]:
         try:
             info = p.lstat()
         except FileNotFoundError:
             continue
         if stat.S_ISLNK(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError("listen needs a private database and folder")
+        # SQLite ignores the WAL in immutable mode, even for committed rows.
+        if immutable and p == wal and info.st_size:
+            raise ValueError(
+                f"{path}: non-empty WAL. Close all connections cleanly or use a SQLite backup."
+            )
 
 
 def _open(
     path: Path, *, read_only: bool = False, allow_feed: bool = False, immutable: bool = False
 ) -> sqlite3.Connection:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    check_private(path)
+    check_private(path, immutable=immutable)
     if read_only:
         return _connect(path, read_only=True, allow_feed=allow_feed, immutable=immutable)
     # Serialise the first WAL change too. SQLite cannot change journal
@@ -80,6 +86,53 @@ def _open(
         if not path.exists():
             os.close(os.open(path, flags | os.O_EXCL, 0o600))
         return _connect(path, read_only=False)
+
+
+class MissingObservations(ValueError):
+    """A local catalogue must be loaded again from the original results."""
+
+    def __init__(self):
+        super().__init__("missing call observations; reload results into a new listen database")
+
+
+# Never retain a second media reference. Withdrawal changes the current decision,
+# but cannot restore anything that was withheld from the published call.
+WITHHOLD = """UPDATE calls SET encrypted=1,mp3=NULL,status='encrypted-skip',
+    fields=json_set(json_remove(fields,'$.file','$.mp3'),'$.encrypted',json('true'),
+                    '$.status','encrypted-skip')"""
+
+
+def require_observations(db, *, initialise=False):
+    """Reject incomplete stores before the writer changes any source rows."""
+    columns = {row[1] for row in db.execute("PRAGMA table_info(call_observations)")}
+    if not columns and initialise and not db.execute("SELECT 1 FROM calls LIMIT 1").fetchone():
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""CREATE TABLE call_observations(
+                call INTEGER PRIMARY KEY REFERENCES calls ON DELETE CASCADE ON UPDATE CASCADE,
+                encrypted INTEGER NOT NULL CHECK(encrypted IN (0,1)),
+                available INTEGER NOT NULL CHECK(available IN (0,1)),
+                restricted INTEGER NOT NULL CHECK(restricted IN (0,1)))""")
+            db.execute("""CREATE TRIGGER observe_call AFTER INSERT ON calls BEGIN
+                INSERT INTO call_observations VALUES(new.id,new.encrypted,
+                    new.mp3 IS NOT NULL AND NOT new.encrypted,new.encrypted);
+                END""")
+            # Only the source UPSERT assigns run. A regroup never fires this trigger.
+            db.execute(f"""CREATE TRIGGER replace_call AFTER UPDATE OF run ON calls BEGIN
+                {WITHHOLD} WHERE id=new.id AND old.encrypted AND new.mp3 IS NOT NULL
+                    AND EXISTS(SELECT 1 FROM call_observations WHERE call=new.id AND NOT encrypted);
+                UPDATE call_observations SET encrypted=new.encrypted,
+                    available=new.mp3 IS NOT NULL AND NOT new.encrypted,restricted=new.encrypted
+                    WHERE call=new.id;
+                END""")
+        return
+    if (
+        not {"call", "encrypted", "available", "restricted"} <= columns
+        or db.execute("""
+            SELECT 1 FROM calls c LEFT JOIN call_observations o ON c.id=o.call
+            WHERE o.encrypted IS NULL OR o.available IS NULL LIMIT 1""").fetchone()
+    ):
+        raise MissingObservations
 
 
 def _connect(
@@ -116,6 +169,7 @@ def _connect(
         ):
             raise ValueError("unsupported listen database")
         if not read_only:
+            require_observations(db, initialise=True)
             db.execute("""CREATE TABLE IF NOT EXISTS recording_identity(
                uid TEXT PRIMARY KEY, recording INTEGER UNIQUE REFERENCES recordings ON DELETE CASCADE, location TEXT NOT NULL)""")
             db.execute("CREATE INDEX IF NOT EXISTS position_call ON positions(call)")
@@ -618,9 +672,9 @@ def _item(
         ):
             # Accept checkpoints and imports written with the old filename-based key.
             old = db.execute(
-                """SELECT event_key FROM calls WHERE recording=? AND frequency_hz=?
-                AND protocol=? AND utc=? AND coalesce(slot,0)=? AND json_extract(fields,'$.event_index') IS NULL
-                AND encrypted=? AND (?=0 OR (coalesce(source,'')=? AND coalesce(destination,'')=?)) LIMIT 1""",
+                """SELECT event_key FROM calls c JOIN call_observations o ON o.call=c.id
+                WHERE recording=? AND frequency_hz=? AND protocol=? AND utc=? AND coalesce(slot,0)=?
+                AND json_extract(fields,'$.event_index') IS NULL AND o.encrypted=? AND (?=0 OR (coalesce(source,'')=? AND coalesce(destination,'')=?)) LIMIT 1""",
                 (
                     rec,
                     hz,
@@ -640,9 +694,11 @@ def _item(
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_key) DO UPDATE SET fields=excluded.fields,
         mp3=CASE WHEN excluded.encrypted=0 THEN excluded.mp3 END,run=excluded.run,
         status=excluded.status,seconds=excluded.seconds,source=excluded.source,destination=excluded.destination,encrypted=excluded.encrypted
-        WHERE (excluded.encrypted=1 AND calls.encrypted=0)
-        OR (calls.mp3 IS NULL AND (excluded.mp3 IS NOT NULL OR coalesce(excluded.seconds,0)>=coalesce(calls.seconds,0)))
-        OR (excluded.mp3 IS NOT NULL AND coalesce(excluded.seconds,0)>=coalesce(calls.seconds,0))""",
+        WHERE EXISTS (SELECT 1 FROM call_observations o WHERE o.call=calls.id AND (
+            (excluded.encrypted AND NOT o.encrypted)
+            OR (NOT o.available AND excluded.mp3 IS NOT NULL)
+            OR ((NOT o.available OR excluded.mp3 IS NOT NULL)
+                AND coalesce(excluded.seconds,0)>=coalesce(calls.seconds,0))))""",
             (
                 key,
                 run_id,
@@ -972,6 +1028,9 @@ def command(argv: list[str], default: Path = Path("calls/listen.db")) -> int:
                         _query(db, args, stream)
                 else:
                     _query(db, args, sys.stdout)
+    except MissingObservations as exc:
+        print(exc, file=sys.stderr)
+        return 1
     except (OSError, sqlite3.Error, KeyError, TypeError, ValueError, OverflowError) as exc:
         print("listen", argv[0], "failed", type(exc).__name__, file=sys.stderr)
         return 1

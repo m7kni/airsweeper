@@ -5,8 +5,13 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
+import stat
 import struct
+from collections import OrderedDict
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
+from threading import Lock
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -25,11 +30,13 @@ from airsweeper.viewer.settings import Root
 from airsweeper.web.message_feed import PNG
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Generator, Mapping
 
 MOST_BYTES = 16 << 20
 PAGE = 12
 _RUNS = 64
+_CHECKS = 128  # file versions per viewer process
+_PREVIEWS = 32  # at most 360 by 240 pixels each, never full-size images
 _TABLE = "viewer_derived.picture"
 _FIELDS = "a.key,a.recording,a.t,a.frequency,a.source,a.version,a.channel,a.width,a.height,a.frames"
 # A load can withdraw a picture before the worker sees it. Never serve an old reference then.
@@ -153,7 +160,9 @@ def _invalid() -> Problem:
     return Problem("invalid_picture", "The stored picture is too large, damaged or not a PNG.", 422)
 
 
-def _clean(data: bytearray, size: tuple[int, int], view: str, preview: bool) -> bytes:
+@contextmanager
+def _decoded(data: bytearray, size: tuple[int, int]) -> Generator[Image.Image]:
+    """Verify the PNG and decode its pixels, including any transparency."""
     if not (
         0 < size[0] <= MOST_EDGE and 0 < size[1] <= MOST_EDGE and size[0] * size[1] <= MOST_PIXELS
     ):
@@ -171,18 +180,8 @@ def _clean(data: bytearray, size: tuple[int, int], view: str, preview: bool) -> 
                     clean.paste(rgba, mask=rgba.getchannel("A"))
             else:
                 clean = image.convert("RGB")
-        if preview:
-            clean.thumbnail((360, 240))
-        if view == "light":
-            clean = ImageOps.grayscale(clean)
-        if view == "heat":
-            clean = ImageOps.colorize(ImageOps.grayscale(clean), "#151b3a", "#fff4ac", "#bd3849")
-        clean.info.clear()
-        output = io.BytesIO()
-        clean.save(output, "PNG", compress_level=1)
-        if output.tell() > MOST_BYTES:
-            raise _invalid()
-        return output.getvalue()
+        with closing(clean):
+            yield clean
     except (
         Image.DecompressionBombError,
         OSError,
@@ -195,21 +194,124 @@ def _clean(data: bytearray, size: tuple[int, int], view: str, preview: bool) -> 
         raise _invalid() from None
 
 
-def _load(root: Root, row: Mapping[str, Any], view: str, preview: bool, step: files.Step) -> bytes:
-    name = row["filename"]
+@contextmanager
+def _opened(root: Root, name: str, step: files.Step) -> Generator[tuple[int, os.stat_result]]:
     if not PNG.fullmatch(name):  # a derived row alone is not permission to open a path
         raise _invalid()
-    data = bytearray()
+    fd = files._open(root.folder, (name,), step)
     try:
-        files._scan(root.folder, (name,), MOST_BYTES, step, data.extend)
-    except Problem as problem:
-        if files._code(problem) == "file_unreadable":
-            raise _invalid() from None
-        raise
+        step()
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise files._refused()
+        if not 0 < info.st_size <= MOST_BYTES:
+            raise _invalid()
+        yield fd, info
+    finally:
+        os.close(fd)
+
+
+def _read(fd: int, length: int, name: str, step: files.Step) -> bytearray:
+    data = bytearray()
+    while len(data) <= length:
+        step()
+        if not (part := os.read(fd, files.CHUNK)):
+            break
+        data.extend(part)
+    if len(data) != length:
+        raise files._changed()
     step()
     if hashlib.sha256(data).hexdigest() + ".png" != name:
         raise _invalid()
-    return _clean(data, (row["width"], row["height"]), view, preview)
+    return data
+
+
+def _size(row: Mapping[str, Any]) -> tuple[int, int]:
+    return row["width"], row["height"]
+
+
+def _render(data: bytearray, size: tuple[int, int], view: str, preview: bool) -> bytes:
+    with _decoded(data, size) as clean:
+        if preview:
+            clean.thumbnail((360, 240))
+        if view == "light":
+            clean = ImageOps.grayscale(clean)
+        if view == "heat":
+            clean = ImageOps.colorize(ImageOps.grayscale(clean), "#151b3a", "#fff4ac", "#bd3849")
+        clean.info.clear()
+        output = io.BytesIO()
+        clean.save(output, "PNG", compress_level=1)
+        if output.tell() > MOST_BYTES:
+            raise _invalid()
+        return output.getvalue()
+
+
+type _Source = tuple[str, tuple[int, int], files._Version]
+
+
+class _PictureFiles(files.Lane):
+    def __init__(self) -> None:
+        super().__init__()
+        self._lock = Lock()
+        self._checks: OrderedDict[_Source, bool] = OrderedDict()
+        self._previews: OrderedDict[tuple[_Source, str], bytes] = OrderedDict()
+
+    def load(
+        self, root: Root, row: Mapping[str, Any], view: str, preview: bool, step: files.Step
+    ) -> bytes:
+        name, size = row["filename"], _size(row)
+        with _opened(root, name, step) as (fd, info):
+            key = (name, size, files._version(info)), view
+            if preview:
+                with self._lock:
+                    if cached := self._previews.get(key):
+                        self._previews.move_to_end(key)
+                        return cached
+            data = _read(fd, info.st_size, name, step)
+            if files._version(os.fstat(fd)) != files._version(info):
+                raise files._changed()
+        png = _render(data, size, view, preview)
+        if preview:
+            with self._lock:
+                self._previews[key] = png
+                self._previews.move_to_end(key)
+                if len(self._previews) > _PREVIEWS:
+                    self._previews.popitem(last=False)
+        return png
+
+    def check(self, root: Root, row: Mapping[str, Any], step: files.Step) -> None:
+        """Check the source, never making a thumbnail just to answer availability."""
+        name, size = row["filename"], _size(row)
+        # Always open the current path, including on a hit. A missing file, a link or an
+        # unavailable share must not be hidden by a cached answer.
+        with _opened(root, name, step) as (fd, info):
+            version = files._version(info)
+            key = name, size, version
+            with self._lock:
+                valid = self._checks.get(key)
+                if valid is not None:
+                    self._checks.move_to_end(key)
+            if valid is None:
+                try:
+                    with _decoded(_read(fd, info.st_size, name, step), size):
+                        pass
+                except Problem as problem:
+                    if files._code(problem) != "invalid_picture":
+                        raise
+                    valid = False
+                else:
+                    valid = True
+                # Only cache a content verdict for a stable version, never a storage failure.
+                step()
+                if files._version(os.fstat(fd)) != version:
+                    raise files._changed()
+                with self._lock:
+                    self._checks[key] = valid
+                    self._checks.move_to_end(key)
+                    if len(self._checks) > _CHECKS:
+                        self._checks.popitem(last=False)
+            if not valid:
+                raise _invalid()
 
 
 async def _reference(request: Request, recording: UUID, key: str) -> dict[str, Any] | None:
@@ -224,13 +326,13 @@ async def _reference(request: Request, recording: UUID, key: str) -> dict[str, A
     return found[0] if found else None
 
 
-async def _pixels(request: Request, row: dict[str, Any], view: str, preview: bool) -> bytes:
+def _storage(request: Request) -> tuple[Root, _PictureFiles]:
     state = request.app.state
     if not (root := state.settings.roots.get("pictures")):
         raise Problem("no_folder", "No picture storage folder is set.", 503)
     if not hasattr(state, "picture_files"):
-        state.picture_files = files.Lane()
-    return await state.picture_files.run(lambda step: _load(root, row, view, preview, step))
+        state.picture_files = _PictureFiles()
+    return root, state.picture_files
 
 
 async def availability(request: Request, recording: UUID, key: str) -> dict[str, str]:
@@ -239,7 +341,8 @@ async def availability(request: Request, recording: UUID, key: str) -> dict[str,
     if not row:
         return {"state": "never", "message": "No picture belongs to this item."}
     try:
-        await _pixels(request, row, "colour", True)
+        root, lane = _storage(request)
+        await lane.run(lambda step: lane.check(root, row, step))
     except Problem as problem:
         code = files._code(problem)
         state = {
@@ -266,7 +369,8 @@ async def image(request: Request) -> Response:
         )
     if not (row := await _reference(request, recording, key)):
         raise _no_picture()
-    png = await _pixels(request, row, view, preview == "1")
+    root, lane = _storage(request)
+    png = await lane.run(lambda step: lane.load(root, row, view, preview == "1", step))
     return Response(png, media_type="image/png", headers={"cache-control": "private, no-store"})
 
 

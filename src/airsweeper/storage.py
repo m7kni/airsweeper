@@ -41,8 +41,8 @@ class Folder:
         return self.root / "working"
 
     def make(self) -> None:
-        for folder in (self.recordings, self.root / "spectra", self.working):
-            folder.mkdir(parents=True, exist_ok=True)
+        for folder in (self.root, self.recordings, self.root / "spectra", self.working):
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     def free(self) -> int:
         return shutil.disk_usage(self.root).free

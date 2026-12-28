@@ -12,7 +12,7 @@ from airsweeper.cli import main
 from airsweeper.harvest.decode import build
 from airsweeper.listen_devices import packets
 from airsweeper.listen_qam_packet import read
-from airsweeper.synth import qam_packet
+from airsweeper.synth import interference, qam_packet
 from airsweeper.synth.scene import resample, write_scene
 
 MODE = "qam-10000"
@@ -82,6 +82,27 @@ def test_noise_and_a_foreign_mode():
     assert not list(read(iq, RATE, MODE))
     with pytest.raises(ValueError, match="unknown QAM packet mode"):
         list(read(iq, RATE, "qam-20000"))
+
+
+def test_rejected_carrier_peaks_only_shift_a_short_prefix(monkeypatch):
+    from airsweeper import listen_qam_packet as reader
+
+    carrier = interference.carrier(np.random.default_rng(41), 0.5)
+    iq = resample(carrier, 48_000, reader.RATE)
+    # A steady carrier resembles much of the training but fails the sync.
+    assert len(reader._starts(iq.astype(np.complex128))) > 20
+    exp = np.exp
+    shifted = []
+
+    def count(values):
+        if np.ndim(values) == 1:
+            shifted.append(np.size(values))
+        return exp(values)
+
+    monkeypatch.setattr(np, "exp", count)
+    assert not list(read(iq, reader.RATE, MODE))
+    # Allow 20 ms for training and header, well short of a whole frame.
+    assert max(shifted, default=0) <= reader.RATE * 0.02
 
 
 def _stored(path):

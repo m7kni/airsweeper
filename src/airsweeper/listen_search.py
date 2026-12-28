@@ -414,7 +414,14 @@ def sync(
             ]
             pg.execute(_sql("fill"), prepare=False)
         if pg.execute("SELECT to_regclass('radio.event_uid')").fetchone()[0] is None:
-            pg.execute(_sql("indexes"), prepare=False)
+            # Keep global UID uniqueness on plain copies. A dedicated replica
+            # supplies its own key when it installs these indexes before loading.
+            pg.execute(
+                _sql("indexes").replace(
+                    "event_uid ON event(uid)", "event_uid ON event(uid) INCLUDE (recording_id)"
+                ),
+                prepare=False,
+            )
         from airsweeper.listen_conversations import VERSION, rebuild
 
         # Keep the idle sync loop read-only for an up-to-date conversation index.

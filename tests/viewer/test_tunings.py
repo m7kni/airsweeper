@@ -6,7 +6,7 @@ import pytest
 
 from airsweeper.viewer import jobs
 from airsweeper.viewer.query import Filter, search
-from tests.viewer.data import Recording, calls
+from tests.viewer.data import Recording, calls, messages
 from tests.viewer.test_calls import group
 from tests.viewer.test_edits import EVENT_READS, World, change, world
 from tests.viewer.test_export import Exports, exports
@@ -97,6 +97,36 @@ def test_grouped_calls(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
         one["snr_db"]
         for one in everything(client, filter={"frequencies": [{"hz": made.centre + 900}]})
     ] == [12, 12]
+
+
+def test_protocol_reports(world: World) -> None:
+    made = Recording("reports", "EX-T", calls.SIX, calls.CHANNEL)
+    messages.reports(made)
+    made.heard("aprs", 20, decoded={"type": "UI", "report": {"kind": "weather"}})
+    made.heard(
+        "dfm", 22, decoded={"type": "dfm", "telemetry": {"frame": {"nested": 1}, "temp": True}}
+    )
+    made.heard("pocsag", 21, decoded={"type": "tone"})
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    scope = {"recordings": [made.source["uid"][:32]]}
+    wanted = scope | {"message_group": "reports"}
+    reply = client.get("/api/v1/messages", params={"filter": json.dumps(wanted)})
+    assert reply.status_code == 200, reply.text
+    page = reply.json()
+    assert [row["report"] for row in page["items"]] == [
+        "Sonde: dfm",
+        "Report: UI",
+        "Sonde: rs41 · Frame: 52 · Temperature (C): -4.5",
+        "Packet: PHY frame · Hop limit: 2",
+        "Packet: PHY frame · Spreading factor: 8 · Baud: 488.28125",
+        "Frame: AVLC",
+        "Label: EX · Mode: 2 · Block: 3",
+    ]
+    assert total(client, filter=page["filter"], marker=page["marker"])["count"] == 7
+    default = client.get("/api/v1/messages", params={"filter": json.dumps(scope)})
+    assert default.json()["items"] == []
 
 
 def test_pager_frames_and_named_signals(world: World) -> None:

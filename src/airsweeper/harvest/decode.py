@@ -24,8 +24,9 @@ from airsweeper import diagnostics, dmr_keyring, listen_dmr, listen_fields, tele
 from airsweeper.channel import Channel
 from airsweeper.detectors import detectors, missing_programs
 from airsweeper.detectors.base import ChannelDetector, Context
-from airsweeper.detectors.broadcast import BroadcastFm, Service
+from airsweeper.detectors.broadcast import BroadcastFm, RdsChecks, Service
 from airsweeper.detectors.mains import MainsBurst
+from airsweeper.listen_readers import ReaderError
 from airsweeper.model import Certainty, Evidence
 from airsweeper.naming import check
 from airsweeper.sigmf import Meta, RecordingError
@@ -833,6 +834,7 @@ def _scan(
     job = telemetry.start(parent=parent, kind="worker")
     rows: Results = {}
     errors: Errors = {}
+    window_errors: Errors = {}
     elapsed = 0.0
     transform = 0.0
     timings: dict[str, float] = defaultdict(float)
@@ -1194,11 +1196,14 @@ def _scan(
                             detector = readers[name]
                             onsets: list[int] = []
                             service: Service = {}
-                            evidence_rows = (
-                                detector.examine(channel, context, service=service)
-                                if isinstance(detector, BroadcastFm)
-                                else detector.examine(channel, context)
-                            )
+                            rds_checks = None
+                            if isinstance(detector, BroadcastFm):
+                                rds_checks = RdsChecks()
+                                evidence_rows = detector.examine(
+                                    channel, context, service=service, checks=rds_checks
+                                )
+                            else:
+                                evidence_rows = detector.examine(channel, context)
                             for item in evidence_rows:
                                 keep = detector.types if work.retain else ()
                                 evidence = check(
@@ -1251,6 +1256,11 @@ def _scan(
                                                 event_index=len(out),
                                             )
                                         out.append((kind, message))
+                            # Count the examination once, not once per FM and RDS observation.
+                            if rds_checks is not None and rds_checks.counts is not None:
+                                passed, failed = rds_checks.counts
+                                row.checked_words += passed
+                                row.failures = (row.failures or 0) + failed
                             if onsets:
                                 mains_onsets[request] = onsets
                     # A stateful reader may require earlier input to verify a
@@ -1381,6 +1391,18 @@ def _scan(
                                 "found" if present or best or tracked_hit else "empty",
                             )
                         )
+                except ReaderError as exc:
+                    if not isinstance(exc.__context__, OSError) and (
+                        MODULES.get(name.removeprefix("packet-")) == "listen_sensors"
+                        or name == "packet-x3d"
+                    ):
+                        # A failed subprocess has no state shared with the next window.
+                        # Report the failure only after scanning the remaining windows.
+                        window_errors[request] = type(exc).__name__
+                        row.attempts.append((first, stop, None, "error"))
+                        sensor_history.pop(request, None)
+                    else:
+                        errors[request] = type(exc).__name__
                 except Exception as exc:  # noqa: BLE001 - isolate detector failures without copying content
                     errors[request] = type(exc).__name__
                 timings[request.decoder] += time.monotonic() - before
@@ -1406,6 +1428,7 @@ def _scan(
         if not rows and (by_tune or not errors):
             raise RecordingError("no complete samples")
         rows = {k: r for k, r in rows.items() if k[0] not in errors}
+        errors = window_errors | errors
         if work.retain:
             events.remove_covered(rows.values(), meta.rate_hz)
         if disk:

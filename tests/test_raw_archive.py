@@ -13,7 +13,8 @@ from airsweeper.catalogue import Catalogue
 from airsweeper.cli import main
 from airsweeper.config import Config, Storage
 from airsweeper.examine import prepare
-from airsweeper.sigmf import Meta, Reader, archive, meta_path, read_meta
+from airsweeper.maintain import bring_in
+from airsweeper.sigmf import Meta, Reader, RecordingError, archive, meta_path, read_meta
 from airsweeper.storage import GB, Folder, adopt, lacks_room, remove
 from airsweeper.synth.scene import mix, write_scene
 
@@ -81,6 +82,56 @@ def test_restored_samples_beside_removal_marker(tmp_path: Path) -> None:
         assert raw.read_bytes() == original
         assert any(raw.name in problem for problem in problems)
         assert catalogue.count("removed") == 1
+
+
+@pytest.mark.parametrize("move", [False, True])
+@pytest.mark.parametrize("member", ["metadata", "samples", "named samples"])
+def test_import_pair_paths(tmp_path: Path, member: str, move: bool) -> None:
+    source = Folder(tmp_path / "input")
+    meta = capture(source)
+    path = meta_path(source.recordings, meta.name)
+    raw = source.recordings / meta.file
+    if member == "named samples":
+        raw = raw.rename(raw.with_name("alternate.iq"))
+        document = json.loads(path.read_text())
+        document["global"]["airsweeper:file"] = raw.name
+        path.write_text(json.dumps(document))
+    link = path if member == "metadata" else raw
+    target = link.rename(tmp_path / link.name)
+    link.symlink_to(target)
+    before = path.read_bytes(), raw.read_bytes()
+    dest = Folder(tmp_path / "dest")
+    dest.make()
+    args = ["import", str(path), "--data", str(dest.root)]
+    if move:
+        args.append("--move")
+    assert main(args) == 1
+    with closing(Catalogue(dest.catalogue)) as catalogue:
+        with pytest.raises(RecordingError, match="symbolic link"):
+            bring_in(dest, catalogue, path, move=move)
+        assert not catalogue.rows("SELECT name FROM recording")
+    assert not list(dest.recordings.iterdir())
+    assert link.is_symlink() and (path.read_bytes(), raw.read_bytes()) == before
+
+
+def test_import_conversion_paths(tmp_path: Path) -> None:
+    source = Folder(tmp_path / "input")
+    meta = capture(source)
+    path = meta_path(source.recordings, meta.name)
+    document = json.loads(path.read_text())
+    document["global"]["core:datatype"] = "cu16_le"
+    target = tmp_path / path.name
+    target.write_text(json.dumps(document))
+    path.unlink()
+    path.symlink_to(target)
+    dest = Folder(tmp_path / "dest")
+    dest.make()
+    args = ["import", str(path), "--data", str(dest.root)]
+    assert main(args) == 1
+    assert not list(dest.recordings.iterdir())
+    path.unlink()
+    target.rename(path)
+    assert main(args) == 0
 
 
 def test_move_stays_lossless_after_prepare(tmp_path: Path) -> None:

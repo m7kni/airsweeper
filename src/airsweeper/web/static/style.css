@@ -51,6 +51,9 @@ h2 { font-size: 16px; margin: 28px 0 8px; font-weight: 620; }
 .filter-count:empty { margin: 0; }
 input, select, button { font: inherit; font-size: 14px; color: var(--ink); background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 5px 9px; }
 input.mhz { width: 7.5em; font-variant-numeric: tabular-nums; }
+input.mhz[type="number"] { width: 13em; }
+.bands ul { list-style: none; padding: 0; display: grid; gap: 6px; }
+.bands button { text-align: left; overflow-wrap: anywhere; }
 button { cursor: pointer; }
 button:hover, a.button:hover { background: var(--wash); }
 button[aria-disabled="true"] { color: var(--ink-2); background: var(--surface); cursor: default; }
