@@ -1,0 +1,207 @@
+"""Exercise private harvest rows with independently generated FSK and no on-air words."""
+
+import json
+
+import numpy as np
+import pytest
+
+from airsweeper import listen_fields, listen_store
+from airsweeper.harvest import decode, parse
+from airsweeper.model import Certainty
+from airsweeper.synth import scene
+from airsweeper.synth.base import bits_of, fm, gfsk, random_bits
+
+HZ = 200_000_000
+
+
+def _harvest(folder, iq, rate, width, mode, retain=True):
+    meta = scene.write_scene(folder, "test", iq, HZ, rate)
+    requests = parse([f"{HZ}:{width}:packet-{mode}"])
+    work = decode.Work(
+        folder / "test.sigmf-meta", meta, requests, 0, False, folder, retain, raise_scan_errors=True
+    )
+    results, errors, _, _ = decode.scan(work, None)
+    assert not errors
+    rows = []
+    for result in results.values():
+        assert result.checked_words == 0 and result.certainty <= Certainty.MEASURED
+        for kind, row in result.output:
+            if kind == "observations":
+                assert row["mode"] == "unknown" and "partial_decode" not in row
+                continue
+            assert kind == "messages" and retain
+            assert row["frequency_hz"] == HZ and row["utc"] and np.isfinite(row["level_db"])
+            assert row["passed"] is None and row.get("check") is None
+            assert row["certainty"] == "measured" and row["partial_decode"]["reason"] == "no_check"
+            assert not ({"measurements", "parties", "position", "identity", "text"} & row.keys())
+            assert 0 < row["decoded"]["confidence"] <= 1
+            rows.append(row)
+    return rows
+
+
+def _noise(rate, seconds):
+    return scene.mix([], HZ, rate, seconds, np.random.default_rng(3), noise_rms=0.004, tilt_db=0)
+
+
+def _add(x, rate, start, wave):
+    a = round(start * rate)
+    x[a : a + len(wave)] += 0.25 * wave
+
+
+def _slots(period, offsets, *, randomise=False):
+    rate = 50000
+    iq = _noise(rate, 0.2 + 8 * period / 1000)
+    rng = np.random.default_rng(810)
+    words = rng.integers(2, size=(4, 156))
+    words[:, :29] = words[0, :29]
+    words[:, 0] = 0
+    words[0, 34] = 0
+    for i in range(8):
+        for slot, offset in enumerate(offsets):
+            bits = words[slot].copy()
+            if not slot and i >= 4 and period == 380:
+                bits[[34, 38, 39, 52, 56, 68, 72, 92, 110]] ^= 1
+            if randomise:
+                bits[1:] = random_bits(rng, 155)
+            hz = np.r_[
+                np.zeros(18),
+                np.tile([4200, 4200, -4200, -4200], 24),
+                np.where(bits, 4200, -4200),
+                np.zeros(6),
+            ]
+            clock = np.arange(int(len(hz) * rate / 9600)) * 9600 / rate
+            wave = fm(hz[clock.astype(int)] + 270, rate)
+            _add(iq, rate, 0.1 + (i * period + offset) / 1000, wave)
+    return iq, words
+
+
+@pytest.mark.parametrize(
+    ("period", "offsets"), [(380, [0, 40, 119, 198]), (1220, [0, 169, 440, 779])]
+)
+def test_schedule_and_local_forms(tmp_path, period, offsets):
+    iq, words = _slots(period, offsets)
+    rows = _harvest(tmp_path, iq, 50000, 22000, "slotted-fsk")
+    data = [row["decoded"] for row in rows]
+    assert len(data) == 30
+    assert {v["schedule_ms"] for v in data} == {period}
+    assert {v["slot"] for v in data} == set(range(4))
+    assert {v["state"] for v in data if v["slot"] == 0} == ({0, 1} if period == 380 else {None})
+    for v in data:
+        assert v["frame_bits"] == 156 and v["mismatch_count"] == 0
+        state = "" if v["state"] is None else f"/{v['state']}"
+        assert v["nearest_form"] == f"{period}/{v['slot']}{state}"
+        if v["slot"] != 0:
+            assert v["frame_hex"] == np.packbits(words[v["slot"]]).tobytes().hex()
+
+
+def _count(n):
+    word = random_bits(np.random.default_rng(n), 128)
+    word[:16] = bits_of(0x2504, 16)
+    word[23] = int(n % 4 == 3)
+    word[24:28] = bits_of(n, 4)
+    word[30:32] = bits_of((n + 1) % 4, 2)
+    return word, gfsk(np.r_[np.tile([0, 1], 16), word, 0, 0], 5, 500000, 45000, 0.5)
+
+
+def test_countdown_crosses_windows_and_stays_private(tmp_path):
+    rate = 500000
+    iq = _noise(rate, 17.3)
+    first, wave = _count(0)
+    _add(iq, rate, 1.9995, wave)
+    _add(iq, rate, 17.0125, _count(15)[1])
+    rows = _harvest(tmp_path, iq, rate, 180000, "countdown-fsk")
+    assert [v["sample_offset"] / rate for v in rows] == pytest.approx(
+        [1.9995, 17.0125], abs=0.00001
+    )
+    a, b = [row["decoded"] for row in rows]
+    assert (a["countdown"], b["countdown"]) == (0, 15)
+    assert a["timing_error_ms"] == pytest.approx(13, abs=0.01) and b["timing_error_ms"] is None
+    assert a["tail_bits"] == "".join(str(x) for x in first[86:])
+    assert a["frame_hex"] == np.packbits(first).tobytes().hex()
+    with listen_store.run(tmp_path / "private.db", {}) as (db, run):
+        listen_store.write(db, run, tmp_path, [("messages", v) for v in rows])
+        saved = db.execute(
+            "SELECT passed,check_kind,text,latitude,longitude,raw,fields FROM messages LEFT JOIN positions ON message=id ORDER BY id"
+        ).fetchall()
+        assert len(saved) == 2
+        assert saved[0][:5] == (None,) * 5
+        assert saved[0][5] == np.packbits(first).tobytes()
+        assert json.loads(saved[0][6])["partial_decode"] == rows[0]["partial_decode"]
+    assert not _harvest(tmp_path / "summary", iq[:2_000_000], rate, 180000, "countdown-fsk", False)
+
+
+def _block(*, repeat=True, length=55):
+    body = random_bits(np.random.default_rng(32), 448).reshape(56, 8)
+    body[0] = bits_of(length, 8)
+    if repeat:
+        body[20:50] = np.tile(body[20:26], (5, 1))
+        body[50:] = body[14:20]
+    bits = np.r_[np.tile([1, 0], 32), bits_of(0x2DD4, 16), body.ravel()]
+    return bits, gfsk(bits, 10, 100000, 20000, 0)
+
+
+def test_repeated_blocks_across_the_bank_seam(tmp_path):
+    iq = _noise(100000, 15.2)
+    bits, wave = _block()
+    for t in [3.98, 14.94]:
+        _add(iq, 100000, t, wave)
+    a, b = _harvest(tmp_path, iq, 100000, 49000, "repeated-block-fsk")
+    assert a["sample_offset"] == pytest.approx(398000, abs=3)
+    assert a["decoded"]["period_s"] == pytest.approx(10.96, abs=0.00005)
+    assert b["decoded"]["period_s"] is None
+    assert b["decoded"]["candidate_length"] == 55
+    assert b["decoded"]["repeat_agreement"] == 1
+    assert b["decoded"]["frame_hex"] == np.packbits(bits).tobytes().hex()
+
+
+@pytest.mark.parametrize(
+    ("mode", "rate"),
+    [("slotted-fsk", 50000), ("countdown-fsk", 500000), ("repeated-block-fsk", 100000)],
+)
+def test_negative_controls(mode, rate):
+    rng = np.random.default_rng(411)
+    for x in (_noise(rate, 4), np.zeros(rate, "c8"), np.ones(rate, "c8")):
+        assert not list(listen_fields.packets(x, rate, mode))
+    if mode == "slotted-fsk":
+        x, _ = _slots(380, [0, 40, 119, 198], randomise=True)
+    elif mode == "countdown-fsk":
+        x = _noise(rate, 1)
+        word, _ = _count(7)
+        word[23] ^= 1
+        _add(x, rate, 0.2, gfsk(np.r_[np.tile([0, 1], 16), word], 5, 500000, 45000, 0))
+        _add(x, rate, 0.6, gfsk(random_bits(rng, 160), 5, 500000, 45000, 0))
+    else:
+        x = _noise(rate, 1)
+        _add(x, rate, 0.2, _block(repeat=False)[1])
+        _add(x, rate, 0.6, _block(length=54)[1])
+    assert not list(listen_fields.packets(x, rate, mode))
+
+
+def test_weak_offset_repeats_keep_uncorrected_decisions():
+    bits, wave = _block()
+    iq = _noise(100000, 1)
+    shift = np.exp(2j * np.pi * 350 * np.arange(len(wave)) / 100000)
+    iq[5000:10280] += 0.002 * shift * wave
+    [(delay, check, row)] = list(listen_fields.packets(iq, 100000, "repeated-block-fsk"))
+    assert check is None and delay == pytest.approx(0.05, abs=0.00003)
+    assert 0.6 < row["decoded"]["repeat_agreement"] < 1
+    assert row["decoded"]["frame_hex"] != np.packbits(bits).tobytes().hex()
+    assert row["partial_decode"]["corrected"] == 0
+
+
+@pytest.mark.parametrize(
+    ("mode", "rate", "offset"),
+    [
+        ("slotted-fsk", 50000, 15000),
+        ("countdown-fsk", 500000, 120000),
+        ("repeated-block-fsk", 100000, 16000),
+    ],
+)
+def test_neighbour_does_not_report_on_the_tuned_channel(mode, rate, offset):
+    if mode == "slotted-fsk":
+        x, _ = _slots(380, [0, 40, 119, 198])
+    else:
+        x = _noise(rate, 1)
+        _add(x, rate, 0.25, _count(5)[1] if mode == "countdown-fsk" else _block()[1])
+    shifted = x * np.exp(2j * np.pi * offset * np.arange(len(x)) / rate)
+    assert not list(listen_fields.packets(shifted.astype("c8"), rate, mode))

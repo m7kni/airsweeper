@@ -222,13 +222,17 @@ def packets(iq, rate, mode, *, centre=None, owned=None):
     if rate <= 0 or iq.ndim != 1:
         raise ValueError("expected one channel at a positive sample rate")
     options = {"centre": centre} if mode == "iridium" and centre is not None else {}
-    if mode == "lora" and owned is not None:
+    if (mode == "lora" or PACKET_READERS.get(mode) == "listen_waveforms") and owned is not None:
         options["owned"] = owned
     result = module.read(iq, rate, mode, **options)
     for delay, check, item in result[0] if mode in ("pocsag", "flex") else result:
         if item.get("encrypted") or item.get("protected"):
             continue
-        if mode in MEASUREMENT_READERS:
+        if "partial_decode" in item:
+            if check is not None:
+                raise ValueError("partial packet cannot pass a check")
+            yield delay, None, item
+        elif mode in MEASUREMENT_READERS:
             if check is None and item.get("certainty") == "measured":
                 yield delay, None, item
         elif check or (mode == "pocsag" and item.get("certainty") == "uncertain"):

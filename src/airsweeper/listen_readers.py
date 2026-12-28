@@ -14,6 +14,7 @@ _FAMILIES = {
     "listen_sondes": ("rs41", "dfm", "m10", "m20"),
     "listen_space": ("lrpt", "hrpt", "orbcomm", "inmarsat-c", "iridium", "sat-telemetry"),
     "listen_pulses": _PULSES,
+    "listen_waveforms": ("slotted-fsk", "countdown-fsk", "repeated-block-fsk"),
     "listen_pulse_train": ("pulse-12",),
     "listen_ffsk_sync": ("ffsk-3b28",),
     "listen_paging": ("pocsag", "flex"),

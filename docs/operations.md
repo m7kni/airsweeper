@@ -320,6 +320,23 @@ to check signalling on the same channel as voice. The signalling reader
 uses the shared 48 kS/s input and can return messages and positions without
 starting the audio encoder. Include the voice reader separately for calls.
 
+Three FSK readers keep private partial messages with no check. Use
+`packet-slotted-fsk` for repeated slots, `packet-countdown-fsk` for a descending
+four-bit count and `packet-repeated-block-fsk` for repeated six-byte blocks.
+Choose a channel width of 22, 180 and 49 kHz respectively. They report no
+identity or physical reading. A missing interval means the reader could not
+confirm the next packet in the expected window.
+
+The slotted reader learns forms within a cut. Slots start at zero. Only the
+first slot of the short schedule has two states. They are labels for a bit
+pattern. Confidence is the fraction of bits matching the nearest form, the
+fraction of alternating training bits in the countdown packet, or the
+normalised correlation with the repeated block packet's opening symbols.
+These scores describe fit. They cannot give the probability of a correct message.
+The length is a candidate even if individual hard decisions disagree.
+The raw bits keep those decisions, with one for the high tone, packed most
+significant bit first. Use `frame_bits` to discard final padding.
+
 For short-range packets choose `packet-` followed by a mode from an installed
 reader's `MODES`, for example `packet-cc-50000` or `packet-wmbus`. The
 `packet-repeated-ppm`, `packet-fsk-30000`, `packet-fsk-2504`,
