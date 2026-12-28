@@ -87,3 +87,36 @@ def test_harvest_pool(launcher, tmp_path, monkeypatch, fail):
         assert set(errors) == set(plan) and not calls
     else:
         assert not errors and calls and all(item["encrypted"] for item in calls)
+
+
+def test_harvest_pool_matches_standalone(launcher, tmp_path, monkeypatch):
+    program = tmp_path / "dsd-fme-neo"
+    program.write_text(f"""#!{sys.executable}
+from pathlib import Path
+assert Path('input.wav').is_file()
+with Path(__file__).with_name('standalone').open('a') as log:
+    print('job', file=log)
+Path('events').write_text('TGT: 1; SRC: 1; ENC;')
+""")
+    program.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    iq = fourfsk.make_dmr_base(np.random.default_rng(1), 2)
+    meta = write_scene(tmp_path, "sample", iq, 440_000_000, 48000)
+    plan = parse(["440000000:15000:listen-dmr"])
+    work = decode.Work(tmp_path / "sample.sigmf-meta", meta, plan, 0, False, tmp_path, True)
+
+    monkeypatch.delenv("AIRSWEEPER_HARVEST_DECODER_POOL", raising=False)
+    standalone, errors, _, digest = decode.scan(work, None)
+    assert not errors and not (tmp_path / "jobs").exists()
+    [result] = standalone.values()
+    calls = [item for kind, item in result.output if kind == "calls"]
+    assert result.visits > 0 and calls and all(item["encrypted"] for item in calls)
+    assert (tmp_path / "standalone").read_text().splitlines() == ["job"]
+
+    monkeypatch.setenv("AIRSWEEPER_HARVEST_DECODER_POOL", str(launcher))
+    pooled, errors, _, pooled_digest = decode.scan(work, None)
+    assert not errors and pooled_digest == digest
+    assert (tmp_path / "jobs").read_text().split()[1:] == ["dsd-fme-neo"]
+    assert (tmp_path / "standalone").read_text().splitlines() == ["job"]
+    # Compare every Result field, including counters, call rows and sample ownership.
+    assert pooled == standalone
