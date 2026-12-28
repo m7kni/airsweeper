@@ -108,6 +108,23 @@ def test_move_reader_inputs(tmp_path):
     bundles.verify(folder, digest)
 
 
+def test_move_reader_inputs_exclude_planner(monkeypatch):
+    from airsweeper.harvest import decode, move
+
+    # The inventory and the saved build must agree about planner-only edits.
+    path = Path(move.__file__)
+    read = Path.read_bytes
+    old = decode.build("observe")
+    decode.build.cache_clear()
+    try:
+        monkeypatch.setattr(
+            Path, "read_bytes", lambda p: read(p) + (b"# edit" if p == path else b"")
+        )
+        assert decode.build("observe") == old, "move-only edit invalidated saved reader work"
+    finally:
+        decode.build.cache_clear()
+
+
 def test_move_overlap_and_disappearance(tmp_path):
     from airsweeper.harvest.move import decide
 
