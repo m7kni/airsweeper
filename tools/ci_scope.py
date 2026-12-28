@@ -86,7 +86,92 @@ IMAGE_TESTS = {
 }
 
 
+# The viewer reads these stores, projections and media directly. Its other
+# backend imports need one real-page pass, not every interaction in both themes.
+STORES = {
+    "catalogue.py",
+    "listen_store.py",
+    "listen_search.py",
+    "listen_conversations.py",
+    "listen_transcripts.py",
+    "listen_embed.py",
+    "listen_enhance.py",
+    "listen_metadata.py",
+    "listen_pages.py",
+    "listen_devices.py",
+    "harvest/leases.py",
+    "harvest/replica.py",
+    "harvest/evidence.py",
+    "harvest/move_schema.py",
+    "harvest/copies.py",
+    "harvest/store.py",
+    "web/message_feed.py",
+    "web/queries.py",
+}
+BACKEND = {
+    "__init__.py",
+    "__main__.py",
+    "analyse.py",
+    "burst_scan.py",
+    "calling.py",
+    "candidates.py",
+    "channel.py",
+    "cli.py",
+    "cohere_batch.py",
+    "config.py",
+    "demo.py",
+    "diagnostics.py",
+    "dvbt.py",
+    "examine.py",
+    "folding.py",
+    "gen2.py",
+    "keying.py",
+    "maintain.py",
+    "merge.py",
+    "model.py",
+    "mqtt.py",
+    "naming.py",
+    "packet_spec.py",
+    "packs.py",
+    "plan.py",
+    "quiet.py",
+    "receiver.py",
+    "record.py",
+    "reference.py",
+    "report.py",
+    "rf_health.py",
+    "sigmf.py",
+    "slicing.py",
+    "sondehub.py",
+    "sondehub_command.py",
+    "storage.py",
+    "supervise.py",
+    "survey.py",
+    "taxonomy.py",
+    "telemetry.py",
+    "trial.py",
+    "varicode.py",
+}
+
+
 def jobs(path: str, change: str) -> set[str]:
+    """Keep the full browser suite for direct inputs and anything unrecognised."""
+    selected = consumers(path, change)
+    if "browser" not in selected or not path.startswith("src/airsweeper/"):
+        return selected
+    source = path.removeprefix("src/airsweeper/")
+    if source in STORES:
+        return selected
+    if source in BACKEND or re.fullmatch(
+        r"(?:(?:detectors|synth|listen|harvest|live|sources|web)/\w+|listen_\w+)\.py"
+        r"|data/(?:types/|quality/|packets/|packs/\w+/)?[\w-]+\.toml",
+        source,
+    ):
+        return (selected - {"browser"}) | {"smoke"}
+    return selected
+
+
+def consumers(path: str, change: str) -> set[str]:
     """Return all consumers, including test fixtures and files opened outside Python."""
     if not path.isprintable() or path in SHARED:
         return FULL
@@ -111,6 +196,18 @@ def jobs(path: str, change: str) -> set[str]:
         return {"image"}
     if path == "docs.toml" or re.fullmatch(r"docs/(?:viewer/|designs/)?[^/]+\.md", path):
         return set()
+    if path == "renovate.json":
+        return set()
+    if path == "THIRD_PARTY.md":
+        return {"image"}
+    if path == "src/airsweeper/viewer/static/vendor/maplibre-LICENSE":
+        return {"image", "browser", "database"}
+    if path in {"src/airsweeper/cohere_batch.py", "src/airsweeper/listen/speech_windows.py"}:
+        return FULL - {"bench"}
+    if path in {"tests/native_stub.c", "tests/soapy_stub.c", "tools/dsd-pool.cpp"}:
+        return {"ordinary"}
+    if path == "tests/viewer/legacy_harvest.sql":
+        return {"database"}
     if path in {"src/airsweeper/bench.py", "README.md"}:
         return {"ordinary", "image", "bench"}
     if re.fullmatch(r"tools/viewer/check_\w+\.py", path):
@@ -184,13 +281,20 @@ def git(*args: str) -> bytes:
 def scope() -> set[str]:
     """Use the event base for a queue entry and the PR merge's first parent for a PR."""
     event = os.environ["EVENT"]
+    if event == "schedule" and os.environ.get("PROOF") == "success:" + os.environ["GITHUB_SHA"]:
+        return set()
     if event == "push":
         files = git("diff", "--name-only", "-z", "--no-renames", os.environ["BEFORE"], "HEAD", "--")
         proved = (
             os.environ["GITHUB_REF"] == "refs/heads/main"
             and os.environ["PROOF"] == "success:" + os.environ["GITHUB_SHA"]
         )
-        selected = {"image"} if proved else FULL.copy()
+        # Release Please owns this marker. Require fresh full CI on the exact
+        # release push even when the final queue entry only needed smoke.
+        version = b".release-please-manifest.json" in files.split(b"\0")
+        selected = {"image"} if proved and not version else FULL.copy()
+        if version:
+            selected.add("version")
         if any(
             p and not p.startswith(b".github/") and p != b"renovate.json"
             for p in files.split(b"\0")
@@ -221,10 +325,14 @@ def scope() -> set[str]:
         if {old, new} - {b"100644", b"100755", b"000000"}:
             return FULL
         selected.update(jobs(os.fsdecode(name), kind.decode()))
+    if "browser" in selected:
+        selected.discard("smoke")
     return selected
 
 
 if __name__ == "__main__":
     chosen = scope()
-    for job in sorted(FULL | {"release"}):
+    mode = "full" if "browser" in chosen else "smoke" if "smoke" in chosen else "none"
+    print(f"browser={mode}")
+    for job in sorted((FULL - {"browser"}) | {"release", "version"}):
         print(f"{job}={str(job in chosen).lower()}")

@@ -97,6 +97,7 @@ def test_scope_includes_imported_modules() -> None:
         | common
         | {
             "tools.viewer.run",
+            "tools.viewer.smoke",
             "tools.viewer.share",
             "tests.viewer.test_pointer",
             "tests.viewer.conftest",
@@ -119,5 +120,6 @@ def test_scope_includes_imported_modules() -> None:
             seen.add(name)
             path = sources[name]
             pending.update(imports(name, path, job == "bench"))
-        missing = sorted(str(sources[m]) for m in seen if job not in jobs(str(sources[m]), "M"))
+        required = {"browser", "smoke"} if job == "browser" else {job}
+        missing = sorted(str(sources[m]) for m in seen if not required & jobs(str(sources[m]), "M"))
         assert not missing, f"{job} imports files the scope would skip: {missing}"

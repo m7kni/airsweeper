@@ -10,6 +10,7 @@ import pytest
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
 FULL = {"ordinary", "database", "browser", "bench", "image"}
+SMOKE = FULL - {"browser"} | {"smoke"}
 SCREEN = "src/airsweeper/viewer/static/screens/calls.css"
 BENCH = "src/airsweeper/bench.py"
 
@@ -96,7 +97,11 @@ def classify(
         timeout=10,
     )
     flags = dict(line.split("=", 1) for line in output.read_text().splitlines())
-    assert flags.keys() == FULL | {"release"}
+    assert flags.keys() == FULL | {"release", "version"}
+    mode = flags.pop("browser")
+    assert mode in {"full", "smoke", "none"}
+    if mode != "none":
+        flags["browser" if mode == "full" else "smoke"] = "true"
     assert set(flags.values()) <= {"true", "false"}
     return {name for name, value in flags.items() if value == "true"}
 
@@ -125,15 +130,27 @@ def classify(
         (("src/airsweeper/viewer/static/screens/new.py",), FULL),
         (("docs/line\nbreak.md",), FULL),
         (("docs/telemetry.md",), {"ordinary"}),
-        (("src/airsweeper/listen_meters.py", "docs/guide.md"), FULL),
+        (("renovate.json",), set()),
+        (("THIRD_PARTY.md",), {"image"}),
+        (("tests/viewer/legacy_harvest.sql",), {"database"}),
+        (("tools/viewer/smoke.py",), FULL),
+        (("src/airsweeper/listen/speech_windows.py",), SMOKE - {"bench"}),
+        (("src/airsweeper/listen_meters.py", "docs/guide.md"), SMOKE),
         (("src/airsweeper/viewer/new/file.py",), FULL),
         (("tests/viewer/data/servers.py",), FULL),
         (("tests/conftest.py",), FULL),
         (("tests/test_listen_sensors.py",), {"ordinary", "image"}),
-        (("src/airsweeper/detectors/paging.py",), FULL),
-        (("src/airsweeper/synth/alternation.py",), FULL),
+        (("src/airsweeper/detectors/paging.py",), SMOKE),
+        (("src/airsweeper/synth/alternation.py",), SMOKE),
         ((".github/workflows/ci.yml",), FULL),
         (("Dockerfile",), FULL),
+        (("src/airsweeper/cli.py",), SMOKE),
+        (("src/airsweeper/data/quality/tones.toml",), SMOKE),
+        (("src/airsweeper/schema.sql",), FULL),
+        (("src/airsweeper/unknown.py",), FULL),
+        (("src/airsweeper/cli.py", SCREEN), FULL),
+        (("src/airsweeper/cli.py", "tests/test_telemetry.py"), SMOKE),
+        (("src/airsweeper/cli.py", "src/airsweeper/listen_store.py"), FULL),
         ((), FULL),
     ],
 )
@@ -181,7 +198,7 @@ def test_ci_paths_full_gate(tmp_path: Path, event: str) -> None:
         ),
         (
             ("src/airsweeper/harvest/checkpoint.py", "tests/test_harvest_checkpoint.py"),
-            FULL - {"bench"},
+            SMOKE - {"bench"},
         ),
         (
             (
@@ -192,6 +209,16 @@ def test_ci_paths_full_gate(tmp_path: Path, event: str) -> None:
                 "tests/test_telemetry.py",
             ),
             {"ordinary"},
+        ),
+        (("src/airsweeper/listen_store.py",), FULL - {"bench"}),
+        (("src/airsweeper/listen_fill.sql",), FULL - {"bench"}),
+        (
+            (
+                "src/airsweeper/detectors/tones.py",
+                "tests/detectors/test_tones.py",
+                "tests/test_listen_tetra.py",
+            ),
+            SMOKE,
         ),
         (("src/airsweeper/detectors/ofdm.py", "tests/detectors/test_ofdm.py"), FULL - {"browser"}),
     ],
