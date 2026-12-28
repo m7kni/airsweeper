@@ -73,6 +73,12 @@ code and polarity pairs. Unclassified destinations stay separate. Without a netw
 the result is an estimate. The gap limits are provisional and run from the previous end.
 A control message on the same frequency alone cannot supply a missing identity.
 
+For an explicit [local channel map](../listen.md#match-control-grants-to-calls),
+`listen_trunk` reads checked messages in UTC order alongside the calls. A recent grant can
+supply a route, never a native call identifier. The group stays uncertain. The private export
+uses the conversation key as the inferred call reference so a reused address cannot join
+separate conversations. Neither the map nor the inferred references change the original events.
+
 Each rebuild counts positive pauses before applying the limits. Counts cover consecutive
 transmissions on the same route, recording and channel. Overlaps and recording boundaries
 cannot establish silence. Use `airsweeper listen conversations --database PATH --gaps`

@@ -23,7 +23,7 @@ def _time(second):
     return f"2025-01-01T00:00:{second:02d}Z"
 
 
-def _control(folder, mode, channel, second):
+def _control(folder, mode, channel, second, *, peer=31):
     if mode == "dmr-data":
         raw = bytes([0xB1, 0, 0, channel << 4, 0, 0, 31, 0, 0, 24 + second])
         iq = dmr_data.signalling(np.random.default_rng(1), [(3, raw)] * 5)
@@ -34,7 +34,7 @@ def _control(folder, mode, channel, second):
         block = tx.p25_encode(np.concatenate([head, check]))
         iq = tx.p25_iq(np.tile(tx.p25_unit(7, block), 8))
     else:
-        called, caller = (31, 24) if second == 0 else (24, 31)
+        called, caller = (peer, 24) if second == 0 else (24, peer)
         word = (1 << 47) | (3 << 40) | (called << 27) | (channel << 15) | (caller << 2)
         gtc = tx.bits_of(word << 16 | tx.mpt_checks(word), 64)
         bits = np.tile(np.concatenate([tx.bits_of(tx.mpt_system_word(123), 64), gtc]), 4)
@@ -113,7 +113,7 @@ def test_trunk_reply(tmp_path, control, voice):
     assert members == [(keys[0], 1, 1), (keys[0], 2, 1), (keys[2], 3, 1)]
     assert [item["event_key"] for item in links] == keys[:2]
     assert [item["system_id"] for item in links] == ["demo", "demo"]
-    assert links[0]["call_id"] and links[0]["call_id"] == links[1]["call_id"]
+    assert links[0]["call_id"] == links[1]["call_id"] == keys[0]
 
 
 @pytest.mark.parametrize(
@@ -124,9 +124,60 @@ def test_trunk_reply(tmp_path, control, voice):
         {"group": False},
         {"call_id": "native"},
         {"frequency_hz": REPLY},
+        {"source": "25"},
+        {"utc": _time(3)},
     ],
 )
 def test_trunk_conflict(tmp_path, change):
     call = _call("dmr", 1, FIRST) | change
     rows = _control(tmp_path, "dmr-data", 3, 0)
     assert _run(tmp_path, "dmr-data", [*rows, ("calls", call)]) == []
+
+
+def test_trunk_reassignment_and_future_grant(tmp_path):
+    rows = _control(tmp_path, "mpt", 3, 0)
+    # A second, incompatible assignment before the voice starts makes this ambiguous.
+    for kind, other in _control(tmp_path, "mpt", 3, 0, peer=42):
+        rows.append((kind, dict(other, recording="other")))
+    rows += _control(tmp_path, "mpt", 5, 2)
+    rows += [("calls", _call("nfm", 1, hz)) for hz in (FIRST, REPLY)]
+    assert _run(tmp_path, "mpt", rows) == []
+
+
+def test_trunk_default_rebuild_preserves_original_calls(tmp_path):
+    rows = _control(tmp_path, "p25-data", 3, 0) + _control(tmp_path, "p25-data", 5, 2)
+    rows += [("calls", _call("p25", t, hz)) for t, hz in [(1, FIRST), (3, REPLY)]]
+    assert len(_run(tmp_path, "p25-data", rows)) == 2
+    path = tmp_path / "listen.db"
+    assert cli.main(["listen", "conversations", "--database", str(path)]) == 0
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT count(*) FROM conversations").fetchone() == (2,)
+        assert db.execute("SELECT count(*) FROM messages").fetchone() == (len(rows) - 2,)
+        for (raw,) in db.execute("SELECT fields FROM calls"):
+            assert {"system_id", "call_id"}.isdisjoint(json.loads(raw))
+
+
+def test_trunk_duplicate_map_rejected_before_export(tmp_path):
+    path = tmp_path / "listen.db"
+    with listen_store.run(path, {}):
+        pass
+    out = tmp_path / "links.jsonl"
+    plan = tmp_path / "map.json"
+    plan.write_text(
+        '[{"protocol":"mpt","system_id":"demo","control_hz":440000000,'
+        '"channels":{"3":441000000,"3":442000000}}]'
+    )
+    with pytest.raises(SystemExit, match="2"):
+        cli.main(
+            [
+                "listen",
+                "conversations",
+                "--database",
+                str(path),
+                "--trunk-map",
+                str(plan),
+                "--output",
+                str(out),
+            ]
+        )
+    assert not out.exists()

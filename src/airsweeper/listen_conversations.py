@@ -69,9 +69,10 @@ class Part:
     copy_of: int | None = None
     gap: float = 0
     tunings: list[Part] = field(default_factory=list)  # other readings of the same transmission
+    grant_system: str | None = None
 
 
-def _part(row):
+def _part(row, grants=None):
     (
         call,
         key,
@@ -121,7 +122,20 @@ def _part(row):
         audience = ("private", *sorted((src, dst)))
     else:
         audience = ("unknown", dst, f.get("group"), src if not reference else None)
-    if reference and system and not conflict:
+    grant_system = None
+    if (
+        grants
+        and not (system or reference or conflict or encrypted)
+        and end > start
+        and (hint := grants.match(start, mode, hz, slot, src, dst, f))
+    ):
+        grant_system = system = hint[0]
+        # A tuple cannot collide with a decoder's native string reference.
+        reference = ("grant", hint[1])
+        if mode in ("dmr", "p25"):
+            audience = ("group", dst)
+        reason = "channel grant"
+    elif reference and system and not conflict:
         reason = "call identifier"
     elif audience[0] != "unknown":
         reason = audience[0]
@@ -160,6 +174,7 @@ def _part(row):
             *(encrypted or False, slot, code, src, group or dst, tone[0], tone[1] or None),
             *(system, reference, f.get("group")),
         ),
+        grant_system=grant_system,
     )
 
 
@@ -247,7 +262,7 @@ def _copy(first, part):
     )
 
 
-def _groups(rows, limits, gaps):
+def _groups(rows, limits, gaps, grants=None):
     """Consume calls in UTC order. An ambiguous overlap breaks the chain."""
     active = {}
 
@@ -263,7 +278,7 @@ def _groups(rows, limits, gaps):
         ]
         return min(near)[1] if near else (p.route, step)
 
-    for p in _transmissions(map(_part, rows)):
+    for p in _transmissions(_part(row, grants) for row in rows):
         at = place(p)
         while at in active:
             members, last, channel = active[at]
@@ -315,14 +330,14 @@ _POSTGRES = """SELECT e.id,e.event_key,e.t,e.freq_hz,p.name,c.slot,c.audio_secon
  JOIN protocol p ON p.id=e.protocol_id WHERE c.status!='failed' ORDER BY e.t,e.event_key"""
 
 
-def rebuild(db, *, replica=False, overrides=()):
+def rebuild(db, *, replica=False, overrides=(), grants=None):
     """Replace derived rows within the writer transaction after a completed run."""
     job = telemetry.start(parent=diagnostics.token(), kind="worker")
     began = time.monotonic()
     job.phase("write")
     try:
         with job.reader("conversations"):
-            counts = _rebuild(db, replica, overrides)
+            counts = _rebuild(db, replica, overrides, grants)
     except BaseException as exc:
         job.finish(error=exc)
         raise
@@ -336,7 +351,7 @@ def rebuild(db, *, replica=False, overrides=()):
     return counts
 
 
-def _rebuild(db, replica, overrides):
+def _rebuild(db, replica, overrides, grants):
     if not replica and not db.in_transaction:
         db.execute("BEGIN IMMEDIATE")
     target = "call(event_id)" if replica else "calls(id)"
@@ -413,7 +428,9 @@ def _rebuild(db, replica, overrides):
                     )
                     rows.clear()
 
-        for group in _groups(db.execute(_POSTGRES if replica else _SQLITE), limits, gaps):
+        for group in _groups(db.execute(_POSTGRES if replica else _SQLITE), limits, gaps, grants):
+            if grants:
+                grants.emit(group)
             first = group[0]
             end = max(p.end for p in group)
             parent = (
@@ -547,14 +564,20 @@ def command(argv):
         help="save a pause limit and regroup this store (repeatable)",
     )
     action.add_argument("--gaps", action="store_true", help="show measured pause counts")
+    action.add_argument(
+        "--trunk-map",
+        type=Path,
+        help="regroup local calls using a JSON channel map and write the inferred links",
+    )
     action.add_argument("--list", action="store_true", help="list all members in order")
     action.add_argument("--words", help="find a phrase in local transcripts")
     action.add_argument("--play", metavar="ID", help="render one conversation")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
     query = args.list or args.words is not None or args.play is not None
-    if query != bool(args.output) or (query and args.dsn_file):
-        parser.error("search and playback require a local database and output path")
+    export = query or args.trunk_map is not None
+    if export != bool(args.output) or (export and args.dsn_file):
+        parser.error("exports require a local database and output path")
     try:
         with diagnostics.command("conversations"):
             return _run(args, query)
@@ -614,6 +637,15 @@ def _run(args, query):
                     for row in rows:
                         print(json.dumps(dict(row)), file=stream)
                 return 0
-            counts = rebuild(db, overrides=args.gap or ())
+            if args.trunk_map:
+                from airsweeper.listen_trunk import Grants, read_plans
+
+                plans = read_plans(args.trunk_map)
+                with os.fdopen(
+                    os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
+                ) as stream:
+                    counts = rebuild(db, grants=Grants(db, plans, stream))
+            else:
+                counts = rebuild(db, overrides=args.gap or ())
     print(json.dumps(counts, sort_keys=True))
     return 0

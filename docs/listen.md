@@ -437,6 +437,33 @@ Paths are absolute or relative to the data folder. For the search copy, use `con
 
 Open **Conversations** on the web page. Search by words, UTC time, frequency, type, talk group or radio ID. A matching transcript or checked message returns the whole conversation. The page lists up to 100 related messages per conversation. When a word search matches a message beyond that list but none in it, the page shows a matching excerpt separately. The web server has no login: anyone who can reach it can read this private data and play its audio. Keep it on a private interface. If the store is unavailable, check the paths and regroup it. If audio is unavailable, check the audio root and original files.
 
+### Match control grants to calls
+
+For calls that change frequency between replies, save the checked control messages with
+`--save-data` in the same private SQLite store as the voice calls. The recordings need a
+common UTC clock. Put the control frequency and its logical channel numbers in a private
+JSON file. This invented example maps two DMR Tier III channels to voice frequencies in Hz:
+
+```json
+[{"protocol":"dmr-data","control_hz":440000000,"system_id":"demo","channels":{"3":441000000,"5":442000000}}]
+```
+
+Use one entry per control frequency and protocol. Give unrelated systems different names.
+For `p25-data`, use the full decimal channel number including the identifier bits. For
+`mpt`, map GTC channels to `nfm` calls. Use a new file for the links:
+
+```sh
+airsweeper listen conversations --database calls/listen.db --trunk-map plan.json --output links.jsonl
+```
+
+A clear call needs an unambiguous grant less than two seconds old on its exact frequency
+and slot. Digital group calls must agree with the granted destination. MPT 1327 replies
+must use the same pair of ordinary addresses. The usual pause and access checks still apply.
+Each JSON line links a voice `event_key` to the mapped `system_id` and the estimated
+`call_id` (the conversation key). Keep the links private. Regroup with the map again after
+an import or another rebuild: the store keeps the grouping, not the map or inferred identifiers.
+Tests use synthetic control signals and invented voice events, not speech or recordings from a radio.
+
 ## Transcribe calls locally
 
 Transcription reads MP3s from an existing private SQLite store. It excludes calls marked encrypted, but can transcribe calls whose encryption state was not stated. Transcripts can contain sensitive speech and can be wrong. Keep the database private and check the words against the audio.
