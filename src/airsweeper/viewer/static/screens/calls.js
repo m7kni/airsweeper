@@ -205,7 +205,7 @@ function render(view, ctx) {
   const secret = { true: "yes", false: "no" }[one(filters, "encrypted")];
   const narrow = matchMedia("(max-width: 900px)"); // the filter summary is visible at the same breakpoint
   const summary = h("summary", {}, "Filters");
-  const side = h("details", { class: "filters call-filters", open: !narrow.matches });
+  const side = h("details", { class: "filters call-filters", "aria-label": "Filters", open: !narrow.matches });
   narrow.addEventListener("change", () => {
     const active = document.activeElement;
     side.open = !narrow.matches || (active !== summary && side.contains(active));
