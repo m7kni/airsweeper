@@ -119,6 +119,23 @@ def test_refuse_untracked_radio(postgres) -> None:
     ).fetchone() == (None, None)
 
 
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "DROP TABLE IF EXISTS radio.encrypted_copy",
+        "DROP TRIGGER IF EXISTS encrypted_copy ON radio.call",
+        "ALTER TABLE radio.call DISABLE TRIGGER USER",
+    ],
+)
+def test_missing_copy_marks(world: World, damage: str) -> None:
+    world.pg.execute(damage)
+    assert world.browser().get("/readyz").status_code == 503
+    with pytest.raises(ValueError, match="copy marks"):
+        listen_search.initialise(world.pg)
+    with pytest.raises(ValueError, match="copy marks"):
+        migrate.migrate(world.settings)
+
+
 def test_radio_drift(world: World) -> None:
     world.pg.execute("UPDATE radio.migration SET checksum=repeat('0',64)")
     with pytest.raises(ValueError, match="checksum"):
