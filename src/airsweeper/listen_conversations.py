@@ -394,6 +394,8 @@ def _rebuild(db, replica, overrides, grants):
     _create_members(db, replica)
     saved_speakers = False
     if replica:
+        db.execute("""CREATE INDEX IF NOT EXISTS conversation_member_copy
+            ON conversation_members(copy_of) WHERE copy_of IS NOT NULL""")
         db.execute("""CREATE OR REPLACE VIEW conversation_parts AS
           SELECT g.id,g.version,g.start_utc,g.end_utc,g.reason,g.uncertain,m.ordinal,
             m.call,m.copy_of,m.speaker,m.gap_seconds,e.t,e.seconds,e.freq_hz,c.mp3

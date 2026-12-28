@@ -220,8 +220,7 @@ class Positions(_Smaller):
         if self.match.marker is not None:
             scope += " AND o.event_id<=%(_marker)s"
             values["_marker"] = self.match.marker
-        # The loader copies event time to position, without a time-only index. Find
-        # the cutoff with a bounded sort, then read all ties at both ends before
+        # Find the cutoff on the position time index, then read all ties at both ends before
         # comparing cursor keys. Already seen ties must not consume the next step.
         until = "<" if place.uid == NIL else "<="
         return (
