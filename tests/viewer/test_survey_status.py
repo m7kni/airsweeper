@@ -21,7 +21,9 @@ def test_viewer_reference(
     assert carrier["available"] and not carrier["missing"]
     assert carrier["tested"] and 0 < carrier["false_limit"] < 1
 
-    monkeypatch.setattr(reference, "_bundled", lambda country: small if country == "uk" else None)
+    monkeypatch.setattr(
+        reference, "_snapshot", lambda tables: small if tables.manifest.id == "uk" else None
+    )
     url = "/api/v1/register"
     reply = client.get(url, params={"hz": 453_001_000, "type": "nfm-voice"})
     assert reply.json()["dated"] == small.dated
