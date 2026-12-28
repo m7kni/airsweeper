@@ -419,7 +419,7 @@ class Dsd:
                     and (not label or calls[i].code == label or (mixed and not calls[i].code))
                 ]
                 candidates = {calls[i].slot for i in indices}
-                parallel = len(indices) == 2 and (len(candidates) == 2 or None in candidates)
+                parallel = len(indices) == 2 and candidates == {1, 2}
             if (
                 indices
                 and (len(indices) == 1 or parallel)
