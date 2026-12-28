@@ -46,6 +46,17 @@ def test_il2p_checks(four, baseline):
         assert rows == list(listen_fields.packets(iq, RATE, "il2p"))
 
 
+@pytest.mark.parametrize(("damage", "expected"), [(0, (1, 0)), (0x71, (0, 1))])
+def test_il2p_quiet_shoulders_do_not_set_the_slicer(damage, expected):
+    # Filter round-off outside the burst has a phase but no usable signal.
+    iq = np.pad(_burst(damage=damage), 10000)
+    phase = np.arange(iq.size) * (2 * np.pi * 5000 / RATE)
+    iq += (np.exp(1j * phase) * 1e-6).astype(iq.dtype)
+    rows, counts = listen_packet_fec.read_counted(iq, RATE, "il2p")
+    assert counts == expected
+    assert len(rows) == expected[0]
+
+
 def test_il2p_checks_at_window_edge():
     iq = np.pad(_burst(damage=0x71), (4 * RATE - 1300, 0))
     assert listen_packet_fec.read_counted(iq, RATE, "il2p") == ([], (0, 1))
