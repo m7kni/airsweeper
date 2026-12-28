@@ -57,9 +57,13 @@ def test_publish_collection(world: World, data: Folder) -> None:
     assert example["pinned"] and abs(example["hz"] - 433_200_000) < 2000
     files = example["files"]
     iq = client.get(f"{GUIDE}/files/{files['iq']}")
-    meta = client.get(f"{GUIDE}/files/{files['iqmeta']}", headers={"Range": "bytes=0-"})
+    metadata = f"{GUIDE}/files/{files['iqmeta']}"
+    meta = client.get(metadata)
+    ranged = client.get(metadata, headers={"Range": "bytes=0-"})
     assert iq.status_code == 200 and iq.content == originals["iq"]
-    assert meta.status_code == 206 and meta.content == originals["iqmeta"]
+    assert meta.status_code == 200 and meta.content == originals["iqmeta"]
+    assert ranged.status_code == 206 and ranged.content == meta.content
+    assert ranged.headers["content-type"] == "application/json"
     assert meta.headers["content-type"] == "application/json"
     assert meta.json()["captures"][0]["core:frequency"] == example["hz"]
     assert (
