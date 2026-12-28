@@ -7,7 +7,9 @@ shares a mistake with it cannot hide that mistake.
 import json
 import logging
 import os
+import runpy
 import sqlite3
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -15,7 +17,7 @@ import numpy as np
 import pytest
 
 from airsweeper import cli, dmr_keyring, harvest, listen_dmr
-from airsweeper.harvest import bundles, decode, leases, move, planner, run, store
+from airsweeper.harvest import bundles, cluster, decode, leases, move, planner, run, store
 from airsweeper.synth import fourfsk
 from airsweeper.synth.scene import mix, write_scene
 from tests.test_telemetry import signals
@@ -479,6 +481,35 @@ def test_an_approved_earlier_build_is_accepted_with_the_same_keyring(use, tmp_pa
     history = _approve(data, monkeypatch)
     store.compatible(data / "harvest.db", {"packet-dmr"}, history)
     assert run(data, [source], [CHANNEL], 1, 0, False, False, retain=True)
+
+
+@pytest.mark.parametrize("extra", [[], ["--apply"]], ids=["preview", "apply"])
+def test_backfill_says_what_is_wrong_with_the_keyring_file(
+    use, tmp_path, monkeypatch, capfd, extra
+):
+    _, data = _harvested(use, tmp_path, monkeypatch, WORD)
+    use(_entry("lab", WORD)).chmod(0o644)
+    before = _rows(data / "harvest.db")
+    command = ["backfill", "--data", str(data), "--reader", "packet-dmr", *extra]
+    assert cli.main(command) != 0
+    out, err = capfd.readouterr()
+    assert "chmod 600" in err
+    _holds_no_secret(out + err)
+    assert _rows(data / "harvest.db") == before
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+def test_move_says_what_is_wrong_with_the_keyring_file(use, monkeypatch):
+    use(_entry("lab", WORD)).chmod(0o644)
+    monkeypatch.setattr(cluster, "settings", lambda path: dmr_keyring.load())
+    monkeypatch.setattr(sys, "argv", ["move", "index", "unused"])
+    mask = os.umask(0o077)
+    try:
+        with pytest.raises(SystemExit) as stopped:
+            runpy.run_module("airsweeper.harvest.move", run_name="__main__")
+    finally:
+        os.umask(mask)
+    assert stopped.value.code == "the DMR keyring must be yours alone: chmod 600"
 
 
 def test_the_harvest_tries_a_ranged_entry_on_its_channel(use, tmp_path):
