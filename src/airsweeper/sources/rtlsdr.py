@@ -8,18 +8,33 @@ from __future__ import annotations
 
 import re
 import select
+import signal
 import subprocess
 import time
 from contextlib import closing
 from datetime import UTC, datetime
+from os import SEEK_END
 from pathlib import Path
 from shutil import which
+from tempfile import TemporaryFile
+from typing import BinaryIO
 
 from airsweeper import diagnostics
 from airsweeper.sources.base import SETTLE_S, Capture, Pace, RadioInfo, SourceError, Writer
 
 PROGRAM = "rtl_sdr"
 PATIENCE_S = 15.0
+STOP_S = 1.0
+STDERR_BYTES = 4096
+# Complete lines from rtl-sdr's convenience.c and librtlsdr.c. Status readers get only fixed hints.
+_STDERR_HINTS = {
+    b"No supported devices found.": "no supported RTL-SDR device was found",
+    b"No matching devices found.": "the requested RTL-SDR device was not found",
+    b"usb_open error -3": "check USB permissions for the RTL-SDR device",
+    b"usb_claim_interface error -6": (
+        "the RTL-SDR USB interface is busy; check for another program or a kernel driver"
+    ),
+}
 # the steps of the R820T and R860 tuners, which nearly all sticks use
 GAINS = (
     0.9, 1.4, 2.7, 3.7, 7.7, 8.7, 12.5, 14.4, 15.7, 16.6, 19.7, 20.7, 22.9, 25.4, 28.0, 29.7,
@@ -48,6 +63,37 @@ def serials() -> list[str]:
     )
 
 
+def _finish(process: subprocess.Popen[bytes], eof: bool) -> tuple[int, bool]:
+    """Reap the child and distinguish a requested stop from an unexpected failure."""
+    if eof:
+        # Stdout can close just before a failed process becomes waitable.
+        try:
+            return process.wait(timeout=STOP_S), False
+        except subprocess.TimeoutExpired:
+            pass
+    if (code := process.poll()) is not None:
+        return code, False
+    process.terminate()
+    try:
+        code = process.wait(timeout=STOP_S)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        code = process.wait()
+        return code, code in (-signal.SIGTERM, -signal.SIGKILL)
+    return code, code == -signal.SIGTERM
+
+
+def _stderr_hint(stderr: BinaryIO) -> str:
+    size = stderr.seek(0, SEEK_END)
+    # Read one extra byte to recognise a newline just before the window.
+    stderr.seek(max(0, size - STDERR_BYTES - 1))
+    tail = stderr.read(STDERR_BYTES + 1)
+    if size > STDERR_BYTES:
+        _, _, tail = tail.partition(b"\n")
+    lines = set(tail.split(b"\n")[:-1])  # The last element may be an unfinished line.
+    return next((hint for line, hint in _STDERR_HINTS.items() if line in lines), "")
+
+
 class RtlSdr:
     def __init__(self, serial: str = "") -> None:
         if which(PROGRAM) is None:
@@ -68,52 +114,65 @@ class RtlSdr:
         count = wanted + skip // 2 + 65_536
         argv = [PROGRAM, "-f", str(centre_hz), "-s", str(rate_hz), "-g", f"{gain:.1f}"]
         argv += ["-n", str(count), *(("-d", self.serial) if self.serial else ()), "-"]
-        process = subprocess.Popen(
-            argv,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            bufsize=0,
-        )
-        assert process.stdout is not None
-        limit = time.monotonic() + 1.5 * seconds + PATIENCE_S
         left = 2 * wanted
         first = None
         pace = Pace(rate_hz)
-        try:
-            with path.open("wb") as out, closing(Writer(out)) as writer:
-                while left > 0 and (patience := limit - time.monotonic()) > 0:
-                    if writer.problem:
-                        break
-                    if writer.full():
-                        time.sleep(0.01)  # the radio then loses samples, which the clock shows
-                        continue
-                    # the program can live on without giving samples, and a plain read would then wait for ever
-                    if not select.select([process.stdout], [], [], patience)[0]:
-                        break
-                    data = process.stdout.read(262_144)
-                    if not data:
-                        break
-                    if skip:
-                        cut = min(skip, len(data))
-                        skip -= cut
-                        data = data[cut:]
-                    if not data:
-                        continue
-                    first = first or time.time()
-                    data = data[:left]
-                    writer.put(data)
-                    left -= len(data)
-                    pace.add(len(data) // 2)
-            elapsed = time.time() - first if first else 0.0
-        finally:
-            process.kill()
-            process.stdout.close()
-            diagnostics.log("child", code=process.wait())
-        if writer.problem:
-            raise writer.problem
-        if first is None:
-            raise SourceError("rtl_sdr gave no samples; is another program using the radio?")
+        # A pipe for stderr could fill while we're waiting for samples on stdout.
+        with (
+            TemporaryFile() as stderr,
+            subprocess.Popen(
+                argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr, bufsize=0
+            ) as process,
+        ):
+            assert process.stdout is not None
+            limit = time.monotonic() + 1.5 * seconds + PATIENCE_S
+            pending = b""
+            eof = False
+            try:
+                with path.open("wb") as out, closing(Writer(out)) as writer:
+                    while left > 0 and (patience := limit - time.monotonic()) > 0:
+                        if writer.problem:
+                            break
+                        if writer.full():
+                            time.sleep(0.01)  # the radio then loses samples, which the clock shows
+                            continue
+                        # The program can stay alive without giving samples.
+                        if not select.select([process.stdout], [], [], patience)[0]:
+                            break
+                        data = process.stdout.read(262_144)
+                        if not data:
+                            eof = True
+                            break
+                        if skip:
+                            cut = min(skip, len(data))
+                            skip -= cut
+                            data = data[cut:]
+                        # A read can end between I and Q. Carry the byte, but never write or count it alone.
+                        data = pending + data
+                        paired = len(data) - len(data) % 2
+                        pending = data[paired:]
+                        data = data[: min(paired, left)]
+                        if not data:
+                            continue
+                        first = first or time.time()
+                        writer.put(data)
+                        left -= len(data)
+                        pace.add(len(data) // 2)
+                elapsed = time.time() - first if first else 0.0
+            finally:
+                code, stopped = _finish(process, eof)
+                diagnostics.log("child", code=code)
+            if writer.problem:
+                raise writer.problem
+            failed = code != 0 and not stopped
+            if failed or first is None:
+                problem = (
+                    f"rtl_sdr exited with code {code}"
+                    if failed
+                    else "rtl_sdr gave no samples; is another program using the radio?"
+                )
+                hint = _stderr_hint(stderr)
+                raise SourceError(f"{problem}: {hint}" if hint else problem)
         start = datetime.fromtimestamp(first, UTC)
         dropped, gaps = pace.finish()
         return Capture((2 * wanted - left) // 2, dropped, start, elapsed, gaps)

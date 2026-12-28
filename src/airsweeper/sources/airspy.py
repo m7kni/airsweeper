@@ -8,7 +8,9 @@ program sees them, so no buffer of ours can prevent that. It counts them, and th
 from __future__ import annotations
 
 import ctypes
+import re
 import time
+from contextlib import closing
 from ctypes import CFUNCTYPE, POINTER, byref, c_char_p, c_int, c_uint8, c_uint32, c_uint64, c_void_p
 from ctypes.util import find_library
 from datetime import UTC, datetime
@@ -19,6 +21,7 @@ from airsweeper.sources.base import SETTLE_S, Capture, Pace, RadioInfo, SourceEr
 
 INT16_IQ = 2
 OK = 0
+MAX_GAIN = 21
 
 
 class _Transfer(ctypes.Structure):
@@ -56,6 +59,8 @@ def serials() -> list[str]:
 
 class Airspy:
     def __init__(self, serial: str = "", library: Any = None) -> None:
+        if serial and re.fullmatch(r"(?:0[xX])?[0-9a-fA-F]{1,16}", serial) is None:
+            raise SourceError("an Airspy serial needs 1 to 16 hexadecimal digits")
         self._library = library or _library()
         self._device = c_void_p()
         if serial:
@@ -65,8 +70,12 @@ class Airspy:
             result = self._library.airspy_open(byref(self._device))
         if result != OK:
             raise SourceError(f"cannot open the Airspy: {self._say(result)}")
-        self._check(self._library.airspy_set_sample_type(self._device, c_int(INT16_IQ)))
-        self._check(self._library.airspy_set_rf_bias(self._device, c_uint8(0)))
+        try:
+            self._check(self._library.airspy_set_sample_type(self._device, c_int(INT16_IQ)))
+            self._check(self._library.airspy_set_rf_bias(self._device, c_uint8(0)))
+        except BaseException:
+            self.close()
+            raise
 
     def _say(self, code: int) -> str:
         text = self._library.airspy_error_name(c_int(code))
@@ -82,7 +91,7 @@ class Airspy:
         rates = (c_uint32 * count.value)()
         self._check(self._library.airspy_get_samplerates(self._device, rates, count))
         best_first = tuple(sorted((int(r) for r in rates), reverse=True))
-        gains = tuple(float(g) for g in range(22))
+        gains = tuple(float(g) for g in range(MAX_GAIN + 1))
         return RadioInfo("airspy", 24_000_000, 1_766_000_000, best_first, 0.8, gains, "ci16_le")
 
     def capture(
@@ -93,16 +102,17 @@ class Airspy:
             raise SourceError("an Airspy needs a rate of at least 1 million samples a second")
         # it need not be one that the radio lists: a Mini lists 6 and 3 million but also gives 10
         self._check(library.airspy_set_samplerate(device, c_uint32(rate_hz)))
-        self._check(library.airspy_set_linearity_gain(device, c_uint8(round(gain))))
+        self._check(
+            library.airspy_set_linearity_gain(device, c_uint8(round(min(max(gain, 0), MAX_GAIN))))
+        )
+        self._check(library.airspy_set_freq(device, c_uint32(centre_hz)))
         wanted = round(seconds * rate_hz)
         skip = round(SETTLE_S * rate_hz)
         left = wanted
         first = 0.0
         pace = Pace(rate_hz, driver_tells=True)
-        # opened here, so that a folder that cannot be written to is an error before the radio starts
-        with path.open("wb") as out:
-            # The callback runs on libairspy's own thread and must return quickly, so another thread writes.
-            writer = Writer(out)
+        # Open the file before starting the radio. Its callback runs on libairspy's thread, so another thread writes.
+        with path.open("wb") as out, closing(Writer(out)) as writer:
 
             def receive(pointer: Any) -> int:
                 nonlocal skip, left, first
@@ -127,21 +137,20 @@ class Airspy:
                 return 0 if left > 0 else -1
 
             callback = _Callback(receive)
-            began = time.monotonic()
+            limit = time.monotonic() + 1.2 * seconds + 5
+            self._check(library.airspy_start_rx(device, callback, None))
             try:
-                self._check(library.airspy_start_rx(device, callback, None))
-                self._check(library.airspy_set_freq(device, c_uint32(centre_hz)))
-                limit = began + 1.2 * seconds + 5
                 while left > 0 and not writer.problem and time.monotonic() < limit:
                     time.sleep(0.02)
-                elapsed = time.time() - first if first else 0.0
             finally:
                 library.airspy_stop_rx(device)
-                writer.close()
+            elapsed = time.time() - first if first else 0.0
         if writer.problem:
             raise writer.problem
+        if left == wanted:
+            raise SourceError("the Airspy gave no samples before the capture deadline")
         dropped, gaps = pace.finish()
-        start = datetime.fromtimestamp(first or time.time(), UTC)
+        start = datetime.fromtimestamp(first, UTC)
         return Capture(wanted - left, dropped, start, elapsed, gaps)
 
     def close(self) -> None:
