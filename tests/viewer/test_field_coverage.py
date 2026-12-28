@@ -69,7 +69,7 @@ OTHER = {
     "activity_hour", "batch", "budget", "burst", "burst_activity", "call_transcript",
     "channel_level", "embedding", "embedding_control", "embedding_model", "embedding_send", "harvest_control", "harvest_job",
     "harvest_source", "harvest_transcript", "import_source", "metadata_range", "modulation", "reading", "reading_minute",
-    "recording_activity", "search_version", "transcript_model",
+    "migration", "recording_activity", "search_version", "transcript_model",
 }  # fmt: skip
 WORDS = {"event.kind": "call", "event.checked": "passed", "event.encrypted": False}
 

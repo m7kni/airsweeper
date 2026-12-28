@@ -123,7 +123,8 @@ def viewer(
 ) -> Generator[str]:
     """Run "airsweeper viewer" on a free port, with "more" settings. Gives its address, with a slash.
 
-    With "edit", a connection string that may write, the viewer starts its worker too.
+    With "edit", a connection string that may write, migrate before starting the viewer
+    and its worker. A browser check cannot prepare tables until the viewer is ready.
     """
     secret = folder / "read.dsn"
     secret.write_text(dsn)
@@ -141,8 +142,17 @@ def viewer(
         text += f"copies = '{copies}'\n"
     config.write_text(text + more)
     environment = {k: v for k, v in os.environ.items() if not k.startswith("AIRSWEEPER_")}
-    command = [sys.executable, "-m", "airsweeper.cli", "viewer", "--config", str(config)]
-    process = subprocess.Popen(command, env=environment, stdout=subprocess.DEVNULL)
+    command = [sys.executable, "-m", "airsweeper.cli", "viewer"]
+    options = ["--config", str(config)]
+    if edit:
+        subprocess.run(
+            [*command, "migrate", *options],
+            env=environment,
+            stdout=subprocess.DEVNULL,
+            check=True,
+            timeout=60,
+        )
+    process = subprocess.Popen([*command, *options], env=environment, stdout=subprocess.DEVNULL)
     try:
         url = f"http://127.0.0.1:{port}/"
         _ready(url, process)
