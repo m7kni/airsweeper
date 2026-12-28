@@ -468,9 +468,18 @@ class Dsd:
                     if (not event_slot or calls[i].slot == event_slot)
                     and (not label or calls[i].code == label)
                 ]
-            if len(indices) == 1 and all(v not in ("", "0") for v in pair):
-                i = indices[0]
-                calls[i] = replace(calls[i], wav=None, encrypted=True)
+            # An unnumbered indication can cover both slots. Repeated turns
+            # on one slot still have no unique match and stay a range event.
+            distinct_slots = (
+                tx.mode == "dmr"
+                and len(indices) == 2
+                and {calls[i].slot for i in indices} == {1, 2}
+            )
+            if (len(indices) == 1 or distinct_slots) and all(v not in ("", "0") for v in pair):
+                for i in indices:
+                    if calls[i].wav is not None:
+                        calls[i].wav.unlink()
+                    calls[i] = replace(calls[i], wav=None, encrypted=True)
                 continue
             calls.append(
                 Call(

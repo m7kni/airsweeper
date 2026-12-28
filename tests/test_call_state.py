@@ -1,6 +1,7 @@
 """Invented receiver metadata. Files are empty placeholders throughout."""
 
 import json
+import os
 import random
 import sqlite3
 from contextlib import closing
@@ -45,11 +46,19 @@ def membership(db):
     ]
 
 
-def fresh(folder, rows):
+def decisions(db):
+    return [
+        tuple(r)
+        for r in db.execute("""SELECT c.event_key,o.encrypted,o.available,o.restricted
+            FROM calls c JOIN call_observations o ON o.call=c.id ORDER BY c.event_key""")
+    ]
+
+
+def fresh(folder, rows, *, include_decisions=False):
     with listen_store.run(folder / "listen.db", {}) as (db, run):
         put(db, run, folder.parent, rows)
         listen_conversations.rebuild(db)
-        return membership(db)
+        return (membership(db), decisions(db)) if include_decisions else membership(db)
 
 
 def test_receiver_catalogue(tmp_path):
@@ -94,9 +103,9 @@ def test_random_catalogues(tmp_path):
         rows.append(reading(4, 0, None, frequency_hz=HZ + 20000))
         folder = tmp_path / str(trial)
         folder.mkdir(mode=0o700)
-        expected = fresh(folder / "fresh", rows)
+        expected = fresh(folder / "fresh", rows, include_decisions=True)
         remaining = [r for r in rows if not r["encrypted"]]
-        after = fresh(folder / "after", remaining)
+        after = fresh(folder / "after", remaining, include_decisions=True)
         for n in range(2):
             rng.shuffle(rows)
             with listen_store.run(folder / f"trial{n}.db", {}) as (db, run):
@@ -104,7 +113,7 @@ def test_random_catalogues(tmp_path):
                     put(db, run, folder, [row])
                     listen_conversations.rebuild(db)
                 for _ in range(2):
-                    assert membership(db) == expected
+                    assert (membership(db), decisions(db)) == expected
                     listen_conversations.rebuild(db)
                 assert tuple(
                     db.execute(
@@ -119,7 +128,7 @@ def test_random_catalogues(tmp_path):
                             (row["frequency_hz"], row["receiver"]),
                         )
                 listen_conversations.rebuild(db)
-                assert membership(db) == after
+                assert (membership(db), decisions(db)) == after
 
 
 @pytest.mark.parametrize("marked", [False, True])
@@ -221,6 +230,10 @@ def test_receiver_observations(tmp_path, reuse):
         db.execute("DELETE FROM calls WHERE id=1")
         listen_conversations.rebuild(db)
         assert observed() == [(2, 0, 1, 0)]
+        # Replaying the original clear observation cannot undo prior withholding.
+        put(db, run, tmp_path, [reading(1, 10, 1)])
+        listen_conversations.rebuild(db)
+        assert observed() == [(2, 0, 1, 0)]
         assert tuple(db.execute("SELECT encrypted,mp3 FROM calls").fetchone()) == (1, None)
         if reuse:
             db.execute("DELETE FROM calls")
@@ -258,8 +271,9 @@ def test_slot_placeholders(tmp_path, monkeypatch, slots, marked, kept):
     folder = tmp_path / "calls"
     folder.mkdir()
     files = [folder / f"{i}_TGT_1_SRC_2.wav" for i in range(len(slots))]
-    for path in files:
+    for i, path in enumerate(files, 1):
         path.touch()
+        os.utime(path, (i, i))
     monkeypatch.setattr(decoder, "_length", lambda _: 1)
     (tmp_path / "diagnostics").write_text("".join(f"SLOT {s} TGT=1 SRC=2\n" for s in slots))
     suffix = f" Slot {marked};" if marked else ""
