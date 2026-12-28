@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
@@ -85,6 +86,7 @@ class Examiner:
             and (os.process_cpu_count() or 1) > 1
             and not any(d.needs for d in self.detectors if d.scope == "channel")
         )
+        self.not_examined_windows: Counter[str] = Counter()
         self._lock = Lock()
         self.errors: set[str] = set()
         self.context = Context(reader.meta.centre_hz, reader.meta.rate_hz, reader.meta.seconds)
@@ -264,6 +266,7 @@ class Examiner:
     def run(self) -> Analysis:
         # Channels run in sequence, including the helper finishing each one.
         # Discard the distinct packet set even on an interrupted examination.
+        self.not_examined_windows.clear()
         original = self.context
         self.context = replace(original, packet_trials=PacketTrials())
         try:
@@ -301,7 +304,16 @@ class Examiner:
                 findings.setdefault(c.id, []).extend(self._channel(channel, bank.batch_bytes, pool))
                 self.step("measure")
                 measured[c.id] = channel.measurements
-                examined.add(c.id)
+                # Count actual refusals after the helper has joined. Keep
+                # positive evidence from the other readers on this channel.
+                trials = self.context.packet_trials
+                missed = trials.below_rate[c.id] if trials is not None else 0
+                if missed:
+                    self.not_examined_windows[LENGTH_FORMAT] += missed
+                if missed and not any(f.evidence for f in findings[c.id]):
+                    diagnostics.log("skip", "SampleRateError")
+                else:
+                    examined.add(c.id)
                 if time.monotonic() > self.deadline:
                     diagnostics.log("skip", "TimeLimit")
                     break
