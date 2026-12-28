@@ -9,7 +9,7 @@ In Search, choose **Has: Position** or type `has:position`. Add any time range o
 
 The viewer plots checked reports over a local OpenStreetMap extract. Drag to pan and turn the wheel to zoom at the pointer. With the map in focus, use the arrow keys and `+` or `-`. The keys and zoom buttons keep a selected or visible point in place. **Fit points** brings all the points on this page back into view.
 
-You see a grid where the file has no tiles, or if the viewer cannot read it. The map never contacts another site or marks the receiver. To add a background, [make a Protomaps extract](deploy.md#offline-map), put it beside `viewer.toml` as `map.pmtiles`, and set `map_file = "map.pmtiles"` under `[viewer]`.
+You can use the grid while the local map loads. It stays visible where the file has no tiles. If the file is missing or the viewer cannot open it, a note beside **Fit points** tells you why. Switching theme recolours the map without moving the points. The map never contacts another site or marks the receiver. To add a background, [make a Protomaps extract](deploy.md#offline-map), put it beside `viewer.toml` as `map.pmtiles`, and set `map_file = "map.pmtiles"` under `[viewer]`.
 
 A number on the map counts nearby reports. Choose it to see the reports, newest first, then choose one to open its packet. Press Escape to close the list. Zooming in separates nearby points. Reports at exactly the same place stay together.
 

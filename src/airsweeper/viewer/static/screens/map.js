@@ -129,7 +129,8 @@ function grid(points, groups, signal) {
   // Keep the centre in world units. All layers use the same undistorted scale in pixels.
   let x, y, world, drag, current, frame, fitted = true;
   const redraw = () => { frame ??= requestAnimationFrame(draw); };
-  const tiles = background(canvas, credit, redraw, signal);
+  const status = h("small", { class: "quiet", role: "status" }, "Loading local map…");
+  const tiles = background(canvas, credit, status, redraw, signal);
   function draw() {
     frame = undefined;
     const width = map.clientWidth, height = map.clientHeight;
@@ -228,7 +229,7 @@ function grid(points, groups, signal) {
   const zoomers = h("div", { class: "map-zoom", role: "group", "aria-label": "Map view" },
     button("+", () => zoom(1.5), { cls: "small", aria: "Zoom in" }),
     button("−", () => zoom(1 / 1.5), { cls: "small", aria: "Zoom out" }),
-    button("Fit points", reset, { cls: "small" }));
+    button("Fit points", reset, { cls: "small" }), status);
   return { zoomers, map, show(p) {
     current = p;
     if (!fitted && !visible.some((m) => m.members.includes(p))) [x, y] = at.get(addressOf(p));

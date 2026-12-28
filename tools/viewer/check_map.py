@@ -115,6 +115,26 @@ def _centre(node: Locator) -> tuple[float, float]:
     return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
 
 
+def _theme(page: Page, grid: Locator, coast: Locator, viewer: Viewer) -> None:
+    # The land itself changes colour, not a filter over the finished canvas.
+    before = _centre(coast)
+    canvas = grid.locator("canvas").element_handle()
+    opposite = "light" if viewer.theme == "dark" else "dark"
+    for step, theme in enumerate((viewer.theme, opposite, viewer.theme)):
+        if step:
+            page.get_by_role("button", name=f"Use the {theme} theme").click()
+        until(
+            page,
+            """([canvas, point, dark]) => {
+                const x = Math.round(point - canvas.getBoundingClientRect().left) - 4;
+                const [r,g,b,a] = canvas.getContext('2d').getImageData(x, canvas.height/2, 1, 1).data;
+                return a === 255 && (r + g + b < 3 * 128) === dark;
+            }""",
+            arg=[canvas, before[0], theme == "dark"],
+        )
+        assert math.dist(before, _centre(coast)) < 1
+
+
 def _move(page: Page, grid: Locator, unknown: Locator) -> None:
     grid.scroll_into_view_if_needed()
     anchor, coast = unknown.first, unknown.last
@@ -230,6 +250,7 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(dots).to_have_count(7)
     expect(unknown).to_have_count(2)
     expect(grid.get_by_text(re.compile("OpenStreetMap"))).to_be_visible()
+    _theme(page, grid, unknown.last, viewer)
     _move(page, grid, unknown)
     # Two line segments, each for one sender. Neither draws across the gap or the unknowns.
     lines = grid.locator("svg line")
@@ -286,12 +307,17 @@ def keyboard(page: Page, viewer: Viewer) -> None:
         viewer.tab_to(page, node)
         page.keyboard.press("Enter")
 
+    assets: list[str] = []
+    page.on("request", lambda request: assets.append(urlsplit(request.url).path))
     _map_file.unlink()  # the optional archive has gone since the server started
     with page.expect_response(lambda r: r.url.endswith("/map.pmtiles")) as missing:
         enter(button)
     assert missing.value.status == 204
     expect(page.get_by_role("button", name=re.compile("^Open point:"))).to_have_count(7)
     expect(page.get_by_text(re.compile("OpenStreetMap"))).not_to_be_visible()
+    expect(page.get_by_role("status").filter(has_text="No local map")).to_be_visible()
+    assert assets.count("/api/v1/map.pmtiles") == 1
+    assert not any(path.endswith("/vendor/map.js") for path in assets)
     _kept(page)
     enter(page.get_by_role("link", name="List", exact=True))
     _kept(page)
@@ -314,4 +340,7 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     _open(page, enter, table.get_by_role("button").first, viewer)
     enter(page.get_by_role("button", name="Close details"))
     expect(table).to_be_visible()
+    # An extract with a readable signature but no directory must not break the grid.
+    _map_file.write_bytes(_archive()[:8])
     _crowded(page, viewer, enter, True)
+    expect(page.get_by_role("status").filter(has_text="Cannot read the local map")).to_be_visible()
