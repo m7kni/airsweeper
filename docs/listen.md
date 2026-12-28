@@ -299,6 +299,8 @@ machine whose keyring is missing or different will not judge such a result:
 - `backfill --apply` will not replace marked results. `--replace-keyring-results` replays anyway,
   and rows that only the earlier keyring could open are then removed. It adds a keyring to results
   made without one without that flag.
+- `harvest.cluster run` reads the keyring once as it starts, and stops before it claims a recording
+  if the file is faulty.
 
 `listen --database` does not stop: reading an input again without the file, or with another one,
 replaces its rows, so rows only the earlier keyring could open are removed.

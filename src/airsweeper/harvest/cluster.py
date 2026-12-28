@@ -20,7 +20,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from airsweeper import listen_search, telemetry
+from airsweeper import dmr_keyring, listen_search, telemetry
 
 from . import bundles, leases, progress, recording
 
@@ -878,6 +878,12 @@ def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover, 
 
 
 def run(cfg, plan, entries):
+    # A faulty keyring would fail every recording, so read it before claiming any.
+    if path := {**os.environ, **cfg.get("env", {})}.get(dmr_keyring.VARIABLE):
+        try:
+            dmr_keyring.read(Path(path).expanduser())
+        except dmr_keyring.KeyringError as error:
+            raise leases.PlanError(str(error)) from None
     driver = importlib.import_module("psycopg")
     spool = Path(cfg["spool"]) / plan
     spool.mkdir(mode=0o700, parents=True, exist_ok=True)

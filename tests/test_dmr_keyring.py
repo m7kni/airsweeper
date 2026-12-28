@@ -512,6 +512,31 @@ def test_move_says_what_is_wrong_with_the_keyring_file(use, monkeypatch):
     assert stopped.value.code == "the DMR keyring must be yours alone: chmod 600"
 
 
+@pytest.mark.parametrize("where", ["node settings", "environment"])
+def test_cluster_run_stops_on_a_faulty_keyring_before_it_claims(
+    use, tmp_path, monkeypatch, where
+):
+    path = use(_entry("lab", WORD))
+    path.chmod(0o644)
+    env = {}
+    if where == "node settings":
+        monkeypatch.delenv(dmr_keyring.VARIABLE)
+        env = {dmr_keyring.VARIABLE: str(path)}
+    source = _recording(tmp_path)
+    plan = tmp_path / "plan"
+    plan.write_text(json.dumps({"metadata": str(source), "channels": [CHANNEL], "memory_mib": 512}) + "\n")
+    cfg = dict.fromkeys(("workers", "budget_mib", "threads", "copy_slots"), 1)
+    cfg |= {"floor_bytes": 0, "result_floor_bytes": 0, "lease_seconds": 5, "env": env}
+    cfg |= {"node": "proof", "release": "one", "plan": str(plan), "dsn_file": str(tmp_path / "dsn")}
+    cfg |= {"spool": str(tmp_path / "spool"), "results": str(tmp_path / "results")}
+    node = tmp_path / "node.json"
+    node.write_text(json.dumps(cfg))
+    monkeypatch.setattr(cluster, "connect", lambda _: pytest.fail("reached the queue"))
+    with pytest.raises(SystemExit) as stopped:
+        cluster.main([str(node), "run"])
+    assert stopped.value.code == "the DMR keyring must be yours alone: chmod 600"
+
+
 def test_the_harvest_tries_a_ranged_entry_on_its_channel(use, tmp_path):
     use(_entry("lab", WORD, "range_mhz = [439.9, 440.1]"))
     source = _recording(tmp_path)
