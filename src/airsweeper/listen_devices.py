@@ -122,6 +122,7 @@ FAMILIES = {
     },
     "pulse_train": {"pulse-12": 25000},
     "mesh": {"lora": 500000, "lorawan": 500000, "meshtastic": 500000, "meshcore": 250000},
+    "qam_packet": {"qam-10000": 25000},
     "enocean": {"enocean": 500000},
     "meters": {
         "mbus-2400": 48000,

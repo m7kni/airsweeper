@@ -26,6 +26,7 @@ _FAMILIES = {
         "cc-76800",
         "v23-kermit",
     ),
+    "listen_qam_packet": ("qam-10000",),
     "listen_enocean": ("enocean",),
     "listen_meters": ("mbus-2400", "mbus-n-b", "wmbus", "knx-rf", "wize-ld1200", "zigbee-subghz"),
     "listen_home": ("zwave", "ramses2", "x3d"),
@@ -47,10 +48,11 @@ PACKET_READERS = {
     if find_spec(f"airsweeper.{module}") is not None
     for mode in modes
 }
+# These can return rows without a check. A burst of qam-10000 has one if its code passes.
 MEASUREMENT_READERS = {
     k: v
     for k, v in PACKET_READERS.items()
-    if k in ("dme", "nav-ident", "eurochron", "beacon-homing", "pulse-12", *_PULSES)
+    if k in ("dme", "nav-ident", "eurochron", "beacon-homing", "pulse-12", "qam-10000", *_PULSES)
 }
 # The file bank cuts narrow channels. Only advertise modes it can carry.
 NARROW_MODES = tuple(

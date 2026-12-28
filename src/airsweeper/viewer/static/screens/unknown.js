@@ -15,7 +15,7 @@ const labels = {
   freq_hz: "Frequency (Hz)", bandwidth_hz: "Width (Hz)", seconds: "Length (s)", snr_db: "Strength (dB)",
   modulation: "Modulation", symbol_rate: "Symbols/s", deviation_hz: "Deviation (Hz)", repeat_seconds: "Repeat (s)",
 };
-const links = (ctx) => (filters) => link("unknown", { filters: { explained: ctx.filters.explained, ...filters } });
+const links = (ctx) => (filters) => link("unknown", { filters: { explained: ctx.filters.explained, noise: ctx.filters.noise, ...filters } });
 const including = (ctx) => ctx.filters.explained?.[0] === "1";
 const title = (id, names) => names[id] || `Group ${id.slice(0, 8)}`;
 const shown = (n) => typeof n === "number" ? String(Number(n.toPrecision(8))) : n ?? "";
@@ -25,6 +25,22 @@ const identity = (row) => row.recording + row.key;
 function overlap({ recording, overlap: match }) {
   return match && h("small", {}, anchor(`At the same time and place as a checked ${match.title} signal`,
     work({ recording, key: match.key }), { cls: "" }));
+}
+
+function likelyNoise({ seconds, snr_db: window, noise }) {
+  const above = noise.above_window_db;
+  const place = Math.abs(above) < 0.05 ? "exactly as strong as" : `${Math.abs(above).toFixed(1)} dB ${above < 0 ? "below" : "above"}`;
+  return h("details", { class: "unknown-noise" }, h("summary", {}, "Likely noise"),
+    h("p", {}, `It lasts ${Math.round(seconds * 1000)} ms and is ${place} the average of the time around it. ` +
+      `That average is only ${window.toFixed(1)} dB over the noise. Noise alone often looks like this, but a weak real signal can too.`));
+}
+
+function noiseLine(ctx, hidden) {
+  const showing = ctx.filters.noise?.[0] === "1";
+  return h("div", { class: "unknown-hidden" }, h("div", { class: "acts" },
+    h("b", {}, showing ? "Likely noise is shown and marked" : `${count(hidden)} ${hidden === 1 ? "row" : "rows"} hidden on this page as likely noise`),
+    anchor(showing ? "Hide likely noise" : "Show likely noise", links(ctx)({ ...ctx.filters, after: null, noise: showing ? null : "1" }))),
+  h("p", { class: "small quiet" }, "They are short, weak and barely stronger than the time around them. Some may be weak real signals. Hourly totals in the API still count them."));
 }
 
 function filters(ctx, view) {
@@ -122,7 +138,7 @@ function table(data, select, openGroup) {
     const base = reference && identity(one) === identity(reference);
     return h("tr", { class: base && "unknown-base" }, select && h("td", {}, !extra && select(one)),
       h("th", { scope: "row" }, base && h("b", {}, "Reference burst"),
-        one.key ? anchor(full(one.t), work(one), { cls: "" }) : full(one.t), overlap(one)),
+        one.key ? anchor(full(one.t), work(one), { cls: "" }) : full(one.t), overlap(one), one.noise && likelyNoise(one)),
       openGroup && h("td", {}, anchor(title(one.group, data.names), openGroup(one.group), { cls: "" })),
       Object.keys(labels).map((name) => h("td", {},
         name === "modulation" && one.modulation ? terms(one.modulation) : shown(one[name]),
@@ -247,6 +263,7 @@ function render(view, ctx) {
             here({ ...ctx.filters, after: null, explained: including(ctx) ? null : "1" }))),
           h("p", { class: "small quiet" }, "These overlap checked signals. Their protocol remains unknown. Hidden readings stay out of group edits."));
       }
+      if (mode === "faint") out.append(noiseLine(ctx, data.hidden));
       if (group && data.reference) return review(ctx, data, group, out, saved);
       if (merge) out.append(h("p", {}, "Choose the destination group. Preview before saving. ", anchor("Cancel", here({ group: merge }))));
       if (mode === "moves") out.append(h("p", {}, "Last replacement of each recording. ", group && anchor("Back to group", ctx.openGroup(group))));
