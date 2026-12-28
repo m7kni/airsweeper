@@ -110,6 +110,30 @@ def keys(radio: Radio) -> list[str]:
         with suppress(ValueError):
             serial = f"{int(serial, 16):016x}"
         names = [serial]
+    elif radio.driver in {"airspyhf", "hydrasdr"}:
+        # Reserve the whole family, including a caller selecting the first device.
+        names = ["native"]
+    elif radio.driver == "ka9q":
+        names = [f"{radio.ka9q_group}:{radio.ka9q_port}:{radio.ka9q_ssrc}"]
+    elif radio.driver == "sdrplay":
+        # The proprietary service belongs to the child alone. Even enumerating
+        # it here would let a blocked service stall the parent.
+        names = ["service"]
+    elif radio.driver == "soapy" and radio.soapy_driver not in (None, "bladerf"):
+        # A module may identify a device by a path rather than a serial. Do not
+        # probe another module or use a different lock for another RX channel.
+        from airsweeper.sources.soapy import devices
+
+        choices = devices(
+            soapy_driver=radio.soapy_driver,
+            allowed_drivers=radio.allowed_drivers,
+            device_args=radio.device_args,
+        )
+        names = [
+            item.get("serial") or f"module:{radio.soapy_driver}"
+            for item in choices
+            if not serial or item.get("serial") == serial
+        ]
     elif radio.driver == "synthetic" or (radio.driver == "soapy" and serial):
         names = [serial]
     else:

@@ -95,12 +95,40 @@ def _stderr_hint(stderr: BinaryIO) -> str:
 
 
 class RtlSdr:
-    def __init__(self, serial: str = "") -> None:
+    def __init__(
+        self, serial: str = "", *, direct_sampling: int | None = None, ppm: float | None = None
+    ) -> None:
         if which(PROGRAM) is None:
             raise SourceError("rtl_sdr is not installed")
         self.serial = serial
+        self._mode, self._ppm = direct_sampling, ppm
+        self._args: list[str] = []
+        if direct_sampling:
+            # Osmocom 797f8143 uses a bare -D for Q. Keenerd 0d825fe0
+            # requires an argument. A stray numeric argument can become a filename.
+            try:
+                usage = subprocess.run(
+                    [PROGRAM, "-h"],
+                    stdin=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    timeout=5,
+                    check=False,
+                ).stderr
+            except subprocess.TimeoutExpired:
+                raise SourceError("rtl_sdr did not report direct sampling options") from None
+            if b"-D direct_sampling_mode" in usage:
+                self._args.extend(["-D", str(direct_sampling)])
+            elif b"-D enable direct sampling" in usage and direct_sampling == 2:
+                self._args.append("-D")
+            else:
+                raise SourceError("rtl_sdr does not advertise the requested direct sampling input")
+        if ppm is not None:
+            self._args.extend(["-p", str(int(ppm))])
 
     def describe(self) -> RadioInfo:
+        if self._mode:
+            return RadioInfo("rtlsdr", 1, 28_800_000, (2_400_000, 2_048_000), 0.83, (0.0,), "cu8")
         return RadioInfo(
             "rtlsdr", 24_000_000, 1_766_000_000, (2_400_000, 2_048_000), 0.83, GAINS, "cu8"
         )
@@ -113,7 +141,7 @@ class RtlSdr:
         # the program works in blocks of 16,384 bytes, so ask for a little more than is kept
         count = wanted + skip // 2 + 65_536
         argv = [PROGRAM, "-f", str(centre_hz), "-s", str(rate_hz), "-g", f"{gain:.1f}"]
-        argv += ["-n", str(count), *(("-d", self.serial) if self.serial else ()), "-"]
+        argv += [*self._args, "-n", str(count), *(("-d", self.serial) if self.serial else ()), "-"]
         left = 2 * wanted
         first = None
         pace = Pace(rate_hz)
@@ -173,9 +201,30 @@ class RtlSdr:
                 )
                 hint = _stderr_hint(stderr)
                 raise SourceError(f"{problem}: {hint}" if hint else problem)
+            chain: dict[str, object] = {}
+            if self._mode is not None or self._ppm is not None:
+                stderr.seek(0)
+                messages = stderr.read(65536).splitlines()
+                if self._mode is not None:
+                    if (
+                        self._mode
+                        and f"Enabled direct sampling mode, input {self._mode}/{'I' if self._mode == 1 else 'Q'}.".encode()
+                        not in messages
+                    ):
+                        raise SourceError("rtl_sdr did not confirm direct sampling mode")
+                    chain["direct_sampling"] = self._mode
+                if self._ppm is not None:
+                    if (
+                        self._ppm
+                        and f"Tuner error set to {int(self._ppm)} ppm.".encode() not in messages
+                    ):
+                        raise SourceError("rtl_sdr did not confirm frequency correction")
+                    chain["ppm"] = self._ppm
         start = datetime.fromtimestamp(first, UTC)
         dropped, gaps = pace.finish()
-        return Capture((2 * wanted - left) // 2, dropped, start, elapsed, gaps)
+        return Capture(
+            (2 * wanted - left) // 2, dropped, start, elapsed, gaps, rf_chain=chain or None
+        )
 
     def close(self) -> None:
         pass

@@ -67,7 +67,7 @@ longitude = 0.0
 
 [[radio]]                  # optional: see "Radios"
 label = "roof"             # letters, digits and hyphens
-driver = "airspy"          # or "rtlsdr", "soapy" (bladeRF), "synthetic"
+driver = "airspy"          # see Radios for the full list
 serial = ""
 rate_hz = 0                # 0 is the best rate of the radio
 gain = "auto"              # or a number
@@ -136,7 +136,26 @@ The following settings use the table names shown above. There is no default loca
 | `location.latitude` | required | Latitude used to sort the licence register. |
 | `location.longitude` | required | Longitude used to sort the licence register. |
 | `radio.label` | required | Radio label. |
-| `radio.driver` | required | Radio driver. |
+| `radio.driver` | required | See [Radios](radios.md) for supported drivers and which libraries the image includes. |
+| `radio.soapy_driver` | omitted | Exact SoapySDR module. Omit for the original bladeRF float format. Explicit modules require native CS16. |
+| `radio.allowed_drivers` | `["bladerf"]` | Names of permitted modules. Listing one does not select it. |
+| `radio.channel` | `0` | Receive channel number, starting at zero. Non-zero settings require an explicit module. |
+| `radio.device_args` | `{}` | Private string selection arguments. Do not include `driver`, `serial` or `label`. The `remote` module requires a `remote` endpoint and can contact it during planning. |
+| `radio.stream_args` | `{}` | Only for `remote`. The keys `"remote:mtu"` and `"remote:window"` take positive integers below 2147483648. |
+| `radio.bias_t` | omitted | Airspy R2 or Mini only. `true` supplies power to the aerial socket during reception, including gain tests. Leave it off unless the connected equipment accepts power. |
+| `radio.agc` | omitted | Hardware gain control on SoapySDR and SDRplay. `true` overrides manual gain and skips the sweep's gain tests. Omit on devices without adjustable gain mode. |
+| `radio.antenna` | omitted | SoapySDR aerial name, as listed by the module. |
+| `radio.antenna_port` | omitted | Index in that channel's list of aerials, starting at zero. If you specify both, the name and index must agree. |
+| `radio.ppm` | omitted | Frequency correction in parts per million. SoapySDR accepts fractions. RTL-SDR needs a whole number. |
+| `radio.bandwidth_hz` | omitted | Positive SoapySDR filter width. The scheduled recorder saves the width the module reports back. |
+| `radio.gains` | `{}` | SoapySDR stage gains in dB, for example `{ lna = 8, mixer = 2, vga = 4 }`. Stage names must match the module apart from case. Replaces overall gain and cannot be combined with `agc = true`. |
+| `radio.direct_sampling` | omitted | RTL-SDR only: `0` off, `1` I or `2` Q. The installed program must support the selected input. |
+| `radio.clock_source` | omitted | SoapySDR reference clock: `internal`, `external` or `gpsdo`. |
+| `radio.time_source` | omitted | SoapySDR timing reference: `internal`, `external` or `gpsdo`. Selection does not prove lock or synchronise devices. |
+| `radio.ka9q_group` | required for `ka9q` | Private IPv4 multicast group of an existing F32LE IQ stream. Reception joins this group. |
+| `radio.ka9q_port` | required for `ka9q` | Destination port, 1 to 65535. |
+| `radio.ka9q_ssrc` | required for `ka9q` | Positive 32-bit RTP source number. |
+| `radio.ka9q_centre_hz` | required for `ka9q` | Fixed centre frequency of the incoming stream. Set `rate_hz` to its complex sample rate too. |
 | `radio.serial` | `""` | Radio serial. |
 | `radio.rate_hz` | `0` | Sample rate; zero selects the radio's best rate. |
 | `radio.gain` | `"auto"` | Automatic or numeric gain. |
@@ -148,6 +167,8 @@ The following settings use the table names shown above. There is no default loca
 | `pass.visits` | `1` | Number of visits. |
 | `pass.gain` | `""` | Empty uses the radio gain; otherwise automatic or numeric gain. |
 | `pass.aviation` | `false` | Adjust slices and add recordings where needed to cover [DME channels](#aviation-passes). |
+
+SoapySDR controls also apply to `sdrplay` when the selected module supports them. If you see `unsupported radio settings`, remove the named controls. A recognised setting that the driver cannot apply stops the radio opening, even if you specified `false` or zero.
 
 Local paths under `viewer` are absolute or relative to the settings file's folder. A root's `prefix` matches the path stored in the database literally.
 

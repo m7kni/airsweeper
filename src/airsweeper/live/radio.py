@@ -170,6 +170,11 @@ class Session:
         if mode not in dsp.WIDTHS:
             raise Refusal(f"mode must be one of {', '.join(dsp.WIDTHS)}")
         low, high = reach(self.radio, self.info)
+        if self.radio.driver == "airspyhf":
+            if hz <= 31_000_000:
+                high = min(high, 31_000_000)
+            else:
+                low = max(low, 60_000_000)
         if not low <= hz <= high:
             raise Refusal(f"this radio covers {low / 1e6:g} to {high / 1e6:g} MHz")
         # A smaller rate than the best is kinder to the computer and the disk.
@@ -190,6 +195,10 @@ class Session:
             # beside the centre, where the radio has a spike of its own
             centre = round(hz + room / 4)
             centre = centre if centre <= high else round(hz - room / 4)
+            if self.radio.driver == "ka9q":
+                centre = self.radio.ka9q_centre_hz
+                if abs(hz - centre) > room:
+                    raise Refusal("outside the fixed ka9q channel")
             self.tuning = {
                 "hz": hz,
                 "mode": mode,
@@ -212,7 +221,11 @@ class Session:
 
     def _facts(self) -> dict[str, Any]:
         usable = round(self.tuning["rate_hz"] * self.info.usable)
-        return self.tuning | {"usable_hz": usable, "format": self.info.format}
+        return self.tuning | {
+            "usable_hz": usable,
+            "format": self.info.format,
+            "full_scale": self.info.full_scale,
+        }
 
     def record(self, order: dict[str, Any]) -> dict[str, Any]:
         if self.files:
@@ -294,7 +307,7 @@ class Session:
         data = self.rest + data
         whole = len(data) // self.unit * self.unit
         self.rest = data[whole:]
-        iq = dsp.samples(data[:whole], self.info.format)
+        iq = dsp.samples(data[:whole], self.info.format, self.info.full_scale)
         if sound := self.sound.feed(iq):
             self.say("sound", sound)
         now = time.monotonic()
