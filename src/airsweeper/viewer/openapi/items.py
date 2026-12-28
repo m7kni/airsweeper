@@ -1,0 +1,263 @@
+"""Item details, media, reception choices, identities and satellite pictures."""
+
+from airsweeper.viewer.openapi.schema import (
+    ANY,
+    BINARY,
+    KEY,
+    MARKER,
+    REC,
+    B,
+    I,
+    N,
+    S,
+    T,
+    arr,
+    either,
+    enum,
+    nullable,
+    obj,
+    op,
+    ref,
+    required,
+    response,
+)
+
+_WITHIN = {"recording": REC | {"description": "Choose a recording if the key occurs in several."}}
+_PLACE = {"key": KEY, "recording": REC, "t": T, "receiver": nullable(S)}
+_AGE = {"loading": B, "refreshed": nullable(T)}
+_PERSON = {"id": S, "scheme": S, "value": S, "name": nullable(S)}
+_IDENTITY = _PERSON | {"network": nullable(S)}
+_TALLY = {"events": I, "first": nullable(T), "last": nullable(T)}
+_ITEM_IDENTITIES = arr(obj(**_IDENTITY, **_TALLY, roles=arr(S)))
+_COUNTS = {"type": "object", "additionalProperties": I}
+_STATE = enum("exact", "stale")
+_PARTS = arr(ref("ItemPart"))
+_AVAILABLE = enum("available")
+_MISSING = obj(
+    state=enum(
+        "never",
+        "left_out",
+        "not_kept",
+        "waiting",
+        "removed",
+        "missing",
+        "damaged",
+        "offline",
+        "unknown",
+        "not_available",
+    ),
+    message=S,
+)
+_PICTURE = {
+    "key": KEY,
+    "recording": REC,
+    "t": T,
+    "frequency": I,
+    "source": S,
+    "version": S,
+    "channel": nullable(I),
+    "width": I,
+    "height": I,
+    "frames": I,
+}
+
+SCHEMAS = {
+    "ItemPart": obj(
+        name=S,
+        label=S,
+        optional={
+            "value": ANY,
+            "parts": _PARTS,
+            "hidden": S,
+            "as": enum("time", "length", "seconds", "mhz", "hz", "db", "dbfs"),
+            "unit": S,
+            "says": S,
+            "find": S | {"description": "Text to put in the search box."},
+        },
+    )
+    | {"oneOf": [{"required": [key]} for key in ("value", "parts", "hidden")]},
+    "ItemChoices": obj(several=B | {"const": True}, items=arr(obj(**_PLACE))),
+    "ItemDetail": obj(
+        several=B | {"const": False},
+        moved=B,
+        key=KEY,
+        recording=REC,
+        kind=enum("call", "message", "frame", "signal"),
+        type=S,
+        encrypted=B,
+        reason=nullable(S),
+        copies=arr(
+            obj(
+                key=KEY,
+                recording=REC,
+                freq_hz=I,
+                snr_db=nullable(N),
+                tags=arr(S),
+                note=B,
+                favourite=B,
+            )
+        ),
+        identities=arr(obj(**_PERSON, role=S, find=nullable(S))),
+        texts=arr(obj(part=S, text=nullable(S), optional={"hidden": S})),
+        transcripts=arr(
+            obj(
+                model=nullable(S),
+                version=nullable(S),
+                state=enum("done", "no speech", "failed"),
+                text=nullable(S),
+                optional={"language": nullable(S), "failure": nullable(S)},
+            )
+        ),
+        corrections=arr(obj(field=S, label=S, original=ANY, corrected=ANY, at=T)),
+        heard=_PARTS,
+        call=_PARTS,
+        signal=_PARTS,
+        position=_PARTS,
+        readings=_PARTS,
+        source=_PARTS,
+        runs=arr(_PARTS),
+        raw=nullable(S | {"description": "Payload bytes in hexadecimal."}),
+        checks=obj(payload=_PARTS, corrected=_PARTS, certainty=_PARTS, other=_PARTS),
+        fields=_PARTS,
+        setup=_PARTS,
+    ),
+    "ItemMedia": obj(
+        audio=either(obj(state=_AVAILABLE, bytes=I, checked=B), _MISSING),
+        bytes=either(obj(state=_AVAILABLE, bytes=I), _MISSING),
+        samples=either(obj(state=_AVAILABLE, clips=arr(ref("Clip"))), _MISSING),
+        spectrum=either(obj(state=_AVAILABLE, message=S), _MISSING),
+        pictures=either(obj(state=_AVAILABLE), _MISSING),
+    ),
+    "Receptions": obj(
+        **_AGE,
+        available=B | {"const": True},
+        editable=B,
+        raw=B,
+        recordings=I,
+        receptions=I,
+        transmissions=nullable(I),
+        reason=nullable(enum("known", "words", "bytes", "sound")),
+        decided=B,
+        covered_seconds=nullable(N),
+        freq_hz=I,
+        items=arr(
+            obj(
+                **_PLACE,
+                freq_hz=I,
+                seconds=nullable(N),
+                snr_db=nullable(N),
+                level_db=nullable(N),
+                preferred=B,
+            )
+        ),
+    ),
+    "IdentityActivity": obj(
+        **_AGE,
+        **_TALLY,
+        identity=obj(**_IDENTITY),
+        marker=MARKER,
+        routine=I,
+        roles=_COUNTS,
+        kinds=arr(
+            obj(
+                kind=S,
+                **_TALLY,
+                roles=_COUNTS,
+                parts=arr(obj(what=S, **_TALLY, roles=_COUNTS)),
+            )
+        ),
+        met=arr(obj(**_IDENTITY, **_TALLY, kinds=_COUNTS)),
+        met_count=I,
+        same_number=arr(obj(**_IDENTITY)),
+        state=_STATE,
+    ),
+    "Picture": obj(**_PICTURE),
+    "PictureRun": obj(**_PICTURE, lines=nullable(arr(obj(row=I, first=I, samples=I)))),
+}
+
+OPERATIONS = {
+    "GET /items/{key}": op(
+        either(ref("ItemDetail"), ref("ItemChoices")),
+        query=_WITHIN,
+        description=(
+            "If several is true, repeat with a recording from items. If moved is true, "
+            "the reply gives the current key and recording for an older link."
+        ),
+    ),
+    "GET /items/{key}/media": op(ref("ItemMedia"), query=_WITHIN),
+    "GET /items/{key}/receptions": op(
+        either(ref("Receptions"), obj(available=B | {"const": False})), query=_WITHIN
+    ),
+    "POST /items/{key}/receptions": op(
+        obj(saved=B | {"const": True}),
+        query=_WITHIN,
+        body=obj(
+            items=arr(ref("ItemRef")) | {"minItems": 2},
+            choice=either(ref("ItemRef"), enum("separate", "reset")),
+        ),
+        description=(
+            "Send just the key and recording of each reception in the order returned by GET. "
+            "Give the preferred pair, separate to count each transmission, or reset to undo."
+        ),
+        responses={
+            "409": response(ref("Error"), description="Choose a recording or reload the set.")
+        },
+    ),
+    "GET /identities": op(
+        obj(**_AGE, identities=arr(obj(**_IDENTITY, **_TALLY)), more=B, state=_STATE),
+        query={"value": S},
+        description="The value match ignores case. At most 500 identities are returned.",
+    ),
+    "GET /identities/one": op(
+        ref("IdentityActivity"),
+        query={
+            "id": required(S | {"description": "Use scheme::value with an empty network."}),
+            "from": T | {"description": "Inclusive start."},
+            "to": T | {"description": "Exclusive end."},
+            "marker": MARKER,
+            "most": I | {"minimum": 0, "default": 20, "description": "Limit met to at most 1000."},
+        },
+        description="Use a search marker to count the same list. The full count of met is met_count.",
+        responses={"410": response(ref("Error"), description="The list expired. Start again.")},
+    ),
+    "GET /identities/item/{key}": op(
+        either(
+            obj(
+                several=B | {"const": False},
+                identities=_ITEM_IDENTITIES,
+                state=_STATE,
+            ),
+            obj(several=B | {"const": True}, identities=_ITEM_IDENTITIES | {"maxItems": 0}),
+        ),
+        query=_WITHIN,
+        description="Returns up to 100 identities. If several is true, choose a recording.",
+    ),
+    "GET /pictures": op(
+        obj(
+            items=arr(ref("Picture")),
+            after=nullable(ref("ItemRef")),
+            complete=B,
+            at=T,
+            through=nullable(T),
+        ),
+        query={"key": KEY, "recording": REC},
+        description=(
+            "For the next page of up to 12 pictures send both fields of after as query "
+            "parameters. Stop when after is null."
+        ),
+    ),
+    "GET /pictures/{recording}/{key}": op(
+        obj(items=arr(ref("PictureRun")), complete=B, at=T),
+        description="The requested picture comes first. The list stops at 64 runs.",
+    ),
+    "GET /pictures/{recording}/{key}/image": op(
+        BINARY,
+        media="image/png",
+        query={
+            "view": enum("colour", "light", "heat") | {"default": "colour"},
+            "preview": enum("0", "1")
+            | {"default": "0", "description": "1 fits within 360 by 240 pixels."},
+        },
+        responses={"422": response(ref("Error"), description="Invalid picture or dimensions.")},
+    ),
+}

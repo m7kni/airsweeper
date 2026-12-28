@@ -12,7 +12,16 @@ from starlette.routing import BaseRoute, Mount, Route
 
 from airsweeper import __version__
 from airsweeper.viewer.api import PREFIX
-from airsweeper.viewer.openapi import common, search
+from airsweeper.viewer.openapi import (
+    common,
+    edits,
+    follows,
+    items,
+    recordings,
+    search,
+    signals,
+    summaries,
+)
 from airsweeper.viewer.openapi.schema import (
     KEY,
     REC,
@@ -27,7 +36,7 @@ from airsweeper.viewer.openapi.schema import (
     response,
 )
 
-_SECTIONS = (common, search)
+_SECTIONS = (common, edits, follows, items, recordings, search, signals, summaries)
 OPERATIONS = {name: spec for section in _SECTIONS for name, spec in section.OPERATIONS.items()}
 SCHEMAS = {name: spec for section in _SECTIONS for name, spec in section.SCHEMAS.items()}
 _ERROR = ref("Error")
@@ -80,6 +89,7 @@ def _operation(route: Route, address: str, method: str) -> Schema:
     replies = dict(spec["responses"])
     if method not in ("GET", "HEAD"):
         params.append(_ORIGIN)
+        replies["413"] = response(_ERROR, description="Send at most 2 MiB in one request.")
         replies["415"] = response(_ERROR, description="Send application/json.")
     if path.startswith(("/search", "/calls/conversations", "/messages", "/positions")):
         replies.setdefault("409", response(_ERROR, description="Conflicting search or selection."))

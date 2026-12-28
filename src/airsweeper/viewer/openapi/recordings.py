@@ -1,0 +1,343 @@
+"""Saved recordings, search coverage and the viewer's live radio proxy."""
+
+from airsweeper.viewer import embedding
+from airsweeper.viewer.openapi.schema import (
+    AFTER,
+    BINARY,
+    KEY,
+    REC,
+    B,
+    I,
+    N,
+    S,
+    T,
+    arr,
+    either,
+    enum,
+    nullable,
+    obj,
+    op,
+    ref,
+    required,
+)
+
+_AGE = {"refreshed": nullable(T), "loading": B}
+_PERIOD = {"from": T, "to": T}
+_SPAN = {name: required(T) for name in _PERIOD}
+_WHOLE = I | {"minimum": 0, "maximum": 999_999_999_999_999}
+_LIMIT = _WHOLE | {"default": 100, "description": "Clamped to 1 through 200."}
+_STATES = ("heard", "silent", "unknown", "failed", "import_failed", "waiting")
+_STATE = enum(*_STATES, "media_missing")
+_FILTERS = {
+    **dict.fromkeys(("min_seconds", "max_seconds", "low", "high", "rate"), _WHOLE),
+    "receiver": S,
+    "stage": S,
+}
+_JOBS = ("failed", "import_failed", "stalled", "running", "waiting", "queued", "done")
+_PLAN = {"receiver": S, "start": T, "end": T, "low_hz": I, "high_hz": I}
+_RECORDING = {
+    "recording": REC,
+    "receiver": nullable(S),
+    "stage": nullable(S),
+    "start": T,
+    "end": nullable(T),
+    "seconds": nullable(N),
+    "centre_hz": nullable(I),
+    "rate": nullable(I),
+    "low_hz": nullable(I),
+    "high_hz": nullable(I),
+    "rows": I,
+    "states": arr(_STATE),
+    "plan": either(obj(state=enum("planned"), **_PLAN), obj(state=enum("not_planned", "unknown"))),
+}
+_CAPTURE = ("format", "gain", "pass_name", "visit", "part", "usable_hz", "scale", "dropped")
+_INTERVALS = nullable(arr(arr(N) | {"minItems": 2, "maxItems": 2})) | {
+    "description": "Pairs of start and end offsets in seconds. Null means coverage is unknown."
+}
+
+_SETTINGS = {
+    "enabled": B,
+    "speech": B,
+    "allowed": arr(enum(*embedding.TYPES)),
+    "daily": I | {"minimum": 1, "maximum": 1_000_000, "description": "Tokens per UTC day."},
+}
+_OPTIONS = {
+    **_SETTINGS,
+    "revision": I,
+    "spent": I,
+    "types": arr(S),
+    "model": S,
+    "maximum": I,
+    "configured": B,
+    "dimensions": I,
+    "price": N,
+    "dollars": N,
+    "left": N,
+}
+_DAY = S | {"format": "date"}
+_ROWS = arr(ref("CoverageRow"))
+_QUOTE = S | {"description": "Pass the current preview quote unchanged to meaning/index."}
+_STAMP = nullable(S) | {"description": "Database timestamp with offset, or null if unknown."}
+
+_MODE = enum("am", "nfm", "usb", "lsb")
+_WHEN = either(T, enum(""))
+_LIVE = {
+    "id": S,
+    "radio": S,
+    "hz": I,
+    "mode": _MODE,
+    "centre_hz": I,
+    "rate_hz": I,
+    "seconds": N,
+    "asked": T,
+    "state": enum("running", "saving", "complete", "partial", "failed"),
+    "reason": S,
+    "began": _WHEN,
+    "ended": _WHEN,
+    "recorded_s": N,
+    "dropped": nullable(I),
+    "parts": arr(S),
+}
+_PROCESSING = obj(recording=obj(**_LIVE, processing=arr(obj(name=S, state=S))))
+
+SCHEMAS = {
+    "Recording": obj(**_RECORDING, optional={"media": ref("RecordingMedia")}),
+    "RecordingMedia": obj(state=S, expected=I, missing=I),
+    "RecordingJob": obj(
+        job=S,
+        recording=nullable(REC),
+        start=nullable(T),
+        seconds=nullable(N),
+        state=enum(*_JOBS),
+        attempt=I,
+        crashes=I,
+        seen=nullable(T),
+        loaded=nullable(T),
+        technical=obj(worker=nullable(S), error=nullable(S), import_error=nullable(S)),
+    ),
+    "RecordingGap": obj(
+        start=T,
+        end=T,
+        state=enum("not_recorded", "not_loaded", "idle", "unknown"),
+        plan=nullable(obj(**_PLAN)),
+    ),
+    "CoverageRow": obj(
+        day=_DAY,
+        field=S,
+        model=S,
+        possible=I,
+        ready=I,
+        failed=I,
+        waiting=I,
+        updated=nullable(S) | {"description": "Timestamp with offset, null or empty if unknown."},
+    ),
+    "LiveRadio": obj(
+        radio=S,
+        driver=S,
+        state=enum("planned", "recording", "listening", "opening", "fault", "free"),
+        owner=nullable(enum("plan", "live")),
+        hz=nullable(I),
+        mode=nullable(_MODE),
+        centre_hz=nullable(I),
+        rate_hz=nullable(I),
+        gain=nullable(N),
+        low_hz=nullable(I),
+        high_hz=nullable(I),
+        recording=nullable(S),
+        next_planned=nullable(T),
+        warning=nullable(obj(at=T, message=S)),
+        reason=S,
+    ),
+    "LiveRecording": obj(**_LIVE),
+}
+
+OPERATIONS = {
+    "GET /recordings": op(
+        obj(**_AGE, recordings=arr(ref("Recording")), after=nullable(AFTER), unchecked=I),
+        query={**_PERIOD, **_FILTERS, "state": _STATE, "after": AFTER, "limit": _LIMIT},
+        description=(
+            "Recordings overlapping [from, to). Duration and centre frequency bounds are inclusive. "
+            "Use Hz for low, high and rate. With media_missing, unchecked counts storage failures. "
+            "An empty page can still have a next page."
+        ),
+    ),
+    "GET /recordings/choices": op(
+        obj(receivers=arr(S), stages=arr(S), rates=arr(I), states=arr(_STATE))
+    ),
+    "GET /recordings/timeline": op(
+        obj(
+            **_AGE,
+            **_PERIOD,
+            until=T,
+            receivers=arr(obj(receiver=nullable(S), gaps=arr(ref("RecordingGap")))),
+            recordings=arr(ref("Recording")),
+            overlaps=arr(obj(start=T, end=T)),
+            filtered=B,
+            more=B,
+        ),
+        query={**_SPAN, **_FILTERS, "state": enum(*_STATES)},
+        description="At most 8 days. When more is true, narrow the period. "
+        "Gaps stop at until and are omitted on filtered timelines.",
+    ),
+    "GET /recordings/jobs": op(
+        obj(
+            **_AGE,
+            queue=enum("none", "paused", "open"),
+            counts=obj(**dict.fromkeys(_JOBS, I)),
+            jobs=arr(ref("RecordingJob")),
+            after=nullable(AFTER),
+            more=B,
+        ),
+        query={"limit": _LIMIT, "state": enum(*_JOBS), "after": AFTER},
+    ),
+    "GET /recordings/media": op(
+        obj(checked=T, media={"type": "object", "additionalProperties": ref("RecordingMedia")}),
+        query={"recording": required(arr(REC) | {"minItems": 1, "maxItems": 200})},
+    ),
+    "GET /recordings/first-heard": op(
+        obj(
+            **_AGE, identities=arr(obj(id=S, scheme=S, value=S, name=nullable(S), first=T)), more=B
+        ),
+        query={**_SPAN, "limit": _LIMIT},
+    ),
+    "GET /recordings/live": op(obj(live=obj(state=enum("not_set", "available", "off"), checked=T))),
+    "GET /recordings/{uid}": op(
+        obj(
+            **_AGE,
+            **_RECORDING,
+            settings=obj(
+                **dict.fromkeys(_CAPTURE, nullable(either(S, N, B))),
+                optional={"breaks": I, "lost_seconds": N},
+            ),
+            decoders=arr(
+                obj(
+                    name=S,
+                    title=S,
+                    version=S,
+                    rows=I,
+                    channels=nullable(I),
+                    searched=_INTERVALS,
+                    searched_seconds=nullable(N),
+                    found=_INTERVALS,
+                )
+            ),
+            job=nullable(ref("RecordingJob")),
+            runs=arr(
+                obj(result=nullable(S), version=nullable(S), started=nullable(S), ended=nullable(S))
+            ),
+        ),
+    ),
+    "GET /coverage": op(
+        obj(
+            **_OPTIONS,
+            summary=B,
+            loading=B,
+            as_of=_STAMP,
+            editable=B,
+            rows=_ROWS,
+            preview=obj(
+                rows=_ROWS,
+                words=I,
+                tokens=I,
+                count=I,
+                quote=_QUOTE,
+                too_long=B,
+                after=nullable(AFTER),
+            ),
+            replica=nullable(
+                obj(
+                    as_of=nullable(S)
+                    | {"description": "Timestamp, pending, or null for a live count."},
+                    models=arr(obj(name=S, dimensions=I, texts=nullable(I))),
+                    tokens=I,
+                )
+            ),
+            optional={"recordings": I, "counted": I, "failures": I},
+        ),
+        query={"after": AFTER},
+        description="Follow preview.after until it is null before using the quote to index text.",
+    ),
+    "GET /coverage/gaps": op(
+        either(obj(loading={"const": True}), obj(possible=I, ready=I)),
+        query=_PERIOD,
+        description="Counts cover [from, to). Try again if the summary is loading.",
+    ),
+    "POST /meaning/settings": op(
+        obj(),
+        body=obj(**_SETTINGS, optional={"server": B})
+        | {
+            "if": {"properties": {"enabled": {"const": True}}},
+            "then": {"required": ["server"], "properties": {"server": {"const": True}}},
+        },
+        description="Set server to true to enable sending to the configured embedding service.",
+    ),
+    "POST /meaning/index": op(
+        obj(indexed=I),
+        body=obj(quote=_QUOTE),
+        description="A 409 can mean the quote has changed. Fetch coverage again before confirming.",
+    ),
+    "POST /meaning/query": op(
+        either(
+            obj(**_OPTIONS, words=I, tokens=I, query=S),
+            obj(
+                items=arr(obj(key=KEY, recording=REC, field=S, date=_DAY, passage=S)),
+                more=B,
+                partial=B,
+                period=obj(optional=_PERIOD),
+            ),
+        ),
+        body=obj(
+            q=S, optional={"zone": S, "filter": ref("Filter"), "send": B | {"default": False}}
+        ),
+        description="Reuse a cached query. For new words, preview the cost unless send is true. "
+        "Returns at most 50 matches.",
+    ),
+    "GET /live": op(
+        obj(
+            available=B,
+            reason=S,
+            checked=T,
+            radios=arr(ref("LiveRadio")),
+            recordings=arr(ref("LiveRecording")),
+            optional={"warning_s": N, "longest_s": N},
+        ),
+        description="If unavailable, both lists are empty. Live commands accept up to 4096 bytes of JSON.",
+    ),
+    "GET /live/radios/{radio}/events": op(
+        S,
+        media="text/event-stream",
+        description=(
+            "Each event carries JSON. Status gives a LiveRadio. Spectrum gives low_hz, high_hz and "
+            "db in frequency order. Warning gives seconds, at and message. Released gives reason and "
+            "planned. Reconnect after lost."
+        ),
+    ),
+    "GET /live/radios/{radio}/sound": op(
+        BINARY,
+        media="audio/wav",
+        description="Tune first. This stream carries 16 bit mono PCM until the radio is released.",
+    ),
+    "POST /live/radios/{radio}/tune": op(
+        ref("LiveRadio"),
+        body=obj(
+            hz=N | {"minimum": 1, "maximum": 100_000_000_000},
+            mode=_MODE,
+            optional={"gain": nullable(N | {"minimum": -200, "maximum": 200})},
+        ),
+    ),
+    "POST /live/radios/{radio}/release": op(ref("LiveRadio"), body=obj()),
+    "POST /live/radios/{radio}/record": op(
+        obj(recording=ref("LiveRecording"), next_planned=nullable(T)),
+        body=obj(optional={"seconds": nullable(N | {"minimum": 1})}),
+        description="The longest_s value from /live is both the maximum and the default.",
+    ),
+    "GET /live/recordings/{id}": op(_PROCESSING),
+    "GET /live/recordings/{id}/saved": op(
+        obj(recordings=arr(REC)),
+        description="Recording keys for the parts of the live pass already imported, in time order.",
+    ),
+    "POST /live/recordings/{id}/stop": op(_PROCESSING, body=obj()),
+}
+
+for _path in ("radios/{radio}/release", "radios/{radio}/record", "recordings/{id}/stop"):
+    OPERATIONS[f"POST /live/{_path}"]["requestBody"]["required"] = False

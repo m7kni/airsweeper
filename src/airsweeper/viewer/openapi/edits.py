@@ -1,0 +1,407 @@
+"""Owner edits, automatic tags and background work, including the two export formats."""
+
+from airsweeper.viewer.openapi.schema import (
+    ANY,
+    KEY,
+    REC,
+    SEARCH,
+    UUID,
+    B,
+    I,
+    N,
+    S,
+    T,
+    arr,
+    either,
+    enum,
+    file_ranges,
+    nullable,
+    obj,
+    op,
+    ref,
+    response,
+)
+
+_STATES = ("waiting", "running", "done", "failed", "cancelled")
+JOB_FIELDS = {
+    "id": UUID,
+    "kind": S,
+    "state": enum(*_STATES),
+    "progress": I,
+    "total": nullable(I),
+    "result": {"description": "Job-specific JSON, or null if there is no result."},
+    "error": nullable(S),
+    "made": T,
+    "started": nullable(T),
+    "finished": nullable(T),
+}
+_HISTORY = {
+    "id": UUID,
+    "at": T,
+    "source": S,
+    "edit": either(
+        obj(kind=S, subject=S, value=ANY, optional={"tag": S, "was": ANY}),
+        obj(kind=enum("link")),
+        obj(kind=enum("rule", "veto"), name=S, version=I),
+    ),
+    "job": nullable(UUID),
+    "summary": S,
+    "counts": obj(total=I, done=I, unchanged=I, undone=I, held=I, failed=I),
+    "attempts": arr(obj(at=T, action=enum("undo", "redo"), changed=I, left=I)),
+}
+CHANGE_FIELDS = {
+    **_HISTORY,
+    "changes": arr(
+        obj(
+            item=nullable(obj(key=KEY, recording=REC, t=T, freq_hz=I, type=S)),
+            kind=S,
+            subject=S,
+            before=ANY,
+            after=ANY,
+            result=enum("done", "unchanged", "undone"),
+            problem=nullable(S),
+        )
+    ),
+    "failures": arr(obj(key=KEY, recording=REC, problem=S, current=ANY)),
+}
+_LIMIT = I | {"minimum": 0, "default": 100, "description": "Capped at 500."}
+_SKIP = I | {"minimum": 0, "default": 0, "maximum": 999999999}
+_QUEUED = obj(id=UUID, job=UUID)
+_TURN = {"202": response(_QUEUED, description="Poll the job, then read the change.")}
+_ITEMS = arr(obj(key=KEY, optional={"recording": REC})) | {"maxItems": 200}
+_TARGET = {"items": _ITEMS, "selection": UUID, "was": ANY}
+_ON_ITEMS = {
+    "anyOf": [
+        {"required": ["selection"]},
+        {"required": ["items"], "properties": {"items": {"minItems": 1}}},
+    ]
+}
+_FLAG = nullable({"const": True})
+_PICKED = arr(obj(key=KEY | {"minLength": 64}, recording=REC)) | {"minItems": 1, "maxItems": 10000}
+_TAG = obj(
+    id=UUID,
+    name=S,
+    manual=B,
+    automatic=B,
+    rules=nullable(arr(obj(id=UUID, name=S, version=I))),
+)
+_NAME = S | {"minLength": 1, "maxLength": 120}
+_FILTERS = {
+    "type": "object",
+    "propertyNames": {"minLength": 1, "not": {"enum": ["item", "rec", "tab", "sort"]}},
+    "additionalProperties": arr(S),
+    "description": "Viewer address fields, each with its list of values.",
+}
+_SAVED = {"name": _NAME, "filters": _FILTERS}
+_RULE = {"name": _NAME, "tag": _NAME, "enabled": B}
+_DRAFT = {
+    **_RULE,
+    "search": obj(optional=SEARCH | {"filter": either(ref("Filter"), S)}),
+}
+_OPTIONS = {
+    "version": I | {"default": 0, "description": "Current saved version, zero for a new rule."},
+    "filters": _FILTERS,
+    "after": S | {"description": "Concatenate the last item's key and recording. Include token."},
+}
+_LIST = obj(
+    count=I,
+    more=B,
+    items=arr(obj(key=KEY, recording=REC, kind=S, t=T, freq_hz=I, shared=B)),
+)
+_FORMAT = enum("json", "csv")
+_WHO = {"id": S, "scheme": S, "value": S, "name": nullable(S)}
+_ROW = obj(
+    key=KEY,
+    state=enum("present", "moved"),
+    moved_to=nullable(KEY),
+    time=T,
+    seconds=nullable(N),
+    kind=S,
+    type=nullable(S),
+    type_title=S,
+    family=nullable(S),
+    frame_type=nullable(S),
+    freq_hz=I,
+    bandwidth_hz=nullable(N),
+    snr_db=nullable(N),
+    level_db=nullable(N),
+    checked=S,
+    encrypted=B,
+    sample_start=nullable(I),
+    position=nullable(
+        obj(
+            latitude=N,
+            longitude=N,
+            altitude_m=nullable(N),
+            speed_kmh=nullable(N),
+            course_deg=nullable(N),
+            format=S,
+            time=T,
+            sender=nullable(obj(**_WHO)),
+        )
+    ),
+    identities=arr(obj(**_WHO, role=S, first_heard=nullable(T), last_heard=nullable(T))),
+    measurements={
+        "type": "object",
+        "additionalProperties": obj(value=nullable(N), unit=nullable(S), of=nullable(obj(**_WHO))),
+    },
+    texts={"type": "object", "additionalProperties": S},
+    transcripts={
+        "type": "object",
+        "additionalProperties": either(
+            obj(state=S, text=S),
+            obj(
+                version=S,
+                state=S,
+                language=nullable(S),
+                text=nullable(S),
+                score=nullable(N),
+                failure=nullable(S),
+                segments=arr(ANY),
+            ),
+        ),
+    },
+    call=nullable(obj(status=S, slot=nullable(I), colour=nullable(I), audio_seconds=nullable(N))),
+    conversation=nullable(
+        obj(
+            key=S,
+            version=I,
+            reason=S,
+            uncertain=B,
+            start=nullable(T),
+            end=nullable(T),
+            ordinal=I,
+            speaker=nullable(S),
+            gap_seconds=nullable(N),
+            limit_seconds=N,
+            copy_of=nullable(KEY),
+        )
+    ),
+    signal=nullable(
+        obj(
+            modulation=nullable(S),
+            symbol_rate=nullable(N),
+            deviation_hz=nullable(N),
+            sync=nullable(S),
+            frame_bits=nullable(I),
+            repeat_seconds=nullable(N),
+            detail=ANY,
+            group=nullable(S),
+            group_note=nullable(S),
+            occupied_hz=nullable(N),
+            line_hz=nullable(N),
+            layout=nullable(S),
+            evidence=nullable(S),
+        )
+    ),
+    fields=ANY,
+    raw_hex=nullable(S),
+    tags=arr(S),
+    favourite=B,
+    note=nullable(S),
+    recording=obj(
+        uid=REC,
+        radio=nullable(S),
+        stage=nullable(S),
+        start=T,
+        seconds=nullable(N),
+        centre_hz=nullable(I),
+        rate_hz=nullable(I),
+        setup=ANY,
+    ),
+    decoder=obj(
+        name=S,
+        version=S,
+        source_key=nullable(S),
+        copied=nullable(T),
+        rows=nullable(I),
+        runs=arr(
+            obj(
+                program=nullable(S),
+                version=nullable(S),
+                started=nullable(T),
+                ended=nullable(T),
+                result=nullable(S),
+            )
+        ),
+    ),
+    corrections={
+        "type": "object",
+        "additionalProperties": obj(original=ANY, corrected=ANY, at=nullable(T)),
+    },
+    links=obj(
+        item=S,
+        audio=nullable(S),
+        clips=nullable(S),
+        spectrum=nullable(S),
+        receptions=nullable(arr(obj(key=KEY, recording=REC, preferred=B, match=S))),
+    ),
+)
+
+SCHEMAS = {
+    "Job": obj(**JOB_FIELDS),
+    "HistoryEntry": obj(**_HISTORY),
+    "Change": obj(**CHANGE_FIELDS),
+    "Turn": obj(**CHANGE_FIELDS, retry=B),
+    "Edit": either(
+        obj(kind=enum("tag"), value=_FLAG, tag=S, optional=_TARGET) | _ON_ITEMS,
+        obj(kind=enum("favourite"), value=_FLAG, optional=_TARGET) | _ON_ITEMS,
+        obj(kind=enum("note"), value=nullable(S), optional=_TARGET) | _ON_ITEMS,
+        obj(kind=enum("correction"), subject=S, value=ANY, optional=_TARGET) | _ON_ITEMS,
+        obj(kind=enum("signal_group"), value=nullable(UUID), optional=_TARGET) | _ON_ITEMS,
+        obj(
+            kind=enum("name", "group_name"),
+            subject=S,
+            value=nullable(S),
+            optional={"was": nullable(S), "items": _ITEMS},
+        ),
+    ),
+    "SavedSearch": obj(id=UUID, **_SAVED, sort=nullable(S)),
+    "Rule": obj(**_RULE, id=UUID, version=I, filters=_FILTERS, filter=ref("Filter"), zone=S),
+    "RuleResult": obj(
+        rule=ref("Rule"),
+        lists=obj(add=_LIST, remove=_LIST, already=_LIST, excluded=_LIST),
+        token=S,
+        change=nullable(UUID),
+    ),
+    "Export": obj(
+        id=UUID,
+        state=enum(*_STATES, "expired"),
+        format=_FORMAT,
+        items=I,
+        written=I,
+        share=N,
+        message=nullable(S),
+        made=T,
+        until=nullable(T),
+        bytes=nullable(I),
+        name=S,
+        file=nullable(S),
+    ),
+    "ExportRow": either(
+        _ROW, obj(key=KEY, state=enum("gone"), moved_to={"type": "null"}, recording=obj(uid=REC))
+    ),
+}
+
+_DOWNLOAD = op(
+    obj(export=obj(version=I, made=T, items=I), items=arr(ref("ExportRow"))),
+    description="The chosen format is fixed when you start the export. Files expire after a day.",
+    headers={"Content-Disposition": {"schema": S}},
+    responses={
+        "409": response(ref("Error"), description="The export is still running or has changed."),
+        "410": response(ref("Error"), description="No file remains or an item is now encrypted."),
+    },
+)
+_DOWNLOAD["responses"]["200"]["content"]["text/csv"] = {"schema": S}
+
+OPERATIONS = {
+    "GET /changes": op(
+        obj(changes=arr(ref("HistoryEntry")), after=nullable(UUID)),
+        query={"after": UUID, "limit": _LIMIT},
+    ),
+    "POST /changes": op(
+        ref("Change"),
+        body=ref("Edit"),
+        description=(
+            "Use null to remove a value. Send the field or identity in subject, and the old value "
+            "in was when replacing text or a correction. A selection queues a job and defaults to "
+            "the values seen when frozen. Otherwise send up to 200 items. Include recording to "
+            "resolve an ambiguous key. Names apply to an identity or group without items. "
+            "For group_name put the group UUID in subject. For signal_group put it in value."
+        ),
+        responses={
+            "202": response(obj(id=UUID, job=UUID, replaces=I)),
+            "409": response(
+                ref("Error"),
+                description="Ambiguous key or conflicting edit. Compare yours and current.",
+            ),
+        },
+    ),
+    "GET /changes/{id}": op(
+        ref("Change"),
+        query={
+            "held": S | {"description": "If present, show only changes left by undo or redo."},
+            "skip": _SKIP,
+            "failure_skip": _SKIP,
+            "limit": _LIMIT,
+        },
+    ),
+    "POST /changes/undo": op(either(ref("Turn"), obj(id={"type": "null"})), responses=_TURN),
+    "POST /changes/{id}/undo": op(ref("Turn"), responses=_TURN),
+    "POST /changes/{id}/redo": op(ref("Turn"), responses=_TURN),
+    "POST /changes/{id}/retry": op(_QUEUED, status=202),
+    "GET /edits/tags": op(obj(tags=arr(obj(id=UUID, name=S, items=I)))),
+    "GET /edits/names": op(obj(names=arr(obj(id=S, scheme=S, network=S, value=S, name=S)))),
+    "GET /edits/items/{key}": op(
+        either(
+            obj(available={"const": False}),
+            obj(
+                available={"const": True}, writable=B, tags=arr(_TAG), note=nullable(S), favourite=B
+            ),
+        ),
+        query={"recording": REC},
+    ),
+    "GET /edits/corrections": op(
+        obj(items=arr(obj(key=KEY, recording=REC, kind=S, freq_hz=I, t=T, count=I)))
+    ),
+    "POST /edits/selection": op(obj(selection=UUID, items=I), body=obj(items=_PICKED)),
+    "GET /edits/review": op(
+        obj(
+            items=arr(
+                obj(
+                    key=KEY,
+                    recording=REC,
+                    kind=S,
+                    protocol=nullable(S),
+                    freq_hz=I,
+                    t=T,
+                    sample=nullable(I),
+                    reason=nullable(S),
+                    edits=arr(S),
+                )
+            )
+        )
+    ),
+    "POST /edits/review": op(
+        obj(item=ref("ItemRef"), action=enum("keep", "link")),
+        body=either(
+            obj(item=ref("ItemRef"), action=enum("keep")),
+            obj(item=ref("ItemRef"), action=enum("link"), to=ref("ItemRef")),
+        ),
+    ),
+    "GET /edits/saved-searches": op(obj(searches=arr(ref("SavedSearch")))),
+    "POST /edits/saved-searches": op(
+        obj(**CHANGE_FIELDS, saved=ref("SavedSearch")),
+        body=obj(**_SAVED, optional={"sort": nullable(S)}),
+        status=201,
+    ),
+    "GET /edits/saved-searches/{id}": op(ref("SavedSearch")),
+    "DELETE /edits/saved-searches/{id}": op(
+        ref("Change"), body=obj(**_SAVED, optional={"sort": nullable(S), "id": UUID})
+    ),
+    "GET /jobs": op(obj(jobs=arr(ref("Job")) | {"maxItems": 100})),
+    "GET /jobs/{id}": op(ref("Job")),
+    "POST /jobs/{id}/cancel": op(ref("Job")),
+    "GET /rules": op(obj(rules=arr(ref("Rule")), writable=B)),
+    "POST /rules/preview": op(
+        ref("RuleResult"),
+        body=obj(**_DRAFT, optional=_OPTIONS | {"id": UUID, "token": S}),
+    ),
+    "POST /rules/save": op(
+        ref("RuleResult"),
+        body=obj(**_DRAFT, id=UUID, token=S, optional=_OPTIONS),
+        description="Repeat your draft with the preview's rule id and token. Preview again on 409.",
+    ),
+    "POST /rules/{id}/exclude": op(
+        obj(change=UUID),
+        body=obj(tag=UUID, item=ref("ItemRef"), version=I),
+    ),
+    "POST /exports": op(
+        ref("Export"),
+        status=202,
+        body=either(obj(format=_FORMAT, selection=UUID), obj(format=_FORMAT, items=_PICKED)),
+    ),
+    "GET /exports/{id}": op(ref("Export")),
+    "GET /exports/{id}/check": op(ref("Export")),
+    "GET /exports/{id}/file": file_ranges(_DOWNLOAD),
+}

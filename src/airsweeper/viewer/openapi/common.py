@@ -13,6 +13,7 @@ from airsweeper.viewer.openapi.schema import (
     arr,
     either,
     enum,
+    file_ranges,
     obj,
     op,
     ref,
@@ -168,12 +169,21 @@ OPERATIONS = {
             clips=either(_CLIPS, obj(state=enum("not_set_up", "unavailable"))),
         )
     ),
-    "GET /openapi.json": op(
-        obj(
-            openapi=enum("3.1.0"),
-            info={"type": "object"},
-            paths={"type": "object"},
-            components={"type": "object"},
+    "GET /map.pmtiles": file_ranges(
+        op(
+            BINARY,
+            media="application/vnd.pmtiles",
+            responses={"204": {"description": "No local map is available. Use a plain grid."}},
+        )
+    ),
+    "GET /openapi.json": file_ranges(
+        op(
+            obj(
+                openapi=enum("3.1.0"),
+                info={"type": "object"},
+                paths={"type": "object"},
+                components={"type": "object"},
+            )
         )
     ),
     f"GET {_AUDIO}": _GET,

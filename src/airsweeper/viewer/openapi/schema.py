@@ -114,3 +114,27 @@ def op(
     if description:
         result["description"] = description
     return result
+
+
+def file_ranges(operation: Schema) -> Schema:
+    """Starlette serves both the description and export files, including multiple ranges."""
+    whole = operation["responses"]["200"]
+    whole.setdefault("headers", {}).update(
+        {"Accept-Ranges": {"schema": enum("bytes")}, "ETag": {"schema": S}}
+    )
+    operation["parameters"].extend(
+        {"in": "header", "name": name, "schema": S} for name in ("Range", "If-Range")
+    )
+    operation["responses"].update(
+        {
+            "206": {
+                "description": "Requested byte ranges of the file.",
+                "content": {
+                    name: {"schema": BINARY} for name in (*whole["content"], "multipart/byteranges")
+                },
+            },
+            "400": response(S, "text/plain", description="Malformed range."),
+            "416": response(S, "text/plain", description="Range outside the file."),
+        }
+    )
+    return operation
