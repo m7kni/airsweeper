@@ -1,0 +1,107 @@
+"""Check the CLI and its real isolated child with invented inputs and an OTLP sink."""
+
+import json
+import sys
+
+import pytest
+
+from airsweeper import cli
+from tests.test_listen_service_telemetry import attributes, metric_points
+from tests.test_telemetry import signals
+
+pytest_plugins = ("tests.test_listen_enhance", "tests.test_listen_service_telemetry")
+
+
+@pytest.mark.parametrize("good,bad", [(0, 0), (2, 0), (1, 1), (0, 2)])
+def test_enhance_telemetry_preserves_outputs(
+    tmp_path, model, local_otlp, monkeypatch, capfd, good, bad
+):
+    child = tmp_path / "python"
+    child.write_text(
+        f"#!{sys.executable}\n"
+        + """\
+import pathlib
+import runpy
+import sys
+from types import SimpleNamespace
+
+class Samples(list):
+    ndim = 1
+
+def read(stream, dtype):
+    if stream.read() == b"invented-invalid":
+        raise ValueError("error-body-marker")
+    return Samples([0.0]), 8000
+
+sys.modules["soundfile"] = SimpleNamespace(
+    read=read, write=lambda name, *args, **kwargs: pathlib.Path(name).write_bytes(b"invented-copy"),
+)
+sys.modules["dpdfnet"] = SimpleNamespace(enhance=lambda data, *args, **kwargs: data)
+print("stdout-program-marker")
+print("stderr-program-marker", file=sys.stderr)
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+    )
+    child.chmod(0o700)
+
+    def run(name):
+        folder = tmp_path / name
+        folder.mkdir()
+        rows = []
+        for i in range(good + bad):
+            filename = f"private-filename-marker-{i}.mp3"
+            (folder / filename).write_bytes(b"invented-good" if i < good else b"invented-invalid")
+            rows.append(
+                {
+                    "mode": "airband-am",
+                    "status": "audio",
+                    "file": filename,
+                    "utc": f"2025-01-01T00:00:0{i}Z",
+                    "mhz": 100,
+                }
+            )
+        (folder / "calls.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+        code = cli.main(
+            [
+                "listen",
+                "enhance",
+                "--model",
+                str(model),
+                "--out",
+                str(folder),
+                "--python",
+                str(child),
+            ]
+        )
+        return code, capfd.readouterr(), {p.name: p.read_bytes() for p in folder.glob("*.mp3")}
+
+    with monkeypatch.context() as patch:
+        patch.setenv("OTEL_SDK_DISABLED", "true")
+        off = run("disabled")
+    on = run("enabled")
+    assert on == off
+    assert on[0] == int(bool(bad))
+    assert sum(name.endswith(".listening.mp3") for name in on[2]) == good
+    if good + bad:
+        assert "stdout-program-marker\n" in on[1].out
+        assert "stderr-program-marker\n" in on[1].err
+    else:
+        assert on[1] == ("No new analogue MP3s\n", "")
+
+    seen = local_otlp
+    for metric, expected in [("files.done", good), ("files.errors", bad), ("files.waiting", bad)]:
+        points = metric_points(seen, "radio.job." + metric, "gauge")
+        assert [attributes(p)["radio.role"] for p in points] == ["enhance"], (
+            "missing enhance job telemetry"
+        )
+        values = [getattr(p, p.WhichOneof("value")) for p in points]
+        assert values == [expected]
+    logs, _, _ = signals(seen)
+    program = [attributes(log) for log in logs if log.body.string_value == "child"]
+    assert len(program) == int(bool(good + bad))
+    if program:
+        assert program[0]["radio.command"] == "python"
+        assert program[0]["radio.exit_code"] == int(bool(bad))
+        assert program[0]["radio.duration"] > 0
+    assert all(b"-marker" not in body for _, body in seen)
