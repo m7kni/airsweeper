@@ -1,18 +1,29 @@
 """Review an invented family, leave out the weakest burst, then tag the rest."""
 
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from typing import cast
 
 import psycopg
 from playwright.sync_api import Page, expect
 
 from airsweeper import listen_search, listen_store
 from airsweeper.harvest import leases
+from airsweeper.viewer import migrate
+from airsweeper.viewer.settings import Settings
 from tests.viewer import data
 from tests.viewer.data import servers
+from tests.viewer.test_edits import World
+from tests.viewer.test_media_catalogue import CENTRE, RATE, digest
+from tests.viewer.test_signal import Bench, Cut
 from tests.viewer.test_unknown import family as make_family
 from tools.viewer.check_edits import activate
+from tools.viewer.check_player import until
 from tools.viewer.check_recordings import _job
 from tools.viewer.check_search import prepare, visit
 from tools.viewer.run import Viewer
@@ -21,7 +32,8 @@ EDITS = True
 SHAPE = "carrier,constant_envelope,sidebands,noise_like,on_off,ook,fsk,fm,am"
 
 
-def viewer_settings(folder: Path, pg: psycopg.Connection) -> str:
+@contextmanager
+def viewer_settings(folder: Path, pg: psycopg.Connection) -> Iterator[str]:
     made = make_family(size=52)
     for _, row in made.rows:
         row.update(symbol_rate=2400, group_id="EX-U52", frequency_hz=data.SENSOR + 12500)
@@ -55,7 +67,35 @@ def viewer_settings(folder: Path, pg: psycopg.Connection) -> str:
     with listen_store.run(path, {}) as (db, run):
         listen_store.insert(db, run, data.AUDIO, made.rows, made.source)
     listen_search.sync(pg, path)
-    return ""
+    # A real tile pyramid and two measured bursts for the comparison screen.
+    with pg.transaction():
+        for group in migrate.SCHEMAS:
+            migrate.apply(pg, group)
+    settings = SimpleNamespace(read_dsn=pg.info.dsn, edit_dsn=pg.info.dsn)
+    with TemporaryDirectory(dir=folder) as temp:
+        world = World(pg, Path(temp), folder / "viewer.toml", cast(Settings, settings))
+        bench = Bench(world, Path(temp) / "sets")
+        shape = {"modulation": "ook", "width_hz": 6000, "duration_s": 0.02, "repeat_seconds": 5}
+        bench.load(
+            ("", "observations", "unknown", CENTRE, 20, shape | {"snr_db": 40}),
+            ("", "observations", "unknown", CENTRE, 25, shape | {"snr_db": 50}),
+            alone=True,
+        )
+        bench.write([Cut(20, 0.04), Cut(25, 0.04)], info={"recording_uid": digest("recording 1")})
+        with ThreadPoolExecutor(1) as pool:
+            assert pool.submit(bench.read).result(90)
+        yield f"[viewer.roots.clips]\nprefix='/invented/sets'\nfolder='{bench.root}'\n"
+
+
+def _waterfall(page: Page) -> None:
+    page.get_by_role("img", name="Waterfall").first.scroll_into_view_if_needed()
+    until(
+        page,
+        """() => {
+        const c = document.querySelector('canvas[aria-label^="Waterfall"]');
+        return c && c.getContext('2d').getImageData(0, 0, 1, 1).data[3] === 255;
+    }""",
+    )
 
 
 def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
@@ -65,7 +105,7 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
     _job(viewer, 1, "ready")
     viewer.pg.execute(f"GRANT SELECT ON harvest_job TO {servers.READER}")
     visit(page, viewer, "#/unknown")
-    press = activate(page, viewer, keys)
+    press = activate(page, viewer, keys, most=300)
 
     def button(label: str):
         return page.get_by_role("button", name=label, exact=True)
@@ -103,20 +143,50 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
     press(single.locator("summary"))
     expect(single).to_contain_text("Symbols/sNot measured")
     press(single.get_by_role("link", name=SHAPE))
-    expect(page.get_by_role("textbox", name="Modulation")).to_have_value(SHAPE)
+    expect(page.get_by_label("Modulation", exact=True)).to_have_value(SHAPE)
     expect(single).to_be_visible()
     expect(family()).to_have_count(0)
 
-    # The long shape is on the next page. It must not push the last column off screen.
+    # With filters applied before paging, these four matches now fit on the first page.
     page.set_viewport_size({"width": 1440, "height": 900})
     press(page.get_by_role("link", name="Clear signals", exact=True))
-    press(page.get_by_role("link", name="Continue before"))
     table = page.get_by_role("table")
+    expect(table.locator("tbody tr")).to_have_count(4)
+    expect(page.get_by_role("link", name="Continue before")).to_have_count(0)
+    # The unfiltered page still has a continuation. Long shapes must fit the last column.
+    press(page.get_by_role("link", name="Reset", exact=True))
+    press(page.get_by_role("link", name="Continue before"))
     expect(table.get_by_text(SHAPE, exact=True).first).to_be_visible()
     available, needed = table.evaluate(
         "t => [t.parentElement.clientWidth, t.parentElement.scrollWidth]"
     )
     assert needed <= available, (needed, available)
+
+    visit(page, viewer, "#/unknown?modulation=ook")
+    frequency_field = page.get_by_label("Frequency (MHz)")
+    expect(page.locator('#unknown-freq_hz option[value="150"]')).to_have_count(1)
+    expect(page.locator('#unknown-modulation option[value="ook"]')).to_have_count(1)
+    if keys:
+        viewer.tab_to(page, frequency_field)
+        page.keyboard.insert_text("149.99..150")
+    else:
+        frequency_field.fill("149.99..150")
+    press(button("Filter"))
+    until(page, "location.hash.includes('freq_hz=149990000..150000000')")
+    expect(page.get_by_role("meter", name="1 to <10 s", exact=True)).to_have_attribute("value", "2")
+    expect(page.get_by_text("Middle 50%: 42.5 to 47.5 dB")).to_be_visible()
+    _waterfall(page)
+    press(page.get_by_role("link", name="Clear signals", exact=True))
+    pick = page.get_by_role("checkbox", name="Compare")
+    expect(pick).to_have_count(2)
+    press(pick.last)
+    compare = page.get_by_role("link", name="Compare A and B")
+    expect(compare).to_have_count(0)
+    press(pick.first)
+    press(compare)
+    for side, second in zip("AB", (20, 25), strict=True):
+        panel = page.get_by_role("region", name=f"Signal {side}")
+        expect(panel.get_by_label("Start sample")).to_have_value(str(second * RATE))
 
     # Only one matches this width. Opening it must still show the whole family.
     visit(page, viewer, "#/unknown?bandwidth_hz=12000")
@@ -200,6 +270,17 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
         press(family())
         expect(checks).to_have_count(9)
         assert page.url == group
+        press(pick.first)
+        press(pick.nth(1))
+        expect(pick.last).to_be_disabled()
+        press(pick.nth(1))
+        expect(pick.last).to_be_enabled()
+        press(pick.nth(2))
+        expect(compare).to_be_visible()
+        expect(checks.first).to_be_checked()
+    else:
+        press(page.get_by_text("Filter by frequency, strength or shape", exact=True))
+        _waterfall(page)
 
 
 def check(page: Page, viewer: Viewer) -> None:
