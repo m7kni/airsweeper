@@ -122,18 +122,21 @@ def _reports(indexed: bool) -> str:
 )"""
 
 
+# Use the public cursor identity across networks, just as the undated list does.
+# The winning row still carries its own party_id for the measurement lookup.
 _DEVICE_LIST = f""", heads AS (
-    SELECT DISTINCT ON (party_id) *,{_STATS} FROM ({totals.HEADS}) shifts
-    WINDOW w AS (PARTITION BY party_id) ORDER BY party_id,t DESC,key DESC,recording DESC
+    SELECT DISTINCT ON (scheme,device) *,{_STATS} FROM ({totals.HEADS}) shifts
+    WINDOW w AS (PARTITION BY scheme,device) ORDER BY scheme,device,t DESC,key DESC,recording DESC
 ), latest AS (
-    SELECT DISTINCT ON (party_id) *,count(*) OVER (PARTITION BY party_id) AS readings
-    FROM readings ORDER BY party_id,t DESC,key DESC,recording DESC,name
+    SELECT DISTINCT ON (scheme,device) *,count(*) OVER (PARTITION BY scheme,device) AS readings
+    FROM readings ORDER BY scheme,device,t DESC,key DESC,recording DESC,name
 )
     SELECT h.scheme,h.device AS value,a.names,a.units,h.receptions,to_jsonb(h) AS last_heard,
         to_jsonb(heard_value) AS heard_value,coalesce(m.readings,0) AS readings,to_jsonb(m) AS last_measured
-    FROM heads h LEFT JOIN latest m USING(party_id)
-    LEFT JOIN (SELECT party_id,array_agg(DISTINCT name) AS names,
-        array_agg(DISTINCT unit) FILTER (WHERE unit IS NOT NULL) AS units FROM available GROUP BY party_id) a USING(party_id)
+    FROM heads h LEFT JOIN latest m USING(scheme,device)
+    LEFT JOIN (SELECT scheme,device,array_agg(DISTINCT name) AS names,
+        array_agg(DISTINCT unit) FILTER (WHERE unit IS NOT NULL) AS units FROM available
+        GROUP BY scheme,device) a USING(scheme,device)
     LEFT JOIN LATERAL ({_ONE_READING}) heard_value ON true
     WHERE {_AFTER} AND (NOT %(only_matching)s OR m.readings>0)
     {_ORDER} LIMIT 61"""
