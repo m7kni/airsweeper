@@ -205,9 +205,12 @@ def test_refresh_after_regroup(world: World, client: TestClient) -> None:
         return key in {item["key"] for item in reply.json()["items"]}
 
     def copied():
-        return world.pg.execute("""SELECT b.copied FROM radio.batch b JOIN radio.event e
+        return world.pg.execute(
+            """SELECT b.copied FROM radio.batch b JOIN radio.event e
             ON b.recording_id=e.recording_id AND b.decoder_id=e.decoder_id
-            WHERE e.event_key=%s""", (key,)).fetchone()[0]
+            WHERE e.event_key=%s""",
+            (key,),
+        ).fetchone()[0]
 
     catch_up(world)
     assert found()
@@ -230,8 +233,11 @@ def test_refresh_after_regroup(world: World, client: TestClient) -> None:
     assert not found()
     catch_up(world)
     assert not found()
-    assert world.pg.execute("""SELECT s.encrypted,s.transcript FROM viewer_derived.search_item s
-        JOIN radio.event e ON e.id=s.event WHERE e.event_key=%s""", (key,)).fetchone() == (True, None)
+    assert world.pg.execute(
+        """SELECT s.encrypted,s.transcript FROM viewer_derived.search_item s
+        JOIN radio.event e ON e.id=s.event WHERE e.event_key=%s""",
+        (key,),
+    ).fetchone() == (True, None)
     group(world)
     assert copied() == changed
 

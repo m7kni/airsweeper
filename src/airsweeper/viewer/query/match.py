@@ -568,6 +568,9 @@ async def _terms(conn: AsyncConnection, match: Match) -> None:
     match.terms = [Term(one, []) for one in (*given.identities, *given.words)]
     await _people(conn, match.terms, given.mode)
     await _written(conn, match)
+    # A regroup may change a call in place before the worker remakes its search row.
+    if given.words:
+        match.add(f"(e.kind<>'call' OR NOT e.encrypted OR {_ROW.format('s.encrypted')})")
     role = f" AND x.role=ANY({match.value(list(given.roles))})" if given.roles else ""
     for term in match.terms:
         named = _numbers([one.party for one in term.people])

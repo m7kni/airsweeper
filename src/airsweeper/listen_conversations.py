@@ -449,7 +449,22 @@ class _ReplicaLayoutError(ValueError):
     """A safe reload instruction from the schema check, not a database diagnostic."""
 
 
-def _replica_decisions(cur, members, decisions):
+def _refresh_recordings(db, recordings):
+    """Republish affected recordings once, even when a group spans several batches."""
+    if not recordings:
+        return
+    db.execute(
+        "UPDATE batch SET copied=clock_timestamp() WHERE recording_id=ANY(%s::bigint[])",
+        (sorted(recordings),),
+    )
+    if db.execute("SELECT to_regclass('radio.recording_activity')").fetchone()[0] is not None:
+        from airsweeper.harvest import evidence
+
+        for rid in sorted(recordings):
+            evidence._summarise(db, rid)
+
+
+def _replica_decisions(cur, members, decisions, changed):
     """Replace the batch's decisions. Publication can only withdraw, never restore."""
     calls = [row[2] for row in members]
     cur.execute(
@@ -467,12 +482,16 @@ def _replica_decisions(cur, members, decisions):
                 UPDATE event e SET encrypted=true,
                     fields=(e.fields-ARRAY['file','mp3']) || '{"encrypted":true,"status":"encrypted-skip"}'::jsonb
                 FROM marked m WHERE e.id=m.event_id AND e.kind='call' AND NOT e.encrypted
-            ) UPDATE call c SET mp3=NULL,
+                RETURNING e.recording_id
+            ), touched AS (
+              UPDATE call c SET mp3=NULL,
                 status=CASE WHEN c.observed_encrypted THEN c.status ELSE 'encrypted-skip' END
               FROM marked m WHERE c.event_id=m.event_id
-                AND (c.mp3 IS NOT NULL OR (NOT c.observed_encrypted AND c.status<>'encrypted-skip'))""",
+                AND (c.mp3 IS NOT NULL OR (NOT c.observed_encrypted AND c.status<>'encrypted-skip'))
+            ) SELECT DISTINCT recording_id FROM published""",
             (withheld,),
         )
+        changed.update(rid for (rid,) in cur.fetchall())
 
 
 def rebuild(db, *, replica=False, overrides=(), grants=None):
@@ -602,12 +621,13 @@ def _rebuild(db, replica, overrides, grants):
     limits = GAPS | dict(db.execute("SELECT mode,seconds FROM conversation_limits"))
     counts = Counter()
     gaps = Counter()
+    changed = set()
     parents, members, decisions = [], [], []
     with closing(db.cursor()) as cur:
 
         def flush():
             if members:
-                _replica_decisions(cur, members, decisions)
+                _replica_decisions(cur, members, decisions, changed)
                 decisions.clear()
             # Insert parents first for the foreign key. A long group can span batches.
             for table, rows in (("conversations", parents), ("conversation_members", members)):
@@ -654,6 +674,7 @@ def _rebuild(db, replica, overrides, grants):
             counts["calls"] += len(group)
         if replica:
             flush()
+            _refresh_recordings(db, changed)
         elif withheld:
             # Finish the input cursor before changing either of its tables.
             cur.executemany("UPDATE call_observations SET restricted=1 WHERE call=?", withheld)
