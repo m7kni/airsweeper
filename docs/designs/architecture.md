@@ -559,6 +559,13 @@ lead and 3B28 marker. It also measures twelve-cell pulse trains that repeat unch
 four times on a common grid. These two structures do not prove a protocol or verify a message.
 None of these readers reports readings or identities.
 
+The QAM packet reader finds a burst by the changes between its known training symbols, so a tuning
+error does not hide it. It then fits the carrier and requires the sync word on its own, because most
+of the training is a steady carrier that other keyed signals share. A QPSK frame counts as decoded
+only if every codeword passes its BCH(127,71) check with at most four repairs, fewer than the nine
+that the code allows. 16QAM and 64QAM frames have no known check. At least three bursts without a
+passing frame give a measurement. The contents are discarded.
+
 A narrow sensor can appear twice in the search, once as a carrier and once as a burst. A checked
 packet can account for both. The analyser keeps findings on its component tones but drops general
 guesses about those tones from the names. Repeated FSK bits also outweigh a guess from pulse lengths.

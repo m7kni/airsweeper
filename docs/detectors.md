@@ -199,6 +199,12 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | FLEX pager | good | real and synthetic recordings | - | Pager messages in the faster FLEX system, sent in frames on a fixed clock. |
 | POCSAG pager | good | real and synthetic recordings | - | Short text and number messages sent to pagers, often in hospitals and by fire services. |
 
+## qam_packet
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| QAM packet radio at 10 kbaud | good | real and synthetic recordings | - | Short data bursts that switch between QPSK, 16QAM and 64QAM at 10,000 symbols per second. Coded QPSK frames are checked with an error-correcting code. The format is measured, the maker is unknown and the contents are discarded. |
+
 ## radar
 
 | Type | Status | Tested against | Also checked with | What it is |
