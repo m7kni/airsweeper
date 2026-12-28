@@ -38,10 +38,12 @@ _CONTACT = re.compile(
     re.IGNORECASE,
 )
 # A pager may use a slash for a date, dots without spaces or a short routing
-# code. Speech has no such layout, so treat ambiguous forms as private too.
+# code. In speech keep ambiguous forms private except for common radio
+# reports and channel, flight level and flight prefixes. Always check the
+# whole text for position cues, including longer locators, below.
 _SPOKEN = re.compile(
-    r"\b[\w-]+\.[a-z]{2,}\b|\b\d{1,2}\s*/\s*\d{1,3}\b"
-    r"|\b[A-R]{2}\d{2}\b|\b[HJNOST][A-HJ-Z]\s*\d{4}\b",
+    r"\b[\w-]+\.[a-z]{2,}\b|\b(?!(?:10/4|5/9)\b)\d{1,2}\s*/\s*\d{1,3}\b"
+    r"|\b(?!CH|FL|BA)[A-R]{2}\d{2}\b|\b[HJNOST][A-HJ-Z]\s*\d{4}\b",
     re.IGNORECASE,
 )
 _POSITION = re.compile(
@@ -184,8 +186,12 @@ def source(speech, *, by_recording=False):
     texts = """SELECT regexp_replace(d.text,'^[0-9]{1,2}:[0-9]{2}(-[0-9]{1,2})? +','') AS text,
         'Message' AS field WHERE e.kind='message' AND d.part='message' AND e.checked='passed'"""
     if speech:
-        texts += """ UNION ALL SELECT t.text,'Transcript' FROM radio.transcript t
+        # This fragment has both positional and named callers. Substitute
+        # only the shared numeric constant, never a request parameter.
+        short = content.SHORT_CALL % content.SHORT_PARAMS
+        texts += f""" UNION ALL SELECT t.text,'Transcript' FROM radio.transcript t
             WHERE e.kind='call' AND c.status IN ('audio','ok') AND d.part='transcript'
+            AND ({short}) IS NOT TRUE
             AND t.event_key=e.event_key AND t.state='done'"""
     if by_recording:
         # Restrict the events before joining protocols across the entire archive.

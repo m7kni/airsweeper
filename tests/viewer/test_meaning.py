@@ -141,6 +141,46 @@ def test_local_meaning(world, dimensions, monkeypatch):
         assert len(waiting) == 1 and rows[0]["ready"] == 0
 
 
+def test_radio_queries_and_voice_protocols(browser):
+    client, received = browser
+    protocols = [
+        "airband-am",
+        "military-am",
+        "am",
+        "nfm",
+        "amateur-fm",
+        "repeater-fm",
+        "marine-fm",
+        "business-fm",
+        "short-fm",
+        "usb",
+        "lsb",
+        "dmr",
+        "dpmr",
+        "nxdn48",
+        "nxdn96",
+        "p25",
+        "p25p2",
+        "fusion",
+        "dstar",
+        "m17",
+        "x2",
+        "pocsag",
+        "flex",
+    ]
+    options = OPTIONS | {"speech": True, "allowed": protocols, "daily": 200}
+    assert client.post(BASE + "meaning/settings", json=options).is_success
+    report = client.get(BASE + "coverage").json()
+    assert set(protocols) == set(report["types"]) == set(report["allowed"])
+    path = BASE + "meaning/query"
+    words = ["channel 16", "FL350", "10-4", "l'été", "d\u2019été", "航空"]
+    for query in words:
+        reply = client.post(path, json={"q": query + " type:am", "send": True})
+        assert reply.is_success and not reply.json()["items"], reply.json()
+    assert not client.post(path, json={"q": "example.org", "send": True}).is_success
+    assert received == words
+
+
 def test_preview_and_consent(browser):
     client, received = browser
     post = lambda path, **data: client.post(BASE + "meaning/" + path, json=data)

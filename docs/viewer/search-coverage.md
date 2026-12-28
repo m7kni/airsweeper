@@ -57,7 +57,7 @@ Meaning search is off by default. Exact and fuzzy searches work without it. Use 
 On **Search coverage**, choose the allowed radio types and whether to include automatic transcripts. Set a daily token limit, tick **Enable meaning search and sending typed words** and choose **Save and estimate**. Saving sends nothing. A change of gateway needs a new opt-in.
 
 * Checked, clear messages need four words of at least two letters, including a common English word or request. Numbers and codes may occur in the sentence. The sender skips test pages and heartbeats.
-* Completed call transcripts need three words. Numbers, times and call signs count. If a digital call's privacy is unknown, each sentence needs three distinct words from a small English vocabulary, including a verb. Those words must cover at least half the sentence. The limit is 24 words per sentence. Recognition loops fail the check.
+* You can choose any voice type that the viewer can play. Calls lasting 60 milliseconds or less are excluded. Completed call transcripts need three words. Numbers, times and call signs count. If a digital call's privacy is unknown, each sentence needs three distinct words from a small English vocabulary, including a verb. Those words must cover at least half the sentence. The limit is 24 words per sentence. Recognition loops fail the check.
 
 The sender excludes encrypted or protected items and position reports. It checks for coordinates, grids, links and email addresses. It sends no recordings or item metadata. The checks can miss private details. **Names, addresses, phone numbers and health information can appear in the text.** Use a gateway approved for that content.
 
@@ -68,7 +68,7 @@ airsweeper listen embed --dsn-file writer.dsn --settings embedding.json
 airsweeper listen embed --dsn-file writer.dsn --settings embedding.json --execute
 ```
 
-In **Search**, select **Meaning**, type your words and choose **Search**. This sends new search words straight away. Filters stay local. Opening a link or changing a filter can reuse a saved vector. It never sends words to the gateway.
+In **Search**, select **Meaning**, type your words and choose **Search**. This sends new search words straight away. Letters, digits, hyphens and apostrophes are allowed, including codes such as `FL350` and `10-4`. Filters stay local. Opening a link or changing a filter can reuse a saved vector. It never sends words to the gateway.
 
 Meaning combines word matches with similar meanings. A matching code can come before a paraphrase even if the model missed the code. Only texts with a vector qualify. API clients can set `hybrid` to `false` to use vectors alone.
 

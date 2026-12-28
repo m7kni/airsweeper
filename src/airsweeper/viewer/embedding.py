@@ -12,7 +12,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
 from airsweeper import listen_embed as sender
-from airsweeper.viewer import paging, refresh
+from airsweeper.viewer import files, paging, refresh
 from airsweeper.viewer.api.changes import tables
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import Problem
@@ -22,7 +22,7 @@ from airsweeper.viewer.settings import Settings
 
 BATCH = 100
 SCAN = 2 * BATCH  # distinct new texts checked per estimate request
-TYPES = ("pocsag", "flex", "dmr", "nxdn48", "nxdn96", "nfm", "marine-fm", "airband-am", "fusion")
+TYPES = ("pocsag", "flex", *sorted(files.AUDIBLE))
 
 
 async def settings(conn: AsyncConnection, config: Settings) -> dict[str, Any]:
@@ -435,10 +435,8 @@ async def find(
     from airsweeper.viewer.refresh import coverage
 
     query = " ".join(word.text for word in typed.words if not word.place)
-    if not query.strip() or not re.fullmatch(r"[a-zA-Z ]{1,500}", query):
-        raise Problem(
-            "words", "Enter ordinary words for meaning search. Use Exact for numbers or codes."
-        )
+    if not re.fullmatch(r"(?:[^\W_]|[ '\u2019-]){1,500}", query):
+        raise Problem("words", "Use letters, numbers, spaces, hyphens or apostrophes.")
     given = replace(typed, words=tuple(word for word in typed.words if word.place)).join(filters)
     async with tables(db.read()) as conn:
         options = await settings(conn, config)
