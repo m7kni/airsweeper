@@ -8,6 +8,7 @@ import psycopg
 from airsweeper import listen_search, listen_store
 from tests.viewer.data import AUDIO, SENSOR, Recording
 
+BUSY = "rtl433%2Fexample::EX-Busy"
 SPARSE = "rtl433%2Fexample::EX-Sparse"
 LONG = "rtl433%2Fexample::EX-Long"
 METER = "wmbus::EX-Meter"
@@ -155,7 +156,18 @@ def _rows() -> list[Recording]:
 
 def fill(pg: psycopg.Connection, folder: Path) -> None:
     """Write the invented reports into a search copy whose schema already exists."""
-    for r in _rows():
+    history = []
+    for day in (2, 5):
+        r = Recording(f"history-{day}", "EX-Receiver", datetime(2026, 2, day, tzinfo=UTC), SENSOR)
+        for n in range(150):
+            r.heard("sensor-rtl433", n, parties=[
+                {"scheme": "rtl433/example", "value": "EX-Busy", "role": "device"},
+            ], measurements=[
+                {"name": "pressure", "unit": "Pa", "value": n},
+                {"name": "temperature_C", "unit": "C", "value": n - 50 + day},
+            ])  # fmt: skip
+        history.append(r)
+    for r in [*_rows(), *history]:
         path = folder / f"{r.name}.db"
         with listen_store.run(path, {}) as (store, run):
             listen_store.insert(store, run, AUDIO, r.rows, r.source)

@@ -250,9 +250,12 @@ def check(page: Page, viewer: Viewer) -> None:
 
     table.locator("tbody tr").first.get_by_role("link").click()
     searched = page.get_by_role("table", name="Decoders").get_by_role("row").nth(1)
-    expect(searched).to_contain_text("example-quiet")
+    expect(searched).to_contain_text("Example quiet")
     expect(searched).to_contain_text("0:00 to 10:00")
+    page.get_by_text("Technical detail").click()
+    expect(page.get_by_text("example-quiet", exact=False)).to_be_visible()
 
+    _history(page, viewer)
     _edges(page, viewer)
     _no_schedule(page, viewer)
     _newest_night(page, viewer)
@@ -292,3 +295,52 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     expect(
         page.get_by_role("table", name="Recordings", exact=True).locator("tbody tr")
     ).to_have_count(1)
+    for query, label in (
+        ("limit=2", "Recordings"),
+        ("tab=jobs&state=done&limit=2", "Processing jobs"),
+    ):
+        page.goto(viewer.url + "#/recordings?" + query)
+        rows = page.get_by_role("table", name=label, exact=True).locator("tbody tr")
+        expect(rows).to_have_count(2)
+        viewer.tab_to(page, page.get_by_role("button", name="Show more"))
+        page.keyboard.press("Enter")
+        expect(rows).to_have_count(4)
+        expect(rows.nth(2).get_by_role("link")).to_be_focused()
+        if label == "Processing jobs":
+            labels = rows.locator("td:first-child").all_inner_texts()
+            assert len(set(labels)) == 4, labels
+
+
+def _history(page: Page, viewer: Viewer) -> None:
+    page.goto(viewer.url + "#/recordings?" + NIGHT + "&low=450000000&receiver=EX-Receiver-1")
+    table = page.get_by_role("table", name="Recordings", exact=True)
+    timeline = page.get_by_role("group", name="Timeline of recordings")
+    for scope in (table, timeline):
+        expect(scope.get_by_role("link")).to_have_attribute(
+            "href", f"#/recordings?recording={_uid('trunk')}"
+        )
+    form = page.get_by_role("search", name="Recordings")
+    expect(form.get_by_label("Receiver")).to_be_visible()
+    expect(form.get_by_label("Stage")).to_have_count(0)
+    expect(table.get_by_role("columnheader", name="Stage")).to_have_count(0)
+    for field, value in (
+        ("max", "1"),
+        ("high", "200"),
+        ("to", "2025-10-24T08:00"),
+    ):
+        if field == "max":
+            form.get_by_label("At least, minutes").fill("2")
+        last = form.locator(f"[name={field}]")
+        last.fill(value)
+        form.get_by_role("button", name="Search").click()
+        expect(form.get_by_role("alert")).to_be_visible()
+        expect(last).to_be_focused()
+        last.clear()
+
+    page.goto(viewer.url + "#/recordings?from=2025-10-20T12:00Z&to=2025-11-01T12:00Z")
+    expect(timeline.get_by_role("link")).to_have_count(7)
+    page.get_by_role("button", name="Earlier timeline").click()
+    expect(page.get_by_role("button", name="Later timeline")).to_be_enabled()
+    expect(timeline.get_by_role("link")).to_have_count(0)
+    page.get_by_role("button", name="Later timeline").click()
+    expect(timeline.get_by_role("link")).to_have_count(7)

@@ -274,11 +274,13 @@ def twice(page: Page, key: dict[str, str]) -> None:
     for name in ("zero", "one", "two", "copy", "three", "audio"):
         page.locator(f"#view [data-key='{key[name]}']").get_by_role("checkbox").check()
     actions = page.get_by_role("group", name="Do something with the items")
-    queue_all = actions.get_by_role("button", name="Queue ")
+    # One selected call has no stored sound. Only the queue narrows its scope.
+    expect(actions.get_by_role("button", name="Export 6 selected")).to_be_visible()
+    queue_all = actions.get_by_role("button", name="Queue 5 calls", exact=True)
     queue_all.click()
     expect(ask).to_contain_text("1 of these 5 calls is in the queue already.")
     ask.get_by_role("button", name="Add only the others").click()
-    expect(page.locator("#toast")).to_contain_text("One was left out. No sound was stored for it.")
+    expect(page.locator("#toast")).to_have_text("Added 4 calls to the queue.")
     open_queue(page)
     assert times(page) == ["17:59:50", "17:59:45", "17:59:55", "17:59:55", "18:00:01"]
     shut(page)

@@ -86,7 +86,7 @@ def conversation(page: Page, viewer: Viewer, press: Press, keys: dict[str, str])
 
 def identity(page: Page, viewer: Viewer, press: Press) -> None:
     search(page, press, check_identity.RADIO)
-    press(page.get_by_role("link", name="All activity of EX-101 on dmr-radio"))
+    press(page.get_by_role("link", name="All activity of EX-101 on DMR radio"))
     expect(check_identity.total(page)).to_have_text(check_identity.SUM)
     press(page.get_by_role("button", name="Show them", exact=True))
     expect(count(page)).to_have_text("34 items")
@@ -98,7 +98,7 @@ def group(page: Page, viewer: Viewer, press: Press) -> None:
     expect(count(page)).to_have_text("8 items")
     press(page.get_by_role("button", name="Last 7 days"))
     expect(count(page)).to_have_text("7 items")
-    press(page.get_by_role("link", name=f"All activity of {GROUP} on dmr-group"))
+    press(page.get_by_role("link", name=f"All activity of {GROUP} on DMR talkgroup"))
     expect(check_identity.total(page)).to_contain_text(
         "7 items: 7 ordinary and 0 routine in the chosen time"
     )

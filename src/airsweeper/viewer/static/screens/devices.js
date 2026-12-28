@@ -5,9 +5,10 @@ import { line } from "../core/chart.js";
 import { h } from "../core/dom.js";
 import { count, mhz, seconds } from "../core/format.js";
 import { anchor, badge, CHECKS, field } from "../core/parts.js";
+import { openItem } from "../core/router.js";
 import { table } from "../core/rows.js";
 import { message, region } from "../core/states.js";
-import { dateOf, full, moment, time, zoneLabel } from "../core/time.js";
+import { dateOf, full, moment, moments, time, zoneLabel } from "../core/time.js";
 
 const FILTERS = ["name", "unit", "device", "from", "to"];
 const GAP = 6 * 3600e3;
@@ -19,6 +20,11 @@ const STATES = {
 const units = (unit) => unit || "Unit unknown";
 const number = new Intl.NumberFormat("en-GB", { maximumSignificantDigits: 12 });
 const measured = (value, unit) => unit ? `${number.format(value)} ${unit}` : number.format(value);
+const plain = (name, unit) => {
+  if (!name) return "";
+  const suffix = "_" + unit?.replace("°", "");
+  return (unit && name.endsWith(suffix) ? name.slice(0, -suffix.length) : name).replaceAll("_", " ");
+};
 const who = ({ name, scheme, value }) => [name, scheme, value].filter(Boolean).join(" · ");
 const quantity = (n, noun) => `${count(n)} ${noun}${n === 1 ? "" : "s"}`;
 const totals = ({ receptions, readings }) => `${quantity(receptions, "reception")}, ${quantity(readings, "reading")}`;
@@ -38,7 +44,7 @@ const words = (r) => r.reading_state === "measured"
   ? h("strong", {}, measured(r.value, r.unit))
   : badge(STATES[r.reading_state][0], { icon: STATES[r.reading_state][1] });
 
-function controls(ctx, kind) {
+function controls(ctx, kind, choices) {
   const one = (key) => ctx.filters[key] || "";
   const local = (value) => {
     try {
@@ -51,19 +57,22 @@ function controls(ctx, kind) {
     event.preventDefault();
     const next = Object.fromEntries(new FormData(event.currentTarget));
     for (const key of ["from", "to"]) {
-      if (next[key]) next[key] = next[key] === local(one(key)) ? one(key) : new Date(moment(next[key])).toISOString();
+      const text = next[key];
+      if (!text) continue;
+      const chosen = moments(text).at(key === "from" ? 0 : -1) ?? moment(text);
+      next[key] = text === local(one(key)) ? one(key) : new Date(chosen).toISOString();
     }
     ctx.go(use(ctx, { ...next, device: one("device") }));
   };
   return h("form", { class: "controls card", role: "search", "aria-label": `Filter ${kind}`, on: { submit } },
-    field("Reading name", { name: "name", value: one("name") }),
-    field("Unit", { name: "unit", value: one("unit") }),
+    field("Reading name", { name: "name", value: one("name"), list: choices.names.id }), choices.names,
+    field("Unit", { name: "unit", value: one("unit"), list: choices.units.id }), choices.units,
     ...[["from", "From"], ["to", "Until"]].map(([name, label]) =>
       field(`${label} (${zoneLabel()})`, { name, type: "datetime-local", step: "1", value: local(one(name)) })),
     h("button", { type: "submit", class: "btn main" }, "Filter readings"));
 }
 
-const reading = (row) => h("div", { class: "device-state" }, row.name, words(row), CHECKS[row.checked](),
+const reading = (row) => h("div", { class: "device-state" }, plain(row.name, row.unit), words(row), CHECKS[row.checked](),
   !row.unit && h("small", { class: "quiet" }, units(row.unit)));
 
 function last(ctx, label, row, other) {
@@ -77,12 +86,12 @@ function last(ctx, label, row, other) {
 function latest(ctx, row) {
   const { last_heard: heard, last_measured: value, freq_hz, interval_s } = row;
   const same = value && heard.key === value.key && heard.recording === value.recording;
-  const both = same && (heard.name !== value.name || heard.unit !== value.unit || heard.checked !== value.checked);
-  const others = row.names.filter((name) => name !== heard.name && name !== value?.name);
+  const other = row.also_heard;
+  const others = row.names.filter((name) => name !== heard.name && name !== value?.name && name !== other?.name);
   const gap = interval_s > 0 ? `Mean gap ${seconds(interval_s)}` : "Interval unknown";
   return [
     h("dl", { class: "device-latest" }, same
-      ? last(ctx, "Last heard and measured", value, both && heard)
+      ? last(ctx, "Last heard and measured", value, other)
       : [last(ctx, "Last heard", heard), last(ctx, "Last measured", value)]),
     others.length > 0 && h("p", {}, `Also measures ${others.join(", ")}`),
     h("p", { class: "quiet" }, `${mhz(freq_hz)} · ${gap}`),
@@ -96,34 +105,52 @@ function card(ctx, row) {
     latest(ctx, row));
 }
 
-function series(ctx, { name, unit, readings, points }) {
-  const label = `${name} (${units(unit)})`;
+function series(ctx, { name, unit, readings, points, buckets }) {
+  const label = `${plain(name, unit)} (${units(unit)})`;
+  const end = ctx.filters.to || buckets?.at(-1).until;
+  const values = buckets ? buckets.map((b) => ({
+    x: Date.parse(b.t), y: b.min, high: b.max,
+    text: `${measured(b.min, unit)} to ${measured(b.max, unit)} · ${quantity(b.samples, "reading")}`,
+    href: b.samples < readings && use(ctx, { ...ctx.filters, name, unit, from: b.t, to: b.until }),
+  })) : points.map((p) => ({
+    x: Date.parse(p.t), y: p.value, breakBefore: p.break_before, href: use(ctx, ctx.filters, source(p)),
+    open(el) {
+      el.dataset.key = p.key;
+      el.focus({ preventScroll: true });
+      openItem(source(p));
+    },
+  }));
   return h("section", { class: "device-series" }, h("h3", {}, label),
-    readings > points.length && h("p", { class: "quiet" }, `Showing the latest ${count(points.length)} of ${quantity(readings, "reading")}. Choose a shorter time to show the rest.`),
-    line({ label, x: `Time (${zoneLabel()})`, y: label, gap: GAP, dots: points.length <= 4,
-      points: points.map((p) => ({ x: Date.parse(p.t), y: p.value, breakBefore: p.break_before, href: use(ctx, ctx.filters, source(p)) })),
-      showX: full, showY: (v) => measured(v, unit) }));
+    buckets && h("p", { class: "quiet" }, `All ${quantity(readings, "reading")}. `, buckets.length === 1
+      ? "These values share one time."
+      : "Each mark spans the lowest to highest value. Select a mark or table entry to zoom in. Use Back to zoom out."),
+    line({ label, x: `Time (${zoneLabel()})`, y: label, gap: GAP, dots: values.length <= 4,
+      from: ctx.filters.from && Date.parse(ctx.filters.from), to: end && Date.parse(end),
+      points: values, showX: full, showY: (v) => measured(v, unit) }));
 }
 
 function detail(ctx, kind, data) {
   const [row] = data.devices;
   const name = who(row.device);
+  const { from, to, unit, name: selected } = ctx.filters;
   const all = use(ctx, { ...ctx.filters, device: null });
   return [
     h("p", {}, anchor(`All ${kind}`, all, { cls: "link" })),
     h("section", { class: "card device-detail", "aria-label": name },
       h("div", { class: "acts spread" }, h("h2", {}, name),
-        anchor("Open identity", link("identity", { filters: { id: row.device.id } }), { cls: "small" })),
+        anchor("Open identity", link("identity", { filters: { id: row.device.id, from, to, routine: "yes" } }), { cls: "small" })),
       latest(ctx, row),
       data.series.length ? [data.series.map((one) => series(ctx, one)),
         h("p", { class: "quiet" }, "Up to four readings are shown as points. Lines break at gaps between source recordings or after more than six hours without a reading."),
         data.more_series && h("p", { class: "quiet" }, "More series are available. Filter by reading name or unit.")]
         : h("p", { class: "quiet" }, "There are no readable values for this device in the chosen range and units.")),
     h("h2", {}, "Recent receptions"),
-    row.receptions > data.recent.length && h("p", { class: "quiet" }, `Showing the latest ${quantity(data.recent.length, "reception")}.`),
+    h("p", { class: "quiet" }, selected || unit
+      ? "The table shows up to 25 recent receptions with matching readings. The reception total includes all reports in the period."
+      : "The table shows up to 25 recent receptions. One reception may contain several readings."),
     table({ label: "Recent receptions", rows: data.recent, item: source, columns: [
       { label: `Time (${zoneLabel()})`, cell: (r) => full(r.t) },
-      { label: "Reading", cell: words }, { label: "Name", cell: (r) => r.name || "Not known" },
+      { label: "Reading", cell: words }, { label: "Name", cell: (r) => plain(r.name, r.unit) || "Not known" },
       { label: "Unit", cell: (r) => units(r.unit) }, { label: "Check", cell: (r) => CHECKS[r.checked]() },
     ] }),
   ];
@@ -137,17 +164,24 @@ export default {
     const kind = tab;
     const filters = Object.fromEntries(FILTERS.filter((k) => ctx.filters[k]?.length).map((k) => [k, ctx.filters[k][0]]));
     const scoped = { ...ctx, tab, filters, address: { ...ctx.address, tab, filters: Object.fromEntries(Object.entries(filters).map(([k, v]) => [k, [v]])) } };
+    const choices = { names: h("datalist", { id: "device-names" }), units: h("datalist", { id: "device-units" }) };
     const part = region(scoped, {
       label: filterLabel,
       load: (signal) => get("/devices", { ...filters, tab, after: ctx.filters.after?.[0] }, signal),
-      show: (data) => data.devices.length
+      show(data) {
+        for (const [key, list] of Object.entries(choices)) {
+          const values = [...new Set(data.devices.flatMap((row) => row[key]))].sort();
+          list.replaceChildren(...values.map((value) => h("option", { value })));
+        }
+        return data.devices.length
         ? (filters.device ? detail(scoped, kind, data) : [
           h("ul", { class: "cards device-cards" }, data.devices.map((row) => card(scoped, row))),
           data.next && h("p", { class: "center" }, anchor(`More ${kind}`, use(scoped, { ...filters, after: data.next }))),
         ])
-        : message("empty", { title: `No ${kind} matched`, text: "Try a different time, reading name or unit." }),
+        : message("empty", { title: `No ${kind} matched`, text: "Try a different time, reading name or unit." });
+      },
     });
-    view.append(...ctx.head(tab === "meters" ? "Meter receptions and readings" : "Sensor receptions and readings"), controls(scoped, kind), part.node);
+    view.append(...ctx.head(tab === "meters" ? "Meter receptions and readings" : "Sensor receptions and readings"), controls(scoped, kind, choices), part.node);
     part.reload();
   },
 };

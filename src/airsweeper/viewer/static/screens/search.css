@@ -11,7 +11,7 @@
 .filters .ck span { overflow-wrap: anywhere; }
 .filters input[id^="f-kind-"] { width: 24px; height: 24px; }
 .presets { display: grid; gap: 6px; padding-top: 4px; }
-.presets .btn { justify-content: start; }
+.presets .btn { justify-content: start; white-space: normal; text-align: start; }
 .pair { display: flex; gap: 6px; }
 .pair input { min-width: 0; width: 100%; }
 .who { padding: 4px 0; font-size: 14px; overflow-wrap: anywhere; }

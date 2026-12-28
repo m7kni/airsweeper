@@ -5,6 +5,8 @@
 
 @media (width > 900px) {
   .call-filters { align-self: start; }
+  /* Leave room for a second line in the evening preset without shrinking the buttons. */
+  .call-filters .presets { gap: 4px; }
   .call-filters.fits { position: sticky; top: calc(56px + var(--strip-height, 0px)); }
 }
 

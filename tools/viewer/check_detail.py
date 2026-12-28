@@ -105,11 +105,13 @@ def _addressed(page: Page, viewer: Viewer, direct: list[tuple[str, str]]) -> Non
         expect(panel.get_by_text("Receiver", exact=True)).to_have_count(0)
     pager = viewer.pg.execute("SELECT min(value) FROM party WHERE scheme='pocsag'").fetchone()
     assert pager
-    for who, name in (("dmr-radio::EX-190", "recipient"), (f"pocsag::{pager[0]}", "pager")):
+    for who, name, scheme in (
+        ("dmr-radio::EX-190", "recipient", "DMR radio"),
+        (f"pocsag::{pager[0]}", "pager", "pocsag"),
+    ):
         page.goto("about:blank")
         page.goto(f"{viewer.url}#/search?id={who}&role=receiver")
         settled(page)
-        scheme = who.split(":")[0]
         expect(rows(page).first.locator(".why")).to_contain_text(f": {name} on {scheme}")
         if name == "recipient":
             assert sorted(shown(page)) == sorted(key for key, _ in direct)
