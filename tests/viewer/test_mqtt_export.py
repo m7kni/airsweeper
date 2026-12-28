@@ -8,7 +8,7 @@ from socket import socket
 from airsweeper import cli, listen_sensors
 from tests.viewer.data import SENSOR, Recording
 from tests.viewer.test_edits import World, change, world
-from tests.viewer.test_refresh import catch_up, load
+from tests.viewer.test_refresh import catch_up, load, remove
 
 pytest_plugins = ["tests.test_listen_search"]
 __all__ = ["world"]
@@ -74,3 +74,52 @@ mqtt_tags=['ha-export']
     assert round(messages["airsweeper/rf_noise_floor/state"]) == -30
     assert sorted(v for k, v in messages.items() if k.startswith("airsweeper/device_")) == [11, 12]
     assert len(messages) == 10 and "EX-" not in str(messages)
+
+
+def test_snapshot_withholds_replaced_device_receipts(world: World) -> None:
+    recording = Recording(
+        "replace", "EX-Receiver", datetime.now(UTC) - timedelta(minutes=5), SENSOR
+    )
+    report = listen_sensors.typed({"model": "example", "id": "EX-A", "temperature_C": 17})
+    recording.heard(
+        "sensor-rtl433", 1, parties=report["parties"], measurements=report["measurements"]
+    )
+    load(world, recording)
+    catch_up(world)
+    change(world.browser(), "name", "Bench", subject="rtl433%2Fexample::EX-A")
+    with socket() as listener, ThreadPoolExecutor(1) as pool:
+        listener.bind(("127.0.0.1", 0))
+        listener.settimeout(6)
+        listener.listen()
+        with world.config.open("a") as file:
+            file.write(
+                f"mqtt_host='127.0.0.1'\nmqtt_port={listener.getsockname()[1]}\nmqtt_names=['Bench']\n"
+            )
+
+        def devices() -> list:
+            received = pool.submit(_broker, listener)
+            assert cli.main(["viewer", "mqtt", "--config", str(world.config)]) == cli.OK
+            messages = received.result()
+            assert messages["airsweeper/rf_alert_count/state"] == 0
+            return [
+                value
+                for topic, value in messages.items()
+                if "/device_" in topic or "/airsweeper_device_" in topic
+            ]
+
+        discovery, value = devices()
+        assert value == 17 and discovery["state_topic"].startswith("airsweeper/device_")
+        row = recording.rows[0][1]
+        row["protected"] = True
+        load(world, recording, "2")
+        assert not devices(), "replaced receipt reached MQTT before the device refresh"
+        catch_up(world)
+        assert not devices()
+        row.pop("protected")
+        row["measurements"][0]["value"] = 19
+        load(world, recording, "3")
+        assert not devices()
+        catch_up(world)
+        assert devices() == [discovery, 19]
+        remove(world, recording.name)
+        assert not devices()
