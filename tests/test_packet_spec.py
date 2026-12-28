@@ -160,10 +160,21 @@ def test_whole_channel_counts_foreign_packets_after_good_prefix(failures, certai
     rng = np.random.default_rng(501)
     good = [fsk(rng, 25)[0] for _ in range(3)]
     bad = [fsk(rng, 25, flip=-1)[0] for _ in range(failures)]
-    # Spread the two groups across windows. A repeat of a failure counts once.
-    iq = np.concatenate([*good, np.zeros(240000), *bad, bad[0]])
-    _read_both(iq, [25] * 3, certainty)
-    _read_both(iq, [25] * 3, recording_seconds=10)
+    # Repeat a failure and replay the first match with an unprotected bit
+    # changed in a later window. Neither adds a trial.
+    replay, _ = fsk(np.random.default_rng(501), 25, flip=1)
+    iq = np.concatenate([*good, np.zeros(240000), *bad, bad[0], replay]).astype(np.complex64)
+
+    # Verify the complete recording in one pass, independently of windowing.
+    # Four physical matches must give k/n = 3/5, 3/6 or 3/51, respectively.
+    trials = PacketTrials()
+    matches = list(burst_formats.LENGTH_FSK.bursts(iq, 240000, trials=trials))
+    assert [size for _, _, size in matches] == [25] * 4
+    assert (trials.matches, trials.total) == (3, 3 + failures)
+
+    # The windowed sweep can use the result only with complete coverage.
+    _read_both(iq, [25] * 4, certainty)
+    _read_both(iq, [25] * 4, recording_seconds=10)
 
 
 def test_live_first_cut_is_not_a_whole_recording_even_when_elapsed_matches():
