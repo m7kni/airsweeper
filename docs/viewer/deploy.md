@@ -293,34 +293,24 @@ The viewer and the search copy must have the same schema version. When the relea
 
 ## After a large load or an upgrade
 
-The loader owns the search tables. The viewer cannot refresh their planner statistics.
-Before the first refresh, run these statements as the loader in `psql` outside a
-transaction. Only shared harvests store the minutes that a decoder searched. The
-timeline uses them to identify silent recordings. A copy made by `listen sync`
-skips that index. Both kinds of copy use the second index to find calls and messages
-without reading the control frames.
+After migrations and a bulk load, restore or upgrade, run this on the loader
+before the first refresh. Repeat it when the viewer worker has caught up.
 
-```sql
-SELECT to_regclass('radio.reading_minute') IS NOT NULL AS has_minutes \gset
-\if :has_minutes
-CREATE INDEX CONCURRENTLY IF NOT EXISTS reading_searched
-    ON radio.reading_minute (recording_id, decoder_id, minute) INCLUDE (state)
-    WHERE state IN ('empty','found');
-\endif
-
-CREATE INDEX CONCURRENTLY IF NOT EXISTS event_words
-    ON radio.event (recording_id, id) WHERE kind IN ('call','message');
+```sh
+airsweeper viewer maintain maintenance.dsn
 ```
 
-Repeat the following step after each bulk load or restore. In `psql` as the
-database administrator, run it once after loading and again when the viewer
-worker has caught up. It only analyses tables present in this copy.
+Use a separate connection file owned by you with mode `0600`. Keep it outside
+the viewer's configuration folder. The role must own the search tables and be
+able to run `ANALYZE` on all tables in `radio` and `viewer_derived`. Do not give
+these rights to the viewer's serving roles.
 
-```sql
-SELECT format('ANALYZE %I.%I', schemaname, tablename)
-FROM pg_tables WHERE schemaname IN ('radio','viewer_derived')
-\gexec
-```
+The command builds missing indexes concurrently so the loader can keep writing.
+It indexes calls and messages on `radio.event` for plain copies and on
+`radio.hot_event` for monthly replicas. Only shared harvests need the timeline
+index for searched minutes. Each run refreshes planner statistics, including
+those for monthly partitions. If an interrupted build leaves an invalid index,
+have the database administrator repair it before running the command again.
 
 After deployment, warm the first page before handing the viewer over. Set
 `from` and `to` to whole UTC hours around a recent recording. Check that the
