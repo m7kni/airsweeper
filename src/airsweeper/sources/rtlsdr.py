@@ -17,6 +17,7 @@ from os import SEEK_END
 from pathlib import Path
 from shutil import which
 from tempfile import TemporaryFile
+from typing import BinaryIO
 
 from airsweeper import diagnostics
 from airsweeper.sources.base import SETTLE_S, Capture, Pace, RadioInfo, SourceError, Writer
@@ -25,6 +26,15 @@ PROGRAM = "rtl_sdr"
 PATIENCE_S = 15.0
 STOP_S = 1.0
 STDERR_BYTES = 4096
+# Complete lines from rtl-sdr's convenience.c and librtlsdr.c. Status readers get only fixed hints.
+_STDERR_HINTS = {
+    b"No supported devices found.": "no supported RTL-SDR device was found",
+    b"No matching devices found.": "the requested RTL-SDR device was not found",
+    b"usb_open error -3": "check USB permissions for the RTL-SDR device",
+    b"usb_claim_interface error -6": (
+        "the RTL-SDR USB interface is busy; check for another program or a kernel driver"
+    ),
+}
 # the steps of the R820T and R860 tuners, which nearly all sticks use
 GAINS = (
     0.9, 1.4, 2.7, 3.7, 7.7, 8.7, 12.5, 14.4, 15.7, 16.6, 19.7, 20.7, 22.9, 25.4, 28.0, 29.7,
@@ -71,6 +81,17 @@ def _finish(process: subprocess.Popen[bytes], eof: bool) -> tuple[int, bool]:
         code = process.wait()
         return code, code in (-signal.SIGTERM, -signal.SIGKILL)
     return code, code == -signal.SIGTERM
+
+
+def _stderr_hint(stderr: BinaryIO) -> str:
+    size = stderr.seek(0, SEEK_END)
+    # Read one extra byte to recognise a newline just before the window.
+    stderr.seek(max(0, size - STDERR_BYTES - 1))
+    tail = stderr.read(STDERR_BYTES + 1)
+    if size > STDERR_BYTES:
+        _, _, tail = tail.partition(b"\n")
+    lines = set(tail.split(b"\n")[:-1])  # The last element may be an unfinished line.
+    return next((hint for line, hint in _STDERR_HINTS.items() if line in lines), "")
 
 
 class RtlSdr:
@@ -150,9 +171,8 @@ class RtlSdr:
                     if failed
                     else "rtl_sdr gave no samples; is another program using the radio?"
                 )
-                stderr.seek(max(0, stderr.seek(0, SEEK_END) - STDERR_BYTES))
-                detail = stderr.read(STDERR_BYTES).decode(errors="replace").strip()
-                raise SourceError(f"{problem}: {detail}" if detail else problem)
+                hint = _stderr_hint(stderr)
+                raise SourceError(f"{problem}: {hint}" if hint else problem)
         start = datetime.fromtimestamp(first, UTC)
         dropped, gaps = pace.finish()
         return Capture((2 * wanted - left) // 2, dropped, start, elapsed, gaps)
