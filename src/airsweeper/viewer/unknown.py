@@ -36,6 +36,9 @@ def group(value: Any) -> str:
 store.KINDS["group_name"] = store.Kind(False, True, group, store.KINDS["note"].value)
 store.KINDS["signal_group"] = store.Kind(True, True, store.KINDS["note"].subject, group)
 
+# These name no item: only the place of the line fits a clock.
+LINES = {"steady": "Steady line, no data", "receiver": "Steady line of the receiver"}
+
 # On an overview page, look up only the edits for the bounded slice. Inside a family,
 # visit the natural family and the owner's moves into it separately, not every signal.
 CHOICE = """(SELECT (d.value#>>'{}')::uuid FROM viewer.item i JOIN viewer.edit d ON d.item=i.id
@@ -49,7 +52,7 @@ MEMBERS = f"""SELECT u.* FROM viewer_derived.unknown_signal u
 
 def members(explained: bool) -> LiteralString:
     """Use the same membership for review, reference selection and bulk edits."""
-    return MEMBERS if explained else f"SELECT * FROM ({MEMBERS}) m WHERE checked_key IS NULL"
+    return MEMBERS if explained else f"SELECT * FROM ({MEMBERS}) m WHERE checked_reason IS NULL"
 
 
 def bounds(text: str) -> tuple[float, float]:
@@ -93,13 +96,14 @@ def measurements(row: dict, reference: dict | None) -> dict[str, Any]:
             if value is not None and other is not None:
                 difference[name] = value == other if name == "modulation" else value - other
         values["difference"] = difference
-    if row.get("checked_key"):
+    if reason := row.get("checked_reason"):
         protocol = row["checked_protocol"]
         values["overlap"] = {
             "key": row["checked_key"],
             "protocol": protocol,
-            "title": title(protocol),
-            "reason": row["checked_reason"],
+            "title": LINES.get(reason) or title(protocol),
+            "reason": reason,
             "offset_hz": row["checked_offset_hz"],
+            "clock": row["checked_clock"],
         }
     return values

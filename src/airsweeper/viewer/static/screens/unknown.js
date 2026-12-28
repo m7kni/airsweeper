@@ -26,13 +26,16 @@ const reasons = {
   overlap: (title) => `At the same time and place as a checked ${title} signal`,
   packet: (title, away) => `Starts and stops with a checked packet (${title}), ${away}`,
   sideband: (title, away) => `Sideband of a measured pulse train (${title}), ${away}`,
+  steady: (title, away, clock) => `${title}. It fits a ${clock} clock`,
+  receiver: (title) => `${title}. It fits the receiver's own clock`,
 };
 
 function overlap({ recording, overlap: match }) {
   if (!match) return null;
   const offset = match.offset_hz;
   const away = offset ? `${hz(Math.abs(offset))} ${offset > 0 ? "below" : "above"} this one` : "on the same frequency";
-  return h("small", {}, anchor(reasons[match.reason](match.title, away), work({ recording, key: match.key }), { cls: "" }));
+  const text = reasons[match.reason](match.title, away, match.clock);
+  return h("small", {}, match.key ? anchor(text, work({ recording, key: match.key }), { cls: "" }) : text);
 }
 
 function likelyNoise({ seconds, snr_db: window, noise }) {
@@ -269,7 +272,7 @@ function render(view, ctx) {
           data.explained.map((part) => `${part.title} ${count(part.count)}`).join(" · "),
           anchor(including(ctx) ? "Hide explained" : "Show explained",
             here({ ...ctx.filters, after: null, explained: including(ctx) ? null : "1" }))),
-          h("p", { class: "small quiet" }, "A known signal at the same time explains these. Each one names it and says why. Their protocol remains unknown. Hidden readings stay out of group edits."));
+          h("p", { class: "small quiet" }, "A known signal at the same time explains these, or they are steady lines without data that fit a clock. Each one says why. Their protocol remains unknown. Hidden readings stay out of group edits."));
       }
       if (mode === "faint") out.append(noiseLine(ctx, data.hidden));
       if (group && data.reference) return review(ctx, data, group, out, saved);
