@@ -6,18 +6,30 @@ from scipy import ndimage, signal
 NAME = "pocsag-512-batch"
 VERSION = 1
 MODES = (NAME,)
+COUNTED_MODES = frozenset(MODES)
 
 
 def read(iq, rate, mode):
-    if mode not in MODES:
-        raise ValueError("expected pocsag-512-batch")
-    yield from exact_batches(iq, rate)
+    yield from _batches(iq, rate, mode)
+
+
+def read_counted(iq, rate, mode, **options):
+    """Count exact and non-exact words only in admitted 16-word batches."""
+    counts = [0, 0]
+    rows = list(_batches(iq, rate, mode, counts, **options))
+    return rows, (counts[0], counts[1])
 
 
 def exact_batches(iq, rate):
     """ITU-R M.584. Preserve only uncorrected words and their places in one batch."""
+    yield from _batches(iq, rate, NAME)
+
+
+def _batches(iq, rate, mode, counts=None):
     from airsweeper.detectors.paging import Pocsag, _repair
 
+    if mode not in MODES:
+        raise ValueError("expected pocsag-512-batch")
     if rate < 12000:
         raise ValueError("512 baud paging requires at least 12 kS/s")
     fs = 48000
@@ -95,4 +107,8 @@ def exact_batches(iq, rate):
         for event in sorted(events):
             if event[0] - previous >= 1 / 512:
                 previous = event[0]
+                if counts is not None:
+                    exact = event[2]["valid_words"]
+                    counts[0] += exact
+                    counts[1] += 16 - exact
                 yield event

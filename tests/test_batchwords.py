@@ -67,6 +67,12 @@ def test_batchwords_tower(baud):
     # Only a failed frame, close enough to the four-second seam for both windows.
     rejected = np.pad(lj1200.tower([bad], baud), (180000, 0))
     assert _counts(listen_lj1200, rejected, "lj1200") == ([], (0, 1))
+    # At the seam, the two windows can place the sync on opposite sides.
+    # A different phase can even recover the flipped last bit.
+    for padding in (180820, 180823):
+        seam = np.pad(lj1200.tower([bad], baud), (padding, 0))
+        rows, counts = _counts(listen_lj1200, seam, "lj1200")
+        assert counts == (len(rows), 1 - len(rows))
 
 
 def test_batchwords_dual_check_is_one_frame():
