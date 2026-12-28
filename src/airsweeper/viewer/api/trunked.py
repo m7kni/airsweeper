@@ -422,8 +422,10 @@ async def _rank(
             SELECT sender,recipient,e.kind,{_COUNT} FROM scoped e
             WHERE sender<>recipient GROUP BY 1,2,3)
             SELECT a.scheme,a.value,b.scheme AS to_scheme,b.value AS to_value,
-                events,kind::text,first,last,count(*) OVER () AS total
+                sum(events)::bigint AS events,kind::text,min(first) AS first,max(last) AS last,
+                count(*) OVER () AS total
             FROM counted JOIN party a ON a.id=sender JOIN party b ON b.id=recipient
+            GROUP BY a.scheme,a.value,b.scheme,b.value,kind
             ORDER BY events DESC,a.scheme,a.value,b.scheme,b.value,kind LIMIT %(most)s""",
             values,
         )
