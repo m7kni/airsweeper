@@ -43,9 +43,6 @@ def journey(page: Page, viewer: Viewer, *, by_keyboard: bool) -> None:
     expect(first).to_be_visible()
     theme = page.locator("#themeb")
     search = page.get_by_role("searchbox", name="Search everything")
-    viewer.tab_to(page, theme)
-    press(page, "/")
-    expect(box(page)).to_be_focused()
     viewer.tab_to(page, search)
     press(page, "g", "c", "/")
     expect(search).to_have_value("gc/")  # even when enabled, typing does not run commands
@@ -116,15 +113,16 @@ def journey(page: Page, viewer: Viewer, *, by_keyboard: bool) -> None:
         until(page, "document.querySelector('#topq').placeholder.includes('/')")
         press(page, "c")
         assert page.evaluate("location.hash") == "#/search", "an old chord survived opt-out"
-        press(page, "/")
-        expect(box(page)).to_be_focused()
-        viewer.tab_to(page, theme)
         press(page, "g", "c")
         until(page, "location.hash === '#/calls'")
         expect(page.get_by_role("heading", name="Calls", exact=True)).to_be_visible()
+        press(page, "g", "s")
+        until(page, "location.hash === '#/search'")
+        press(page, "/")
+        expect(box(page)).to_be_focused()
 
         # Keep the new control visible in the runner's light and dark captures.
-        activate(page, viewer, help_button(page))
+        press(page, "Shift+Tab", "?")
         expect(option(page)).to_be_checked()
         viewer.tab_to(page, toggle)
         press(page, "Space")
