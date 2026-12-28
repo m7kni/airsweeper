@@ -1,9 +1,10 @@
 """Measure brief FM pulses with a sustained 32 kHz alternating lead.
 
 The templates are empirical. No standard, sync word or payload check is known.
-Check a 32-symbol alternating opening at 64 kbaud and the high tone at
-symbol 32 for an extension. Do not read the following field. Without sustained
-alternation, leave generic burst timing to the channel measurements.
+At 64 kbaud the measured opening is four high tones, 13 low/high pairs
+and two low tones. Symbol 32 is high only for an extension. Do not read
+the following field. Without sustained alternation, leave generic burst
+timing to the channel measurements.
 
 For one centred, continuous cut at 250 ksample/s use measure_pulse(iq). The
 channel reader also requires the original edge timing and coherent lead on
@@ -31,7 +32,9 @@ _FILTER = firwin(31, 0.48)
 _SYMBOL = _RATE / 64000
 _LEAD = round(32 * _SYMBOL)
 _SHORT = round(33 * _SYMBOL)
-_REFERENCE = np.exp(-2j * np.pi * 0.128 * np.arange(_LEAD))
+_REFERENCE = np.exp(-2j * np.pi * 0.128 * np.arange(94))
+_EXPECTED = np.array([1] * 4 + [-1, 1] * 13 + [-1, -1])
+_CENTRES = np.rint((np.arange(33) + 0.5) * _SYMBOL - 0.5).astype(int)
 
 
 class _Match(NamedTuple):
@@ -49,7 +52,7 @@ def _matches(iq: NDArray) -> Iterator[_Match]:
     hz = np.angle(y[1:] * y[:-1].conj()) * _RATE / (2 * np.pi)
     margins = sliding_window_view(power, 64)
     leads = sliding_window_view(power, 114)
-    intervals = sliding_window_view(hz, 110)
+    intervals = sliding_window_view(hz, _REFERENCE.size)
     for offset in range(80, iq.size - 211, 4096):
         stop = min(offset + 4096, iq.size - 211)
         before = margins[offset - 74 : stop - 74 : 2].mean(axis=1)
@@ -59,8 +62,9 @@ def _matches(iq: NDArray) -> Iterator[_Match]:
             continue
         starts = np.arange(offset, stop, 2)[keep]
         before = before[keep]
-        interval = intervals[starts + 10]
-        projection = interval * _REFERENCE[:110]
+        # Only symbols 4 to 29 alternate. Keep the line test inside them.
+        interval = intervals[starts + 18]
+        projection = interval * _REFERENCE
         tone = projection.mean(axis=1)
         line = abs(tone)
         deviation = interval.std(axis=1)
@@ -134,24 +138,25 @@ def _edges(iq: NDArray, match: _Match) -> tuple[int, float] | None:
     return left, (right - left) / _RATE
 
 
-def _opening(iq: NDArray, start: int) -> int | None:
-    # Fit the phase on the unfiltered opening, then check each half-cycle
-    # against it. A strong line alone can hide an interrupted alternation.
-    # Keep both endpoints inside the opening, even at a rounded edge.
-    x = iq[start : start + _LEAD]
-    hz = np.angle(x[1:] * x[:-1].conj()) * (_RATE / (2 * np.pi))
-    projection = (hz - hz.mean()) * _REFERENCE[:-1]
-    tone = projection.mean()
-    agreement = (projection * tone.conjugate()).real
-    boundaries = np.rint(np.arange(32) * _SYMBOL).astype(int)
-    if np.any(np.add.reduceat(agreement, boundaries) <= 0):
+def _opening(iq: NDArray, start: int) -> tuple[int, bool] | None:
+    # Centre the symbol clock on this edge, independently for each pulse.
+    # Track local drift with the median residual from the known tones. Seven
+    # neighbours leave a majority even with two errors. Do not fit the flag.
+    at = start + _CENTRES
+    levels = np.angle(iq[at + 1] * iq[at - 1].conj()) * (_RATE / (4 * np.pi))
+    residual = levels[:32] - 24000 * _EXPECTED
+    local = np.median(sliding_window_view(residual, 7), axis=1)
+    threshold = np.pad(local, 3, mode="edge")
+    if np.count_nonzero((levels[:32] - threshold) * _EXPECTED <= 0) > 2:
+        return None
+    indicator = levels[32] - threshold[-1]
+    if abs(indicator) < 10000:
         return None
 
-    # Keep the original independent 12-cycle line measurement.
-    at = round(_RATE * 0.00006)
-    n = round(_RATE * 0.000375)
-    hz = hz[at : at + n]
-    projection = hz * _REFERENCE[:n]
+    # Keep the independent 12-cycle line measurement on unfiltered IQ.
+    x = iq[start + 18 : start + 19 + _REFERENCE.size]
+    hz = np.angle(x[1:] * x[:-1].conj()) * (_RATE / (2 * np.pi))
+    projection = hz * _REFERENCE
     tone = projection.mean()
     line = float(abs(tone))
     if abs(hz.mean()) > 10000 or not 10000 <= line <= 30000 or line < 0.4 * hz.std():
@@ -161,7 +166,7 @@ def _opening(iq: NDArray, start: int) -> int | None:
         for block in np.array_split(projection, 3)
     ):
         return None
-    return round(line)
+    return round(line), bool(indicator > 0)
 
 
 def _joined(iq: NDArray, start: int, end: int) -> tuple[int, int, int] | None:
@@ -173,14 +178,18 @@ def _joined(iq: NDArray, start: int, end: int) -> tuple[int, int, int] | None:
     if not dips.size:
         return None
     stop = _LEAD + int(dips[0])
+    if abs(stop - _SHORT) > 2:
+        return None
     rise = np.flatnonzero(~low[stop:])
     if not rise.size:
         return None
     second = start + stop + int(rise[0])
-    if not _LEAD + 1 <= end - second <= 0.00059 * _RATE:
+    if not _SHORT - 2 <= end - second <= _SHORT + 2:
         return None
-    line = _opening(iq, second)
-    return (start + stop, second, line) if line else None
+    opening = _opening(iq, second)
+    if not opening or opening[1]:
+        return None
+    return start + stop, second, opening[0]
 
 
 def _timed(iq: NDArray) -> Iterator[tuple[int, float, int, float]]:
@@ -189,25 +198,21 @@ def _timed(iq: NDArray) -> Iterator[tuple[int, float, int, float]]:
         if not edges:
             continue
         start, duration = edges
-        low, high = ((_LEAD - 1) / _RATE, 0.00059) if match.length == 130 else (0.00099, 0.00118)
-        if not low <= duration <= high:
+        length = round(duration * _RATE)
+        opening = _opening(iq, start)
+        if not opening:
             continue
-        line = _opening(iq, start)
-        if not line:
-            continue
-        if match.length == 270:
-            end = start + round(duration * _RATE)
+        line, extended = opening
+        if not extended and match.length == 270:
+            end = start + length
             if joined := _joined(iq, start, end):
                 stop, second, following = joined
                 yield start, (stop - start) / _RATE, line, match.score
                 yield second, (end - second) / _RATE, following, match.score
-                continue
-            # Two central phase increments of symbol 32, clear of either edge.
-            at = start + _LEAD
-            indicator = np.angle(iq[at + 2] * iq[at].conj()) * (_RATE / (4 * np.pi))
-            if indicator < 10000:
-                continue
-        yield start, duration, line, match.score
+            continue
+        expected = round(69 * _SYMBOL) if extended else _SHORT
+        if abs(length - expected) <= 2:
+            yield start, duration, line, match.score
 
 
 class Alternation:

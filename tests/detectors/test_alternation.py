@@ -87,6 +87,12 @@ def test_independent_clock() -> None:
     assert found.facts["form"] == "short"
     assert found.facts["spacing"] == pytest.approx(33.8 / 64000, abs=0.000005)
     assert found.facts["next_duration"] == pytest.approx(33 / 64000, abs=0.000005)
+    # The second opening must also carry a short indicator.
+    deviations[-10:] = 24000
+    wrong = fm(deviations - 4000, 640000)
+    assert not read_channel(
+        np.pad(np.r_[first, np.zeros(8, np.complex64), wrong], 640), rate=640000
+    )
 
 
 def test_template_controls() -> None:
@@ -114,11 +120,11 @@ def test_duration_and_spacing(extended_first: bool, level: float) -> None:
         assert found.certainty == Certainty.MEASURED and not found.content
         assert found.facts["form"] == ("extended" if extended_first else "short")
         assert found.facts["duration"] == pytest.approx(
-            0.0010625 if extended_first else 0.0005, abs=0.00003
+            (69 if extended_first else 33) / 64000, abs=0.00001
         )
         assert found.facts["spacing"] == pytest.approx(0.003, abs=0.00001)
         assert found.facts["next_duration"] == pytest.approx(
-            0.0005 if extended_first else 0.0010625, abs=0.00003
+            (33 if extended_first else 69) / 64000, abs=0.00001
         )
         (single,) = read_channel(iq, split=True)
         assert "spacing" not in single.facts and "next_duration" not in single.facts
@@ -166,11 +172,20 @@ def measure(burst: IQ, split: bool = False) -> list[Evidence]:
     return list(Alternation().examine(channel, Context(0, 500000, 0.005)))
 
 
-@pytest.mark.parametrize("length", [260, 540])
-def test_one_moment(length: int) -> None:
-    # Continuous FM exercises the line measurement independently of the FSK generator.
+@pytest.mark.parametrize("symbols", [33, 69])
+def test_one_moment(symbols: int) -> None:
+    # Keep a sinusoidal line independent of the FSK generator, but only in
+    # the alternating part. A pure sine lacks the required opening and flag.
+    length = round(symbols * 500000 / 64000)
     t = np.arange(length) / 500000
-    pulse = fm(34000 * np.sin(2 * np.pi * 32000 * t), 500000)
+    pure = 34000 * np.sin(2 * np.pi * 32000 * t)
+    assert not measure(fm(pure, 500000))
+    index = (t * 64000).astype(int)
+    tones = np.array([1] * 4 + [-1, 1] * 13 + [-1, -1, 1 if symbols == 69 else -1])
+    if symbols == 69:
+        tones = np.r_[tones, np.random.default_rng(81).choice([-1, 1], 36)]
+    hz = np.where((index >= 4) & (index < 30), -pure, 24000 * tones[index])
+    pulse = fm(hz, 500000)
     (found,) = measure(pulse)
     assert found.certainty == Certainty.MEASURED
     assert found.facts["duration"] == pytest.approx(length / 500000, abs=0.00003)
