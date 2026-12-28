@@ -201,6 +201,25 @@ def test_sub_noise_chirps(factor):
         )
 
 
+@pytest.mark.parametrize("preamble", [8, 12, 16])
+def test_sub_noise_preamble_extent(preamble):
+    rate = 500000
+    wave = packet(list(range(19)), 11, 250000, 43, preamble=preamble)
+    start = 237123
+    signal = np.pad(wave, (start, 10000))
+    rng = np.random.default_rng(21)
+    iq = signal + (rng.normal(size=len(signal)) + 1j * rng.normal(size=len(signal))).astype("c8")
+    rows = list(listen_mesh.read(iq, rate, "meshtastic"))
+    [(delay, check, row)] = rows
+    assert check == "LoRa PHY CRC-16"
+    assert delay == pytest.approx(start / rate, abs=0.0002), "wrong weak preamble onset"
+    assert row["duration_s"] == pytest.approx(len(wave) / rate, abs=0.0002)
+    # The cut falls within the preamble. Only the first cut owns the packet.
+    cut = start + 4096
+    assert list(listen_mesh.read(iq, rate, "meshtastic", owned=(0, cut))) == rows
+    assert not list(listen_mesh.read(iq, rate, "meshtastic", owned=(cut, len(iq))))
+
+
 def test_sub_noise_scan_budget(monkeypatch):
     from scipy import fft
 
