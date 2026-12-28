@@ -418,6 +418,13 @@ airsweeper backfill --data results --kind signal --frequency-hz 200031000 --read
 airsweeper backfill --data results --kind signal --frequency-hz 200031000 --reader pocsag --apply
 ```
 
+Backfill reads one recording at a time by default. Add `--jobs 2` to
+`--apply` to read up to two different recordings at once. Choose 1 to 64
+according to available memory. Each worker holds its own samples and results.
+The writer saves results in selection order. Tunings of the same recording
+run in sequence so each sees the restrictions saved by the previous one.
+The preview estimates time for one reader, not a parallel run.
+
 Combine `--decoder`, `--version` (the previous build digest), `--protocol`,
 `--kind` (signal, call, frame or message), `--group`, `--frequency-hz` and
 `--from` or `--to` with offset-aware ISO times. The lower bound includes
