@@ -5,14 +5,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from airsweeper.candidates import find
 from airsweeper.catalogue import Analysis
 from airsweeper.detectors.burst_formats import LENGTH_FSK
 from airsweeper.examine import Examiner
 from airsweeper.model import Certainty
 from airsweeper.packet_spec import PacketTrials
 from airsweeper.sigmf import Reader
-from airsweeper.survey import make_survey
 from airsweeper.synth.base import IQ, fm
 from airsweeper.synth.burst_formats import framed
 from airsweeper.synth.scene import mix, resample, write_scene
@@ -106,12 +104,17 @@ def test_dense_pulses(tmp_path: Path, case: str) -> None:
     iq = np.tile(_scene(0, case)[:65_536], 80)
     meta = write_scene(tmp_path, case, iq, CENTRE, RATE)
     with Reader(tmp_path, meta) as reader:
-        channels = find(make_survey(reader))
-    spans = sum(len(c.spans) for c in channels if 50_000 < c.width_hz < 100_000)
+        result = Examiner(reader, only=["burst-formats"]).run()
+    assert not result.errors and not result.not_examined
+    cores = [o for o in result.observations if 50_000 < o.candidate.width_hz < 100_000]
     if case == "overlap":
-        assert 0 < spans <= 64
+        (core,) = cores
+        assert 0 < len(core.candidate.spans) <= 64
+        assert core.examined and core.named.type == "fsk-length-30k"
+        assert core.named.certainty == Certainty.MEASURED
     else:
-        assert not spans
+        assert not cores
+        assert not any(o.named.type for o in result.observations)
 
 
 @pytest.mark.parametrize("case", ["single", "apart", "together", "pulse", "noise"])
