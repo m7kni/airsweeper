@@ -333,7 +333,8 @@ function render(view, ctx) {
     const active = document.activeElement;
     choosing.open = !narrow.matches || (active !== summary && choosing.contains(active));
   }, { signal: ctx.signal });
-  view.append(...ctx.head(undefined, button("Save this search", () => saveSearch(ctx.address), { icon: "plus" })),
+  view.append(...ctx.head(undefined, h("div", { class: "acts" }, anchor("Create alert", link("alerts", { tab: "new", filters }), { icon: "bell" }),
+    button("Save this search", () => saveSearch(ctx.address), { icon: "plus" }))),
     h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search"), box, h("button", { class: "btn main" }, "Search")),
     problem,
     h("div", { class: "sbar" },

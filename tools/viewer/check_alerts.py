@@ -1,0 +1,80 @@
+"""Create a rule, preview it and manage a new summary in the real viewer."""
+
+from playwright.sync_api import Page, expect
+
+from tools.viewer.check_edits import activate
+from tools.viewer.check_search import arrive, catch_up, prepare, settled, visit
+from tools.viewer.run import Viewer
+
+EDITS = True
+
+
+def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
+    prepare(viewer)
+    press = activate(page, viewer, keys)
+
+    def button(name: str):
+        return page.get_by_role("button", name=name, exact=True)
+
+    def link(name: str):
+        return page.get_by_role("link", name=name, exact=True)
+
+    arrive(viewer, "old", "blue thimble", "green thimble", "blue kettle")
+    catch_up(viewer)
+    visit(page, viewer, "#/search?q=text%3Athimble&kind=message")
+    settled(page)
+    press(link("Create alert"))
+    name = page.get_by_role("textbox", name="Alert name")
+    name.wait_for()
+    if keys:
+        viewer.tab_to(page, name)
+        page.keyboard.type("Thimbles")
+    else:
+        name.fill("Thimbles")
+    save = button("Save alert")
+    expect(save).to_be_disabled()
+    press(button("Preview"))
+    expect(page.get_by_role("heading", name="Past matches · 2 transmissions")).to_be_visible()
+    press(button("Remove Messages"))
+    expect(save).to_be_disabled()
+    press(button("Preview"))
+    expect(save).to_be_enabled()
+    press(save)
+    expect(page.get_by_role("heading", name="Thimbles")).to_be_visible()
+    press(link("Unread (0)"))
+    arrive(viewer, "next", "one thimble", "a kettle", "another thimble")
+    catch_up(viewer)
+    press(button("Refresh"))
+    expect(page.get_by_text("2 transmissions", exact=True)).to_be_visible()
+    expect(page.get_by_role("listitem")).to_have_count(2)
+    if not keys:
+        page.get_by_role("listitem").first.get_by_role("link").click()
+        expect(page.locator("#panel")).to_be_visible()
+        press(link("Create alert from item"))
+        expect(page.get_by_role("combobox", name="Match this item by")).to_be_visible()
+        press(button("Preview"))
+        expect(save).to_be_enabled()
+        press(link("Cancel"))
+    press(button("Mark seen"))
+    press(link("Seen (1)"))
+    expect(page.get_by_text("2 transmissions", exact=True)).to_be_visible()
+    press(button("Turn off"))
+    press(link("Off (1)"))
+    expect(link("Turn on")).to_be_visible()
+    press(link("Turn on"))
+    press(button("Preview"))
+    expect(page.get_by_role("heading", name="Past matches · 4 transmissions")).to_be_visible()
+    press(save)
+    press(link("Unread (0)"))
+    expect(page.get_by_role("heading", name="No unread alerts")).to_be_visible()
+    press(link("Seen (1)"))
+    expect(page.get_by_text("2 transmissions", exact=True)).to_be_visible()
+    assert page.evaluate("document.body.scrollWidth <= innerWidth")
+
+
+def check(page: Page, viewer: Viewer) -> None:
+    exercise(page, viewer, keys=False)
+
+
+def keyboard(page: Page, viewer: Viewer) -> None:
+    exercise(page, viewer, keys=True)

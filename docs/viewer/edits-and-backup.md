@@ -81,6 +81,40 @@ Only **Mark all as seen** advances the read position. It covers the whole result
 
 The queue takes the latest hundred unseen calls with sound, including late ones. It uses the preferred reception. Calls without sound still count but never take up queue places. It does not mark anything as seen. Stopping a follow forgets its read position. The backup includes both follows and their read positions.
 
+## Alerts
+
+To check new results automatically, choose **Create alert** in Search or **Create alert from item** in the details panel. You can also start beside a saved search or automatic rule. In **Following**, **Set up alerts** adds a condition to that follow. Its queue and read position stay separate.
+
+1. Name the alert and choose what should trigger it. To start without a search, go to **Alerts** and choose **New alert**.
+2. Check the search conditions. Remove an end date or a recording filter if you want future recordings too. Exact and fuzzy searches keep their filters. A meaning search opens as an exact search because sending words needs separate permission.
+3. Choose **Preview**. Check how many transmissions would have matched and open any of the five examples. If indexing is still running, more matches can appear later.
+4. Choose **Save alert**. If the matches changed, preview again. Saving remembers existing matches quietly. A broad preview or save can time out. Narrow the search and try again.
+
+| Condition | What counts |
+| --- | --- |
+| Every matching transmission | A result that matches the search, including automatic tags after the worker has applied them |
+| New talkgroup, identifier or protocol | The first item in the archive with that group, identity or named protocol. The first item must match the search. With no search, this includes control frames. An older import cannot make a known identity new again. |
+| Rare signal type | A named protocol heard on at most two of the preceding 30 UTC days. Missing recordings can make a type look rare. |
+| Word | A whole word or phrase, ignoring case, in a message or transcript. The worker checks new speech even if the recording has already loaded. Encrypted calls can match public details such as the channel or identities. Their content never counts. |
+| Activity after a pause | With one full identity such as `id:dmr-radio::EX-101`, the gap since its previous appearance on any channel. Otherwise the gap is between starts on the same frequency. The first sighting does not count. A gap can include time without a recording. |
+| Similar unknown signal | Start from a burst or choose **Alert on similar signals** in [Unknown signals](signal.md). Membership follows the viewer's group, including hand moves. |
+
+The number beside **Alerts** counts rules with unread matches. The viewer checks about once a minute. Open **Unread** for one summary per rule, even after a large load. Its total counts transmissions and it keeps up to five examples. The viewer uses [reception choices](receptions.md) and groups other tunings. A reload with the same item keys cannot repeat an alert. A new decode can change an item key.
+
+**Mark seen** moves the displayed summary to **Seen** on all browsers. Each rule keeps the last summary marked seen. If another match has arrived, refresh and check it first. **Turn off** pauses the rule. Open **Off** and preview again to resume without a backlog. **Remove alert** under **Rule details** forgets the alert and its matches. It keeps the original follow. Stopping that follow removes its alert too. Alerts and follows share a limit of 50 and the same backup.
+
+### Local webhook
+
+The webhook is off by default. To enable it, set [`viewer.alert_webhook`](../configuration.md) and restart the viewer with editing enabled. Use an HTTP or HTTPS URL with a literal loopback, private IPv4 or unique local IPv6 address and a path. Names, credentials, query strings, fragments and redirects are refused.
+
+The worker combines new matches across rules in one JSON POST per minute at most. A transmission matching two rules counts once for each. The listener resolves the link against the viewer's address. No rule name, search, identifier or received text is sent.
+
+```json
+{"title":"airwaves alerts","count":3,"link":"/#/alerts"}
+```
+
+Marking a summary seen or turning it off before the next delivery clears its pending count. The worker tries a delivery once. If the listener is down, the unread summary stays in the viewer.
+
 ## Automatic rules
 
 Try an exact or fuzzy search, then choose **Make a rule** with no individual items selected. Name it, choose a tag and preview it. The preview checks all current matches, not just the page you saw. Select a count to inspect its items. Changing a condition clears the preview. Save checks the rule version, conditions and the whole list again, including items on later pages. If they changed, preview again.

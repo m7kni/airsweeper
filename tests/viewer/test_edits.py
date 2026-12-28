@@ -153,7 +153,10 @@ def nine(world: World) -> list[str]:
 def test_migrate_twice(world: World, capsys: pytest.CaptureFixture[str]) -> None:
     world.pg.execute("DROP SCHEMA viewer CASCADE")
     assert cli.main(["viewer", "migrate", "--config", str(world.config)]) == cli.OK
-    assert capsys.readouterr().out == "added 0004_edits, 0030_runs, 0038_choices, 0043_follow\n"
+    assert (
+        capsys.readouterr().out
+        == "added 0004_edits, 0030_runs, 0038_choices, 0043_follow, 0065_alerts, 0070_alert-calls\n"
+    )
     one = nine(world)[0]
     change(world.browser(), "note", "hello", one)
     assert cli.main(["viewer", "migrate", "--config", str(world.config)]) == cli.OK

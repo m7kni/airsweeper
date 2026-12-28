@@ -58,6 +58,21 @@ All are under `/api/v1` and take `q` (the text), `filter` (the JSON form), `mode
 | `GET /search/fields` | The names for the box and the fields of each type |
 | `POST /search/freeze` | Writes a fixed list for a bulk edit or an export, and gives its exact size |
 
+### Alert rules
+
+The [alert guide](edits-and-backup.md#alerts) explains when each rule fires. Writes use JSON and need an Origin matching the viewer. An alert can use any exact or fuzzy search.
+
+1. Send a draft to `POST /alerts/preview`. Supply `name`, `when` and optionally `search` with the same `q`, `filter`, `mode` and `zone` as Search. To use an existing follow, supply its UUID as `follow` in place of `name` and `search`.
+2. Show the historical `count` and sample `items`. Open an item by its `key` and `recording`. Send the same draft with the returned `token` to `POST /alerts/save`. Keep the returned `id`. On `409 stale_preview`, preview again.
+3. Read `GET /alerts/count` for the number of unread summaries. `GET /alerts` returns the rules and each one's `enabled`, `unread` and `seen`. An absent summary is null. Reading leaves the shared state alone.
+4. Send the displayed unread `marker` in a JSON object to `POST /alerts/{id}/seen`. Refresh on `409 stale`. Send an empty object to `POST /alerts/{id}/off` to pause. To resume, preview and save with the alert ID as `follow`. Use `DELETE /alerts/{id}` to forget it.
+
+The condition `when` is `match`, `group`, `identity`, `protocol`, `rare`, `pause`, `word` or `similar`. A pause needs `minutes` from 1 to 525600. A word needs `word`. Similarity needs a `group` UUID or a `source` object with the signal's `key` and `recording`.
+
+```json
+{"name":"Returning group","when":"pause","minutes":60,"search":{"q":"id:dmr-group::EX-TG7"}}
+```
+
 ### Messages and batch checks
 
 `GET /messages` adds message previews and the handset payload state to the same paged list.
