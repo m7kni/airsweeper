@@ -250,7 +250,7 @@ jobs:
     needs: [changes, test-tools]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.test-tools.result == 'success' && needs.changes.outputs.browser == 'full' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 25
     permissions: {contents: read}
     strategy:
       fail-fast: ${{ github.event_name == 'merge_group' }}
@@ -290,7 +290,9 @@ jobs:
           PY
       - if: matrix.share == '3/7'
         run: just viewer-check-pointer
-      - env:
+      - name: Run the assigned browser checks
+        timeout-minutes: 20
+        env:
           SHARE: ${{ matrix.share }}
           PARTNER: ${{ matrix.partner }}
         run: |
