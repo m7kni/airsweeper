@@ -35,7 +35,11 @@ They run squelch, demodulation and tone measurements in process. The command pas
 map. An offline worker can pass samples straight from a channel bank. Both get the same batch of
 calls, checked positions, messages and retry offsets. The caller publishes audio before saving the batch.
 With SQLite output selected, listen_store writes a separate private WAL database in short batches.
-Only an explicit data export stores messages and fixes. The web server opens it only when configured for conversation search.
+Only an explicit data export stores messages and fixes. For narrow FM the command also reads
+calling tones from the channel before discarding the working file. DTMF and five-tone messages
+have no checksum and do not qualify as checked frames. The MDC1200 and FleetSync readers share
+their frame checks with the sweep, which keeps counts only. The web server opens the database
+only when configured for conversation search.
 The same store accepts harvest rows from any band inside the queue writer's transaction.
 An observation keeps the recording path, absolute sample offset and available measurements even
 after a reader recognises it. This allows another reader to replay that interval. A successful
@@ -72,6 +76,12 @@ tones partition every match. DCS readings must agree on the complete set of equi
 code and polarity pairs. Unclassified destinations stay separate. Without a network reference,
 the result is an estimate. The gap limits are provisional and run from the previous end.
 A control message on the same frequency alone cannot supply a missing identity.
+
+For an explicit [local channel map](../listen.md#match-control-grants-to-calls),
+`listen_trunk` reads checked messages in UTC order alongside the calls. A recent grant can
+supply a route, never a native call identifier. The group stays uncertain. The private export
+uses the conversation key as the inferred call reference so a reused address cannot join
+separate conversations. Neither the map nor the inferred references change the original events.
 
 Each rebuild counts positive pauses before applying the limits. Counts cover consecutive
 transmissions on the same route, recording and channel. Overlaps and recording boundaries

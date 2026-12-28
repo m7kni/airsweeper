@@ -50,6 +50,24 @@ Give the suppressed carrier frequency for sideband speech. Broadcast FM needs
 The reader filters and levels each file and rejects unmodulated carriers. It checks
 longer narrow channels for speech. Weak calls and short access tones can be missed.
 
+In `nfm`, strong noise above the speech band can close squelch even when the
+carrier strength is steady. A sustained phase reversal after a confirmed CTCSS
+tone or a turn-off tone after a confirmed DCS code can end the clip before the
+noise burst. The recording stays intact.
+
+To keep private calling sequences, use `--mode nfm --database calls/listen.db --save-data`.
+The reader looks for DTMF sequences of at least three keys and five numeric
+ZVEI, CCIR or EEA tones, including repeats. It stores `decoded.digits` in
+messages even if there is no speech. These readings have no checksum. Keep
+them private and expect occasional mistakes. Tests use invented tones only.
+
+The same command reads single-block MDC1200 and FleetSync calls at 1,200
+symbols per second. It checks the CRC and parity before storing the fields.
+MDC1200 reports the operation, argument and unit. FleetSync reports the flags,
+fleet and source and destination numbers when present. Extended fleet numbers and
+double MDC1200 packets are not supported. The sweep reports only a frame count,
+never the numbers. Tests use synthetic bursts with good and damaged checksums.
+
 The call fields include the file start, carrier onset, duration, input level in
 dBFS and any recognised `ctcss_hz` or `dcs_code`. DCS has no start marker.
 The same repeating bits can describe more than one code and polarity.
@@ -89,6 +107,15 @@ broadcast FM, digital modes and encrypted calls. If you replace an original,
 remove its old listening copy before running the command again. For sealed shared
 results, use the [private listening-copy directory](web-page.md#browse-a-shared-harvest)
 instead of writing beside the originals.
+
+## Read NXDN Type C control messages
+
+Use `--mode nxdn-data --database calls/listen.db --save-data` on the control
+frequency. The reader checks outbound common access frames at 2,400 or 4,800
+symbols per second. Single messages can report voice assignments, site and
+neighbour information, control channel numbers and registration responses or
+commands. The channel numbers assume logical channel addressing, not direct
+frequency assignment. Tests use invented frames and damaged checksums.
 
 ## Keep a digital squelch code without speech
 
@@ -454,6 +481,48 @@ conversation_audio = "calls"
 Paths are absolute or relative to the data folder. For the search copy, use `conversation_dsn_file` instead of `conversation_database` and install the `search` extra. The connection file must be private. SQLite defaults the audio root to the database directory; PostgreSQL playback requires `conversation_audio`. Only MP3 files inside that root are playable. FFmpeg joins them on request.
 
 Open **Conversations** on the web page. Search by words, UTC time, frequency, type, talk group or radio ID. A matching transcript or checked message returns the whole conversation. The page lists up to 100 related messages per conversation. When a word search matches a message beyond that list but none in it, the page shows a matching excerpt separately. The web server has no login: anyone who can reach it can read this private data and play its audio. Keep it on a private interface. If the store is unavailable, check the paths and regroup it. If audio is unavailable, check the audio root and original files.
+
+### Combine clear digital voice records
+
+When two receivers recorded the same call, use the `event_key` of the primary transmission
+(the row with no `copy_of` in the conversation listing):
+
+```sh
+airsweeper listen conversations --database calls/listen.db --vote EVENT_KEY --output voted.mbe
+```
+
+This writes private binary records for `airsweeper.listen.frames.records`, not playable audio.
+The receivers need aligned clocks and explicit clear calls with saved frame parameters.
+For each matching 20 ms frame the command prefers fewer total corrections, then fewer
+first-block corrections. It retains the primary timing and does not replace either recording.
+Tests use invented parameters and complementary receiver errors, not speech.
+
+### Match control grants to calls
+
+For calls that change frequency between replies, save the checked control messages with
+`--save-data` in the same private SQLite store as the voice calls. The recordings need a
+common UTC clock. Put the control frequency and its logical channel numbers in a private
+JSON file. This invented example maps two DMR Tier III channels to voice frequencies in Hz:
+
+```json
+[{"protocol":"dmr-data","control_hz":440000000,"system_id":"demo","channels":{"3":441000000,"5":442000000}}]
+```
+
+Use one entry per control frequency and protocol. Give unrelated systems different names.
+For `p25-data`, use the full decimal channel number including the identifier bits. For
+`mpt`, map GTC channels to `nfm` calls. Use a new file for the links:
+
+```sh
+airsweeper listen conversations --database calls/listen.db --trunk-map plan.json --output links.jsonl
+```
+
+A clear call needs an unambiguous grant less than two seconds old on its exact frequency
+and slot. Digital group calls must agree with the granted destination. MPT 1327 replies
+must use the same pair of ordinary addresses. The usual pause and access checks still apply.
+Each JSON line links a voice `event_key` to the mapped `system_id` and the estimated
+`call_id` (the conversation key). Keep the links private. Regroup with the map again after
+an import or another rebuild: the store keeps the grouping, not the map or inferred identifiers.
+Tests use synthetic control signals and invented voice events, not speech or recordings from a radio.
 
 ## Transcribe calls locally
 
