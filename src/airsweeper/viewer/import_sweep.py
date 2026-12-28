@@ -237,21 +237,18 @@ def import_sweep(pg: psycopg.Connection, folder: Folder) -> UUID:
         digest, present = sweep_sources.inventory(db, folder, visits, plan)
         saved = pg.execute(
             """INSERT INTO viewer_derived.sweep(id,low_hz,cell_hz,radios,main_visits,main,source_digest)
-            VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (source_digest) DO NOTHING""",
+            VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (source_digest)
+            DO UPDATE SET republished=clock_timestamp() RETURNING id""",
             (snapshot, low, cell, radios, sum(r["done"] for r in visits.values()), count, digest),
         )
-        if not saved.rowcount:
-            previous = pg.execute(
-                "SELECT id FROM viewer_derived.sweep WHERE source_digest=%s", (digest,)
-            ).fetchone()
-            if not previous:
-                raise ValueError("sweep removed during import")
-            return previous[0]
-        with (
-            pg.cursor().copy("""COPY viewer_derived.sweep_plan
+        published = saved.fetchone()
+        if not published:
+            raise ValueError("sweep not published")
+        if published[0] != snapshot:
+            return published[0]
+        with pg.cursor().copy("""COPY viewer_derived.sweep_plan
             (sweep,position,centre_hz,radio,stage,start_t,seconds,lost,done,not_examined,
-            usable_hz,gain,floor_db,clip) FROM STDIN""") as copy
-        ):
+            usable_hz,gain,floor_db,clip) FROM STDIN""") as copy:
             for pos, r in enumerate(visits.values(), 1):
                 lost = None if r["dropped"] is None else r["dropped"] / r["rate_hz"]
                 copy.write_row(

@@ -63,7 +63,8 @@ async def overview(request: Request) -> JSONResponse:
                 conn,
                 """SELECT id::text,imported,low_hz,cell_hz,radios,
                 main_visits,sensitive_visits,main,sensitive,additional FROM viewer_derived.sweep
-                WHERE (%(id)s::uuid IS NULL OR id=%(id)s) ORDER BY imported DESC,id LIMIT 1""",
+                WHERE (%(id)s::uuid IS NULL OR id=%(id)s)
+                ORDER BY coalesce(republished,imported) DESC,id LIMIT 1""",
                 {"id": key},
             )
             if rows:

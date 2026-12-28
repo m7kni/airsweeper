@@ -1,6 +1,10 @@
 -- Older snapshots have plan rows but no recording links. Never infer a link
 -- from radio, tuning or time. The plan position is local to one snapshot.
-ALTER TABLE sweep ADD COLUMN source_digest bytea UNIQUE;
+ALTER TABLE sweep ADD COLUMN source_digest bytea UNIQUE,
+    ADD COLUMN republished timestamptz;
+-- An old snapshot can be published again without changing its public import time.
+DROP INDEX sweep_latest;
+CREATE INDEX sweep_latest ON sweep (coalesce(republished,imported) DESC, id);
 CREATE TABLE sweep_source (
     sweep uuid NOT NULL, position int NOT NULL,
     state text NOT NULL, samples_present boolean NOT NULL,
