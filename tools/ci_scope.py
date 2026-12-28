@@ -71,6 +71,7 @@ SHARED = {
     "tests/test_harvest_cluster.py",
     "tests/test_harvest_move_pg.py",
     "tests/test_web_conversations.py",
+    "tests/test_web_recording_calls.py",
     "tests/test_web_conversation_message_match.py",
     "tests/test_listen_sgb.py",
     "tests/test_ci_paths.py",
