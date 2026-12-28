@@ -6,7 +6,9 @@ reader: integrator
 
 # Spectrums and raw clips
 
-The viewer has two sources for a picture of the signal. The stored spectrum covers a whole recording at a fixed resolution. A raw clip holds the samples of a short stretch, so it can be drawn again with other settings. Both come from the [clip sets](clip-format.md) in `viewer.roots.clips`.
+The stored spectrum shows a recording at a fixed resolution. A raw clip holds the samples of a short stretch, so it can be drawn again with other settings. The viewer prefers [clip sets](clip-format.md) in `viewer.roots.clips`.
+
+For a prepared survey recording with no clip set, the viewer can also use the original archive and saved spectrum. Set the clips root `prefix` to the data directory as named in the search copy, and `folder` to its local mount. The stored path must point directly inside that prefix's `recordings` folder. The viewer reads the matching archive and sidecar from `recordings` and the waterfall from `spectra`. It leaves both directories unchanged. Raw cuts are short, at the original sample rate, and are offered only where the entire cut passes the sample policy. A known missing or unusable clip set does not grant access to the original.
 
 Every reply names its `source`: `stored` or `raw`.
 

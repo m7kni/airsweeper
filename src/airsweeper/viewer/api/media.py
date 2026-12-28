@@ -10,7 +10,8 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
-from airsweeper.viewer import files
+from airsweeper.viewer import files, joined
+from airsweeper.viewer.api.summary import _open
 from airsweeper.viewer.errors import Problem
 
 
@@ -133,6 +134,21 @@ def stream(request: Request, found: files.Audio, media_type: str = "audio/mpeg")
     return _Stream(_pieces(found, start, end), found.space, status, headers, media_type)
 
 
+async def conversation(request: Request) -> Response:
+    """Download one version of every turn in playback order."""
+    copies = request.query_params.getlist("copy")
+    if copies not in (["original"], ["cleaned"]):
+        raise Problem("bad_copy", "Choose either original or cleaned audio.")
+    [copy] = copies
+    async with _open(request) as conn:
+        turns = await joined.turns(conn, *_which(request))
+    made = await joined.prepare(request.app.state.files, turns, cleaned=copy == "cleaned")
+    reply = stream(request, made)
+    if reply.status_code < 400:
+        reply.headers["content-disposition"] = f'attachment; filename="conversation-{copy}.mp3"'
+    return reply
+
+
 async def state(request: Request) -> JSONResponse:
     """Say whether the audio of a call can be played, and if not, why."""
     return JSONResponse(await request.app.state.files.audio_state(*_which(request)))
@@ -146,6 +162,7 @@ async def clean(request: Request) -> JSONResponse:
 
 routes = [
     Route("/items/{key}/audio", audio),
+    Route("/items/{key}/conversation/audio", conversation),
     Route("/items/{key}/audio/state", state),
     Route("/items/{key}/audio/cleaned", clean, methods=["POST"]),
 ]

@@ -38,7 +38,8 @@ Fields may be added to a reply. Changing or removing one needs `/api/v2`.
 
 - `db.read()` gives one read-only snapshot with a time limit for each statement. `db.edit()` gives one transaction from a second pool, which exists only when an edit connection is set.
 - When a browser drops a read before the reply starts, the server cancels the handler. The driver then cancels the query. A write runs to its end.
-- There is no login. A write needs the content type `application/json` and an `Origin` that matches the `Host` header. The host name check and the security headers are those of the `web` page.
+- The optional [sharing policy](../viewer/deploy.md#share-the-viewer) checks access and counts expensive requests before handlers run. Keep reads free of side effects. Classify new live or expensive routes in `viewer/access.py`.
+- A write needs the content type `application/json` and an `Origin` that matches the `Host` header. The host name check and the security headers are those of the `web` page.
 - Raise `Problem` for an error. Every error reply is `{"error": {"code", "message", "retry"}}`. The database driver's own text is never sent.
 
 ## Background work

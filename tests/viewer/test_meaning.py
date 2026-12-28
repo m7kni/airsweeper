@@ -2,15 +2,18 @@
 
 import json
 import os
+import socket
+import sys
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 
 import pytest
 from psycopg import AsyncServerCursor
 
 from airsweeper import listen_embed
-from airsweeper.viewer import migrate
+from airsweeper.viewer import embedding, migrate
 from tests.viewer import data
 from tests.viewer.data import servers
 from tests.viewer.data.embeddings import MODEL, allow, gateway
@@ -36,7 +39,12 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
         pytest.skip("set TEST_PARADEDB=1 with Docker and the search extra")
     folder = tmp_path_factory.mktemp("meaning")
     folder.chmod(0o700)
-    with servers.paradedb() as (_, dsn), servers.connect(dsn) as pg:
+    # Enough slots for concurrent viewers, a sender and the refresh worker,
+    # but not for keeping every previous test's viewer pools alive.
+    with (
+        servers.paradedb(settings=("-c", "max_connections=16")) as (_, dsn),
+        servers.connect(dsn) as pg,
+    ):
         made = made_world(folder, pg, dsn)
         recording = data.Recording("example", "EX-Receiver-3", NOON, data.PAGER)
         for i, text in enumerate(
@@ -80,6 +88,19 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
                 client.__exit__(None, None, None)
 
 
+@contextmanager
+def _viewer_gateway(world: World, **options):
+    """Share the archive, not the viewer pools, between tests."""
+    with gateway(world.folder, **options) as received:
+        first = len(world.clients)
+        try:
+            yield received
+        finally:
+            # Include second viewers opened for concurrent queries and restarts.
+            while len(world.clients) > first:
+                world.clients.pop().__exit__(None, None, None)
+
+
 @pytest.fixture
 def browser(world: World):
     allow(world.pg)
@@ -89,11 +110,96 @@ def browser(world: World):
     world.pg.execute(
         "UPDATE radio.embedding_control SET enabled=DEFAULT,daily=DEFAULT,speech=DEFAULT,allowed=DEFAULT"
     )
-    with gateway(world.folder) as received:
+    with _viewer_gateway(world) as received:
         world.settings = replace(
             world.settings, embedding=json.loads((world.folder / "embedding.json").read_bytes())
         )
         yield world.browser(), received
+
+
+@pytest.mark.parametrize("dimensions", [512, 1024])
+def test_local_meaning(world, dimensions, monkeypatch):
+    pg = world.pg
+    allow(pg)
+    pg.execute("TRUNCATE radio.embedding,radio.embedding_model,radio.embedding_send,radio.budget")
+    pg.execute("INSERT INTO radio.budget VALUES(current_date-1,1,10)")
+    pg.execute("UPDATE radio.embedding_control SET enabled=false")
+    with _viewer_gateway(
+        world, model="example/local", dimensions=dimensions, price="0"
+    ) as received:
+        server = json.loads((world.folder / "embedding.json").read_bytes())
+        monkeypatch.setattr(world, "settings", replace(world.settings, embedding=server))
+        client = world.browser()
+        connect = socket.socket.connect
+
+        def local(sock, address):
+            if sock.family in (socket.AF_INET, socket.AF_INET6):
+                assert address[0] in ("127.0.0.1", "::1")
+            return connect(sock, address)
+
+        monkeypatch.setattr(socket.socket, "connect", local)
+        monkeypatch.setitem(sys.modules, "tiktoken", None)
+        assert client.post(BASE + "meaning/settings", json=OPTIONS).is_success
+        report = client.get(BASE + "coverage").json()
+        assert report["model"] == "example/local" and report["dimensions"] == dimensions
+        assert report["price"] == report["left"] == 0
+        assert report["preview"]["tokens"] == len(MESSAGE) and not received
+        quote = report["preview"]["quote"]
+        assert client.post(BASE + "meaning/index", json={"quote": quote}).json() == {"indexed": 1}
+        query = BASE + "meaning/query"
+        assert client.post(query, json={"q": "car"}).json()["tokens"] == 3
+        for send in (True, False):
+            result = client.post(query, json={"q": "car", "send": send}).json()
+            assert [item["passage"] for item in result["items"]] == [MESSAGE]
+        assert received == [MESSAGE, "car"]
+        assert pg.execute(
+            "SELECT sum(dollars),sum(tokens) FROM radio.embedding_send"
+        ).fetchone() == (0, len(MESSAGE) + 3)
+        rows, waiting, _ = world.run(lambda conn: embedding.summary(conn, report))
+        assert not waiting and rows[0]["model"] == "example/local" and rows[0]["ready"] == 1
+        other = report | {"model": "another"}
+        rows, waiting, _ = world.run(lambda conn: embedding.summary(conn, other))
+        assert len(waiting) == 1 and rows[0]["ready"] == 0
+
+
+def test_radio_queries_and_voice_protocols(browser):
+    client, received = browser
+    protocols = [
+        "airband-am",
+        "military-am",
+        "am",
+        "nfm",
+        "amateur-fm",
+        "repeater-fm",
+        "marine-fm",
+        "business-fm",
+        "short-fm",
+        "usb",
+        "lsb",
+        "dmr",
+        "dpmr",
+        "nxdn48",
+        "nxdn96",
+        "p25",
+        "p25p2",
+        "fusion",
+        "dstar",
+        "m17",
+        "x2",
+        "pocsag",
+        "flex",
+    ]
+    options = OPTIONS | {"speech": True, "allowed": protocols, "daily": 200}
+    assert client.post(BASE + "meaning/settings", json=options).is_success
+    report = client.get(BASE + "coverage").json()
+    assert set(protocols) == set(report["types"]) == set(report["allowed"])
+    path = BASE + "meaning/query"
+    words = ["channel 16", "FL350", "10-4", "l'été", "d\u2019été", "航空"]
+    for query in words:
+        reply = client.post(path, json={"q": query + " type:am", "send": True})
+        assert reply.is_success and not reply.json()["items"], reply.json()
+    assert not client.post(path, json={"q": "example.org", "send": True}).is_success
+    assert received == words
 
 
 def test_preview_and_consent(browser):
@@ -334,6 +440,73 @@ def recount(world):
     catch_up(world)
 
 
+def test_completed_coverage_rechecks_eligible_passages_once(world, browser, monkeypatch):
+    client, received = browser
+    pg = world.pg
+    archive = data.Recording("older-coverage", "EX-Receiver-2", NOON, data.PAGER)
+    for i in range(1001):
+        archive.heard("example", i + 100, decoded={"type": "state"})
+    archive.add("calls", "am", 10, seconds=2, status="audio", encrypted=None)
+    load(world, archive)
+    try:
+        key = pg.execute("""SELECT e.event_key FROM radio.event e JOIN radio.protocol p
+            ON e.protocol_id=p.id WHERE p.name='am' AND e.kind='call'""").fetchone()[0]
+        text = "Please move the vehicle on CH16"
+        transcribe(world, key, "invented", text)
+        # The old worker completed text-coverage, but omitted AM and had no
+        # separate versioned stamp for the passage keys.
+        with monkeypatch.context() as old:
+            old.setattr(embedding, "TYPES", ("pocsag", "flex", "dmr"))
+            catch_up(world)
+        pg.execute("DELETE FROM viewer_derived.loaded WHERE step='meaning-passages-v2'")
+        projection = "SELECT xmin::text FROM viewer_derived.coverage_passage WHERE protocol='am'"
+        assert not pg.execute(projection).fetchall()
+        assert (
+            pg.execute("""SELECT count(*) FROM viewer_derived.loaded
+            WHERE step='text-coverage' AND stamp IS NOT NULL""").fetchone()[0]
+            >= 2
+        )
+        options = OPTIONS | {"allowed": ["am"], "speech": True}
+        assert client.post(BASE + "meaning/settings", json=options).is_success
+        catch_up(world)
+        report = client.get(BASE + "coverage").json()
+        assert report["recordings"] == report["counted"] and not report["loading"]
+        assert report["preview"]["count"] == 1
+        written = pg.execute(projection).fetchall()
+        assert len(written) == 1 and not received
+        catch_up(world)
+        assert pg.execute(projection).fetchall() == written
+        quote = report["preview"]["quote"]
+        assert client.post(BASE + "meaning/index", json={"quote": quote}).json() == {"indexed": 1}
+        reply = client.post(BASE + "meaning/query", json={"q": "car", "send": True}).json()
+        assert [item["passage"] for item in reply["items"]] == [text]
+        assert received == [text, "car"]
+    finally:
+        pg.execute("DELETE FROM radio.transcript WHERE model='invented'")
+        remove(world, archive.name)
+        catch_up(world)
+
+
+def test_short_call_never_sent(world, browser):
+    client, received = browser
+    pg = world.pg
+    settings = OPTIONS | {"speech": True, "allowed": ["dmr"]}
+    assert client.post(BASE + "meaning/settings", json=settings).is_success
+    preview = lambda: client.get(BASE + "coverage").json()["preview"]
+    quote = preview()["quote"]
+    try:
+        for seconds in (0.059, 0.060):
+            pg.execute("UPDATE radio.call SET audio_seconds=%s", (seconds,))
+            assert preview()["count"] == 0
+            assert client.post(BASE + "meaning/index", json={"quote": quote}).status_code == 409
+            assert not received
+        pg.execute("UPDATE radio.call SET audio_seconds=0.061")
+        assert client.post(BASE + "meaning/index", json={"quote": quote}).is_success
+        assert received == [SPEECH]
+    finally:
+        pg.execute("UPDATE radio.call SET audio_seconds=NULL")
+
+
 def test_numbered_reading_and_unknown_call(world, browser):
     client, received = browser
     pg = world.pg
@@ -491,6 +664,65 @@ def test_repeated_text_across_channels(world, browser, summarised):
         catch_up(world)
 
 
+def test_repeated_hearings_do_not_fill_lexical_limit(world, browser):
+    client, received = browser
+    extra = data.Recording("repeated-code", "EX-Receiver-2", NOON, data.PAGER)
+    repeated = "Please move vehicle Falcon"
+    other = "Please move the second vehicle with the Falcon sign"
+    for second in range(1, 202):
+        extra.heard("pocsag", second, decoded={"text": repeated})
+    extra.heard("pocsag", 202, decoded={"text": other})
+    load(world, extra)
+    try:
+        catch_up(world)
+        assert client.post(BASE + "meaning/settings", json=OPTIONS).is_success
+        quote = client.get(BASE + "coverage").json()["preview"]["quote"]
+        assert client.post(BASE + "meaning/index", json={"quote": quote}).is_success
+        assert received.count(repeated) == received.count(other) == 1
+        # Both vectors are orthogonal to the query. Only lexical matches can
+        # recover the longer message after the higher scoring repeated one.
+        reply = client.post(BASE + "meaning/query", json={"q": "Falcon", "send": True})
+        assert reply.is_success, reply.json()
+        hits = [(item["passage"], item["count"]) for item in reply.json()["items"]]
+        assert hits == [(repeated, 201), (other, 1)]
+    finally:
+        remove(world, extra.name)
+        catch_up(world)
+
+
+def test_hybrid_code_beats_paraphrase(world, browser):
+    client, received = browser
+    extra = data.Recording("hybrid", "EX-Receiver-2", NOON, data.PAGER)
+    exact = "Please move the vehicle Falcon"
+    similar = "Please move the bird"
+    extra.heard("pocsag", 1, decoded={"text": exact})
+    extra.heard("pocsag", 2, decoded={"text": similar})
+    load(world, extra)
+    try:
+        catch_up(world)
+        assert client.post(BASE + "meaning/settings", json=OPTIONS).is_success
+        quote = client.get(BASE + "coverage").json()["preview"]["quote"]
+        assert client.post(BASE + "meaning/index", json={"quote": quote}).is_success
+        # The gateway puts the named vehicle at right angles to the query.
+        # Only the document index can recover it, ahead of the nearer bird.
+        path = BASE + "meaning/query"
+        asked = {"q": "Falcon kind:message", "filter": {"types": ["pocsag"]}}
+        preview = client.post(path, json=asked).json()
+        assert preview["query"] == "Falcon" and preview["hybrid"]
+        assert preview["read"][1]["filter"]["kinds"] == ["message"]
+        assert preview["filter"]["types"] == ["pocsag"]
+        reply = client.post(path, json=asked | {"send": True})
+        assert reply.is_success, reply.json()
+        assert reply.json()["read"] == preview["read"]
+        assert [item["passage"] for item in reply.json()["items"]] == [exact, similar]
+        plain = client.post(path, json=asked | {"hybrid": False}).json()
+        assert not plain["hybrid"] and [item["passage"] for item in plain["items"]] == [similar]
+        assert received[-1] == "Falcon" and received.count("Falcon") == 1
+    finally:
+        remove(world, extra.name)
+        catch_up(world)
+
+
 def test_ranked_uses_nearest_index_with_filters(world, browser, monkeypatch):
     client, received = browser
     pg = world.pg
@@ -505,10 +737,16 @@ def test_ranked_uses_nearest_index_with_filters(world, browser, monkeypatch):
         recording.heard("example", i + 100, decoded={"type": "state"})
 
     plans = []
+    short_walk = False
     execute = AsyncServerCursor.execute
 
     async def explain(cur, sql, params=None, **kwargs):
         if cur.name == "ranked":
+            # Limit the graph walk so the nearest index alone cannot fill
+            # the page. The bounded candidate lookup must supply the rest.
+            if short_walk:
+                await cur.connection.execute("SET LOCAL hnsw.ef_search=1")
+                await cur.connection.execute("SET LOCAL hnsw.max_scan_tuples=1")
             plan = await (
                 await cur.connection.execute(
                     b"EXPLAIN (FORMAT JSON) DECLARE ranked_probe CURSOR FOR " + sql, params
@@ -572,8 +810,98 @@ def test_ranked_uses_nearest_index_with_filters(world, browser, monkeypatch):
         assert second.is_success, second.json()
         assert [item["passage"] for item in second.json()["items"]] == texts[50:]
         assert second.json()["partial"] and not second.json()["more"] and not received
+        # Every flag mentions the query. Repeat without the lexical leg so
+        # those hits cannot mask an omission from the vector candidates.
+        plans.clear()
+        short_walk = True
+        plain = client.post(BASE + "meaning/query", json=query | {"hybrid": False})
+        assert plain.is_success, plain.json()
+        assert plain.json()["items"] == first["items"] and not received
+        assert len(plans) == 1, "bounded recovery must not repeat the whole ranking"
     finally:
         remove(world, recording.name)
+        catch_up(world)
+
+
+@pytest.mark.parametrize("hybrid", [True, False])
+@pytest.mark.parametrize("change", ["delete", "private", "replace"])
+def test_meaning_more_after_boundary_changes(world, browser, hybrid, change):
+    client, received = browser
+    archive = data.Recording(f"cursor-archive-{change}", "EX-Receiver-2", NOON, data.PAGER)
+    boundary = data.Recording(f"cursor-boundary-{change}", "EX-Receiver-8", NOON, data.PAGER)
+    texts = [f"Please move car to gate {i}" for i in range(55)]
+    for i, text in enumerate(texts):
+        target = boundary if i in (5, 54) else archive
+        target.heard("flex", 10 + i, decoded={"text": text})
+    # A previously seen digest can fall behind the boundary when its newest
+    # hearing disappears. It must not be shown again on More.
+    archive.heard("flex", 2, decoded={"text": texts[54]})
+    if change == "replace":
+        archive.heard("flex", 1, decoded={"text": texts[5]})
+        for i in range(1001):
+            archive.heard("example", i + 100, decoded={"type": "state"})
+    load(world, archive)
+    load(world, boundary)
+    try:
+        catch_up(world)
+        options = OPTIONS | {"daily": 1000, "allowed": ["flex"]}
+        assert client.post(BASE + "meaning/settings", json=options).is_success
+        quote = client.get(BASE + "coverage").json()["preview"]["quote"]
+        assert client.post(BASE + "meaning/index", json={"quote": quote}).is_success
+        path = BASE + "meaning/query"
+        asked = {"q": "car", "hybrid": hybrid}
+        first = client.post(path, json=asked | {"send": True}).json()
+        assert [item["passage"] for item in first["items"]] == texts[::-1][:50]
+        more = asked | {"after": first["after"]}
+        if change == "private":
+            world.pg.execute("""UPDATE radio.event SET encrypted=true WHERE recording_id IN
+                (SELECT id FROM radio.recording WHERE radio='EX-Receiver-8')""")
+        elif change == "replace":
+            boundary.rows.clear()
+            boundary.heard("flex", 75, decoded={"text": texts[5]})
+            load(world, boundary, version="2")
+        else:
+            remove(world, boundary.name)
+        catch_up(world)
+        assert client.post(path, json=more | {"hybrid": not hybrid}).status_code == 409
+        second = client.post(path, json=more)
+        assert second.is_success, second.json()
+        assert [item["passage"] for item in second.json()["items"]] == texts[4::-1]
+        assert not second.json()["more"] and received.count("car") == 1
+    finally:
+        remove(world, boundary.name)
+        remove(world, archive.name)
+        catch_up(world)
+
+
+def test_meaning_continuations_replay_or_expire(world, browser):
+    client, received = browser
+    archive = data.Recording("cursor-replay", "EX-Receiver-2", NOON, data.PAGER)
+    texts = [f"Please move car to gate {i}" for i in range(105)]
+    for i, text in enumerate(texts):
+        archive.heard("flex", i + 10, decoded={"text": text})
+    load(world, archive)
+    try:
+        catch_up(world)
+        options = OPTIONS | {"daily": 2000, "allowed": ["flex"]}
+        assert client.post(BASE + "meaning/settings", json=options).is_success
+        for _ in range(2):
+            quote = client.get(BASE + "coverage").json()["preview"]["quote"]
+            assert client.post(BASE + "meaning/index", json={"quote": quote}).is_success
+        path = BASE + "meaning/query"
+        first = client.post(path, json={"q": "car", "send": True}).json()
+        more = {"q": "car", "after": first["after"]}
+        second = client.post(path, json=more).json()
+        third = client.post(path, json={"q": "car", "after": second["after"]}).json()
+        passages = [item["passage"] for page in (first, second, third) for item in page["items"]]
+        assert passages == texts[::-1] and not third["more"]
+        assert client.post(path, json=more).json()["items"] == second["items"]
+        restarted = world.browser()
+        expired = restarted.post(path, json=more | {"send": True})
+        assert expired.status_code == 410 and expired.json()["error"]["code"] == "list_expired"
+        assert received.count("car") == 1
+    finally:
+        remove(world, archive.name)
         catch_up(world)
 
 

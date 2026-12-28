@@ -130,6 +130,13 @@ def _connect(
             ).fetchone()
         ):
             _install_links(db)
+        if not read_only and any(
+            row["from"] == "copy_of" and row["on_delete"] == "CASCADE"
+            for row in db.execute("PRAGMA foreign_key_list(conversation_members)")
+        ):
+            from airsweeper.listen_conversations import upgrade_members
+
+            upgrade_members(db)
         if read_only:
             listen_pages.register(db)
         return db
@@ -552,12 +559,17 @@ def _item(
     data = row.get("decoded", row)
     if not isinstance(data, dict):
         raise TypeError("expected decoded fields")
+    # Keep raw frame bytes for replay. No partial field is independently
+    # searchable as a checked value, text, identity or position.
+    marked = "partial_decode" in typed
+    raw = data.get("frame_hex")
+    if marked:
+        data = {}
     check = row.get("check")
     ok = row.get("passed")
     if encrypted or (kind == "positions" and (ok is not True or not check)):
         raise ValueError("expected clear data and checked positions")
-    raw = data.get("frame_hex")
-    if raw and (ok is not True or not check):
+    if raw and not marked and (ok is not True or not check):
         raise ValueError("unchecked frame")
     body = bytes.fromhex(raw) if raw else None
     if "sample_offset" in row:
@@ -579,6 +591,10 @@ def _item(
             kind,
             {k: v for k, v in row.items() if k not in ("recording", "file")},
         )
+    if marked:
+        # A successful reading at the same sample is separate evidence. Never
+        # patch either payload into the other or inherit the other's check.
+        key = _key("partial_decode", key)
     # The packet slicer merges phases within 4 ms. A different FFT length can
     # move the first valid phase by a symbol. Keep the original key and sample
     # together if the same checked frame is already there.
@@ -619,9 +635,12 @@ def _item(
     saved = db.execute(
         """INSERT INTO messages(event_key,run,recording,utc,frequency_hz,protocol,variant,frame_type,check_kind,passed,snr,encrypted,text,fields,raw,decoder,version)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,coalesce(?,(SELECT version FROM runs WHERE id=?)))
-    ON CONFLICT(event_key) DO UPDATE SET run=excluded.run, fields=json_patch(fields,excluded.fields),
+    ON CONFLICT(event_key) DO UPDATE SET run=excluded.run,
+        fields=CASE WHEN ? THEN excluded.fields ELSE json_patch(fields,excluded.fields) END,
         text=coalesce(excluded.text,text),variant=coalesce(excluded.variant,variant), snr=coalesce(excluded.snr,snr),
-        decoder=excluded.decoder, version=excluded.version, passed=coalesce(excluded.passed,passed), check_kind=coalesce(excluded.check_kind,check_kind)
+        decoder=excluded.decoder, version=excluded.version,
+        passed=CASE WHEN ? THEN excluded.passed ELSE coalesce(excluded.passed,passed) END,
+        check_kind=coalesce(excluded.check_kind,check_kind)
         WHERE messages.passed IS NOT 1 OR excluded.passed=1 RETURNING id""",
         (
             key,
@@ -642,6 +661,8 @@ def _item(
             typed.get("decoder", protocol),
             typed.get("decoder_version"),
             run_id,
+            marked,
+            marked,
         ),
     ).fetchone()
     if not saved:
@@ -855,6 +876,9 @@ POSITION_CHECKS = {
     "m20": "Meteomodem checksum",
     "beacon-406": "BCH-1 and BCH-2",
     "beacon-406-sgb": "BCH(250,202)",
+    "ads-b": "CRC-24",
+    "mode-s": "CRC-24",
+    "uat": "Reed-Solomon",
     "aprs": "AX.25 FCS",
     "dmr-lrrp": "DMR CRC32",
     "ysf": "YSF GPS sum",

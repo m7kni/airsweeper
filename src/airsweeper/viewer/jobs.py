@@ -43,6 +43,17 @@ class Job:
     result: Any
 
 
+@dataclass(slots=True)
+class JobState:
+    """Only the fixed kind, state and counts, without the job's input or output."""
+
+    kind: str = "other"
+    state: str = "lost"
+    tries: int = 0
+    progress: int = 0
+    total: int | None = None
+
+
 Step = Callable[[AsyncConnection, Job], Awaitable[bool]]
 Tick = Callable[[Database], Awaitable[None]]
 HANDLERS: dict[str, tuple[Group, Step]] = {}
@@ -86,7 +97,9 @@ async def add(
     return row[0]
 
 
-async def claim(conn: AsyncConnection, worker: UUID, group: Group) -> UUID | None:
+async def claim(
+    conn: AsyncConnection, worker: UUID, group: Group, *, report: JobState | None = None
+) -> UUID | None:
     """Take the oldest job that waits or whose worker has gone quiet."""
     kinds = [kind for kind, (own, _) in HANDLERS.items() if own == group]
     row = await (
@@ -98,14 +111,18 @@ async def claim(conn: AsyncConnection, worker: UUID, group: Group) -> UUID | Non
                 finished=CASE WHEN tries>={TRIES} THEN now() END
             WHERE seq=(SELECT seq FROM viewer.job WHERE kind=ANY(%s) AND (state='waiting'
                 OR state='running' AND lease<clock_timestamp()) ORDER BY seq
-                LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id""",
+                LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id,kind,state,tries,progress,total""",
             (worker, kinds),
         )
     ).fetchone()
+    if row and report is not None:
+        _, report.kind, report.state, report.tries, report.progress, report.total = row
     return row[0] if row else None
 
 
-async def step(conn: AsyncConnection, number: UUID, worker: UUID) -> bool:
+async def step(
+    conn: AsyncConnection, number: UUID, worker: UUID, *, report: JobState | None = None
+) -> bool:
     """Do one step inside the caller's transaction. Return whether to go on with this job."""
     # A lost connection must not hold the row, or nobody could take the job over.
     await conn.execute("SELECT set_config('idle_in_transaction_session_timeout','60s',true)")
@@ -117,6 +134,8 @@ async def step(conn: AsyncConnection, number: UUID, worker: UUID) -> bool:
         )
         job = await cursor.fetchone()
     if not job:
+        if report is not None and report.state != "failed":
+            report.state = "lost"
         return False
     if job.cancel:
         state = "cancelled"
@@ -135,11 +154,20 @@ async def step(conn: AsyncConnection, number: UUID, worker: UUID) -> bool:
             "id": number,
         },
     )
+    if report is not None:
+        report.state, report.tries = state, 1
+        report.progress, report.total = job.progress, job.total
     return state == "running"
 
 
 async def trouble(
-    conn: AsyncConnection, number: UUID, worker: UUID, *, final: bool, why: str | None = None
+    conn: AsyncConnection,
+    number: UUID,
+    worker: UUID,
+    *,
+    final: bool,
+    why: str | None = None,
+    report: JobState | None = None,
 ) -> bool:
     """Note a step that failed, and why if that can be shown. Return whether to try it again."""
     row = await (
@@ -150,20 +178,23 @@ async def trouble(
                     coalesce(%(why)s::text,
                         'It stopped because of an error. What was done before that is kept.') END,
                 finished=CASE WHEN %(final)s OR tries>=%(most)s THEN clock_timestamp() END
-            WHERE id=%(id)s AND worker=%(worker)s AND state='running' RETURNING state""",
+            WHERE id=%(id)s AND worker=%(worker)s AND state='running' RETURNING state,tries""",
             {"final": final, "most": TRIES, "id": number, "worker": worker, "why": why},
         )
     ).fetchone()
-    return row == ("running",)
+    if report is not None:
+        report.state, report.tries = row if row else ("lost", report.tries)
+    return bool(row and row[0] == "running")
 
 
-async def release(conn: AsyncConnection, number: UUID, worker: UUID) -> None:
+async def release(conn: AsyncConnection, number: UUID, worker: UUID) -> bool:
     """Give an unfinished job back, so that the next worker need not wait for the lease."""
-    await conn.execute(
+    updated = await conn.execute(
         """UPDATE viewer.job SET state='waiting',worker=NULL,lease=NULL,tries=0
         WHERE id=%s AND worker=%s AND state='running'""",
         (number, worker),
     )
+    return updated.rowcount == 1
 
 
 async def cancel(conn: AsyncConnection, number: UUID) -> dict[str, Any]:

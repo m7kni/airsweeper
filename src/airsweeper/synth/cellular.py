@@ -7,7 +7,7 @@ What is real and what is random. GSM: the frequency correction, synchronisation,
 bursts, with their checksums and coding, on a carrier that never stops; speech and data bursts hold
 random bits. The bits of the synchronisation message are in plain order, not that of TS 44.018. LTE:
 primary and secondary synchronisation signals and the reference signals of two antenna ports; NR:
-one SS/PBCH block every 20 ms with its reference signals. All other cells are random points of the
+one SS/PBCH block every 20 ms by default with its reference signals. All other cells are random points of the
 constellation in resource blocks that come and go with the load, as control and user data look after
 scrambling.
 """
@@ -281,8 +281,12 @@ def _nr_secondary(group: int, sector: int) -> NDArray:
     return (1 - 2 * x0[(n + m0) % 127]) * (1 - 2 * x1[(n + m1) % 127])
 
 
-def nr(rng: np.random.Generator, seconds: float, spacing_hz: int = 15_000) -> IQ:
+def nr(
+    rng: np.random.Generator, seconds: float, spacing_hz: int = 15_000, *, period_ms: int = 20
+) -> IQ:
     """The downlink of a 5 MHz carrier at 15 kHz spacing, or of 24 blocks (8.6 MHz) at 30 kHz."""
+    if period_ms not in (5, 10, 20, 40, 80, 160):  # TS 38.331 ssb-PeriodicityServingCell
+        raise ValueError("invalid NR synchronisation period")
     double = spacing_hz // 15_000
     rate = NR_HZ * double
     blocks, first = (25, 2) if double == 1 else (24, 4)  # case A and case B of TS 38.213
@@ -298,7 +302,7 @@ def nr(rng: np.random.Generator, seconds: float, spacing_hz: int = 15_000) -> IQ
     pilots = np.arange(cell % 4, 240, 4)
     seed = 2048 * (cell // 4 + 1) + 64 + cell % 4
     reference = _qpsk(_gold(seed, 288))
-    every = np.arange(rows) % 40 == 0
+    every = np.arange(rows) % (2 * period_ms) == 0
     beams = np.flatnonzero(every)
     for offset in range(4):
         at = first + offset

@@ -18,6 +18,7 @@ from airsweeper.viewer.openapi.schema import (
     obj,
     op,
     ref,
+    required,
     response,
 )
 from airsweeper.viewer.query import filter as filters
@@ -206,6 +207,11 @@ OPERATIONS = {
         )
     ),
     **stream(_AUDIO, "audio/mpeg", query=_COPY),
+    **stream(
+        "/items/{key}/conversation/audio",
+        "audio/mpeg",
+        query={"recording": REC, "copy": required(enum("original", "cleaned"))},
+    ),
     f"GET {_AUDIO}/state": op(ref("AudioState"), query={"recording": REC}),
     f"POST {_AUDIO}/cleaned": op(ref("AudioState"), query={"recording": REC}),
 }

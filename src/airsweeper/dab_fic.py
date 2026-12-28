@@ -1,0 +1,157 @@
+"""Mode I Fast Information Channel, ETSI EN 300 401 V2.1.1, clauses 5, 6, 8 and 10 to 14.
+
+Read only the reference and three FIC symbols after one null. Check the
+ensemble reference inside FIG 1/0 against FIG 0/0. Names and identifiers
+are transient and never become sweep facts, even with content enabled.
+"""
+
+from binascii import crc_hqx
+from collections.abc import Iterator
+from functools import cache
+
+import numpy as np
+from numpy.typing import NDArray
+from scipy import fft
+
+from airsweeper.model import FactValue
+
+RATE = 2_048_000
+_NULL, _USEFUL, _GUARD = 2656, 2048, 504
+_SYMBOL = _USEFUL + _GUARD
+
+
+@cache
+def _carriers() -> NDArray[np.int64]:
+    order = []
+    value = 0
+    for _ in range(2048):
+        value = (13 * value + 511) % 2048
+        if 256 <= value <= 1792 and value != 1024:
+            order.append(value - 1024)
+    return np.array(order, np.int64)
+
+
+def _symbols(iq: NDArray[np.complex64]) -> NDArray[np.complex64] | None:
+    """Find the quietest null with four whole symbols still to come."""
+    stop = iq.size - 4 * _SYMBOL
+    if stop < _NULL:
+        return None
+    energy = np.concatenate(([0.0], np.cumsum(np.abs(iq[:stop]) ** 2, dtype=np.float64)))
+    start = int(np.argmin(energy[_NULL:] - energy[:-_NULL])) + _NULL
+    rows = iq[start : start + 4 * _SYMBOL].reshape(4, _SYMBOL)
+    # Leave some guard on either side of the transform window. The phase
+    # over the useful symbol gives the fractional part of the centre error.
+    turn = np.angle(np.vdot(rows[:, 64:440], rows[:, _USEFUL + 64 : _USEFUL + 440]))
+    wave = rows * np.exp(-1j * turn * np.arange(rows.size).reshape(rows.shape) / _USEFUL)
+    cells = fft.fft(wave[:, _GUARD // 2 : _GUARD // 2 + _USEFUL], axis=1)
+    # Locate the empty DC carrier and check the two edges. A wrong integer
+    # shift permutes all the soft bits, so only a checked FIB can confirm it.
+    power = np.mean(np.abs(cells) ** 2, axis=0)
+    offsets = np.arange(-64, 65)
+    edge = offsets[:, None] + np.arange(769, 785)
+    outside = (power[edge] + power[2 * offsets[:, None] - edge]).sum(axis=1)
+    middle = offsets[np.argmin(outside + 4 * power[offsets])]
+    tones = cells[:, _carriers() + middle]
+    # A whole carrier turns through an integer number of cycles during the
+    # useful symbol, but not during its guard. Undo that phase per step.
+    rotation = np.exp(-2j * np.pi * middle * _GUARD / _USEFUL)
+    return (tones[1:] * tones[:-1].conj() * rotation).astype(np.complex64)
+
+
+@cache
+def _dispersal() -> NDArray[np.uint8]:
+    bits = np.ones(9 + 768, np.uint8)
+    for i in range(9, bits.size):
+        bits[i] = bits[i - 9] ^ bits[i - 5]
+    return bits[9:]
+
+
+def _uncode(steps: NDArray[np.complex64]) -> NDArray[np.uint8]:
+    """Four terminated words. PI16, PI15 and the tail omit all fourth outputs."""
+    soft = np.stack((steps.real, steps.imag), axis=1).reshape(4, 2304)
+    # Punctured outputs are erasures with zero weight. PI15 also drops the
+    # third output on every eighth bit of the last three 32-bit sections.
+    keep = np.ones((774, 3), bool)
+    keep[21 * 32 + 7 : 768 : 8, 2] = False
+    keep[768:, 2] = False
+    symbols = np.zeros((4, 774, 3), np.float32)
+    symbols[:, keep] = soft / max(float(np.mean(np.abs(soft))), 1e-30)
+
+    # Newest bit in the low position. The two predecessor branches have
+    # opposite signs on all three generators (every tap includes delay 6).
+    states = np.arange(64)
+    masks = np.array([0b1101101, 0b1001111, 0b1010011])
+    parity = np.bitwise_count(states[:, None] & masks) % 2
+    signs = 1 - 2 * parity.astype(np.float32)
+    gains = symbols @ signs.T
+    metric = np.full((4, 64), -1e9, np.float32)
+    metric[:, 0] = 0
+    choices = np.empty((774, 4, 64), bool)
+    for t in range(774):
+        a = metric[:, states >> 1] + gains[:, t]
+        b = metric[:, (states >> 1) + 32] - gains[:, t]
+        choices[t] = b > a
+        metric = np.maximum(a, b)
+    data = np.empty((4, 774), np.uint8)
+    state = np.zeros(4, np.int64)
+    for t in reversed(range(774)):
+        data[:, t] = state & 1
+        state = (state >> 1) + 32 * choices[t, np.arange(4), state]
+    return np.packbits(data[:, :768] ^ _dispersal(), axis=1).reshape(12, 32)
+
+
+def _groups(block: bytes) -> Iterator[tuple[int, bytes]]:
+    pos = 0
+    while pos < 30 and block[pos] != 0xFF:
+        header = block[pos]
+        size = header & 31
+        pos += 1
+        if not size or pos + size > 30:
+            return
+        yield header >> 5, block[pos : pos + size]
+        pos += size
+
+
+def _label(group: bytes) -> tuple[int, bytes, bytes] | None:
+    """FIG 1/0, 1/1 or 1/5: extension, local reference and 16 label octets.
+
+    Compare references as bytes. Do not turn arbitrary broadcast text into
+    strings or retain it in the result. The final two octets are a short-label mask.
+    """
+    extension = group[0] & 7
+    if group[0] & 8 or extension not in (0, 1, 5):  # other ensemble or unsupported format
+        return None
+    if len(group) != (23 if extension == 5 else 21):
+        return None
+    return extension, group[1:-18], group[-18:-2]
+
+
+def read(iq: NDArray[np.complex64]) -> dict[str, FactValue]:
+    """Return only checked block and label coverage from a Mode I cut at RATE."""
+    steps = _symbols(iq)
+    if steps is None:
+        return {}
+    checked = 0
+    ensembles: set[bytes] = set()
+    labels: set[bytes] = set()
+    services: set[bytes] = set()
+    for row in _uncode(steps):
+        block = row.tobytes()
+        if crc_hqx(block[:30], 0xFFFF) ^ 0xFFFF != int.from_bytes(block[30:], "big"):
+            continue
+        checked += 1
+        for kind, group in _groups(block):
+            if kind == 0 and group[0] == 0 and len(group) in (5, 6):
+                ensembles.add(group[1:3])
+            if kind == 1 and (label := _label(group)) is not None:
+                extension, reference, text = label
+                if text.strip(b" \x00"):
+                    (labels if extension == 0 else services).add(reference)
+    if checked < 2:
+        return {}
+    facts: dict[str, FactValue] = {"fic_blocks": checked}
+    if len(ensembles) == 1 and ensembles <= labels:
+        facts["ensemble_label"] = "present"
+    if services:
+        facts["service_labels"] = len(services)
+    return facts

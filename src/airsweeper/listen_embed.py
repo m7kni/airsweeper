@@ -39,10 +39,12 @@ _CONTACT = re.compile(
     re.IGNORECASE,
 )
 # A pager may use a slash for a date, dots without spaces or a short routing
-# code. Speech has no such layout, so treat ambiguous forms as private too.
+# code. In speech keep ambiguous forms private except for common radio
+# reports and channel, flight level and flight prefixes. Always check the
+# whole text for position cues, including longer locators, below.
 _SPOKEN = re.compile(
-    r"\b[\w-]+\.[a-z]{2,}\b|\b\d{1,2}\s*/\s*\d{1,3}\b"
-    r"|\b[A-R]{2}\d{2}\b|\b[HJNOST][A-HJ-Z]\s*\d{4}\b",
+    r"\b[\w-]+\.[a-z]{2,}\b|\b(?!(?:10/4|5/9)\b)\d{1,2}\s*/\s*\d{1,3}\b"
+    r"|\b(?!CH|FL|BA)[A-R]{2}\d{2}\b|\b[HJNOST][A-HJ-Z]\s*\d{4}\b",
     re.IGNORECASE,
 )
 _POSITION = re.compile(
@@ -185,8 +187,12 @@ def source(speech, *, by_recording=False):
     texts = """SELECT regexp_replace(d.text,'^[0-9]{1,2}:[0-9]{2}(-[0-9]{1,2})? +','') AS text,
         'Message' AS field WHERE e.kind='message' AND d.part='message' AND e.checked='passed'"""
     if speech:
-        texts += """ UNION ALL SELECT t.text,'Transcript' FROM radio.transcript t
+        # This fragment has both positional and named callers. Substitute
+        # only the shared numeric constant, never a request parameter.
+        short = content.SHORT_CALL % content.SHORT_PARAMS
+        texts += f""" UNION ALL SELECT t.text,'Transcript' FROM radio.transcript t
             WHERE e.kind='call' AND c.status IN ('audio','ok') AND d.part='transcript'
+            AND ({short}) IS NOT TRUE
             AND t.event_key=e.event_key AND t.state='done'"""
     if by_recording:
         # Restrict the events before joining protocols across the entire archive.
@@ -207,9 +213,17 @@ def tokens(text, encoding="cl100k_base"):
     return len(importlib.import_module("tiktoken").get_encoding(encoding).encode_ordinary(text))
 
 
+def count_tokens(text, price, encoding="cl100k_base"):
+    """Budget one unit per UTF-8 byte locally, without fetching tokenizer data."""
+    return tokens(text, encoding) if price else len(text.encode())
+
+
 def gateway(settings):
     """Bind the owner's choice to this destination without publishing its address."""
-    return hashlib.sha256(settings["address"].encode()).hexdigest()
+    destination = settings["address"]
+    if not Decimal(str(settings["price_per_million"])):
+        destination = json.dumps([destination, settings["model"], settings["dimensions"]])
+    return hashlib.sha256(destination.encode()).hexdigest()
 
 
 def validate_address(settings):
@@ -234,9 +248,24 @@ def validate(settings):
         or not 1 <= settings["dimensions"] <= 16000
         or settings["tokens_per_day"] <= 0
         or not price.is_finite()
-        or price <= 0
+        or price < 0
     ):
         raise ValueError("invalid embedding limits")
+    if not price:
+        from airsweeper.viewer.webhook import destination
+
+        destination(settings["address"])
+        model = settings["model"]
+        if (
+            not isinstance(model, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", model)
+            or model == MODEL
+            or settings["dimensions"] not in (512, 768, 1024)
+            or settings.get("headers")
+            or "encoding" in settings
+        ):
+            raise ValueError("invalid local embedding settings")
+        return Decimal(0)
     if (settings.get("viewer") or settings["model"] == MODEL) and (
         settings["model"] != MODEL
         or settings["dimensions"] != DIMENSIONS
@@ -446,8 +475,8 @@ def send(pg, settings, passages, *, query=None, revision=None):
         selected = {}
         total = 0
         for key, (text, kind) in keys.items():
-            n = tokens(text, settings.get("encoding", "cl100k_base"))
-            if today + total + n <= daily and spent + (total + n) * rate <= LIMIT:
+            n = count_tokens(text, rate, settings.get("encoding", "cl100k_base"))
+            if today + total + n <= daily and (not rate or spent + (total + n) * rate <= LIMIT):
                 selected[key] = (text, kind, n)
                 total += n
         if not selected:
@@ -521,7 +550,9 @@ def embed(pg, settings, execute):
                 candidates = {}
                 for row in _eligible(pg, rows, sources, params, include_speech=speech):
                     candidates[row["digest"]] = row["id"]
-                    count += tokens(row["text"], settings.get("encoding", "cl100k_base"))
+                    count += count_tokens(
+                        row["text"], rate, settings.get("encoding", "cl100k_base")
+                    )
                 totals[0] = len(rows)
                 distinct += len(candidates)
                 if execute and candidates:

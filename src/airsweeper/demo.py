@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import time
 from pathlib import Path
+from tempfile import mkdtemp
 
 from airsweeper import packs
 from airsweeper.analyse import Analyser
@@ -45,7 +48,19 @@ def run(
     check: bool = False,
     *,
     bandplan: Path | None = None,
+    port: int = 8080,
 ) -> int:
+    if web:
+        try:
+            import psycopg
+
+            from airsweeper.viewer.demo import IMAGE, show
+        except ImportError:
+            print("The demo viewer needs the search extra.", file=sys.stderr)
+            return 1
+        # Never serve recordings already present in the user's data folder.
+        root.mkdir(parents=True, exist_ok=True)
+        root = Path(mkdtemp(prefix="invented-", dir=root)).absolute()
     folder = Folder(root)
     folder.make()
     if country is None:
@@ -93,9 +108,15 @@ def run(
     if lost:
         return 1
     if web:
-        from airsweeper.web import serve
-
-        serve(folder, config)
+        try:
+            show(folder, port)
+        except (OSError, ValueError, subprocess.SubprocessError, psycopg.Error) as error:
+            print(
+                f"The temporary PostgreSQL demo failed ({type(error).__name__}). "
+                f"Check local Docker, the installed {IMAGE} image and the viewer port.",
+                file=sys.stderr,
+            )
+            return 1
     return 0
 
 

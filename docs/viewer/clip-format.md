@@ -6,9 +6,13 @@ reader: integrator
 
 # Clip sets
 
-A clip set holds the useful parts of one recording: short raw clips, a spectrum of the whole recording, and the reasons why other items have no clip. This page describes the files that the viewer reads. airsweeper has no command that makes them.
+A clip set holds the useful parts of one recording: short raw clips, a spectrum of the whole recording, and the reasons why other items have no clip. This page describes the files that the viewer reads.
 
 Set [`viewer.roots.clips`](../configuration.md) to the folder that holds the plans. The viewer's worker then lists the sets every five minutes and reads the new ones, the newest first. It needs an [edit connection](edits-and-backup.md), because it keeps what it finds in its own tables.
+
+## Build a set from a prepared survey
+
+Run `airsweeper viewer build-clips DATA NAME RECORDING OUTPUT --first FIRST --samples SAMPLES` in the airsweeper environment. `NAME` is the recording basename without the SigMF suffix. `RECORDING` is its viewer recording ID. Choose one uninterrupted cut of at most one second and at most 1,048,576 samples. `OUTPUT` is the folder that holds the plans. The command publishes a sealed set without changing the original or replacing an earlier set for that recording. Run it only on recordings whose samples you are allowed to retain in this output. The worker still needs to link the recording in PostgreSQL before the viewer can use the set and apply its usual sample policy.
 
 ## Folders
 

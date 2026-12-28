@@ -112,14 +112,6 @@ recognition = "none"
 description = "Older cordless phones near 31, 40 and 47 MHz."
 reason = "It looks the same as other narrow FM voice."
 
-[orbcomm]
-label = "Orbcomm"
-kind = "signal"
-parent = "satellite"
-recognition = "none"
-description = "Short messages from satellites at 137 MHz."
-reason = "Other satellite signals share this band. The sweep does not check Orbcomm frame timing."
-
 [inmarsat-aero]
 label = "Inmarsat Aero"
 kind = "signal"

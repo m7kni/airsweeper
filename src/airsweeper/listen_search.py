@@ -56,6 +56,8 @@ STRONG_DB = 10
 
 def _sql(name):
     text = Path(__file__).with_name("listen_" + name + ".sql").read_text()
+    if name == "indexes":
+        text += "\n" + _sql("local_indexes")
     return text.replace("STRONG_DB", str(STRONG_DB))
 
 
@@ -78,9 +80,10 @@ def _rows(db, table, query=None):
         doc = dict(row)
         if doc.get("raw") is not None:
             doc["raw"] = doc["raw"].hex()
-        fields = normalise(json.loads(doc.pop("fields")), doc["protocol"], table)
+        fields = normalise(json.loads(doc.pop("fields")), doc["protocol"], table, columns=doc)
         if (
             table == "messages"
+            and "partial_decode" not in fields
             and doc["protocol"] == "pocsag"
             and listen_pages.project(fields, doc["passed"], labels.get(doc["id"]))
         ):
@@ -455,10 +458,15 @@ def command(argv):
             service_metrics.command(),
             pg.connect(private(args.dsn_file), autocommit=True, connect_timeout=12) as conn,
         ):
-            if argv[0] == "sync" or args.prepare:
+            if argv[0] == "sync":
                 initialise(conn)
-                if argv[0] == "embed":
-                    return 0
+            elif args.prepare:
+                # Keep the initialisation lock until the indexes are ready.
+                # Existing copies have event_uid so skip the first-load SQL.
+                with conn.transaction():
+                    initialise(conn)
+                    conn.execute(_sql("local_indexes"), prepare=False)
+                return 0
             while True:
                 if argv[0] == "sync":
                     invalidated: set[str] = set()

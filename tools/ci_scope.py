@@ -1,0 +1,358 @@
+"""Select CI jobs from the tested Git tree. Unknown inputs take the full gate."""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+from functools import cache
+from pathlib import Path
+
+FULL = {"ordinary", "database", "browser", "image", "bench"}
+
+# Harvest's database tests and bench discover every detector. The browser loads
+# synth and taxonomy too, but only imports specific detectors via listen, harvest
+# and viewer.redecode. List the independent leaves, never the whole package.
+DETECTORS = {
+    f"src/airsweeper/detectors/{name}.py"
+    for name in [
+        "alternation",
+        "cc50",
+        "cellular",
+        "dmr_short_lc",
+        "fast_pair",
+        "gen2",
+        "interference",
+        "lora",
+        "modes",
+        "ofdm",
+        "packet",
+        "polled_fsk",
+        "qam_packet",
+        "satellite",
+        "sensors",
+        "sondes",
+        "timing",
+    ]
+}
+# listen_readers checks for these modules at startup. Only the selected packet
+# modes import them. Changes in membership must still exercise discovery.
+READERS = {
+    f"src/airsweeper/listen_{name}.py"
+    for name in [
+        "acars",
+        "dme",
+        "enocean",
+        "ffsk_sync",
+        "home",
+        "mesh",
+        "meters",
+        "nav_ident",
+        "packet_fec",
+        "paging_batch",
+        "pulse_train",
+        "pulses",
+        "satellite",
+        "sgb",
+        "vdlreader",
+    ]
+} | {"src/airsweeper/lora_body.py", "src/airsweeper/lorawan.py"}
+
+# Includes indirect fixture imports from tools.viewer and tests.viewer.data.
+SHARED = {
+    "tests/viewer/test_app.py",
+    "tests/viewer/test_edits.py",
+    "tests/viewer/test_jobs.py",
+    "tests/viewer/test_media_catalogue.py",
+    "tests/viewer/test_redecode.py",
+    "tests/viewer/test_refresh.py",
+    "tests/viewer/test_search.py",
+    "tests/viewer/test_signal.py",
+    "tests/viewer/test_unknown.py",
+    "tests/test_listen_trunked_readers.py",
+    "tests/test_harvest_cluster.py",
+    "tests/test_harvest_move_pg.py",
+    "tests/test_web_conversations.py",
+    "tests/test_web_recording_calls.py",
+    "tests/test_web_conversation_message_match.py",
+    "tests/test_listen_sgb.py",
+    "tests/test_ci_paths.py",
+    "tests/test_ci_queue.py",
+    "tests/test_ci_dependencies.py",
+}
+IMAGE_TESTS = {
+    "tests/detectors/test_sensors.py",
+    "tests/test_listen_home.py",
+    "tests/test_listen_sensors.py",
+    "tests/test_listen_devices.py",
+}
+
+
+# The viewer reads these stores, projections and media directly. Its other
+# backend imports need one real-page pass, not every interaction in both themes.
+STORES = {
+    "catalogue.py",
+    "listen_store.py",
+    "listen_search.py",
+    "listen_conversations.py",
+    "listen_transcripts.py",
+    "listen_embed.py",
+    "listen_enhance.py",
+    "listen_metadata.py",
+    "listen_pages.py",
+    "listen_devices.py",
+    "harvest/leases.py",
+    "harvest/replica.py",
+    "harvest/evidence.py",
+    "harvest/move_schema.py",
+    "harvest/copies.py",
+    "harvest/store.py",
+    "web/message_feed.py",
+    "web/queries.py",
+}
+BACKEND = {
+    "__init__.py",
+    "__main__.py",
+    "analyse.py",
+    "burst_scan.py",
+    "calling.py",
+    "candidates.py",
+    "channel.py",
+    "cli.py",
+    "cohere_batch.py",
+    "config.py",
+    "demo.py",
+    "diagnostics.py",
+    "dvbt.py",
+    "examine.py",
+    "folding.py",
+    "gen2.py",
+    "keying.py",
+    "maintain.py",
+    "merge.py",
+    "model.py",
+    "mqtt.py",
+    "naming.py",
+    "packet_spec.py",
+    "packs.py",
+    "plan.py",
+    "quiet.py",
+    "receiver.py",
+    "record.py",
+    "reference.py",
+    "report.py",
+    "rf_health.py",
+    "sigmf.py",
+    "slicing.py",
+    "sondehub.py",
+    "sondehub_command.py",
+    "storage.py",
+    "supervise.py",
+    "survey.py",
+    "taxonomy.py",
+    "telemetry.py",
+    "trial.py",
+    "varicode.py",
+}
+
+
+@cache
+def import_lines() -> dict[str, str]:
+    """The import lines of every test and tool in the tested tree."""
+    return {
+        str(p): "\n".join(re.findall(r"^\s*(?:from|import)\s.*", p.read_text(), re.MULTILINE))
+        for root in ("tests", "tools")
+        for p in Path(root).rglob("*.py")
+    }
+
+
+def imported(path: str) -> bool:
+    """Whether another test or tool imports this one, so more than one suite may need it."""
+    if not re.fullmatch(r"(?:tests|tools)/(?:\w+/)*(?:test_\w+|\w+_test|check_\w+)\.py", path):
+        return False
+    name = re.compile(rf"\b{Path(path).stem}\b")
+    return any(name.search(lines) for p, lines in import_lines().items() if p != path)
+
+
+def jobs(path: str, change: str) -> set[str]:
+    """Keep the full browser suite for direct inputs and anything unrecognised."""
+    selected = consumers(path, change)
+    if "browser" not in selected or not path.startswith("src/airsweeper/"):
+        return selected
+    source = path.removeprefix("src/airsweeper/")
+    if source in STORES:
+        return selected
+    if source in BACKEND or re.fullmatch(
+        r"(?:(?:detectors|synth|listen|harvest|live|sources|web)/\w+|listen_\w+)\.py"
+        r"|data/(?:types/|quality/|packets/|packs/\w+/)?[\w-]+\.toml",
+        source,
+    ):
+        return (selected - {"browser"}) | {"smoke"}
+    return selected
+
+
+def consumers(path: str, change: str) -> set[str]:
+    """Return all consumers, including test fixtures and files opened outside Python."""
+    if not path.isprintable() or path in SHARED or imported(path):
+        return FULL
+    if path in {
+        "docs/telemetry.md",
+        "deploy/airsweeper-jobs.json",
+        "deploy/airsweeper-alerts.json",
+    }:
+        return {"ordinary"}
+    if path in {
+        "docs/viewer/export.md",
+        "tests/viewer/core.test.mjs",
+        "tests/test_listen_automatic.py",
+        "tests/test_listen_search.py",
+        "tests/test_leases.py",
+        "tests/test_harvest_move_repair.py",
+        "tests/test_harvest_evidence.py",
+        "tests/test_harvest_copies.py",
+    }:
+        return {"database"}
+    if path in {"docs/viewer/deploy.md", "docs/viewer/compose.example.yml"}:
+        return {"image"}
+    if path == "docs.toml" or re.fullmatch(r"docs/(?:viewer/|designs/)?[^/]+\.md", path):
+        return set()
+    if path == "renovate.json":
+        return set()
+    if path == "THIRD_PARTY.md":
+        return {"image"}
+    if path == "src/airsweeper/viewer/static/vendor/maplibre-LICENSE":
+        return {"image", "browser", "database"}
+    if path in {"src/airsweeper/cohere_batch.py", "src/airsweeper/listen/speech_windows.py"}:
+        return FULL - {"bench"}
+    if path in {"tests/native_stub.c", "tests/soapy_stub.c", "tools/dsd-pool.cpp"}:
+        return {"ordinary"}
+    if path == "tests/viewer/legacy_harvest.sql":
+        return {"database"}
+    if path in {"src/airsweeper/bench.py", "README.md"}:
+        return {"ordinary", "image", "bench"}
+    if re.fullmatch(r"tools/viewer/check_\w+\.py", path):
+        return {"browser"}
+    if path == "tests/viewer/test_pointer.py":
+        return {"database", "browser"}
+    if re.fullmatch(r"tests/viewer/test_\w+\.py", path):
+        return {"database"}
+    if path in IMAGE_TESTS:
+        return {"ordinary", "image"}
+    if re.fullmatch(r"tests/(?:detectors/|live/)?(?:test_\w+|\w+_test)\.py", path):
+        return {"ordinary"}
+
+    if path in DETECTORS:
+        return FULL - {"browser"}
+    if change == "M" and path in READERS:
+        return {"ordinary", "image"}
+
+    # The mock live radios use live.app._wav. Only the database suite starts
+    # the radio service. The speech backend is launched by the offline CLI.
+    if path in {
+        "src/airsweeper/live/dsp.py",
+        "src/airsweeper/live/radio.py",
+        "src/airsweeper/listen/openvino_speech.py",
+    }:
+        return {"ordinary", "database", "image"}
+    # Only the command parser, two detector adapters and the short-control
+    # detector bring listen modules into bench. New modules take the full gate.
+    if (
+        change == "M"
+        and re.fullmatch(
+            r"src/airsweeper/(?:(?:harvest|live|listen|web)/\w+\.py|listen_\w+\.(?:py|sql))", path
+        )
+        and path
+        not in {
+            "src/airsweeper/listen_devices.py",
+            "src/airsweeper/listen_readers.py",
+            "src/airsweeper/listen_dmr.py",
+            "src/airsweeper/listen_dmr_data.py",
+            "src/airsweeper/listen_lj1200.py",
+            "src/airsweeper/listen_qam_packet.py",
+        }
+    ):
+        return FULL - {"bench"}
+
+    if not path.startswith("src/airsweeper/viewer/"):
+        return FULL
+    relative = path.removeprefix("src/airsweeper/")
+    # test_static runs Node over screen scripts, but does not read the screen CSS.
+    if re.fullmatch(r"viewer/static/screens/[^/]+\.css", relative):
+        return {"browser", "image"}
+    if re.fullmatch(
+        r"viewer/(?:(?:api/|edits/|media/|openapi/|query/|refresh/)?\w+\.py"
+        r"|sql/(?:derived/|edit/|radio/)?[\w-]+\.sql"
+        r"|static/(?:actions/|core/|panel/(?:shared/)?|screens/(?:map/|tags/)?|trunked/|vendor/)?"
+        r"[\w.-]+\.(?:css|html|js|mjs))",
+        relative,
+    ):
+        # Ordinary Node tests read web/static. Only test_static and Chromium
+        # exercise the separate viewer bundle.
+        if relative.startswith("viewer/static/"):
+            return {"database", "browser", "image"}
+        return FULL - {"bench"}
+    return FULL
+
+
+def git(*args: str) -> bytes:
+    return subprocess.check_output(["git", *args], timeout=60)
+
+
+def scope() -> set[str]:
+    """Use the event base for a queue entry and the PR merge's first parent for a PR."""
+    event = os.environ["EVENT"]
+    if event == "schedule" and os.environ.get("PROOF") == "success:" + os.environ["GITHUB_SHA"]:
+        return set()
+    if event == "push":
+        files = git("diff", "--name-only", "-z", "--no-renames", os.environ["BEFORE"], "HEAD", "--")
+        proved = (
+            os.environ["GITHUB_REF"] == "refs/heads/main"
+            and os.environ["PROOF"] == "success:" + os.environ["GITHUB_SHA"]
+        )
+        # Release Please owns this marker. Require fresh full CI on the exact
+        # release push even when the final queue entry only needed smoke.
+        version = b".release-please-manifest.json" in files.split(b"\0")
+        selected = {"image"} if proved and not version else FULL.copy()
+        if version:
+            selected.add("version")
+        if any(
+            p and not p.startswith(b".github/") and p != b"renovate.json"
+            for p in files.split(b"\0")
+        ):
+            selected.add("release")
+        return selected
+    if event == "pull_request":
+        base = "HEAD^1"
+    elif event == "merge_group":
+        # ALLGREEN requires ci-success on every earlier head. With squash the
+        # event base is the preceding head (or main). GitHub rebuilds descendants
+        # after an eviction. Never infer a base from a branch name or moving main.
+        base = os.environ.get("BASE", "")
+        if not base or git("log", "-1", "--format=%P").decode().strip() != base:
+            return FULL
+    else:
+        return FULL
+
+    # Keep both ends of a rename. Type changes, symlinks and submodules can
+    # change what other jobs read even when the path itself looks harmless.
+    diff = git("diff", "--raw", "-z", "--no-renames", base, "HEAD", "--")
+    if not diff:
+        return FULL
+    records = iter(diff.removesuffix(b"\0").split(b"\0"))
+    selected = set()
+    for header, name in zip(records, records, strict=True):
+        old, new, _, _, kind = header[1:].split()
+        if {old, new} - {b"100644", b"100755", b"000000"}:
+            return FULL
+        selected.update(jobs(os.fsdecode(name), kind.decode()))
+    if "browser" in selected:
+        selected.discard("smoke")
+    return selected
+
+
+if __name__ == "__main__":
+    chosen = scope()
+    mode = "full" if "browser" in chosen else "smoke" if "smoke" in chosen else "none"
+    print(f"browser={mode}")
+    for job in sorted((FULL - {"browser"}) | {"release", "version"}):
+        print(f"{job}={str(job in chosen).lower()}")

@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from datetime import datetime, timedelta
+from hashlib import sha512
 from pathlib import Path
 
 import numpy as np
 import pytest
+from sigmf import sigmffile
 
+from airsweeper.listen.recordings import find
 from airsweeper.sigmf import (
     Meta,
     Reader,
@@ -21,6 +25,8 @@ from airsweeper.sigmf import (
     write_iq,
     write_meta,
 )
+from airsweeper.storage import Folder
+from airsweeper.synth.scene import mix, write_scene
 
 RATE = 20_000
 
@@ -41,7 +47,18 @@ def test_archive_reads_back(tmp_path: Path, format_: str) -> None:
     with Reader(tmp_path, meta) as reader:
         before = reader.read(0, meta.samples)
     packed = archive(tmp_path, meta, 0.05, lossless=True)
-    assert read_meta(meta_path(tmp_path, "r")) == packed
+    path = meta_path(tmp_path, "r")
+    assert read_meta(path) == packed
+    # Even an unmarked import gets a digest. Never guess its hardware.
+    document = json.loads(path.read_text("utf-8"))
+    assert document["global"]["core:hw"] == "unknown"
+    assert (
+        document["global"]["core:sha512"]
+        == sha512((tmp_path / packed.file).read_bytes()).hexdigest()
+    )
+    assert document["global"]["core:dataset"] == packed.file
+    assert document["captures"][0]["core:global_index"] == 0
+    sigmffile.SigMFFile(document).validate()
     assert len(packed.frames) == 3
     with Reader(tmp_path, packed) as reader:
         assert np.array_equal(reader.read(0, meta.samples), before)
@@ -103,6 +120,63 @@ def test_export_is_a_plain_pair(tmp_path: Path) -> None:
         expected = reader.raw(0, packed.samples)
     with Reader(tmp_path / "out", read_meta(tmp_path / "out" / "x.sigmf-meta")) as reader:
         assert np.array_equal(reader.raw(0, out.samples), expected)
+
+
+def test_synthetic_archive_and_export_index_gaps_and_hash_their_own_files(tmp_path: Path) -> None:
+    centre = 100_000_000
+    iq = mix([], centre, RATE, 2.5, np.random.default_rng(7))
+    original = write_scene(tmp_path, "invented", iq, centre, RATE)
+    original_path = tmp_path / original.file
+    raw = original_path.read_bytes()
+    # Two losses have known positions. The rest of the lost samples cannot be timed.
+    meta = replace(original, gaps=((10_000, 200), (20_000, 300)), dropped=900)
+    archive(tmp_path, meta, 0.01, lossless=True)
+
+    path = meta_path(tmp_path, meta.name)
+    held = json.loads(path.read_text("utf-8"))
+    sigmffile.SigMFFile(held).validate()
+    assert held["global"]["core:version"] == "1.2.6"
+    assert held["global"]["core:hw"] == "airsweeper software simulation (no hardware)"
+    packed = read_meta(path)
+    assert packed.gaps == meta.gaps
+    assert packed.dropped == 900
+    assert held["global"]["core:dataset"] == packed.file
+    assert (
+        held["global"]["core:sha512"] == sha512((tmp_path / packed.file).read_bytes()).hexdigest()
+    )
+    assert [(cap["core:sample_start"], cap["core:global_index"]) for cap in held["captures"]] == [
+        (0, 0),
+        (10_000, 10_200),
+        (20_000, 20_500),
+    ]
+
+    # The listener must not double count the gaps when it sees both representations.
+    start = datetime.fromisoformat(meta.start)
+    cuts = find(Folder(tmp_path / "listen"), [path], [centre], None, None)
+    assert [(cut.first, cut.stop, cut.start - start) for cut, _ in cuts] == [
+        (0, 10_000, timedelta()),
+        (10_000, 20_000, timedelta(seconds=0.51)),
+        (20_000, 50_000, timedelta(seconds=1.025)),
+    ]
+
+    out = tmp_path / "out"
+    with Reader(tmp_path, packed) as reader:
+        exported = export_pair(reader, out, "plain")
+    pair_path = meta_path(out, exported.name)
+    pair = sigmffile.fromfile(str(pair_path))
+    pair.validate()
+    assert pair.sample_count == len(iq)
+    export_meta = json.loads(pair_path.read_text("utf-8"))
+    assert "core:dataset" not in export_meta["global"]
+    assert export_meta["global"]["core:sha512"] == sha512(raw).hexdigest()
+    assert export_meta["captures"] == held["captures"]
+    assert (out / exported.file).read_bytes() == original_path.read_bytes() == raw
+
+    # A real retune is still unsupported by the single-tune reader.
+    held["captures"][1]["core:frequency"] = centre + RATE
+    path.write_text(json.dumps(held), "utf-8")
+    with pytest.raises(RecordingError, match="only recordings with one capture"):
+        read_meta(path)
 
 
 def test_a_short_file_is_refused(tmp_path: Path) -> None:

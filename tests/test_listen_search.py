@@ -229,6 +229,72 @@ def test_search_sync(postgres, tmp_path, monkeypatch, capsys):
         assert pg.execute("select count(*) from radio." + table).fetchone()[0] == 0
 
 
+def test_partial_raw_replica(postgres, tmp_path):
+    pg, dsn = postgres
+    path = tmp_path / "raw-partial.db"
+    row = {
+        "mode": "ax25",
+        "frequency_hz": 100000,
+        "sample_offset": 4,
+        "utc": "2025-01-01T00:00:00Z",
+        "decoded": {"frame_hex": "00ab", "measurements": {"temperature": 12}},
+    }
+    with listen_store.run(path, {}) as (db, run):
+        items = [
+            ("messages", dict(row, passed=False, partial_decode={"reason": "check_failed"})),
+            ("messages", dict(row, passed=True, check="test", decoded={"frame_hex": "00ab"})),
+        ]
+        listen_store.write(db, run, tmp_path, items)
+    for _ in range(2):
+        assert cli.main(["listen", "sync", "--dsn-file", str(dsn), "--database", str(path)]) == 0
+        assert pg.execute("""SELECT checked::text,encode(raw,'hex'),fields->'partial_decode'
+            FROM radio.event ORDER BY checked::text""").fetchall() == [
+            ("failed", "00ab", {"reason": "check_failed"}),
+            ("passed", "00ab", None),
+        ]
+        for table in ("party", "event_party", "position", "document", "measurement"):
+            assert pg.execute(f"SELECT count(*) FROM radio.{table}").fetchone() == (0,)
+
+
+def test_partial_replica(postgres, tmp_path):
+    pg, dsn = postgres
+    path = tmp_path / "partial.db"
+    args = ["listen", "sync", "--dsn-file", str(dsn), "--database", str(path)]
+    payload = {"source": "invented", "latitude": 0, "longitude": 0, "text": "A?C"}
+    outcomes = [
+        ("check_failed", False),
+        ("repeat_only", None),
+        ("no_check", None),
+        ("truncated", None),
+    ]
+    with listen_store.run(path, {}) as (db, run):
+        for i, (reason, passed) in enumerate(outcomes):
+            row = {
+                "mode": "ax25",
+                "frequency_hz": 100000,
+                "sample_offset": i,
+                "utc": "2025-01-01T00:00:00Z",
+                "passed": passed,
+                "partial_decode": {"reason": reason, "corrected": 0},
+                "decoded": payload,
+            }
+            listen_store.write(db, run, tmp_path, [("messages", row)])
+    for _ in range(2):
+        assert cli.main(args) == 0
+        assert pg.execute("""SELECT checked::text,fields->'partial_decode',fields->'decoded',
+            fields->>'certainty' FROM radio.event ORDER BY sample_start""").fetchall() == [
+            (
+                "failed" if passed is False else "none",
+                {"reason": reason, "corrected": 0},
+                payload,
+                "measured",
+            )
+            for reason, passed in outcomes
+        ]
+        for table in ("party", "event_party", "position", "document", "measurement"):
+            assert pg.execute(f"SELECT count(*) FROM radio.{table}").fetchone() == (0,)
+
+
 def test_sync_recording_replay(postgres, tmp_path, capsys):
     pg, dsn = postgres
     path = tmp_path / "calls.db"
@@ -429,6 +495,35 @@ def test_existing_empty_schema(postgres):
     for _ in range(2):
         listen_search.initialise(pg)
     assert pg.execute("select version from radio.search_version").fetchone() == (1,)
+
+
+def test_prepare_upgrades_existing_embedding_indexes(postgres, tmp_path):
+    pg, dsn = postgres
+    listen_search.initialise(pg)
+    pg.execute(listen_search._sql("indexes"), prepare=False)
+    pg.execute("DROP INDEX radio.embedding_near_512, radio.embedding_near_768")
+    existing = pg.execute("SELECT 'radio.event_uid'::regclass::oid").fetchone()
+    args = [
+        "listen",
+        "embed",
+        "--dsn-file",
+        str(dsn),
+        "--settings",
+        str(tmp_path / "unused"),
+        "--prepare",
+    ]
+    assert cli.main(args) == 0
+    indexes = """SELECT indexname, indexdef FROM pg_indexes WHERE schemaname='radio'
+        AND tablename='embedding' AND indexdef LIKE '%USING hnsw%'"""
+    installed = dict(pg.execute(indexes).fetchall())
+    for dims in (512, 768):
+        definition = installed.get(f"embedding_near_{dims}", "")
+        assert f"halfvec({dims})" in definition
+        assert "halfvec_cosine_ops" in definition and f"vector_dims(vec) = {dims}" in definition
+    assert "embedding_near" in installed
+    assert cli.main(args) == 0
+    assert pg.execute("SELECT 'radio.event_uid'::regclass::oid").fetchone() == existing
+    assert dict(pg.execute(indexes).fetchall()) == installed
 
 
 def test_embedding_endpoint():
