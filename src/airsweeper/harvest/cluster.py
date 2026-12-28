@@ -1023,6 +1023,7 @@ def command(argv=None, *, prog=None):
         "reference-check": "Check reference answers and record the receipt needed to join.",
         "seed": "Validate node capacity and install a new plan paused.",
         "adopt": "Adopt completed work from a closed store and release kept rows.",
+        "import-acceptance": "Restore selected accepted results offline into a paused plan.",
         "status": "Print JSON totals, controls, errors and node counts.",
         "run": "Recover and supervise work until stopped, drained or complete.",
         "clean-preview": "List retained attempts and sizes on an idle node without deleting anything.",
@@ -1052,6 +1053,8 @@ def command(argv=None, *, prog=None):
     parser.add_argument("settings", type=Path, help="Path to the node settings JSON file.")
     parser.add_argument("action", choices=actions, metavar="ACTION", help="Action listed below.")
     parser.add_argument("--kept", type=Path, help="Plan and ordinals to reserve when seeding.")
+    parser.add_argument("--acceptance", type=Path, help="Selected acceptance export in JSON lines.")
+    parser.add_argument("--expected", type=int, help="Independent count of accepted recordings.")
     parser.add_argument("--all", action="store_true", help="Apply a control to the whole plan.")
     parser.add_argument("--legacy", type=Path, help="Path to a frozen legacy harvest database.")
     parser.add_argument("--ordinal", type=int, help="Select a recording by its one-based ordinal.")
@@ -1071,7 +1074,9 @@ def command(argv=None, *, prog=None):
         "all": controls,
         "node": (*controls, "release", "retry", "reject", "hold-load", "allow-load"),
         "kept": ("seed",),
-        "legacy": ("seed", "adopt", "audit", "verify", "load", "finalise"),
+        "legacy": ("seed", "adopt", "import-acceptance", "audit", "verify", "load", "finalise"),
+        "acceptance": ("import-acceptance",),
+        "expected": ("import-acceptance",),
         "clips": ("load", "finalise"),
         "ordinal": ("load", "verify", "audit", "retry", "reject"),
         "memory_mib": ("retry",),
@@ -1092,7 +1097,12 @@ def command(argv=None, *, prog=None):
         if args.clips and args.action == "load":
             parser.error("--ordinal conflicts with --clips")
     cfg = settings(args.settings, reference=args.action in ("reference-build", "reference-check"))
-    plan, entries = leases.read_plan(Path(cfg["plan"]), cfg["release"])
+    if args.action == "import-acceptance" and (
+        not args.acceptance or not args.expected or args.expected < 1
+    ):
+        parser.error("provide --acceptance and a positive --expected count")
+    raw = Path(cfg["plan"]).read_bytes()
+    plan, entries = leases.parse_plan(raw, cfg["release"])
     nodes = cfg.get("nodes", {cfg["node"]: cfg})
     if args.action in ("reference-build", "reference-check"):
         spool = Path(cfg["spool"]) / plan
@@ -1139,6 +1149,12 @@ def command(argv=None, *, prog=None):
                 if data["plan"] != plan or len(set(kept)) != len(kept):
                     raise leases.PlanError("wrong kept list")
             leases.seed(pg, plan, entries, prior, nodes=nodes, kept=kept)
+        elif args.action == "import-acceptance":
+            from . import acceptance
+
+            acceptance.restore(
+                pg, cfg, plan, entries, raw, args.acceptance, args.expected, args.legacy
+            )
         elif args.action == "adopt":
             if not args.legacy:
                 parser.error("provide the closed snapshot with --legacy")
@@ -1163,7 +1179,8 @@ def command(argv=None, *, prog=None):
             from . import replica
 
             if args.action == "finalise":
-                replica.compare(pg, cfg, plan, args.legacy, args.clips)
+                legacy = args.legacy.absolute() if args.legacy else None
+                replica.compare(pg, cfg, plan, legacy, args.clips)
             replica.refresh(pg, plan, final=args.action == "finalise")
         elif args.action == "release":
             if not args.node:

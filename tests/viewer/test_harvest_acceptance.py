@@ -58,17 +58,12 @@ def export(root, dsn):
     return settings, store, manifest, [header, worker, *rows]
 
 
-def arguments(path, records, store):
+def arguments(path, records, store=None, *, expected=3):
     path.write_text("".join(json.dumps(row) + "\n" for row in records))
-    return [
-        "import-acceptance",
-        "--acceptance",
-        str(path),
-        "--expected",
-        "3",
-        "--legacy",
-        str(store),
-    ]
+    args = ["import-acceptance", "--acceptance", str(path), "--expected", str(expected)]
+    if store:
+        args.extend(["--legacy", str(store)])
+    return args
 
 
 def test_import_acceptance(postgres, tmp_path, capsys):
@@ -120,11 +115,37 @@ def test_import_acceptance(postgres, tmp_path, capsys):
         ("old-4",),
         ("old-5",),
     ]
+    leases.hold(pg, plan, "test", True)
+    with pytest.raises(leases.PlanError):
+        cluster.command([settings, *args])
+    assert pg.execute(
+        "SELECT hold_load FROM radio.harvest_control WHERE node='test'"
+    ).fetchone() == (True,)
+    pg.execute("DELETE FROM radio.harvest_control WHERE node='test'")
     records[1]["node"] = "other"
     with pytest.raises(leases.PlanError):
         cluster.command([settings, *arguments(tmp_path / "export", records, store)])
     assert jobs() == loaded
     assert snapshot(Path(cfg["results"])) == before
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_import_acceptance_single_source(postgres, tmp_path, monkeypatch, legacy):
+    pg, dsn = postgres
+    settings, store, _, records = export(tmp_path, dsn)
+    monkeypatch.chdir(tmp_path)
+    header = dict(records[0], expected=1, artifacts=int(not legacy), legacy=int(legacy))
+    selected = dict(records[2 if legacy else 1], loaded=None)
+    Path(selected["metadata"]).unlink()
+    args = arguments(tmp_path / "export", [header, selected], expected=1)
+    source = ["--legacy", str(store.relative_to(tmp_path))] if legacy else []
+    cluster.command([settings, *args, *source])
+    assert leases.counts(pg, header["plan"]) == {"done": 1, "loaded": 0}
+    cluster.command([settings, "load", *source])
+    cluster.command([settings, "finalise", *source])
+    assert pg.execute("SELECT version FROM radio.decoder").fetchall() == [
+        ("old-2" if legacy else "old-5",)
+    ]
 
 
 def test_import_acceptance_refusals(postgres, tmp_path):
@@ -140,6 +161,10 @@ def test_import_acceptance_refusals(postgres, tmp_path):
         for table in ("harvest_plan", "harvest_control", "harvest_job"):
             assert not pg.execute(f"SELECT 1 FROM radio.{table}").fetchone()
 
+    with pytest.raises(leases.PlanError):
+        cluster.command([settings, *arguments(tmp_path / "export", records)])
+    with pytest.raises(leases.PlanError):
+        cluster.command([settings, *arguments(tmp_path / "export", records, store, expected=4)])
     wide, local = header["controls"]
     for change in (
         {"plan": "0" * 64},
@@ -176,6 +201,8 @@ def test_import_acceptance_refusals(postgres, tmp_path):
     # A genuine manifest for a different recording must not suffice.
     other = result(manifest.parent.parent / "4", "first", [(2, {"metadata": old["metadata"]})])
     refuse(header, dict(worker, attempt=4, artifact=4, digest=digest(other)), old, last)
+    duplicate = result(manifest.parent.parent / "5", "indexed", [(2, worker)])
+    refuse(header, dict(worker, attempt=5, artifact=5, digest=digest(duplicate)), old, last)
     (manifest.parent / "checks/read.json").write_text("{}")
     refuse()
     manifest.unlink()
