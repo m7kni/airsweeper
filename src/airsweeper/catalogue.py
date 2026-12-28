@@ -14,7 +14,7 @@ from typing import Any
 
 from airsweeper.model import Candidate, Finding, Measurements
 from airsweeper.naming import Named
-from airsweeper.sigmf import Meta
+from airsweeper.sigmf import Meta, RecordingError
 
 SCHEMA = 4
 CHANGES = {  # what brings a catalogue to each version from the one before
@@ -55,6 +55,16 @@ def now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def start_utc(value: str) -> str | None:
+    """Sort key for a capture time. Treat times without an offset as UTC."""
+    try:
+        at = datetime.fromisoformat(value)
+        at = at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
+    except ValueError, OverflowError:
+        return None
+    return at.isoformat(timespec="microseconds").removesuffix("+00:00") + "Z"
+
+
 def to_json(value: Measurements | Mapping[str, Any]) -> str:
     raw = asdict(value) if isinstance(value, Measurements) else dict(value)
     return json.dumps(
@@ -68,13 +78,15 @@ def to_json(value: Measurements | Mapping[str, Any]) -> str:
 class Catalogue:
     def __init__(self, path: Path, readonly: bool = False) -> None:
         if readonly:
-            self.db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
+            self.db = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True, timeout=30)
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
             self.db = sqlite3.connect(path, timeout=60, isolation_level=None)
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA foreign_keys=ON")
             self._migrate()
+        # Retention queries also run against old rows before the analyser adopts their sidecars.
+        self.db.create_function("start_utc", 1, start_utc, deterministic=True)
         self.db.row_factory = sqlite3.Row
 
     def close(self) -> None:
@@ -159,6 +171,9 @@ class Catalogue:
 
         An archived recording has been prepared, unless it came from another data folder without its survey.
         """
+        start = start_utc(meta.start)
+        if start is None:
+            raise RecordingError(f"{meta.name}: invalid capture start")
         prepared = bool(meta.frames) and surveyed
         state = "removed" if meta.removed else "prepared" if prepared else "ready"
         radio = self.radio(meta.radio, driver)
@@ -169,8 +184,16 @@ class Catalogue:
             if row:
                 keep = state == "prepared" and row["state"] in ("examining", "done", "failed")
                 self.db.execute(
-                    "UPDATE recording SET format = ?, scale = ?, bytes = ?, state = ? WHERE id = ?",
-                    (meta.format, meta.scale, size, row["state"] if keep else state, row["id"]),
+                    "UPDATE recording SET start = ?, format = ?, scale = ?, bytes = ?, state = ?"
+                    " WHERE id = ?",
+                    (
+                        start,
+                        meta.format,
+                        meta.scale,
+                        size,
+                        row["state"] if keep else state,
+                        row["id"],
+                    ),
                 )
                 return row["id"]
             done = self.db.execute(
@@ -184,7 +207,7 @@ class Catalogue:
                     meta.centre_hz,
                     meta.rate_hz,
                     meta.usable_hz or round(0.8 * meta.rate_hz),
-                    meta.start,
+                    start,
                     meta.seconds,
                     meta.format,
                     meta.gain,
