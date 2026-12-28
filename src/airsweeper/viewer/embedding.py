@@ -221,7 +221,7 @@ async def ranked(
     previous: Place | None = None,
     live: bool = False,
 ):
-    """Score every vector once, then page whole texts and recheck their source events."""
+    """Page distinct texts and check that each hearing is still eligible."""
     if live:
         keys = {(row["id"], row["digest"], row["t"]) async for row in passages(conn, options)}
         if not keys:
@@ -243,24 +243,51 @@ async def ranked(
     if not live:
         where += f""" AND x.protocol=ANY({found.value(options["allowed"])}::text[])
             AND (x.field='Message' OR {found.value(options["speech"])})"""
+    groups = f"""groups AS MATERIALIZED (
+        SELECT x.digest,left(encode(x.digest,'hex'),32)::uuid text_hash,
+            max(x.t) newest,array_agg(x.event) events
+        FROM {source} WHERE {where} GROUP BY x.digest)"""
+    asked = f"{found.value(vector)}::halfvec(1024)"
+    if previous is None:
+        await conn.execute("SET LOCAL hnsw.iterative_scan=strict_order")
+        # Membership is a filter on the ordered scan, not a filter applied to a
+        # global shortlist. Include all ties at its edge before ordering by time.
+        # IS TRUE keeps the membership check a subplan instead of a join.
+        sql = f"""WITH {groups}, nearest AS MATERIALIZED (
+            SELECT b.text_hash,(b.vec::halfvec(1024)) <=> {asked} AS distance
+            FROM radio.embedding b WHERE b.model={MODEL_ID} AND vector_dims(b.vec)=1024
+            AND (b.text_hash IN (SELECT text_hash FROM groups)) IS TRUE
+            ORDER BY distance FETCH FIRST 51 ROWS WITH TIES)
+            SELECT digest,newest,events,distance,
+                EXISTS(SELECT FROM groups g WHERE NOT EXISTS(
+                    SELECT FROM radio.embedding b WHERE b.text_hash=g.text_hash
+                    AND b.model={MODEL_ID} AND vector_dims(b.vec)=1024 OFFSET 0))
+            FROM nearest JOIN groups USING(text_hash)
+            ORDER BY distance,newest DESC,digest DESC"""
+        page = await _ranked_page(conn, options, found, sql)
+        if page[2] is not None:
+            return page
+
+    # An approximate scan can run short, including after a source went private.
+    # Rank the filtered set exactly before returning a short page. Continuations
+    # also use the exact path so a new approximate scan cannot exhaust the tail.
     seek = ""
     if previous:
-        # The two halves of the last full digest fit the ordinary sealed page
-        # token. Recover its distance from the same saved vector, without rounding.
         digest = previous.uid.bytes + previous.recording.bytes
         seek = f"""WHERE (-distance,newest,digest) < (
-            (SELECT -distance FROM scores WHERE text_hash={found.value(previous.uid)}),
+            (SELECT -(vec <=> {asked}) FROM radio.embedding WHERE model={MODEL_ID}
+                AND text_hash={found.value(previous.uid)} AND vector_dims(vec)=1024),
             {found.value(previous.t)}, {found.value(digest)}) OR distance IS NULL"""
-    sql = f"""WITH scores AS MATERIALIZED (
-        SELECT text_hash,CASE WHEN vector_dims(vec)=1024
-            THEN vec <=> {found.value(vector)}::halfvec END distance
-        FROM radio.embedding WHERE model={MODEL_ID}),
-        groups AS (
-            SELECT x.digest,max(x.t) newest,array_agg(x.event) events
-            FROM {source} WHERE {where} GROUP BY x.digest)
+    sql = f"""WITH {groups}, scores AS (
+        SELECT digest,newest,events,CASE WHEN vector_dims(b.vec)=1024
+            THEN b.vec <=> {asked} END AS distance
+        FROM groups LEFT JOIN radio.embedding b ON b.text_hash=groups.text_hash AND b.model={MODEL_ID})
         SELECT digest,newest,events,distance,bool_or(distance IS NULL) OVER ()
-        FROM groups LEFT JOIN scores ON text_hash=left(encode(digest,'hex'),32)::uuid
-        {seek} ORDER BY distance NULLS LAST,newest DESC,digest DESC"""
+        FROM scores {seek} ORDER BY distance NULLS LAST,newest DESC,digest DESC"""
+    return await _ranked_page(conn, options, found, sql)
+
+
+async def _ranked_page(conn: AsyncConnection, options: dict, found: match.Match, sql: str):
     items = []
     partial = False
     last = None
