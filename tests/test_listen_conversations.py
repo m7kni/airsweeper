@@ -444,6 +444,63 @@ HZ = 440000000
 TALK = {"source": "left", "talkgroup": "group", "group": True, "slot": 1, "seconds": 4}
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_replace_primary_keeps_other_receiver(tmp_path, legacy):
+    weak = {"mode": "nfm", "ctcss_hz": 100, "snr_db": 3, "file": "a.mp3", "sample_offset": 0}
+    strong = dict(
+        weak, recording="b", receiver="b", snr_db=15, file="b.mp3", utc="2025-01-01T00:00:00.050Z"
+    )
+    args = _calls(tmp_path, (0, weak), (0, strong))
+    assert _members(tmp_path) == [[(1, 2), 2]]
+    path = tmp_path / "listen.db"
+    with closing(sqlite3.connect(path)) as db, db:
+        if legacy:
+            # Recreate the old on-disk layout before opening the replacement writer.
+            db.executescript("""
+                ALTER TABLE conversation_members RENAME TO old_members;
+                CREATE TABLE conversation_members(
+                    conversation TEXT REFERENCES conversations ON DELETE CASCADE,
+                    ordinal INTEGER NOT NULL, call BIGINT PRIMARY KEY REFERENCES calls(id) ON DELETE CASCADE,
+                    copy_of BIGINT REFERENCES calls(id) ON DELETE CASCADE, speaker TEXT, gap_seconds DOUBLE PRECISION,
+                    UNIQUE(conversation,ordinal));
+                INSERT INTO conversation_members SELECT * FROM old_members;
+                DROP TABLE old_members;
+                CREATE INDEX conversation_member_copy ON conversation_members(copy_of);
+            """)
+        db.execute("""CREATE TABLE transcript_speakers(
+            conversation TEXT NOT NULL, call INTEGER PRIMARY KEY REFERENCES conversation_members(call) ON DELETE CASCADE,
+            label TEXT, method TEXT NOT NULL)""")
+        db.execute("""INSERT INTO transcript_speakers
+            SELECT conversation,call,'speaker ' || call,'radio' FROM conversation_members""")
+        key = db.execute("SELECT conversation FROM conversation_members WHERE call=1").fetchone()[0]
+
+    def check_survivor(db):
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+        assert [tuple(r) for r in db.execute("SELECT call,copy_of FROM conversation_members")] == [
+            (1, None)
+        ]
+        assert [tuple(r) for r in db.execute("SELECT * FROM transcript_speakers")] == [
+            (key, 1, "speaker 1", "radio")
+        ]
+
+    with listen_store.run(path, {}) as (db, run):
+        listen_store.replace(
+            db,
+            run,
+            tmp_path,
+            [],
+            {"path": str(tmp_path / "b")},
+            frequency_hz=HZ,
+            decoder="nfm",
+            generation=1,
+        )
+        assert [r[0] for r in db.execute("SELECT id FROM calls")] == [1]
+        check_survivor(db)  # Before the end-of-run regroup could hide a cascade.
+    assert cli.main(args) == 0
+    with closing(sqlite3.connect(path)) as db:
+        check_survivor(db)
+
+
 def test_one_transmission_at_several_tunings(tmp_path):
     """The best one is the call. The next speaker joins, also at another of the tunings."""
     args = _calls(
