@@ -57,10 +57,9 @@ def fixture(viewer: Viewer) -> list[dict[str, Any]]:
 
 
 def mount(page: Page, rows: list[dict[str, Any]]) -> Locator:
-    # This slice does not change the Trunked screen. Mount the shipped module in the
-    # real viewer document, with its policy, styles, router and item panel intact.
+    # Exercise the chart in isolation with the viewer's policy, styles, router and panel.
     page.evaluate("""async rows => {
-      const { trunkedTimeline } = await import('/screens/trunked-timeline.js');
+      const { trunkedTimeline } = await import('/trunked/timeline.js');
       document.querySelector('#view > div').replaceChildren(await trunkedTimeline(rows));
     }""", rows)  # fmt: skip
     return page.get_by_role("region", name=TITLE)

@@ -10,8 +10,8 @@ import { table } from "../core/rows.js";
 import { message, region } from "../core/states.js";
 import { full } from "../core/time.js";
 import { times } from "./search.js";
-import { channels as channelChart, scanner } from "./trunked-incident.js";
-import { called, groupPlayer, play, playable } from "./trunked-play.js";
+import { channels as channelChart, scanner } from "../trunked/incident.js";
+import { called, groupPlayer, play, playable } from "../trunked/play.js";
 
 const TABS = [["overview", "Overview"], ["channels", "Channels"], ["groups", "Talkgroups"],
   ["pairs", "Who talks to whom"], ["handsets", "Handsets"], ["affiliations", "Affiliations"],

@@ -74,7 +74,7 @@ export async function trunkedTimeline(events) {
   const rows = events.flatMap(normalise).sort((a, b) => a.start - b.start || a.end - b.end);
   const heading = h("h2", {}, title);
   if (!rows.length) return h("section", { class: "card", "aria-label": title }, heading, h("p", {}, "No calls or grants with a known channel and time."));
-  await styles("screens/trunked-timeline.css");
+  await styles("trunked/timeline.css");
   const start = rows[0].start;
   const span = (rows.reduce((end, row) => Math.max(end, row.end), start) - start) || 1000;
   const axis = h("div", { class: "timeline-lane timeline-scale", "aria-hidden": "true" }, h("b", {}, "Channel · Slot"),

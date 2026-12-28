@@ -3,8 +3,8 @@ import { h } from "../core/dom.js";
 import { count } from "../core/format.js";
 import { systemName } from "../core/names.js";
 import { button } from "../core/parts.js";
-import { called, play, playable } from "./trunked-play.js";
-import { trunkedTimeline } from "./trunked-timeline.js";
+import { called, play, playable } from "./play.js";
+import { trunkedTimeline } from "./timeline.js";
 
 /** Plot calls and only those grants with an observed traffic frequency. */
 export function channels(callLink) {
