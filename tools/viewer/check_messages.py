@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import Page, expect
 
 from tests.viewer.data import messages
+from tools.viewer.check_player import until
 from tools.viewer.check_search import count, prepare, settled, visit
 from tools.viewer.run import Viewer
 
@@ -180,6 +181,7 @@ def detail_and_links(page: Page, viewer: Viewer, recording: str, keys: dict[int,
 def check(page: Page, viewer: Viewer) -> None:
     with TemporaryDirectory() as folder:
         recording, keys = messages.load(viewer.pg, Path(folder))
+        snapshot = messages.report_snapshot(viewer.pg, Path(folder))
     viewer.pg.execute(
         "UPDATE event SET t=t+interval '0.123456 seconds',freq_hz=150000207 WHERE event_key=%s",
         (keys[6],),
@@ -208,6 +210,48 @@ def check(page: Page, viewer: Viewer) -> None:
     ):
         expect(reports).to_contain_text(part)
     expect(page.get_by_role("group", name="Pager filters")).to_be_hidden()
+    checked_reports(page, viewer, snapshot)
+
+
+def checked_reports(page: Page, viewer: Viewer, snapshot: list[str]) -> None:
+    visit(
+        page,
+        viewer,
+        # Viewer ranges exclude their upper edge. The snapshot includes its last whole hertz.
+        "#/messages?tab=reports&type=sat-telemetry&freq=400000000..400012501"
+        "&from=2025-01-01T00:00:01Z&to=2025-01-01T00:00:57Z",
+    )
+    table = page.get_by_role("table", name="Protocol reports")
+    expect(count(page)).to_have_text("57 items")
+    expect(table.get_by_text("Check failed", exact=True)).to_be_visible()
+    expect(table.get_by_text("No check", exact=True)).to_be_visible()
+    check = page.get_by_label("Check", exact=True)
+    apply_ = page.get_by_role("button", name="Apply filters")
+    for key, number in (("End", 55), ("Home", 57), ("End", 55)):
+        viewer.tab_to(page, check)
+        page.keyboard.press(key)
+        viewer.tab_to(page, apply_)
+        page.keyboard.press("Enter")
+        expect(count(page)).to_have_text(f"{number} items")
+    stamps = table.locator("tbody tr td:first-of-type time")
+    expect(stamps).to_have_count(50)
+    assert stamps.evaluate_all("nodes => nodes.map(n => n.dateTime)") == snapshot
+    expect(table.get_by_text("Octets: 32", exact=True)).to_have_count(50)
+    viewer.tab_to(page, page.get_by_role("button", name="Show more"), most=300)
+    page.keyboard.press("Enter")
+    until(page, "document.querySelectorAll('#view .pick input').length === 55")
+    assert len(set(listed(page, 55))) == 55
+    assert stamps.evaluate_all("nodes => nodes.slice(50).map(n => n.dateTime)") == [
+        f"2025-01-01T00:00:0{i}.000000Z" for i in range(5, 0, -1)
+    ]
+    viewer.tab_to(page, page.get_by_role("link", name="Open in Search"), most=300)
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("heading", name="Search", level=1)).to_be_visible()
+    expect(count(page)).to_have_text("55 items")
+    page.go_back()
+    expect(check).to_have_value("clear")
+    expect(count(page)).to_have_text("55 items")
+    page.keyboard.press("Control+Home")
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
