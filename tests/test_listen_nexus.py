@@ -88,12 +88,37 @@ def test_nexus_beside_carrier(monkeypatch, humidity):
     assert fields["humidity"] == humidity and fields["battery_ok"] == 0 and fields["channel"] == 3
 
 
+def test_disagreement_in_first_row(monkeypatch):
+    damaged = train(NEXUS ^ 1, 1)[:-5000]
+    reports(monkeypatch, (0.02, NEXUS))
+    iq = np.concatenate([damaged, train(NEXUS)[5000:]])
+    [(_, check, fields)] = listen_sensors.read(iq, RATE, "eurochron")
+    assert check is None and fields["model"] == "Nexus-TH"
+
+
+def test_independent_trains_and_filters(tmp_path, monkeypatch):
+    # No outside reports. Keep two separate transmissions of the same
+    # reading, including a detuned one outside the narrow passband.
+    first = train(NEXUS, 7)
+    second = first * np.exp(2j * np.pi * 15000 * np.arange(len(first)) / RATE)
+    iq = np.concatenate([first, second])
+    iq += 0.03 * np.random.default_rng(14).standard_normal(2 * len(iq)).view(complex)
+    reports(monkeypatch)
+    assert [r["model"] for r in stored(tmp_path, iq)] == ["Nexus-TH", "Nexus-TH"]
+    assert not list(
+        listen_sensors.read(
+            first * np.exp(2j * np.pi * 0.4 * np.arange(len(first))), RATE, "eurochron"
+        )
+    )
+
+
 def test_nexus_rejects(tmp_path, monkeypatch):
     reports(monkeypatch)
     noise = np.random.default_rng(9).standard_normal(RATE).view(complex)
     assert not stored(tmp_path, noise)
     for iq in (
         train(NEXUS, 2),
+        train(0),
         train(NEXUS, bits=37),
         train(0x5E_2_FC9_E_12),
         train(0x5E_2_7FF_F_12),
