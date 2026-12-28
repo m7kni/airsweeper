@@ -283,3 +283,141 @@ def test_slot_placeholders(tmp_path, monkeypatch, slots, marked, kept):
     assert [c.wav for c in calls[: len(files)]] == [p if p.exists() else None for p in files]
     if all(kept):
         assert calls[-1].encrypted and calls[-1].basis == "range"
+
+
+@pytest.fixture
+def played(monkeypatch):
+    """Record the CLI's FFmpeg inputs without reading or writing any media."""
+    inputs = []
+
+    def placeholder(command, *, stdout, **kwargs):
+        assert command[0] == "ffmpeg"
+        name = command[command.index("-i") + 1]
+        if name != "pipe:0":
+            inputs.append(name)
+            stdout.seek(1)  # Indicate progress without writing content.
+
+    monkeypatch.setattr(listen_conversations.diagnostics, "run_program", placeholder)
+    return inputs
+
+
+def test_receiver_playback(tmp_path, played):
+    path = tmp_path / "listen.db"
+    primary = reading(0, 0, 1, snr_db=30, file="first.mp3")
+    sibling = reading(2, 20, 1, snr_db=10, file="second.mp3")
+    for row in (primary, sibling):
+        (tmp_path / row["file"]).touch()
+    with listen_store.run(path, {}) as (db, run):
+        put(db, run, tmp_path, [primary, reading(1, 10, 1, True)])
+        listen_conversations.rebuild(db)
+        db.execute("DELETE FROM calls WHERE id=2")
+        put(db, run, tmp_path, [sibling])
+    with closing(sqlite3.connect(path)) as db:
+        (key,) = db.execute("SELECT id FROM conversations").fetchone()
+        before = membership(db), decisions(db)
+        assert db.execute("""SELECT m.copy_of,c.mp3 FROM conversation_members m
+            JOIN calls c ON c.id=m.call ORDER BY m.ordinal""").fetchall() == [
+            (None, None),
+            (1, str(tmp_path / "second.mp3")),
+        ]
+    output = tmp_path / "joined.mp3"
+    assert (
+        cli.main(
+            [
+                "listen",
+                "conversations",
+                "--database",
+                str(path),
+                "--play",
+                key,
+                "--output",
+                str(output),
+            ]
+        )
+        == 0
+    )
+    assert played == [str(tmp_path / "second.mp3")]
+    with closing(sqlite3.connect(path)) as db:
+        assert (membership(db), decisions(db)) == before
+        assert db.execute("SELECT mp3 FROM calls WHERE id=1").fetchone() == (None,)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "DELETE FROM call_observations WHERE call=2",
+        "UPDATE call_observations SET restricted=1 WHERE call=2",
+    ],
+)
+def test_playback_requires_current_group(tmp_path, played, change):
+    path = tmp_path / "listen.db"
+    (tmp_path / "placeholder.mp3").touch()
+    with listen_store.run(path, {}) as (db, run):
+        put(db, run, tmp_path, [reading(0, 0, 1), reading(1, 10, 1)])
+    with closing(sqlite3.connect(path)) as db, db:
+        (key,) = db.execute("SELECT id FROM conversations").fetchone()
+        db.execute(change)
+    with pytest.raises(SystemExit):
+        cli.main(
+            [
+                "listen",
+                "conversations",
+                "--database",
+                str(path),
+                "--play",
+                key,
+                "--output",
+                str(tmp_path / "out.mp3"),
+            ]
+        )
+    assert played == []
+
+
+def test_random_playback(tmp_path, played):
+    rng = random.Random(73)
+    for trial in range(18):
+        path = tmp_path / f"store{trial}.db"
+        rows = [
+            reading(i, i * 10, 1, snr_db=30 - i, file=f"part{i}.mp3")
+            for i in range(rng.randint(2, 6))
+        ]
+        for row in rows:
+            (tmp_path / row["file"]).touch()
+        early = rng.randrange(1, len(rows))
+        state = trial % 3
+        with listen_store.run(path, {}) as (db, run):
+            first = rows[:early]
+            if state:
+                first.append(reading(9, 70, 1, True))
+            rng.shuffle(first)
+            put(db, run, tmp_path, first)
+            listen_conversations.rebuild(db)
+            if state == 1:
+                db.execute(
+                    "DELETE FROM calls WHERE id IN (SELECT call FROM call_observations WHERE encrypted)"
+                )
+            later = [*rows[early:], reading(8, 60, 2, snr_db=40, file="other.mp3")]
+            rng.shuffle(later)
+            put(db, run, tmp_path, later)
+            listen_conversations.rebuild(db)
+        with closing(sqlite3.connect(path)) as db:
+            (key,) = db.execute("""SELECT m.conversation FROM conversation_members m
+                JOIN calls c ON m.call=c.id WHERE c.slot=1 AND m.copy_of IS NULL""").fetchone()
+        args = [
+            "listen",
+            "conversations",
+            "--database",
+            str(path),
+            "--play",
+            key,
+            "--output",
+            str(tmp_path / f"out{trial}.mp3"),
+        ]
+        played.clear()
+        if state == 2:
+            with pytest.raises(SystemExit):
+                cli.main(args)
+            assert played == []
+        else:
+            assert cli.main(args) == 0
+            assert played == [str(tmp_path / rows[early if state else 0]["file"])]
