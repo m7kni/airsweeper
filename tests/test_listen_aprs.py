@@ -82,6 +82,18 @@ def test_private_reports(tmp_path, mode):
     assert results["telemetry"]["analogue"] == [1, 2, 3, 4, 5]
 
 
+def test_non_report_keeps_sender_only():
+    from airsweeper.listen_metadata import normalise
+    from airsweeper.listen_packet import fields
+
+    # A data type byte alone does not prove an addressed APRS message.
+    raw = hdlc.ax25("TEST1", "TEST2", 3, 240, b":short")
+    packet = fields(raw, 9600)
+    assert packet is not None
+    row = normalise({"decoded": packet}, "fx25", "messages")
+    assert [p["role"] for p in row["parties"]] == ["sender"], "unexpected packet recipient"
+
+
 def test_direct_aprs():
     iq = hdlc.transmissions(np.random.default_rng(7), 2, _reports, hdlc.g3ruh, 32)
     spans = (Span(0, 2),)
