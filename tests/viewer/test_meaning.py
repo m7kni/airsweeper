@@ -334,6 +334,26 @@ def recount(world):
     catch_up(world)
 
 
+def test_short_call_never_sent(world, browser):
+    client, received = browser
+    pg = world.pg
+    settings = OPTIONS | {"speech": True, "allowed": ["dmr"]}
+    assert client.post(BASE + "meaning/settings", json=settings).is_success
+    preview = lambda: client.get(BASE + "coverage").json()["preview"]
+    quote = preview()["quote"]
+    try:
+        for seconds in (0.059, 0.060):
+            pg.execute("UPDATE radio.call SET audio_seconds=%s", (seconds,))
+            assert preview()["count"] == 0
+            assert client.post(BASE + "meaning/index", json={"quote": quote}).status_code == 409
+            assert not received
+        pg.execute("UPDATE radio.call SET audio_seconds=0.061")
+        assert client.post(BASE + "meaning/index", json={"quote": quote}).is_success
+        assert received == [SPEECH]
+    finally:
+        pg.execute("UPDATE radio.call SET audio_seconds=NULL")
+
+
 def test_numbered_reading_and_unknown_call(world, browser):
     client, received = browser
     pg = world.pg
