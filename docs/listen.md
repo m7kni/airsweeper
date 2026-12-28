@@ -299,6 +299,9 @@ machine whose keyring is missing or different will not judge such a result:
   and rows that only the other keyring could open then lose their label. It adds a keyring to results
   made without one without that flag.
 
+`listen --database` does not stop: reading an input again without the file, or with another one,
+replaces its rows, so rows only the earlier keyring could open lose their label.
+
 `airsweeper doctor` says how many entries it read, or what is wrong, without showing them.
 The live radio service plays analogue audio only, so it does not use the keyring.
 
