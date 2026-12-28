@@ -339,6 +339,14 @@ def sync_folder(folder: Path) -> None:
         os.close(handle)
 
 
+def import_sidecar(path: Path) -> Path:
+    """Check the supplied pair member and its sidecar before import or conversion."""
+    sidecar = path.with_suffix(".sigmf-meta")
+    if path.is_symlink() or (sidecar != path and sidecar.is_symlink()):
+        raise RecordingError(f"{path.name}: cannot import a symbolic link")
+    return sidecar
+
+
 def read_meta(path: Path, *, sequential: bool = False, allow_missing_data: bool = False) -> Meta:
     """Read a single tuning, allowing our gap markers within it.
 

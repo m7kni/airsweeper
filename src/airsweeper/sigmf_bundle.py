@@ -24,6 +24,7 @@ from airsweeper.sigmf import (
     RecordingError,
     export_pair,
     file_sha512,
+    import_sidecar,
     meta_path,
     read_meta,
     write_meta,
@@ -306,7 +307,7 @@ def inputs(path: Path, move: bool) -> Generator[list[Path]]:
             elif path.suffix == ".sigmf":
                 pairs = [_unpack(path, stage)]
             else:
-                pairs = [path.with_suffix(".sigmf-meta")]
+                pairs = [import_sidecar(path)]
             converted = stage / "converted"
             converted.mkdir()
             pairs = [_convert(pair, converted, move=move) for pair in pairs]
