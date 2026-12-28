@@ -207,8 +207,8 @@ class Accepted(Queue):
         return super().execute(sql, params)
 
 
-@pytest.mark.parametrize("shutdown", [False, True])
-def test_readback_never_blocks_sibling_renewal(node, monkeypatch, shutdown):
+@pytest.mark.parametrize(("shutdown", "retry"), [(False, False), (True, False), (False, True)])
+def test_readback_never_blocks_sibling_renewal(node, monkeypatch, shutdown, retry):
     renewed = Event()
     blocked = []
 
@@ -237,6 +237,13 @@ def test_readback_never_blocks_sibling_renewal(node, monkeypatch, shutdown):
         node.lease: cluster.Child(node.root, Mock(poll=lambda: 0), 1),
         other: cluster.Child(node.spool / "2-1", Mock(poll=lambda: None), 2),
     }
+    if retry:
+        del active[node.lease]
+        audio = node.marks / "result/audio"
+        audio.mkdir(parents=True)
+        blob = b"P6\n1 1\n255\n" + bytes(3)
+        checkpoint = audio / (hashlib.sha256(blob).hexdigest() + ".ppm")
+        checkpoint.write_bytes(blob)
     pg = Siblings()
     monkeypatch.setattr(cluster, "_readback", stalled)
     # The real reader process reports reaching readback through a pipe and then
@@ -273,6 +280,7 @@ cluster._readback = stall
             assert tick() == (False, False)
             assert select.select([read_fd], [], [], 10)[0], "reader never reached readback"
             assert os.read(read_fd, 1) == b"R"
+            renewed.clear()
             assert tick() == (False, False)
             assert renewed.is_set() and not blocked, (
                 "publication readback blocked sibling heartbeat"
@@ -297,9 +305,12 @@ cluster._readback = stall
             assert proc.wait(timeout=5) == -signal.SIGKILL
             readers.poll()
             assert not readers
-            assert (
-                node.root.with_suffix(".accepted") / "result/harvest.db"
-            ).read_bytes() == b"synthetic"
+            if retry:
+                assert checkpoint.read_bytes() == blob
+            else:
+                assert (
+                    node.root.with_suffix(".accepted") / "result/harvest.db"
+                ).read_bytes() == b"synthetic"
         finally:
             os.close(read_fd)
             os.close(write_fd)
@@ -439,6 +450,37 @@ def test_verified_picture_checkpoint(node, picture_job, monkeypatch, retry):
     assert (job.target / "audio" / job.name).read_bytes() == job.blob
     assert not job.root.with_suffix(".accepted").exists()
     assert not job.journal.exists(), "verified picture journal leaked"
+
+
+@pytest.mark.parametrize("fault", ["copy", "unknown", "nested", "damaged", "winner", "excess"])
+def test_uncertain_picture_journal_stays(node, picture_job, monkeypatch, fault):
+    job = picture_job
+    pg = Accepted()
+    if fault == "copy":
+        job.staged.unlink()
+        job.staged.write_bytes(job.blob)
+    elif fault == "unknown":
+        job.staged.with_suffix(".png").write_bytes(job.blob)
+    elif fault == "nested":
+        job.staged.with_suffix(".ppm.extra").mkdir()
+    elif fault == "damaged":
+        (job.target / "audio" / job.name).write_bytes(b"bad")
+    elif fault == "excess":
+        monkeypatch.setattr(cluster, "_MAX_ENTRIES", 3)
+    else:
+        held = job.journal.rename(job.journal.with_name("held"))
+    assert cluster.reconcile(
+        pg, node.plan, node.cfg, job.root, job.lease, inline_reader(node, pg, monkeypatch)
+    )
+    if fault == "winner":
+        held.rename(job.journal)
+        pg.digest = "0" * 64
+    if fault in ("damaged", "excess"):
+        assert job.root.with_suffix(".accepted").is_dir()
+    cluster.clean_marks(pg, node.plan, node.spool, [], node.cfg)
+    assert job.staged.read_bytes() == job.blob
+    assert (job.journal / "audio" / job.name).read_bytes() == job.blob
+    assert next(job.journal.rglob("windows.db")).is_file()
 
 
 def test_many_accepted_publications(node, monkeypatch):

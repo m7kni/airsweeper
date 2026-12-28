@@ -4,6 +4,7 @@ import argparse
 import fcntl
 import hashlib
 import importlib
+import itertools
 import json
 import os
 import re
@@ -148,8 +149,14 @@ def setup(cfg, plan, entry, lease, slot, spool):
 
 def _verify_accepted(cfg, plan, name, deadline):
     """One isolated reader, never the supervisor's connection or transaction."""
-    with connect(cfg) as pg, _spool_fd(Path(cfg["spool"]) / plan) as base:
-        return _clean_attempt(pg, plan, cfg, base, name, deadline=deadline)
+    with connect(cfg) as pg:
+        spool = Path(cfg["spool"]) / plan
+        if isinstance(name, list):
+            # A sweep carries the ordinals in use when the supervisor sent it.
+            clean_marks(pg, plan, spool, name, cfg, deadline=deadline)
+            return True
+        with _spool_fd(spool) as base:
+            return _clean_attempt(pg, plan, cfg, base, name, deadline=deadline)
 
 
 def _reader_main():
@@ -195,11 +202,26 @@ class Readbacks:
         self.plan = plan
         self.lock = lock
         self.jobs = {}
+        self.next_cleanup = time.monotonic()
 
     def __len__(self):
         return len(self.jobs)
 
+    def sweep(self, active):
+        # A retry may need to read the share. It borrows one idle slot, never
+        # queues behind a reader and is bounded by the same deadline.
+        if (
+            not self.jobs
+            and len(active) < self.cfg["workers"]
+            and time.monotonic() >= self.next_cleanup
+        ):
+            self.next_cleanup = time.monotonic() + 60
+            self.submit(tuple(lease.ordinal for lease in active))
+
     def _retain(self, name):
+        if isinstance(name, tuple):
+            print("Retained unfinished journal sweep", file=sys.stderr)
+            return
         with _spool_fd(Path(self.cfg["spool"]) / self.plan) as base:
             _clean_attempt(None, self.plan, self.cfg, base, name, retain=True)
 
@@ -224,6 +246,8 @@ class Readbacks:
                     proc.kill()
                 continue  # Never wait on the heartbeat path, even after SIGKILL.
             del self.jobs[name]
+            if isinstance(name, tuple):
+                self.next_cleanup = time.monotonic() + 60
             if proc.returncode not in (0, 2):
                 self._retain(name)
 
@@ -367,34 +391,54 @@ _DIR = re.compile(r"result(?:/(?:marks|checks|audio|\.unfinished(?:/[a-f0-9]{64}
 
 
 _STORE_LOCKS = {"harvest.lock", ".harvest.db.open"}
-_STAGED_AUDIO = re.compile(
-    r"result/\.unfinished/(?:[a-f0-9]{64}/){1,2}audio(?:/[a-f0-9]{64}\.(?:wav|mp3))?"
-)
+_PUBLISHED = re.compile(r"[a-f0-9]{64}\.(?:mp3|ppm)")
+_STAGE = re.compile(r"result/\.unfinished/(?:[a-f0-9]{64}/){1,2}audio")
+_PCM = re.compile(r"[a-f0-9]{64}\.wav")
 
 
-def _inventory(fd, prefix, device, *, sealed=False, verified=None):
+# Refuse the whole tree instead of holding an unbounded inventory or acting
+# on a partial listing. The counter is shared across all subdirectories.
+_MAX_ENTRIES = 65_536
+
+
+def _entries(fd, counter):
+    with os.scandir(fd) as entries:
+        for entry in entries:
+            if next(counter) >= _MAX_ENTRIES:
+                raise ValueError
+            yield entry.name
+
+
+def _inventory(fd, prefix, device, *, sealed=False, verified=None, counter=None):
     if os.fstat(fd).st_dev != device:
         raise ValueError
     inventory = {}
-    for name in os.listdir(fd):
+    if counter is None:
+        counter = itertools.count()
+    for name in _entries(fd, counter):
         info = os.stat(name, dir_fd=fd, follow_symlinks=False)
         path = prefix + name
         if info.st_dev != device:
             raise ValueError
-        media = sealed and path.startswith(("result/audio/", "result/marks/", "result/checks/"))
-        staged = verified is not None and _STAGED_AUDIO.fullmatch(path)
-        if verified is not None and (
-            path.startswith("result/audio/") or (staged and name.endswith(".mp3"))
-        ):
-            # The journal and the finished attempt share hard links, not copies.
-            other = verified.get("audio", {}).get(name)
-            if not other or not os.path.samestat(info, other):
+        staged = verified is not None and _STAGE.fullmatch(prefix.removesuffix("/"))
+        media = (prefix == "result/audio/" or staged) and _PUBLISHED.fullmatch(name)
+        if media and verified is not None:
+            # Match both journal links to the same accepted media, not just
+            # to a plausible filename. WAV fragments are never published.
+            other = verified.get(name)
+            if (
+                not other
+                or not os.path.samestat(info, other)
+                or info.st_mtime_ns != other.st_mtime_ns
+                or info.st_size != other.st_size
+            ):
                 raise ValueError
-            media = True
-        if stat.S_ISDIR(info.st_mode) and (_DIR.fullmatch(path) or media or staged):
+        if stat.S_ISDIR(info.st_mode) and (
+            _DIR.fullmatch(path) or (verified is not None and _STAGE.fullmatch(path))
+        ):
             with _directory(fd, name) as child:
                 inventory[name] = _inventory(
-                    child, path + "/", device, sealed=sealed, verified=verified
+                    child, path + "/", device, sealed=sealed, verified=verified, counter=counter
                 )
         elif (
             stat.S_ISREG(info.st_mode)
@@ -402,8 +446,8 @@ def _inventory(fd, prefix, device, *, sealed=False, verified=None):
             and (
                 _WORK.fullmatch(path)
                 or (prefix == "result/" and name in _STORE_LOCKS and not info.st_size)
-                or staged
-                or media
+                or (staged and _PCM.fullmatch(name))
+                or (media and (sealed or verified is not None))
                 or (sealed and path in {"receipt.json", "result/manifest.json"})
             )
         ):
@@ -503,6 +547,11 @@ def _readback(cfg, plan, ordinal, attempt, row, fd, inventory, sealed):
             or "manifest.json" in expected
         ):
             raise ValueError
+        if any(
+            key.startswith("audio/") and key.endswith(".ppm") and key != f"audio/{value}.ppm"
+            for key, value in expected.items()
+        ):
+            raise ValueError
         expected["manifest.json"] = digest
         if sealed:
             with _directory(fd, "result") as local:
@@ -521,10 +570,19 @@ def _readback(cfg, plan, ordinal, attempt, row, fd, inventory, sealed):
                 _inventory(current, "result/", os.fstat(current).st_dev, sealed=True)
             ) != _snapshot(remote):
                 raise ValueError
+        return expected
+
+
+def _journal_audio(fd, device):
+    try:
+        with _directory(fd, "audio") as audio:
+            return _inventory(audio, "result/audio/", device, sealed=True)
+    except FileNotFoundError:
+        return {}
 
 
 def _clean_tree(
-    pg, plan, ordinal, parent, name, attempt, preview, cfg=None, journal=None, deadline=None
+    pg, plan, ordinal, parent, name, attempt, preview, cfg, journal=None, deadline=None
 ):
     with _directory(parent, name) as fd, ExitStack() as locks:
         prefix = "result/" if attempt is None else ""
@@ -538,9 +596,10 @@ def _clean_tree(
                 attempt,
             ):
                 raise ValueError
-            if not pg.autocommit or pg.info.transaction_status != 0:
-                raise ValueError
-        inventory = _inventory(fd, prefix, device, sealed=sealed)
+        if not pg.autocommit or pg.info.transaction_status != 0:
+            raise ValueError
+        verified = (_journal_audio(fd, device) or None) if attempt is None else None
+        inventory = _inventory(fd, prefix, device, sealed=sealed, verified=verified)
         if attempt is not None and "result" in inventory:
             result = locks.enter_context(_directory(fd, "result"))
             for lock in _STORE_LOCKS.intersection(inventory["result"]):
@@ -557,11 +616,23 @@ def _clean_tree(
                 return False
             if attempt is not None:
                 _readback(cfg, plan, ordinal, attempt, row, fd, inventory, sealed)
+            elif verified:
+                # The duplicate attempt may already be gone. Check the top-level
+                # links against the exact files in the committed winner instead.
+                if row[2] != cfg["node"]:
+                    raise ValueError
+                with _directory(fd, "audio") as audio:
+                    hashes = dict(_hashes(audio, verified, "audio/"))
+                expected = _readback(cfg, plan, ordinal, None, row, fd, inventory, False)
+                if hashes != {k: v for k, v in expected.items() if k.startswith("audio/")}:
+                    raise ValueError
             if not os.path.samestat(
                 os.fstat(fd), os.stat(name, dir_fd=parent, follow_symlinks=False)
             ):
                 raise ValueError
-            if _snapshot(_inventory(fd, prefix, device, sealed=sealed)) != _snapshot(inventory):
+            if _snapshot(
+                _inventory(fd, prefix, device, sealed=sealed, verified=verified)
+            ) != _snapshot(inventory):
                 raise ValueError
             if deadline is not None and time.monotonic() >= deadline:
                 return False
@@ -576,7 +647,9 @@ def _clean_tree(
             if sealed and not preview and "result" in os.listdir(journal):
                 try:
                     with _directory(journal, "result") as work:
-                        staged = _inventory(work, "result/", device, verified=inventory["result"])
+                        staged = _inventory(
+                            work, "result/", device, verified=inventory["result"].get("audio", {})
+                        )
                         removed = _discard(work, staged, False)
                         os.rmdir("result", dir_fd=journal)
                         print(f"removed journal ordinal={ordinal} bytes={removed}", file=sys.stderr)
@@ -588,13 +661,13 @@ def _clean_tree(
 _ATTEMPT = re.compile(r"([1-9][0-9]{0,9})-([1-9][0-9]{0,18})\.(?:accepted|stale|interrupted)")
 
 
-def _size(fd):
+def _size(fd, counter):
     total = 0
-    for name in os.listdir(fd):
+    for name in _entries(fd, counter):
         info = os.stat(name, dir_fd=fd, follow_symlinks=False)
         if stat.S_ISDIR(info.st_mode) and info.st_dev == os.fstat(fd).st_dev:
             with _directory(fd, name) as child:
-                total += _size(child)
+                total += _size(child, counter)
         else:
             total += info.st_size
     return total
@@ -608,7 +681,7 @@ def _clean_attempt(pg, plan, cfg, base, name, *, preview=False, retain=False, de
     size = "unknown"
     try:
         with _directory(base, name) as fd:
-            size = _size(fd)
+            size = _size(fd, itertools.count())
         if not preview and not retain:
             with (
                 _directory(base, "marks") as marks,
@@ -628,30 +701,43 @@ def _clean_attempt(pg, plan, cfg, base, name, *, preview=False, retain=False, de
     return False
 
 
-def clean_marks(pg, plan, spool, active, cfg, *, preview=False):
+def clean_marks(pg, plan, spool, active, cfg, *, preview=False, deadline=None):
     """Run under the node lock. Leave the lock inode in place for future writers."""
     if not cfg.get("spool") or spool != Path(cfg["spool"]) / plan:
         print("retained work outside configured spool", file=sys.stderr)
         return
     try:
         with _spool_fd(spool) as base:
-            _clean_pending(pg, plan, base, {lease.ordinal for lease in active}, preview)
+            busy = {lease if isinstance(lease, int) else lease.ordinal for lease in active}
+            _clean_pending(pg, plan, base, busy, preview, cfg, deadline)
     except OSError:
         print("retained inaccessible spool work", file=sys.stderr)
 
 
-def _clean_pending(pg, plan, base, busy, preview):
+def _clean_pending(pg, plan, base, busy, preview, cfg, deadline=None):
     if "marks" not in os.listdir(base):
         return
     with _directory(base, "marks") as marks:
         for name in os.listdir(marks):
+            if deadline is not None and time.monotonic() >= deadline:
+                return
             if not re.fullmatch(r"[1-9][0-9]{0,9}", name) or int(name) in busy:
                 continue
             try:
                 with _directory(marks, name) as journal:
                     if "result" in os.listdir(journal):
                         with _existing_lock(journal, "lock"):
-                            _clean_tree(pg, plan, int(name), journal, "result", None, preview)
+                            _clean_tree(
+                                pg,
+                                plan,
+                                int(name),
+                                journal,
+                                "result",
+                                None,
+                                preview,
+                                cfg,
+                                deadline=deadline,
+                            )
             except BlockingIOError:
                 continue
             except OSError, ValueError:
@@ -781,6 +867,8 @@ def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover, 
         paused=int(mode == "pause"),
         worker_idle={worker["slot"]: worker["idle_seconds"] for worker in workers},
     )
+    if mode != "stop" and readers is not None:
+        readers.sweep(active)
     return restoring, mode == "stop" or (
         not active
         and not readers
@@ -805,7 +893,6 @@ def run(cfg, plan, entries):
     ) != bundles.sha(Path(cfg["reference_results"]) / "answers.json"):
         raise leases.PlanError("run reference-check before joining")
     connected = last = time.monotonic()
-    next_cleanup = connected
     with (spool / "node.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         readers = Readbacks(cfg, plan, lock)
@@ -837,10 +924,6 @@ def run(cfg, plan, entries):
                         now - connected >= cfg["lease_seconds"],
                         readers,
                     )
-                    # Do not scan protected leftovers on every heartbeat.
-                    if done or now >= next_cleanup:
-                        clean_marks(pg, plan, spool, active, cfg)
-                        next_cleanup = time.monotonic() + 60
                     if telemetry.enabled():
                         (remaining,) = pg.execute(
                             "SELECT coalesce(sum(cost),0) FROM radio.harvest_job WHERE plan=%s AND state<>'done'",
