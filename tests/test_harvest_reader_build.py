@@ -9,6 +9,7 @@ import pytest
 
 from airsweeper.cli import main
 from airsweeper.harvest.decode import build
+from airsweeper.harvest.store import fingerprint
 from airsweeper.synth import amateur, polled_fsk, pulses, srd, telemetry
 from airsweeper.synth.scene import mix, write_scene
 
@@ -26,6 +27,8 @@ def _recordings(folder, reader):
         case "packet-fsk-30000":
             wave, rate = pulses.fsk(rng, 25)
             width = 90000
+        case "packet-telemetry-crc8":
+            wave, rate, width = srd.telemetry(rng), 387240, 120000
         case "packet-fsk-2504":
             wave, rate, width = srd.pattern(rng), 500000, 180000
         case "packet-polled-20000":
@@ -52,6 +55,7 @@ def _recordings(folder, reader):
         pytest.param("packet-repeated-ppm", "detectors/burst_formats.py", id="ppm-helper"),
         pytest.param("packet-fsk-30000", "detectors/burst_formats.py", id="fsk-helper"),
         pytest.param("packet-fsk-2504", "detectors/srd.py", id="pattern-helper"),
+        pytest.param("packet-telemetry-crc8", "detectors/srd.py", id="telemetry-helper"),
         pytest.param("packet-polled-20000", "detectors/polled_fsk.py", id="polled-helper"),
         pytest.param("packet-pulse-12", "listen_pulse_train.py", id="train-reader"),
     ],
@@ -122,5 +126,81 @@ def test_helper_edits_make_completed_cuts_outstanding(
                 "dependency edit did not invalidate found and empty cuts"
             )
             assert {name: build(name) for name in controls} == unchanged
+    finally:
+        build.cache_clear()
+
+
+@pytest.mark.parametrize(
+    ("dependency", "affected"),
+    [
+        (
+            "detectors/srd.py",
+            {
+                "packet-zwave",
+                "packet-wmbus",
+                "packet-e9ca",
+                "packet-sigfox",
+                "packet-telemetry-crc8",
+                "cc50",
+                "telemetry",
+            },
+        ),
+        ("listen_srd.py", {"packet-zwave", "packet-wmbus", "packet-e9ca", "packet-telemetry-crc8"}),
+        (
+            "detectors/sensors.py",
+            {
+                "packet-sensor-rtl433",
+                "packet-tyre-rtl433",
+                "packet-x3d",
+                "packet-eurochron",
+                "packet-toyota-tpms",
+            },
+        ),
+        (
+            "data/rtl_433.toml",
+            {
+                "packet-sensor-rtl433",
+                "packet-tyre-rtl433",
+                "packet-x3d",
+                "packet-eurochron",
+                "packet-toyota-tpms",
+            },
+        ),
+        ("lora_body.py", {"packet-lora", "packet-lorawan", "packet-meshtastic", "packet-meshcore"}),
+        (
+            "detectors/lora.py",
+            {"packet-lora", "packet-lorawan", "packet-meshtastic", "packet-meshcore"},
+        ),
+    ],
+)
+def test_imported_dependency_changes_cached_cut_fingerprint(monkeypatch, dependency, affected):
+    readers = affected | {
+        "observe",
+        "listen-am",
+        "packet-fsk-30000",
+        "packet-sensor-rtl433",
+        "packet-telemetry-crc8",
+        "packet-lora",
+        "packet-x3d",
+    }
+    source = Path(__file__).resolve().parents[1] / "src" / "airsweeper" / dependency
+    read_bytes = Path.read_bytes
+
+    def edited(path):
+        return read_bytes(path) + (b"\n# synthetic edit\n" if path == source else b"")
+
+    def snapshot():
+        build.cache_clear()
+        return {name: fingerprint([{"start": 0}], name) for name in readers}
+
+    before = snapshot()
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "read_bytes", edited)
+            after = snapshot()
+            assert after == snapshot()
+            assert {name for name in readers if before[name] != after[name]} == affected, (
+                "wrong readers invalidated by " + dependency
+            )
     finally:
         build.cache_clear()
