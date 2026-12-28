@@ -248,7 +248,7 @@ def validate(settings):
     return price / 1000000
 
 
-class _Rejected(ValueError):
+class EmbeddingRejectedError(ValueError):
     """The gateway temporarily refused the request, rather than losing the reply."""
 
 
@@ -278,7 +278,7 @@ def _request(url, settings, texts):
         )
         response = conn.getresponse()
         if response.status in (429, 503):
-            raise _Rejected("embedding request failed")
+            raise EmbeddingRejectedError("embedding request failed")
         if response.status != 200:
             raise ValueError("embedding request failed")
         rows = sorted(json.loads(response.read(8 * 1024 * 1024))["data"], key=lambda r: r["index"])
@@ -476,7 +476,7 @@ def send(pg, settings, passages, *, query=None, revision=None):
     # Never retry an uncertain send. A reservation without a vector explains the gap.
     try:
         vectors = request(settings, [v[0] for v in selected.values()])
-    except _Rejected:
+    except EmbeddingRejectedError:
         if attempt is not None:
             receipt, _ = _retry_keys(attempt)
             pg.execute(
