@@ -100,8 +100,10 @@ SCHEMAS = {
         )
     ),
     "AudioState": obj(
-        original=either(obj(state=enum("available"), checked=B, bytes=I), _FAILED),
-        cleaned=either(obj(state=enum("available"), bytes=I), obj(state=enum("not_made")), _FAILED),
+        original=either(obj(state=enum("available"), checked=B, bytes=I, etag=S), _FAILED),
+        cleaned=either(
+            obj(state=enum("available"), bytes=I, etag=S), obj(state=enum("not_made")), _FAILED
+        ),
     ),
 }
 _CLIPS = obj(

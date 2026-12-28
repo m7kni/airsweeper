@@ -23,7 +23,7 @@ def _range(request: Request, audio: Audio) -> tuple[int, int] | None:
     asked = re.fullmatch(r"bytes=([0-9]{0,18})-([0-9]{0,18})", request.headers.get("range", ""))
     if not asked or asked[0] == "bytes=-" or request.method != "GET":
         return None
-    if request.headers.get("if-range", f'"{audio.digest}"') != f'"{audio.digest}"':
+    if request.headers.get("if-range", audio.etag) != audio.etag:
         return None  # the player holds a part of other audio
     first, last = asked[1], asked[2]
     if not first:
@@ -54,7 +54,7 @@ async def audio(request: Request) -> Response:
 
 def stream(request: Request, found: Audio, media_type: str = "audio/mpeg") -> Response:
     """Keep checked audio in the memory budget while serving the requested byte range."""
-    headers = {"accept-ranges": "bytes", "etag": f'"{found.digest}"'}
+    headers = {"accept-ranges": "bytes", "etag": found.etag}
     size = found.size
     try:
         part = _range(request, found)

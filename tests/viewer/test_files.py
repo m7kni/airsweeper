@@ -147,7 +147,12 @@ def test_play_and_seek(shop: Shop) -> None:
     assert whole.headers["accept-ranges"] == "bytes"
     assert shop.get(key[:32]).content == SOUND
     assert shop.get(key, "/state").json() == {
-        "original": {"state": "available", "checked": True, "bytes": len(SOUND)},
+        "original": {
+            "state": "available",
+            "checked": True,
+            "bytes": len(SOUND),
+            "etag": whole.headers["etag"],
+        },
         "cleaned": shop.get(key, "/state").json()["cleaned"],
     }
 
@@ -182,6 +187,8 @@ def test_who_may_be_heard(shop: Shop) -> None:
     assert shop.get(shop.call(path, "marine-fm")).content == SOUND
     encrypted = shop.call(path, encrypted="yes", status="encrypted-skip")
     assert shop.refused(encrypted) == (403, "encrypted")
+    for copy in shop.get(encrypted, "/state").json().values():
+        assert "bytes" not in copy and "etag" not in copy
     assert shop.refused(shop.call(path, encrypted="unknown")) == (403, "encrypted")
     assert shop.refused(shop.call(path, status="encrypted-skip")) == (403, "encrypted")
     assert shop.refused(shop.call(path, protected=True)) == (403, "encrypted")
@@ -433,7 +440,12 @@ def test_the_cleaned_copy_is_made_once(
         assert shop.get(key).content == SOUND
         assert shop.get(key, "?copy=original").content == SOUND
         assert shop.get(key, "?copy=cleaned").content == b"clean " + SOUND
-        part = shop.get(key, "?copy=cleaned", range="bytes=0-4")
+        state = shop.get(key, "/state").json()
+        tag = state["cleaned"]["etag"]
+        assert tag != state["original"]["etag"]
+        assert all(r.json()["cleaned"]["etag"] == tag for r in replies)
+        part = shop.get(key, "?copy=cleaned", range="bytes=0-4", **{"if-range": tag})
+        assert part.headers["etag"] == tag
         assert (part.status_code, part.content) == (206, b"clean")
         assert len(list(copies.iterdir())) == 1
 

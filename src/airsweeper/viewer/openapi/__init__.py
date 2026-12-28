@@ -139,14 +139,64 @@ def _paths(routes: Iterable[BaseRoute], prefix: str = "") -> Schema:
     return paths
 
 
+def _reply_schemas(paths: Schema) -> Schema:
+    """Open reply records, keeping typed dictionaries and strict input records intact."""
+    inputs: Schema = {}
+
+    def collect(node: object) -> None:
+        if isinstance(node, list):
+            for item in node:
+                collect(item)
+        elif isinstance(node, dict):
+            if "$ref" in node:
+                name = node["$ref"].split("/")[-1]
+                if name not in inputs:
+                    inputs[name] = SCHEMAS[name]
+                    collect(inputs[name])
+            for value in node.values():
+                collect(value)
+
+    operations = [operation for methods in paths.values() for operation in methods.values()]
+    for operation in operations:
+        collect(operation["parameters"])
+        collect(operation.get("requestBody"))
+
+    # A type such as ItemRef can occur on both sides, even inside another component.
+    # Only those shared types need a second name. Never mutate the source definitions.
+    components = inputs.copy()
+
+    def reply(node: object) -> object:
+        if isinstance(node, list):
+            return [reply(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+        result = {key: reply(value) for key, value in node.items()}
+        if node.get("additionalProperties") is False:
+            result["additionalProperties"] = True
+        if "$ref" in node:
+            name = node["$ref"].split("/")[-1]
+            target = name + "Reply" if name in inputs else name
+            if target not in components:
+                components[target] = {}  # Stop at recursive references.
+                components[target] = reply(SCHEMAS[name])
+            result.update(ref(target))
+        return result
+
+    for operation in operations:
+        operation["responses"] = reply(operation["responses"])
+    return components
+
+
 def write(folder: str, routes: Iterable[BaseRoute]) -> Path:
     """Keep the file private to the process. It contains no settings or database rows."""
     file = Path(folder) / "openapi.json"
+    paths = _paths(routes)
+    schemas = _reply_schemas(paths)
     document = {
         "openapi": "3.1.0",
         "info": {"title": "airsweeper viewer", "version": __version__},
-        "paths": _paths(routes),
-        "components": {"schemas": SCHEMAS},
+        "paths": paths,
+        "components": {"schemas": schemas},
     }
     file.write_text(json.dumps(document, separators=(",", ":")))
     return file

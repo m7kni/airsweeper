@@ -99,14 +99,16 @@ async def _params(request: Request, conn: AsyncConnection) -> dict[str, Any]:
         "id": key,
         "a": a,
         "b": b,
-        "offset": _number(request, "offset", 0, 100000),
+        "offset": _number(
+            request, "after" if "after" in request.query_params else "offset", 0, 100000
+        ),
         "limit": _PAGE + 1,
     }
 
 
-def _page(name: str, rows: list, values: dict) -> JSONResponse:
-    start = values["offset"]
-    return JSONResponse({name: rows[:_PAGE], "next": start + _PAGE if len(rows) > _PAGE else None})
+def _page(name: str, rows: list, values: dict, **extra: Any) -> JSONResponse:
+    after = values["offset"] + _PAGE if len(rows) > _PAGE else None
+    return JSONResponse({name: rows[:_PAGE], "after": after, "next": after, **extra})
 
 
 def _filters(request: Request, values: dict) -> str:
@@ -199,14 +201,7 @@ async def history(request: Request) -> JSONResponse:
             LIMIT %(limit)s OFFSET %(offset)s""",
             values,
         )
-    return JSONResponse(
-        {
-            "signal": signals[0],
-            "neighbours": neighbours,
-            "visits": rows[:_PAGE],
-            "next": values["offset"] + _PAGE if len(rows) > _PAGE else None,
-        }
-    )
+    return _page("visits", rows, values, signal=signals[0], neighbours=neighbours)
 
 
 async def plan(request: Request) -> JSONResponse:
