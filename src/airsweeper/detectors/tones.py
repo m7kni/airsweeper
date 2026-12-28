@@ -58,7 +58,8 @@ type Floats = NDArray[np.floating]
 class _Spectra:
     """Short spectra of the audio, 5 ms apart."""
 
-    def __init__(self, audio: NDArray[np.float32]) -> None:
+    def __init__(self, audio: NDArray[np.float32], *, fm: bool) -> None:
+        self.fm = fm
         frames = np.lib.stride_tricks.sliding_window_view(audio, WINDOW)[::HOP]
         frames = frames - frames.mean(axis=1, keepdims=True)
         window = np.hanning(WINDOW).astype(np.float32)
@@ -148,7 +149,7 @@ class SelectiveCall:
 
 class Dtmf:
     name = "dtmf"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = ("dtmf",)
     needs: tuple[str, ...] = ()
@@ -176,8 +177,16 @@ class Dtmf:
         high_hz, high = spectra.strongest(1140, 1720)
         row, low_away = _nearest(low_hz, LOW)
         column, high_away = _nearest(high_hz, HIGH)
-        level = np.abs(10 * np.log10(np.maximum(low, 1e-9) / np.maximum(high, 1e-9)))
-        pair = (low_away < 0.018) & (high_away < 0.018) & (low + high > 0.6) & (level < 10)
+        twist = 10 * np.log10(np.maximum(high, 1e-9) / np.maximum(low, 1e-9))
+        balanced = np.abs(twist) < 10
+        if spectra.fm:
+            # Some transmitters inject tones after pre-emphasis, others before it.
+            # Try the narrow FM receiver's 300 us de-emphasis on the power ratio
+            # as well as the flat response, without changing the purity test.
+            scale = 2 * np.pi * 300e-6
+            boost = (1 + (scale * high_hz) ** 2) / (1 + (scale * low_hz) ** 2)
+            balanced |= np.abs(twist - 10 * np.log10(boost)) < 10
+        pair = (low_away < 0.018) & (high_away < 0.018) & (low + high > 0.6) & balanced
         runs = _runs(np.where(pair, row * 4 + column, -1))
         runs = [run for run in runs if self.SHORTEST <= run[2] - run[1] <= self.LONGEST]
         best = chain = 0
@@ -198,10 +207,10 @@ def _audio(channel: Channel) -> Iterable[_Spectra]:
     """FM first. AM only when the strength changes, because an FM signal has no audio there."""
     if channel.seconds < 2 * WINDOW / RATE:
         return
-    yield _Spectra(channel.audio_fm(RATE))
+    yield _Spectra(channel.audio_fm(RATE), fm=True)
     strength = channel.envelope[channel.active]
     if strength.size and strength.std() > 0.1 * strength.mean():
-        yield _Spectra(channel.audio_am(RATE))
+        yield _Spectra(channel.audio_am(RATE), fm=False)
 
 
 DETECTORS = (SelectiveCall(), Dtmf())
