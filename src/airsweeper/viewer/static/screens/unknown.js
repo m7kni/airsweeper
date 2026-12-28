@@ -5,7 +5,7 @@ import { edit } from "../core/dialog.js";
 import { h } from "../core/dom.js";
 import { apply, editEvents, publicItem, put } from "../core/editing.js";
 import { redraw } from "../core/focus.js";
-import { count, mhz } from "../core/format.js";
+import { count, hz, mhz } from "../core/format.js";
 import { anchor, button, check, facts, field, tabs } from "../core/parts.js";
 import { message } from "../core/states.js";
 import { full } from "../core/time.js";
@@ -22,9 +22,17 @@ const shown = (n) => typeof n === "number" ? String(Number(n.toPrecision(8))) : 
 const work = ({ key, recording }) => link("workbench", { filters: { recording, key } });
 const identity = (row) => row.recording + row.key;
 
+const reasons = {
+  overlap: (title) => `At the same time and place as a checked ${title} signal`,
+  packet: (title, away) => `Starts and stops with a checked packet (${title}), ${away}`,
+  sideband: (title, away) => `Sideband of a measured pulse train (${title}), ${away}`,
+};
+
 function overlap({ recording, overlap: match }) {
-  return match && h("small", {}, anchor(`At the same time and place as a checked ${match.title} signal`,
-    work({ recording, key: match.key }), { cls: "" }));
+  if (!match) return null;
+  const offset = match.offset_hz;
+  const away = offset ? `${hz(Math.abs(offset))} ${offset > 0 ? "below" : "above"} this one` : "on the same frequency";
+  return h("small", {}, anchor(reasons[match.reason](match.title, away), work({ recording, key: match.key }), { cls: "" }));
 }
 
 function likelyNoise({ seconds, snr_db: window, noise }) {
@@ -261,7 +269,7 @@ function render(view, ctx) {
           data.explained.map((part) => `${part.title} ${count(part.count)}`).join(" · "),
           anchor(including(ctx) ? "Hide explained" : "Show explained",
             here({ ...ctx.filters, after: null, explained: including(ctx) ? null : "1" }))),
-          h("p", { class: "small quiet" }, "These overlap checked signals. Their protocol remains unknown. Hidden readings stay out of group edits."));
+          h("p", { class: "small quiet" }, "A known signal at the same time explains these. Each one names it and says why. Their protocol remains unknown. Hidden readings stay out of group edits."));
       }
       if (mode === "faint") out.append(noiseLine(ctx, data.hidden));
       if (group && data.reference) return review(ctx, data, group, out, saved);

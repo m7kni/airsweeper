@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 
+from airsweeper.viewer import migrate
 from tests.viewer import data
 from tests.viewer.test_edits import World, change, world
 from tests.viewer.test_refresh import catch_up, load, remove
@@ -71,6 +72,7 @@ def test_direct_only_and_measured(world: World) -> None:
     all_rows = client.get(URL, params={"explained": 1}).json()["items"]
     (linked,) = [item for item in all_rows if "overlap" in item]
     assert linked["freq_hz"] == HZ + 2000
+    assert (linked["overlap"]["reason"], linked["overlap"]["offset_hz"]) == ("overlap", 2000)
     assert hidden["items"] == [item for item in all_rows if item != linked]
     assert len(all_rows) == 14
     assert world.pg.execute("SELECT count(*) FROM radio.event WHERE kind='signal'").fetchone() == (
@@ -158,5 +160,182 @@ def test_pager_anchors_are_not_search_windows(world: World) -> None:
         None,
         None,
         "flex",
+        None,
+    ]
+
+
+def packet(made, second, hz=HZ, *, protocol="si443x", size=28, **fields):
+    """A packet with no stored length, as the harvest keeps it. 28 octets last 26.7 ms here."""
+    decoded = {"symbol_rate": 9600, "frame_hex": "5a" * size}
+    if protocol == "paired-fsk":
+        decoded["symbol_rate"] = 19200
+    made.heard(
+        protocol,
+        second,
+        frequency_hz=hz,
+        width_hz=125000,
+        decoder=f"packet-{protocol}",
+        **{"decoded": decoded, **fields},
+    )
+
+
+def explained(world, made):
+    """What explains each unknown signal, in order of time."""
+    load(world, made)
+    catch_up(world)
+    items = world.browser().get(URL, params={"explained": 1}).json()["items"]
+    return [
+        (o["protocol"], o["reason"], o["offset_hz"]) if (o := item.get("overlap")) else None
+        for item in reversed(items)
+    ]
+
+
+def test_a_packet_explains_energy_that_starts_and_stops_with_it(world: World) -> None:
+    made = recording()
+    cases = [  # offset, delay, length, explained
+        (-110_000, 0, 0.025, True),
+        (300_000, 0, 0.025, True),
+        (300_001, 0, 0.025, False),
+        (-110_000, -0.01, 0.035, True),
+        (-110_000, -0.011, 0.035, False),  # on the air before the packet
+        (-110_000, 0.01, 0.0265, True),
+        (-110_000, 0.01, 0.0268, False),  # and after it
+        (-110_000, 0.005, 0.011, True),
+        (-110_000, 0.005, 0.01, False),  # too short to follow the packet
+    ]
+    for i, (offset, delay, length, _) in enumerate(cases, 1):
+        packet(made, i)
+        unknown(made, i + delay, HZ + offset, width=125000, duration=length)
+    assert explained(world, made) == [
+        ("si443x", "packet", offset) if good else None for offset, _, _, good in cases
+    ]
+    hidden = world.browser().get(URL).json()
+    assert len(hidden["items"]) == sum(not good for *_, good in cases)
+
+
+def test_each_packet_type_has_its_own_reach_and_length(world: World) -> None:
+    made = recording()
+    packet(made, 1, protocol="paired-fsk", size=43)  # 21.25 ms
+    unknown(made, 1, HZ + 160_000, width=125000, duration=0.01)
+    packet(made, 2, protocol="paired-fsk", size=43)
+    unknown(made, 2, HZ + 160_001, width=125000, duration=0.01)
+    lora = {"factor": 5, "symbol_rate": 3906.25, "coding_rate": "4/5", "payload_bytes": 52}
+    packet(made, 3, protocol="lora", decoded=lora)  # 33.9 ms
+    unknown(made, 3, HZ - 400_000, width=250000, duration=0.04)
+    packet(made, 4, protocol="lora", decoded=lora | {"payload_bytes": 16})  # 15.9 ms
+    unknown(made, 4, HZ - 400_000, width=250000, duration=0.04)
+    slow = {"factor": 11, "symbol_rate": 122.0703125, "coding_rate": "4/5", "payload_bytes": 49}
+    packet(made, 5, protocol="lora", decoded=slow)  # 534.5 ms
+    unknown(made, 5, HZ - 1000, width=250000, duration=0.54)
+    packet(made, 6, protocol="lora", decoded={"factor": 5})  # its length cannot be worked out
+    unknown(made, 6, width=250000, duration=0.02)
+    drift = slow | {"symbol_rate": 125_000 / 2**11}  # 16.4 ms symbols carry two bits fewer
+    packet(made, 7, protocol="lora", decoded=drift)  # 1.233 s
+    unknown(made, 7, HZ - 1000, width=250000, duration=1.23)
+    long = {"factor": 9, "symbol_rate": 125_000 / 2**9, "coding_rate": "4/5", "payload_bytes": 19}
+    packet(made, 9, protocol="lora", decoded=long, duration_s=0.2017)  # twelve preamble symbols
+    unknown(made, 9, HZ - 1000, width=250000, duration=0.2)
+    assert explained(world, made) == [
+        ("paired-fsk", "packet", 160_000),
+        None,
+        ("lora", "packet", -400_000),
+        None,
+        ("lora", "packet", -1000),
+        None,
+        ("lora", "packet", -1000),
+        ("lora", "packet", -1000),
+    ]
+
+
+def test_upgrade_serves_no_explanation_without_its_reason(world: World) -> None:
+    made = recording()
+    checked(made, 1)
+    unknown(made, 1, HZ + 500)
+    assert explained(world, made) == [("dmr", "overlap", 500)]
+    # Recreate the schema and the row from before the reasons.
+    world.pg.execute("""ALTER TABLE viewer_derived.unknown_signal
+        DROP COLUMN checked_reason, DROP COLUMN checked_offset_hz""")
+    world.pg.execute("DELETE FROM viewer_derived.migration WHERE name='0071_explained-reason'")
+    migrate.migrate(world.settings)
+    client = world.browser()
+    [item] = client.get(URL, params={"explained": 1}).json()["items"]
+    assert "overlap" not in item  # until the worker has explained it again
+    catch_up(world)
+    [item] = client.get(URL, params={"explained": 1}).json()["items"]
+    assert (item["overlap"]["reason"], item["overlap"]["offset_hz"]) == ("overlap", 500)
+
+
+def test_only_a_checked_packet_and_the_nearest_one_explains(world: World) -> None:
+    made = recording()
+    lora = {"factor": 5, "symbol_rate": 3906.25, "coding_rate": "4/5", "payload_bytes": 52}
+    packet(made, 1, protocol="lora", decoded=lora, passed=False)  # only a passed one keeps bytes
+    unknown(made, 1, HZ + 50_000, duration=0.025)
+    packet(made, 2, protocol="toyota-tpms")  # no rule for this type
+    unknown(made, 2, HZ + 50_000, duration=0.025)
+    packet(made, 3, timing="window", time_basis="", decoded={"symbol_rate": 9600})  # no octets
+    unknown(made, 3, HZ + 50_000, duration=0.025)
+    packet(made, 4, HZ + 200_000)
+    packet(made, 4, HZ + 20_000)
+    unknown(made, 4, HZ + 50_000, duration=0.025)
+    packet(made, 5, HZ + 1000)
+    checked(made, 5, HZ + 2000, duration=0.025, protocol="pocsag")
+    unknown(made, 5, HZ, duration=0.025)  # a direct match comes first
+    unknown(made, 6, HZ + 50_000, duration=0.025, timing="window")
+    packet(made, 6)
+    other = recording("other")
+    unknown(other, 7, HZ + 50_000, duration=0.025)
+    packet(made, 7)
+    load(world, other)
+    assert explained(world, made) == [
+        None,
+        None,
+        None,
+        ("si443x", "packet", 30_000),
+        ("pocsag", "overlap", -2000),
+        None,
+        None,
+    ]
+
+
+def test_a_pulse_train_explains_its_upper_sideband(world: World) -> None:
+    made = recording()
+
+    def train(second, **fields):
+        made.add(
+            "observations",
+            "pulse-12",
+            second,
+            **{
+                "frequency_hz": HZ,
+                "width_hz": 15000,
+                "duration_s": 4.3,
+                "timing": "measurement",
+            }
+            | fields,
+        )
+
+    train(10)
+    for second, offset in (
+        (9.9, 4900),  # before the train
+        (10.05, 3000),
+        (12, 4900),
+        (14.27, 6500),
+        (14.29, 4900),  # runs on after it
+        (13, -4900),  # the lower sideband
+        (13.1, 2999),
+        (13.2, 6501),
+    ):
+        unknown(made, second, HZ + offset, width=9800, duration=0.03)
+    train(20, timing="window")
+    unknown(made, 21, HZ + 4900, width=9800, duration=0.03)
+    assert explained(world, made) == [
+        None,
+        ("pulse-12", "sideband", 3000),
+        ("pulse-12", "sideband", 4900),
+        None,
+        None,
+        None,
+        ("pulse-12", "sideband", 6500),
+        None,
         None,
     ]

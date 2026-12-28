@@ -8,7 +8,7 @@ from airsweeper.channel import percentile
 from airsweeper.detectors import lora
 
 NAME = "listen_mesh"
-VERSION = 3
+VERSION = 4
 MODES = ("lora", "lorawan", "meshtastic", "meshcore")
 MIN_SYMBOLS = 20
 MIN_CHIPS = MIN_SYMBOLS << min(lora.FACTORS)
@@ -100,5 +100,6 @@ def read(iq, rate, mode, *, owned=None):
                 "payload_crc_present": flag,
                 "payload_checked": body is not None,
                 "symbol_rate": bw / (1 << sf),
+                "duration_s": lora_body.seconds(best),
             },
         )

@@ -820,10 +820,20 @@ association is only likely. A search window, the rounding margin above or
 a chain of links through other bursts cannot supply a check. Replacing a
 checked interval withdraws its old associations.
 
+The viewer keeps a second, wider explanation apart from the harvest. A
+strong packet shows in every channel cut at the same time, so energy that
+starts and stops with a checked packet beside it needs no search of its
+own. The limits belong to the packet's type and count from its centre. The
+packet's own length gives its time on air, and energy on the air before or
+after the packet is not explained. The key, reason and offset stay in the
+viewer's derived tables, which it can rebuild without the rule.
+
 For narrow `observe` cuts, the worker can also keep evidence from the
 individual burst in `facts.fragment`. A whole DMR base data sync fits
 in five milliseconds. It says nothing about the slot type without the
 symbols on either side. FLEX needs its mode, sync and frame information.
+A FLEX frame whose first block says that no address follows is no fragment: the paging reader
+gives it as a checked idle frame, even when the transmitter stops there.
 The respective packet readers use the same fragment checks on leftover
 energy. Neither path creates a message from a fragment.
 
@@ -841,10 +851,11 @@ A DMR data packet belongs to the cut containing its header sync. That cut can
 read a bounded stretch of contiguous samples beyond its end to finish checking
 the body. Adjacent saved cuts supply the same context without owning the result.
 A gap cannot complete a packet.
-For the LoRa and Sigfox packet readers, the onset owns the result even when
-its checksum needs samples from a later cut. The bank queues this extra context
-only on the requested tunings. Other readers keep their original window sizes,
-and a saved-cut replay uses its neighbours as context without replacing them.
+For the LoRa, Sigfox and pulse-train packet readers, the onset owns the result
+even when its checksum or its end needs samples from a later cut. The bank
+queues this extra context only on the requested tunings. Other readers keep
+their original window sizes, and a saved-cut replay uses its neighbours as
+context without replacing them.
 
 The catalogue tracks analysis of a recording as a whole. Harvest needs a separate
 claim for each requested passband and detector. Its private SQLite file

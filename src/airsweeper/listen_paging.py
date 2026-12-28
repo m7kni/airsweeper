@@ -13,13 +13,16 @@ import numpy as np
 from scipy import ndimage, signal
 
 from airsweeper import listen_pages
+from airsweeper.channel import Channel
+from airsweeper.detectors.paging import Flex
 from airsweeper.diagnostics import decoder_env, run_program
 from airsweeper.listen_bursts import bounds, spans
 from airsweeper.listen_fields import page
 from airsweeper.listen_readers import ReaderError
+from airsweeper.model import Candidate, Span
 
 NAME = "listen_paging"
-VERSION = 3
+VERSION = 4
 MODES = ("pocsag", "flex")
 
 TOLERANCE = 0.011
@@ -574,7 +577,47 @@ def read(iq, rate, mode, *, owned=None):
             rows.extend(row for row in stream if row[2]["routing"] not in routes)
             rows.sort(key=lambda row: row[0])
             stats = max(stats, totals, key=lambda pair: pair[0])
+        read_already = {item["routing"][:6] for _, _, item in rows}
+        rows.extend(row for row in _idle(iq, rate) if row[2]["routing"] not in read_already)
+        rows.sort(key=lambda row: row[0])
     return rows, stats
+
+
+def _idle(iq, rate):
+    """Name frames that say themselves that they hold no page.
+
+    A system with nothing to send can stop after the first of the eleven blocks, so the frame
+    is on the air for 0.3 s. multimon-ng reports nothing for it.
+    """
+    taps = signal.firwin(201, min(CHANNEL_HZ, 0.45 * rate), fs=rate).astype(np.float32)
+    guard, size = rate, rate * CHUNK_SECONDS
+    for pos in range(0, len(iq), size):
+        first = max(0, pos - guard)
+        part = np.asarray(iq[first : pos + size + guard], np.complex64)
+        if len(part) < rate // 4:
+            continue
+        part = signal.oaconvolve(part, taps, mode="same").astype(np.complex64)
+        times = (Span(0, len(part) / rate),)
+        source = Candidate(0, -CHANNEL_HZ, CHANNEL_HZ, 0, 0, 0, 1, times)
+        reader = Flex()
+        for at, mode, cycle, frame in reader.empty_frames(Channel(source, rate, part, times, 0)):
+            if not pos <= round(first + at * rate) < pos + size:
+                continue
+            baud, levels = reader.MODES[mode]
+            yield (
+                first / rate + at,
+                "BCH and checksums",
+                {
+                    "speed": baud * (levels // 2),  # bits a second, as multimon-ng gives it
+                    "levels": levels,
+                    "routing": f"{cycle:02}.{frame:03}",
+                    "type": "idle",
+                    # From the sync word to the end of the first block: 96 bits, then the
+                    # second sync and the block. This is a measured length, not a window.
+                    "duration_s": 96 / 1600 + 0.025 + 0.16,
+                    "time_basis": "",
+                },
+            )
 
 
 def _read_cuts(iq, rate, mode, cuts):
