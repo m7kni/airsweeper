@@ -138,8 +138,10 @@ def reader_context(name: str) -> ReaderContext:
 def build(name: str) -> str:
     from airsweeper import listen
 
+    package = Path(listen_fields.__file__).parent
     files = [
         Path(__file__),
+        package / "channel.py",
         Path(events.__file__),
         Path(association.__file__),
         Path(slices.__file__),
@@ -178,30 +180,17 @@ def build(name: str) -> str:
             companion = Path(listen_fields.__file__).with_name("listen_mpt.py")
             if companion.is_file():
                 files.append(companion)
-        if name in {
-            "packet-pocsag",
-            "packet-flex",
-            "packet-x3d",
-            "packet-toyota-tpms",
-            "packet-e9ca",
-        }:
-            files.append(Path(listen_fields.__file__).with_name("listen_bursts.py"))
-        if name.startswith("packet-"):
-            module = Path(listen_fields.__file__).with_name(
-                MODULES.get(name[7:], "listen_fields") + ".py"
-            )
-            if module.is_file():
-                files.append(module)
-        if name == "packet-pocsag":
-            files.append(Path(listen_fields.__file__).with_name("listen_pages.py"))
-        if name == "packet-dmr":
-            files.append(Path(listen_fields.__file__).with_name("listen_dmr_data.py"))
-        if name in {"packet-repeated-ppm", "packet-fsk-30000"}:
-            files.append(Path(listen_fields.__file__).parent / "detectors" / "burst_formats.py")
-        elif name == "packet-fsk-2504":
-            files.append(Path(listen_fields.__file__).parent / "detectors" / "srd.py")
-        elif name == "packet-polled-20000":
-            files.append(Path(listen_fields.__file__).parent / "detectors" / "polled_fsk.py")
+        family = MODULES.get(name.removeprefix("packet-"))
+        if family:
+            files.append(package / f"{family}.py")
+        # Follow the active mode, not every import in a multi-mode reader.
+        # For example, X3D shares the home reader but uses the external sensor path.
+        if name == "packet-x3d":
+            files.append(package / "listen_sensors.py")
+        elif family == "listen_home" or name == "packet-telemetry-crc8":
+            files.append(package / "listen_srd.py")
+        if name == "packet-x3d" or (family == "listen_sensors" and name != "packet-telemetry-crc8"):
+            files.extend((package / "detectors/sensors.py", package / "listen_bursts.py"))
     elif name.startswith("listen-"):
         files.extend(sorted(Path(listen.__file__).parent.glob("*.py")))
         if name[7:] in amateur.AMATEUR:
@@ -216,6 +205,12 @@ def build(name: str) -> str:
             files.append(Path(listen_fields.__file__).parent / "detectors" / "amateur.py")
         if name[7:] in amateur.CALLS:
             files.extend((Path(amateur.__file__), Path(assembly.__file__), Path(copies.__file__)))
+        if name[7:] in events.ANALOGUE or name == "listen-auto":
+            files.append(package / "detectors/analogue.py")
+        if name[7:] in (amateur.CALLS - events.ANALOGUE) | SIGNALLING:
+            files.append(package / "detectors/fourfsk.py")
+        if name.startswith("listen-packet-"):
+            files.append(package / "listen_packet.py")
         if name in {"listen-dmr", "listen-auto"}:
             folder = Path(listen_fields.__file__).parent
             files.extend(
@@ -226,9 +221,71 @@ def build(name: str) -> str:
         files.append(Path(inspect.getfile(registry()[name].examine)))
     if name in {"psk31", "listen-psk31"}:
         files.append(Path(listen_fields.__file__).with_name("varicode.py"))
+    # Helpers used by individual modes, including lazy imports.
+    by_reader = {
+        "packet-repeated-ppm": ("detectors/burst_formats.py",),
+        "packet-fsk-30000": ("detectors/burst_formats.py",),
+        "packet-fsk-2504": ("detectors/srd.py",),
+        "packet-polled-20000": ("detectors/polled_fsk.py",),
+        "packet-cc-50000": ("detectors/cc50.py",),
+        "packet-wmbus": ("listen_knx.py",),
+        "packet-knx-rf": ("listen_knx.py",),
+        "packet-zigbee-subghz": ("listen_sun.py",),
+        "packet-wize-ld1200": ("detectors/telemetry.py",),
+        "telemetry-4fsk": ("detectors/telemetry.py",),
+        "packet-e9ca": ("listen_bursts.py",),
+        "packet-pocsag": ("listen_bursts.py", "listen_pages.py"),
+        "packet-flex": ("listen_bursts.py",),
+        "packet-dmr": ("listen_dmr_data.py", "listen/positions.py"),
+        "packet-pocsag-512-batch": ("detectors/paging.py",),
+        "packet-dcs": ("detectors/analogue.py",),
+        "packet-dme": ("detectors/aviation.py", "detectors/amateur.py"),
+        "packet-nav-ident": ("detectors/aviation.py", "detectors/amateur.py"),
+        "packet-beacon-406-sgb": ("detectors/reed_solomon.py",),
+        "packet-lrpt": ("detectors/reed_solomon.py",),
+        "packet-hrpt": ("detectors/reed_solomon.py",),
+        "packet-sat-telemetry": ("listen_packet.py",),
+        "mpt": ("detectors/trunking.py",),
+        "listen-smartnet": ("detectors/trunking.py",),
+        "listen-edacs": ("detectors/trunking.py",),
+        "listen-p25-data": ("detectors/trunking.py",),
+        "listen-tetra-bsch": ("detectors/tetra.py",),
+        "listen-dstar-data": ("detectors/hdlc.py",),
+        "vdl2": ("detectors/reed_solomon.py",),
+        "ils": ("detectors/amateur.py",),
+        "lj1200": ("listen_lj1200.py", "detectors/fourfsk.py"),
+        "dmr-short-lc": ("listen_dmr.py", "detectors/fourfsk.py"),
+    }
+    files.extend(package / path for path in by_reader.get(name, ()))
+    # Shared DSP used by both packet readers and channel detectors.
+    helpers = {
+        "listen_meters.py": ("listen_srd.py",),
+        "listen_mesh.py": ("lora_body.py", "detectors/lora.py"),
+        "listen_packet_fec.py": ("listen_packet.py", "detectors/packet.py"),
+        "listen_satellite.py": ("detectors/satellite.py",),
+        "listen_srd.py": ("detectors/srd.py",),
+        "detectors/sensors.py": ("data/rtl_433.toml",),
+        "listen_sigfox.py": ("detectors/srd.py",),
+        "listen_packet.py": ("detectors/hdlc.py",),
+        "detectors/cc50.py": ("detectors/srd.py",),
+        "detectors/telemetry.py": ("detectors/srd.py", "detectors/hdlc.py"),
+        "detectors/packet.py": ("detectors/hdlc.py", "detectors/reed_solomon.py"),
+        "detectors/trunking.py": ("detectors/fourfsk.py",),
+        "detectors/sondes.py": ("detectors/hdlc.py",),
+        "detectors/dsc.py": ("detectors/hdlc.py",),
+    }
+    pending = deque(files)
+    seen = set()
     digest = hashlib.sha256()
-    for path in files:
+    while pending:
+        path = pending.popleft()
+        if path in seen:
+            continue
+        seen.add(path)
         digest.update(path.read_bytes())
+        if path.is_relative_to(package):
+            source = path.relative_to(package).as_posix()
+            pending.extend(package / dep for dep in helpers.get(source, ()))
     return digest.hexdigest()
 
 
