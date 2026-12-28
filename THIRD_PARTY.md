@@ -33,6 +33,14 @@ For telemetry: OpenTelemetry and googleapis-common-protos (Apache-2.0) and proto
 
 Each carries its licence text in its `dist-info` folder.
 
+The optional `archive` extra uses [Apache Arrow](https://github.com/apache/arrow/blob/apache-arrow-27.0.0/LICENSE.txt)
+(PyArrow, Apache-2.0) to write and check Parquet. Its wheel includes licences
+and notices for its bundled libraries. The [Zstandard library](https://github.com/facebook/zstd/blob/dev/LICENSE)
+uses the BSD licence. Archive export does not install a database extension.
+The separate analytics test runs the upstream [pg_duckdb](https://github.com/duckdb/pg_duckdb/blob/v1.2.3/LICENSE)
+image. Both the extension and [DuckDB](https://github.com/duckdb/duckdb/blob/main/LICENSE)
+use the MIT licence. Neither is bundled in the application image.
+
 ## Offline map
 
 The viewer ships the unmodified main and worker modules from [MapLibre GL JS 6.23.1](https://github.com/maplibre/maplibre-gl-js/releases/tag/v6.23.1) (BSD-3-Clause). The release archive `dist.zip` has SHA-256 `d53d30e7a87847a9a68e9ec5fe6cdfe23e9432bd73c6c4e4612366f905b19acd`. The [notices](src/airsweeper/viewer/static/vendor/maplibre-LICENSE) include the licence texts for code in both source maps, using the release lockfile for versions and the upstream licence files for terms. For MLT we use the MIT option. No map data ships with the viewer.

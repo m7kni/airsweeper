@@ -63,6 +63,8 @@ _FILTER = {
     "seconds": _RANGE,
     "encrypted": B,
     "message_group": enum(*GROUPS),
+    "call_visibility": enum("visible", "hidden", "all")
+    | {"description": "Calls only. Without this filter, short and silent calls are included."},
     "routine": B | {"description": "Include routine frames. Off by default."},
 }
 _CHECKED = obj(state=S, checked=T)

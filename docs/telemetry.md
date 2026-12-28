@@ -71,6 +71,12 @@ If you use the telemetry wrapper with `--phase record`, replace it with `--phase
 
 Keep the collector private. Recording file names can contain a frequency, a time or a radio label. They may appear in spans and logs. Use plain names for imported recordings. File names and frequencies never become metric labels. Leave endpoint credentials out of command arguments, file names and service settings. The [privacy rules](law-and-privacy.md) also apply to exported diagnostics.
 
+## Check a scheduled listening copy pass
+
+For `listen enhance`, filter on `radio.role=enhance`. At the end of the pass, `radio.job.files.done` counts new copies and `radio.job.files.errors` counts failed attempts. `radio.job.files.waiting` includes failed files and any files the program did not reach. An empty pass reports three zeros and starts no child. A non-empty pass times one batch in `radio.job.child.duration`. File names and program output stay out of all three signals.
+
+Some commands start telemetry themselves rather than using the common command wrapper. These include `cluster run` and the `listen` commands `conversations`, `enhance`, `import`, `transcribe`, `sync` and `embed`. Do not expect a command trace from `listen modes`, `listen query`, `listening export`, `integrations sondehub`, `cluster-plan`, `cluster-check` or the viewer import and clip commands.
+
 ## Tell local losses from delivery failures
 
 `radio.job.lost`, shown as **Telemetry lost locally** on the job dashboard, counts events lost in the airsweeper dispatcher. It does not count drops in the OpenTelemetry batch queues or failures at the receiver.

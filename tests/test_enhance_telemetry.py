@@ -3,9 +3,11 @@
 import json
 import sys
 
+import numpy as np
 import pytest
 
 from airsweeper import cli
+from airsweeper.synth.base import fm
 from tests.test_listen_service_telemetry import attributes, metric_points
 from tests.test_telemetry import signals
 
@@ -16,6 +18,7 @@ pytest_plugins = ("tests.test_listen_enhance", "tests.test_listen_service_teleme
 def test_enhance_telemetry_preserves_outputs(
     tmp_path, model, local_otlp, monkeypatch, capfd, good, bad
 ):
+    tone = fm(np.full(80, 440.0), 8000).real.tobytes()
     child = tmp_path / "python"
     child.write_text(
         f"#!{sys.executable}\n"
@@ -29,12 +32,14 @@ class Samples(list):
     ndim = 1
 
 def read(stream, dtype):
-    if stream.read() == b"invented-invalid":
+    data = stream.read()
+    if not data:
         raise ValueError("error-body-marker")
-    return Samples([0.0]), 8000
+    return Samples(data), 8000
 
 sys.modules["soundfile"] = SimpleNamespace(
-    read=read, write=lambda name, *args, **kwargs: pathlib.Path(name).write_bytes(b"invented-copy"),
+    read=read,
+    write=lambda name, audio, *args, **kwargs: pathlib.Path(name).write_bytes(bytes(audio)),
 )
 sys.modules["dpdfnet"] = SimpleNamespace(enhance=lambda data, *args, **kwargs: data)
 print("stdout-program-marker")
@@ -53,7 +58,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         rows = []
         for i in range(good + bad):
             filename = f"private-filename-marker-{i}.mp3"
-            (folder / filename).write_bytes(b"invented-good" if i < good else b"invented-invalid")
+            (folder / filename).write_bytes(tone if i < good else b"")
             rows.append(
                 {
                     "mode": "airband-am",
@@ -81,10 +86,16 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     with monkeypatch.context() as patch:
         patch.setenv("OTEL_SDK_DISABLED", "true")
         off = run("disabled")
+    assert not local_otlp
     on = run("enabled")
     assert on == off
     assert on[0] == int(bool(bad))
-    assert sum(name.endswith(".listening.mp3") for name in on[2]) == good
+    assert on[2] == {
+        **{
+            f"private-filename-marker-{i}.mp3": tone if i < good else b"" for i in range(good + bad)
+        },
+        **{f"private-filename-marker-{i}.listening.mp3": tone for i in range(good)},
+    }
     if good + bad:
         assert "stdout-program-marker\n" in on[1].out
         assert "stderr-program-marker\n" in on[1].err
@@ -124,12 +135,12 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         assert not calls and not durations and not child_summary
 
     program = [attributes(log) for log in logs if log.body.string_value == "child"]
-    if bad:
-        (failure,) = program
-        assert failure["radio.command"] == "python"
-        assert failure["radio.exit_code"] == 1
-        assert failure["radio.duration"] > 0
-    else:
-        # Short successes are visible in the aggregates, not individual logs.
-        assert not program
+    # Only failed or slow runs produce a child log. Successful fast runs still count.
+    assert len(program) == int(
+        bool(bad) or child_summary.get("radio.child.python.seconds", 0) >= 60
+    )
+    if program:
+        assert program[0]["radio.command"] == "python"
+        assert program[0]["radio.exit_code"] == int(bool(bad))
+        assert program[0]["radio.duration"] == child_summary["radio.child.python.seconds"]
     assert all(b"-marker" not in body for _, body in seen)

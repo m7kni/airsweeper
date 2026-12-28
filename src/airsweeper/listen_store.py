@@ -248,6 +248,25 @@ def _source(r: dict, row: dict, folder: Path) -> dict:
     }
 
 
+def _compatible_capture(legacy: tuple, r: dict) -> bool:
+    """Missing v1 metadata is not a conflict, but a reused path is not proof."""
+    radio, hz, rate, start, seconds = legacy
+    if radio and r.get("radio") and radio != str(r["radio"]):
+        return False
+    try:
+        for old, key in ((hz, "hz"), (rate, "fs"), (seconds, "seconds")):
+            if old is not None and r.get(key) not in (None, "") and old != float(r[key]):
+                return False
+        if start and r.get("start") and _stamp(start) != _stamp(r["start"]):
+            return False
+        rate = rate or r.get("fs")
+        if seconds is not None and rate and r.get("samples") not in (None, ""):
+            return round(float(seconds) * int(rate)) == int(r["samples"])
+    except TypeError, ValueError, OverflowError:
+        return False
+    return True
+
+
 def _recording(db: sqlite3.Connection, r: dict) -> int:
     uid = identity(r)
     path = str(r["path"])
@@ -259,16 +278,25 @@ def _recording(db: sqlite3.Connection, r: dict) -> int:
         )
         return old[0]
     other = db.execute(
-        "SELECT 1 FROM recordings JOIN recording_identity ON recordings.id=recording WHERE recordings.path=?",
+        """SELECT id,recording,radio,centre_hz,rate,start,seconds FROM recordings
+           LEFT JOIN recording_identity ON recordings.id=recording WHERE recordings.path=?""",
         (path,),
     ).fetchone()
-    if other:
-        path = path + "#" + uid
-    rec = db.execute(
-        """INSERT INTO recordings(path,radio,centre_hz,rate,start,seconds) VALUES(?,?,?,?,?,?)
-       ON CONFLICT(path) DO UPDATE SET path=excluded.path RETURNING id""",
-        (path, r.get("radio"), r.get("hz"), r.get("fs"), r.get("start"), r.get("seconds")),
-    ).fetchone()[0]
+    if other and other[1] is None and _compatible_capture(other[2:], r):
+        rec = other[0]
+    else:
+        # A generated suffix can itself be a literal path. Never adopt that row.
+        if other:
+            base = path = f"{path}#{uid}"
+            suffix = 0
+            while db.execute("SELECT 1 FROM recordings WHERE path=?", (path,)).fetchone():
+                suffix += 1
+                path = f"{base}#{suffix}"
+        rec = db.execute(
+            """INSERT INTO recordings(path,radio,centre_hz,rate,start,seconds) VALUES(?,?,?,?,?,?)
+               RETURNING id""",
+            (path, r.get("radio"), r.get("hz"), r.get("fs"), r.get("start"), r.get("seconds")),
+        ).fetchone()[0]
     db.execute("INSERT INTO recording_identity VALUES(?,?,?)", (uid, rec, str(r["path"])))
     return rec
 

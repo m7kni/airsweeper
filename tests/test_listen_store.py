@@ -5,6 +5,7 @@ import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from importlib.resources import files
 
 import numpy as np
 import pytest
@@ -306,6 +307,60 @@ with store.run(path,{}) as state:
                 assert db.execute(f"select count(*) from {table}").fetchone() == (n,)
             assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         assert len(list(tmp_path.glob("*.mp3"))) == 1
+
+
+@pytest.mark.parametrize(
+    ("change", "compatible"),
+    [
+        ({}, True),
+        ({"receiver": None}, True),
+        ({"centre_hz": 441_000_000}, False),
+        ({"sample_rate": 96000}, False),
+        ({"receiver": "second"}, False),
+        ({"recording_start": "2025-01-01T00:00:00.000001Z"}, False),
+        ({"recording_seconds": 3}, False),
+        ({"recording_seconds": None, "recording_samples": 144000}, False),
+    ],
+)
+def test_import_v1_recording_identity(tmp_path, change, compatible):
+    path = tmp_path / "listen.db"
+    path.touch(mode=0o600)
+    source = str(tmp_path / "generated")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript(files("airsweeper").joinpath("listen_store.sql").read_text())
+        db.execute(
+            """INSERT INTO recordings(id,path,radio,centre_hz,rate,start,seconds)
+               VALUES(1,?,'first',440000000,48000,'2025-01-01T00:00:00Z',2)""",
+            (source,),
+        )
+        # A real path can also occupy the usual disambiguating suffix.
+        db.execute("INSERT INTO recordings(id,path) VALUES(2,?)", (source + "#new",))
+    row = {
+        "recording": "generated",
+        "recording_uid": "new",
+        "receiver": "first",
+        "centre_hz": 440_000_000,
+        "sample_rate": 48000,
+        "recording_start": "2025-01-01T00:00:00.000000Z",
+        "recording_seconds": 2,
+        "utc": "2025-01-01T00:00:01Z",
+        "frequency_hz": 440_000_000,
+        "mode": "sample",
+        "status": "audio",
+        **change,
+    }
+    (tmp_path / "calls.jsonl").write_text(json.dumps(row) + "\n")
+    for _ in range(2):
+        assert cli.main(["listen", "import", "--database", str(path), str(tmp_path)]) == 0
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute(
+            """SELECT i.uid,i.location,c.recording FROM calls c
+               JOIN recording_identity i ON i.recording=c.recording"""
+        ).fetchall() == [("new", source, 1 if compatible else 3)]
+        assert db.execute("SELECT path,centre_hz FROM recordings WHERE id=1").fetchone() == (
+            source,
+            440_000_000,
+        )
 
 
 def test_moved_and_same_named_recordings(tmp_path):

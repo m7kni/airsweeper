@@ -261,12 +261,12 @@ async def after_a_load(db: Database) -> None:
     async with db.edit() as conn:
         if not await store.copy_there(conn):
             return
-        # A rebuilt copy can end at the same number, but its table is then another file. A new
-        # database server could repeat both, but not its start time. The hour covers a load that
-        # only removes items.
+        # A rebuild can reuse the last number. A view has an OID but no file.
+        # Include the server start time and check hourly for deletions too.
         marker = await (
             await conn.execute(
-                """SELECT max(id),pg_relation_filenode('radio.event'),pg_postmaster_start_time(),
+                """SELECT max(id),'radio.event'::regclass::oid,pg_relation_filenode('radio.event'),
+                    pg_postmaster_start_time(),
                     date_trunc('hour',now())
                 FROM radio.event"""
             )

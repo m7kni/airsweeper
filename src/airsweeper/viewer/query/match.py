@@ -426,6 +426,31 @@ async def _named(
     return rows
 
 
+def _call_visibility(match: Match) -> None:
+    """Use the measured audio peak, never the radio level or the absence of speech.
+
+    A message belongs to the call by recording, channel, time and compatible slot.
+    Test its check alone: neither text nor access to the payload is required.
+    """
+    visibility = match.filter.call_visibility
+    if not visibility:
+        return
+    match.add("e.kind='call'")
+    if visibility == "all":
+        return
+    cutoff = f"AND note.id<={match.value(match.marker)}" if match.marker is not None else ""
+    hidden = f"""EXISTS(SELECT FROM call c WHERE c.event_id=e.id AND NOT {content.ENCRYPTED}
+        AND (coalesce(c.audio_seconds,e.seconds)<0.7::real OR
+            (jsonb_typeof(e.fields->'audio_peak_dbfs')='number'
+             AND e.fields->'audio_peak_dbfs' < '-50'::jsonb))
+        AND NOT EXISTS(SELECT FROM event note WHERE note.kind='message' AND note.checked='passed'
+            AND note.recording_id=e.recording_id AND note.freq_hz=e.freq_hz {cutoff}
+            AND note.t BETWEEN e.t AND e.t+coalesce(c.audio_seconds,e.seconds,0)*interval '1 second'
+            AND (c.slot IS NULL OR coalesce(note.fields->>'slot',note.fields->'decoded'->>'slot',
+                c.slot::text)=c.slot::text)))"""
+    match.add(hidden if visibility == "hidden" else f"NOT {hidden}")
+
+
 async def compile(
     conn: AsyncConnection, given: Filter, marker: int | None = None, *, hidden: bool = False
 ) -> Match:
@@ -502,6 +527,7 @@ async def compile(
         own, corrected = _field(match, part)
         match.corrected.append(corrected)
         match.add(f"({own} OR {_ITEM.format(corrected)})", plain=own)
+    _call_visibility(match)
     await _edits(conn, match)
     await _terms(conn, match)
     await _kinds(conn, match, hidden=hidden)

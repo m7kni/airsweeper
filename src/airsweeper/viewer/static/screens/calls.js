@@ -6,11 +6,11 @@ import { h } from "../core/dom.js";
 import { redraw } from "../core/focus.js";
 import { conversations } from "../core/conversations.js";
 import { statusName, systemName } from "../core/names.js";
-import { button, choice, field } from "../core/parts.js";
+import { button, check, choice, field } from "../core/parts.js";
 import { firstPage, resultList } from "../core/results.js";
 import { band, ticks, times } from "./search.js";
 
-const CALLS = { kind: "call" };
+const callFilters = (filters) => ({ kind: "call", call_visibility: filters.call_visibility || "visible" });
 const STATUS = [["", "Any"], ...["audio", "encrypted-skip", "failed"].map((value) => [value, statusName(value)])];
 const COLOURS = Array.from({ length: 16 }, (_, code) => [String(code), String(code)]);
 
@@ -113,6 +113,7 @@ function person(label, name, filters, open, signal) {
 
 function render(view, ctx) {
   const { filters } = ctx.address;
+  const CALLS = callFilters(filters);
   const typed = (filters.q || []).join(" ").trim();
   const each = ctx.address.tab === "calls"; // one row for each call. Without it, one card for each conversation
   const of = each ? undefined : conversations(Object.keys(filters).some((name) => name !== "mode"));
@@ -149,7 +150,7 @@ function render(view, ctx) {
     const href = to(next, nextTab);
     problem.hidden = true;
     box.removeAttribute("aria-invalid");
-    const reply = (async () => firstPage({ ...next, ...CALLS }, signal, nextTab === "calls" ? undefined : conversations()))();
+    const reply = (async () => firstPage({ ...next, ...callFilters(next) }, signal, nextTab === "calls" ? undefined : conversations()))();
     try {
       await reply;
     } catch (error) {
@@ -248,6 +249,10 @@ function render(view, ctx) {
     h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search the calls"), box, h("button", { class: "btn main" }, "Search")),
     problem,
     h("div", { class: "sbar" },
+      check("Include short and silent calls", {
+        id: "c-include", checked: one(filters, "call_visibility") === "all",
+        on: { change: ({ target }) => open((now) => ({ ...now, call_visibility: target.checked ? "all" : "" })) },
+      }),
       choice("What to list", [["", "Conversations"], ["calls", "Calls"]], each ? "calls" : "", (tab) => open((now) => now, tab)),
       h("span", { class: "quiet small" }, each ? "Every call on its own." : "One card for each conversation with a call that fits.")),
     h("div", { class: "split" },

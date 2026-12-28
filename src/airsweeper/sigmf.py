@@ -16,6 +16,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from hashlib import file_digest, sha512
+from itertools import pairwise
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any, Self
@@ -347,6 +348,25 @@ def import_sidecar(path: Path) -> Path:
     return sidecar
 
 
+def _check_index(meta: Meta, size: int | None = None) -> None:
+    if type(meta.samples) is not int or meta.samples < 0:
+        raise RecordingError(f"{meta.file}: invalid sample count")
+    offsets = meta.frames
+    if not offsets:
+        return
+    rate = meta.rate_hz
+    if (
+        type(rate) is not int
+        or rate <= 0
+        or len(offsets) != (meta.samples + rate - 1) // rate
+        or any(type(offset) is not int for offset in offsets)
+        or offsets[0] != 0
+        or any(b <= a for a, b in pairwise(offsets))
+        or (size is not None and offsets[-1] >= size)
+    ):
+        raise RecordingError(f"{meta.file}: invalid frame index")
+
+
 def read_meta(path: Path, *, sequential: bool = False, allow_missing_data: bool = False) -> Meta:
     """Read a single tuning, allowing our gap markers within it.
 
@@ -380,8 +400,14 @@ def read_meta(path: Path, *, sequential: bool = False, allow_missing_data: bool 
     if sequential and not data.exists() and not file_name.endswith(".zst"):
         data = data.with_name(file_name + ".zst")
         file_name = data.name
-    samples = info.get("airsweeper:samples")
-    if samples is None:
+    frames = info.get("airsweeper:frames", [])
+    if not isinstance(frames, list):
+        raise RecordingError(f"{file_name}: invalid frame index")
+    if "airsweeper:samples" in info:
+        samples = info["airsweeper:samples"]
+    elif frames:
+        raise RecordingError(f"{file_name}: missing sample count")
+    else:
         if not allow_missing_data and not data.exists():
             raise RecordingError(f"{file_name} is missing")
         samples = 0
@@ -408,7 +434,7 @@ def read_meta(path: Path, *, sequential: bool = False, allow_missing_data: bool 
         format=format_,
         rate_hz=rate,
         centre_hz=centre,
-        samples=int(samples),
+        samples=samples,
         start=str(capture.get("core:datetime", "1970-01-01T00:00:00Z")),
         file=file_name,
         radio=str(info.get("airsweeper:radio", "import")),
@@ -430,8 +456,9 @@ def read_meta(path: Path, *, sequential: bool = False, allow_missing_data: bool 
         scale=float(info.get("airsweeper:scale", 1.0)),
         scale_reason=str(info.get("airsweeper:scale_reason", "")),
         full_scale=float(info.get("airsweeper:full_scale", FULL_SCALE[format_])),
-        frames=tuple(int(offset) for offset in info.get("airsweeper:frames", ())),
+        frames=tuple(frames),
     )
+    _check_index(meta)
     if (len(captures) != 1 or reference == "relative") and (
         not all(isinstance(cap, dict) for cap in captures)
         or [
@@ -513,6 +540,8 @@ class Reader:
             size = self._path.stat().st_size
         except OSError as error:
             raise RecordingError(f"{meta.file} is missing") from error
+        self._size = size
+        _check_index(meta, size)
         if not meta.frames and size < meta.samples * meta.sample_bytes:
             raise RecordingError(f"{meta.file} is shorter than its metadata says")
         self._file = self._path.open("rb")
@@ -530,16 +559,23 @@ class Reader:
         if self._cached and self._cached[0] == index:
             return self._cached[1]
         offsets = self.meta.frames
-        self._file.seek(offsets[index])
-        end = offsets[index + 1] if index + 1 < len(offsets) else -1
-        packed = self._file.read(end - offsets[index] if end > 0 else -1)
-        expected = min(self.meta.rate_hz, self.meta.samples - index * self.meta.rate_hz)
+        end = offsets[index + 1] if index + 1 < len(offsets) else self._size
+        span = end - offsets[index]
+        rate = self.meta.rate_hz
+        expected = min(rate, self.meta.samples - index * rate) * self.meta.sample_bytes
+        # Allow the same overhead as the bit-shuffled archive, including a short last second.
+        if span > expected + expected // 4 + 1024:
+            raise RecordingError(f"{self.meta.file}: second {index} is too large")
         try:
-            data = np.frombuffer(zstd.decompress(packed), DTYPES[self.meta.format])
-        except (zstd.ZstdError, ValueError) as error:
+            self._file.seek(offsets[index])
+            packed = self._file.read(span)
+            decoder = zstd.ZstdDecompressor()
+            raw = decoder.decompress(packed, expected + 1)
+        except (OSError, zstd.ZstdError, ValueError) as error:
             raise RecordingError(f"{self.meta.file}: second {index} is damaged") from error
-        if data.size != 2 * expected:
+        if len(packed) != span or len(raw) != expected or not decoder.eof or decoder.unused_data:
             raise RecordingError(f"{self.meta.file}: second {index} has the wrong length")
+        data = np.frombuffer(raw, DTYPES[self.meta.format])
         self._cached = (index, data)
         return data
 

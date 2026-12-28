@@ -42,7 +42,7 @@ jobs:
       id-token: write # obtains keyless signing credentials
       attestations: write # publishes provenance attestations
       security-events: write # uploads container scan results
-    uses: rknightion/.github/.github/workflows/container-publish.yml@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
+    uses: rknightion/.github/.github/workflows/container-publish.yml@61247492823cb231400390e041f7221e23783f04 # v1.69.12
     with:
       checkout-ref: ${{ github.sha }}
       release-tag: ${{ inputs.release_tag }}
@@ -60,7 +60,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {ref: "${{ github.sha }}", persist-credentials: false}
-      - uses: rknightion/.github/.github/actions/setup-just@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
+      - uses: rknightion/.github/.github/actions/setup-just@61247492823cb231400390e041f7221e23783f04 # v1.69.12
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io

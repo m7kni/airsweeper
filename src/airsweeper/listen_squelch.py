@@ -8,7 +8,7 @@ from scipy import signal
 from airsweeper.detectors.analogue import AUDIO_HZ, DCS_RATE, dcs_codes
 
 NAME = "dcs"
-VERSION = 1
+VERSION = 2
 BITS = 23
 PERIOD = AUDIO_HZ * BITS / DCS_RATE
 WINDOW = ceil(5.1 * PERIOD)
@@ -34,14 +34,16 @@ def _window(y):
     reference = hard.sum(axis=0) >= 3
     if np.count_nonzero(np.all(hard == reference, axis=1)) < 4 or not 4 <= reference.sum() <= 19:
         return None
-    codes = dcs_codes(reference)
-    if not codes:
-        return None
-    return float(mid), AUDIO_HZ * BITS / lag, codes
+    return float(mid), AUDIO_HZ * BITS / lag, reference
 
 
 def read(iq, rate, mode="dcs"):
-    """Return one row per run, with times relative to this cut and no audio."""
+    """Return accepted rows and (passed, failed) repeated-ring runs in this cut.
+
+    Only four matching words in a complete window qualify for a code check.
+    Count the run, not each word, overlapping window or possible reading.
+    A continuous transmission can supply a separate run in another cut.
+    """
     if mode != NAME or rate < AUDIO_HZ:
         raise ValueError("DCS needs a channel at 8000 samples a second or more")
     if len(iq) < 0.9 * rate:
@@ -51,11 +53,23 @@ def read(iq, rate, mode="dcs"):
     fm = np.angle(x[1:] * x[:-1].conj()) * (AUDIO_HZ / (2 * np.pi))
     y = signal.sosfilt(signal.butter(5, 165, fs=AUDIO_HZ, output="sos"), fm)
     groups = []
+    failures = 0
+    last_failed = -WINDOW
+    failed_ring = b""
     for start in range(0, len(y) - WINDOW + 1, round(PERIOD)):
         hit = _window(y[start : start + WINDOW])
         if hit is None:
             continue
-        offset, baud, codes = hit
+        offset, baud, reference = hit
+        codes = dcs_codes(reference)
+        if not codes:
+            # No start marker: any rotation is the same ring. Group failed
+            # windows separately so they cannot split a successful run.
+            ring = reference.tobytes()
+            if start - last_failed > WINDOW or ring not in failed_ring * 2:
+                failures += 1
+            last_failed, failed_ring = start, ring
+            continue
         if not groups or start - groups[-1][-1][0] > WINDOW or codes != groups[-1][-1][3]:
             groups.append([])
         groups[-1].append((start, offset, baud, codes))
@@ -83,4 +97,4 @@ def read(iq, rate, mode="dcs"):
             ],
         }
         rows.append((first / AUDIO_HZ, "four matching Golay (23,12) words", fields))
-    return rows, (len(rows), 0)
+    return rows, (len(groups), failures)

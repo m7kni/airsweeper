@@ -47,6 +47,14 @@ A bare field name works if no filter has that name. `field.` in front always mea
 - Names, tags, notes and corrections are always read from the owner's edits, in both modes. A new or changed one is found at once, and an old one is not. The search rows hold copies of some of them, but a search never uses those.
 - A routine frame gets its search row at the worker's next look after its first edit. Until then a search finds the frame by its identities and by the edit, but not by the words of its type.
 
+## Short and silent calls
+
+**Calls** leaves out calls shorter than 0.7 seconds and calls whose measured audio peak is below −50 dBFS. The number hidden applies to the other filters across all pages. Choose **Include short and silent calls** to see them. Encrypted calls stay in the list, as do calls with a checked message on the same recording and channel during the call. If both slots are known they must agree.
+
+The filter chooses which calls can bring a conversation into the results. Opening a conversation still shows its whole context. Without `audio_peak_dbfs` in the call metadata, silence is unknown. A weak radio signal, missing sound or a missing transcript is not evidence of silence. The search does not open audio files.
+
+The JSON filter `call_visibility` selects `visible`, `hidden` or `all` calls. Search without this filter keeps its usual behaviour.
+
 ## Addresses
 
 All are under `/api/v1` and take `q` (the text), `filter` (the JSON form), `mode` (`exact` or `fuzzy`) and `zone`. With both `q` and `filter`, both must fit. If they set one button to different values, the reply is an error.

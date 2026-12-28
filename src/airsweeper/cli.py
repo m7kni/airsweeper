@@ -61,6 +61,7 @@ _LISTEN_MODE_GROUPS = {
     ),
     "packet and signalling": (
         "aprs",
+        "rds",
         "dmr-data",
         "dcs",
         *(mode for mode in NARROW_MODES if mode not in DEVICES),
@@ -168,6 +169,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     command = add("analyse", "only analyse")
     command.add_argument("--once", action="store_true", help="stop when nothing is left to do")
+    commands.add_parser("archive", help="export complete months of control frames and bursts")
     integrations = commands.add_parser("integrations", help="run an opt-in integration")
     integrations.add_subparsers(required=True).add_parser(
         "sondehub", help="preview or send checked weather balloon telemetry to a local receiver"
@@ -589,6 +591,7 @@ class App:
                     decoder=decoder,
                     database=args.database,
                     save_data=args.save_data,
+                    content=self.config.content if args.mode == "rds" else None,
                 )
         except (OSError, ValueError, sqlite3.Error, wave.Error, zstd.ZstdError, EOFError) as error:
             raise Failure(str(error)) from error
@@ -1075,6 +1078,10 @@ def _listen_modes(argv: Sequence[str]) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     values = list(sys.argv[1:] if argv is None else argv)
+    if values[:1] == ["archive"]:
+        from airsweeper import archive
+
+        return archive.command(values[1:])
     if values[:2] == ["integrations", "sondehub"]:
         from airsweeper.sondehub_command import command as sondehub
 

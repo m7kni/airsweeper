@@ -10,7 +10,8 @@ from airsweeper.detectors.satellite import Beacon406
 from airsweeper.model import Certainty
 
 NAME = "listen_satellite"
-VERSION = 1
+VERSION = 3
+COUNTED_MODES = frozenset({"beacon-406"})
 MODES = ("beacon-406", "beacon-homing")
 _USER = (
     "orbitography",
@@ -160,15 +161,37 @@ def _fields(bits, test, hz):
 
 def read(iq, rate, mode):
     """Read checked bursts from a single tuned beacon channel."""
-    if mode not in MODES or rate < 12000:
-        raise ValueError("expected a beacon channel at 12 kHz or more")
-    if mode == "beacon-homing":
+    if mode == "beacon-homing" and rate >= 12000:
         yield from homing(iq, rate)
         return
+    for _, row in _frames(iq, rate, mode):
+        if row is not None:
+            yield row
+
+
+def read_counted(iq, rate, mode, **options):
+    """Count complete synchronised frames, not individual BCH fields or unchecked tails."""
+    rows = []
+    passed = failed = 0
+    for good, row in _frames(iq, rate, mode, **options):
+        if good:
+            passed += 1
+        else:
+            failed += 1
+        if row is not None:
+            rows.append(row)
+    return rows, (passed, failed)
+
+
+def _frames(iq, rate, mode):
+    if mode not in COUNTED_MODES or rate < 12000:
+        raise ValueError("expected a beacon channel at 12 kHz or more")
     if len(iq) < rate * 0.4:
         return
     power = ndimage.uniform_filter1d(abs(iq) ** 2, round(0.004 * rate))
-    floor = float(percentile(power, 10))
+    # A cut just wider than one burst can have only a few milliseconds
+    # of quiet. Its tenth percentile then measures the carrier, not noise.
+    floor = float(percentile(power, 1 if len(iq) * 0.9 < 0.58 * rate else 10))
     peak = float(power.max())
     if peak < max(1e-12, 1.5 * floor):
         return
@@ -178,13 +201,24 @@ def read(iq, rate, mode):
     for start, stop in edges:
         if not 0.4 * rate < stop - start < 0.58 * rate:
             continue
-        result = decoder.burst(iq[start : stop + round(0.006 * rate)], rate)
+        burst = iq[start : stop + round(0.006 * rate)]
+        if stop == len(iq):
+            # The detector takes integration boundaries strictly inside the
+            # array. Make the final sample's right boundary available too.
+            burst = np.pad(burst, (0, 1))
+        result = decoder.burst(burst, rate)
         if result is None:
             continue
         certainty, long, test, bits, hz = result
-        if certainty != Certainty.DECODED or abs(hz) > 5000:
+        # The detector can report a measured long frame missing its last bits.
+        if long and len(bits) < 144:
             continue
-        yield int(start) / rate, "BCH-1 and BCH-2" if long else "BCH-1", _fields(bits, test, hz)
+        good = certainty == Certainty.DECODED
+        row = None
+        if good and abs(hz) <= 5000:
+            check = "BCH-1 and BCH-2" if long else "BCH-1"
+            row = int(start) / rate, check, _fields(bits, test, hz)
+        yield good, row
 
 
 def homing(iq, rate):

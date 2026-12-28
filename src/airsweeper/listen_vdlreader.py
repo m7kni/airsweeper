@@ -10,8 +10,9 @@ from airsweeper.detectors import aviation as air
 from airsweeper.detectors import hdlc
 
 NAME = "vdl2"
-VERSION = 2
+VERSION = 3
 MODES = (NAME,)
+COUNTED_MODES = frozenset(MODES)
 _SPS = 8
 _RATE = air.VDL_BAUD * _SPS
 _WORD = np.exp(-2j * np.pi * np.r_[0, np.cumsum(air.VDL_UNIQUE)] / 8)
@@ -41,7 +42,35 @@ def _starts(iq):
             yield at, complex(np.exp(1j * turn))
 
 
-def _frames(samples, step):
+def _avlc(bits, counts):
+    """Like hdlc.checked_frames, but see each verdict, including failed FCS."""
+    # One byte per bit. Advance by one to recognise flags sharing a zero.
+    stream = bits.tobytes()
+    flag = b"\0" + b"\1" * 6 + b"\0"
+    five = b"\1" * 5
+    start = stream.find(flag)
+    while start >= 0:
+        first = start + len(flag)
+        start = stream.find(flag, start + 1)
+        if start < 0:
+            break
+        body = stream[first:start]
+        # ISO 13239: a run of five ones must have a stuffed zero of its
+        # own. The first zero of the closing flag cannot serve as one.
+        if len(body) < 11 * 8 or five + b"\1" in body or body.endswith(five):
+            continue
+        clear = body.replace(five + b"\0", five)
+        if len(clear) < 11 * 8 or len(clear) % 8:
+            continue
+        data = np.packbits(np.frombuffer(clear, np.uint8), bitorder="little").tobytes()
+        passed = hdlc.check_passes(data)
+        if counts is not None:
+            counts[int(not passed)] += 1
+        if passed:
+            yield first, data[:-2]
+
+
+def _frames(samples, step, counts):
     """Deinterleave shortened RS rows and check HDLC within the declared bits."""
     if samples.size <= 9 * _SPS:
         return
@@ -68,8 +97,7 @@ def _frames(samples, step):
                 return
         clear.extend(code[:size])
     stream = np.unpackbits(np.frombuffer(clear, np.uint8), bitorder="little")
-    for first, _, raw in hdlc.checked_frames(stream[:length], 11, octets):
-        yield first, raw
+    yield from _avlc(stream[:length], counts)
 
 
 def _xid(info):
@@ -133,6 +161,17 @@ def _fields(raw):
 
 def read(iq, rate, mode=NAME):
     """Yield seconds, check and private fields for each checked frame in one channel."""
+    yield from _events(iq, rate, mode, None)
+
+
+def read_counted(iq, rate, mode=NAME, **options):
+    """Count AVLC FCS verdicts after header and RS recovery, before address validation."""
+    counts = [0, 0]
+    rows = list(_events(iq, rate, mode, counts, **options))
+    return rows, (counts[0], counts[1])
+
+
+def _events(iq, rate, mode, counts):
     if mode not in MODES or rate < 24000 or iq.ndim != 1:
         raise ValueError("expected one vdl2 channel at 24 kS/s or more")
     # One second of lookahead covers the sweep decoder's longest burst.
@@ -142,7 +181,7 @@ def read(iq, rate, mode=NAME):
         for at, step in _starts(part):
             if not (start - left) * _RATE <= at * rate < (start + 2 * rate - left) * _RATE:
                 continue
-            for first, raw in _frames(part[at + 15 * _SPS :], step):
+            for first, raw in _frames(part[at + 15 * _SPS :], step, counts):
                 fields = _fields(raw)
                 if fields:
                     # Logical time in the deinterleaved burst, relative to the

@@ -349,6 +349,21 @@ def test_older_release_beside_it(finished):
     assert snapshot(pg) == complete
 
 
+def test_monthly_burst_index_recovery(finished):
+    pg, act, _ = finished
+    act("load")
+    pg.execute("DROP INDEX radio.burst_page")
+    act("indexes")
+    act("indexes")
+    index, parts, attached = pg.execute(
+        """SELECT indisvalid,
+        (SELECT count(*) FROM pg_inherits WHERE inhparent='radio.burst'::regclass),
+        (SELECT count(*) FROM pg_inherits WHERE inhparent='radio.burst_page'::regclass)
+        FROM pg_index WHERE indexrelid='radio.burst_page'::regclass"""
+    ).fetchone()
+    assert index and parts == attached > 0
+
+
 def test_indexes_rebuild_after_interruption(finished):
     pg, act, _ = finished
     act("load")
@@ -680,10 +695,12 @@ def heard_twice(finished, tmp_path):
 
 def everything(pg):
     names = ("event", "call", "transcript", "document", "recording_activity", "activity_hour")
-    # An alias of t would select just the timestamp column in event and document.
+    # A table's JSON omits physical row stamps. The monthly event view exposes
+    # these explicitly for replacement checks, but undo restores logical rows,
+    # not the old transaction or tuple addresses. Compare the same fields here.
     return {
         name: rows(
-            pg, f"SELECT to_jsonb(item_row) FROM radio.{name} item_row ORDER BY item_row::text"
+            pg, f"SELECT to_jsonb(item_row) - 'ctid' - 'xmin' FROM radio.{name} item_row ORDER BY 1"
         )
         for name in names
     }

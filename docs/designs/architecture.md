@@ -29,7 +29,9 @@ A DMR decoder that times out gets one fresh attempt on either path, as described
 The adapter reports sample offsets on the 48 kHz channel clock. The exporter dates these from SigMF
 capture times and recorded gaps. Neither the catalogue nor a detector fact receives the exports.
 `listen.decode_channel` accepts a contiguous voice channel at 48 kHz, except for mono
-broadcast FM at 240 kHz. Device readers use their own rates or an explicit `channel_rate`.
+broadcast FM at 240 kHz. The explicit `rds` data mode uses the same wide channel without
+exporting audio. Its checkpoint includes the RadioText choice so a later opt-in can read
+an interval already processed for metadata. Device readers use their own rates or an explicit `channel_rate`.
 Analogue modes use the same bank and call writer.
 They run squelch, demodulation and tone measurements in process. The command passes a memory
 map. An offline worker can pass samples straight from a channel bank. Both get the same batch of
@@ -41,6 +43,10 @@ have no checksum and do not qualify as checked frames. The MDC1200 and FleetSync
 their frame checks with the sweep, which keeps counts only. The web server opens the database
 only when configured for conversation search.
 The same store accepts harvest rows from any band inside the queue writer's transaction.
+For broadcast FM, the harvest takes checked RDS service fields from the same block run
+as the detector, separately from detector facts. It never asks for RadioText. The checked
+observation and a declared passband use distinct event indices so the search copy cannot
+attribute a passing check to a declaration.
 An observation keeps the recording path, absolute sample offset and available measurements even
 after a reader recognises it. This allows another reader to replay that interval. A successful
 pass can replace the results of its decoder on one frequency and half-open sample interval.
@@ -453,6 +459,77 @@ The independent `listen embed` process reads checked messages and, with permissi
 embedding across identical texts per model and dimension. A dry run counts tokens locally. Sending
 text needs an explicit flag. Each request first commits its hashes, token count and cost in the search copy. The daily and lifetime limits include failed attempts. The two processes report counts and timing through the job telemetry
 module. Neither runs in the recording or analysis process.
+
+### Monthly telemetry on a dedicated replica
+
+The [monthly migration](../../src/airsweeper/viewer/sql/radio/0090_monthly-frames.sql)
+registers `radio.install_monthly()` for a fresh dedicated replica. The loader
+initialises the radio schema and capture tables first, then creates the
+dedicated indexes and harvest tables. `replica.initialise` calls the installer
+after `evidence.migrate`, in the same transaction, before grants or the first
+load. Restarting the loader leaves existing partitions in place.
+An ordinary search copy and a populated replica are not conversion targets.
+Keep all original recordings, sidecars and worker results.
+
+The loader already serialises changes and allocates event IDs from one sequence.
+It writes through `radio.event`, which now reads hot events and frame partitions
+without exposing a second copy. Only frames with dependent rows need a small
+parent in the hot table for the existing foreign keys. A parent has neither
+frame JSON nor raw bytes. The loader checks recording and event keys across
+both stores under its transaction lock. Do not insert directly into a leaf.
+
+Control filters use typed columns on `radio.frame`. The trigger follows the
+same rules as `listen_frames.frame_columns`: nested decoded values win unless
+null and invalid numeric codes stay in the original JSON. The JSON index
+covers only non-frame events. A filter on the raw JSON is not a substitute
+for using the typed control index.
+
+A recording prepares the UTC months it covers and one extra month before the
+burst copy starts. This native fallback also handles out of order recordings
+without a scheduler. For a result outside the declared interval the loader can
+call `radio.ensure_telemetry_month` with the observation time before copying.
+A missing month aborts the load rather than discarding evidence. The viewer
+replica tests use this layout through the same loader as a dedicated replica.
+
+#### Exporting closed months
+
+Install the optional `archive` extra. Keep a private directory on durable storage
+(mode 0700) and a private loader connection file. Run this while loading is idle:
+
+```console
+airsweeper archive detach-partitions --dsn-file loader.dsn --directory exports --before 2025-02-01
+```
+
+Only complete UTC months ending by the cutoff qualify. Without `--detach`
+the command exports a new private folder and verifies it without removing rows.
+Check the destination and keep a backup. Adding `--detach` explicitly authorises
+a fresh export, verification and removal of those frame and burst partitions.
+There is no automatic expiry. Do not detach a month still receiving recordings:
+a sealed month cannot be reopened by a later import. Recordings and original
+result files are never removed.
+
+Each Zstd Parquet row carries the full PostgreSQL row as JSON alongside time,
+recording, decoder and frequency. The command syncs files and directories,
+rereads the manifest and every row, then checks SHA-256, counts, time bounds
+and frequency totals. It holds the loader lock throughout. The archive ledger
+and partition removal commit together. Failed runs can leave files but do not
+commit a partial detach. An export alone is not proof of detachment: compare
+the manifest hash with `radio.archived_month`. Calls, messages, positions,
+measurements, transcripts and existing summaries stay in the database.
+
+For optional historical counts, mount one verified export folder read only
+on a separate PostgreSQL server with `pg_duckdb`. Use a private connection
+file for that server, not the loader. The query runs in a read-only
+transaction and reports `[recording_id, decoder_id, count]` for each group
+in `burst` and `frame`. It does not install extensions, contact object
+storage or write back to the replica.
+
+```console
+airsweeper archive counts --dsn-file analytics.dsn --directory /archive
+```
+
+`just test-archive` compares the results from a disposable analytics server
+with both tables before detachment, using invented data.
 
 ## Where the build differs
 
@@ -2095,9 +2172,14 @@ stop. The stricter of the global and node rows wins. A load hold is independent.
 Each autocommit supervisor uses short transactions. `claim(pg, plan, cfg, active,
 takeover=False)` locks the controls for share and picks one eligible job with
 `FOR UPDATE SKIP LOCKED`. A claim increments the attempt, sets running and returns
-a `Lease(ordinal, attempt, memory, threads)`. Work stopped here takes priority,
-then work tied to this node, then plan order. A claim considers only jobs
+a `Lease(ordinal, attempt, memory, threads)`. A claim considers only jobs
 that fit both the threads and memory still available after active leases.
+Work stopped here takes priority, then work tied to this node. Within each
+group the highest estimated cost goes first, with ties in plan order. This
+starts long recordings early without changing ordinals or splitting a
+recording across workers. Seeding stores the plan's cost once per job
+(default 1 for hand-written entries). Seed and retry report the ordinal and
+requirements if no eligible node can fit the job even when idle.
 Charge the entire local budget for a job that must run alone here.
 
 `heartbeat(pg, plan, cfg, active)` renews all matching running attempts in one
@@ -2110,6 +2192,39 @@ a lease period. After a database outage this gives each node time to renew.
 owner or a repeat of the identical committed receipt. The winning attempt is
 stored in artifact. Reject clears the mark, artifact and digest and returns the
 job to ready. A later claim always gets a higher attempt.
+
+### Choosing worker capacity and comparing queue order
+
+Use separate workers for separate recordings. A recording stays on one
+worker. For a plan with multiple passes, the first pass owns the shared
+observer and source checks. The worker keeps its checkpoints in a private journal and
+joins the results before sealing one bundle. After a failure the same node
+can reuse matching checkpoints. Another node starts afresh. An old attempt
+cannot replace a newer winner. Recover a sealed result before repeating work.
+
+Charge each active recording for its largest resident pass and its threads.
+For example, with 16 MS/s input and 16 MS/s of output buffered for 2.5 seconds,
+allow 512 MiB plus one second of complex64 input and two copies of the
+output window. That is 1,245 MiB per worker or 4,980 MiB for four such
+recordings. This is an estimate, not a measured peak. Check the whole process
+tree, including outside readers, against memory limits before adding slots.
+
+Starting expensive recordings early can leave less time with workers idle.
+For example, `tests/test_leases.py` replays six invented jobs on two equal
+slots. With service times of 2, 2, 2, 2, 18 and 10 seconds in plan order,
+the slots finish at 14 and 22 seconds. With accurate estimates both finish
+at 18 seconds. Both schedules run the same 36 seconds of work and leave
+omitted and previously accepted recordings alone. These are model times,
+not a measured speed-up.
+
+Even with perfect estimates, elapsed time cannot beat the longer of the
+slowest recording and total work divided by compatible slots. Sharing one
+recording between workers might shorten that last recording, but would need
+extra memory per simultaneous pass, transfers, recovery and a final join.
+The queue does not split it. To check the gain, replay the same jobs with
+the same limits and compare elapsed time, idle time, peak memory, CPU time,
+bytes transferred and retries. Check that every selected recording still
+has one accepted result with the same events, times, frequencies and lengths.
 
 ### Inputs and settings
 

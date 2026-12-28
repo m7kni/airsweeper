@@ -31,8 +31,8 @@ def test_the_last_rows_of_a_full_run_have_a_recording() -> None:
         assert 0 < scale.DAYS * 86400 - last.total_seconds() < 0.1
         scale.verify(pg)
 
-        # The filling skips the foreign key checks, so verify() must notice what they would have.
-        pg.execute("SET session_replication_role=replica")
+        # A real recording can still be the wrong hour. Exercise the event router
+        # as well as the verifier, without disabling the view's write trigger.
         pg.execute("UPDATE event SET recording_id=recording_id+2 WHERE id=1")
         with pytest.raises(AssertionError, match="1 items lie outside their recording"):
             scale.verify(pg)

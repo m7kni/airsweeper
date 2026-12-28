@@ -12,8 +12,8 @@ from typing import BinaryIO
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import fft
 
+from airsweeper import stream_bank
 from airsweeper.listen.recordings import Cut
 from airsweeper.sigmf import DTYPES
 
@@ -89,10 +89,7 @@ def channels(
     quantum = rate // math.gcd(rate, output_rate)
     guard = max(1, round(rate / 1000 / quantum)) * quantum
     size = 8 * guard
-    hop = size - 2 * guard
-    batch = max(1, 2_000_000 // hop)
     points = size * output_rate // rate
-    trim = points // 8
     bins = np.fft.fftfreq(points, 1 / points).astype(np.int64)
     hz = bins * rate / size
     # Keep a shoulder outside the voice band to distinguish noise from a weak call.
@@ -107,31 +104,7 @@ def channels(
         taper = np.clip((edges[:, None] - np.abs(hz)) / ramp, 0, 1)
     taps = ((0.5 - 0.5 * np.cos(np.pi * taper)) * points / size).astype(np.float32)
     centres = np.rint((np.array(wanted) - cut.centre) * size / rate).astype(np.int64)
-    indices = (centres[:, None] + bins) % size
-    carry = np.zeros(guard, np.complex64)
-    first = -guard
-    for data in _blocks(cut, batch * hop):
-        buf = np.concatenate([carry, data])
-        blocks = max(0, (buf.size - size) // hop + 1)
-        if blocks:
-            frames = np.lib.stride_tricks.sliding_window_view(buf, size)[::hop]
-            spectrum = fft.fft(frames, axis=-1, workers=workers)
-            part = fft.ifft(spectrum[:, indices] * taps, axis=-1, workers=workers, overwrite_x=True)
-            # Correct the phase of each local oscillator at each overlap-save boundary.
-            phase = ((first + np.arange(blocks) * hop)[:, None] * centres) % size
-            part = part[:, :, trim:-trim]
-            part *= np.exp((-2j * np.pi / size) * phase).astype(np.complex64)[:, :, None]
-            yield part.transpose(1, 0, 2).reshape(len(wanted), -1)
-            first += blocks * hop
-        carry = buf[blocks * hop :].copy()
-    remaining = round((carry.size - guard) * output_rate / rate)
-    if remaining > 0:
-        spectrum = fft.fft(np.pad(carry, (0, size - carry.size)))
-        part = fft.ifft(spectrum[indices] * taps, axis=-1, workers=workers)
-        part *= np.exp((-2j * np.pi / size) * (first * centres % size)).astype(np.complex64)[
-            :, None
-        ]
-        yield part[:, trim : trim + remaining]
+    yield from stream_bank.batched(_blocks(cut, 1 << 19), size, guard, centres, bins, taps, workers)
 
 
 def extract(

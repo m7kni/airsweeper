@@ -46,15 +46,43 @@ def migrate(pg):
 
 def indexes(pg):
     """Build each missing index without blocking a loader. Safe to run again after an interruption."""
-    for name, target in VIEWER.items():
-        state = pg.execute(
+
+    def valid(name):
+        return pg.execute(
             "SELECT indisvalid FROM pg_index WHERE indexrelid=to_regclass(%s)", ("radio." + name,)
         ).fetchone()
-        if state == (True,):
-            continue
+
+    def build(name, target, state):
         if state:
             pg.execute(f"DROP INDEX CONCURRENTLY {name}")
         pg.execute(f"CREATE INDEX CONCURRENTLY {name} ON {target}")
+
+    monthly = pg.execute("SELECT to_regclass('radio.hot_event') IS NOT NULL").fetchone()[0]
+    for name, target in VIEWER.items():
+        state = valid(name)
+        if state == (True,):
+            continue
+        if monthly and name == "burst_page":
+            # PostgreSQL cannot build a partitioned index concurrently. Build the
+            # leaves first, then let the parent attach those matching indexes.
+            if state:
+                pg.execute("DROP INDEX burst_page")
+            children = pg.execute(
+                """SELECT inhrelid,inhrelid::regclass::text FROM pg_inherits
+                WHERE inhparent='radio.burst'::regclass"""
+            ).fetchall()
+            for oid, child in children:
+                leaf = f"burst_page_{oid}"
+                existing = valid(leaf)
+                if existing != (True,):
+                    build(leaf, target.replace("burst(", child + "(", 1), existing)
+            pg.execute(f"CREATE INDEX {name} ON {target}")
+        else:
+            # The event view also exposes frames. All the retained secondary
+            # indexes belong to its original table, now called hot_event.
+            if monthly:
+                target = "hot_" + target
+            build(name, target, state)
         print("built", name, flush=True)
 
 
