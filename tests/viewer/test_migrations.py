@@ -2,17 +2,63 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import shutil
 
 import pytest
 
 from airsweeper import cli, listen_search
-from airsweeper.viewer import migrate
+from airsweeper.viewer import jobs, migrate, worker
+from airsweeper.viewer.db import Database
 from tests.viewer.test_edits import World, world
 
 pytest_plugins = ["tests.test_listen_search"]
 __all__ = ["world"]
+
+
+def test_startup_gate_requests(world: World) -> None:
+    pg = world.pg
+    pg.execute("UPDATE viewer_derived.migration SET checksum=repeat('0',64)")
+    client = world.browser()
+    assert client.get("/healthz").status_code == 200
+    body = {"kind": "name", "subject": "sensor::EX-101", "value": "Example"}
+    write = client.post("/api/v1/changes", json=body, headers={"Idempotency-Key": "probe"})
+    history = client.get("/api/v1/changes")
+    assert (write.status_code, history.status_code) == (503, 503)
+    assert write.json()["error"]["code"] == "wrong_schema"
+    assert pg.execute("SELECT count(*) FROM viewer.change_set").fetchone() == (0,)
+    assert pg.execute("SELECT count(*) FROM viewer.idempotency").fetchone() == (0,)
+    assert client.get("/readyz").status_code == 503
+    assert client.get("/api/v1/health").json()["database"]["state"] == "unavailable"
+
+
+def test_startup_gate_worker(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    pg = world.pg
+    pg.execute("INSERT INTO viewer.job(kind,spec) VALUES('probe','{}')")
+    pg.execute("DELETE FROM viewer.migration WHERE name='0004_edits'")
+    ticks = []
+
+    async def exercise() -> None:
+        lanes = worker._Lanes(world.settings)
+        ran = asyncio.Event()
+
+        async def tick(db: Database) -> None:
+            ticks.append("started")
+            await ran.wait()
+            lanes.stop.set()
+
+        async def step(conn, job: jobs.Job) -> bool:
+            ran.set()
+            return True
+
+        monkeypatch.setattr(jobs, "TICKS", [(60, tick)])
+        monkeypatch.setattr(jobs, "HANDLERS", {"probe": ("quick", step)})
+        await asyncio.wait_for(lanes.all(), 8)
+
+    asyncio.run(exercise())
+    assert pg.execute("SELECT state,tries FROM viewer.job").fetchone() == ("waiting", 0)
+    assert not ticks
 
 
 def test_missing_migration_blocks_readiness(world: World) -> None:
