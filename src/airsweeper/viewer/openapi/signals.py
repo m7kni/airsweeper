@@ -168,6 +168,7 @@ SCHEMAS = {
         seconds=nullable(N),
         bandwidth_hz=nullable(N),
         identities=arr(S),
+        optional={"unconfirmed": B},
     ),
     "Bookmark": obj(
         views=arr(ref("BookmarkView")) | {"minItems": 1, "maxItems": 2},

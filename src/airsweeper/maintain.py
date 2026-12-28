@@ -33,6 +33,7 @@ from airsweeper.naming import from_findings
 from airsweeper.receiver import mark
 from airsweeper.sigmf import Meta, Reader, RecordingError, meta_path, read_meta, write_meta
 from airsweeper.storage import Folder
+from airsweeper.survey import check_float_samples
 from airsweeper.taxonomy import load
 
 BLOCK_S = 1.0
@@ -47,8 +48,12 @@ def bring_in(folder: Folder, catalogue: Catalogue, path: Path, move: bool = Fals
     if meta.samples < meta.rate_hz // 10:
         raise RecordingError(f"{source.name}: shorter than a tenth of a second")
     with Reader(source.parent, meta) as reader:
-        reader.read(0, 1000)
-        reader.read(meta.samples - 1000, 1000)
+        if meta.format == "cf32_le":
+            for iq in reader.blocks(1 << 20):
+                check_float_samples(meta.name, iq)
+        else:
+            reader.read(0, 1000)
+            reader.read(meta.samples - 1000, 1000)
     base = re.sub(r"[^A-Za-z0-9._-]+", "-", meta.name).strip(".-")[:120] or "recording"
     name = base
     for number in itertools.count(2):

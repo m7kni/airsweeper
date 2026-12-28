@@ -13,6 +13,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from airsweeper.listen_metadata import unconfirmed_sensor
 from airsweeper.viewer import content, ids, refresh
 from airsweeper.viewer.api.items import known_length, place
 from airsweeper.viewer.api.recordings import _band, _rows
@@ -28,6 +29,7 @@ _COLS = 64
 _MOST = 250
 _SHAPE = f"""e.id,e.event_key AS key,{bins.AT} AS second,e.freq_hz,e.seconds,e.bandwidth_hz,
     e.kind::text AS kind,e.checked::text AS checked,{content.ENCRYPTED} AS encrypted,
+    coalesce(e.fields#>>'{{decoded,certainty}}',e.fields->>'certainty') AS certainty,
     p.name AS type,p.title,e.fields->'timing' AS timing,e.fields->'time_basis' AS basis,
     e.fields->'metadata_only' AS metadata_only,e.fields->'time_window_s' AS window_seconds,
     e.fields->'decoded'->'timing' AS dt,e.fields->'decoded'->'time_basis' AS db,
@@ -58,6 +60,7 @@ def _public(row: dict[str, Any]) -> dict[str, Any]:
     keys = ("key", "second", "freq_hz", "kind", "checked", "type")
     return {
         **{name: row[name] for name in keys},
+        **({"unconfirmed": True} if unconfirmed_sensor(row["type"], row) else {}),
         "title": row["title"] or title(row["type"]),
         "seconds": _positive(seconds),
         "bandwidth_hz": _positive(row["bandwidth_hz"]),

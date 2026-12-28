@@ -929,19 +929,23 @@ class App:
 
     def job(self) -> int:
         from airsweeper.analyse import job
+        from airsweeper.sigmf import RecordingError
 
         args = self.args
-        job(
-            self.folder,
-            args.kind,
-            args.name,
-            args.recording,
-            self.bandplan,
-            args.limit,
-            args.off,
-            self.config,
-            serial=args.serial,
-        )
+        try:
+            job(
+                self.folder,
+                args.kind,
+                args.name,
+                args.recording,
+                self.bandplan,
+                args.limit,
+                args.off,
+                self.config,
+                serial=args.serial,
+            )
+        except RecordingError as error:
+            raise Failure(str(error)) from error
         return OK
 
 

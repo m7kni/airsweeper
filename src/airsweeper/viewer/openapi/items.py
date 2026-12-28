@@ -93,7 +93,7 @@ SCHEMAS = {
         "description": "Unverified. The payload check failed for check_failed and was absent otherwise."
     },
     "ItemDetail": obj(
-        optional={"partial_decode": ref("PartialDecode")},
+        optional={"partial_decode": ref("PartialDecode"), "unconfirmed": B},
         several=B | {"const": False},
         moved=B,
         key=KEY,

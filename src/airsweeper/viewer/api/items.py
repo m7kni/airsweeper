@@ -30,6 +30,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from airsweeper.listen_metadata import unconfirmed_sensor
 from airsweeper.viewer import content, ids, refresh
 from airsweeper.viewer.api.changes import tables
 from airsweeper.viewer.api.pictures import availability as picture_state
@@ -749,6 +750,8 @@ def _payload(item: _Item, parts: Iterable[Part]) -> list[Part]:
         "failed": "Failed",
         "none": "The type has no check, or none was made",
     }
+    if unconfirmed_sensor(row["protocol"], row["fields"]):
+        says["none"] = "Unconfirmed. A short check alone cannot confirm this reading."
     checked = row["checked"]
     find = _listed("check", "checks", checked, item.kind)
     return [*_part("checked", "Payload check", checked, says=says[checked], find=find), *parts]
@@ -784,6 +787,8 @@ async def details(conn: AsyncConnection, key: str, recording: UUID) -> dict[str,
         "runs": await _runs(conn, {"key": key, "recording": recording}),
         "raw": row["raw"],
     }  # fmt: skip
+    if unconfirmed_sensor(row["protocol"], row["fields"]):
+        reply["unconfirmed"] = True
     if encrypted:
         reply = content.without(reply)
     if item.partial:

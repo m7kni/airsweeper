@@ -66,6 +66,18 @@ airsweeper import /path/to/folder
 
 Use a single SigMF channel and capture, with at least 0.1 seconds of samples beside the metadata. Rates from 1 kS/s to 1 GS/s and formats `ci8`, `cu8`, `ci16_le` and `cf32_le` are accepted. Import keeps recognised fields such as gain, scale and gaps. It omits the author and position.
 
+For `cf32_le`, full scale defaults to 1. Import and the sweep check the complex
+sample magnitude after applying `airsweeper:scale` and `airsweeper:full_scale`.
+A different scale can make one burst look like several carriers. To allow short
+peaks, airsweeper refuses a recording if at least 32 samples in a block of 256
+exceed four times full scale. Blocks start at the first sample and include any
+short final block. It also refuses non-finite samples.
+
+Import checks before copying or moving the recording. The sweep stops on a bad
+recording rather than reporting silence. Neither changes the samples to make
+them fit. Check the exporting program's scale and correct the metadata on a copy
+before trying again. Integer recordings keep their declared scales.
+
 ## Check known channels
 
 Use `airsweeper harvest` when you already know which detectors to try at which
