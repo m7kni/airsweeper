@@ -53,14 +53,14 @@ async def check(conn: AsyncConnection, recording: UUID) -> None:
 
 
 async def _regroup(conn: AsyncConnection, key: UUID, unread: dict) -> None:
-    """Recount only unread calls. Keep the durable receipts and any non-call matches."""
+    """Recount unread calls and messages. Keep the receipts and any other matches."""
     # Resolve current row numbers from both public keys. Never reuse an event
-    # number across loads. A missing call keeps its historical receipt.
+    # number across loads. A missing item keeps its historical receipt.
     sql = f"""WITH hits AS MATERIALIZED (
         SELECT e.id,e.kind,e.t,a.key,a.recording,a.item,a.counted,a.waiting
         FROM viewer.alert_call a JOIN recording r ON r.uid=a.recording
         CROSS JOIN LATERAL (SELECT id,kind,t FROM event WHERE recording_id=r.id
-            AND uid=left(a.key,32)::uuid AND event_key=a.key AND kind='call' OFFSET 0) e
+            AND uid=left(a.key,32)::uuid AND event_key=a.key AND kind IN ('call','message') OFFSET 0) e
         WHERE a.follow=%(follow)s),
         {await alerts._copies(conn)},
         choices AS MATERIALIZED (
@@ -89,9 +89,9 @@ async def _regroup(conn: AsyncConnection, key: UUID, unread: dict) -> None:
     ).fetchone()
     if not change:
         return
-    delta, pending, removed, calls = change
+    delta, pending, removed, chosen = change
     items = [item for item in unread["items"] if item not in removed]
-    items += [item for item in calls if item not in items]
+    items += [item for item in chosen if item not in items]
     updated = {
         "count": unread["count"] + delta,
         "items": items[: alerts.EXAMPLES],
@@ -116,8 +116,8 @@ async def notify(db: Database) -> None:
             SELECT FROM viewer.alert_call a WHERE a.follow=f.id) FROM viewer.follow f
             WHERE alert_on AND unread IS NOT NULL ORDER BY id FOR UPDATE""")
         current = await rows.fetchall()
-        for key, unread, calls in current:
-            if calls:
+        for key, unread, tracked in current:
+            if tracked:
                 await _regroup(conn, key, unread)
         if not current or not settings or not settings.alert_webhook:
             return

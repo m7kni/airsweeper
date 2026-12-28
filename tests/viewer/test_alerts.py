@@ -16,8 +16,9 @@ from airsweeper.viewer.refresh import alerts, search_items
 from airsweeper.viewer.settings import resolve
 from tests.viewer.data import Recording, calls
 from tests.viewer.test_calls import group, keys
-from tests.viewer.test_edits import World, world
+from tests.viewer.test_edits import World, change, world
 from tests.viewer.test_follows import GROUP, follow
+from tests.viewer.test_receptions import _choose, _read
 from tests.viewer.test_refresh import catch_up, load, on
 from tests.viewer.test_rules import DRAFT, save
 from tests.viewer.test_unknown import family
@@ -90,6 +91,107 @@ def test_preview_rechecks_and_only_future_matches_reach_the_inbox(world: World) 
 
 def enable(client: TestClient, count: int = 0, **rule) -> str:
     return post(client, "/save", preview(client, rule, count))["id"]
+
+
+def test_plain_words_find_public_edits_on_encrypted_calls(world: World) -> None:
+    client = world.browser()
+    public: dict = {"name": "Public", "search": {"q": "orchard spindle plum"}}
+    private: dict = {"name": "Private", "search": {"q": "orchard apricot"}}
+    speech: dict = {"name": "Speech", "when": "word", "word": "orchard"}
+    for rule in (public, private, speech):
+        enable(client, **rule)
+    load(world, calls.recordings()[0])
+    key = keys(world)["encrypted-skip"]
+    change(client, "tag", True, key, tag="Orchard")
+    change(client, "note", "Check spindle", key)
+    change(client, "correction", {"opcode": "plum", "reading": "apricot"}, key, subject="system")
+    catch_up(world)
+    result = client.get("/api/v1/search", params={"q": "orchard spindle plum"})
+    assert [row["key"] for row in result.json()["items"]] == [key]
+    preview(client, private, 0)
+    preview(client, speech, 0)
+    preview(client, public, 1)
+    found = inbox(client)
+    assert found["Private"]["unread"] is None and found["Speech"]["unread"] is None
+    assert [item["key"] for item in found["Public"]["unread"]["items"]] == [key]
+
+
+def _pair(kind: str) -> list[Recording]:
+    pair = [Recording(f"pair-{n}", f"EX-Radio-{n}", calls.SIX, calls.CHANNEL) for n in (1, 2)]
+    for made in pair:
+        if kind == "call":
+            made.add("calls", "dmr", **calls.lamp(10, made.name, source="EX-302"))
+        else:
+            made.heard("dmr", 10, decoded={"text": "example pair", "source": "EX-302"})
+    return pair
+
+
+@pytest.mark.parametrize(
+    ("kind", "delivery"),
+    [("call", "waiting"), ("call", "sent"), ("call", "same batch"), ("message", "waiting")],
+)
+def test_later_matching_copy_can_be_separated(
+    world: World, monkeypatch: pytest.MonkeyPatch, kind: str, delivery: str
+) -> None:
+    sent = []
+    monkeypatch.setattr(
+        jobs, "settings", replace(world.settings, alert_webhook="http://127.0.0.1/digest")
+    )
+    monkeypatch.setattr(alerts.webhook, "send", lambda url, count, path: sent.append(count))
+    client = world.browser()
+    rule: dict = {"name": "Pair", "search": {"q": f"kind:{kind}"}}
+    enable(client, **rule)
+    first, second = _pair(kind)
+    load(world, first)
+    if delivery != "same batch":
+        catch_up(world)
+        if delivery == "sent":
+            on(world, alerts.notify)
+    load(world, second)
+    group(world)
+    catch_up(world)
+    one = inbox(client)["Pair"]["unread"]
+    assert one["count"] == 1
+    copies = _read(client, one["items"][0])["items"]
+    assert len(copies) == 2
+    _choose(client, copies, "separate")
+    preview(client, rule, 2)
+    on(world, alerts.notify)
+    split = inbox(client)["Pair"]["unread"]
+    assert split["count"] == 2
+    assert {(i["key"], i["recording"]) for i in split["items"]} == {
+        (i["key"], i["recording"]) for i in copies
+    }
+    assert sent == ([1] if delivery == "sent" else [2])
+    later = next(i for i in copies if i["recording"] == second.source["uid"][:32])
+    _choose(client, copies, {"key": later["key"], "recording": later["recording"]})
+    on(world, alerts.notify)
+    joined = inbox(client)["Pair"]["unread"]
+    assert joined["count"] == 1 and joined["items"][0]["recording"] == later["recording"]
+    assert sent == ([1] if delivery == "sent" else [2])
+
+
+def test_rechecking_a_seen_reception_cannot_attach_it_to_a_new_alert(world: World) -> None:
+    client = world.browser()
+    key = enable(client, name="Pair", search={"q": "kind:call"})
+    first, second = _pair("call")
+    load(world, first)
+    catch_up(world)
+    original = inbox(client)["Pair"]["unread"]
+    post(client, f"/{key}/seen", {"marker": original["marker"]})
+    load(world, second)
+    group(world)
+    copies = _read(client, original["items"][0])["items"]
+    _choose(client, copies, "separate")
+    catch_up(world)
+    new = inbox(client)["Pair"]["unread"]
+    assert new["count"] == 1 and new["items"][0]["recording"] == second.source["uid"][:32]
+    _choose(client, copies, "reset")
+    world.pg.execute("DELETE FROM viewer_derived.loaded")
+    catch_up(world)
+    _choose(client, copies, "separate")
+    on(world, alerts.notify)
+    assert inbox(client)["Pair"]["unread"] == new
 
 
 def test_unread_calls_follow_late_grouping_without_repeating_alerts(world: World) -> None:
@@ -180,6 +282,15 @@ def test_follow_copies_and_late_speech(world: World) -> None:
     )
     preview(client, {"name": "Body", "when": "word", "word": "lantern"}, 0)
     preview(client, {"name": "Text", "search": {"q": "said:lantern"}}, 0)
+    change(client, "note", "orchard", keys(world)["ex-lamp-three.mp3"])
+    enable(client, name="Mixed", search={"q": "orchard lantern"})
+    enable(client, name="Protected", when="word", word="lantern")
+    preview(client, {"name": "Note", "search": {"q": "orchard"}}, 1)
+    # Recheck the load while the index still holds the old transcript.
+    world.pg.execute("UPDATE viewer_derived.loaded SET stamp=NULL WHERE step='watch_follows'")
+    catch_up(world)
+    after = inbox(client)
+    assert after["Mixed"]["unread"] is None and after["Protected"]["unread"] is None
     preview(client, {"name": "Public", "search": {"q": "EX-303"}}, 1)
     post(
         client, "/" + path.split("/")[-1] + "/seen", {"marker": before["Lamp"]["unread"]["marker"]}
@@ -296,6 +407,8 @@ def test_tunings_and_a_large_load_have_one_summary(world: World) -> None:
     catch_up(world)
     result = inbox(client)["Pages"]["unread"]
     assert result["count"] == 1000 and len(result["items"]) == 5
+    on(world, alerts.notify)
+    assert inbox(client)["Pages"]["unread"] == result
     preview(client, {"name": "Page check", "search": {"q": "type:pocsag"}}, 1000)
 
 

@@ -126,9 +126,9 @@ async def _copies(conn: AsyncConnection) -> str:
             FROM hits h LEFT JOIN copies x ON x.call=h.id AND x.preferred AND NOT x.separate
             LEFT JOIN tunes g ON g.id=h.id),
         refs AS MATERIALIZED (
-            SELECT unit,key||recording::text AS ref FROM units
-            UNION ALL SELECT u.unit,x.ref FROM units u JOIN copies x ON x.call=u.id AND NOT x.separate
-            UNION ALL SELECT u.unit,t.ref FROM units u JOIN tunes g ON g.id=u.id
+            SELECT unit,id,key||recording::text AS ref FROM units
+            UNION ALL SELECT u.unit,x.peer,x.ref FROM units u JOIN copies x ON x.call=u.id AND NOT x.separate
+            UNION ALL SELECT u.unit,t.id,t.ref FROM units u JOIN tunes g ON g.id=u.id
                 JOIN tunes t ON t.best=g.best)"""
 
 
@@ -156,10 +156,12 @@ async def evaluate(
             "place",
         ):
             continue
-        # A plain word can also be a public protocol, a name or an identifier.
+        # A plain word can also match public details. Use the search predicate
+        # for each edit, including its check on which correction fields are visible.
         details = [f"NOT {content.ENCRYPTED}"]
         if not term.asked.place:
             details.append(match._ROW.format(term.columns["type"]))
+            details.extend(match._ITEM.format(sql) for sql in term.edits.values())
             if term.people:
                 details.append(
                     match._PARTY.format(match._numbers([p.party for p in term.people]), "")
@@ -179,6 +181,12 @@ async def evaluate(
             SELECT DISTINCT protocol_id,t::date AS t FROM {source} WHERE protocol_id IS NOT NULL),
             rare AS MATERIALIZED (SELECT e.* FROM days e WHERE {_rare()}),"""
     remember = "SELECT ref FROM refs"
+    if local:
+        # A peer can be known before its recording is checked. Either receipt
+        # prevents a new alert, but only a direct match has already been counted
+        # or set aside. A save sets aside the whole baseline, including its peers.
+        remember = """SELECT CASE WHEN id IN (SELECT id FROM hits) THEN ref
+            ELSE 'peer:'||ref END AS ref FROM refs"""
     labels = "ARRAY[]::text[]"
     if rule["when"] in _FIRST:
         labels = "ARRAY(SELECT label FROM firsts WHERE id=fresh.id ORDER BY label LIMIT 5)"
@@ -191,7 +199,7 @@ async def evaluate(
             remember += " WHERE id IN (SELECT id FROM here)"
     unseen = (
         """WHERE NOT EXISTS(SELECT FROM refs a JOIN viewer.alert_key k
-        ON k.follow=%(follow)s AND k.ref=a.ref WHERE a.unit=u.unit)"""
+        ON k.follow=%(follow)s AND k.ref IN (a.ref,'peer:'||a.ref) WHERE a.unit=u.unit)"""
         if local
         else ""
     )
@@ -201,16 +209,25 @@ async def evaluate(
         if follow
         else ""
     )
-    # A load may precede the replica's hourly grouping. Save all the matches
-    # behind each new call receipt so a later merge or split can change its count.
     sample = f"""jsonb_build_object('key',key,'recording',replace(recording::text,'-',''),
         'kind',kind,'t',t,'freq_hz',freq_hz,'type',protocol,'first',{labels})"""
     if local:
-        write += f""", recorded AS (
+        # A receipt can belong to a baseline, a seen item or a still unread one.
+        # Only the last can gain a matching copy. Keep it for later choices or
+        # splits, inheriting the original's delivery state even before the next tick.
+        write += f""", unread AS (
+            SELECT x.call,bool_and(a.waiting) AS waiting FROM copies x
+            JOIN viewer.alert_call a ON a.follow=%(follow)s AND a.recording=x.recording AND a.key=x.key
+            WHERE NOT x.separate GROUP BY x.call),
+        recorded AS (
             INSERT INTO viewer.alert_call(follow,recording,key,item,counted,waiting)
-            SELECT %(follow)s,recording,key,{sample},counted,%(waiting)s FROM (
-                SELECT u.*,u.id=f.id AS counted FROM units u JOIN fresh f USING(unit)
-                WHERE u.kind='call') fresh ON CONFLICT DO NOTHING)"""
+            SELECT %(follow)s,recording,key,{sample},counted,waiting FROM (
+                SELECT u.*,coalesce(u.id=f.id,false) AS counted,coalesce(a.waiting,%(waiting)s) AS waiting
+                FROM units u LEFT JOIN fresh f USING(unit) LEFT JOIN unread a ON a.call=u.id
+                WHERE u.kind IN ('call','message') AND (f.id IS NOT NULL OR (
+                    a.call IS NOT NULL AND NOT EXISTS(SELECT FROM viewer.alert_key k
+                        WHERE k.follow=%(follow)s AND k.ref=u.key||u.recording::text)))
+            ) fresh ON CONFLICT DO NOTHING)"""
     query = f"""WITH {prefix}hits AS MATERIALIZED (
             SELECT e.id,e.t,e.kind,e.freq_hz,e.event_key AS key,r.uid AS recording,p.name AS protocol
             FROM {source} e JOIN recording r ON r.id=e.recording_id
