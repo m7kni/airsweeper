@@ -130,6 +130,71 @@ def test_lorawan_bad_check(monkeypatch):
     assert not list(listen_mesh.read(x, 250000, "lorawan"))
 
 
+def test_lorawan_downlink_without_crc(monkeypatch):
+    from airsweeper.synth import lora
+
+    # RP002: inverted spectrum, explicit header with the payload CRC bit clear.
+    def header(length, code):
+        bits = f"{length:08b}{code:03b}0"
+        check = 0
+        for mask in lora.HEADER_CHECK:
+            check = 2 * check + (int(bits, 2) & int(mask, 2)).bit_count() % 2
+        return [length >> 4, length & 15, code << 1, check >> 4, check & 15]
+
+    monkeypatch.setattr(lora, "_header", header)
+    monkeypatch.setattr(lora, "_checksum", lambda data: [])
+    for kind in (0x60, 0xA0, 0x40):
+        data = [kind, 0, 0, 0, 0, 0x10, 7, 0] + [0] * 4
+        wave = np.pad(packet(data, 12, 125000, 52), 5000)
+        assert not list(listen_mesh.read(wave, 250000, "lorawan"))
+        rows = list(listen_mesh.read(wave.conj(), 250000, "lorawan"))
+        if kind == 0x40:
+            assert not rows
+            continue
+        assert rows, "missing unchecked downlink"
+        [(_, check, row)] = rows
+        assert row["direction"] == "downlink" and row["frame_pending"]
+        assert row["counter_low16"] == 7 and row["confirmed"] == (kind == 0xA0)
+        assert not row["payload_checked"] and not row["payload_crc_present"]
+        assert not row["mic_checked"] and "header" in check and "body_hex" not in row
+        assert not list(listen_mesh.read(wave.conj()[:-20000], 250000, "lorawan"))
+
+
+@pytest.mark.parametrize("factor", [10, 11, 12])
+def test_ldro_retry(monkeypatch, factor):
+    from airsweeper.synth import lora
+
+    # Select the opposite LDRO setting in the encoder without changing the chirps.
+    symbols = lora.symbols
+    other_bw = 62500 if factor == 10 else 500000
+    monkeypatch.setattr(lora, "symbols", lambda data, sf, bw, cr: symbols(data, sf, other_bw, cr))
+    wave = packet(list(range(32)), factor, 125000, 18)
+    [(delay, check, row)] = listen_mesh.read(np.pad(wave, 5000), 250000, "lora")
+    assert row["payload_checked"], "missing LDRO retry"
+    assert check == "LoRa PHY CRC-16" and row["payload_bytes"] == 32
+    assert delay + row["duration_s"] == pytest.approx((5000 + len(wave)) / 250000, abs=0.0002)
+
+
+@pytest.mark.parametrize("factor", [10, 11, 12])
+def test_sub_noise_chirps(factor):
+    rate = 250000
+    wave = packet(list(range(19)), factor, 125000, 18)
+    start = 178321
+    signal = np.pad(wave, (start, 10000))
+    for seed in range(3):
+        rng = np.random.default_rng(seed)
+        noise = (rng.normal(size=len(signal)) + 1j * rng.normal(size=len(signal))).astype("c8")
+        assert not list(listen_mesh.read(noise, rate, "lora"))
+        # Unit chirp power against two units of noise power (-3 dB).
+        rows = list(listen_mesh.read(signal + noise, rate, "lora"))
+        assert rows, "missing sub-noise frame"
+        [(delay, check, row)] = rows
+        assert delay == pytest.approx(start / rate, abs=0.0002)
+        assert check == "LoRa PHY CRC-16" and row["factor"] == factor
+        assert row["bandwidth_hz"] == 125000 and row["payload_bytes"] == 19
+        assert not list(listen_mesh.read(signal + noise, rate, "lora", owned=(0, start - 100)))
+
+
 def test_lorawan_data_boundaries():
     from airsweeper import lorawan
 
