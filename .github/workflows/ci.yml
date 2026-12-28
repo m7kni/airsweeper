@@ -91,14 +91,23 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with: {version: '0.14.0', enable-cache: false, github-token: '', download-from-astral-mirror: false}
       - name: Collect packages from signed Ubuntu archives and the Playwright browser
+        timeout-minutes: 5
         if: steps.packages.outputs.cache-hit != 'true'
         run: |
           mkdir -p ~/ci-packages/debs
           # Capture actual .debs before apt cleans up, including the libraries
           # and fonts selected by this exact Playwright release.
-          echo "DPkg::Pre-Install-Pkgs { \"xargs -r cp -t $HOME/ci-packages/debs\"; };" | sudo tee /etc/apt/apt.conf.d/99ci
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends ffmpeg
+          sudo tee /etc/apt/apt.conf.d/99ci <<EOF
+          Acquire::Retries "2";
+          Acquire::http::Timeout "20";
+          Acquire::https::Timeout "20";
+          DPkg::Pre-Install-Pkgs { "xargs -r cp -t $HOME/ci-packages/debs"; };
+          EOF
+          if ! ffmpeg -version >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends ffmpeg
+            ffmpeg -version
+          fi
           if [ "$BROWSER" = true ]; then
             export PLAYWRIGHT_BROWSERS_PATH="$HOME/ci-packages/browsers"
             uvx --from "playwright==$PLAYWRIGHT" playwright install --with-deps --only-shell chromium
@@ -185,6 +194,9 @@ jobs:
           cd ~/ci-packages
           sha256sum --quiet -c packages.sha256
           test "$(<runner-os)" = "$ImageOS"
+          # A runner image can already provide every package. The next step
+          # still verifies FFmpeg on every consuming runner.
+          if ! compgen -G './debs/*.deb' >/dev/null; then exit 0; fi
           mkdir empty
           touch empty/offline.list
           sudo apt-get -o Dir::Etc::sourcelist="$PWD/empty/offline.list" -o Dir::Etc::sourceparts="$PWD/empty" \
