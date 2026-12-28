@@ -77,6 +77,50 @@ def test_each_command_has_the_lock_while_it_has_the_radio(
     assert not in_use()
 
 
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_independent_recorders_can_share_the_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scheduled: bool
+) -> None:
+    settings = SETTINGS.replace(
+        "[[pass]]",
+        """high_hz = 50100000
+[[radio]]
+label = "other"
+driver = "synthetic"
+serial = "two"
+rate_hz = 250000
+low_hz = 50100000
+[[pass]]""",
+    ).replace("50.1]]", "50.2]]")
+    (tmp_path / "config.toml").write_text(settings)
+    options = ["record", "--data", str(tmp_path), "--radio"]
+    started = False
+
+    class Overlap(Synthetic):
+        def capture(self, *args, **kwargs):
+            nonlocal started
+            if not started:
+                started = True
+                # No supervisor or shared environment: the second CLI must discover both radios.
+                command = [sys.executable, "-m", "airsweeper", *options, "other"]
+                if scheduled:
+                    command.extend(["--at", "2000-01-01T00:00:00Z"])
+                result = subprocess.run(
+                    command, check=False, capture_output=True, text=True, timeout=30
+                )
+                assert result.returncode == 0, result.stderr
+                assert list((tmp_path / "recordings").glob("*_other.sigmf-meta"))
+                with pytest.raises(lock.Refused, match="planned"):
+                    sources.open_source(RADIO)
+            return super().capture(*args, **kwargs)
+
+    monkeypatch.setattr("airsweeper.sources.synthetic.Synthetic", Overlap)
+    assert main([*options, RADIO.label]) == 0
+    assert started
+    assert list((tmp_path / "recordings").glob("*_made-up.sigmf-meta"))
+    assert not in_use()
+
+
 def test_run_has_the_lock_in_the_recorder_that_it_starts(tmp_path: Path) -> None:
     (tmp_path / "config.toml").write_text(SETTINGS.replace("seconds = 1", "seconds = 30"))
     program = subprocess.Popen(
