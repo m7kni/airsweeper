@@ -47,12 +47,12 @@ If you drop the `radio` schema to rebuild the search copy, its grants go with it
 
 ## Install
 
-1. Make a folder, and put the [example](https://github.com/rknightion/airsweeper/blob/main/docs/viewer/compose.example.yml) in it as `compose.yml`.
+1. Make a folder, and put the [example](https://github.com/m7kni/airsweeper/blob/main/docs/viewer/compose.example.yml) in it as `compose.yml`.
 
     ```sh
     mkdir -p viewer/config viewer/copies
     cd viewer
-    curl -fsSo compose.yml https://raw.githubusercontent.com/rknightion/airsweeper/main/docs/viewer/compose.example.yml
+    curl -fsSo compose.yml https://raw.githubusercontent.com/m7kni/airsweeper/main/docs/viewer/compose.example.yml
     ```
 
 2. Write `.env` beside it. Name one release, not `latest`, so that you decide when to upgrade.

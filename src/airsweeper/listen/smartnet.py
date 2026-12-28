@@ -1,16 +1,39 @@
 """Motorola SmartNet outbound signalling words, as framed by OP25."""
 
 from collections.abc import Iterator
+from itertools import pairwise
 
 import numpy as np
 
 from airsweeper.detectors import fourfsk as radio
 from airsweeper.detectors import trunking as trunk
 
+OSW_SYMBOLS = 84
+
+
+def _voice_grants(found: list[tuple[float, dict]]) -> None:
+    """Label adjacent two-word assignments documented by OP25's SmartNet reader."""
+    baud = trunk.SMARTNET.baud
+    for (at, lead), (after, word) in pairwise(found):
+        if abs((after - at) * baud - OSW_SYMBOLS) > 0.5:
+            continue  # A missed or bad word breaks the pair.
+        if lead["command"] not in (0x308, 0x321) or not lead["address"] or not word["address"]:
+            continue
+        channel = word["command"]
+        # Without a band plan, use only the common 800/900 MHz channel range.
+        if channel > 0x1DE:
+            continue
+        if word["group"]:
+            if lead["command"] == 0x321 and not lead["group"]:
+                continue
+            word.update(grant="voice-group", channel=channel)
+        elif word["address"] >> 8 != 0x1F:  # Not a control-channel broadcast.
+            word.update(grant="voice-private", channel=channel)
+
 
 def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
     symbols = bank.symbols(trunk.SMARTNET)
-    hits = symbols.fold(trunk._signs(0xAC, 8), 84)
+    hits = symbols.fold(trunk._signs(0xAC, 8), OSW_SYMBOLS)
     if len(hits) < 6:
         return
     found = []
@@ -49,4 +72,5 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
             )
         )
     if len(found) >= max(4, 0.3 * len(hits)):
+        _voice_grants(found)
         yield from found

@@ -112,6 +112,14 @@ false_limit = 0.01
 tested = "synthetic"
 crosscheck = ""
 
+[manchester-7812]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
 [toyota-tpms]
 experimental = false
 weak = false
