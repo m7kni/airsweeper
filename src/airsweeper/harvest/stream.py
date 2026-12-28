@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,7 @@ from scipy import fft
 from airsweeper.channel import Channel, channel_rate, passband
 from airsweeper.model import Candidate, Span
 from airsweeper.sigmf import Meta, RecordingError, sequential_blocks
+from airsweeper.stream_bank import Bank, Cut
 
 type IQ = NDArray[np.complex64]
 
@@ -31,18 +33,12 @@ class Tuning:
         )
 
 
-class Filter:
-    def __init__(self, meta: Meta, tune: Tuning, size: int, minimum: int = 0) -> None:
+class _Window:
+    def __init__(self, tune: Tuning, rate: int, noise_width_hz: float) -> None:
         self.tune = tune
         self.busy = False
-        self.rate = channel_rate(max(tune.width, minimum // 2), meta.rate_hz)
-        self.bin = round((tune.centre - meta.centre_hz) * size / meta.rate_hz)
-        taps = passband(tune.width, self.rate, meta.rate_hz, size)
-        n = len(taps)
-        self.indices = (np.rint(np.fft.fftfreq(n, 1 / n)).astype(np.int64) + self.bin) % size
-        self.scale = float(np.sum(taps**2)) / size
-        self.noise_width_hz = self.scale * meta.rate_hz
-        self.taps = taps * np.float32(n / size)
+        self.rate = rate
+        self.noise_width_hz = noise_width_hz
         self.parts: list[IQ] = []
         self.previous = np.empty(0, np.complex64)
         self.floor: list[float] = []
@@ -55,14 +51,6 @@ class Filter:
         if self.rate <= 50_000:
             return 60
         return 4 if self.rate <= 250_000 else 2
-
-    def take(self, spectrum: IQ, start: int, duration: float, noise: float) -> None:
-        trim = self.rate // 100
-        phase = (start * self.bin) % len(spectrum) / len(spectrum)
-        iq = fft.ifft(spectrum[self.indices] * self.taps, overwrite_x=True)
-        iq *= np.complex64(np.exp(-2j * np.pi * phase))
-        self.parts.append(iq[trim : trim + round(self.rate * duration)].copy())
-        self.floor.append(noise * self.scale)
 
     def window(self, start: float) -> Channel | None:
         # Keep half a second of history for frames crossing a decoder window.
@@ -95,6 +83,66 @@ class Filter:
         )
 
 
+class Filter(_Window):
+    def __init__(self, meta: Meta, tune: Tuning, size: int, minimum: int = 0) -> None:
+        rate = channel_rate(max(tune.width, minimum // 2), meta.rate_hz)
+        self.bin = round((tune.centre - meta.centre_hz) * size / meta.rate_hz)
+        taps = passband(tune.width, rate, meta.rate_hz, size)
+        n = len(taps)
+        self.indices = (np.rint(np.fft.fftfreq(n, 1 / n)).astype(np.int64) + self.bin) % size
+        self.scale = float(np.sum(taps**2)) / size
+        self.taps = taps * np.float32(n / size)
+        super().__init__(tune, rate, self.scale * meta.rate_hz)
+
+    def take(self, spectrum: IQ, start: int, duration: float, noise: float) -> None:
+        trim = self.rate // 100
+        phase = (start * self.bin) % len(spectrum) / len(spectrum)
+        iq = fft.ifft(spectrum[self.indices] * self.taps, overwrite_x=True)
+        iq *= np.complex64(np.exp(-2j * np.pi * phase))
+        self.parts.append(iq[trim : trim + round(self.rate * duration)].copy())
+        self.floor.append(noise * self.scale)
+
+
+def _batched(
+    source: Iterator[IQ], meta: Meta, tunes: list[Tuning], rates: list[int], size: int, guard: int
+) -> Iterator[tuple[int, Tuning, Channel, int]]:
+    if not tunes:
+        # Still drain the source for the recording digest and full-band observer.
+        for _ in source:
+            pass
+        return
+    cuts = [Cut(t.centre - meta.centre_hz, t.width, r) for t, r in zip(tunes, rates, strict=True)]
+    # At the admission limits: 6M input points, 7.68M planned output points
+    # and at most 6M points in a single row. Leave space for one such inverse.
+    bank = Bank(meta.rate_hz, cuts, bin_grid=(size, guard), budget=416 << 20)
+    windows = [_Window(t, rates[i], bank.noise_widths[i]) for i, t in enumerate(tunes)]
+    if sum(r for r in rates if r <= 50_000) > 1_000_000:
+        for window in windows:
+            window.busy = True
+    pending = len(tunes)
+    for batch in bank.stream(source):
+        for row, i in enumerate(batch.rows):
+            windows[i].parts.append(batch.iq[row, :])
+            windows[i].floor.append(batch.input_power * bank.scales[i])
+        pending -= len(batch.rows)
+        if pending:
+            continue
+        # Emit in tuning order, not FFT group order. Decoder windows can
+        # overlap but the raw stop always refers to the current hop.
+        pending = len(tunes)
+        stop = batch.stop_input
+        if stop % (2 * meta.rate_hz) and not batch.final:
+            continue
+        for window in windows:
+            span = window.seconds
+            if stop % (span * meta.rate_hz) and not batch.final:
+                continue
+            start = (stop - 1) // (span * meta.rate_hz) * span
+            channel = window.window(start)
+            if channel is not None:
+                yield start // 60, window.tune, channel, stop
+
+
 def windows(
     path: Path,
     meta: Meta,
@@ -114,12 +162,30 @@ def windows(
     guard, hop = rate // 100, rate // 10
     size = hop + 2 * guard
     minimum = minimum or {}
-    if (
-        sum(channel_rate(max(tune.width, minimum.get(tune, 0) // 2), rate) for tune in tunings)
-        > 64_000_000
-    ):
+    tunes = sorted(tunings)
+    rates = [channel_rate(max(t.width, minimum.get(t, 0) // 2), rate) for t in tunes]
+    if sum(rates) > 64_000_000:
         raise RecordingError("too many simultaneous channels")
-    bank = [Filter(meta, tune, size, minimum.get(tune, 0)) for tune in sorted(tunings)]
+
+    def source() -> Iterator[IQ]:
+        data = (
+            blocks
+            if blocks is not None
+            else sequential_blocks(path.parent, meta, hop, on_bytes, on_disk, job=job)
+        )
+        for chunk in data:
+            if on_iq is not None and chunk.size:
+                # A borrowed view, before overlap, mixing, FFT padding or the final sentinel.
+                view = chunk.view()
+                view.flags.writeable = False
+                on_iq(view)
+            yield chunk
+
+    # Private comparison only. Remove the switch after recorded-signal parity.
+    if os.getenv("AIRSWEEPER_COMPARE_STREAM_BANK") == "1":
+        yield from _batched(source(), meta, tunes, rates, size, guard)
+        return
+    bank = [Filter(meta, tune, size, minimum.get(tune, 0)) for tune in tunes]
     if sum(f.rate for f in bank if f.rate <= 50_000) > 1_000_000:
         # Keep a busy bank in memory without reopening the recording by batch.
         for f in bank:
@@ -127,16 +193,7 @@ def windows(
     carry = np.zeros(guard, np.complex64)
     first = 0
     # A sentinel flushes the right edge without a duplicate transform.
-    for data in _with_tail(
-        blocks
-        if blocks is not None
-        else sequential_blocks(path.parent, meta, hop, on_bytes, on_disk, job=job)
-    ):
-        if on_iq is not None and data.size:
-            # A borrowed view, before overlap, mixing, FFT padding or the final sentinel.
-            view = data.view()
-            view.flags.writeable = False
-            on_iq(view)
+    for data in _with_tail(source()):
         buf = np.concatenate([carry, data])
         final = not data.size
         while buf.size >= size or (final and buf.size > guard):

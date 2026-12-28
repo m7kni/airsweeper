@@ -67,6 +67,23 @@ def test_windows_are_identical_across_boundaries(tmp_path, monkeypatch, extra):
         assert (b.noise_power, b.noise_density) == (a.noise_power, a.noise_density)
 
 
+def test_wide_batch_preserves_even_quiet_channel_measurements(tmp_path, monkeypatch):
+    rate = 10_000_000
+    iq = fm(np.full(100_000, 50_000.0), rate)
+    meta = Meta("test", "cf32_le", rate, CENTRE, 2_000_000, "", "test")
+    tunes = {Tuning(CENTRE + hz, 15_000) for hz in range(-800_000, 800_000, 50_000)}
+
+    def collect():
+        return list(windows(tmp_path, meta, tunes, blocks=iter([iq] * 20)))
+
+    monkeypatch.delenv(SWITCH, raising=False)
+    before = collect()
+    monkeypatch.setenv(SWITCH, "1")
+    for (_, _, a, _), (_, _, b, _) in zip(before, collect(), strict=True):
+        np.testing.assert_array_equal(b.iq, a.iq)
+        assert b.candidate == a.candidate
+
+
 def test_scan_keeps_checked_pages_and_observations(tmp_path, monkeypatch):
     hz = CENTRE + 31_000
     meta, reader = record(

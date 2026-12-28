@@ -42,6 +42,8 @@ class Batch:
 
     IQ starts at output sample `first` within this stretch. Noise is input power
     per Hz. Multiply by the corresponding Bank.noise_widths entry for channel power.
+    `input_power` is the same estimate before division by the input rate. On
+    a bin grid, `final` marks all batches of the final hop, even empty rows.
     """
 
     rows: tuple[int, ...]
@@ -49,6 +51,8 @@ class Batch:
     stop_input: int
     iq: IQ
     noise_density: float
+    input_power: float
+    final: bool
 
 
 @dataclass
@@ -66,8 +70,11 @@ class Bank:
 
     `response(cut, input_rate, fft_size)` supplies real, unscaled gains in output
     FFT order. The default is the continuous channel filter, not the candidate
-    sideband policy. The budget covers plan arrays, input frame and spectrum,
-    plus one batch's gather, inverse and output. It excludes setup temporaries,
+    sideband policy. For readers calibrated on integer FFT bins, `bin_grid`
+    supplies (size, guard) in input samples and retains bin-centred tuning,
+    circular filter shoulders, single-row inverses and the original sample
+    rounding. The budget covers plan arrays, input frame and spectrum, plus one
+    batch's gather, inverse and output. It excludes setup temporaries,
     FFT library scratch, Python objects and arrays held by the caller.
     """
 
@@ -79,6 +86,7 @@ class Bank:
         workers: int = 1,
         budget: int = 64 << 20,
         response: Response = _response,
+        bin_grid: tuple[int, int] | None = None,
     ) -> None:
         if not 0 < rate <= 50_000_000 or rate % 1000 or not cuts or workers < 1:
             raise ValueError("expected whole kS/s up to 50 MS/s, cuts and positive workers")
@@ -90,6 +98,11 @@ class Bank:
         fast = fft.next_fast_len(16 * ms)
         self.size = fast if fast % (2 * ms) == 0 else 16 * ms
         self.guard = 2 * ms
+        self._bin_grid = bin_grid is not None
+        if bin_grid is not None:
+            self.size, self.guard = bin_grid
+            if not 0 < 2 * self.guard < self.size or self.size % ms or self.guard % ms:
+                raise ValueError("expected a whole millisecond grid with two guards")
         self.hop = self.size - 2 * self.guard
         grouped: dict[int, list[int]] = defaultdict(list)
         # Two complex arrays plus room for the subsampled noise estimate.
@@ -104,6 +117,7 @@ class Bank:
             available -= 20 * (self.size * cut.rate // rate) + 8
         self._groups: list[_Group] = []
         self.noise_widths = [0.0] * len(cuts)
+        self.scales = [0.0] * len(cuts)
         for output, rows in grouped.items():
             points = self.size * output // rate
             count = available // (24 * points + 64)
@@ -128,13 +142,17 @@ class Bank:
                 raise ValueError(f"expected {points} gains for cut {i}")
             taps[j] = gains
             # A shoulder crossing Nyquist must not pick up the opposite band edge.
-            taps[j, (indices[j] < -(self.size // 2)) | (indices[j] >= (self.size + 1) // 2)] = 0
-            self.noise_widths[i] = float(np.sum(taps[j] ** 2)) * self.rate / self.size
+            if not self._bin_grid:
+                taps[j, (indices[j] < -(self.size // 2)) | (indices[j] >= (self.size + 1) // 2)] = 0
+            self.scales[i] = float(np.sum(taps[j] ** 2)) / self.size
+            self.noise_widths[i] = self.scales[i] * self.rate
         taps *= np.float32(points / self.size)
         indices %= self.size
         residual = offsets * self.size - centres * self.rate
         rotation = None
-        if residual.any():
+        if self._bin_grid:
+            offsets = centres
+        elif residual.any():
             turns = residual / (self.size * rate)
             rotation = np.exp(-2j * np.pi * turns[:, None] * np.arange(points)).astype(np.complex64)
         return _Group(rows, rate, indices, taps, offsets, rotation)
@@ -162,33 +180,46 @@ class Bank:
                     frame[:used] = frame[self.hop :]
         while used > self.guard:
             frame[used:] = 0
-            yield from self._transform(frame, first, min(self.hop, used - self.guard))
+            yield from self._transform(
+                frame, first, min(self.hop, used - self.guard), final=used <= self.hop + self.guard
+            )
             used -= self.hop
             first += self.hop
             if used > self.guard:
                 frame[:used] = frame[self.hop : self.hop + used]
 
-    def _transform(self, frame: IQ, first: int, length: int) -> Iterator[Batch]:
+    def _transform(
+        self, frame: IQ, first: int, length: int, *, final: bool = False
+    ) -> Iterator[Batch]:
         spectrum = fft.fft(frame)
-        density = float(np.median(np.abs(spectrum[::17]) ** 2)) / (
-            self.size * math.log(2) * self.rate
-        )
+        power = float(np.median(np.abs(spectrum[::17]) ** 2)) / (self.size * math.log(2))
+        period = self.size if self._bin_grid else self.rate
         for group in self._groups:
             start = first * group.rate // self.rate
             stop = start + round(length * group.rate / self.rate)
-            if stop == start:
+            if self._bin_grid:
+                # Even a tail shorter than half an output sample contributes
+                # to the noise estimate and must close the reader window.
+                stop = start + round(group.rate * (length / self.rate))
+            elif stop == start:
                 continue
             part = spectrum[group.indices]
             part *= group.taps
-            part = fft.ifft(part, axis=-1, workers=self.workers, overwrite_x=True)
+            if self._bin_grid:
+                # A vectorised multi-row inverse can round differently from a
+                # single transform and change even the reported channel SNR.
+                for row in range(len(group.rows)):
+                    part[row] = fft.ifft(part[row], overwrite_x=True)
+            else:
+                part = fft.ifft(part, axis=-1, workers=self.workers, overwrite_x=True)
             # At the left guard mix by the exact offset. The residual rotation
             # then removes the fraction of a bin left by the shared FFT.
-            phase = ((first - self.guard) % self.rate * group.offsets) % self.rate
-            part *= np.exp((-2j * np.pi / self.rate) * phase).astype(np.complex64)[:, None]
+            phase = ((first - self.guard) % period * group.offsets) % period / period
+            part *= np.exp(-2j * np.pi * phase).astype(np.complex64)[:, None]
             if group.rotation is not None:
                 part *= group.rotation
             trim = self.guard * group.rate // self.rate
             iq = part[:, trim : trim + stop - start].copy()
             del part
-            yield Batch(group.rows, start, first + length, iq, density)
+            yield Batch(group.rows, start, first + length, iq, power / self.rate, power, final)
             del iq
