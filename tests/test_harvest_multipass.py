@@ -7,9 +7,22 @@ from contextlib import closing
 import numpy as np
 
 from airsweeper import cli
+from airsweeper.harvest import stream
 from airsweeper.synth.scene import mix, write_scene
 
 CENTRE = 200_000_000
+
+
+def test_channel_too_wide_is_named(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(stream, "PASS_RATE", 100_000)
+    iq = mix([], CENTRE, 200_000, 0.5, np.random.default_rng(4))
+    write_scene(tmp_path, "wide", iq, CENTRE, 200_000)
+    channel = ["--channel", f"{CENTRE}:90000:observe"]
+    assert cli.main(["cluster-plan", str(tmp_path), *channel]) != 0
+    assert f"{CENTRE}:90000 needs 200000 S/s" in capsys.readouterr().err
+    args = ["harvest", "--data", str(tmp_path / "out"), "--retain", str(tmp_path)]
+    assert cli.main([*args, *channel]) != 0
+    assert f"{CENTRE}:90000 needs 200000 S/s" in capsys.readouterr().err
 
 
 def test_busy_recording_completes(tmp_path, capsys):

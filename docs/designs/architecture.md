@@ -758,6 +758,12 @@ The [optional Linux voice pool](../listen.md#reuse-the-decoder-on-linux) belongs
 one scan, not the worker process. It can reuse the loaded reader across tunings
 without sharing a socket between recording jobs.
 
+The planner and worker pack tunings by the highest output rate their readers
+need. The narrow tunings share one pass because their combined rate sets
+the window length. Each pass starts a fresh bank and finishes its calls.
+Only the first feeds the full-band observer. The worker combines all passes
+before it decides what to publish and commits one recording result.
+
 For recordings with many independent sensor channels, set
 `AIRSWEEPER_SENSOR_WORKERS` to the number of concurrent `rtl_433` readers
 per recording (one by default, up to eight). Budget for these readers

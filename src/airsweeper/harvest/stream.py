@@ -31,6 +31,41 @@ class Tuning:
         )
 
 
+PASS_RATE = 16_000_000
+
+
+def passes(tunings: set[Tuning], rate: int, minimum: dict[Tuning, int]) -> list[dict[Tuning, int]]:
+    """Pack unique outputs, leaving the indivisible narrow bank in the last pass."""
+    narrow: dict[Tuning, int] = {}
+    wide = []
+    for tune in sorted(tunings):
+        output = channel_rate(max(tune.width, minimum.get(tune, 0) // 2), rate)
+        if output > PASS_RATE:
+            raise RecordingError(
+                f"channel {tune.centre}:{tune.width} needs {output} S/s, limit {PASS_RATE} S/s"
+            )
+        if output <= 50_000:
+            narrow[tune] = output
+        else:
+            wide.append((tune, output))
+    # The sum determines window length. Never split this group to make it fit.
+    total = sum(narrow.values())
+    if total > PASS_RATE:
+        raise RecordingError(f"narrow channels together need {total} S/s, limit {PASS_RATE} S/s")
+    groups = [narrow]
+    remaining = [PASS_RATE - total]
+    for tune, output in sorted(wide, key=lambda item: -item[1]):
+        for index, room in enumerate(remaining):
+            if output <= room:
+                groups[index][tune] = output
+                remaining[index] -= output
+                break
+        else:
+            groups.append({tune: output})
+            remaining.append(PASS_RATE - output)
+    return groups[1:] + groups[:1] if total else groups
+
+
 class Filter:
     def __init__(self, meta: Meta, tune: Tuning, size: int, minimum: int = 0) -> None:
         self.tune = tune
@@ -114,11 +149,23 @@ def windows(
     guard, hop = rate // 100, rate // 10
     size = hop + 2 * guard
     minimum = minimum or {}
-    if (
-        sum(channel_rate(max(tune.width, minimum.get(tune, 0) // 2), rate) for tune in tunings)
-        > 64_000_000
-    ):
-        raise RecordingError("too many simultaneous channels")
+    groups = passes(tunings, rate, minimum)
+    if len(groups) > 1:
+        if blocks is not None:
+            raise RecordingError("multiple channel passes need a replayable recording")
+        for group in groups:
+            yield from windows(
+                path,
+                meta,
+                set(group),
+                on_bytes,
+                on_disk=on_disk,
+                on_iq=on_iq,
+                minimum=minimum,
+                job=job,
+            )
+            on_bytes = on_disk = on_iq = None
+        return
     bank = [Filter(meta, tune, size, minimum.get(tune, 0)) for tune in sorted(tunings)]
     if sum(f.rate for f in bank if f.rate <= 50_000) > 1_000_000:
         # Keep a busy bank in memory without reopening the recording by batch.

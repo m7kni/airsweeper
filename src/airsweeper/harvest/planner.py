@@ -11,14 +11,13 @@ from itertools import groupby
 from pathlib import Path
 
 from airsweeper.catalogue import start_utc
-from airsweeper.channel import channel_rate
 from airsweeper.examine import Examiner
 from airsweeper.sigmf import Reader, RecordingError, meta_path, read_meta
 from airsweeper.storage import Folder
 from airsweeper.taxonomy import load
 
 from . import parse, readers
-from .decode import EXTRA, reader_minimum_rate, registry
+from .decode import EXTRA, channel_passes, registry
 from .leases import PlanError
 from .stream import Tuning
 
@@ -128,25 +127,25 @@ def _channels(meta, findings, mapping, selected, extra, note):
 
 
 def _entry(path, meta, channels):
-    rates = {}
-    for request in parse(channels):
-        tune = request.tuning
-        minimum = reader_minimum_rate(request.decoder, meta.rate_hz)
-        rate = channel_rate(max(tune.width, minimum // 2), meta.rate_hz)
-        rates[tune] = max(rate, rates.get(tune, 0))
-    if sum(rates.values()) > 64_000_000:
-        raise PlanError("too many simultaneous channels, narrow the selection with --reader")
-    # One second of input and two complex64 copies of each channel window.
-    samples = sum(
-        rate * min(meta.seconds, 60 if rate <= 50000 else 4 if rate <= 250000 else 2)
-        for rate in rates.values()
+    try:
+        groups = channel_passes(parse(channels), meta.rate_hz)
+    except RecordingError as error:
+        raise PlanError(str(error)) from error
+    # One second of input and two complex64 copies of the largest pass's windows.
+    samples = max(
+        sum(
+            rate * min(meta.seconds, 60 if rate <= 50000 else 4 if rate <= 250000 else 2)
+            for rate in group.values()
+        )
+        for group in groups
     )
     return {
         "metadata": str(path),
         "channels": channels,
         "seconds": meta.seconds,
         "memory_mib": 512 + math.ceil((8 * meta.rate_hz + 16 * samples) / 2**20),
-        "cost": meta.seconds * len(channels),
+        "passes": len(groups),
+        "cost": meta.seconds * (len(channels) + len(groups) - 1),
     }
 
 
@@ -216,8 +215,9 @@ def main(argv) -> int:
     except ValueError as error:
         parser.error(str(error))
     print(
-        "Estimates: 1 processing second per channel-second. Memory: 512 MiB per worker "
-        "plus one second of input and two channel windows per tuning, all complex64.",
+        "Estimates: 1 processing second per channel-second plus real time for each extra pass. "
+        "Memory: 512 MiB per worker plus one second of input and two channel windows per tuning "
+        "in the largest pass, all complex64.",
         file=sys.stderr,
     )
     try:

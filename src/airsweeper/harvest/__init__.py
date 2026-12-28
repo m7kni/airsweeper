@@ -18,7 +18,16 @@ from airsweeper.listen_devices import PACKET_LOOKAHEAD
 from airsweeper.sigmf import RecordingError
 
 from . import amateur, amateur_policy, events, progress, store
-from .decode import EXTRA, Request, Work, init_worker, reader_version, registry, scan
+from .decode import (
+    EXTRA,
+    Request,
+    Work,
+    channel_passes,
+    init_worker,
+    reader_version,
+    registry,
+    scan,
+)
 from .stream import Tuning
 
 # These readers measure whole transmissions, so they need the samples after their cut. The onset
@@ -330,6 +339,15 @@ def run(
                         continue
                     if not work:
                         skipped += 1
+                        publish()
+                        continue
+                    try:
+                        if not work.saved:
+                            channel_passes(work.requests, work.meta.rate_hz)
+                    except RecordingError as exc:
+                        print(str(exc), file=sys.stderr)
+                        last_error = type(exc).__name__
+                        errors += 1
                         publish()
                         continue
                     work = replace(work, checkpoint=checkpoint)

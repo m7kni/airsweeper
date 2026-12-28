@@ -12,7 +12,7 @@ from collections import Counter, defaultdict, deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache
 from importlib import import_module
 from pathlib import Path
@@ -39,7 +39,7 @@ from . import (
     slices,
 )
 from . import calls as assembly
-from .stream import IQ, Tuning, windows
+from .stream import IQ, Tuning, passes, windows
 
 
 def packet_modules() -> dict[str, str]:
@@ -413,12 +413,24 @@ def reader_minimum_rate(name: str, original_rate: int) -> int:
     return satellite.RATES.get(name[7:], 0)
 
 
+def _minimums(requests: tuple[Request, ...], rate: int) -> dict[Tuning, int]:
+    minimum: dict[Tuning, int] = {}
+    for req in requests:
+        minimum[req.tuning] = max(
+            minimum.get(req.tuning, 0), reader_minimum_rate(req.decoder, rate)
+        )
+    return minimum
+
+
+def channel_passes(requests: tuple[Request, ...], rate: int) -> list[dict[Tuning, int]]:
+    """The planner and the worker charge the same rate for a shared tuning."""
+    minimum = _minimums(requests, rate)
+    return passes(set(minimum), rate, minimum)
+
+
 def source(work: Work, tunings: set[Tuning], on_bytes, on_disk, job=None):
     if not work.saved:
-        minimum: dict[Tuning, int] = {}
-        for req in work.requests:
-            if rate := reader_minimum_rate(req.decoder, work.meta.rate_hz):
-                minimum[req.tuning] = max(minimum.get(req.tuning, 0), rate)
+        minimum = _minimums(work.requests, work.meta.rate_hz)
         with work.observer(work.path, work.meta) if work.observer else nullcontext() as observe:
 
             def observed(block):
@@ -542,7 +554,7 @@ def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str |
         ThreadPoolExecutor(max_workers=width) if parallel else nullcontext() as pool,
     ):
         neighbours = association.Neighbours(work)
-        rows, errors, elapsed, digest = _scan(
+        rows, errors, elapsed, digest = _passes(
             work, parent, staging, pool, width, neighbours, voice_decoder
         )
         # Only now is every reading of a call known, and no audio has left the staging folder yet.
@@ -668,6 +680,42 @@ def publish(staging: Path, folder: Path, group: str, name: str) -> None:
             )
         ):
             raise ValueError("invalid retained file") from None
+
+
+def _passes(work, parent, staging, pool, width, neighbours, voice_decoder):
+    groups = [] if work.saved else channel_passes(work.requests, work.meta.rate_hz)
+    if len(groups) <= 1:
+        return _scan(work, parent, staging, pool, width, neighbours, voice_decoder)
+
+    rows: Results = {}
+    errors: Errors = {}
+    elapsed = 0.0
+    digest = None
+    declared = tuple(
+        (r.tuning.centre, r.tuning.width, 0, 2**63 - 1)
+        for r in work.requests
+        if r.decoder in DECLARED or r.decoder == "dvbt-tps"
+    )
+    for index, group in enumerate(groups):
+        part = replace(
+            work,
+            requests=tuple(r for r in work.requests if r.tuning in group),
+            observer=None if index else work.observer,
+            protected=work.protected + declared,
+        )
+        found, failed, seconds, checksum = _scan(
+            part, parent, staging, pool, width, neighbours, voice_decoder
+        )
+        if digest is not None and checksum is not None and checksum != digest:
+            raise RecordingError("recording changed between channel passes")
+        digest = checksum or digest
+        elapsed = max(elapsed, seconds)
+        errors.update(failed)
+        rows.update(found)
+    # A later pass can cover an earlier fallback on the same centre.
+    if work.retain:
+        events.remove_covered(rows.values(), work.meta.rate_hz)
+    return rows, errors, elapsed, digest
 
 
 def _scan(
