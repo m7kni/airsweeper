@@ -255,13 +255,15 @@ async def ranked(
         # separated. For up to 1024 eligible texts (2 MiB of half vectors),
         # fill every gap by primary key before sorting. For broader searches
         # keep the indexed page and its lookahead unless distances nearly tie.
+        # Materialise candidates so a nested loop cannot repeat the point
+        # lookups for every group when the planner underestimates the filter.
         sql = f"""WITH {groups}, nearest AS MATERIALIZED (
             SELECT b.text_hash,(b.vec::halfvec(1024)) <=> {asked} AS distance
             FROM radio.embedding b WHERE b.model={MODEL_ID} AND vector_dims(b.vec)=1024
             AND (b.text_hash IN (SELECT text_hash FROM groups)) IS TRUE
             ORDER BY distance LIMIT 52),
         bounded AS (SELECT NOT EXISTS (SELECT FROM groups OFFSET 1024)),
-        candidates AS (
+        candidates AS MATERIALIZED (
             SELECT text_hash,distance FROM nearest
             UNION ALL
             SELECT g.text_hash,(
