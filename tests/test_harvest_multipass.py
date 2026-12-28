@@ -1,14 +1,16 @@
 """Busy invented recordings still make one plan entry and one complete harvest."""
 
+import hashlib
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 
 import numpy as np
 
 from airsweeper import cli
-from airsweeper.harvest import stream
-from airsweeper.synth.scene import mix, write_scene
+from airsweeper.harvest import decode, parse, store, stream
+from airsweeper.synth import generators
+from airsweeper.synth.scene import Placement, mix, write_scene
 
 CENTRE = 200_000_000
 
@@ -23,6 +25,73 @@ def test_channel_too_wide_is_named(tmp_path, capsys, monkeypatch):
     args = ["harvest", "--data", str(tmp_path / "out"), "--retain", str(tmp_path)]
     assert cli.main([*args, *channel]) != 0
     assert f"{CENTRE}:90000 needs 200000 S/s" in capsys.readouterr().err
+
+
+def test_split_preserves_results_and_replay_fingerprints(tmp_path, monkeypatch):
+    page = Placement(generators()["pocsag"], CENTRE + 31000, 28)
+    iq = mix([page], CENTRE, 192000, 4, np.random.default_rng(1))
+    meta = write_scene(tmp_path, "page", iq, CENTRE, 192000)
+    requests = parse(
+        [
+            f"{CENTRE + 31000}:15000:pocsag",
+            f"{CENTRE + 31000}:15000:observe",
+            f"{CENTRE - 31000}:40000:observe",
+            f"{CENTRE}:40000:observe",
+        ]
+    )
+    seen = []
+
+    @contextmanager
+    def observer(path, meta):
+        yield lambda block: seen.append(block.size)
+
+    work = decode.Work(
+        tmp_path / "page.sigmf-meta",
+        meta,
+        requests,
+        0,
+        False,
+        tmp_path,
+        True,
+        observer=observer,
+        raise_scan_errors=True,
+    )
+
+    def harvest(limit):
+        monkeypatch.setattr(stream, "PASS_RATE", limit)
+        seen.clear()
+        rows, errors, seconds, digest = decode.scan(work, None)
+        assert sum(seen) == meta.samples
+        assert not errors and seconds == 4 and digest
+        assert set(rows) == {(req, 0) for req in requests}
+        assert rows[requests[0], 0].protocol == "pocsag"
+        keys = {req: store.fingerprint(rows[req, 0].cuts, req.decoder) for req in requests}
+        return rows, digest, keys
+
+    single = harvest(250000)
+    assert harvest(100000) == single
+
+
+def test_busy_narrow_windows_stay_together(tmp_path, monkeypatch):
+    iq = mix([], CENTRE, 192000, 4.2, np.random.default_rng(9))
+    meta = write_scene(tmp_path, "bank", iq, CENTRE, 192000)
+    path = tmp_path / "bank.sigmf-meta"
+    # At 1.05 MS/s the narrow group must use four-second windows, not sixty.
+    narrow = {stream.Tuning(CENTRE + i * 5000, 15000) for i in range(-10, 11)}
+    tunes = narrow | {stream.Tuning(CENTRE, 40000)}
+
+    def cuts(limit):
+        monkeypatch.setattr(stream, "PASS_RATE", limit)
+        return sorted(
+            (tune, stop, channel.times[0].start, hashlib.sha256(channel.iq).digest())
+            for _, tune, channel, stop in stream.windows(path, meta, tunes)
+        )
+
+    single = cuts(1_150_000)
+    split = cuts(1_050_000)
+    assert split == single
+    assert {t for t, end, _, _ in split if end == 4 * meta.rate_hz} == tunes
+    assert {t for t, _, start, _ in split if start == 3.5} == tunes
 
 
 def test_busy_recording_completes(tmp_path, capsys):
