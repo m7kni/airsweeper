@@ -1,0 +1,151 @@
+"""Build plans from synthetic SigMF pairs and from the same scan saved in SQLite."""
+
+import json
+from contextlib import closing
+
+import numpy as np
+import pytest
+
+from airsweeper import cli
+from airsweeper.catalogue import Catalogue
+from airsweeper.examine import Examiner
+from airsweeper.harvest import bundles, leases, recording
+from airsweeper.sigmf import Reader
+from airsweeper.storage import Folder
+from airsweeper.synth import generators
+from airsweeper.synth.scene import Placement, mix, write_scene
+
+
+@pytest.fixture
+def scan(tmp_path):
+    folder = Folder(tmp_path / "scan")
+    folder.make()
+    page = Placement(generators()["pocsag"], 200031000, 28)
+    iq = mix([page], 200000000, 192000, 2, np.random.default_rng(1))
+    meta = write_scene(folder.recordings, "page", iq, 200000000, 192000)
+    with Reader(folder.recordings, meta) as reader:
+        analysis = Examiner(reader, serial=True).run()
+    with closing(Catalogue(folder.catalogue)) as db:
+        ident = db.add_recording(meta, (folder.recordings / meta.file).stat().st_size)
+        db.store(ident, analysis)
+    return folder
+
+
+def test_scan_and_catalogue_feed_the_same_plan_to_a_worker(scan, tmp_path, capsys):
+    assert cli.main(["cluster-plan", str(scan.recordings)]) == 0
+    preview = capsys.readouterr()
+    assert "MiB" in preview.err and "channel-second" in preview.err
+    plan = tmp_path / "plan.jsonl"
+    assert cli.main(["cluster-plan", str(scan.catalogue), "--output", str(plan)]) == 0
+    assert not capsys.readouterr().out
+    assert plan.read_bytes() == preview.out.encode()
+    assert plan.stat().st_mode & 0o077 == 0
+    _, (entry,) = leases.read_plan(plan, "synthetic")
+    assert entry["metadata"] == str(scan.recordings / "page.sigmf-meta")
+    assert entry["seconds"] == 2 and entry["cost"] > 0
+    assert any(channel.endswith(":pocsag") for channel in entry["channels"])
+    result = tmp_path / "result"
+    recording.record({"release": "synthetic"}, entry, result, result)
+    with bundles.immutable(result / "harvest.db") as db:
+        assert db.execute("SELECT protocol FROM harvest WHERE decoder='pocsag'").fetchone() == (
+            "pocsag",
+        )
+
+
+def test_review_choices_before_seeding(scan, capsys):
+    # One detector covers several types. The type name alone is not a reader name.
+    with closing(Catalogue(scan.catalogue)) as db:
+        db.db.execute("UPDATE observation SET type='dmr'")
+    args = ["cluster-plan", str(scan.catalogue)]
+    assert cli.main(args) == 0
+    row = json.loads(capsys.readouterr().out)
+    assert any(channel.endswith(":fourfsk") for channel in row["channels"])
+    custom = "200001000:10000:observe"
+    assert cli.main([*args, "--reader", "pocsag", "--channel", custom]) == 0
+    changed = capsys.readouterr()
+    assert json.loads(changed.out)["channels"] == [custom]
+    assert "fourfsk" in changed.err and "filtered" in changed.err
+
+
+def test_catalogue_skips_missing_uncovered_and_unknown(scan, capsys):
+    with closing(Catalogue(scan.catalogue)) as db:
+        db.db.execute("UPDATE observation SET type=NULL")
+        db.db.execute("""
+            INSERT INTO recording(name, radio, centre_hz, rate_hz, usable_hz, start, seconds,
+                                  format, state, bytes)
+            SELECT 'missing', radio, centre_hz, rate_hz, usable_hz, start, seconds,
+                   format, 'done', bytes FROM recording
+        """)
+    assert (
+        cli.main(["cluster-plan", str(scan.catalogue), "--channel", "300000000:10000:observe"]) == 1
+    )
+    result = capsys.readouterr()
+    assert not result.out
+    assert "unknown" in result.err and "outside" in result.err and "missing" in result.err
+
+
+def test_catalogue_rejects_stale_scan(scan, capsys):
+    with closing(Catalogue(scan.catalogue)) as db:
+        db.db.execute("UPDATE recording SET seconds=seconds+1")
+    assert cli.main(["cluster-plan", str(scan.catalogue)]) == 1
+    result = capsys.readouterr()
+    assert not result.out
+    assert "no longer matches" in result.err
+
+
+def test_same_choice_in_different_orders_is_one_plan(scan, capsys):
+    args = ["cluster-plan", str(scan.catalogue)]
+    first = ["--channel", "200001000:10000:observe"]
+    second = ["--channel", "200002000:10000:observe"]
+    assert cli.main([*args, *first, *second]) == 0
+    a = capsys.readouterr().out
+    assert cli.main([*args, *second, *first, *first]) == 0
+    assert capsys.readouterr().out == a
+    row = json.loads(a)
+    assert row["channels"][:2] == [first[1], second[1]]
+    assert row["cost"] == 6
+
+
+def test_manual_width_replaces_duplicate_tunings(scan, capsys):
+    with closing(Catalogue(scan.catalogue)) as db:
+        db.db.execute("""
+            INSERT INTO observation(recording, centre_hz, low_hz, high_hz, type,
+                                    snr_db, peak_db, duty, bursts, certainty, disputed, examined, spans)
+            SELECT recording, centre_hz, centre_hz-10000, centre_hz+10000, type,
+                   snr_db, peak_db, duty, bursts, certainty, disputed, examined, spans
+            FROM observation
+        """)
+    args = ["cluster-plan", str(scan.catalogue)]
+    assert cli.main(args) == 0
+    automatic = capsys.readouterr()
+    (channel,) = json.loads(automatic.out)["channels"]
+    hz, width, name = channel.split(":")
+    assert (width, name) == ("20000", "pocsag")
+    manual = f"{hz}:15000:pocsag"
+    assert cli.main([*args, "--channel", manual]) == 0
+    assert json.loads(capsys.readouterr().out)["channels"] == [manual]
+
+
+def test_no_output_for_an_invalid_manual_reader(scan, tmp_path, capsys):
+    plan = tmp_path / "new"
+    with pytest.raises(SystemExit) as error:
+        cli.main(
+            [
+                "cluster-plan",
+                str(scan.catalogue),
+                "--output",
+                str(plan),
+                "--channel",
+                "200031000:12000:unknown-reader",
+            ]
+        )
+    assert error.value.code == 2 and not plan.exists()
+    assert "detector" in capsys.readouterr().err
+
+
+def test_plan_does_not_overwrite_an_existing_file(scan, tmp_path, capsys):
+    target = tmp_path / "plan"
+    target.write_bytes(b"already in use")
+    assert cli.main(["cluster-plan", str(scan.catalogue), "--output", str(target)]) == 1
+    assert "exists" in capsys.readouterr().err
+    assert target.read_bytes() == b"already in use"

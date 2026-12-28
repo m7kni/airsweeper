@@ -421,6 +421,37 @@ that ran and found nothing. The audit percentage selects a repeatable sample of
 quiet channel minutes for a full check. The `sampled` column identifies these.
 Silence in a gated run cannot justify discarding a recording.
 
+## Plan a shared harvest
+
+Use `airsweeper cluster-plan` to preview the work before you start a queue.
+Give it either a folder of SigMF pairs to scan with the generic band plan,
+or an existing `catalogue.db` with its `recordings/` folder beside it. The
+catalogue saves scanning again. It uses each recording's own observations.
+Neither route needs a database server. Run the command where the recordings
+have the same absolute paths as they will on every worker.
+
+```sh
+airsweeper cluster-plan captures
+airsweeper cluster-plan scan/catalogue.db
+airsweeper cluster-plan scan/catalogue.db --reader pocsag --output jobs.jsonl
+```
+
+The preview is the plan. Treat it as private. Standard error explains the
+estimates and exclusions, counting recordings from one in name order.
+For each named signal, the planner tries the channel detectors that declare
+that type. It uses the measured centre and width, keeping the widest covered
+choice for each centre and detector. It leaves out unknown signals, interference,
+parts of wider signals and types with no channel detector.
+
+Repeat `--reader` to keep only certain detectors. Repeat
+`--channel HZ:WIDTH:DETECTOR` to add a [reader](#reader-selection) to every
+recording that covers the channel, or to replace a width at the same centre.
+`--output` creates a new owner-only file. You can also edit individual lines
+to change channels, processing seconds (`cost`) or memory (`memory_mib`).
+These are estimates. Check them against a trial run. Keep the finished file
+unchanged on all machines. The release and every byte of the plan determine
+which queue the nodes use.
+
 ## Move a shared harvest to another release
 
 Use the new installation for all the commands below. Keep the exact same plan

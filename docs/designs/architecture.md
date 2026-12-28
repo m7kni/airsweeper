@@ -1923,6 +1923,11 @@ job to ready. A later claim always gets a higher attempt.
 
 ### Inputs and settings
 
+[`airsweeper cluster-plan`](../operations.md#plan-a-shared-harvest) feeds
+observations from the serial examiner or the read-only scan catalogue through
+the detector declarations and the harvest's channel registry. It writes
+the same input that a hand-written plan supplies. Only `seed` installs it.
+
 Use UTF-8 JSON lines in plan order, one distinct original metadata path per
 recording. Ordinals start at one. This example is synthetic.
 
