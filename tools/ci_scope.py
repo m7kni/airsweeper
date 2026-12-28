@@ -209,6 +209,7 @@ def consumers(path: str, change: str) -> set[str]:
         "tests/test_leases.py",
         "tests/test_harvest_move_repair.py",
         "tests/test_harvest_evidence.py",
+        "tests/test_export_acceptance.py",
         "tests/test_harvest_copies.py",
     }:
         return {"database"}
