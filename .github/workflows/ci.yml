@@ -269,7 +269,16 @@ jobs:
                   docs/viewer/export.md) database=true ;;
                   docs/viewer/deploy.md|docs/viewer/compose.example.yml) image=true ;;
                   docs/*.md|docs.toml) ;;
+                  # The benchmark is loaded only by the bench command. Keep the
+                  # ordinary, image and benchmark gates even for the root guide.
+                  src/airsweeper/bench.py|tests/test_bench.py|README.md)
+                    ordinary=true image=true bench=true ;;
                   tools/viewer/check_*.py) browser=true ;;
+                  # test_static runs Node over screen scripts, but not their CSS.
+                  src/airsweeper/viewer/static/screens/*.css)
+                    ordinary=true browser=true image=true ;;
+                  # Browser fixtures do not use helpers from these two suites.
+                  tests/viewer/test_static.py|tests/viewer/test_export.py) database=true ;;
                   # Browser fixtures import helpers from viewer test modules.
                   tests/viewer/test_*.py) database=true browser=true ;;
                   src/airsweeper/viewer/*|tests/viewer/*|tools/viewer/*|docs/*)

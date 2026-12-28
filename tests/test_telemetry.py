@@ -656,6 +656,95 @@ def test_reader_metadata_without_results(receiver):
     assert all(m.name != "radio.job.results" for m in metrics)
 
 
+def test_child_totals_include_quiet_runs(receiver):
+    ot.init("example")
+    job = ot.start()
+    for _ in range(100):
+        job.child("python", 0.25, 0)
+    job.child("python", 2, 1)
+    job.child("ffmpeg", 1, 0, restarted=True)
+    job.child("ffmpeg", 60, 0)
+    job.finish()
+    ot.shutdown()
+    logs, spans, metrics = signals(receiver)
+    events = [
+        {a.key: a.value for a in r.attributes} for r in logs if r.body.string_value == "child"
+    ]
+    assert [e["radio.duration"].double_value for e in events] == [2, 1, 60]
+    assert events[1]["radio.restarted"].bool_value
+    (root,) = [s for s in spans if s.name == "recording"]
+    attrs = {a.key: a.value for a in root.attributes}
+    for program, runs, failures, seconds in (("python", 101, 1, 27), ("ffmpeg", 2, 0, 61)):
+        prefix = f"radio.child.{program}."
+        assert attrs[prefix + "runs"].int_value == runs
+        assert attrs[prefix + "failures"].int_value == failures
+        assert attrs[prefix + "seconds"].double_value == seconds
+    totals = {
+        m.name: sum(p.as_int + p.as_double for p in m.sum.data_points)
+        for m in metrics
+        if m.name.startswith("radio.job.child.")
+    }
+    assert totals == {
+        "radio.job.child.calls": 103,
+        "radio.job.child.duration": 88,
+        "radio.job.child.restarts": 1,
+    }
+
+
+def test_short_success_still_reports_diagnostics(receiver):
+    ot.init("example")
+    job = ot.start()
+    job.child("python", 0.5, 0, b"Broken pipe\n")
+    job.child("python", 0.5, 0, b"private output")
+    job.finish()
+    ot.shutdown()
+    logs, _, _ = signals(receiver)
+    assert [
+        a.value.string_value
+        for r in logs
+        if r.body.string_value == "child"
+        for a in r.attributes
+        if a.key == "radio.stderr"
+    ] == ["Broken pipe", "Diagnostic withheld"]
+    assert all(b"private output" not in body for _, body in receiver)
+
+
+def test_progress_heartbeat_and_changes(receiver, monkeypatch):
+    from types import SimpleNamespace
+
+    from opentelemetry.sdk.trace import TracerProvider
+
+    now = 0
+    monkeypatch.setattr(
+        ot, "time", SimpleNamespace(time_ns=lambda: now * 10**9, monotonic=lambda: now)
+    )
+    provider = TracerProvider(shutdown_on_exit=False)
+    sdk = ot._Providers("example", "main", provider, {"logs"})
+    span = provider.get_tracer("example").start_span("command", start_time=0)
+    sdk.begin(0, "job", span, {}, "command", ot.Job())
+    try:
+        for tick in range(0, 661, 10):
+            now = tick
+            sdk.measure(0)
+        sdk.consume(now * 10**9, "phase", "job", "decode")
+        now += 10
+        sdk.measure(0)
+        now += 10
+        sdk.consume(now * 10**9, "update", None, {"files_done": 1}, None)
+        sdk.measure(0)
+        now += 10
+        sdk.consume(now * 10**9, "update", None, {"calls_done": 2}, None)
+        sdk.measure(0)
+    finally:
+        sdk.close(0)
+    logs, _, _ = signals(receiver)
+    lines = [r for r in logs if r.body.string_value == "progress"]
+    assert [r.time_unix_nano // 10**9 for r in lines] == [0, 300, 600, 660, 680, 690]
+    assert any(
+        a.key == "radio.phase" and a.value.string_value == "decode" for a in lines[3].attributes
+    )
+
+
 def test_live_reader_and_program_outcomes(receiver):
     import subprocess
     import sys
@@ -688,7 +777,8 @@ def test_live_reader_and_program_outcomes(receiver):
     commands = [
         {a.key: a.value for a in r.attributes} for r in logs if r.body.string_value == "child"
     ]
-    assert [c["radio.exit_code"].int_value for c in commands] == [0, 0, 9]
+    assert [c["radio.exit_code"].int_value for c in commands] == [0, 9]
+    assert commands[0]["radio.restarted"].bool_value
 
     def points(name, kind="sum"):
         return [

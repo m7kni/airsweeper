@@ -11,13 +11,15 @@ from typing import Any
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from airsweeper.harvest.copies import CARRIER
-from airsweeper.viewer.api.changes import tables
+from airsweeper.viewer import content, export
+from airsweeper.viewer.api.changes import body, tables
 from airsweeper.viewer.api.search import _filter, _limit, _there
 from airsweeper.viewer.api.summary import _name, _public
+from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query import search
 from airsweeper.viewer.query.match import Match
@@ -27,21 +29,24 @@ _SAME = timedelta(seconds=0.1)  # a radio does not send its next report this soo
 _SECONDS = 2 * search.SECONDS  # to start another read of the same page
 _HANDSET = frozenset(("dmr-gps", "dmr-udt", "dmr-lip", "dmr-lrrp", "dmr-hytera", "dmr-locn"))
 
-# Do not read decoder fields, text or raw bytes. The loader attaches a party only when exactly
+# Only project numeric uncertainty, never decoder objects, text or raw bytes.
+# The loader attaches a party only when exactly
 # one source, sender or device was recorded for the checked fix. A destination is not evidence.
 _POINTS = """SELECT e.event_key AS key,r.uid AS recording,e.t,e.kind::text AS kind,
     ST_Y(o.geog::geometry) AS latitude,ST_X(o.geog::geometry) AS longitude,
-    o.altitude_m,o.speed_kmh,o.course_deg,o.format,p.scheme,p.value,e.freq_hz,e.snr_db
+    o.altitude_m,o.speed_kmh,o.course_deg,o.format,p.scheme,p.value,e.freq_hz,e.snr_db,r.radio AS receiver,
+    coalesce(e.fields#>'{decoded,accuracy_m}',e.fields->'accuracy_m') AS accuracy_m,
+    coalesce(e.fields#>'{decoded,ambiguity}',e.fields->'ambiguity') AS ambiguity
     FROM radio.position o JOIN event e ON e.id=o.event_id JOIN recording r ON r.id=e.recording_id
-    LEFT JOIN party p ON p.id=o.party_id
-    WHERE e.id=ANY(%s) ORDER BY e.t DESC,e.uid DESC,r.uid DESC"""
+    LEFT JOIN party p ON p.id=o.party_id"""
+_ORDER = " ORDER BY e.t DESC,e.uid DESC,r.uid DESC"
 
 
 async def _points(conn: AsyncConnection, _: Match, events: list[int]) -> list[dict[str, Any]]:
     if not events:
         return []
     async with conn.cursor(row_factory=dict_row) as cursor:
-        await cursor.execute(_POINTS, (events,))
+        await cursor.execute(_POINTS + " WHERE e.id=ANY(%s)" + _ORDER, (events,))
         return await cursor.fetchall()
 
 
@@ -73,14 +78,23 @@ async def _trails(conn: AsyncConnection, rows: list[dict[str, Any]]) -> list[dic
         who = _public(row) if row["scheme"] and row["value"] else None
         if who:
             who = stations.setdefault(who["id"], who)
-        for name in ("scheme", "value", "freq_hz", "snr_db"):
+        for name in ("scheme", "value", "freq_hz"):
             row.pop(name, None)
         form, kind = row.pop("format"), row.pop("kind")
         row["report"] = (
             "Handset location" if form in _HANDSET else
             "Text with position" if kind == "message" else "Position report"
         )  # fmt: skip
-        for name in ("altitude_m", "speed_kmh", "course_deg"):
+        accuracy = row["accuracy_m"]
+        if type(accuracy) not in (int, float) or not 0 < accuracy <= 20_000_000:
+            row["accuracy_m"] = None
+        ambiguity = row.pop("ambiguity")
+        # APRS 1.2 uncompressed positions: hundredths of minutes, then up to four blanks.
+        row["cell_minutes"] = None
+        if form in ("aprs", "dstar-dprs"):
+            digits = ambiguity if type(ambiguity) is int and 0 <= ambiguity <= 4 else 0
+            row["cell_minutes"] = (0.01, 0.1, 1, 10, 60)[digits]
+        for name in ("altitude_m", "speed_kmh", "course_deg", "snr_db"):
             if row[name] is not None and not math.isfinite(row[name]):
                 row[name] = None
         row["recording"] = row["recording"].hex
@@ -123,4 +137,38 @@ async def positions(request: Request) -> JSONResponse:
     return JSONResponse({"points": points, "gap_seconds": int(_GAP.total_seconds()), **reply})
 
 
-routes = [Route("/positions", positions)]
+async def download(request: Request) -> Response:
+    """Export the selected map reports after checking each one is still visible."""
+    kind = request.url.path.rsplit(".", 1)[1]
+    wanted = export.named_items((await body(request)).get("items"))
+    async with tables(request.app.state.db.read()) as conn:
+        await _there(conn)
+        async with conn.cursor(row_factory=dict_row) as cursor:
+            await cursor.execute(
+                _POINTS
+                + f""" JOIN unnest(%s::text[],%s::uuid[]) w(key,recording)
+                ON r.uid=w.recording AND e.uid=left(w.key,32)::uuid AND e.event_key=w.key
+                LEFT JOIN radio.call c ON c.event_id=e.id
+                WHERE e.checked='passed' AND NOT {content.ENCRYPTED}"""
+                + _ORDER,
+                ([key for key, _ in wanted], [uid for _, uid in wanted]),
+            )
+            rows = await cursor.fetchall()
+        if len(rows) != len(wanted):
+            raise Problem(
+                "changed_positions", "Reload the map before exporting these reports.", 409
+            )
+        points = await _trails(conn, rows)
+    return Response(
+        export.positions(points, kind),
+        media_type=export.POSITION_MEDIA[kind],
+        headers={
+            "Content-Disposition": f'attachment; filename="positions.{kind}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+routes = [Route("/positions", positions)] + [
+    Route(f"/positions.{kind}", download, methods=["POST"]) for kind in export.POSITION_MEDIA
+]

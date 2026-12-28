@@ -33,7 +33,7 @@ _HEARD: LiteralString = """(SELECT string_agg(concat(d.part,d.text_hash),',' ORD
     FROM radio.document d WHERE d.event_id=e.id AND d.part<>'message')"""
 _ROWS: LiteralString = """INSERT INTO viewer_derived.search_item(recording,uid,event,t,freq_hz,kind,protocol,
         checked,encrypted,who,text,transcript,identities,names,tags,note,title,place,heard)
-    SELECT r.uid,e.uid,e.id,e.t,e.freq_hz,e.kind::text,coalesce(p.name,''),e.checked::text,e.encrypted,
+    SELECT r.uid,e.uid,e.id,e.t,e.freq_hz,e.kind::text,coalesce(p.name,''),e.checked::text,{encrypted},
         coalesce(w.ids,'{}'),(SELECT d.text FROM radio.document d
             WHERE d.event_id=e.id AND d.part='message' AND NOT {encrypted}),
         CASE WHEN NOT {encrypted} AND ({short}) IS NOT TRUE THEN {said} END,

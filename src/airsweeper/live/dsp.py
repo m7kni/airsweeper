@@ -19,13 +19,16 @@ _WINDOW_POWER = _WINDOW.sum(dtype=np.float64) ** 2
 MIDDLE_HZ = 32_000  # rate at which a channel is demodulated, about
 SOUND_HZ = 16_000
 DEEMPHASIS_S = 300e-6
+_IQ_DC_HZ = 10
+_AGC_RMS = 0.15
+_AGC_MAX_GAIN = 10.0
 
 
-def samples(data: bytes, format_: str) -> IQ:
+def samples(data: bytes, format_: str, full_scale: float = 0.0) -> IQ:
     raw = np.frombuffer(data, DTYPES[format_]).astype(np.float32)
     if format_ == "cu8":
         raw -= 127.5
-    raw /= FULL_SCALE[format_]
+    raw /= full_scale or FULL_SCALE[format_]
     return raw.view(np.complex64)
 
 
@@ -64,10 +67,45 @@ def _db(power: NDArray[np.floating]) -> list[int]:
     return np.rint(10 * np.log10(shifted + 1e-16)).astype(int).tolist()
 
 
-class Sound:
-    """Turns one channel into 16-bit mono sound. State is carried, so blocks join without a click."""
+class _Average:
+    """An exponential average whose time constant is independent of feed boundaries."""
 
-    def __init__(self, rate_hz: int, offset_hz: float, mode: str) -> None:
+    def __init__(self, rate_hz: float, seconds: float, initial: float = 0.0) -> None:
+        step = float(-np.expm1(-1 / (rate_hz * seconds)))
+        self._b = [step]
+        self._a = [1.0, step - 1]
+        self._state = np.array([initial * (1 - step)])
+
+    def feed(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        average, self._state = signal.lfilter(self._b, self._a, values, zi=self._state)
+        return average
+
+
+class Sound:
+    """Turns one channel into 16-bit mono sound. State is carried, so blocks join without a click.
+
+    Carrier squelch opens above the channel IQ level in dBFS. NFM noise squelch opens below the
+    discriminator's level above 4 kHz in dBFS, before de-emphasis. If set together, both must open.
+    With no calibration, IQ DC is blocked where it can be separated from the wanted signal. A
+    known `iq_dc` in normalised input units can also be removed from an AM or NFM carrier at centre.
+    """
+
+    def __init__(
+        self,
+        rate_hz: int,
+        offset_hz: float,
+        mode: str,
+        *,
+        carrier_squelch_dbfs: float | None = None,
+        noise_squelch_dbfs: float | None = None,
+        ctcss_filter: bool = False,
+        nfm_deviation_hz: float = 5_000,
+        iq_dc: complex | None = None,
+    ) -> None:
+        if not np.isfinite(nfm_deviation_hz) or nfm_deviation_hz <= 0:
+            raise ValueError("NFM deviation must be positive and finite")
+        if noise_squelch_dbfs is not None and mode != "nfm":
+            raise ValueError("noise squelch needs NFM")
         self._mode = mode
         self._down = max(1, round(rate_hz / MIDDLE_HZ))
         middle = rate_hz / self._down
@@ -86,6 +124,14 @@ class Sound:
         self._past = np.zeros(len(self._taps) - 1, np.complex64)
         self._waiting = np.zeros(0, np.complex64)
         self._sign = {"usb": 1, "lsb": -1}.get(mode, 0)
+        self._iq_dc = np.complex64(iq_dc) if iq_dc is not None else None
+        self._dc_block = None
+        # Before mixing, the hardware spike is still at zero even after the first decimation.
+        # Do not blindly notch a wanted AM or FM carrier at (or very close to) hardware DC.
+        beside_dc = abs(offset_hz) >= 5 * _IQ_DC_HZ
+        if iq_dc is None and abs(offset_hz) <= WIDTHS[mode] / 2 and (self._sign or beside_dc):
+            self._dc_block = signal.butter(1, _IQ_DC_HZ, "high", fs=middle, output="sos")
+        self._dc_state = np.zeros((1, 2), dtype=np.complex128)
         self._shift = -2j * np.pi * self._sign * 1600 / middle
         cut = 1450 if self._sign else WIDTHS[mode] / 2
         self._channel = signal.butter(7, cut, fs=middle, output="sos")
@@ -94,12 +140,39 @@ class Sound:
         if mode == "nfm":
             step = float(np.exp(-1 / (middle * DEEMPHASIS_S)))
             self._tone = np.vstack([self._tone, [1 - step, 0, 0, 1, -step, 0]])
-        # removes the carrier of AM, and the tuning error of FM
-        self._tone = np.vstack([self._tone, signal.butter(1, 100, "high", fs=middle, output="sos")])
+        # Remove the carrier of AM and the tuning error of FM. Use a steeper filter for CTCSS.
+        order, cut = (6, 300) if ctcss_filter else (1, 100)
+        self._tone = np.vstack(
+            [self._tone, signal.butter(order, cut, "high", fs=middle, output="sos")]
+        )
         self._tone_state = np.zeros((len(self._tone), 2))
         self._last = np.complex128(1)
-        self._gain_hz = middle / (2 * np.pi * 5_000)
-        self._level = 0.0
+        self._gain_hz = middle / (2 * np.pi * nfm_deviation_hz)
+        self._agc = _Average(middle, 0.1, initial=_AGC_RMS**2) if mode != "nfm" else None
+        self._carrier = None
+        if carrier_squelch_dbfs is not None:
+            self._carrier = (_Average(middle, 0.02), 10 ** (carrier_squelch_dbfs / 10))
+        self._noise = None
+        self._noise_state = np.zeros((2, 2))
+        if noise_squelch_dbfs is not None:
+            limit = 10 ** (noise_squelch_dbfs / 10)
+            band = signal.butter(4, 4000, "high", fs=middle, output="sos")
+            self._noise = (band, _Average(middle, 0.02, initial=2 * limit), limit)
+        self._gate = _Average(middle, 0.003) if self._carrier or self._noise else None
+
+    def _squelch(
+        self, x: NDArray[np.complex128], sound: NDArray[np.float64]
+    ) -> NDArray[np.float64]:
+        opened = np.ones(len(sound), dtype=bool)
+        if self._carrier is not None:
+            average, limit = self._carrier
+            opened &= average.feed(np.abs(x) ** 2) >= limit
+        if self._noise is not None:
+            band, average, limit = self._noise
+            noise, self._noise_state = signal.sosfilt(band, sound, zi=self._noise_state)
+            opened &= average.feed(noise**2) < limit
+        assert self._gate is not None
+        return self._gate.feed(opened.astype(np.float64))
 
     def feed(self, iq: IQ) -> bytes:
         iq = np.concatenate((self._waiting, iq))
@@ -108,11 +181,16 @@ class Sound:
         self._waiting = iq[whole:].copy()
         if not whole:
             return b""
-        joined = np.concatenate((self._past, iq[:whole]))
+        incoming = iq[:whole]
+        if self._iq_dc is not None:
+            incoming = incoming - self._iq_dc
+        joined = np.concatenate((self._past, incoming))
         first = len(self._past) // self._down
         count = whole // self._down
         x = signal.upfirdn(self._taps, joined, down=self._down)[first : first + count]
         self._past = joined[len(joined) - len(self._past) :].copy()
+        if self._dc_block is not None:
+            x, self._dc_state = signal.sosfilt(self._dc_block, x, zi=self._dc_state)
         at = np.arange(self._place, self._place + count)
         self._place += count
         x = x * np.exp(-self._turn * at + self._shift * at)
@@ -125,10 +203,12 @@ class Sound:
             sound = (x * np.exp(-self._shift * at)).real
         else:
             sound = np.abs(x)
+        gate = self._squelch(x, sound) if self._gate is not None else None
         sound, self._tone_state = signal.sosfilt(self._tone, sound, zi=self._tone_state)
-        if self._mode != "nfm":  # the strength of the signal must not set how loud it is
-            now = float(np.sqrt(np.mean(sound**2)))
-            self._level = max(now, 0.8 * self._level) or 1e-9
-            sound = sound * (0.15 / self._level)
+        if self._agc is not None:
+            rms = np.sqrt(self._agc.feed(sound**2))
+            sound *= _AGC_RMS / np.maximum(rms, _AGC_RMS / _AGC_MAX_GAIN)
+        if gate is not None:
+            sound *= gate
         out = np.clip(sound[:: self._half], -1, 1) * 32_767
         return out.astype("<i2").tobytes()

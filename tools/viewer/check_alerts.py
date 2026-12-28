@@ -1,12 +1,24 @@
 """Create a rule, preview it and manage a new summary in the real viewer."""
 
+from contextlib import contextmanager
+from socket import socket
+
 from playwright.sync_api import Page, expect
 
 from tools.viewer.check_edits import activate
+from tools.viewer.check_player import until
 from tools.viewer.check_search import arrive, catch_up, prepare, settled, visit
 from tools.viewer.run import Viewer
 
 EDITS = True
+
+
+@contextmanager
+def viewer_settings(folder, pg):
+    # Reserve an unused loopback port. The browser queues, only the worker sends.
+    with socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        yield f"alert_webhook='http://127.0.0.1:{sock.getsockname()[1]}/digest'\n"
 
 
 def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
@@ -71,6 +83,8 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     expect(page.get_by_role("heading", name="No unread alerts")).to_be_visible()
     press(link("Seen (1)"))
     expect(page.get_by_text("2 transmissions", exact=True)).to_be_visible()
+    press(button("Test delivery"))
+    until(page, "document.body.innerText.includes('1 queued')")
     assert page.evaluate("document.body.scrollWidth <= innerWidth")
 
 

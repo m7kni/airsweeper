@@ -8,6 +8,7 @@ from uuid import UUID
 from psycopg import AsyncConnection
 
 from airsweeper.viewer import content, refresh
+from airsweeper.viewer.refresh import references
 
 STEP = "receptions"
 
@@ -63,6 +64,7 @@ async def follow_transcripts(conn: AsyncConnection) -> None:
 @refresh.step(STEP, depends=("search",))
 async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
     """Replace this recording's comparable items and the time it covered on each frequency."""
+    await references.relink(conn, recording)
     # Keep the follower's invalidation from being overwritten by an in-flight rebuild.
     await conn.execute(
         "SELECT 1 FROM viewer_derived.loaded WHERE step=%s AND recording=%s FOR UPDATE",
