@@ -22,7 +22,10 @@ from airsweeper.synth.scene import Placement
 from airsweeper.web import create_app
 from tests.helpers import record
 
-CONFIG = Config(storage=Storage(reserve_gb=0.001), web=Web(hosts=("radio.example",)))
+CONFIG = Config(
+    storage=Storage(reserve_gb=0.001),
+    web=Web(hosts=("radio.example", "203.0.113.5", "2001:db8::5")),
+)
 HERE = ("127.0.0.1", 50_000)
 
 
@@ -148,6 +151,12 @@ def test_bad_values_are_refused(client: TestClient, query: str) -> None:
     [
         ("localhost:8080", 200),
         ("203.0.113.5:8080", 200),
+        ("203.0.113.6:8080", 403),
+        ("[2001:db8::5]:8080", 200),
+        ("[2001:db8::6]:8080", 403),
+        ("127.0.0.2", 200),
+        ("[::1]extra", 403),
+        ("radio.example:invalid", 403),
         ("[::1]:8080", 200),
         ("radio.example", 200),
         ("evil.example", 403),
@@ -184,7 +193,7 @@ def test_a_cut_needs_the_same_machine_or_a_setting(folder: Folder, client: TestC
     with TestClient(app, base_url="http://localhost", client=away) as other:
         assert other.get("/api/cut", params=CUT).status_code == 403
         assert other.get("/api/status").status_code == 200
-    shared = replace(CONFIG, web=Web(share_samples=True))
+    shared = replace(CONFIG, web=replace(CONFIG.web, share_samples=True))
     with TestClient(create_app(folder, shared), base_url="http://203.0.113.5") as other:
         assert other.get("/api/cut", params=CUT).status_code == 200
 

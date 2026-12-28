@@ -10,7 +10,6 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
-from urllib.parse import urlsplit
 
 import uvicorn
 from starlette.applications import Starlette
@@ -27,13 +26,23 @@ from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import HANDLERS, Problem
 from airsweeper.viewer.files import Files
 from airsweeper.viewer.settings import Settings, resolve
-from airsweeper.web.app import Guard
+from airsweeper.web.app import Guard, authority
 
 _READS = ("GET", "HEAD")
 _MAX_BODY = 2 * 1024 * 1024
 _FOREIGN_HOST = Problem(
     "host_not_allowed", "This host name is not allowed. Add it to hosts under [viewer].", 403
 )
+
+
+def _matches_host(origin: str, host: str) -> bool:
+    # The public scheme can differ from the connection behind a proxy.
+    scheme, _, source = origin.partition("://")
+    port = {"http": 80, "https": 443}.get(scheme.lower())
+    if port is None:
+        return False
+    target = authority(host, port)
+    return target is not None and authority(source, port) == target
 
 
 class WriteCheck:
@@ -45,9 +54,9 @@ class WriteCheck:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http" and scope["method"] not in _READS:
             headers = Request(scope).headers
-            origin = urlsplit(headers.get("origin", ""))
+            origins = headers.getlist("origin")
             problem = None
-            if origin.scheme not in ("http", "https") or origin.netloc != headers.get("host"):
+            if len(origins) != 1 or not _matches_host(origins[0], headers.get("host", "")):
                 problem = Problem("foreign_origin", "A change must come from the viewer.", 403)
             elif (
                 headers.get("content-type", "").split(";")[0].strip().lower() != "application/json"
@@ -155,7 +164,7 @@ def create_app(settings: Settings) -> ASGIApp:
         lifespan=lifespan,
     )
     # Outermost, so that error replies carry its headers too.
-    return Guard(app, settings.hosts, refused=_FOREIGN_HOST.body)
+    return Guard(app, settings.hosts, refused=_FOREIGN_HOST.body, loopback_only=True)
 
 
 def serve(viewer: Viewer, base: Path) -> None:
