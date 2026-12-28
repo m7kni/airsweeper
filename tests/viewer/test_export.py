@@ -692,8 +692,9 @@ def test_a_file_is_kept_for_a_day(exports: Exports) -> None:
     assert left == [(77,), (88,)]
 
 
+@pytest.mark.parametrize("format_", ["json", "csv"])
 def test_finished_exports_keep_the_newest_that_fit(
-    exports: Exports, monkeypatch: pytest.MonkeyPatch
+    exports: Exports, monkeypatch: pytest.MonkeyPatch, format_: str
 ) -> None:
     items = exports.items()[:3]
 
@@ -703,8 +704,8 @@ def test_finished_exports_keep_the_newest_that_fit(
         exports.finish(made)
         return exports.show(made)
 
-    old, middle = finish("csv"), finish("json")
-    # Two identical JSON exports and their one-byte-per-item records fit exactly.
+    old, middle = finish("csv"), finish(format_)
+    # Two matching exports and their one-byte-per-item records fit exactly.
     limit = 2 * (middle["bytes"] + len(items))
     world = exports.world
     original = world.config.read_text()
@@ -716,15 +717,18 @@ def test_finished_exports_keep_the_newest_that_fit(
         monkeypatch.setattr(jobs, "settings", resolve(load(world.config).viewer, world.folder))
 
     budget(limit)
-    last = finish("json")
+    last = finish(format_)
     assert exports.show(old)["state"] == "expired"
     assert exports.client.get(old["file"]).status_code == 410
     assert not list(exports.folder.glob(f"{old['id']}.*"))
     for kept in (middle, last):
         assert exports.client.get(kept["file"]).status_code == 200
 
+    exports.tidy()
+    assert sum(file.stat().st_size for file in exports.folder.iterdir()) == limit
+
     # Apply a lower setting even without a new export. Leave the running one alone.
-    running = exports.ask(format="json", items=items)
+    running = exports.ask(format=format_, items=items)
     exports.claim()
     assert exports.step(running)
     budget(limit - 1)
