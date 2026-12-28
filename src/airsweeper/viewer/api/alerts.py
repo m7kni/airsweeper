@@ -150,6 +150,9 @@ async def seen(request: Request) -> JSONResponse:
             raise Problem(
                 "stale", "New matches or another browser changed this alert. Refresh it.", 409
             )
+        await conn.execute(
+            "DELETE FROM viewer.alert_call WHERE follow=%s", (request.path_params["id"],)
+        )
     return JSONResponse({})
 
 
@@ -158,6 +161,10 @@ async def off(request: Request) -> JSONResponse:
     async with tables(request.app.state.db.edit()) as conn:
         await conn.execute(
             "UPDATE viewer.follow SET alert_on=false,pending=0 WHERE id=%s",
+            (request.path_params["id"],),
+        )
+        await conn.execute(
+            "UPDATE viewer.alert_call SET waiting=false WHERE follow=%s AND waiting",
             (request.path_params["id"],),
         )
     return JSONResponse({})
@@ -173,6 +180,7 @@ async def remove(request: Request) -> JSONResponse:
             WHERE id=%s""",
             (key,),
         )
+        await conn.execute("DELETE FROM viewer.alert_call WHERE follow=%s", (key,))
         await conn.execute("DELETE FROM viewer.alert_key WHERE follow=%s", (key,))
     return JSONResponse({})
 

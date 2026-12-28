@@ -139,6 +139,7 @@ async def evaluate(
     *,
     follow: UUID | None = None,
     recording: UUID | None = None,
+    waiting: bool = False,
 ) -> Rule:
     """Count and sample in SQL. Save seeds the receipts without raising historical alerts."""
     compiled = await match.compile(conn, given)
@@ -200,6 +201,16 @@ async def evaluate(
         if follow
         else ""
     )
+    # A load may precede the replica's hourly grouping. Save all the matches
+    # behind each new call receipt so a later merge or split can change its count.
+    sample = f"""jsonb_build_object('key',key,'recording',replace(recording::text,'-',''),
+        'kind',kind,'t',t,'freq_hz',freq_hz,'type',protocol,'first',{labels})"""
+    if local:
+        write += f""", recorded AS (
+            INSERT INTO viewer.alert_call(follow,recording,key,item,counted,waiting)
+            SELECT %(follow)s,recording,key,{sample},counted,%(waiting)s FROM (
+                SELECT u.*,u.id=f.id AS counted FROM units u JOIN fresh f USING(unit)
+                WHERE u.kind='call') fresh ON CONFLICT DO NOTHING)"""
     query = f"""WITH {prefix}hits AS MATERIALIZED (
             SELECT e.id,e.t,e.kind,e.freq_hz,e.event_key AS key,r.uid AS recording,p.name AS protocol
             FROM {source} e JOIN recording r ON r.id=e.recording_id
@@ -209,10 +220,13 @@ async def evaluate(
         fresh AS MATERIALIZED (SELECT DISTINCT ON (unit) * FROM units u {unseen}
             ORDER BY unit,(id=unit) DESC,t,key,recording) {write}
         SELECT count(*),bit_xor(hashtextextended(key||recording::text,0)),
-            ARRAY(SELECT jsonb_build_object('key',key,'recording',replace(recording::text,'-',''),
-                'kind',kind,'t',t,'freq_hz',freq_hz,'type',protocol,'first',{labels})
-                FROM fresh ORDER BY t DESC,key,recording LIMIT %(examples)s)
+            ARRAY(SELECT {sample} FROM fresh ORDER BY t DESC,key,recording LIMIT %(examples)s)
         FROM fresh"""
-    params = compiled.params | {"rec": recording, "follow": follow, "examples": EXAMPLES}
+    params = compiled.params | {
+        "rec": recording,
+        "follow": follow,
+        "examples": EXAMPLES,
+        "waiting": waiting,
+    }
     [(count, check, items)] = await (await conn.execute(query.encode(), params)).fetchall()
     return {"count": count, "check": check, "items": items}

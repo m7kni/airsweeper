@@ -1,6 +1,7 @@
 """Invented imports through the alert preview, worker and shared inbox."""
 
 import json
+from dataclasses import replace
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
@@ -9,6 +10,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from airsweeper.config import load as config
+from airsweeper.harvest import replica
 from airsweeper.viewer import jobs
 from airsweeper.viewer.refresh import alerts, search_items
 from airsweeper.viewer.settings import resolve
@@ -88,6 +90,62 @@ def test_preview_rechecks_and_only_future_matches_reach_the_inbox(world: World) 
 
 def enable(client: TestClient, count: int = 0, **rule) -> str:
     return post(client, "/save", preview(client, rule, count))["id"]
+
+
+def test_unread_calls_follow_late_grouping_without_repeating_alerts(world: World) -> None:
+    client = world.browser()
+    rule: dict = {"name": "Voice", "search": {"q": "kind:call"}, "when": "match"}
+    key = enable(client, **rule)
+    load(world, calls.tuned())
+    catch_up(world)
+    first = inbox(client)["Voice"]["unread"]
+    assert first["count"] == 6
+    replica.refresh(world.pg, "example")
+    world.pg.execute("GRANT SELECT ON ALL TABLES IN SCHEMA radio TO example_read,example_edit")
+    catch_up(world)
+    on(world, alerts.notify)
+    preview(client, rule, 2)
+    new = inbox(client)["Voice"]["unread"]
+    assert new["count"] == 2
+    assert {item["key"] for item in new["items"]} == {
+        keys(world)[f"ex-tuned-{turn}-400.mp3"] for turn in ("first", "second")
+    }
+    post(client, f"/{key}/seen", {"marker": first["marker"]}, 409)
+    replica.refresh(world.pg, "example")
+    on(world, alerts.notify)
+    assert inbox(client)["Voice"]["unread"] == new
+    world.pg.execute("DELETE FROM radio.conversations")
+    on(world, alerts.notify)
+    split = inbox(client)["Voice"]["unread"]
+    assert split["count"] == 6 and len(split["items"]) == 5
+    post(client, f"/{key}/seen", {"marker": split["marker"]})
+    replica.refresh(world.pg, "example")
+    on(world, alerts.notify)
+    assert inbox(client)["Voice"]["unread"] is None
+    assert inbox(client)["Voice"]["seen"] == split
+
+
+def test_regroup_corrects_unsent_digest_only(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = []
+    monkeypatch.setattr(
+        jobs, "settings", replace(world.settings, alert_webhook="http://127.0.0.1/digest")
+    )
+    monkeypatch.setattr(alerts.webhook, "send", lambda url, count, path: sent.append(count))
+    client = world.browser()
+    enable(client, name="All", search={"q": "kind:call,message"})
+    load(world, calls.tuned())
+    world.load("plain", ("one message", 1))
+    catch_up(world)
+    assert inbox(client)["All"]["unread"]["count"] == 7
+    group(world)
+    on(world, alerts.notify)
+    combined = inbox(client)["All"]["unread"]
+    assert combined["count"] == 3 and sent == [3]
+    assert sorted(item["kind"] for item in combined["items"]) == ["call", "call", "message"]
+    world.pg.execute("DELETE FROM radio.conversations")
+    on(world, alerts.notify)
+    assert inbox(client)["All"]["unread"]["count"] == 7
+    assert sent == [3]
 
 
 def test_follow_copies_and_late_speech(world: World) -> None:
