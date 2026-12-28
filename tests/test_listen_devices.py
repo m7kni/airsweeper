@@ -453,6 +453,10 @@ def test_packet_windows(mode):
         assert not expected
     else:
         assert expected
+    if mode in {"ads-b", "mode-s", "uat"}:
+        # Count repeated checked frames, not just one successful decode per mode.
+        counts = {"ads-b": [2] * 5, "mode-s": [2, 3], "uat": [1, 2]}
+        assert sorted(expected.values()) == counts[mode]
     third = len(iq) // 3
     for lead, tail in [(third, 0), (0, third), (7, 1)]:
         assert checked(np.pad(iq, (lead, tail))) == expected
