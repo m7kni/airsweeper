@@ -17,7 +17,7 @@ If you have several radios, choose **Radio** to see its curve and only the marks
 **All radios** shows the highest level at each frequency and the mean from the same radio.
 Signal names, strengths and visit counts always cover all radios.
 Choose **Back** to undo a drag without clearing your filters. Typing new frequency bounds starts a new range history.
-When a band plan supplies names, they appear in a strip below the chart. Hover over a frequency to read a name that does not fit.
+When a band plan supplies names, they appear in a strip below the chart. Open **Bands in this range** to read even the names too long for the strip. Choose a band to see its range, then **Back** to undo. You can also hover over a frequency and press Escape to hide the reading.
 When new results arrive, the view waits to refresh while you use the chart, have a control or link focused, or have scrolled down. It refreshes when you return to the top and leave the view idle.
 
 ![The spectrum view, with totals above a chart of all signals heard](images/spectrum.png)
@@ -61,8 +61,7 @@ are in total. Links from observations still open recordings outside the list.
 ## Inspect a waterfall
 
 On either page, lower the ceiling to make a weak burst brighter, or raise the floor to hide background noise.
-**Reset scale** restores the original colours. Drag across the waterfall to ask for finer frequency detail where
-available. **Reset zoom** restores the original range. Neither change alters the recordings or the samples you can download.
+**Reset scale** restores the original colours. For finer frequency detail, enter **From (MHz)** and **To (MHz)** within the original range and press Enter or choose **Apply range**. You can also drag across the waterfall. The fields show the frequencies the recording can supply, which may differ slightly from what you entered. **Reset zoom** restores the original range. Neither change alters the recordings or the samples you can download.
 
 ## Conversations
 
