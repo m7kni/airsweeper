@@ -1,0 +1,14 @@
+[bluetooth]
+label = "Bluetooth"
+kind = "signal"
+parent = "data"
+description = "Short links at 2.4 GHz. The sweep checks only for LE 1M advertising on the three primary channels."
+
+[ble-adv]
+label = "Bluetooth Low Energy advertising"
+kind = "signal"
+parent = "bluetooth"
+told_by = "marker"
+description = "A short burst with the LE 1M preamble and fixed advertising sync on a primary channel. No device or message is read."
+widths_hz = [1000000, 2000000]
+wide = true

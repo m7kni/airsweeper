@@ -64,6 +64,12 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | VDL Mode 2 | good | real and synthetic recordings | - | The faster digital link that is replacing ACARS between airliners and the ground. |
 | VOR beacon | good | synthetic recordings | - | A ground beacon that tells aircraft in which direction they are from it. Repeated Morse identification adds a letter count only. |
 
+## ble_adv
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| Bluetooth Low Energy advertising | good | synthetic recordings | - | A short burst with the LE 1M preamble and fixed advertising sync on a primary channel. No device or message is read. |
+
 ## broadcast
 
 | Type | Status | Tested against | Also checked with | What it is |
@@ -101,6 +107,12 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | GSM-R railway radio | good | synthetic recordings | - | The radio network of European railways. It is GSM in a band of its own. |
 | LTE (4G) | good | real and synthetic recordings | - | A fourth-generation (4G) mobile phone network. |
 | NR (5G) | good | synthetic recordings | - | A fifth-generation (5G) mobile phone network. |
+
+## dect
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| DECT | good | synthetic recordings | - | Cordless base station timing in the European DECT band. Short bursts with the fixed part sync word repeat every 10 ms. No calls or subscriber details are read. |
 
 ## dmr_short_lc
 
@@ -157,11 +169,23 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | Packet radio, 1200 baud | good | synthetic recordings | - | Radio amateurs' data packets, sent as two audio tones over an FM radio. |
 | Packet radio, 9600 baud | good | synthetic recordings | - | Radio amateurs' data packets at a higher speed, also used by small satellites. |
 
+## hfdl
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| HFDL | good | synthetic recordings | - | Aircraft data link on short wave. Two adjacent slots share a training pattern and a 1,800 baud clock. No messages are read. |
+
 ## homematic
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
 | Homematic-style wake-up burst | good | synthetic recordings | - | About 360 ms of alternating tones at 10 kbaud followed by repeated E9CA sync. This measures wake-up timing, not the product or the message. Ordinary short packets keep their generic name. |
+
+## ieee802154
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| IEEE 802.15.4 at 2.4 GHz | good | synthetic recordings | - | The spread O-QPSK preamble and start delimiter on channels 11 to 26. This does not distinguish Zigbee, Thread or other uses. |
 
 ## interference
 
@@ -191,12 +215,24 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | MeshCore | good | synthetic recordings | - | Text messages passed between small hobby radios over LoRa. Named from its channel and settings, which others may use too. |
 | Meshtastic | good | synthetic recordings | - | Text messages and positions passed between small hobby radios that relay for each other over LoRa. |
 
+## mains
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| Mains energy device link | good | real and synthetic recordings | Independent receiver confirmed length 38 on air. Length 56 tested on invented signals only. | Binary FSK with an alternating preamble, a fixed sync word, a supported frame length and a valid CRC-16. Only the frame type and plausible mains readings are reported. |
+
 ## modes
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
 | ADS-B | good | synthetic recordings | - | Position reports that aircraft send out by themselves on 1090 MHz. |
-| Mode S | good | synthetic recordings | - | Answers from aircraft to air traffic control radar on 1090 MHz. |
+| Mode S | good | synthetic recordings | Synthetic listen tests: address parity matches a recent address, not independent proof. Altitude and squawk need a second reply. | Answers from aircraft to air traffic control radar on 1090 MHz. |
+
+## navtex
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| NAVTEX | good | synthetic recordings | - | Maritime safety bulletins sent by SITOR-B on 518 kHz, 490 kHz and 4209.5 kHz. Only complete bulletins are recognised. |
 
 ## ofdm
 
@@ -205,6 +241,12 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | DAB digital radio | good | synthetic recordings | - | Digital radio (DAB and DAB+): many stations sent together in one block 1.5 MHz wide. |
 | DVB-T television | good | real and synthetic recordings | - | Digital television from a mast: several programmes in one channel of 7 or 8 MHz. |
 | DVB-T2 television | good | synthetic recordings | - | The newer kind of digital television from a mast, used for high-definition channels. |
+
+## orbcomm
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| Orbcomm | good | synthetic recordings | - | A satellite downlink near 137 MHz. The sweep checks the timing of broadcast sync packets, not messages. |
 
 ## packet
 
@@ -251,6 +293,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
 | 406 MHz emergency beacon | good | synthetic recordings | - | A burst from an emergency beacon on a ship, aircraft or person, for rescue satellites. |
+| Second-generation 406 MHz beacon | not measured | nothing | - | A spread-spectrum emergency beacon burst with a checked codeword. |
 | Inmarsat-C | good | synthetic recordings | - | Text messages and safety notices from a satellite to ships and vehicles. |
 | Iridium | good | synthetic recordings | - | Short bursts from Iridium satellite phones and the satellites that serve them. |
 | Weather satellite picture (LRPT) | good | synthetic recordings | - | Digital pictures of the Earth from a Meteor-M weather satellite as it passes over. |
@@ -265,6 +308,12 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | Remote control | good | synthetic recordings | - | A key fob, doorbell, light switch or gate opener, heard while somebody presses it. |
 | Tyre pressure sensor | good | synthetic recordings | - | A sensor inside a car tyre that reports pressure and temperature to the car. |
 | Weather sensor | good | synthetic recordings | - | A thermometer, rain gauge or wind sensor that reports to a display in a house nearby. |
+
+## slowlink
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| Vehicle tracking system, slow format | good | synthetic recordings | - | Two repeated markers and an exact code check identify the slow two-tone format. A reception says nothing about the sender or about a theft. |
 
 ## sondes
 
@@ -319,6 +368,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
+| TETRA direct mode | good | synthetic recordings | - | TETRA radios talking without a network. |
 | TETRA base station | good | real and synthetic recordings | - | The base station side of a TETRA radio network, used by emergency services, transport and industry. |
 | TETRA radio | good | synthetic recordings | - | A handheld or vehicle radio that sends short bursts to a TETRA base station. |
 
@@ -348,6 +398,12 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | P25 control channel | good | synthetic recordings | - | The channel that hands out calls in a P25 public safety radio system. |
 | SmartNet control channel | good | synthetic recordings | - | The channel that hands out calls in an older Motorola radio system. |
 
+## widechirp
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| LoRa SF5, threefold sweep | misses some | synthetic recordings | - | LoRa framing with 32 positions per symbol at a 125 kHz clock and a 375 kHz sweep. The cause of the wider sweep is unknown. |
+
 ## Known, but not recognised yet
 
 | Type | Why not | What it is |
@@ -358,9 +414,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | Analogue television | The sweep checks slow-scan pictures, not the line and field timing of analogue television. | PAL, SECAM or NTSC pictures. |
 | Argos | Burst timing alone does not identify a tracker. The sweep does not check the Argos message format. | Trackers for animals and buoys at 401.6 MHz. |
 | ATSC | The digital television checks cover DVB-T and DVB-T2, not ATSC. | Terrestrial digital television. |
-| Bluetooth | The sweep does not check for Bluetooth packets. | Short links at 2.4 GHz. |
 | CDMA2000 | The mobile network checks do not cover the 3G CDMA2000 waveform. | Third-generation mobile networks using CDMA2000. |
-| DECT | The sweep does not check the timing of DECT bursts. | Cordless phones and baby monitors at 1,880 to 1,900 MHz. |
 | DRM | The sweep does not check the DRM frame pattern. | Digital radio on long, medium and short wave and at VHF. |
 | DVB-S and DVB-S2 | Satellite TV reception usually needs a dish and a converter to bring the signal into range. | Satellite television. |
 | FreeDV | FreeDV has several modes. The sweep does not check their different frame patterns. | Digital voice for amateur radio. |
@@ -369,7 +423,6 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | Globalstar | The sweep does not check the spreading codes used by Globalstar transmitters. | Satellite phones and trackers. |
 | GSM at 1,800 MHz | The sweep reports GSM on this band without a separate name for the band. | The same system as GSM, on a higher band. |
 | HD Radio | The FM broadcast check does not identify the digital sidebands. | Digital radio alongside an analogue broadcast. |
-| HFDL | The sweep does not check for HFDL frame patterns. | Aircraft data link on short wave. |
 | HRIT | Reception usually needs a dish aimed at the satellite. | Pictures from weather satellites that stay in one place. |
 | HRPT | Reception usually needs a directional aerial that follows the satellite. | Full-quality weather satellite pictures near 1.7 GHz. |
 | iDEN | The mobile network checks do not cover iDEN signalling. | An older trunked phone and radio system. |
@@ -382,16 +435,13 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | Mobile phone transmissions | Phones use only parts of the channel for short times, so the proof used for base stations does not work. | Phones sending to an LTE or NR network. |
 | Mode A and C replies | The replies have no checksum. Pulse spacing alone cannot rule out unrelated pulses. | Older radar transponder replies. |
 | Navigation satellites | The sweep does not search for each satellite’s spreading code below the noise level. | GPS, Galileo, GLONASS and BeiDou. |
-| NAVTEX | The sweep does not check for NAVTEX signalling. | Safety messages for ships at 518 kHz and 490 kHz. |
 | NB-IoT | The LTE check does not look for the narrowband sync signals used by NB-IoT. | Narrow mobile network channel for meters and sensors. |
 | Non-directional beacon | A Morse signal alone does not identify a navigation beacon. | Morse beacons on medium wave. |
 | Olivia and other MFSK | You can select an Olivia tone count and bandwidth when listening. Those settings alone do not identify the mode. | Keyboard modes with many tones. |
-| Orbcomm | Other satellite signals share this band. The sweep does not check Orbcomm frame timing. | Short messages from satellites at 137 MHz. |
 | ProVoice | The EDACS check identifies the control channel, not the voice format on a traffic channel. | Digital voice on EDACS networks. |
 | RDS2 | The FM broadcast check reads the original RDS carrier, not the extra RDS2 carriers. | More data carriers beside RDS on FM stations. |
 | Small satellite telemetry | Satellites use several formats. A packet radio frame alone does not identify a satellite. | Many different formats, mostly at 145 and 435 MHz. |
 | Spread-spectrum links | The sweep does not search for arbitrary spreading codes in the noise. | Signals spread so thin that they look like noise. |
-| TETRA direct mode | The sweep checks for bursts to and from a base station, not the sync pattern for direct calls. | TETRA radios talking without a network. |
 | TETRAPOL | TETRAPOL uses different signalling from TETRA. The TETRA sync check does not identify it. | Trunked radio for public safety and military use. |
 | Thuraya | Other satellite services share the band. The sweep does not check Thuraya signalling. | Satellite phone service. |
 | UK smart meter long-range radio | The smart meter Zigbee check covers the home network, not the long-range link. | Long-range links for meters at 412 to 424 MHz. |
@@ -403,4 +453,4 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | Wi-SUN | Other networks also use SUN-FSK. Identifying that waveform does not establish that the network is Wi-SUN. | Mesh networks for meters and street lights. |
 | Wind profiler and meteor radar | A repeating radar pulse pattern alone does not tell you what the radar measures. | Wind profilers and meteor radars between 30 and 65 MHz. |
 | WSPR | A transmission lasts nearly two minutes, longer than a typical sweep recording. You can select WSPR when listening. | Very weak and slow amateur beacons. |
-| Zigbee and Thread | The smart meter check does not cover Zigbee or Thread at 2.4 GHz. | Smart home networks at 2.4 GHz. Smart meters near 868 MHz are a type of their own. |
+| Zigbee and Thread | The IEEE 802.15.4 radio signal alone does not distinguish Zigbee from Thread. | Smart home networks at 2.4 GHz. Smart meters near 868 MHz are a type of their own. |

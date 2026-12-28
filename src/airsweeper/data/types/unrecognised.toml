@@ -1,13 +1,5 @@
 # A sweep does not name these types. Some have readers for a channel you select.
 
-[hfdl]
-label = "HFDL"
-kind = "signal"
-parent = "data"
-recognition = "none"
-description = "Aircraft data link on short wave."
-reason = "The sweep does not check for HFDL frame patterns."
-
 [drm]
 label = "DRM"
 kind = "signal"
@@ -87,14 +79,6 @@ parent = "digital-voice"
 recognition = "none"
 description = "Digital voice on EDACS networks."
 reason = "The EDACS check identifies the control channel, not the voice format on a traffic channel."
-
-[dect]
-label = "DECT"
-kind = "signal"
-parent = "digital-voice"
-recognition = "none"
-description = "Cordless phones and baby monitors at 1,880 to 1,900 MHz."
-reason = "The sweep does not check the timing of DECT bursts."
 
 [cordless-analogue]
 label = "Analogue cordless phone"
@@ -271,14 +255,6 @@ parent = "data"
 recognition = "none"
 description = "Wireless networks at 2.4, 5 and 6 GHz."
 reason = "The sweep does not check for Wi-Fi packet preambles."
-
-[bluetooth]
-label = "Bluetooth"
-kind = "signal"
-parent = "data"
-recognition = "none"
-description = "Short links at 2.4 GHz."
-reason = "The sweep does not check for Bluetooth packets."
 
 [zigbee]
 label = "Zigbee and Thread"
