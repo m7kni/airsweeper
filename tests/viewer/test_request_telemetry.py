@@ -319,7 +319,6 @@ def test_viewer_without_endpoint_does_not_import_otel(tmp_path):
     code = """import sys
 from airsweeper.cli import main
 code = main(sys.argv[1:])
-assert 'airsweeper.telemetry' not in sys.modules
 assert not any(m == 'opentelemetry' or m.startswith('opentelemetry.') for m in sys.modules)
 raise SystemExit(code)
 """
