@@ -13,6 +13,32 @@ from tests.test_catalogue import analysed, heard, recording
 HZ = 400_000_000
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(("other", "offset"), [(0, 6000), (0, -6000), (0, 1000), (500, 6000)])
+def test_mixed_names_allow_normal_matching_but_not_clock_slack(
+    tmp_path: Path, reverse: bool, other: int, offset: int
+) -> None:
+    catalogue = Catalogue(tmp_path / "catalogue.db")
+    try:
+        visits = [
+            ("a", HZ, "carrier"),
+            ("b", HZ + other, "nfm-voice"),
+            ("c", HZ + offset, "carrier"),
+        ]
+        if reverse:
+            visits.reverse()
+        for radio, centre, kind in visits:
+            meta = Meta(radio, "ci8", 2_400_000, HZ, 24_000_000, "2026-01-01T00:00:00Z", "x", radio)
+            visit = catalogue.add_recording(meta, 100)
+            catalogue.store(visit, analysed(heard(centre, kind, 4000)), recompute=False)
+        merge.recompute(catalogue.db)
+        signals = catalogue.rows("SELECT centre_hz, visits FROM signal ORDER BY centre_hz")
+        expected = [(HZ, 3)] if offset == 1000 else sorted([(HZ + other // 2, 2), (HZ + offset, 1)])
+        assert [tuple(row) for row in signals] == expected
+    finally:
+        catalogue.close()
+
+
 def test_sorted_visits_keep_the_full_medians(tmp_path: Path) -> None:
     catalogue = Catalogue(tmp_path / "catalogue.db")
     try:
