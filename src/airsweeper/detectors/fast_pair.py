@@ -18,7 +18,9 @@ from airsweeper.channel import Channel, percentile
 from airsweeper.detectors.base import Context
 from airsweeper.model import Candidate, Certainty, Evidence, Fact
 
-BAUD = 76_800
+BAUD = 32_000_000 / 417
+# Include the former nominal clock's full tolerance for weak line fits.
+_MAX_RATE = 76_800 * 1.003
 type IQ = NDArray[np.complex64]
 
 
@@ -31,7 +33,7 @@ def _header(x: IQ, fs: int, edge: int) -> NDArray | None:
     peaks = np.array([spectrum[-hi:-lo].argmax() - hi, spectrum[lo:hi].argmax() + lo])
     freq = peaks * fs / size
     rate = freq[1] - freq[0]
-    if abs(rate - BAUD) > 0.003 * BAUD:
+    if not BAUD * 0.997 <= rate <= _MAX_RATE:
         return None
     if min(spectrum[peaks]) ** 2 < 0.025 * len(x) * np.vdot(x, x).real:
         return None
@@ -76,7 +78,7 @@ def _headers(x: IQ, fs: int) -> Iterator[NDArray]:
 
 class FastPair:
     name = "fast-pair"
-    version = 1
+    version = 2
     types = ("repeated-fsk-header",)
     scope: Literal["channel"] = "channel"
     needs = ()

@@ -21,6 +21,7 @@ BY_TYPE = {
         ("packet-sensor-rtl433",),
     ),
     "sensor-tyre": ("packet-tyre-rtl433",),
+    "homematic": ("packet-e9ca",),
     "ppm-24": ("packet-repeated-ppm",),
     "ppm-36": ("packet-repeated-ppm",),
     "fsk-length-30k": ("packet-fsk-30000",),
@@ -74,7 +75,6 @@ MANUAL = {
     **dict.fromkeys(("listen-usb", "listen-lsb"), "Choose the sideband and dial frequency."),
     **dict.fromkeys(
         (
-            "packet-beacon-406-sgb",
             "packet-beacon-homing",
             "packet-enocean",
             "packet-eurochron",

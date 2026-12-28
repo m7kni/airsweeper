@@ -468,6 +468,30 @@ class SensorOverlap:
         return kept
 
 
+def _aprs_fix(decoded: dict) -> tuple[float, float] | None:
+    """Only complete, live position reports from the checked inner AX.25 frame."""
+    report = decoded.get("report")
+    if (
+        decoded.get("aprs") is not True
+        or decoded.get("partial")
+        or decoded.get("certainty", "decoded") != "decoded"
+        or not isinstance(report, dict)
+        or report.get("kind") not in ("position", "mic-e", "object", "item")
+        or report.get("partial")
+        or report.get("live", True) is not True
+    ):
+        return None
+    lat, lon = report.get("latitude"), report.get("longitude")
+    if (
+        type(lat) in (int, float)
+        and type(lon) in (int, float)
+        and abs(lat) <= 90
+        and abs(lon) <= 180
+    ):
+        return lat, lon
+    return None
+
+
 def packet_events(meta, channel, decoder, retain, raw) -> list[Event]:
     from airsweeper import listen_store
 
@@ -564,6 +588,15 @@ def packet_events(meta, channel, decoder, retain, raw) -> list[Event]:
                 latitude=decoded["latitude"],
                 longitude=decoded["longitude"],
             )
+            output.append(("positions", item))
+        elif (
+            retain
+            and check
+            and mode in ("ax25", "il2p", "fx25")
+            and (fix := _aprs_fix(decoded)) is not None
+        ):
+            # Keep the outer protocol so replay can enrich the original packet.
+            item.update(format="aprs", latitude=fix[0], longitude=fix[1])
             output.append(("positions", item))
         else:
             output.append(("messages", item))

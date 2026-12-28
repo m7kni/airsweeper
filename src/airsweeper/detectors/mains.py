@@ -1,0 +1,164 @@
+"""Mains energy device link, from the supplied binary FSK frame specification.
+
+No published standard assumed. The 32 MHz clock divided by 417 gives the
+symbol rate. A higher tone is one. The length excludes itself and the CRC.
+"""
+
+from __future__ import annotations
+
+import binascii
+import math
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from fractions import Fraction
+from typing import Literal
+
+import numpy as np
+from numpy.typing import NDArray
+from scipy.signal import resample_poly
+
+from airsweeper.channel import Channel
+from airsweeper.detectors.base import Context
+from airsweeper.model import Candidate, Certainty, Evidence, Fact, FactValue
+
+_CLOCK = Fraction(32_000_000, 417)
+BAUD = float(_CLOCK)
+_PHASES = 8
+_MAX_REPORTS = 16
+_OFFSETS = (0, -1000, 1000, -2000, 2000)
+_PREFIX = np.unpackbits(np.frombuffer(bytes.fromhex("aaaaaa69817e96"), dtype=np.uint8)).tobytes()
+_TYPES = {30: "short", 34: "medium", 38: "length-38", 56: "length-56", 61: "long"}
+_VOLTAGE = Fact("V", 90, 265)
+_FREQUENCY = Fact("Hz", 45, 65)
+
+
+def _certainty(context: Context) -> Certainty:
+    # Under independent fair noise bits, each alignment needs 24 preamble,
+    # 32 sync and 16 check bits, plus one of the supported lengths in eight bits.
+    # Union bound, not assuming independent trials. Charge the entire recording
+    # at every integer Hz of tuning, all phases and double for window overlap.
+    trials = 2 * context.rate_hz * _PHASES * len(_OFFSETS) * math.ceil(context.seconds * BAUD)
+    if 0 < trials * len(_TYPES) * 1_000_000 < 2**80:
+        return Certainty.DECODED
+    return Certainty.MEASURED
+
+
+def _facts(frame: bytes) -> dict[str, FactValue]:
+    # Index zero is the length. Only undo the counting mask on declared fields.
+    def word(i: int) -> int:
+        return (frame[i] ^ (0x7F - i)) + ((frame[i + 1] ^ (0x7E - i)) << 8)
+
+    length = frame[0]
+    result: dict[str, FactValue] = {"frame_type": _TYPES[length]}
+    if length == 30:
+        voltage = word(26) / 10
+        if _VOLTAGE.allows(voltage):
+            result["voltage_v"] = voltage
+    elif length == 61:
+        for n, offset in enumerate((36, 38, 40), 1):
+            voltage = word(offset) / 10
+            if _VOLTAGE.allows(voltage):
+                result[f"voltage_{n}_v"] = voltage
+        frequency = word(42) / 100
+        if _FREQUENCY.allows(frequency):
+            result["frequency_hz"] = frequency
+    return result
+
+
+def _checked(high: NDArray, low: NDArray) -> Iterator[tuple[int, bytes]]:
+    for phase in range(_PHASES):
+        ones = high[phase::_PHASES] > low[phase::_PHASES]
+        bits = ones.tobytes()
+        start = bits.find(_PREFIX)
+        while start >= 0:
+            first = start + len(_PREFIX)
+            # No trailing partial octet may be zero-filled by packbits.
+            available = min(64, (len(bits) - first) // 8)
+            wire = np.packbits(ones[first : first + 8 * available]).tobytes()
+            if wire and wire[0] in _TYPES and available >= wire[0] + 3:
+                end = wire[0] + 1
+                check = binascii.crc_hqx(wire[:end], 0x1D0F) ^ 0xFFFF
+                stop = first + 8 * (end + 2)
+                if check.to_bytes(2, "big") == wire[end : end + 2]:
+                    # Filter tails into a silent gap must not supply missing bits.
+                    cells = slice(phase + _PHASES * start, phase + _PHASES * stop, _PHASES)
+                    power = np.maximum(high[cells], low[cells])
+                    level = np.median(power)
+                    if min(power[0], power[-1]) > level / 2 and np.all(power > 0.05 * level):
+                        yield cells.start, wire[:end]
+            start = bits.find(_PREFIX, start + 1)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MainsBurst(Evidence):
+    """Timing within the channel, without attaching the private frame bytes."""
+
+    delay: float
+    duration: float
+
+
+def _frames(x: NDArray[np.complex64], rate: int, seen: set[bytes]) -> Iterator[tuple[float, bytes]]:
+    if rate < 200_000 or len(x) < 320 * rate / BAUD:
+        return
+    # Several symbol clocks can read the same burst. Keep the earliest
+    # occurrences, not the first frequency or phase that happens to work.
+    starts: dict[bytes, int] = {}
+    # Keep every sample in each projection, sliding by one sample per phase.
+    # Bound the polyphase filter size even for unusual source sample rates.
+    ratio = (_PHASES * _CLOCK / rate).limit_denominator(8192)
+    samples = resample_poly(x, ratio.numerator, ratio.denominator)
+    times = np.arange(_PHASES) / (_PHASES * BAUD)
+    for offset in _OFFSETS:
+        # Compare squared projections on the two tones over one symbol.
+        tones = (offset + np.array([0.5, -0.5]) * BAUD)[:, None]
+        taps = np.exp(-2j * np.pi * tones * times).astype(np.complex64)
+        high, low = (abs(np.convolve(samples, tap[::-1], "valid")) ** 2 for tap in taps)
+        for at, frame in _checked(high, low):
+            if frame not in seen:
+                starts[frame] = min(at, starts.get(frame, at))
+                if len(starts) + len(seen) > _MAX_REPORTS:
+                    del starts[max(starts, key=starts.__getitem__)]
+    for frame in sorted(starts, key=starts.__getitem__):
+        yield starts[frame] / (rate * float(ratio)), frame
+
+
+class MainsEnergy:
+    name = "mains-energy"
+    version = 3
+    types = ("mains-energy",)
+    scope: Literal["channel"] = "channel"
+    needs = ()
+    facts: Mapping[str, Fact] = {
+        "frame_type": Fact(words=frozenset(_TYPES.values())),
+        "voltage_v": _VOLTAGE,
+        "voltage_1_v": _VOLTAGE,
+        "voltage_2_v": _VOLTAGE,
+        "voltage_3_v": _VOLTAGE,
+        "frequency_hz": _FREQUENCY,
+    }
+
+    def wants(self, candidate: Candidate) -> bool:
+        return 60_000 <= candidate.width_hz <= 260_000 and candidate.on_air_s >= 0.004
+
+    def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
+        certainty = _certainty(context)
+        seen: set[bytes] = set()
+        for span, piece in zip(subject.times, subject.pieces, strict=True):
+            for at, frame in _frames(subject.iq[piece], subject.rate_hz, seen):
+                if certainty != Certainty.DECODED:
+                    yield Evidence(self.types[0], certainty, 1.0)
+                    return
+                seen.add(frame)
+                yield MainsBurst(
+                    self.types[0],
+                    certainty,
+                    1.0,
+                    _facts(frame),
+                    delay=span.start - subject.times[0].start + at,
+                    duration=(len(_PREFIX) + 8 * (len(frame) + 2)) / BAUD,
+                )
+                if len(seen) == _MAX_REPORTS:
+                    return
+
+
+DETECTORS = (MainsEnergy(),)

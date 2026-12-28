@@ -468,6 +468,16 @@ def tones(hz: Floats, rate: float, one_hz: float, zero_hz: float, baud: float) -
     return strength[0] / top[0] - strength[1] / top[1]
 
 
+def _classify(found: list[Packet], link: str) -> Iterable[Evidence]:
+    aprs = [packet for packet in found if packet.aprs]
+    other = [packet for packet in found if not packet.aprs]
+    if other:
+        yield evidence(link, other, carried(other))
+    if aprs:
+        position = sum(packet.info[0] in APRS_POSITION for packet in aprs)
+        yield evidence("aprs", aprs, "position" if 2 * position >= len(aprs) else "data")
+
+
 class Packet1200:
     name = "ax25-1200"
     version = 3
@@ -484,20 +494,14 @@ class Packet1200:
         if on_air.hz.size < 0.1 * on_air.rate:
             return
         found = packets(afsk(np.clip(on_air.hz, -8000, 8000), on_air.rate, 1200, on_air.stretches))
-        aprs = [packet for packet in found if packet.aprs]
-        other = [packet for packet in found if not packet.aprs]
-        if other:
-            yield evidence("ax25-1200", other, carried(other))
-        if aprs:
-            position = sum(packet.info[0] in APRS_POSITION for packet in aprs)
-            yield evidence("aprs", aprs, "position" if 2 * position >= len(aprs) else "data")
+        yield from _classify(found, "ax25-1200")
 
 
 class Packet9600:
     name = "ax25-9600"
-    version = 3
+    version = 4
     scope: Literal["channel"] = "channel"
-    types = ("ax25-9600",)
+    types = ("ax25-9600", "aprs")
     needs = ()
     facts: Mapping[str, Fact] = {"frames": FRAMES, "carries": CARRIES}
 
@@ -511,8 +515,7 @@ class Packet9600:
             return
         values = direct(np.clip(on_air.hz, -10_000, 10_000), step)
         found = packets(map(self.unscramble, slices(values, on_air.stretches, step)))
-        if found:
-            yield evidence("ax25-9600", found, carried(found))
+        yield from _classify(found, "ax25-9600")
 
     @staticmethod
     def unscramble(bits: Bits) -> Bits:

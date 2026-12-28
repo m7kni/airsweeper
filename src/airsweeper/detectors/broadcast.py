@@ -11,7 +11,7 @@ has a chance of 2^-50 at each place it is tried, and it is tried at fewer than 1
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import Literal
+from typing import Literal, TypedDict
 
 import numpy as np
 from numpy.typing import NDArray
@@ -111,6 +111,71 @@ def _station(found: list[tuple[int, int]]) -> str | None:
     return "".join(parts[i] for i in range(4)).strip() if len(parts) == 4 else None
 
 
+class Service(TypedDict, total=False):
+    """Fields from checked RDS groups. No raw blocks or programme samples."""
+
+    pi: str
+    pty: int
+    af_khz: list[int]
+    radiotext: str
+
+
+def metadata(found: list[tuple[int, int]], *, include_text: bool = False) -> Service:
+    """IEC 62106 groups 0A and 2A/B. Do not assemble RadioText for metadata-only readers."""
+    blocks = dict(found)
+    result: Service = {}
+    af: set[int] = set()
+    text: dict[int, bytes] = {}
+    cycle = None
+    skip_pair = False
+    for index, pi in found:
+        if index % 4 or index + 1 not in blocks:
+            continue
+        b = blocks[index + 1]
+        if result.get("pi") != f"{pi:04X}":
+            result = {"pi": f"{pi:04X}"}
+            text.clear()
+            af.clear()
+            skip_pair = False
+        result["pty"] = (b >> 5) & 31
+        c, d = blocks.get(index + 2), blocks.get(index + 3)
+        if b >> 11 == 0 and c is not None:
+            for code in c.to_bytes(2):
+                if skip_pair:
+                    skip_pair = False
+                elif code == 250:  # following frequency is LF/MF, not VHF
+                    skip_pair = True
+                elif 1 <= code <= 204:
+                    af.add(87500 + 100 * code)
+        if not include_text or b >> 12 != 2:
+            continue
+        short = bool(b & 0x800)
+        current = (short, b & 16)
+        if current != cycle:
+            text.clear()
+            cycle = current
+        if d is None or (not short and c is None):
+            continue
+        segment = b & 15
+        part = d.to_bytes(2)
+        if not short and c is not None:
+            part = c.to_bytes(2) + part
+        if segment in text and text[segment] != part:
+            text.clear()
+        text[segment] = part
+    if af:
+        result["af_khz"] = sorted(af)
+    joined = b""
+    for i in range(16):
+        if i not in text:
+            break
+        joined += text[i]
+    if joined:
+        letters = joined.partition(b"\r")[0]
+        result["radiotext"] = "".join(chr(c) if 32 <= c <= 126 else "?" for c in letters).rstrip()
+    return result
+
+
 def _rds_bits(
     multiplex: NDArray[np.float32], rate_hz: float, subcarrier_hz: float
 ) -> NDArray[np.uint8]:
@@ -148,9 +213,30 @@ def _rds_bits(
     return hard[1:] ^ hard[:-1]
 
 
+def checked_blocks(
+    iq: NDArray[np.complex64], rate: int, *, stereo: bool = False
+) -> list[tuple[int, int]]:
+    """Return checked service blocks only after a run of five consecutive offset words."""
+    if rate < 120_000 or iq.size < MIN_RDS_S * rate:
+        return []
+    multiplex = _frequency(iq, rate)
+    if iq.size < 0.2 * rate and abs(np.mean(multiplex)) > 10000:
+        return []
+    subcarrier = 3 * PILOT_HZ
+    if stereo:  # the subcarrier is locked to the pilot, which is far easier to measure
+        size = multiplex.size
+        t = np.arange(size) / rate
+        tone = multiplex * np.exp(-2j * np.pi * PILOT_HZ * t)
+        parts = tone[: size // 20 * 20].reshape(20, -1).mean(axis=1)
+        turn = np.angle(np.sum(parts[1:] * np.conj(parts[:-1])))
+        subcarrier += 3 * float(turn) / (2 * np.pi) * rate / (size // 20)
+    longest, _, found = _blocks(_rds_bits(multiplex, rate, subcarrier))
+    return found if longest >= NEEDED_BLOCKS else []
+
+
 class BroadcastFm:
     name = "broadcast-fm"
-    version = 2
+    version = 4
     scope: Literal["channel"] = "channel"
     types = ("wfm", "rds")
     needs: tuple[str, ...] = ()
@@ -230,26 +316,27 @@ class BroadcastFm:
         return wobble < 0.06 and 15 <= deviation_khz <= 100 and low > high > 0 and low > 30 * above
 
     def _rds(self, channel: Channel, stereo: bool) -> Iterable[Evidence]:
-        rate = channel.rate_hz
-        multiplex = _frequency(_start(channel, RDS_S), rate)
-        subcarrier = 3 * PILOT_HZ
-        if stereo:  # the subcarrier is locked to the pilot, which is far easier to measure
-            size = multiplex.size
-            t = np.arange(size) / rate
-            tone = multiplex * np.exp(-2j * np.pi * PILOT_HZ * t)
-            parts = tone[: size // 20 * 20].reshape(20, -1).mean(axis=1)
-            turn = np.angle(np.sum(parts[1:] * np.conj(parts[:-1])))
-            subcarrier += 3 * float(turn) / (2 * np.pi) * rate / (size // 20)
-        longest, good, found = _blocks(_rds_bits(multiplex, rate, subcarrier))
-        if longest < NEEDED_BLOCKS:
+        found = checked_blocks(_start(channel, RDS_S), channel.rate_hz, stereo=stereo)
+        if not found:
             return
+        good = len(found)
         name = _station(found)
+        # Only the sweep's gated content field carries text. It never goes in facts.
+        info = metadata(found, include_text=True)
+        # The metadata reader uses slot zero as the station name, even on short cuts.
+        content = [name or ""] if name or info else []
+        if info:
+            content.extend((f"PI {info['pi']}", f"PTY {info['pty']}"))
+            if "af_khz" in info:
+                content.append("AF kHz " + ", ".join(map(str, info["af_khz"])))
+            if info.get("radiotext"):
+                content.append("RadioText " + info["radiotext"])
         yield Evidence(
             "rds",
             Certainty.DECODED,
             score_count(good, NEEDED_BLOCKS),
             {"stereo": stereo, "rds_blocks": good},
-            content=(name,) if name else (),
+            content=tuple(content),
         )
 
 

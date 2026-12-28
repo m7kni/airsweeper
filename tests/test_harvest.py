@@ -1272,7 +1272,7 @@ def test_listen_reader_coverage() -> None:
     for mode in set(listen_readers.PACKET_READERS) | set(listen.DATA_MODES):
         if mode in SIGNALLING | AMATEUR:
             reader = "listen-" + mode
-        elif mode in {"telemetry-4fsk", "mpt"}:
+        elif mode in {"telemetry-4fsk", "mpt", "dvbt-tps"}:
             reader = mode
         else:
             reader = "packet-" + ("dmr" if mode == "dmr-data" else mode)

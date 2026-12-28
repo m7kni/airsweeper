@@ -70,6 +70,25 @@ def test_default_plan_seals_pager_messages(tmp_path):
         ).fetchone()
 
 
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ([], ["homematic", "packet-e9ca"]),
+        (["--reader", "packet-e9ca"], ["packet-e9ca"]),
+        (["--detectors-only"], ["homematic"]),
+    ],
+)
+def test_homematic_plan_keeps_e9ca_reader(tmp_path, capsys, options, expected):
+    wake = Placement(generators()["homematic"], 868_300_000, 20)
+    iq = mix([wake], 868_000_000, 2_400_000, 1, np.random.default_rng(1))
+    write_scene(tmp_path, "wake", iq, 868_000_000, 2_400_000)
+    status = cli.main(["cluster-plan", str(tmp_path), *options])
+    preview = capsys.readouterr()
+    assert status == 0, preview.err
+    channels = json.loads(preview.out)["channels"]
+    assert [channel.rsplit(":", 1)[1] for channel in channels] == expected
+
+
 def test_every_reader_has_a_selection_rule():
     from airsweeper.harvest import readers
 

@@ -4,13 +4,11 @@ Sources: SatDump's Meteor-M.json (offset QPSK at 72 and 80 ksymbol/s near 137 MH
 manual and inmarsatc (1,200 symbol/s BPSK, 64 rows of 162 symbols in 8.64 s, each row led by one bit
 of the unique word sent twice); gr-iridium (25 ksymbol/s, 16 preamble symbols, 12-symbol unique
 words); Cospas-Sarsat C/S T.001 (160 ms carrier, biphase-L at 400 bit/s with 1.1 radian, frame
-synchronisation, BCH(82,61) and BCH(38,26)).
+synchronisation, BCH(82,61) and BCH(38,26)); C/S T.018 (spread spectrum and BCH(250,202)).
 
-A beacon is decoded when its 24 fixed bits match and its 21 check bits (33 in a long message) hold.
-Fixed bits with at most two errors come up in noise once in 28,000 places and the check once in two
-million more. A burst is searched at about 400 places, and only bursts of the right length that
-start with a carrier are searched at all. Nothing a beacon says about itself is ever reported, not
-even as content.
+First generation repairs require all 24 sync bits and a burst starting with a steady carrier.
+Only one timing is checked per burst. At most 91964 of 2**21 syndromes admit a first-word
+repair. Second generation uses the private reader's metadata-only path. Neither reports IDs.
 """
 
 from __future__ import annotations
@@ -316,11 +314,38 @@ def _remainder(bits: Iterable[int], polynomial: int) -> int:
     return value
 
 
+@cache
+def _syndromes(length: int, polynomial: int) -> tuple[list[int], dict[int, tuple[int, ...]]]:
+    single = [_remainder([1] + [0] * i, polynomial) for i in reversed(range(length))]
+    table: dict[int, tuple[int, ...]] = {s: (i,) for i, s in enumerate(single)}
+    for i, s in enumerate(single):
+        for j in range(i):
+            table[s ^ single[j]] = (i, j)
+    return single, table
+
+
+def _repair(word: NDArray[np.uint8], polynomial: int) -> bool:
+    syndrome = _remainder(word, polynomial)
+    if not syndrome:
+        return True
+    single, table = _syndromes(word.size, polynomial)
+    errors = table.get(syndrome)
+    if errors is None and polynomial == BCH_FIRST:
+        for i, s in enumerate(single):
+            if pair := table.get(syndrome ^ s):
+                errors = (i, *pair)
+                break
+    if errors is None:
+        return False
+    word[list(errors)] ^= 1
+    return _remainder(word, polynomial) == 0
+
+
 class Beacon406:
     """A burst of 440 or 520 ms: carrier, then 112 or 144 bits of phase modulation."""
 
     name = "beacon-406"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = ("beacon-406",)
     needs: tuple[str, ...] = ()
@@ -424,10 +449,16 @@ class Beacon406:
         wrong = [int(np.count_nonzero(bits[:24] != np.array(f))) for f in (FIXED, FIXED_TEST)]
         if min(wrong) > 2:
             return None
+
+        def checked(word: NDArray[np.uint8], polynomial: int) -> bool:
+            if min(wrong):
+                return _remainder(word, polynomial) == 0
+            return _repair(word, polynomial)
+
+        good = checked(bits[24:106], BCH_FIRST)
         long = bool(bits[24])
-        good = _remainder(bits[24:106], BCH_FIRST) == 0
         if long:
-            good = good and bits.size >= 144 and _remainder(bits[106:144], BCH_SECOND) == 0
+            good = good and bits.size >= 144 and checked(bits[106:144], BCH_SECOND)
         return (
             Certainty.DECODED if good else Certainty.MEASURED,
             long,
@@ -437,4 +468,43 @@ class Beacon406:
         )
 
 
-DETECTORS = (Lrpt(), InmarsatC(), Iridium(), Beacon406())
+class SecondGeneration:
+    """One complete second of spread-spectrum chips, including the preamble."""
+
+    name = "beacon-406-sgb"
+    version = 1
+    scope: Literal["channel"] = "channel"
+    types = (name,)
+    needs: tuple[str, ...] = ()
+    facts: Mapping[str, Fact] = {"self_test": Fact(flag=True)}
+
+    def wants(self, candidate: Candidate) -> bool:
+        low, high = Beacon406.BAND_HZ
+        return (
+            low <= candidate.centre_hz <= high
+            and 24000 <= candidate.width_hz <= 150000
+            and candidate.longest_s >= 0.8
+        )
+
+    def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
+        from airsweeper import listen_sgb
+
+        rate = round(subject.rate_hz)
+        if rate < 76800:
+            return
+        for piece in subject.pieces:
+            samples = subject.iq[piece]
+            for start in range(0, samples.size, rate):
+                for _, _, fields in listen_sgb.read(
+                    samples[start : start + 2 * rate], rate, self.name, metadata_only=True
+                ):
+                    yield Evidence(
+                        self.name,
+                        Certainty.DECODED,
+                        score_count(1, 1),
+                        {"self_test": fields["self_test"]},
+                    )
+                    return
+
+
+DETECTORS = (Lrpt(), InmarsatC(), Iridium(), Beacon406(), SecondGeneration())

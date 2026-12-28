@@ -6,7 +6,7 @@ Sync and the slot code locate a burst. Neither validates its content.
 import binascii
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
-from functools import cache, lru_cache
+from functools import cache, lru_cache, partial
 
 import numpy as np
 from scipy import signal
@@ -415,6 +415,11 @@ def _bursts(x, fs):
                 attrs["slot"] = 1 + b
                 if (c, d) == (0, 1):
                     short = _short_link(dibits, b)
+                    if short is None:
+                        # One noisy sync sets the threshold for all four fragments.
+                        # Retry only Short LC at nominal TS 102 361-1 deviation,
+                        # retaining the measured centre and all four fragment checks.
+                        short = _short_link(partial(dibits, threshold=2 * 648), b)
         if attrs["kind"] == "voice" and (embedded := _embedded(dibits)):
             attrs.update(colour=embedded[0], slot_type=None)
             if embedded[2]:

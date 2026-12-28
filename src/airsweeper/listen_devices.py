@@ -148,6 +148,14 @@ FAMILIES = {
     "uat": {"uat": 2_500_000},
     "home": {"ramses2": 500000, "zwave": 250000, "x3d": 500000},
 }
+# Observation readers handle whole cuts rather than packet windows. Keep VOR's
+# 9960 Hz subcarrier outside the 48 kHz voice bank's tapered shoulder.
+_SIGNALLING = {
+    "dme": {"dme": 2000000},
+    "nav_ident": {"nav-ident": 64000},
+    "dvbt": {"dvbt-tps": 8000000},
+}
+FAMILIES.update(_SIGNALLING)
 DEVICES = {
     mode: (family, rate) for family, rates in FAMILIES.items() for mode, rate in rates.items()
 }
@@ -162,11 +170,20 @@ def packets(iq, rate, mode, **context):
     # Mode S keeps address evidence and CPR halves across its own bounded windows.
     if family in ("amateur", "sondes", "space", "modes"):
         options = context if family == "amateur" else {}
+        if mode in ("lrpt", "hrpt") and context.get("work"):
+            options = {"output": context["work"]}
         if mode == "iridium" and context.get("hz"):
             options = {"centre": context["hz"]}
-        for delay, check, data in module.read(iq, rate, mode, **options):
-            yield delay, check, data, module.NAME, module.VERSION
+    elif family in _SIGNALLING:
+        options = {}
+    else:
+        yield from _windows(iq, rate, mode, family, module)
         return
+    for delay, check, data in module.read(iq, rate, mode, **options):
+        yield delay, check, data, module.NAME, module.VERSION
+
+
+def _windows(iq, rate, mode, family, module):
     # Bound working memory on long captures. Assign a frame to the window
     # containing its onset, including when it ends in the next window.
     step = rate * (8 if family in PACKET_LOOKAHEAD else 1)

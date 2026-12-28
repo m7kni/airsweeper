@@ -119,6 +119,57 @@ def test_doppler_harvest(tmp_path, monkeypatch, embedded):
     decode.build.cache_clear()
 
 
+def test_hrpt_doppler_route(tmp_path, monkeypatch):
+    """A partial pass reaches the weather reader at 6 MS/s after drift removal."""
+    centre = 1700000000
+    rate = 8000000
+    t = np.arange(rate // 5) / rate
+    # Integral of the linear prediction from +3000 Hz to -1000 Hz in one second.
+    iq = np.exp(2j * np.pi * (3000 * t - 2000 * t**2)).astype("c8")
+    write_scene(tmp_path, "weather", iq, centre, rate)
+    path = tmp_path / "weather.sigmf-meta"
+    doc = json.loads(path.read_bytes())
+    doc["global"]["airsweeper:passes"] = [
+        {
+            "start": 0,
+            "end": 1,
+            "hz": centre,
+            "mode": "hrpt",
+            "norad": 123,
+            "doppler_hz": [3000, -1000],
+        }
+    ]
+    path.write_text(json.dumps(doc))
+    monkeypatch.delenv("AIRSWEEPER_PASSES", raising=False)
+    monkeypatch.setattr(
+        "airsweeper.harvest.futures.ProcessPoolExecutor",
+        lambda workers, **kwargs: ThreadPoolExecutor(workers),
+    )
+    seen = []
+
+    def read(samples, fs, mode, **context):
+        seen.append((mode, fs, context.get("norad"), abs(samples.mean()) / np.mean(abs(samples))))
+        yield 0.05, "synthetic check", {"type": mode}
+
+    monkeypatch.setattr(listen_space, "read", read)
+    args = [
+        "harvest",
+        "--data",
+        str(tmp_path),
+        "--retain",
+        "--channel",
+        f"{centre}:3000000:packet-hrpt",
+        str(path),
+    ]
+    assert main(args) == 0
+    assert len(seen) == 1 and seen[0][2] == 123, "HRPT pass not routed"
+    assert seen[0][:2] == ("hrpt", 6000000)
+    assert seen[0][3] > 0.99
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        [(fields,)] = db.execute("select fields from messages").fetchall()
+        assert json.loads(fields)["decoded"]["predicted_norad"] == 123
+
+
 def test_saved_no_original_or_pass(tmp_path, monkeypatch):
     from types import SimpleNamespace
 

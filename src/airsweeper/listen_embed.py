@@ -10,6 +10,7 @@ from decimal import Decimal
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from airsweeper import listen_service_metrics as service_metrics
 from airsweeper import telemetry
 from airsweeper.listen_search import activity
 
@@ -276,15 +277,21 @@ def validate(settings):
     return price / 1000000
 
 
-class _Rejected(ValueError):
+class EmbeddingRejectedError(ValueError):
     """The gateway temporarily refused the request, rather than losing the reply."""
 
 
 def request(settings, texts):
     url = urlsplit(settings["address"])
     validate_address(settings)
+    with service_metrics.post("embed"):
+        return _request(url, settings, texts)
+
+
+def _request(url, settings, texts):
     client = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
     conn = client(url.hostname, url.port, timeout=60)
+    response = None
     try:
         conn.request(
             "POST",
@@ -300,7 +307,7 @@ def request(settings, texts):
         )
         response = conn.getresponse()
         if response.status in (429, 503):
-            raise _Rejected("embedding request failed")
+            raise EmbeddingRejectedError("embedding request failed")
         if response.status != 200:
             raise ValueError("embedding request failed")
         rows = sorted(json.loads(response.read(8 * 1024 * 1024))["data"], key=lambda r: r["index"])
@@ -319,6 +326,8 @@ def request(settings, texts):
                 raise ValueError("invalid vector")
         return [v["embedding"] for v in rows]
     finally:
+        if response is not None:
+            service_metrics.response_status(response.status)
         conn.close()
 
 
@@ -471,6 +480,7 @@ def send(pg, settings, passages, *, query=None, revision=None):
                 selected[key] = (text, kind, n)
                 total += n
         if not selected:
+            service_metrics.embedding(0, float(today / daily), float(spent / LIMIT))
             if revision is not None or query is not None:
                 raise Refused("The budget is exhausted or the batch has changed.")
             return 0, None
@@ -488,10 +498,14 @@ def send(pg, settings, passages, *, query=None, revision=None):
                     for key, (_, kind, n) in selected.items()
                 ],
             )
+    # Charge each committed attempt, including a failure with no vector.
+    service_metrics.embedding(
+        total, float((today + total) / daily), float((spent + total * rate) / LIMIT)
+    )
     # Never retry an uncertain send. A reservation without a vector explains the gap.
     try:
         vectors = request(settings, [v[0] for v in selected.values()])
-    except _Rejected:
+    except EmbeddingRejectedError:
         if attempt is not None:
             receipt, _ = _retry_keys(attempt)
             pg.execute(

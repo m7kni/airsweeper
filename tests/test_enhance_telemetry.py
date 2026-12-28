@@ -1,7 +1,6 @@
 """Check the CLI and its real isolated child with invented inputs and an OTLP sink."""
 
 import json
-import os
 import sys
 
 import numpy as np
@@ -9,27 +8,10 @@ import pytest
 
 from airsweeper import cli
 from airsweeper.synth.base import fm
+from tests.test_listen_service_telemetry import attributes, metric_points
 from tests.test_telemetry import signals
 
-pytest_plugins = ("tests.test_listen_enhance", "tests.test_telemetry")
-
-
-@pytest.fixture
-def local_otlp(monkeypatch, request):
-    for key in tuple(os.environ):
-        if key.startswith("OTEL_"):
-            monkeypatch.delenv(key)
-    return request.getfixturevalue("receiver")
-
-
-def attributes(point):
-    return {a.key: getattr(a.value, a.value.WhichOneof("value")) for a in point.attributes}
-
-
-def metric_points(seen, name, field):
-    # The last reading includes any earlier periodic export.
-    _, _, metrics = signals(seen)
-    return next((getattr(m, field).data_points for m in reversed(metrics) if m.name == name), [])
+pytest_plugins = ("tests.test_listen_enhance", "tests.test_listen_service_telemetry")
 
 
 @pytest.mark.parametrize("good,bad", [(0, 0), (2, 0), (1, 1), (0, 2)])
@@ -141,6 +123,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             assert labels["radio.role"] == "enhance"
             assert labels["radio.command"] == "python"
         assert attributes(call)["radio.outcome"] == ("error" if bad else "ok")
+        assert "radio.outcome" not in attributes(duration)
         assert call.as_int == 1
         assert duration.as_double > 0
         assert child_summary == {

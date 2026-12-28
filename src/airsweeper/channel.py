@@ -195,14 +195,25 @@ def _line_window(rate: int, size: int):
 def _line_power(values: NDArray[np.float32], rate: int, size: int):
     """Batch complete, half-overlapping Welch frames without changing the mean's order."""
     window, step = _line_window(rate, size)
-    frames = np.lib.stride_tricks.sliding_window_view(values, size)[:: size - size // 2]
-    power = np.empty((size // 2 + 1, len(frames)))
+    hop = size - size // 2
+    frames = np.lib.stride_tricks.sliding_window_view(values, size)[::hop]
+    # The activity mask can leave whole frames at zero. Check each shared
+    # half once and keep every zero column in place for the final mean.
+    indices = None
+    if size % 2 == 0 and len(frames) > 1:
+        halves = values[: (len(frames) + 1) * hop].reshape(-1, hop).any(axis=1)
+        needed = halves[:-1] | halves[1:]
+        if not needed.all():
+            indices = np.flatnonzero(needed)
+    power = np.zeros((size // 2 + 1, len(frames)))
     # Bound the temporary windowed samples and transforms even on a long recording.
     block = max(1, 262_144 // size)
-    for first in range(0, len(frames), block):
-        batch = frames[first : first + block]
+    count = len(frames) if indices is None else len(indices)
+    for first in range(0, count, block):
+        columns = slice(first, first + block) if indices is None else indices[first : first + block]
+        batch = frames[columns]
         spectrum = fft.rfft((batch - batch.mean(axis=1, keepdims=True)) * window)
-        power[:, first : first + block] = (spectrum.real**2 + spectrum.imag**2).T
+        power[:, columns] = (spectrum.real**2 + spectrum.imag**2).T
     # Only DC and the Nyquist bin of an even transform have no negative partner.
     power[1 : -1 if size % 2 == 0 else None] *= 2
     return power.mean(axis=1).astype(np.float32), step
