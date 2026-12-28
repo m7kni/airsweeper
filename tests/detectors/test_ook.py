@@ -7,7 +7,9 @@ from airsweeper.channel import Channel
 from airsweeper.detectors.base import Context
 from airsweeper.detectors.srd import ShortRange
 from airsweeper.model import Candidate, Certainty, Span
+from airsweeper.synth import generators
 from airsweeper.synth.keying import train
+from airsweeper.synth.scene import Placement
 from airsweeper.trial import analyse, one
 
 
@@ -66,6 +68,29 @@ def test_short_words_with_jitter_still_give_likely_ook(vary: str, seed: int) -> 
     channel = Channel(candidate, rate, iq, spans, 0.001)
     hits = ShortRange().examine(channel, Context(0, rate, seconds))
     assert [(hit.type, hit.certainty) for hit in hits] == [("ook-device", Certainty.LIKELY)]
+
+
+@pytest.mark.parametrize("seed", [2, 21, 25])
+@pytest.mark.parametrize("remote", [False, True])
+def test_inventory_sidebands_are_not_remote_words(seed: int, remote: bool) -> None:
+    centre = 866_000_000
+    # Overlap the sideband near -81 kHz in the first scene. The other
+    # scenes have apparent pulses on the far side of the reader too.
+    control = centre - 81_000
+    signals = generators()
+    scene = [Placement(signals["rfid-uhf"], centre, 15)]
+    if remote:
+        scene.append(Placement(signals["ook-device"], control, 22))
+    seen = analyse(scene, centre, 1.0, seed)
+    (reader,) = [o for o in seen if o.named.type == "rfid-uhf"]
+    assert abs(reader.candidate.centre_hz - centre) < 4_000
+    assert reader.named.certainty == Certainty.MEASURED
+    assert not any(f.error for o in seen for f in o.findings if f.detector == "srd")
+    words = [o for o in seen if o.named.type == "ook-device"]
+    assert len(words) == int(remote), "inventory sideband named as a remote"
+    if remote:
+        assert abs(words[0].candidate.centre_hz - control) < 4_000
+        assert words[0].named.certainty == Certainty.MEASURED
 
 
 @pytest.mark.parametrize("seed", [53, 79])
