@@ -174,14 +174,19 @@ async def remove(request: Request) -> JSONResponse:
     """Remove the alert and its receipts, keeping any original follow."""
     key = request.path_params["id"]
     async with tables(request.app.state.db.edit()) as conn:
-        await conn.execute("DELETE FROM viewer.follow WHERE id=%s AND NOT listed", (key,))
-        await conn.execute(
-            """UPDATE viewer.follow SET alert=NULL,alert_on=false,unread=NULL,seen=NULL,pending=0
-            WHERE id=%s""",
-            (key,),
-        )
-        await conn.execute("DELETE FROM viewer.alert_call WHERE follow=%s", (key,))
-        await conn.execute("DELETE FROM viewer.alert_key WHERE follow=%s", (key,))
+        # Read listed only after taking the same row lock as follows.remove.
+        rows = await conn.execute("SELECT listed FROM viewer.follow WHERE id=%s FOR UPDATE", (key,))
+        if row := await rows.fetchone():
+            if row[0]:
+                await conn.execute(
+                    """UPDATE viewer.follow SET alert=NULL,alert_on=false,unread=NULL,seen=NULL,pending=0
+                    WHERE id=%s""",
+                    (key,),
+                )
+                await conn.execute("DELETE FROM viewer.alert_call WHERE follow=%s", (key,))
+                await conn.execute("DELETE FROM viewer.alert_key WHERE follow=%s", (key,))
+            else:
+                await conn.execute("DELETE FROM viewer.follow WHERE id=%s", (key,))
     return JSONResponse({})
 
 
