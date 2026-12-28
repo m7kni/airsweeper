@@ -11,7 +11,7 @@ from airsweeper.detectors import srd, telemetry
 from airsweeper.listen_srd import bursts, frames
 
 NAME = "listen_meters"
-VERSION = 4
+VERSION = 5
 MODES = ("mbus-2400", "mbus-n-b", "wmbus", "knx-rf", "wize-ld1200", "zigbee-subghz")
 
 
@@ -71,12 +71,14 @@ def records(body):
         if pos == len(body):
             break
         marker = pos
-        vif = body[pos]
+        # Bit 7 announces a VIFE, not part of the primary unit code.
+        vif = body[pos] & 0x7F
         pos += 1
         while body[pos - 1] & 128 and pos < len(body):
             pos += 1
-        if body[pos - 1] & 128 or vif & 127 == 124:
+        if body[pos - 1] & 128 or vif == 124:
             break
+        extensions = body[marker + 1 : pos]
         n = (0, 1, 2, 3, 4, 4, 6, 8, 0, 1, 2, 3, 4, 0, 6)[code]
         if code == 13:
             if pos == len(body) or body[pos] >= 192:
@@ -94,6 +96,10 @@ def records(body):
         }
         values.append(entry)
         pos += n
+        # M-Bus appendix 8.4.5: positive and negative accumulation leave the
+        # scale and unit intact. Keep other modifiers raw, even in a chain.
+        if any(ext & 0x7F not in (0x3B, 0x3C) for ext in extensions):
+            continue
         unit = _unit(vif)
         if not unit or not data or code == 13:
             continue
