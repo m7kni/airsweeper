@@ -55,6 +55,55 @@ def test_pair_across_chunk_edge():
     assert second[2]["latitude"] == pytest.approx(360 / 8)
 
 
+def _all_call(code, address=modes.AIRCRAFT[0]):
+    return modes._frame(modes._acquisition(address)[:32], code)
+
+
+def test_radar_all_calls_need_independent_confirmation():
+    iq = tx.traffic(tx.squitter(0), *(_all_call(code) for code in (1, 15, 17, 32, 79)))
+    rows = list(listen_modes.read(iq, RATE, "mode-s"))
+    assert [row[2]["df"] for row in rows] == [17, 11, 11, 11, 11, 11]
+    for _, check, data in rows[1:]:
+        assert check == "CRC-24/PI"
+        assert data == {
+            "type": "mode-s",
+            "df": 11,
+            "icao": rows[0][2]["icao"],
+            "parties": rows[0][2]["parties"],
+        }
+    assert [data["df"] for _, _, data in listen_modes.read(iq, RATE, "ads-b")] == [17]
+
+
+def test_radar_all_calls_wait_across_chunks_in_sample_order():
+    iq = tx.traffic(
+        _all_call(17), *([tx.squitter(0, address=modes.AIRCRAFT[1])] * 20), _all_call(0)
+    )
+    rows = list(listen_modes.read(iq, RATE, "mode-s"))
+    assert [row[2]["df"] for row in rows] == [11, *([17] * 20), 11]
+    assert rows[0][0] == pytest.approx(0.0001, abs=5e-7)
+    assert rows[0][2]["icao"] == rows[-1][2]["icao"] != rows[1][2]["icao"]
+
+
+def test_radar_all_calls_reject_reserved_codes_and_bad_upper_bits():
+    iq = tx.traffic(_all_call(0), *(_all_call(code) for code in (16, 80, 127, 129, 1 << 23)))
+    assert [(check, data["df"]) for _, check, data in listen_modes.read(iq, RATE, "mode-s")] == [
+        ("CRC-24", 11)
+    ]
+
+
+def test_radar_all_calls_never_bootstrap_or_cross_recordings():
+    iq = tx.traffic(
+        tx.squitter(0, df=18),
+        tx.squitter(0, damaged=True),
+        _all_call(7),
+        _all_call(7),
+        _all_call(0, modes.AIRCRAFT[1]),
+    )
+    assert [data["df"] for _, _, data in listen_modes.read(iq, RATE, "mode-s")] == [18, 11]
+    assert not list(listen_modes.read(tx.traffic(_all_call(3, modes.AIRCRAFT[1])), RATE, "mode-s"))
+    assert not list(listen_modes.read(np.zeros_like(iq), RATE, "mode-s"))
+
+
 def test_address_parity_needs_prior_proof():
     iq = tx.replies()
     assert not list(listen_modes.read(iq, RATE, "ads-b"))
