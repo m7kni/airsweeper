@@ -99,5 +99,7 @@ def measurements(row: dict, reference: dict | None) -> dict[str, Any]:
             "key": row["checked_key"],
             "protocol": protocol,
             "title": title(protocol),
+            "reason": row["checked_reason"],
+            "offset_hz": row["checked_offset_hz"],
         }
     return values

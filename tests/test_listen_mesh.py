@@ -67,6 +67,8 @@ def test_explicit_body(factor, coding):
     assert t >= 0 and check == "LoRa PHY CRC-16"
     assert row["body_hex"] == body.hex()
     assert row["parties"][0]["value"] == "TEST"
+    # The length runs from the reported start to the end of the packet, preamble included.
+    assert t + row["duration_s"] == pytest.approx((6000 + len(x)) / 250000, abs=0.0002)
 
 
 @pytest.mark.parametrize("sync", [43, 52])

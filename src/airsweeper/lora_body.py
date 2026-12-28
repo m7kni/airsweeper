@@ -30,6 +30,23 @@ def _block(lines, rows, reduced):
         yield word & 15
 
 
+def _shape(hit):
+    """Data symbols, nibbles, rows of the first and later blocks, and the low data rate flag."""
+    length, cr, has_crc = hit.header
+    sf = hit.factor
+    slow = (1 << sf) / hit.bandwidth_hz > 0.016
+    first = sf - 2 if sf >= 7 else sf
+    rows = sf - 2 * slow
+    nibbles = 2 * (length + 2 * has_crc)
+    blocks = max(0, (5 + nibbles - first + rows - 1) // rows)
+    return 8 + blocks * (cr + 4), nibbles, first, rows, slow
+
+
+def seconds(hit):
+    """From the start of the samples searched to the end of the packet, by its checked header."""
+    return (hit.clock[0] + _shape(hit)[0] * (1 << hit.factor)) / hit.bandwidth_hz
+
+
 def payload(chips, hit, *, rate=None, inverted=False):
     """Check a packet at two samples a chip, or filter just that packet at the given rate."""
     if hit.clock is None or hit.header is None:
@@ -39,13 +56,8 @@ def payload(chips, hit, *, rate=None, inverted=False):
         return None
     sf = hit.factor
     size = 1 << sf
-    slow = size / hit.bandwidth_hz > 0.016
-    rows = sf - 2 * slow
-    first = sf - 2 if sf >= 7 else sf
-    nibbles = 2 * (length + 2)
-    blocks = (5 + nibbles - first + rows - 1) // rows
+    count, nibbles, first, rows, slow = _shape(hit)
     begin, carrier, frac, half = hit.clock
-    count = 8 + blocks * (cr + 4)
     begin = 2 * begin + int(half) - (carrier % 2)
     end = begin + 2 * size * count
     if rate is not None:
@@ -62,7 +74,7 @@ def payload(chips, hit, *, rate=None, inverted=False):
     tones = fft.fft(data.reshape(count, size) * ref, axis=1)
     lines = np.argmax(abs(tones), axis=1)
     words = list(_block(lines[:8], first, sf >= 7))[5:]
-    for block in lines[8:].reshape(blocks, 4 + cr):
+    for block in lines[8:].reshape(-1, 4 + cr):
         words.extend(_block(block, rows, slow))
     raw = bytearray(words[i] + 16 * words[i + 1] for i in range(0, nibbles, 2))
     state = 255
