@@ -256,8 +256,8 @@ def _let_read(conn: Connection, reader: str) -> None:
             conn.execute(sql.SQL(text).format(sql.Identifier(schema), sql.Identifier(reader)))
 
 
-def migrate(settings: Settings) -> list[str]:
-    """Bring both schemas up to date in one transaction. Return the files that ran."""
+def _checked_reader(settings: Settings) -> str:
+    """Check the loader's schemas with the read role before changing either viewer schema."""
     with psycopg.connect(settings.read_dsn, connect_timeout=5) as conn:
         reader = conn.info.user
         # An empty restore destination is fine. Never upgrade the viewer alongside
@@ -272,12 +272,23 @@ def migrate(settings: Settings) -> list[str]:
                 expected = _checksums(_scripts(schema))
                 if _checked_history(conn, schema, expected) != expected:
                     raise ValueError(f"run the loader to upgrade {schema} first")
+    return reader
+
+
+def finish(conn: Connection, reader: str) -> list[str]:
+    """Upgrade and grant access inside the caller's locked edit transaction."""
+    ran = [name for group in SCHEMAS for name in apply(conn, group)]
+    if reader != conn.info.user:
+        _let_read(conn, reader)
+    return ran
+
+
+def migrate(settings: Settings) -> list[str]:
+    """Bring both schemas up to date in one transaction. Return the files that ran."""
+    reader = _checked_reader(settings)
     with psycopg.connect(settings.edit_dsn, connect_timeout=5) as conn:
         lock(conn)
-        ran = [name for group in SCHEMAS for name in apply(conn, group)]
-        if reader != conn.info.user:
-            _let_read(conn, reader)
-    return ran
+        return finish(conn, reader)
 
 
 def command(settings: Settings, action: str, path: Path | None) -> str:
@@ -305,6 +316,5 @@ def _run(settings: Settings, action: str, path: Path | None) -> str:
         from airsweeper.viewer.edits import suggestions
 
         return suggestions.load(settings.edit_dsn, path)
-    rows = backup.restore(settings.edit_dsn, path)
-    migrate(settings)
+    rows = backup.restore(settings.edit_dsn, path, reader=_checked_reader(settings))
     return f"restored {rows} rows"
