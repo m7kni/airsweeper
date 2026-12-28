@@ -379,6 +379,14 @@ P1_RATE = 1_900_000.0
 P1_LEAST = 0.45
 
 
+def _phasors(angles: NDArray[np.float64]) -> NDArray[np.complex128]:
+    """Unit phasors without a complex copy of the angles."""
+    out = np.empty(angles.size, dtype=np.complex128)
+    np.cos(angles, out=out.real)
+    np.sin(angles, out=out.imag)
+    return out
+
+
 def p1_symbols(piece: Piece, centre_hz: float, channel_hz: float) -> list[float]:
     """Times of DVB-T2 preamble symbols in a piece, in seconds.
 
@@ -386,24 +394,46 @@ def p1_symbols(piece: Piece, centre_hz: float, channel_hz: float) -> list[float]
     """
     unit = 7 / 64e6 if channel_hz > 7e6 else 1 / 8e6
     x = piece.cut(centre_hz, P1_RATE)
+    whole = round(2048 * unit * P1_RATE)
+    count = x.size - whole
+    if count <= 0:
+        return []
     spectrum = fft.fft(x)
     freqs = np.fft.fftfreq(x.size, 1 / P1_RATE)
-    turn = np.exp(2j * np.pi * (np.arange(x.size) / (P1_RATE * 1024 * unit) % 1.0))
+    # At 1.9 MS/s five turns span exactly 1064 or 1216 samples (8 or 7 MHz).
+    period = round(5 * P1_RATE * 1024 * unit)
+    angles = np.arange(period, dtype=np.float64) * (10 * np.pi / period)
+    turn = np.resize(_phasors(angles), x.size)
+    np.conjugate(x, out=x)
     parts = []
-    for span, start, shift in ((542, 0, turn), (482, 1084, np.conj(turn))):
-        later = fft.ifft(spectrum * np.exp(2j * np.pi * freqs * span * unit))
-        run = np.cumsum(np.conj(x) * later * shift)
+    for span, start in ((542, 0), (482, 1084)):
+        if start:
+            np.conjugate(turn, out=turn)
+        # Reuse the delay phasors for the shifted samples and running sum.
+        # Keep double precision so late weak symbols survive subtraction.
+        delayed = _phasors(freqs * (2 * np.pi * span * unit))
+        delayed *= spectrum
+        run = fft.ifft(delayed, overwrite_x=True)
+        del delayed
+        run *= x
+        run *= turn
+        np.cumsum(run, out=run)
         width = round(span * unit * P1_RATE)
-        parts.append(np.abs(np.roll(run, -width - round(start * unit * P1_RATE))
-                            - np.roll(run, -round(start * unit * P1_RATE))) / width)  # fmt: skip
-    # a radar pulse is far above the mean, and its sweep agrees with itself in one of the two parts only
-    whole = round(2048 * unit * P1_RATE)
-    around = np.concatenate([[0], np.cumsum(np.abs(x) ** 2, dtype=np.float64)])
-    around = np.append(around[whole:] - around[:-whole], np.zeros(whole))[: x.size] / whole
-    level = np.maximum(around, float(np.mean(np.abs(x) ** 2)))
+        offset = round(start * unit * P1_RATE)
+        # Only complete symbols can win, so neither window needs to wrap.
+        window = run[offset : offset + count + width]
+        part = np.abs(window[width:] - window[:-width])
+        part /= width
+        parts.append(part)
+        del window, run
+    del spectrum, freqs, turn
+    # A radar pulse is far above the mean and agrees with itself in one part only.
+    power = np.abs(x) ** 2
+    around = np.cumulative_sum(power[:-1], dtype=np.float64, include_initial=True)
+    level = (around[whole:] - around[:-whole]) / whole
+    np.maximum(level, float(np.mean(power)), out=level)
     total = (542 * parts[0] + 482 * parts[1]) / 1024 / level
     total[np.minimum(*parts) < 0.5 * P1_LEAST * level] = 0
-    total[-round(2048 * unit * P1_RATE) :] = 0
     out: list[float] = []
     high = np.flatnonzero(total > P1_LEAST)
     for at in high[np.argsort(-total[high])][:2000]:
