@@ -6,7 +6,7 @@ from bisect import bisect_left, bisect_right
 from contextlib import closing
 from itertools import combinations, groupby
 from pathlib import Path
-from uuid import UUID, uuid4, uuid5
+from uuid import UUID, uuid4
 from zipfile import BadZipFile
 
 import numpy as np
@@ -18,17 +18,13 @@ from airsweeper.catalogue import SCHEMA, Catalogue
 from airsweeper.model import NAMED_BY, Certainty
 from airsweeper.storage import Folder, survey_path
 from airsweeper.survey import Survey
-from airsweeper.viewer import survey_faults, survey_quiet
+from airsweeper.viewer import survey_faults, survey_quiet, sweep_sources
 from airsweeper.viewer.settings import resolve
+from airsweeper.viewer.sweep_sources import signal_key
 
 _BINS = 128
 _MAX_CELLS = 512
 _LIMIT = 100_000
-
-
-def signal_key(snapshot: UUID, signal: int) -> UUID:
-    """Identify a catalogue signal only within the snapshot that read it."""
-    return uuid5(snapshot, str(signal))
 
 
 def _label(kind: str | None) -> str:
@@ -38,7 +34,7 @@ def _label(kind: str | None) -> str:
     return known[kind].label if kind in known else kind
 
 
-_VISITS = """SELECT r.id,r.name,r.centre_hz,r.rate_hz,r.usable_hz,start_utc(r.start) AS at,
+_VISITS = """SELECT r.id,r.name,r.state,r.centre_hz,r.rate_hz,r.usable_hz,start_utc(r.start) AS at,
     r.seconds,r.gain,r.dropped,q.label,p.name AS stage,a.recording IS NOT NULL AS done,
     a.not_examined,a.floor_db,a.clip,
     r.state IN ('done','removed') AND r.error IS NULL AND a.not_examined=0
@@ -71,6 +67,7 @@ def _signals(
     snapshot: UUID,
     visits: dict[int, sqlite3.Row],
     plan: packs.BandPlan,
+    positions: dict[int, int],
 ) -> None:
     starts = sorted(2 * r["centre_hz"] - r["usable_hz"] for r in visits.values() if r["done"])
     ends = sorted(2 * r["centre_hz"] + r["usable_hz"] for r in visits.values() if r["done"])
@@ -121,7 +118,7 @@ def _signals(
                 )
             )
     with pg.cursor().copy("""COPY viewer_derived.sweep_hearing
-        (sweep,signal,visit,at,radio,stage,seconds,hz,level_db,duty,width_hz,gain,snr_db,type,confidence)
+        (sweep,signal,visit,at,radio,stage,seconds,hz,level_db,duty,width_hz,gain,snr_db,type,confidence,recording)
         FROM STDIN""") as copy:
         for sid, hits in groupby(db.execute(_HITS), lambda o: o["signal"]):
             key = signal_key(snapshot, sid)
@@ -144,6 +141,7 @@ def _signals(
                         o["snr_db"],
                         _label(o["type"]),
                         Certainty(o["certainty"]).name.lower(),
+                        positions[o["recording"]],
                     )
                 )
 
@@ -236,11 +234,19 @@ def import_sweep(pg: psycopg.Connection, folder: Folder) -> UUID:
         markers = [0] * (((span + cell - 1) // cell) * _BINS)
         for (hz,) in db.execute("SELECT centre_hz FROM signal"):
             markers[(hz - low) * _BINS // cell] += 1
-        pg.execute(
-            """INSERT INTO viewer_derived.sweep(id,low_hz,cell_hz,radios,main_visits,main)
-            VALUES (%s,%s,%s,%s,%s,%s)""",
-            (snapshot, low, cell, radios, sum(r["done"] for r in visits.values()), count),
+        digest, present = sweep_sources.inventory(db, folder, visits, plan)
+        saved = pg.execute(
+            """INSERT INTO viewer_derived.sweep(id,low_hz,cell_hz,radios,main_visits,main,source_digest)
+            VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (source_digest) DO NOTHING""",
+            (snapshot, low, cell, radios, sum(r["done"] for r in visits.values()), count, digest),
         )
+        if not saved.rowcount:
+            previous = pg.execute(
+                "SELECT id FROM viewer_derived.sweep WHERE source_digest=%s", (digest,)
+            ).fetchone()
+            if not previous:
+                raise ValueError("sweep removed during import")
+            return previous[0]
         with (
             pg.cursor().copy("""COPY viewer_derived.sweep_plan
             (sweep,position,centre_hz,radio,stage,start_t,seconds,lost,done,not_examined,
@@ -267,7 +273,9 @@ def import_sweep(pg: psycopg.Connection, folder: Folder) -> UUID:
                     )
                 )
         survey_faults.publish(pg, db, snapshot, visits)
-        _signals(pg, db, snapshot, visits, plan)
+        positions = sweep_sources.register(pg, snapshot, visits, present)
+        _signals(pg, db, snapshot, visits, plan, positions)
+        sweep_sources.observations(pg, db, snapshot, positions)
         _spectrum(pg, db, folder, snapshot, visits, low, cell, markers)
     return snapshot
 

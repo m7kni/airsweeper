@@ -10,6 +10,7 @@ import { megahertz } from "../core/results.js";
 import { message } from "../core/states.js";
 import { dateOf, full, time } from "../core/time.js";
 import { quiet } from "./sweep-quiet.js";
+import { sourceLink, sources } from "./sweep/sources.js";
 
 const db = (v) => v == null ? "Unknown" : `${v.toFixed(1)} dB`;
 const percent = (v) => v == null ? "Unknown" : `${+(v * 100).toFixed(2)}%`;
@@ -117,8 +118,8 @@ function detail(key, root, signal) {
           ["Visits heard", share(r)], ["Width", width(r.width_hz)],
           ...Object.entries(r.levels).map(([name, value]) => [name, db(value)])]),
         h("h3", {}, "Visits when heard"),
-        data.visits.length ? table("Visits when heard", ["Started", "Radio", "Stage", "Length", "Frequency", "Level", "On air", "Width", "Gain", "SNR", "Type", "Confidence"],
-          data.visits.map((v) => [when(v.at), v.radio, v.stage, seconds(v.seconds), mhz(v.hz), db(v.level_db),
+        data.visits.length ? table("Visits when heard", ["Source", "Started", "Radio", "Stage", "Length", "Frequency", "Level", "On air", "Width", "Gain", "SNR", "Type", "Confidence"],
+          data.visits.map((v) => [sourceLink(root.split("/").at(-1), v.recording), when(v.at), v.radio, v.stage, seconds(v.seconds), mhz(v.hz), db(v.level_db),
             percent(v.duty), width(v.width_hz), v.gain ?? "Unknown", db(v.snr_db), v.type, v.confidence])) :
           note("No individual visits were saved for this result."),
         pages(offset, data.next, (at) => load(id, at)),
@@ -355,8 +356,8 @@ async function render(view, ctx) {
     p.b ||= s.radios.find((r) => r !== p.a);
     p.order ||= "-last";
     const list = h("div", {}, message("loading"));
-    const panels = [["signals", "Signals"], ["growth", "New finds"], ["compare", "Radio comparison"], ["plan", "Plan"], ["outcomes", "Detector outcomes"], ["quiet", "Quiet channels"]];
-    body.append(tabs("Sweep views", panels.map(([name, title]) => [title, url({}, name), tab === name])),
+    const panels = [["signals", "Signals"], ["growth", "New finds"], ["compare", "Radio comparison"], ["plan", "Plan"], ["outcomes", "Detector outcomes"], ["quiet", "Quiet channels"], ["sources", "Source recordings"]];
+    body.append(tabs("Sweep views", panels.map(([name, title]) => [title, url({ recording: undefined, peak: undefined }, name), tab === name])),
       h("div", { class: "acts sweep-info" },
         badge(`${label(s.main)} main`), badge(`${label(s.sensitive)} sensitive · ${label(s.additional)} new`),
         h("span", { class: "small quiet grow" }, `${label(s.main_visits)} main and ${label(s.sensitive_visits)} sensitive visits`),
@@ -373,6 +374,10 @@ async function render(view, ctx) {
       body.append(list);
       const data = await get(`${root}/quiet`, { offset }, ctx.signal);
       list.replaceChildren(quiet(data.quiet), pages(offset, data.next, next));
+      return;
+    }
+    if (tab === "sources") {
+      body.append(await sources(s.id, p, ctx, table, pages, (key) => detail(key, root, ctx.signal)));
       return;
     }
     if (["growth", "compare", "plan"].includes(tab)) {

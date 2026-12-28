@@ -55,7 +55,21 @@ SCHEMAS = {
         duty=_LEVEL,
         levels={"type": "object", "additionalProperties": _LEVEL},
     ),
+    "SweepSource": obj(
+        recording=I,
+        centre_hz=I,
+        radio=S,
+        stage=nullable(S),
+        start_t=T,
+        seconds=N,
+        rate_hz=I,
+        usable_hz=I,
+        state=S,
+        samples_present=B,
+        observations=I,
+    ),
     "SweepVisit": obj(
+        recording=nullable(I),
         at=T,
         radio=S,
         stage=nullable(S),
@@ -188,6 +202,18 @@ OPERATIONS = {
             **_CONTINUATION,
         ),
         query=_PAGE,
+    ),
+    "GET /sweep/{snapshot}/sources": op(
+        obj(sources=arr(ref("SweepSource")) | {"maxItems": 50}, **_CONTINUATION),
+        query=_PAGE,
+    ),
+    "GET /sweep/{snapshot}/sources/{position}": op(
+        obj(
+            source=ref("SweepSource"),
+            peaks=arr(obj(peak=S, signal=nullable(UUID), hz=I, inside=B)) | {"maxItems": 50},
+            next=nullable(S),
+        ),
+        query={"peak": S},
     ),
     "GET /sweep/{snapshot}/plan": op(
         obj(

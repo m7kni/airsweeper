@@ -197,7 +197,7 @@ async def history(request: Request) -> JSONResponse:
         rows = await _rows(
             conn,
             """SELECT at,radio,stage,seconds,hz,level_db,duty,width_hz,
-            gain,snr_db,type,confidence FROM viewer_derived.sweep_hearing
+            gain,snr_db,type,confidence,recording FROM viewer_derived.sweep_hearing
             WHERE sweep=%(id)s AND signal=%(key)s ORDER BY at DESC,visit
             LIMIT %(limit)s OFFSET %(offset)s""",
             values,

@@ -106,5 +106,12 @@ def test_two_radios_and_an_unheard_visit(world: World) -> None:
     assert pager["confidence"] == "decoded" and pager["method"]
     assert (pager["heard"], pager["covered"]) == (2, 3)
     assert pager["levels"]["A"] > pager["levels"]["B"]
+    history = client.get(f"{base}/signals/{pager['key']}").json()["visits"]
+    assert [(r["radio"], r["recording"]) for r in history] == [("B", 2), ("A", 1)]
+    for visit in history:
+        source = client.get(f"{base}/sources/{visit['recording']}").json()
+        assert source["source"]["radio"] == visit["radio"]
+        assert source["source"]["start_t"] == visit["at"]
+        assert any(peak["signal"] == pager["key"] for peak in source["peaks"])
     (pair,) = client.get(f"{base}/compare").json()["comparison"]
     assert pair["bins"] >= 2 and pair["difference_db"] > 10

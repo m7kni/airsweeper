@@ -42,7 +42,13 @@ Install the search extra and run `airsweeper viewer migrate` with the viewer set
 airsweeper viewer import-sweep DATA --config viewer.toml
 ```
 
-The command reads `DATA/catalogue.db` without changing it. It uses the survey's own band plan and reads saved traces from `DATA/spectra`. A missing trace leaves a gap. An unreadable trace stops the import. The command uses the viewer's edit connection to publish all the rows together and prints a fresh snapshot ID. Keep the source for reimport after rebuilding the derived tables. A backup of viewer edits does not include them.
+The command reads `DATA/catalogue.db` without changing it. It uses the survey's own band plan and reads saved traces from `DATA/spectra`. A missing trace leaves a gap. An unreadable trace stops the import. The command uses the viewer's edit connection to publish all the rows together and prints the snapshot ID. Repeating an unchanged import returns the same ID without adding rows. Changes to the results, saved spectra, band plan or sample availability can produce a new snapshot. Earlier links still open the earlier snapshot. Keep the source for reimport after rebuilding the derived tables. A backup of viewer edits does not include them.
+
+## Find the source recording
+
+Choose **Source recordings** to see every visit, including failures and visits with no observations. Select a recording to see its observations. A signal's history also links each visit to its recording. Recording numbers belong to that sweep alone. They do not identify entries in the separate search copy.
+
+**Unavailable** means the samples were removed or the importer could not find them with a usable sidecar. **Present** reports a file at import time, not a playback check. The importer does not read or copy sample data. You can still follow the links without it. For a sweep saved before recording links were added, run the import again after migrating the viewer.
 
 ## Check a slice
 
