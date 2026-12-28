@@ -18,7 +18,7 @@ def test_explicit_mains_harvest(tmp_path):
     check = binascii.crc_hqx(data, 0x1D0F) ^ 0xFFFF
     packet = bytes.fromhex("55555569817e96") + data + check.to_bytes(2, "big")
     bits = np.unpackbits(np.frombuffer(packet, dtype=np.uint8))
-    rate = 614400
+    rate = 640000
     indices = np.arange(int(len(bits) * rate * 417 / 32000000)) * 32000000 // (417 * rate)
     wave = fm(np.where(bits[indices], 38400.0, -38400.0), rate)
     iq = np.pad(wave, rate // 5)
