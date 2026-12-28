@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
+import json
 import subprocess
+import sys
 import wave
+from dataclasses import replace
 from pathlib import Path
+from zipfile import ZipFile
 
 import numpy as np
 import pytest
 
+from airsweeper import cli, listen_enhance
 from airsweeper.synth.base import fm
 from airsweeper.viewer import listening
 from airsweeper.viewer.api import listening as listening_api
@@ -97,6 +103,56 @@ def test_resume_undo_and_reveal_only_answered_calls(world: World) -> None:
     assert result["seed"] == 7 and result["rounds"][0]["mode"] == "dmr"
     assert len({r["key"] for r in result["rounds"]}) == 2
     assert second.get(BASE).json()["tests"][0]["done"] == 2
+
+
+def test_verified_references_make_one_undoable_edit_and_keep_prior_corrections(
+    world: World,
+) -> None:
+    client, selection = pool(world)
+    path = start(client, selection, "words")
+    first = client.get(path).json()
+    for text in ("Blue little boat!", "Red boat."):
+        assert answer(client, path, client.get(path).json(), "words", text=text).is_success
+    report = client.get(path + "/results").json()
+    assert [row["reference"] for row in report["rounds"]] == ["blue little boat", "red boat"]
+    assert client.post(path + "/promote", json={"revision": first["revision"]}).status_code == 409
+    revision = {"revision": report["revision"]}
+    change = client.post(path + "/promote", json=revision).json()
+    assert change["count"] == 2
+    for row in report["rounds"]:
+        item = client.get(
+            f"/api/v1/items/{row['key']}", params={"recording": row["recording"]}
+        ).json()
+        [correction] = item["corrections"]
+        assert (
+            correction["field"] == "transcript" and correction["corrected"] == row["answer"]["text"]
+        )
+    assert client.post(path + "/promote", json=revision).json() == {"count": 0, "change": None}
+
+    def corrections():
+        return dict(
+            world.pg.execute(
+                "SELECT key,value FROM viewer.correction WHERE field='transcript'"
+            ).fetchall()
+        )
+
+    assert corrections() == {row["key"]: row["answer"]["text"] for row in report["rounds"]}
+    assert client.post(f"/api/v1/changes/{change['change']}/undo", json={}).is_success
+    assert corrections() == {}
+    comparison = start(client, selection)
+    for exact in (True, False):
+        now = client.get(comparison).json()
+        assert answer(
+            client, comparison, now, "best", choice=now["texts"].index("red boat"), exact=exact
+        ).is_success
+    results = client.get(comparison + "/results").json()
+    assert (
+        client.post(comparison + "/promote", json={"revision": results["revision"]}).json()["count"]
+        == 1
+    )
+    assert corrections() == {report["rounds"][0]["key"]: "red boat"}
+    assert client.post(path + "/promote", json=revision).json()["count"] == 1
+    assert corrections()[report["rounds"][0]["key"]] == "red boat"
 
 
 def test_results_survive_shifted_keys_recording_removal_and_edit_backup(
@@ -349,6 +405,140 @@ def test_sound_slots_cache_the_versions_the_results_name(
     bass, high = by_name["Original"]
     assert by_name["Less rumble"][0] < bass / 10 and by_name["Less rumble"][1] > high / 2
     assert by_name["Less hiss"][1] < high / 10 and by_name["Less hiss"][0] > bass / 2
+
+
+def tone(path: Path, seconds: int, pitch: int = 440) -> None:
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency={pitch}:duration={seconds}",
+            path,
+        ],
+        check=True,
+        timeout=20,
+    )
+
+
+def test_compare_existing_cleaned_copy(world: World, tmp_path: Path) -> None:
+    audio, copies = tmp_path / "audio", tmp_path / "copies"
+    audio.mkdir()
+    copies.mkdir(mode=0o700)
+    world.settings = replace(
+        world.settings, copies=copies, cleaner=(tmp_path / "unused", tmp_path / "model")
+    )
+    world.settings.roots["audio"] = Root(str(AUDIO), audio)
+    load(world, calls.recordings()[2])
+    catch_up(world)
+    client = world.browser()
+    for name in ("early", "late"):
+        original = audio / f"ex-night-{name}.mp3"
+        tone(original, 2)
+    selection = client.post(BASE + "/pool", json={"filter": {"types": ["nfm"]}}).json()["selection"]
+    assert "DPDFNet2" in client.get(BASE + "/pool/" + selection).json()["versions"]
+    path = start(client, selection, "sound", ["Original", "Less hiss", "DPDFNet2"], 1)
+    assert not client.get(path).json()["available"]
+    for original in audio.glob("*.mp3"):
+        digest = hashlib.sha256(original.read_bytes()).hexdigest()
+        made = listen_enhance._copy_path(Path(listen_enhance.SHA256, digest), copies)
+        tone(made, 1, pitch=700)
+        made.chmod(0o600)
+    now = client.get(path).json()
+    assert now["available"] and "DPDFNet2" not in str(now)
+    lengths = []
+    for slot in range(1, 4):
+        with wave.open(io.BytesIO(client.get(path + f"/1/audio/{slot}").content)) as clip:
+            lengths.append(clip.getnframes() / clip.getframerate())
+    # A warm cleaned slot must follow the copy's digest, not the unchanged original.
+    cleaned = path + f"/1/audio/{lengths.index(min(lengths)) + 1}"
+    tag = client.get(cleaned).headers["etag"]
+    for copy in copies.glob("*.mp3"):
+        tone(copy, 1, pitch=900)
+        copy.chmod(0o600)
+    replaced = client.get(cleaned, headers={"Range": "bytes=0-3", "If-Range": tag})
+    assert replaced.status_code == 200 and replaced.headers["etag"] != tag
+    assert answer(client, path, now, "same").status_code == 200
+    choices = client.get(path + "/results").json()["rounds"][0]["choices"]
+    assert [c["models"] for c, seconds in zip(choices, lengths, strict=True) if seconds < 1.5] == [
+        ["DPDFNet2"]
+    ]
+
+
+def test_offline_benchmark_matches_viewer_and_omits_encrypted_calls(
+    world: World, tmp_path: Path
+) -> None:
+    audio = tmp_path / "audio"
+    audio.mkdir()
+    for i, name in enumerate(("one", "two", "three")):
+        tone(audio / f"ex-lamp-{name}.mp3", 1, pitch=350 + i * 100)
+    with world.config.open("a") as config:
+        config.write(f"[viewer.roots.audio]\nprefix='{AUDIO}'\nfolder='audio'\n")
+    world.settings.roots["audio"] = Root(str(AUDIO), audio)
+    client, selection = pool(world)
+    world.pg.execute("UPDATE radio.event SET snr_db=16 WHERE kind='call'")
+    path = start(client, selection, "words", size=2)
+    for text in ("Blue boat!", "Red boat"):
+        assert answer(client, path, client.get(path).json(), "words", text=text).is_success
+    first, second = client.get(path + "/results").json()["rounds"]
+    original = next(audio / name for name, key in keys(world).items() if key == first["key"])
+    world.pg.execute(
+        "UPDATE radio.call SET status='encrypted-skip' WHERE event_id IN (SELECT id FROM radio.event WHERE event_key=%s)",
+        (second["key"],),
+    )
+    url = path + "/benchmark"
+    assert client.get(url + "?mode=nfm").status_code == 404
+    assert client.get(url + "?min_snr=17").status_code == 404
+    assert client.get(url + "?max_snr=14").status_code == 404
+    assert client.get(url + "?min_snr=nan").status_code == 400
+    download = client.get(url + "?mode=dmr&min_snr=16&max_snr=16")
+    assert download.is_success, download.text
+    args = ["--config", str(world.config), "--mode", "dmr", "--min-snr", "16", "--max-snr", "16"]
+    for folder in (tmp_path / "one", tmp_path / "two"):
+        subprocess.run(
+            [sys.executable, "-m", "airsweeper", "listening", "export", *args, str(folder)],
+            check=True,
+            timeout=30,
+        )
+        assert cli.main(["listening", "export", *args, str(folder)]) == cli.FAILED
+        manifest = (folder / "manifest.jsonl").read_bytes()
+        record = json.loads(manifest)
+        assert record["text"] == "Blue boat!" and record["mode"] == "dmr" and record["snr_db"] == 16
+        assert first["key"].encode() not in manifest
+        with ZipFile(io.BytesIO(download.content)) as archive:
+            assert archive.namelist() == [record["audio"], "manifest.jsonl"]
+            assert archive.read("manifest.jsonl") == manifest
+            assert (
+                archive.read(record["audio"])
+                == (folder / record["audio"]).read_bytes()
+                == original.read_bytes()
+            )
+
+
+def test_leaderboard_keeps_versions_apart_and_shares_wins(world: World) -> None:
+    client, selection = pool(world)
+    path = start(client, selection, "words", size=1)
+    assert answer(client, path, client.get(path).json(), "words", text="Blue boat").is_success
+    world.pg.execute("UPDATE radio.transcript SET version='2' WHERE model=%s", (MODELS[0],))
+    other = start(client, selection)
+    now = client.get(other).json()
+    assert answer(client, other, now, "best", choice=now["texts"].index("blue boat")).is_success
+    assert answer(client, other, client.get(other).json(), "skip").is_success
+    models = client.get(BASE + "/leaderboard").json()["models"]
+    assert {
+        (r["model"], r["version"]): (r["errors"], r["words"], r["wins"], r["decisions"])
+        for r in models
+    } == {
+        (MODELS[0], "1"): (0, 2, 0, 0),
+        (MODELS[0], "2"): (0, 0, 1, 1),
+        (MODELS[1], "1"): (0, 2, 1, 1),
+        (MODELS[2], "1"): (1, 2, 0, 1),
+    }
 
 
 def test_counts_and_evidence_use_direct_decisions(world: World) -> None:

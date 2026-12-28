@@ -13,7 +13,7 @@ from itertools import batched
 from pathlib import Path
 
 from airsweeper import listen_pages, listen_store, listen_transcripts, telemetry
-from airsweeper.listen_metadata import normalise
+from airsweeper.listen_metadata import normalise, unconfirmed_sensor
 
 
 def private(path: Path) -> str:
@@ -52,6 +52,8 @@ STRONG_DB = 10
 
 def _sql(name):
     text = Path(__file__).with_name("listen_" + name + ".sql").read_text()
+    if name == "indexes":
+        text += "\n" + _sql("local_indexes")
     return text.replace("STRONG_DB", str(STRONG_DB))
 
 
@@ -81,6 +83,14 @@ def _rows(db, table, query=None):
             and listen_pages.project(fields, doc["passed"], labels.get(doc["id"]))
         ):
             doc["text"] = None
+        # Preserve the short check in the source. It does not certify the report.
+        if (
+            table == "messages"
+            and doc["passed"] == 1
+            and unconfirmed_sensor(doc["protocol"], fields)
+        ):
+            doc["passed"] = None
+            fields.pop("passed", None)
         key = doc["event_key"]
         body = json.dumps(doc, sort_keys=True, allow_nan=False)
         detail = json.dumps(fields, sort_keys=True, allow_nan=False)
@@ -439,10 +449,15 @@ def command(argv):
     try:
         pg = importlib.import_module("psycopg")
         with pg.connect(private(args.dsn_file), autocommit=True, connect_timeout=12) as conn:
-            if argv[0] == "sync" or args.prepare:
+            if argv[0] == "sync":
                 initialise(conn)
-                if argv[0] == "embed":
-                    return 0
+            elif args.prepare:
+                # Keep the initialisation lock until the indexes are ready.
+                # Existing copies have event_uid so skip the first-load SQL.
+                with conn.transaction():
+                    initialise(conn)
+                    conn.execute(_sql("local_indexes"), prepare=False)
+                return 0
             while True:
                 if argv[0] == "sync":
                     invalidated: set[str] = set()

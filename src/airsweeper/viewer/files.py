@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from airsweeper import listen_enhance
+from airsweeper import listen_enhance, telemetry
 from airsweeper.viewer import content, ids
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import Problem
@@ -724,27 +724,37 @@ class Files:
         if await self._copy(original.digest, _check):
             return
         target = await self._in_copies(prepare)
+        # The cleaner runs beside the request, not in the background worker process.
+        telemetry.init("radio-viewer", instance="server", source=__file__)
+        task = telemetry.start(kind="command")
+        began = time.monotonic()
+        process = None
         try:
-            process = await asyncio.create_subprocess_exec(
-                python,
-                "-I",
-                listen_enhance.__file__,
-                model,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,  # its messages can hold paths
-            )
-        except OSError:
-            raise failed from None
-        try:
-            async with asyncio.timeout(CLEAN_SECONDS):
-                await process.communicate(json.dumps([[str(source), str(target)]]).encode())
-        except OSError:  # a time limit is one too. The copy below decides
-            pass
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    python,
+                    "-I",
+                    listen_enhance.__file__,
+                    model,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL,  # its messages can hold paths
+                )
+            except OSError:
+                raise failed from None
+            try:
+                async with asyncio.timeout(CLEAN_SECONDS):
+                    await process.communicate(json.dumps([[str(source), str(target)]]).encode())
+            except OSError:  # a time limit is one too. The copy below decides
+                pass
+            finally:
+                if process.returncode is None:
+                    process.kill()
+                    await process.wait()
         finally:
-            if process.returncode is None:
-                process.kill()
-                await process.wait()
+            code = process.returncode if process else None
+            task.child("python", time.monotonic() - began, code)
+            task.finish(error="ExitCode" if code else "MissingTool" if code is None else None)
         if not await self._copy(original.digest, _check):
             raise failed
 

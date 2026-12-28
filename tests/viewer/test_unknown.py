@@ -7,10 +7,12 @@ from airsweeper.viewer import migrate
 from tests.viewer import data
 from tests.viewer.test_edits import World, change, world
 from tests.viewer.test_jobs import finished, start, until
+from tests.viewer.test_media_catalogue import CENTRE, shelf
 from tests.viewer.test_refresh import catch_up, faint, load
+from tests.viewer.test_signal import Bench, bench
 
 pytest_plugins = ["tests.test_listen_search"]
-__all__ = ["start", "world"]
+__all__ = ["bench", "shelf", "start", "world"]
 
 URL = "/api/v1/unknown"
 
@@ -191,6 +193,24 @@ def test_pages_and_invalid_measurements(world: World) -> None:
     assert len(set(keys)) == len(keys) == 120
 
 
+def test_filters_before_paging(world: World) -> None:
+    load(world, family(size=56))
+    load(world, faint())
+    burst(world, 3300, 3, count=55)
+    catch_up(world)
+    client = world.browser()
+    clear = client.get(URL, params={"bandwidth_hz": 12000, "modulation": "FSK"}).json()
+    assert [row["snr_db"] for row in clear["items"]] == [11]
+    assert clear["after"] is None
+    for noise in (0, 1):
+        params = {"view": "faint", "noise": noise, "bandwidth_hz": "8000..9000"}
+        energy = client.get(URL, params=params).json()
+        assert [row["bandwidth_hz"] for row in energy["items"]] == [9000] * 5
+        assert energy["after"] is None
+        missing = client.get(URL, params=params | {"symbol_rate": "0..2000"}).json()
+        assert missing["items"] == [] and missing["after"] is None
+
+
 def test_faint_pages(world: World) -> None:
     load(world, faint())
     load(world, family(size=1))
@@ -221,7 +241,8 @@ def test_faint_pages(world: World) -> None:
     filtered = client.get(URL, params={"view": "faint", "modulation": "FSK"}).json()
     assert filtered["items"][0]["seconds"] is None
     blank = client.get(URL, params={"view": "faint", "bandwidth_hz": "0..9000"}).json()
-    assert blank["items"] == [] and blank["after"] == filtered["after"]
+    assert [row["bandwidth_hz"] for row in blank["items"]] == [9000] * 5
+    assert blank["after"] is None and filtered["after"]
     assert world.pg.execute("SELECT count(*) FROM viewer_derived.unknown_signal").fetchone() == (2,)
     world.pg.execute("DROP TABLE radio.burst")
     assert client.get(URL, params={"view": "faint"}).json()["items"] == []
@@ -375,6 +396,18 @@ def test_near_tunings(world: World) -> None:
     assert (counts[groups[0]], counts[groups[14]]) == (4, 2)
 
 
+def test_group_without_strength_or_repeats(bench: Bench) -> None:
+    bench.load(("", "observations", "unknown", CENTRE, 20, {"symbol_rate": 1200}))
+    catch_up(bench.world)
+    client = bench.world.browser()
+    page = client.get(URL, params={"view": "groups"}).json()
+    assert page["spectra"] == []
+    (group,) = page["items"]
+    assert group["snr_quartiles"] is None and group["repeat_counts"] == [0, 0, 0, 0]
+    bench.set()
+    assert client.get(URL, params={"view": "groups"}).json()["spectra"] == [bench.recording().hex]
+
+
 def test_ranked_groups(world: World) -> None:
     made = family(size=56)
     for i in range(55):
@@ -394,8 +427,11 @@ def test_ranked_groups(world: World) -> None:
     client = world.browser()
     params = {"view": "groups"}
     page = client.get(URL, params=params).json()
+    assert "spectra" not in page  # No clips root configured.
     first, patterned, strong = page["items"][:3]
     assert first["repeating"] and first["members"] == 56 and first["best_snr_db"] == 30
+    assert first["snr_quartiles"] == [30, 30] and first["repeat_counts"] == [0, 56, 0, 0]
+    assert patterned["repeat_counts"] == [0, 0, 0, 0]
     assert patterned["structured"] and patterned["freq_hz"] == data.SENSOR + 12500
     assert strong["best_snr_db"] == 84
     more = client.get(URL, params=params | {"after": page["after"]}).json()
@@ -405,3 +441,5 @@ def test_ranked_groups(world: World) -> None:
     ]
     filtered = client.get(URL, params=params | {"modulation": "FSK", "snr_db": "10..12"}).json()
     assert [(i["group"], i["members"]) for i in filtered["items"]] == [(first["group"], 1)]
+    assert filtered["items"][0]["snr_quartiles"] == [11, 11]
+    assert filtered["items"][0]["repeat_counts"] == [0, 1, 0, 0]

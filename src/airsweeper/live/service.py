@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import fcntl
 import json
+import os
 import sqlite3
 import sys
 import time
@@ -13,12 +14,14 @@ from collections.abc import Generator
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from airsweeper.config import Config, ConfigError, Radio
 from airsweeper.live import records
 from airsweeper.live.records import Recording, Records
-from airsweeper.sigmf import RecordingError
+from airsweeper.sigmf import RecordingError, meta_path
 from airsweeper.sources import lock
 from airsweeper.sources.base import RadioInfo
 from airsweeper.storage import Folder
@@ -153,7 +156,8 @@ class Station:
             message = f"A planned recording takes this radio at {_iso(soon)}."
             warning = {"at": _iso(soon), "message": message}
         facts = {
-            name: self.facts.get(name) for name in ("hz", "mode", "centre_hz", "rate_hz", "gain")
+            name: self.facts.get(name)
+            for name in ("hz", "mode", "centre_hz", "rate_hz", "gain", "usable_hz")
         }
         return {
             "radio": self.radio.label,
@@ -163,6 +167,8 @@ class Station:
             **facts,
             "low_hz": self.info.get("low_hz"),
             "high_hz": self.info.get("high_hz"),
+            "gains": self.info.get("gains", []),
+            "rates": self.info.get("rates", []),
             "recording": self.recording.id if self.recording else None,
             "next_planned": _iso(soon) if soon else None,
             "warning": warning,
@@ -465,6 +471,7 @@ class Service:
             self._lock.close()
             raise ConfigError("another live service already uses this data folder") from error
         self._saving = asyncio.Lock()
+        self._publish = asyncio.Event()
         self._tasks: set[asyncio.Task[None]] = set()
         self._watchers: list[asyncio.Task[None]] = []
 
@@ -486,8 +493,12 @@ class Service:
                 return
             try:
                 await asyncio.to_thread(self.records.finish, one)
+                if one.publish:
+                    self._publish.set()
             except SAVE_ERRORS as error:
                 one.state = records.SAVING
+                if not isinstance(error, sqlite3.Error):
+                    one.save_note = "Saving is delayed. The service will retry automatically."
                 print(f"live: {one.id} is not put away yet: {error}", file=sys.stderr, flush=True)
 
     async def start(self) -> None:
@@ -504,6 +515,66 @@ class Service:
         # One for each radio, so that a slow one does not delay the look at the others.
         self._watchers = [asyncio.create_task(self._watch(s)) for s in self.stations.values()]
         self._watchers.append(asyncio.create_task(self._retry()))
+        if os.environ.get("AIRSWEEPER_LIVE_DSN_FILE"):
+            self._publish.set()
+            self._watchers.append(asyncio.create_task(self._ingest()))
+
+    async def _ingest(self) -> None:
+        """Serialise decoding, not recording. A failed part must not block later parts."""
+        while True:
+            await self._publish.wait()
+            self._publish.clear()
+            retry = False
+            for one in tuple(self.records.known.values()):
+                if not one.publish or one.state not in (records.COMPLETE, records.PARTIAL):
+                    continue
+                for part in one.parts:
+                    if part in one.published:
+                        continue
+                    try:
+                        await self._load_part(one, part)
+                    except (OSError, RuntimeError) as error:
+                        retry = True
+                        print(
+                            f"live: import pending ({type(error).__name__})",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+            if retry:
+                await asyncio.sleep(RETRY_S)
+                self._publish.set()
+
+    async def _load_part(self, one: Recording, part: str) -> None:
+        if not records.ID.fullmatch(part) or not (part == one.id or part.startswith(one.id + "-")):
+            raise RuntimeError("unexpected live part")
+        source = meta_path(self.folder.recordings, part)
+        with TemporaryDirectory() as scratch:
+            child = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-m",
+                "airsweeper.live.ingest",
+                str(source.absolute()),
+                str(Path(scratch) / "result"),
+                str(one.hz),
+                one.mode,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            try:
+                async with asyncio.timeout(max(60, one.seconds * 10)):
+                    if await child.wait():
+                        raise RuntimeError("live import failed")
+            finally:
+                if child.returncode is None:
+                    with suppress(ProcessLookupError):
+                        child.kill()
+                    await child.wait()
+        one.published.append(part)
+        try:
+            await asyncio.to_thread(self.records.save, one)
+        except OSError:
+            one.published.remove(part)
+            raise
 
     async def _watch(self, station: Station) -> None:
         while True:

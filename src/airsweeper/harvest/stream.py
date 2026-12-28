@@ -14,6 +14,7 @@ from scipy import fft
 from airsweeper.channel import Channel, channel_rate, passband
 from airsweeper.model import Candidate, Span
 from airsweeper.sigmf import Meta, RecordingError, sequential_blocks
+from airsweeper.stream_bank import Bank, Cut
 
 type IQ = NDArray[np.complex64]
 
@@ -83,17 +84,31 @@ def window_seconds(rate: int, busy: bool) -> int:
 
 
 class Filter:
-    def __init__(self, meta: Meta, tune: Tuning, size: int, minimum: int = 0) -> None:
+    """One reader window. A shared bank supplies its noise width and filtered IQ."""
+
+    def __init__(
+        self,
+        meta: Meta,
+        tune: Tuning,
+        size: int,
+        minimum: int = 0,
+        *,
+        noise_width_hz: float | None = None,
+    ) -> None:
         self.tune = tune
         self.busy = False
         self.rate = channel_rate(max(tune.width, minimum // 2), meta.rate_hz)
-        self.bin = round((tune.centre - meta.centre_hz) * size / meta.rate_hz)
-        taps = passband(tune.width, self.rate, meta.rate_hz, size)
-        n = len(taps)
-        self.indices = (np.rint(np.fft.fftfreq(n, 1 / n)).astype(np.int64) + self.bin) % size
-        self.scale = float(np.sum(taps**2)) / size
-        self.noise_width_hz = self.scale * meta.rate_hz
-        self.taps = taps * np.float32(n / size)
+        if noise_width_hz is None:
+            # Preserve circular tuning for old cuts extending outside the input band.
+            self.bin = round((tune.centre - meta.centre_hz) * size / meta.rate_hz)
+            taps = passband(tune.width, self.rate, meta.rate_hz, size)
+            n = len(taps)
+            self.indices = (np.rint(np.fft.fftfreq(n, 1 / n)).astype(np.int64) + self.bin) % size
+            self.scale = float(np.sum(taps**2)) / size
+            self.noise_width_hz = self.scale * meta.rate_hz
+            self.taps = taps * np.float32(n / size)
+        else:
+            self.noise_width_hz = noise_width_hz
         self.parts: list[IQ] = []
         self.previous = np.empty(0, np.complex64)
         self.floor: list[float] = []
@@ -141,6 +156,41 @@ class Filter:
         )
 
 
+def _plan(meta: Meta, cuts: list[Cut], size: int, guard: int) -> Bank | None:
+    if any(not 0 < c.width <= c.rate or 2 * abs(c.offset) + c.width > meta.rate_hz for c in cuts):
+        return None
+    # At the admission limits: 6M input points, 7.68M planned output points
+    # and at most 6M points in a single row. Leave space for one such inverse.
+    return Bank(meta.rate_hz, cuts, bin_grid=(size, guard), budget=416 << 20)
+
+
+def _batched(
+    source: Iterator[IQ], bank: Bank, channels: list[Filter]
+) -> Iterator[tuple[int, Tuning, Channel, int]]:
+    pending = len(channels)
+    for batch in bank.stream(source):
+        for row, i in enumerate(batch.rows):
+            channels[i].parts.append(batch.iq[row, :])
+            channels[i].floor.append(batch.input_power * bank.scales[i])
+        pending -= len(batch.rows)
+        if pending:
+            continue
+        # Emit in tuning order, not FFT group order. Decoder windows can
+        # overlap but the raw stop always refers to the current hop.
+        pending = len(channels)
+        stop = batch.stop_input
+        if stop % (2 * bank.rate) and not batch.final:
+            continue
+        for channel in channels:
+            span = channel.seconds
+            if stop % (span * bank.rate) and not batch.final:
+                continue
+            start = (stop - 1) // (span * bank.rate) * span
+            cut = channel.window(start)
+            if cut is not None:
+                yield start // 60, channel.tune, cut, stop
+
+
 def windows(
     path: Path,
     meta: Meta,
@@ -177,24 +227,47 @@ def windows(
             )
             on_bytes = on_disk = on_iq = None
         return
-    bank = [Filter(meta, tune, size, minimum.get(tune, 0)) for tune in sorted(tunings)]
-    if busy_bank(groups[0]):
+
+    def source() -> Iterator[IQ]:
+        data = (
+            blocks
+            if blocks is not None
+            else sequential_blocks(path.parent, meta, hop, on_bytes, on_disk, job=job)
+        )
+        for chunk in data:
+            if on_iq is not None and chunk.size:
+                # A borrowed view before overlap, mixing or FFT padding.
+                view = chunk.view()
+                view.flags.writeable = False
+                on_iq(view)
+            yield chunk
+
+    group = groups[0]
+    tunes = sorted(group)
+    if not tunes:
+        # Still drain the source for the recording digest and full-band observer.
+        for _ in source():
+            pass
+        return
+    cuts = [Cut(t.centre - meta.centre_hz, t.width, group[t]) for t in tunes]
+    plan = _plan(meta, cuts, size, guard)
+    bank = [
+        Filter(
+            meta, t, size, minimum.get(t, 0), noise_width_hz=plan.noise_widths[i] if plan else None
+        )
+        for i, t in enumerate(tunes)
+    ]
+    if busy_bank(group):
         # Keep a busy bank in memory without reopening the recording by batch.
         for f in bank:
             f.busy = True
+    if plan is not None:
+        yield from _batched(source(), plan, bank)
+        return
     carry = np.zeros(guard, np.complex64)
     first = 0
     # A sentinel flushes the right edge without a duplicate transform.
-    for data in _with_tail(
-        blocks
-        if blocks is not None
-        else sequential_blocks(path.parent, meta, hop, on_bytes, on_disk, job=job)
-    ):
-        if on_iq is not None and data.size:
-            # A borrowed view, before overlap, mixing, FFT padding or the final sentinel.
-            view = data.view()
-            view.flags.writeable = False
-            on_iq(view)
+    for data in _with_tail(source()):
         buf = np.concatenate([carry, data])
         final = not data.size
         while buf.size >= size or (final and buf.size > guard):

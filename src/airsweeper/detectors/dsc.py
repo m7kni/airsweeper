@@ -99,6 +99,17 @@ def number(values: list[int]) -> str:
     return "".join(f"{value:02d}" for value in values)[:-1]
 
 
+def area(values: list[int]) -> str:
+    """M.493-16: north-west corner and spans, with no trailing MMSI padding digit."""
+    digits = "".join(f"{value:02d}" for value in values)
+    quadrant = int(digits[0])
+    lat, lon = digits[1:3], digits[3:6]
+    if quadrant > 3 or int(lat) > 90 or int(lon) > 180:
+        return f"unrecognised area {digits}"
+    ns, ew = ("NE", "NW", "SE", "SW")[quadrant]
+    return f"area {lat}{ns} {lon}{ew}, {digits[6:8]} degrees south, {digits[8:]} degrees east"
+
+
 def parse(values: list[int]) -> Call | None:
     kind = FORMATS.get(values[0])
     if kind is None:
@@ -113,7 +124,10 @@ def parse(values: list[int]) -> Call | None:
     numbers = sender + (values[1:6] if addressed else [])
     if category not in CATEGORIES or len(sender) < 5 or max(numbers) > 99:
         return None
-    to = f" to {number(values[1:6])}" if addressed else ""
+    to = ""
+    if addressed:
+        destination = area(values[1:6]) if values[0] == 102 else number(values[1:6])
+        to = f" to {destination}"
     name = CATEGORIES[category]
     return Call(kind, name, f"{kind} call, {name}{to} from {number(sender)}")
 

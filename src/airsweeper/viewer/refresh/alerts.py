@@ -1,5 +1,6 @@
 """Fold the new transmissions of one load into each alert's unread summary."""
 
+import sys
 from datetime import timedelta
 from functools import partial
 from uuid import UUID, uuid4
@@ -7,7 +8,7 @@ from uuid import UUID, uuid4
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
-from airsweeper.viewer import alert_delivery, alerts, jobs, refresh, unknown, webhook
+from airsweeper.viewer import alert_delivery, alerts, jobs, refresh, unknown, webhook, work_signals
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.edits import store
 from airsweeper.viewer.query import Filter
@@ -169,9 +170,21 @@ async def _finish(db: Database, token: UUID, delay: timedelta | None) -> None:
 @jobs.every(15)
 async def deliver(db: Database) -> None:
     """Retry independently of the inbox, even when there are no new matches."""
+
+    async def finish(token: UUID, delay: timedelta | None) -> None:
+        # Count the listener's reply even if acknowledging the lease fails.
+        try:
+            await _finish(db, token, delay)
+        finally:
+            work_signals.work.count("alert.digests", outcome="sent" if delay is None else "failed")
+        if delay is not None:
+            print(
+                "viewer worker: alert digest delivery failed, will retry",
+                file=sys.stderr,
+                flush=True,
+            )
+
     settings = jobs.settings
     if settings:
         for listener in settings.listeners:
-            await alert_delivery.deliver_one(
-                partial(_claim, db), partial(_finish, db), url=listener
-            )
+            await alert_delivery.deliver_one(partial(_claim, db), finish, url=listener)

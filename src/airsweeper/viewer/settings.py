@@ -6,7 +6,7 @@ import json
 import os
 import time
 from contextlib import suppress
-from dataclasses import dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields
 from decimal import InvalidOperation
 from pathlib import Path
 from threading import Thread
@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from airsweeper import listen_embed
 from airsweeper.config import EXPORT_LIMIT_BYTES, ConfigError, Viewer
 from airsweeper.listen_search import private
+from airsweeper.viewer import auth as viewer_auth
 from airsweeper.viewer import webhook
 
 
@@ -41,6 +42,8 @@ class Settings:
     export_limit_bytes: int = EXPORT_LIMIT_BYTES
     map_file: Path | None = None
     embedding: dict | None = None
+    auth: viewer_auth.Policy | None = field(default=None, kw_only=True, repr=False)
+    rate_limits: dict[str, int] = field(default_factory=dict, kw_only=True)
 
     @property
     def listeners(self) -> tuple[webhook.Listener, ...]:
@@ -86,8 +89,18 @@ def _overlapping(copies: Path, roots: dict[str, Root]) -> str | None:
     return min(found, default=None)
 
 
-def resolve(raw: Viewer, base: Path) -> Settings:
-    """Check the table. Relative paths start at the folder of the settings file."""
+def resolve(raw: Viewer, base: Path, *, auth_supported: bool = False) -> Settings:
+    """Resolve paths beside the settings file. Only an enforcing caller may opt into auth."""
+    policy = None
+    if raw.auth is not None:
+        table = {key: value for key, value in asdict(raw.auth).items() if value is not None}
+        policy = viewer_auth.resolve(table, listen=raw.listen, base=base)
+        if not auth_supported:
+            raise ConfigError("viewer.auth requires authentication middleware")
+    groups = {"audio", "pictures", "redecode", "rules", "alerts", "meaning", "live"}
+    for group, limit in raw.rate_limits.items():
+        if group not in groups or type(limit) is not int or limit < 1:
+            raise ConfigError("viewer.rate_limits needs known groups and positive integer limits")
     if not raw.read_dsn_file:
         raise ConfigError("viewer needs read_dsn_file")
     if not 0 < raw.port < 65536:
@@ -166,4 +179,6 @@ def resolve(raw: Viewer, base: Path) -> Settings:
         export_limit_bytes=raw.export_limit_bytes,
         map_file=base / raw.map_file if raw.map_file else None,
         embedding=embedding,
+        auth=policy,
+        rate_limits=raw.rate_limits.copy(),
     )

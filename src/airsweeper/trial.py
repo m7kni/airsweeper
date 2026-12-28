@@ -16,6 +16,7 @@ from airsweeper.model import Candidate
 from airsweeper.sigmf import Reader
 from airsweeper.survey import make_survey
 from airsweeper.synth import generators
+from airsweeper.synth.impairments import Profile, stressed
 from airsweeper.synth.scene import Placement, mix, write_scene
 from airsweeper.taxonomy import load
 
@@ -40,9 +41,11 @@ def examine_iq(
     rate_hz: int,
     detectors: Iterable[str] | None = None,
     store_content_for: tuple[str, ...] = (),
+    *,
+    format_: str = "ci16_le",
 ) -> tuple[Observed, ...]:
     with tempfile.TemporaryDirectory() as folder:
-        meta = write_scene(Path(folder), "scene", iq, centre_hz, rate_hz)
+        meta = write_scene(Path(folder), "scene", iq, centre_hz, rate_hz, format_=format_)
         with Reader(Path(folder), meta) as reader:
             examiner = Examiner(
                 reader,
@@ -68,9 +71,15 @@ def one(
     seed: int = 1,
     detectors: Iterable[str] | None = None,
     rate_hz: int = 2_400_000,
+    *,
+    impairment: Profile | None = None,
 ) -> tuple[Observed | None, tuple[Observed, ...]]:
     """Place one signal of a type in noise. Returns the observation on top of it, and all of them."""
     generator = generators()[type_id]
+    if impairment is not None:
+        rate_hz = impairment.rate_hz
+        if rate_hz < generator.min_rate_hz or generator.width_hz + 30_000 > rate_hz:
+            raise ValueError("impairment rate cannot fit the target and its neighbour")
     rate_hz = max(rate_hz, generator.min_rate_hz)
     rng = np.random.default_rng(seed)
     low, high = generator.band_hz
@@ -78,7 +87,11 @@ def one(
     seconds = max(seconds or 0.0, generator.min_seconds, 1.0)
     centre = hz - round(rng.uniform(-0.25, 0.25) * rate_hz) if generator.width_hz < 4e5 else hz
     placed = [Placement(generator, hz, snr_db)]
-    everything = analyse(placed, centre, seconds, seed, rate_hz, detectors)
+    if impairment is None:
+        everything = analyse(placed, centre, seconds, seed, rate_hz, detectors)
+    else:
+        iq = stressed(placed[0], centre, seconds, seed, impairment)
+        everything = examine_iq(iq, centre, rate_hz, detectors, format_=impairment.format)
     middle = hz + generator.offset_hz
     near = [
         o for o in everything if o.candidate.low_hz - 2000 <= middle <= o.candidate.high_hz + 2000

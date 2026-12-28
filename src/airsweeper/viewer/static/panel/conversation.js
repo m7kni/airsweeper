@@ -183,6 +183,31 @@ export default {
       go(first);
     }
 
+    let preparing = false;
+    async function download(copy) {
+      if (preparing) return;
+      preparing = true;
+      status.textContent = `Preparing ${copy} audio…`;
+      try {
+        const query = new URLSearchParams({ recording: found.recording, copy });
+        const reply = await fetch(`/api/v1${path(found, "conversation/audio")}?${query}`, { signal });
+        if (!reply.ok) {
+          status.textContent = (await reply.json()).error.message;
+          return;
+        }
+        const data = await reply.blob();
+        if (signal.aborted) return;
+        const href = URL.createObjectURL(data);
+        h("a", { href, download: `conversation-${copy}.mp3` }).click();
+        setTimeout(() => URL.revokeObjectURL(href), 1000);
+        status.textContent = `Download started: ${copy} audio.`;
+      } catch {
+        if (!signal.aborted) status.textContent = "The conversation could not be downloaded.";
+      } finally {
+        preparing = false;
+      }
+    }
+
     function go(index) {
       at = index;
       const call = queue[at];
@@ -303,6 +328,10 @@ export default {
       h("p", { class: "quiet small" }, facts_.join(", ")),
       h("p", { class: "quiet small" }, `Began ${full(found.start ?? first.t)}`),
       found.calls.some((call) => call.audio === "stored") && h("div", { class: "acts" }, button(found.total - found.copies === 1 ? "Play call" : "Play conversation", whole, { cls: "main small", icon: "play", name: "play all" })),
+      found.grouping && !found.calls.some((call) => call.encrypted || (!call.copy_of && call.audio !== "stored")) &&
+        h("div", { class: "acts", role: "group", "aria-label": "Download conversation as MP3" },
+          button("Download original", () => download("original"), { cls: "small", icon: "down" }),
+          button("Download cleaned", () => download("cleaned"), { cls: "small", icon: "down" })),
       player, status,
       found.calls.some((call) => call.transcript.state === "done") && h("p", { class: "quiet small" }, "The words are automatic text and may contain mistakes."),
       top, list, bottom, reasons(found, remembered));

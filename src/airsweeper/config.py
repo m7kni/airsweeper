@@ -25,6 +25,18 @@ class Storage:
 
 
 @dataclass(frozen=True, slots=True)
+class Retention:
+    """Only for wideband copies created by the retain command."""
+
+    enabled: bool = False
+    budget_mb: int = 0
+    ttl_hours: float = 0.0
+    pass_hours: tuple[tuple[str, float], ...] = ()
+    pin: tuple[str, ...] = ()
+    auto_pin: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class AnalysisSettings:
     memory_mb: int = 2048
     time_factor: float = 10.0
@@ -62,6 +74,18 @@ EXPORT_LIMIT_BYTES = 16 << 30
 
 
 @dataclass(frozen=True, slots=True)
+class ViewerAuth:
+    """Raw [viewer.auth] keys. Viewer startup checks the combination for the chosen mode."""
+
+    mode: str
+    owner_token_file: str | None = None
+    reader_token_file: str | None = None
+    trusted_proxy: str | None = None
+    identity_header: str | None = None
+    identities: dict | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class AlertTarget:
     url: str
     ntfy_viewer: str = ""
@@ -91,6 +115,8 @@ class Viewer:
     mqtt_port: int = 1883
     mqtt_tags: tuple[str, ...] = ()
     mqtt_names: tuple[str, ...] = ()
+    auth: ViewerAuth | None = field(default=None, repr=False)
+    rate_limits: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,10 +174,16 @@ class Radio:
     allowed_drivers: tuple[str, ...] = DEFAULT_SOAPY_DRIVERS
     device_args: dict[str, str] = field(default_factory=dict, repr=False, hash=False)
     stream_args: dict[str, int] = field(default_factory=dict, hash=False)
+    acq_scale_factor: float | None = None
+    attenuation_db: float | None = None
+    antenna_type: str = ""
 
     def __post_init__(self) -> None:
         # The recorder and live guard reconstruct Radio from JSON, where tuples become lists.
         object.__setattr__(self, "allowed_drivers", tuple(self.allowed_drivers))
+
+
+ANTENNA_TYPES = ("dipole", "monopole", "biconical", "loop", "discone", "yagi", "vertical")
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,6 +212,7 @@ class Config:
     radios: tuple[Radio, ...] = ()
     passes: tuple[PassPlan, ...] = DEFAULT_PASSES
     bandplan: str = ""
+    retention: Retention = field(default_factory=Retention)
 
     def bandplan_file(self, data: Path) -> Path | None:
         """Find the optional band plan relative to the data folder."""
@@ -200,6 +233,9 @@ def _convert(value: Any, hint: Any, where: str) -> Any:
                 return _convert(value, option, where)
             except ConfigError:
                 continue
+        if ViewerAuth in get_args(hint):
+            # Never echo the table, even if a value was entered instead of a file name.
+            raise ConfigError(f"{where} needs a table with mode and valid authentication keys")
         raise ConfigError(f"{where}: {value!r} is not allowed here")
     if origin is tuple:
         if not isinstance(value, list):
@@ -250,7 +286,30 @@ def read_table[T](cls: type[T], raw: dict[str, Any], where: str) -> T:
     )
 
 
+def valid_calibration(factor: float | None, attenuation: float | None) -> bool:
+    """A recording has either a complete numeric calibration or none at all."""
+    if factor is None or attenuation is None:
+        return factor is None and attenuation is None
+    return (
+        type(factor) in (int, float)
+        and 0 < factor < math.inf
+        and type(attenuation) in (int, float)
+        and 0 <= attenuation < math.inf
+    )
+
+
 def _check(config: Config) -> None:
+    policy = config.retention
+    if policy.enabled and config.storage.delete_oldest:
+        raise ConfigError("derived retention requires storage.delete_oldest = false")
+    if policy.budget_mb < 0 or any(
+        not 0 <= hours < math.inf for hours in (policy.ttl_hours, *dict(policy.pass_hours).values())
+    ):
+        raise ConfigError("retention limits must be finite and non-negative")
+    if len(dict(policy.pass_hours)) != len(policy.pass_hours):
+        raise ConfigError("duplicate retention pass")
+    if set(policy.auto_pin) - {"unknown", "decoded", "rare"}:
+        raise ConfigError("retention.auto_pin accepts unknown, decoded or rare")
     if config.web.conversation_database and config.web.conversation_dsn_file:
         raise ConfigError("choose one conversation database")
     labels = [radio.label for radio in config.radios]
@@ -261,6 +320,12 @@ def _check(config: Config) -> None:
             raise ConfigError(f"radio label {radio.label!r}: use letters, digits and hyphens")
         if radio.rate_hz < 0:
             raise ConfigError(f"radio {radio.label}: rate_hz cannot be less than 0")
+        if radio.antenna_type and radio.antenna_type not in ANTENNA_TYPES:
+            raise ConfigError(f"antenna_type must be one of {', '.join(ANTENNA_TYPES)}")
+        if not valid_calibration(radio.acq_scale_factor, radio.attenuation_db):
+            raise ConfigError(
+                "set a positive acq_scale_factor and non-negative attenuation_db together"
+            )
         _check_gain(radio.gain, {"auto"})
         _check_front_end(radio)
         _check_soapy(radio)

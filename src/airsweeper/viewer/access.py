@@ -1,0 +1,122 @@
+"""Check viewer grants and count expensive requests before reading bodies or opening streams."""
+
+from math import ceil
+from time import monotonic
+
+from starlette.datastructures import Headers
+from starlette.requests import Request
+from starlette.responses import Response
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from airsweeper.viewer import api
+from airsweeper.viewer.auth import Action, Policy, Role, permits
+from airsweeper.viewer.errors import Problem
+
+
+def _token(headers: Headers) -> str | None:
+    # A cookie mapping would silently choose one of several cookies of the same name.
+    cookies = []
+    for line in headers.getlist("cookie"):
+        for part in line.split(";"):
+            name, _, value = part.strip().partition("=")
+            if name.strip() == "viewer_token":
+                cookies.append(value)
+    auth = headers.getlist("authorization")
+    if len(auth) + len(cookies) != 1:
+        return None
+    if cookies:
+        return cookies[0]
+    scheme, _, token = auth[0].partition(" ")
+    return token if scheme.lower() == "bearer" else None
+
+
+def _grant(request: Request, policy: Policy | None) -> tuple[Role | None, str]:
+    peer = request.client.host if request.client else ""
+    if policy is None:
+        return Role.OWNER, peer
+    if policy.identity_header:
+        values = request.headers.getlist(policy.identity_header)
+        if len(values) != 1:
+            return None, ""
+        return policy.role(peer, identity=values[0]), values[0]
+    return policy.role(peer, token=_token(request.headers)), peer
+
+
+def _group(path: str) -> str:
+    match path.split("/"):
+        case ["live" | "pictures" | "redecode" as group, *_]:
+            return group
+        case ["rules" | "alerts" as group, "preview"]:
+            return group
+        case ["meaning", "query"]:
+            return "meaning"
+        case ["listening", _, _, "audio", _] | ["items", _, "audio", *_]:
+            return "audio"
+    return ""
+
+
+def _action(method: str, group: str) -> Action:
+    if group == "live":
+        return Action.LIVE
+    if group == "meaning":
+        return Action.EMBED
+    if method not in ("GET", "HEAD"):
+        return Action.WRITE
+    return Action.PLAY if group == "audio" else Action.BROWSE
+
+
+class Access:
+    """One fixed minute per client and group, on the viewer's single event loop."""
+
+    def __init__(self, app: ASGIApp, policy: Policy | None, limits: dict[str, int]) -> None:
+        self.app = app
+        self.policy = policy
+        self.limits = limits
+        self.windows: dict[tuple[str, str], tuple[float, int]] = {}
+
+    def _retry(self, client: str, group: str) -> int:
+        limit = self.limits.get(group)
+        if limit is None:
+            return 0
+        now = monotonic()
+        # Insertion order is expiry order. Never evict an unexpired client's count.
+        while self.windows:
+            oldest = next(iter(self.windows))
+            end, _ = self.windows[oldest]
+            if end > now:
+                break
+            del self.windows[oldest]
+        key = client, group
+        if key not in self.windows and len(self.windows) >= 8192:
+            return ceil(self.windows[next(iter(self.windows))][0] - now)
+        end, count = self.windows.get(key, (now + 60, 0))
+        if count >= limit:
+            return ceil(end - now)
+        self.windows[key] = end, count + 1
+        return 0
+
+    def _check(self, request: Request) -> Response | None:
+        path = request.scope["path"].removeprefix(request.scope.get("root_path", ""))
+        if path == "/healthz" and request.method in ("GET", "HEAD"):
+            return None  # The container liveness probe carries no secrets.
+        role, client = _grant(request, self.policy)
+        if role is None:
+            reply = Problem("unauthenticated", "Sign in to use the viewer.", 401).reply()
+            if self.policy and not self.policy.identity_header:
+                reply.headers["WWW-Authenticate"] = "Bearer"
+            return reply
+        prefix = api.PREFIX + "/"
+        group = _group(path[len(prefix) :]) if path.startswith(prefix) else ""
+        if not permits(role, _action(request.method, group)):
+            return Problem("owner_required", "Only the owner can do that.", 403).reply()
+        if seconds := self._retry(client, group):
+            reply = Problem("rate_limited", "Try again later.", 429, retry=True).reply()
+            reply.headers["Retry-After"] = str(seconds)
+            return reply
+        return None
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and (reply := self._check(Request(scope))):
+            await reply(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
