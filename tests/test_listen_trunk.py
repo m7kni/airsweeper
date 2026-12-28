@@ -134,6 +134,22 @@ def test_trunk_conflict(tmp_path, change):
     assert _run(tmp_path, "dmr-data", [*rows, ("calls", call)]) == []
 
 
+def test_trunk_receiver_rebuild_keeps_grant_scope(tmp_path):
+    rows = _control(tmp_path, "dmr-data", 3, 0)
+    call = _call("dmr", 1, FIRST)
+    rows.append(("calls", dict(call, receiver="one", encrypted=False)))
+    rows.append(
+        (
+            "calls",
+            dict(call, receiver="two", recording="other", encrypted=True, status="encrypted-skip"),
+        )
+    )
+    assert _run(tmp_path, "dmr-data", rows) == []
+    with closing(sqlite3.connect(tmp_path / "listen.db")) as db:
+        assert db.execute("SELECT count(*) FROM calls WHERE encrypted").fetchone() == (2,)
+        assert db.execute("SELECT count(*) FROM call_observations").fetchone() == (1,)
+
+
 def test_trunk_reassignment_and_future_grant(tmp_path):
     rows = _control(tmp_path, "mpt", 3, 0)
     # A second, incompatible assignment before the voice starts makes this ambiguous.

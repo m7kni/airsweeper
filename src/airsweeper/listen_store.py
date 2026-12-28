@@ -138,6 +138,22 @@ def _connect(
         raise
 
 
+def install_call_observations(db: sqlite3.Connection) -> None:
+    """Keep only the two grouping inputs changed by local receiver projection."""
+    db.execute("""CREATE TABLE IF NOT EXISTS call_observations(
+        call INTEGER PRIMARY KEY REFERENCES calls(id) ON DELETE CASCADE,
+        encrypted INTEGER NOT NULL, available INTEGER NOT NULL)""")
+    # A writer upsert assigns run even for a replacement during the same run.
+    # Regrouping never assigns it. A delete or replacement can reuse the row id.
+    db.execute("""CREATE TRIGGER IF NOT EXISTS reset_call_observation
+        AFTER UPDATE OF run,event_key,id ON calls BEGIN
+        DELETE FROM call_observations WHERE call=OLD.id; END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS drop_call_observation
+        AFTER DELETE ON calls BEGIN DELETE FROM call_observations WHERE call=OLD.id; END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS fresh_call_observation
+        AFTER INSERT ON calls BEGIN DELETE FROM call_observations WHERE call=NEW.id; END""")
+
+
 def _install_links(db: sqlite3.Connection) -> None:
     """An event can arrive before, after or between matching voice calls."""
     with db:

@@ -71,6 +71,7 @@ class Part:
     gap: float = 0
     tunings: list[Part] = field(default_factory=list)  # other readings of the same transmission
     grant_system: str | None = None
+    projected: bool = False
 
 
 def _part(row, grants=None):
@@ -89,6 +90,7 @@ def _part(row, grants=None):
         radio,
         encrypted,
         recording,
+        *projection,
     ) = row
     f = json.loads(fields) if isinstance(fields, str) else fields
     if isinstance(start, str):
@@ -177,7 +179,8 @@ def _part(row, grants=None):
             *(system, reference, f.get("group")),
         ),
         bool(conflict),
-        grant_system=grant_system,
+        grant_system=None if projection and projection[0] else grant_system,
+        projected=bool(projection and projection[0]),
     )
 
 
@@ -375,8 +378,10 @@ def _all(members):
 
 
 _SQLITE = """SELECT c.id,c.event_key,c.utc,c.frequency_hz,c.protocol,c.slot,c.seconds,
- c.source,c.destination,c.mp3,c.fields,r.radio,c.encrypted,c.recording FROM calls c
- JOIN recordings r ON r.id=c.recording WHERE coalesce(c.status,'')!='failed'
+ c.source,c.destination,coalesce(o.available,c.mp3 IS NOT NULL),c.fields,r.radio,
+ coalesce(o.encrypted,c.encrypted),c.recording,o.call IS NOT NULL FROM calls c
+ JOIN recordings r ON r.id=c.recording LEFT JOIN call_observations o ON o.call=c.id
+ WHERE coalesce(c.status,'')!='failed'
  ORDER BY c.utc,c.event_key"""
 _POSTGRES = """SELECT e.id,e.event_key,e.t,e.freq_hz,p.name,c.slot,c.audio_seconds,
  e.fields->>'source',e.fields->>'destination',c.mp3,e.fields,r.radio,e.encrypted,e.recording_id
@@ -426,6 +431,9 @@ def _rebuild(db, replica, overrides, grants):
           FROM conversations g JOIN conversation_members m ON m.conversation=g.id
           JOIN event e ON e.id=m.call JOIN call c ON c.event_id=m.call""")
     else:
+        from airsweeper.listen_store import install_call_observations
+
+        install_call_observations(db)
         db.execute(
             "CREATE INDEX IF NOT EXISTS conversation_member_copy ON conversation_members(copy_of)"
         )
@@ -484,8 +492,6 @@ def _rebuild(db, replica, overrides, grants):
 
         rows = db.execute(_POSTGRES if replica else _SQLITE)
         for group in _groups(rows, limits, gaps, grants, local=not replica):
-            if grants:
-                grants.emit(group)
             first = group[0]
             end = max(p.end for p in group)
             parent = (
@@ -508,18 +514,27 @@ def _rebuild(db, replica, overrides, grants):
             else:
                 marked = {p.copy_of or p.call for p in group if p.clues[0]}
                 if marked:
+                    updates = []
+                    for p in group:
+                        if (p.copy_of or p.call) in marked:
+                            p.grant_system = None
+                            if not p.clues[0] and not p.projected:
+                                updates.append((p.call,))
+                    cur.executemany(
+                        """INSERT INTO call_observations(call,encrypted,available)
+                        SELECT id,encrypted,mp3 IS NOT NULL FROM calls WHERE id=?""",
+                        updates,
+                    )
                     cur.executemany(
                         """UPDATE calls SET encrypted=1,mp3=NULL,status='encrypted-skip',
                         fields=json_set(fields,'$.encrypted',json('true'),'$.file','',
                             '$.status','encrypted-skip') WHERE id=?""",
-                        [
-                            (p.call,)
-                            for p in group
-                            if (p.copy_of or p.call) in marked and not p.clues[0]
-                        ],
+                        updates,
                     )
                 cur.execute(f"INSERT INTO conversations VALUES ({values})", parent)
                 cur.executemany(f"INSERT INTO conversation_members VALUES ({values})", list(parts))
+            if grants:
+                grants.emit(group)
             counts[first.reason] += 1
             counts["copies"] += sum(p.copy_of is not None for p in group)
             counts["calls"] += len(group)

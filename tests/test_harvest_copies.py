@@ -447,6 +447,18 @@ def test_receiver_rebuild_retries(postgres, tmp_path, reverse, stored):
         [True, True, False, True]
     ] * 3
     assert snapshots[0] == snapshots[1] == snapshots[2]
+    if not stored:
+        pg, _ = postgres
+        listen_search.initialise(pg)
+        for _ in range(2):
+            listen_search.sync(pg, path)
+            assert pg.execute("""SELECT e.encrypted,c.mp3 FROM event e
+                JOIN call c ON c.event_id=e.id ORDER BY e.t""").fetchall() == [
+                (True, None),
+                (True, None),
+                (False, None),
+                (True, None),
+            ]
 
 
 def test_call_group_context_across_receivers(postgres, tmp_path):
