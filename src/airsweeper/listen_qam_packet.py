@@ -42,6 +42,11 @@ TRAINING = np.concatenate(
     [np.full(10, 1.07), 0.76 * 1j ** np.array(SYNC), np.full(11, 1.07), np.full(4, 0.48)]
 )
 STEPS = TRAINING[1:] * TRAINING[:-1].conj()
+TRAINING_CONJ = TRAINING.conj()
+TRAINING_POWER = np.sum(abs(TRAINING) ** 2)
+SYMBOLS = np.arange(TRAINING.size)
+SLOPES = np.linspace(-0.08, 0.08, 33)  # radians a symbol, up to 127 Hz
+ROTATIONS = np.exp(-1j * np.outer(SYMBOLS, SLOPES))
 HEADER = 9
 FRONT = 64 * SPS  # samples kept before the training, for the steady carrier
 SPARE = 12  # symbols that a burst may last beyond its header's length
@@ -218,26 +223,25 @@ def _lasting(power: NDArray[np.float64], floor: float) -> int:
 
 def _burst(iq: IQ, start: int, hz: float, *, follow: bool) -> Burst | None:
     first = max(0, start - FRONT)
-    cut = iq[first : start + (TRAINING.size + HEADER + 9 * 511 // 2 + SPARE + 10) * SPS]
-    cut = cut * np.exp(-2j * np.pi * hz / RATE * np.arange(cut.size))
-    head = signal.convolve(
-        cut[: start - first + (TRAINING.size + HEADER + 10) * SPS], TAPS, mode="same"
-    )
+    # Most peaks on a carrier fail the training or header. Only shift the
+    # samples needed for those tests, with the same phase origin as the burst.
     count = TRAINING.size
+    shift = -2j * np.pi * hz / RATE
+    head = iq[first : start + (count + HEADER + 10) * SPS]
+    head = signal.convolve(head * np.exp(shift * np.arange(head.size)), TAPS, mode="same")
     late = np.arange(-4, 4.1, 0.5) + start - first
     late = late[(late >= 1) & (late + (count + HEADER) * SPS < head.size - 3)]
     if not late.size:
         return None
-    seen = _at(head, late[:, None] + SPS * np.arange(count)) * TRAINING.conj()
-    size = np.sqrt((abs(seen / TRAINING.conj()) ** 2).sum(axis=1) * np.sum(abs(TRAINING) ** 2))
-    slopes = np.linspace(-0.08, 0.08, 33)  # radians a symbol, up to 127 Hz
-    fits = seen @ np.exp(-1j * np.outer(np.arange(count), slopes))
+    seen = _at(head, late[:, None] + SPS * SYMBOLS) * TRAINING_CONJ
+    size = np.sqrt((abs(seen / TRAINING_CONJ) ** 2).sum(axis=1) * TRAINING_POWER)
+    fits = seen @ ROTATIONS
     share = abs(fits) / np.maximum(size, 1e-30)[:, None]
     row, column = np.unravel_index(int(np.argmax(share)), share.shape)
     if share[row, column] < MATCH:
         return None
-    slope = float(slopes[column])
-    turned = seen[row] * np.exp(-1j * (slope * np.arange(count) + np.angle(fits[row, column])))
+    slope = float(SLOPES[column])
+    turned = seen[row] * np.exp(-1j * (slope * SYMBOLS + np.angle(fits[row, column])))
     if np.count_nonzero(turned.real[10:25] <= abs(turned.imag[10:25])) > WRONG:
         return None
     phase = float(np.angle(fits[row, column])) + slope * count
@@ -249,8 +253,10 @@ def _burst(iq: IQ, start: int, hz: float, *, follow: bool) -> Burst | None:
         return None
     coded = length // 2
     symbols = HEADER + -(-9 * coded // (2 * mode + 2)) if coded else 0
+    cut = iq[first : start + (count + HEADER + 9 * 511 // 2 + SPARE + 10) * SPS]
+    cut = cut * np.exp(shift * np.arange(cut.size))
     wave = signal.oaconvolve(cut, TAPS, mode="same")
-    level = (abs(fits[row, column]) / np.sum(abs(TRAINING) ** 2)) ** 2
+    level = (abs(fits[row, column]) / TRAINING_POWER) ** 2
     power = np.convolve(abs(wave) ** 2 / level, np.full(SPS, 1 / SPS), mode="same")
     noise = np.convolve(power, np.full(12 * SPS, 1 / (12 * SPS)), mode="valid")
     floor = min(0.6, float(noise.min()))
