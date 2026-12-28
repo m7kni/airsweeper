@@ -10,6 +10,18 @@ Open **Catalogue** in airsweeper. Choose **Type guide** to read about a signal, 
 
 **All in Search** opens that type with routine frames included. The catalogue counts receptions, including copies. [Search](search.md) can group copies together. A gap can also mean that no receiver was listening. Wait for indexing to finish before drawing conclusions from a zero count.
 
+## Publish a personal collection
+
+Check that everyone who uses the viewer may see the collection, including its notes and recordings. Set up [edits](edits-and-backup.md) and the [examples folder](files.md#published-examples). Run the import as the viewer user with write access to that folder. The running viewer only needs read access to the files.
+
+```sh
+airsweeper viewer import-catalogue collection.sqlite --config viewer.toml --source Evening
+```
+
+Choose **Evening** under **Catalogue** to see the saved sightings. The command reads the SQLite file without changing it and copies the visible examples into a new folder. Hidden examples and withheld audio stay out. Back up the copies as well as the viewer database.
+
+Use a new name for each snapshot. Publishing again does not change earlier copies, even if you hid an example in the meantime. This keeps your matches attached to the examples you checked.
+
 ## Keep an example
 
 A saved catalogue keeps its original sightings, measurements and methods. The same name can appear in more than one catalogue. Choose **With recordings** for sound, or narrow the list by band or certainty. Open the entry to see each picture at full size and download the original files. Keep the samples and metadata of each SigMF pair together.

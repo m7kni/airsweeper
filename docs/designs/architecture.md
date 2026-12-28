@@ -93,6 +93,14 @@ Once there are enough short exchanges and long pauses to distinguish them, use
 Repeat the option for more modes. The search copy keeps its own settings, so repeat with
 `--dsn-file FILE` in place of `--database PATH` there.
 
+### Prepared survey media
+
+For recordings already in the search copy, the viewer can also read [prepared survey media](../viewer/signal.md) from a mapped clips root. A clip set takes precedence. Without one, bounded cuts of the original archive pass the same whole-band sample policy before the viewer reads any samples. The viewer never opens the survey catalogue on this path.
+
+### Live recordings in the search copy
+
+A live service with a loader connection keeps a publication mark per part in the recording's state file. It runs the channel detector and observation reader in a child process, then passes the sealed result to `listen_search.sync` with a stable source key. Only a committed part gets a mark. The viewer finds the public recording IDs by capture pass, without knowing a file path. The separate survey analyser still owns the catalogue queue. See [automatic publication](../viewer/live.md#publish-saved-items-automatically).
+
 ### Browser snapshots
 
 The optional [page feed](../web-page.md#browse-a-growing-call-store) takes separate ID high
@@ -500,8 +508,7 @@ and [Settings](../configuration.md). The following notes describe departures fro
 *   **Benchmark.** `--trials`, `--type`, `--jobs` and `--shard` were added. CI runs four parts side by side. Scenes for the
     search alone hold one short burst, a hopping signal, a sloping floor or a drifting gain, and are judged on what is
     found, not on its name. Scenes with nothing in them count false findings.
-*   **Demo.** It keeps to `demo/` in the data folder, with its own settings. `--check` makes it a test, which CI runs in the
-    image on both processor types.
+*   **Demo.** A fresh folder under `demo/` holds the invented survey. The viewer reads the imported sweep and recording rows from a temporary local PostgreSQL server. Its clip root points at the invented survey alone. The launcher removes the database container and volumes on exit. The image can share the temporary server's network namespace instead of using the Docker socket. The separate `--no-web --check` analysis test runs in the image on both processor types.
 *   **Register.** Only transmitters from 24 MHz to 6 GHz are kept. Licences held by a person are left out, and a name that
     is not plainly an organisation's is blanked together with its position.
 *   **Tests.** Survey, candidate and channel tests are in `test_signal_path.py` and those of the program in

@@ -35,11 +35,7 @@ For authorised recordings, [export digital voice calls and checked positions](do
 
 You need [Docker](https://docs.docker.com/get-started/get-docker/).
 
-```sh
-docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/rknightion/airsweeper:latest demo
-```
-
-This takes a few minutes. When it says so, open <http://localhost:8080>. Press Ctrl+C to stop. The container and its results are then gone.
+[Start the demo](docs/getting-started.md#try-the-demo) with the installed command or in two containers. The viewer opens an invented sweep on a temporary PostgreSQL server. Press Ctrl+C to stop and remove the database.
 
 ## Use your radio
 

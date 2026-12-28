@@ -390,16 +390,16 @@ async def _item(
     where = ids.recording(item["recording"])
     rows = await conn.execute(
         f"""SELECT e.freq_hz,e.sample_start,extract(epoch FROM e.t-r.start)::float8,
-            coalesce(e.seconds,0)::float8,{_KIND},coalesce(p.name,''),{content.ENCRYPTED},e.id
+            coalesce(e.seconds,0)::float8,{_KIND},coalesce(p.name,''),{content.ENCRYPTED},e.id,r.rate
         FROM event e JOIN recording r ON r.id=e.recording_id LEFT JOIN protocol p ON p.id=e.protocol_id
         LEFT JOIN call c ON c.event_id=e.id WHERE e.uid=%s AND e.event_key=%s AND r.uid=%s""",
         (item["key"][:32], item["key"], where),
     )
     row = await rows.fetchone()
     assert row, "both statements read one snapshot"
-    freq_hz, first, second, seconds, kind, protocol, encrypted, number = row
+    freq_hz, first, second, seconds, kind, protocol, encrypted, number, source_rate = row
     known = await _set(conn, where)
-    rate = 1 if isinstance(known, str) else known.rate_hz
+    rate = (source_rate or 1) if isinstance(known, str) else known.rate_hz
     if first is None:
         first = round(second * rate)
     stop = first + max(1, round(seconds * rate))

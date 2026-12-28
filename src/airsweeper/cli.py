@@ -234,6 +234,11 @@ def _parser() -> argparse.ArgumentParser:
     command = add(
         "viewer", "serve the viewer of a search database, which needs no data folder or radio"
     )
+    command.formatter_class = argparse.RawDescriptionHelpFormatter
+    command.epilog = """Publish to the viewer (use COMMAND --help for arguments):
+  import-sweep      save a survey and its spectrum
+  import-catalogue  publish a named personal collection
+  build-clips       prepare a clip set for the viewer worker"""
     command.add_argument(
         "action",
         nargs="?",
@@ -258,6 +263,7 @@ def _parser() -> argparse.ArgumentParser:
     add("live", "lend radios to the viewer, until a planned recording needs them")
     command = add("demo", "try it with invented signals and no radio")
     command.add_argument("--seconds", type=float, default=6.0, help="length of each recording")
+    command.add_argument("--port", type=int, default=8080, help="demo viewer port")
     command.add_argument("--no-web", action="store_true", help="stop after the analysis")
     command.add_argument(
         "--check", action="store_true", help="fail when a signal of the demo was not named"
@@ -677,6 +683,7 @@ class App:
             self.config.country if self.config.bandplan else self.args.country,
             self.args.check,
             bandplan=self.config.bandplan_file(self.folder.root),
+            port=self.args.port,
         )
 
     def fetch_register(self) -> int:
@@ -997,6 +1004,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         from airsweeper.sondehub_command import command as sondehub
 
         return sondehub(values[2:], prog="airsweeper integrations sondehub")
+    if (
+        len(values) >= 2
+        and values[0] == "viewer"
+        and values[1] in ("import-sweep", "import-catalogue", "build-clips")
+    ):
+        try:
+            from airsweeper.viewer import build_clips, import_catalogue, import_sweep
+        except ImportError as error:
+            print(f"the viewer needs the search extra: {error.name} is missing", file=sys.stderr)
+            return FAILED
+        publish = {
+            "import-sweep": import_sweep.main,
+            "import-catalogue": import_catalogue.main,
+            "build-clips": build_clips.main,
+        }
+        return publish[values[1]](values[2:])
     if values[:1] == ["cluster"]:
         from airsweeper.harvest import cluster
 
