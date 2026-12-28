@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from shutil import which
 from typing import TYPE_CHECKING, Literal, Protocol
@@ -89,6 +90,14 @@ def run_tool(argv: Sequence[str], data: bytes, suffix: str, timeout: float) -> b
         return output.read_bytes()
 
 
+@lru_cache(maxsize=64)
+def _slice_taps(rate: int, width_hz: float) -> NDArray[np.float32]:
+    """Share only the filter design, never samples from another span or centre."""
+    taps = signal.firwin(255, width_hz / 2, fs=rate).astype(np.float32)
+    taps.flags.writeable = False
+    return taps
+
+
 class SliceSubject:
     """The whole slice, for detectors of wide signals and of patterns across many candidates."""
 
@@ -107,16 +116,28 @@ class SliceSubject:
         """Move centre_hz to 0, keep width_hz and change the rate. Meant for a second or so."""
         iq = self.read(start_s, seconds)
         rate = self.survey.rate_hz
-        n = np.arange(iq.size, dtype=np.float64)
-        turns = (centre_hz - self.survey.centre_hz) / rate * n
-        iq = iq * np.exp(-2j * np.pi * (turns % 1.0)).astype(np.complex64)
+        shift = (centre_hz - self.survey.centre_hz) / rate
+        if shift:
+            # Reader gives us a fresh array. Keep double precision and span-relative
+            # indices across blocks, without a whole span of oscillator scratch.
+            # NumPy can reuse the oscillator temporary for large multiplies, which
+            # affects rounding. Fold the tail into the last block to avoid a short multiply.
+            block = 32_768
+            start = 0
+            while start < iq.size:
+                stop = iq.size if iq.size - start < 2 * block else start + block
+                part = iq[start:stop]
+                turns = shift * np.arange(start, start + part.size, dtype=np.float64)
+                turns -= np.floor(turns)
+                part[:] = part * np.exp(-2j * np.pi * turns).astype(np.complex64)
+                start = stop
         if width_hz < 0.95 * rate:
-            taps = signal.firwin(255, width_hz / 2, fs=rate).astype(np.float32)
-            iq = signal.oaconvolve(iq, taps, mode="same")
+            # Crop before resampling: combining the filters changes both ends of short bursts.
+            iq = signal.oaconvolve(iq, _slice_taps(rate, width_hz), mode="same")
         if rate_hz != rate:
             divisor = int(np.gcd(round(rate_hz), rate))
             iq = signal.resample_poly(iq, round(rate_hz) // divisor, rate // divisor)
-        return iq.astype(np.complex64)
+        return iq.astype(np.complex64, copy=False)
 
 
 class ChannelDetector(Protocol):
