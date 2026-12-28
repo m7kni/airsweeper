@@ -621,16 +621,15 @@ class _Session(Iterator[IQChunk]):
     def __next__(self) -> IQChunk:
         if self.stopped:
             raise StopIteration
+        discarded = self.settling if self.first else 0
         while self.settling:
-            skipped = self.source._read(self.stream, self.raw, self.settling)[0]
-            self.settling -= skipped
-            if self.first:
-                self.first += skipped
+            self.settling -= self.source._read(self.stream, self.raw, self.settling)[0]
         count, _ = self.source._read(self.stream, self.raw, len(self.raw))
         iq = self.raw[:count].astype(np.float32).reshape(-1).view(np.complex64)
         iq /= self.source.full_scale
         iq.flags.writeable = False
-        chunk = IQChunk(self.first, self.config, iq)
+        self.first += discarded
+        chunk = IQChunk(self.first, self.config, iq, discarded=discarded)
         self.first += count
         return chunk
 

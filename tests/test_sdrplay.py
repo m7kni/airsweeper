@@ -83,7 +83,11 @@ def test_isolated_stream_and_file(play: tuple[config.Radio, np.ndarray], tmp_pat
         with pytest.raises(sources.SourceError, match="retune"):
             stream.retune(0)
         stream.set_gain(15)
-        assert next(stream).config.gain == 15
+        settled = next(stream)
+        assert settled.config.gain == 15
+        assert settled.first == first.iq.size + 100_000
+        assert settled.discarded == 100_000
+        assert next(stream).discarded == 0
         stream.stop()
         assert next(stream, None) is None
         got = source.capture(50_050_000, 2_000_000, 0.1, 12, tmp_path / "capture")

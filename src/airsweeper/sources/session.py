@@ -30,12 +30,15 @@ class IQChunk:
     """A non-empty, read-only vector of complex samples safe to keep across reads.
 
     first is the zero-based sample index since start, including known losses.
-    A jump marks missing samples. A change of tuning does not reset the clock.
+    A change of tuning does not reset the clock. On the first chunk after
+    a change, discarded counts only samples deliberately flushed or skipped
+    while settling. Any further jump marks missing samples.
     """
 
     first: int
     config: SessionConfig
     iq: NDArray[np.complex64] = field(repr=False)
+    discarded: int = 0
 
 
 class SourceSession(Iterator[IQChunk], Protocol):

@@ -57,6 +57,7 @@ class RecordingSession(Iterator[IQChunk]):
         self._epoch = epoch.astimezone(UTC)
         self._synthetic = synthetic
         self._end = self._held = 0
+        self._settling = False
         self._out: BinaryIO | None = None
         self._stopped = False
 
@@ -78,6 +79,7 @@ class RecordingSession(Iterator[IQChunk]):
         if centre_hz != self._config.centre_hz:
             self._config = replace(self._config, centre_hz=centre_hz)
             self._held = 0
+            self._settling = True
 
     def set_gain(self, gain: float) -> None:
         """Drop history only after a successful change of gain."""
@@ -86,6 +88,7 @@ class RecordingSession(Iterator[IQChunk]):
         if gain != self._config.gain:
             self._config = replace(self._config, gain=gain)
             self._held = 0
+            self._settling = True
 
     def __next__(self) -> IQChunk:
         if self._stopped:
@@ -94,8 +97,21 @@ class RecordingSession(Iterator[IQChunk]):
             chunk = next(self._stream, None)
             if chunk is None:
                 raise SourceError("unexpected end of recording session")
-            if chunk.config != self._config or chunk.first != self._end:
+            # Only an idle control can authorise a discard, on its first read.
+            # A real loss in the same interval must still fail the recording.
+            if (
+                chunk.config != self._config
+                or chunk.first != self._end + chunk.discarded
+                or chunk.discarded < 0
+                or (chunk.discarded and not self._settling)
+            ):
                 raise SourceError("unexpected tuning or gap in recording session")
+            self._settling = False
+            self._end = chunk.first
+            if chunk.discarded and self._out is not None:
+                # Triggered immediately after the change, before the first IQ.
+                # There is no previous history or clip data at this tuning.
+                self._first = chunk.first
             iq = np.ascontiguousarray(chunk.iq, dtype="<c8")
             if self._out is not None:
                 self._out.write(memoryview(iq).cast("B"))
@@ -123,11 +139,8 @@ class RecordingSession(Iterator[IQChunk]):
         """Write available history, then append each subsequent read exactly once."""
         self._check_idle()
         self._first = self._end - self._held
-        self._start = self._epoch + timedelta(seconds=self._first / self._config.rate_hz)
-        radio = "synthetic" if self._synthetic else "stream"
-        # Two triggers can share the same first sample while history fills.
-        name = sigmf.recording_name(self._start, self._config.centre_hz, radio)
-        self._part = folder / f"{name}_{uuid4().hex}.part"
+        # The first sample time may not be known until the next read.
+        self._part = folder / f"{uuid4().hex}.part"
         out = self._part.open("xb")
         try:
             if self._held:
@@ -152,7 +165,11 @@ class RecordingSession(Iterator[IQChunk]):
         if not samples:
             self._part.unlink()
             return None
-        data = self._part.with_suffix(".sigmf-data")
+        start = self._epoch + timedelta(seconds=self._first / self._config.rate_hz)
+        radio = "synthetic" if self._synthetic else "stream"
+        name = sigmf.recording_name(start, self._config.centre_hz, radio)
+        # Two triggers can share the same first sample while history fills.
+        data = self._part.with_name(f"{name}_{self._part.stem}.sigmf-data")
         self._part.rename(data)
         meta = sigmf.Meta(
             name=data.stem,
@@ -160,7 +177,7 @@ class RecordingSession(Iterator[IQChunk]):
             rate_hz=self._config.rate_hz,
             centre_hz=self._config.centre_hz,
             samples=samples,
-            start=self._start.isoformat(),
+            start=start.isoformat(),
             file=data.name,
             radio="synthetic" if self._synthetic else "stream",
             gain=self._config.gain,

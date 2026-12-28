@@ -92,6 +92,7 @@ class Incoming(Iterator[IQChunk]):
         self.source = source
         self.config = config
         self.first = 0
+        self._discarded = 0
         self.stopped = False
         self.failed = False
         self.skip = round(config.rate_hz * SETTLE_S)
@@ -123,7 +124,7 @@ class Incoming(Iterator[IQChunk]):
             skip = min(len(data) // self.unit, self.skip)
             self.skip -= skip
             if self.first:
-                self.first += skip
+                self._discarded += skip
             if skip * self.unit < len(data):
                 return data[skip * self.unit :]
         raise SourceError(
@@ -138,7 +139,9 @@ class Incoming(Iterator[IQChunk]):
         else:
             iq = np.frombuffer(data, np.complex64)
         iq.flags.writeable = False
-        chunk = IQChunk(self.first, self.config, iq)
+        self.first += self._discarded
+        chunk = IQChunk(self.first, self.config, iq, discarded=self._discarded)
+        self._discarded = 0
         self.first += iq.size
         return chunk
 
@@ -146,7 +149,7 @@ class Incoming(Iterator[IQChunk]):
         self.config = config
         old, self.blocks = self.blocks, queue.Queue(maxsize=32)
         while self.first and not old.empty():
-            self.first += len(old.get_nowait()) // self.unit
+            self._discarded += len(old.get_nowait()) // self.unit
         self.skip = round(config.rate_hz * SETTLE_S)
 
     def retune(self, centre_hz: int) -> None:

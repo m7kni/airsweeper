@@ -164,7 +164,12 @@ class _Session(Iterator[IQChunk]):
         if not self._active():
             raise StopIteration
         header, data = self.source.request("next")
-        return IQChunk(header["first"], self.config, np.frombuffer(data, dtype=np.complex64))
+        return IQChunk(
+            header["first"],
+            self.config,
+            np.frombuffer(data, dtype=np.complex64),
+            discarded=header["discarded"],
+        )
 
     def retune(self, centre_hz: int) -> None:
         if not self._active():
@@ -232,7 +237,10 @@ def _serve(link: socket.socket) -> None:
                     stream = None
                 elif command == "next":
                     chunk = next(stream)
-                    header, data = {"first": chunk.first}, chunk.iq.tobytes()
+                    header, data = (
+                        {"first": chunk.first, "discarded": chunk.discarded},
+                        chunk.iq.tobytes(),
+                    )
                 elif command in {"retune", "set_gain"}:
                     try:
                         if command == "retune":
