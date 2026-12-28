@@ -30,6 +30,10 @@ LARGEST = {
     "airspy": (10_000_000, 4),
     "rtlsdr": (2_400_000, 2),
     "soapy": (2_000_000, 8),
+    "airspyhf": (912_000, 8),
+    "hydrasdr": (10_000_000, 4),
+    "ka9q": (0, 8),
+    "sdrplay": (10_000_000, 4),
     "synthetic": (2_400_000, 4),
 }
 
@@ -56,6 +60,9 @@ class Recording:
     dropped: int | None = None  # None: nobody could count them
     gaps: list[list[int]] = field(default_factory=list)
     parts: list[str] = field(default_factory=list)
+    full_scale: float = 0.0
+    publish: bool = False
+    published: list[str] = field(default_factory=list)
 
     @property
     def part_samples(self) -> int:
@@ -141,7 +148,10 @@ class Records:
         while (made := recording_name(datetime.now(UTC), facts["centre_hz"], label)) in self.known:
             time.sleep(0.001)
         chosen = {name: facts[name] for name in names}
+        chosen["full_scale"] = facts.get("full_scale", 0.0)
         one = Recording(made, radio, driver, seconds=seconds, asked=now(), **chosen)
+        # Only recordings requested while the loader is enabled may be published.
+        one.publish = bool(os.environ.get("AIRSWEEPER_LIVE_DSN_FILE"))
         self.save(one)
         self.known[one.id] = one
         return one
@@ -215,6 +225,7 @@ class Records:
                     meta = Meta(
                         name=name,
                         format=one.format,
+                        full_scale=one.full_scale,
                         rate_hz=one.rate_hz,
                         centre_hz=one.centre_hz,
                         samples=samples,
@@ -239,6 +250,11 @@ class Records:
 
     def processing(self, one: Recording) -> list[dict[str, str]]:
         """How far the analysis is with each part."""
+        if one.publish:
+            return [
+                {"name": name, "state": "done" if name in one.published else "waiting for import"}
+                for name in one.parts
+            ]
         if not one.parts or not self.folder.catalogue.exists():
             return []
         marks = ",".join("?" * len(one.parts))

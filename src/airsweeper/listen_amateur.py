@@ -17,7 +17,7 @@ from airsweeper import listen_wefax
 from airsweeper.channel import Channel
 from airsweeper.detectors import amateur
 from airsweeper.detectors.base import Context
-from airsweeper.diagnostics import decoder_env
+from airsweeper.listen.decoder import capture
 from airsweeper.listen_devices import FAMILIES, FLDIGI
 from airsweeper.listen_readers import ReaderError
 from airsweeper.model import Candidate, Span
@@ -149,15 +149,7 @@ def _fldigi(iq, rate, mode):
             )
 
             def run(*args):
-                return subprocess.run(
-                    ["fldigi-benchmark", *args],
-                    cwd=folder,
-                    env=decoder_env(HOME=folder),
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    timeout=25,
-                    check=True,
-                )
+                return capture(["fldigi-benchmark", *args], cwd=folder, timeout=25)
 
             try:
                 version = run("--version")
@@ -214,15 +206,7 @@ def _run(audio, slot, mode, hz):
     with tempfile.TemporaryDirectory() as folder:
         wavfile.write(Path(folder) / filename, 12000, audio)
         try:
-            result = subprocess.run(
-                [*args, filename],
-                cwd=folder,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=45,
-                check=True,
-                env=decoder_env(OMP_NUM_THREADS="1"),
-            )
+            result = capture([*args, filename], cwd=folder, timeout=45, OMP_NUM_THREADS="1")
         except OSError, subprocess.SubprocessError:
             raise ReaderError("WSJT-X decoder failed") from None
         return result.stdout.decode("ascii", errors="replace").splitlines()
@@ -246,14 +230,7 @@ print(json.dumps(dict(text=str(frame),frame_hex=raw.hex(),thread=int(msg.thread_
 
 def _js8(line):
     try:
-        result = subprocess.run(
-            ["python3", "-I", "-c", _JS8_PARSE],
-            env=decoder_env(),
-            input=line.encode("ascii"),
-            capture_output=True,
-            timeout=8,
-            check=True,
-        )
+        result = capture(["python3", "-I", "-c", _JS8_PARSE], input=line.encode("ascii"), timeout=8)
         return json.loads(result.stdout)
     except OSError, subprocess.SubprocessError, ValueError:
         raise ReaderError("JS8 frame parser failed") from None
@@ -432,15 +409,7 @@ def _offline(sound, fs, args):
         samples = (sound * (15000 / max(1e-12, float(abs(sound).max())))).astype("<i2")
         wavfile.write(Path(folder) / "input.wav", fs, samples)
         try:
-            result = subprocess.run(
-                args,
-                cwd=folder,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=60,
-                check=True,
-                env=decoder_env(HOME=folder),
-            )
+            result = capture(args, cwd=folder, timeout=60)
         except OSError, subprocess.SubprocessError:
             raise ReaderError("offline packet decoder failed") from None
         return re.sub(r"\x1b\[[0-9;]*[mJ]", "", result.stdout.decode("ascii", errors="replace"))
@@ -971,14 +940,7 @@ def _datv(iq, rate, mode, work):
         if len(x) < rate // 10:
             break
         try:
-            stream = subprocess.run(
-                args,
-                env=decoder_env(),
-                input=x.astype("=c8", copy=False).tobytes(),
-                capture_output=True,
-                timeout=30,
-                check=True,
-            ).stdout
+            stream = capture(args, input=x.astype("=c8", copy=False).tobytes(), timeout=30).stdout
         except OSError, subprocess.SubprocessError:
             raise ReaderError("LeanDVB failed") from None
         item = _programme(stream)
@@ -1014,9 +976,7 @@ def _datv(iq, rate, mode, work):
             "pipe:1",
         ]
         try:
-            image = subprocess.run(
-                video, input=stream, env=decoder_env(), capture_output=True, timeout=10, check=True
-            ).stdout
+            image = capture(video, input=stream, timeout=10).stdout
         except OSError, subprocess.SubprocessError:
             item["preview_error"] = "FFmpeg could not extract video"
             image = b""

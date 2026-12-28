@@ -120,6 +120,7 @@ SCHEMAS = {
         checks=obj(payload=_PARTS, corrected=_PARTS, certainty=_PARTS, other=_PARTS),
         fields=_PARTS,
         setup=_PARTS,
+        optional={"unconfirmed": B},
     ),
     "ItemMedia": obj(
         audio=either(obj(state=_AVAILABLE, bytes=I, checked=B), _MISSING),

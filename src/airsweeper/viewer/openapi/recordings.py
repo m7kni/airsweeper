@@ -141,6 +141,7 @@ SCHEMAS = {
         centre_hz=nullable(I),
         rate_hz=nullable(I),
         gain=nullable(N),
+        optional={"gains": arr(N), "rates": arr(I), "usable_hz": nullable(I)},
         low_hz=nullable(I),
         high_hz=nullable(I),
         recording=nullable(S),
@@ -159,6 +160,17 @@ OPERATIONS = {
             "Recordings overlapping [from, to). Duration and centre frequency bounds are inclusive. "
             "Use Hz for low, high and rate. With media_missing, unchecked counts storage failures. "
             "An empty page can still have a next page."
+        ),
+    ),
+    "GET /recordings/latest-night": op(
+        obj(night=nullable(_DAY)),
+        query={
+            "last": required(_DAY | {"description": "Latest eligible local evening, inclusive."}),
+            "zone": required(S | {"description": "IANA time zone used to find local nights."}),
+        },
+        description=(
+            "A night runs from 18:00 to 08:00 the next day, rounded out to whole UTC hours. "
+            "Returns the evening date of the latest night overlapping a recording, or null."
         ),
     ),
     "GET /recordings/choices": op(

@@ -2,13 +2,14 @@
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from scipy.signal import resample_poly
 
-from airsweeper.diagnostics import decoder_env, run_program
+from airsweeper.listen.decoder import capture
 from airsweeper.listen_readers import ReaderError
 
 NAME = "listen_space"
@@ -16,24 +17,53 @@ VERSION = 3
 MODES = ("orbcomm", "inmarsat-c", "iridium", "sat-telemetry", "lrpt", "hrpt")
 
 
+# The toolkit imports tables beside its parser. In isolated mode add only that
+# installed directory, never the workspace, to the interpreter's search path.
+_PARSER = """
+import runpy, sys
+from pathlib import Path
+sys.argv.pop(0)
+sys.path.insert(0, str(Path(sys.argv[0]).resolve().parent))
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+
+
+def _parse(args, work, data):
+    parser = Path(shutil.which(args[0]) or args[0]).absolute()
+    return _run(["python3", "-I", "-c", _PARSER, str(parser), *args[1:]], work, data)
+
+
 def _run(args, work, data=None, *, restarted=False):
-    env = decoder_env(HOME=str(work), GR_SATELLITES_SUBMIT_TLM="no")
     try:
-        done = run_program(
+        done = capture(
             args,
             cwd=work,
             input=data,
-            capture_output=True,
             timeout=150,
-            env=env,
-            check=True,
+            GR_SATELLITES_SUBMIT_TLM="no",
             restarted=restarted,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise ReaderError("satellite decoder failed") from exc
-    if b"Error running command" in done.stdout + done.stderr:
+    output = done.stdout + done.stderr
+    # SatDump 2.0 logs exceptions despite exiting zero. The 1.x offline
+    # command also exits zero when a pipeline is missing from the build.
+    if b"Error running command" in output or (
+        args[0] == "satdump" and f"Pipeline {args[1]} does not exist!".encode() in output
+    ):
         raise ReaderError("satellite decoder rejected input")
     return done.stdout
+
+
+def _satdump_pipeline_args(pipeline, source, work, params):
+    style = os.getenv("SATDUMP_PIPELINE_STYLE", "pipeline")
+    if style == "pipeline":
+        command = ["satdump", "pipeline"]
+    elif style == "direct":
+        command = ["satdump"]
+    else:
+        raise ReaderError("set SATDUMP_PIPELINE_STYLE to pipeline or direct")
+    return [*command, pipeline, "baseband", str(source), str(work), *params]
 
 
 def _checked(packet):
@@ -141,9 +171,9 @@ def read(iq, rate, mode, *, centre=1624500000, norad=None, output=None):
             )
             parser = os.getenv("IRIDIUM_PARSER", "/usr/src/iridium-toolkit/iridium-parser.py")
             if simplex:
-                yield from listen_itl.frames(bursts, parser, work, _run)
+                yield from listen_itl.frames(bursts, parser, work, _parse)
                 return
-            rows = _run(
+            rows = _parse(
                 [parser, "-e", "-p", "--filter", "IridiumBCMessage", "-o", "json"], work, bursts
             )
             for line in rows.splitlines():
@@ -178,6 +208,7 @@ def read(iq, rate, mode, *, centre=1624500000, norad=None, output=None):
                 _run(
                     [
                         os.environ.get("SATELLITES_PYTHON", "/usr/bin/python3"),
+                        "-I",
                         "-c",
                         (
                             "import sys,json; from satellites.satyaml import yamlfiles; "
@@ -232,18 +263,10 @@ def read(iq, rate, mode, *, centre=1624500000, norad=None, output=None):
             # can leave a partial frame file, so never reuse its output folder.
             for retry in (False, True):
                 work = Path(tmp) / ("retry" if retry else "first")
-                work.mkdir()
+                work.mkdir(mode=0o700)
                 try:
                     _run(
-                        [
-                            "satdump",
-                            "pipeline",
-                            "orbcomm_stx",
-                            "baseband",
-                            str(source),
-                            str(work),
-                            *params,
-                        ],
+                        _satdump_pipeline_args("orbcomm_stx", source, work, params),
                         work,
                         restarted=retry,
                     )
@@ -364,7 +387,7 @@ def pictures(work, source, mode, params, duration, *, output=None):
     folder = os.getenv("SATDUMP_PICTURES", output)
     if not folder or not Path(folder).is_dir() or Path(folder).stat().st_mode & 0o077:
         raise ReaderError("set SATDUMP_PICTURES to a private output directory")
-    _run(["satdump", "pipeline", pipeline, "baseband", str(source), str(work), *params], work)
+    _run(_satdump_pipeline_args(pipeline, source, work, params), work)
     count = max(
         (checked_run(path) for path in work.glob("*.cadu") if not path.is_symlink()), default=0
     )

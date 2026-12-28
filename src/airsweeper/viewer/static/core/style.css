@@ -256,7 +256,7 @@ td .btn.link { min-height: 0; padding: 0; }
 #toast .btn { background: none; color: inherit; border-color: currentColor; min-height: 32px; }
 .tip {
   position: fixed; z-index: 90; background: var(--ink); color: var(--page); font-size: 13px; line-height: 1.4;
-  padding: 5px 9px; border-radius: 6px; pointer-events: none; white-space: pre-line; max-width: 260px;
+  padding: 5px 9px; border-radius: 6px; white-space: pre-line; width: max-content; max-width: min(260px, calc(100vw - 12px));
 }
 dialog {
   border: 1px solid var(--grid); border-radius: 12px; background: var(--surface); color: var(--ink);

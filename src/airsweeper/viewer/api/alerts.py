@@ -10,7 +10,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from airsweeper.viewer import alerts, ids, refresh, rules, unknown
+from airsweeper.viewer import alert_delivery, alerts, ids, refresh, rules, unknown
 from airsweeper.viewer.api import follows
 from airsweeper.viewer.api.changes import _uuid, body, tables
 from airsweeper.viewer.api.search import _filter
@@ -39,9 +39,36 @@ async def index(request: Request) -> JSONResponse:
             async for key, name, listed, filters, rule, enabled, unread, seen in rows
         ]
         age = await refresh.status(conn, alerts.STEP)
+        settings = request.app.state.settings
+        delivery = None
+        if settings.listeners and settings.edit_dsn:
+            targets = [alert_delivery.target(listener.url) for listener in settings.listeners]
+            [(queued, retrying)] = await (
+                await conn.execute(
+                    "SELECT count(*),count(*) FILTER (WHERE failures>0) FROM viewer.alert_delivery WHERE target=ANY(%s)",
+                    (targets,),
+                )
+            ).fetchall()
+            delivery = {"targets": len(targets), "queued": queued, "retrying": retrying}
     return JSONResponse(
-        {"alerts": found, "writable": bool(request.app.state.settings.edit_dsn), **age}
+        {"alerts": found, "writable": bool(settings.edit_dsn), "delivery": delivery, **age}
     )
+
+
+async def test_delivery(request: Request) -> JSONResponse:
+    """Queue a zero-count test. The browser cannot supply URLs or content."""
+    if await body(request):
+        raise Problem("bad_test", "A test delivery takes no options.")
+    listeners = request.app.state.settings.listeners
+    if not listeners:
+        raise Problem("disabled", "Alert delivery is off.")
+    async with tables(request.app.state.db.edit()) as conn:
+        for listener in listeners:
+            await conn.execute(
+                "INSERT INTO viewer.alert_delivery(target,count) VALUES(%s,0)",
+                (alert_delivery.target(listener.url),),
+            )
+    return JSONResponse({})
 
 
 async def count(request: Request) -> JSONResponse:
@@ -193,6 +220,7 @@ async def remove(request: Request) -> JSONResponse:
 routes = [
     Route("/alerts", index),
     Route("/alerts/count", count),
+    Route("/alerts/test", test_delivery, methods=["POST"]),
     Route("/alerts/preview", preview, methods=["POST"]),
     Route("/alerts/save", save, methods=["POST"]),
     Route("/alerts/{id:uuid}/seen", seen, methods=["POST"]),

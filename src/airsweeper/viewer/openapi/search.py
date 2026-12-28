@@ -1,7 +1,9 @@
 """Search pages, conversation playback, message previews and position reports."""
 
+from airsweeper.viewer.export import MOST_NAMED, POSITION_MEDIA
 from airsweeper.viewer.openapi.schema import (
     AFTER,
+    BINARY,
     KEY,
     LIMIT,
     MARKER,
@@ -85,11 +87,12 @@ SCHEMAS = {
     # A role is a separate term from the identity it qualifies.
     "SearchTerm": obj(text=S, at=_OFFSETS, says=S, filter=either(ref("Filter"), obj(roles=arr(S)))),
     "SearchMatch": obj(asked=S, **{"in": arr(S)}, optional={"identities": arr(obj(id=S, role=S))}),
-    "SearchItem": obj(**_ITEM, sound=B),
+    "SearchItem": obj(**_ITEM, sound=B, optional={"unconfirmed": B}),
     "MessagePreview": obj(
         **_ITEM,
         sound=nullable(B),  # Redacted on encrypted messages.
         optional={
+            "unconfirmed": B,
             "text_state": enum("available", "hidden", "absent"),
             "payload_state": nullable(enum("complete", "incomplete", "encrypted")),
         },
@@ -192,6 +195,10 @@ SCHEMAS = {
         altitude_m=nullable(N),
         speed_kmh=nullable(N),
         course_deg=nullable(N),
+        receiver=S,
+        snr_db=nullable(N),
+        accuracy_m=nullable(N),
+        cell_minutes=nullable(N),
         report=enum("Handset location", "Text with position", "Position report"),
         station=nullable(obj(**_IDENTITY)),
         previous=nullable(ref("ItemRef")),
@@ -264,6 +271,16 @@ OPERATIONS = {
         description="The filter defaults to message_group messages. Batches can omit preview states. "
         "Use the returned filter and marker with /search/count.",
     ),
+    **{
+        f"POST /positions.{kind}": op(
+            BINARY,
+            media=media,
+            body=obj(items=arr(ref("ItemRef")) | {"minItems": 1, "maxItems": MOST_NAMED}),
+            headers={"Content-Disposition": {"schema": S}},
+            description="Export checked reports only. Reload the map on 409 if a report changed.",
+        )
+        for kind, media in POSITION_MEDIA.items()
+    },
     "GET /positions": op(
         obj(**_PAGE, points=arr(ref("PositionPoint")), gap_seconds=I),
         query=_LIST,

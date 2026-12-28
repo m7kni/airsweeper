@@ -50,7 +50,9 @@ With no service set up, **Live radio** links to saved items instead. The rest of
 
 Choose a radio, enter the frequency in MHz, choose the mode and press **Tune**. **Listen** pauses the saved player. Selecting another radio changes the controls, not what you hear. Leaving the screen stops live sound but not a recording.
 
-Set the duration in seconds and press **Record** on the tuned radio. The viewer offers one recording at a time. Use the strip above any screen to stop that particular recording, even if the selected radio is busy. If the link fails, wait for the service to confirm the outcome. **Processing** shows the state of each part and links to its items as they arrive in the search copy.
+After tuning, choose **RF gain** from the steps the radio offers and press **Tune** again to apply it. While recording, you can change the frequency and mode if the whole channel fits inside the band shown. You cannot change the gain or release the radio until recording ends.
+
+Set the duration in seconds and press **Record** on the tuned radio. To record on another radio at the same time, select it and repeat these steps. Use the strip above any screen to stop a particular recording, even if the selected radio is busy. If the link fails, wait for the service to confirm the outcome. **Processing** shows the state of each part and links to its items as they arrive in the search copy.
 
 ## What a planned recording does
 
@@ -91,6 +93,14 @@ A recording on request that a plan interrupts is kept as partial.
 | `failed` | No samples |
 
 After a restart, the service puts away what it finds and reports it in one of the last three states.
+
+### Publish saved items automatically
+
+To connect `airsweeper live` to an existing shared harvest search database, install the search extra and set `AIRSWEEPER_LIVE_DSN_FILE` for the live service. Give it the path to a private file containing the loader connection string. The viewer's read and edit accounts cannot do this work. The file must belong to the live service user and be readable only by that user. Do not add the same recordings to a harvest plan.
+
+For recordings requested while connected, **Processing** follows publication instead of survey analysis. After recording, the service measures the requested channel in each part, including a partial last part. It publishes signal evidence, not audio or message content. Follow the link for a saved part to search its items. A quiet recording can have no items. The survey queue and original recordings stay in place.
+
+If publication fails, the service reports a pending import and tries again, including after a restart with the same setting. Without this setting, new recordings go only to the survey queue. Connecting later does not publish them.
 
 ## Addresses of the viewer
 

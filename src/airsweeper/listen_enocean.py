@@ -1,12 +1,12 @@
 """Clear EnOcean Radio Protocol 1 v1.2 subtelegrams, sections 1 and 4."""
 
 import numpy as np
-from scipy import signal
+from scipy import ndimage, signal
 
 from airsweeper.channel import percentile
 
 NAME = "listen_enocean"
-VERSION = 1
+VERSION = 2
 MODES = ("enocean",)
 RATE = 500000
 
@@ -63,13 +63,14 @@ def read(iq, rate, mode):
     x = signal.oaconvolve(iq, signal.firwin(65, 105000, fs=RATE), "same")
     power = abs(x)
     floor = float(percentile(power, 10))
-    peak = float(power.max())
-    if peak < 2 * floor or not peak:
-        return
+    # One 12-symbol codeword either side includes both OOK levels but
+    # does not lend a loud subtelegram's peak to a distant quiet one.
+    peak = ndimage.maximum_filter1d(power, 2 * 12 * 4 + 1)
+    low = (peak >= 2 * floor) & (power < (floor + peak) * 0.5)
     sync = np.array([int(c) for c in "101010101001"], dtype=np.uint8).tobytes()
     found = {}
     for phase in range(4):
-        bits = (power[phase::4] < (floor + peak) * 0.5).astype(np.uint8)
+        bits = low[phase::4].astype(np.uint8)
         stream = bits.tobytes()
         start = 0
         while (pos := stream.find(sync, start)) >= 0:

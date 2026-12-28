@@ -1,12 +1,8 @@
 """Stored spectrum tiles, spectra and traces that are drawn from raw clips, and clips as SigMF files.
 
-The catalogue finds a clip for one channel, but a clip is wider than that. So _cleared asks the
-catalogue about every channel in the clip, and refuses the clip if one of them would be refused.
-Only _cleared makes a Cleared, and nothing here reads a sample or a sidecar without one.
-
-Every byte is compared with a digest that goes back to the manifest of the set before it is used:
-a tile with its own, and a clip once as a whole. That first reading also gives a digest for each
-second of the clip, so later ones read only the seconds they need.
+Before any samples are read, check every channel that the bytes could expose, not just the one
+requested. Files of clip sets are checked against their manifest. An original can supply a short
+cut when there is no set; its archive identity and frame sizes are checked when reading it.
 """
 
 from __future__ import annotations
@@ -43,8 +39,9 @@ from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.files import Space, Step
 from airsweeper.viewer.media import catalogue, hidden
 from airsweeper.viewer.media.catalogue import WHY, Clip, Spectrum
+from airsweeper.viewer.media.survey_source import DB_LOW, DB_STEP, MAX_CUT, TILE, Archive, Waterfall
 from airsweeper.viewer.paging import stamp
-from airsweeper.viewer.settings import Settings
+from airsweeper.viewer.settings import Root, Settings
 
 SIZES = tuple(2**n for n in range(6, 17))
 WINDOWS = ("hann", "hamming", "blackman", "rectangular")
@@ -172,7 +169,7 @@ class View:
 
 @dataclass(frozen=True, slots=True)
 class Cleared:
-    """A clip of which every sample may be shown. Only _cleared makes one."""
+    """A clip of which every sample may be shown, after the whole-band policy check."""
 
     clip: Clip
     recording: UUID
@@ -181,10 +178,11 @@ class Cleared:
     source_centre: int
     source_start: datetime
     kept: tuple[hidden.Range, ...] | None  # samples of the recording that are not silence
+    archive: Archive | None = None
 
     @property
     def id(self) -> str:
-        """Its public name. It comes from the content, so it says nothing about the place."""
+        """Its opaque public name, independent of the filename."""
         return self.clip.sha256[:32]
 
     @property
@@ -251,16 +249,18 @@ async def _channels(conn: AsyncConnection, known: catalogue._Set, one: Cleared) 
     """
     half = one.clip.rate_hz // 2 + 1  # beyond the usable width there are samples too
     low, high = one.clip.centre_hz - half, one.clip.centre_hz + half
-    rows = await conn.execute(
-        """SELECT DISTINCT freq_hz,detail,short FROM viewer_derived.clip_skip
-        WHERE set_id=%s AND freq_hz BETWEEN %s AND %s""",
-        (known.id, low - hidden.CARRIER, high + hidden.CARRIER),
-    )
-    found = {
-        freq
-        async for freq, detail, short in rows
-        if catalogue.meaning(detail, short)[0] in ("encrypted", "excluded")
-    }
+    found: set[int] = set()
+    if one.archive is None:
+        rows = await conn.execute(
+            """SELECT DISTINCT freq_hz,detail,short FROM viewer_derived.clip_skip
+            WHERE set_id=%s AND freq_hz BETWEEN %s AND %s""",
+            (known.id, low - hidden.CARRIER, high + hidden.CARRIER),
+        )
+        found = {
+            freq
+            async for freq, detail, short in rows
+            if catalogue.meaning(detail, short)[0] in ("encrypted", "excluded")
+        }
     rows = await conn.execute(
         f"""SELECT DISTINCT e.freq_hz,{content.ENCRYPTED} FROM event e
         LEFT JOIN call c ON c.event_id=e.id
@@ -289,10 +289,17 @@ async def _cleared(
     )
     row = await rows.fetchone()
     assert row, "both statements read one snapshot"
-    *about, kept = row
+    rate, centre, start, kept = row
     if kept is not None:
         kept = tuple((part.lower, part.upper) for part in kept)
-    one = Cleared(clip, asked.recording, known.id, *about, kept)
+    one = Cleared(clip, asked.recording, known.id, rate, centre, start, kept)
+    return await _policy(conn, known, asked, one)
+
+
+async def _policy(
+    conn: AsyncConnection, known: catalogue._Set, asked: catalogue._Asked, one: Cleared
+) -> Cleared | str:
+    clip, kept = one.clip, one.kept
     stop = clip.first + clip.samples
     holds = kept if kept is not None else ((clip.first, stop),)
     whole = catalogue._Asked(
@@ -305,7 +312,7 @@ async def _cleared(
         own = asked.id is not None and kept is not None
         own = own and abs(freq - asked.freq_hz) <= 2 * hidden.CARRIER
         this = replace(asked if own else whole, freq_hz=freq)
-        skips = await catalogue._skips(conn, known, this)
+        skips = [] if one.archive else await catalogue._skips(conn, known, this)
         if never := [skip.code for skip in skips if skip.rules_out(this)]:
             return never[0]
         ranges, secret = await catalogue._hidden(conn, known, this, skips)
@@ -314,8 +321,16 @@ async def _cleared(
     return one
 
 
-async def _find(conn: AsyncConnection, where: Where, *, first_complete: bool = False) -> _Place:
+async def _find(
+    conn: AsyncConnection,
+    where: Where,
+    *,
+    first_complete: bool = False,
+    root: Root | None = None,
+    lane: files.Lane | None = None,
+) -> _Place:
     """Check clips in preference order. Measure needs only the first usable match."""
+    guard = None
     if where.item:
         asked, known, found = await catalogue._item(conn, where.item, where.recording)
         if where.message_types and (
@@ -335,7 +350,7 @@ async def _find(conn: AsyncConnection, where: Where, *, first_complete: bool = F
         if where.guard:
             # A fresh decode may no longer overlap the saved cut. Only absence of coverage
             # is harmless. Honour every policy refusal in the same snapshot as the range.
-            current = await catalogue.for_item(conn, where.guard, where.recording)
+            guard, _, current = await catalogue._item(conn, where.guard, where.recording)
             denied = [code for code in current.why if code not in ("other", "sampled", "too_weak")]
         found = (
             catalogue.Found(why=denied)
@@ -344,6 +359,14 @@ async def _find(conn: AsyncConnection, where: Where, *, first_complete: bool = F
         )
         known = await catalogue._set(conn, uid)
     if isinstance(known, str):
+        if (
+            known == "waiting"
+            and found.why == ["waiting"]
+            and root
+            and lane
+            and (source := await _source(conn, root, asked.recording))
+        ):
+            return await _direct(conn, root, lane, source, asked, where, guard=guard)
         return _Place(asked, None, [], [_why(code) for code in found.why])
     clips, why = [], list(found.why)
     try:
@@ -363,6 +386,146 @@ async def _find(conn: AsyncConnection, where: Where, *, first_complete: bool = F
     if where.first is not None:  # a part of an item's clip
         asked = replace(asked, first=where.first, stop=where.first + where.samples)
     return _Place(asked, known, clips, [] if clips else [_why(code) for code in why], whole)
+
+
+@dataclass(frozen=True, slots=True)
+class _Source:
+    name: str
+    start: datetime
+    rate: int
+    centre: int
+    seconds: float
+
+
+async def _source(conn: AsyncConnection, root: Root, recording: UUID) -> _Source | None:
+    """Only search paths under this root's original recordings directory opt into fallback."""
+    rows = await conn.execute(
+        "SELECT path,start,rate,centre_hz,seconds FROM recording WHERE uid=%s", (recording,)
+    )
+    if row := await rows.fetchone():
+        path, start, rate, centre, seconds = row
+        prefix = root.prefix.rstrip("/") + "/recordings/"
+        if (
+            rate
+            and centre is not None
+            and seconds
+            and math.isfinite(seconds)
+            and path.startswith(prefix)
+        ):
+            for extension in (".sigmf-data.zst", ".sigmf-data", ".sigmf-meta"):
+                if path.endswith(extension):
+                    return _Source(
+                        path[len(prefix) : -len(extension)], start, rate, centre, seconds
+                    )
+    return None
+
+
+async def _direct(
+    conn: AsyncConnection,
+    root: Root,
+    lane: files.Lane,
+    source: _Source,
+    asked: catalogue._Asked,
+    where: Where,
+    *,
+    guard: catalogue._Asked | None = None,
+    viewport: tuple[float, float] | None = None,
+) -> _Place:
+    """Offer short overlapping cuts of an original, with no set to supply additional skips."""
+    known = catalogue._Set(0, source.rate, 0)
+    if where.first is not None:
+        asked_range = replace(asked, first=where.first, stop=where.first + where.samples)
+    else:
+        asked_range = asked
+    all_ = bool(where.item) and where.first is None
+    try:
+        async with asyncio.timeout(_CLEAR_SECONDS):
+            for check in (guard, asked if asked.id else None):
+                if check:
+                    ranges, secret = await catalogue._hidden(conn, known, check, [])
+                    if secret or any(a < check.stop and b > check.first for a, b in ranges):
+                        return _Place(asked_range, known, [], [_why("encrypted")])
+            archive = await lane.run(lambda step: Archive.open(root.folder, source.name, step))
+            if (archive.start, archive.rate, archive.centre) != (
+                source.start,
+                source.rate,
+                source.centre,
+            ) or not math.isclose(
+                archive.samples / archive.rate,
+                source.seconds,
+                rel_tol=1e-7,
+                abs_tol=1 / archive.rate,
+            ):
+                raise files._changed()
+            first, stop = asked_range.first, min(archive.samples, asked_range.stop)
+            low, high = archive.centre - archive.width / 2, archive.centre + archive.width / 2
+            fits = (
+                low < asked.freq_hz < high
+                if viewport is None
+                else low < viewport[1] and high > viewport[0]
+            )
+            if not fits or first >= stop:
+                return _Place(asked_range, known, [], [_OUTSIDE])
+            span = min(archive.rate, MAX_CUT)
+            hop = span // 2
+            at = first // hop * hop
+            starts = range(max(0, at - hop), stop if viewport else at + hop, hop)
+            clips, why = [], []
+            for begin in starts[:_COVER_CLIPS]:
+                end = min(begin + span, archive.samples)
+                if end <= first or not archive.continuous(begin, end):
+                    continue
+                token = (asked.recording, archive.signature, archive.side_digest, begin, end)
+                digest = hashlib.sha256(str(token).encode()).hexdigest()
+                clip = Clip(
+                    "",
+                    0,
+                    0,
+                    digest,
+                    begin,
+                    end - begin,
+                    archive.centre,
+                    archive.width,
+                    archive.rate,
+                    end - begin,
+                    archive.scale,
+                    archive.start + timedelta(seconds=begin / archive.rate),
+                    archive.signature[0],
+                    digest,
+                    archive.side_digest,
+                    "available",
+                    asked_range.stop <= end,
+                )
+                one = Cleared(
+                    clip,
+                    asked.recording,
+                    0,
+                    archive.rate,
+                    archive.centre,
+                    archive.start,
+                    None,
+                    archive,
+                )
+                result = await _policy(conn, known, asked, one)
+                if isinstance(result, Cleared):
+                    clips.append(result)
+                elif result not in why:
+                    why.append(result)
+            clips.sort(key=lambda one: (not one.clip.whole, -one.clip.first))
+            return _Place(
+                asked_range,
+                known,
+                clips,
+                [] if clips else ([_why(code) for code in why] or [_OUTSIDE]),
+                all_,
+            )
+    except TimeoutError:
+        message = "It could not be made sure in time that this may be shown."
+        raise Problem("signal_unsure", message, 503, retry=True) from None
+    except Problem as problem:
+        if files._code(problem) not in _LOST | {"original_removed"}:
+            raise
+        return _Place(asked_range, known, [], [_said(problem)])
 
 
 def _pick(place: _Place, where: Where) -> Cleared | None:
@@ -404,6 +567,7 @@ class _Index:
     tiles: dict[tuple[int, str, int, int], _Tile]
     centre_hz: float
     rate_hz: int
+    cells: np.ndarray | None = None  # the original NPZ has one unpacked mean level
 
     def shape(self, level: int, column: int) -> int:
         """How many columns a tile has."""
@@ -580,7 +744,16 @@ def _read_tiles(
     wanted: Iterable[tuple[int, str, int, int]],
     step: Step,
 ) -> Generator[np.ndarray]:
-    """Single tiles, one at a time. Only their own bytes are read."""
+    """Single tiles, one at a time. Only their own bytes are read from a clip set."""
+    if index.cells is not None:
+        size = index.tile
+        for level, plane, row, column in wanted:
+            step()
+            part = index.cells[row * size : (row + 1) * size, column * size : (column + 1) * size]
+            if level != 0 or plane != "mean" or not part.size:
+                raise Problem("no_tile", "There is no such tile in this spectrum.", 404)
+            yield part
+        return
     with _Opened(root, (*_spectrum_folder(found), "tiles.bin"), step) as file:
         for place in wanted:
             one = index.tiles.get(place)
@@ -658,6 +831,9 @@ def _seconds(
     root: Path, one: Cleared, frames: tuple[_Frame, ...], first: int, stop: int, step: Step
 ) -> Generator[bytes]:
     """The stored samples of a range, a second or less at a time."""
+    if one.archive:
+        yield from one.archive.blocks(one.clip.first + first, one.clip.first + stop, step)
+        return
     with _Opened(root, _data(one.clip), step) as file:
         for frame in frames:
             if frame.first >= stop or frame.first + frame.samples <= first:
@@ -696,6 +872,9 @@ class _Raw:
         """Match the frame and batch boundaries of samples so FFT rounding stays identical."""
         base, samples = buffer
         assert base <= first and stop <= base + len(samples)
+        if self.one.archive:
+            yield samples[first - base : stop - base]
+            return
         for frame in self.frames:
             left = max(frame.first, first)
             right = min(frame.first + frame.samples, stop)
@@ -708,6 +887,8 @@ class _Raw:
 
 
 def _side(root: Path, one: Cleared, step: Step) -> dict[str, Any]:
+    if one.archive:
+        return one.archive.side()
     parts = (*one.clip.folder, f"{one.clip.key}.sigmf-meta")
     side = _json(_all(root, parts, one.clip.meta_sha256, step))
     if not isinstance(side, dict) or not isinstance(side.get("global"), dict):
@@ -1029,7 +1210,8 @@ def _join(
     size = index.tile
     r_tiles = range(row // size, (rows - 1) // size + 1)
     c_tiles = range(column // size, (columns - 1) // size + 1)
-    if len(r_tiles) * len(c_tiles) > len(index.tiles):  # the shape claims more than there is
+    # A tiled index may claim more than it holds. Direct arrays supply their own shape.
+    if index.cells is None and len(r_tiles) * len(c_tiles) > len(index.tiles):
         raise _bad_format()
     power = 10 ** (index.step * np.arange(256) / 10)  # above the lowest level
     tops, sides = (np.arange(0, stop - first, factor) for first, stop, factor in (down, across))
@@ -1295,19 +1477,87 @@ class Signals:
 
     # The stored spectrum
 
-    @staticmethod
-    async def _picture_in(conn: AsyncConnection, recording: UUID) -> Spectrum:
-        found = await catalogue.spectrum(conn, recording)
-        if not found:
-            known = await catalogue._set(conn, recording)
-            code = known if isinstance(known, str) else "unreadable"
-            raise Problem(code, WHY[code], 404)
-        _state(found.state)
-        return found
+    async def _picture_in(
+        self, conn: AsyncConnection, recording: UUID
+    ) -> Spectrum | _Source | Problem:
+        if found := await catalogue.spectrum(conn, recording):
+            return found
+        known = await catalogue._set(conn, recording)
+        if (
+            self._root
+            and known == "waiting"
+            and (source := await _source(conn, self._root, recording))
+        ):
+            return source
+        code = known if isinstance(known, str) else "unreadable"
+        return Problem(code, WHY[code], 404)
 
-    async def _picture(self, recording: UUID) -> Spectrum:
+    async def _picture(self, recording: UUID, lane: files.Lane) -> tuple[Spectrum, _Index]:
         async with self._db.read() as conn:
-            return await self._picture_in(conn, recording)
+            stored = await self._picture_in(conn, recording)
+        return await self._read_picture(stored, lane)
+
+    async def _read_picture(
+        self, stored: Spectrum | _Source | Problem, lane: files.Lane
+    ) -> tuple[Spectrum, _Index]:
+        if isinstance(stored, Problem):
+            raise stored
+        if isinstance(stored, _Source):
+            source = stored
+            index = await self._survey_index(self._folder, source, lane)
+            [level] = index.levels
+            half = source.rate / 2
+            seconds = level["rows"] * level["row_seconds"]
+            if abs(seconds - source.seconds) > level["row_seconds"] + 1 / source.rate:
+                raise files._changed()
+            return Spectrum(
+                "",
+                0,
+                0,
+                source.start,
+                seconds,
+                round(source.centre - half),
+                round(source.centre + half),
+                list(index.levels),
+                level["bin_hz"],
+                level["row_seconds"],
+                0,
+                "",
+                "",
+                "available",
+            ), index
+        _state(stored.state)
+        return stored, await self._index(lane, stored)
+
+    async def _survey_index(self, root: Path, source: _Source, lane: files.Lane) -> _Index:
+        signature = await lane.run(lambda step: Waterfall.signature(root, source.name, step))
+        key = f"survey:{signature}"
+        async with _one_of(self._readers):
+            if key not in self._indexes:
+
+                def read(step: Step) -> _Index:
+                    water = Waterfall.open(root, source.name, step)
+                    if Waterfall.signature(root, source.name, step) != signature:
+                        raise files._changed()
+                    return _Index(
+                        TILE,
+                        DB_LOW,
+                        DB_STEP,
+                        "hann",
+                        (),
+                        (water.level(),),
+                        {},
+                        water.centre,
+                        water.rate,
+                        water.cells,
+                    )
+
+                self._keep_index(key, await lane.run(read))
+            index = self._indexes[key]
+            if (index.rate_hz, index.centre_hz) != (source.rate, source.centre):
+                raise files._changed()
+            self._indexes.move_to_end(key)
+            return index
 
     async def _index(self, lane: files.Lane, found: Spectrum) -> _Index:
         if found.index_sha256 not in self._indexes:
@@ -1320,12 +1570,17 @@ class Signals:
         return self._indexes[found.index_sha256]
 
     def _keep_index(self, digest: str, index: _Index) -> None:
-        _keep(self._indexes, digest, index, _KEPT_INDEXES, lambda one: len(one.tiles))
+        _keep(
+            self._indexes,
+            digest,
+            index,
+            _KEPT_INDEXES,
+            lambda one: len(one.tiles) if one.cells is None else max(1, one.cells.size // 64),
+        )
 
     async def spectrum(self, recording: UUID) -> dict[str, Any]:
         """What the stored spectrum of a recording has: its levels, scale and tiles."""
-        found = await self._picture(recording)
-        index = await self._index(self._quick, found)
+        found, index = await self._picture(recording, self._quick)
         return {
             "source": "stored",
             "recording": recording.hex,
@@ -1351,8 +1606,8 @@ class Signals:
 
     async def tile(self, recording: UUID, level: int, plane: str, row: int, column: int) -> Tile:
         """One tile, one byte for each value, row by row."""
-        found, root = await self._picture(recording), self._folder
-        index = await self._index(self._quick, found)
+        found, index = await self._picture(recording, self._quick)
+        root = self._folder
         place = level, plane, row, column
         [cells] = await self._quick.run(
             lambda step: list(_read_tiles(root, found, index, [place], step))
@@ -1378,7 +1633,7 @@ class Signals:
     async def clips(self, where: Where) -> dict[str, Any]:
         """Every clip that holds an item or a stretch and may be shown, the best first."""
         async with _one_of(self._turns), self._db.read() as conn:
-            place = await _find(conn, where)
+            place = await _find(conn, where, root=self._root, lane=self._heavy)
         return {"clips": [one.public() for one in place.clips], "why": place.why}
 
     async def coverage(
@@ -1399,6 +1654,26 @@ class Signals:
                     return {"clips": [], "why": [], "complete": True}
                 known = await catalogue._set(conn, recording)
                 if isinstance(known, str):
+                    if known == "waiting" and (
+                        source := await _source(conn, self._root, recording)
+                    ):
+                        asked = catalogue._Asked(
+                            recording, source.centre, first, stop, "observation", "unknown"
+                        )
+                        place = await _direct(
+                            conn,
+                            self._root,
+                            self._heavy,
+                            source,
+                            asked,
+                            Where(recording.hex),
+                            viewport=(low, high),
+                        )
+                        return {
+                            "clips": [one.public() for one in place.clips],
+                            "why": place.why,
+                            "complete": False,
+                        }
                     return {"clips": [], "why": [_why(known)], "complete": True}
                 async with conn.cursor(row_factory=dict_row) as cursor:
                     await cursor.execute(
@@ -1444,6 +1719,8 @@ class Signals:
         """Get a clip ready. The first time, all of it is read and compared with its digest."""
         _state(one.clip.state)
         root, digest = self._folder, one.clip.sha256
+        if one.archive:
+            return _Raw(one, (), one.archive.full_scale)
         side = await step_lane.run(lambda step: _side(root, one, step))
         frames = self._frames.get(digest)
         if frames is None:
@@ -1462,14 +1739,10 @@ class Signals:
         root = self._folder
         async with _one_of(self._turns):
             async with self._db.read() as conn:
-                place = await _find(conn, where)
+                place = await _find(conn, where, root=self._root, lane=self._heavy)
                 why, one, asked = place.why, _pick(place, where), place.asked
-                # A raw file can fail later. Take the fallback from this snapshot too, but
-                # release the connection before reading files or drawing either spectrum.
-                try:
-                    stored: Spectrum | Problem = await self._picture_in(conn, asked.recording)
-                except Problem as problem:
-                    stored = problem
+                # Select the fallback in the same snapshot, but read its files only if needed.
+                stored = await self._picture_in(conn, asked.recording)
             if one:
                 first, stop = one.inside(asked.first, asked.stop)
                 if place.all:
@@ -1502,17 +1775,16 @@ class Signals:
             assert why
             known = place.known
             try:
-                if isinstance(stored, Problem):
-                    raise stored
-                if known is None:
+                if known is None and isinstance(stored, Spectrum):
                     return _text({"source": None, "why": why})
-                index = await self._index(self._heavy, stored)
+                found, index = await self._read_picture(stored, self._heavy)
+                rate = index.rate_hz if known is None else known.rate_hz
                 text = await self._heavy.run(
                     lambda step: _text(
                         {
                             "why": why,
                             "whole": True,
-                            **_stored_part(root, stored, index, asked, view, known.rate_hz, step),
+                            **_stored_part(root, found, index, asked, view, rate, step),
                         }
                     )
                 )
@@ -1534,7 +1806,9 @@ class Signals:
         """Select one uninterrupted clip and draw both plots under the same policy check."""
         async with _one_of(self._turns):
             async with self._db.read() as conn:
-                place = await _find(conn, where, first_complete=True)
+                place = await _find(
+                    conn, where, first_complete=True, root=self._root, lane=self._heavy
+                )
             complete = [c for c in place.clips if c.complete]
             one = _pick(replace(place, clips=complete), where)
             if one is None:
@@ -1595,7 +1869,7 @@ class Signals:
         self, where: Where, notes: bool = False
     ) -> tuple[_Raw, list[dict[str, Any]]]:
         async with self._db.read() as conn:
-            place = await _find(conn, where)
+            place = await _find(conn, where, root=self._root, lane=self._heavy)
             one = _pick(place, where)
             said = await _notes(conn, one) if one and notes else []
         if not one:
@@ -1609,8 +1883,20 @@ class Signals:
         root = self._folder
         async with _one_of(self._turns):
             raw, _ = await self._download(where)
-        one, largest = raw.one, max(frame.samples for frame in raw.frames)
+            one = raw.one
+            if one.archive:
+                size = 4 * one.clip.stored
+                space = held(2 * size)
+                data = await self._sent.run(
+                    lambda step: b"".join(_seconds(root, one, (), 0, one.clip.stored, step))
+                )
 
+                async def original(_space: Space) -> AsyncIterator[bytes]:
+                    for offset in range(0, size, files.CHUNK):
+                        yield data[offset : offset + files.CHUNK]
+
+                return Download(f"airsweeper-{one.id}.sigmf-data", size, original(space))
+        largest = max(frame.samples for frame in raw.frames)
         space = held(8 * largest)
 
         def second(frame: _Frame) -> Callable[[Step], bytes]:

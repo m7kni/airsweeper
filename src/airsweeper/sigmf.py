@@ -63,6 +63,8 @@ class Meta:
     scale_reason: str = ""
     full_scale: float = 0.0  # of the original values
     frames: tuple[int, ...] = ()  # byte offsets of the zstd frames; empty for a plain file
+    rf_chain: dict[str, object] | None = None  # private, omitted from cuts and exports
+    global_index: int | None = None
 
     @property
     def seconds(self) -> float:
@@ -90,6 +92,7 @@ def write_meta(folder: Path, meta: Meta, annotations: Sequence[Mapping[str, Any]
         "airsweeper:radio": meta.radio,
         "airsweeper:usable_hz": meta.usable_hz,
         "airsweeper:gain": meta.gain,
+        "airsweeper:rf_chain": meta.rf_chain,
         "airsweeper:dropped": meta.dropped,
         "airsweeper:gaps": [list(gap) for gap in meta.gaps] or None,
         "airsweeper:pass": meta.pass_name,
@@ -120,6 +123,11 @@ def write_meta(folder: Path, meta: Meta, annotations: Sequence[Mapping[str, Any]
                 "core:sample_start": 0,
                 "core:frequency": meta.centre_hz,
                 "core:datetime": meta.start,
+                **(
+                    {"core:global_index": meta.global_index}
+                    if meta.global_index is not None
+                    else {}
+                ),
             }
         ],
         "annotations": list(annotations),
@@ -195,6 +203,8 @@ def read_meta(path: Path, *, sequential: bool = False, allow_missing_data: bool 
         radio=str(info.get("airsweeper:radio", "import")),
         usable_hz=int(info.get("airsweeper:usable_hz", 0)),
         gain=info.get("airsweeper:gain"),
+        rf_chain=info.get("airsweeper:rf_chain"),
+        global_index=capture.get("core:global_index"),
         dropped=info.get("airsweeper:dropped"),
         gaps=tuple((int(at), int(count)) for at, count in info.get("airsweeper:gaps", ())),
         pass_name=str(info.get("airsweeper:pass", "")),
@@ -407,7 +417,14 @@ def export_pair(
     folder.mkdir(parents=True, exist_ok=True)
     if folder.samefile(reader.folder):
         raise RecordingError("a copy cannot go in the folder that holds the recording")
-    meta = replace(reader.meta, name=name, file=f"{name}.sigmf-data", frames=())
+    meta = replace(
+        reader.meta,
+        name=name,
+        file=f"{name}.sigmf-data",
+        frames=(),
+        rf_chain=None,
+        global_index=None,
+    )
     with (folder / meta.file).open("wb") as out:
         for start in range(0, meta.samples, meta.rate_hz):
             out.write(reader.raw(start, meta.rate_hz).tobytes())

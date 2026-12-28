@@ -193,6 +193,7 @@ function editFrequency(now, save) {
 const person = ({ name, value }) => (name ? `${name} (${value})` : value);
 
 function title(row) {
+  if (row.unconfirmed) return "Unconfirmed sensor report";
   if (row.text) return row.text;
   const from = row.identities.filter((one) => ["sender", "source", "device"].includes(one.role));
   const to = row.identities.filter((one) => !from.includes(one));
@@ -230,7 +231,7 @@ export function asRow(row, extra) {
       row.freq_hz !== null && h("span", { class: "freq" }, mhz(row.freq_hz)),
       row.seconds !== null && seconds(row.seconds),
       row.encrypted && "Encrypted",
-      (row.checked === "failed" || (row.checked === "none" && row.kind !== "call" && row.kind !== "signal")) && CHECKS[row.checked](),
+      (row.checked === "failed" || (row.checked === "none" && !row.unconfirmed && row.kind !== "call" && row.kind !== "signal")) && CHECKS[row.checked](),
       ...row.tags.map((tag) => chip(tag)),
       ...reasons(row),
     ].filter(Boolean),

@@ -37,7 +37,7 @@ _FAINT = """SELECT b.uid,b.recording_id,b.freq_hz channel,b.bandwidth_hz width,b
     CASE WHEN b.seconds>0 AND b.seconds<'Infinity' THEN b.seconds END seconds,
     CASE WHEN abs(b.snr_db)<'Infinity' THEN b.snr_db END snr_db,
     CASE WHEN lower(trim(m.name)) NOT IN ('','unknown') THEN trim(m.name) END modulation,
-    NULL symbol_rate,NULL repeat_seconds,
+    NULL::real symbol_rate,NULL::real repeat_seconds,
     CASE WHEN b.deviation_hz>0 AND b.deviation_hz<'Infinity' THEN b.deviation_hz END deviation_hz
 FROM radio.burst b JOIN radio.recording r ON r.id=b.recording_id
 LEFT JOIN radio.modulation m ON m.id=b.modulation_id WHERE NOT b.empty"""
@@ -93,7 +93,7 @@ async def _read(conn: AsyncConnection, sql: str, args: dict) -> list[dict[str, A
         return await cur.fetchall()
 
 
-async def _faint(conn: AsyncConnection, args: dict, limit: int) -> list[dict]:
+async def _faint(conn: AsyncConnection, args: dict, filters: str, limit: int) -> list[dict]:
     if not await refresh.existing(conn, "radio.burst"):
         return []
     sql = _FAINT
@@ -103,7 +103,8 @@ async def _faint(conn: AsyncConnection, args: dict, limit: int) -> list[dict]:
         # Seek on the index pair, keeping ties for the recording to settle.
         sql += """ AND (b.t,b.uid)<=(%(t)s,%(key)s::uuid)
             AND (b.t,b.uid,r.uid)<(%(t)s,%(key)s::uuid,%(rec)s)"""
-    sql += f" ORDER BY b.t DESC,b.uid DESC,r.uid DESC LIMIT {limit + 1}"
+    sql = f"""SELECT * FROM ({sql}) bursts WHERE {filters}
+        ORDER BY t DESC,uid DESC,recording DESC LIMIT {limit + 1}"""
     return await _read(conn, _NOISE.format(sql), args)
 
 
@@ -112,21 +113,13 @@ def _likely_noise(row: dict) -> bool:
     return above is not None and above < _NOISE_DB
 
 
-async def _groups(conn: AsyncConnection, params: Mapping[str, str]) -> list[dict]:
+async def _groups(
+    conn: AsyncConnection, params: Mapping[str, str], args: dict, filters: str
+) -> list[dict]:
     """Rank matching members after hand moves. Fetch the latest example for each card."""
-    args: dict[str, Any] = {}
-    tests = ["u.family IS NOT NULL"]
+    tests = ["u.family IS NOT NULL", filters]
     if params.get("explained") != "1":
         tests.append("u.checked_reason IS NULL")
-    for name in unknown.FEATURES:
-        if not (text := params.get(name)):
-            continue
-        if name == "modulation":
-            args[name] = text
-            tests.append("lower(modulation)=lower(%(modulation)s)")
-        else:
-            args[name], args[name + "_max"] = unknown.bounds(text)
-            tests.append(f"{name} BETWEEN %({name})s AND %({name}_max)s")
     where = ""
     if after := params.get("after"):
         args["after"] = unknown.group(after)
@@ -142,12 +135,17 @@ async def _groups(conn: AsyncConnection, params: Mapping[str, str]) -> list[dict
         ) m USING(key,recording) WHERE {" AND ".join(tests)}
     ), ranked AS (
         SELECT chosen,count(*) members,max(t) latest,max(snr_db) best_snr_db,
+            percentile_cont(ARRAY[0.25,0.75]) WITHIN GROUP (ORDER BY snr_db) snr_quartiles,
+            ARRAY[count(*) FILTER (WHERE repeat_seconds<1),
+                  count(*) FILTER (WHERE repeat_seconds>=1 AND repeat_seconds<10),
+                  count(*) FILTER (WHERE repeat_seconds>=10 AND repeat_seconds<60),
+                  count(*) FILTER (WHERE repeat_seconds>=60)] repeat_counts,
             bool_or(pattern) structured,
             bool_or(repeat_seconds IS NOT NULL) OR coalesce(min(date_part('epoch',t)+seconds)
                 <=max(date_part('epoch',t)),false) repeating
         FROM matched GROUP BY chosen
     )
-    SELECT example.*,p.members,p.best_snr_db,p.structured,p.repeating
+    SELECT example.*,p.members,p.best_snr_db,p.structured,p.repeating,p.snr_quartiles,p.repeat_counts
     FROM (SELECT * FROM ranked {where} {order} LIMIT {_PAGE + 1}) p
     CROSS JOIN LATERAL (SELECT m.* FROM matched m WHERE m.t=p.latest AND m.chosen=p.chosen
         ORDER BY key DESC,recording DESC LIMIT 1) example {order}""",
@@ -184,7 +182,7 @@ async def index(request: Request) -> JSONResponse:
         params.get("after", "") if mode != "groups" else "", args, moves=mode == "moves"
     )
     order = _ORDER + (",joined DESC" if mode == "moves" else "")
-    test = unknown.matches(params)
+    filters = unknown.filters(params, args)
     reference = None
     hidden = None
     include = params.get("explained") == "1"
@@ -201,9 +199,9 @@ async def index(request: Request) -> JSONResponse:
                 async for p, line, n in counts
             ]
         if mode == "faint":
-            rows = await _faint(conn, args, _PAGE if noise else _LOOK)
+            rows = await _faint(conn, args, filters, _PAGE if noise else _LOOK)
         elif mode == "groups":
-            rows = await _groups(conn, params)
+            rows = await _groups(conn, params, args, filters)
         else:
             source = _SIGNALS
             if mode == "moves":
@@ -217,6 +215,8 @@ async def index(request: Request) -> JSONResponse:
                     reference = refs[0]
             elif not include:
                 where += " AND checked_reason IS NULL"
+            if mode == "clear":
+                where += f" AND {filters}"
             sql = f"SELECT * FROM {source} WHERE {where}{order} LIMIT {_PAGE + 1}"
             if mode == "clear" and not group:
                 sql = (
@@ -230,7 +230,7 @@ async def index(request: Request) -> JSONResponse:
             for row in rows[:_LOOK]:
                 end += 1
                 if _likely_noise(row):
-                    hidden += test(row)
+                    hidden += 1
                 else:
                     page.append(row)
                 if len(page) == _PAGE:
@@ -247,17 +247,24 @@ async def index(request: Request) -> JSONResponse:
                 item.update(
                     {key: row[key] for key in ("members", "best_snr_db", "structured", "repeating")}
                 )
-            elif test(row):
+                item.update(snr_quartiles=row["snr_quartiles"], repeat_counts=row["repeat_counts"])
+            else:
                 item.update(unknown.measurements(row, reference))
                 if _likely_noise(row):
                     item["noise"] = {"above_window_db": row["above_window_db"]}
-            else:
-                continue
             items.append(item)
         names = await _names(
             conn, {i["group"] for i in items if "group" in i} | ({group} if group else set())
         )
         state = await refresh.status(conn, "" if mode == "faint" else unknown.STEP)
+        if mode != "moves" and page and request.app.state.settings.roots.get("clips"):
+            spectra = await conn.execute(
+                """SELECT DISTINCT s.recording FROM viewer_derived.clip_set s
+                JOIN viewer_derived.spectrum p ON p.set_id=s.id
+                WHERE s.recording=ANY(%s) AND s.state='available' AND p.state='available'""",
+                (list({row["recording"] for row in page}),),
+            )
+            state["spectra"] = [uid.hex async for (uid,) in spectra]
         if mode == "clear" and group:
             membership = await (
                 await conn.execute(_MEMBERSHIP.format(unknown.members(include)), args)

@@ -148,20 +148,76 @@ def test_otlp_resource_instance(receiver, monkeypatch, alias, role, expected):
         assert UUID(instance).version == 4
 
 
-def test_dashboard_uses_exported_metrics(receiver):
+@pytest.mark.parametrize("sdk_diagnostics", ["false", "true"], ids=["job-metrics", "with-sdk"])
+def test_dashboard_uses_exported_metrics(receiver, monkeypatch, sdk_diagnostics):
     import json
     import re
+    import time
     from pathlib import Path
+
+    from opentelemetry.sdk.metrics import Meter
+
+    monkeypatch.setenv("OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED", sdk_diagnostics)
+    # Job instruments need a reference entry even before their first sample.
+    # SDK diagnostics have a separate reference and can register hidden instruments.
+    registered = set()
+
+    def track(create):
+        def tracked(*args, **kwargs):
+            instrument = create(*args, **kwargs)
+            if instrument.name.startswith("radio.job."):
+                registered.add(instrument.name)
+            return instrument
+
+        return tracked
+
+    for name in dir(Meter):
+        if name.startswith("create_"):
+            monkeypatch.setattr(Meter, name, track(getattr(Meter, name)))
 
     ot.init("example")
     job = ot.start()
     job.phase("decode")
     job.stage("decode", 1, "dmr", passed=2, failed=1, results=2)
     job.rows(2)
+    ot.update(
+        files_waiting=1,
+        files_open=1,
+        seconds_waiting=3,
+        finish_time=100,
+        input_wait=2,
+        memory=1000,
+        paused=1,
+        worker_idle={1: 2},
+        crashes=1,
+        expired=1,
+        errors=1,
+        free_bytes=1000,
+        load_delay=4,
+        calls_done=1,
+        calls_waiting=1,
+        calls_failed=1,
+        gpu_memory=1024,
+    )
+    with job.reader("dmr"):
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline:
+            if any(b"radio.job.reader.elapsed" in body for _, body in receiver):
+                break
+            time.sleep(0.02)
+        job.child("python", 0.1, 1, restarted=True)
+    job.outcome("dmr", 1)
     job.finish(seconds=3)
-    ot.update(files_waiting=1, seconds_waiting=3, finish_time=100, input_wait=2, memory=1000)
+    ot.start().finish(error="ExitCode")
     ot.shutdown()
     _, _, metrics = signals(receiver)
+    root = Path(__file__).parents[1]
+    reference = (root / "docs" / "telemetry.md").read_text()
+    documented = set(re.findall(r"^\| `(radio\.job\.[\w.]+)`", reference, re.MULTILINE))
+    assert registered, "No job metrics registered"
+    assert not (missing := registered - documented), f"Undocumented job metrics: {sorted(missing)}"
+    assert not (stale := documented - registered), f"Unregistered job metrics: {sorted(stale)}"
+
     exported = set()
     for metric in metrics:
         name = metric.name.replace(".", "_")
@@ -176,7 +232,7 @@ def test_dashboard_uses_exported_metrics(receiver):
         else:
             exported.add(name)
 
-    path = Path(__file__).parents[1] / "deploy" / "airsweeper-jobs.json"
+    path = root / "deploy" / "airsweeper-jobs.json"
     spec = json.loads(path.read_text())["spec"]
     panels = spec["elements"]
     refs = re.findall(r'"kind": "ElementReference", "name": "([^"]+)"', json.dumps(spec["layout"]))
@@ -885,7 +941,7 @@ def test_orbcomm_timeout_restarts_once_in_fresh_directory(receiver, monkeypatch)
     ot.init("example", decoders=["packet-orbcomm"])
     job = ot.start()
     with monkeypatch.context() as patch, job.reader("packet-orbcomm"):
-        patch.setattr(subprocess, "run", external)
+        patch.setattr("airsweeper.listen.decoder._execute", external)
         assert list(listen_space.read(iq, 96000, "orbcomm")) == []
         assert attempts == [iq.tobytes()] * 2
         with pytest.raises(ReaderError):

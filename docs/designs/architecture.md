@@ -35,7 +35,11 @@ They run squelch, demodulation and tone measurements in process. The command pas
 map. An offline worker can pass samples straight from a channel bank. Both get the same batch of
 calls, checked positions, messages and retry offsets. The caller publishes audio before saving the batch.
 With SQLite output selected, listen_store writes a separate private WAL database in short batches.
-Only an explicit data export stores messages and fixes. The web server opens it only when configured for conversation search.
+Only an explicit data export stores messages and fixes. For narrow FM the command also reads
+calling tones from the channel before discarding the working file. DTMF and five-tone messages
+have no checksum and do not qualify as checked frames. The MDC1200 and FleetSync readers share
+their frame checks with the sweep, which keeps counts only. The web server opens the database
+only when configured for conversation search.
 The same store accepts harvest rows from any band inside the queue writer's transaction.
 An observation keeps the recording path, absolute sample offset and available measurements even
 after a reader recognises it. This allows another reader to replay that interval. A successful
@@ -73,6 +77,12 @@ code and polarity pairs. Unclassified destinations stay separate. Without a netw
 the result is an estimate. The gap limits are provisional and run from the previous end.
 A control message on the same frequency alone cannot supply a missing identity.
 
+For an explicit [local channel map](../listen.md#match-control-grants-to-calls),
+`listen_trunk` reads checked messages in UTC order alongside the calls. A recent grant can
+supply a route, never a native call identifier. The group stays uncertain. The private export
+uses the conversation key as the inferred call reference so a reused address cannot join
+separate conversations. Neither the map nor the inferred references change the original events.
+
 Each rebuild counts positive pauses before applying the limits. Counts cover consecutive
 transmissions on the same route, recording and channel. Overlaps and recording boundaries
 cannot establish silence. Use `airsweeper listen conversations --database PATH --gaps`
@@ -82,6 +92,14 @@ Once there are enough short exchanges and long pauses to distinguish them, use
 `--gap dmr=5` (an example in seconds) in place of `--gaps` to save a limit and regroup.
 Repeat the option for more modes. The search copy keeps its own settings, so repeat with
 `--dsn-file FILE` in place of `--database PATH` there.
+
+### Prepared survey media
+
+For recordings already in the search copy, the viewer can also read [prepared survey media](../viewer/signal.md) from a mapped clips root. A clip set takes precedence. Without one, bounded cuts of the original archive pass the same whole-band sample policy before the viewer reads any samples. The viewer never opens the survey catalogue on this path.
+
+### Live recordings in the search copy
+
+A live service with a loader connection keeps a publication mark per part in the recording's state file. It runs the channel detector and observation reader in a child process, then passes the sealed result to `listen_search.sync` with a stable source key. Only a committed part gets a mark. The viewer finds the public recording IDs by capture pass, without knowing a file path. The separate survey analyser still owns the catalogue queue. See [automatic publication](../viewer/live.md#publish-saved-items-automatically).
 
 ### Browser snapshots
 
@@ -423,7 +441,14 @@ and [Settings](../configuration.md). The following notes describe departures fro
 *   **Outside programs.** Sweep detectors use `rtl_433`. FLEX, the tone systems and the trunking channels have detectors of
     their own instead of going through multimon-ng, so the image does not carry it.
 *   **Sources.** There is no file source: `import` does that job. Each driver, not the survey, skips the first 50 ms after
-    tuning.
+    tuning. The [radio configuration](../radios.md#explicit-modules) can select a SoapySDR module and RX channel.
+    Explicit modules record native CS16. `RadioInfo.full_scale` lets gain tests, live processing and SigMF
+    readers normalise that same representation. Automatic bladeRF discovery retains CF32. A locked Soapy
+    source also offers a continuous session of normalised complex samples. The SDRplay driver isolates even
+    discovery in a child. A missed reply deadline ends the session rather than blocking the recorder.
+    Explicit Airspy HF+, HydraSDR and ka9q sources feed bounded queues. Native callbacks copy device memory
+    before returning. The RTP source only joins a configured multicast channel and never controls radiod.
+    The planner treats the HF+ tuning gap and the fixed RTP centre as constraints.
 *   **Lost samples.** A steady clock checks every driver, and Airspy's own count is used as well. Only a delay that never
     goes away again counts as loss, so nothing is said about the last second. The metadata holds the total and each known
     place, and the page shows them. A rate that is more than 10% off is an error. A radio may be asked for a rate that it
@@ -483,8 +508,7 @@ and [Settings](../configuration.md). The following notes describe departures fro
 *   **Benchmark.** `--trials`, `--type`, `--jobs` and `--shard` were added. CI runs four parts side by side. Scenes for the
     search alone hold one short burst, a hopping signal, a sloping floor or a drifting gain, and are judged on what is
     found, not on its name. Scenes with nothing in them count false findings.
-*   **Demo.** It keeps to `demo/` in the data folder, with its own settings. `--check` makes it a test, which CI runs in the
-    image on both processor types.
+*   **Demo.** A fresh folder under `demo/` holds the invented survey. The viewer reads the imported sweep and recording rows from a temporary local PostgreSQL server. Its clip root points at the invented survey alone. The launcher removes the database container and volumes on exit. The image can share the temporary server's network namespace instead of using the Docker socket. The separate `--no-web --check` analysis test runs in the image on both processor types.
 *   **Register.** Only transmitters from 24 MHz to 6 GHz are kept. Licences held by a person are left out, and a name that
     is not plainly an organisation's is blanked together with its position.
 *   **Tests.** Survey, candidate and channel tests are in `test_signal_path.py` and those of the program in
@@ -1175,6 +1199,9 @@ class Evidence:
 *   `context` gives the recording's centre, rate and length, and `run_tool` for external programs. It never holds the
     band plan.
 *   A detector that raises an exception is recorded as an error for that candidate. The others still run.
+*   The 30 kbaud length format reports framing measurements on each channel. The offline examiner collects distinct
+    complete checks across all channels and windows, including failures. It applies the [recording-wide test](../listen.md#how-much-does-a-30-kbaud-match-tell-you)
+    once before naming. It discards the temporary packet set even if the run fails.
 *   A detector whose `needs` are not installed is skipped, and the page lists it as unavailable.
 *   Detectors and generators are found by scanning the modules in `detectors/` and `synth/`. A module lists its objects
     in a tuple named `DETECTORS` or `GENERATORS`; no registry in the code changes. A new type also needs an entry in a
@@ -1384,6 +1411,10 @@ uses them, the licence number and the exact grid reference. It keeps a company n
 public-body word (the full list is in the plan), and blanks the rest. Rows with a blank name lose their position.
 One-person companies can still appear, because they are on the register as organisations. The snapshot has its own
 licence notice, date and attribution, and is not covered by MIT.
+
+The separate search viewer can [mirror local reference files](../viewer/local-exports.md#offline-reference-snapshots) into its catalogue. The CLI writes attributed entries. The viewer reads them without using them as detector evidence. SigIDWiki links on selected types open only on request. No wiki content is copied.
+
+The viewer's [local exports](../viewer/local-exports.md) are explicit CLI operations, not part of recording or decoding. MQTT reads selected sensor measurements and aggregates. Cursor on Target reads an operator-selected JSON export and requires separate position permission. The only automatic integration is the [alert worker](viewer.md), which queues counts only when local listeners are configured.
 
 ### Web page
 
@@ -1624,6 +1655,7 @@ class SliceSubject:
     def tune(self, centre_hz: float, width_hz: float, start_s: float, seconds: float, rate_hz: float) -> NDArray[complex64]
 class Context:
     centre_hz: int; rate_hz: int; seconds: float
+    packet_trials: PacketTrials | None = None
     def run_tool(self, argv: Sequence[str], data: bytes, suffix: str, timeout: float) -> bytes
         # writes data to input<suffix> in a new folder, puts its path where argv has "{input}", returns at most 4 MB of stdout
 

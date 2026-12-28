@@ -50,6 +50,24 @@ Give the suppressed carrier frequency for sideband speech. Broadcast FM needs
 The reader filters and levels each file and rejects unmodulated carriers. It checks
 longer narrow channels for speech. Weak calls and short access tones can be missed.
 
+In `nfm`, strong noise above the speech band can close squelch even when the
+carrier strength is steady. A sustained phase reversal after a confirmed CTCSS
+tone or a turn-off tone after a confirmed DCS code can end the clip before the
+noise burst. The recording stays intact.
+
+To keep private calling sequences, use `--mode nfm --database calls/listen.db --save-data`.
+The reader looks for DTMF sequences of at least three keys and five numeric
+ZVEI, CCIR or EEA tones, including repeats. It stores `decoded.digits` in
+messages even if there is no speech. These readings have no checksum. Keep
+them private and expect occasional mistakes. Tests use invented tones only.
+
+The same command reads single-block MDC1200 and FleetSync calls at 1,200
+symbols per second. It checks the CRC and parity before storing the fields.
+MDC1200 reports the operation, argument and unit. FleetSync reports the flags,
+fleet and source and destination numbers when present. Extended fleet numbers and
+double MDC1200 packets are not supported. The sweep reports only a frame count,
+never the numbers. Tests use synthetic bursts with good and damaged checksums.
+
 The call fields include the file start, carrier onset, duration, input level in
 dBFS and any recognised `ctcss_hz` or `dcs_code`. DCS has no start marker.
 The same repeating bits can describe more than one code and polarity.
@@ -89,6 +107,15 @@ broadcast FM, digital modes and encrypted calls. If you replace an original,
 remove its old listening copy before running the command again. For sealed shared
 results, use the [private listening-copy directory](web-page.md#browse-a-shared-harvest)
 instead of writing beside the originals.
+
+## Read NXDN Type C control messages
+
+Use `--mode nxdn-data --database calls/listen.db --save-data` on the control
+frequency. The reader checks outbound common access frames at 2,400 or 4,800
+symbols per second. Single messages can report voice assignments, site and
+neighbour information, control channel numbers and registration responses or
+commands. The channel numbers assume logical channel addressing, not direct
+frequency assignment. Tests use invented frames and damaged checksums.
 
 ## Keep a digital squelch code without speech
 
@@ -423,6 +450,16 @@ Use `aprs` to select APRS alone. With private database output it uses the same p
 
 Use `--mode pocsag-512-batch` with the same storage options to recover individual words when a full page is unavailable. Each batch needs at least four uncorrected words with valid BCH and parity, or five if the sync has one error. At least two words must differ. The reader saves their indices and values without guessing missing words.
 
+### Read Mode S and UAT
+
+Use the private database and data export options together. These readers need no external decoder. The tests use invented recordings.
+
+At 1090 MHz, `ads-b` reads direct extended squitters. `mode-s` also reads all-call replies. For a reply carrying a radar code, it needs a clean DF17 or zero-code DF11 with the same aircraft address anywhere in the cut. It does not save the radar code or the raw reply carrying it.
+
+Address parity (AP) matches an address but does not independently check the message. `mode-s` counts an AP reply only after a clean DF17 or zero-code DF11 from that aircraft in the previous 60 seconds. AP replies cannot confirm an address or renew that time limit. They carry no saved identity or raw frame. The first reply gives a count only. A second reply from the same aircraft within 60 seconds can give a matching squawk or an altitude consistent with the time between replies.
+
+An airborne position needs an even and an odd report from the same source within ten seconds of each other in one cut. Neither mode guesses a surface position. At 978 MHz, `uat` reads aircraft state vectors and FIS-B product headers, not product bodies.
+
 ## Decode a channel in memory
 
 An offline worker can call the same reader with a one-dimensional `complex64` array at 48,000 samples a second, or 240,000 for `broadcast-fm`. Set `cut.start` to the time of the first sample, with its UTC offset. Use a separate cut for each gap. `cut.rate` and `cut.first` describe the original recording. The reader never opens that recording.
@@ -462,6 +499,48 @@ conversation_audio = "calls"
 Paths are absolute or relative to the data folder. For the search copy, use `conversation_dsn_file` instead of `conversation_database` and install the `search` extra. The connection file must be private. SQLite defaults the audio root to the database directory; PostgreSQL playback requires `conversation_audio`. Only MP3 files inside that root are playable. FFmpeg joins them on request.
 
 Open **Conversations** on the web page. Search by words, UTC time, frequency, type, talk group or radio ID. A matching transcript or checked message returns the whole conversation. The page lists up to 100 related messages per conversation. When a word search matches a message beyond that list but none in it, the page shows a matching excerpt separately. The web server has no login: anyone who can reach it can read this private data and play its audio. Keep it on a private interface. If the store is unavailable, check the paths and regroup it. If audio is unavailable, check the audio root and original files.
+
+### Combine clear digital voice records
+
+When two receivers recorded the same call, use the `event_key` of the primary transmission
+(the row with no `copy_of` in the conversation listing):
+
+```sh
+airsweeper listen conversations --database calls/listen.db --vote EVENT_KEY --output voted.mbe
+```
+
+This writes private binary records for `airsweeper.listen.frames.records`, not playable audio.
+The receivers need aligned clocks and explicit clear calls with saved frame parameters.
+For each matching 20 ms frame the command prefers fewer total corrections, then fewer
+first-block corrections. It retains the primary timing and does not replace either recording.
+Tests use invented parameters and complementary receiver errors, not speech.
+
+### Match control grants to calls
+
+For calls that change frequency between replies, save the checked control messages with
+`--save-data` in the same private SQLite store as the voice calls. The recordings need a
+common UTC clock. Put the control frequency and its logical channel numbers in a private
+JSON file. This invented example maps two DMR Tier III channels to voice frequencies in Hz:
+
+```json
+[{"protocol":"dmr-data","control_hz":440000000,"system_id":"demo","channels":{"3":441000000,"5":442000000}}]
+```
+
+Use one entry per control frequency and protocol. Give unrelated systems different names.
+For `p25-data`, use the full decimal channel number including the identifier bits. For
+`mpt`, map GTC channels to `nfm` calls. Use a new file for the links:
+
+```sh
+airsweeper listen conversations --database calls/listen.db --trunk-map plan.json --output links.jsonl
+```
+
+A clear call needs an unambiguous grant less than two seconds old on its exact frequency
+and slot. Digital group calls must agree with the granted destination. MPT 1327 replies
+must use the same pair of ordinary addresses. The usual pause and access checks still apply.
+Each JSON line links a voice `event_key` to the mapped `system_id` and the estimated
+`call_id` (the conversation key). Keep the links private. Regroup with the map again after
+an import or another rebuild: the store keeps the grouping, not the map or inferred identifiers.
+Tests use synthetic control signals and invented voice events, not speech or recordings from a radio.
 
 ## Transcribe calls locally
 
@@ -615,15 +694,73 @@ Use `--mode` with one of the following names.
 
 * Packet formats include `e9ca`, `fhss-23000`, `cc-76800`, `paired-fsk`, `paired-2400`, `si443x`, `v23-kermit` and `manchester-7812`. The last keeps the time, size and check of a message but none of its contents, which look like the changing code of a key.
 * Meter formats include `mbus-2400`, `mbus-n-b`, `wmbus`, `wize-ld1200` and `zigbee-subghz`.
-* Home and sensor formats include `ramses2`, `zwave`, `x3d`, `toyota-tpms`, `telemetry-crc8`, `sensor-rtl433` and `eurochron`. The external rtl_433 program supplies X3D, Toyota, sensor-rtl433 and Eurochron. Eurochron lacks a checksum and goes into observations.
+* Home and sensor formats include `ramses2`, `zwave`, `x3d`, `toyota-tpms`, `telemetry-crc8`, `sensor-rtl433` and `eurochron`. The external rtl_433 program supplies X3D, Toyota, sensor-rtl433 and a fallback for Eurochron. The `eurochron` reader checks for Nexus-TH first because the same pulses can fit both layouts with different readings. Three matching rows support an observation, not a checked message. Earlier results change only if you read the original recordings again.
 * Radio profiles include `lora`, `meshtastic` and `meshcore`. Check the scope of the integrity result on each row. A valid header alone cannot verify a payload. With a passing PHY CRC-16, the reader returns clear LoRa APRS text or public Meshtastic and LoRaWAN data headers. The Meshtastic application port is inside the protected body. LoRaWAN exposes the low 16 bits of the counter and an optional port. Its MIC is unchecked. Other bodies stay private.
 
 For an already centred complex64 array, pass its actual sample rate as `channel_rate` to `decode_channel`. Device modes default to their rate in `listen_devices.DEVICES`. The original recording rate determines absolute sample offsets.
+
+A mode's default rate is not a measured minimum. For example, `listen` selects 500 ksample/s for `ramses2`. A 100 kHz harvest channel from a 1 MS/s recording keeps 250 ksample/s in its saved clip. The same invented RAMSES frames passed their checks at 200, 250 and 500 ksample/s. This does not establish a lower limit on real signals.
+
+For `tyre-rtl433`, keep the original recording if you might need a wider channel. The planner uses the observed width, which can cover only part of a burst. Resampling a clip cannot restore the missing frequencies. On a missed train of Renault tyre bursts, the reader can retry once at the channel's own 250 or 500 ksample/s. It requires matching readings from separate bursts. No checked result means no packet passed, not that the channel was silent. A missing or failed `rtl_433` is an error.
 
 Use `cc-50000` for coherent 50 kbaud packets with a passing CRC. The `repeated-ppm`, `fsk-30000`, `fsk-2504`, `polled-20000`, `pulse-12` and `ffsk-3b28` modes retain framing observations only. The command writes them to the SQLite observations table and excludes them from checked messages.
 
 Use `qam-10000` for bursts of 10 kbaud QAM packet radio in a 12.5 kHz channel. Each burst gives a row with its start and its measured length. A QPSK frame that passes its BCH code is a checked message. Every other burst, including all in 16QAM and 64QAM, is an observation. The rows hold the lengths from the header and the frame, never the contents. The maker and the meaning are unknown.
 
+
+#### How much does a 30 kbaud match tell you?
+
+Both the sweep and `fsk-30000` keep a size measurement when the framing fits,
+even if the empirical CRC-8/MAXIM-DOW check fails or the tail is up to six bits
+short. The first two bytes after sync are **unprotected**. The first supplies the
+length for framing only. Neither reader saves the packet or identifies the transmitter.
+
+Listening reports only `measured` observations. A sweep can report `decoded`
+for the format alone, only on channels with at least one matching check. The
+sweep must finish every channel tried for this format and have full coverage
+with no known sample loss. A cut cannot establish this.
+
+The sweep counts all `n` distinct complete packets with the required framing
+and length, including failed checks. A short tail is not a trial. The sweep
+counts `k` matches among them. Copies with identical protected bytes and
+terminal byte count once across all windows and channels in the recording,
+even if the unprotected header differs. Different terminal bytes for the same
+body count as separate trials. Assuming independent uniform terminal bytes,
+the chance of at least `k` matches in `n` trials is the binomial upper tail
+with probability `1/256` per trial. The sweep tests this once at the end and
+requires a result strictly below `0.000001`. Three matches in five qualify.
+Three in six do not. This model need not hold for other structured signals.
+
+For a noise estimate, suppose the bits **after** burst selection, clock fitting
+and slicing are independent and equally likely within each candidate. Each
+active run gets one start, one clock and one polarity. Count all nine possible
+sync starts after 60 to 68 symbols, including non-byte alignments. At most
+three of the first 59 transitions can be missing. Either initial bit works.
+Then 16 sync bits must match, one of two length bytes must follow and the
+terminal byte must agree. Adding the chances gives an upper bound per run of
+`9 × (1 + 59 + 1711 + 32509) / 2^59 × 2 / 2^32`. This does not assume that
+overlapping searches are independent.
+
+For a whole recording, add the run limits for every window of every channel
+and piece in both readers, counting overlaps again. Runs in a window are
+disjoint and longer than 270 symbols. For `N` samples at `fs` samples per
+second, count at most `floor(N × 30000 / (270 × fs))` runs. For example,
+on one continuous four-second channel at 240000 samples per second:
+
+* The sweep searches three 1.32 second windows and one second: at most `3 × 146 + 111` runs.
+* Listening searches three 1.015 second windows and one second: at most `3 × 112 + 111` runs.
+
+That gives at most 996 runs or 8964 sync starts, so the model puts the chance
+of any check agreement below `2.49 × 10^-19` per such recording. For framing
+alone multiply by 256, giving less than `6.36 × 10^-17`. Filtering and the fitted
+clock and threshold can correlate bits. This is not a guarantee for radio noise
+or interference.
+
+Neither reader reported a match in 16 synthetic noise recordings of that size
+(64 seconds in total). The two readers saw the same recordings. With zero hits
+in 16 independent trials, the one-sided 95% upper confidence limit for a hit in
+either reader is `1 - 0.05^(1/16)`, about 17%. The test does not establish a
+one-in-a-million rate.
 
 ### Times from external readers
 

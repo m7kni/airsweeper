@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from datetime import UTC, datetime
 from importlib.resources import files
 
 from playwright.sync_api import Locator, Page, expect
@@ -10,6 +11,7 @@ from playwright.sync_api import Locator, Page, expect
 from airsweeper.harvest import evidence, leases
 from tests.viewer import data
 from tests.viewer.data import servers
+from tools.viewer.check_player import until
 from tools.viewer.run import Viewer
 
 PLAN = "ab" * 32
@@ -117,11 +119,46 @@ def _edges(page: Page, viewer: Viewer) -> None:
         expect(page.get_by_text(words)).to_be_visible()
 
 
+def _first_night(page: Page, viewer: Viewer) -> None:
+    """Hold the lookup before sending it, then let the real API choose the night."""
+    page.goto(viewer.url + HOME)
+    expect(_card(page, "The night of Sat 25 Oct 2025")).to_contain_text("recordings")
+    page.evaluate("""() => {
+        const real = window.fetch;
+        const held = new Promise(resolve => { window.releaseNight = resolve; });
+        window.nightRequests = 0;
+        window.fetch = async (url, options) => {
+            const {pathname, searchParams} = new URL(url, location.href);
+            if (pathname === '/api/v1/recordings/latest-night' ||
+                (pathname === '/api/v1/recordings' && searchParams.get('limit') === '1' &&
+                 (searchParams.has('from') || searchParams.has('to')))) {
+                window.nightRequests++;
+                await held;
+            }
+            return real(url, options);
+        };
+        window.restoreFetch = () => { window.fetch = real; };
+    }""")
+    page.goto(viewer.url + "#/home")
+    try:
+        until(page, "window.nightRequests > 0")
+        pending = (
+            page.locator("main").get_by_role("status").filter(has_text="Finding the latest night")
+        )
+        assert pending.is_visible(), "Home did not show a loading skeleton during the night lookup"
+        page.evaluate("window.releaseNight()")
+        expect(_card(page, "The night of Sat 25 Oct 2025")).to_contain_text("recordings")
+        expect(pending).to_have_count(0)
+        assert page.evaluate("window.nightRequests") == 1, "Home used more than one night lookup"
+    finally:
+        page.evaluate("() => { window.releaseNight(); window.restoreFetch(); }")
+
+
 def _newest_night(page: Page, viewer: Viewer) -> None:
     """Home opens where there is something to see. The invented recordings are older than last night."""
-    page.goto(viewer.url + "#/home")
+    page.clock.set_fixed_time(datetime(2026, 2, 1, 12, tzinfo=UTC))
+    _first_night(page, viewer)
     expect(page.get_by_text("Nothing was recorded last night.")).to_be_visible()
-    expect(_card(page, "The night of Sat 25 Oct 2025")).to_be_visible()
     page.get_by_role("link", name="Later night").click()
     expect(_card(page, "The night of Sun 26 Oct 2025")).to_be_visible()
     expect(page.get_by_text("Nothing was recorded last night.")).to_have_count(0)
@@ -152,13 +189,19 @@ def _newest_night(page: Page, viewer: Viewer) -> None:
     expect(_card(page, "The night of Wed 5 Nov 2025")).to_be_visible()
     viewer.pg.execute(
         """INSERT INTO recording(uid,path,radio,start,seconds,centre_hz,rate)
-        VALUES(%s,'/invented/now','EX-Receiver-1',date_trunc('day',now())-interval '1 hour',600,150000000,2400000)""",
+        VALUES(%s,'/invented/now','EX-Receiver-1','2026-01-31T23:00Z',600,150000000,2400000)""",
         ("0" * 31 + "6",),
     )
     page.goto(viewer.url + "#/recordings")
     page.goto(viewer.url + "#/home")
-    expect(_card(page, "Last night")).to_be_visible()
+    expect(_card(page, "Last night")).to_contain_text("1 recording")
     expect(page.get_by_text("Nothing was recorded last night.")).to_have_count(0)
+    # Nothing was recorded until much later. Keep the last night, with a link to the archive.
+    page.clock.set_fixed_time(datetime(2025, 10, 19, 12, tzinfo=UTC))
+    page.goto(viewer.url + "#/recordings")
+    page.goto(viewer.url + "#/home")
+    expect(_card(page, "Last night")).to_contain_text("No recording is known for this night.")
+    expect(page.get_by_text("The newest one started")).to_be_visible()
 
 
 def _no_schedule(page: Page, viewer: Viewer) -> None:

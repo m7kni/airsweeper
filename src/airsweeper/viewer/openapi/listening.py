@@ -2,6 +2,7 @@
 
 from airsweeper.viewer.openapi.common import stream
 from airsweeper.viewer.openapi.schema import (
+    BINARY,
     KEY,
     PICKED,
     REC,
@@ -76,10 +77,17 @@ SCHEMAS = {
             obj(**_WORDS, words=I, errors=arr(I)),
         ),
         answered=T,
+        reference=S,
     ),
 }
 OPERATIONS = {
     "GET /listening": op(obj(tests=arr(ref("ListeningTest")), editable=B)),
+    "GET /listening/leaderboard": op(
+        obj(models=arr(obj(model=S, version=S, words=I, errors=I, decisions=I, wins=I)))
+    ),
+    "GET /listening/{id}/benchmark": op(
+        BINARY, media="application/zip", query={"mode": S, "min_snr": N, "max_snr": N}
+    ),
     "POST /listening/pool": op(
         obj(selection=UUID),
         status=201,
@@ -120,10 +128,17 @@ OPERATIONS = {
     ),
     "POST /listening/{id}/undo": op(obj(saved=B), body=obj(revision=UUID), responses=_CONFLICT),
     **stream("/listening/{id}/{place}/audio/{slot}", "audio/mpeg", "audio/wav"),
+    "POST /listening/{id}/promote": op(
+        obj(count=I, change=nullable(UUID)),
+        body=obj(revision=UUID),
+        responses=_CONFLICT,
+        description="Create one undoable set of transcript corrections without replacing existing edits.",
+    ),
     "GET /listening/{id}/results": op(
         obj(
             **_TEST,
             seed=nullable(_SEED),
+            editable=B,
             rounds=arr(ref("ListeningRound")),
             models=arr(obj(**_SCORES)),
             groups=arr(obj(**_SCORES, mode=S, strength=S)),

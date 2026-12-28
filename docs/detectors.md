@@ -66,7 +66,7 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
-| Length-prefixed 30 kbaud bursts | good | synthetic recordings | - | An alternating preamble and sync followed by a length that agrees with the burst duration. Format measured, no checksum. |
+| Length-prefixed 30 kbaud bursts | good | synthetic recordings | - | Framing measures the size. Distinct CRC-8/MAXIM-DOW agreements across the entire recording can confirm the format. The first two bytes are unprotected. |
 | Paired 5 kbaud bursts | good | synthetic recordings | - | Long and short bursts with separate clock fits, repeated on a half-second grid. Format measured, no checksum. |
 | Repeated 24-bit pulse positions | misses some | synthetic recordings | - | Three matching rows with short pulses and a longer separator. Format measured, no checksum. |
 | Repeated 36-bit pulse positions | misses some | synthetic recordings | - | Three matching rows with half-millisecond pulses. Format measured, no checksum. |
