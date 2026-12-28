@@ -7,7 +7,7 @@ from contextlib import closing
 import pytest
 
 from airsweeper import cli, listen_store
-from airsweeper.harvest import leases
+from airsweeper.harvest import cluster, leases, mark_copies
 from tests.viewer.test_harvest_acceptance import arguments, export
 from tests.viewer.test_harvest_legacy import digest, snapshot
 
@@ -80,6 +80,79 @@ def test_historical_load(postgres, tmp_path, capsys, modern):
             else (False, "placeholder", None, None, reason),
         ]
     assert snapshot(tmp_path / "results") == before
+
+
+def _paired_export(tmp_path, dsn):
+    settings, store, manifest, records = export(tmp_path, dsn)
+    with closing(sqlite3.connect(manifest.parent / "harvest.db")) as db, db:
+        for i, flag in enumerate((True, False, False, None)):
+            fields = dict(
+                source="11", destination="22", time_basis="onset", colour=5, encrypted=flag
+            )
+            if i == 2:
+                fields["privacy_evidence"] = "embedded LC"
+            db.execute(
+                """INSERT INTO calls(event_key,run,recording,utc,frequency_hz,protocol,
+                    status,slot,seconds,source,destination,encrypted,mp3,fields)
+                SELECT ?,1,id,start,?,'dmr',?,1,1,'11','22',?,?,? FROM recordings""",
+                (
+                    f"{i + 1:02x}" * 32,
+                    200000000 + i // 2 * 25000 + i % 2 * 400,
+                    "encrypted-skip" if flag else "ok",
+                    int(bool(flag)),
+                    None if flag else "placeholder",
+                    json.dumps(fields),
+                ),
+            )
+    records[1]["digest"] = _seal(manifest)
+    cluster.command([settings, *arguments(tmp_path / "receipt", records, store)])
+    return [settings, "load", "--legacy", str(store)]
+
+
+def test_offline_copy_decisions(postgres, tmp_path):
+    pg, dsn = postgres
+    load = _paired_export(tmp_path, dsn)
+    for _ in range(2):
+        cluster.command(load)
+        assert pg.execute("SELECT count(*) FROM radio.call").fetchone() == (4,)
+        assert not mark_copies.correct(pg), "pending copy decisions after load"
+        assert not mark_copies.correct(pg, clear=True), "pending copy confirmations after load"
+        assert pg.execute("""SELECT e.encrypted,c.mp3 IS NOT NULL
+            FROM radio.event e JOIN radio.call c ON c.event_id=e.id
+            ORDER BY e.freq_hz""").fetchall() == [
+            (True, False),
+            (True, False),
+            (False, True),
+            (False, True),
+        ]
+        cluster.command([load[0], "finalise", *load[2:]])
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_offline_copy_verification(postgres, tmp_path, monkeypatch, pending):
+    pg, dsn = postgres
+    load = _paired_export(tmp_path, dsn)
+    correct = mark_copies.correct
+    steps = []
+
+    def inspect(conn, *, apply=False, clear=False):
+        if not steps:
+            # A second connection, as used by the viewer and audio consumers.
+            assert pg.execute("SELECT count(*) FROM radio.call").fetchone() == (0,)
+        steps.append((apply, clear))
+        result = correct(conn, apply=apply, clear=clear)
+        return {"pending": [1]} if not apply and clear == pending else result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mark_copies, "correct", inspect)
+        with pytest.raises(leases.PlanError, match="copy"):
+            cluster.command(load)
+    assert steps[:2] == [(True, False), (True, True)]
+    assert (False, pending) in steps
+    assert pg.execute("SELECT count(*) FROM radio.call").fetchone() == (0,)
+    assert pg.execute("SELECT count(loaded) FROM radio.harvest_job").fetchone() == (0,)
+    cluster.command(load)
+    assert pg.execute("SELECT count(*) FROM radio.call").fetchone() == (4,)
 
 
 def test_ordinary_seed_requires_observations(postgres, tmp_path, capsys):
