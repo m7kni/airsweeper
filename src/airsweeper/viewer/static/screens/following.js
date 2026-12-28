@@ -17,7 +17,7 @@ const page = (id) => link("following", { filters: { id } });
 function activity(ctx, id, data, reload) {
   const path = `/follows/${id}`;
   const stop = () => confirm({ title: "Stop following?", action: "Stop following",
-    text: `Remove any alert and forget the read position for ${data.name}. This does not delete any saved search.`,
+    text: `Forget the read position for ${data.name}. Any alert and its history stay in Alerts. This does not delete any saved search.`,
     onConfirm: async () => {
       await send("DELETE", path);
       ctx.go(link("following"), { replace: Boolean(ctx.filters.id) });

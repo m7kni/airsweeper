@@ -4,6 +4,7 @@ import { link } from "../core/address.js";
 import { get, send } from "../core/api.js";
 import { $, h } from "../core/dom.js";
 import { anchor, button, check, field, note } from "../core/parts.js";
+import { singleKeysEnabled } from "../core/shortcuts.js";
 import { full } from "../core/time.js";
 
 const kinds = { transcript: "Compare transcripts", sound: "Compare sound", words: "Type the words", ratings: "Rate comfort and clarity" };
@@ -264,7 +265,7 @@ async function render(view, ctx) {
           if (!active() || event.defaultPrevented || event.repeat || event.isComposing || event.metaKey || event.altKey ||
               event.ctrlKey || $("dialog[open]") || event.target.closest("input, select, textarea, #panel, #player")) return;
           const key = event.code.startsWith("Digit") ? event.code.slice(-1) : event.key.toLowerCase();
-          if (/^[0-9rsabcn]$/.test(key)) {
+          if (singleKeysEnabled() && /^[0-9rsabcn]$/.test(key)) {
             event.preventDefault();
             view.shortcut(key, event.shiftKey);
           }

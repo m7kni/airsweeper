@@ -65,14 +65,14 @@ def _checked(fm: NDArray[np.floating]) -> bool:
             return ((hz < 0) ^ high[start]).astype(np.uint8) * 2 + (abs(hz) > 1296)
 
         first_slot = int(slot[start] ^ high[start])
-        if listen_dmr._short_link(dibits, first_slot) is not None:
+        if listen_dmr._short_word(dibits, first_slot) is not None:
             return True
     return False
 
 
 class ShortLink:
     name = "dmr-short-lc"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = ("dmr-short-lc",)
     needs: tuple[str, ...] = ()

@@ -5,7 +5,7 @@ import tracemalloc
 import numpy as np
 import pytest
 
-from airsweeper.harvest import decode, parse
+from airsweeper.harvest import decode, parse, stream
 from airsweeper.harvest.stream import Tuning, windows
 from airsweeper.sigmf import Meta, RecordingError
 from airsweeper.synth import generators
@@ -13,12 +13,10 @@ from airsweeper.synth.base import fm
 from airsweeper.synth.scene import Placement
 from tests.helpers import record
 
-SWITCH = "AIRSWEEPER_COMPARE_STREAM_BANK"
 CENTRE = 200_000_000
 
 
-def test_borrowed_chunk_is_not_copied_whole(tmp_path, monkeypatch):
-    monkeypatch.setenv(SWITCH, "1")
+def test_borrowed_chunk_is_not_copied_whole(tmp_path):
     # One large borrowed chunk. Only one four-second window at 100 kS/s is due.
     block = np.broadcast_to(fm(np.array([0.0]), 500_000), 5_000_000)
     meta = Meta("test", "cf32_le", 500_000, CENTRE, block.size, "", "test")
@@ -55,9 +53,9 @@ def test_windows_are_identical_across_boundaries(tmp_path, monkeypatch, extra):
         np.testing.assert_array_equal(np.concatenate(seen), iq)
         return frames
 
-    monkeypatch.delenv(SWITCH, raising=False)
-    before = collect()
-    monkeypatch.setenv(SWITCH, "1")
+    with monkeypatch.context() as fallback:
+        fallback.setattr(stream, "_plan", lambda *_: None)
+        before = collect()
     after = collect()
     assert before and after[-1][-1] == iq.size
     for (m, t, a, stop), (minute, tune, b, end) in zip(before, after, strict=True):
@@ -76,9 +74,9 @@ def test_wide_batch_preserves_even_quiet_channel_measurements(tmp_path, monkeypa
     def collect():
         return list(windows(tmp_path, meta, tunes, blocks=iter([iq] * 20)))
 
-    monkeypatch.delenv(SWITCH, raising=False)
-    before = collect()
-    monkeypatch.setenv(SWITCH, "1")
+    with monkeypatch.context() as fallback:
+        fallback.setattr(stream, "_plan", lambda *_: None)
+        before = collect()
     for (_, _, a, _), (_, _, b, _) in zip(before, collect(), strict=True):
         np.testing.assert_array_equal(b.iq, a.iq)
         assert b.candidate == a.candidate
@@ -97,19 +95,28 @@ def test_scan_keeps_checked_pages_and_observations(tmp_path, monkeypatch):
     path = (tmp_path / meta.file).with_suffix(".sigmf-meta")
     plan = parse([f"{hz}:15000:packet-pocsag", f"{hz}:15000:observe"])
     work = decode.Work(path, meta, plan, 0, False, tmp_path, True)
-    monkeypatch.delenv(SWITCH, raising=False)
-    before, errors, _, digest = decode.scan(work, None)
+    with monkeypatch.context() as fallback:
+        fallback.setattr(stream, "_plan", lambda *_: None)
+        before, errors, _, digest = decode.scan(work, None)
     assert not errors and before and digest
     assert any(r.checked_words for r in before.values())
     assert {"observations", "messages"} <= {kind for r in before.values() for kind, _ in r.output}
-    monkeypatch.setenv(SWITCH, "1")
     after, errors, _, actual = decode.scan(work, None)
     assert not errors and actual == digest
     assert after == before
 
 
-def test_read_failure_does_not_flush_an_incomplete_cut(tmp_path, monkeypatch):
-    monkeypatch.setenv(SWITCH, "1")
+def test_circular_cut_outside_input_keeps_its_samples(tmp_path):
+    rate = 200_000
+    iq = fm(np.full(42_000, -98_000.0), rate)
+    meta = Meta("test", "cf32_le", rate, CENTRE, iq.size, "", "test")
+    tune = Tuning(CENTRE + 102_000, 15_000)
+    [(_, _, channel, stop)] = windows(tmp_path, meta, {tune}, blocks=iter([iq]))
+    assert channel.centre_hz == tune.centre and stop == iq.size
+    np.testing.assert_allclose(channel.iq[100:-100], iq[0], atol=1e-4)
+
+
+def test_read_failure_does_not_flush_an_incomplete_cut(tmp_path):
     meta = Meta("test", "cf32_le", 200_000, CENTRE, 100_000, "", "test")
 
     def broken():

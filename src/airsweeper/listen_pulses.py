@@ -68,16 +68,17 @@ def read(iq, rate, mode):
                         },
                     )
         else:
-            for start, offset, length in burst_formats._fsk_bursts(part, rate):
+            spec = burst_formats.LENGTH_FSK
+            for start, offset, length in spec.bursts(part, rate):
                 if start < step:
                     yield (
                         float((i + start) / rate),
                         None,
                         {
-                            "certainty": "measured",
+                            "certainty": spec.certainty.name.lower(),
                             "modulation": "2-FSK",
-                            "symbol_rate": burst_formats._BAUD,
-                            "sync": "2DD4",
+                            "symbol_rate": spec.baud,
+                            "sync": spec.sync.hex().upper(),
                             "length": length,
                             "offset_hz": round(offset),
                         },

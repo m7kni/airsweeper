@@ -8,9 +8,14 @@ import { address, isOpen, openItem } from "./router.js";
 const opener = (item) => ({ type: "button", "data-open": true, on: { click: () => openItem(item) } });
 const row = ({ key }, cls = "", keys = [key]) => ({ class: `${cls.trim()} ${keys.some(isOpen) ? "open" : ""}`.trim() || undefined, "data-key": key });
 
-const bar = (strength) =>
-  h("span", { class: "str", "data-tip": `${strength} dB above the noise` },
-    h("i", { style: { width: `${Math.max(0, Math.min(100, (strength / 45) * 100))}%` } }));
+const bar = (strength) => {
+  const text = `${strength} dB above the noise`;
+  return [
+    h("span", { class: "str", "data-tip": text, "aria-hidden": "true" },
+      h("i", { style: { width: `${Math.max(0, Math.min(100, (strength / 45) * 100))}%` } })),
+    h("span", { class: "sr" }, text), // Outside the bar, which is hidden on narrow screens.
+  ];
+};
 
 /**
  * item: {key, rec}. icon: a name from icons.js. dashed: true for an unknown signal. sub: short texts

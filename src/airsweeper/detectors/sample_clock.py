@@ -33,14 +33,22 @@ class SampleClock:
     def wants(self, candidate: Candidate) -> bool:
         return candidate.width_hz <= 25_000 and candidate.longest_s >= 1 and candidate.duty > 0.9
 
+    @staticmethod
+    def grid_error(offset: float, rate_hz: int, width_hz: int) -> float | None:
+        """Signed tuning correction if the cut contains a possible clock line."""
+        step = rate_hz / 10
+        multiple = round(offset / step)
+        residual = multiple * step - offset
+        if abs(multiple) not in (1, 3) or abs(residual) > width_hz / 2:
+            return None
+        return residual
+
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
         if not self.wants(subject.candidate) or len(subject.times) != 1 or subject.seconds < 1:
             return
         offset = subject.centre_hz - context.centre_hz
-        step = context.rate_hz / 10
-        multiple = round(offset / step)
-        residual = multiple * step - offset
-        if abs(multiple) not in (1, 3) or abs(residual) > subject.candidate.width_hz / 2:
+        residual = self.grid_error(offset, context.rate_hz, subject.candidate.width_hz)
+        if residual is None:
             return
         rate = subject.rate_hz
         ripple = context.rate_hz / RIPPLE_SAMPLES

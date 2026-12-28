@@ -7,17 +7,21 @@ import os
 import signal
 import sys
 import time
-from collections.abc import Callable, Sequence
-from contextlib import closing
+from collections.abc import Callable, Generator, Sequence
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from textwrap import fill
+from typing import TYPE_CHECKING
 
 from airsweeper import __version__, diagnostics, packs
 from airsweeper.config import ConfigError, PassPlan, load
 from airsweeper.listen_devices import DEVICES, FAMILIES
-from airsweeper.listen_readers import NARROW_MODES
+from airsweeper.listen_readers import NARROW_MODES, OFFLINE_PICTURE_READERS
 from airsweeper.storage import GB, Folder
+
+if TYPE_CHECKING:
+    from airsweeper.sources.lock import Planned
 
 OK, FAILED, USAGE = 0, 1, 2
 UNRECORDED = "no recording matches"
@@ -73,6 +77,7 @@ _LISTEN_MODE_GROUPS = {
         "nxdn-data",
     ),
     **FAMILIES,
+    "offline pictures": tuple(OFFLINE_PICTURE_READERS),
 }
 
 
@@ -145,7 +150,7 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument(
         "--save-data",
         action="store_true",
-        help="save checked positions and messages in the private database",
+        help="save private data, including checked messages, positions and pictures",
     )
     command.add_argument(
         "--mode",
@@ -159,6 +164,10 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--to", dest="before", metavar="ISO_TIME")
     command = add("analyse", "only analyse")
     command.add_argument("--once", action="store_true", help="stop when nothing is left to do")
+    integrations = commands.add_parser("integrations", help="run an opt-in integration")
+    integrations.add_subparsers(required=True).add_parser(
+        "sondehub", help="preview or send checked weather balloon telemetry to a local receiver"
+    )
     commands.add_parser("cluster", help="run and control a shared harvest across machines")
     commands.add_parser("cluster-plan", help="plan a shared harvest from recordings or a catalogue")
     commands.add_parser("cluster-check", help="check a shared harvest node before seeding")
@@ -336,20 +345,32 @@ class App:
             raise ConfigError(f"no pass called {', '.join(missing)}; there is: {', '.join(known)}")
         return [known[name] for name in names]
 
-    def everyone(self):
+    def everyone(self, plans: dict[str, Planned] | None = None, *, recording: str | None = None):
         """Every radio with what it can do."""
         from airsweeper.sources import SourceError, describe, radios, shared
 
         if found := shared():
             return found
-        for radio in radios(self.config):
+        configured = radios(self.config)
+        # Concurrent record commands must each publish their own radio before asking the other.
+        # Restore configuration order below because it decides which radio gets each slice.
+        capabilities = {}
+        for radio in sorted(configured, key=lambda item: item.label != recording):
             try:
-                found.append((radio, describe(radio)))
+                plan = plans.get(radio.label) if plans else None
+                info = describe(
+                    radio,
+                    inherited=plan.guards if plan else (),
+                    other=recording is not None and radio.label != recording,
+                )
+                if plan:
+                    plan.publish(info)
+                capabilities[radio.label] = info
             except SourceError as error:
                 raise Failure(f"{radio.label}: {error}") from error
-        if not found:
+        if not configured:
             raise Failure("no radio found. Is it plugged in? Try: airsweeper doctor")
-        return found
+        return [(radio, capabilities[radio.label]) for radio in configured]
 
     # commands
 
@@ -426,25 +447,36 @@ class App:
                     f'country:     none chosen. Add --country NAME, or country = "NAME" in config.toml. There is: {others}'
                 )
 
-    def _wait(self, label: str | None = None) -> None:
-        """Wait for the time given with --at. The radios are announced, so a live user gets a warning."""
-        if not self.args.at:
+    @contextmanager
+    def _wait(self, label: str | None = None) -> Generator[dict[str, Planned]]:
+        """Keep the selected radio from discovery onwards, unless a supervisor did discovery."""
+        from airsweeper.sources import lock, radios, shared
+
+        if not self.args.at and (label is None or shared()):
+            yield {}
             return
         from airsweeper.listen.recordings import utc
-        from airsweeper.sources import lock, radios
 
         try:
-            at = utc(self.args.at).timestamp()
+            at = utc(self.args.at).timestamp() if self.args.at else 0.0
         except ValueError as error:
             raise ConfigError(f"--at: {error}") from error
-        lock.wait([r for r in radios(self.config) if label in (None, r.label)], at)
+        selected = [r for r in radios(self.config) if label in (None, r.label)]
+        try:
+            with lock.wait(selected, at) as plans:
+                yield plans
+        except lock.Refused as error:
+            raise Failure(str(error)) from error
 
     def run(self) -> int:
+        with self._wait() as plans:
+            return self._run(plans)
+
+    def _run(self, plans: dict[str, Planned]) -> int:
         from airsweeper.sources import share
         from airsweeper.supervise import Supervisor
 
-        self._wait()
-        everyone = self.everyone()
+        everyone = self.everyone(plans)
         share(everyone)
         self._say_plan(everyone)
         self.folder.make()
@@ -452,26 +484,41 @@ class App:
         for radio, _ in everyone:
             extra = [part for name in self.args.passes or () for part in ("--pass", name)]
             keeper.add(
-                f"record {radio.label}", "record", "--radio", radio.label, *extra, *self.shared()
+                f"record {radio.label}",
+                "record",
+                "--radio",
+                radio.label,
+                *extra,
+                *self.shared(),
+                plan=plans.get(radio.label),
             )
         keeper.add("analyse", "analyse", *self.shared())
         keeper.add("page", "web", *self.shared())
         return keeper.run()
 
     def record(self) -> int:
-        from airsweeper.record import Recorder
-        from airsweeper.sources import SourceError, open_source
+        with self._wait(self.args.radio) as plans:
+            return self._record(plans)
 
-        self._wait(self.args.radio)
-        everyone = self.everyone()
+    def _record(self, plans: dict[str, Planned]) -> int:
+        from airsweeper.record import Recorder
+        from airsweeper.sources import Locked, SourceError, lock, open_source
+
+        everyone = self.everyone(plans, recording=self.args.radio)
         labels = [radio.label for radio, _ in everyone]
         wanted = self.args.radio or (labels[0] if len(labels) == 1 else "")
         if wanted not in labels:
             raise ConfigError(f"choose a radio with --radio: {', '.join(labels)}")
         radio = next(radio for radio, _ in everyone if radio.label == wanted)
+        plan = plans.get(wanted)
+        inherited = plan.guards if plan else lock.inherited_guards()
         try:
-            with closing(open_source(radio)) as source:
-                Recorder(self.folder, self.config, radio, everyone, source).run(self.passes())
+            opened = open_source(radio, inherited=inherited) if inherited else open_source(radio)
+            with closing(opened) as source:
+                recorder = Recorder(self.folder, self.config, radio, everyone, source)
+                if not plan and isinstance(source, Locked):
+                    source.held.publish(recorder.info)
+                recorder.run(self.passes())
         except SourceError as error:
             raise Failure(f"{radio.label}: {error}") from error
         return OK
@@ -918,6 +965,10 @@ def _listen_modes(argv: Sequence[str]) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     values = list(sys.argv[1:] if argv is None else argv)
+    if values[:2] == ["integrations", "sondehub"]:
+        from airsweeper.sondehub_command import command as sondehub
+
+        return sondehub(values[2:], prog="airsweeper integrations sondehub")
     if values[:1] == ["cluster"]:
         from airsweeper.harvest import cluster
 
@@ -958,7 +1009,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         worker = args.command == "_job"
         role = args.kind if worker else args.command
-        with diagnostics.command(role, worker=worker) as run:
+        with diagnostics.command(role, worker=worker, once=getattr(args, "once", False)) as run:
             with diagnostics.phase("load"):
                 app = App(args)
                 command: Callable[[], int] = getattr(

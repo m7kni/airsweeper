@@ -155,7 +155,7 @@ Choose **Follow** on a filtered list in Calls, Search or an identity, or beside 
 
 Only **Mark all as seen** advances the read position. It covers the whole result, not just the newest items shown. All browsers share it. A recording loaded afterwards but heard before the snapshot appears as imported late. The chart counts matches by day heard, including late imports. New participants are senders not seen in previous matches.
 
-The queue takes the latest hundred unseen calls with sound, including late ones. It uses the preferred reception. Calls without sound still count but never take up queue places. It does not mark anything as seen. Stopping a follow forgets its read position. The backup includes both follows and their read positions.
+The queue takes the latest hundred unseen calls with sound, including late ones. It uses the preferred reception. Calls without sound still count but never take up queue places. It does not mark anything as seen. **Stop following** forgets the read position but does not delete any saved search. See [Alerts](#alerts) for what happens to the alert. The backup includes both follows and their read positions.
 
 ## Alerts
 
@@ -177,7 +177,7 @@ To check new results automatically, choose **Create alert** in Search or **Creat
 
 The number beside **Alerts** counts rules with unread matches. The viewer checks about once a minute. Open **Unread** for one summary per rule, even after a large load. Its total counts transmissions and it keeps up to five examples. The viewer uses [reception choices](receptions.md) and groups other tunings. A reload with the same item keys cannot repeat an alert. A new decode can change an item key.
 
-**Mark seen** moves the displayed summary to **Seen** on all browsers. Each rule keeps the last summary marked seen. If another match has arrived, refresh and check it first. **Turn off** pauses the rule. Open **Off** and preview again to resume without a backlog. **Remove alert** under **Rule details** forgets the alert and its matches. It keeps the original follow. Stopping that follow removes its alert too. Alerts and follows share a limit of 50 and the same backup.
+**Mark seen** moves the displayed summary to **Seen** on all browsers. Each rule keeps the last summary marked seen. If another match has arrived, refresh and check it first. **Turn off** pauses the rule. Open **Off** and preview again to resume without a backlog. **Remove alert** under **Rule details** forgets the alert and its matches. It keeps the original follow if you still follow it. Stopping a follow keeps its alert and alert history. Alerts and follows share a limit of 50 and the same backup.
 
 ### Local webhook
 

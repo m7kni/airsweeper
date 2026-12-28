@@ -133,6 +133,76 @@ lock = "{lock}"
     assert "gate" not in stdout + stderr
 
 
+def test_native_word_alignment():
+    from airsweeper import cohere_batch
+
+    class Batch(dict):
+        def to(self, *args, **kwargs):
+            return self
+
+    class Logits:
+        def float(self):
+            return self
+
+        def softmax(self, axis):
+            return self
+
+        def gather(self, axis, ids):
+            return np.array([[0.85]])
+
+    torch = SimpleNamespace(stack=lambda rows, dim: np.stack(rows, axis=dim))
+    output = SimpleNamespace(
+        sequences=np.array([[1, 2, 3]]),
+        scores=[Logits(), Logits()],
+        alignment_logits=SimpleNamespace(word_timestamp_logits=np.array([[[0, 1]]])),
+    )
+    model = SimpleNamespace(
+        dtype="test",
+        generation_config=SimpleNamespace(eos_token_id=3),
+        generate=lambda **kwargs: output,
+    )
+    batch = Batch(attention_mask=np.ones((1, 8)), audio_chunk_index=[(0, None)])
+
+    def align(texts, logits, mask, language):
+        assert texts == ["orange"] and language == "en"
+        assert logits is output.alignment_logits and mask is batch["attention_mask"]
+        return [{"chunks": [{"text": "orange", "timestamp": (0.08, 0.48)}], "unaligned_words": []}]
+
+    processor = SimpleNamespace(
+        apply_transcription_request=lambda *args, **kw: batch,
+        decode=lambda *args, **kw: ["orange"],
+        align_word_timestamps=align,
+        word_start_token="blank",
+        alignment_tokenizer=SimpleNamespace(convert_tokens_to_ids=lambda token: 0),
+    )
+    [row] = cohere_batch.decode(model, processor, [np.zeros(16000)], torch, word_timestamps=True)
+    assert row["complete"] and row["confidence"] == 0.85
+    assert row["words"] == [{"text": "orange", "start": 0.08, "end": 0.48}]
+
+
+def test_microbatch_limit(monkeypatch):
+    from airsweeper import diagnostics
+
+    def child(cmd, **kwargs):
+        assert 1 <= int(cmd[-1]) <= 6
+        return subprocess.CompletedProcess(cmd, 0, json.dumps([{}] * 64))
+
+    monkeypatch.setattr(diagnostics, "run_program", child)
+    Cohere("python", "local", "a", "cpu", "b").decode([np.zeros(16)] * 64)
+
+
+def test_microbatch_tail():
+    from airsweeper import cohere_batch
+
+    class Processor:
+        def apply_transcription_request(self, samples, **kwargs):
+            assert np.array_equal(samples[0], np.r_[np.ones(17), np.zeros(463)])
+            raise StopIteration
+
+    with pytest.raises(StopIteration):
+        cohere_batch.decode(None, Processor(), [np.ones(17)], None)
+
+
 def test_offline_batch_interpreter_without_gpu(tmp_path, monkeypatch):
     import sys
 

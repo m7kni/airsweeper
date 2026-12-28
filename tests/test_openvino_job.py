@@ -94,6 +94,51 @@ def test_job_writes_model_readings_and_check_is_read_only(postgres, tmp_path):
     assert pg.execute("SELECT * FROM radio.transcript ORDER BY model").fetchall() == before
 
 
+def test_openvino_profile(postgres, tmp_path):
+    command = _command(postgres, tmp_path, "marine-fm", "airband-am")
+    config = tmp_path / "profile.toml"
+    config.write_text(f"""[speech]
+backend='openvino'
+dsn_file='{command[4]}'
+root=['{command[6]}']
+python='{command[8]}'
+models='{command[10]}'
+""")
+    assert _run(
+        [sys.executable, "-m", "airsweeper", "listen", "transcribe", "--config", str(config)]
+    ) == {"waiting": 0, "done": 2, "failed": 0}
+    assert (tmp_path / "invocations").read_text().splitlines() == [
+        "cohere-transcribe-2",
+        "atc-whisper",
+    ]
+
+
+def test_nano_profile_keeps_both_models(postgres, tmp_path):
+    pg, _ = postgres
+    command = _command(postgres, tmp_path, "marine-fm")
+    assert _run(command)["done"] == 1
+    config = tmp_path / "nano.toml"
+    config.write_text(f"""[speech]
+backend='openvino'
+model='cohere-transcribe-2-nano'
+dsn_file='{command[4]}'
+root=['{command[6]}']
+python='{command[8]}'
+models='{command[10]}'
+""")
+    args = [sys.executable, "-m", "airsweeper", "listen", "transcribe", "--config", str(config)]
+    for _ in range(2):
+        assert _run(args)["done"] == 1
+    assert (tmp_path / "invocations").read_text().splitlines() == [
+        "cohere-transcribe-2",
+        "cohere-transcribe-2-nano",
+    ]
+    assert pg.execute("SELECT model FROM radio.transcript ORDER BY model").fetchall() == [
+        ("cohere-transcribe-2",),
+        ("cohere-transcribe-2-nano",),
+    ]
+
+
 def test_timeout_stops_reader_and_exhaustion_survives_restart(postgres, tmp_path):
     pg, _ = postgres
     command = _command(postgres, tmp_path, "nfm")
@@ -104,6 +149,36 @@ def test_timeout_stops_reader_and_exhaustion_survives_restart(postgres, tmp_path
         ("failed", 3, "timeout", None)
     ]
     assert len((tmp_path / "invocations").read_text().splitlines()) == 3
+
+
+def test_replica_watcher_delays_timeout(postgres, tmp_path):
+    pg, _ = postgres
+    command = _command(postgres, tmp_path, "nfm")
+    (tmp_path / "hang").touch()
+    with subprocess.Popen(
+        [*command, "--watch", "1", "--timeout", "1"], stdout=subprocess.PIPE
+    ) as watcher:
+        try:
+            # Initial count, after the first failure, then after the next poll.
+            for _ in range(3):
+                assert watcher.stdout and select.select([watcher.stdout], [], [], 15)[0]
+                assert json.loads(watcher.stdout.readline())["waiting"] == 1
+            assert pg.execute("SELECT failure,attempts FROM radio.transcript").fetchall() == [
+                ("timeout", 1)
+            ]
+        finally:
+            watcher.terminate()
+            watcher.wait(timeout=10)
+
+
+def test_replica_rejects_bad_audio_once_and_continues(postgres, tmp_path):
+    pg, _ = postgres
+    command = _command(postgres, tmp_path, "nfm", "marine-fm")
+    (tmp_path / "1.mp3").write_bytes(b"invalid")
+    assert _run(command) == {"done": 1, "failed": 1, "waiting": 0}
+    assert pg.execute(
+        "SELECT failure,attempts FROM radio.transcript WHERE state='failed'"
+    ).fetchall() == [("invalid_audio", 1)]
 
 
 def test_watcher_takes_new_audio_after_idle_and_excludes_another_reader(postgres, tmp_path):

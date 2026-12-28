@@ -12,12 +12,14 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator
 from compression import zstd
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 
 from airsweeper.channel import Channel, percentile
 from airsweeper.listen import fragments, periodicity
+from airsweeper.listen.decoder import Decoder
 from airsweeper.listen_devices import DEVICES, PACKET_LEAD_DIVISOR, PACKET_LOOKAHEAD
 from airsweeper.model import Certainty, Evidence
 from airsweeper.sigmf import Meta
@@ -793,17 +795,31 @@ def picture_mode(mode: str) -> bool:
 
 
 def voice(
-    meta: Meta, channel: Channel, mode: str, folder: Path, path: Path, *, pcm: bool = False
+    meta: Meta,
+    channel: Channel,
+    mode: str,
+    folder: Path,
+    path: Path,
+    *,
+    pcm: bool = False,
+    decoder: Decoder | None = None,
 ) -> Iterator[Event]:
     def run():
-        return list(_voice(meta, channel, mode, folder, path, pcm=pcm)), None
+        return list(_voice(meta, channel, mode, folder, path, pcm=pcm, decoder=decoder)), None
 
     rows, _ = checkpoint.capture(channel, ("voice", mode, pcm), run)
     yield from rows
 
 
 def _voice(
-    meta: Meta, channel: Channel, mode: str, folder: Path, path: Path, *, pcm: bool = False
+    meta: Meta,
+    channel: Channel,
+    mode: str,
+    folder: Path,
+    path: Path,
+    *,
+    pcm: bool,
+    decoder: Decoder | None,
 ) -> Iterator[Event]:
     """Share the standalone reader. Only publish clear calls after a complete batch."""
     from scipy.signal import resample_poly
@@ -846,10 +862,10 @@ def _voice(
     else:
         iq = resample_poly(channel.iq, up, down).astype(np.complex64, copy=False)
     with tempfile.TemporaryDirectory(dir=root) as staging:
-        if pcm:
-            batch = listen.decode_channel(cut, hz, iq, mode, codec="wav", work=Path(staging))
-        else:
-            batch = listen.decode_channel(cut, hz, iq, mode, work=Path(staging))
+        read = partial(listen.decode_channel, cut, hz, iq, mode, work=Path(staging))
+        if decoder is not None:
+            read = partial(read, decoder=decoder)
+        batch = read(codec="wav") if pcm else read()
         channel_id = (
             hashlib.sha256(memoryview(channel.iq).cast("B")).digest() if batch.calls else b""
         )
@@ -965,6 +981,8 @@ def call_window(
     path: Path,
     first: int,
     stop: int,
+    *,
+    decoder: Decoder | None = None,
 ) -> list[Event]:
     """Decode with guard samples and keep only the audio owned by this core."""
     from dataclasses import replace
@@ -987,7 +1005,7 @@ def call_window(
     narrow = Channel(
         replace(core.candidate, spans=times), rate, merged.iq[left:right], times, core.noise_power
     )
-    batch = list(voice(meta, narrow, mode, folder, path, pcm=True))
+    batch = list(voice(meta, narrow, mode, folder, path, pcm=True, decoder=decoder))
     calls.batch = batch
     calls.next_sample = stop
     calls.until = round(min(end, merged.times[-1].stop) * meta.rate_hz)

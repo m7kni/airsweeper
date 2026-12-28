@@ -40,6 +40,14 @@ false_limit = 0.01
 tested = "synthetic"
 crosscheck = ""
 
+[knx-rf]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
 [mbus-2400]
 experimental = false
 weak = false

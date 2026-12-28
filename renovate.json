@@ -18,6 +18,13 @@
     {
       "matchPackageNames": ["FFmpeg/FFmpeg"],
       "prBodyNotes": ["The build fails until the checksum in the `Dockerfile` is changed by hand. Check the signature of the release first, as the comment there says."]
+    },
+    {
+      "description": "PostgreSQL major upgrades need a planned data directory migration. CI, tests and smoke checks use PostgreSQL 18.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["paradedb/paradedb"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
     }
   ]
 }

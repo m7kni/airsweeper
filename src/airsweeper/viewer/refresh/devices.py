@@ -71,7 +71,7 @@ def for_recording(uid: LiteralString) -> LiteralString:
         name,unit,value,freq_hz,NULL FROM latest"""
 
 
-@refresh.step(STEP)
+@refresh.step(STEP, depends=(PARTIES,))
 async def _devices(conn: AsyncConnection, recording: UUID) -> None:
     await conn.execute("DELETE FROM viewer_derived.device_total WHERE recording=%s", (recording,))
     if await (

@@ -10,12 +10,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from airsweeper import listen_dmr
 from airsweeper.channel import Channel
 from airsweeper.cli import main
 from airsweeper.detectors.base import Context
 from airsweeper.detectors.dmr_short_lc import ShortLink
 from airsweeper.model import Candidate, Certainty, Evidence, Span
 from airsweeper.synth.base import IQ
+from airsweeper.synth.dmr_data import short_control
 from airsweeper.synth.dmr_short_lc import without_sync
 from airsweeper.synth.fourfsk import make_dmr_base
 from airsweeper.synth.scene import write_scene
@@ -53,6 +55,23 @@ def examine(iq: IQ, *, split: bool = False) -> list[Evidence]:
     candidate = Candidate(0, -6250, 6250, 0, 18, 20, 1, pieces)
     subject = Channel(candidate, 48_000, iq, pieces, 0.01)
     return list(ShortLink().examine(subject, Context(0, 48_000, seconds)))
+
+
+@pytest.mark.parametrize("word", [0, 1 << 24, 7 << 24 | 42], ids=["null", "activity", "unknown"])
+def test_checked_short_control_without_site_fields(word: int) -> None:
+    # ETSI TS 102 361-2 table B.3: Null Message and Activity Update.
+    iq = short_control(np.random.default_rng(1), word)
+    assert not listen_dmr.read(iq, 48_000)[0]
+    (result,) = examine(iq)
+    assert result.certainty == Certainty.DECODED and not result.content
+    assert result.facts == {"check": "Four TACT, BPTC(68,36) and CRC-8", "symbol_rate": 4800}
+
+
+def test_null_requires_real_fragments() -> None:
+    for damage in ("crc", "tact", "parity"):
+        assert not examine(short_control(np.random.default_rng(1), 0, damage=damage))
+    # A steady carrier has no alternating TACT, even if all the payload bits slice to zero.
+    assert not examine(np.ones(48_000, dtype=np.complex64))
 
 
 @pytest.mark.parametrize("damage", ["crc", "tact", "parity"])

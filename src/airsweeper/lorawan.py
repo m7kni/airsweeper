@@ -1,10 +1,13 @@
-"""LoRaWAN 1.1 sections 4 and 6.2. Public fields of PHY-checked frames only."""
+"""LoRaWAN 1.1 sections 4 and 6.2. Public fields, without addresses on unchecked downlinks."""
 
 
-def public(data: bytes) -> dict:
+def public(data: bytes, *, checked: bool = True) -> dict:
+    """Return structural fields only for an RP002 downlink without a PHY CRC."""
     if len(data) < 12 or data[0] & 31:
         return {}
     kind = data[0] >> 5
+    if not checked and kind not in (3, 5):
+        return {}
     if kind in (0, 6):
         return _join(data, kind)
     if kind not in (2, 3, 4, 5):
@@ -13,13 +16,10 @@ def public(data: bytes) -> dict:
     end = len(data) - 4
     if port > end or port == end - 1 or (8 < port < end and data[port] == 0):
         return {}
-    address = int.from_bytes(data[1:5], "little")
     up = kind in (2, 4)
     item = {
         "network": "lorawan",
         "direction": "uplink" if up else "downlink",
-        "device_address": address,
-        "header_hex": data[:8].hex(),
         "confirmed": kind >= 4,
         "control": data[5],
         "adr": bool(data[5] & 128),
@@ -29,10 +29,16 @@ def public(data: bytes) -> dict:
         "counter_low16": int.from_bytes(data[6:8], "little"),
         "options_bytes": data[5] & 15,
         "mic_checked": False,
-        "parties": [
-            {"scheme": "lorawan", "value": str(address), "role": "sender" if up else "receiver"}
-        ],
     }
+    if checked:
+        address = int.from_bytes(data[1:5], "little")
+        item.update(
+            device_address=address,
+            header_hex=data[:8].hex(),
+            parties=[
+                {"scheme": "lorawan", "value": str(address), "role": "sender" if up else "receiver"}
+            ],
+        )
     if port < len(data) - 4:
         item["port"] = data[port]
     return item
