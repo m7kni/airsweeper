@@ -51,20 +51,29 @@ def test_private_beacon(tmp_path, long):
     assert ("bch2" in data) == long
 
 
-@pytest.mark.parametrize("bad", [0, 55, 130])
-def test_location_and_bch(tmp_path, bad):
+@pytest.mark.parametrize(
+    ("errors", "recoverable"),
+    [
+        ((), True),
+        ((55,), True),
+        ((130,), True),
+        ((55, 56, 57, 58), False),
+        ((130, 131, 132), False),
+    ],
+)
+def test_location_and_bch(tmp_path, errors, recoverable):
     # User serial, 12 degrees 20 minutes north, 20 degrees 4 minutes west.
     bits = sat.beacon_message(True)
     bits[36:39] = [0, 1, 1]
     bits[85:106] = sat.bits_of(sat.crc(bits[24:85], 0b001101101100111100011, 21), 21)
     bits[106:132] = [int(x) for x in f"10{12:07b}01011{20:08b}0001"]
     bits[132:144] = sat.bits_of(sat.crc(bits[106:132], 0b010100111001, 12), 12)
-    if bad:
-        bits[bad] ^= 1
+    for index in errors:
+        bits[index] ^= 1
     phase = np.r_[np.zeros(3840), np.repeat(np.outer(2.0 * bits - 1, [1, -1]).ravel(), 30)]
     iq = np.pad(np.exp(1.1j * phase), (4800, 9000))
     batch = receive(tmp_path, iq)
-    if bad:
+    if not recoverable:
         assert not batch.messages and not batch.positions
     else:
         (row,) = batch.positions

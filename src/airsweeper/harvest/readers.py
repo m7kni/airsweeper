@@ -74,7 +74,6 @@ MANUAL = {
     **dict.fromkeys(("listen-usb", "listen-lsb"), "Choose the sideband and dial frequency."),
     **dict.fromkeys(
         (
-            "packet-beacon-406-sgb",
             "packet-beacon-homing",
             "packet-enocean",
             "packet-eurochron",

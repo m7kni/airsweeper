@@ -4,6 +4,7 @@ import numpy as np
 from scipy import signal
 
 from airsweeper.detectors import hdlc
+from airsweeper.listen_aprs import report
 
 NAME = "ax25"
 VERSION = 2
@@ -35,6 +36,18 @@ def fields(raw: bytes, speed: int) -> dict | None:
         "info_hex": packet.info.hex(),
         "aprs": packet.aprs,
     }
+    parsed = report(packet.info, destination) if packet.aprs else None
+    if parsed:
+        result["report"] = parsed
+        # The AX.25 destination can encode a Mic-E position or a software ID.
+        # Only an addressed APRS message supplies a recipient.
+        parties = [("sender", source)]
+        if receiver := parsed.get("receiver"):
+            parties.append(("receiver", receiver))
+        parties.extend(("relay", p) for p in path)
+        result["parties"] = [
+            {"scheme": "callsign", "role": role, "value": value} for role, value in parties
+        ]
     if kind in ("I", "S"):
         result["receive_sequence"] = ctrl >> 5
         if kind == "I":

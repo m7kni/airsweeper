@@ -93,17 +93,119 @@ def test_checked_data_to_store(tmp_path, cut, mode):
         iq = mix([Placement(generators()["aprs"], HZ, 30)], HZ, RATE, 12, rng)
     else:
         iq = (trunking.make_mpt1327 if mode == "mpt" else telemetry.four_level)(rng, 3)
-    batch = decode_channel(cut, HZ, iq, mode, work=tmp_path)
-    rows = batch.positions if mode == "aprs" else batch.messages
+    batch = decode_channel(cut, HZ, iq, mode, work=tmp_path, aprs_reports=True)
+    rows = batch.positions + batch.messages
     assert rows and not batch.calls and not list(tmp_path.iterdir())
     if mode == "aprs":
         assert len(batch.positions) == 7
+        assert any(
+            row["decoded"].get("report", {}).get("kind") == "telemetry" for row in batch.messages
+        )
     with listen_store.run(tmp_path / "listen.db", {}) as store:
         for _ in range(2):
             listen_store.save_batch(store, tmp_path, {"path": str(cut.data)}, "one", vars(batch))
         db, _ = store
         assert db.execute("SELECT count(*) FROM messages WHERE passed=1").fetchone()[0] == len(rows)
         assert db.execute("SELECT count(*) FROM positions").fetchone()[0] == len(batch.positions)
+
+
+def _aprs_burst(mode):
+    from airsweeper.synth import hdlc, packet
+    from airsweeper.synth.base import bits_of, gfsk
+
+    info = b"!/NN!!NN!!-  !"
+    if mode == "ax25":
+        raw = hdlc.ax25("APZTST", "TEST1", 3, 240, info)
+        bits = np.concatenate([np.tile(hdlc.FLAG, 16), hdlc.frame(raw), np.tile(hdlc.FLAG, 3)])
+        burst = hdlc.bell202(np.random.default_rng(6), bits)
+    elif mode == "il2p":
+        payload = np.unpackbits(np.frombuffer(packet.il_frame(info), np.uint8))
+        bits = np.concatenate(
+            [np.tile(bits_of(2, 2), 40), bits_of(0xF15E48, 24), payload, hdlc.FLAG]
+        )
+        burst = gfsk(bits, 10, RATE, 2000, 0.5)
+    else:
+        frame = (0xC7DC0508F3D9B09E).to_bytes(8, "little") + packet.fx_frame(info)
+        payload = np.unpackbits(np.frombuffer(frame, np.uint8), bitorder="little")
+        bits = np.concatenate([np.tile(hdlc.FLAG, 16), payload, hdlc.FLAG])
+        burst = hdlc.g3ruh(np.random.default_rng(6), bits)
+    return np.pad(burst, 2400).astype("c8")
+
+
+@pytest.mark.parametrize("mode", ["il2p", "fx25"])
+def test_aprs_inner_frame(tmp_path, cut, mode):
+    batch = decode_channel(cut, HZ, _aprs_burst(mode), mode, work=tmp_path)
+    (fix,) = batch.positions
+    assert fix["latitude"] == fix["longitude"] == 0
+    assert fix["decoded"]["parties"][0]["role"] == "sender"
+    assert not batch.messages
+
+
+@pytest.mark.parametrize("mode", ["ax25", "il2p", "fx25"])
+def test_harvest_nested_aprs(tmp_path, mode):
+    import sqlite3
+    from contextlib import closing
+
+    from airsweeper.cli import main
+    from airsweeper.synth.scene import write_scene
+
+    write_scene(tmp_path, "example", _aprs_burst(mode), HZ, RATE)
+    args = [
+        "harvest",
+        "--data",
+        str(tmp_path),
+        "--retain",
+        "--channel",
+        f"{HZ}:18000:packet-{mode}",
+        str(tmp_path / "example.sigmf-meta"),
+    ]
+    for extra in ([], ["--repeat"]):
+        assert main([*args, *extra]) == 0
+        with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+            (row,) = db.execute("""SELECT protocol,passed,fields,latitude,longitude FROM messages
+                LEFT JOIN positions ON positions.message=messages.id""").fetchall()
+            assert row[:2] == (mode, 1)
+            assert json.loads(row[2])["decoded"]["report"]["kind"] == "position"
+            assert row[3:] == (0.0, 0.0), "missing nested APRS fix"
+
+
+def test_harvest_nested_aprs_controls(tmp_path):
+    from types import SimpleNamespace
+
+    from airsweeper.harvest.events import packet_events
+    from airsweeper.listen_packet import fields
+    from airsweeper.synth.hdlc import ax25
+    from airsweeper.synth.scene import write_scene
+
+    meta = write_scene(tmp_path, "example", _aprs_burst("ax25"), HZ, RATE)
+    channel = SimpleNamespace(
+        times=[SimpleNamespace(start=0)], candidate=SimpleNamespace(centre_hz=HZ)
+    )
+    packet = fields(ax25("APZTST", "TEST1", 3, 240, b"!/NN!!NN!!-  !"), 1200)
+    assert packet and packet["frame_hex"]
+
+    def read(data, *, retain=True, check="AX.25 FCS", decoder="packet-ax25"):
+        return packet_events(meta, channel, decoder, retain, [(0, check, data)])
+
+    assert not read(packet, check=None)
+    ((kind, row),) = read(packet, retain=False)
+    assert kind == "messages" and row["decoded"] == {}
+    assert not {"latitude", "longitude", "frame_hex", "raw", "parties"}.intersection(row)
+    for invalid in (
+        dict(packet, report={"kind": "position", "latitude": 0}),
+        dict(packet, report={**packet["report"], "longitude": 181}),
+        dict(packet, report={**packet["report"], "live": False}),
+        dict(packet, report={**packet["report"], "partial": True}),
+        dict(packet, partial=True),
+        dict(packet, certainty="partial"),
+        dict(packet, aprs=False),
+    ):
+        assert read(invalid)[0][0] == "messages"
+    assert read(packet, decoder="packet-uat")[0][0] == "messages"
+    ((kind, row),) = read(
+        dict(packet, position_format="uat", latitude=1, longitude=2), decoder="packet-uat"
+    )
+    assert (kind, row["mode"], row["latitude"], row["longitude"]) == ("positions", "uat", 1, 2)
 
 
 def test_empty_or_wrong_channel(tmp_path, cut):

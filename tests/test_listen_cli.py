@@ -76,7 +76,9 @@ def test_listen_mode_parity(capsys):
     assert harvest_calls == amateur.CALLS
     assert harvest_calls | {"aprs"} == decode.AUDIO
     assert FAMILIES["amateur"].keys() == amateur.AMATEUR
-    packets = data - amateur.AMATEUR - decode.SIGNALLING
+    # DVB-T uses the harvest's observation reader under its own name.
+    assert "dvbt-tps" in data and "dvbt-tps" in decode.EXTRA
+    packets = data - amateur.AMATEUR - decode.SIGNALLING - {"dvbt-tps"}
     packet_names = {
         mode
         if mode in {"mpt", "telemetry-4fsk"}

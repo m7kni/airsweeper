@@ -79,7 +79,7 @@ def spreading(test):
     return codes(a) + 1j * np.roll(codes(b), 2)
 
 
-def fields(bits, test, hz):
+def fields(bits, test, hz, *, metadata_only=False):
     # The binary BCH code has consecutive roots 1..12 in GF(256). Use one field
     # element per bit, then reject any non-binary correction.
     fixed = BCH.correct(bits, 12)
@@ -94,6 +94,8 @@ def fields(bits, test, hz):
     rotating = n(155, 158)
     if n(31, 40) > 999 or n(141, 154) != (0 if rotating == 15 else 16383):
         return None
+    if metadata_only:
+        return {"self_test": bool(test)}
     vessel = b[91:138] if kind != 4 else b[91:118] + "0" * 20
     identifier = f"{int('1' + b[31:41] + '101' + b[1:31] + b[43] + vessel, 2):023X}"
     data = {
@@ -155,7 +157,7 @@ def fields(bits, test, hz):
     return data
 
 
-def _burst(x, code, test):
+def _burst(x, code, test, metadata_only):
     # Measure phase over short coherent pieces of the known preamble. The
     # shortest allowed carrier rotation period is longer than a piece.
     phasors = (x[:LEAD] * code[:LEAD].conj()).reshape(-1, 32).mean(1)
@@ -178,13 +180,15 @@ def _burst(x, code, test):
         angle = np.unwrap(np.angle(i * i + q * q)) / 2
         turn = np.exp(-1j * angle)
         bits = np.column_stack(((turn * i).real < 0, (turn * q).real < 0)).astype("u1")
-        result = fields(bits.tobytes(), test, slope * RATE / (2 * np.pi))
+        result = fields(
+            bits.tobytes(), test, slope * RATE / (2 * np.pi), metadata_only=metadata_only
+        )
         if result:
             return result
     return None
 
 
-def read(iq, rate, mode):
+def read(iq, rate, mode, *, metadata_only=False):
     """Differential preamble correlation avoids a search over carrier offsets."""
     if mode not in MODES or rate < 76800:
         raise ValueError("expected a second-generation beacon channel at 76.8 kS/s or above")
@@ -205,6 +209,6 @@ def read(iq, rate, mode):
         strength = corr / (2 * np.maximum(norm, max(1e-12, norm.max() * 1e-4)))
         peaks, _ = find_peaks(np.r_[0.0, strength, 0.0], height=0.12, distance=LEAD)
         for index in peaks - 1:
-            data = _burst(x[index : index + RATE], code, test)
+            data = _burst(x[index : index + RATE], code, test, metadata_only)
             if data is not None:
                 yield int(index) / RATE, CHECK, data

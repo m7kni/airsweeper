@@ -34,7 +34,7 @@ DETECTORS = {
         "sondes",
         "timing",
     ]
-}
+} | {"src/airsweeper/listen_sgb.py"}  # Imported by the satellite detector.
 # listen_readers checks for these modules at startup. Only the selected packet
 # modes import them. Changes in membership must still exercise discovery.
 READERS = {
@@ -53,7 +53,6 @@ READERS = {
         "pulse_train",
         "pulses",
         "satellite",
-        "sgb",
         "vdlreader",
     ]
 } | {"src/airsweeper/lora_body.py", "src/airsweeper/lorawan.py"}

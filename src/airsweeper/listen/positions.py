@@ -17,6 +17,7 @@ from airsweeper.detectors import fourfsk as radio
 from airsweeper.detectors import hdlc
 from airsweeper.detectors.fourfsk import crc16
 from airsweeper.listen.bank import IQ, RATE
+from airsweeper.listen_aprs import report
 
 
 @dataclass(frozen=True)
@@ -29,17 +30,10 @@ class Fix:
 
 
 def _aprs(data: bytes, protocol: str, sample: int = 0) -> Fix | None:
-    match = re.match(
-        rb"(?:[!=]|[/@]\d{6}[zh/])(\d{2})([0-5]\d\.\d\d)([NS]).(\d{3})([0-5]\d\.\d\d)([EW]).", data
-    )
-    if not match:
+    fields = report(data, "")
+    if not fields or "latitude" not in fields:
         return None
-    degrees, minutes, ns, other, rest, ew = match.groups()
-    lat = (int(degrees) + float(minutes) / 60) * (-1 if ns == b"S" else 1)
-    lon = (int(other) + float(rest) / 60) * (-1 if ew == b"W" else 1)
-    if abs(lat) > 90 or abs(lon) > 180:
-        return None
-    return Fix(protocol, lat, lon, sample)
+    return Fix(protocol, fields["latitude"], fields["longitude"], sample)
 
 
 # The file bank tapers from 8.5 to 10.5 kHz. An array may still contain
@@ -73,9 +67,10 @@ def aprs(iq: IQ) -> Iterator[Fix]:
                     or any(abs(n - sample) < RATE // 20 for n in seen.get(data, ()))
                 ):
                     continue
-                if fix := _aprs(packet.info, "aprs", sample):
+                fields = report(packet.info, packet.path.split(">")[1])
+                if fields and "latitude" in fields:
                     seen.setdefault(data, []).append(sample)
-                    yield fix
+                    yield Fix("aprs", fields["latitude"], fields["longitude"], sample)
 
 
 def _m17(frame: bytes) -> Fix | None:

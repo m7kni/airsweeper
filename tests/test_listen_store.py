@@ -44,7 +44,15 @@ def test_database_opt_in(tmp_path):
         assert db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
         assert db.execute("PRAGMA user_version").fetchone() == (2,)
         n = db.execute("SELECT count(*) FROM positions").fetchone()[0]
-        assert n and db.execute("SELECT count(*) FROM messages WHERE passed=1").fetchone() == (n,)
+        assert n and db.execute(
+            "SELECT count(*) FROM messages JOIN positions ON message=messages.id WHERE passed=1"
+        ).fetchone() == (n,)
+        assert (
+            db.execute(
+                "SELECT count(*) FROM messages WHERE passed=1 AND json_extract(fields, '$.decoded.report.kind')='message'"
+            ).fetchone()[0]
+            > 0
+        )
     out = tmp_path / "fixes"
     assert (
         cli.main(
@@ -1008,6 +1016,107 @@ def test_neighbouring_windows_both_own_their_shared_dmr_fix(tmp_path, kinds, rep
         assert count() == [1, 1]
         save(f"window:{'b' if replaced == 'a' else 'a'}:v2")
         assert count() == [0, 0]
+
+
+@pytest.mark.parametrize("mode", ["ax25", "il2p", "fx25", "aprs"])
+@pytest.mark.parametrize("fix_first", [False, True])
+@pytest.mark.parametrize("shifted", [False, True])
+def test_packet_fix_replay(tmp_path, mode, fix_first, shifted):
+    from airsweeper.synth.hdlc import ax25
+
+    raw = ax25("APZTST", "TEST1", 3, 240, b"!/NN!!NN!!-  !")
+    message = {
+        "frequency_hz": 440000000,
+        "mode": mode,
+        "sample_offset": 48000,
+        "utc": "2026-01-01T00:00:01Z",
+        "decoded": {"frame_hex": raw.hex()},
+        "passed": True,
+        "check": "AX.25 FCS",
+    }
+    fix = {
+        **message,
+        "sample_offset": 48048 if shifted else message["sample_offset"],
+        "utc": "2026-01-01T00:00:01.001Z" if shifted else message["utc"],
+        "format": "aprs",
+        "latitude": 0.0,
+        "longitude": 0.0,
+        "decoded": {**message["decoded"], "report": {"kind": "position"}},
+    }
+    with listen_store.run(tmp_path / "db", {}) as state:
+        db, _ = state
+
+        def save(key, row):
+            batch = {"messages": [], "positions": [], "calls": []}
+            batch["positions" if "format" in row else "messages"].append(row)
+            listen_store.save_batch(state, tmp_path, {"path": "example"}, key, batch)
+
+        def identity():
+            (saved,) = db.execute(
+                """SELECT id,event_key,utc,json_extract(fields,'$.utc'),
+                json_extract(fields,'$.sample_offset') FROM messages"""
+            ).fetchall()
+            return tuple(saved)
+
+        first, second = (fix, message) if fix_first else (message, fix)
+        save("window:a:v1", first)
+        original = identity()
+        save("window:b:v1", second)
+        assert identity() == original
+        assert db.execute("SELECT count(*) FROM positions").fetchone()[0] == 1, (
+            "missing replayed fix"
+        )
+        # A further timing phase may carry a refined fix, but is not a new event.
+        save(
+            "window:c:v1",
+            dict(
+                fix,
+                sample_offset=48096,
+                utc="2026-01-01T00:00:01.002Z",
+                decoded={**fix["decoded"], "altitude_m": 15},
+            ),
+        )
+        assert identity() == original
+        (position,) = db.execute(
+            "SELECT message,latitude,longitude,altitude FROM positions"
+        ).fetchall()
+        assert tuple(position) == (original[0], 0.0, 0.0, 15)
+        assert (
+            db.execute(
+                "SELECT json_extract(fields,'$.decoded.report.kind') FROM messages"
+            ).fetchone()[0]
+            == "position"
+        )
+        assert (
+            db.execute(
+                "SELECT count(*) FROM listen_rows WHERE event_key=?", (original[1],)
+            ).fetchone()[0]
+            == 3
+        )
+        save("window:d:v1", dict(fix, sample_offset=48480, utc="2026-01-01T00:00:01.010Z"))
+        assert db.execute("SELECT count(*) FROM positions").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("mode", ["pocsag", "flex"])
+def test_packet_fix_replay_does_not_merge_distinct_pages(tmp_path, mode):
+    page = {
+        "frequency_hz": 440000000,
+        "mode": mode,
+        "sample_offset": 48000,
+        "utc": "2026-01-01T00:00:01Z",
+        "event_index": "example:0",
+        "passed": True,
+        "check": "synthetic",
+    }
+    replay = dict(page, sample_offset=48048, utc="2026-01-01T00:00:01.001Z")
+    with listen_store.run(tmp_path / "db", {}) as (db, run):
+        rows = [("messages", row) for row in (page, replay, dict(replay, event_index="example:1"))]
+        listen_store.write(db, run, tmp_path, rows, {"path": "example"})
+        saved = db.execute(
+            "SELECT json_extract(fields,'$.sample_offset') FROM messages ORDER BY id"
+        )
+        assert [row[0] for row in saved] == [48000, 48048]
+        assert not db.execute("SELECT 1 FROM positions").fetchone()
 
 
 def test_changed_window_preserves_shared_rows_and_rollback(tmp_path):
