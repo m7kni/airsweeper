@@ -5,6 +5,7 @@ import pytest
 
 from airsweeper.live import dsp
 from airsweeper.synth.base import fm
+from airsweeper.synth.scene import mix
 
 
 def _carrier(count: int, rate: int) -> dsp.IQ:
@@ -88,3 +89,14 @@ def test_the_other_sideband_stays_out() -> None:
     power = np.abs(np.fft.rfft(out * np.hanning(len(out)))) ** 2
     hz = np.fft.rfftfreq(len(out), 1 / dsp.Sound(rate, 30_000, "usb").rate_hz)
     assert power[np.abs(hz - 1000) < 15].sum() < 1e-3 * power[np.abs(hz - 1700) < 15].sum()
+
+
+def test_quiet_am_audio_has_bounded_gain() -> None:
+    rate = 250_000
+    for seed in (0, 1, 2):
+        iq = mix([], 0, rate, 1, np.random.default_rng(seed), noise_rms=0.001)
+        sound = dsp.Sound(rate, 30_000, "am")
+        pcm = np.frombuffer(sound.feed(iq), "<i2").astype(float) / 32_767
+        assert np.sqrt(np.mean(pcm[sound.rate_hz // 2 :] ** 2)) < 0.02, (
+            "quiet-channel audio was amplified into hiss"
+        )
