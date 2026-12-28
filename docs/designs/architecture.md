@@ -409,6 +409,12 @@ SHA-256 of each file in `migration`. Readiness compares these with the installed
 A search-only viewer does not need the edit or summary tables. A missing file or different
 checksum calls for checking the installed release, not editing the history.
 
+Before upgrading, take a protected database backup. Run the loader before reopening the viewer.
+Radio migration `0100_copy-policy` keeps existing copy decisions, removes their stored audio
+references and applies the same rule to later imports. It also covers decisions whose call is
+not currently loaded. It does not change the original recordings or sealed results. Restarting
+the loader does not repeat the migration. Rollback requires the protected backup.
+
 The `listen sync` command reads one SQLite snapshot per source and transaction. It compares digests
 in batches, copies changed rows to staging tables and removes missing events after a complete scan.
 The original event key stays in the search copy. Its first 128 bits identify the event in PostgreSQL.

@@ -38,12 +38,18 @@ def test_copy_policy_upgrade(postgres, tmp_path, populated):
 
     def load(batch):
         with listen_store.run(path, {}) as (db, run):
-            listen_store.write(db, run, tmp_path, [("calls", dict(row, snr_db=batch))])
+            listen_store.write(
+                db,
+                run,
+                tmp_path,
+                [("calls", dict(row, snr_db=batch)), ("calls", dict(row, slot=2))],
+            )
         listen_search.sync(pg, path)
 
     load(1)
     event, key, recording = pg.execute("""SELECT e.id,e.event_key,r.uid FROM event e
-        JOIN recording r ON r.id=e.recording_id WHERE e.kind='call'""").fetchone()
+        JOIN recording r ON r.id=e.recording_id JOIN call c ON c.event_id=e.id
+        WHERE e.kind='call' AND c.slot=1""").fetchone()
     pg.execute(
         """INSERT INTO encrypted_copy(recording,event_key,status,encrypted)
         VALUES (%s,%s,'audio',false)""",
@@ -60,11 +66,14 @@ def test_copy_policy_upgrade(postgres, tmp_path, populated):
             1 + int(populated),
             0,
         )
-        assert (
-            pg.execute("""SELECT e.event_key,e.encrypted,c.status,c.mp3,
-            e.fields ?| ARRAY['file','mp3'] FROM event e JOIN call c ON c.event_id=e.id""").fetchall()
-            == [(key, True, "encrypted-skip", None, False)]
-        )
+        assert pg.execute("""SELECT e.event_key,e.encrypted,c.status,c.mp3,
+            e.fields ?| ARRAY['file','mp3'] FROM event e JOIN call c ON c.event_id=e.id
+            WHERE c.slot=1""").fetchall() == [(key, True, "encrypted-skip", None, False)]
+
+        assert pg.execute("""SELECT e.encrypted,c.mp3 IS NOT NULL,e.fields->>'file'
+            FROM event e JOIN call c ON c.event_id=e.id WHERE c.slot=2""").fetchall() == [
+            (False, True, row["file"])
+        ]
 
     listen_search.initialise(pg)
     check()
