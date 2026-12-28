@@ -341,6 +341,37 @@ def _canonical(mode: str) -> str:
     return {name: key for key, name in MODES.items()}.get(mode, mode)
 
 
+def rds_with_checks(
+    iq: IQ, rate: int, *, content: Content | None = None
+) -> tuple[list[tuple[int, dict]], tuple[int, int] | None]:
+    """Return RDS window offsets in samples, service fields and (passed, failed) blocks.
+
+    A narrow channel cannot supply checks. A wide channel without lock has zero
+    trials. Count checked words even when no service fields can be assembled.
+    """
+    from airsweeper.detectors import broadcast
+
+    if rate < 120000:
+        return [], None
+    include_text = content is not None and any(kind in ("rds", "wfm") for kind in content.store_for)
+    size = round(rate * broadcast.RDS_S)
+    rows = []
+    passed = failed = 0
+    for first in range(0, iq.size, size):
+        blocks, (good, bad) = broadcast.blocks_with_checks(iq[first : first + size], rate)
+        passed += good
+        failed += bad
+        service = broadcast.metadata(blocks, include_text=include_text)
+        if not service:
+            continue
+        fields = {"type": "rds", "blocks": len(blocks), **service}
+        if text := service.get("radiotext"):
+            # The private writer indexes only the typed text field. Never pass raw blocks.
+            fields["text"] = text
+        rows.append((first, fields))
+    return rows, (passed, failed)
+
+
 def decode_channel(
     cut: Cut,
     hz: int,
@@ -395,19 +426,8 @@ def decode_channel(
         rate = 240000 if channel_rate is None else channel_rate
         if rate < 120000 or not database:
             raise ValueError("RDS needs a wide FM channel and database output")
-        include_text = content is not None and any(
-            kind in ("rds", "wfm") for kind in content.store_for
-        )
-        size = round(rate * broadcast.RDS_S)
-        for first in range(0, iq.size, size):
-            blocks = broadcast.checked_blocks(iq[first : first + size], rate)
-            service = broadcast.metadata(blocks, include_text=include_text)
-            if not service:
-                continue
-            fields = {"type": "rds", "blocks": len(blocks), **service}
-            if text := service.get("radiotext"):
-                # The private writer indexes only the typed text field. Never pass raw blocks.
-                fields["text"] = text
+        rows, _ = rds_with_checks(iq, rate, content=content)
+        for first, fields in rows:
             batch.messages.append(
                 {
                     "utc": (start_utc + timedelta(seconds=first / rate)).isoformat(),
