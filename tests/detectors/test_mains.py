@@ -185,6 +185,28 @@ def test_distinct_checked_frames_saved_once(tmp_path):
     ]
 
 
+def test_overlapping_windows_save_each_mains_burst_once(tmp_path):
+    rng = np.random.default_rng(611)
+    iq = np.zeros(round(2.4 * mains.RATE), dtype="c8")
+    # One in both windows, one straddles the boundary, then another with
+    # the same public fields as the first but a different checked body.
+    starts = [1.8, 1.998, 2.08]
+    for start, length in zip(starts, [34, 61, 34], strict=True):
+        wave = mains.burst(rng, length)
+        at = round(start * mains.RATE)
+        iq[at : at + len(wave)] = wave
+    meta = write_scene(tmp_path, "overlap", iq, 868000000, mains.RATE)
+    requests = parse(["868000000:200000:mains-energy"])
+    path = tmp_path / "overlap.sigmf-meta"
+    work = decode.Work(path, meta, requests, 0, False, tmp_path, True, raise_scan_errors=True)
+    rows, errors, _, _ = decode.scan(work, None)
+    assert not errors
+    messages = [m for row in rows.values() for kind, m in row.output if kind == "messages"]
+    assert len(messages) == 3
+    assert [m["decoded"]["frame_type"] for m in messages] == ["medium", "long", "medium"]
+    assert [m["sample_offset"] / mains.RATE for m in messages] == pytest.approx(starts, abs=0.0001)
+
+
 def test_distinct_checked_frames_across_pieces_and_limit():
     rng = np.random.default_rng(64)
     first = np.pad(mains.burst(rng, 38), 500)
