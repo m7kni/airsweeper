@@ -117,7 +117,7 @@ async def _groups(conn: AsyncConnection, params: Mapping[str, str]) -> list[dict
     args: dict[str, Any] = {}
     tests = ["u.family IS NOT NULL"]
     if params.get("explained") != "1":
-        tests.append("u.checked_key IS NULL")
+        tests.append("u.checked_reason IS NULL")
     for name in unknown.FEATURES:
         if not (text := params.get(name)):
             continue
@@ -169,8 +169,8 @@ async def index(request: Request) -> JSONResponse:
     group opens every member with the newest as reference. moves shows the last replacement
     per recording. faint returns only non-empty energy bursts, without item keys or families.
     It leaves out likely noise and counts what this page passed over. noise=1 includes it, marked.
-    explained=1 includes clear readings that a known signal explains. Its overlap field names that
-    signal and the reason. Counts cover all clear readings.
+    explained=1 includes clear readings that a known signal or a clock explains. Its overlap field
+    gives the reason and names the signal, if there is one. Counts cover all clear readings.
     """
     params = request.query_params
     mode = params.get("view", "clear")
@@ -192,10 +192,14 @@ async def index(request: Request) -> JSONResponse:
     explained = []
     async with tables(request.app.state.db.read()) as conn:
         if mode in ("clear", "groups"):
-            counts = await conn.execute("""SELECT checked_protocol,count(*)
-                FROM viewer_derived.unknown_signal WHERE checked_protocol IS NOT NULL
-                GROUP BY checked_protocol ORDER BY count(*) DESC,checked_protocol""")
-            explained = [{"protocol": p, "title": title(p), "count": n} async for p, n in counts]
+            counts = await conn.execute("""SELECT checked_protocol,
+                    CASE WHEN checked_protocol IS NULL THEN checked_reason END line,count(*)
+                FROM viewer_derived.unknown_signal WHERE checked_reason IS NOT NULL
+                GROUP BY checked_protocol,line ORDER BY count(*) DESC,checked_protocol,line""")
+            explained = [
+                {"protocol": p, "title": unknown.LINES.get(line) or title(p), "count": n}
+                async for p, line, n in counts
+            ]
         if mode == "faint":
             rows = await _faint(conn, args, _PAGE if noise else _LOOK)
         elif mode == "groups":
@@ -212,7 +216,7 @@ async def index(request: Request) -> JSONResponse:
                 if refs:
                     reference = refs[0]
             elif not include:
-                where += " AND checked_key IS NULL"
+                where += " AND checked_reason IS NULL"
             sql = f"SELECT * FROM {source} WHERE {where}{order} LIMIT {_PAGE + 1}"
             if mode == "clear" and not group:
                 sql = (
