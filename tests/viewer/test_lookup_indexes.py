@@ -17,15 +17,22 @@ def _indexes(pg):
     # Keep included columns in order too. A plain copy must still reject a UID
     # repeated in *another* recording, so only its first column can be unique.
     rows = pg.execute("""SELECT t.relname,i.indexrelid,i.indisunique,i.indnkeyatts,
+        pg_get_expr(i.indpred,i.indrelid),
         ARRAY(SELECT a.attname FROM unnest(i.indkey) WITH ORDINALITY k(n,pos)
               JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.n ORDER BY pos)
         FROM pg_index i JOIN pg_class t ON i.indrelid=t.oid JOIN pg_class x ON x.oid=i.indexrelid
         JOIN pg_am m ON m.oid=x.relam WHERE t.relnamespace='radio'::regnamespace
         AND t.relname IN ('event','hot_event','frame','archived_fact','position','conversation_members')
-        AND i.indisvalid AND m.amname='btree' AND i.indpred IS NULL ORDER BY 1,2""")
-    return [
-        (table, oid, unique, keys, tuple(columns)) for table, oid, unique, keys, columns in rows
-    ]
+        AND i.indisvalid AND m.amname='btree' ORDER BY 1,2""")
+    indexes = []
+    for table, oid, unique, keys, predicate, columns in rows:
+        if columns == ["copy_of"]:
+            # Match the grouping migration: a call without a copy needs no entry.
+            assert predicate == "(copy_of IS NOT NULL)"
+        elif predicate is not None:
+            continue
+        indexes.append((table, oid, unique, keys, tuple(columns)))
+    return indexes
 
 
 def _plans(pg, monthly):
