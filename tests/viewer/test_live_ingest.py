@@ -39,3 +39,23 @@ def test_live_processing_reaches_saved_items(bench: Bench, world: World, postgre
         (uid, VOICE_HZ),
     ).fetchone() == ("a-live", VOICE_HZ)
     assert (bench.folder.recordings / f"{name}.sigmf-data").is_file()
+
+
+def test_pending_import_survives_restart(bench: Bench, world: World, postgres) -> None:
+    _, dsn = postgres
+    bench.env["AIRSWEEPER_LIVE_DSN_FILE"] = str(bench.root / "absent")
+    service = bench.start()
+    bench.tune("a", VOICE_HZ)
+    name = bench.begin("a", 2)
+    assert bench.ended(name)["processing"] == [{"name": name, "state": "waiting for import"}]
+    service.terminate()
+    service.wait(timeout=10)
+    assert not world.pg.execute("SELECT uid FROM radio.recording").fetchall()
+    bench.env["AIRSWEEPER_LIVE_DSN_FILE"] = str(dsn)
+    bench.start()
+    until(
+        lambda: bench.recording(name)["processing"][0]["state"] == "done", what="import on restart"
+    )
+    assert world.pg.execute(
+        "SELECT setup->'capture'->>'pass_name' FROM radio.recording"
+    ).fetchall() == [(name,)]

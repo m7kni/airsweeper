@@ -89,6 +89,14 @@ A recording on request that a plan interrupts is kept as partial.
 
 After a restart, the service puts away what it finds and reports it in one of the last three states.
 
+### Publish saved items automatically
+
+To connect `airsweeper live` to an existing shared harvest search database, install the search extra and set `AIRSWEEPER_LIVE_DSN_FILE` for the live service. Give it the path to a private file containing the loader connection string. The viewer's read and edit accounts cannot do this work. The file must belong to the live service user and be readable only by that user. Do not add the same recordings to a harvest plan.
+
+For recordings requested while connected, **Processing** follows publication instead of survey analysis. After recording, the service measures the requested channel in each part, including a partial last part. It publishes signal evidence, not audio or message content. Follow the link for a saved part to search its items. A quiet recording can have no items. The survey queue and original recordings stay in place.
+
+If publication fails, the service reports a pending import and tries again, including after a restart with the same setting. Without this setting, new recordings go only to the survey queue. Connecting later does not publish them.
+
 ## Addresses of the viewer
 
 The others start with `/api/v1/live` as well. A change is a `POST` with JSON.
