@@ -391,7 +391,7 @@ def test_move_releases_before_disconnect(postgres, tmp_path, monkeypatch, action
     args, _, _ = half_finished(pg, dsn, tmp_path, overlap=True)
     stage = ["stage", *args, "--rerun", "observe"]
     revert = ["revert", args[0]]
-    cfg = cluster.settings(args[0])
+    cfg = cluster.settings(Path(args[0]))
     # Keep the real backend alive past the command, as when PostgreSQL has
     # not yet processed a client disconnect. The next operator must not wait.
     with cluster.connect(cfg) as first:
