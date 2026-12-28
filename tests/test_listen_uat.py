@@ -8,8 +8,7 @@ from airsweeper import listen_devices, listen_uat
 from airsweeper.synth.uat import RATE, aircraft, ground
 
 
-def test_mixed_channel(monkeypatch):
-    monkeypatch.setitem(listen_devices.DEVICES, "uat", ("uat", 2_500_000))
+def test_mixed_channel():
     short = aircraft(errors=2)
     uplink = ground(errors=3)
     iq = resample_poly(np.concatenate([short, uplink, aircraft(kind=1, qualifier=1)]), 2, 5)

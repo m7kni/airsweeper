@@ -843,6 +843,10 @@ def command(argv: list[str], default: Path = Path("calls/listen.db")) -> int:
 
 
 POSITION_CHECKS = {
+    "ads-b": "CRC-24",
+    "mode-s": "CRC-24",
+    "uat": "Reed-Solomon",
+    "acars": "ARINC 618 odd parity and CRC-16/KERMIT",
     "rs41": "block CRC",
     "dfm": "Hamming",
     "m10": "Meteomodem checksum",

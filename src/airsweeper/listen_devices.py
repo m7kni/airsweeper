@@ -142,6 +142,8 @@ FAMILIES = {
         "eurochron": 250000,
     },
     "sgb": {"beacon-406-sgb": 153600},
+    "modes": {"ads-b": 4_000_000, "mode-s": 4_000_000},
+    "uat": {"uat": 2_500_000},
     "home": {"ramses2": 500000, "zwave": 250000, "x3d": 500000},
 }
 DEVICES = {
@@ -154,7 +156,8 @@ PACKET_LEAD_DIVISOR = 20
 def packets(iq, rate, mode, **context):
     family, _ = DEVICES[mode]
     module = import_module("airsweeper.listen_" + family)
-    if family in ("amateur", "sondes", "space"):
+    # Mode S keeps address evidence and CPR halves across its own bounded windows.
+    if family in ("amateur", "sondes", "space", "modes"):
         options = context if family == "amateur" else {}
         if mode == "iridium" and context.get("hz"):
             options = {"centre": context["hz"]}

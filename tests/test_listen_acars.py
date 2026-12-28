@@ -3,13 +3,12 @@
 import numpy as np
 import pytest
 
-from airsweeper import listen_acars, listen_fields, listen_readers
+from airsweeper import listen_acars, listen_fields
 from airsweeper.synth import aviation
 from airsweeper.synth.acars import burst, position
 
 
-def test_checked_packets(monkeypatch):
-    monkeypatch.setitem(listen_readers.PACKET_READERS, "acars", "listen_acars")
+def test_checked_packets():
     first = burst(position())
     second = burst(None, bid="B", ack="1", label="_\x7f")
     events = listen_fields.packets(np.concatenate([first, second]), 48000, "acars")

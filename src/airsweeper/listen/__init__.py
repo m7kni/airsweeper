@@ -406,7 +406,18 @@ def decode_channel(
                 row["event_index"] = index
             if check:
                 if (
-                    mode in ("beacon-406", "beacon-406-sgb", "rs41", "dfm", "m10", "m20")
+                    mode
+                    in (
+                        "beacon-406",
+                        "beacon-406-sgb",
+                        "rs41",
+                        "dfm",
+                        "m10",
+                        "m20",
+                        "ads-b",
+                        "mode-s",
+                        "uat",
+                    )
                     and "latitude" in fields
                 ):
                     batch.positions.append(
@@ -543,17 +554,24 @@ def decode_channel(
                     power = analogue.mean_power(iq[start:stop])
                     levels[start] = round(10 * np.log10(max(power, 1e-15)), 2)
                 metadata.update(width_hz=18000, level_db=levels[start])
-            batch.messages.append(
-                {
-                    **metadata,
-                    "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
-                    "frequency_hz": hz,
-                    "mode": mode,
-                    "check": check,
-                    "passed": bool(check),
-                    "decoded": fields,
-                }
-            )
+            row = {
+                **metadata,
+                "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
+                "frequency_hz": hz,
+                "mode": mode,
+                "check": check,
+                "passed": bool(check),
+                "decoded": fields,
+            }
+            if mode == "acars" and check and fields.get("position_format") == mode:
+                # A position also writes its parent message. Keep the full block once.
+                positions.append(
+                    dict(
+                        row, format=mode, latitude=fields["latitude"], longitude=fields["longitude"]
+                    )
+                )
+            else:
+                batch.messages.append(row)
         return batch
 
     def position(fix: Fix, base: int) -> None:

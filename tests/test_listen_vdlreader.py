@@ -13,8 +13,7 @@ _XID = _HEADER + bytes.fromhex("bf 82 80 0004 03 02 0000")
 _PACKET = _HEADER + bytes.fromhex("62 10 07 32") + bytes(300)
 
 
-def test_listen_packet_reader(monkeypatch):
-    monkeypatch.setitem(listen_fields.PACKET_READERS, "vdl2", "listen_vdlreader")
+def test_listen_packet_reader():
     samples = burst(_XID, _PACKET)
     shifted = samples * np.exp(2j * np.pi * 550 * np.arange(samples.size) / RATE)
     iq = signal.resample_poly(shifted, 4, 7).astype(np.complex64)
