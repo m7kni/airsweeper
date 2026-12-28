@@ -27,9 +27,8 @@ the queue accepted it. This export reads the queue, not recordings or results.
 From the repository root, substitute your private file paths, release and count:
 
 ```sh
-uv run --locked --extra search python -m tools.export_acceptance \
-  --plan '<plan-file>' --release '<release>' --stems '<selection-file>' \
-  --expected '<count>' --dsn-file '<connection-file>' --output '<new-file>'
+just export-acceptance '<plan-file>' '<release>' '<selection-file>' \
+  '<count>' '<connection-file>' '<new-file>'
 ```
 
 The command takes one read-only snapshot. It does not initialise the database,
@@ -78,6 +77,11 @@ same jobs and leave the new load marks intact. This detects a missing job
 that would not appear in the totals. The import checks foreign keys once
 per store, including the shared closed store. It will refuse an inconsistent
 store even if a manifest matches.
+
+If you have independent totals from the previous load, compare them for
+each selected recording, including minutes of coverage. A matching digest
+does not tell you whether a row was assigned to the right recording before
+the store was sealed. A recording with no signals can be valid.
 
 Stop on any discrepancy. Keep the old database, results and export intact.
 Do not select a newer attempt by hand, release the queue or read the recordings
