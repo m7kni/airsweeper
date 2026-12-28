@@ -24,7 +24,7 @@ import numpy as np
 
 from airsweeper import diagnostics, listen_store, telemetry
 from airsweeper.detectors.analogue import AUDIO_HZ, speech
-from airsweeper.listen.speech import SpeechBackend, retry_delay, retryable
+from airsweeper.listen.speech_backend import SpeechBackend, retry_delay, retryable
 from airsweeper.listen_automatic import Airband, Automatic, process
 from airsweeper.listen_cohere import Cohere
 from airsweeper.listen_parakeet import Parakeet
