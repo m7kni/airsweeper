@@ -41,7 +41,7 @@ function live(view, ctx) {
   const controls = h("div");
   const heard = h("b", { role: "status" });
   const history = h("section", { class: "card" });
-  const canvas = h("canvas", { width: 1100, height: 330, "aria-label": "Live spectrum and waterfall" });
+  const canvas = h("canvas", { width: 1100, height: 330, role: "img", "aria-label": "Live spectrum and waterfall" });
   const limits = h("figcaption", { class: "acts num quiet small" });
   const plot = h("figure", { hidden: true }, canvas, limits);
   const audio = h("audio");
