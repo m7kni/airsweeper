@@ -628,7 +628,7 @@ class _Bridge(logging.Handler):
 
 
 class _Providers:
-    def __init__(self, service, instance, provider, signals, node):
+    def __init__(self, service, instance, provider, signals, node=""):
         from importlib.metadata import version
 
         from opentelemetry import trace
