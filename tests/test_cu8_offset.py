@@ -1,5 +1,6 @@
 """Near-centre survey names on invented unsigned samples."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -40,6 +41,32 @@ def test_cu8_centre_carrier_survives(tmp_path: Path) -> None:
     with Reader(tmp_path, meta) as reader:
         result = Examiner(reader, only=["artefacts", "carrier"], taxonomy=load()).run()
     assert [o.named.type for o in result.observations] == ["centre-spike"]
+
+
+@pytest.mark.parametrize(("steps", "phase", "depth"), [(0.4, 0.6, 0.4), (1.5, 2.1, 0.15)])
+def test_cu8_centre_am_tone_keeps_carrier(
+    tmp_path: Path, steps: float, phase: float, depth: float
+) -> None:
+    iq = mix([], CENTRE, RATE, 1, np.random.default_rng(5))
+    tone = np.cos(2 * np.pi * 2300 * np.arange(iq.size) / RATE)
+    amplitude = steps / 127.5
+    iq += amplitude * np.exp(1j * phase) * (1 + depth * tone)
+    meta = write_scene(tmp_path, "am", iq, CENTRE, RATE, format_="cu8")
+    with Reader(tmp_path, meta) as reader:
+        survey = make_survey(reader)
+    assert survey.mean_db[survey.index(CENTRE)] == pytest.approx(20 * np.log10(amplitude), abs=1)
+
+
+def test_cu8_bias_does_not_cross_a_gap(tmp_path: Path) -> None:
+    placed = [Placement(generators()["carrier"], CENTRE + 1000, 18, seconds=0.5)]
+    iq = mix(placed, CENTRE, RATE, 1, np.random.default_rng(6))
+    iq[: RATE // 2] += (1 + 1j) / 127.5
+    meta = write_scene(tmp_path, "gap", iq, CENTRE, RATE, format_="cu8")
+    meta = replace(meta, gaps=((RATE // 2, 100),), dropped=100)
+    with Reader(tmp_path, meta) as reader:
+        survey = make_survey(reader)
+    # The second capture contains noise only. Subtracting the first bias creates a line.
+    assert survey.waterfall_db[-1, survey.index(CENTRE)] < -60
 
 
 def test_cu8_analysis_preserves_clipping_and_bytes(tmp_path: Path) -> None:
