@@ -24,6 +24,7 @@ import numpy as np
 
 from airsweeper import diagnostics, listen_store, telemetry
 from airsweeper.detectors.analogue import AUDIO_HZ, speech
+from airsweeper.listen.speech import SpeechBackend, retry_delay, retryable
 from airsweeper.listen_automatic import Airband, Automatic, process
 from airsweeper.listen_cohere import Cohere
 from airsweeper.listen_parakeet import Parakeet
@@ -311,10 +312,22 @@ def _read_one(row, config):
         return "invalid_audio"
     except RequestFailure as exc:
         return f"http_{exc.args[0]}"
-    except HTTPException, ConnectionResetError, BrokenPipeError:
+    except HTTPException, ConnectionError:
         return "http_error"
     except ValueError, TypeError, KeyError, OverflowError:
         return "invalid_response"
+
+
+@dataclass(frozen=True)
+class _Single:
+    config: Settings | Parakeet
+    batch_size = 1
+
+    def read(self, rows, lock):
+        for row in rows:
+            with _gpu(lock):
+                result = _read_one(row, self.config)
+            yield row, result
 
 
 def _process(
@@ -324,8 +337,18 @@ def _process(
     call: int | None,
     counts: Counter,
     lock=None,
+    deadlines: dict[int, float] | None = None,
 ):
     db.executescript(_SCHEMA)
+    backend: SpeechBackend[sqlite3.Row] = config if isinstance(config, Cohere) else _Single(config)
+    # A watcher owns one connection, run and profile. The failure join below
+    # invalidates any outstanding delay when the producer replaces the audio.
+    if deadlines:
+        now = time.monotonic()
+        for key in [key for key, due in deadlines.items() if due <= now]:
+            del deadlines[key]
+    db.create_function("speech_retryable", 1, retryable)
+    db.create_function("speech_ready", 1, lambda key: not deadlines or key not in deadlines)
     # Locations can select different weights even with the same operator-supplied version.
     # Keep local paths and endpoint names out of transcript rows.
     settings = asdict(config)
@@ -342,7 +365,8 @@ def _process(
             LEFT JOIN transcript_failures f ON f.call=c.id
             WHERE c.id>? AND (? IS NULL OR c.id=?) AND c.mp3 IS NOT NULL AND c.encrypted=0
             AND c.status IS NOT 'failed' AND (t.run IS NULL OR t.run<=?)
-            AND (f.run IS NULL OR (f.run<=? AND (f.profile<>? OR f.attempts<? OR ? IS NOT NULL)))
+            AND (f.run IS NULL OR (f.run<=? AND (f.profile<>? OR
+                (f.attempts<? AND speech_retryable(f.reason)) OR ? IS NOT NULL)))
             AND (t.call IS NULL OR
             (t.reader_version,t.model,t.version,t.verifier,t.verifier_version)<>(?,?,?,?,?))"""
     filters = (call, call, run, run, profile, MAX_ATTEMPTS, call, *version)
@@ -361,12 +385,14 @@ def _process(
 
     while True:
         rows = db.execute(
-            "SELECT c.id,c.event_key,c.run,c.mp3" + pending + " ORDER BY c.id LIMIT ?",
-            (last, *filters, config.batch_size if isinstance(config, Cohere) else 1),
+            "SELECT c.id,c.event_key,c.run,c.mp3"
+            + pending
+            + " AND (f.run IS NOT ? OR f.profile<>? OR speech_ready(c.id)) ORDER BY c.id LIMIT ?",
+            (last, *filters, run, profile, backend.batch_size),
         ).fetchall()
         if not rows:
             if telemetry.enabled() and (
-                counts["failed"] or counts["superseded"] or counts["deferred"]
+                deadlines or counts["failed"] or counts["superseded"] or counts["deferred"]
             ):
                 age()
             else:
@@ -377,17 +403,19 @@ def _process(
             refresh = time.monotonic() + 10
         last = rows[-1]["id"]
         try:
-            if isinstance(config, Cohere):
-                for row, result in config.read(rows, lock):
-                    if result is None:
-                        counts["deferred"] += 1
-                    else:
-                        _save(db, run, version, row, result, counts)
-            else:
-                row = rows[0]
-                with _gpu(lock):
-                    result = _read_one(row, config)
-                _save(db, run, version, row, result, counts)
+            for row, result in backend.read(rows, lock):
+                if result is None:
+                    counts["deferred"] += 1
+                    continue
+                attempts = _save(db, run, version, row, result, counts)
+                if (
+                    deadlines is not None
+                    and isinstance(result, str)
+                    and retryable(result)
+                    and attempts
+                    and attempts < MAX_ATTEMPTS
+                ):
+                    deadlines[row["id"]] = time.monotonic() + retry_delay(attempts)
         except BlockingIOError:
             if telemetry.enabled():
                 age()
@@ -406,11 +434,11 @@ def _save(db, run, version, row, result, counts):
                 AND NOT EXISTS (SELECT 1 FROM call_transcripts WHERE call=calls.id AND run>=?)
                 ON CONFLICT(call) DO UPDATE SET run=excluded.run,profile=excluded.profile,
                 reason=excluded.reason,attempts=CASE WHEN profile=excluded.profile THEN attempts+1 ELSE 1 END
-                WHERE excluded.run>=transcript_failures.run""",
+                WHERE excluded.run>=transcript_failures.run RETURNING attempts""",
                 (run, json.dumps(version), result, *row, run),
-            )
-            counts["failed" if failed.rowcount else "superseded"] += 1
-            return
+            ).fetchone()
+            counts["failed" if failed else "superseded"] += 1
+            return failed[0] if failed else None
         saved = db.execute(
             """INSERT INTO call_transcripts
            SELECT id,?,?,?,?,?,?,?,?,?,?,? FROM calls
@@ -425,6 +453,31 @@ def _save(db, run, version, row, result, counts):
         if saved.rowcount:
             db.execute("DELETE FROM transcript_failures WHERE call=? AND run<=?", (row["id"], run))
         counts[result[0] if saved.rowcount else "superseded"] += 1
+
+
+def _profile(*, backend=None, **settings) -> Automatic | Cohere | Parakeet | Settings:
+    # Keep existing profiles and their stored settings digests unchanged.
+    if backend is None:
+        if "airband" in settings:
+            backend = "automatic"
+        elif "parakeet" in settings:
+            backend = "cohere"
+        elif "directory" in settings:
+            backend = "parakeet"
+        else:
+            backend = "http"
+    match backend:
+        case "automatic":
+            settings["airband"] = Airband(**settings["airband"])
+            return Automatic(**settings)
+        case "cohere":
+            return Cohere(**settings)
+        case "parakeet":
+            return Parakeet(**settings)
+        case "http":
+            return Settings(**settings)
+        case _:
+            raise ValueError
 
 
 def command(argv: list[str]) -> int:
@@ -442,15 +495,7 @@ def command(argv: list[str]) -> int:
 
     try:
         settings = tomllib.loads(args.config.read_text())
-        backend = settings["speech"]
-        if "airband" in backend:
-            config = Automatic(**(backend | {"airband": Airband(**backend["airband"])}))
-        elif "parakeet" in backend:
-            config = Cohere(**backend)
-        elif "directory" in backend:
-            config = Parakeet(**backend)
-        else:
-            config = Settings(**backend)
+        config = _profile(**settings["speech"])
         lock = settings.get("gpu", {}).get("lock")
         if not lock and (
             isinstance(config, (Cohere, Automatic)) or (args.watch and isinstance(config, Settings))
@@ -463,6 +508,7 @@ def command(argv: list[str]) -> int:
         with listen_store.run(args.database, asdict(config), "transcribe") as (db, run):
             if isinstance(config, Automatic):
                 db.executescript(_SCHEMA)
+            deadlines: dict[int, float] | None = {} if args.watch else None
             while True:
                 counts = Counter()
                 start = time.monotonic()
@@ -480,7 +526,7 @@ def command(argv: list[str]) -> int:
                                 partial(_gpu, lock, wait=args.watch),
                             )
                         else:
-                            _process(db, run, config, args.call, counts, lock)
+                            _process(db, run, config, args.call, counts, lock, deadlines)
                         if args.call is None:
                             counts["labels"] = speakers.update(db, run)
                     job.outcome("transcribe", counts["transcribed"], failed=bool(counts["failed"]))

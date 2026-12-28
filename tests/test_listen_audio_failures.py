@@ -9,6 +9,7 @@ import pytest
 from airsweeper import cli, diagnostics, listen_store, listen_transcribe
 
 _PROFILES = {
+    "parakeet": 'directory = "weights"\n',
     "automatic": """python = "python"
 directory = "weights"
 [speech.airband]
@@ -29,11 +30,13 @@ verifier_version = "1"
 }
 
 
+@pytest.mark.parametrize("explicit", [False, True])
 @pytest.mark.parametrize("profile", _PROFILES)
-def test_transcribe_records_audio_failures(tmp_path, monkeypatch, profile):
+def test_transcribe_records_audio_failures(tmp_path, monkeypatch, profile, explicit):
     config = tmp_path / "speech.toml"
     config.write_text(
         '[speech]\nversion = "1"\n'
+        + (f'backend = "{profile}"\n' if explicit else "")
         + _PROFILES[profile]
         + f'\n[gpu]\nlock = "{tmp_path / "card"}"\n'
     )

@@ -124,6 +124,17 @@ def test_verified_watch_backoff(queue, monkeypatch):
         assert db.execute("select count(*) from transcript_failures").fetchone() == (0,)
 
 
+def test_backend_selection_preserves_completed_calls(queue, monkeypatch):
+    _, config, args = queue
+    original = config.read_text()
+    monkeypatch.setattr(reader, "_request", lambda *a: {"segments": []})
+    assert cli.main(args) == 0
+    monkeypatch.setattr(reader, "_request", lambda *a: pytest.fail("reprocessed completed calls"))
+    for name in ("unknown", "parakeet", "http"):
+        config.write_text(original + f'backend = "{name}"\n')
+        assert cli.main(args) == (0 if name == "http" else 1)
+
+
 def test_superseded_watcher_does_not_decode(queue, monkeypatch):
     dbpath, _, _ = queue
     old = reader.Settings("http://127.0.0.1:9000/transcribe", "one", "a", "two", "b")
