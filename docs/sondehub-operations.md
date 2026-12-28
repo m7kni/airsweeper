@@ -20,10 +20,10 @@ enabled = true
 uploader_callsign = "TEST-STATION"
 ```
 
-With the package installed, run the worker as a Python module:
+With the package installed, preview the batches:
 
 ```sh
-python -m airsweeper.sondehub_command --config sondehub.toml --database listen.db --dry-run
+airsweeper integrations sondehub --config sondehub.toml --database listen.db --dry-run
 ```
 
 The preview reads only candidate telemetry from completed listen or harvest runs. It prints counts,
@@ -38,7 +38,7 @@ that is only for testing disconnected from further relays.
 
 ```sh
 install -d -m 700 sondehub-state
-python -m airsweeper.sondehub_command --config sondehub.toml --database listen.db \
+airsweeper integrations sondehub --config sondehub.toml --database listen.db \
   --state sondehub-state/delivery.db --execute
 ```
 
