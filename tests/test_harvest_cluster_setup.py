@@ -23,6 +23,10 @@ def test_create_private_project(tmp_path, monkeypatch):
         runpy.run_path(str(source), run_name="__main__")
         writer = (root / "database/writer").read_bytes()
         assert writer and writer != (root / "database/admin").read_bytes()
+        reader = (root / "database/reader").read_bytes()
+        assert reader and reader != writer
+        assert reader in (root / "viewer/read.dsn").read_bytes()
+        assert writer not in (root / "viewer/read.dsn").read_bytes()
         assert all(p.stat().st_mode & 0o077 == 0 for p in (root, *root.rglob("*")))
         assert "NODE_USER=1234:1235" in (root / ".env").read_text()
         marker = (root / "shared/results/.airsweeper-share").read_text().strip()
@@ -36,8 +40,9 @@ def test_create_private_project(tmp_path, monkeypatch):
             assert writer in (config / "writer.dsn").read_bytes()
             assert (root / node / "spool").is_dir()
         assert not (root / "one/spool").samefile(root / "two/spool")
-        for name in ("compose.yml", ".env", "init.sql", "cluster-setup@.service"):
+        for name in ("compose.yml", ".env", "init.sql", "cluster-setup@.service", "example.py"):
             assert writer not in (root / name).read_bytes()
+            assert reader not in (root / name).read_bytes()
         with pytest.raises(SystemExit) as error:
             runpy.run_path(str(source), run_name="__main__")
         assert error.value.code == 2

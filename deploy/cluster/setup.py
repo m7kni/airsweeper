@@ -38,7 +38,7 @@ def main() -> None:
         parser.error("choose a new folder so the existing settings and database stay intact")
     except OSError:
         parser.error("choose a new folder under an existing writable directory")
-    for name in ("compose.yml", "init.sql", "cluster-setup@.service"):
+    for name in ("compose.yml", "init.sql", "cluster-setup@.service", "example.py"):
         shutil.copyfile(source / name, root / name)
     share = secrets.token_hex(16)
     (root / ".env").write_text(
@@ -51,6 +51,20 @@ def main() -> None:
     writer = secrets.token_hex(32)
     (root / "database/admin").write_text(secrets.token_hex(32))
     (root / "database/writer").write_text(writer)
+    reader = secrets.token_hex(32)
+    (root / "database/reader").write_text(reader)
+    viewer = root / "viewer"
+    viewer.mkdir()
+    (viewer / "read.dsn").write_text(
+        f"host=db dbname=harvest user=harvest_reader password={reader}\n"
+    )
+    (viewer / "viewer.toml").write_text(
+        '[viewer]\nread_dsn_file = "read.dsn"\n\n'
+        '[viewer.roots.audio]\nprefix = "/results"\nfolder = "/results"\n'
+    )
+    (viewer / "migrate.toml").write_text(
+        '[viewer]\nread_dsn_file = "read.dsn"\nedit_dsn_file = "/run/secrets/writer.dsn"\n'
+    )
     for name in ("one", "two"):
         config = root / name / "config"
         config.mkdir(parents=True)

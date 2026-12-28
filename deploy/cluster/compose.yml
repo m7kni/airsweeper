@@ -25,6 +25,7 @@ services:
       - ./database/data:/var/lib/postgresql
       - ./database/admin:/run/secrets/admin:ro
       - ./database/writer:/run/secrets/writer:ro
+      - ./database/reader:/run/secrets/reader:ro
       - ./init.sql:/docker-entrypoint-initdb.d/20_harvest.sql:ro
     healthcheck:
       test: [CMD, pg_isready, -h, "127.0.0.1", -U, postgres, -d, harvest]
@@ -40,6 +41,31 @@ services:
     volumes:
       - ./shared/input:/input
       - ./prepare:/data
+      - ./example.py:/example.py:ro
+
+  # The server never receives the writer login.
+  migrate:
+    <<: *node
+    profiles: [tools]
+    command: [viewer, migrate, --config, /config/migrate.toml]
+    volumes:
+      - ./viewer:/config:ro
+      - ./one/config/writer.dsn:/run/secrets/writer.dsn:ro
+
+  viewer:
+    <<: *node
+    profiles: [browse]
+    command: [viewer, --config, /config/viewer.toml]
+    ports:
+      - "127.0.0.1:${VIEWER_PORT:-8090}:8090"
+    volumes:
+      - ./viewer:/config:ro
+      - ./shared/results:/results:ro
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8090/readyz', timeout=4)"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
 
   one:
     <<: *node
