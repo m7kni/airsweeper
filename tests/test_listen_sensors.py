@@ -129,6 +129,8 @@ def test_tyre_native_retry(monkeypatch):
 
     iq = resample(sensors.tyre(np.random.default_rng(9)), 500_000, 250_000)
     iq = np.pad(iq, (5000, 5000))
+    # Digital zeros are file padding, not the idle floor between bursts.
+    iq += np.random.default_rng(17).normal(0, 0.01, len(iq))
     calls = []
     replies = [
         {"model": "Renault", "mic": "CRC", "time": t, "id": 1, "pressure_kPa": 215}
@@ -175,14 +177,21 @@ def test_tyre_channel_widths(tmp_path):
         source.close()
         tunes = {Tuning(hz, width) for width in (95_000, 250_000)}
         found = {}
+        readings = {}
         for _, tune, channel, _ in windows(tmp_path / meta.file, meta, tunes):
             reports = list(packets(channel.iq, channel.rate_hz, "tyre-rtl433"))
             assert {data["model"] for _, _, data in reports} == {"Renault"}
             found[tune.width] = [t for t, _, _ in reports]
+            readings[tune.width] = [
+                (check, data["pressure_kPa"], data["temperature_C"]) for _, check, data in reports
+            ]
         # Two trains of three separate bursts, not two views of the same packet.
         assert len(found[95_000]) == 6
         assert min(np.diff(found[95_000])) > 0.05
-        assert found[250_000] == pytest.approx(found[95_000], abs=0.002)
+        # Compare native timestamps with the transmitted chips, not the padded
+        # decoder's block boundaries. Each repeat follows 180 chips and 50 ms idle.
+        assert found[95_000][:3] == pytest.approx([0.1, 0.15936, 0.21872], abs=0.002)
+        assert readings[250_000] == readings[95_000]
 
 
 def test_scanned_checks_need_independent_evidence(monkeypatch):
