@@ -1,6 +1,6 @@
 """Spectra, traces and raw clips by public identifier. viewer.media.signal decides what may be shown.
 
-A place is an item, or a frequency with a range of samples of a recording. The same four addresses
+A place is an item, or a frequency with a range of samples of a recording. The same addresses
 exist below both.
 """
 
@@ -139,6 +139,14 @@ async def redraw(request: Request) -> Response:
     return _sent(request, body, "application/json", {})
 
 
+async def measure(request: Request) -> Response:
+    """Draw a waterfall and frequency trace for an uninterrupted raw range."""
+    _only(request, *_PLACE, "low", "high")
+    view = View(low_hz=_number(request, "low"), high_hz=_number(request, "high"))
+    body = await _signals(request).measure(_where(request), view)
+    return _sent(request, body, "application/json", {})
+
+
 async def trace(request: Request) -> Response:
     """Give strength, frequency and phase over time, all from the same clip."""
     _only(request, *_PLACE, "width", "points")
@@ -177,6 +185,7 @@ routes = [
         for name, work in (
             ("clips", show_clips),
             ("redraw", redraw),
+            ("measure", measure),
             ("trace", trace),
             ("clip.sigmf-data", data),
             ("clip.sigmf-meta", meta),

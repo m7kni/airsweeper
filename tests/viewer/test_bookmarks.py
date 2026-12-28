@@ -100,7 +100,7 @@ def test_bookmark_beyond_retained_interval(bench: Bench) -> None:
     # The encryption is outside the retained cut. The linked item's own policy still binds
     # the browser's raw reads and both ordinary downloads, not just the annotation.
     assert bench.stretch("clips", CENTRE, 20, 0.02).json()["clips"][0]["clip"] == view["clip"]
-    for name in ("clips", "trace", "redraw"):
+    for name in ("clips", "trace", "redraw", "measure"):
         reply = bench.stretch(name, CENTRE, 20, 0.02, guard=moved, clip=view["clip"]).json()
         assert reply["why"][0]["code"] == "encrypted"
         assert not reply.get("clips") and reply.get("source") != "raw"

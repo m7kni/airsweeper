@@ -38,6 +38,18 @@ _DRAWING = {
     "silent": arr(obj(**_SPAN)),
 }
 _RAW = {"source": enum("raw"), "clip": _CLIP, "reference": enum("full_scale", "original_value")}
+_FREQUENCY = dict(
+    **_RAW,
+    **_DRAWING,
+    centre_hz=N,
+    width_hz=N,
+    points=I,
+    first_point_second=N,
+    point_seconds=N,
+    resolution_seconds=N,
+    resolution_hz=N,
+    frequency_hz=arr(nullable(N)),
+)
 _PICTURE = {
     **_DRAWING,
     **_GRID,
@@ -130,17 +142,8 @@ SCHEMAS = {
         settings=obj(size=I, overlap=N, window=_WINDOW, average=I),
     ),
     "RawTrace": obj(
-        **_RAW,
-        **_DRAWING,
-        centre_hz=N,
-        width_hz=N,
-        points=I,
-        first_point_second=N,
-        point_seconds=N,
-        resolution_seconds=N,
-        resolution_hz=N,
+        **_FREQUENCY,
         strength_db=arr(nullable(N)),
-        frequency_hz=arr(nullable(N)),
         phase_radians=arr(nullable(N)),
     ),
     "SpectrumFallback": either(
@@ -364,6 +367,15 @@ for _place, _query, _where in (
         either(ref("RawSpectrum"), ref("SpectrumFallback")),
         query={**_query, **_TRANSFORM},
         description=_where + " Give low and high in Hz and levels at least 10 dB apart.",
+    )
+    OPERATIONS[f"{_place}/measure"] = op(
+        either(
+            obj(retained=ref("Clip"), image=ref("RawSpectrum"), trace=obj(**_FREQUENCY)),
+            obj(why=_WHY, optional={"retained": ref("Clip")}),
+        ),
+        query={**_query, "low": N, "high": N},
+        description=_where
+        + " Give low and high in Hz. Only uninterrupted raw clips can be measured.",
     )
     OPERATIONS[f"{_place}/trace"] = op(
         either(ref("RawTrace"), ref("SpectrumFallback")),

@@ -93,9 +93,9 @@ def measure(page: Page, viewer: Viewer, press: Press) -> None:
     expect(page.get_by_role("heading", name="Signal workbench")).to_be_visible()
     assert params(page) == {"key": [key], "recording": [rec]}
     press(page.get_by_role("button", name="Open raw clip"))
-    with page.expect_response(lambda r: "/trace?" in r.url) as response:
+    with page.expect_response(lambda r: "/measure?" in r.url) as response:
         press(page.get_by_role("link", name="Measure this range"))
-    trace = response.value.json()
+    trace = response.value.json()["trace"]
     assert params(page)["key"] == [key] and params(page)["recording"] == [rec]
     assert (trace["first"], trace["samples"]) == (20 * RATE, RATE // 25)
     high = [f is not None and f > CENTRE for f in trace["frequency_hz"]]

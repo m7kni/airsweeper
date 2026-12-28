@@ -455,6 +455,75 @@ def test_a_place_without_a_clip_gets_the_stored_spectrum(bench: Bench) -> None:
     assert (reply.json()["source"], codes(reply)) == (None, ["waiting"])
 
 
+def test_measure_reads_each_frame_once_and_keeps_the_trace(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bench.load(message(20))
+    bench.set(Cut(18, 12, rate=48000, width=30000, wave=tone(2000, -23)))
+    old = bench.of("trace", CENTRE, 20, points=4096).json()
+    picture = bench.of("redraw", CENTRE, 20)
+    [clip] = bench.of("clips", CENTRE, 20).json()["clips"]
+    read = []
+    pread = os.pread
+
+    def count(*args):
+        chunk = pread(*args)
+        read.append(len(chunk))
+        return chunk
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "pread", count)
+        reply = bench.of("measure", CENTRE, 20)
+    result = reply.json()
+    assert result["retained"] == clip
+    assert sum(read) == sum(p.stat().st_size for p in bench.root.rglob("*.sigmf-data.zst"))
+    assert len(reply.content) < len(picture.content) // 2
+    trace, image = result["trace"], result["image"]
+    assert trace == {k: v for k, v in old.items() if k not in ("phase_radians", "strength_db")}
+    assert image["rows"] <= 440
+    assert image == bench.of("redraw", CENTRE, 20, average=image["settings"]["average"]).json()
+    assert image["clip"] == trace["clip"] == clip["clip"]
+
+
+def test_measure_keeps_short_off_centre_ranges_and_rechecks_the_file(bench: Bench) -> None:
+    bench.load(message(20))
+    folder = bench.set(Cut(20, 2, wave=tone(1000, -20)))
+    path = f"/recordings/{bench.recording().hex}"
+    for first in (20 * RATE, 21 * RATE + 5, 22 * RATE - 53):
+        params = {"first": first, "samples": 53, "frequency": CENTRE + 1000}
+        band = {"low": CENTRE - 400, "high": CENTRE + 1500}
+        reply = bench.get(path + "/measure", **params, **band).json()
+        trace = bench.get(path + "/trace", **params, points=4096).json()
+        assert reply["trace"] == {
+            k: v for k, v in trace.items() if k not in ("phase_radians", "strength_db")
+        }
+        assert reply["image"] == bench.get(path + "/redraw", **params, **band).json()
+    for outside in ({"high": CENTRE + 6001}, {"samples": 54}):
+        assert codes(bench.get(path + "/measure", **(params | outside))) == ["outside"]
+    with next(folder.rglob("*.sigmf-data.zst")).open("r+b") as stream:
+        stream.seek(-5, os.SEEK_END)
+        stream.write(b"wrong")
+    assert codes(bench.get(path + "/measure", **params)) == ["file_changed"]
+
+
+def test_measure_requires_a_complete_clip_and_keeps_the_trace_limit(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bench.load(message(20), message(25))
+    cut = Cut(20, 2, kept=[[0, 16000]])
+    bench.set(cut, Cut(25, 2), spoil=lambda db: newer({cut.key: 1})(db))
+    assert codes(bench.of("measure", CENTRE, 20)) == ["incomplete"]
+    monkeypatch.setattr(signal, "_MOST_TRACE", 16000)
+    refusal = bench.of("measure", CENTRE, 25)
+    assert codes(refusal) == ["too_much"]
+    assert "trace" not in refusal.json() and "image" not in refusal.json()
+    clip = refusal.json()["retained"]
+    shorter = bench.of("measure", CENTRE, 25, first=clip["first"], samples=RATE, clip=clip["clip"])
+    assert shorter.json()["trace"]["samples"] == RATE
+    wrong = bench.of("measure", CENTRE, 25, clip="b" * 32, status=409)
+    assert bench.failed(wrong) == "clip_changed"
+
+
 def test_strength_frequency_and_phase_come_from_one_clip(bench: Bench) -> None:
     bench.load(message(20))
 

@@ -55,6 +55,8 @@ LEAST_RANGE = 10.0  # dB
 MOST_POINTS = 4096  # of a trace
 
 MOST_CELLS = 1 << 21  # of one picture, with one byte each
+_MEASURE_ROWS = 216  # minimum displayed height of the Measure plot
+_DEFAULT_SIZE_LIMIT = 1024
 _ROWS = 1024  # of a picture whose average is not given
 _MOST_WORK = 1 << 26  # samples that go through a transform for one picture. An overlap counts again
 _MOST_TRACE = 1 << 22  # samples of one trace, which are in memory together
@@ -702,6 +704,18 @@ class _Raw:
                 part *= unit
                 yield part.view(np.complex64)
 
+    def buffered(
+        self, buffer: tuple[int, np.ndarray], first: int, stop: int
+    ) -> Iterator[np.ndarray]:
+        """Match the frame and batch boundaries of samples so FFT rounding stays identical."""
+        base, samples = buffer
+        assert base <= first and stop <= base + len(samples)
+        for frame in self.frames:
+            left = max(frame.first, first)
+            right = min(frame.first + frame.samples, stop)
+            for at in range(left, right, _BATCH):
+                yield samples[at - base : min(at + _BATCH, right) - base]
+
     @property
     def reference(self) -> str:
         return "full_scale" if self.full_scale else "original_value"
@@ -727,12 +741,21 @@ def _values(cells: np.ndarray) -> str:
     return base64.b64encode(cells.tobytes()).decode()
 
 
-def _draw(root: Path, raw: _Raw, view: View, first: int, stop: int, step: Step) -> dict[str, Any]:
+def _draw(
+    root: Path,
+    raw: _Raw,
+    view: View,
+    first: int,
+    stop: int,
+    step: Step,
+    *,
+    buffer: tuple[int, np.ndarray] | None = None,
+) -> dict[str, Any]:
     """A spectrum of a range of the clip, in samples of the clip."""
     one, clip = raw.one, raw.one.clip
     length = stop - first
     size = view.size or max(
-        SIZES[0], min(1024, 1 << max(0, math.isqrt(max(1, length)).bit_length()))
+        SIZES[0], min(_DEFAULT_SIZE_LIMIT, 1 << max(0, math.isqrt(max(1, length)).bit_length()))
     )
     if clip.stored < size:
         message = "The clip is shorter than one transform. Choose a smaller size."
@@ -762,7 +785,8 @@ def _draw(root: Path, raw: _Raw, view: View, first: int, stop: int, step: Step) 
     if highest < lowest:  # a band between two columns shows the nearer one
         lowest = highest = min(size // 2 - 1, round(((low + high) / 2 - clip.centre_hz) / spacing))
     columns = highest - lowest + 1
-    fewest = max(1, -(-count // max(1, min(_ROWS, MOST_CELLS // columns))))
+    limit = _MEASURE_ROWS if buffer is not None else _ROWS
+    fewest = max(1, -(-count // max(1, min(limit, MOST_CELLS // columns))))
     average = view.average or min(MOST_AVERAGE, fewest)
     rows = -(-count // average)
     if rows * columns > MOST_CELLS:
@@ -775,7 +799,10 @@ def _draw(root: Path, raw: _Raw, view: View, first: int, stop: int, step: Step) 
     power = np.zeros((rows, columns), np.float32)
     chosen = np.arange(lowest, highest + 1) % size
     done, held = 0, np.empty(0, np.complex64)
-    for part in raw.samples(root, first, first + size + (count - 1) * hop, step):
+    parts = (
+        raw.samples(root, first, end, step) if buffer is None else raw.buffered(buffer, first, end)
+    )
+    for part in parts:
         held = np.concatenate([held, part])
         ready = 0 if held.size < size else 1 + (held.size - size) // hop
         for start in range(0, ready, max(1, _BATCH // size)):
@@ -842,9 +869,9 @@ def _range(one: Cleared, first: int, stop: int) -> dict[str, Any]:
 
 def _trace(
     root: Path, raw: _Raw, freq: float, width: float | None, points: int,
-    first: int, stop: int, step: Step,
+    first: int, stop: int, step: Step, *, picture: View | None = None,
 ) -> dict[str, Any]:  # fmt: skip
-    """Strength, frequency and phase of one channel, all from the same filtered samples."""
+    """A full channel trace, or the frequency trace and waterfall used for measuring."""
     one, clip = raw.one, raw.one.clip
     low, high = one.flat()
     most = 2 * min(freq - low, high - freq)
@@ -858,12 +885,24 @@ def _trace(
     # The filter needs some samples on both sides.
     beside = min(math.ceil(8 * clip.rate_hz / width), _MOST_TRACE // 4)
     begin, end = max(0, first - beside), min(clip.stored, stop + beside)
-    held = np.concatenate(list(raw.samples(root, begin, end, step)))
+    image = None
+    if picture is None:
+        held = np.concatenate(list(raw.samples(root, begin, end, step)))
+    else:
+        # A transform at either edge can reach beyond the filter padding. Draw before
+        # mixing in place, then give the filter exactly the same range as /trace.
+        base = min(begin, max(0, first - _DEFAULT_SIZE_LIMIT))
+        limit = max(end, min(clip.stored, stop + _DEFAULT_SIZE_LIMIT))
+        samples = np.concatenate(list(raw.samples(root, base, limit, step)))
+        image = _draw(root, raw, picture, first, stop, step, buffer=(base, samples))
+        held = samples[begin - base : end - base]
+        del samples
     step()
-    places = np.arange(begin, end, dtype=np.float64)
     shift = (clip.centre_hz - freq) / clip.rate_hz
-    held *= np.exp(2j * np.pi * np.remainder(shift * places, 1.0)).astype(np.complex64)
-    del places
+    if shift or picture is None:
+        places = np.arange(begin, end, dtype=np.float64)
+        held *= np.exp(2j * np.pi * np.remainder(shift * places, 1.0)).astype(np.complex64)
+        del places
     step()
     size = fft.next_fast_len(held.size + 2 * beside)
     found = fft.fft(held, size, overwrite_x=True)
@@ -882,7 +921,6 @@ def _trace(
         there[a - first : b - first] = False
     points = min(points, held.size)
     edges = np.linspace(0, held.size, points + 1).astype(np.int64)
-    middle = (edges[:-1] + edges[1:]) // 2
     known = np.add.reduceat(there, edges[:-1], dtype=np.int64)
     strength = np.add.reduceat((held.real**2 + held.imag**2) * there, edges[:-1], dtype=np.float64)
     step()
@@ -891,7 +929,6 @@ def _trace(
     turn = np.add.reduceat(turns, edges[:-1], dtype=np.complex128)
     del turns
     step()
-    phase = np.unwrap(np.angle(held).astype(np.float64))[middle]
     with np.errstate(divide="ignore", invalid="ignore"):
         level = 10 * np.log10(strength / known)
     seen = (known > 0) & np.isfinite(level)
@@ -901,7 +938,7 @@ def _trace(
         for value, fine in zip(values, good, strict=True)
     ]
     each = held.size / points / clip.rate_hz
-    return {
+    trace = {
         "source": "raw",
         "why": [],
         "clip": one.id,
@@ -914,10 +951,22 @@ def _trace(
         "resolution_seconds": max(each, 1 / width),
         "resolution_hz": width,
         "reference": raw.reference,
-        "strength_db": listed(level, seen, 2),
         "frequency_hz": listed(freq + np.angle(turn) * clip.rate_hz / (2 * np.pi), steady, 3),
-        "phase_radians": listed(phase, seen & there[middle], 4),
         "silent": [_range(one, a, b) for a, b in silent],
+    }
+
+    if image is not None:
+        return {
+            "image": {**image, "whole": True},
+            "trace": {**trace, "whole": True},
+            "retained": one.public(),
+        }
+    middle = (edges[:-1] + edges[1:]) // 2
+    phase = np.unwrap(np.angle(held).astype(np.float64))[middle]
+    return {
+        **trace,
+        "strength_db": listed(level, seen, 2),
+        "phase_radians": listed(phase, seen & there[middle], 4),
     }
 
 
@@ -1426,6 +1475,54 @@ class Signals:
         return await self._show(
             where, view, lambda raw, _, first, stop, step: _draw(root, raw, view, first, stop, step)
         )
+
+    async def measure(self, where: Where, view: View) -> bytes:
+        """Select one uninterrupted clip and draw both plots under the same policy check."""
+        async with _one_of(self._turns):
+            async with self._db.read() as conn:
+                place = await _find(conn, where)
+            complete = [c for c in place.clips if c.kept is None and c.clip.state == "available"]
+            one = _pick(replace(place, clips=complete), where)
+            if one is None:
+                why = place.why or [
+                    {"code": "incomplete", "message": "No matching complete raw clip is available."}
+                ]
+                return _text({"why": why})
+            clip, asked = one.clip, place.asked
+            first, stop = (0, clip.stored) if place.all else one.inside(asked.first, asked.stop)
+            half = math.floor(min(clip.width_hz, clip.rate_hz) / 2)
+            low, high = clip.centre_hz - half, clip.centre_hz + half
+            left = low if view.low_hz is None else view.low_hz
+            right = high if view.high_hz is None else view.high_hz
+            outside = not place.all and (
+                asked.first < clip.first or asked.stop > clip.first + clip.samples
+            )
+            if outside or first >= stop or not low <= left < right <= high:
+                return _text({"why": [_OUTSIDE]})
+            view = replace(view, low_hz=left, high_hz=right)
+            try:
+                raw = await self._raw(one, self._heavy)
+
+                def draw(step: Step) -> bytes:
+                    result = _trace(
+                        self._folder,
+                        raw,
+                        asked.freq_hz,
+                        None,
+                        MOST_POINTS,
+                        first,
+                        stop,
+                        step,
+                        picture=view,
+                    )
+                    return _text(result)
+
+                return await self._heavy.run(draw)
+            except Problem as problem:
+                if files._code(problem) not in _LOST | {"too_much", "bad_width", "size_too_large"}:
+                    raise
+                # Keep the range controls available when a shorter span could work.
+                return _text({"retained": one.public(), "why": [_said(problem)]})
 
     async def trace(self, where: Where, width: float | None, points: int) -> bytes:
         """Strength, frequency and phase over time. Without a clip, the stored spectrum."""

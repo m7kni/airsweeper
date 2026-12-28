@@ -33,6 +33,10 @@ function endpoint({ recording, key, frequency }, saved) {
   return [`/recordings/${encodeURIComponent(recording)}`, key ? { frequency, guard: key } : { frequency }];
 }
 
+function measure(path, query, { clip, first, samples, low, high }, signal) {
+  return get(`${path}/measure`, { ...query, clip, first, samples, low, high }, signal);
+}
+
 async function resolve(place, signal, saved) {
   const { recording, key } = place;
   if (!recording || (!key && !(Number.isSafeInteger(place.frequency) && place.frequency > 0))) {
@@ -44,9 +48,11 @@ async function resolve(place, signal, saved) {
   // A link back from a saved cut can still refer to a key moved by a newer decode.
   const byRange = saved || (place.clip && place.frequency && place.first !== undefined);
   const [path, query] = endpoint(place, byRange);
-  const found = await get(`${path}/clips`, { ...query, first: place.first, samples: place.samples }, signal);
-  const clip = found.clips.find((c) => (!place.clip || place.clip === c.clip) && c.state === "available" && !c.partly_silent);
-  if (!clip) throw new Error(found.why[0]?.message || "No matching complete raw clip is available.");
+  const initial = await measure(path, query, place, signal);
+  const clip = initial.retained;
+  if (!clip || (place.clip && place.clip !== clip.clip) || clip.state !== "available" || clip.partly_silent) {
+    throw new Error(initial.why?.[0]?.message || "No matching complete raw clip is available.");
+  }
   const half = Math.floor(Math.min(clip.usable_hz, clip.rate_hz) / 2);
   const low = clip.centre_hz - half, high = clip.centre_hz + half;
   const first = place.first ?? clip.first, samples = place.samples ?? clip.samples;
@@ -64,7 +70,7 @@ async function resolve(place, signal, saved) {
       || (one.symbols !== null && !(Number.isInteger(one.symbols) && one.symbols >= 1 && one.symbols <= 4096))) {
     throw new Error("Check the linked cursors and symbol count.");
   }
-  return { one, clip, rate, low, high, path, query };
+  return { one, clip, rate, low, high, path, query, initial };
 }
 
 function panel(data, side, signal, change, picture, remember) {
@@ -87,7 +93,7 @@ function panel(data, side, signal, change, picture, remember) {
       width: one.high - one.low, contrast: one.contrast };
   }
   let drawn, flight;
-  async function draw(repaint = false) {
+  async function draw(repaint = false, initial) {
     for (const [key, value] of Object.entries(settings())) inputs[key].value = value;
     if (repaint && drawn) { drawn.colour(); workbench(); return; }
     flight?.abort();
@@ -98,9 +104,9 @@ function panel(data, side, signal, change, picture, remember) {
     body.replaceChildren(note("Reading raw samples…"));
     actions.replaceChildren();
     try {
-      const image = await get(`${path}/redraw`, { ...params, low: one.low, high: one.high }, active);
-      const trace = await get(`${path}/trace`, { ...params, points: 4096 }, active);
+      const { image, trace, why } = initial ?? await measure(path, query, one, active);
       if (active.aborted) return;
+      if (!image || !trace) throw new Error(why?.[0]?.message || "This view needs uninterrupted raw samples.");
       for (const reply of [image, trace]) {
         if (reply.source !== "raw" || !reply.whole || reply.clip !== one.clip || reply.silent.length) {
           throw new Error(reply.why?.[0]?.message || "This view needs uninterrupted raw samples.");
@@ -155,12 +161,25 @@ export async function render(view, ctx, places, switches) {
     await styles("screens/measure.css");
     const saved = id && await get(`/bookmarks/${encodeURIComponent(id)}`, {}, signal);
     if (saved && saved.views.length !== places.length) throw new Error("Use the original bookmark link to open all its signals.");
-    const data = await Promise.all((saved?.views || places).map((place, i) =>
-      resolve(linked(place, ctx.filters, i, saved), signal, Boolean(saved))));
-    if (signal.aborted) return;
     const locks = { time: false, span: false, width: false, contrast: false, ...saved?.locks };
     const picture = Object.fromEntries(["average", "palette", "floor", "ceiling", "type", "id", "check", "frames"]
       .map((k) => [k, ctx.filters[k]]));
+    // Paint whichever signal arrives first. Scale locks need both sets of bounds.
+    const slots = places.map(() => note("Reading raw samples…"));
+    const plots = h("div", { class: switches && "ms-pair", inert: true }, slots);
+    view.replaceChildren(...ctx.head(), plots);
+    const panels = [];
+    const data = await Promise.all((saved?.views || places).map(async (place, i) => {
+      const { initial, ...d } = await resolve(linked(place, ctx.filters, i, saved), signal, Boolean(saved));
+      if (!signal.aborted) {
+        const p = panels[i] = panel(d, i ? "B" : "A", signal, change, picture, remember);
+        slots[i].replaceWith(p.element);
+        void p.draw(false, initial);
+      }
+      return d;
+    }));
+    if (signal.aborted) return;
+    plots.inert = false;
     const [a, b] = data.map((d) => d.one);
     const source = { key: a.key, recording: a.recording, other: b?.key, second: b?.recording };
     const current = anchor("Current view", link(ctx.screen, ctx.address));
@@ -206,13 +225,11 @@ export async function render(view, ctx, places, switches) {
         return true;
       } catch (error) { problem.textContent = error.message; return false; }
     }
-    const panels = data.map((d, i) => panel(d, i ? "B" : "A", signal, change, picture, remember));
     const save = bookmarks({ id, views: data.map((d) => d.one), note: saved?.note || "", locks }, () => panels.every((p) => p.valid()));
     const links = h("div", { class: "acts" }, current, a.key && b?.key && anchor("Source pair", link(ctx.screen, { filters: source })));
     view.replaceChildren(...ctx.head("Offset from each clip start. Set cursors on the trace, then enter the number of symbols you counted.", links),
       ...(switches ? [switches(locks, (on) => on ? change(data[0], panels[0].settings()) : remember())] : []),
-      problem, h("div", { class: switches && "ms-pair" }, panels.map((p) => p.element)), save);
-    for (const p of panels) void p.draw();
+      problem, plots, save);
   } catch (error) {
     if (!signal.aborted) view.replaceChildren(...ctx.head(), note(error.message), anchor("Open workbench", link("workbench")));
   }
