@@ -14,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from jsonschema import Draft202012Validator
 from starlette.testclient import TestClient
 
 from airsweeper.catalogue import Catalogue
@@ -22,6 +23,7 @@ from airsweeper.live.app import create_app
 from airsweeper.sigmf import read_meta
 from airsweeper.sources import lock
 from airsweeper.storage import Folder
+from airsweeper.viewer.openapi import SCHEMAS
 from tests.live.programs import Bench, Events
 from tests.live.simulated import AIR_HZ, RADIO_COMMAND, RATE, VOICE_HZ
 from tests.live.waiting import until
@@ -115,6 +117,18 @@ def test_without_a_lock_a_plan_starts_and_live_does_not(bench: Bench) -> None:
     code, found = bench.post("/radios/a/tune", {"hz": VOICE_HZ, "mode": "nfm"})
     assert code == 409
     assert "lock" in found["error"]["message"]
+
+
+def test_live_radio_schema(bench: Bench) -> None:
+    bench.start()
+    schema = Draft202012Validator(SCHEMAS["LiveRadio"])
+    tuned = bench.tune("a", VOICE_HZ)
+    schema.validate(tuned)
+    schema.validate(bench.radio("b"))
+    # A viewer can still point at a service that predates the gain picker.
+    legacy = {k: v for k, v in tuned.items() if k not in {"gains", "rates", "usable_hz"}}
+    schema.validate(legacy)
+    assert not schema.is_valid(tuned | {"rates": ["fast"]})
 
 
 def test_live_gain_choices(bench: Bench) -> None:
