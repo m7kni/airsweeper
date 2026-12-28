@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 import numpy as np
-from scipy import signal
+from scipy import fft, signal
 
 from airsweeper.channel import Channel
 from airsweeper.listen_devices import FLDIGI
@@ -61,7 +61,8 @@ DIALS = {
         1296850000,
     ),
 }
-UNCHECKED = {"cw", "cw-fm", "psk31", "rtty", "jt4", "jt9", "jt65", "wspr", "q65", *FLDIGI}
+UNCHECKED_USB = {"jt4", "jt9", "jt65", "wspr", "q65"}
+UNCHECKED = {"cw", "cw-fm", "psk31", "rtty", *UNCHECKED_USB, *FLDIGI}
 
 
 def refusal(mode, hz, reason):
@@ -122,10 +123,29 @@ def _part(channel, start, stop):
     )
 
 
-def _shift(channel):
-    # An off-centre copy of the same samples, never another retained channel.
-    phase = np.exp(2j * np.pi * 0.4 * np.arange(5)).astype("c8")
-    shifted = channel.iq * np.tile(phase, (channel.iq.size + 4) // 5)[: channel.iq.size]
+def _shift(channel, mode):
+    # Select the control band *before* the conversions to 48 kHz and then
+    # modem audio. Mixing the whole channel lets those conversions fold a
+    # strong signal back into the control, which the reader normalises again.
+    # Keep the original offset except on narrow inputs: 6 kHz separates
+    # two centred 6 kHz bands even at the minimum input rate of 12 kHz.
+    seconds = channel.seconds
+    offset = round(max(6000, 0.4 * channel.rate_hz) * seconds)
+    # USB audio occupies 0 to 4 kHz. Centred readers need both sides;
+    # keep up to 4 kHz each way without overlapping the original band.
+    edge = round(4000 * seconds)
+    if mode in UNCHECKED_USB:
+        lower, upper = 0, edge
+    else:
+        lower = upper = min(edge, offset // 2)
+    # Reuse the transform buffer, not the retained samples. Both source
+    # slices lie between the destination slices in FFT order.
+    bins = fft.fft(channel.iq)
+    bins[:upper] = bins[-offset : upper - offset]
+    if lower:
+        bins[-lower:] = bins[-offset - lower : -offset]
+    bins[upper : bins.size - lower] = 0
+    shifted = fft.ifft(bins, overwrite_x=True)
     return Channel(channel.candidate, channel.rate_hz, shifted, channel.times, channel.noise_power)
 
 
@@ -144,7 +164,7 @@ def screen(mode, hz, reason, channel, decode):
     rows = []
     for part in parts:
         hits = list(decode(part))
-        if hits and mode in UNCHECKED and any(decode(_shift(part))):
+        if hits and mode in UNCHECKED and any(decode(_shift(part, mode))):
             return [], "shifted-control"
         rows.extend(hits)
     for _, row in rows:
