@@ -131,8 +131,9 @@ class _SearchCosts:
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         path = report.nodeid.partition("::")[0]
         if path in self.seconds:
-            self.seconds[path][report.when] += report.duration
-            self.counts[path][report.when] += 1
+            phase = report.when or "unassigned"
+            self.seconds[path][phase] += report.duration
+            self.counts[path][phase] += 1
 
     def report(self) -> None:
         # Empty phase counts distinguish an unreported module from a fast one.
