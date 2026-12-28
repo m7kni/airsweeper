@@ -368,6 +368,8 @@ def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
     generator = generators()[name]
     rate = 25_000 if name in {"v23-kermit", "mbus-n-b", "mbus-2400"} else 500_000
     seconds = 0.35 if name in {"mbus-2400", "mbus-n-b"} else 0.25
+    if name == "paired-2400":
+        seconds = 0.6  # Room for two independent short sums even at the longest pause.
     width = int(generator.width_hz)
     spans = (Span(0, seconds),)
     candidate = Candidate(0, -width // 2, width // 2, 0, 20, -30, 1, spans)
@@ -548,7 +550,10 @@ def test_packet_clock_tolerance(name: str, baud: float, size: int, error: float)
         "telemetry-crc8": synth.telemetry,
         "manchester-7812": synth.manchester,
     }
-    make = partial(synth.repeat, rate_hz=generator.rate_hz, burst=makers[name], pause_s=(2, 2))
+    pause = 0.25 if name == "paired-2400" else 2
+    make = partial(
+        synth.repeat, rate_hz=generator.rate_hz, burst=makers[name], pause_s=(pause, pause)
+    )
     # Change the transmitter clock independently of the receiver sample rate.
     wave = replace(generator, make=make, rate_hz=generator.rate_hz * (1 + error))
     narrow = name in {"mbus-2400", "mbus-n-b", "v23-kermit"}
@@ -568,7 +573,7 @@ def test_packet_clock_tolerance(name: str, baud: float, size: int, error: float)
             Certainty.MEASURED if name == "fsk-2504" else Certainty.DECODED
         )
         assert hit.facts["bytes"] == size
-        assert hit.facts["frames"] == 1
+        assert hit.facts["frames"] == (2 if name == "paired-2400" else 1)
         assert hit.facts["rate"] == pytest.approx(baud * (1 + error), rel=0.001)
         if name in ("mbus-2400", "mbus-n-b"):
             blocks = 17 if name == "mbus-2400" else 2
