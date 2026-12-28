@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import tracemalloc
+
 import numpy as np
 import pytest
 
@@ -10,7 +12,7 @@ from airsweeper.model import Certainty
 from airsweeper.synth import generators
 from airsweeper.synth.base import IQ, Generator, fm, speech, unit
 from airsweeper.synth.cellular import GSM_HZ, NR_HZ, gsm, nr
-from airsweeper.synth.scene import Placement
+from airsweeper.synth.scene import Placement, mix
 from tests.harness import analyse, assert_named, evidence
 
 OWN = ["gsm", "cellular"]
@@ -92,6 +94,36 @@ def test_every_tone_is_followed_by_a_synchronisation_burst() -> None:
     # five tones in each 235.4 ms, so 20 to 22 in a second
     assert 20 <= float(found.facts["tones"]) <= 22
     assert found.facts["sync_bursts"] == found.facts["tones"]
+
+
+def test_wide_tone_search_workspace() -> None:
+    rate = 2_400_000
+    iq = mix([], CENTRE, rate, 4_000_000 / rate, np.random.default_rng(919))
+    tracemalloc.start()
+    try:
+        tones = find_tones(iq, rate)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert tones is None
+    # Scratch space should fit inside the size of the input, not several full spectrograms.
+    assert peak < iq.nbytes, "tone search workspace exceeds input size"
+
+
+def test_loud_beacon_survives_a_purer_quiet_line() -> None:
+    rate = 2_400_000
+    # The steady line has a higher power share in its own band than the beacon bursts,
+    # but too little absolute power. Reject it before choosing the best line in each row.
+    scene = [
+        Placement(generators()["gsm"], CENTRE, 35),
+        Placement(analogue("carrier"), CENTRE - 400_000, 35),
+    ]
+    iq = mix(scene, CENTRE, rate, 0.5, np.random.default_rng(919))
+    tones = find_tones(iq, rate)
+    assert tones is not None
+    assert tones.hz == pytest.approx(67_708, abs=1000)
+    assert 10 <= tones.times.size <= 11
+    assert np.allclose(np.diff(tones.times), 0.04615, atol=0.005)
 
 
 def test_only_tones_in_the_loud_half_of_a_beacon_count() -> None:
