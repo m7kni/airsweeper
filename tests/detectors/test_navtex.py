@@ -35,6 +35,31 @@ def test_bulletin_without_content(frequency: int) -> None:
     assert evidence(observed, "dsc-mf") is None
 
 
+@pytest.mark.parametrize(
+    ("direct", "repeat", "count", "expected"),
+    [
+        (0x66, 0x0F, 4, True),
+        (0x0F, 0x66, 4, False),
+        (0x66, 0x0F, 1, False),
+        (0x66, 0x0F, 21, False),
+        (0x66, 0x74, 4, False),
+        (0x74, 0x0F, 4, False),
+        (0x66, 0x66, 4, False),
+    ],
+)
+def test_break_in_traffic(direct, repeat, count, expected):
+    words = np.array(sequence(np.random.default_rng(4)), np.uint8).reshape(-1, 7)
+    # Insert complete DX and RX slots separately, keeping the 350 ms delay.
+    shift = np.arange(7)
+    dx = np.tile((direct >> shift) & 1, (count, 1))
+    rx = np.tile((repeat >> shift) & 1, (count, 1))
+    start = 25
+    stream = np.empty((len(words) + 2 * count, 7), np.uint8)
+    stream[::2] = np.insert(words[::2], start, dx, axis=0)
+    stream[1::2] = np.insert(words[1::2], start + 2, rx, axis=0)
+    assert bulletin(stream.ravel()) is expected, "unexpected bulletin with traffic break"
+
+
 @pytest.mark.parametrize("damage", ["none", "erasure", "truncated"])
 def test_long_bulletin_requires_checked_body_and_end(damage: str) -> None:
     def long_bulletin(rng: np.random.Generator, seconds: float) -> IQ:
