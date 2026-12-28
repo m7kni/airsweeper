@@ -9,9 +9,9 @@ pytest_plugins = ["tests.test_listen_search"]
 
 
 def test_replace_reader(postgres):
-    from airsweeper.listen_replace import Event, replace_reader
     from psycopg.errors import UniqueViolation
 
+    from airsweeper.listen_replace import Event, replace_reader
     from tests.viewer.data import servers
 
     pg, dsn = postgres
@@ -78,6 +78,13 @@ def test_replace_reader(postgres):
             (100013,),
             (100099,),
         ]
+    # A caller publishing several readers can still roll the entire recording back.
+    with pytest.raises(UniqueViolation), pg.transaction():
+        replace_reader(pg, first, reader, [event(15)])
+        assert current() == [(100015, "invented 15", event(15).event_key, 1)]
+        replace_reader(pg, first, other, [event(15)])
+    assert current() == [(100013, "invented 13", event(13).event_key, 1)]
+    assert retained() == before
     replace_reader(pg, first, reader, [])
     assert pg.execute("SELECT count(*) FROM event").fetchone() == (2,)
     assert pg.execute("SELECT count(*) FROM batch").fetchone() == (2,)
