@@ -22,7 +22,7 @@ import { startTips } from "./core/tips.js";
 const MENU = [
   ["Find", [["home", "Home", "home"], ["search", "Search", "search"], ["alerts", "Alerts", "bell"]]],
   ["Listen and read", [["calls", "Calls", "call"], ["messages", "Messages and data", "msg"], ["trunked", "Trunked radio", "tree"], ["map", "Map", "map"], ["recordings", "Recordings", "recording"], ["pictures", "Pictures", "pic"]]],
-  ["Examine", [["workbench", "Workbench", "wave"], ["unknown", "Unknown signals", "q"], ["analysis", "Analysis", "chart"]]],
+  ["Examine", [["sweep", "Sweep history", "chart"], ["workbench", "Workbench", "wave"], ["unknown", "Unknown signals", "q"], ["analysis", "Analysis", "chart"]]],
   ["Now", [["live", "Live radio", "live"]]],
   ["Manage", [["tags", "Tags and rules", "tag"]]],
 ];
