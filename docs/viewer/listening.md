@@ -1,7 +1,7 @@
 ---
 kind: guide
 reader: user
-description: Set up blind listening tests in airwaves, save a transcript by ear and compare the results with readings from speech models.
+description: Set up blind listening tests in airsweeper, save a transcript by ear and compare the results with readings from speech models.
 ---
 
 # Listening tests
