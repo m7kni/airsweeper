@@ -131,7 +131,7 @@ def test_cohere_rejects_whole_capped_call_and_recovers(core, tmp_path, monkeypat
     )
     auto = SimpleNamespace(from_pretrained=lambda *a, **kw: processor)
     monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(AutoProcessor=auto))
-    pieces = iter([[1, 3], [1] * 450, [1, 3], [2, 3], [0, 3], [1, 3], [3]])
+    pieces = iter([[1, 3], [1] * 450, [1, 3], [2, 3], [0, 3], [1, 3], [3], [3]])
 
     def infer(inputs, **kw):
         if "audio_features" in inputs:
@@ -145,19 +145,21 @@ def test_cohere_rejects_whole_capped_call_and_recovers(core, tmp_path, monkeypat
     core.read_model = lambda _: SimpleNamespace(reshape=lambda shapes: None)
     core.compile_model = lambda *a: SimpleNamespace(create_infer_request=lambda: core)
     core.infer = infer
-    data = _frame(29) * 2 + _frame(10) + _frame(28 + 1 / 16000)
-    first, second, loop, silent_tail = _run("cohere-transcribe-2", data, tmp_path)
+    # The host now sends up to 30 seconds and shares two seconds of context.
+    data = _frame(31) * 2 + _frame(10) + _frame(30 + 1 / 16000) + _frame(1 / 16000)
+    first, second, loop, silent_tail, tiny = _run("cohere-transcribe-2", data, tmp_path)
+    assert tiny == {"text": "", "segments": [], "gpu_mib": None}
     assert first == loop == {"failure": "invalid_response"}
     assert silent_tail == {
         "text": "red",
-        "segments": [{"text": "red", "start": 0, "end": 28, "confidence": pytest.approx(0.5)}],
+        "segments": [{"text": "red", "start": 0, "end": 30, "confidence": pytest.approx(0.5)}],
         "gpu_mib": None,
     }
     assert second == {
         "text": "red green",
         "segments": [
-            {"text": "red", "start": 0, "end": 28, "confidence": pytest.approx(0.5)},
-            {"text": "green", "start": 28, "end": 29, "confidence": pytest.approx(0.5)},
+            {"text": "red", "start": 0, "end": 30, "confidence": pytest.approx(0.5)},
+            {"text": "green", "start": 28, "end": 31, "confidence": pytest.approx(0.5)},
         ],
         "gpu_mib": None,
     }

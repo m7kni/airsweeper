@@ -25,6 +25,7 @@ from scipy.signal import resample_poly
 from airsweeper import diagnostics, listen_store, telemetry
 from airsweeper.detectors.analogue import AUDIO_HZ, speech
 from airsweeper.listen.speech_backend import MAX_ATTEMPTS, Retries, SpeechBackend, retryable
+from airsweeper.listen.speech_windows import joined, plan
 from airsweeper.listen_automatic import Airband, Automatic, process
 from airsweeper.listen_cohere import Cohere
 from airsweeper.listen_parakeet import Parakeet
@@ -234,13 +235,22 @@ def _read(mp3: bytes, config: Settings | Parakeet) -> tuple:
         return "no_speech", None, None, "[]", 0.0
     unclear = ("speech_not_understood", None, None, "[]", 0.0)
     if isinstance(config, Parakeet):
-        proposal = config.candidate(samples)
-        if not proposal:
-            return unclear
-        segment, trust = proposal
-        if not _plausible(segment["text"], segment["start"], segment["end"], audio):
-            return unclear
-        return "transcribed", segment["text"], "en", json.dumps([segment]), trust
+        bounds = plan(samples, config.ten_vad)
+        parts = []
+        scores = []
+        for start, stop in bounds:
+            proposal = config.candidate(samples[start:stop])
+            if not proposal:
+                return unclear
+            segment, trust = proposal
+            if not _plausible(
+                segment["text"], segment["start"], segment["end"], audio[start // 2 : stop // 2]
+            ):
+                return unclear
+            parts.append((segment["text"], [segment]))
+            scores.append(trust)
+        text, segments = joined(bounds, parts)
+        return "transcribed", text, "en", json.dumps(segments), min(scores)
     first = _candidate(_request(config.endpoint, config.model, mp3), audio)
     if first is None:
         return unclear
@@ -364,6 +374,8 @@ def _process(
     # Keep local paths and endpoint names out of transcript rows.
     settings = asdict(config)
     settings.pop("batch_size", None)
+    if settings.get("ten_vad") is None:
+        settings.pop("ten_vad", None)
     reader = (
         VERSION
         + "-"

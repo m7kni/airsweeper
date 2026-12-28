@@ -244,6 +244,26 @@ def _windows(blocks: Iterator[np.ndarray], size: int) -> Iterator[np.ndarray]:
         yield window[:used]
 
 
+def _levelled(scratch, rate, peak):
+    """Slide over quarter-second blocks with look-ahead and continuous gain."""
+    floor = max(peak / 16, 1e-9)  # Bound the lift of quiet gaps to 24 dB.
+    previous = floor
+    current = np.frombuffer(scratch.read(rate), dtype=np.float32)
+    level = max(floor, float(np.percentile(np.abs(current), 99.8)))
+    while current.size:
+        following = np.frombuffer(scratch.read(rate), dtype=np.float32)
+        next_level = float(np.percentile(np.abs(following), 99.8)) if following.size else level
+        # Both ends include this block's peak. The gain at a shared edge is identical.
+        yield current * np.linspace(
+            27000 / max(previous, level),
+            27000 / max(level, next_level),
+            current.size,
+            endpoint=False,
+        )
+        current = following
+        previous, level = level, max(floor, next_level)
+
+
 def render(folder: Path, tx: Transmission, iq: IQ) -> tuple[list[Call], dict]:
     mode = tx.mode
     _, tau = PROFILES[mode]
@@ -265,8 +285,7 @@ def render(folder: Path, tx: Transmission, iq: IQ) -> tuple[list[Call], dict]:
     peak = 0.0
     count = 0
     window = 4 * audio_rate
-    # One gain for the entire call. Spool filtered floats to disk and convert
-    # in chunks once the loudest window is known. ffmpeg streams the WAV.
+    # Keep measurements independent of listening gain and memory bounded.
     with tempfile.TemporaryFile(dir=folder) as scratch:
         for audio in _windows(_demodulate(data, mode, audio_rate), window):
             # A short trailing fragment must not admit a long rejected carrier.
@@ -287,8 +306,15 @@ def render(folder: Path, tx: Transmission, iq: IQ) -> tuple[list[Call], dict]:
         path = folder / "audio.wav"
         with wave.open(str(path), "wb") as stream:
             stream.setparams((1, 2, audio_rate, 0, "NONE", ""))
-            while raw := scratch.read(window * 4):
-                samples = np.frombuffer(raw, dtype=np.float32)
-                pcm = np.clip(samples * (27000 / max(peak, 1e-9)), -32767, 32767).astype("<i2")
+            blocks = (
+                (
+                    np.frombuffer(raw, dtype=np.float32) * (27000 / max(peak, 1e-9))
+                    for raw in iter(lambda: scratch.read(window * 4), b"")
+                )
+                if wide
+                else _levelled(scratch, audio_rate, peak)
+            )
+            for block in blocks:
+                pcm = np.clip(block, -32767, 32767).astype("<i2")
                 stream.writeframesraw(pcm.tobytes())
     return [Call(path, tx.first, count / audio_rate)], fields

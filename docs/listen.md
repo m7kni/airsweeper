@@ -455,7 +455,7 @@ airsweeper listen transcribe --database calls/listen.db --config speech.toml
 airsweeper listen transcribe --database calls/listen.db --config speech.toml --watch
 ```
 
-The first command processes pending calls and exits. The watcher checks every 15 seconds. `--call ID` retries one call and cannot be combined with `--watch`. The CPU profile compares two readings at different speeds and withholds uncertain text and calls over 30 seconds. It records the result, model version and timed segments in `call_transcripts`.
+The first command processes pending calls and exits. The watcher checks every 15 seconds. `--call ID` retries one call and cannot be combined with `--watch`. The CPU profile compares two readings at different speeds and withholds uncertain text. It records the result, model version and timed segments in `call_transcripts`.
 
 For all SQLite profiles, the watcher waits at least 60 seconds after the first temporary failure and 120 seconds after the second. Automatic search readings have a separate retry budget for each model. It adds up to 14 seconds to each delay and retries on the next poll. Restarting clears the delay but not the limit of three attempts. Invalid audio and HTTP responses 400, 413, 415 and 422 stop automatic retries immediately. After a repair, retry the individual call. Replacing the audio or changing the model version permits fresh attempts.
 
@@ -463,7 +463,9 @@ An alternative uses a local OpenAI-compatible transcription server. Set `endpoin
 
 For automatic search readings, use `python`, `directory`, `version` and optional `batch_size` under `[speech]`, plus `[speech.airband]` with `endpoint`, `model` and `version`, and `[gpu]` with `lock`. The default batch size is 24, with a maximum of 32. The separate Python 3.12 GPU environment and pinned dependencies are listed in [the batch worker](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/cohere_batch.py). Cohere reads every eligible call and the local airband server also reads `airband-am` and `military-am` by default. These readings are not verified. Each model and version has its own row in `automatic_transcripts`; change the version when weights change. Search shows their model names and warns that the text may contain mistakes. Search sync copies each model's reading with its state and settings, and joins them into one searchable text per call, marked as automatic; the optional embedding sender can read individual transcripts when you enable speech.
 
-For a verified GPU profile, use `python`, `directory`, `version`, `parakeet` and `verifier_version` under `[speech]`, plus the GPU `lock`. Install the `speech` extra for the CPU verifier. This profile compares two Cohere readings with Parakeet and withholds text unless `minimum` is set above zero and at most one. Measure that threshold on labelled local calls before relying on it. The default batch size is 16, with a maximum of 32, and calls over 30 seconds remain unclear.
+For a verified GPU profile, use `python`, `directory`, `version`, `parakeet` and `verifier_version` under `[speech]`, plus the GPU `lock`. Install the `speech` extra for the CPU verifier. This profile compares two Cohere readings with Parakeet and withholds text unless `minimum` is set above zero and at most one. Measure that threshold on labelled local calls before relying on it. The default batch size is 16, with a maximum of 32. All windows must pass verification.
+
+For local models, set `speech.ten_vad` to a local TEN VAD ONNX file and install the `speech` extra in the listener. On calls longer than 30 seconds the reader looks for pauses and shares two seconds between windows. Without the model or a suitable pause, it keeps the overlap and uses full windows. HTTP servers still receive the original MP3. No reader uses enhanced listening copies. Change the automatic model version after changing the window settings.
 
 After grouping, the worker can label speakers from radio sources. To compare anonymous voices, install a local Sherpa ONNX speaker model and set `model`, `version` and `threshold` in `[speakers]`. The default threshold is `0.55`; allowed values are `0.35` to `1`. A short or ambiguous voice can remain unlabelled. Acoustic vectors are discarded after each conversation. Synthetic tests cover the transcription queue and grouping; model accuracy on your recordings is not guaranteed.
 
@@ -471,7 +473,7 @@ The transcription settings file is separate from the sweep configuration. Choose
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `speech.backend` | inferred from the other settings | Choose `parakeet` (CPU), `http` (local server), `cohere` (verified GPU) `automatic` (unverified search) or `openvino` (grouped replica). Existing files need no change. Naming the same profile does not reprocess completed calls. |
+| `speech.backend` | inferred from the other settings | Choose `parakeet` (CPU), `http` (local server), `cohere` (verified GPU), `automatic` (unverified search) or `openvino` (grouped replica). Existing files need no change. Naming the same profile does not reprocess completed calls. |
 | `speech.directory` | required | Local model directory for Parakeet or Cohere. |
 | `speech.version` | required | Operator-supplied model version. |
 | `speech.python` | required for Cohere | Python executable for the GPU worker. |

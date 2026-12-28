@@ -9,6 +9,8 @@ from pathlib import Path
 import numpy as np
 from scipy.signal import resample_poly
 
+from airsweeper.listen.speech_windows import validate_vad
+
 
 @dataclass(frozen=True)
 class Parakeet:
@@ -16,11 +18,13 @@ class Parakeet:
 
     directory: str
     version: str
+    ten_vad: str | None = None
     model = "parakeet-tdt"
     verifier = "parakeet-tdt-speed"
     verifier_version = "1"
 
     def __post_init__(self):
+        validate_vad(self.ten_vad)
         if (
             not isinstance(self.directory, str)
             or not self.directory

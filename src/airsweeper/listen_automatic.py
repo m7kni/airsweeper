@@ -14,6 +14,7 @@ import numpy as np
 
 from airsweeper import telemetry
 from airsweeper.listen.speech_backend import MAX_ATTEMPTS, Retries, SpeechBackend
+from airsweeper.listen.speech_windows import joined, plan, validate_vad
 from airsweeper.listen_cohere import decode_batch
 
 _SCHEMA = """
@@ -75,9 +76,11 @@ class Automatic:
     version: str
     airband: Airband
     batch_size: int = 24
+    ten_vad: str | None = None
     model = "cohere-transcribe-2"
 
     def __post_init__(self):
+        validate_vad(self.ten_vad)
         if type(self.batch_size) is not int or not 1 <= self.batch_size <= 32:
             raise ValueError
         if self.model == self.airband.model or not all(
@@ -186,14 +189,16 @@ def _batch(config, rows, gpu):
 
 
 def _cohere(config, pending, gpu):
-    step = 28 * 16000
-    chunks = [a[j : j + step] for _, a in pending for j in range(0, len(a), step)]
+    plans = [plan(audio, config.ten_vad) for _, audio in pending]
+    chunks = [
+        audio[a:b] for (_, audio), bounds in zip(pending, plans, strict=True) for a, b in bounds
+    ]
     parts = []
     for first in range(0, len(chunks), config.batch_size):
         parts.extend(_decode(config, chunks[first : first + config.batch_size], gpu))
     offset = 0
-    for row, audio in pending:
-        count = math.ceil(len(audio) / step)
+    for (row, _), bounds in zip(pending, plans, strict=True):
+        count = len(bounds)
         pieces = parts[offset : offset + count]
         offset += count
         if any(p is None for p in pieces):
@@ -203,15 +208,10 @@ def _cohere(config, pending, gpu):
             yield row, failure
             continue
         try:
-            for i, p in enumerate(pieces):
-                p["start"] += 28 * i
-                p["end"] += 28 * i
-            yield (
-                row,
-                _result(
-                    " ".join(p["text"].strip() for p in pieces if p["text"].strip()), pieces, "en"
-                ),
-            )
+            if any(p["text"].strip() and p.get("complete", True) is not True for p in pieces):
+                raise ValueError
+            text, segments = joined(bounds, ((p["text"], [p]) for p in pieces))
+            yield row, _result(text, segments, "en")
         except ValueError, TypeError, KeyError, AttributeError, OverflowError:
             yield row, "invalid_response"
 

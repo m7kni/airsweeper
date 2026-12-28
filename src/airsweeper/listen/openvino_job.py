@@ -20,6 +20,7 @@ import psycopg
 from airsweeper import config, listen_automatic, listen_transcribe, telemetry
 from airsweeper.listen import transcript_queue as queue
 from airsweeper.listen.speech_backend import Retries, SpeechBackend
+from airsweeper.listen.speech_windows import joined, plan, validate_vad
 from airsweeper.viewer import db, files, settings
 from airsweeper.viewer.errors import Problem
 
@@ -39,6 +40,7 @@ def _options(argv):
     parser.add_argument("--dsn-file", required=True)
     parser.add_argument("--root", type=_root, action="append", default=[])
     parser.add_argument("--models", type=Path)
+    parser.add_argument("--ten-vad")
     parser.add_argument("--python", type=Path)
     parser.add_argument("--timeout", type=int, default=180, help="maximum seconds per call")
     mode = parser.add_mutually_exclusive_group()
@@ -59,6 +61,7 @@ def _options(argv):
         parser.error("use positive seconds")
     if args.check is not None and not 1 <= args.check <= 200:
         parser.error("check 1 to 200 calls")
+    validate_vad(args.ten_vad)
     return args
 
 
@@ -96,13 +99,22 @@ async def _worker(args, model):
         telemetry.update(gpu_memory=0)
 
 
-async def _read(child, store, job):
+async def _read(child, store, job, ten_vad):
     audio = await store.audio(job.key, job.recording)
     try:
         samples = await asyncio.to_thread(listen_transcribe._pcm, bytes(audio.data), 16000)
     finally:
         audio.space.free()
-    payload = samples.astype("<f4").tobytes()
+    samples = samples.astype("<f4")
+    bounds = await asyncio.to_thread(plan, samples, ten_vad)
+    readings = [await _piece(child, samples[a:b]) for a, b in bounds]
+    text, segments = joined(bounds, readings)
+    listen_automatic._result(text, segments, "en")
+    return text or None, segments, len(samples) / 16000
+
+
+async def _piece(child, samples):
+    payload = samples.tobytes()
     assert child.stdin and child.stdout
     child.stdin.write(struct.pack("<I", len(payload)))
     child.stdin.write(payload)
@@ -119,10 +131,7 @@ async def _read(child, store, job):
         raise TypeError
     # Reuse the local automatic reader's bounds and confidence checks before writing.
     listen_automatic._result(text, segments, "en")
-    seconds = len(samples) / 16000
-    if any(part["end"] > seconds + 0.01 for part in segments):
-        raise ValueError
-    return text.strip() or None, segments, seconds
+    return text, segments
 
 
 def _compare(report, reference, text):
@@ -172,7 +181,7 @@ async def _read_batch(args, store, model, jobs):
                 text, segments = None, []
                 try:
                     async with asyncio.timeout(args.timeout):
-                        text, segments, seconds = await _read(child, store, job)
+                        text, segments, seconds = await _read(child, store, job, args.ten_vad)
                     telemetry.update(speed=seconds / max(time.monotonic() - started, 0.001))
                 except TimeoutError, subprocess.TimeoutExpired:
                     failure = "timeout"
@@ -290,7 +299,7 @@ async def _command(args):
             await pool.close()
 
 
-def profile(watch, *, backend, dsn_file, root, python, models, timeout=180):
+def profile(watch, *, backend, dsn_file, root, python, models, timeout=180, ten_vad=None):
     """Use the same validated replica options from listen transcribe."""
     if (
         backend != "openvino"
@@ -308,6 +317,9 @@ def profile(watch, *, backend, dsn_file, root, python, models, timeout=180):
         f"--timeout={timeout}",
         *[f"--root={item}" for item in root],
     ]
+    if ten_vad is not None:
+        validate_vad(ten_vad)
+        options.append(f"--ten-vad={ten_vad}")
     if watch:
         options.append("--watch")
     _execute(_options(options))

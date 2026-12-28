@@ -10,6 +10,7 @@ import numpy as np
 from scipy.signal import resample_poly
 
 from airsweeper import diagnostics
+from airsweeper.listen.speech_windows import LIMIT, joined, plan, validate_vad
 from airsweeper.listen_parakeet import Parakeet
 
 
@@ -22,10 +23,12 @@ class Cohere:
     verifier_version: str
     minimum: float | None = None
     batch_size: int = 16
+    ten_vad: str | None = None
     model = "cohere-transcribe-2"
     verifier = "parakeet-tdt"
 
     def __post_init__(self):
+        validate_vad(self.ten_vad)
         if not all(
             isinstance(x, str) and x.strip()
             for x in (
@@ -93,19 +96,40 @@ class Cohere:
                 continue
             try:
                 samples, audio = _decoded(mp3)
-                if not _heard(audio):
-                    yield row, ("no_speech", None, None, "[]", 0.0)
-                elif len(audio) > 30 * 8000:
-                    yield row, ("speech_not_understood", None, None, "[]", 0.0)
-                else:
-                    pending.append((row, audio, samples))
             except subprocess.CalledProcessError, ValueError:
                 yield row, "invalid_audio"
+                continue
             except subprocess.TimeoutExpired:
                 yield row, "timeout"
+                continue
+            if not _heard(audio):
+                yield row, ("no_speech", None, None, "[]", 0.0)
+            elif len(samples) > LIMIT:
+                yield row, self._long(row, audio, samples, lock)
+            else:
+                pending.append((row, audio, samples))
         if not pending:
             return
         yield from self._batch(pending, lock)
+
+    def _long(self, row, audio, samples, lock):
+        bounds = plan(samples, self.ten_vad)
+        readings = []
+        scores = []
+        for i in range(0, len(bounds), self.batch_size):
+            pending = [
+                (row, audio[a // 2 : b // 2], samples[a:b])
+                for a, b in bounds[i : i + self.batch_size]
+            ]
+            for _, result in self._batch(pending, lock):
+                if result is None or isinstance(result, str):
+                    return result
+                if result[0] != "transcribed":
+                    return "speech_not_understood", None, None, "[]", 0.0
+                readings.append((result[1], json.loads(result[3])))
+                scores.append(result[4])
+        text, segments = joined(bounds, readings)
+        return "transcribed", text, "en", json.dumps(segments), min(scores)
 
     def _batch(self, pending, lock):
         from airsweeper.listen_transcribe import _gpu

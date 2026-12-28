@@ -186,7 +186,10 @@ Use the pinned GPU interpreter described below and expose the device to the serv
 A worker loads Cohere for one batch, processes up to six clips at once and exits before
 the GPU lock is released. The automatic watcher queues behind other GPU users so
 it gets a turn even when the card is continuously busy. A one-off command defers
-immediately on contention. Longer calls use successive 28 second pieces. The ATC server
+immediately on contention. Local readers share a window planner. A local TEN VAD
+model can place joins in pauses. Overlap protects words at joins even when
+there is no pause. Analogue voice export adjusts gain over neighbouring
+quarter seconds after measuring reception. It does not run a denoiser. The ATC server
 takes one MP3 per request. The watcher starts no further requests in a turn after
 15 seconds or one configured batch. The server operator controls its lifetime.
 
@@ -316,9 +319,9 @@ version = "1"
 threshold = 0.55
 ```
 
-This profile assumes English. For speech of up to 30 seconds it compares a first reading with
+This profile assumes English. For each window it compares a first reading with
 a second at a slightly different speed. The lowest token probability in either reading sets
-the trust score. Longer speech and uncertain readings stay without text. The MP3 is unchanged.
+the trust score. Uncertain readings stay without text. The MP3 is unchanged.
 Only aggregate counts and timings go to job telemetry. Set the usual OTLP environment variables
 and install the `otel` extra to export them.
 
@@ -357,7 +360,7 @@ after each batch of up to 32 calls. It limits the Torch allocator to 48% of the 
 CUDA context memory is additional. The decoder allows 12 new tokens per second plus eight
 for overhead. It withholds incomplete results. It bounds one segment per call using the
 first and last non-blank frames of the timestamp head, padded by two frames on each side.
-This gives approximate speech bounds in seconds. Calls over 30 seconds remain unclear.
+This gives approximate speech bounds in seconds. Every window must agree for a verified reading.
 
 The listener compares normal and slightly faster speech and checks the words against
 Parakeet. The confidence is the lowest token probability across both GPU passes. Set

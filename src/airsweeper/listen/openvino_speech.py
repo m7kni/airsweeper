@@ -133,21 +133,21 @@ class Cohere:
         raise ValueError  # Reached the budget without an end token.
 
     def __call__(self, audio):
-        segments: list[dict] = []
-        step = 28 * RATE
-        for offset in range(0, len(audio), step):
-            piece = audio[offset : offset + step]
-            text, confidence = self._piece(piece)
-            if text := _checked(text, len(piece) / RATE):
-                segments.append(
-                    {
-                        "text": text,
-                        "start": offset / RATE,
-                        "end": (offset + len(piece)) / RATE,
-                        "confidence": confidence,
-                    }
-                )
-        return " ".join(s["text"] for s in segments), segments
+        # The parent plans windows before sending PCM. A direct wire user
+        # can still send a whole call without pause hints.
+        if len(audio) > 30 * RATE:
+            planner = importlib.import_module(
+                "airsweeper.listen.speech_windows" if __package__ else "speech_windows"
+            )
+            bounds = planner.windows(len(audio), ())
+            return planner.joined(bounds, (self(audio[a:b]) for a, b in bounds))
+        text, confidence = self._piece(audio)
+        text = _checked(text, len(audio) / RATE)
+        if not text:
+            return "", []
+        return text, [
+            {"text": text, "start": 0, "end": len(audio) / RATE, "confidence": confidence}
+        ]
 
 
 class Airband:
