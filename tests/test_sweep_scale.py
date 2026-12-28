@@ -52,6 +52,23 @@ def test_refuse_excessive_burst_already_in_store(tmp_path: Path, bursts: bool) -
         make_survey(reader, burst_map=bursts)
 
 
+@pytest.mark.parametrize(("value", "reason"), [(np.nan, "non-finite"), (100j, "full scale")])
+def test_failed_preparation_is_not_silence(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], value: complex, reason: str
+) -> None:
+    data = Folder(tmp_path / "data")
+    iq = _scene()[:-128]  # end on a partial waterfall row
+    iq[-64:] = value
+    meta = write_scene(data.recordings, "broken", iq, CENTRE, RATE, format_="cf32_le")
+    original = (data.recordings / meta.file).read_bytes()
+    # The queue drains even if individual jobs fail. The worker must explain why.
+    assert main(["analyse", "--data", str(data.root), "--once"]) == 0
+    warning = capfd.readouterr().err
+    assert "broken" in warning and reason in warning and "Traceback" not in warning
+    assert not survey_path(data.root, meta.name).exists()
+    assert (data.recordings / meta.file).read_bytes() == original
+
+
 def test_sweep_declared_float_scale(tmp_path: Path) -> None:
     incoming = tmp_path / "incoming"
     data = Folder(tmp_path / "data")
