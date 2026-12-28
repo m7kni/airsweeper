@@ -240,6 +240,42 @@ def test_visits_of_a_parent_and_of_its_network_count_together(catalogue: Catalog
     assert [tuple(r) for r in types] == [("fsk-device", 2), ("lora", 3), ("lorawan", 2)]
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("first", "second", "winner"),
+    [("repeating", "sigfox", "sigfox"), ("lora", "meshtastic", "meshtastic")],
+)
+def test_cross_visit_tied_names(
+    catalogue: Catalogue, first: str, second: str, winner: str, reverse: bool
+) -> None:
+    hz = 868_100_000
+    kinds = (second, first) if reverse else (first, second)
+    for number, kind in enumerate(kinds):
+        catalogue.store(recording(catalogue, number, hz), analysed(heard(hz, kind)))
+    rows = catalogue.rows("SELECT type, certainty, visits FROM signal")
+    assert [tuple(row) for row in rows] == [(winner, M, 2)]
+    types = catalogue.rows("SELECT type, visits FROM signal_type")
+    assert {tuple(row) for row in types} == {(first, 1), (second, 1)}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("parent", "child", "expected"), [(M, M, 1), (M, LIKELY, 1), (LIKELY, LIKELY, 0)]
+)
+def test_cross_visit_settings_sibling_dispute(
+    catalogue: Catalogue, parent: Certainty, child: Certainty, expected: int, reverse: bool
+) -> None:
+    hz = 868_100_000
+    common = visit(hz, ("lora", M), ("meshcore", M))
+    sibling = visit(hz, ("lora", parent), ("lorawan", child))
+    disputed = replace(sibling, named=replace(sibling.named, disputed=True))
+    visits = [common, common, disputed]
+    for number, item in enumerate(reversed(visits) if reverse else visits):
+        catalogue.store(recording(catalogue, number, hz), analysed(item))
+    rows = catalogue.rows("SELECT type, certainty, visits, disputed FROM signal")
+    assert [tuple(row) for row in rows] == [("meshcore", M, 3, expected)]
+
+
 def test_a_network_shows_the_dispute_over_its_parent(catalogue: Catalogue) -> None:
     hz = 868_100_000
     disputed = replace(visit(hz, ("lora", M)), named=Named("lora", M, disputed=True))
