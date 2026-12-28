@@ -1875,8 +1875,8 @@ and first-name columns only to drop rows. A company name is kept if one of its w
 ltd, limited, plc, llp, cic, council, university, college, school, academy, nhs, trust, hospital, police, fire,
 ambulance, constabulary, authority, airport, port, harbour, railway, network, bbc, corporation, company, association,
 society, club, ministry, agency, department, government. `possible_users(centre_hz, type, location) -> list` returns at
-most 20 rows within 3 kHz, or 12.5 kHz for widths of at least 25 kHz. Named entries come first, then matching
-emissions, then nearer sites when a location is set.
+most 20 rows within 3 kHz of their centre, or within half the licensed channel width for widths of at least 25 kHz.
+Named entries come first, then matching emissions, then nearer sites when a location is set.
 
 ### Verification Plan
 
