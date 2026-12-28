@@ -10,6 +10,9 @@ reader: operator
 | --- | --- | --- | --- |
 | Airspy R2 | `airspy` | 10 MS/s, 8 MHz used | against a stand-in for the driver library; not yet with a radio |
 | Airspy Mini | `airspy` | 6 MS/s, 4.8 MHz used | as above |
+| Airspy HF+ Discovery | `airspyhf` | 80% of the selected rate | experimental, C library stand-in only |
+| HydraSDR RFOne | `hydrasdr` | 80% of the selected rate | experimental, C library stand-in only |
+| Existing radiod IQ channel | `ka9q` | fixed by the sender | experimental, generated samples through a callback stand-in only |
 | RTL-SDR | `rtlsdr` | 2.4 MS/s, 2 MHz used | against a stand-in for `rtl_sdr`; not yet with a radio |
 | bladeRF | `soapy` | 2 MS/s, 1.6 MHz used when available | experimental, generated samples through a stand-in, untested on a real radio |
 | Other installed SoapySDR modules and SoapyRemote | `soapy` | module dependent | experimental, local and remote stand-ins only |
@@ -18,7 +21,19 @@ reader: operator
 
 Use `rate_hz` to override the preferred rate. It need not be a listed rate. The clock check can detect a rate error over 10% after four whole seconds of measurements excluding the final second. Shorter recordings may reveal only larger errors.
 
-Airspy and RTL-SDR cover 24 MHz to 1,766 MHz. For other unsupported radios, [import](operations.md#import-recordings) what other programs record as SigMF.
+Airspy R2, Mini and RTL-SDR in tuner mode cover 24 MHz to 1,766 MHz. For unsupported radios, [import](operations.md#import-recordings) what other programs record as SigMF.
+
+## Native receivers
+
+List `airspyhf` and `hydrasdr` explicitly. Neither library ships in the image. Only one radio of each of these families can be in use at once. No hardware test has been made.
+
+* Airspy HF+ Discovery needs `libairspyhf.so.0`. The planner covers 9 kHz to 31 MHz and 60 to 260 MHz separately. The driver saves floating-point IQ. Manual gain is negative attenuation, from -48 to 0 in steps of 6 dB.
+* HydraSDR RFOne needs `libhydrasdr.so.0`. It covers 24 MHz to 1,800 MHz. Gain is a linearity index from 0 to 21. It saves signed 16-bit IQ. The driver disables sample packing on open, as for Airspy R2 and Mini.
+* RTL-SDR runs `rtl_sdr` separately. Direct sampling bypasses the tuner and uses its own range up to 28.8 MHz. The Osmocom program with a single direct sampling switch selects Q. I requires a program with a numbered input option. If the program does not confirm the requested input or non-zero correction, the recording fails.
+
+## Existing radiod channels
+
+For a radio such as the RX-888 MkII feeding radiod, install `ka9q-python` separately. Select `driver = "ka9q"` and supply all four `ka9q_` settings and `rate_hz` from [Settings](configuration.md). Use a trusted network and an existing little-endian floating-point IQ channel. Check the format, centre and rate at the sender. The receiver does not discover or reconfigure the sender. It joins the specified multicast group only when you start reception. Gain and tuning belong to the sender. A reported gap or four seconds without a usable block fails reception rather than saving inserted silence.
 
 ## bladeRF
 
@@ -42,7 +57,7 @@ soapy_driver = "bladerf"
 channel = 0
 ```
 
-You supply any other modules outside the image. Check the installed module name and add it to `allowed_drivers` as well as selecting it. LimeSDR, HackRF, PlutoSDR and USRP are not proved on hardware. A module that offers only 8-bit samples or floating point does not qualify. There is no native Airspy HF+ or HydraSDR RFOne driver and no ka9q-python input. Those libraries are not bundled.
+You supply any other modules outside the image. Check the installed module name and add it to `allowed_drivers` as well as selecting it. LimeSDR, HackRF, PlutoSDR and USRP are not proved on hardware. A module that offers only 8-bit samples or floating point does not qualify.
 
 For SoapyRemote, set a specific endpoint on a trusted network. This example uses a placeholder. Even `doctor` and `plan` can contact the selected server. No network module is selected by default.
 
@@ -58,7 +73,20 @@ stream_args = { "remote:mtu" = 1400, "remote:window" = 65536 }
 
 For SDRplay use `driver = "sdrplay"`. For local reception set `soapy_driver = "sdrplay"` and `allowed_drivers = ["sdrplay"]`. For remote reception use the remote example with `driver = "sdrplay"` and `"remote:driver" = "sdrplay"`. Install the module and vendor service separately on the radio host. Neither ships in the image. Only one SDRplay worker can hold the service lock at a time. If that worker stops responding, reception fails and the next attempt starts another worker. This does not restart the vendor service itself.
 
-[Radio settings](configuration.md) lists the available controls. Scheduled recordings keep the applied settings in `airsweeper:rf_chain` and, when available, the first retained hardware sample index in `core:global_index`. That index is not a UTC timestamp. Cuts and exports omit both fields. Keep the original metadata private.
+[Radio settings](configuration.md) lists the available controls. Scheduled SoapySDR recordings keep the applied settings in `airsweeper:rf_chain` and, when available, the first retained hardware sample index in `core:global_index`. That index is not a UTC timestamp. Cuts and exports omit both fields. Keep the original metadata private.
+
+## Driver references
+
+The interfaces below were checked at these upstream revisions. These are references, not downloads made by airsweeper. No extra driver or vendor software is bundled.
+
+| Interface | Reference revision | Licence of the reference |
+| --- | --- | --- |
+| SoapySDR C API | [0.8.1](https://github.com/pothosware/SoapySDR/tree/1cf5a539a21414ff509ff7d0eedfc5fa8edb90c6) | BSL-1.0 |
+| Airspy library header | [1.0.10](https://github.com/airspy/airspyone_host/blob/229d5a5045b890621cd9cc200a19b1541c6021ae/libairspy/src/airspy.h) | BSD-3-Clause |
+| Airspy HF+ library header | [2e2bf92e](https://github.com/airspy/airspyhf/blob/2e2bf92e989fea791f5065caaa1d0a5b9e2c2919/libairspyhf/src/airspyhf.h) | BSD-3-Clause |
+| HydraSDR library | [a62d24fc](https://github.com/hydrasdr/hydrasdr-host/tree/a62d24fcbcc4c7c40dd437de5cdc861cef1bed16/libhydrasdr) | BSD-3-Clause and MIT |
+| ka9q-python | [dd8507bb](https://github.com/HamSCI/ka9q-python/tree/dd8507bbb6c803a1a122145e413d510fac1c6bd8) | MIT |
+| `rtl_sdr` argument forms | [Osmocom](https://github.com/osmocom/rtl-sdr/tree/797f8143266d983c56d8f35d2d442527529dd8a5) and [Keenerd](https://github.com/keenerd/rtl-sdr/tree/0d825fe08ef1e0225340fa7d8dffa621ad80a818) | GPL, external programs |
 
 ## Several radios
 
