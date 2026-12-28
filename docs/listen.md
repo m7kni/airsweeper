@@ -395,6 +395,14 @@ Query defaults to JSON lines from `calls/listen.db`. Use `--from` and `--to` for
 
 The packet modes `mpt` and `telemetry-4fsk` require both storage options. MPT checks the word after each sync and reads its category or channel assignment. When the preceding system word also passes its own check, the row includes the control system code. Aloha and acknowledgement rows include their function and parameters. Where direction is unknown, both request and ahoy interpretations are labelled separately. The telemetry reader saves unstuffed octets after checking the HDLC frame. Neither interprets proprietary applications. Tests use generated signals.
 
+### Read VHF aviation messages
+
+Use the private database and data export options together, as in the `mpt` example above. Neither reader needs an external decoder.
+
+`acars` keeps checked blocks including text. It recognises some Q1 times and explicit POS reports. For ground station squitters it omits station details and raw bytes.
+
+`vdl2` keeps checked link addresses and frame details, including XID groups, ISO 8208 headers and ACARS envelope lengths. These addresses are not verified aircraft identities. It does not read application messages or positions.
+
 ### Writing results from a recording
 
 The harvest and listen writers share SQLite. Use a stable recording UID or the checksum of the complete input. When neither is known the writer includes the resolved input path. This keeps two recordings with matching clocks and sample counts apart. A move without a checksum can create another recording.
