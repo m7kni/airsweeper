@@ -23,6 +23,7 @@ from airsweeper.survey import make_survey
 from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement, mix, write_scene
 from airsweeper.web import create_app
+from tools.viewer.check_player import until
 
 CENTRE = 200_000_000
 BURST = CENTRE + 75_000
@@ -102,7 +103,7 @@ def make_fixture(root: Path) -> Folder:
 
 def response(page: Page, index: int, *, held: bool = False) -> dict:
     ready = "data" if held else "consumed"
-    page.wait_for_function(f"i => waterfalls[i]?.{ready}", arg=index)
+    until(page, f"i => waterfalls[i]?.{ready}", arg=index)
     entry = page.evaluate("i => waterfalls[i]", index)
     assert entry["ok"], entry["data"]
     return entry["data"]
@@ -246,7 +247,15 @@ def exercise(page: Page, url: str, signal: bool) -> None:
         and zoom["seconds"] == original["seconds"]
     )
     geometry(page, zoom, edges)
+    start = page.get_by_label("From (MHz)")
+    end = page.get_by_label("To (MHz)")
+    assert float(start.input_value()) == zoom["low"] / 1e6
+    assert float(end.input_value()) == zoom["high"] / 1e6
     tip = hover(page, zoom, 2)
+    page.keyboard.press("Escape")
+    expect(page.locator(".tip")).to_be_hidden()
+    page.mouse.move(*point(page, zoom, BURST, 0.4))
+    expect(page.locator(".tip")).to_be_visible()
     page.mouse.move(*point(page, zoom, BURST, -0.04))
     expect(page.locator(".tip")).to_be_hidden()
     page.evaluate("waterfalls[1].release()")
@@ -287,6 +296,25 @@ def exercise(page: Page, url: str, signal: bool) -> None:
         assert page.evaluate("waterfalls.length") == 4
         race = "late range and reply after reset discarded"
 
+    index = page.evaluate("waterfalls.length")
+    start.fill("200.2")
+    start.press("Tab")
+    expect(end).to_be_focused()
+    end.fill("200.1")
+    end.press("Enter")
+    expect(page.get_by_role("status").filter(has_text="below")).to_be_visible()
+    assert page.evaluate("waterfalls.length") == index
+    start.fill("200.01")
+    start.press("Enter")
+    typed = response(page, index)
+    assert abs(typed["low"] - 200_010_000) < 3000 and abs(typed["high"] - 200_100_000) < 3000
+    geometry(page, typed, LATER_EDGES if signal else None)
+    expect(start).to_be_focused()
+    page.get_by_role("button", name="Reset zoom").press("Enter")
+    reset = latest if signal else original
+    geometry(page, reset, LATER_EDGES if signal else None)
+    assert float(start.input_value()) == reset["low"] / 1e6
+    assert float(end.input_value()) == reset["high"] / 1e6
     assert not faults, faults
     print(
         f"/{route}/1: burst contrast {base} -> {improved}; scale requests 1 -> 1; "
@@ -311,11 +339,14 @@ def main() -> None:
             url = f"http://127.0.0.1:{sock.getsockname()[1]}"
             browser = playwright.chromium.launch()
             try:
-                for signal in (False, True):
+                for theme in ("light", "dark"):
                     with browser.new_context(
-                        viewport={"width": 1500, "height": 1100}, device_scale_factor=2
+                        viewport={"width": 1500, "height": 1100},
+                        device_scale_factor=2,
+                        color_scheme=theme,
                     ) as context:
-                        exercise(context.new_page(), url, signal)
+                        for signal in (False, True):
+                            exercise(context.new_page(), url, signal)
             finally:
                 browser.close()
         finally:
