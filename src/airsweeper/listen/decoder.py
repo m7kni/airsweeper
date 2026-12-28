@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 import wave
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Iterator
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -336,7 +336,7 @@ class Dsd:
     def read(self, folder: Path, tx: Transmission) -> tuple[list[Call], list[Fix]]:
         log = re.sub(r"\x1b\[[0-9;]*m", "", (folder / "diagnostics").read_text(errors="replace"))
         events = (folder / "events").read_text(errors="replace")
-        slots: dict[tuple[str, str], list[int]] = defaultdict(list)
+        slots: dict[tuple[str, str], deque[int]] = defaultdict(deque)
         headers: dict[tuple[str, str], int] = defaultdict(int)
         encrypted = set()
         codes = {}
@@ -346,8 +346,14 @@ class Dsd:
                 pair = (_id(slot[3]), _id(slot[4]))
                 headers[pair] += 1
                 number = int(slot[2]) + (slot[1] == "VCH")
-                if number not in slots[pair]:
-                    slots[pair].append(number)
+                # DMR repeats the header during a call. A return to the same
+                # slot after the other slot is a new turn for this pair.
+                turns = slots[pair]
+                if tx.mode == "dmr":
+                    if not turns or turns[-1] != number:
+                        turns.append(number)
+                elif number not in turns:
+                    turns.append(number)
         for line in events.splitlines():
             if match := PAIR.search(line):
                 pair = (_id(match[1]), _id(match[2]))
@@ -377,7 +383,7 @@ class Dsd:
             pair = (_id(name[1]), _id(name[2])) if name else ("", "")
             slot = slots[pair][0] if slots[pair] else None
             if len(slots[pair]) > 1:
-                slots[pair].pop(0)
+                slots[pair].popleft()
             wave_code = codes.get(pair, "")
             if tx.mode == "dmr":
                 hints = dmr_events[pair]
