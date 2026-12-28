@@ -422,13 +422,12 @@ def _packets(
         raw, counts = read_checks(channel, mode)
         if history is not None and mode in ("pocsag", "flex"):
             raw = history.join(channel, mode, raw, extra)
+    elif mode in SHORT_PACKET_RATES:
+        raw = short_packets(channel, mode, listen_fields.packets)
+    elif decoder.startswith("packet-"):
+        raw, counts = listen_fields.packets_with_checks(channel.iq, channel.rate_hz, mode)
     else:
-        reader = listen_fields.packets if decoder.startswith("packet-") else listen_fields.narrow
-        raw = (
-            short_packets(channel, mode, reader)
-            if mode in SHORT_PACKET_RATES
-            else reader(channel.iq, channel.rate_hz, mode)
-        )
+        raw = listen_fields.narrow(channel.iq, channel.rate_hz, mode)
     return packet_events(meta, channel, decoder, retain, raw), counts
 
 

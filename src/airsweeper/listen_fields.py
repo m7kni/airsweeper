@@ -24,6 +24,7 @@ __all__ = [
     "mpt_word",
     "narrow",
     "packets",
+    "packets_with_checks",
     "page",
 ]
 
@@ -225,7 +226,22 @@ def packets(iq, rate, mode, *, centre=None, owned=None):
     if mode == "lora" and owned is not None:
         options["owned"] = owned
     result = module.read(iq, rate, mode, **options)
-    for delay, check, item in result[0] if mode in ("pocsag", "flex") else result:
+    yield from _visible(mode, result[0] if mode in ("pocsag", "flex") else result)
+
+
+def packets_with_checks(iq, rate, mode):
+    """Return visible rows and independent check totals, or None when unavailable."""
+    module = reader(mode)
+    if mode not in getattr(module, "COUNTED_MODES", ()):
+        return packets(iq, rate, mode), None
+    if rate <= 0 or iq.ndim != 1:
+        raise ValueError("expected one channel at a positive sample rate")
+    rows, counts = module.read_counted(iq, rate, mode)
+    return _visible(mode, rows), counts
+
+
+def _visible(mode, rows):
+    for delay, check, item in rows:
         if item.get("encrypted") or item.get("protected"):
             continue
         if mode in MEASUREMENT_READERS:

@@ -684,6 +684,36 @@ def test_reader_results(receiver):
     assert sum(p.as_int for p in results_metric.sum.data_points) == 5
 
 
+def test_unavailable_checks_keep_the_reader_summary(receiver):
+    ot.init("example", decoders=["counted", "external"])
+    job = ot.start(kind="worker")
+    job.stage("decode", 1, "counted", passed=0, failed=0, results=0)
+    for failed in (1, None, 0):
+        job.stage("decode", 1, "external", passed=2, failed=failed, results=2)
+    job.finish()
+    ot.shutdown()
+    logs, spans, metrics = signals(receiver)
+    for rows in (
+        [s for s in spans if s.name == "decode"],
+        [r for r in logs if r.body.string_value == "reader"],
+    ):
+        attrs = [{a.key: a.value for a in row.attributes} for row in rows]
+        by_name = {a["radio.decoder"].string_value: a for a in attrs}
+        assert by_name["counted"]["radio.checks.failed"].int_value == 0
+        external = by_name["external"]
+        assert external["radio.duration"].double_value == 3
+        assert external["radio.results"].int_value == 6
+        assert external["radio.checks.passed"].int_value == 6
+        assert "radio.checks.failed" not in external
+    checks = next(m for m in metrics if m.name == "radio.job.checks")
+    failed_for = set()
+    for point in checks.sum.data_points:
+        labels = {a.key: a.value.string_value for a in point.attributes}
+        if labels["radio.outcome"] == "failed":
+            failed_for.add(labels["radio.decoder"])
+    assert failed_for == {"counted"}
+
+
 def test_reader_metadata_without_results(receiver):
 
     ot.init("example", decoders=["packet-ax25"])

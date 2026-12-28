@@ -4,12 +4,16 @@ The second measured layout uses the binary BCH(63,45) generator from Jiang,
 A Practical Guide to Error-Control Coding Using MATLAB, shortened by three bits.
 """
 
+from bisect import bisect_left
+
 import numpy as np
 from scipy import ndimage, signal
 
 NAME = "lj1200"
-VERSION = 2
+VERSION = 3
 MODES = (NAME,)
+COUNTED_MODES = frozenset(MODES)
+_PEAK_RADIUS = 60
 _FS = 48000
 _ALPHABET = "0123456789ACDEFGHJKLMNPQRSTUVWXY"
 _FUNCTIONS = {
@@ -98,7 +102,7 @@ def _fields(row, check):
     }
 
 
-def _candidates(iq):
+def _candidates(iq, failed):
     y = signal.oaconvolve(iq, signal.firwin(101, 5500, fs=_FS).astype("f4"), mode="same")
     audio = np.angle(y[1:] * y[:-1].conj())
     audio -= ndimage.uniform_filter1d(audio, 320)
@@ -127,10 +131,13 @@ def _candidates(iq):
                     break
                 row = np.packbits(bits[start : start + 80]).tobytes()
                 check = _check(row)
-                if check is None:
+                if check is None and failed is None:
                     continue
                 strength = np.mean(abs(levels[start : start + 80]))
                 if strength > 0.2:
+                    if check is None:
+                        failed.add(int(samples[start]))
+                        continue
                     # Neighbouring syncs are timing evidence only. No bytes
                     # from a failed neighbour enter the returned frame.
                     distance = abs(offsets - start)
@@ -142,6 +149,33 @@ def _candidates(iq):
 
 def read(iq, rate, mode):
     """Yield uncorrected tower words with times at their first symbol centre."""
+    yield from _frames(iq, rate, mode)
+
+
+def read_counted(iq, rate, mode, **options):
+    """One verdict per strong complete sync peak. Either layout suffices, never two passes."""
+    checked = set()
+    failed = set()
+    rows = list(_frames(iq, rate, mode, checked, failed, **options))
+    passed = list(_distinct(checked))
+    rejected = sum(1 for _ in _distinct(failed, passed))
+    return rows, (len(passed), rejected)
+
+
+def _distinct(starts, checked=()):
+    # Keep the reader's checked timing even if a failed phase was stronger.
+    # A failed alternative near any checked peak is not a separate attempt.
+    previous = -_PEAK_RADIUS - 1
+    for at in sorted(starts):
+        index = bisect_left(checked, at - _PEAK_RADIUS)
+        if index < len(checked) and checked[index] <= at + _PEAK_RADIUS:
+            continue
+        if at - previous > _PEAK_RADIUS:
+            yield at
+            previous = at
+
+
+def _frames(iq, rate, mode, checked=None, rejected=None):
     if mode != NAME or rate < 12000:
         raise ValueError("expected lj1200 at 12 kS/s or more")
     previous = None
@@ -153,15 +187,28 @@ def read(iq, rate, mode):
             continue
         x = signal.resample_poly(channel, _FS, rate)
         peaks = []
-        for candidate in sorted(_candidates(x)):
-            if not peaks or candidate[0] - peaks[-1][0] > 60:
+        failed = set() if rejected is not None else None
+        for candidate in sorted(_candidates(x, failed)):
+            if not peaks or candidate[0] - peaks[-1][0] > _PEAK_RADIUS:
                 peaks.append(candidate)
             elif candidate[1] > peaks[-1][1]:
                 peaks[-1] = candidate
+        if rejected is not None and failed:
+            # A phase can fall on opposite sides of the seam in the two windows.
+            # Include the seam in both, then resolve once on the common clock.
+            lo = base // rate * _FS
+            offset = round(first / rate * _FS)
+            rejected.update(
+                offset + at
+                for at in failed
+                if lo - _PEAK_RADIUS <= offset + at < lo + 4 * _FS + _PEAK_RADIUS
+            )
         for at, (neighbours, _), baud, row, check in peaks:
             delay = first / rate + at / _FS
             if not base / rate <= delay < base / rate + 4:
                 continue
+            if checked is not None:
+                checked.add(round(delay * _FS))
             fields = _fields(row, check)
             fields["grid_sync_count"] = neighbours + 1
             measures = [
