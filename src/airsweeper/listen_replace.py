@@ -219,6 +219,42 @@ def _events(pg, db, local, rid, folder, chosen, versions, seen):
                 )
 
 
+def _affected_readers(pg, rid, sources, changed):
+    """A kept reader can gain or lose a shared observation when source order changes."""
+    kept = {name for _, _, readers, _ in sources for name in readers} - changed
+    if not kept:
+        return changed
+    # Compare the new first source for each full key with what was published.
+    # A burst stores only the UUID prefix. Never use that prefix to choose a winner.
+    expected = set()
+    seen = set()
+    for db, local, readers, _ in sources:
+        selected = set(readers)
+        for key, name, signal in db.execute(
+            f"""SELECT event_key,json_extract(fields,'$.decoder'),{evidence.SIGNAL}
+            FROM main.observations WHERE recording=?""",
+            (local,),
+        ):
+            if name in selected and key not in seen:
+                seen.add(key)
+                if name in kept:
+                    expected.add((name, key if signal else key[:32]))
+    affected = set(changed)
+    for row in pg.execute(
+        """SELECT d.name,e.event_key FROM event e JOIN decoder d ON d.id=e.decoder_id
+        WHERE e.recording_id=%s AND e.kind='signal' AND d.name=ANY(%s::text[])
+        UNION ALL SELECT d.name,replace(b.uid::text,'-','') FROM burst b JOIN decoder d ON d.id=b.decoder_id
+        WHERE b.recording_id=%s AND d.name=ANY(%s::text[])""",
+        (rid, sorted(kept), rid, sorted(kept)),
+    ):
+        if row in expected:
+            expected.remove(row)
+        else:
+            affected.add(row[0])
+    affected.update(name for name, _ in expected)
+    return affected
+
+
 def replace_sources(pg, owner, digest, inputs, changed, sidecars):
     """Publish only the winning readers that changed. The caller commits their winner rows too."""
     with pg.transaction(), ExitStack() as stack:
@@ -233,17 +269,25 @@ def replace_sources(pg, owner, digest, inputs, changed, sidecars):
         readings = []
         selected = set()
         pg.execute("DELETE FROM import_run WHERE source=%s", (owner,))
-        for index, (path, local, readers, folder) in enumerate(inputs):
-            db = stack.enter_context(
-                closing(listen_store._open(path, read_only=True, immutable=True))
+        sources = [
+            (
+                stack.enter_context(
+                    closing(listen_store._open(path, read_only=True, immutable=True))
+                ),
+                int(local),
+                readers,
+                folder,
             )
-            local = int(local)
+            for path, local, readers, folder in inputs
+        ]
+        for index, (db, local, readers, folder) in enumerate(sources):
             identity = db.execute(
                 "SELECT uid FROM recording_identity WHERE recording=?", (local,)
             ).fetchone()
             if index == 0:
                 original = identity
                 rid, location = _recording(pg, db, local, owner)
+                changed = _affected_readers(pg, rid, sources, changed)
                 old = [
                     d
                     for (d,) in pg.execute(
