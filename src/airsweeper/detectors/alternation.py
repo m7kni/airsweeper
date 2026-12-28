@@ -35,6 +35,9 @@ _SHORT = round(33 * _SYMBOL)
 _REFERENCE = np.exp(-2j * np.pi * 0.128 * np.arange(94))
 _EXPECTED = np.array([1] * 4 + [-1, 1] * 13 + [-1, -1])
 _CENTRES = np.rint((np.arange(33) + 0.5) * _SYMBOL - 0.5).astype(int)
+# Compare phase steps wholly inside the known opening, never the indicator.
+_INNER = np.arange(8, _LEAD - 8)
+_STEPS = _EXPECTED[((_INNER + 0.5) / _SYMBOL).astype(int)]
 
 
 class _Match(NamedTuple):
@@ -43,18 +46,15 @@ class _Match(NamedTuple):
     score: float
 
 
-def _matches(iq: NDArray) -> Iterator[_Match]:
-    """Score in start order, with bounded batches of overlapping lead windows."""
-    if iq.size < 292:
-        return
-    y = np.convolve(iq, _FILTER, "same")
+def _matches(y: NDArray) -> Iterator[_Match]:
+    """Score filtered IQ in bounded batches of overlapping lead windows."""
     power = abs(y) ** 2
     hz = np.angle(y[1:] * y[:-1].conj()) * _RATE / (2 * np.pi)
     margins = sliding_window_view(power, 64)
     leads = sliding_window_view(power, 114)
     intervals = sliding_window_view(hz, _REFERENCE.size)
-    for offset in range(80, iq.size - 211, 4096):
-        stop = min(offset + 4096, iq.size - 211)
+    for offset in range(80, y.size - 211, 4096):
+        stop = min(offset + 4096, y.size - 211)
         before = margins[offset - 74 : stop - 74 : 2].mean(axis=1)
         lead = leads[offset + 8 : stop + 8 : 2].mean(axis=1)
         keep = (lead > 0) & (lead >= 3 * before)
@@ -79,7 +79,7 @@ def _matches(iq: NDArray) -> Iterator[_Match]:
         for i in np.flatnonzero(valid):
             start = int(starts[i])
             for length in (130, 270):
-                if start + length + 74 > iq.size:
+                if start + length + 74 > y.size:
                     continue
                 after = margins[start + length + 10].mean()
                 floor = (before[i] + after) / 2
@@ -121,21 +121,41 @@ def _distinct(iq: NDArray) -> Iterator[_Match]:
         yield best
 
 
-def _edges(iq: NDArray, match: _Match) -> tuple[int, float] | None:
-    # Measure outer half-power crossings independently of the template length.
-    # A dip inside the body is not the end of the pulse.
-    start = match.start
-    end = start + match.length
+def _rise(iq: NDArray, start: int) -> int | None:
+    # Fit one amplitude step instead of taking the first noise peak. The
+    # cumulative minimum minimises the squared error on the two sides.
+    body = abs(iq[start + 8 : start + 122]).mean()
+    floor = abs(iq[start - 74 : start - 10]).mean()
+    step = abs(iq[start - 32 : start + 32]) - (body + floor) / 2
+    edge = int(np.argmin(np.r_[0, np.cumsum(step)]))
+    return start - 32 + edge if 0 < edge < 64 else None
+
+
+def _clock(iq: NDArray, edge: int) -> int:
+    # Choose a clock once, before checking any bits. Correlate the signed
+    # phase increments with the known tones, allowing two samples of jitter.
+    # Include the preceding sample to form the first phase increment.
+    x = iq[edge + _INNER[0] - 1 - 2 : edge + _INNER[-1] + 1 + 2]
+    steps = (x[1:] * x[:-1].conj()).imag
+    scores = np.correlate(steps, _STEPS)
+    return edge - 2 + int(np.argmax(scores))
+
+
+def _duration(iq: NDArray, start: int, length: int) -> float | None:
+    # Allow a sample of rounding at the end. Require the last symbol to be
+    # present, followed by a drop that lasts beyond the next symbol. Later
+    # isolated noise peaks cannot lengthen the pulse.
     half = (abs(iq[start + 8 : start + 122]) ** 2).mean() / 2
-    rising = np.flatnonzero(abs(iq[start - 32 : start + 32]) ** 2 >= half)
-    falling = np.flatnonzero(abs(iq[end - 32 : end + 32]) ** 2 >= half)
-    if not rising.size or not falling.size:
-        return None
-    left = start - 32 + int(rising[0])
-    right = end - 32 + int(falling[-1]) + 1
-    if left == start - 32 or right == end + 32:
-        return None
-    return left, (right - left) / _RATE
+    for samples in (length, length - 1, length + 1):
+        end = start + samples
+        power = abs(iq[end - 4 : end + 12]) ** 2
+        if (
+            np.median(power[:4]) >= half
+            and np.median(power[4:8]) < half
+            and np.median(power[4:]) < half
+        ):
+            return samples / _RATE
+    return None
 
 
 def _opening(iq: NDArray, start: int) -> tuple[int, bool] | None:
@@ -169,10 +189,10 @@ def _opening(iq: NDArray, start: int) -> tuple[int, bool] | None:
     return round(line), bool(indicator > 0)
 
 
-def _joined(iq: NDArray, start: int, end: int) -> tuple[int, int, int] | None:
+def _joined(iq: NDArray, filtered: NDArray, start: int) -> tuple[float, int, float, int] | None:
     # Look for the dip at the end of the first 33 symbols, not an arbitrary
     # fade in an extension. Both sides must have a complete opening.
-    power = abs(iq[start:end]) ** 2
+    power = abs(iq[start : start + _SHORT + 32]) ** 2
     low = power < power[:_LEAD].mean() / 2
     dips = np.flatnonzero(low[_LEAD : _SHORT + 5])
     if not dips.size:
@@ -183,35 +203,37 @@ def _joined(iq: NDArray, start: int, end: int) -> tuple[int, int, int] | None:
     rise = np.flatnonzero(~low[stop:])
     if not rise.size:
         return None
-    second = start + stop + int(rise[0])
-    if not _SHORT - 2 <= end - second <= _SHORT + 2:
-        return None
+    second = _clock(iq, start + stop + int(rise[0]))
     opening = _opening(iq, second)
     if not opening or opening[1]:
         return None
-    return start + stop, second, opening[0]
+    duration = _duration(filtered, second, _SHORT)
+    return (stop / _RATE, second, duration, opening[0]) if duration else None
 
 
 def _timed(iq: NDArray) -> Iterator[tuple[int, float, int, float]]:
-    for match in _distinct(iq):
-        edges = _edges(iq, match)
-        if not edges:
+    if iq.size < 292:
+        return
+    filtered = np.convolve(iq, _FILTER, "same")
+    for match in _distinct(filtered):
+        edge = _rise(filtered, match.start)
+        if edge is None:
             continue
-        start, duration = edges
-        length = round(duration * _RATE)
+        start = _clock(iq, edge)
         opening = _opening(iq, start)
         if not opening:
             continue
         line, extended = opening
         if not extended and match.length == 270:
-            end = start + length
-            if joined := _joined(iq, start, end):
-                stop, second, following = joined
-                yield start, (stop - start) / _RATE, line, match.score
-                yield second, (end - second) / _RATE, following, match.score
+            if joined := _joined(iq, filtered, start):
+                first_duration, second, duration, following = joined
+                yield start, first_duration, line, match.score
+                yield second, duration, following, match.score
+            continue
+        if extended != (match.length == 270):
             continue
         expected = round(69 * _SYMBOL) if extended else _SHORT
-        if abs(length - expected) <= 2:
+        if duration := _duration(filtered, start, expected):
             yield start, duration, line, match.score
 
 

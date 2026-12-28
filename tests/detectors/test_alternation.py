@@ -71,6 +71,7 @@ def test_incomplete_opening() -> None:
     assert not read_channel(np.pad(opening(True), 512))
     assert not read_channel(np.pad(opening(False, (0, 1, 30)), 512))
     assert not read_channel(np.pad(opening(False, (8, 14, 22)), 512))
+    assert not read_channel(np.pad(opening(False, (26, 28, 31)), 512))
     for errors in ((), (14,), (8, 22), (0, 30)):
         (found,) = read_channel(np.pad(opening(False, errors), 512))
         assert found.facts["form"] == "short"
@@ -120,6 +121,46 @@ def test_noisy_tail(length: int) -> None:
         # At 5 dB some noise peaks cross half power well after the burst.
         iq[end : end + 40] += 0.4 * (rng.normal(size=40) + 1j * rng.normal(size=40))
         assert measure_pulse(iq) == length
+
+
+@pytest.mark.parametrize("length", [130, 270])
+def test_noisy_openings(length: int) -> None:
+    # Check recall over independent noise draws, not one favourable phase.
+    for db, minimum in ((4, 10), (6, 40), (9, 65)):
+        hits = 0
+        for seed in range(80):
+            rng = np.random.default_rng(seed)
+            iq = isolated(rng, length, 1.0)
+            noise = rng.normal(size=iq.size) + 1j * rng.normal(size=iq.size)
+            iq += noise * (10 ** (-db / 20) / np.sqrt(2))
+            hits += measure_pulse(iq) == length
+        assert hits >= minimum
+
+
+def test_complete_symbol_required() -> None:
+    for length, end in ((130, 329), (270, 470)):
+        iq = isolated(np.random.default_rng(42), length, 1.0)
+        short = iq.copy()
+        short[end - 4 : end] = 0
+        assert measure_pulse(short) is None
+        iq[end : end + 4] = iq[end - 1]
+        assert measure_pulse(iq) is None
+
+
+@pytest.mark.parametrize("jitter", [-2, -1, 1, 2])
+def test_second_clock_jitter(jitter: int) -> None:
+    first = isolated(np.random.default_rng(40), 130, 1.0)
+    second = isolated(np.random.default_rng(41), 130, 1.0)
+    # 132 samples between starts is 33.792 symbols at 250 ksample/s.
+    first[332:461] = second[200:329]
+    if jitter < 0:
+        first[332 + jitter : 332] = 0.85 * second[200]
+    else:
+        first[332 : 332 + jitter] *= 0.4
+    (found,) = read_channel(first, rate=250000)
+    assert found.facts["form"] == "short"
+    assert found.facts["spacing"] == pytest.approx(132 / 250000, abs=0.000004)
+    assert found.facts["next_duration"] == pytest.approx(33 / 64000, abs=0.000005)
 
 
 def test_template_controls() -> None:
