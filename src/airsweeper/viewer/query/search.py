@@ -320,7 +320,7 @@ async def _uses(
     return found
 
 
-_BY_HOUR = {"kinds", "types", "checks", "frequencies", "receivers", "recordings", "encrypted"}
+_BY_HOUR = {"kinds", "types", "checks", "frequencies", "receivers", "recordings"}
 
 
 def _only(given: Filter, *names: str) -> bool:
@@ -339,7 +339,7 @@ async def _summed(conn: AsyncConnection, match: Match) -> int | None:
         return await _value(conn, "SELECT count(*) FROM call WHERE mp3 IS NOT NULL")
     if not _only(given, *_BY_HOUR) or not await refresh.existing(conn, "radio.recording_activity"):
         return None
-    # The totals have the same columns as an item, so the same condition fits both.
+    # Only filters using columns shared by the hourly totals and items can run here.
     timeless = Filter.read({k: v for k, v in given.json().items() if k not in ("from", "to")})
     plain = await matching.compile(conn, timeless)
     if match.kinds == ("frame",):
