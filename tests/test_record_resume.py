@@ -8,9 +8,11 @@ import pytest
 from airsweeper.catalogue import Catalogue
 from airsweeper.cli import main
 from airsweeper.config import Config, PassPlan, Radio, Storage
+from airsweeper.packs import BandPlan
 from airsweeper.record import Recorder
 from airsweeper.sources.synthetic import Synthetic
 from airsweeper.storage import Folder
+from airsweeper.web.queries import Queries
 
 
 @pytest.fixture
@@ -49,6 +51,9 @@ def test_resume_with_a_narrower_second_receiver(data: Path) -> None:
     record(data, "one")
     # The first tuning is unchanged. Its replacement partner needs two tunings, not one.
     record(data, "one", second=600_000)
+    with closing(Queries(Folder(data), Config(), BandPlan("generic", ()))) as page:
+        progress = page.status()["pass"]
+        assert progress["recordings"] == 1 and progress["expected"] == 3
     record(data, "two", second=600_000)
     with closing(Catalogue(Folder(data).catalogue)) as catalogue:
         (row,) = catalogue.rows("SELECT id, finished FROM pass")
