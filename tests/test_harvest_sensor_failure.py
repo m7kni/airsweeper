@@ -49,9 +49,12 @@ def test_crashed_middle_window(tmp_path, monkeypatch, prior):
         factory = db.row_factory
         db.row_factory = None
         expected = [(1,), (-1,), (3,)] if prior else [(1,), (3,)]
-        assert db.execute(
-            "select json_extract(fields,'$.decoded.value') from messages order by sample_offset"
-        ).fetchall() == expected
+        assert (
+            db.execute(
+                "select json_extract(fields,'$.decoded.value') from messages order by sample_offset"
+            ).fetchall()
+            == expected
+        )
         assert db.execute(
             "select state, reason from work where decoder='packet-sensor-rtl433'"
         ).fetchone() == ("error", "ReaderError")

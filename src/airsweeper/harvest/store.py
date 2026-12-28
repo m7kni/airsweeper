@@ -549,7 +549,10 @@ def finish(
                             for why, count in value.rejections.items()
                         ],
                     )
-            if not error and work.retain:
+            # Only a window-local failure can return both rows and an error.
+            # Replace completed ranges, retaining the failed range for retry.
+            incomplete = error == "ReaderError" and any(r == request for r, _ in rows)
+            if work.retain and (not error or incomplete):
                 events = [
                     event
                     for (r, _), value in rows.items()
@@ -576,7 +579,7 @@ def finish(
                     )
                 cuts = [c for c in work.saved if (c["hz"], c["width"]) == identity[1:3]]
                 bounds = ranges(cuts, m.rate_hz) if work.saved else [(0, 2**63 - 1)]
-                if request.reason:
+                if request.reason or incomplete:
                     # A policy refusal says nothing about a previous accepted read.
                     bounds = _merged(
                         [
@@ -635,7 +638,7 @@ def finish(
                             for first, stop, digest, state in value.attempts
                         ],
                     )
-                if work.saved:
+                if work.saved and not incomplete:
                     db.execute(
                         "insert or replace into replays values(?,?,?,?,?,?)",
                         (
@@ -644,7 +647,7 @@ def finish(
                             fingerprint(cuts, request.decoder, request.reason),
                         ),
                     )
-                else:
+                elif not work.saved:
                     for (r, _), value in rows.items():
                         if r == request:
                             db.executemany(
@@ -712,6 +715,7 @@ def finish(
                         v.frames,
                     )
                     for (r, minute), v in rows.items()
+                    if r not in errors
                 ],
             )
 
