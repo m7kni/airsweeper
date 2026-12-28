@@ -8,7 +8,7 @@ from uuid import UUID
 import pytest
 from starlette.testclient import TestClient
 
-from airsweeper.viewer import rules
+from airsweeper.viewer import refresh, rules
 from airsweeper.viewer.refresh import rules as rule_step
 from tests.viewer import data
 from tests.viewer.test_edit_api import pair
@@ -69,11 +69,75 @@ def test_refresh_scan_leaves_loads_and_edits_free(world: World, monkeypatch, ena
             scans.append(rule["id"])
         return query
 
+    async def run(conn):
+        await rule_step.apply(conn, uid)
+        if not enabled:
+            probe()  # No stale slots to remove, so no write locks before commit either.
+
     monkeypatch.setattr(rules, "saved", definitions)
     monkeypatch.setattr(rules, "_plan", predicate)
-    world.run(lambda conn: rule_step.apply(conn, uid))
+    world.run(run)
     assert draft["id"] in scans
     assert world.tagged("Review") == (["rain"] if enabled else [])
+
+
+def test_refresh_scan_discards_matches_after_a_concurrent_disable(
+    world: World, monkeypatch
+) -> None:
+    client = world.browser()
+    draft = save(client, DRAFT)["rule"]
+    world.load("new", ("rain", 1))
+    catch_up(world)
+    (uid,) = world.pg.execute("SELECT uid FROM radio.recording").fetchone()
+    assert world.tagged("Review") == ["rain"]
+    plan = rules._plan
+    changed = False
+
+    async def disable(conn, rule, recording, resolved):
+        nonlocal changed
+        result = await plan(conn, rule, recording, resolved)
+        if recording == uid and not changed:
+            changed = True
+            save(client, DRAFT | {"id": draft["id"], "version": 1, "enabled": False})
+        return result
+
+    monkeypatch.setattr(rules, "_plan", disable)
+    with pytest.raises(refresh._Moved):
+        world.run(lambda conn: rule_step.apply(conn, uid))
+    world.run(lambda conn: rule_step.apply(conn, uid))
+    assert changed and not world.tagged("Review")
+    assert client.get(ROOT).json()["rules"][0]["enabled"] is False
+
+
+def test_refresh_scan_follows_a_refusal_to_the_new_key(world: World) -> None:
+    keys = world.load("first", ("rain", 1))
+    catch_up(world)
+    client = world.browser()
+    rule = save(client, DRAFT)["rule"]
+    item = pair(world, keys["rain"])
+    tag = world.pg.execute("SELECT tag FROM viewer.item_tag").fetchone()[0]
+    post(client, f"/{rule['id']}/exclude", {"item": item, "tag": str(tag), "version": 1})
+    new = world.load("first", ("rain", 1.05), version="2")["rain"]
+    catch_up(world)
+    assert new != keys["rain"]
+    assert not world.tagged("Review")
+    assert world.pg.execute(
+        "SELECT i.key FROM viewer.edit d JOIN viewer.item i ON i.id=d.item WHERE d.kind='veto'"
+    ).fetchall() == [(new,)]
+
+
+def test_refresh_scan_cleans_up_disabled_tags_on_returning_items(world: World) -> None:
+    client = world.browser()
+    world.load("first", ("rain", 1))
+    catch_up(world)
+    rule = save(client, DRAFT)["rule"]
+    assert world.tagged("Review") == ["rain"]
+    world.load("first", ("clear", 10), version="2")
+    save(client, DRAFT | {"id": rule["id"], "version": 1, "enabled": False})
+    world.load("first", ("rain", 1), version="3")
+    assert world.tagged("Review") == ["rain"]
+    catch_up(world)
+    assert not world.tagged("Review")
 
 
 def test_preview_groups_restored_slots_across_cursor_batches() -> None:
