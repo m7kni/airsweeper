@@ -6,6 +6,7 @@ import socket
 import sys
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 
 import pytest
@@ -87,6 +88,19 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
                 client.__exit__(None, None, None)
 
 
+@contextmanager
+def _viewer_gateway(world: World, **options):
+    """Share the archive, not the viewer pools, between tests."""
+    with gateway(world.folder, **options) as received:
+        first = len(world.clients)
+        try:
+            yield received
+        finally:
+            # Include second viewers opened for concurrent queries and restarts.
+            while len(world.clients) > first:
+                world.clients.pop().__exit__(None, None, None)
+
+
 @pytest.fixture
 def browser(world: World):
     allow(world.pg)
@@ -96,7 +110,7 @@ def browser(world: World):
     world.pg.execute(
         "UPDATE radio.embedding_control SET enabled=DEFAULT,daily=DEFAULT,speech=DEFAULT,allowed=DEFAULT"
     )
-    with gateway(world.folder) as received:
+    with _viewer_gateway(world) as received:
         world.settings = replace(
             world.settings, embedding=json.loads((world.folder / "embedding.json").read_bytes())
         )
@@ -110,7 +124,9 @@ def test_local_meaning(world, dimensions, monkeypatch):
     pg.execute("TRUNCATE radio.embedding,radio.embedding_model,radio.embedding_send,radio.budget")
     pg.execute("INSERT INTO radio.budget VALUES(current_date-1,1,10)")
     pg.execute("UPDATE radio.embedding_control SET enabled=false")
-    with gateway(world.folder, model="example/local", dimensions=dimensions, price="0") as received:
+    with _viewer_gateway(
+        world, model="example/local", dimensions=dimensions, price="0"
+    ) as received:
         server = json.loads((world.folder / "embedding.json").read_bytes())
         monkeypatch.setattr(world, "settings", replace(world.settings, embedding=server))
         client = world.browser()
