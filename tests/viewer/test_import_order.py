@@ -6,6 +6,7 @@ import pytest
 
 from airsweeper.listen_replace import Event, replace_reader
 from tests.viewer.test_alerts import enable, inbox, post
+from tests.viewer.test_devices import ask as devices
 from tests.viewer.test_edits import World, change, digest, world
 from tests.viewer.test_refresh import catch_up
 from tests.viewer.test_search import ask
@@ -93,3 +94,52 @@ def test_shared_identity_alert(world: World, order: tuple[int, int], when: str) 
         assert [item["key"] for item in post(client, "/preview", rule)["items"]] == [
             recent.event_key
         ]
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_dated_device_boundary(world: World, order: tuple[int, int]) -> None:
+    recording, readers = _writers(world)
+
+    def reading(index: int, hour: int, network: str) -> Event:
+        sensor = {"scheme": "sensor", "value": f"EX-{index:02}", "role": "device"}
+        return replace(
+            _frame(f"{index}-{network}", hour, network),
+            protocol="sensor",
+            fields={
+                "network": network,
+                "parties": [sensor],
+                "measurements": [{"name": "level", "value": hour, "unit": "dB"}],
+            },
+        )
+
+    # The two networks share exactly the public device at the first page boundary.
+    batches = [
+        [reading(i, 12, "one") for i in range(2, 61)] + [reading(1, 11, "one")],
+        [reading(1, 10, "two"), reading(0, 9, "two")],
+    ]
+    for index in order:
+        replace_reader(world.pg, recording, readers[index], batches[index])
+    client = world.browser()
+    span = {"from": "2025-01-01T00:00:00Z"}
+
+    def both_pages(**filters: str) -> list:
+        first = devices(client, "devices", **filters)
+        assert first["after"] == "sensor::EX-01"
+        last = devices(client, "devices", after=first["after"], **filters)
+        assert last["after"] is None
+        rows = first["devices"] + last["devices"]
+        assert [row["device"]["id"] for row in rows] == [
+            f"sensor::EX-{i:02}" for i in range(60, -1, -1)
+        ]
+        return rows
+
+    expected = both_pages()
+    assert both_pages(**span) == expected
+    shared = expected[-2]
+    assert shared["receptions"] == shared["readings"] == 2
+    assert shared["last_measured"]["value"] == 11
+    catch_up(world)
+    assert both_pages(**span, unit="dB") == expected
+    detail = devices(client, "devices", device="sensor::EX-01", **span)
+    assert detail["devices"] == [shared]
+    assert [item["value"] for item in detail["recent"]] == [11, 10]
