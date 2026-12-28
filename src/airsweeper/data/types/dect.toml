@@ -1,0 +1,9 @@
+[dect]
+label = "DECT"
+kind = "signal"
+parent = "digital-voice"
+told_by = "marker"
+description = "Cordless base station timing in the European DECT band. Short bursts with the fixed part sync word repeat every 10 ms. No calls or subscriber details are read."
+wide = true
+widths_hz = [1200000, 1728000]
+waveform = ["constant_envelope"]
