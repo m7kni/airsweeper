@@ -1,0 +1,7 @@
+[slowlink]
+label = "Vehicle tracking system, slow format"
+kind = "signal"
+told_by = "checksum"
+description = "Two repeated markers and an exact code check identify the slow two-tone format. A reception says nothing about the sender or about a theft."
+widths_hz = [4000, 13000]
+waveform = ["constant_envelope"]
