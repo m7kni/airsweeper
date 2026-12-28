@@ -120,8 +120,9 @@ def _service_signal(monkeypatch):
 
 @pytest.mark.parametrize("selected", [(), ("other",), ("rds",), ("wfm",)])
 def test_rds_reader_content(tmp_path, monkeypatch, caplog, capsys, selected):
-    from airsweeper import listen, listen_store
-    from airsweeper.config import Content
+    from functools import partial
+
+    from airsweeper import config, listen, listen_store
     from airsweeper.listen.recordings import Cut
 
     iq, rate = _service_signal(monkeypatch)
@@ -138,8 +139,12 @@ def test_rds_reader_content(tmp_path, monkeypatch, caplog, capsys, selected):
         (),
     )
     mode = "rds"
-    kwargs = {"content": Content(store_for=selected)} if selected else {}
-    batch = listen.decode_channel(cut, CENTRE, iq, mode, work=tmp_path, channel_rate=rate, **kwargs)
+    read = partial(listen.decode_channel, cut, CENTRE, mode=mode, work=tmp_path, channel_rate=rate)
+    if selected:
+        settings = tmp_path / "config.toml"
+        settings.write_text(f"[content]\nstore_for = {json.dumps(selected)}\n")
+        read = partial(read, content=config.load(settings).content)
+    batch = read(iq)
     assert not batch.calls and not batch.observations and not batch.positions
     (row,) = batch.messages
     assert row["passed"] and row["check"]
@@ -159,17 +164,15 @@ def test_rds_reader_content(tmp_path, monkeypatch, caplog, capsys, selected):
             "SELECT text,fields,raw FROM messages WHERE passed=1"
         ).fetchone()
         assert raw is None and text == expected and json.loads(fields)["decoded"] == data
-        assert db.execute(
-            "SELECT count(*) FROM search WHERE search MATCH 'RADIOTEXT'"
-        ).fetchone() == (int(allowed),)
+        assert db.execute("SELECT count(*) FROM search WHERE search MATCH 'RADIOTEXT'").fetchone()[
+            0
+        ] == int(allowed)
         if not allowed:
             assert "radiotext" not in "".join(db.iterdump()).lower()
     assert "RADIOTEXT" not in caplog.text + str(capsys.readouterr())
     assert not list(tmp_path.glob("*.mp3"))
     damaged = np.random.default_rng(8).permutation(iq)
-    assert not listen.decode_channel(
-        cut, CENTRE, damaged, mode, work=tmp_path, channel_rate=rate, **kwargs
-    ).messages
+    assert not read(damaged).messages
 
 
 def test_mono_is_only_likely() -> None:
