@@ -67,7 +67,7 @@ longitude = 0.0
 
 [[radio]]                  # optional: see "Radios"
 label = "roof"             # letters, digits and hyphens
-driver = "airspy"          # or "rtlsdr", "soapy" (bladeRF), "synthetic"
+driver = "airspy"          # or "rtlsdr", "soapy", "sdrplay", "synthetic"
 serial = ""
 rate_hz = 0                # 0 is the best rate of the radio
 gain = "auto"              # or a number
@@ -131,7 +131,19 @@ The following settings use the table names shown above. There is no default loca
 | `location.latitude` | required | Latitude used to sort the licence register. |
 | `location.longitude` | required | Longitude used to sort the licence register. |
 | `radio.label` | required | Radio label. |
-| `radio.driver` | required | Radio driver. |
+| `radio.driver` | required | See [Radios](radios.md) for supported drivers and which libraries the image includes. |
+| `radio.soapy_driver` | omitted | Exact SoapySDR module. Omit for the original bladeRF float format. Explicit modules require native CS16. |
+| `radio.allowed_drivers` | `["bladerf"]` | Names of permitted modules. Listing one does not select it. |
+| `radio.channel` | `0` | Receive channel number, starting at zero. Non-zero settings require an explicit module. |
+| `radio.device_args` | `{}` | Private string selection arguments. Do not include `driver`, `serial` or `label`. The `remote` module requires a `remote` endpoint and can contact it during planning. |
+| `radio.stream_args` | `{}` | Only for `remote`. The keys `"remote:mtu"` and `"remote:window"` take positive integers below 2147483648. |
+| `radio.bias_t` | omitted | Airspy R2 or Mini only. `true` supplies power to the aerial socket during reception, including gain tests. Leave it off unless the connected equipment accepts power. |
+| `radio.agc` | omitted | Hardware gain control on SoapySDR and SDRplay. `true` overrides manual gain and skips the sweep's gain tests. Omit on devices without adjustable gain mode. |
+| `radio.antenna`, `radio.antenna_port` | omitted | Reserved for an aerial name and non-negative port. No driver applies them yet. |
+| `radio.ppm`, `radio.bandwidth_hz` | omitted | Reserved for frequency correction and positive filter width. No driver applies them yet. |
+| `radio.gains` | `{}` | Reserved for numeric `lna`, `mixer` and `vga` stages. No driver applies them yet. |
+| `radio.direct_sampling` | omitted | Reserved for RTL-SDR. The current `rtl_sdr` path does not apply it. |
+| `radio.clock_source`, `radio.time_source` | omitted | Reserved for `internal`, `external` or `gpsdo`. No driver applies them yet. |
 | `radio.serial` | `""` | Radio serial. |
 | `radio.rate_hz` | `0` | Sample rate; zero selects the radio's best rate. |
 | `radio.gain` | `"auto"` | Automatic or numeric gain. |
@@ -143,6 +155,8 @@ The following settings use the table names shown above. There is no default loca
 | `pass.visits` | `1` | Number of visits. |
 | `pass.gain` | `""` | Empty uses the radio gain; otherwise automatic or numeric gain. |
 | `pass.aviation` | `false` | Adjust slices and add recordings where needed to cover [DME channels](#aviation-passes). |
+
+If you see `unsupported radio settings`, remove the named controls. A recognised setting that the driver cannot apply stops the radio opening, even if you specified `false` or zero.
 
 Local paths under `viewer` are absolute or relative to the settings file's folder. A root's `prefix` matches the path stored in the database literally.
 

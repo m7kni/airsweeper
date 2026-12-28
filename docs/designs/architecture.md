@@ -394,7 +394,11 @@ and [Settings](../configuration.md). The following notes describe departures fro
 *   **Outside programs.** Sweep detectors use `rtl_433`. FLEX, the tone systems and the trunking channels have detectors of
     their own instead of going through multimon-ng, so the image does not carry it.
 *   **Sources.** There is no file source: `import` does that job. Each driver, not the survey, skips the first 50 ms after
-    tuning.
+    tuning. The [radio configuration](../radios.md#explicit-modules) can select a SoapySDR module and RX channel.
+    Explicit modules record native CS16. `RadioInfo.full_scale` lets gain tests, live processing and SigMF
+    readers normalise that same representation. Automatic bladeRF discovery retains CF32. A locked Soapy
+    source also offers a continuous session of normalised complex samples. The SDRplay driver isolates even
+    discovery in a child. A missed reply deadline ends the session rather than blocking the recorder.
 *   **Lost samples.** A steady clock checks every driver, and Airspy's own count is used as well. Only a delay that never
     goes away again counts as loss, so nothing is said about the last second. The metadata holds the total and each known
     place, and the page shows them. A rate that is more than 10% off is an error. A radio may be asked for a rate that it
