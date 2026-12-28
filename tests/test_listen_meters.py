@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from airsweeper import listen_devices, listen_fields, listen_meters
+from airsweeper import listen_devices, listen_fields, listen_metadata, listen_meters
 from airsweeper.synth import scene, srd, telemetry
 
 
@@ -93,6 +93,71 @@ def test_wmbus_header_formats(monkeypatch, ci):
         assert not {"body_hex", "frame_hex", "records", "measurements"}.intersection(item)
         assert frames and all(frame.encrypted is True for _, frame, _ in frames)
         assert not rows
+
+
+def test_meter_signed_bcd():
+    # A leading F is the minus sign. Embedded F or a non-digit is not a sign.
+    data = [
+        0x0A,
+        0x5B,
+        0x23,
+        0xF1,
+        0x09,
+        0x5B,
+        0xF4,
+        0x09,
+        0x5B,
+        0x2F,
+        0x0A,
+        0x5B,
+        0xAB,
+        0xF1,
+        0x09,
+        0x5B,
+        0x12,
+    ]
+    wire = srd.mbus_format_b([0x44, 1, 2, 3, 4, 5, 6, 7, 8, 0x78, *data])
+    row = listen_meters.meter(bytes(wire), "B")
+    assert [m["value"] for m in row["measurements"]] == [-123, -4, 12]
+    assert len(row["records"]) == 5
+
+
+@pytest.mark.parametrize("length", [51, 63])
+def test_wize_device_party(length):
+    class Link(np.random.Generator):
+        def bytes(self, size):
+            # SND-NR, invented manufacturer and address, version and medium.
+            return bytes.fromhex("44 74 52 01 02 03 04 01 07") + super().bytes(size - 9)
+
+    rng = Link(np.random.PCG64(51))
+    waves = [telemetry.wize(rng, length=length) for _ in range(2)]
+    waves.append(telemetry.wize(rng, length=length, fault="crc"))
+    waves.append(telemetry.wize(np.random.default_rng(41), length=length))
+    iq = np.concatenate([np.pad(wave, 6000) for wave in waves])
+    rows = [
+        listen_metadata.normalise({"decoded": row}, "wize-ld1200", "frames")
+        for _, _, row, _, _ in listen_devices.packets(iq, 48000, "wize-ld1200")
+    ]
+    first, second, unknown = rows
+    assert (
+        first["parties"]
+        == second["parties"]
+        == [{"scheme": "wize", "role": "device", "value": "21108/04030201/1/7"}]
+    )
+    assert "parties" not in unknown
+
+
+def test_enocean_local_peak():
+    # One receiver window, two very different gains. A bad copy must stay out.
+    iq = np.concatenate(
+        [
+            np.pad(frame, 4000)
+            for frame in (srd.erp1(), 0.04 * srd.erp1(legacy=True), 0.04 * srd.erp1(bad=True))
+        ]
+    )
+    rows = list(listen_devices.packets(iq, 500000, "enocean"))
+    assert [row[1] for row in rows] == ["ERP1 CRC-8", "ERP1 sum8"]
+    assert [row[0] for row in rows] == pytest.approx([0.008, 0.025152], abs=0.00001)
 
 
 def test_variable_data():
