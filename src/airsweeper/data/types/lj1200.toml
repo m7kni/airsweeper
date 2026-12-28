@@ -1,0 +1,7 @@
+[lj1200]
+label = "LJ1200 tracking tower"
+kind = "signal"
+told_by = "checksum"
+description = "A radio tower of a stolen vehicle tracking system. It sends short trains of two audio tones with checked commands for the units in vehicles."
+widths_hz = [4000, 13000]
+waveform = ["constant_envelope"]
