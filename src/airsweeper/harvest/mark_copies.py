@@ -66,11 +66,42 @@ def _found(pg, recording):
     )
     rows = pg.execute(query, (recording,)).fetchall()
     places = copies.twins(copies.Reading(*row[2:14]) for row in rows)
+    receivers = _receiver_marks(pg, recording)
     return [
         (row[0], row[1], row[6], row[14])
         for n, row in enumerate(rows)
-        if n in places and not row[15]
+        if (n in places or row[0] in receivers) and not row[15]
     ]
+
+
+def _receiver_marks(pg, recording):
+    """Use the local conversation rule on the UTC clock, before any corrections."""
+    from airsweeper import listen_conversations as conversations
+
+    ledger = pg.execute("SELECT to_regclass('radio.encrypted_copy')").fetchone()[0]
+    marks = "LEFT JOIN encrypted_copy m ON m.recording=r.uid AND m.event_key=e.event_key"
+    rows = pg.execute(
+        f"""WITH nearby AS (
+          SELECT DISTINCT other.id FROM recording target JOIN event own ON own.recording_id=target.id
+          JOIN event other ON other.protocol_id=own.protocol_id AND other.kind='call'
+            AND other.t BETWEEN own.t-interval '100 ms' AND own.t+interval '100 ms'
+          WHERE target.uid=%s AND own.kind='call')
+        SELECT e.id,e.event_key,e.t,e.freq_hz,p.name,c.slot,coalesce(c.audio_seconds,e.seconds),
+          e.fields->>'source',e.fields->>'destination',
+          {"CASE WHEN m.recording IS NULL THEN c.mp3 ELSE m.mp3 END" if ledger else "c.mp3"},
+          e.fields,r.radio,{"coalesce(m.encrypted,e.encrypted)" if ledger else "e.encrypted"},e.recording_id
+        FROM nearby JOIN event e USING(id) JOIN call c ON c.event_id=e.id
+          JOIN recording r ON r.id=e.recording_id JOIN protocol p ON p.id=e.protocol_id
+          {marks if ledger else ""} WHERE c.status!='failed' ORDER BY e.t,e.event_key""",
+        (recording,),
+    )
+    found = set()
+    for group in conversations._transmissions(map(conversations._part, rows), local=True):
+        if len(group) > 1 and any(part.clues[0] for part in group):
+            for part in group:
+                found.add(part.call)
+                found.update(tuning.call for tuning in part.tunings)
+    return found
 
 
 def _marked(pg, recording):
@@ -98,7 +129,9 @@ def _clear(pg, recording, undo):
     if undo:
         places = {i for i, one in enumerate(readings) if one.evidence == "stored clear copy"}
     else:
-        places = copies.clear_copies(readings, copies.twins(readings))
+        receivers = _receiver_marks(pg, recording)
+        blocked = copies.twins(readings) | {i for i, row in enumerate(rows) if row[0] in receivers}
+        places = copies.clear_copies(readings, blocked)
     return [
         (row[0], row[1], row[6], row[14])
         for i, row in enumerate(rows)
@@ -169,7 +202,12 @@ def correct(pg, *, apply=False, undo=False, recording=None, clear=False):
         "SELECT DISTINCT recording FROM encrypted_copy"
         if undo
         else """SELECT r.uid FROM recording r WHERE EXISTS(SELECT FROM event e
-          WHERE e.recording_id=r.id AND e.kind='call' AND e.encrypted)"""
+          WHERE e.recording_id=r.id AND e.kind='call' AND e.encrypted)
+          UNION SELECT DISTINCT r.uid FROM event flagged JOIN event e
+            ON e.t BETWEEN flagged.t-interval '100 ms' AND flagged.t+interval '100 ms'
+            AND e.protocol_id=flagged.protocol_id AND e.recording_id<>flagged.recording_id
+          JOIN recording r ON r.id=e.recording_id
+          WHERE flagged.kind='call' AND flagged.encrypted AND e.kind='call' AND NOT e.encrypted"""
     )
     look, change = (_marked, _unmark) if undo else (_found, _mark)
     if clear:
