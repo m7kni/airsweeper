@@ -1,9 +1,17 @@
 """Drive the private raster reader with invented USB weather fax captures."""
 
+import hashlib
+import json
+import sqlite3
+from contextlib import closing
+
 import numpy as np
 import pytest
+from PIL import Image
 
+from airsweeper import cli
 from airsweeper.listen_wefax import read
+from airsweeper.synth.scene import write_scene
 from airsweeper.synth.wefax import capture, geometry
 
 
@@ -52,3 +60,46 @@ def test_needs_phasing_and_pixels():
     rate = 12000
     assert read(capture(expected, rate)[35 * rate :], rate) is None
     assert read(capture(expected[:0], rate), rate) is None
+
+
+def test_wefax_cli(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
+    assert cli.main(["listen", "modes"]) == 0
+    assert "wefax" in capsys.readouterr().out.split(), "listen modes does not list wefax"
+
+    out = tmp_path / "private"
+    db = out / "listen.db"
+    args = ["listen", "10.1119", "--mode", "wefax", "--data", str(tmp_path), "--out", str(out)]
+    assert cli.main([*args, "--database", str(db)]) == 1
+    assert "needs --save-data and --database" in capsys.readouterr().err
+    assert cli.main([*args, "--save-data"]) == 1
+    assert "--save-data needs --database" in capsys.readouterr().err
+    assert not out.exists()
+
+    rate = 48000
+    expected = geometry()
+    iq = capture(expected, rate)
+    # The wanted channel is 4 kHz away from the centre of the recording.
+    iq *= np.exp(2j * np.pi * (np.arange(iq.size) % 12) / 12).astype(np.complex64)
+    write_scene(tmp_path / "recordings", "invented-fax", iq, 10_107_900, rate)
+    for _ in range(2):
+        assert cli.main([*args, "--database", str(db), "--save-data"]) == 0
+
+    with closing(sqlite3.connect(db)) as connection:
+        [(protocol, hz, sample, fields)] = connection.execute(
+            "SELECT protocol,frequency_hz,sample_offset,fields FROM observations"
+        )
+        assert not connection.execute("SELECT 1 FROM messages").fetchall()
+    assert (protocol, hz) == ("wefax", 10_111_900)
+    assert sample / rate == pytest.approx(35, abs=0.001)
+    row = json.loads(fields)
+    assert not row["passed"] and row["check"] is None
+    picture = row["decoded"]
+    assert picture["certainty"] == "measured" and picture["ioc"] == 576 and picture["complete"]
+    [path] = out.glob("*.ppm")
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert path.name == picture["file"] == hashlib.sha256(path.read_bytes()).hexdigest() + ".ppm"
+    with Image.open(path) as image:
+        assert image.size == (1809, 14)
+        assert np.abs(np.asarray(image, dtype=int) - expected[:, :, None]).mean() < 2
