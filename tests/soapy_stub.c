@@ -1,6 +1,7 @@
 /* Minimal SoapySDR 0.8 C boundary for the CLI tests. IQ comes from airsweeper.synth. */
 #include <math.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -10,18 +11,34 @@ static char *keys[] = {"driver", "serial"};
 static char *values[] = {"bladerf", "standin"};
 static char *second[] = {"bladerf", "other"};
 static Args found[] = {{2, keys, values}, {2, keys, second}};
+static char *local_keys[] = {"driver", "path", "label"};
+static char *local_vals[] = {"fixture", "receiver-slot", "private fixture label"};
+static Args local = {3, local_keys, local_vals};
+static char *remote_keys[] = {"driver", "remote", "remote:driver", "serial"};
+static char *remote_vals[] = {"remote", "tcp://receiver.invalid:55132", "fixture", "remote-choice"};
+static Args remote = {4, remote_keys, remote_vals};
 static char *modules[] = {"/modules/libbladeRFSupport.so"};
 static int device, stream, quiet;
+static bool is_local, is_remote, integer_stream;
 static double rate;
 double gain;
 size_t offset;
 int opened, active, streams, allocated, attempts;
 float *iq;
+int16_t *native_iq;
 size_t samples;
 
 static bool fault(const char *name) {
     const char *value = getenv("TEST_SOAPY_FAULT");
     return value && !strcmp(value, name);
+}
+static const char *arg(const Args *args, const char *key) {
+    if (args) for (size_t i = 0; i < args->size; i++)
+        if (!strcmp(args->keys[i], key)) return args->vals[i];
+    return "";
+}
+static bool rx(int dir, size_t ch) {
+    return dir == 1 && ch == (is_local || is_remote ? 1u : 0u);
 }
 const char *SoapySDR_getABIVersion(void) { return fault("abi") ? "0.7" : "0.8"; }
 void SoapySDR_setLogLevel(int level) { quiet = level == 0; }
@@ -31,58 +48,111 @@ char **SoapySDR_listModules(size_t *n) {
     return modules;
 }
 void SoapySDRStrings_clear(char ***p, size_t n) { allocated--; }
-Args *SoapySDRDevice_enumerateStrArgs(const char *filter, size_t *n) {
+Args *SoapySDRDevice_enumerate(const Args *filter, size_t *n) {
+    *n = 0;
+    if (!quiet) return NULL;
+    const char *driver = arg(filter, "driver");
+    if (!strcmp(driver, "remote")) {
+        if (strcmp(arg(filter, "remote"), "receiver.invalid") ||
+            strcmp(arg(filter, "remote:driver"), "fixture")) return NULL;
+        *n = 1;
+        allocated++;
+        return &remote;
+    }
+    if (!strcmp(driver, "fixture")) {
+        *n = 1;
+        allocated++;
+        return &local;
+    }
+    if (strcmp(driver, "bladerf") || filter->size != 1) return NULL;
     values[1] = fault("permission") ? "ANY" : "standin";
     second[1] = fault("duplicate") ? "standin" : "other";
-    *n = quiet && !strcmp(filter, "driver=bladerf") ? (fault("two") || fault("duplicate") ? 2 : 1) : 0;
+    *n = fault("two") || fault("duplicate") ? 2 : 1;
     allocated++;
     return found;
 }
 int SoapySDRDevice_lastStatus(void) { return 0; }
 void SoapySDRKwargsList_clear(Args *p, size_t n) { allocated--; }
 void *SoapySDRDevice_make(const Args *args) {
-    if (args->size != 2 || strcmp(args->keys[0], "driver") || strcmp(args->vals[0], "bladerf") ||
-        strcmp(args->keys[1], "serial") || strcmp(args->vals[1], fault("two") ? "other" : "standin")) return NULL;
+    const char *driver = arg(args, "driver");
+    is_local = !strcmp(driver, "fixture");
+    is_remote = !strcmp(driver, "remote");
+    if (is_local) {
+        if (args->size != 2 || strcmp(arg(args, "path"), "receiver-slot")) return NULL;
+    } else if (is_remote) {
+        if (args->size != 4 || strcmp(arg(args, "remote"), "receiver.invalid") ||
+            strcmp(arg(args, "remote:driver"), "fixture") ||
+            strcmp(arg(args, "serial"), "remote-choice")) return NULL;
+    } else if (args->size != 2 || strcmp(driver, "bladerf") ||
+               strcmp(arg(args, "serial"), fault("two") ? "other" : "standin")) return NULL;
     opened++;
     return &device;
 }
 Args SoapySDRDevice_getHardwareInfo(void *d) {
     allocated++;
-    return found[fault("two") || fault("swapped")];
+    return is_remote ? remote : found[fault("two") || fault("swapped")];
+}
+size_t SoapySDRDevice_getNumChannels(void *d, int dir) {
+    return d == &device && dir == 1 ? (is_local || is_remote ? 2 : 1) : 0;
+}
+char *SoapySDRDevice_getNativeStreamFormat(void *d, int dir, size_t ch, double *full) {
+    if (d != &device || !rx(dir, ch)) return NULL;
+    *full = fault("native-scale") ? NAN : (is_remote ? 4096 : is_local ? 8192 : 2048);
+    allocated++;
+    return fault("native-format") ? "CF32" : "CS16";
 }
 void SoapySDRKwargs_clear(Args *p) { allocated--; }
 int SoapySDRDevice_unmake(void *d) { if (d == &device && !streams) opened--; return 0; }
 Range *SoapySDRDevice_getFrequencyRange(void *d, int dir, size_t ch, size_t *n) {
     static Range band = {40000000, 0, 1};
     band.maximum = fault("wide") ? 3000000000.0 : 300000000;
-    *n = d == &device && dir == 1 && !ch && !fault("range");
+    *n = d == &device && rx(dir, ch) && !fault("range");
     allocated++;
     return &band;
 }
 Range *SoapySDRDevice_getSampleRateRange(void *d, int dir, size_t ch, size_t *n) {
-    static Range rates = {1000000, 2000000, 1};
-    *n = 1;
+    static Range rates = {1000000, 2000000, 1}, discrete = {2400000, 2400000, 0};
+    *n = d == &device && rx(dir, ch);
     allocated++;
-    return &rates;
+    return is_local || is_remote ? &discrete : &rates;
 }
 void SoapySDR_free(void *p) { allocated--; }
-Range SoapySDRDevice_getGainRange(void *d, int dir, size_t ch) { return (Range){0, 25, 1}; }
-int SoapySDRDevice_setSampleRate(void *d, int dir, size_t ch, double hz) { rate = hz; return 0; }
-double SoapySDRDevice_getSampleRate(void *d, int dir, size_t ch) { return fault("rate") ? rate/2 : rate; }
-int SoapySDRDevice_setFrequency(void *d, int dir, size_t ch, double hz, Args *args) {
-    return dir != 1 || ch || args || hz != 50050000;
+Range SoapySDRDevice_getGainRange(void *d, int dir, size_t ch) {
+    return rx(dir, ch) ? (Range){0, 25, 1} : (Range){NAN, NAN, NAN};
 }
-int SoapySDRDevice_setGainMode(void *d, int dir, size_t ch, bool automatic) { return automatic; }
+int SoapySDRDevice_setSampleRate(void *d, int dir, size_t ch, double hz) {
+    if (!rx(dir, ch)) return -2;
+    rate = hz;
+    return 0;
+}
+double SoapySDRDevice_getSampleRate(void *d, int dir, size_t ch) {
+    return !rx(dir, ch) || fault("rate") ? rate/2 : rate;
+}
+int SoapySDRDevice_setFrequency(void *d, int dir, size_t ch, double hz, Args *args) {
+    return !rx(dir, ch) || args || hz != 50050000;
+}
+bool SoapySDRDevice_hasGainMode(void *d, int dir, size_t ch) {
+    return rx(dir, ch) && !is_local && !is_remote;
+}
+int SoapySDRDevice_setGainMode(void *d, int dir, size_t ch, bool automatic) {
+    return automatic || !SoapySDRDevice_hasGainMode(d, dir, ch);
+}
 int SoapySDRDevice_setGain(void *d, int dir, size_t ch, double db) {
-    if (dir != 1 || ch || db < 0 || db > 25) return -2;
+    if (!rx(dir, ch) || db < 0 || db > 25) return -2;
     gain = round(db);
     return 0;
 }
 double SoapySDRDevice_getGain(void *d, int dir, size_t ch) {
-    return fault("gain") || dir != 1 || ch ? NAN : gain;
+    return fault("gain") || !rx(dir, ch) ? NAN : gain;
 }
 void *SoapySDRDevice_setupStream(void *d, int dir, const char *fmt, size_t *ch, size_t n, Args *args) {
-    if (d != &device || dir != 1 || strcmp(fmt, "CF32") || n != 1 || !ch || *ch || args) return NULL;
+    if (d != &device || n != 1 || !ch || !rx(dir, *ch)) return NULL;
+    integer_stream = !strcmp(fmt, "CS16");
+    if (!integer_stream && (is_local || is_remote || strcmp(fmt, "CF32"))) return NULL;
+    if (is_remote) {
+        if (!args || args->size != 2 || strcmp(arg(args, "remote:mtu"), "1400") ||
+            strcmp(arg(args, "remote:window"), "65536")) return NULL;
+    } else if (args) return NULL;
     streams++;
     return &stream;
 }
@@ -99,7 +169,10 @@ int SoapySDRDevice_readStream(void *d, void *s, void **buffers, size_t n, int *f
     if (fault("abrupt")) *flags = 8;
     if (n > 4093) n = 4093;
     if (offset + n > samples) return -2;
-    memcpy(buffers[0], iq + 2*offset, n*2*sizeof(float));
+    if (integer_stream) {
+        if (!native_iq) return -2;
+        memcpy(buffers[0], native_iq + 2*offset, n*2*sizeof(int16_t));
+    } else memcpy(buffers[0], iq + 2*offset, n*2*sizeof(float));
     offset += n;
     return (int)n;
 }

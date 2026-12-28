@@ -15,7 +15,7 @@ from airsweeper.cli import main
 from airsweeper.config import PassPlan, Radio
 from airsweeper.plan import slices
 from airsweeper.sigmf import read_meta
-from airsweeper.sources import SourceError, airspy, base, rtlsdr
+from airsweeper.sources import SourceError, airspy, base, rtlsdr, soapy
 from airsweeper.storage import Folder
 from airsweeper.supervise import Supervisor
 from airsweeper.synth.scene import mix
@@ -24,8 +24,6 @@ from airsweeper.taxonomy import load
 
 @pytest.fixture
 def library(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[c.CDLL]:
-    from airsweeper.sources import soapy
-
     stub = tmp_path / "standin.so"
     subprocess.run(
         ["cc", "-shared", "-fPIC", Path(__file__).with_name("soapy_stub.c"), "-o", stub],
@@ -221,8 +219,6 @@ def test_failed_probe_releases_the_device(
 def test_optional_driver_failure_preserves_native_radios(
     library: c.CDLL, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
-    from airsweeper.sources import soapy
-
     monkeypatch.setattr(airspy, "serials", lambda: ["native"])
     monkeypatch.setenv("TEST_SOAPY_FAULT", fault)
     if fault == "library":
@@ -236,3 +232,81 @@ def test_optional_driver_failure_preserves_native_radios(
     assert problems and "SoapySDR" in problems[0]
     with pytest.raises(SourceError):
         sources.open_source(Radio("test", "soapy"))
+
+
+@pytest.mark.parametrize(
+    ("driver", "channel", "serial", "rate", "full_scale"),
+    [
+        pytest.param("bladerf", 0, "standin", 2_000_000, 2048.0, id="bladerf"),
+        pytest.param("fixture", 1, "", 2_400_000, 8192.0, id="local"),
+        pytest.param("remote", 1, "remote-choice", 2_400_000, 4096.0, id="remote"),
+    ],
+)
+def test_configured_module_records_native_cs16(
+    library: c.CDLL,
+    tmp_path: Path,
+    driver: str,
+    channel: int,
+    serial: str,
+    rate: int,
+    full_scale: float,
+) -> None:
+    centre = 50_050_000
+    settle, kept = rate // 20, rate // 10
+    iq = mix([], centre, rate, (settle + kept + 1) / rate, np.random.default_rng(10))
+    native = np.rint(iq.view(np.float32) * full_scale).astype(np.int16).reshape(-1, 2)
+    c.c_void_p.in_dll(library, "native_iq").value = native.ctypes.data
+    c.c_size_t.in_dll(library, "samples").value = len(native)
+    device_args = (
+        {"remote": "receiver.invalid", "remote:driver": "fixture"} if driver == "remote" else {}
+    )
+    stream_args = {"remote:mtu": 1400, "remote:window": 65536} if driver == "remote" else {}
+    choices = soapy.devices(soapy_driver=driver, allowed_drivers=(driver,), device_args=device_args)
+    selection = {"serial": serial} if serial else {"path": "receiver-slot"}
+    assert choices == [{"driver": driver} | device_args | selection]
+    path = tmp_path / "samples"
+    with closing(
+        soapy.Soapy(
+            serial,
+            soapy_driver=driver,
+            allowed_drivers=(driver,),
+            channel=channel,
+            device_args=device_args,
+            stream_args=stream_args,
+        )
+    ) as radio:
+        info = radio.describe()
+        assert info.format == "ci16_le" and radio.full_scale == full_scale
+        assert info.rates[0] == rate
+        capture = radio.capture(centre, rate, 0.1, 12.8, path)
+    assert (capture.samples, capture.gain) == (kept, 13.0)
+    assert (capture.dropped, capture.gaps) == (None, ())
+    assert path.read_bytes() == native[settle:-1].astype("<i2").tobytes()
+
+
+def test_probe_needs_an_allowed_driver_and_explicit_remote_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(soapy, "CDLL", lambda _: pytest.fail("loaded SoapySDR before validation"))
+    with pytest.raises(SourceError, match="not allowed"):
+        soapy.devices(soapy_driver="fixture")
+    with pytest.raises(SourceError, match="explicit endpoint"):
+        soapy.Soapy(soapy_driver="remote", allowed_drivers=("remote",))
+    with pytest.raises(SourceError, match="separate process"):
+        soapy.Soapy(soapy_driver="sdrplay", allowed_drivers=("sdrplay",))
+
+
+@pytest.mark.parametrize(
+    ("channel", "fault", "error"),
+    [
+        (5, "", "RX channel is not available"),
+        (0, "native-format", "does not provide native CS16"),
+        (0, "native-scale", "invalid CS16 full scale"),
+    ],
+)
+def test_native_probe_releases_the_device_on_failure(
+    library: c.CDLL, monkeypatch: pytest.MonkeyPatch, channel: int, fault: str, error: str
+) -> None:
+    monkeypatch.setenv("TEST_SOAPY_FAULT", fault)
+    with pytest.raises(SourceError, match=error):
+        soapy.Soapy(soapy_driver="bladerf", channel=channel)
