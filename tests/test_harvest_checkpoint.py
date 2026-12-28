@@ -1,6 +1,10 @@
 """Check sample identity through the durable harvest journal."""
 
 import hashlib
+import sqlite3
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import closing
+from threading import Barrier
 from types import SimpleNamespace
 
 import numpy as np
@@ -95,3 +99,37 @@ def test_sample_identity_separates_core_guard_and_shared_context(bank):
         read(5, extra)
         core.iq[0] *= -1
         read(6, extra)
+
+
+def test_checkpoint_workers_wait_for_existing_writer(bank):
+    centre, rate = bank.meta.centre_hz, bank.meta.rate_hz
+    times = (Span(0, 0.02),)
+    candidate = Candidate(-1, centre - 30_000, centre + 30_000, centre, 0, 0, 0, times)
+    samples = mix([], centre, rate, 0.02, np.random.default_rng(11))
+    channel = Channel(candidate, rate, samples, times, 1)
+    batches = {value: ([("observations", {"decoded": {"value": value}})], None) for value in (1, 2)}
+    ready = Barrier(len(batches) + 1, timeout=15)
+
+    def capture(value):
+        def read():
+            ready.wait()
+            return batches[value]
+
+        return checkpoint.capture(channel, ("packet", value), read)
+
+    with checkpoint.staging(bank) as stage, ThreadPoolExecutor(len(batches)) as pool:
+        with closing(sqlite3.connect(stage / "windows.db")) as writer, writer:
+            writer.execute("BEGIN IMMEDIATE")
+            futures = {value: checkpoint.submit(pool, capture, value) for value in batches}
+            ready.wait()
+            # Keep the write lock beyond the old SQLite default, or release it
+            # early if a worker has already failed.
+            wait(futures.values(), timeout=7, return_when=FIRST_COMPLETED)
+        assert {value: result.result(timeout=15) for value, result in futures.items()} == batches
+
+    def unexpected_read():
+        pytest.fail("committed checkpoint batch was not replayed")
+
+    with checkpoint.staging(bank):
+        for value, batch in batches.items():
+            assert checkpoint.capture(channel, ("packet", value), unexpected_read) == batch
