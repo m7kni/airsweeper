@@ -51,6 +51,16 @@ test-share share:
 test-search share="1/1":
     TEST_PARADEDB=1 OPENBLAS_NUM_THREADS=1 uv run --locked --extra search python -m tests.shares {{ quote(share) }} -n 2 --dist loadfile
 
+# Start an isolated viewer with the invented evening and a synthetic live radio
+[group('dev')]
+viewer-dev:
+    uv --no-config run --locked --extra search python -m tools.viewer.dev
+
+# Smoke-test the developer viewer, live spectrum and database cleanup
+[group('check')]
+test-viewer-dev:
+    uv --no-config run --locked --extra search --with playwright==1.66.1 python -m tools.viewer.dev --smoke
+
 # Prove the waterfalls in headless Chromium (install Playwright's Chromium first)
 [group('check')]
 check-waterfall:
