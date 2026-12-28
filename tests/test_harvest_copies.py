@@ -461,6 +461,74 @@ def test_receiver_rebuild_retries(postgres, tmp_path, reverse, stored):
             ]
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("stored", [False, True])
+def test_receiver_bundle_order(postgres, tmp_path, reverse, stored):
+    import sqlite3
+    from contextlib import closing
+
+    from airsweeper import cli
+
+    pg, _ = postgres
+    if stored:
+        pg.execute(leases.SCHEMA, prepare=False)
+        replica.initialise(pg)
+    local = tmp_path / "all.db"
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir(mode=0o700)
+    original = tmp_path / "one" / "placeholder.mp3"
+    original.touch()
+
+    def load(name, batch):
+        folder = tmp_path / name
+        flagged = name == "two" and batch == 1
+        row = {
+            "mode": "dmr",
+            "frequency_hz": HZ,
+            "seconds": 2,
+            "slot": 1,
+            "receiver": name,
+            "recording": name,
+            "event_index": 0,
+            "utc": "2026-01-01T00:00:00Z",
+            "encrypted": flagged,
+            "status": "encrypted-skip" if flagged else "audio" if name == "one" else "unknown",
+            "file": original.name if name == "one" else "",
+            "snr_db": batch,
+        }
+        (folder / "calls.jsonl").write_text(json.dumps(row) + "\n")
+        path = folder / "receiver.db" if stored else local
+        assert cli.main(["listen", "import", str(folder), "--database", str(path)]) == 0
+        if stored:
+            owner = hashlib.sha256(name.encode()).hexdigest()
+            digest = hashlib.sha256(f"{name}:{batch}".encode()).hexdigest()
+            listen_search.sync(pg, path, owner=owner, part="events", digest=digest)
+            replica.refresh(pg, None)
+
+    def snapshot():
+        if stored:
+            return pg.execute("""SELECT r.radio,e.encrypted,c.mp3 IS NULL FROM event e
+                JOIN call c ON c.event_id=e.id JOIN recording r ON r.id=e.recording_id
+                ORDER BY r.radio""").fetchall()
+        with closing(sqlite3.connect(local)) as db:
+            return db.execute("""SELECT r.radio,c.encrypted,c.mp3 IS NULL FROM calls c
+                JOIN recordings r ON r.id=c.recording ORDER BY r.radio""").fetchall()
+
+    order = ("two", "one") if reverse else ("one", "two")
+    results = []
+    for _ in range(2):
+        for name in order:
+            load(name, 1)
+        results.append(snapshot())
+    load("one", 2)
+    results.append(snapshot())
+    load("two", 2)
+    results.append(snapshot())
+    assert original.exists()
+    both = [("one", True, True), ("two", True, True)]
+    assert results == [both, both, both, [("one", True, True), ("two", False, True)]]
+
+
 def test_call_group_context_across_receivers(postgres, tmp_path):
     pg, _ = postgres
     recordings, original = _receiver_inputs(pg, tmp_path, (1, None, 2), 90)
