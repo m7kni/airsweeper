@@ -43,8 +43,10 @@ def _plans(pg, monthly):
         SELECT t+i*interval '1 second',freq_hz,left(encode(k,'hex'),32)::uuid,k,recording_id,
             protocol_id,decoder_id,kind,checked FROM source,
             (SELECT i,sha256(int8send(i)) k FROM generate_series(1,3000) i) keys
-        RETURNING id,t), calls AS (INSERT INTO radio.call(event_id,status)
-            SELECT id,'failed' FROM added), fixes AS (INSERT INTO radio.position(event_id,t,geog,format)
+        RETURNING id,t), calls AS (INSERT INTO radio.call(
+                event_id,status,observed_encrypted,observed_available,restricted)
+            SELECT id,'failed',false,false,false FROM added), fixes AS (
+            INSERT INTO radio.position(event_id,t,geog,format)
             SELECT id,t,geog,format FROM added CROSS JOIN (SELECT geog,format FROM radio.position LIMIT 1) p)
         INSERT INTO radio.conversation_members(conversation,ordinal,call)
             SELECT (SELECT id FROM radio.conversations LIMIT 1),row_number() OVER ()+100,id FROM added""")

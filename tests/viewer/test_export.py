@@ -947,6 +947,10 @@ MARKED = {
     "call": {
         "event_id": f"no: {_LINK}",
         "mp3": "links.audio",
+        "observed_encrypted": "no: reader observation for grouping, not the published event state",
+        "observed_available": "no: original availability, not current audio access",
+        "restricted": "no: grouping decision, not an additional public status",
+        "historical_reason": "no: import provenance used by the historical filter",
         **{name: f"call.{name}" for name in ("status", "slot", "colour", "audio_seconds")},
     },
     "position": {

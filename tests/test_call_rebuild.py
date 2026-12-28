@@ -100,6 +100,20 @@ def test_mixed_rebuild(replica):
         ORDER BY e.event_key LIMIT 1""").fetchone() == (True, None)
 
 
+def test_regroup_keeps_the_original_status_of_a_withheld_call(replica):
+    pg, _ = replica
+    put(pg, 1, 1, 0, 1, True)
+    pg.execute("UPDATE call SET status='encrypted'")
+    put(pg, 2, 2, 10, 1, False)
+    for _ in range(2):
+        listen_conversations.rebuild(pg, replica=True)
+        assert pg.execute("""SELECT c.status,c.mp3,e.encrypted FROM call c
+            JOIN event e ON e.id=c.event_id ORDER BY e.event_key""").fetchall() == [
+            ("encrypted", None, True),
+            ("encrypted-skip", None, True),
+        ]
+
+
 def test_rebuild_requires_layout(replica, capsys):
     pg, dsn = replica
     put(pg, 1, 1, 0, 1, False)

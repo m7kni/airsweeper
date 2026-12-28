@@ -9,7 +9,7 @@ import pytest
 from airsweeper import cli, listen_store
 from airsweeper.harvest import cluster, leases, mark_copies
 from tests.viewer.test_harvest_acceptance import arguments, export
-from tests.viewer.test_harvest_legacy import digest, snapshot
+from tests.viewer.test_harvest_legacy import capture, digest, queue, result, snapshot
 
 pytest_plugins = ["tests.test_listen_search"]
 
@@ -167,6 +167,40 @@ def test_offline_copy_verification(postgres, tmp_path, monkeypatch, pending):
         patch.setattr(mark_copies, "correct", outstanding)
         with pytest.raises(leases.PlanError, match="copy"):
             cluster.command([load[0], "finalise", *load[2:]])
+
+
+def test_second_plan_after_an_ordinary_load(postgres, tmp_path):
+    pg, dsn = postgres
+    first = tmp_path / "first"
+    entry = capture(first, 6)
+    cfg, plan, settings = queue(first, dsn, [entry])
+    cluster.command([settings, "seed"])
+    leases.control(pg, plan, "", "resume")
+    lease = leases.claim(pg, plan, cfg, [])
+    assert lease is not None
+    folder = first / "results" / plan / "1" / str(lease.attempt)
+    manifest = result(folder, "indexed", [(6, entry)])
+    _calls(folder / "harvest.db", modern=True)
+    assert leases.finish(pg, plan, "test", 1, lease.attempt, digest=_seal(manifest))
+    cluster.command([settings, "load"])
+    cluster.command([settings, "finalise"])
+
+    def original():
+        return pg.execute("""SELECT e.event_key,c.status,c.mp3,c.observed_available
+            FROM radio.call c JOIN radio.event e ON e.id=c.event_id
+            WHERE c.historical_reason IS NULL ORDER BY e.event_key""").fetchall()
+
+    before = original()
+    assert len(before) == 1
+    load = _paired_export(tmp_path / "second", dsn)
+    for _ in range(2):
+        cluster.command(load)
+        cluster.command([load[0], "finalise", *load[2:]])
+        assert leases.counts(pg, plan) == {"done": 1, "loaded": 1}
+        assert original() == before
+        assert pg.execute("SELECT count(*) FROM radio.call").fetchone() == (5,)
+        assert not mark_copies.correct(pg)
+        assert not mark_copies.correct(pg, clear=True)
 
 
 def test_ordinary_seed_requires_observations(postgres, tmp_path, capsys):
