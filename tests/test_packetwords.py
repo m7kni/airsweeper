@@ -54,6 +54,7 @@ def test_packet_checks_corrected_word_crossing_block_boundary():
 
 
 def test_packet_checks_unavailable():
-    assert "il2p" not in listen_packet_fec.COUNTED_MODES
-    with pytest.raises(ValueError, match="fx25"):
-        listen_packet_fec.read_counted(packet.modem("c4"), RATE, "il2p")
+    assert "il2p" in listen_packet_fec.COUNTED_MODES
+    assert "ax25" not in listen_packet_fec.COUNTED_MODES
+    with pytest.raises(ValueError, match="il2p or fx25"):
+        listen_packet_fec.read_counted(packet.modem("c4"), RATE, "ax25")

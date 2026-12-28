@@ -362,15 +362,14 @@ from different readers as if they had the same unit.
 The 512 baud batch reader counts exact and non-exact words in accepted
 batches. The tower reader counts complete sync peaks, even if two checks
 agree on one peak. AX.25 counts complete addressable frames and FX.25
-counts tagged words. ACARS counts complete blocks, VDL2 counts whole
-AVLC frames and the two 406 MHz beacon readers count complete frames.
+counts tagged words. IL2P counts a complete end-to-end check once per
+opening, not once per timing or attempted correction.
 
 The RS41, DFM, M10 and M20 adapters receive reports from `rs41mod`,
 `dfm09mod`, `m10mod` and `m20mod` respectively. Those reports do not
 distinguish silence from rejected input, so check totals are unavailable.
-The same applies to reports from `rtl_433` and to IL2P paths that return
-only successful frames. A missing program or a reader error still fails
-the job. Analogue homing has no packet check.
+The same applies to reports from `rtl_433`. A missing program or a
+reader error still fails the job. Analogue homing has no packet check.
 
 Read `frames` for recovered messages and filter `from_cache` to zero for
 the original capture or one for replay. A reader can supply an address or frame time. Otherwise pages share the
