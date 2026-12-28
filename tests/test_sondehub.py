@@ -258,8 +258,14 @@ def test_local_command_retries_known_rejections_without_resending_accepted_frame
                 degrees = 0.5
                 """
             config.write_text(settings)
-            assert cli.main([*args, "--config", str(config)]) == 0
-            assert "preview: 3 frames in 3 batches" in capsys.readouterr().out
+            preview = [*args, "--config", str(config)]
+            for flags in ([], ["--dry-run"]):
+                assert cli.main([*preview, *flags]) == 0
+                assert capsys.readouterr().out == "SondeHub preview: 3 frames in 3 batches\n"
+            for flags in (["--exec"], ["--dry-run", "--execute"]):
+                with pytest.raises(SystemExit) as error:
+                    cli.main([*preview, *flags])
+                assert error.value.code == 2
             assert not state.exists() and not received
 
             assert cli.main(execute) == 0

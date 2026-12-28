@@ -248,7 +248,7 @@ def _grid(settings: dict) -> sondehub.ReceiverGrid | None:
 
 def command(argv: Sequence[str] | None = None, *, prog: str | None = None) -> int:
     """Run a one-shot preview or explicitly send to a private loopback receiver."""
-    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__, allow_abbrev=False)
     parser.add_argument("--config", type=Path, help="TOML settings with an opt-in sondehub table")
     parser.add_argument("--database", type=Path, help="private listen or harvest SQLite results")
     parser.add_argument("--state", type=Path, help="private delivery state file for execute mode")
