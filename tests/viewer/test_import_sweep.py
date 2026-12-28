@@ -57,6 +57,12 @@ def test_import_sweep(world: World, data: Folder) -> None:
     (tuning,) = client.get(f"{base}/plan").json()["plan"]
     assert tuning["centre_hz"] == 433_000_000 and tuning["done"] == 1
 
+    # A replay must keep even the public links into this immutable snapshot.
+    assert cli.main(args) == 0
+    assert client.get(root).json() == summary
+    assert world.pg.execute("SELECT count(*) FROM viewer_derived.sweep").fetchone() == (1,)
+    assert client.get(f"{base}/signals/{carrier['key']}").json() == detail
+
     # A bad spectrum must roll back the snapshot, even after writing the signals.
     path = survey_path(data.root, "scene")
     path.write_bytes(b"not a spectrum")
