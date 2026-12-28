@@ -7,12 +7,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import pytest
+from psycopg import AsyncServerCursor
 
 from airsweeper import listen_embed
 from airsweeper.viewer import migrate
 from tests.viewer import data
 from tests.viewer.data import servers
-from tests.viewer.data.embeddings import allow, gateway
+from tests.viewer.data.embeddings import MODEL, allow, gateway
 from tests.viewer.test_edits import World, change
 from tests.viewer.test_refresh import catch_up, load, remove
 from tests.viewer.test_search import NOON, made_world, transcribe
@@ -442,6 +443,92 @@ def test_repeated_text_across_channels(world, browser, summarised):
         assert received == [MESSAGE, "car"]
     finally:
         remove(world, extra.name)
+        catch_up(world)
+
+
+def test_ranked_uses_nearest_index_with_filters(world, browser, monkeypatch):
+    client, received = browser
+    pg = world.pg
+    recording = data.Recording("nearest", "EX-Receiver-2", NOON, data.PAGER)
+    texts = [f"Please mark this trail with flag {i}" for i in range(62)]
+    for i, text in enumerate(texts):
+        recording.heard("pocsag", i + 10, decoded={"text": text})
+    recording.heard("pocsag", 80, channel=1, decoded={"text": texts[0]})
+    recording.heard("pocsag", 81, channel=1, decoded={"text": "Please mark the other trail"})
+    recording.heard("pocsag", 82, decoded={"text": "Please mark the unindexed trail"})
+    for i in range(1001):
+        recording.heard("example", i + 100, decoded={"type": "state"})
+
+    plans = []
+    execute = AsyncServerCursor.execute
+
+    async def explain(cur, sql, params=None, **kwargs):
+        if cur.name == "ranked":
+            plan = await (
+                await cur.connection.execute(
+                    b"EXPLAIN (FORMAT JSON) DECLARE ranked_probe CURSOR FOR " + sql, params
+                )
+            ).fetchone()
+            assert plan is not None
+            plans.append(plan[0][0]["Plan"])
+        return await execute(cur, sql, params, **kwargs)
+
+    load(world, recording)
+    try:
+        catch_up(world)
+        assert client.post(BASE + "meaning/settings", json=OPTIONS).is_success
+        [model] = pg.execute(
+            """INSERT INTO radio.embedding_model(name,dimensions)
+            VALUES(%s,1024) RETURNING id""",
+            (MODEL,),
+        ).fetchone()
+        # There are many vectors with no matching hearing (including closer ones
+        # than any eligible passage). No request to a vector service is needed.
+        pg.execute(
+            """INSERT INTO radio.embedding(text_hash,model,vec)
+            SELECT left(md5('invented vector '||i),32)::uuid,%s,
+                (ARRAY[1, CASE WHEN i<=100 THEN i/1000.0 ELSE 1.5+i/4000.0 END]::real[]
+                    || array_fill(0::real,ARRAY[1022]))::halfvec
+            FROM generate_series(1,4096) i""",
+            (model,),
+        )
+        pg.execute(
+            """INSERT INTO radio.embedding(text_hash,model,vec)
+            SELECT left(encode(sha256(convert_to(text,'UTF8')),'hex'),32)::uuid,%s,
+                (ARRAY[1, CASE WHEN text LIKE '%%flag %%' THEN
+                    0.4+substring(text FROM '[0-9]+$')::int/100.0 ELSE 0 END]::real[]
+                    || array_fill(0::real,ARRAY[1022]))::halfvec
+            FROM (SELECT DISTINCT text FROM radio.document WHERE text=ANY(%s)
+                UNION ALL SELECT 'trail') x""",
+            (model, [*texts, "Please mark the other trail"]),
+        )
+        pg.execute("ANALYZE radio.embedding; ANALYZE viewer_derived.coverage_passage")
+        monkeypatch.setattr(AsyncServerCursor, "execute", explain)
+        query = {"q": "trail", "filter": {"frequencies": [{"hz": 150000000}]}}
+        reply = client.post(BASE + "meaning/query", json=query)
+        assert reply.is_success, reply.json()
+        nodes = plans.copy()
+        for node in nodes:
+            nodes.extend(node.get("Plans", ()))
+        assert any(node.get("Index Name") == "embedding_near" for node in nodes), (
+            "meaning ranking did not use embedding_near"
+        )
+        assert not any(
+            node.get("Relation Name") == "embedding" and node["Node Type"] == "Seq Scan"
+            for node in nodes
+        )
+        assert len(plans) == 1, "the indexed page fell back to an exact scan"
+        first = reply.json()
+        assert first["more"] and first["partial"]
+        assert [(item["passage"], item["count"]) for item in first["items"]] == [
+            (text, 1) for text in texts[:50]
+        ]
+        second = client.post(BASE + "meaning/query", json=query | {"after": first["after"]})
+        assert second.is_success, second.json()
+        assert [item["passage"] for item in second.json()["items"]] == texts[50:]
+        assert second.json()["partial"] and not second.json()["more"] and not received
+    finally:
+        remove(world, recording.name)
         catch_up(world)
 
 

@@ -20,10 +20,17 @@ from pathlib import Path
 
 import httpx
 import pytest
+from starlette.applications import Starlette
+from starlette.requests import ClientDisconnect
+from starlette.testclient import TestClient
+from starlette.types import Message, Receive, Scope, Send
 
 from airsweeper import cli, listen, listen_enhance, listen_search, listen_store
 from airsweeper.config import ConfigError
 from airsweeper.viewer import create_app, files
+from airsweeper.viewer.api import media
+from airsweeper.viewer.db import Database
+from airsweeper.viewer.errors import HANDLERS
 from tests.viewer.test_app import _serving, settings
 
 pytest_plugins = ["tests.test_listen_search"]
@@ -179,6 +186,137 @@ def test_play_and_seek(shop: Shop) -> None:
     old = shop.call(f"{STORED}/older/old.mp3")  # the longer prefix wins, and it has no manifest
     assert shop.get(old).content == SOUND
     assert shop.get(old, "/state").json()["original"]["checked"] is False
+
+
+@pytest.fixture
+def audio_route(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Starlette, Path, Path]:
+    """Use the real route and store reader, with an invented row at the database boundary."""
+    place = Path(PLAN, "1", "1", "audio", "call.mp3")
+    path = tmp_path / "share" / place
+    path.parent.mkdir(parents=True)
+    path.write_bytes(SOUND)
+    (tmp_path / "older").mkdir()
+    (tmp_path / "older" / "call.mp3").write_bytes(SOUND)
+    manifest = path.parent.parent / "manifest.json"
+    manifest.write_text(
+        json.dumps({"files": {"audio/call.mp3": hashlib.sha256(SOUND).hexdigest()}})
+    )
+
+    async def call(_files: files.Files, key: str, recording: str) -> files._Call:
+        stored = Path("older", "call.mp3") if key == "old" else place
+        return files._Call(key, recording, "nfm", f"{STORED}/{stored}")
+
+    monkeypatch.setattr(files.Files, "_call", call)
+    monkeypatch.setattr(files, "CHUNK", 4096)
+    app = Starlette(routes=media.routes, exception_handlers=HANDLERS)
+    app.state.files = files.Files(settings(tmp_path, SETTINGS), Database("dbname=invented"))
+    return app, path, manifest
+
+
+def test_playback_head_and_seek_bound_payload_reads(
+    audio_route: tuple[Starlette, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, path, manifest = audio_route
+    old = path.parents[5] / "older" / "call.mp3"
+    inodes = {path.stat().st_ino, old.stat().st_ino}
+    reads: list[int] = []
+
+    def watch(read: Callable[..., bytes]) -> Callable[..., bytes]:
+        def count(fd: int, size: int, *args: int) -> bytes:
+            part = read(fd, size, *args)
+            if os.fstat(fd).st_ino in inodes:
+                reads.append(len(part))
+            return part
+
+        return count
+
+    monkeypatch.setattr(os, "read", watch(os.read))
+    monkeypatch.setattr(os, "pread", watch(os.pread))
+    url = "/items/clip/audio"
+    tag = f'"{hashlib.sha256(SOUND).hexdigest()}"'
+    with TestClient(app) as client:
+        head = client.head(url, headers={"range": "bytes=300-306"})
+        assert (head.status_code, head.content) == (200, b"")
+        assert head.headers["content-length"] == str(len(SOUND))
+        assert head.headers["etag"] == tag
+        assert client.head("/items/old/audio").headers["content-length"] == str(len(SOUND))
+        assert not reads, "HEAD read audio payload"
+
+        asked = {"range": "bytes=300-306", "if-range": tag}
+        first = client.get(url, headers=asked)
+        assert (first.status_code, first.content) == (206, SOUND[300:307])
+        assert max(reads) <= 4096
+        reads.clear()
+        warm = client.get(url, headers=asked)
+        assert (warm.status_code, warm.content) == (206, SOUND[300:307])
+        assert warm.headers["content-range"] == f"bytes 300-306/{len(SOUND)}"
+        assert sum(reads) == 7, "seek reread bytes outside the verified range"
+
+        # A changed manifest is checked even when audio has not changed.
+        sealed = manifest.read_text()
+        manifest.write_text(json.dumps({"files": {"audio/call.mp3": "0" * 64}}))
+        assert client.get(url, headers=asked).json()["error"]["code"] == "file_changed"
+        manifest.write_text(sealed)
+        # A rewrite with the same size and mtime cannot reuse the old verification.
+        version = path.stat()
+        path.write_bytes(SOUND[::-1])
+        os.utime(path, ns=(version.st_atime_ns, version.st_mtime_ns))
+        response = client.get(url, headers=asked)
+        assert (response.status_code, response.json()["error"]["code"]) == (409, "file_changed")
+
+
+@pytest.mark.parametrize("fault", ["read", "send"])
+def test_playback_releases_space_on_failure(
+    audio_route: tuple[Starlette, Path, Path], monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    app, path, _ = audio_route
+    opened: list[int] = []
+    past_first = False
+    inode = path.stat().st_ino
+    pread = os.pread
+
+    def read(fd: int, size: int, offset: int) -> bytes:
+        if os.fstat(fd).st_ino == inode:
+            opened.append(fd)
+            if fault == "read" and past_first:
+                raise OSError("invented read error")
+        return pread(fd, size, offset)
+
+    async def broken(scope: Scope, receive: Receive, send: Send) -> None:
+        scope["asgi"] = {"version": "3.0", "spec_version": "2.4"}
+
+        async def downstream(message: Message) -> None:
+            nonlocal past_first
+            if message.get("more_body"):
+                past_first = True
+                if fault == "send":
+                    raise OSError("invented disconnect")
+            await send(message)
+
+        await app(scope, receive, downstream)
+
+    url = "/items/clip/audio"
+    with TestClient(app) as client:
+        assert client.get(url).content == SOUND  # keep the failure after the reply starts
+    monkeypatch.setattr(os, "pread", read)
+    monkeypatch.setattr(files, "MOST_HELD", 8192)
+    expected = ClientDisconnect if fault == "send" else RuntimeError
+    with TestClient(broken) as client, pytest.raises(expected):
+        client.get(url)
+    assert past_first, "reply did not start with a bounded memory reservation"
+    assert opened
+    assert files.Space._held == 0
+    # File descriptor numbers may have been reused, but none still refers to this audio.
+    for fd in set(opened):
+        try:
+            info = os.fstat(fd)
+        except OSError:
+            continue
+        assert info.st_ino != inode
+
+    past_first = False
+    with TestClient(app) as client:
+        assert client.get(url).content == SOUND
 
 
 def test_who_may_be_heard(shop: Shop) -> None:
@@ -526,7 +664,9 @@ def test_a_queue_for_cleaning_holds_no_audio(
 
 def test_slow_players_cannot_fill_the_memory(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
     size = 16 << 20  # more than the sockets hold
-    monkeypatch.setattr(files, "MOST_HELD", 2 * size)
+    piece = 256 << 10
+    monkeypatch.setattr(files, "CHUNK", piece)
+    monkeypatch.setattr(files, "MOST_HELD", 4 * piece)  # two streams, each with at most two chunks
     key = shop.call(shop.sealed(1, data=b"x" * size))
     address = httpx.URL(shop.origin)
     asked = f"GET /api/v1/items/{key}/audio HTTP/1.1\r\nHost: localhost\r\n\r\n".encode()

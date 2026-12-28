@@ -11,6 +11,7 @@ from tests.viewer.test_search import transcribe
 from tools.viewer.check_calls import begin
 from tools.viewer.check_player import until
 from tools.viewer.check_search import settled, visit
+from tools.viewer.check_shortcuts import activate, close_help, help_button, option
 from tools.viewer.run import Viewer
 
 EDITS = True
@@ -110,6 +111,24 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     page.keyboard.type("2")
     press("button", "Start test")
     heard(page)
+    activate(page, viewer, help_button(page))
+    viewer.tab_to(page, option(page))
+    page.keyboard.press("Space")
+    expect(option(page)).not_to_be_checked()
+    close_help(page)
+    page.evaluate(
+        """window.addEventListener('keydown', event => {
+            window.consumed = event.defaultPrevented;
+        }, { once: true })"""
+    )
+    page.keyboard.press("s")
+    assert page.evaluate("window.consumed") is False, "Listening consumed a disabled shortcut"
+    expect(page.locator("#view")).to_contain_text("Call 1 of 2")
+    activate(page, viewer, help_button(page))
+    viewer.tab_to(page, option(page))
+    page.keyboard.press("Space")
+    expect(option(page)).to_be_checked()
+    close_help(page)
     page.keyboard.press("r")
     until(page, "document.querySelector('#view audio').currentTime > 0")
     page.keyboard.press("1")

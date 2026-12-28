@@ -30,11 +30,11 @@ def _block(lines, rows, reduced):
         yield word & 15
 
 
-def _shape(hit):
+def _shape(hit, retry=False):
     """Data symbols, nibbles, rows of the first and later blocks, and the low data rate flag."""
     length, cr, has_crc = hit.header
     sf = hit.factor
-    slow = (1 << sf) / hit.bandwidth_hz > 0.016
+    slow = ((1 << sf) / hit.bandwidth_hz > 0.016) != retry
     first = sf - 2 if sf >= 7 else sf
     rows = sf - 2 * slow
     nibbles = 2 * (length + 2 * has_crc)
@@ -42,21 +42,21 @@ def _shape(hit):
     return 8 + blocks * (cr + 4), nibbles, first, rows, slow
 
 
-def seconds(hit):
+def seconds(hit, *, retry=False):
     """From the start of the samples searched to the end of the packet, by its checked header."""
-    return (hit.clock[0] + _shape(hit)[0] * (1 << hit.factor)) / hit.bandwidth_hz
+    return (hit.clock[0] + _shape(hit, retry)[0] * (1 << hit.factor)) / hit.bandwidth_hz
 
 
-def payload(chips, hit, *, rate=None, inverted=False):
-    """Check a packet at two samples a chip, or filter just that packet at the given rate."""
+def payload(chips, hit, *, rate=None, inverted=False, retry=False):
+    """Read one LDRO setting. Only inverted LoRaWAN downlinks may omit the PHY CRC (RP002)."""
     if hit.clock is None or hit.header is None:
         return None
     length, cr, has_crc = hit.header
-    if not has_crc or length < 2:
+    if length < 2 or (not has_crc and (retry or not inverted or hit.sync != lora.LORAWAN_SYNC)):
         return None
     sf = hit.factor
     size = 1 << sf
-    count, nibbles, first, rows, slow = _shape(hit)
+    count, nibbles, first, rows, slow = _shape(hit, retry)
     begin, carrier, frac, half = hit.clock
     begin = 2 * begin + int(half) - (carrier % 2)
     end = begin + 2 * size * count
@@ -81,6 +81,9 @@ def payload(chips, hit, *, rate=None, inverted=False):
     for i in range(length):
         raw[i] ^= state
         state = ((state << 1) & 255) | ((state & 0xB8).bit_count() & 1)
+    if not has_crc:
+        # TS001 data down, unconfirmed or confirmed. No join or uplink guesses.
+        return bytes(raw) if raw[0] in (0x60, 0xA0) else None
     check = crc_hqx(raw[:-4], 0) ^ int.from_bytes(raw[-4:-2], "big")
     if check != int.from_bytes(raw[-2:], "little"):
         return None

@@ -17,7 +17,7 @@ It is tested with simulated radios only. Do the [test with a real radio](#test-i
 !!! warning "Update every recording command first"
     A planned recording takes a radio from a live user through a lock that both know. A version of airsweeper without the lock cannot ask for the radio, so a live user can make its recording fail. The same is true for any other program that opens the radio. Name a radio under `[live]` only when everything that records with it has been updated.
 
-- Give each radio its `serial` in `[[radio]]`. The service refuses a radio that it cannot tell apart from another.
+- Give each radio its full `serial` in `[[radio]]`. The service refuses a radio that it cannot tell apart from another. For RTL-SDR, use the serial rather than the position in the device list. If no serial matches, check that the right stick is plugged in.
 - Every program must see the same lock folder. It is `/run/lock/airsweeper`, or `/tmp/airsweeper` where `/run/lock` does not exist. Set `AIRSWEEPER_LOCKS` for all of them to use another.
 - In a container, mount that folder from the host: `--volume /run/lock/airsweeper:/run/lock/airsweeper`. Create it first with mode 1777.
 - Run `airsweeper live` as one user. Only that user can write its lock files, and live use of the radio is refused to any other. Planned recordings may run as any user. One that runs as another user than the service, root apart, can ask for the radio but cannot stop a live process that hangs.
@@ -57,6 +57,7 @@ Set the duration in seconds and press **Record** on the tuned radio. The viewer 
 | Situation | What happens |
 | --- | --- |
 | The recording was announced with `--at` | A live user is warned `warning_s` seconds before, 60 by default. The radio is given up 2 seconds before the start |
+| Another planned recording already holds the radio | The second plan is refused. Choose a later start or another radio |
 | The recording starts without notice | The live user loses the radio at once and sees why. There is no warning, because waiting would delay the plan |
 | The live process does not let go | The recording waits 5 seconds, stops that process with every program that it started, and starts |
 | It cannot be shown which process has the radio, or it may not be stopped | The recording stops nothing it is not sure of, says which process it may be, and starts anyway. It fails if the radio is still busy |
@@ -68,7 +69,9 @@ To announce a recording, start the command early and say when it must begin:
 airsweeper record --radio roof --at 2026-01-01T02:00:00Z
 ```
 
-`airsweeper run` takes `--at` as well. `plan` and `doctor` ask the live service what a radio can do, and leave its user alone.
+`airsweeper run` takes `--at` as well. It holds each radio from the start time until its recorder exits. Announcing a future recording does not reserve the radio against other plans before that time.
+
+`plan` and `doctor` ask the live service what a radio can do, and leave its user alone.
 
 A recording on request that a plan interrupts is kept as partial.
 

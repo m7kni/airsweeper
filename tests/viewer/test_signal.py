@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -453,6 +454,42 @@ def test_a_place_without_a_clip_gets_the_stored_spectrum(bench: Bench) -> None:
     bench.load(message(5), ordinal=2)
     reply = bench.of("redraw", CENTRE, 5)
     assert (reply.json()["source"], codes(reply)) == (None, ["waiting"])
+
+
+@pytest.mark.parametrize("already_published", [False, True], ids=["first", "replacement"])
+def test_redraw_uses_one_snapshot_during_publication(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, already_published: bool
+) -> None:
+    bench.load(message(20))
+    if already_published:
+        bench.set()
+    bench.huge = {"db_low": -140.0}
+    bench.write([], attempt=2)
+
+    find = signal._find
+
+    async def publish_after_selection(*args, **kwargs):
+        place = await find(*args, **kwargs)
+        # Finish the real refresh on another connection before the request can use its fallback.
+        assert await asyncio.to_thread(bench.read)
+        return place
+
+    with monkeypatch.context() as patch:
+        patch.setattr(signal, "_find", publish_after_selection)
+        reply = bench.of("redraw", CENTRE, 20)
+    said = reply.json()
+    if already_published:
+        assert (said["source"], codes(reply), said["level_low"]) == ("stored", ["other"], -150.0)
+    else:
+        assert (said["source"], codes(reply)) == (None, ["waiting"])
+
+    # A new request sees the published spectrum rather than an old or missing one.
+    reply = bench.of("redraw", CENTRE, 20)
+    assert (reply.json()["source"], codes(reply), reply.json()["level_low"]) == (
+        "stored",
+        ["other"],
+        -140.0,
+    )
 
 
 def test_measure_reads_each_frame_once_and_keeps_the_trace(

@@ -6,6 +6,7 @@ gets a radio only while nobody claims it, and must look at wanted() all the time
 
 Every lock is a flock, which the kernel drops with the process that holds it, so nothing is left behind after a crash.
 A claim is a file of its own, locked before it gets its name. A live user holds the radio's one ".live" file.
+Plans announce independently, but only the holder of the radio's ".planned" lock may start.
 
 The programs that a live user starts inherit that lock. So it is free only when all of them are gone, and the kernel
 can say which they are, whoever started them.
@@ -24,8 +25,8 @@ import os
 import signal
 import sys
 import time
-from collections.abc import Callable, Iterable, Sequence
-from contextlib import suppress
+from collections.abc import Callable, Generator, Iterable, Sequence
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict
 from pathlib import Path
 from typing import Self
@@ -40,7 +41,11 @@ RELEASE_S = 2.0  # a live user lets go this long before a recording that was ann
 
 
 class Refused(SourceError):
-    """A live user cannot have this radio now."""
+    """The caller cannot have this radio now."""
+
+
+class Busy(Refused):
+    """Another plan holds the radio and may be publishing its capabilities."""
 
 
 def folder() -> Path:
@@ -107,9 +112,14 @@ def keys(radio: Radio) -> list[str]:
         names = [serial]
     elif radio.driver == "synthetic" or (radio.driver == "soapy" and serial):
         names = [serial]
-    else:  # rtl_sdr also takes a place in its list, or a part of a serial number
-        found = _listed(radio.driver)
-        names = [name for name in found if name == serial] or found
+    else:
+        names = _listed(radio.driver)
+        if radio.driver == "rtlsdr" and serial:
+            # rtl_sdr accepts a prefix or suffix as well as an exact serial.
+            if serial in names:
+                names = [serial]
+            else:
+                names = [name for name in names if name.startswith(serial) or name.endswith(serial)]
     return list(dict.fromkeys(_key(radio.driver, name) for name in names))
 
 
@@ -379,27 +389,83 @@ def _suspect(key: str) -> str:
     return f". It may be process {pid}, as the lock file says" if isinstance(pid, int) else ""
 
 
-class Planned:
-    """A claim on a radio, for now or for later. Nothing that goes wrong here may stop the recording."""
+INHERITED = "AIRSWEEPER_PLAN_FDS"
 
-    def __init__(self, radio: Radio, starts: float = 0.0) -> None:
+
+def inherited_guards() -> list[int]:
+    """Read the supervisor's descriptors once, only in its recorder."""
+    passed = os.environ.pop(INHERITED, "")
+    return [int(fd) for fd in passed.split(",") if fd.isdecimal() and len(fd) <= 10]
+
+
+def _reserve(key: str, inherited: Sequence[int]) -> int:
+    # Never unlink this file. A second opener must always compete on the same inode.
+    path = _make() / f"{key}.planned"
+    try:
+        handle = _look_at(path)
+    except FileNotFoundError:
+        try:
+            handle = _open(path)
+        except PermissionError:
+            handle = _look_at(path)  # another user may just have made it
+    try:
+        for other in inherited:
+            with suppress(OSError, OverflowError):
+                if other != handle and os.path.samestat(os.fstat(handle), os.fstat(other)):
+                    os.dup2(other, handle, inheritable=False)
+                    break
+        # Even an inherited descriptor must take the lock. flock recognises the same open file.
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as error:
+        os.close(handle)
+        raise Busy("another planned recording has this radio") from error
+    except BaseException:
+        os.close(handle)
+        raise
+    return handle
+
+
+class Planned:
+    """Announce a recording and exclude other plans once it is due."""
+
+    def __init__(self, radio: Radio, starts: float = 0.0, *, inherited: Sequence[int] = ()) -> None:
         self._held: list[tuple[int, Path]] = []
+        self.guards: list[int] = []
         names = keys(radio)
+        if radio.driver == "rtlsdr" and radio.serial and not names:
+            raise Refused("this radio is not plugged in")
         with suppress(OSError):
             if len(names) != 1:  # any of them may be the one that opens
                 known = {path.stem for path in folder().glob(f"{radio.driver}-*.live")}
                 names = sorted({*names, *known})
-        for name in names:
-            try:
-                self._held.append(_claim(name, starts))
-            except OSError as error:
-                print(
-                    f"{radio.label}: going on without the radio lock: {error.strerror}",
-                    file=sys.stderr,
-                )
-        if starts > time.time():
+        self._names = names
+        self._starts = starts
+        try:
+            for name in names:
+                try:
+                    self._held.append(_claim(name, starts))
+                except OSError as error:
+                    self._warn(radio, error)
+            if starts <= time.time():
+                self.start(radio, inherited)
+        except BaseException:
+            self.close()
+            raise
+
+    @staticmethod
+    def _warn(radio: Radio, error: OSError) -> None:
+        print(f"{radio.label}: going on without the radio lock: {error.strerror}", file=sys.stderr)
+
+    def start(self, radio: Radio, inherited: Sequence[int] = ()) -> None:
+        """Take all the plan locks before displacing any live users."""
+        if self.guards:
             return
-        for name in names:
+        for name in self._names:
+            try:
+                self.guards.append(_reserve(name, inherited))
+            except OSError as error:
+                self._warn(radio, error)
+        for name in self._names:
             try:
                 if not clear(name):
                     print(
@@ -409,12 +475,25 @@ class Planned:
             except OSError:
                 continue  # the driver has the last word
 
+    def publish(self, info: RadioInfo) -> None:
+        """Let independent recorders plan around this radio without opening it."""
+        if len(self._names) == 1 and self.guards and self._held:
+            handle, _ = self._held[0]
+            with suppress(OSError):  # failure to share must not stop this recording
+                _write(handle, {"starts": self._starts, "info": asdict(info)})
+
+    def pass_fds(self) -> tuple[int, ...]:
+        """Keep both claims and exclusion alive even if the supervisor dies during spawn."""
+        return (*self.guards, *(handle for handle, _ in self._held))
+
     def close(self) -> None:
         while self._held:
             handle, path = self._held.pop()
             with suppress(OSError):
                 path.unlink()
             os.close(handle)
+        while self.guards:
+            os.close(self.guards.pop())
 
 
 class Live:
@@ -491,13 +570,21 @@ class Live:
         os.close(self.handle)
 
 
-def published(radio: Radio) -> RadioInfo | None:
-    """What a live user says about the radio that it holds."""
+def published(radio: Radio, *, recording: bool = False) -> RadioInfo | None:
+    """What the current holder says. A future announcement has no capabilities."""
     names = keys(radio)
     if len(names) != 1:
         return None
+    if recording:
+        for path in folder().glob(f"{names[0]}.plan-*"):
+            if info := _published(path, wait=False):
+                return info
+    return _published(folder() / f"{names[0]}.live", wait=True)
+
+
+def _published(path: Path, *, wait: bool) -> RadioInfo | None:
     try:
-        handle = _look_at(folder() / f"{names[0]}.live")
+        handle = _look_at(path)
     except OSError:
         return None
     try:
@@ -511,7 +598,7 @@ def published(radio: Radio) -> RadioInfo | None:
                     return RadioInfo(**known)
                 except TypeError, KeyError:
                     return None
-            if time.monotonic() > limit:
+            if not wait or time.monotonic() > limit:
                 break
             time.sleep(0.02)
         return None
@@ -519,12 +606,17 @@ def published(radio: Radio) -> RadioInfo | None:
         os.close(handle)
 
 
-def wait(radios: Sequence[Radio], at: float) -> None:
-    """Announce a planned use, so that live users are warned, and return when it is time."""
-    announced = [Planned(radio, at) for radio in radios]
-    try:
+@contextmanager
+def wait(radios: Sequence[Radio], at: float) -> Generator[dict[str, Planned]]:
+    """Warn live users, then hold the radios through discovery and recorder startup."""
+    with ExitStack() as stack:
+        announced = {}
+        for radio in radios:
+            plan = Planned(radio, at)
+            stack.callback(plan.close)
+            announced[radio.label] = plan
         while (left := at - time.time()) > 0:
             time.sleep(min(left, 1.0))
-    finally:
-        for one in announced:
-            one.close()
+        for radio in radios:
+            announced[radio.label].start(radio)
+        yield announced

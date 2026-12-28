@@ -94,20 +94,10 @@ _DIRTY = """WITH changed AS (
     ON CONFLICT(day) DO UPDATE SET due=now() WHERE day_page.due IS NULL"""
 
 
-@refresh.step(STEP)
+@refresh.step(STEP, depends=(summaries.PARTIES, pictures.STEP, unknown.STEP))
 async def replace(conn: AsyncConnection, recording: UUID) -> None:
     """Refresh contributions atomically with the recording stamp, including on removal."""
     args = {"rec": recording, "history": HISTORY}
-    # Do not leave a permanent hole if an earlier step failed on this load.
-    deps = [summaries.PARTIES, pictures.STEP, unknown.STEP]
-    if await (
-        await conn.execute(
-            """SELECT 1 FROM viewer_derived.loaded l JOIN recording r ON r.uid=l.recording
-        WHERE l.recording=%s AND l.step=ANY(%s) AND l.failed IS NOT NULL LIMIT 1""",
-            (recording, deps),
-        )
-    ).fetchone():
-        raise ValueError("A day page is waiting for the recording summaries.")
     await conn.execute(_DIRTY, args)
     for table in ("span", "count", "seen"):
         await conn.execute(
