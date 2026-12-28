@@ -757,6 +757,57 @@ def test_ranked_uses_nearest_index_with_filters(world, browser, monkeypatch):
         catch_up(world)
 
 
+@pytest.mark.parametrize("hybrid", [True, False])
+@pytest.mark.parametrize("change", ["delete", "private", "replace"])
+def test_meaning_more_after_boundary_changes(world, browser, hybrid, change):
+    client, received = browser
+    archive = data.Recording(f"cursor-archive-{change}", "EX-Receiver-2", NOON, data.PAGER)
+    boundary = data.Recording(f"cursor-boundary-{change}", "EX-Receiver-8", NOON, data.PAGER)
+    texts = [f"Please move car to gate {i}" for i in range(55)]
+    for i, text in enumerate(texts):
+        target = boundary if i in (5, 54) else archive
+        target.heard("flex", 10 + i, decoded={"text": text})
+    # A previously seen digest can fall behind the boundary when its newest
+    # hearing disappears. It must not be shown again on More.
+    archive.heard("flex", 2, decoded={"text": texts[54]})
+    if change == "replace":
+        archive.heard("flex", 1, decoded={"text": texts[5]})
+        for i in range(1001):
+            archive.heard("example", i + 100, decoded={"type": "state"})
+    load(world, archive)
+    load(world, boundary)
+    try:
+        catch_up(world)
+        options = OPTIONS | {"daily": 1000, "allowed": ["flex"]}
+        assert client.post(BASE + "meaning/settings", json=options).is_success
+        quote = client.get(BASE + "coverage").json()["preview"]["quote"]
+        assert client.post(BASE + "meaning/index", json={"quote": quote}).is_success
+        path = BASE + "meaning/query"
+        asked = {"q": "car", "hybrid": hybrid}
+        first = client.post(path, json=asked | {"send": True}).json()
+        assert [item["passage"] for item in first["items"]] == texts[::-1][:50]
+        more = asked | {"after": first["after"]}
+        if change == "private":
+            world.pg.execute("""UPDATE radio.event SET encrypted=true WHERE recording_id IN
+                (SELECT id FROM radio.recording WHERE radio='EX-Receiver-8')""")
+        elif change == "replace":
+            boundary.rows.clear()
+            boundary.heard("flex", 75, decoded={"text": texts[5]})
+            load(world, boundary, version="2")
+        else:
+            remove(world, boundary.name)
+        catch_up(world)
+        assert client.post(path, json=more | {"hybrid": not hybrid}).status_code == 409
+        second = client.post(path, json=more)
+        assert second.is_success, second.json()
+        assert [item["passage"] for item in second.json()["items"]] == texts[4::-1]
+        assert not second.json()["more"] and received.count("car") == 1
+    finally:
+        remove(world, boundary.name)
+        remove(world, archive.name)
+        catch_up(world)
+
+
 def test_more_texts_while_recordings_arrive(world, browser):
     client, received = browser
     busy = data.Recording("many", "EX-Receiver-2", NOON, data.PAGER)
