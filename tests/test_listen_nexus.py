@@ -102,6 +102,38 @@ def test_disagreement_in_first_row(monkeypatch):
     assert check is None and fields["decoded"]["model"] == "Nexus-TH"
 
 
+@pytest.mark.parametrize("missing", [1, 2])
+def test_damaged_middle_rows_do_not_split_a_train(monkeypatch, missing):
+    reports(monkeypatch)
+    iq = train(NEXUS, 7 + missing)
+    period = (len(iq) - 10000) // (7 + missing)
+    # Erase part of each middle row, leaving the later copies on their clock.
+    for i in range(3, 3 + missing):
+        start = 5000 + i * period
+        iq[start + period // 3 : start + period // 2] = 0
+    [(delay, check, item)] = listen_fields.packets(iq, RATE, "eurochron")
+    assert delay == pytest.approx(0.02, abs=0.001)
+    assert check is None and item["partial_decode"]["reason"] == "repeat_only"
+    assert item["decoded"]["frame_hex"] == f"{NEXUS << 4:010x}"
+
+
+def test_external_times_from_two_damaged_leading_rows(monkeypatch):
+    prefix = train(NEXUS ^ 1, 2)[:-5000]
+    iq = np.concatenate([prefix, train(NEXUS, 5)[5000:]])
+    reports(monkeypatch, (0.02, NEXUS))
+    [(_, check, item)] = listen_fields.packets(iq, RATE, "eurochron")
+    assert check is None and item["passed"] is None
+    assert item["decoded"]["model"] == "Nexus-TH"
+    assert item["decoded"]["temperature_C"] == 5.8 and item["decoded"]["humidity"] == 45
+    assert "measurements" not in item["decoded"]
+
+    # Even a single different button flag makes this a separate reading.
+    reports(monkeypatch, (0.02, NEXUS ^ (1 << 24)))
+    other, nexus = listen_fields.packets(iq, RATE, "eurochron")
+    assert other[2]["model"] == "Eurochron-TH" and other[2]["button"] == 0
+    assert nexus[2]["decoded"]["model"] == "Nexus-TH"
+
+
 def test_independent_trains_and_filters(tmp_path, monkeypatch):
     # No outside reports. Keep two separate transmissions of the same
     # reading, including a detuned one outside the narrow passband.

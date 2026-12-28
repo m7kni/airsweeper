@@ -374,6 +374,7 @@ def _thermometer_rows(iq, rate, sample_rate):
         ((36, 37), 3.4, 1.5, 2.5, 5.5),
         ((40,), 5.6, 2.5, 4.65, 20),
     ):
+        trains = []
         votes = {}
         begin = 0
         for end in np.r_[np.flatnonzero(periods > limit) + 1, len(starts)]:
@@ -388,16 +389,24 @@ def _thermometer_rows(iq, rate, sample_rate):
                     word = int.from_bytes(np.packbits(bits), "big") >> (-count % 8)
                     votes.setdefault((word, count), []).append((starts[begin], stops[end - 1]))
             if end == len(starts) or periods[end - 1] > silence:
-                for (word, n), rows in votes.items():
-                    if len(rows) >= 3:
-                        yield (
-                            float(rows[0][0] / sample_rate),
-                            float(rows[-1][1] / sample_rate),
-                            word,
-                            n,
-                        )
+                for key, rows in votes.items():
+                    if len(rows) < 3:
+                        continue
+                    # A damaged row can look like the end of a train. Bridge
+                    # up to two lost rows only if the same word stays on its
+                    # clock. Each side must qualify independently.
+                    if trains and trains[-1][0] == key:
+                        previous = trains[-1][1]
+                        period = np.diff([a for a, _ in rows]).min()
+                        cycles = (rows[0][0] - previous[-1][0]) / period
+                        if any(abs(cycles - n) <= 0.1 for n in (1, 2, 3)):
+                            previous.extend(rows)
+                            continue
+                    trains.append((key, rows))
                 votes.clear()
             begin = end
+        for (word, n), rows in trains:
+            yield float(rows[0][0] / sample_rate), float(rows[-1][1] / sample_rate), word, n
 
 
 def _infactory(word):
@@ -455,12 +464,14 @@ def _thermometer(word):
 def _same_train(delay, fields, start, stop, word, count):
     if start - 0.01 <= delay <= stop:
         return True
-    # rtl_433 can time the train from a damaged leading row. Compare the
-    # same bits under its layout before discarding an earlier observation.
+    # Allow two damaged leading rows (36 long gaps plus sync fit in
+    # 100 ms per row). Compare the bits in rtl_433's Eurochron order.
     return (
         count == 36
-        and start - 0.1 <= delay < start
+        and start - 0.2 <= delay < start
         and fields.get("id") == word >> 28
+        and fields.get("battery_ok") in (None, 1 - (word >> 27 & 1))
+        and fields.get("button") in (None, word >> 24 & 1)
         and fields.get("humidity") == (word >> 12) & 255
         and fields.get("temperature_C") == _temperature(word & 4095)
     )
