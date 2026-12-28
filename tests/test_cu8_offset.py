@@ -57,6 +57,20 @@ def test_cu8_centre_am_tone_keeps_carrier(
     assert survey.mean_db[survey.index(CENTRE)] == pytest.approx(20 * np.log10(amplitude), abs=1)
 
 
+@pytest.mark.parametrize("depth", [0.0, 0.55])
+def test_cu8_centre_fm_tone_keeps_carrier(tmp_path: Path, depth: float) -> None:
+    iq = mix([], CENTRE, RATE, 1, np.random.default_rng(8))
+    tone = np.sin(2 * np.pi * 2300 * np.arange(iq.size) / RATE)
+    # One radian of phase swing, with either a constant or a varying envelope.
+    signal = (1 + depth * tone) * np.exp(1j * (tone + 0.9)) / 127.5
+    iq += signal
+    meta = write_scene(tmp_path, "fm", iq, CENTRE, RATE, format_="cu8")
+    with Reader(tmp_path, meta) as reader:
+        survey = make_survey(reader)
+    expected_db = 20 * np.log10(abs(signal.mean()))
+    assert survey.mean_db[survey.index(CENTRE)] == pytest.approx(expected_db, abs=1)
+
+
 def test_cu8_bias_does_not_cross_a_gap(tmp_path: Path) -> None:
     placed = [Placement(generators()["carrier"], CENTRE + 1000, 18, seconds=0.5)]
     iq = mix(placed, CENTRE, RATE, 1, np.random.default_rng(6))
