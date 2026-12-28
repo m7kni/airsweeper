@@ -6,7 +6,7 @@ import asyncio
 import time
 from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
@@ -200,6 +200,50 @@ class Load:
             if self._active == "done":
                 raise RuntimeError("load ended before warm GET")
 
+    def _import(self, pg: psycopg.Connection, loads: list[Span], started: Event) -> None:
+        path, digest = self.versions[self.number % 2]
+        with self._phase("import", loads, started):
+            _, written, _ = listen_search.sync(
+                pg, path, owner=self.owner, part="events", digest=digest
+            )
+        assert written == _MESSAGES, f"import wrote {written} messages"
+        self.number += 1
+
+    @contextmanager
+    def importing(self, dsn: str) -> Generator[list[Span]]:
+        """For the Frames walk, keep replacing batches without waiting for derived tables."""
+        started, stop = Event(), Event()
+        loads: list[Span] = []
+        gets: list[Span] = []
+
+        def write() -> None:
+            with servers.connect(dsn) as pg:
+                pg.execute("SET search_path=radio,public")
+                while not stop.is_set():
+                    self._import(pg, loads, started)
+
+        with ThreadPoolExecutor(1) as pool:
+            worker = pool.submit(write)
+            worker.add_done_callback(lambda _: started.set())
+            try:
+                if not started.wait(60):
+                    raise TimeoutError("import did not start")
+                if worker.done():
+                    worker.result()
+                yield gets
+            finally:
+                stop.set()
+                worker.result()
+        # Both lists are in time order. Check actual overlap, not just a running thread.
+        index = 0
+        for page, (start, end) in enumerate(gets, 1):
+            while index < len(loads) and loads[index][1] <= start:
+                index += 1
+            assert index < len(loads) and loads[index][0] < end, f"no import on page {page}"
+        print(
+            f"{len(loads)} imports of {_MESSAGES} messages overlapped {len(gets)} GETs", flush=True
+        )
+
     async def _work(self, dsn: str, started: Event, stop: Event) -> tuple[list[Span], list[Span]]:
         loads, updates = [], []
         db = Database(dsn, dsn)
@@ -208,13 +252,7 @@ class Load:
             with servers.connect(dsn) as pg:
                 pg.execute("SET search_path=radio,public")
                 while not stop.is_set():
-                    path, digest = self.versions[self.number % 2]
-                    with self._phase("import", loads, started):
-                        _, written, _ = listen_search.sync(
-                            pg, path, owner=self.owner, part="events", digest=digest
-                        )
-                    assert written == _MESSAGES, f"import wrote {written} messages"
-                    self.number += 1
+                    self._import(pg, loads, started)
                     with self._phase("refresh", updates):
                         caught_up = await refresh.refresh(db, 3600)
                     assert caught_up, "refresh did not finish"
@@ -269,6 +307,57 @@ class Load:
             and (warm_imports or len(gets) == 2)
             and len(importing | refreshing) == len(gets)
         ), f"{name}: missing load overlap"
+
+
+def frame_night(dsn: str, load: Load, night: int) -> None:
+    """Check the desktop's default pages against source keys, including both ends of the night."""
+    start, end = datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 1, 1, 8, tzinfo=UTC)
+    with servers.connect(dsn) as pg:
+        expected = pg.execute(
+            """SELECT e.event_key, r.uid FROM radio.event e
+            JOIN radio.recording r ON r.id=e.recording_id JOIN radio.protocol p ON p.id=e.protocol_id
+            WHERE e.kind='frame' AND p.name='dmr' AND e.t>=%s AND e.t<%s
+            ORDER BY e.t DESC,e.uid DESC,r.uid DESC""",
+            (start, end),
+        ).fetchall()
+    assert 0.78 < len(expected) / night < 0.82
+    for phase in ("during imports", "at rest"):
+        busy = phase == "during imports"
+        print(f"Frames {phase}: {len(expected):,} expected", flush=True)
+        params = {"from": start.isoformat(), "to": end.isoformat()}
+        offset = 0
+        times = []
+        marker = None
+        with client(dsn) as viewer, load.importing(dsn) if busy else nullcontext() as gets:
+            while True:
+                before = time.perf_counter()
+                reply = viewer.get(
+                    PREFIX + PAGES["frame-list"][0], params={"view": "frames", **params}
+                )
+                after = time.perf_counter()
+                if gets is not None:
+                    gets.append((before, after))
+                times.append(after - before)
+                assert reply.status_code == 200, (len(times), reply.status_code, reply.text[:200])
+                assert times[-1] < 1, f"Frames page {len(times)} took {times[-1]:.3f} s"
+                page = reply.json()
+                marker = marker or page["marker"]
+                assert marker and page["marker"] == marker
+                rows = [(item["key"], item["recording"]) for item in page["items"]]
+                wanted = expected[offset : offset + len(rows)]
+                assert rows and rows == [(key, uid.hex) for key, uid in wanted], (
+                    f"stalled or wrong row at {offset}"
+                )
+                offset += len(rows)
+                if page["after"] is None:
+                    break
+                assert page["after"] and page["after"] != params.get("after")
+                params["after"] = page["after"]
+        assert offset == len(expected), f"stopped at {offset} of {len(expected)}"
+        print(
+            f"Frames {phase}: {offset:,} rows, {len(times):,} pages, slowest {max(times) * 1000:.1f} ms",
+            flush=True,
+        )
 
 
 def read(
