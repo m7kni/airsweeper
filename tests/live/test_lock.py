@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -135,13 +135,74 @@ def test_live_asks_and_a_plan_takes(locks: Path) -> None:
     assert not other.wanted()
     with pytest.raises(lock.Refused, match="planned"):
         lock.Live(RADIO)
-    second = lock.Planned(RADIO)  # two plans never wait for each other: the driver decides
-    second.close()
+    with pytest.raises(lock.Refused, match="planned"):
+        lock.Planned(RADIO)
     assert in_use()
     plan.close()
     lock.Live(RADIO).close()
     other.close()
     assert not any("one" in path.name for path in locks.iterdir()), "a serial number is private"
+
+
+def test_missing_rtl_serial_is_not_the_remaining_radio(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rtlsdr, "serials", lambda: ["present"])
+    missing = Radio("x", "rtlsdr", "absent")
+    with pytest.raises(lock.Refused, match="not plugged in"):
+        lock.Live(missing)
+    with pytest.raises(lock.Refused, match="not plugged in"):
+        lock.Planned(missing)
+    lock.Live(Radio("y", "rtlsdr", "present")).close()
+
+
+def test_planned_overlap_is_refused_across_processes() -> None:
+    with closing(lock.Planned(RADIO)):
+        code = """from airsweeper.config import Radio
+from airsweeper.sources import lock
+try:
+    lock.Planned(Radio('other-label', 'synthetic', 'one')).close()
+except lock.Refused:
+    print('refused')
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, timeout=30, check=True
+        )
+        assert result.stdout.strip() == "refused"
+        lock.Planned(Radio("other", "synthetic", "two")).close()
+    lock.Planned(RADIO).close()
+
+
+@pytest.mark.parametrize("command", ["run", "record"])
+def test_scheduled_handoff_never_releases_the_radio(
+    command: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from airsweeper.supervise import Supervisor
+
+    (tmp_path / "config.toml").write_text(SETTINGS)
+    original = sources.describe
+
+    def describe(radio: Radio, **kwargs) -> RadioInfo:
+        assert in_use(), "claim lost before description"
+        return original(radio, **kwargs)
+
+    def supervise(keeper: Supervisor) -> int:
+        assert in_use(), "claim lost before spawn"
+        with pytest.raises(lock.Refused):
+            lock.Planned(RADIO)
+        recorder = keeper.parts[0]
+        try:
+            keeper._look(recorder)
+            assert recorder.process and recorder.process.wait(60) == 0
+            keeper._look(recorder)
+            assert not in_use(), "claim outlived the recorder"
+        finally:
+            keeper._end()
+        return 0
+
+    monkeypatch.setattr(sources, "describe", describe)
+    monkeypatch.setattr(Supervisor, "run", supervise)
+    assert main([command, "--data", str(tmp_path), "--at", "2000-01-01T00:00:00Z"]) == 0
+    assert list((tmp_path / "recordings").rglob("*.sigmf-meta"))
+    assert not in_use()
 
 
 def test_a_plan_that_died_leaves_nothing(locks: Path) -> None:
