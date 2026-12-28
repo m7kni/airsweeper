@@ -105,7 +105,7 @@ def _one(work, suffix):
     return paths[0]
 
 
-def read(iq, rate, mode, *, centre=1624500000, norad=None):
+def read(iq, rate, mode, *, centre=1624500000, norad=None, output=None):
     from airsweeper import listen_itl
 
     with TemporaryDirectory() as tmp:
@@ -225,7 +225,7 @@ def read(iq, rate, mode, *, centre=1624500000, norad=None):
             return
         params = ["--samplerate", str(rate), "--baseband_format", "cf32"]
         if mode in ("lrpt", "hrpt"):
-            yield from pictures(work, source, mode, params, len(iq) / rate)
+            yield from pictures(work, source, mode, params, len(iq) / rate, output=output)
             return
         if mode == "orbcomm":
             # Replay the closed input once after a timeout. A killed pipeline
@@ -349,7 +349,7 @@ def image_size(image):
         return None
 
 
-def pictures(work, source, mode, params, duration):
+def pictures(work, source, mode, params, duration, *, output=None):
     """Require a run of transfer frames and an actual image from the same private job."""
     import hashlib
     import shutil
@@ -361,7 +361,7 @@ def pictures(work, source, mode, params, duration):
     pipeline = os.getenv("SATDUMP_WEATHER", families[mode][0])
     if pipeline not in families[mode]:
         raise ReaderError("select a compatible weather pipeline")
-    folder = os.getenv("SATDUMP_PICTURES")
+    folder = os.getenv("SATDUMP_PICTURES", output)
     if not folder or not Path(folder).is_dir() or Path(folder).stat().st_mode & 0o077:
         raise ReaderError("set SATDUMP_PICTURES to a private output directory")
     _run(["satdump", "pipeline", pipeline, "baseband", str(source), str(work), *params], work)

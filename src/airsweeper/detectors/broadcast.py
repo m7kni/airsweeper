@@ -301,7 +301,8 @@ class BroadcastFm:
             return
         name = _station(found)
         info = metadata(found)
-        content = [name] if name else []
+        # The metadata reader uses slot zero as the station name, even on short cuts.
+        content = [name or ""] if name or info else []
         if info:
             content.extend((f"PI {info['pi']}", f"PTY {info['pty']}"))
             if "af_khz" in info:

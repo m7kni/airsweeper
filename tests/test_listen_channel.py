@@ -93,7 +93,7 @@ def test_checked_data_to_store(tmp_path, cut, mode):
         iq = mix([Placement(generators()["aprs"], HZ, 30)], HZ, RATE, 12, rng)
     else:
         iq = (trunking.make_mpt1327 if mode == "mpt" else telemetry.four_level)(rng, 3)
-    batch = decode_channel(cut, HZ, iq, mode, work=tmp_path)
+    batch = decode_channel(cut, HZ, iq, mode, work=tmp_path, aprs_reports=True)
     rows = batch.positions + batch.messages
     assert rows and not batch.calls and not list(tmp_path.iterdir())
     if mode == "aprs":

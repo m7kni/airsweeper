@@ -378,8 +378,12 @@ def window_probe(mode):
     return generated("lora" if mode == "meshtastic" else mode)
 
 
+# Long navigation identifiers and DVB-T signalling own their sampling windows too.
+CONTIGUOUS = {"space", "sondes", "nav_ident", "dme", "dvbt"}
+
+
 @pytest.mark.parametrize(
-    "mode", sorted(m for m, (family, _) in DEVICES.items() if family in {"space", "sondes"})
+    "mode", sorted(m for m, (family, _) in DEVICES.items() if family in CONTIGUOUS)
 )
 def test_external_reader_gets_one_contiguous_cut(mode, monkeypatch):
     from importlib import import_module
@@ -405,7 +409,7 @@ def test_external_reader_gets_one_contiguous_cut(mode, monkeypatch):
 # External decoders and amateur modems own the framing state for a whole cut.
 @pytest.mark.parametrize(
     "mode",
-    sorted(m for m, (family, _) in DEVICES.items() if family not in {"amateur", "space", "sondes"}),
+    sorted(m for m, (family, _) in DEVICES.items() if family not in CONTIGUOUS | {"amateur"}),
 )
 def test_packet_windows(mode):
     """Same checked identities, including repeats, after moving the file boundary."""

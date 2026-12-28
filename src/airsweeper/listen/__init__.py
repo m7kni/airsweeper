@@ -328,6 +328,7 @@ def _channel(
             previous=previous,
             upgrade=upgrade,
             database=database,
+            aprs_reports=database,
         )
     except ReaderError as error:
         # No partial packets or artificial voice calls. A fresh pass reads the channel again.
@@ -352,12 +353,14 @@ def decode_channel(
     upgrade: bool = False,
     database: bool = True,
     channel_rate: int | None = None,
+    aprs_reports: bool = False,
 ) -> Batch:
     """Opt in to private content for one contiguous channel. Broadcast FM needs 240 kHz and other voice needs 48 kHz.
 
     Device modes use their bank rate unless channel_rate is supplied.
     Sample zero is cut.start. The source file is never reopened. Give each job a
-    private staging directory. Publish the audio basenames in calls before saving
+    private staging directory. The APRS position reader remains fixes-only unless
+    aprs_reports selects private packet output. Publish audio before saving
     the batch. Passing a previous batch returns only its retried stretches.
     Use upgrade to recover data for completed calls without replacing audio.
     Database output uses stable names, loose reports use descriptive names.
@@ -498,7 +501,7 @@ def decode_channel(
     if mode == "dmr" and database:
         dmr_rows = dmr_data()
 
-    if mode in DATA_MODES or (mode == "aprs" and database):
+    if mode in DATA_MODES or (mode == "aprs" and database and aprs_reports):
         from airsweeper.listen_fields import PACKET_MODES, narrow, packets
 
         levels = {}
@@ -1162,7 +1165,7 @@ def listen(
                     batches[keys[hz]] = batch
                 with diagnostics.phase("write"):
                     if store:
-                        for file in (*work.glob("*.mp3"), *work.glob("*.ppm")):
+                        for file in (*work.glob("*.mp3"), *work.glob("*.ppm"), *work.glob("*.png")):
                             file.chmod(0o600)
                             try:
                                 os.link(file, out / file.name)

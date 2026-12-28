@@ -413,6 +413,10 @@ The writer keeps reader fields under `decoded` and copies typed lists to the top
 
 With both `--database` and `--save-data`, use `--mode ax25` for packet radio, including APRS. Centre 300 baud SSB between the two tones. For 1200 baud Bell 202 and 4800 or 9600 baud scrambled direct FSK, tune to the FM carrier. The `il2p` and `fx25` modes also require the inner AX.25 frame check after Reed–Solomon correction. The private store keeps the addresses, path, control, information and frame bytes without the FCS. An IL2P frame without a valid trailer can still count as a detection.
 
+With private database output and data saving enabled, `dme` measures pulse pairs and `nav-ident` measures repeated Morse identifiers. These are observations, not navigation advice. For `dvbt-tps`, centre an 8 MHz DVB-T multiplex. The reader saves signalling observations, never programme data.
+
+For `lrpt` and `hrpt`, install SatDump and select a compatible pipeline with `SATDUMP_WEATHER` if needed. The command saves verified PNGs in the private output folder. An explicit private `SATDUMP_PICTURES` folder still takes precedence. A picture without enough checked transfer frames is not published.
+
 The sweep recognises second-generation 406 MHz beacons but reports only the self-test flag. Only the private `beacon-406-sgb` reader unpacks identity and position. First-generation beacons can recover three wrong bits in the first protected word and two in the second when sync is exact. RDS programme codes, alternative FM frequencies and RadioText are optional sweep content, never detector facts.
 
 Use `aprs` to select APRS alone. With private database output it uses the same packet reader as `ax25`, including direct FM at 9600 baud. It saves senders, recipients, relay paths, messages, weather and telemetry alongside checked positions. The same reports are available inside `il2p` and `fx25`. Loose APRS reports remain positions only, at 1200 baud.
