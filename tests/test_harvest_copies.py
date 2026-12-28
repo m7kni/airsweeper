@@ -271,6 +271,61 @@ def corrected(pg, tmp_path, monkeypatch, recordings, split=66):
     return {name: {key: int(now[key]) for key in found} for name, found in keys.items()}
 
 
+def test_stored_receiver_copies(postgres, tmp_path):
+    """The same four generated receptions as the local conversation rebuild."""
+    pg, _ = postgres
+    pg.execute(leases.SCHEMA, prepare=False)
+    replica.initialise(pg)
+    original = tmp_path / "placeholder.mp3"
+    original.touch()
+    pg.execute("""INSERT INTO protocol(name,family) VALUES ('dmr','test') ON CONFLICT DO NOTHING""")
+    pg.execute("INSERT INTO decoder(name,version) VALUES ('example','1')")
+    recordings = []
+    for n, slot in enumerate((None, 1, 1, 2)):
+        uid, rid = pg.execute(
+            """INSERT INTO recording(uid,path,radio,start,rate)
+            VALUES (gen_random_uuid(),%s,%s,'2026-01-01T00:00:00Z',48000) RETURNING uid,id""",
+            (f"take{n}", f"receiver{n}"),
+        ).fetchone()
+        recordings.append(uid)
+        fields = {"source": "left"}
+        if n == 1:
+            fields.update(destination="group", group=True, colour=3)
+        event = pg.execute(
+            """INSERT INTO event(t,freq_hz,uid,recording_id,seconds,protocol_id,decoder_id,
+            kind,checked,encrypted,fields,event_key)
+            SELECT start + %s * interval '10 milliseconds',440000000,gen_random_uuid(),r.id,2,
+            p.id,d.id,'call','none',%s,%s::jsonb,%s FROM recording r,protocol p,decoder d
+            WHERE r.id=%s AND p.name='dmr' AND d.name='example' RETURNING id""",
+            (n, n == 1, json.dumps(fields), f"{n:064x}", rid),
+        ).fetchone()[0]
+        pg.execute(
+            "INSERT INTO call(event_id,status,slot,mp3,audio_seconds) VALUES (%s,%s,%s,%s,2)",
+            (
+                event,
+                "encrypted-skip" if n == 1 else "audio",
+                slot,
+                None if n == 1 else str(original),
+            ),
+        )
+
+    def state():
+        return pg.execute("""SELECT e.encrypted,c.status,c.mp3 FROM event e
+            JOIN call c ON c.event_id=e.id ORDER BY e.id""").fetchall()
+
+    before = state()
+    assert set(mark_copies.correct(pg)) == {recordings[0], recordings[2]}
+    assert state() == before
+    mark_copies.correct(pg, apply=True, recording=recordings[0])
+    assert state() == [before[1], *before[1:]]
+    mark_copies.correct(pg, apply=True)
+    assert state() == [before[1]] * 3 + [before[3]]
+    assert not mark_copies.correct(pg, apply=True)
+    mark_copies.correct(pg, apply=True, undo=True)
+    assert state() == before
+    assert original.exists()
+
+
 def test_loaded_results_get_the_same_answer(postgres, tmp_path, monkeypatch):
     recordings = {name: calls for name, (calls, _) in CASES.items()}
     found = corrected(postgres[0], tmp_path, monkeypatch, recordings)
