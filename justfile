@@ -91,6 +91,11 @@ viewer-check *ARGS:
 viewer-check-share share:
     python3 tools/viewer/share.py {{ quote(share) }}
 
+# Run two independent database and browser processes on one runner
+[group('check')]
+[parallel]
+viewer-check-pair first second: (viewer-check-share first) (viewer-check-share second)
+
 # Open every viewer page once on the invented evening in Chromium
 [group('check')]
 viewer-smoke:

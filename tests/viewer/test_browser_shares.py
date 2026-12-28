@@ -1,6 +1,7 @@
 """Check the browser jobs' selection without starting Chromium or Docker."""
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -83,3 +84,35 @@ def test_browser_shares_cover_each_check_once(tmp_path: Path) -> None:
 
     just.write_text("#!/bin/sh\nexit 7\n")
     assert run("1/4").returncode == 7
+
+
+@pytest.mark.parametrize("failure", ["", "alpha", "bravo"])
+def test_paired_browser_shares_propagate_either_failure(tmp_path: Path, failure: str) -> None:
+    """Both shares reach the real selector and either failure must fail their runner."""
+    root = Path(__file__).resolve().parents[2]
+    runner = shutil.which("just")
+    assert runner
+    shutil.copy(root / "justfile", tmp_path)
+    folder = tmp_path / "tools/viewer"
+    folder.mkdir(parents=True)
+    (folder / "share.py").symlink_to(root / "tools/viewer/share.py")
+    for screen in ("alpha", "bravo"):
+        (folder / f"check_{screen}.py").touch()
+
+    # Replace only the final invocation that would launch a browser.
+    recipe = tmp_path / "just"
+    recipe.write_text(
+        '#!/bin/sh\n[ "$1" = viewer-check ] || exit 2\necho "$2" >> called\n[ "$2" != "$FAIL" ]\n'
+    )
+    recipe.chmod(0o700)
+    result = subprocess.run(
+        [runner, "viewer-check-pair", "1/2", "2/2"],
+        cwd=tmp_path,
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "FAIL": failure},
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert sorted((tmp_path / "called").read_text().splitlines()) == ["alpha", "bravo"]
+    assert (result.returncode != 0) == bool(failure), result.stderr
