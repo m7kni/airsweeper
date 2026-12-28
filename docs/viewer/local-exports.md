@@ -6,7 +6,7 @@ With no further settings the snapshot contains only the number of unread alerts,
 
 To include your sensors, put exact operator names in `viewer.mqtt_names` or tag names in `viewer.mqtt_tags`, for example `["ha-export"]`. A tag must be applied by hand to a reception with just one device. It allows that device, not just the tagged report. Avoid shared names. Matching is case sensitive. Remove the name or tag to stop new publications. This does not erase messages or entities already held elsewhere.
 
-Only checked, readable measurements in the viewer's device summary qualify. The exporter recognises temperature in Celsius, relative humidity and pressure in hPa. It uses a local database number and measurement label for each entity, not the transmitted identifier, name or tag. A rebuilt database can assign different numbers.
+Only checked, readable measurements in the viewer's device summary qualify. After a recording changes, its readings stay out of the snapshot until the worker has checked the new load. A removed recording no longer contributes readings. The exporter recognises temperature in Celsius, relative humidity and pressure in hPa. It uses a local database number and measurement label for each entity, not the transmitted identifier, name or tag. A rebuilt database can assign different numbers.
 
 ## Public positions
 
