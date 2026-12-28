@@ -1,4 +1,4 @@
-"""Compare the old signal page with Sweep history using one invented licence and carrier."""
+"""Compare the old signal page with Sweep history using one invented licence and pager."""
 
 from datetime import date
 from pathlib import Path
@@ -24,8 +24,8 @@ def compare(settings: Settings, shots: Path | None) -> None:
     with TemporaryDirectory() as directory:
         folder = Folder(Path(directory))
         folder.make()
-        placement = Placement(generators()["carrier"], 433_200_000, 25.0)
-        record(folder.recordings, [placement], 2.0)[1].close()
+        placement = Placement(generators()["pocsag"], 433_200_000, 30.0)
+        record(folder.recordings, [placement], 4.0)[1].close()
         finish(folder)
         source = folder.root / "invented.csv"
         source.write_text(
@@ -47,8 +47,8 @@ def compare(settings: Settings, shots: Path | None) -> None:
                 page = browser.new_page(color_scheme=theme)
                 old_url = f"http://127.0.0.1:{old}/"
                 signals = page.request.get(old_url + "api/signals").json()["signals"]
-                carrier = next(s for s in signals if s["type"] and s["type"]["id"] == "carrier")
-                key = carrier["id"]
+                pager = next(s for s in signals if s["type"] and s["type"]["id"] == "pocsag")
+                key = pager["id"]
                 detail = old_url + f"api/signals/{key}"
                 with page.expect_response(
                     lambda reply, url=detail: reply.url.partition("?")[0] == url
