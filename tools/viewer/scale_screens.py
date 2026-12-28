@@ -289,13 +289,25 @@ def read(
     result: dict[str, Any] = reply.json()
     assert result[field], f"{name}: empty {field}"
     if name in ("overview", "frames", "timeline"):
-        # Some versions count the whole history. A bounded page must say that more follows.
-        if result["count_state"] == "exact":
-            if name != "timeline":
-                assert result["frames" if name == "overview" else "events"] == frames
-        else:
+        if result["after"] is not None:
             assert result["count_state"] == "at least" and result["after"]
-            assert 0 < result["events"] < frames
+            assert "pending" not in result and 0 < result["events"] < frames
+        else:
+            # Load replaces one pager recording. An hourly count can omit it while
+            # refresh catches up, but that cannot cost us any trunked frames.
+            pending = result.get("pending", 0)
+            assert type(pending) is int and pending in (0, 1)
+            assert not pending or gets is not None
+            assert result["count_state"] == ("at least" if pending else "exact")
+            if name == "overview":
+                assert result["frames"] == frames < result["events"]
+            elif name == "frames":
+                assert result["events"] == frames
+            else:
+                # The mixed fixture has control frames and DMR calls on the timeline.
+                activity = {row["label"]: row["events"] for row in result[field]}
+                assert len(result[field]) == 2 and activity.keys() == {"control", "call"}
+                assert activity["control"] == frames and activity["call"] > 0
         if name == "overview":
             assert all(result[key]["rows"] for key in ("channels", "groups", "handsets"))
         else:
