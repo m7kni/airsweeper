@@ -3,6 +3,7 @@ import { link } from "../core/address.js";
 import { edit } from "../core/dialog.js";
 import { $, h } from "../core/dom.js";
 import { apply, askName, edited, publicItem, put, turn } from "../core/editing.js";
+import { schemeName, statusName } from "../core/names.js";
 import { anchor, button, chip, field } from "../core/parts.js";
 import { command } from "../core/shortcuts.js";
 import { beside } from "../core/suggestions.js";
@@ -38,7 +39,8 @@ function correct(found, save) {
     const correction = corrections.get(name);
     const from = options.get(name)[1];
     input.value = correction?.corrected ?? from;
-    original.textContent = `The decoder said: ${from}`;
+    const callStatus = name === "status" && found.call.some((part) => part.name === name);
+    original.textContent = `The decoder said: ${callStatus ? statusName(from) : from}`;
   }
   const subject = field("Field", {
     name: "subject", value: initial, options: [...options].map(([name, [label]]) => [name, label]),
@@ -92,7 +94,7 @@ export default {
       beside(found, ctx),
       found.identities.length > 0 && h("ul", { class: "plain" }, found.identities.map((who) => {
         const action = who.name ? "Rename" : "Name";
-        const target = `${who.value} on ${who.scheme}`;
+        const target = `${who.value} on ${schemeName(who.scheme)}`;
         return h("li", {},
           anchor(who.name ? `${who.name} (${who.value})` : who.value, link("identity", { filters: { id: who.id } }), { cls: "" }),
           current.writable && button(action, () => askName(who), { cls: "link", name: `Name ${target}`, aria: `${action} ${target}` }));

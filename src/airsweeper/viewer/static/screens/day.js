@@ -5,6 +5,7 @@ import { inform } from "../core/dialog.js";
 import { h } from "../core/dom.js";
 import { redraw } from "../core/focus.js";
 import { count, mhz } from "../core/format.js";
+import { schemeName } from "../core/names.js";
 import { anchor, button, field, note } from "../core/parts.js";
 import { rememberFilters } from "../core/router.js";
 import { message } from "../core/states.js";
@@ -105,7 +106,7 @@ function firsts(data) {
       text(one.hz ? mhz(one.hz) : "Group", link("unknown", { filters: { group: one.group } })), " at ",
       text(time(one.t), link("day", { filters: { date: data.date }, item: one })));
     if (kind === "protocol") return text(one.value, search(data, { type: one.value, routine: "yes" }));
-    return text(`${one.value} · ${one.scheme}`, search(data, { id: one.id, role: kind === "talkgroup" ? "group" : "device", routine: "yes" }));
+    return text(`${one.value} · ${schemeName(one.scheme)}`, search(data, { id: one.id, role: kind === "talkgroup" ? "group" : "device", routine: "yes" }));
   };
   return card("First seen in the archive", h("dl", { class: "day-first" },
     Object.entries(labels).map(([kind, label]) => {
@@ -190,7 +191,7 @@ function topics(data) {
     h("h3", {}, `Sensors and other devices (${count(devices[0]?.total || 0)})`),
     devices.length ? h("ul", { class: "plain" }, devices.map(({ id, value, scheme, reports }) =>
       h("li", {}, text(value, search(data, { id, role: "device", routine: "yes" })),
-        h("span", { class: "num" }, items(reports, "report")), sub(scheme)))) : sub("No devices reported."),
+        h("span", { class: "num" }, items(reports, "report")), sub(schemeName(scheme))))) : sub("No devices reported."),
     devices[0]?.total > devices.length && sub("Five busiest shown."));
 }
 

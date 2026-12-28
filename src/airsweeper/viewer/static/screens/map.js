@@ -5,6 +5,7 @@ import { inform } from "../core/dialog.js";
 import { h, svg } from "../core/dom.js";
 import { keepSortFocus, redraw } from "../core/focus.js";
 import { count } from "../core/format.js";
+import { roleHeading, schemeName } from "../core/names.js";
 import { anchor, button, field, tabs } from "../core/parts.js";
 import { describe, question } from "../core/results.js";
 import { openItem } from "../core/router.js";
@@ -16,7 +17,7 @@ import { background } from "./map/tiles.js";
 const SIZE = 200;
 const item = ({ key, recording: rec }) => ({ key, rec });
 const addressOf = (p) => `${p.recording}:${p.key}`;
-const stationName = (who) => who ? `${who.name ? `${who.name} (${who.value})` : who.value} on ${who.scheme}` : "Unknown sender";
+const stationName = (who) => who ? `${who.name ? `${who.name} (${who.value})` : who.value} on ${schemeName(who.scheme)}` : "Unknown sender";
 const senderLink = (who, { from, to }) =>
   anchor(stationName(who), link("identity", { filters: { id: who.id, from, to } }), { cls: "" });
 const hue = (i) => (i * 137.508 + 220) % 360;
@@ -26,7 +27,7 @@ const number = (n, unit) => n === null ? "unknown" : `${n} ${unit}`;
 const COLUMNS = [
   ["t", "Time", (p) => full(p.t)],
   ["report", "Report"],
-  ["station", "Sender", (p, filters) => p.station ? senderLink(p.station, filters) : stationName(null)],
+  ["station", roleHeading("sender"), (p, filters) => p.station ? senderLink(p.station, filters) : stationName(null)],
   ["latitude", "Latitude", (p) => p.latitude.toFixed(6), true],
   ["longitude", "Longitude", (p) => p.longitude.toFixed(6), true],
   ["altitude_m", "Height", (p) => number(p.altitude_m, "m"), true],

@@ -5,8 +5,9 @@ import { confirm } from "../core/dialog.js";
 import { h } from "../core/dom.js";
 import { itemLink, put } from "../core/editing.js";
 import { count, mhz } from "../core/format.js";
+import { roleName, schemeName, statusName } from "../core/names.js";
 import { anchor, button, chip, field, note, tabs } from "../core/parts.js";
-import { describe, question } from "../core/results.js";
+import { describe, identityLabel, question } from "../core/results.js";
 import { message, region } from "../core/states.js";
 import { full } from "../core/time.js";
 import { toast } from "../core/toast.js";
@@ -30,15 +31,21 @@ const hints = {
 const amount = (n) => `${count(n)} ${n === 1 ? "transmission" : "transmissions"}`;
 const changed = () => document.dispatchEvent(new Event("alerts-changed"));
 
-function examples({ items, count: total }) {
+function examples({ items, count: total }, when) {
+  // Identity firsts arrive as a scheme, a space and the full value. Protocol firsts are plain text.
+  const first = (text) => ["group", "identity"].includes(when)
+    ? text.replace(/^([^ ]+) /, (_, scheme) => `${schemeName(scheme)} `) : text;
   return h("div", {}, total > items.length && h("p", { class: "quiet small" }, `Showing ${items.length} examples`),
     h("ul", { class: "plain alert-items" }, items.map((item) => h("li", {},
       anchor(full(item.t), itemLink(item), { cls: "" }),
-      h("span", {}, item.first.join(", ") || item.type || item.kind), h("span", { class: "quiet num" }, mhz(item.freq_hz))))));
+      h("span", {}, item.first.map(first).join(", ") || item.type || item.kind), h("span", { class: "quiet num" }, mhz(item.freq_hz))))));
 }
 
 function conditions(filter) {
-  const values = (value) => {
+  const values = (key, value) => {
+    if (key === "roles") return roleName(value);
+    if (key === "identities" && value.id) return identityLabel(value.id);
+    if (value.name === "status" && !/^\d+$/.test(value.value)) return statusName(value.value);
     if (typeof value !== "object") return String(value);
     if (value.hz) return [mhz(value.hz), value.tolerance && `± ${value.tolerance} Hz`].filter(Boolean).join(" ");
     if (value.text) return [value.place, value.text].filter(Boolean).join(" · ");
@@ -48,7 +55,7 @@ function conditions(filter) {
     return Object.entries(value).map(([key, v]) => `${signs[key] || key} ${v}`).join(" ");
   };
   return Object.entries(filter).map(([key, parts]) =>
-    h("p", { class: "small" }, key.replaceAll("_", " "), " · ", [parts].flat().map(values).join(", ")));
+    h("p", { class: "small" }, key.replaceAll("_", " "), " · ", [parts].flat().map((value) => values(key, value)).join(", ")));
 }
 
 function inbox(ctx, data, reload) {
@@ -85,7 +92,7 @@ function inbox(ctx, data, reload) {
         writable && (alert.enabled ? button("Turn off", () => update(`${path}/off`, {}), { cls: "small" })
           : anchor("Turn on", here("follow", { id }), { cls: "btn small" }))),
       h("p", { class: "quiet" }, description),
-      batch && examples(batch),
+      batch && examples(batch, when),
       h("details", {}, h("summary", {}, "Rule details"), h("p", {}, hints[when]),
         group && anchor("Open group", link("unknown", { filters: { group } }), { cls: "" }),
         conditions(alert.filter),
@@ -109,7 +116,7 @@ function sources(item) {
   const freq = item.heard.find((part) => part.name === "freq_hz")?.value;
   const routine = item.kind === "frame" ? { routine: ["yes"] } : {};
   for (const who of item.identities) {
-    list.push({ label: `${who.name || who.value} · ${who.role}`, filters: { id: [who.id], ...routine } });
+    list.push({ label: `${who.name || who.value} · ${roleName(who.role, who.scheme)}`, filters: { id: [who.id], ...routine } });
   }
   if (freq) list.push({ label: mhz(freq), filters: { freq: [String(freq)], ...routine } });
   if (type) list.push({ label: item.type, filters: { type: [type], ...routine } });
@@ -205,7 +212,7 @@ function editor(ctx, data, item) {
       const result = await put("/alerts/preview", request);
       if (mine !== version) return;
       approved = { ...request, token: result.token };
-      output.replaceChildren(h("h2", {}, `Past matches · ${amount(result.count)}`), examples(result),
+      output.replaceChildren(h("h2", {}, `Past matches · ${amount(result.count)}`), examples(result, request.when || old?.when),
         h("p", { class: "quiet" }, "Only new matches will raise an alert."));
       status.textContent = "Ready to save.";
       save.disabled = false;

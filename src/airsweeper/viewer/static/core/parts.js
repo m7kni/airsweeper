@@ -15,6 +15,10 @@ export const button = (label, run, { cls = "", name, icon: picture, aria, presse
 export const anchor = (label, href, { cls = "btn", icon: picture, aria } = {}) =>
   h("a", { class: cls || undefined, href, "aria-label": aria, "data-name": aria || label }, picture && icon(picture), h("span", {}, label));
 
+/** Show the searchable id and, if escaped in it, the decoder's exact kind too. */
+export const exactIdentity = (id, scheme) => h("span", {}, h("code", {}, id),
+  !id.startsWith(`${scheme}:`) && [" (", h("code", {}, scheme), ")"]);
+
 export const head = (title, sub, right) =>
   h("div", { class: "head" },
     h("div", {}, h("h1", { tabindex: "-1" }, title), sub && h("p", { class: "quiet" }, sub)),

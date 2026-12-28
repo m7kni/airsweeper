@@ -8,6 +8,7 @@ import { ApiError, get, send } from "../core/api.js";
 import { edit } from "../core/dialog.js";
 import { $, h, styles } from "../core/dom.js";
 import { count } from "../core/format.js";
+import { roleHeading, statusName } from "../core/names.js";
 import { button, field } from "../core/parts.js";
 import { many, question } from "../core/results.js";
 
@@ -226,6 +227,12 @@ function run(target) {
         hint: "Both hold the same rows. JSON keeps lists and groups of values as they are.",
       }),
       h("p", { class: "quiet small" }, "The file has one row for each item, with times in UTC. It has no sound and no samples, only links to them."),
+      h("details", { class: "small" }, h("summary", {}, "Technical detail"),
+        h("p", {}, "Examples of CSV column headings. The file keeps the stored values."),
+        h("dl", {}, ["sender", "receiver", "group"].map((role) => [
+          h("dt", {}, roleHeading(role)), h("dd", {}, h("code", {}, `identities.${role}`)),
+        ]), h("dt", {}, "Call status"), h("dd", {}, h("code", {}, "call.status"),
+          " (for example, ", h("code", {}, "audio"), ` means ${statusName("audio")})`))),
     ],
     save: "Export",
     onSave: ({ format }) => start(target, fixed, format),

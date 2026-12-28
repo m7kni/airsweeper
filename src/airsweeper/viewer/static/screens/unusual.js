@@ -3,6 +3,7 @@ import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { h } from "../core/dom.js";
 import { mhz, seconds } from "../core/format.js";
+import { schemeName } from "../core/names.js";
 import { field, note } from "../core/parts.js";
 import { dateOf, zone } from "../core/time.js";
 
@@ -11,7 +12,7 @@ const rate = (n) => n.toLocaleString("en-GB", { maximumSignificantDigits: 4 });
 const perHour = (sample) => rate(3600 * sample.transmissions / sample.seconds);
 
 function row(data, { samples, identity, hz, increase }) {
-  const label = identity ? `${identity.value} · ${identity.scheme}` : mhz(hz);
+  const label = identity ? `${identity.value} · ${schemeName(identity.scheme)}` : mhz(hz);
   const title = identity ? h("a", { href: link("identity", { filters: { id: identity.id } }) }, label) : label;
   const earlier = samples.slice(1);
   const sum = (key) => earlier.reduce((total, sample) => total + sample[key], 0);

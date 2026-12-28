@@ -459,6 +459,17 @@ test("item identities give readable kinds and roles", async () => {
   assert.match(view.textContent, /join server/);
 });
 
+test("unlabelled filters flag missing names without exposing stored values", async (t) => {
+  const { describe } = await load("core/results.js");
+  const warning = t.mock.method(console, "warn", () => {});
+  for (const [key, value] of [["id", "new-kind::EX-1"], ["role", "new-role"], ["field.status", "new-status"]]) {
+    assert.doesNotMatch(describe(key, value), /new-/);
+  }
+  assert.deepEqual(warning.mock.calls.map((call) => call.arguments[0]), [
+    "Missing readable name: identity kind", "Missing readable name: role", "Missing readable name: call status",
+  ]);
+});
+
 test("identity controls include their visible label in the accessible name", async () => {
   const item = { key: "b".repeat(64), rec: "a".repeat(32) };
   const identities = [

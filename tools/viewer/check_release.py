@@ -121,7 +121,7 @@ def name_and_tag(page: Page, viewer: Viewer, press: Press) -> None:
     settled(page)
     press(rows(page).first)
     panel = page.get_by_role("complementary", name="Details")
-    press(panel.get_by_role("button", name=f"Name {GROUP} on dmr-group"))
+    press(panel.get_by_role("button", name=f"Name {GROUP} on DMR talkgroup"))
     dialog = page.get_by_role("dialog")
     expect(dialog.get_by_role("textbox", name="Name")).to_be_focused()
     page.keyboard.type(NAME)

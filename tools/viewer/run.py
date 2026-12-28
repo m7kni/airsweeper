@@ -144,6 +144,12 @@ def _watch(context: BrowserContext, url: str, wanted: set[str]) -> list[str]:
         page.on("websocket", lambda socket: visited(socket.url))
         refuse_fakes(page)
 
+    context.on(
+        "console",
+        lambda msg: (
+            faults.append(msg.text) if msg.text.startswith("Missing readable name:") else None
+        ),
+    )
     context.on("weberror", lambda error: faults.append(f"page error: {error.error}"))
     context.on("request", lambda request: visited(request.url))
     context.on("response", answered)

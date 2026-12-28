@@ -5,12 +5,13 @@ import { get } from "../core/api.js";
 import { h } from "../core/dom.js";
 import { redraw } from "../core/focus.js";
 import { conversations } from "../core/conversations.js";
+import { statusName, systemName } from "../core/names.js";
 import { button, choice, field } from "../core/parts.js";
 import { firstPage, resultList } from "../core/results.js";
 import { band, ticks, times } from "./search.js";
 
 const CALLS = { kind: "call" };
-const STATUS = [["", "Any"], ["audio", "Decoded"], ["encrypted-skip", "Encrypted, not decoded"], ["failed", "Decoding failed"]];
+const STATUS = [["", "Any"], ...["audio", "encrypted-skip", "failed"].map((value) => [value, statusName(value)])];
 const COLOURS = Array.from({ length: 16 }, (_, code) => [String(code), String(code)]);
 
 const views = new WeakMap(); // the list of each view, for leave() and resume()
@@ -21,7 +22,7 @@ const one = (filters, name) => filters[name]?.[0] ?? "";
 /** A list to choose one value from. A value of the address that is not in it is shown too. */
 function pick(label, name, options, filters, open) {
   const value = one(filters, name);
-  const every = options.some(([v]) => v === value) ? options : [...options, [value, value]];
+  const every = options.some(([v]) => v === value) ? options : [...options, [value, name === "field.status" ? statusName(value) : value]];
   return field(label, { name, id: `c-${name}`, value, options: every, on: { change: ({ target }) => open((now) => ({ ...now, [name]: target.value })) } });
 }
 
@@ -69,7 +70,7 @@ function person(label, name, filters, open, signal) {
     }
   }
   const words = (who) => (who.name ? `${who.name} (${who.value})` : who.value);
-  const system = (who) => `${words(who)} on ${who.scheme.replace(/-(radio|group)$/, "").toUpperCase()}`;
+  const system = (who) => `${words(who)} on ${systemName(who.scheme)}`;
   const use = (who) => open((now) => {
     const others = (now.id || []).filter((id) => !matches(id));
     return { ...now, id: who ? [...others, who.id] : others };

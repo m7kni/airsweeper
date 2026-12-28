@@ -164,7 +164,7 @@ def detail_and_links(page: Page, viewer: Viewer, recording: str, keys: dict[int,
     correction = panel.get_by_role("table").filter(has_text=messages.CORRECTED)
     expect(correction.get_by_text(messages.ORIGINAL, exact=True)).to_be_visible()
     expect(correction.get_by_text(messages.CORRECTED, exact=True)).to_be_visible()
-    activity = panel.get_by_role("link", name=re.compile("^All activity of EX-P01 on pocsag"))
+    activity = panel.get_by_role("link", name=re.compile("^All activity of EX-P01 on POCSAG pager"))
     # A failed address is evidence only. Open the same address on a checked page.
     expect(activity).to_have_count(0)
     page.goto(f"{viewer.url}#/messages?recording={recording}&item={keys[3]}&rec={recording}")

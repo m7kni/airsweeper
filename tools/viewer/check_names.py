@@ -6,6 +6,7 @@ from playwright.sync_api import Page, expect
 
 from airsweeper.viewer.ids import Identity
 from tools.viewer.check_edits import activate, shot
+from tools.viewer.check_player import until
 from tools.viewer.check_search import prepare, visit
 from tools.viewer.run import Viewer
 
@@ -31,6 +32,10 @@ KINDS = [
     "p25-group",
     "p25-radio",
     "p25-system",
+    "p25p1-radio",
+    "p25p1-group",
+    "p25p2-radio",
+    "p25p2-group",
     "smartnet-group",
     "smartnet-radio",
     "tetra-group",
@@ -67,6 +72,10 @@ KINDS = [
     "wmbus",
     "zwave",
     "channel",
+    "sensor",
+    "example",
+    "example-radio",
+    "example-sensor",
 ]
 
 
@@ -88,6 +97,10 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
     shot(page, viewer, "kinds", keys)
     for scheme, label in zip(KINDS, rows.locator("td:nth-child(3)").all_inner_texts(), strict=True):
         assert label and scheme not in label, (scheme, label)
+    sensor = rows.nth(KINDS.index("rtl433/EX-Dual"))
+    press(sensor.locator("summary", has_text="Technical detail"))
+    expect(sensor.get_by_text("rtl433/EX-Dual", exact=True)).to_be_visible()
+    expect(sensor.locator("code").first).to_contain_text("rtl433%2FEX-Dual::")
     first = rows.first
     expect(first).to_contain_text("DMR radio")
     press(first.locator("summary", has_text="Technical detail"))
@@ -97,10 +110,13 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
     shot(page, viewer, "rename", keys)
 
     [(key,)] = viewer.pg.execute(
-        "SELECT event_key FROM event JOIN call ON id=event_id WHERE status='ok' LIMIT 1"
+        """SELECT event_key FROM event e JOIN call c ON e.id=c.event_id
+        JOIN event_party x ON x.event_id=e.id JOIN party p ON p.id=x.party_id
+        WHERE status='ok' AND x.role='sender' AND p.scheme='dmr-radio' ORDER BY e.t,e.id LIMIT 1"""
     ).fetchall()
     visit(page, viewer, f"#/calls?item={key}")
     panel = page.locator("#panel")
+    until(page, "() => document.querySelector('#panel')?.innerText.includes('Radios and devices')")
     expect(panel.get_by_text("Status", exact=True)).to_be_visible()
     expect(panel.get_by_text("Status", exact=True).locator("..").locator("dd")).to_contain_text(
         "Decoded"
@@ -109,6 +125,18 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
     shot(page, viewer, "call", keys)
     press(panel.locator("summary", has_text="Technical detail").first)
     expect(panel.get_by_text("ok", exact=True).first).to_be_visible()
+    expect(panel.get_by_text("role:sender", exact=True)).to_be_visible()
+    assert "dmr-radio::" in panel.inner_text()
+    panel.get_by_text("role:sender", exact=True).evaluate(
+        "el => el.scrollIntoView({block:'center'})"
+    )
+    shot(page, viewer, "technical", keys)
+    press(panel.get_by_role("button", name="Export 1 item"))
+    dialog = page.get_by_role("dialog", name="Export 1 item")
+    press(dialog.get_by_text("Technical detail", exact=True))
+    expect(dialog.get_by_text("Talkgroup", exact=True)).to_be_visible()
+    expect(dialog.get_by_text("identities.group", exact=True)).to_be_visible()
+    shot(page, viewer, "columns", keys)
 
 
 def check(page: Page, viewer: Viewer) -> None:

@@ -7,9 +7,10 @@ import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { h } from "../core/dom.js";
 import { redraw } from "../core/focus.js";
-import { count, roleName } from "../core/format.js";
-import { anchor, button, facts, note } from "../core/parts.js";
-import { identityParts, kindCount, KINDS, many, resultList, schemeName } from "../core/results.js";
+import { count } from "../core/format.js";
+import { roleName, schemeName } from "../core/names.js";
+import { anchor, button, exactIdentity, facts, note } from "../core/parts.js";
+import { identityParts, kindCount, KINDS, many, resultList } from "../core/results.js";
 import { message, region } from "../core/states.js";
 import { beside } from "../core/suggestions.js";
 import { full } from "../core/time.js";
@@ -47,7 +48,9 @@ function activity(found, open) {
   });
   const twice = Object.values(found.roles).reduce((sum, n) => sum + n, 0) > found.events;
   return [
-    sheet("What it did", ["What", "Items", ...roles.map((role) => `As ${role === "group" ? "talkgroup" : roleName(role, found.identity.scheme)}`), "First", "Last"], [...rows, line(h("b", {}, "All"), found)]),
+    sheet("What it did", ["What", "Items", ...roles.map((role) => `As ${roleName(role, found.identity.scheme)}`), "First", "Last"], [...rows, line(h("b", {}, "All"), found)]),
+    roles.length > 0 && h("details", {}, h("summary", {}, "Technical detail"), roles.map((role) =>
+      h("div", {}, roleName(role, found.identity.scheme), ": ", h("code", {}, `role:${role}`)))),
     twice && h("p", { class: "quiet small" }, "Some items name it in two roles. So the roles add up to more than the items."),
   ];
 }
@@ -145,7 +148,7 @@ function one(view, ctx, id, who) {
   view.append(...ctx.head(),
     h("div", { class: "card" }, h("h2", { id: "who" }, who.value),
       facts([["System", schemeName(who.scheme)], ["Network", who.network || "Not known. Different networks can share this number."]]),
-      h("details", {}, h("summary", {}, "Technical detail"), h("code", {}, id))),
+      h("details", {}, h("summary", {}, "Technical detail"), exactIdentity(id, who.scheme))),
     dates, numbers.box, h("h2", {}, "Matching items"), list.node);
   if (who.scheme.endsWith("-group")) view.querySelector("h1").textContent = schemeName(who.scheme);
   views.set(view, list);

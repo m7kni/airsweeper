@@ -4,6 +4,7 @@ import { get, send } from "./api.js";
 import { edit } from "./dialog.js";
 import { h } from "./dom.js";
 import { count } from "./format.js";
+import { schemeName } from "./names.js";
 import { button, field } from "./parts.js";
 import { go } from "./router.js";
 import { toast } from "./toast.js";
@@ -88,7 +89,7 @@ export async function turn(id, action, status) {
 
 export function askName(who) {
   edit({
-    title: `Name ${who.value} on ${who.scheme}`,
+    title: `Name ${who.value} on ${schemeName(who.scheme)}`,
     body: field("Name", { name: "name", value: who.name || "", maxlength: 120, hint: "Leave blank to remove the name." }),
     onSave: ({ name }) => apply({ kind: "name", subject: who.id, value: name.trim() || null, was: who.name || null }),
   });
