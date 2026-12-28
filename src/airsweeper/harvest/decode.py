@@ -433,11 +433,20 @@ def reader_minimum_rate(name: str, original_rate: int) -> int:
 
 
 def _minimums(requests: tuple[Request, ...], rate: int) -> dict[Tuning, int]:
+    from airsweeper.listen.bank import RATE as voice_rate
+
     minimum: dict[Tuning, int] = {}
     for req in requests:
-        minimum[req.tuning] = max(
-            minimum.get(req.tuning, 0), reader_minimum_rate(req.decoder, rate)
-        )
+        needed = reader_minimum_rate(req.decoder, rate)
+        # Prefer native IQ for fresh scans only. Backfill uses reader_minimum_rate
+        # directly so older cuts retain their recorded clock and remain usable.
+        if (
+            rate >= voice_rate
+            and req.decoder.startswith("listen-")
+            and req.decoder[7:] in events.ANALOGUE
+        ):
+            needed = max(needed, voice_rate)
+        minimum[req.tuning] = max(minimum.get(req.tuning, 0), needed)
     return minimum
 
 

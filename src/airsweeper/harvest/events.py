@@ -904,6 +904,8 @@ def _voice(
         from airsweeper import listen_dmr
 
         iq = listen_dmr.resample_iq(channel.iq, up, down)
+    elif mode in ANALOGUE and channel.rate_hz == rate:
+        iq = channel.iq.astype(np.complex64, copy=False)
     else:
         iq = resample_poly(channel.iq, up, down).astype(np.complex64, copy=False)
     with tempfile.TemporaryDirectory(dir=root) as staging:

@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 from scipy import fft
 
 from airsweeper.channel import Channel, channel_rate, passband
+from airsweeper.listen.bank import RATE as VOICE_RATE
 from airsweeper.model import Candidate, Span
 from airsweeper.sigmf import Meta, RecordingError, sequential_blocks
 from airsweeper.stream_bank import Bank, Cut
@@ -36,12 +37,20 @@ PASS_RATE = 16_000_000
 HARD_RATE = 64_000_000
 
 
+def _output_rate(tune: Tuning, rate: int, minimum: int) -> int:
+    # The millisecond FFT grid can also cut the analogue reader's clock
+    # directly. Keep the usual two samples per Hz of requested bandwidth.
+    if minimum == VOICE_RATE and 2 * tune.width <= VOICE_RATE <= rate:
+        return VOICE_RATE
+    return channel_rate(max(tune.width, minimum // 2), rate)
+
+
 def passes(tunings: set[Tuning], rate: int, minimum: dict[Tuning, int]) -> list[dict[Tuning, int]]:
     """Pack unique outputs, leaving the indivisible narrow bank in the last pass."""
     narrow: dict[Tuning, int] = {}
     wide = []
     for tune in sorted(tunings):
-        output = channel_rate(max(tune.width, minimum.get(tune, 0) // 2), rate)
+        output = _output_rate(tune, rate, minimum.get(tune, 0))
         if output > HARD_RATE:
             raise RecordingError(
                 f"channel {tune.centre}:{tune.width} needs {output} S/s, limit {HARD_RATE} S/s"
@@ -97,7 +106,7 @@ class Filter:
     ) -> None:
         self.tune = tune
         self.busy = False
-        self.rate = channel_rate(max(tune.width, minimum // 2), meta.rate_hz)
+        self.rate = _output_rate(tune, meta.rate_hz, minimum)
         if noise_width_hz is None:
             # Preserve circular tuning for old cuts extending outside the input band.
             self.bin = round((tune.centre - meta.centre_hz) * size / meta.rate_hz)
