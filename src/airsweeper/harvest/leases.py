@@ -114,8 +114,8 @@ def seed(pg, plan, entries, completed, *, nodes=None, kept=(), omit=()):
             for i, row in enumerate(entries, 1):
                 if i in omit:
                     continue
-                if nodes is not None and not capacity(row, nodes):
-                    raise PlanError(f"no eligible node at ordinal {i}")
+                if nodes is not None:
+                    _require_capacity(i, row, nodes)
                 threads = row.get("sensor_workers", 1)
                 digest, legacy = completed.get(i, (None, None))
                 copy.write_row(
@@ -172,7 +172,7 @@ def mode_of(pg, plan, node):
 
 
 def claim(pg, plan, cfg, active, *, takeover=False):
-    """Lock only a recording that fits the resources left on this node."""
+    """Prefer local resumes, then pinned work, then the costliest recording that fits."""
     node = cfg["node"]
     if len(active) >= cfg["workers"]:
         return None
@@ -184,7 +184,8 @@ def claim(pg, plan, cfg, active, *, takeover=False):
           WHERE plan=%s AND (only_node IS NULL OR only_node=%s) AND (resume_node IS NULL OR resume_node=%s)
           AND memory_mib<=%s AND threads<=%s AND ordinal<>ALL(%s::int[]) AND
           (state='ready' OR (state='running' AND (node=%s OR %s) AND expires<=clock_timestamp()))
-          ORDER BY resume_node IS NULL,only_node IS NULL,ordinal LIMIT 1 FOR UPDATE SKIP LOCKED""",
+          ORDER BY resume_node IS NULL,only_node IS NULL,cost DESC,ordinal
+          LIMIT 1 FOR UPDATE SKIP LOCKED""",
             (
                 plan,
                 node,
@@ -349,6 +350,18 @@ def capacity(row, nodes):
     )
 
 
+def _require_capacity(ordinal, row, nodes):
+    if row["memory_mib"] <= 0:
+        raise PlanError(f"invalid memory estimate at ordinal {ordinal}")
+    if not capacity(row, nodes):
+        threads = row.get("sensor_workers", 1)
+        pin = " on the pinned node" if row.get("only_node") is not None else ""
+        raise PlanError(
+            f"no eligible node at ordinal {ordinal}: needs {row['memory_mib']} MiB and "
+            f"{threads} thread{'s' if threads != 1 else ''}{pin}. Check the node limits."
+        )
+
+
 def retry(pg, plan, ordinal, nodes, *, node=None, memory=None):
     with pg.transaction():
         row = pg.execute(
@@ -365,8 +378,7 @@ def retry(pg, plan, ordinal, nodes, *, node=None, memory=None):
             "sensor_workers": row[1],
             "only_node": node or row[2],
         }
-        if target["memory_mib"] <= 0 or not capacity(target, nodes):
-            raise PlanError("no eligible node")
+        _require_capacity(ordinal, target, nodes)
         pg.execute(
             """UPDATE radio.harvest_job SET state='ready',error=NULL,crashes=0,memory_mib=%s,only_node=%s
                     WHERE plan=%s AND ordinal=%s""",
