@@ -2,6 +2,7 @@
 
 import json
 import os
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -239,3 +240,61 @@ def test_unchanged_schedule(tmp_path: Path) -> None:
 def test_release_requires_full_gate_even_after_queue_success(tmp_path: Path) -> None:
     actual = classify(tmp_path, (".release-please-manifest.json",), "push", proof=f"success:{SHA}")
     assert actual == FULL | {"version", "release"}
+
+
+@pytest.mark.parametrize(
+    ("answer", "stale"),
+    [
+        ("current", False),
+        ("missing", True),
+        ("changed", True),
+        ("no-main", False),
+        ("network", False),
+        ("timeout", False),
+        ("malformed", False),
+    ],
+)
+def test_expensive_job_only_stops_on_confirmed_stale_ref(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str, stale: bool
+) -> None:
+    ref = "refs/heads/gh-readonly-queue/main/pr-1-abcdef"
+    for key, value in {
+        "QUEUE_REF": ref,
+        "QUEUE_SHA": SHA,
+        "GITHUB_REPOSITORY": REPO,
+        "GITHUB_SERVER_URL": "https://example.invalid",
+    }.items():
+        monkeypatch.setenv(key, value)
+
+    def remote(args: list[str], timeout: int, text: bool) -> str:
+        assert args == [
+            "git",
+            "ls-remote",
+            "--refs",
+            f"https://example.invalid/{REPO}.git",
+            MAIN,
+            ref,
+        ]
+        assert 0 < timeout <= 10 and text
+        if answer == "timeout":
+            raise subprocess.TimeoutExpired(args, timeout)
+        if answer == "network":
+            raise subprocess.CalledProcessError(128, args)
+        main = f"{'b' * 40}\t{MAIN}\n"
+        if answer == "missing":
+            return main
+        if answer == "no-main":
+            return f"{'c' * 40}\t{ref}\n"
+        if answer == "malformed":
+            return main + "invalid response\n"
+        return main + f"{SHA if answer == 'current' else 'c' * 40}\t{ref}\n"
+
+    monkeypatch.setattr(subprocess, "check_output", remote)
+    step = tmp_path / "queue.py"
+    step.write_text(script("check"))
+    if stale:
+        with pytest.raises(SystemExit) as stopped:
+            runpy.run_path(str(step))
+        assert stopped.value.code not in (None, 0)
+    else:
+        runpy.run_path(str(step))
