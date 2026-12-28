@@ -1,0 +1,7 @@
+[mains-energy]
+label = "Mains energy device link"
+kind = "signal"
+told_by = "marker"
+description = "Binary FSK with an alternating preamble, a fixed sync word, a supported frame length and a valid CRC-16. Only the frame type and plausible mains readings are reported."
+widths_hz = [60000, 260000]
+waveform = ["constant_envelope"]
