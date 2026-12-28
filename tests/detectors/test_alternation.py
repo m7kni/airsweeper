@@ -33,6 +33,36 @@ def test_whole_pulse(length: int, form: str, level: float) -> None:
             assert found.certainty == Certainty.MEASURED and not found.content
 
 
+def opening(extended: bool) -> IQ:
+    tones = np.r_[np.tile([-1, 1], 16), 1 if extended else -1]
+    return fm(np.repeat(tones, 8) * 26000.0, 512000)
+
+
+@pytest.mark.parametrize("gap", [8, 32, 56])
+def test_joined_openings(gap: int) -> None:
+    short = opening(False)
+    joined = np.r_[short, np.zeros(gap), short]
+    iq = np.pad(joined.astype(np.complex64), 512)
+    (found,) = read_channel(iq)
+    assert found.facts["form"] == "short"
+    assert found.facts["spacing"] == pytest.approx((264 + gap) / 512000, abs=0.00001)
+    assert found.facts["next_duration"] == pytest.approx(33 / 64000, abs=0.00001)
+
+
+def test_extended_indicator() -> None:
+    tail = fm(np.full(39 * 8, 26000.0), 512000)
+    for indicator in (True, False):
+        iq = np.pad(np.r_[opening(indicator), tail], 512)
+        if not indicator:
+            assert not read_channel(iq)
+            continue
+        (found,) = read_channel(iq)
+        assert found.facts["form"] == "extended"
+        assert set(found.facts) == {"duration", "form", "alternation", "line"}
+        assert found.certainty == Certainty.MEASURED and not found.content
+        assert not read_channel(np.pad(np.r_[opening(True), tail[:160]], 512))
+
+
 def test_template_controls() -> None:
     for seed in np.random.SeedSequence(475).spawn(160):
         noise_seed, pulse_seed, phase_seed = seed.spawn(3)
