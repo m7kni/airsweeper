@@ -700,6 +700,62 @@ def test_a_clip_downloads_as_a_sigmf_pair(bench: Bench, tmp_path: Path) -> None:
     assert (head.headers["content-length"], head.content) == ("224000", b"")
 
 
+def test_clip_metadata_reuses_sample_digest(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    bench.load(message(20))
+    folder = bench.set(cut := Cut(19, 3.5))
+    client = bench.world.browser()
+    key = bench.keys[f"{CENTRE} 20"]
+    url = f"/api/v1/items/{key}/clip.sigmf-meta"
+    path = folder / "clips" / f"{cut.key}.sigmf-data.zst"
+    expected = hashlib.sha512(zstd.decompress(path.read_bytes())).hexdigest()
+    real, calls = zstd.decompress, []
+
+    def count(data):
+        calls.append(len(data))
+        return real(data)
+
+    monkeypatch.setattr(zstd, "decompress", count)
+    assert client.get(url).json()["global"]["core:sha512"] == expected
+    first = len(calls)
+    change(client, "note", "new note", key)
+    again = client.get(url).json()["global"]
+    assert again["core:sha512"] == expected
+    assert again["airsweeper:owner_notes"][0]["note"] == "new note"
+    assert first > 0 and len(calls) == first, "repeated metadata decompressed samples"
+    path.write_bytes(bytes(path.stat().st_size))
+    assert client.get(url).status_code == 409
+
+
+def test_clip_head_and_byte_ranges(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    bench.load(message(20))
+    folder = bench.set(cut := Cut(19, 3.5, wave=tone(527, -20)))
+    client = bench.world.browser()
+    url = f"/api/v1/items/{bench.keys[f'{CENTRE} 20']}/clip.sigmf-data"
+    path = folder / "clips" / f"{cut.key}.sigmf-data.zst"
+    expected = zstd.decompress(path.read_bytes())
+    real, calls = zstd.decompress, []
+
+    def count(data):
+        calls.append(len(data))
+        return real(data)
+
+    monkeypatch.setattr(zstd, "decompress", count)
+    held = signal.Space._held
+    head = client.head(url)
+    assert head.status_code == 200 and int(head.headers["content-length"]) == len(expected)
+    assert not calls, "HEAD decompressed clip samples"
+    assert signal.Space._held == held
+    part = client.get(url, headers={"range": "bytes=63999-64005"})
+    assert part.status_code == 206 and part.content == expected[63999:64006]
+    assert part.headers["content-range"] == f"bytes 63999-64005/{len(expected)}"
+    assert len(calls) == 2 and signal.Space._held == held
+    assert client.get(url, headers={"range": "bytes=-3"}).content == expected[-3:]
+    assert client.get(url, headers={"range": f"bytes={len(expected)}-"}).status_code == 416
+    assert len(calls) == 3 and signal.Space._held == held
+    path.unlink()
+    assert client.head(url).status_code == 404
+
+
 def test_every_channel_in_a_clip_counts(bench: Bench) -> None:
     """The catalogue gives a wide clip for a clear item. What else is in it must not get out."""
     near, edge = CENTRE + 12_500, CENTRE + 14_500  # the second lies beyond the usable width
