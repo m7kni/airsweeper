@@ -171,6 +171,75 @@ def test_automatic_model_survives_verified_run(postgres, automatic):
     ]
 
 
+def test_ten_vad_overlap(automatic, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from airsweeper.synth.base import fm
+
+    path, file, args = automatic
+    model = file.parent / "offline.onnx"
+    model.touch()
+    file.write_text(
+        file.read_text().replace("[speech]", f'[speech]\nbackend="automatic"\nten_vad="{model}"')
+    )
+    rate = 16000
+    audio = fm(np.full(32 * rate, 540.0), rate).real
+    audio[23 * rate : 25 * rate] = 0
+    monkeypatch.setattr(listen_transcribe, "_pcm", lambda data, r: audio)
+
+    class Detector:
+        def __init__(self, config, buffer_size_in_seconds):
+            assert config.ten_vad.model == str(model)
+            self.frames = []
+            self.results = []
+
+        def accept_waveform(self, x):
+            self.frames.append(x)
+
+        def flush(self):
+            np.testing.assert_array_equal(np.concatenate(self.frames), audio)
+            self.results = [
+                SimpleNamespace(start=i * rate, samples=audio[i * rate : j * rate])
+                for i, j in [(0, 23), (25, 32)]
+            ]
+
+        def empty(self):
+            return not self.results
+
+        @property
+        def front(self):
+            return self.results[0]
+
+        def pop(self):
+            self.results.pop(0)
+
+    monkeypatch.setitem(
+        sys.modules,
+        "sherpa_onnx",
+        SimpleNamespace(
+            VadModelConfig=lambda: SimpleNamespace(ten_vad=SimpleNamespace()),
+            VoiceActivityDetector=Detector,
+        ),
+    )
+
+    def decode(python, folder, samples):
+        left, right = samples
+        np.testing.assert_array_equal(left, audio[: 25 * rate])
+        np.testing.assert_array_equal(right, audio[23 * rate :])
+        return [
+            {"text": "one", "start": 1, "end": 2, "confidence": 0.9},
+            {"text": "two", "start": 2, "end": 3, "confidence": 0.8},
+        ]
+
+    monkeypatch.setattr(listen_automatic, "decode_batch", decode)
+    assert cli.main([*args, "--call", "2"]) == 0
+    with closing(sqlite3.connect(path)) as db:
+        text, parts = db.execute("select text,segments from automatic_transcripts").fetchone()
+    assert text == "one two"
+    assert [part["start"] for part in json.loads(parts)] == [1, 25]
+
+
 def test_automatic_history_search_and_replacement(automatic, tmp_path, capsys):
     path, file, args = automatic
     assert cli.main(args) == 0
