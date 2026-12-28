@@ -15,6 +15,31 @@ def _counts(reader, iq, mode):
     return rows, counts
 
 
+@pytest.mark.parametrize("retain", [False, True])
+@pytest.mark.parametrize("silent", [False, True])
+def test_batchwords_in_result(tmp_path, retain, silent):
+    from airsweeper.harvest import parse, store
+    from airsweeper.harvest.decode import scan
+    from airsweeper.synth import scene
+
+    iq = np.pad(paging.weak_batch(np.random.default_rng(13), 6), 10000)
+    if silent:
+        iq.fill(0)
+    hz = 200_000_000
+    meta = scene.write_scene(tmp_path, "batch", iq, hz, paging.RATE)
+    path = (tmp_path / meta.file).with_suffix(".sigmf-meta")
+    plan = parse([f"{hz}:15000:packet-pocsag-512-batch"])
+    with store.connect(tmp_path, {}) as (db, run):
+        work = store.claim(db, path, plan, 0, False, False, tmp_path, retain, False)
+        assert work
+        result = scan(work, None)
+        assert not result[1]
+        store.finish(db, run, work, *result)
+        assert db.execute("SELECT passed,failed FROM packet_checks").fetchall() == [
+            (0, 0) if silent else (6, 10)
+        ]
+
+
 def test_batchwords_accepted_only():
     rng = np.random.default_rng(11)
     iq = np.concatenate([paging.weak_batch(rng, n) for n in (16, 2, 6)])
