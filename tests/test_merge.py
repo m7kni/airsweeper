@@ -14,6 +14,37 @@ HZ = 400_000_000
 
 
 @pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("anchor", ["a", "b"])
+@pytest.mark.parametrize("offset", [6000, -6000])
+def test_receiver_ties_keep_both_visits_on_the_nearer_channel(
+    tmp_path: Path, reverse: bool, anchor: str, offset: int
+) -> None:
+    catalogue = Catalogue(tmp_path / "catalogue.db")
+    try:
+        visits = [(anchor, HZ), ("a", HZ + offset), ("b", HZ + offset)]
+        if reverse:
+            visits.reverse()
+        for radio, centre in visits:
+            meta = Meta(
+                f"{radio}{centre}",
+                "ci8",
+                2_400_000,
+                HZ,
+                24_000_000,
+                "2026-01-01T00:00:00Z",
+                "x",
+                radio,
+            )
+            visit = catalogue.add_recording(meta, 100)
+            catalogue.store(visit, analysed(heard(centre, "carrier", 4000)), recompute=False)
+        merge.recompute(catalogue.db)
+        signals = catalogue.rows("SELECT centre_hz, visits FROM signal ORDER BY centre_hz")
+        assert [tuple(row) for row in signals] == sorted([(HZ, 1), (HZ + offset, 2)])
+    finally:
+        catalogue.close()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize(("other", "offset"), [(0, 6000), (0, -6000), (0, 1000), (500, 6000)])
 def test_mixed_names_allow_normal_matching_but_not_clock_slack(
     tmp_path: Path, reverse: bool, other: int, offset: int
