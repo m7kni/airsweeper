@@ -1009,7 +1009,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         worker = args.command == "_job"
         role = args.kind if worker else args.command
-        with diagnostics.command(role, worker=worker) as run:
+        with diagnostics.command(role, worker=worker, once=getattr(args, "once", False)) as run:
             with diagnostics.phase("load"):
                 app = App(args)
                 command: Callable[[], int] = getattr(

@@ -58,7 +58,9 @@ The export timeout does not extend command shutdown. After the command finishes,
 
 ## Find a slow recording
 
-Start with a command span. For analysis, each recording has a child span. Follow its worker spans to see preparation and examination. Each process owns its providers. Jobs carry the trace context to the child, so simultaneous jobs remain distinct. A stage span summarises the work at the end of the job. Read `radio.duration` for total seconds spent in the stage.
+For continuous analysis or capture under `run`, search for a `recording` root by duration. Each recording gets its own sampling decision and links to the process span. You can inspect a completed recording before the process stops. Follow its worker spans to see preparation and examination.
+
+For a bounded command such as a single analysis batch, start with the `command` span and look for its `recording` children. An airsweeper command started by the telemetry wrapper shares the wrapper's trace. A stage span summarises the work at the end of the job. Read `radio.duration` for total seconds spent in the stage.
 
 - Compare `radio.job.files.done`, `radio.job.seconds.done` and `radio.job.speed`. A speed of 2 means two seconds of recording processed per second of elapsed time in that process.
 - Group `radio.job.stage.duration` by `radio.phase` and `radio.decoder`. Timings can overlap. `capture` covers recording new samples, while `process` tracks work on a saved recording.
@@ -123,7 +125,9 @@ The wrapper makes one exception to withholding child output. A diagnostic matchi
 | `radio.job.child.calls`, `radio.job.child.duration`, `radio.job.child.restarts` | Child program calls, accumulated seconds and restarts. |
 | `radio.job.results`, `radio.job.checks`, `radio.job.errors`, `radio.job.rows` | Results, checks, errors and committed rows. |
 
-Structured log event names start with `radio.`. They include `start`, `phase`, `progress`, `slow`, `retry`, `skip`, `failure`, `file_done`, `finish`, `child`, `queue`, `reader` and `reader_error` when applicable. Reader summaries can carry `radio.decoder.version`, `radio.decoder.build`, `radio.results`, `radio.duration`, `radio.calls`, `radio.checks.passed` and `radio.checks.failed`. Child events include an allowlisted program name, duration and exit status. Errors omit message text and command arguments. A recording name can still appear in `radio.recording`.
+Structured log event names start with `radio.`. They include `start`, `phase`, `progress`, `slow`, `retry`, `skip`, `failure`, `file_done`, `finish`, `child`, `queue`, `reader` and `reader_error` when applicable. Reader summaries can carry `radio.decoder.version`, `radio.decoder.build`, `radio.results`, `radio.duration`, `radio.calls`, `radio.checks.passed` and `radio.checks.failed`. A phase change triggers `progress` immediately. Regular checks report changes in completed files or calls and send a heartbeat every five minutes if nothing changes. The gauges still update at every check.
+
+For timed child programs, `child` reports failures, restarts, diagnostics and runs lasting at least 60 seconds. Count all runs with the child metrics, not the log. The job span gives totals by program, for example `radio.child.python.runs`, `radio.child.python.failures` and `radio.child.python.seconds`. Unrecognised programs share the name `native`. Errors omit message text and command arguments. A recording name can still appear in `radio.recording`.
 
 The [job dashboard](job-dashboard.md) shows queues, reader outcomes and traces. Transcription, search and conversation jobs also report progress when telemetry is enabled. Transcription sends aggregate counts and timings, not transcript text.
 
