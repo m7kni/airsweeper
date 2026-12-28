@@ -8,16 +8,57 @@ on:
   workflow_dispatch:
 permissions: {}
 concurrency:
-  # A release merge must not be displaced by another push while waiting for a runner.
-  group: >-
-    ci-${{ github.event_name }}-${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(main): release ') && github.sha || github.ref }}
+  # Each push must keep its place even while two other pushes are waiting.
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release-please--branches--main') }}
 jobs:
+  queue-proof:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions: {actions: read}
+    outputs:
+      sha: ${{ steps.lookup.outputs.sha }}
+    steps:
+      - id: lookup
+        env: {GH_TOKEN: '${{ github.token }}'}
+        shell: python
+        run: |
+          import json, os, re, subprocess
+
+          repo = os.environ['GITHUB_REPOSITORY']
+          sha = os.environ['GITHUB_SHA']
+          endpoint = f'repos/{repo}/actions/workflows/ci.yml/runs?event=merge_group&head_sha={sha}'
+
+          def matches(run):
+              return (run['event'] == 'merge_group'
+                      and run['path'] == '.github/workflows/ci.yml'
+                      and run['repository']['full_name'] == run['head_repository']['full_name'] == repo
+                      and re.fullmatch(r'gh-readonly-queue/main/pr-[0-9]+-[0-9a-f]+', run['head_branch'])
+                      and run['head_sha'] == sha
+                      and run['status'] == 'completed' and run['conclusion'] == 'success')
+
+          try:
+              data = subprocess.check_output(['gh', 'api', endpoint], timeout=30)
+              runs = json.loads(data)['workflow_runs']
+              proved = isinstance(runs, list) and any(matches(run) for run in runs)
+          except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+              proved = False
+          if proved:
+              with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+                  print(f'sha={sha}', file=output)
+              print(f'Queue passed for {sha}')
+          else:
+              print('No confirmed queue success. Running the full gate.')
+
   # No checkout, secrets or write token. GitHub scopes PR cache writes to the
   # PR merge ref. lookup-only still saves on a miss before the shards start.
   test-tools:
     needs: changes
-    if: needs.changes.outputs.ordinary == 'true' || needs.changes.outputs.database == 'true' || needs.changes.outputs.browser == 'true'
+    if: >-
+      !cancelled() && needs.changes.result == 'success' &&
+      (github.event_name == 'push' || needs.changes.outputs.ordinary == 'true' ||
+      needs.changes.outputs.database == 'true' || needs.changes.outputs.browser == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions: {}
@@ -25,8 +66,8 @@ jobs:
       packages: ${{ steps.keys.outputs.packages }}
       database: ${{ steps.keys.outputs.database }}
     env:
-      BROWSER: ${{ needs.changes.outputs.browser }}
-      DATABASE: ${{ needs.changes.outputs.database == 'true' || needs.changes.outputs.browser == 'true' }}
+      BROWSER: ${{ github.event_name == 'push' || needs.changes.outputs.browser == 'true' }}
+      DATABASE: ${{ github.event_name == 'push' || needs.changes.outputs.database == 'true' || needs.changes.outputs.browser == 'true' }}
       PLAYWRIGHT: '1.66.1'
       PARADEDB: sha256:1dd713d6ea329e63ff60cff28c910162909aa59b4fc233b074bfeabd850fbf4c
     steps:
@@ -80,7 +121,7 @@ jobs:
   check:
     name: just check (${{ matrix.share }})
     needs: [changes, test-tools]
-    if: needs.changes.outputs.ordinary == 'true'
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.test-tools.result == 'success' && needs.changes.outputs.ordinary == 'true' }}
     strategy:
       fail-fast: false
       matrix: {share: [1/3, 2/3, 3/3]}
@@ -120,7 +161,7 @@ jobs:
         env: {SHARE: '${{ matrix.share }}'}
   search-integration:
     needs: [changes, test-tools]
-    if: needs.changes.outputs.database == 'true'
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.test-tools.result == 'success' && needs.changes.outputs.database == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions: {contents: read}
@@ -159,7 +200,7 @@ jobs:
         env: {SHARE: '${{ matrix.share }}'}
   viewer-browser:
     needs: [changes, test-tools]
-    if: needs.changes.outputs.browser == 'true'
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.test-tools.result == 'success' && needs.changes.outputs.browser == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions: {contents: read}
@@ -193,6 +234,8 @@ jobs:
         env: {SHARE: '${{ matrix.share }}'}
   # Run the quick checks once, before allocating runners to any expensive work.
   changes:
+    needs: queue-proof
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions: {contents: read}
@@ -203,11 +246,15 @@ jobs:
       image: ${{ steps.paths.outputs.image }}
       bench: ${{ steps.paths.outputs.bench }}
       release: ${{ steps.paths.outputs.release }}
+      quick: ${{ steps.quick.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false, fetch-depth: 0}
       - id: paths
-        env: {EVENT: "${{ github.event_name }}", BEFORE: "${{ github.event.before }}"}
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          PROOF: ${{ needs.queue-proof.result }}:${{ needs.queue-proof.outputs.sha }}
         run: |
           # Merge groups and manual runs take the full gate, without publishing.
           ordinary=true database=true browser=true image=true bench=true release=false
@@ -232,6 +279,9 @@ jobs:
               done <<< "$files"
             fi
           elif [ "$EVENT" = push ]; then
+            if [ "$GITHUB_REF" = refs/heads/main ] && [ "$PROOF" = "success:$GITHUB_SHA" ]; then
+              ordinary=false database=false browser=false bench=false
+            fi
             files=$(git diff --name-only --no-renames "$BEFORE" HEAD)
             if [ -n "$files" ] && grep -qvE '^(\.github/|renovate\.json$)' <<< "$files"; then release=true; fi
           fi
@@ -241,13 +291,15 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
       - uses: rknightion/.github/.github/actions/setup-uv@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
-      - run: just hooks fmt-check lint typecheck test-leak leak
+      - id: quick
+        if: github.event_name != 'push' || steps.paths.outputs.ordinary != 'false'
+        run: just hooks fmt-check lint typecheck test-leak leak
         env: {LEAK_SCAN_PUBLIC_ONLY: '1'}
 
   # Build amd64 once when the benchmark and image checks need the same image.
   build:
     needs: changes
-    if: needs.changes.outputs.bench == 'true'
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.bench == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions: {contents: read}
@@ -273,6 +325,7 @@ jobs:
   bench:
     name: bench (${{ matrix.shard }} of 6)
     needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -321,9 +374,11 @@ jobs:
           load: true
           cache-from: type=gha,scope=ci-${{ matrix.arch }}
           cache-to: ${{ github.event_name == 'push' && format('type=gha,scope=ci-{0},mode=max', matrix.arch) || '' }}
-      - run: just image-check airsweeper:ci
+      # A proved push still populates both architecture caches and scans the images.
+      - if: github.event_name != 'push' || needs.changes.outputs.ordinary != 'false'
+        run: just image-check airsweeper:ci
       - name: Check shared harvest recovery
-        if: matrix.arch == 'arm64'
+        if: matrix.arch == 'arm64' && (github.event_name != 'push' || needs.changes.outputs.ordinary != 'false')
         timeout-minutes: 6
         run: just test-cluster airsweeper:ci
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -376,12 +431,15 @@ jobs:
     uses: rknightion/.github/.github/workflows/zizmor.yml@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
   ci-success:
     if: ${{ always() }}
-    needs: [check, search-integration, viewer-browser, changes, build, bench, image, history-scans, secret-scan, actionlint, privacy-sweep, dependency-review, zizmor]
+    needs: [queue-proof, test-tools, check, search-integration, viewer-browser, changes, build, bench, image, history-scans, secret-scan, actionlint, privacy-sweep, dependency-review, zizmor]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
       - env:
+          PROOF: ${{ needs.queue-proof.result }}:${{ needs.queue-proof.outputs.sha }}
+          QUICK: ${{ needs.changes.outputs.quick }}
+          TOOLS: ${{ needs.test-tools.result }}
           RESULTS: ${{ needs.changes.result }} ${{ needs.history-scans.result }} ${{ needs.secret-scan.result }} ${{ needs.zizmor.result }}
           ORDINARY: ${{ needs.changes.outputs.ordinary }}:${{ needs.check.result }}
           DATABASE: ${{ needs.changes.outputs.database }}:${{ needs.search-integration.result }}
@@ -395,6 +453,21 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           [ "$RESULTS" = 'success success success success' ] || exit 1
+          # Read the lookup directly, not the shard selection. Only PRs can
+          # omit individual checks. Other events need the full set or exact proof.
+          expected=true:success
+          quick=success
+          if [ "$EVENT" = push ] && [ "$GITHUB_REF" = refs/heads/main ] && [ "$PROOF" = "success:$GITHUB_SHA" ]; then
+            expected=false:skipped
+            quick=skipped
+          fi
+          [ "$QUICK" = "$quick" ] || exit 1
+          if [ "$EVENT" != pull_request ]; then
+            [ "$TOOLS" = success ] && [ "$IMAGE" = true:success ] || exit 1
+            for result in "$ORDINARY" "$DATABASE" "$BROWSER" "$BUILD" "$BENCH"; do
+              [ "$result" = "$expected" ] || exit 1
+            done
+          fi
           for result in "$ORDINARY" "$DATABASE" "$BROWSER" "$IMAGE" "$BUILD" "$BENCH"; do
             case "$result" in
               true:success|false:skipped) ;;
