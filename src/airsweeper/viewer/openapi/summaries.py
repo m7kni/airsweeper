@@ -193,7 +193,14 @@ _UNKNOWN = obj(
         "description": "Matching rows that this page of faint energy left out as likely noise. "
         "Null in other views and with noise=1."
     },
-    optional={"members": I, "membership": S},
+    optional={
+        "members": I,
+        "membership": S,
+        "spectra": arr(REC)
+        | {
+            "description": "Recordings on this page with stored spectra, when clips are configured."
+        },
+    },
     names={"type": "object", "additionalProperties": S},
     reference=nullable(obj(**_MEASURED, key=_FULL, optional={"overlap": _OVERLAP})),
     items=arr(
@@ -205,6 +212,17 @@ _UNKNOWN = obj(
                 group=UUID,
                 members=I,
                 best_snr_db=nullable(N),
+                snr_quartiles=nullable(arr(N) | {"minItems": 2, "maxItems": 2})
+                | {
+                    "description": "Lower and upper strength quartiles in dB, null if none measured."
+                },
+                repeat_counts=arr(I | {"minimum": 0})
+                | {
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "description": "Measured repeat intervals in seconds: below 1, 1 to below 10, "
+                    "10 to below 60, and 60 or more.",
+                },
                 structured=B,
                 repeating=B,
                 optional={"overlap": _OVERLAP},
@@ -458,9 +476,9 @@ OPERATIONS = {
                 for name in _MEASURES
             },
         },
-        description="Groups rank all matching members. Clear and faint filter 50 candidates at a "
-        "time. Faint passes over up to 1,000 rows of likely noise to find them. The moves view "
-        "ignores measurements.",
+        description="Groups rank all matching members. Clear and faint apply measurement filters "
+        "before paging. Faint checks up to 1,000 matching rows for likely noise to show up to 50. "
+        "The moves view ignores measurements.",
     ),
     "POST /unknown/preview": op(
         obj(selection=UUID, items=I, target=nullable(UUID)),
