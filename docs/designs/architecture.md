@@ -2127,7 +2127,8 @@ from an earlier release, until the models' rows for that call arrive. Rebuild co
 A clip loaded after its parent adds only new transmissions to the search copy.
 The data file path names the parent plan and ordinal. The importer checks the
 reader, type, frequency, time and event details against the loaded parent.
-Unknown energy can repeat across readers. The sealed store keeps every row.
+Unknown energy can repeat across readers. A packet whose message check passes only in the
+clip counts as new, beside the header kept from the parent. The sealed store keeps every row.
 The recording setup counts repeats by kind so finalisation can reconcile both copies.
 The viewer checks the full clip key and attempt against its catalogue before using
 a clip result to explain a signal in its parent.

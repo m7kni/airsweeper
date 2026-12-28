@@ -354,7 +354,8 @@ def repeats(pg, parent):
     The event key includes the recording. Compare the other parts of that key on
     the absolute clock, allowing the packet slicer's phase tolerance. Unknown
     energy can come from different readers. Different pages in a frame have
-    different event indices, even when they share text and an onset.
+    different event indices, even when they share text and an onset. A packet that
+    the clip completes is no repeat of the header alone, though their raw bytes agree.
     """
     return pg.execute(
         """WITH repeated AS (
@@ -370,6 +371,8 @@ def repeats(pg, parent):
               AND e.raw IS NOT DISTINCT FROM decode(i.v->>'raw','hex')
               AND e.fields->'decoded'->>'text' IS NOT DISTINCT FROM i.f->'decoded'->>'text'
               AND e.fields->'decoded'->>'address' IS NOT DISTINCT FROM i.f->'decoded'->>'address'
+              AND (e.fields->'decoded'->>'message_check' IS NOT NULL
+                   OR i.f->'decoded'->>'message_check' IS NULL)
               AND e.fields->>'slot' IS NOT DISTINCT FROM i.f->>'slot'
               AND e.fields->>'source' IS NOT DISTINCT FROM i.f->>'source'
               AND e.fields->>'destination' IS NOT DISTINCT FROM i.f->>'destination'
