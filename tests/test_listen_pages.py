@@ -10,7 +10,20 @@ import pytest
 
 from airsweeper import cli, listen_paging
 from airsweeper.synth import paging
+from airsweeper.synth.base import bits_of, fm
 from airsweeper.synth.scene import mix, write_scene
+
+
+def test_numeric_punctuation():
+    frame, words = paging._pocsag_message(np.random.default_rng(11), 0)
+    # M.584-2: numeric codes 15, 1, 2, 3, 14 sent least significant bit first.
+    message = paging._bch(bits_of(0b1_1111_1000_0100_1100_0111, 21))
+    batch = [bits_of(paging.POCSAG_IDLE, 32)] * 16
+    batch[2 * frame : 2 * frame + 2] = [words[0], message]
+    bits = np.concatenate([np.tile([1, 0], 288), bits_of(paging.POCSAG_SYNC, 32), *batch])
+    iq = fm(paging._hold(4500 * (1 - 2.0 * bits), 1200), paging.RATE)
+    rows, _ = listen_paging.read(iq, paging.RATE, "pocsag")
+    assert [row["text"] for _, passed, row in rows if passed] == ["(123)"]
 
 
 @pytest.mark.parametrize("mode", ["pocsag", "flex"])
