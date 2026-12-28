@@ -140,7 +140,12 @@ class Recorder:
             self.catalogue.finish_pass(pass_id)
 
     def _gain(self, item: Slice) -> float:
-        if self.radio.agc or self.radio.gains:
+        if (
+            self.radio.agc
+            or self.radio.gains
+            or self.radio.driver == "ka9q"
+            or self.radio.direct_sampling
+        ):
             # These modes replace the overall gain. Do not run manual gain probes.
             return 0.0
         if isinstance(item.gain, int | float):

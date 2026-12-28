@@ -110,6 +110,11 @@ def keys(radio: Radio) -> list[str]:
         with suppress(ValueError):
             serial = f"{int(serial, 16):016x}"
         names = [serial]
+    elif radio.driver in {"airspyhf", "hydrasdr"}:
+        # Reserve the whole family, including a caller selecting the first device.
+        names = ["native"]
+    elif radio.driver == "ka9q":
+        names = [f"{radio.ka9q_group}:{radio.ka9q_port}:{radio.ka9q_ssrc}"]
     elif radio.driver == "sdrplay":
         # The proprietary service belongs to the child alone. Even enumerating
         # it here would let a blocked service stall the parent.

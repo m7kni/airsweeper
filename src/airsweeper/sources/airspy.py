@@ -74,6 +74,8 @@ class Airspy:
         if result != OK:
             raise SourceError(f"cannot open the Airspy: {self._say(result)}")
         try:
+            # airspyone_host v1.0.10 airspy.h: 0 disables USB sample packing.
+            self._check(self._library.airspy_set_packing(self._device, c_uint8(0)))
             self._check(self._library.airspy_set_sample_type(self._device, c_int(INT16_IQ)))
             self._check(self._library.airspy_set_rf_bias(self._device, c_uint8(0)))
         except BaseException:

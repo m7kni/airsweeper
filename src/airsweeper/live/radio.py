@@ -170,6 +170,11 @@ class Session:
         if mode not in dsp.WIDTHS:
             raise Refusal(f"mode must be one of {', '.join(dsp.WIDTHS)}")
         low, high = reach(self.radio, self.info)
+        if self.radio.driver == "airspyhf":
+            if hz <= 31_000_000:
+                high = min(high, 31_000_000)
+            else:
+                low = max(low, 60_000_000)
         if not low <= hz <= high:
             raise Refusal(f"this radio covers {low / 1e6:g} to {high / 1e6:g} MHz")
         # A smaller rate than the best is kinder to the computer and the disk.
@@ -190,6 +195,10 @@ class Session:
             # beside the centre, where the radio has a spike of its own
             centre = round(hz + room / 4)
             centre = centre if centre <= high else round(hz - room / 4)
+            if self.radio.driver == "ka9q":
+                centre = self.radio.ka9q_centre_hz
+                if abs(hz - centre) > room:
+                    raise Refusal("outside the fixed ka9q channel")
             self.tuning = {
                 "hz": hz,
                 "mode": mode,

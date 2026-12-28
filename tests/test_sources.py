@@ -167,6 +167,7 @@ def test_airspy_keeps_every_sample_after_settling(tmp_path: Path) -> None:
     assert captured.samples == numbers.size == RATE // 2
     assert np.array_equal(numbers, np.arange(first, first + RATE // 2))
     assert captured.dropped == 0
+    assert ("airspy_set_packing", 0) in library.calls
     assert ("airspy_set_freq", 100_000_000) in library.calls
     assert ("airspy_set_linearity_gain", 14) in library.calls
     assert ("airspy_set_rf_bias", 0) in library.calls  # power on the aerial socket stays off
@@ -265,7 +266,9 @@ def test_capture_driver_airspy_rejects_invalid_serial_before_open(serial: str) -
     assert library.calls == []
 
 
-@pytest.mark.parametrize("setting", ["airspy_set_sample_type", "airspy_set_rf_bias"])
+@pytest.mark.parametrize(
+    "setting", ["airspy_set_packing", "airspy_set_sample_type", "airspy_set_rf_bias"]
+)
 def test_capture_driver_airspy_closes_after_initial_setting_fails(setting: str) -> None:
     library = Library(refuse=setting)
     with pytest.raises(SourceError, match="AIRSPY_ERROR_MADE_UP"):

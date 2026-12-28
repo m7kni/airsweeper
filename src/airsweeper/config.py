@@ -6,6 +6,7 @@ import math
 import tomllib
 import types
 from dataclasses import MISSING, dataclass, field, fields, is_dataclass
+from ipaddress import IPv4Address
 from pathlib import Path
 from typing import Any, Union, get_args, get_origin, get_type_hints
 
@@ -123,6 +124,10 @@ class Radio:
     direct_sampling: int | None = None
     clock_source: str | None = None
     time_source: str | None = None
+    ka9q_group: str = field(default="", repr=False)
+    ka9q_port: int = 0
+    ka9q_ssrc: int = field(default=0, repr=False)
+    ka9q_centre_hz: int = 0
     soapy_driver: str | None = None
     channel: int = 0
     allowed_drivers: tuple[str, ...] = DEFAULT_SOAPY_DRIVERS
@@ -244,12 +249,31 @@ def _check(config: Config) -> None:
         _check_gain(radio.gain, {"auto"})
         _check_front_end(radio)
         _check_soapy(radio)
+        check_ka9q(radio)
     for plan in config.passes:
         if plan.seconds <= 0 or plan.visits < 1:
             raise ConfigError(f"pass {plan.name}: seconds and visits must be more than zero")
         if any(low >= high for low, high in plan.ranges_mhz):
             raise ConfigError(f"pass {plan.name}: a range must run from low to high")
         _check_gain(plan.gain, {"", "auto"})
+
+
+def check_ka9q(radio: Radio) -> None:
+    """Require an explicit, complete multicast subscription. Do not resolve host names."""
+    if radio.driver != "ka9q":
+        if radio.ka9q_group or radio.ka9q_port or radio.ka9q_ssrc or radio.ka9q_centre_hz:
+            raise ConfigError("ka9q settings require driver ka9q")
+        return
+    try:
+        multicast = IPv4Address(radio.ka9q_group).is_multicast
+    except ValueError:
+        multicast = False
+    if not multicast or not 1 <= radio.ka9q_port <= 65535 or not 1 <= radio.ka9q_ssrc < 2**32:
+        raise ConfigError("ka9q needs an IPv4 multicast group, port and positive 32-bit SSRC")
+    if not 1000 <= radio.rate_hz <= 1_000_000_000 or radio.ka9q_centre_hz < radio.rate_hz / 2:
+        raise ConfigError("ka9q needs rate_hz and a valid ka9q_centre_hz")
+    if radio.gain not in ("auto", 0):
+        raise ConfigError("ka9q gain belongs to the sender")
 
 
 def _check_front_end(radio: Radio) -> None:
