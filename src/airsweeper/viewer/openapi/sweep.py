@@ -164,6 +164,31 @@ OPERATIONS = {
         ),
         query=_PAGE,
     ),
+    "GET /sweep/{snapshot}/quiet": op(
+        obj(
+            quiet=arr(
+                obj(
+                    centre_hz=I,
+                    radio=S,
+                    rate_hz=I,
+                    usable_hz=I,
+                    report=obj(
+                        answer=enum("quiet", "faint signal", "not enough data"),
+                        recordings=I,
+                        expected=I,
+                        verdict=nullable(S),
+                        carrier_db=_LEVEL,
+                        steady_db=_LEVEL,
+                        burst_db=_LEVEL,
+                        faint=arr(obj(low_hz=I, high_hz=I, over_db=N)),
+                    ),
+                )
+            )
+            | {"maxItems": 50},
+            **_CONTINUATION,
+        ),
+        query=_PAGE,
+    ),
     "GET /sweep/{snapshot}/plan": op(
         obj(
             plan=arr(

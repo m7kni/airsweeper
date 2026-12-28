@@ -9,6 +9,7 @@ import { anchor, badge, button, check, facts, field, note, tabs } from "../core/
 import { megahertz } from "../core/results.js";
 import { message } from "../core/states.js";
 import { dateOf, full, time } from "../core/time.js";
+import { quiet } from "./sweep-quiet.js";
 
 const db = (v) => v == null ? "Unknown" : `${v.toFixed(1)} dB`;
 const percent = (v) => v == null ? "Unknown" : `${+(v * 100).toFixed(2)}%`;
@@ -354,7 +355,7 @@ async function render(view, ctx) {
     p.b ||= s.radios.find((r) => r !== p.a);
     p.order ||= "-last";
     const list = h("div", {}, message("loading"));
-    const panels = [["signals", "Signals"], ["growth", "New finds"], ["compare", "Radio comparison"], ["plan", "Plan"], ["outcomes", "Detector outcomes"]];
+    const panels = [["signals", "Signals"], ["growth", "New finds"], ["compare", "Radio comparison"], ["plan", "Plan"], ["outcomes", "Detector outcomes"], ["quiet", "Quiet channels"]];
     body.append(tabs("Sweep views", panels.map(([name, title]) => [title, url({}, name), tab === name])),
       h("div", { class: "acts sweep-info" },
         badge(`${label(s.main)} main`), badge(`${label(s.sensitive)} sensitive · ${label(s.additional)} new`),
@@ -368,6 +369,12 @@ async function render(view, ctx) {
     }
     const offset = Number(p.offset || 0);
     const paging = { offset, a: p.a, b: p.b };
+    if (tab === "quiet") {
+      body.append(list);
+      const data = await get(`${root}/quiet`, { offset }, ctx.signal);
+      list.replaceChildren(quiet(data.quiet), pages(offset, data.next, next));
+      return;
+    }
     if (["growth", "compare", "plan"].includes(tab)) {
       body.append(list);
       const data = await get(`${root}/${tab}`, paging, ctx.signal);

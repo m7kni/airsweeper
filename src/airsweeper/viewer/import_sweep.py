@@ -18,7 +18,7 @@ from airsweeper.catalogue import SCHEMA, Catalogue
 from airsweeper.model import NAMED_BY, Certainty
 from airsweeper.storage import Folder, survey_path
 from airsweeper.survey import Survey
-from airsweeper.viewer import survey_faults
+from airsweeper.viewer import survey_faults, survey_quiet
 from airsweeper.viewer.settings import resolve
 
 _BINS = 128
@@ -40,7 +40,9 @@ def _label(kind: str | None) -> str:
 
 _VISITS = """SELECT r.id,r.name,r.centre_hz,r.rate_hz,r.usable_hz,start_utc(r.start) AS at,
     r.seconds,r.gain,r.dropped,q.label,p.name AS stage,a.recording IS NOT NULL AS done,
-    a.not_examined,a.floor_db,a.clip
+    a.not_examined,a.floor_db,a.clip,
+    r.state IN ('done','removed') AND r.error IS NULL AND a.not_examined=0
+    AND a.errors='[]' AND coalesce(r.dropped,0)=0 AS complete
     FROM recording r JOIN radio q ON q.id=r.radio LEFT JOIN pass p ON p.id=r.pass
     LEFT JOIN analysis a ON a.recording=r.id ORDER BY r.centre_hz,at,r.id"""
 
@@ -148,6 +150,7 @@ def _signals(
 
 def _spectrum(
     pg: psycopg.Connection,
+    db: sqlite3.Connection,
     folder: Folder,
     snapshot: UUID,
     visits: dict[int, sqlite3.Row],
@@ -158,7 +161,11 @@ def _spectrum(
     trace = np.full(len(markers), np.nan)
     for centre, group in groupby(visits.values(), lambda r: r["centre_hz"]):
         latest = {}
+        tunings: dict[tuple[str, int, int], survey_quiet.Coverage] = {}
         for r in group:
+            key = (r["label"], r["rate_hz"], r["usable_hz"])
+            coverage = tunings.setdefault(key, survey_quiet.Coverage())
+            coverage.expected += 1
             if not r["done"]:
                 continue
             path = survey_path(folder.root, r["name"])
@@ -180,6 +187,8 @@ def _spectrum(
             valid = (bins >= 0) & (bins < len(trace))
             np.fmax.at(trace, bins[valid], peak[valid])
             latest[r["label"]] = hz, mean
+            coverage.add(r, survey)
+        survey_quiet.publish(pg, db, snapshot, centre, tunings)
         for a, b in combinations(sorted(latest), 2):
             fa, ma = latest[a]
             fb, mb = latest[b]
@@ -259,7 +268,7 @@ def import_sweep(pg: psycopg.Connection, folder: Folder) -> UUID:
                 )
         survey_faults.publish(pg, db, snapshot, visits)
         _signals(pg, db, snapshot, visits, plan)
-        _spectrum(pg, folder, snapshot, visits, low, cell, markers)
+        _spectrum(pg, db, folder, snapshot, visits, low, cell, markers)
     return snapshot
 
 

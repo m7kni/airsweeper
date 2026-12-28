@@ -28,6 +28,12 @@ The **Main** and **Sensitive** scans can both report a signal. **Side by side** 
 * **Only** means exactly one radio reported a hit. Other radios may have missed the signal or never visited that frequency. The list subtracts the second radio's peak level from the first. **Radio comparison** instead takes the median difference of the two mean traces at a common tuning. It needs at least two bins where either mean exceeds 10 dB above the floor. The visits may have taken place at different times.
 * **Plan** shows how many planned visits have analysis results. An absent plan or an unchecked loss is unknown. The saved plan may cover only one stage.
 
+## Check a quiet range
+
+Choose **Quiet channels** to see the recordings averaged for each radio and tuning. **Quiet** means the survey found nothing above the limits shown. **Faint signal** means a peak stands out in the average. It may be part of a stronger signal. Averages help with steady signals, not short bursts or transmissions at other times.
+
+Both answers need at least two comparable recordings, complete coverage of the recorded visits and measurable limits. Otherwise the answer is **Not enough data**. A known signal rules out quiet even when there are no faint peaks. If an older snapshot has no report, import the survey again to calculate one.
+
 ## Where the history comes from
 
 Install the search extra and run `airsweeper viewer migrate` with the viewer settings. After analysis finishes, run this command with the survey data folder and the same viewer settings:

@@ -205,6 +205,20 @@ async def history(request: Request) -> JSONResponse:
     return _page("visits", rows, values, signal=signals[0], neighbours=neighbours)
 
 
+async def quiet(request: Request) -> JSONResponse:
+    """Saved limits and faint peaks by tuning. An absent report is not silence."""
+    async with _open(request) as conn:
+        values = await _params(request, conn)
+        rows = await _rows(
+            conn,
+            """SELECT centre_hz,radio,rate_hz,usable_hz,report
+            FROM viewer_derived.sweep_quiet WHERE sweep=%(id)s
+            ORDER BY centre_hz,radio,rate_hz,usable_hz LIMIT %(limit)s OFFSET %(offset)s""",
+            values,
+        )
+    return _page("quiet", rows, values)
+
+
 async def plan(request: Request) -> JSONResponse:
     """Planned and analysed visits per receiver and tuning, in plan order."""
     async with _open(request) as conn:
@@ -307,6 +321,7 @@ routes = [
     Route("/sweep/events", events),
     Route("/sweep/{snapshot:uuid}/signals", signals),
     Route("/sweep/{snapshot:uuid}/signals/{key:uuid}", history),
+    Route("/sweep/{snapshot:uuid}/quiet", quiet),
     Route("/sweep/{snapshot:uuid}/plan", plan),
     Route("/sweep/{snapshot:uuid}/outcomes", outcomes),
     Route("/sweep/{snapshot:uuid}/compare", compare),
