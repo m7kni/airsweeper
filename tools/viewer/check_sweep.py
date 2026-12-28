@@ -3,7 +3,7 @@
 from playwright.sync_api import Page, expect
 
 from tests.viewer.data.sweep import fill
-from tools.viewer.check_search import prepare, visit
+from tools.viewer.check_search import prepare, settled, shown, stored, visit
 from tools.viewer.run import Viewer
 
 
@@ -69,6 +69,15 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(page.get_by_label("From, in MHz")).to_have_value("150")
     expect(page.get_by_label("Below, in MHz")).to_have_value("150")
     assert page.evaluate("document.body.scrollWidth <= innerWidth")
+
+    # A channel with both calls and routine frames must keep both in Search.
+    visit(page, viewer, "#/sweep")
+    page.get_by_label("Exact frequency in MHz").fill("450.025")
+    page.get_by_role("button", name="Look up").click()
+    expect(page.get_by_role("table", name="Individual events")).to_contain_text("frame")
+    page.get_by_role("link", name="Open in Search", exact=True).click()
+    settled(page)
+    assert shown(page) == stored(viewer, "e.freq_hz=450025000")
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:

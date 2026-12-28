@@ -17,7 +17,8 @@ const when = (v) => v ? h("time", { datetime: v, title: full(v) }, dateOf(v), h(
 const share = (r) => r.covered && r.heard != null ? `${r.heard}/${r.covered} · ${percent(r.heard / r.covered)}` : r.heard == null ? "Unknown" : `${r.heard} / unknown`;
 const scan = (r) => r.scan === "main" ? "Main" : r.additional ? "Sensitive · new" : "Sensitive";
 const difference = (r, a, b) => r.levels[a] == null || r.levels[b] == null ? "Unknown" : db(r.levels[a] - r.levels[b]);
-const search = (freq) => link("search", { filters: { freq } });
+// The events table includes routine frames. Keep them visible when following its link.
+const search = (freq) => link("search", { filters: { freq, routine: "yes" } });
 const label = (v) => v == null ? "Unknown" : count(v);
 
 function table(name, headings, rows) {
