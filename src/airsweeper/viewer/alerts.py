@@ -205,12 +205,13 @@ async def evaluate(
         else ""
     )
     write = (
-        f""", tracked AS ({items.remembering("SELECT DISTINCT id FROM refs")}),
+        f""", {items.remembering("SELECT DISTINCT id FROM refs")},
         saved AS (INSERT INTO viewer.alert_key(follow,ref)
         SELECT %(follow)s,ref FROM ({remember}) a ON CONFLICT DO NOTHING)"""
         if follow
         else ""
     )
+    deferred = items.DEFERRED if follow else "ARRAY[]::jsonb[]"
     sample = f"""jsonb_build_object('key',key,'recording',replace(recording::text,'-',''),
         'kind',kind,'t',t,'freq_hz',freq_hz,'type',protocol,'first',{labels})"""
     if local:
@@ -239,7 +240,8 @@ async def evaluate(
         fresh AS MATERIALIZED (SELECT DISTINCT ON (unit) * FROM units u {unseen}
             ORDER BY unit,(id=unit) DESC,t,key,recording) {write}
         SELECT count(*),bit_xor(hashtextextended(key||recording::text,0)),
-            ARRAY(SELECT {sample} FROM fresh ORDER BY t DESC,key,recording LIMIT %(examples)s)
+            ARRAY(SELECT {sample} FROM fresh ORDER BY t DESC,key,recording LIMIT %(examples)s),
+            {deferred}
         FROM fresh"""
     params = compiled.params | {
         "rec": recording,
@@ -247,5 +249,8 @@ async def evaluate(
         "examples": EXAMPLES,
         "waiting": waiting,
     }
-    [(count, check, examples)] = await (await conn.execute(query.encode(), params)).fetchall()
+    [(count, check, examples, deferred_refs)] = await (
+        await conn.execute(query.encode(), params)
+    ).fetchall()
+    await items.finish_remembering(conn, deferred_refs)
     return {"count": count, "check": check, "items": examples}

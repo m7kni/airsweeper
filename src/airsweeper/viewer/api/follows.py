@@ -169,13 +169,15 @@ async def seen(request: Request) -> JSONResponse:
             raise Problem("stale", _STALE, 409)
         found = await match.compile(conn, Filter.read(row[0]), place.marker)
         sql = f"""WITH fits AS MATERIALIZED ({_FITS.format(where=found.where)}),
-            tracked AS ({items.remembering("SELECT id FROM fits")}),
+            {items.remembering("SELECT id FROM fits")},
             remember AS (INSERT INTO viewer.follow_seen(follow,recording,key)
                 SELECT %(follow)s,recording,key FROM fits ON CONFLICT DO NOTHING)
-            {_CHECK}"""
+            SELECT ({_CHECK}),{items.DEFERRED}"""
         rows = await conn.execute(sql.encode(), found.params | {"follow": key})
-        if await rows.fetchone() != (place.uid,):
+        [(checksum, deferred)] = await rows.fetchall()
+        if checksum != place.uid:
             raise Problem("stale", _STALE, 409)  # rollback the mark too
+        await items.finish_remembering(conn, deferred)
     return JSONResponse({"marked": paging.stamp(place.t)})
 
 
