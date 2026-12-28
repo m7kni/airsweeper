@@ -48,6 +48,33 @@ def test_static_description(tmp_path: Path) -> None:
             validator.evolve(schema=schema).validate(reply.json())
 
 
+def test_open_replies_and_strict_requests(tmp_path: Path) -> None:
+    with TestClient(create_app(settings(tmp_path)), "http://localhost") as client:
+        document = client.get(_URL).json()
+        path = "/api/v1/search/fields"
+        fields_reply = client.get(path).json()
+    validator = Draft202012Validator(document)
+
+    def reply(operation: dict) -> Draft202012Validator:
+        return validator.evolve(
+            schema=operation["responses"]["200"]["content"]["application/json"]["schema"]
+        )
+
+    reply(document["paths"][path]["get"]).validate(fields_reply | {"future": True})
+    resolve = document["paths"]["/api/v1/items/resolve"]["post"]
+    request = validator.evolve(
+        schema=resolve["requestBody"]["content"]["application/json"]["schema"]
+    )
+    link = {"key": "a" * 64, "recording": "b" * 32}
+    request.validate({"items": [link]})
+    assert not request.is_valid({"items": [link | {"future": True}]})
+    assert not request.is_valid({"items": [link], "future": True})
+    candidates = [link | {"future": True}, link | {"recording": "c" * 32}]
+    result = {"status": "ambiguous", "candidates": candidates, "more": False, "future": True}
+    reply(resolve).validate({"items": [result]})
+    assert not reply(resolve).is_valid({"items": [result | {"more": "not a boolean"}]})
+
+
 def test_map_with_and_without_an_archive(tmp_path: Path) -> None:
     config = settings(tmp_path, "map_file = 'invented.pmtiles'")
     path = "/api/v1/map.pmtiles"
