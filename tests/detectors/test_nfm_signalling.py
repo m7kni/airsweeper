@@ -31,10 +31,12 @@ def test_signalling_prefix_keeps_quieter_data(prefix: str) -> None:
 
 
 @pytest.mark.parametrize("mode", ["aprs", "ax25-1200"])
-def test_packet_bursts_are_not_voice(mode: str) -> None:
+@pytest.mark.parametrize(("snr", "seeds"), [(6, 10), (18, 3)])
+def test_packet_bursts_are_not_voice(mode: str, snr: int, seeds: int) -> None:
+    # At high SNR, exact off-air zeros can dominate after removing the bursts.
     mistaken = []
-    for seed in range(10):
-        observed, found = one(mode, 6, seed=seed, detectors=["nfm-voice"])
+    for seed in range(seeds):
+        observed, found = one(mode, snr, seed=seed, detectors=["nfm-voice"])
         assert observed is not None
         assert not [f.error for o in found for f in o.findings if f.error]
         if any(evidence(o, "nfm-voice") for o in found):

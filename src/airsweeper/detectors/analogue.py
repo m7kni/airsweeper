@@ -8,6 +8,7 @@ for 1200 bit/s packet radio.
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
@@ -157,34 +158,37 @@ class Speech:
         return self.rhythm_db - 2.0
 
 
-def _signalling(
-    power: NDArray[np.float64],
-    hz: NDArray[np.float64],
-    level: NDArray[np.float64],
-    reference: float,
-) -> bool:
-    """Look at the loud frames without giving the gaps a vote on rhythm."""
-    loud = level >= 0.5 * reference
-    peaks = power[loud]
-    # A stepped call spreads its energy across the average spectrum, but
-    # within each digit a single Hann main lobe holds nearly all the power.
-    lobes = peaks[:, :-2] + peaks[:, 1:-1] + peaks[:, 2:]
-    pure = lobes.max(axis=1) > 0.8 * level[loud]
-    if pure.sum() >= 4 and pure.mean() >= 0.5:
-        return True
-
-    # Bell 202 changes tone too fast for one line per frame. The two tones
-    # and their keying sidebands fill the middle of the band, with little
-    # bass. Require a steady level inside bursts as well as this spectrum.
-    burst = level >= 0.1 * reference
-    spectrum = power[burst].sum(axis=0)
-    total = spectrum.sum()
-    middle = (hz >= 800) & (hz <= 2600)
-    return bool(
-        spectrum[middle].sum() > 0.85 * total
-        and spectrum[hz < 800].sum() < 0.05 * total
-        and np.std(10 * np.log10(level[burst])) < 2.0
-    )
+def _signal_frames(
+    band: NDArray[np.float64], hz: NDArray[np.float64], level: NDArray[np.float64]
+) -> NDArray[np.bool_]:
+    """Test steady runs separately so a loud call cannot mask quieter audio."""
+    # Split on a level step or a change to broadband audio, even if the
+    # transmitter stays keyed. Include frames spanning two adjacent tones.
+    lobes = band[:, :-2] + band[:, 1:-1] + band[:, 2:]
+    tonal = lobes.max(axis=1) / level
+    middle = band[:, (hz >= 800) & (hz <= 2600)].sum(axis=1)
+    bass = band[:, hz < 800].sum(axis=1)
+    packet = (middle > 0.75 * level) & (bass < 0.1 * level)
+    candidate = (tonal > 0.4) | packet
+    db = 10 * np.log10(level)
+    step = np.abs(np.diff(db)) > 6
+    edges = np.flatnonzero(step | np.diff(candidate)) + 1
+    bounds = np.r_[0, edges, level.size]
+    mask = np.zeros(level.size, dtype=bool)
+    for start, end in itertools.pairwise(bounds):
+        if not candidate[start] or end - start < 3:
+            continue
+        run = slice(start, end)
+        # A stepped call stays within one Hann main lobe between changes.
+        # Bell 202 fills the middle band with little bass at a steady level.
+        total = level[run].sum()
+        if np.mean(tonal[run] > 0.8) >= 0.5 or (
+            middle[run].sum() > 0.85 * total
+            and bass[run].sum() < 0.05 * total
+            and np.std(db[run]) < 2.0
+        ):
+            mask[run] = True
+    return mask
 
 
 def speech(
@@ -196,26 +200,46 @@ def speech(
     if count < 12:
         return Speech(0, 0, 1, 0, 0)
     frames = audio[: count * frame].reshape(count, frame) * np.hanning(frame)
-    power = np.abs(fft.rfft(frames, axis=1)) ** 2
     hz = np.fft.rfftfreq(frame, 1 / AUDIO_HZ)
     voice = (hz >= 300) & (hz <= 3000)
     above = (hz >= 3400) & (hz <= 3900)
     # noise in the voice band, judged from just above it
     weight = hz**2 if noise_shape == "rising" else np.ones_like(hz)
-    noise = np.median(power[:, above].mean(axis=1)) / weight[above].mean() * weight
-    clean = np.maximum(power - noise, 0)
-    band = clean[:, voice]
-    level = band.sum(axis=1) + 1e-12
+
+    def denoise(rows: NDArray[np.float64]) -> NDArray[np.float64]:
+        power = np.abs(fft.rfft(rows, axis=1)) ** 2
+        noise = np.median(power[:, above].mean(axis=1)) / weight[above].mean() * weight
+        return np.maximum(power - noise, 0)
+
+    clean = denoise(frames)
+    level = clean[:, voice].sum(axis=1) + 1e-12
+    indices = None
+    if reject_signalling:
+        excluded = _signal_frames(clean[:, voice], hz[voice], level)
+        if excluded.any():
+            indices = np.flatnonzero(~excluded)
+            if indices.size < 12:
+                return Speech(0, 0, 1, 0, 0)
+            # Re-estimate the noise without the signalling. After removing a
+            # burst even the 90th percentile may be an off-air frame, so
+            # the logarithm floor must not count as activity.
+            clean = denoise(frames[indices])
+            level = clean[:, voice].sum(axis=1) + 1e-12
     loud = float(np.percentile(level, 90))
     on = level > loud * 1e-3
+    if indices is not None:
+        on &= level > 1e-12
     heard = level[on]
     if heard.size < 12:
-        return Speech(0, 0, 1, 0, 0)
-    if reject_signalling and _signalling(band, hz[voice], level, loud):
         return Speech(0, 0, 1, 0, 0)
     rhythm = float(np.std(10 * np.log10(np.maximum(heard, loud * 3e-3))))
     moves = 10 * np.log10(np.maximum(level, loud * 3e-3))
     pairs = on[1:] & on[:-1]
+    if indices is not None:
+        # Do not measure rhythm across a removed interval.
+        pairs &= np.diff(indices) == 1
+        if pairs.sum() < 2 or not np.ptp(moves[1:][pairs]) or not np.ptp(moves[:-1][pairs]):
+            return Speech(0, 0, 1, 0, 0)
     slow = float(np.corrcoef(moves[1:][pairs], moves[:-1][pairs])[0, 1]) if rhythm > 0 else 0.0
     mean = clean[on].mean(axis=0)
     total = float(mean[hz > 260].sum()) + 1e-12
