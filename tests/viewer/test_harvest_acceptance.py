@@ -1,8 +1,10 @@
 """Restore selected receipts, not samples, workers or previous load marks."""
 
 import json
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -126,10 +128,48 @@ def test_import_acceptance_from_export(postgres, postgres_template, tmp_path, ca
     assert "verified 3 failed 0" in run("verify")
     assert "loaded 3 failed 0" in run("load")
     assert "signals 3" in run("finalise")
+    assert target.execute("SELECT count(*) FROM radio.reading_minute").fetchone() == (3,)
     run(*install)
     assert "loaded 0 failed 0" in run("load")
     assert leases.counts(target, key) == {"done": 3, "loaded": 3}
     assert leases.mode_of(target, key, "test") == "pause"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("orphan", ["result", "observation"])
+def test_import_ownership(postgres, tmp_path, legacy, orphan):
+    pg, dsn = postgres
+    settings, store, manifest, records = export(tmp_path, dsn)
+    source = store if legacy else manifest.parent / "harvest.db"
+    with closing(sqlite3.connect(source)) as db, db:
+        db.execute("PRAGMA foreign_keys=OFF")
+        if orphan == "result":
+            owner = records[2 if legacy else 1]["metadata"]
+            db.execute("UPDATE result SET path='missing' WHERE path=?", (owner,))
+        else:
+            db.execute("UPDATE observations SET recording=99 WHERE recording=1")
+    if legacy:
+        records[2]["digest"] = records[3]["digest"] = digest(source)
+    else:
+        body = json.loads(manifest.read_text())
+        body["files"]["harvest.db"] = digest(source)
+        manifest.write_text(json.dumps(body))
+        records[1]["digest"] = digest(manifest)
+    pg.execute(leases.SCHEMA, prepare=False)
+    with pytest.raises(leases.PlanError, match="inconsistent"):
+        cluster.command([settings, *arguments(tmp_path / "export", records, store)])
+    assert not pg.execute("SELECT 1 FROM radio.harvest_plan").fetchone()
+
+
+def test_import_missing_control(postgres, tmp_path):
+    pg, dsn = postgres
+    settings, store, _, records = export(tmp_path, dsn)
+    cluster.command([settings, *arguments(tmp_path / "export", records, store)])
+    plan = records[0]["plan"]
+    pg.execute("DELETE FROM radio.harvest_control WHERE plan=%s", (plan,))
+    with pytest.raises(leases.PlanError, match="plan has not been seeded"):
+        cluster.command([settings, "load", "--legacy", str(store)])
+    assert leases.counts(pg, plan) == {"done": 3, "loaded": 0}
 
 
 def test_import_acceptance(postgres, tmp_path, capsys):
@@ -151,6 +191,8 @@ def test_import_acceptance(postgres, tmp_path, capsys):
     assert leases.counts(pg, plan) == {"done": 3, "loaded": 0}
     assert leases.mode_of(pg, plan, "test") == "pause"
     assert leases.claim(pg, plan, cfg, []) is None
+    status = json.loads(act("status"))
+    assert (status["plan_size"], status["total"], status["omitted"]) == (5, 3, 2)
     assert not Path(cfg["spool"]).exists()
     assert pg.execute("""SELECT ordinal,node,attempt,artifact,accepted,legacy_id,digest
           FROM radio.harvest_job ORDER BY ordinal""").fetchall() == [
