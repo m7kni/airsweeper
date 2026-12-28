@@ -9,9 +9,9 @@ from contextlib import asynccontextmanager
 from psycopg import AsyncConnection, IsolationLevel, errors
 from psycopg_pool import AsyncConnectionPool
 
+from airsweeper.viewer import migrate
 from airsweeper.viewer.errors import Problem
 
-SCHEMA = 1  # the search_version this code reads
 READ_SECONDS = 10.0
 
 log = logging.getLogger(__name__)
@@ -90,13 +90,16 @@ class Database:
 
     async def check(self) -> None:
         """Raise unless the search database answers and has the schema this code reads."""
-        wrong = Problem("wrong_schema", "The search database has another schema version.", 503)
         async with self.read(3) as conn:
             try:
-                row = await (
-                    await conn.execute("SELECT max(version) FROM search_version")
-                ).fetchone()
-            except errors.UndefinedTable as error:
-                raise wrong from error
-        if row != (SCHEMA,):
-            raise wrong
+                await migrate.verify(conn, editing=self._edit is not None)
+            except (
+                ValueError,
+                errors.UndefinedTable,
+                errors.UndefinedColumn,
+                errors.InvalidSchemaName,
+                errors.InsufficientPrivilege,
+            ) as error:
+                raise Problem(
+                    "wrong_schema", "Database migrations are incomplete or incompatible.", 503
+                ) from error

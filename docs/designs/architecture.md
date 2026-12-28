@@ -370,6 +370,22 @@ snapshot to the viewer's derived schema. Its merged signal keys have meaning onl
 that snapshot. The viewer reads search events independently by frequency, so reloading
 the search copy cannot attach an old identification to a different event.
 
+PostgreSQL upgrades use [one runner](../../src/airsweeper/viewer/migrate.py) but two writers.
+The loader upgrades `radio` and, if provisioned for it, `control` together. The loader needs
+no right to create schemas. For a separate `control` schema, grant the viewer reader usage
+and permission to read `control.migration`. The existing harvest queue stays in `radio`.
+The edit role runs `viewer migrate` for `viewer` and `viewer_derived` in one transaction.
+Neither writer needs permission to change the other writer's tables.
+
+Start with a new database, not one with untracked tables or a name-only migration history.
+Keep the original database, recordings and sidecars separate. Run the loader, then the viewer
+migration before starting an editable viewer. On later releases, add numbered SQL files in
+`viewer/sql` under `radio`, `control`, `edit` or `derived`. Do not change a shipped file,
+including the loader SQL files in the radio baseline. Each schema records the full name and
+SHA-256 of each file in `migration`. Readiness compares these with the installed release.
+A search-only viewer does not need the edit or summary tables. A missing file or different
+checksum calls for checking the installed release, not editing the history.
+
 The `listen sync` command reads one SQLite snapshot per source and transaction. It compares digests
 in batches, copies changed rows to staging tables and removes missing events after a complete scan.
 The original event key stays in the search copy. Its first 128 bits identify the event in PostgreSQL.

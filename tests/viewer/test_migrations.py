@@ -66,4 +66,57 @@ def test_radio_drift(world: World) -> None:
     world.pg.execute("UPDATE radio.migration SET checksum=repeat('0',64)")
     with pytest.raises(ValueError, match="checksum"):
         listen_search.initialise(world.pg)
+    with pytest.raises(ValueError, match="checksum"):
+        migrate.migrate(world.settings)
+    assert world.browser().get("/readyz").status_code == 503
+
+
+def test_loader_upgrade_and_control(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    pg = world.pg
+    pg.execute("CREATE SCHEMA control; GRANT USAGE ON SCHEMA control TO example_read")
+    listen_search.initialise(pg)
+    pg.execute("GRANT SELECT ON control.migration TO example_read")
+    client = world.browser()
+    assert client.get("/readyz").status_code == 200
+    folder = shutil.copytree(migrate._FOLDER, world.folder / "sql")
+    monkeypatch.setattr(migrate, "_FOLDER", folder)
+    (folder / "control").mkdir(exist_ok=True)
+    (folder / "control" / "9999_example.sql").write_text("CREATE TABLE example(id int)")
+    script = folder / "radio" / "9999_example.sql"
+    script.write_text("CREATE TABLE example(id int)")
+    assert client.get("/readyz").status_code == 503
+    listen_search.initialise(pg)
+    assert pg.execute("SELECT count(*) FROM radio.example,control.example").fetchone() == (0,)
+    assert client.get("/readyz").status_code == 200
+    script.unlink()
+    (folder / "control" / "9999_extra.sql").write_text("CREATE TABLE extra(id int)")
+    with pytest.raises(ValueError, match="missing migration"):
+        listen_search.initialise(pg)
+    assert pg.execute("SELECT to_regclass('control.extra')").fetchone() == (None,)
+
+
+def test_refuse_old_viewer_without_partial_upgrade(world: World) -> None:
+    pg = world.pg
+    pg.execute(
+        "DROP SCHEMA viewer CASCADE; ALTER TABLE viewer_derived.migration DROP COLUMN checksum"
+    )
+    with pytest.raises(ValueError, match="unsupported viewer_derived"):
+        migrate.migrate(world.settings)
+    assert pg.execute("SELECT to_regnamespace('viewer')").fetchone() == (None,)
+    assert world.browser().get("/readyz").status_code == 503
+
+
+def test_schema_owner_without_database_create(postgres) -> None:
+    pg, _ = postgres
+    pg.execute("CREATE ROLE example_edit; ALTER SCHEMA radio OWNER TO example_edit")
+    with pg.transaction():
+        pg.execute("SET LOCAL ROLE example_edit")
+        listen_search.initialise(pg)
+        assert pg.execute("SHOW lock_timeout").fetchone() == ("10s",)
+        assert pg.execute("SELECT count(*) FROM radio.event").fetchone() == (0,)
+        assert pg.execute("SELECT to_regnamespace('control')").fetchone() == (None,)
+
+
+def test_incomplete_restore(world: World) -> None:
+    world.pg.execute("ALTER TABLE viewer_derived.loaded DROP COLUMN recording CASCADE")
     assert world.browser().get("/readyz").status_code == 503
