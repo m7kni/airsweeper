@@ -20,7 +20,7 @@ from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import fft
+from scipy import fft, signal
 
 from airsweeper.candidates import merge_spans
 from airsweeper.detectors.base import Context, SliceSubject
@@ -170,7 +170,7 @@ def _read_events(
 
 class Sensors:
     name = "sensors"
-    version = 5
+    version = 6
     scope: Literal["slice"] = "slice"
     types = tuple(f"sensor-{group}" for group in GROUPS)
     needs = ("rtl_433",)
@@ -209,18 +209,20 @@ class Sensors:
         rate_hz: int,
         inside: Sequence[Candidate],
     ) -> Iterable[Evidence]:
-        iq, stretches, height = _cut(subject, centre_hz, rate_hz, inside)
+        meter_band = 902_000_000 <= centre_hz <= 928_000_000
+        tool_rate_hz = 1_000_000 if meter_band else rate_hz
+        iq, stretches, height = _cut(subject, centre_hz, rate_hz, inside, tool_rate_hz)
         if not iq.size:
             return
-        rows = _read_events(context, iq, height, centre_hz, rate_hz)
-        if not rows and 902_000_000 <= centre_hz <= 928_000_000:
+        rows = _read_events(context, iq, height, centre_hz, tool_rate_hz)
+        if not rows and meter_band:
             # The ERT-SCM slicer can miss weak pulses at the normal level.
             # Raise the whole stream without clipping or changing minlevel relative to it.
             gain = min(METER_GAIN, 32_767 / max(1, int(np.abs(iq).max())))
             louder = np.rint(iq * np.float32(gain)).astype(np.int16)
             rows = [
                 event
-                for event in _read_events(context, louder, height * gain, centre_hz, rate_hz)
+                for event in _read_events(context, louder, height * gain, centre_hz, tool_rate_hz)
                 if event["model"] == "ERT-SCM"
             ]
         heard: dict[tuple[int, str], dict[int, list[Event]]] = defaultdict(
@@ -250,7 +252,11 @@ class _Stretch:
 
 
 def _cut(
-    subject: SliceSubject, centre_hz: int, rate_hz: int, inside: Sequence[Candidate]
+    subject: SliceSubject,
+    centre_hz: int,
+    rate_hz: int,
+    inside: Sequence[Candidate],
+    tool_rate_hz: int,
 ) -> tuple[NDArray[np.int16], list[_Stretch], float]:
     """Samples around the bursts, for rtl_433, twice over: only what lies near the candidates, then everything.
 
@@ -297,6 +303,12 @@ def _cut(
             parts.append(iq)
             position += iq.size
     joined = np.concatenate([*parts, _noise(rng, round(PAD_S * rate_hz), noise)])
+    if tool_rate_hz != rate_hz:
+        # ERT-SCM needs a finer clock for Manchester edges, not a wider RF cut.
+        pairs = joined.view(np.float32).reshape(-1, 2)
+        joined = (
+            signal.resample_poly(pairs, tool_rate_hz, rate_hz, axis=0).view(np.complex64).ravel()
+        )
     scale = min(NOISE / max(float(noise), 1e-9), 0.7 / float(np.abs(joined).max()))
     # against the noise of the whole stream
     strongest = max(10 ** (c.snr_db / 10) * c.width_hz / rate_hz for c in inside)

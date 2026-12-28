@@ -15,7 +15,7 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.listen_srd import frames
 
 NAME = "listen_sensors"
-VERSION = 7
+VERSION = 8
 MODES = ("toyota-tpms", "sensor-rtl433", "tyre-rtl433", "telemetry-crc8", "eurochron")
 UNITS = {
     "C": "°C",
@@ -276,10 +276,13 @@ def read(iq, rate, mode):
 
 
 def tyres(iq, rate):
-    # Toyota needs the surrounding channel. A louder neighbour masks the
-    # shorter BMW bursts, so scale those separately at 500 ksample/s.
+    # The external reader has already applied the integrity and repetition checks.
+    # Keep BMW-GEN5 on the separately scaled path below to preserve its burst
+    # timing and avoid reporting the same frame twice.
+    models = sensors.table()
     for row in external(iq, rate):
-        if row[2]["model"] == "Toyota":
+        model = row[2]["model"]
+        if model != "BMW-GEN5" and models.get(model, ("", 0))[0] == "tyre":
             yield row
     step = max(1, round(rate / 2000))
     count = len(iq) // step
