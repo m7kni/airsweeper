@@ -4,6 +4,7 @@ import ctypes as c
 import subprocess
 from collections.abc import Iterator
 from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ from airsweeper.live import dsp
 from airsweeper.plan import slices
 from airsweeper.sigmf import Reader, export_pair, read_meta
 from airsweeper.sources import SourceError, airspy, base, rtlsdr, soapy
+from airsweeper.sources.recording_session import RecordingSession
 from airsweeper.sources.session import SessionConfig
 from airsweeper.storage import Folder
 from airsweeper.supervise import Supervisor
@@ -364,6 +366,55 @@ seconds = 0.1
         pytest.raises(SourceError, match="antenna_port"),
     ):
         source.start(SessionConfig(50_050_000, 2_000_000, 12))
+
+
+@pytest.mark.parametrize(
+    ("action", "expected"), [("start", 13), ("change", 16), ("same-step", 13), ("retune", 9.5)]
+)
+def test_stream_gain_readback(
+    library: c.CDLL, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str, expected: float
+) -> None:
+    requested = SessionConfig(50_050_000, 1_000_000, 12.8)
+    with closing(sources.open_source(Radio("test", "soapy"))) as source:
+        stream = RecordingSession(
+            source.start(requested),
+            requested,
+            epoch=datetime(2026, 1, 1, tzinfo=UTC),
+            synthetic=True,
+            max_bytes=8 * 17,
+        )
+        try:
+            if action != "start":
+                next(stream)
+                if action == "retune":
+                    monkeypatch.setenv("TEST_SOAPY_FAULT", "limit")
+                    stream.retune(51_050_000)
+                else:
+                    stream.set_gain(15.7 if action == "change" else 13.2)
+            stream.start_recording(tmp_path)
+            chunk = next(stream)
+            saved = stream.stop_recording()
+            assert saved is not None
+            meta = read_meta(tmp_path / f"{saved.name}.sigmf-meta")
+            assert meta.samples == chunk.iq.size
+            assert meta.gain == expected
+            assert chunk.config.gain == expected
+            assert chunk.discarded == (0 if action == "start" else 50_000)
+        finally:
+            stream.stop()
+
+
+@pytest.mark.parametrize("fault", ["gain", "gain-status"])
+def test_stream_gain_readback_failure(
+    library: c.CDLL, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    with closing(sources.open_source(Radio("test", "soapy"))) as source:
+        stream = source.start(SessionConfig(50_050_000, 1_000_000, 12))
+        next(stream)
+        monkeypatch.setenv("TEST_SOAPY_FAULT", fault)
+        with pytest.raises(SourceError, match="gain"):
+            stream.set_gain(15)
+        assert next(stream, None) is None  # cannot label changed hardware with stale gain
 
 
 def test_remote_config_to_record_and_stream(library: c.CDLL, tmp_path: Path) -> None:

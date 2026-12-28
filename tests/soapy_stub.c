@@ -89,7 +89,8 @@ Args *SoapySDRDevice_enumerate(const Args *filter, size_t *n) {
     allocated++;
     return found;
 }
-int SoapySDRDevice_lastStatus(void) { return 0; }
+static int gain_status;
+int SoapySDRDevice_lastStatus(void) { return gain_status; }
 void SoapySDRKwargsList_clear(Args *p, size_t n) { allocated--; }
 void *SoapySDRDevice_make(const Args *args) {
     const char *driver = arg(args, "driver");
@@ -160,6 +161,10 @@ double SoapySDRDevice_getSampleRate(void *d, int dir, size_t ch) {
     return !rx(dir, ch) || fault("rate") ? rate/2 : rate;
 }
 int SoapySDRDevice_setFrequency(void *d, int dir, size_t ch, double hz, Args *args) {
+    if (rx(dir, ch) && !args && hz == 51050000 && fault("limit")) {
+        gain = 9.5;
+        return 0;
+    }
     return !rx(dir, ch) || args || hz != 50050000;
 }
 bool SoapySDRDevice_hasGainMode(void *d, int dir, size_t ch) {
@@ -216,6 +221,7 @@ int SoapySDRDevice_setGain(void *d, int dir, size_t ch, double db) {
     return 0;
 }
 double SoapySDRDevice_getGain(void *d, int dir, size_t ch) {
+    gain_status = fault("gain-status") ? -1 : 0;
     return fault("gain") || !rx(dir, ch) ? NAN : gain;
 }
 void *SoapySDRDevice_setupStream(void *d, int dir, const char *fmt, size_t *ch, size_t n, Args *args) {

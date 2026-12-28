@@ -68,6 +68,15 @@ stream_args = { "remote:mtu" = 1400, "remote:window" = 65536 }
         )
 
 
+def test_worker_stream_gain_readback(play: tuple[config.Radio, np.ndarray]) -> None:
+    radio, _ = play
+    with closing(sources.open_source(radio)) as source:
+        stream = source.start(SessionConfig(TUNING.centre_hz, TUNING.rate_hz, 10.8))
+        assert next(stream).config.gain == 11
+        stream.set_gain(18.1)
+        assert next(stream).config.gain == 18
+
+
 def test_isolated_stream_and_file(play: tuple[config.Radio, np.ndarray], tmp_path: Path) -> None:
     radio, native = play
     with closing(sources.open_source(radio)) as source:
