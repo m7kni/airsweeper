@@ -13,7 +13,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from airsweeper.viewer import paging, refresh
+from airsweeper.viewer import content, paging, refresh
+from airsweeper.viewer.api import calls
 from airsweeper.viewer.api.summary import _name, _open, _rows
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.ids import Identity
@@ -30,6 +31,7 @@ _CALL_COLOUR: LiteralString = "(SELECT colour::text FROM call WHERE event_id=e.i
 _FRAME: LiteralString = "coalesce(nullif(e.frame_type,''),'Unspecified')"
 _META: dict[LiteralString, LiteralString] = {
     "slot": hours.SLOT,
+    "activity": hours.ACTIVITY,
     "network": f"""coalesce({_field("network")},{_field("system")},
         {_field("mcc")}||':'||{_field("mnc")},{_field("ran")},{_field("nac")})""",
     "site": f"coalesce({_field('site')},{_field('location_area')},{_field('site_code')})",
@@ -47,7 +49,16 @@ _PARTIES: LiteralString = f"""(SELECT jsonb_agg(a ORDER BY role,scheme,value) FR
 _ID_FILTERS: dict[LiteralString, LiteralString] = {
     "group": hours.GROUP, "radio": hours.RADIO, "sender": hours.RADIO, "recipient": hours.WHO,
 }  # fmt: skip
-_VIEWS = ("overview", "channels", "groups", "pairs", "handsets", "frames", "timeline")
+_VIEWS = (
+    "overview",
+    "channels",
+    "groups",
+    "pairs",
+    "handsets",
+    "frames",
+    "timeline",
+    "affiliations",
+)
 
 
 def _time(text: str) -> datetime:
@@ -71,7 +82,7 @@ def _scope(
 ) -> tuple[LiteralString, dict[str, Any]]:
     asked = request.query_params
     controls = {"view", "after", "marker", "limit", "all", "before", "through"}
-    names = {"system", "freq", "from", "to", *_META, *_ID_FILTERS}
+    names = {"system", "freq", "from", "to", "talkgroup", *_META, *_ID_FILTERS}
     for name in asked:
         if name not in controls | names or len(asked.getlist(name)) > 1:
             raise Problem("bad_filter", "Choose only one value for each known filter.")
@@ -109,12 +120,27 @@ def _scope(
     for name, field in _META.items():
         if text := asked.get(name):
             values[name] = text
-            if hourly and name == "slot":
-                field = "e.slot"
+            if hourly and name in ("slot", "activity"):
+                field = f"e.{name}"
             conditions.append(f"({field})=%({name})s")
+    # A typed talkgroup value can span protocols. A card can supply the full ID instead.
+    group = asked.get("group")
+    if talkgroup := asked.get("talkgroup"):
+        if group:
+            raise Problem("bad_filter", "Choose either group or talkgroup.")
+        if ":" in talkgroup:
+            group = talkgroup
+        else:
+            values["talkgroup"] = talkgroup
+            groups = f"SELECT p.id FROM party p WHERE p.value=%(talkgroup)s AND {hours.GROUP}"
+            conditions.append(
+                f"e.who && ARRAY({groups})"
+                if hourly
+                else f"EXISTS(SELECT FROM event_party x WHERE x.event_id=e.id AND x.party_id IN ({groups}) OFFSET 0)"
+            )
     pair: list[LiteralString] = []
     for name, schemes in _ID_FILTERS.items():
-        if identity := asked.get(name):
+        if identity := (group if name == "group" else asked.get(name)):
             who = Identity.parse(identity)
             if who.network:
                 raise Problem(
@@ -248,6 +274,30 @@ _SELECTED: LiteralString = """unnest(%(ids)s::bigint[]) ids(id) CROSS JOIN LATER
     (SELECT * FROM event WHERE id=ids.id OFFSET 0) e"""
 
 
+async def _playback(conn: AsyncConnection, rows: list[dict[str, Any]]) -> None:
+    """Read only calls on this page. Keep file names and full documents out of the reply."""
+    by_id = {row.pop("call_id"): row for row in rows}
+    by_id.pop(None, None)
+    if not by_id:
+        return
+    details = await _rows(
+        conn,
+        f"""SELECT e.id,e.seconds,c.audio_seconds,p.name AS type,c.mp3 IS NOT NULL AS stored,
+            {content.ENCRYPTED} AS encrypted,r.path,c.mp3,e.fields,d.text AS joined_text
+        FROM event e JOIN call c ON c.event_id=e.id JOIN recording r ON r.id=e.recording_id
+        JOIN protocol p ON p.id=e.protocol_id
+        LEFT JOIN document d ON d.event_id=e.id AND d.part='transcript'
+        WHERE e.id=ANY(%(ids)s)""",
+        {"ids": list(by_id)},
+    )
+    for detail in details:
+        row = by_id[detail["id"]]
+        row["encrypted"] = detail["encrypted"]
+        row["audio"] = calls._audio(detail)
+        text = calls._said(detail, [])["text"]
+        row["snippet"] = text[:160] if text else None
+
+
 async def items(request: Request) -> JSONResponse:
     """Page through frames or a timeline, keeping the list still across new loads."""
     frames = request.query_params.get("view", "frames")
@@ -264,12 +314,26 @@ async def items(request: Request) -> JSONResponse:
             f"""SELECT e.event_key AS key,r.uid AS recording,e.t,
             (SELECT name FROM protocol WHERE id=e.protocol_id) AS protocol,
             e.kind::text AS kind,e.freq_hz,e.frame_type,e.encrypted,{hours.SLOT} AS slot,
-            {hours.ACTIVITY} AS activity,{_PARTIES} AS people FROM {_SELECTED}
+            {hours.ACTIVITY} AS activity,{_PARTIES} AS people,
+            CASE WHEN e.kind='call' THEN e.id END AS call_id,e.seconds,
+            coalesce({_field("channel")},{_field("rf_channel")}) AS grant_channel,
+            {_field("grant_slot")} AS grant_slot FROM {_SELECTED}
             JOIN recording r ON r.id=e.recording_id ORDER BY e.t DESC,e.uid DESC,r.uid DESC""",
             values,
         )
         people = []
         for row in rows:
+            row.update(audio=None, snippet=None)
+            for field in ("grant_channel", "grant_slot"):
+                value = row[field] or ""
+                row[field] = (
+                    int(value)
+                    if row["activity"] == "grant"
+                    and value.isascii()
+                    and value.isdigit()
+                    and len(value) <= 10
+                    else None
+                )
             row["recording"] = row["recording"].hex
             roles = row.pop("people") or []
             row["system"] = hours.PROTOCOLS[row.pop("protocol")]
@@ -280,6 +344,7 @@ async def items(request: Request) -> JSONResponse:
                 found = {p["id"]: p for p in (_person(p) for p in roles if p["role"] in needed)}
                 row[name] = [found[key] for key in sorted(found)]
                 people.extend(row[name])
+        await _playback(conn, rows)
         await _name(conn, people)
         later = {"count": 0, "state": "exact"}
         if request.query_params.get("after") or request.query_params.get("marker"):
@@ -294,7 +359,7 @@ def _totals(view: str) -> LiteralString:
     table = "trunked_channel"
     if view in ("groups", "handsets"):
         table = "trunked_party"
-    elif view == "pairs":
+    elif view in ("pairs", "affiliations"):
         table = "trunked_pair"
     elif view in ("frames", "timeline"):
         table = "trunked_activity"
@@ -335,6 +400,28 @@ async def _rank(
             row["who"] = _person(row)
             del row["scheme"], row["value"]
         await _name(conn, [row["who"] for row in rows])
+    elif view == "affiliations":
+        # Last observed directed group use, not proof of current membership. Break
+        # simultaneous ties by public identity, not by database import order.
+        rows = await _rows(
+            conn,
+            f"""{scoped}, latest AS (
+                SELECT DISTINCT ON (sender) sender,p.scheme,p.value,e.last_t AS last
+                FROM scoped e JOIN party p ON p.id=e.recipient
+                WHERE sender<>recipient AND {hours.GROUP}
+                ORDER BY sender,e.last_t DESC,p.scheme,p.value)
+            SELECT a.scheme AS unit_scheme,a.value AS unit_value,l.scheme,l.value,l.last,
+                count(*) OVER () AS total FROM latest l JOIN party a ON a.id=l.sender
+            ORDER BY l.last DESC,a.scheme,a.value LIMIT %(most)s""",
+            values,
+        )
+        for row in rows:
+            row["unit"] = _person(
+                {"scheme": row.pop("unit_scheme"), "value": row.pop("unit_value")}
+            )
+            row["talkgroup"] = _person(row)
+            del row["scheme"], row["value"]
+        await _name(conn, [row[side] for row in rows for side in ("unit", "talkgroup")])
     else:  # pairs
         rows = await _rows(
             conn,
@@ -363,7 +450,7 @@ async def _counts(
 ) -> tuple[LiteralString | None, dict[str, Any]]:
     """Exclude previous loads. A null scope lets each view read its own recording totals."""
     asked = request.query_params
-    extra = _META.keys() - {"slot", "kind", "frame"}
+    extra = _META.keys() - {"slot", "kind", "frame", "activity"}
     if (
         not any(asked.get(name) for name in ("after", "before", "through"))
         and not extra.intersection(values)
@@ -396,7 +483,7 @@ async def _counts(
         # Copies agree on protocol, frame type and slot. Time, frequency or a
         # party filter can exclude the winner. Let the filtered walk choose again.
         competing = state["copies"] and any(
-            asked.get(key) for key in ("from", "to", "freq", *_ID_FILTERS)
+            asked.get(key) for key in ("from", "to", "freq", "activity", "talkgroup", *_ID_FILTERS)
         )
         current = not marker or paging._open(marker).marker == top
         if state["ready"] and current and not competing:
@@ -429,7 +516,7 @@ async def _counts(
     detail = join = ""
     if view == "timeline":
         detail = f",{hours.ACTIVITY} AS activity"
-    elif view in ("overview", "groups", "handsets", "pairs"):
+    elif view in ("overview", "groups", "handsets", "pairs", "affiliations"):
         detail = ",people.*"
         join = f"CROSS JOIN LATERAL ({hours.PEOPLE}) people"
     return (
