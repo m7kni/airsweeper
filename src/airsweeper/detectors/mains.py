@@ -23,6 +23,7 @@ from airsweeper.model import Candidate, Certainty, Evidence, Fact, FactValue
 _CLOCK = Fraction(32_000_000, 417)
 BAUD = float(_CLOCK)
 _PHASES = 8
+_MAX_REPORTS = 16
 _OFFSETS = (0, -1000, 1000, -2000, 2000)
 _PREFIX = np.unpackbits(np.frombuffer(bytes.fromhex("aaaaaa69817e96"), dtype=np.uint8)).tobytes()
 _TYPES = {30: "short", 34: "medium", 38: "length-38", 56: "length-56", 61: "long"}
@@ -63,7 +64,7 @@ def _facts(frame: bytes) -> dict[str, FactValue]:
     return result
 
 
-def _checked(high: NDArray, low: NDArray) -> bytes | None:
+def _checked(high: NDArray, low: NDArray) -> Iterator[tuple[int, bytes]]:
     for phase in range(_PHASES):
         ones = high[phase::_PHASES] > low[phase::_PHASES]
         bits = ones.tobytes()
@@ -83,14 +84,16 @@ def _checked(high: NDArray, low: NDArray) -> bytes | None:
                     power = np.maximum(high[cells], low[cells])
                     level = np.median(power)
                     if min(power[0], power[-1]) > level / 2 and np.all(power > 0.05 * level):
-                        return wire[:end]
+                        yield cells.start, wire[:end]
             start = bits.find(_PREFIX, start + 1)
-    return None
 
 
-def _frame(x: NDArray[np.complex64], rate: int) -> bytes | None:
+def _frames(x: NDArray[np.complex64], rate: int, seen: set[bytes]) -> Iterator[bytes]:
     if rate < 200_000 or len(x) < 320 * rate / BAUD:
-        return None
+        return
+    # Several symbol clocks can read the same burst. Keep the earliest
+    # occurrences, not the first frequency or phase that happens to work.
+    starts: dict[bytes, int] = {}
     # Keep every sample in each projection, sliding by one sample per phase.
     # Bound the polyphase filter size even for unusual source sample rates.
     ratio = (_PHASES * _CLOCK / rate).limit_denominator(8192)
@@ -101,14 +104,17 @@ def _frame(x: NDArray[np.complex64], rate: int) -> bytes | None:
         tones = (offset + np.array([0.5, -0.5]) * BAUD)[:, None]
         taps = np.exp(-2j * np.pi * tones * times).astype(np.complex64)
         high, low = (abs(np.convolve(samples, tap[::-1], "valid")) ** 2 for tap in taps)
-        if frame := _checked(high, low):
-            return frame
-    return None
+        for at, frame in _checked(high, low):
+            if frame not in seen:
+                starts[frame] = min(at, starts.get(frame, at))
+                if len(starts) + len(seen) > _MAX_REPORTS:
+                    del starts[max(starts, key=starts.__getitem__)]
+    yield from sorted(starts, key=starts.__getitem__)
 
 
 class MainsEnergy:
     name = "mains-energy"
-    version = 1
+    version = 2
     types = ("mains-energy",)
     scope: Literal["channel"] = "channel"
     needs = ()
@@ -125,13 +131,17 @@ class MainsEnergy:
         return 60_000 <= candidate.width_hz <= 260_000 and candidate.on_air_s >= 0.004
 
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
+        certainty = _certainty(context)
+        seen: set[bytes] = set()
         for piece in subject.pieces:
-            frame = _frame(subject.iq[piece], subject.rate_hz)
-            if frame:
-                certainty = _certainty(context)
-                facts = _facts(frame) if certainty == Certainty.DECODED else {}
-                yield Evidence(self.types[0], certainty, 1.0, facts)
-                return
+            for frame in _frames(subject.iq[piece], subject.rate_hz, seen):
+                if certainty != Certainty.DECODED:
+                    yield Evidence(self.types[0], certainty, 1.0)
+                    return
+                seen.add(frame)
+                yield Evidence(self.types[0], certainty, 1.0, _facts(frame))
+                if len(seen) == _MAX_REPORTS:
+                    return
 
 
 DETECTORS = (MainsEnergy(),)

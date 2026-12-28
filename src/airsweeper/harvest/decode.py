@@ -1046,9 +1046,14 @@ def _scan(
                                 elif not restricted and not (
                                     item.facts.get("encrypted") or item.facts.get("protected")
                                 ):
-                                    out.extend(
-                                        events.messages(meta, channel, name, evidence, work.retain)
-                                    )
+                                    for kind, message in events.messages(
+                                        meta, channel, name, evidence, work.retain
+                                    ):
+                                        if name == "mains-energy":
+                                            # Distinct frames share a window timestamp and
+                                            # can have identical public measurements.
+                                            message["event_index"] = len(out)
+                                        out.append((kind, message))
                     # A stateful reader may require earlier input to verify a
                     # selected event. Never publish or checkpoint this prefix.
                     if saved and saved.get("warm_up"):

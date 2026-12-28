@@ -5,5 +5,5 @@ experimental = false
 weak = false
 floor = 0.9
 false_limit = 0.01
-tested = "synthetic"
-crosscheck = ""
+tested = "real"
+crosscheck = "Independent receiver confirmed length 38 on air. Length 56 tested on invented signals only."
