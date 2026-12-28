@@ -582,14 +582,12 @@ def _item(
     # The packet slicer merges phases within 4 ms. A different FFT length can
     # move the first valid phase by a symbol. Keep the original key and sample
     # together if the same checked frame is already there.
+    packet = bool(body) and protocol in ("ax25", "il2p", "fx25", "aprs")
     if (
         kind in ("messages", "positions")
         and ok
         and "sample_offset" in row
-        and (
-            (body and protocol in ("ax25", "il2p", "fx25", "aprs"))
-            or (protocol in ("pocsag", "flex") and "event_index" in row)
-        )
+        and (packet or (protocol in ("pocsag", "flex") and "event_index" in row))
     ):
         stamp = datetime.fromisoformat(utc)
         delta = timedelta(milliseconds=4)
@@ -609,7 +607,14 @@ def _item(
             ),
         ).fetchone()
         if existing:
-            return existing[0]
+            if not packet or kind != "positions":
+                return existing[0]
+            # A new reader may have recovered a fix for a stored message. Patch
+            # that parent without moving its clock, then upsert its position.
+            key = existing[0]
+            for clock in ("sample_offset", "utc", "start_utc"):
+                typed.pop(clock, None)
+            fields = json.dumps(typed, ensure_ascii=False, allow_nan=False, sort_keys=True)
     if (
         kind == "positions"
         and protocol.startswith("dmr-")
