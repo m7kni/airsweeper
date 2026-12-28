@@ -27,7 +27,7 @@ def partial(bits, values, reason, **extra):
     }
 
 
-def _windows(iq, rate):
+def _windows(iq, rate, tone):
     # Ignore quiet banks before trying symbol clocks. The margin includes
     # a weak preamble or the end of a packet below the power threshold.
     block = rate // 1000
@@ -35,9 +35,25 @@ def _windows(iq, rate):
     if n < 30:
         yield 0, len(iq)
         return
-    power = np.mean(abs(iq[: n * block].reshape(n, block)) ** 2, axis=1)
+    blocks = iq[: n * block].reshape(n, block)
+    power = np.mean(abs(blocks) ** 2, axis=1)
     floor = np.median(power)
     active = power > 1.35 * floor
+    if not active.any():
+        # A dense FSK train sets its own floor. Probe the strongest 16 ms
+        # to avoid sampling regular gaps. Squared mean amplitude / power
+        # approaches one for a steady envelope and pi/4 for complex noise.
+        indices = np.argpartition(power, -16)[-16:]
+        probe = blocks[indices]
+        steady = abs(probe).mean(axis=1) ** 2 > 0.85 * power[indices]
+        # A bare carrier also has a steady envelope. Over a quarter tone
+        # cycle its phase steps agree, while the two FSK steps cancel.
+        lag = max(1, round(rate / (4 * tone)))
+        steps = probe[:, lag:] * probe[:, :-lag].conj()
+        changing = abs(steps.mean(axis=1)) < 0.8 * power[indices]
+        if np.count_nonzero(steady & changing) >= 4:
+            yield 0, len(iq)
+        return
     for a, b in np.flatnonzero(
         np.diff(np.r_[False, ndimage.maximum_filter1d(active, 21), False])
     ).reshape(-1, 2):
@@ -151,7 +167,7 @@ def _read(iq, rate, sync, tone, clocks, parse, *, windows=None):
     if rate <= 2 * tone or len(iq) < rate * 0.002:
         return
     votes = []
-    spans = _windows(iq, rate) if windows is None else windows
+    spans = _windows(iq, rate, tone) if windows is None else windows
     for a, b in spans:
         z = signal.resample_poly(iq[a:b], _RATE, rate)
         candidates = []

@@ -18,6 +18,40 @@ def channel(wave, copies=1):
     return np.tile(np.pad(wave, (4000, 4000)), copies).astype("c8")
 
 
+@pytest.mark.parametrize("mode", ["toyota-tpms", "x3d", "ramses2"])
+def test_dense_train_keeps_every_checked_frame(mode):
+    from airsweeper.listen_tones import ramses
+
+    rng = np.random.default_rng(41)
+    if mode == "toyota-tpms":
+        wave, rate, check = (
+            srd.toyota(rng, shared=True),
+            480000,
+            "Manchester, inverse pressure and CRC-8",
+        )
+    elif mode == "x3d":
+        wave, rate, check = srd.x3d_burst(rng, (1,)), 800000, "CRC-16"
+    else:
+        wave, rate, check = srd.ramses(rng), 460800, "sum8 sum-zero"
+    samples = np.tile(wave, 8)
+    samples += 0.02 * rng.standard_normal(2 * len(samples), dtype="f4").view("c8")
+    rows = list(
+        ramses(samples, rate) if mode == "ramses2" else listen_fields.packets(samples, rate, mode)
+    )
+    assert [row[1] for row in rows] == [check] * 8
+    assert np.diff([row[0] for row in rows]) == pytest.approx(len(wave) / rate, abs=0.0002)
+
+
+def test_dense_train_with_regular_gaps():
+    rng = np.random.default_rng(3)
+    wave = srd.x3d_burst(rng, (1,))
+    # At a ten millisecond cadence, evenly spaced probes can all land in gaps.
+    samples = np.pad(np.tile(np.pad(wave, 800), 15), (0, 800))
+    samples += 0.01 * rng.standard_normal(2 * len(samples), dtype="f4").view("c8")
+    rows = list(listen_fields.packets(samples, 800000, "x3d"))
+    assert [data["type"] for _, check, data in rows if check == "CRC-16"] == ["standard"] * 15
+
+
 def test_toyota_fallback():
     rng = np.random.default_rng(4)
     samples = channel(srd.toyota(rng, shared=True), 2)
