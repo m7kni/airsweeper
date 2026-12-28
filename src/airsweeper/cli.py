@@ -996,6 +996,10 @@ def _listen_modes(argv: Sequence[str]) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     values = list(sys.argv[1:] if argv is None else argv)
+    if values[:2] == ["integrations", "sondehub"]:
+        from airsweeper.sondehub_command import command as sondehub
+
+        return sondehub(values[2:], prog="airsweeper integrations sondehub")
     if (
         len(values) >= 2
         and values[0] == "viewer"
@@ -1012,10 +1016,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             "build-clips": build_clips.main,
         }
         return publish[values[1]](values[2:])
-    if values[:2] == ["integrations", "sondehub"]:
-        from airsweeper.sondehub_command import command as sondehub
-
-        return sondehub(values[2:], prog="airsweeper integrations sondehub")
     if values[:1] == ["cluster"]:
         from airsweeper.harvest import cluster
 
