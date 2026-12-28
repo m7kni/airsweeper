@@ -8,6 +8,14 @@ from decimal import Decimal
 import pytest
 
 from airsweeper import cli, listen_embed, listen_search, listen_store
+from tests.test_listen_service_telemetry import (
+    MARKERS,
+    assert_no_payload,
+    attributes,
+    metric_points,
+)
+
+pytest_plugins = ("tests.test_listen_service_telemetry",)
 
 
 def test_filter_and_permissions(tmp_path):
@@ -299,6 +307,85 @@ def test_sync_recording_replay(postgres, tmp_path, capsys):
     assert pg.execute(sequence).fetchone()[0] == allocated + 1
     assert pg.execute(recordings).fetchall() == after
     assert pg.execute(parties).fetchall() == [extended]
+
+
+def test_embedding_service_reservation_telemetry(postgres, tmp_path, receiver, service):
+    pg, dsn = postgres
+    address, replies, requests = service
+    config = tmp_path / "settings"
+    config.write_text(
+        json.dumps(
+            {
+                "address": address,
+                "model": "example",
+                "dimensions": 2,
+                "price_per_million": "0.13",
+                "tokens_per_day": 100,
+                "headers": {"Example": MARKERS[3]},
+            }
+        )
+    )
+    config.chmod(0o600)
+    args = ["listen", "embed", "--dsn-file", str(dsn), "--settings", str(config)]
+    listen_search.initialise(pg)
+    source = tmp_path / "source.db"
+    for i, (text, status) in enumerate(
+        [
+            ("Please bring the spare batteries.", 200),
+            (f"Please bring the {MARKERS[1]} box.", 429),
+        ]
+    ):
+        with listen_store.run(source, {"data": True}) as (db, run):
+            listen_store.write(
+                db,
+                run,
+                tmp_path,
+                [
+                    (
+                        "messages",
+                        {
+                            "mode": "pocsag",
+                            "mhz": 100,
+                            "utc": f"2025-01-01T00:00:0{i}Z",
+                            "recording": "generated",
+                            "passed": True,
+                            "check": "test",
+                            "text": text,
+                        },
+                    )
+                ],
+                {"path": "generated", "uid": "1" * 64},
+            )
+        listen_search.sync(pg, source)
+        body = json.dumps(
+            {"data": [{"index": 0, "embedding": [1, 0]}], "extra": MARKERS[2]}
+        ).encode()
+        replies.append((status, body))
+        old_tokens = pg.execute("SELECT coalesce(sum(tokens),0) FROM radio.budget").fetchone()[0]
+        receiver.clear()
+        assert cli.main([*args, "--execute"]) == int(status != 200)
+        tokens, dollars = pg.execute("SELECT sum(tokens),sum(dollars) FROM radio.budget").fetchone()
+        points = metric_points(receiver, "radio.embedding.tokens.sent", "sum")
+        assert [p.as_int for p in points] == [tokens - old_tokens], (
+            "expected committed reservation tokens in OTLP"
+        )
+        shares = metric_points(receiver, "radio.embedding.budget.used", "gauge")
+        assert {attributes(p)["radio.budget.period"]: p.as_double for p in shares} == {
+            "day": pytest.approx(tokens / 100),
+            "lifetime": pytest.approx(float(dollars / 10)),
+        }
+        points = metric_points(receiver, "http.client.request.duration", "histogram")
+        assert [attributes(p)["http.response.status_code"] for p in points] == [status]
+        assert requests[-1][1]["Example"] == MARKERS[3]
+        assert json.loads(requests[-1][2])["input"] == [text]
+        assert_no_payload(receiver, requests)
+    # A reserved failure never sends again or spends twice.
+    assert cli.main([*args, "--execute"]) == 0
+    assert len(requests) == 2
+    assert pg.execute("SELECT sum(tokens),sum(dollars) FROM radio.budget").fetchone() == (
+        tokens,
+        dollars,
+    )
 
 
 def test_existing_empty_schema(postgres):
