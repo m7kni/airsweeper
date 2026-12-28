@@ -787,6 +787,15 @@ The [optional Linux voice pool](../listen.md#reuse-the-decoder-on-linux) belongs
 one scan, not the worker process. It can reuse the loaded reader across tunings
 without sharing a socket between recording jobs.
 
+The planner and worker pack tunings by the highest output rate their readers
+need. The narrow tunings share one pass because their combined rate sets
+the window length. Each pass starts a fresh bank and finishes its calls.
+Only the first feeds the full-band observer and computes the source digests.
+An accelerated burst observer spools batches privately until its backend
+finishes. On a backend failure the worker discards the failed attempt and
+restarts on the CPU. The worker checks coverage across passes before it
+decides what to publish and commits one recording result.
+
 For recordings with many independent sensor channels, set
 `AIRSWEEPER_SENSOR_WORKERS` to the number of concurrent `rtl_433` readers
 per recording (one by default, up to eight). Budget for these readers
@@ -835,7 +844,10 @@ on a shared monotonic clock. This lets the parent stop a stalled worker
 while other recordings finish. A managed pause freezes all of the unit's
 processes and the run clock. With checkpointing enabled, a private SQLite
 journal holds completed batches until the main transaction commits.
-Replaying the bank reconstructs ownership and joins any open calls from
+On a multi-pass input it also holds each completed pass. The narrow bank
+runs last so neighbour traces stay in memory only. Its final join replaces
+the provisional pass rows in one transaction. Replaying an interrupted
+bank reconstructs ownership and joins any open calls from
 their original PCM. The reader build, input, tuning and guard samples
 determine whether a saved batch can be reused.
 

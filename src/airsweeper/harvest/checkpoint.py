@@ -8,6 +8,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+from collections import Counter
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -48,7 +49,7 @@ def _connect(root: Path) -> sqlite3.Connection:
 
 
 @contextmanager
-def staging(work):
+def staging(work, *, groups=()):
     if not work.checkpoint or work.saved:
         with tempfile.TemporaryDirectory(dir=work.folder) as folder:
             yield Path(folder)
@@ -80,6 +81,19 @@ def staging(work):
             )
         ).encode()
     ).hexdigest()
+    if len(groups) > 1:
+        from . import satellite, store
+
+        # Whole-pass hits skip the window hashes, so pin the actual source,
+        # reader policy, pass layout and any external satellite selection too.
+        spec = (
+            key,
+            store.input_stamp(work.path, work.meta),
+            work.gate_sensors,
+            groups,
+            satellite.routes(work),
+        )
+        key = hashlib.sha256(repr(spec).encode()).hexdigest()
     config = root / "settings.json"
     if config.exists():
         if json.loads(config.read_bytes()) != {"key": key}:
@@ -93,11 +107,101 @@ def staging(work):
             db.execute(
                 "create table if not exists batches(key text primary key, result text) without rowid"
             )
+            if len(groups) > 1:
+                db.execute(
+                    "create table if not exists passes(id integer primary key, seconds real, digest text, source text)"
+                )
+                db.execute(
+                    "create table if not exists results(part integer, request integer, minute integer, data text, media text)"
+                )
         current = _current.set((db, root, writer))
         try:
             yield root
         finally:
             _current.reset(current)
+
+
+def _files(row, root):
+    from .events import picture_mode
+
+    for kind, item in row.output:
+        if kind == "calls" and item.get("file"):
+            yield root / "audio" / item["file"]
+        if (
+            kind in {"messages", "observations"}
+            and picture_mode(item.get("mode", ""))
+            and (name := item.get("decoded", {}).get("file"))
+        ):
+            yield root / "audio" / name
+    for cut in row.cuts:
+        if cut.get("sigmf"):
+            for suffix in (".sigmf-meta", ".sigmf-data.zst"):
+                yield root / "intervals" / (cut["name"] + suffix)
+
+
+def save_pass(part, work, rows, seconds, digest, source_digest=None):
+    """Commit a whole bank atomically, one minute at a time. Zero is the joined result."""
+    current = _current.get()
+    if current is None:
+        return
+    db, root, writer = current
+    indices = {request: index for index, request in enumerate(work.requests)}
+    with writer, db:
+        if not part:
+            # The joined result replaces all provisional passes in one transaction.
+            db.execute("delete from results")
+            db.execute("delete from passes")
+        for (request, minute), row in rows.items():
+            media = []
+            for file in _files(row, root if part else work.folder):
+                with file.open("rb") as source:
+                    os.fsync(source.fileno())
+                    media.append(hashlib.file_digest(source, "sha256").hexdigest())
+            db.execute(
+                "insert into results values(?,?,?,?,?)",
+                (
+                    part,
+                    indices[request],
+                    minute,
+                    json.dumps(vars(row), allow_nan=False),
+                    json.dumps(media),
+                ),
+            )
+        db.execute("insert into passes values(?,?,?,?)", (part, seconds, digest, source_digest))
+
+
+def load_pass(part, work):
+    """Restore private results only inside the matching recording's staging context."""
+    from airsweeper.model import Certainty
+
+    from .decode import Result
+
+    current = _current.get()
+    if current is None:
+        return None
+    db, root, _ = current
+    saved = db.execute("select seconds,digest,source from passes where id=?", (part,)).fetchone()
+    if not saved:
+        return None
+    rows = {}
+    for index, minute, data, media in db.execute(
+        "select request,minute,data,media from results where part=? order by rowid", (part,)
+    ):
+        row = Result(**json.loads(data))
+        row.certainty = Certainty(row.certainty)
+        row.rejections = Counter(row.rejections)
+        row.output = [(kind, item) for kind, item in row.output]
+        row.restrictions = [(start, stop) for start, stop in row.restrictions]
+        row.attempts = [(a, b, c, state) for a, b, c, state in row.attempts]
+        for file, expected in zip(
+            _files(row, root if part else work.folder), json.loads(media), strict=True
+        ):
+            if not valid(file, expected):
+                raise ValueError("missing or damaged pass media")
+        rows[work.requests[index], minute] = row
+    if {req for req, _ in rows} != set(work.requests):
+        raise ValueError("incomplete channel pass checkpoint")
+    return rows, {}, *saved
 
 
 def submit(pool, run, *args, **kwargs):
