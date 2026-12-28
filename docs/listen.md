@@ -681,6 +681,10 @@ Use `--mode` with one of the following names.
 
 For an already centred complex64 array, pass its actual sample rate as `channel_rate` to `decode_channel`. Device modes default to their rate in `listen_devices.DEVICES`. The original recording rate determines absolute sample offsets.
 
+A mode's default rate is not a measured minimum. For example, `listen` selects 500 ksample/s for `ramses2`. A 100 kHz harvest channel from a 1 MS/s recording keeps 250 ksample/s in its saved clip. The same invented RAMSES frames passed their checks at 200, 250 and 500 ksample/s. This does not establish a lower limit on real signals.
+
+For `tyre-rtl433`, keep the original recording if you might need a wider channel. The planner uses the observed width, which can cover only part of a burst. Resampling a clip cannot restore the missing frequencies. On a missed train of Renault tyre bursts, the reader can retry once at the channel's own 250 or 500 ksample/s. It requires matching readings from separate bursts. No checked result means no packet passed, not that the channel was silent. A missing or failed `rtl_433` is an error.
+
 Use `cc-50000` for coherent 50 kbaud packets with a passing CRC. The `repeated-ppm`, `fsk-30000`, `fsk-2504`, `polled-20000`, `pulse-12` and `ffsk-3b28` modes retain framing observations only. The command writes them to the SQLite observations table and excludes them from checked messages.
 
 Use `qam-10000` for bursts of 10 kbaud QAM packet radio in a 12.5 kHz channel. Each burst gives a row with its start and its measured length. A QPSK frame that passes its BCH code is a checked message. Every other burst, including all in 16QAM and 64QAM, is an observation. The rows hold the lengths from the header and the frame, never the contents. The maker and the meaning are unknown.
