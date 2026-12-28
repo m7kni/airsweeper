@@ -18,7 +18,7 @@ import stat
 import time
 import zlib
 from collections import OrderedDict
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Generator, Iterable, Iterator
+from collections.abc import AsyncGenerator, Callable, Generator, Iterable, Iterator
 from compression import zstd
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
@@ -1428,7 +1428,8 @@ async def _notes(conn: AsyncConnection, one: Cleared) -> list[dict[str, Any]]:
 class Download:
     name: str
     size: int
-    body: AsyncIterator[bytes]
+    body: AsyncGenerator[bytes]
+    space: Space
 
 
 @dataclass(frozen=True, slots=True)
@@ -1467,6 +1468,7 @@ class Signals:
         self._readers = asyncio.Semaphore(_READ_AT_ONCE)
         self._indexes: OrderedDict[str, _Index] = OrderedDict()
         self._frames: OrderedDict[str, tuple[_Frame, ...]] = OrderedDict()
+        self._digests: OrderedDict[str, tuple[files._Version, str]] = OrderedDict()
 
     @property
     def _folder(self) -> Path:
@@ -1867,7 +1869,7 @@ class Signals:
 
     async def _download(
         self, where: Where, notes: bool = False
-    ) -> tuple[_Raw, list[dict[str, Any]]]:
+    ) -> tuple[Cleared, list[dict[str, Any]]]:
         async with self._db.read() as conn:
             place = await _find(conn, where, root=self._root, lane=self._heavy)
             one = _pick(place, where)
@@ -1876,68 +1878,126 @@ class Signals:
             [first, *_] = place.why
             status = 403 if first["code"] in ("encrypted", "excluded") else 404
             raise Problem(first["code"], first["message"], status)
-        return await self._raw(one, self._heavy), said
+        _state(one.clip.state)
+        return one, said
+
+    async def _version(self, one: Cleared) -> files._Version:
+        def check(step: Step) -> files._Version:
+            archive = one.archive
+            parts = archive.parts(archive.name) if archive else _data(one.clip)
+            with _Opened(self._folder, parts, step) as file:
+                info = os.fstat(file)
+                if info.st_size != one.clip.bytes:
+                    raise files._changed()
+                return files._version(info)
+
+        return await self._quick.run(check)
+
+    async def describe(self, where: Where) -> Cleared:
+        """Check policy and file availability without reading the samples or reserving space."""
+        one, _ = await self._download(where)
+        await self._version(one)
+        return one
 
     async def data(self, where: Where) -> Download:
-        """The samples of a clip as a SigMF data file. They are sent second by second."""
+        """The whole SigMF file for a local reader."""
+        one = await self.describe(where)
+        return await self.stream(one, 0, 4 * one.clip.stored)
+
+    async def stream(self, one: Cleared, start: int, end: int) -> Download:
+        """Send the selected bytes, checking each compressed frame before using it."""
         root = self._folder
         async with _one_of(self._turns):
-            raw, _ = await self._download(where)
-            one = raw.one
-            if one.archive:
-                size = 4 * one.clip.stored
-                space = held(2 * size)
-                data = await self._sent.run(
-                    lambda step: b"".join(_seconds(root, one, (), 0, one.clip.stored, step))
-                )
+            raw = await self._raw(one, self._heavy)
+        if one.archive:
+            # A cut can straddle two archive seconds. Ask for only the intersecting samples.
+            rate, origin = one.archive.rate, one.clip.first
+            left, right = start // 4, (end + 3) // 4
+            boundary = rate - (origin + left) % rate + left
+            spans: list[tuple[int, int, tuple[_Frame, ...]]] = [(left, min(boundary, right), ())]
+            if boundary < right:
+                spans.append((boundary, right, ()))
+            space = held(8 * one.clip.stored)
+        else:
+            spans = [
+                (f.first, f.first + f.samples, (f,))
+                for f in raw.frames
+                if 4 * f.first < end and 4 * (f.first + f.samples) > start
+            ]
+            space = held(8 * max(b - a for a, b, _ in spans))
 
-                async def original(_space: Space) -> AsyncIterator[bytes]:
-                    for offset in range(0, size, files.CHUNK):
-                        yield data[offset : offset + files.CHUNK]
+        def second(span: tuple[int, int, tuple[_Frame, ...]]) -> Callable[[Step], bytes]:
+            def read(step: Step) -> bytes:
+                begin, stop, frames = span
+                (part,) = _seconds(root, one, frames, begin, stop, step)
+                return part[max(0, start - 4 * begin) : end - 4 * begin]
 
-                return Download(f"airsweeper-{one.id}.sigmf-data", size, original(space))
-        largest = max(frame.samples for frame in raw.frames)
-        space = held(8 * largest)
+            return read
 
-        def second(frame: _Frame) -> Callable[[Step], bytes]:
-            stop = frame.first + frame.samples
-            return lambda step: b"".join(_seconds(root, one, (frame,), frame.first, stop, step))
+        # Notice missing or damaged data before starting the reply.
+        try:
+            first = await self._sent.run(second(spans[0]))
+        except BaseException:
+            space.free()
+            raise
 
-        # A file that has gone since it was measured must be noticed before the reply starts.
-        start = await self._sent.run(second(raw.frames[0]))
+        async def body(part: bytes) -> AsyncGenerator[bytes]:
+            try:
+                for index, span in enumerate(spans):
+                    if index:
+                        part = await self._sent.run(second(span))
+                    if one.archive:
+                        for offset in range(0, len(part), files.CHUNK):
+                            yield part[offset : offset + files.CHUNK]
+                    else:
+                        yield part
+                    del part
+            finally:
+                space.free()
 
-        # It keeps the memory of one second for as long as it lasts.
-        async def body(_space: Space) -> AsyncIterator[bytes]:
-            yield start
-            for frame in raw.frames[1:]:
-                yield await self._sent.run(second(frame))
-
-        return Download(f"airsweeper-{one.id}.sigmf-data", 4 * one.clip.stored, body(space))
+        return Download(f"airsweeper-{one.id}.sigmf-data", end - start, body(first), space)
 
     async def meta(
         self, where: Where, *, annotation: Callable[[Cleared], dict[str, Any]] | None = None
     ) -> tuple[str, bytes]:
         """The metadata that goes with the samples, with the owner's notes in a field of their own."""
         root = self._folder
-        async with _one_of(self._turns):
-            raw, notes = await self._download(where, notes=True)
+        one, notes = await self._download(where, notes=True)
+        version = await self._version(one)
+        key = one.clip.sha256
+        cached = self._digests.get(key)
+        if cached and cached[0] == version:
+            self._digests.move_to_end(key)
+            checksum = cached[1]
+        else:
+            async with _one_of(self._turns):
+                raw = await self._raw(one, self._heavy)
 
-            def work(step: Step) -> bytes:
-                digest = hashlib.sha512()
-                for part in _seconds(root, raw.one, raw.frames, 0, raw.one.clip.stored, step):
-                    digest.update(part)
-                side = _side(root, raw.one, step)
-                meta = _sigmf(raw.one, side, digest.hexdigest(), notes)
-                if annotation:
-                    meta["global"]["core:description"] = (
-                        "Raw clip. Original value = stored value / airsweeper:scale. "
-                        "Includes the owner's bookmark as an annotation."
-                    )
-                    meta["annotations"].append(annotation(raw.one))
-                    meta["annotations"].sort(key=lambda one: one["core:sample_start"])
-                return _text(meta)
+                def compute(step: Step) -> str:
+                    digest = hashlib.sha512()
+                    for part in _seconds(root, one, raw.frames, 0, one.clip.stored, step):
+                        digest.update(part)
+                    return digest.hexdigest()
 
-            return f"airsweeper-{raw.one.id}.sigmf-meta", await self._heavy.run(work)
+                checksum = await self._heavy.run(compute)
+                if await self._version(one) != version:
+                    raise files._changed()
+                _keep(self._digests, key, (version, checksum), _KEPT_CLIPS, len)
+
+        # Only the sample checksum is stable. Check the sidecar and add current notes every time.
+        def work(step: Step) -> bytes:
+            side = _side(root, one, step)
+            meta = _sigmf(one, side, checksum, notes)
+            if annotation:
+                meta["global"]["core:description"] = (
+                    "Raw clip. Original value = stored value / airsweeper:scale. "
+                    "Includes the owner's bookmark as an annotation."
+                )
+                meta["annotations"].append(annotation(one))
+                meta["annotations"].sort(key=lambda item: item["core:sample_start"])
+            return _text(meta)
+
+        return f"airsweeper-{one.id}.sigmf-meta", await self._heavy.run(work)
 
 
 def _keep[T](
