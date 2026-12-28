@@ -59,7 +59,8 @@ def test_tetra_bsch_extraction_preserves_passband(tmp_path, monkeypatch):
     # Measure the bank on either side of the 18 kBd frame's 12.15 kHz RRC edge.
     tones = (-15_000, -12_000, 0, 12_000, 15_000)
     probe = 0.1 * sum(fm(np.full(round(rate * probe_seconds), offset + hz), rate) for hz in tones)
-    frame = resample_poly(make_down(np.random.default_rng(1), frame_seconds), 2, 1)
+    shaped = make_down(np.random.default_rng(1), frame_seconds)
+    frame = resample_poly(shaped, 2, 1)
     frame *= 0.3 * fm(np.full(frame.size, offset), rate)
     write_scene(tmp_path / "recordings", "demo", np.r_[probe, frame], 440_000_000, rate)
 
@@ -101,6 +102,16 @@ def test_tetra_bsch_extraction_preserves_passband(tmp_path, monkeypatch):
     assert np.allclose(spectrum[np.array(tones) // 50], 0.1, atol=0.002), (
         "TETRA extraction does not preserve a 30 kHz flat passband"
     )
+
+    # Compare both RRC skirts beyond the old 10.5 kHz cut-off, not just probe tones.
+    # The same central second at each rate gives matching 1 Hz bins.
+    reference = 0.3 * shaped[36_000:108_000]
+    received = iq[30 * samples_per_50th : 80 * samples_per_50th]
+    for side in (-1, 1):
+        bins = side * np.arange(10_500, 12_150)
+        before = np.linalg.norm(np.fft.fft(reference)[bins]) / reference.size
+        after = np.linalg.norm(np.fft.fft(received)[bins]) / received.size
+        assert before > 0 and np.isclose(after, before, rtol=0.02)
 
     with closing(sqlite3.connect(database)) as db:
         rows = db.execute("select fields from messages where protocol='tetra' and passed=1")
