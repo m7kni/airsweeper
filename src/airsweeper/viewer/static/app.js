@@ -16,21 +16,15 @@ import { button, head, tabs } from "./core/parts.js";
 import { address, go, reset, startRouter } from "./core/router.js";
 import { keep, settings, watchSettings } from "./core/settings.js";
 import { command, drawShortcuts, help, startShortcuts } from "./core/shortcuts.js";
+import { MENU, startSidebar } from "./core/sidebar.js";
 import { setZone, zone, ZONES } from "./core/time.js";
 import { startTips } from "./core/tips.js";
 
-const MENU = [
-  ["Find", [["home", "Home", "home"], ["search", "Search", "search"], ["alerts", "Alerts", "bell"], ["catalogue", "Catalogue", "packet"], ["collections", "Collections", "star"]]],
-  ["Listen and read", [["calls", "Calls", "call"], ["messages", "Messages and data", "msg"], ["trunked", "Trunked radio", "tree"], ["map", "Map", "map"], ["recordings", "Recordings", "recording"], ["pictures", "Pictures", "pic"]]],
-  ["Examine", [["sweep", "Sweep history", "chart"], ["workbench", "Workbench", "wave"], ["unknown", "Unknown signals", "q"], ["analysis", "Analysis", "chart"]]],
-  ["Now", [["live", "Live radio", "live"]]],
-  ["Manage", [["tags", "Tags and rules", "tag"], ["listening", "Listening tests", "call"]]],
-];
 const QUICK = [["home", "Home", "home"], ["search", "Search", "search"], ["calls", "Calls", "call"], ["live", "Live", "live"]];
 // Screens that are reached from another one, and the menu entry they belong to.
 const UNDER = {
   __proto__: null, // the screen comes from the address, so it may be called "constructor"
-  coverage: "search", identity: "search", following: "home", day: "home", devices: "messages", packets: "messages",
+  devices: "messages", packets: "messages",
   measure: "workbench", compare: "workbench", unusual: "analysis", rules: "tags",
 };
 // Tabs that lead to more than one screen: [label, screen, tab].
@@ -44,7 +38,7 @@ const SECTIONS = ["conversation", "summary", "checks", "edits", "identities", "c
 const ACTIONS = ["tag", "queue", "map", "export", "rule", "follow", "alert", "compare", "bookmark", "listening"];
 const BARS = { "recording-strip": "#strip", player: "#player", meaning: null };
 
-const screens = [...MENU.flatMap(([, list]) => list.map(([name]) => name)), ...Object.keys(UNDER)];
+const screens = [...new Set(MENU.flatMap(([, list]) => list.map(([name]) => name))), ...Object.keys(UNDER)];
 const under = (screen) => UNDER[screen] || screen;
 let incomplete = false;
 const load = async (path) => {
@@ -87,13 +81,15 @@ async function refreshBadge() {
     unread.hidden = true;
   }
 }
-function drawMenu({ screen }) {
+const drawSidebar = startSidebar(unread);
+function drawMenu({ screen, tab }) {
   const entry = under(screen);
-  const item = ([name, label, picture], text = h("span", {}, label)) =>
-    h("a", { href: link(name), "aria-current": name === entry && "page" }, icon(picture), text, name === "alerts" && unread);
-  $("#side").replaceChildren(...MENU.map(([group, list]) =>
-    h("div", { class: "ng" }, h("span", { class: "nh" }, group), list.map((one) => item(one)))));
-  $("#bottom").replaceChildren(...QUICK.map((one) => item(one, one[1])),
+  drawSidebar(entry, tab);
+  // The bottom bar still groups the new destinations under its four shortcuts.
+  const quickEntry = ({ __proto__: null, coverage: "search", identity: "search", following: "home", day: "home" })[entry] || entry;
+  const item = ([name, label, picture]) =>
+    h("a", { href: link(name), "aria-current": name === quickEntry && "page" }, icon(picture), label);
+  $("#bottom").replaceChildren(...QUICK.map(item),
     h("button", { type: "button", on: { click: () => menu(true) } }, icon("more"), "More"));
 }
 
