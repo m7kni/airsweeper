@@ -55,7 +55,7 @@ If you drop the `radio` schema to rebuild the search copy, its grants go with it
     curl -fsSo compose.yml https://raw.githubusercontent.com/m7kni/airsweeper/main/docs/viewer/compose.example.yml
     ```
 
-2. Write `.env` beside it. Name one release, not `latest`, so that you decide when to upgrade.
+2. Write `.env` beside it. [Choose the image](../getting-started.md#choose-the-image) for the viewer and the maintenance commands below. Name one release, not `latest`, so that you decide when to upgrade.
 
     ```sh
     VIEWER_IMAGE=ghcr.io/rknightion/airsweeper:<version>

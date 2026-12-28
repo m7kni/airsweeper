@@ -20,6 +20,39 @@ to compare examine speed and complete findings on a fixed synthetic slice. Run b
 the installed detector tools the same. The recipe measures fresh examine processes, not scene generation, and does
 not replace the detection benchmark. Documentation lives in `docs/`; start with `docs/adding-a-detector.md` to teach airsweeper a
 new signal. Never attach samples recorded off air to an issue or pull request.
+
+### Check the release image address
+
+Run this from the upstream checkout before a release. The publish workflow uses the calling
+repository for the image, not the owner of the reusable workflow. Check the destination in
+[Choose the image](docs/getting-started.md#choose-the-image) and the separate install address
+in Compose and the examples. The demo uses a local build.
+
+```sh
+GITHUB_REPOSITORY=$(gh repo view --json nameWithOwner --jq .nameWithOwner) python3 - <<'PY'
+import os
+import re
+from pathlib import Path
+
+publish = 'ghcr.io/' + os.environ['GITHUB_REPOSITORY']
+install = 'ghcr.io/rknightion/airsweeper'
+guide = Path('docs/getting-started.md').read_text()
+if publish != 'ghcr.io/m7kni/airsweeper' or f'`{publish}`' not in guide or f'`{install}`' not in guide:
+    raise SystemExit('Check the image addresses after a repository move')
+for name in ('compose.yml', 'docs/radios.md', 'docs/viewer/deploy.md', 'README.md', 'docs/getting-started.md'):
+    images = set(re.findall(r'ghcr\.io/[\w.-]+/airsweeper(?=[:@])', Path(name).read_text()))
+    if not images and name in ('README.md', 'docs/getting-started.md'):
+        continue
+    if images != {install}:
+        raise SystemExit(f'{name}: check install images {images}')
+PY
+```
+
+Before changing the install address, confirm the package links to the right repository and has
+public read access. Check anonymously that the release tag and `latest` resolve to the same
+multi-platform index. Verify the signature and build provenance for that digest and check the
+release includes `debian-sources.tar`. Switch Compose and the examples together, set `install`
+to `publish` in the check and keep the old tags for rollback.
 <!-- vended:repo-facts:end -->
 
 ## Get set up
