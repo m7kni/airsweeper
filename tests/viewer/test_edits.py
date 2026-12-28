@@ -296,6 +296,7 @@ def test_history(world: World) -> None:
         ({"kind": "example", "value": True}, "bad_kind"),
         ({"kind": "tag", "tag": "a", "value": 1}, "bad_value"),
         ({"kind": "tag", "tag": " ", "value": True}, "bad_subject"),
+        ({"kind": "tag", "tag": "é" * 120 + "📻", "value": True}, "bad_subject"),
         ({"kind": "note", "value": "a\0b"}, "bad_value"),
         ({"kind": "correction", "subject": "text", "value": "a\0b"}, "bad_value"),
         ({"kind": "correction", "value": "a"}, "bad_subject"),

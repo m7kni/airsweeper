@@ -26,7 +26,7 @@ _FILTERS = {
 }  # fmt: skip
 
 
-def _archive() -> bytes:
+def _archive(*, whole_level: bool = False) -> bytes:
     # One MVT earth polygon, a rectangle from (0, 0) to (932, 4096). Its east edge
     # runs through the second unknown sender in the position fixture, to within a pixel.
     tile = gzip.compress(
@@ -36,16 +36,19 @@ def _archive() -> bytes:
         )
     )
     # One directory entry for z14, column 8192, row 8191, with one copy at offset zero.
-    root = gzip.compress(bytes.fromhex("01 aa d5 aa 95 01 01") + bytes([len(tile), 1]))
+    # For cache pressure, repeat the polygon across all 256 tiles at z4, starting at ID 85.
+    entry = "01 55 80 02" if whole_level else "01 aa d5 aa 95 01 01"
+    zoom = 4 if whole_level else 14
+    root = gzip.compress(bytes.fromhex(entry) + bytes([len(tile), 1]))
     meta = gzip.compress(b'{"vector_layers":[{"id":"earth","fields":{}}]}')
     header = bytearray(127)
     start = len(header) + len(root)
     header[:8] = b"PMTiles\x03"
     struct.pack_into("<4Q", header, 8, len(header), len(root), start, len(meta))
     struct.pack_into("<4Q", header, 40, start + len(meta), 0, start + len(meta), len(tile))
-    struct.pack_into("<3Q", header, 72, 1, 1, 1)
-    header[96:102] = bytes([1, 2, 2, 1, 14, 14])  # clustered, gzip twice, MVT, zoom range
-    struct.pack_into("<iiB", header, 110, 220000, 220000, 14)
+    struct.pack_into("<3Q", header, 72, 256 if whole_level else 1, 1, 1)
+    header[96:102] = bytes([1, 2, 2, 1, zoom, zoom])  # clustered, gzip twice, MVT, zoom range
+    struct.pack_into("<iiB", header, 110, 220000, 220000, zoom)
     return bytes(header) + root + meta + tile
 
 
@@ -472,8 +475,14 @@ def check(page: Page, viewer: Viewer) -> None:
     _layers(page, grid)
     _before_first(page, viewer, grid)
     station = page.get_by_label("Station on this page")
+    requests = []
+    page.on("request", lambda r: requests.append(urlsplit(r.url).path))
+    station.focus()
     station.select_option(f"dmr-radio::{made.B}")
     expect(dots).to_have_count(2)
+    assert "/api/v1/positions" not in requests, "station selection fetched positions again"
+    expect(station).to_be_focused()
+    expect(page.locator(".map-legend")).to_contain_text("2 points")
     expect(unknown).to_have_count(0)
     # The smaller extent is fit again to the stage, not drawn at the original coordinates.
     xs = dots.evaluate_all("nodes => nodes.map(n => parseFloat(n.style.left))")
@@ -496,10 +505,24 @@ def check(page: Page, viewer: Viewer) -> None:
     _kept(page)
     expect(page.get_by_role("table", name="Position reports").locator("tbody tr")).to_have_count(2)
     expect(station).to_have_value(f"dmr-radio::{made.B}")
+    requests.clear()
+    station.select_option("")
+    expect(page.get_by_role("table", name="Position reports").locator("tbody tr")).to_have_count(7)
+    assert "/api/v1/positions" not in requests
+    page.go_back()
+    expect(dots).to_have_count(1)
+    expect(station).to_have_value(f"dmr-radio::{made.B}")
+    page.go_forward()
+    expect(station).to_have_value("")
+    station.select_option(f"dmr-radio::{made.B}")
     page.get_by_role("navigation", name="Position view").get_by_role("link", name="Map").click()
     _kept(page)
+    expect(dots).to_have_count(2)
+    requests.clear()
     station.select_option("")
     expect(dots).to_have_count(7)
+    assert "/api/v1/positions" not in requests
+    assert "station=" not in page.url
     query = urlencode({**_FILTERS, "from": "2025-03-01T00:00:00Z", "to": "2025-03-02T00:00:00Z"})
     page.goto(viewer.url + "#/map?" + query)
     lines = grid.locator("svg line")
@@ -515,6 +538,38 @@ def check(page: Page, viewer: Viewer) -> None:
     station.select_option(f"dmr-radio::{made.A}")
     expect(lines).to_have_count(119)
     _crowded(page, viewer, lambda node: node.click(), False)
+
+
+def _tile_reads(page: Page) -> None:
+    _map_file.write_bytes(_archive(whole_level=True))
+    archive = page.evaluate_handle("""async () => {
+        const { localArchive } = await import('/screens/map/archive.js');
+        return localArchive(new AbortController().signal);
+    }""")
+    ranges = []
+    page.on(
+        "request",
+        lambda r: ranges.append(r.headers["range"]) if r.url.endswith("/map.pmtiles") else None,
+    )
+
+    def read(indices: list[int]) -> int:
+        ranges.clear()
+        assert archive.evaluate(
+            """async (archive, ids) => {
+            for (const i of ids) {
+                const tile = await archive.read(4, i % 16, Math.floor(i / 16));
+                if (!tile?.data.byteLength) return false;
+            }
+            return true;
+        }""",
+            indices,
+        )
+        return len(ranges)
+
+    assert read(list(range(64))) == 64
+    assert read([0, 64]) == 1
+    assert read([0]) == 0, "the most recently reused tile was evicted"
+    assert read([1]) == 1, "the least recently used tile was not evicted"
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
@@ -561,3 +616,4 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     _map_file.write_bytes(_archive()[:8])
     _crowded(page, viewer, enter, True)
     expect(page.get_by_role("status").filter(has_text="Cannot read the local map")).to_be_visible()
+    _tile_reads(page)

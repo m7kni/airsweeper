@@ -155,6 +155,30 @@ def bulk_tag(page: Page, viewer: Viewer, keys: bool) -> None:
     shot(page, viewer, "tags", keys)
 
 
+def long_tag(page: Page, viewer: Viewer, keys: bool) -> None:
+    visit(page, viewer, PAGERS)
+    settled(page)
+    activate(page, viewer, keys)(rows(page).first)
+    expect(page.locator("#panel h2").first).to_be_visible()
+    page.keyboard.press("t")
+    box = page.get_by_role("dialog").get_by_role("textbox", name="Tag")
+    box.wait_for()
+    tag = "Review " * 17 + "📻"
+    page.keyboard.insert_text(tag)
+    assert box.input_value() == tag, f"Kept {len(box.input_value())} of 120 characters"
+    page.keyboard.insert_text("x")
+    assert box.input_value() == tag + "x"
+    assert not box.evaluate("input => input.checkValidity()")
+    page.keyboard.press("Backspace")
+    shot(page, viewer, "long-tag", keys)
+    page.keyboard.press("Enter")
+    panel = page.locator("#panel")
+    expect(panel).to_contain_text(tag)
+    page.reload()
+    expect(panel).to_contain_text(tag)
+    shot(page, viewer, "saved-tag", keys)
+
+
 def partial_tag(page: Page, viewer: Viewer, keys: bool) -> None:
     press = activate(page, viewer, keys)
     visit(page, viewer, f"{PAGERS}&check=failed")
@@ -427,6 +451,7 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
                 visit(writer, writable, "#/tags?tab=review")
                 expect(writer.get_by_text("Nothing needs a look", exact=True)).to_be_visible()
                 shot(writer, writable, "review", keys)
+                long_tag(writer, writable, keys)
     visit(page, viewer, "#/tags?tab=history")
     expect(page.get_by_text("Undo leaves later changes alone.")).to_be_visible()
 

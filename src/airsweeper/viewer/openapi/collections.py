@@ -59,6 +59,8 @@ _ENTRY = obj(
         "first": nullable(S),
         "last": nullable(S),
         "strength": nullable(N),
+        "low_hz": I,
+        "high_hz": I,
         "illustrated": B,
         "measurements": {"type": "object", "additionalProperties": S},
         "methods": arr(S),
