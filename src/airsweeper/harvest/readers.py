@@ -78,7 +78,6 @@ MANUAL = {
             "packet-beacon-homing",
             "packet-enocean",
             "packet-eurochron",
-            "packet-knx-rf",
             "listen-x2-tdma",
         ),
         "No distinct scan type for this mode.",

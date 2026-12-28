@@ -6,6 +6,7 @@ from typing import Any
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
@@ -98,7 +99,7 @@ async def show(request: Request) -> JSONResponse:
 
 
 async def choose(request: Request) -> JSONResponse:
-    """Prefer a reception, separate the items or clear the decisions that apply to this set."""
+    """Prefer, separate or reset the receptions the user was shown."""
     asked = await body(request)
     async with tables(request.app.state.db.edit()) as conn:
         await store.lock(conn)
@@ -110,17 +111,20 @@ async def choose(request: Request) -> JSONResponse:
         members = rows[0]["members"]
         choice = asked.get("choice")
         if choice == "reset":
-            await conn.execute(
-                "DELETE FROM viewer.reception_choice WHERE members <@ %s", (members,)
-            )
+            if previous := rows[0]["previous"]:
+                # Clear shadowed choices too so a reset does not revive an older one.
+                await conn.execute(
+                    """DELETE FROM viewer.reception_choice WHERE members IN (
+                        SELECT ARRAY(SELECT jsonb_array_elements_text(refs))
+                        FROM jsonb_array_elements(%s) refs)""",
+                    (Jsonb(previous),),
+                )
         else:
             preferred = next((row["ref"] for row in rows if _ref(row) == choice), None)
             if not preferred and choice != "separate":
                 raise Problem("bad_choice", "Choose one of these receptions or separate them.")
-            await conn.execute(
-                items.remembering("SELECT id FROM unnest(%s::bigint[]) w(id)"),
-                ([row["peer"] for row in rows],),
-            )
+            # Remember these items in the edit store so the relinker can follow a reload.
+            await items.locate(conn, [(row["key"], row["recording"]) for row in rows])
             await conn.execute(
                 """INSERT INTO viewer.reception_choice(members,preferred) VALUES(%s,%s)
                 ON CONFLICT(members) DO UPDATE SET preferred=excluded.preferred""",

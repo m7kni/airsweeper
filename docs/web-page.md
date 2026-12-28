@@ -143,10 +143,10 @@ Each entry has its identification, its measurements and examples to look at, pla
 
 ## Browse a growing call store
 
-For an append-only export that commits one whole recording at a time, give the browser
-its own small SQLite file. Install the optional Python package `soundfile` in the feed
-environment. In a private folder, run the following command again after each save or on
-a timer. Use a fresh output path for each new export.
+For an append-only export, give the browser its own small SQLite file. Later saves can
+add calls and messages to recordings that are already in the feed. Install the optional
+Python package `soundfile` in the feed environment. In a private folder, run the following
+command again after each save or on a timer. Use a fresh output path for each new export.
 
 ```sh
 python -m airsweeper.listen_feed /private/export/listen.db /private/page/calls.db /private/export/audio

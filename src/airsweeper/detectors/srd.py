@@ -1,5 +1,6 @@
 """Low-power devices found with our own code: wireless M-Bus, Z-Wave, X3D, Sigfox, and devices known by their pulses.
 
+KNX RF Ready: EN 50090-5-3, with the format A link signature used by listen_knx.
 Wireless M-Bus: EN 13757-4 as set out in Texas Instruments SWRA234 (modes S and T: chip rates with their tolerances,
 sync words, blocks, CRC) and SWRA522 (mode C sync words); the 3-of-6 table and frame format B were checked against the
 decoder in rtl_433. ELL and AFL control information: EN 13757-4 and EN 13757-7, see also OMS volume 2.
@@ -1441,13 +1442,42 @@ FACTS: Mapping[str, Fact] = {
 }
 
 
+def _sweep_frame(frame: _Frame) -> _Frame | None:
+    """Keep the shared M-Bus wire reader intact. Only the sweep needs a distinct type."""
+    data = frame.wire
+    if frame.type != "wmbus" or frame.layout != "A" or data[2:4] != b"\xff\x03":
+        return frame
+    # The checked first block marks KNX, not a meter. As in listen_knx.link,
+    # require the complete link through APCI and every remaining block CRC.
+    if frame.mode != "S" or data[1] != 0x44 or data[0] < 17:
+        return None
+    remaining = data[0] - 9
+    for offset in range(0, remaining, 16):
+        size = min(remaining - offset, 16) + 2
+        start = 12 + 18 * (offset // 16)
+        block = data[start : start + size]
+        if len(block) != size or not _mbus_good(block):
+            return None
+    return replace(frame, type="knx-rf", encrypted=None)
+
+
 class ShortRange:
     """Known frames first. Only when there are none does it fall back on describing the pulses."""
 
     name = "srd"
-    version = 12
+    version = 13
     scope: Literal["channel"] = "channel"
-    types = (*PACKETS, "wmbus", "zwave", "x3d", "zigbee-subghz", "ook-device", "fsk-device", "data")
+    types = (
+        *PACKETS,
+        "wmbus",
+        "knx-rf",
+        "zwave",
+        "x3d",
+        "zigbee-subghz",
+        "ook-device",
+        "fsk-device",
+        "data",
+    )
     needs: tuple[str, ...] = ()
     facts = FACTS
 
@@ -1537,7 +1567,9 @@ class ShortRange:
                     if checked:
                         frames.append((mode, *checked))
                         continue
-                frames += [(mode, frame, rate.baud) for frame in found]
+                frames += [
+                    (mode, named, rate.baud) for frame in found if (named := _sweep_frame(frame))
+                ]
         good = [item for item in frames if item[1].checked]
         # A sync word with a sensible length, twice, is the waveform of the standard even if the checksum fails.
         plain = [item for item in frames if item[1].plain]
@@ -1566,7 +1598,7 @@ class ShortRange:
             facts["good_blocks"] = first.good_blocks
         if first.size is not None:
             facts["bytes"] = first.size
-        if first.type in ("wmbus", "zwave", *PACKETS) or (
+        if first.type in ("wmbus", "knx-rf", "zwave", *PACKETS) or (
             first.type == "zigbee-subghz" and decoded
         ):
             facts["mode"] = first.mode
@@ -1637,9 +1669,9 @@ class SplitShortRange:
     """
 
     name = "srd-split"
-    version = 10
+    version = 11
     scope: Literal["slice"] = "slice"
-    types = (*PACKETS, "wmbus", "zwave", "x3d", "zigbee-subghz", "fsk-device")
+    types = (*PACKETS, "wmbus", "knx-rf", "zwave", "x3d", "zigbee-subghz", "fsk-device")
     needs: tuple[str, ...] = ()
     facts = FACTS
 

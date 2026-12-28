@@ -6,8 +6,6 @@ live, ahead of any inference. Only the comparable evidence is a worker summary.
 
 from __future__ import annotations
 
-from typing import LiteralString
-
 from psycopg import AsyncConnection
 
 from airsweeper.viewer import content, refresh
@@ -22,10 +20,29 @@ _KNOWN_MEMBERS = """SELECT k.call,m.call AS peer,k.original,'known' AS reason FR
 _NOT_KNOWN = """AND NOT EXISTS(SELECT FROM conversation_members m
     WHERE m.copy_of=e.id OR (m.call=e.id AND m.copy_of IS NOT NULL))"""
 
+# A live reference wins over history. Otherwise follow the edit store's active
+# link, but do not let two saved members collapse to the same current item.
+_CHOICES = """saved_refs AS (SELECT DISTINCT unnest(members) AS ref FROM viewer.reception_choice),
+    current_refs AS (
+        SELECT s.ref,coalesce(moved.key||moved.recording::text,s.ref) AS current
+        FROM saved_refs s LEFT JOIN LATERAL (
+            SELECT i.key,i.recording,i.state FROM viewer.known_key k JOIN viewer.item i ON i.id=k.item
+            WHERE k.key=left(s.ref,-36) AND k.recording=right(s.ref,36)::uuid
+            ORDER BY k.link IS NOT NULL,k.link DESC LIMIT 1
+        ) moved ON moved.state='linked' AND moved.key<>left(s.ref,-36) AND NOT EXISTS(
+            SELECT FROM recording r JOIN event e ON e.recording_id=r.id
+            WHERE r.uid=moved.recording AND e.uid=left(s.ref,32)::uuid AND e.event_key=left(s.ref,-36))),
+    resolved AS MATERIALIZED (
+        SELECT d.members AS stored,array_agg(a.current ORDER BY a.current) AS members,
+            max(a.current) FILTER(WHERE a.ref=d.preferred) AS preferred
+        FROM viewer.reception_choice d CROSS JOIN LATERAL unnest(d.members) saved(ref)
+        JOIN current_refs a ON a.ref=saved.ref GROUP BY d.members
+        HAVING count(DISTINCT a.current)=cardinality(d.members))"""
+
 # Permit clock error, not a chain of successively later repeats. Reject a set
 # if any member could also match an item outside that set. One reception
 # per recording, and overlapping recording windows if both lengths are known.
-_LINKS: LiteralString = """WITH wanted(id) AS MATERIALIZED ({targets}),known AS ({known}),
+_LINKS = """WITH wanted(id) AS MATERIALIZED ({targets}),known AS ({known}),
     neighbours AS (
         SELECT w.id AS call,e.id AS peer,b.t,b.recording,b.evidence,b.signature,
             e.snr_db,band.span FROM wanted w JOIN event v ON v.id=w.id
@@ -57,35 +74,33 @@ _LINKS: LiteralString = """WITH wanted(id) AS MATERIALIZED ({targets}),known AS 
             e.event_key||r.uid::text AS ref FROM pairs p JOIN event e ON e.id=p.peer
         JOIN recording r ON r.id=e.recording_id),
     grouped AS (
-        SELECT call,array_agg(ref ORDER BY ref) AS members FROM identified GROUP BY call)
-    SELECT i.*,g.members,d.members IS NOT NULL AS decided,
-        d.members IS NOT NULL AND d.preferred IS NULL AS separate,
-        CASE WHEN d.members IS NULL THEN i.original=i.peer ELSE i.ref=d.preferred END AS preferred
-    FROM identified i JOIN grouped g USING(call) {choice}"""
-
-
-def choice(members: LiteralString) -> LiteralString:
-    """Use the most specific saved decision whose entire set is still present."""
-    # The primary key handles exact sets. Look for an inherited decision only
-    # in groups large enough to contain a smaller saved set (at least two).
-    return f"""LEFT JOIN LATERAL (
-        WITH exact AS (SELECT members,preferred FROM viewer.reception_choice WHERE members={members})
-        SELECT * FROM exact UNION ALL (
-            SELECT members,preferred FROM viewer.reception_choice
-            WHERE cardinality({members})>2 AND NOT EXISTS(SELECT FROM exact) AND members <@ {members}
-            ORDER BY cardinality(members) DESC,members LIMIT 1)) d ON true"""
+        SELECT call,array_agg(ref ORDER BY ref) AS members FROM identified GROUP BY call),
+    {choices}
+    SELECT i.*,g.members,d.previous,coalesce(d.matches=1,false) AS decided,
+        coalesce(d.matches=1 AND d.preferred IS NULL,false) AS separate,
+        CASE WHEN d.matches=1 THEN i.ref=d.preferred ELSE i.original=i.peer END AS preferred
+    FROM grouped g LEFT JOIN LATERAL (
+        SELECT d.preferred,count(*) OVER (PARTITION BY d.stored=g.members,d.members=g.members) AS matches,
+            jsonb_agg(to_jsonb(d.stored)) OVER () AS previous
+        FROM resolved d WHERE d.members <@ g.members AND (d.preferred IS NOT NULL OR d.members=g.members)
+        ORDER BY (d.stored=g.members) DESC,(d.members=g.members) DESC LIMIT 1
+    ) d ON true JOIN identified i USING(call)"""
 
 
 async def links(conn: AsyncConnection, targets: str) -> str:
-    """SQL returning each requested call or message and its peers, including itself."""
+    """Return peers, favouring an exact choice over a single inherited preference.
+
+    A decision to keep items separate applies only to the full set. If two
+    choices tie after regrouping, leave the default in place until the user picks.
+    """
     grouped = bool(await refresh.existing(conn, "radio.conversation_members"))
     return _LINKS.format(
         targets=targets,
+        choices=_CHOICES,
         known=_KNOWN if grouped else "SELECT NULL::bigint AS call WHERE false",
         members=_KNOWN_MEMBERS + " UNION ALL " if grouped else "",
         exclude=_NOT_KNOWN if grouped else "",
         encrypted=content.ENCRYPTED,
-        choice=choice("g.members"),
     )
 
 

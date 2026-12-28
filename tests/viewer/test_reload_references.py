@@ -119,10 +119,57 @@ def test_reload_and_third_copy_preserve_reception_choice(world: World, separate:
     third = receive(world, 3)
     catch_up(world)
     grown = _read(client, third)
-    assert grown["decided"], "Third overlapping recording lost the reception choice"
-    assert grown["transmissions"] == (3 if separate else 1)
+    # Separation applies to the full set; a preference follows the chosen copy.
+    assert grown["decided"] is not separate
+    assert grown["transmissions"] == 1
     preferred = [item["key"] for item in grown["items"] if item["preferred"]]
-    assert preferred == ([] if separate else [shifted["key"]])
+    assert preferred == [third["key"] if separate else shifted["key"]]
     _choose(client, grown["items"], "reset")
     reset = _read(client, third)
     assert not reset["decided"] and reset["transmissions"] == 1
+
+
+def test_reload_keeps_an_unlisted_alert_and_its_preferred_copy(world: World) -> None:
+    client = world.browser()
+    path = follow(client, GROUP)
+    key = path.rsplit("/", 1)[1]
+    assert enable(client, follow=key) == key
+    first = receive(world)
+    catch_up(world)
+    report = client.get(path)
+    assert report.status_code == 200, report.text
+    marked = client.post(path + "/seen", json={"marker": report.json()["marker"]})
+    assert marked.status_code == 200, marked.text
+    assert client.delete(path).status_code == 200
+    assert client.get(path).status_code == 404
+
+    # First move the only copy, so a peer's receipt cannot hide a double count.
+    shifted = receive(world, shift=0.04)
+    assert shifted["key"] != first["key"]
+    catch_up(world)
+    state = inbox(client)["Lamp"]
+    assert state["enabled"] and not state["listed"]
+    assert state["unread"]["count"] == 1
+    assert [item["key"] for item in state["unread"]["items"]] == [shifted["key"]]
+
+    second = receive(world, 2)
+    catch_up(world)
+    _choose(client, _read(client, second)["items"], shifted)
+    moved = receive(world, shift=0.08)
+    assert moved["key"] != shifted["key"]
+    catch_up(world)
+    third = receive(world, 3)
+    catch_up(world)
+    on(world, alerts.notify)
+
+    found = _read(client, third)
+    assert found["recordings"] == 3 and found["decided"]
+    assert [item["key"] for item in found["items"] if item["preferred"]] == [moved["key"]]
+    after = inbox(client)["Lamp"]
+    assert after["enabled"] and not after["listed"]
+    assert after["unread"]["count"] == 1
+    assert [item["key"] for item in after["unread"]["items"]] == [moved["key"]]
+    assert (
+        world.pg.execute("SELECT key FROM viewer.follow_seen WHERE follow=%s", (key,)).fetchall()
+        == []
+    )

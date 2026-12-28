@@ -10,15 +10,15 @@ from uuid import UUID
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
-from airsweeper.viewer import receptions, refresh
+from airsweeper.viewer import refresh
 from airsweeper.viewer.query.match import Match
 
 
 async def members(conn: AsyncConnection, targets: str, match: Match | None) -> str:
     """The indexed sets, optionally only those containing one of the given events.
 
-    Calls can be regrouped without a load. Read their links and the same saved choices as the
-    reception panel, including when every member of the chosen set is still present.
+    Calls can be regrouped without a load. Read their links live and keep reception choices
+    attached to the exact set of public references, just as in receptions.py.
     """
     where = (match.where if match else "") or "TRUE"
     kinds = match.kinds if match else None
@@ -55,7 +55,7 @@ async def readings(conn: AsyncConnection, targets: str, match: Match | None) -> 
         choices AS (SELECT best,array_agg(ref ORDER BY ref) AS refs FROM g
             WHERE EXISTS(SELECT FROM viewer.reception_choice) GROUP BY best)
         SELECT g.*,coalesce(g.ref=d.preferred,false) AS chosen FROM g
-        LEFT JOIN choices c USING(best) {receptions.choice("c.refs")}
+        LEFT JOIN choices c USING(best) LEFT JOIN viewer.reception_choice d ON d.members=c.refs
         WHERE d.members IS NULL OR d.preferred IS NOT NULL"""
 
 

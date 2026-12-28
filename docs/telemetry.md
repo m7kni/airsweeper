@@ -50,6 +50,12 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 airsweeper detectors
 
 The collector should print counts for traces, logs and metrics. Stop it with Ctrl+C. For one signal alone, leave the general endpoint unset and set the full URL, for example `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:4318/v1/traces`.
 
+## Set export timeouts
+
+The OTLP HTTP exporter defaults to 0.25 seconds. Set `OTEL_EXPORTER_OTLP_TIMEOUT` in seconds if your receiver needs more time. `OTEL_EXPORTER_OTLP_TRACES_TIMEOUT`, `OTEL_EXPORTER_OTLP_LOGS_TIMEOUT` and `OTEL_EXPORTER_OTLP_METRICS_TIMEOUT` override it for their own signal. A timeout that is not a positive, finite number uses the short default.
+
+The export timeout does not extend command shutdown. After the command finishes, it waits at most 850 ms for telemetry, or 2.5 seconds if the exporters are still starting. If the wait runs out, it prints `Telemetry shutdown timed out. Some events may be missing.` to standard error. This does not change the command's result or exit status.
+
 ## Find a slow recording
 
 Start with a command span. For analysis, each recording has a child span. Follow its worker spans to see preparation and examination. Each process owns its providers. Jobs carry the trace context to the child, so simultaneous jobs remain distinct. A stage span summarises the work at the end of the job. Read `radio.duration` for total seconds spent in the stage.
@@ -58,11 +64,23 @@ Start with a command span. For analysis, each recording has a child span. Follow
 - Group `radio.job.stage.duration` by `radio.phase` and `radio.decoder`. Timings can overlap. `capture` covers recording new samples, while `process` tracks work on a saved recording.
 - `radio.job.checks` counts passed and failed checks by decoder. A detector that finds nothing can give no checksum verdict.
 - Look for `radio.job.errors` and follow the trace to the failure log. The report keeps the exception class and stack locations. It withholds message text, arguments and child output.
-- `radio.job.lost` counts local queue losses. An unavailable collector or a process that runs out of time to flush at shutdown can also lose telemetry. Check the collector for receipt.
 
 If you use the telemetry wrapper with `--phase record`, replace it with `--phase process` for work on a saved recording or `--phase capture` for recording new samples. The wrapper rejects `record` before running the command. To follow new captures in a dashboard or alert, filter `radio.phase` on `capture` rather than `process`.
 
 Keep the collector private. Recording file names can contain a frequency, a time or a radio label. They may appear in spans and logs. Use plain names for imported recordings. File names and frequencies never become metric labels. Leave endpoint credentials out of command arguments, file names and service settings. The [privacy rules](law-and-privacy.md) also apply to exported diagnostics.
+
+## Tell local losses from delivery failures
+
+`radio.job.lost`, shown as **Telemetry lost locally** on the job dashboard, counts events lost in the airsweeper dispatcher. It does not count drops in the OpenTelemetry batch queues or failures at the receiver.
+
+To see those separately, configure a metrics endpoint and set `OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED=true`.
+
+| Metric | How to read failures |
+| --- | --- |
+| `otel.sdk.exporter.operation.duration` | Count histogram observations with `error.type` or `http.response.status_code`. Group by `otel.component.type` to separate traces, logs and metrics. The count is failed batches, not items or individual retries. |
+| `otel.sdk.processor.span.processed`, `otel.sdk.processor.log.processed` | Count only points with `error.type` to see spans and log records the batch processors dropped, for example when a queue was full. Metrics have no batch processor queue. |
+
+These SDK metrics do not include the receiver address. They can only report a failure if a later metrics export gets through. A shutdown deadline can cut that export short too. If metrics are missing, check standard error and check receipt at the collector.
 
 ## Resource attributes
 
@@ -97,7 +115,7 @@ The wrapper makes one exception to withholding child output. A diagnostic matchi
 | `radio.job.heartbeat` | Last heartbeat as a Unix timestamp in seconds. |
 | `radio.job.memory` | Resident process memory in bytes where available. |
 | `radio.job.phase` | Active job count by phase. |
-| `radio.job.lost` | Locally lost telemetry events. |
+| `radio.job.lost` | Telemetry events lost in the airsweeper dispatcher. |
 | `radio.job.stage.duration` | Histogram of stage time in seconds. |
 | `radio.job.reader.calls` | Reader outcomes: `found`, `empty` or `error`. |
 | `radio.job.reader.elapsed` | Age in seconds of an active reader. |

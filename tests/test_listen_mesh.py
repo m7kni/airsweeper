@@ -130,6 +130,160 @@ def test_lorawan_bad_check(monkeypatch):
     assert not list(listen_mesh.read(x, 250000, "lorawan"))
 
 
+def test_lorawan_downlink_without_crc(monkeypatch):
+    from airsweeper.synth import lora
+
+    # RP002: inverted spectrum, explicit header with the payload CRC bit clear.
+    def header(length, code):
+        bits = f"{length:08b}{code:03b}0"
+        check = 0
+        for mask in lora.HEADER_CHECK:
+            check = 2 * check + (int(bits, 2) & int(mask, 2)).bit_count() % 2
+        return [length >> 4, length & 15, code << 1, check >> 4, check & 15]
+
+    monkeypatch.setattr(lora, "_header", header)
+    monkeypatch.setattr(lora, "_checksum", lambda data: [])
+    for kind in (0x60, 0xA0, 0x40):
+        data = [kind, 0, 0, 0, 0, 0x10, 7, 0] + [0] * 4
+        wave = np.pad(packet(data, 12, 125000, 52), 5000)
+        assert not list(listen_mesh.read(wave, 250000, "lorawan"))
+        rows = list(listen_mesh.read(wave.conj(), 250000, "lorawan"))
+        if kind == 0x40:
+            assert not rows
+            continue
+        assert rows, "missing unchecked downlink"
+        [(_, check, row)] = rows
+        assert row["direction"] == "downlink" and row["frame_pending"]
+        assert row["counter_low16"] == 7 and row["confirmed"] == (kind == 0xA0)
+        assert not row["payload_checked"] and not row["payload_crc_present"]
+        assert not row["mic_checked"] and "header" in check
+        assert {"body_hex", "device_address", "header_hex", "parties"}.isdisjoint(row)
+        assert not list(listen_mesh.read(wave.conj()[:-20000], 250000, "lorawan"))
+
+
+@pytest.mark.parametrize("factor", [10, 11, 12])
+def test_ldro_retry(monkeypatch, factor):
+    from airsweeper.synth import lora
+
+    # Select the opposite LDRO setting in the encoder without changing the chirps.
+    symbols = lora.symbols
+    other_bw = 62500 if factor == 10 else 500000
+    monkeypatch.setattr(lora, "symbols", lambda data, sf, bw, cr: symbols(data, sf, other_bw, cr))
+    wave = packet(list(range(32)), factor, 125000, 18)
+    [(delay, check, row)] = listen_mesh.read(np.pad(wave, 5000), 250000, "lora")
+    assert row["payload_checked"], "missing LDRO retry"
+    assert check == "LoRa PHY CRC-16" and row["payload_bytes"] == 32
+    assert delay + row["duration_s"] == pytest.approx((5000 + len(wave)) / 250000, abs=0.0002)
+
+
+@pytest.mark.parametrize("factor", [10, 11, 12])
+def test_sub_noise_chirps(factor):
+    rate = 250000
+    wave = packet(list(range(19)), factor, 125000, 18)
+    start = 178321
+    signal = np.pad(wave, (start, 10000))
+    for seed in range(3):
+        rng = np.random.default_rng(seed)
+        noise = (rng.normal(size=len(signal)) + 1j * rng.normal(size=len(signal))).astype("c8")
+        assert not list(listen_mesh.read(noise, rate, "lora"))
+        # Unit chirp power against two units of noise power (-3 dB).
+        rows = list(listen_mesh.read(signal + noise, rate, "lora"))
+        assert rows, "missing sub-noise frame"
+        [(delay, check, row)] = rows
+        assert delay == pytest.approx(start / rate, abs=0.0002)
+        assert check == "LoRa PHY CRC-16" and row["factor"] == factor
+        assert row["bandwidth_hz"] == 125000 and row["payload_bytes"] == 19
+        assert not list(listen_mesh.read(signal + noise, rate, "lora", owned=(0, start - 100)))
+        onset = round(delay * rate)
+        assert not list(listen_mesh.read(signal + noise, rate, "lora", owned=(0, onset)))
+        assert (
+            list(listen_mesh.read(signal + noise, rate, "lora", owned=(onset, onset + 1))) == rows
+        )
+
+
+@pytest.mark.parametrize("preamble", [8, 12, 16])
+def test_sub_noise_preamble_extent(preamble):
+    rate = 500000
+    wave = packet(list(range(19)), 11, 250000, 43, preamble=preamble)
+    start = 237123
+    signal = np.pad(wave, (start, 10000))
+    rng = np.random.default_rng(21)
+    iq = signal + (rng.normal(size=len(signal)) + 1j * rng.normal(size=len(signal))).astype("c8")
+    rows = list(listen_mesh.read(iq, rate, "meshtastic"))
+    [(delay, check, row)] = rows
+    assert check == "LoRa PHY CRC-16"
+    assert delay == pytest.approx(start / rate, abs=0.0002), "wrong weak preamble onset"
+    assert row["duration_s"] == pytest.approx(len(wave) / rate, abs=0.0002)
+    # The cut falls within the preamble. Only the first cut owns the packet.
+    cut = start + 4096
+    assert list(listen_mesh.read(iq, rate, "meshtastic", owned=(0, cut))) == rows
+    assert not list(listen_mesh.read(iq, rate, "meshtastic", owned=(cut, len(iq))))
+
+
+@pytest.mark.parametrize("leading_packet", [False, True])
+def test_sub_noise_inside_power_edge(leading_packet):
+    # The noise jumps once and stays high across both packet positions. The
+    # second preamble lies beyond the burst reader's initial search window.
+    rate = 250000
+    edge = 120000
+    start = edge + 350000
+    weak = packet(list(range(19)), 10, 125000, 18)
+    rng = np.random.default_rng(37)
+    size = start + len(weak) + 10000
+    iq = (rng.normal(size=size) + 1j * rng.normal(size=size)).astype("c8")
+    iq[:edge] *= 0.01
+    if leading_packet:
+        strong = packet(list(range(23)), 10, 125000, 18)
+        iq[edge : edge + len(strong)] += 8 * strong
+    iq[start : start + len(weak)] += weak
+    rows = list(listen_mesh.read(iq, rate, "lora"))
+    assert [row[2]["payload_bytes"] for row in rows] == ([23, 19] if leading_packet else [19]), (
+        "missing late frame inside power edge"
+    )
+    assert all(row[2]["payload_checked"] for row in rows)
+    assert rows[-1][0] == pytest.approx(start / rate, abs=0.0002)
+    # Cut between the strong burst's power edge and its first full chirp.
+    cut = edge - 5
+    left = list(listen_mesh.read(iq, rate, "lora", owned=(0, cut)))
+    right = list(listen_mesh.read(iq, rate, "lora", owned=(cut, size)))
+    assert left == rows[:-1] and right == rows[-1:]
+
+
+def test_sub_noise_scan_budget(monkeypatch):
+    from scipy import fft
+
+    # Bound FFT work, not wall time. A full preamble search per symbol exceeds
+    # this budget even at one bandwidth and one spreading factor.
+    transform = fft.fft
+    samples = 0
+
+    def counted(x, *args, **kwargs):
+        nonlocal samples
+        samples += x.size
+        return transform(x, *args, **kwargs)
+
+    monkeypatch.setattr(fft, "fft", counted)
+    rng = np.random.default_rng(9)
+    noise = (rng.normal(size=1000000) + 1j * rng.normal(size=1000000)).astype("c8")
+    assert not list(listen_mesh.read(noise, 500000, "lora"))
+    assert samples < 12 * noise.size
+
+
+def test_sub_noise_after_strong_packet():
+    from scipy.signal import resample_poly
+
+    strong = packet(list(range(20)), 11, 250000, 43, preamble=16)
+    weak = resample_poly(packet(list(range(19)), 12, 125000, 18), 2, 1)
+    wave = np.concatenate([np.pad(strong * 10, 10000), weak, np.zeros(5000)])
+    rng = np.random.default_rng(7)
+    noise = (rng.normal(size=len(wave)) + 1j * rng.normal(size=len(wave))) / np.sqrt(2)
+    rows = list(listen_mesh.read(wave + noise, 500000, "lora"))
+    assert [(row["factor"], row["payload_checked"]) for _, _, row in rows] == [
+        (11, True),
+        (12, True),
+    ]
+
+
 def test_lorawan_data_boundaries():
     from airsweeper import lorawan
 

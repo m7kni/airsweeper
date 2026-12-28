@@ -1,4 +1,4 @@
-"""Move saved receipts and copy decisions with a recording's linked items."""
+"""Move saved receipts with a recording's linked items."""
 
 from typing import LiteralString
 from uuid import UUID
@@ -54,18 +54,6 @@ _EXAMPLES: LiteralString = f"""WITH {_MOVED}, updated AS (
     UPDATE viewer.follow f SET unread=f.unread||jsonb_build_object(
         'items',u.examples,'marker',gen_random_uuid()) FROM updated u WHERE f.id=u.id"""
 
-_CHOICES: LiteralString = f"""WITH {_MOVED}, changed AS MATERIALIZED (
-    SELECT d.members, x.members AS new_members, coalesce(p.ref,d.preferred) AS preferred
-    FROM viewer.reception_choice d LEFT JOIN moved p ON p.old_ref=d.preferred
-    CROSS JOIN LATERAL (SELECT array_agg(DISTINCT coalesce(m.ref,v.ref) ORDER BY coalesce(m.ref,v.ref))
-        AS members FROM unnest(d.members) v(ref) LEFT JOIN moved m ON m.old_ref=v.ref) x
-    WHERE d.members && ARRAY(SELECT old_ref FROM moved)),
-    removed AS (DELETE FROM viewer.reception_choice d USING changed c WHERE d.members=c.members
-        AND cardinality(c.new_members)>1 RETURNING c.*)
-    INSERT INTO viewer.reception_choice(members,preferred)
-    SELECT DISTINCT ON (new_members) new_members,preferred FROM removed ORDER BY new_members,members
-    ON CONFLICT DO NOTHING"""
-
 
 async def relink(conn: AsyncConnection, recording: UUID) -> None:
     """Refresh the recorded places before new matches can consume their receipts."""
@@ -74,8 +62,8 @@ async def relink(conn: AsyncConnection, recording: UUID) -> None:
     numbers = [number async for (number,) in rows]
     if not numbers:
         return
-    # Use the same conservative move rule as notes and tags, including the
-    # check that two old items cannot both claim the same new item.
+    # Use the same conservative move rule as notes and tags. Reception choices
+    # read this history directly; do not turn a relinked choice into an exact one.
     await items.reconcile(conn, numbers)
     aliases = await (await conn.execute(_ALIASES, {"recording": recording})).fetchall()
     if not aliases:
@@ -90,4 +78,3 @@ async def relink(conn: AsyncConnection, recording: UUID) -> None:
     await conn.execute("SELECT id FROM viewer.follow ORDER BY id FOR UPDATE")
     await conn.execute(_RECEIPTS, params)
     await conn.execute(_EXAMPLES, params)
-    await conn.execute(_CHOICES, params)

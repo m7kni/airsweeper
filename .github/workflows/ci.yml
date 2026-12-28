@@ -13,9 +13,73 @@ concurrency:
     ci-${{ github.event_name }}-${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(main): release ') && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release-please--branches--main') }}
 jobs:
+  # No checkout, secrets or write token. GitHub scopes PR cache writes to the
+  # PR merge ref. lookup-only still saves on a miss before the shards start.
+  test-tools:
+    needs: changes
+    if: needs.changes.outputs.ordinary == 'true' || needs.changes.outputs.database == 'true' || needs.changes.outputs.browser == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {}
+    outputs:
+      packages: ${{ steps.keys.outputs.packages }}
+      database: ${{ steps.keys.outputs.database }}
+    env:
+      BROWSER: ${{ needs.changes.outputs.browser }}
+      DATABASE: ${{ needs.changes.outputs.database == 'true' || needs.changes.outputs.browser == 'true' }}
+      PLAYWRIGHT: '1.66.1'
+      PARADEDB: sha256:1dd713d6ea329e63ff60cff28c910162909aa59b4fc233b074bfeabd850fbf4c
+    steps:
+      - id: keys
+        run: |
+          # Refresh the Ubuntu package delta when the hosted image changes.
+          echo "packages=${ImageOS:?}-x64-v1-${ImageVersion:?}-$BROWSER-$PLAYWRIGHT" >> "$GITHUB_OUTPUT"
+          echo "database=paradedb-x64-v1-$PARADEDB" >> "$GITHUB_OUTPUT"
+      - id: packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          lookup-only: true
+          key: ${{ steps.keys.outputs.packages }}
+          path: &packages ~/ci-packages
+      - if: steps.packages.outputs.cache-hit != 'true' && env.BROWSER == 'true'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with: {version: '0.14.0', enable-cache: false, github-token: '', download-from-astral-mirror: false}
+      - name: Collect packages from signed Ubuntu archives and the Playwright browser
+        if: steps.packages.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/ci-packages/debs
+          # Capture actual .debs before apt cleans up, including the libraries
+          # and fonts selected by this exact Playwright release.
+          echo "DPkg::Pre-Install-Pkgs { \"xargs -r cp -t $HOME/ci-packages/debs\"; };" | sudo tee /etc/apt/apt.conf.d/99ci
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
+          if [ "$BROWSER" = true ]; then
+            export PLAYWRIGHT_BROWSERS_PATH="$HOME/ci-packages/browsers"
+            uvx --from "playwright==$PLAYWRIGHT" playwright install --with-deps --only-shell chromium
+          fi
+          cd ~/ci-packages
+          echo "$ImageOS" > runner-os
+          find . -type f -exec sha256sum {} + > ../packages.sha256
+          mv ../packages.sha256 .
+      - id: database
+        if: env.DATABASE == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          lookup-only: true
+          key: ${{ steps.keys.outputs.database }}
+          path: &database ~/ci-database
+      - name: Save the pinned image under the tag used by the tests
+        if: env.DATABASE == 'true' && steps.database.outputs.cache-hit != 'true'
+        run: |
+          mkdir ~/ci-database
+          cd ~/ci-database
+          docker pull "paradedb/paradedb@$PARADEDB"
+          docker tag "paradedb/paradedb@$PARADEDB" paradedb/paradedb:18-v0.28.0
+          docker save -o database.tar paradedb/paradedb:18-v0.28.0
+          sha256sum database.tar > database.sha256
   check:
     name: just check (${{ matrix.share }})
-    needs: changes
+    needs: [changes, test-tools]
     if: needs.changes.outputs.ordinary == 'true'
     strategy:
       fail-fast: false
@@ -30,14 +94,32 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
       - uses: rknightion/.github/.github/actions/setup-uv@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
-      - name: Install FFmpeg
+      - &restore-packages
+        id: packages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ needs.test-tools.outputs.packages }}
+          path: *packages
+          fail-on-cache-miss: true
+      - &install-packages
+        name: Install local packages with no network sources
+        env: {EXACT: '${{ steps.packages.outputs.cache-hit }}'}
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends ffmpeg
+          test "$EXACT" = true
+          cd ~/ci-packages
+          sha256sum --quiet -c packages.sha256
+          test "$(<runner-os)" = "$ImageOS"
+          mkdir empty
+          touch empty/offline.list
+          sudo apt-get -o Dir::Etc::sourcelist="$PWD/empty/offline.list" -o Dir::Etc::sourceparts="$PWD/empty" \
+            install --yes --no-install-recommends ./debs/*.deb
+      - &verify-audio
+        name: Check FFmpeg is ready without a package download
+        run: ffmpeg -version
       - run: just test-share "$SHARE"
         env: {SHARE: '${{ matrix.share }}'}
   search-integration:
-    needs: changes
+    needs: [changes, test-tools]
     if: needs.changes.outputs.database == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -52,17 +134,31 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
       - uses: rknightion/.github/.github/actions/setup-uv@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
-      - name: Install FFmpeg and pull ParadeDB
+      - *restore-packages
+      - *install-packages
+      - *verify-audio
+      - &restore-db
+        id: database
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ needs.test-tools.outputs.database }}
+          path: *database
+          fail-on-cache-miss: true
+      - &load-db
+        name: Load the cached database
+        env: {EXACT: '${{ steps.database.outputs.cache-hit }}'}
         run: |
-          docker pull paradedb/paradedb:18-v0.28.0 &
-          pull=$!
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends ffmpeg
-          wait "$pull"
+          test "$EXACT" = true
+          cd ~/ci-database
+          sha256sum -c database.sha256
+          docker load -i database.tar
+      - &verify-db
+        name: Check the test database is local before starting any containers
+        run: docker image inspect --format '{{.Id}}' paradedb/paradedb:18-v0.28.0
       - run: just test-search "$SHARE"
         env: {SHARE: '${{ matrix.share }}'}
   viewer-browser:
-    needs: changes
+    needs: [changes, test-tools]
     if: needs.changes.outputs.browser == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -77,14 +173,20 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
       - uses: rknightion/.github/.github/actions/setup-uv@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
-      - name: Install FFmpeg and pull ParadeDB
+      - *restore-packages
+      - *install-packages
+      - *verify-audio
+      - *restore-db
+      - *load-db
+      - *verify-db
+      - run: echo "PLAYWRIGHT_BROWSERS_PATH=$HOME/ci-packages/browsers" >> "$GITHUB_ENV"
+      - name: Launch the pinned Chromium shell without a browser download
         run: |
-          docker pull paradedb/paradedb:18-v0.28.0 &
-          pull=$!
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends ffmpeg
-          wait "$pull"
-      - run: uv run --locked --with playwright==1.66.1 playwright install --with-deps --only-shell chromium
+          uv run --locked --with playwright==1.66.1 python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as api, api.chromium.launch() as browser:
+              print(browser.version)
+          PY
       - if: matrix.share == '3/4'
         run: just viewer-check-pointer
       - run: just viewer-check-share "$SHARE"
