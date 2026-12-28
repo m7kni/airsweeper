@@ -56,6 +56,7 @@ class Recording:
     dropped: int | None = None  # None: nobody could count them
     gaps: list[list[int]] = field(default_factory=list)
     parts: list[str] = field(default_factory=list)
+    full_scale: float = 0.0
 
     @property
     def part_samples(self) -> int:
@@ -141,6 +142,7 @@ class Records:
         while (made := recording_name(datetime.now(UTC), facts["centre_hz"], label)) in self.known:
             time.sleep(0.001)
         chosen = {name: facts[name] for name in names}
+        chosen["full_scale"] = facts.get("full_scale", 0.0)
         one = Recording(made, radio, driver, seconds=seconds, asked=now(), **chosen)
         self.save(one)
         self.known[one.id] = one
@@ -215,6 +217,7 @@ class Records:
                     meta = Meta(
                         name=name,
                         format=one.format,
+                        full_scale=one.full_scale,
                         rate_hz=one.rate_hz,
                         centre_hz=one.centre_hz,
                         samples=samples,

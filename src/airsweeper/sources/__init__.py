@@ -9,14 +9,21 @@ from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 from airsweeper.config import Config, Radio
 from airsweeper.sources import lock
 from airsweeper.sources.base import Capture, RadioInfo, Source, SourceError
+from airsweeper.sources.session import SessionConfig, SourceSession
 
 DRIVERS = ("airspy", "rtlsdr", "soapy", "synthetic")
 # "run" tells its recorders what it found, because a radio that one of them holds cannot be asked again
 FOUND = "AIRSWEEPER_FOUND"
+
+
+@runtime_checkable
+class _Streaming(Protocol):
+    def start(self, config: SessionConfig) -> SourceSession: ...
 
 
 class Locked:
@@ -24,6 +31,17 @@ class Locked:
 
     def __init__(self, source: Source, held: lock.Planned | lock.Live) -> None:
         self._source, self.held = source, held
+        self._session: SourceSession | None = None
+
+    def start(self, config: SessionConfig) -> SourceSession:
+        """Start a continuous stream under this radio's existing claim."""
+        if not isinstance(self._source, _Streaming):
+            raise SourceError("this driver does not provide a streaming session")
+        if self._session is not None:
+            self._session.stop()
+        session: SourceSession = self._source.start(config)
+        self._session = session
+        return session
 
     def describe(self) -> RadioInfo:
         return self._source.describe()
@@ -31,11 +49,18 @@ class Locked:
     def capture(
         self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
     ) -> Capture:
+        if self._session is not None:
+            self._session.stop()
+            self._session = None
         return self._source.capture(centre_hz, rate_hz, seconds, gain, path)
 
     def close(self) -> None:
         try:
-            self._source.close()
+            try:
+                if self._session is not None:
+                    self._session.stop()
+            finally:
+                self._source.close()
         finally:
             self.held.close()
 
@@ -85,7 +110,14 @@ def _driver(radio: Radio) -> Source:
     if radio.driver == "soapy":
         from airsweeper.sources.soapy import Soapy
 
-        return Soapy(radio.serial)
+        return Soapy(
+            radio.serial,
+            soapy_driver=radio.soapy_driver,
+            channel=radio.channel,
+            allowed_drivers=radio.allowed_drivers,
+            device_args=radio.device_args,
+            stream_args=radio.stream_args,
+        )
     if radio.driver == "synthetic":
         from airsweeper.sources.synthetic import Synthetic
 

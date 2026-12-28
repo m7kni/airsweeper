@@ -212,7 +212,11 @@ class Session:
 
     def _facts(self) -> dict[str, Any]:
         usable = round(self.tuning["rate_hz"] * self.info.usable)
-        return self.tuning | {"usable_hz": usable, "format": self.info.format}
+        return self.tuning | {
+            "usable_hz": usable,
+            "format": self.info.format,
+            "full_scale": self.info.full_scale,
+        }
 
     def record(self, order: dict[str, Any]) -> dict[str, Any]:
         if self.files:
@@ -294,7 +298,7 @@ class Session:
         data = self.rest + data
         whole = len(data) // self.unit * self.unit
         self.rest = data[whole:]
-        iq = dsp.samples(data[:whole], self.info.format)
+        iq = dsp.samples(data[:whole], self.info.format, self.info.full_scale)
         if sound := self.sound.feed(iq):
             self.say("sound", sound)
         now = time.monotonic()

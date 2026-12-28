@@ -10,12 +10,14 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from airsweeper import sources
+from airsweeper import config, sources
 from airsweeper.cli import main
 from airsweeper.config import PassPlan, Radio
+from airsweeper.live import dsp
 from airsweeper.plan import slices
-from airsweeper.sigmf import read_meta
+from airsweeper.sigmf import Reader, read_meta
 from airsweeper.sources import SourceError, airspy, base, rtlsdr, soapy
+from airsweeper.sources.session import SessionConfig
 from airsweeper.storage import Folder
 from airsweeper.supervise import Supervisor
 from airsweeper.synth.scene import mix
@@ -282,6 +284,54 @@ def test_configured_module_records_native_cs16(
     assert (capture.samples, capture.gain) == (kept, 13.0)
     assert (capture.dropped, capture.gaps) == (None, ())
     assert path.read_bytes() == native[settle:-1].astype("<i2").tobytes()
+
+
+def test_remote_config_to_record_and_stream(library: c.CDLL, tmp_path: Path) -> None:
+    folder = Folder(tmp_path)
+    folder.config.write_text("""[storage]
+reserve_gb = 0.0
+[[radio]]
+label = "test"
+driver = "soapy"
+soapy_driver = "remote"
+allowed_drivers = ["remote"]
+channel = 1
+device_args = { remote = "receiver.invalid", "remote:driver" = "fixture" }
+stream_args = { "remote:mtu" = 1400, "remote:window" = 65536 }
+gain = 12.0
+[[pass]]
+name = "sample"
+ranges_mhz = [[50.0, 50.1]]
+seconds = 0.1
+""")
+    rate = 2_400_000
+    iq = mix([], 50_050_000, rate, 360001 / rate, np.random.default_rng(17))
+    native = np.rint(iq.view(np.float32) * 4096).astype(np.int16).reshape(-1, 2)
+    c.c_void_p.in_dll(library, "native_iq").value = native.ctypes.data
+    c.c_size_t.in_dll(library, "samples").value = len(native)
+    assert main(["record", "--data", str(tmp_path)]) == 0
+    (path,) = folder.recordings.glob("*.sigmf-meta")
+    meta = read_meta(path)
+    assert (meta.format, meta.full_scale, meta.samples) == ("ci16_le", 4096, 240000)
+    assert "receiver.invalid" not in path.read_text() and "remote-choice" not in path.read_text()
+    expected = native[120000:-1].astype(np.float32).reshape(-1).view(np.complex64) / 4096
+    with Reader(folder.recordings, meta) as reader:
+        np.testing.assert_array_equal(reader.read(0, meta.samples), expected)
+    data = (folder.recordings / meta.file).read_bytes()
+    np.testing.assert_array_equal(dsp.samples(data, meta.format, meta.full_scale), expected)
+    (radio,) = config.load(folder.config).radios
+    with closing(sources.open_source(radio)) as source:
+        stream = source.start(SessionConfig(50_050_000, rate, 12))
+        first = next(stream)
+        with pytest.raises(SourceError, match="tune"):
+            stream.retune(0)
+        second = next(stream)
+        assert second.first == first.iq.size and second.config == first.config
+        assert not first.iq.flags.writeable
+        np.testing.assert_array_equal(first.iq, expected[: first.iq.size])
+        stream.set_gain(14)
+        assert next(stream).config.gain == 14
+    assert next(stream, None) is None
 
 
 def test_probe_needs_an_allowed_driver_and_explicit_remote_endpoint(

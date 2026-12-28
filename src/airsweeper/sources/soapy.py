@@ -9,9 +9,10 @@ from __future__ import annotations
 import ctypes as c
 import math
 import time
-from collections.abc import Collection, Generator, Mapping
+from collections.abc import Collection, Generator, Iterator, Mapping
 from contextlib import ExitStack, closing, contextmanager
 from ctypes import CDLL, POINTER, byref, c_char_p, c_double, c_int, c_longlong, c_size_t, c_void_p
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO
@@ -19,6 +20,7 @@ from typing import BinaryIO
 import numpy as np
 
 from airsweeper.sources.base import SETTLE_S, Capture, Pace, RadioInfo, SourceError, Writer
+from airsweeper.sources.session import IQChunk, SessionConfig, SourceSession
 
 # SoapySDR/Constants.h and Errors.h
 RX = 1
@@ -338,7 +340,16 @@ class Soapy:
         gains = tuple(
             gain.minimum + i * step for i in range(1 + int((gain.maximum - gain.minimum) / step))
         )
-        return RadioInfo("soapy", math.ceil(low), math.floor(high), rates, 0.8, gains, self._format)
+        return RadioInfo(
+            "soapy",
+            math.ceil(low),
+            math.floor(high),
+            rates,
+            0.8,
+            gains,
+            self._format,
+            self.full_scale,
+        )
 
     def _supports_rate(self, hz: int, ranges: list[tuple[float, float, float]]) -> bool:
         for low, high, step in ranges:
@@ -371,9 +382,19 @@ class Soapy:
         finally:
             _check(lib.SoapySDRDevice_closeStream(device, stream), "close the stream")
 
+    def start(self, config: SessionConfig) -> SourceSession:
+        """Receive until stopped, converting to normalised IQ only for session readers."""
+        self._configure(config.centre_hz, config.rate_hz, config.gain)
+        return _Session(self, config)
+
     def capture(
         self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
     ) -> Capture:
+        applied = self._configure(centre_hz, rate_hz, gain)
+        with path.open("wb") as out, self._stream() as stream:
+            return self._receive(stream, rate_hz, seconds, applied, out)
+
+    def _configure(self, centre_hz: int, rate_hz: int, gain: float) -> float:
         lib = self._lib
         channel = (self._device, RX, self._channel)
         _check(lib.SoapySDRDevice_setSampleRate(*channel, rate_hz), "set the sample rate")
@@ -388,8 +409,27 @@ class Soapy:
         applied = lib.SoapySDRDevice_getGain(*channel)
         if not math.isfinite(applied):
             raise SourceError("SoapySDR could not read the RX gain")
-        with path.open("wb") as out, self._stream() as stream:
-            return self._receive(stream, rate_hz, seconds, applied, out)
+        return applied
+
+    def _read(self, stream: int, iq: np.ndarray, wanted: int) -> tuple[int, int | None]:
+        flags, stamp = c_int(), c_longlong()
+        size = min(wanted, len(iq))
+        count = self._lib.SoapySDRDevice_readStream(
+            self._device,
+            stream,
+            byref(c_void_p(iq.ctypes.data)),
+            size,
+            byref(flags),
+            byref(stamp),
+            1_000_000,
+        )
+        if count == OVERFLOW or flags.value & END_ABRUPT:
+            raise SourceError("SoapySDR overflow: number of lost samples unknown")
+        if count == TIMEOUT:
+            raise SourceError("SoapySDR reception timeout")
+        if not 0 < count <= size:
+            raise SourceError("SoapySDR stream failed")
+        return count, stamp.value if flags.value & (1 << 2) else None
 
     def _receive(
         self, stream: int, rate: int, seconds: float, gain: float, out: BinaryIO
@@ -397,26 +437,13 @@ class Soapy:
         integer = self._format == "ci16_le"
         iq = np.empty((65536, 2), dtype=np.int16 if integer else np.float32)
         little = "<i2" if integer else "<f4"
-        buffer = c_void_p(iq.ctypes.data)
-        flags, stamp = c_int(), c_longlong()
         # Bound the whole attempt too, in case each read returns only a few samples.
         deadline = time.monotonic() + 1.5 * seconds + 2.0
 
         def read(wanted: int) -> int:
             if time.monotonic() >= deadline:
                 raise SourceError("SoapySDR reception timeout")
-            flags.value = 0
-            size = min(wanted, len(iq))
-            count = self._lib.SoapySDRDevice_readStream(
-                self._device, stream, byref(buffer), size, byref(flags), byref(stamp), 1_000_000
-            )
-            if count == OVERFLOW or flags.value & END_ABRUPT:
-                raise SourceError("SoapySDR overflow: number of lost samples unknown")
-            if count == TIMEOUT:
-                raise SourceError("SoapySDR reception timeout")
-            if not 0 < count <= size:
-                raise SourceError("SoapySDR stream failed")
-            return count
+            return self._read(stream, iq, wanted)[0]
 
         pace = Pace(rate)
         wanted = round(rate * seconds)
@@ -443,3 +470,58 @@ class Soapy:
             raise writer.problem
         dropped, gaps = pace.finish()
         return Capture(kept, dropped, start, elapsed, gaps, gain=gain)
+
+
+class _Session(Iterator[IQChunk]):
+    def __init__(self, source: Soapy, config: SessionConfig) -> None:
+        self.source, self.config = source, config
+        self.first = 0
+        self.stopped = False
+        self.settling = round(config.rate_hz * SETTLE_S)
+        self.raw = np.empty(
+            (65536, 2), dtype=np.int16 if source._format == "ci16_le" else np.float32
+        )
+        self.resources = ExitStack()
+        self.stream = self.resources.enter_context(source._stream())
+
+    def __next__(self) -> IQChunk:
+        if self.stopped:
+            raise StopIteration
+        while self.settling:
+            skipped = self.source._read(self.stream, self.raw, self.settling)[0]
+            self.settling -= skipped
+            if self.first:
+                self.first += skipped
+        count, _ = self.source._read(self.stream, self.raw, len(self.raw))
+        iq = self.raw[:count].astype(np.float32).reshape(-1).view(np.complex64)
+        iq /= self.source.full_scale
+        iq.flags.writeable = False
+        chunk = IQChunk(self.first, self.config, iq)
+        self.first += count
+        return chunk
+
+    def _change(self, config: SessionConfig) -> None:
+        if self.stopped:
+            raise SourceError("session has stopped")
+        if config == self.config:
+            return
+        source = self.source
+        channel = (source._device, RX, source._channel)
+        if config.centre_hz != self.config.centre_hz:
+            _check(
+                source._lib.SoapySDRDevice_setFrequency(*channel, config.centre_hz, None), "tune"
+            )
+        else:
+            _check(source._lib.SoapySDRDevice_setGain(*channel, config.gain), "set gain")
+        self.config = config
+        self.settling = round(config.rate_hz * SETTLE_S)
+
+    def retune(self, centre_hz: int) -> None:
+        self._change(replace(self.config, centre_hz=centre_hz))
+
+    def set_gain(self, gain: float) -> None:
+        self._change(replace(self.config, gain=gain))
+
+    def stop(self) -> None:
+        self.stopped = True
+        self.resources.close()

@@ -37,6 +37,7 @@ class RadioInfo:
     usable: float  # share of the rate that is flat and free of aliases
     gains: tuple[float, ...]
     format: str
+    full_scale: float = 0.0  # zero selects the sample format's standard scale
 
 
 type Gaps = tuple[tuple[int, int], ...]  # place in the file, and how many samples are missing there
