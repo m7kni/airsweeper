@@ -226,6 +226,7 @@ def test_one_detector_result_counts_once(tmp_path: Path) -> None:
     job.rows.assert_called_once_with(1)
     stats = job.stage.call_args.kwargs
     assert (stats["results"], stats["passed"]) == (1, 1)
+    assert stats["failed"] is None, "rejected checks were not measured"
 
 
 def test_mixed_readers(tmp_path: Path) -> None:
