@@ -194,6 +194,7 @@ async def query(request: Request) -> JSONResponse:
         asked.get("send") is True,
         asked.get("after"),
         hybrid=hybrid,
+        pages=request.app.state.meaning_pages,
     )
     return JSONResponse({**result, "read": read, "filter": combined.json(), "hybrid": hybrid})
 

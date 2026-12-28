@@ -74,7 +74,7 @@ Meaning combines word matches with similar meanings. A matching code can come be
 
 Each distinct text appears once, best match first among the texts found. The first page can use an approximate index, so it can miss some close matches. The most recent hearing breaks a tie. Open the text to see each message or call, newest first. The count, times and channels reflect your filters. Two identical transcripts of the same call count as one hearing.
 
-Choose **More** to see the next texts without sending your words again. Start the search again to include new recordings.
+Choose **More** to see the next texts without sending your words again. The viewer remembers which texts it has shown, so losing a hearing does not hide the next page or repeat an earlier result. Start again to include new recordings. If the viewer restarts or forgets an old list, it asks you to start again. Narrow searches that exceed 100,000 distinct results.
 
 A warning means the results are partial. Check coverage before treating an empty result as evidence.
 

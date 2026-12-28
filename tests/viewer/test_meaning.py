@@ -808,6 +808,37 @@ def test_meaning_more_after_boundary_changes(world, browser, hybrid, change):
         catch_up(world)
 
 
+def test_meaning_continuations_replay_or_expire(world, browser):
+    client, received = browser
+    archive = data.Recording("cursor-replay", "EX-Receiver-2", NOON, data.PAGER)
+    texts = [f"Please move car to gate {i}" for i in range(105)]
+    for i, text in enumerate(texts):
+        archive.heard("flex", i + 10, decoded={"text": text})
+    load(world, archive)
+    try:
+        catch_up(world)
+        options = OPTIONS | {"daily": 2000, "allowed": ["flex"]}
+        assert client.post(BASE + "meaning/settings", json=options).is_success
+        for _ in range(2):
+            quote = client.get(BASE + "coverage").json()["preview"]["quote"]
+            assert client.post(BASE + "meaning/index", json={"quote": quote}).is_success
+        path = BASE + "meaning/query"
+        first = client.post(path, json={"q": "car", "send": True}).json()
+        more = {"q": "car", "after": first["after"]}
+        second = client.post(path, json=more).json()
+        third = client.post(path, json={"q": "car", "after": second["after"]}).json()
+        passages = [item["passage"] for page in (first, second, third) for item in page["items"]]
+        assert passages == texts[::-1] and not third["more"]
+        assert client.post(path, json=more).json()["items"] == second["items"]
+        restarted = world.browser()
+        expired = restarted.post(path, json=more | {"send": True})
+        assert expired.status_code == 410 and expired.json()["error"]["code"] == "list_expired"
+        assert received.count("car") == 1
+    finally:
+        remove(world, archive.name)
+        catch_up(world)
+
+
 def test_more_texts_while_recordings_arrive(world, browser):
     client, received = browser
     busy = data.Recording("many", "EX-Receiver-2", NOON, data.PAGER)

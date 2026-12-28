@@ -5,7 +5,7 @@ import http.client
 import re
 from dataclasses import replace
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 from psycopg import AsyncConnection
@@ -22,6 +22,7 @@ from airsweeper.viewer.settings import Settings
 
 BATCH = 100
 SCAN = 2 * BATCH  # distinct new texts checked per estimate request
+_PAGE_DIGESTS = 100_000  # bound retained passage keys across all continuation snapshots
 TYPES = ("pocsag", "flex", *sorted(files.AUDIBLE))
 
 
@@ -230,7 +231,7 @@ async def ranked(
     vector: str,
     *,
     query: str | None = None,
-    previous: Place | None = None,
+    seen: tuple[bytes, ...] = (),
     live: bool = False,
 ):
     """Page distinct texts and check that each hearing is still eligible."""
@@ -296,12 +297,13 @@ async def ranked(
     # Weighted reciprocal rank fusion. Keep the unbounded tail in cosine
     # order for More, and use the same tie breaks on both paths. Only a
     # passage with a vector may surface, even when the words match.
+    # A deletion changes reciprocal ranks, even for an unchanged digest.
+    # A replacement can also move an earlier hit behind the boundary. Keep
+    # the returned prefix by identity, not by any one hearing or its score.
     seek = ""
-    if previous:
-        digest = previous.uid.bytes + previous.recording.bytes
-        seek = f"""WHERE (score,-distance,newest,digest) < (
-            SELECT score,-distance,{found.value(previous.t)},digest FROM fused
-            WHERE digest={found.value(digest)})"""
+    if seen:
+        seek = f"""WHERE NOT EXISTS (SELECT FROM unnest({found.value(list(seen))}::bytea[]) shown(key)
+            WHERE shown.key=fused.digest)"""
     fusion = f"""semantic AS MATERIALIZED (
             SELECT digest,row_number() OVER (ORDER BY distance,newest DESC,digest DESC) AS position
             FROM scores WHERE distance<1 ORDER BY distance,newest DESC,digest DESC LIMIT 52),
@@ -314,7 +316,7 @@ async def ranked(
         LEFT JOIN (SELECT * FROM fused {seek}) page ON true
         ORDER BY score DESC,distance,newest DESC,digest DESC"""
     # Match the dimension-specific partial indexes in the search copy.
-    if previous is None:
+    if not seen:
         await conn.execute("SET LOCAL hnsw.iterative_scan=strict_order")
         # Membership filters the ordered scan. IS TRUE keeps it a subplan, not a join.
         # HNSW can miss neighbours even when the returned distances are well
@@ -363,7 +365,7 @@ async def ranked(
 async def _ranked_page(conn: AsyncConnection, options: dict, found: match.Match, sql: str):
     items = []
     partial = False
-    last = None
+    shown: list[bytes] = []
     async with conn.cursor("ranked") as cur:
         await cur.execute(sql.encode(), found.params)
         while rows := await cur.fetchmany(51):
@@ -384,9 +386,9 @@ async def _ranked_page(conn: AsyncConnection, options: dict, found: match.Match,
                 ]
                 if current:
                     if len(items) == 50:
-                        return items, partial, last
+                        return items, partial, (Place(t, uuid4()), tuple(shown))
                     items.append(_result(current))
-                    last = Place(t, UUID(bytes=digest[:16]), UUID(bytes=digest[16:]))
+                    shown.append(digest)
     return items, partial, None
 
 
@@ -439,6 +441,7 @@ async def find(
     after: str | None = None,
     *,
     hybrid: bool = True,
+    pages: dict[str, tuple[bytes, ...]],
 ) -> dict[str, Any]:
     """Only unqualified words may leave the viewer. Links can reuse an existing vector."""
     from airsweeper.viewer.refresh import coverage
@@ -453,6 +456,9 @@ async def find(
         if after is not None and not isinstance(after, str):
             raise Problem("bad_page", "Use the continuation from the previous page.")
         token = search._Token.open(after, purpose, given) if after else None
+        seen = pages.get(after) if after else ()
+        if seen is None:
+            raise Problem("list_expired", "This list has expired. Start the search again.", 410)
         await match.compile(conn, given)
         vector = (
             await cached(conn, query, options["model"], options["dimensions"])
@@ -488,13 +494,24 @@ async def find(
             found,
             vector,
             query=query if hybrid else None,
-            previous=token.place if token else None,
+            seen=seen,
             live=not status["summary"],
         )
+        following = None
+        if last:
+            # Only digests stay in this viewer, never text. Independent
+            # snapshots let Back and concurrent requests reuse a cursor.
+            place, shown = last
+            if len(seen) + len(shown) > _PAGE_DIGESTS:
+                raise Problem("list_expired", "Narrow this search and start again.", 410)
+            following = search._Token(marker, place).seal(purpose, given)
+            pages[following] = seen + shown
+            while len(pages) > 64 or sum(map(len, pages.values())) > _PAGE_DIGESTS:
+                del pages[next(iter(pages))]
         return {
             "items": items,
-            "more": last is not None,
-            "after": search._Token(marker, last).seal(purpose, given) if last else None,
+            "more": following is not None,
+            "after": following,
             "partial": partial or status["loading"],
             "period": {key: value for key, value in given.json().items() if key in ("from", "to")},
         }
