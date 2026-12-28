@@ -8,7 +8,7 @@ from starlette.testclient import TestClient
 from starlette.types import ASGIApp
 
 from airsweeper import cli
-from airsweeper.viewer.files import Audio, Files, Space
+from airsweeper.viewer import files
 from tests.viewer.test_app import NOWHERE, extra
 
 __all__ = ["extra"]
@@ -37,7 +37,10 @@ def _start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, table: str) -> ASGIA
         path.touch(mode=0o600)
         path.write_text(value)
     path = tmp_path / "settings.toml"
-    path.write_text("[viewer]\nread_dsn_file = 'read.dsn'\n" + table)
+    path.write_text(
+        "[viewer]\nread_dsn_file = 'read.dsn'\n"
+        "[viewer.roots.audio]\nprefix = '/example'\nfolder = 'audio'\n" + table
+    )
     apps = []
 
     def run(app: ASGIApp, **options: object) -> None:
@@ -56,10 +59,13 @@ def _client(app: ASGIApp, peer: str = "127.0.0.1") -> TestClient:
 
 @pytest.mark.parametrize("table", [TOKEN, PROXY])
 def test_cli_grants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: None, table: str):
-    async def audio(self, key, recording, *, cleaned):
-        return Audio(4, "example", True, bytearray(b"data"), Space(4))
+    # Supply only the catalogue result. Exercise the real file reader and HTTP stream.
+    async def lookup(self, key: str, recording: str):
+        return files._Call(key, recording, "nfm", "/example/call.mp3")
 
-    monkeypatch.setattr(Files, "audio", audio)
+    (tmp_path / "audio").mkdir()
+    (tmp_path / "audio/call.mp3").write_bytes(b"data")
+    monkeypatch.setattr(files.Files, "_call", lookup)
     app = _start(tmp_path, monkeypatch, table)
     with _client(app) as client:
         assert client.get("/healthz").json() == {"status": "ok"}
@@ -67,12 +73,17 @@ def test_cli_grants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: None
         assert client.get("/").status_code == 401
         assert client.get("/api/v1/openapi.json").status_code == 401
         assert client.post("/api/v1/invented").status_code == 401
+        audio = "/api/v1/items/example/audio"
+        assert client.get(audio).status_code == 401
         if table == TOKEN:
             client.cookies.set("viewer_token", "r" * 40)
         else:
             client.headers["X-Viewer"] = "guest"
         assert client.get("/api/v1/openapi.json").status_code == 200
-        assert client.get("/api/v1/items/example/audio").content == b"data"
+        assert client.get(audio).content == b"data"
+        part = client.get(audio, headers={"Range": "bytes=1-2"})
+        assert part.status_code == 206
+        assert part.content == b"at"
         for route in ("invented", "live/radios/example/tune", "meaning/query"):
             reply = client.post("/api/v1/" + route, headers=ORIGIN, json={})
             assert reply.status_code == 403
