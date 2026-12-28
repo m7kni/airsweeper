@@ -99,7 +99,29 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         )
         values = [getattr(p, p.WhichOneof("value")) for p in points]
         assert values == [expected]
-    logs, _, _ = signals(seen)
+    calls = metric_points(seen, "radio.job.child.calls", "sum")
+    durations = metric_points(seen, "radio.job.child.duration", "sum")
+    logs, spans, _ = signals(seen)
+    (command,) = [attributes(span) for span in spans if span.name == "command"]
+    child_summary = {k: v for k, v in command.items() if k.startswith("radio.child.")}
+    if good + bad:
+        (call,) = calls
+        (duration,) = durations
+        for point in (call, duration):
+            labels = attributes(point)
+            assert labels["radio.role"] == "enhance"
+            assert labels["radio.command"] == "python"
+            assert labels["radio.outcome"] == ("error" if bad else "ok")
+        assert call.as_int == 1
+        assert duration.as_double > 0
+        assert child_summary == {
+            "radio.child.python.runs": 1,
+            "radio.child.python.failures": int(bool(bad)),
+            "radio.child.python.seconds": duration.as_double,
+        }
+    else:
+        assert not calls and not durations and not child_summary
+
     program = [attributes(log) for log in logs if log.body.string_value == "child"]
     assert len(program) == int(bool(good + bad))
     if program:
