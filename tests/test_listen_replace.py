@@ -98,6 +98,81 @@ def test_multiple_winners(postgres, tmp_path):
     assert pg.execute("SELECT digest FROM harvest_source").fetchall() == [("next-13",)]
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("weak", [False, True])
+def test_shared_observation_moves(postgres, tmp_path, reverse, weak):
+    """A rerun goes last. A revert restores the earlier order, not just its readers."""
+    from airsweeper.listen_replace import replace_sources
+    from tests.viewer.test_harvest_legacy import capture, result
+
+    pg, _ = postgres
+    pg.execute(leases.SCHEMA, prepare=False)
+    replica.initialise(pg)
+    entry = capture(tmp_path, 1)
+    key = listen_store._key("shared")
+
+    def source(name, version, observation=True):
+        folder = tmp_path / f"{name}-{version}"
+        path = result(folder, "loose", [(1, entry)])
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute(
+                "UPDATE work SET decoder=?,settings=?", (name, json.dumps({"build": version}))
+            )
+            db.execute("UPDATE result SET decoder=?", (name,))
+            if observation:
+                db.execute(
+                    "UPDATE observations SET event_key=?,fields=?,protocol=?",
+                    (
+                        listen_store._key(name) if name == "other" else key,
+                        json.dumps({"decoder": name, "decoder_version": version}),
+                        "unknown" if weak and name != "other" else "example",
+                    ),
+                )
+            else:
+                db.execute("DELETE FROM observations")
+        return path, 1, [name], folder
+
+    a, b = ("second", "first") if reverse else ("first", "second")
+    old, kept, fresh, empty, other = (
+        source(a, "old"),
+        source(b, "kept"),
+        source(a, "fresh"),
+        source(a, "empty", False),
+        source("other", "same"),
+    )
+    original = None
+
+    def publish(inputs, changed, winner):
+        nonlocal original
+        for _ in range(2):
+            replace_sources(
+                pg,
+                "example",
+                listen_store._key(*(str(row[0]) for row in inputs)),
+                [*inputs, other],
+                changed,
+                {},
+            )
+            unrelated = pg.execute("""SELECT e.id,e.event_key,r.xmin,b.xmin FROM event e
+                JOIN decoder d ON d.id=e.decoder_id JOIN reading r USING(recording_id,decoder_id)
+                JOIN batch b USING(recording_id,decoder_id) WHERE d.name='other'""").fetchall()
+            assert len(unrelated) == 1
+            if original is None:
+                original = unrelated
+            assert unrelated == original
+            rows = pg.execute("""SELECT d.name,d.version,e.event_key FROM event e JOIN decoder d ON d.id=e.decoder_id
+                WHERE d.name<>'other' UNION ALL SELECT d.name,d.version,replace(b.uid::text,'-','')
+                FROM burst b JOIN decoder d ON d.id=b.decoder_id""").fetchall()
+            assert rows == [(*winner, key[:32] if weak else key)]
+            assert pg.execute("SELECT sum(rows) FROM batch").fetchone() == (1 if weak else 2,)
+
+    publish([old, kept], {a, b, "other"}, (a, "old"))
+    publish([kept, fresh], {a}, (b, "kept"))
+    publish([fresh, kept], {a}, (a, "fresh"))
+    publish([empty, kept], {a}, (b, "kept"))
+    publish([old, kept], {a}, (a, "old"))
+
+
 def test_reader_privacy(postgres):
     from airsweeper.listen_replace import Event, replace_reader
 
