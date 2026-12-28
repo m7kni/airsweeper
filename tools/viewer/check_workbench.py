@@ -229,6 +229,10 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     expect(table).to_contain_text("Failed")
     page.get_by_label("Check", exact=True).select_option("passed")
     expect(page.get_by_text("No items in this view.")).to_be_visible()
+    page.reload()
+    expect(page.get_by_label("Type", exact=True)).to_have_value("example-other")
+    expect(page.get_by_label("Check", exact=True)).to_have_value("passed")
+    expect(page.get_by_text("No items in this view.")).to_be_visible()
     page.get_by_label("Type", exact=True).select_option("")
     page.get_by_label("Identity", exact=True).fill(IDENTITY)
     page.get_by_label("Identity", exact=True).press("Enter")
@@ -329,6 +333,8 @@ def _round_trip(page: Page, plot: Locator) -> None:
             assert current[key] == params[key]
         expect(page.get_by_label("Colours")).to_have_value("Amber")
         expect(page.get_by_label("Averaging")).to_have_value("5")
+        expect(page.get_by_label("Control frames", exact=True)).to_have_value("show")
+        expect(page.get_by_label("Check", exact=True)).to_have_value("passed")
     page.goto(page.url + "&low=1")
     expect(page.get_by_text("Give a frequency range inside this recording.")).to_be_visible()
 

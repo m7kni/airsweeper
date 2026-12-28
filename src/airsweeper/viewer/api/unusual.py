@@ -56,9 +56,35 @@ class Evening:
         }
 
 
-async def _evening(conn: AsyncConnection, day: date, zone: ZoneInfo) -> Evening | None:
+def _bounds(day: date, zone: ZoneInfo) -> Span:
     start = datetime.combine(day, time(18), zone).astimezone(UTC)
     end = datetime.combine(day + timedelta(days=1), time(), zone).astimezone(UTC)
+    return start, end
+
+
+async def _pending(conn: AsyncConnection, evenings: list[Span]) -> str:
+    """The loader knows the recording times even while the copy checks are behind."""
+    rows = await conn.execute(
+        """SELECT n FROM unnest(%s::timestamptz[],%s::timestamptz[])
+            WITH ORDINALITY AS evening(lo,hi,n)
+        WHERE EXISTS (SELECT FROM recording r WHERE r.start<hi AND r.seconds>0
+            AND r.start+r.seconds*interval '1 second'>lo)""",
+        ([start for start, _ in evenings], [end for _, end in evenings]),
+    )
+    recorded = {n async for (n,) in rows}
+    if 1 not in recorded:
+        return "No recording for this evening has been loaded yet. Try another date."
+    earlier = len(recorded) - 1
+    if earlier < 2:
+        return (
+            f"Recordings cover {earlier} of 4 earlier evenings so far. "
+            "Each channel needs at least an hour across two or more earlier evenings."
+        )
+    return "Imports or copy checks are unfinished. Compare again after refresh."
+
+
+async def _evening(conn: AsyncConnection, bounds: Span) -> Evening | None:
+    start, end = bounds
     given = Filter(start=start, end=end, kinds=_KINDS)
     items = await analysis._items(conn, given)
     if items is None:
@@ -131,17 +157,18 @@ async def show(request: Request) -> JSONResponse:
         if not await receptions.available(conn):
             raise Problem("no_coverage", "Set up the viewer tables to compare recordings.", 503)
         state = await refresh.status(conn, STEP)
+        evenings = [_bounds(chosen - timedelta(weeks=week), zone) for week in range(5)]
         if state["loading"]:
             return JSONResponse(
                 {
                     **state,
                     "complete": False,
-                    "message": "Imports or copy checks are unfinished. Compare again after refresh.",
+                    "message": await _pending(conn, evenings),
                 }
             )
         days = []
-        for week in range(5):
-            evening = await _evening(conn, chosen - timedelta(weeks=week), zone)
+        for bounds in evenings:
+            evening = await _evening(conn, bounds)
             if evening is None:
                 return JSONResponse(
                     {

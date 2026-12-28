@@ -116,7 +116,10 @@ function strength(filters, open) {
 }
 
 export function band(filters, open) {
-  const [, low, high] = /^(\d*)\.\.(\d*)$/.exec(filters.freq?.length === 1 ? filters.freq[0] : "") || [];
+  const value = filters.freq?.length === 1 ? filters.freq[0] : "";
+  // Equal edges are stored as one channel. Keep both when the next edit changes just one edge.
+  const exact = /^(\d+)(?:~0)?$/.exec(value)?.[1];
+  const [, low = exact, high = exact] = /^(\d*)\.\.(\d*)$/.exec(value) || [];
   const shown = (hertz) => (hertz ? hertz / 1e6 : "");
   const problem = h("p", { class: "problem", role: "alert", hidden: true });
   const submit = (event) => {
@@ -134,7 +137,8 @@ export function band(filters, open) {
   const edge = (name, label, value) =>
     h("input", { name, id: `f-${name}`, inputmode: "decimal", placeholder: label, "aria-label": `${label}, in MHz`, autocomplete: "off", value: shown(value) });
   return h("form", { on: { submit } }, h("fieldset", {}, h("legend", {}, "Frequency (MHz)"),
-    h("div", { class: "pair" }, edge("low", "From", low), edge("high", "Below", high), h("button", { class: "btn small", id: "f-band" }, "Set")), problem));
+    h("div", { class: "pair" }, edge("low", "From", low), edge("high", "Below", high), h("button", { class: "btn small", id: "f-band" }, "Set")),
+    h("span", { class: "quiet small" }, "For one channel, enter the same frequency in both boxes."), problem));
 }
 
 function tags(open) {

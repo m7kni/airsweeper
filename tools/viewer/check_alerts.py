@@ -36,6 +36,7 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     press(button("Preview"))
     expect(page.get_by_role("heading", name="Past matches · 2 transmissions")).to_be_visible()
     press(button("Remove Messages"))
+    expect(page.get_by_label("Search conditions")).to_be_focused()
     expect(save).to_be_disabled()
     press(button("Preview"))
     expect(save).to_be_enabled()
@@ -47,6 +48,7 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     press(button("Refresh"))
     expect(page.get_by_text("2 transmissions", exact=True)).to_be_visible()
     expect(page.get_by_role("listitem")).to_have_count(2)
+    expect(button("Refresh")).to_be_focused()
     if not keys:
         page.get_by_role("listitem").first.get_by_role("link").click()
         expect(page.locator("#panel")).to_be_visible()

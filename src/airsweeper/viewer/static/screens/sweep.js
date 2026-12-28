@@ -3,6 +3,7 @@ import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { inform } from "../core/dialog.js";
 import { h, svg } from "../core/dom.js";
+import { keepSortFocus, redraw } from "../core/focus.js";
 import { count, hz, mhz, seconds } from "../core/format.js";
 import { anchor, badge, button, check, facts, field, note, tabs } from "../core/parts.js";
 import { megahertz } from "../core/results.js";
@@ -170,7 +171,7 @@ function filters(params, radios, url) {
       problem.textContent = "Choose two different radios.";
       return;
     }
-    const next = url({ ...values, hidden: values.hidden, type: undefined });
+    const next = url({ ...values, hidden: values.hidden });
     form.reset();
     location.hash = next;
   });
@@ -179,7 +180,9 @@ function filters(params, radios, url) {
 
 function signals(rows, root, ctx, p, url, radios, compact) {
   if (!rows.length) return note("No signals match. Try a wider band or clear the filters.");
-  const sort = (name, text) => h("a", { href: url({ order: p.order === name ? `-${name}` : name }) },
+  const sort = (name, text) => h("a", {
+    href: url({ order: p.order === name ? `-${name}` : name }), "data-name": `sort ${compact || "signals"} ${name}`,
+  },
     text, p.order === name ? " ↑" : p.order === `-${name}` ? " ↓" : "");
   const pair = [p.a, p.b].filter(Boolean);
   const headings = [sort("frequency", "MHz"), sort("type", "Type"), sort("confidence", "Confidence"),
@@ -307,16 +310,17 @@ async function render(view, ctx) {
     const { q, kind, confidence, checked, radio, hidden, type } = p;
     const load = (scan) => get(`${root}/signals`, { q, kind, confidence, checked, radio, hidden, type, hz: p.hz,
       ...range, ...paging, scan, sort: p.order }, ctx.signal);
+    keepSortFocus(list, ctx.go);
     if (p.scan === "compare") {
       const [main, sensitive] = await Promise.all([load("main"), load("sensitive")]);
-      list.replaceChildren(note("Each scan has its own list. Only sensitive rows marked new add to the combined list."),
+      redraw(() => list.replaceChildren(note("Each scan has its own list. Only sensitive rows marked new add to the combined list."),
         h("div", { class: "sweep-dual" }, [main, sensitive].map((data, i) => {
           const title = i ? "Sensitive scan" : "Main scan";
           return h("section", {}, h("h3", {}, title), signals(data.signals, root, ctx, p, url, s.radios, title));
-        })), pages(offset, main.next ?? sensitive.next, next));
+        })), pages(offset, main.next ?? sensitive.next, next)));
     } else {
       const data = await load(p.scan);
-      list.replaceChildren(signals(data.signals, root, ctx, p, url, s.radios), pages(offset, data.next, next));
+      redraw(() => list.replaceChildren(signals(data.signals, root, ctx, p, url, s.radios), pages(offset, data.next, next)));
     }
   } catch (error) {
     if (!ctx.signal.aborted) body.replaceChildren(message("error", { text: error.message, actions: [anchor("Clear filters", link("sweep"))] }));

@@ -157,6 +157,7 @@ def check(page: Page, viewer: Viewer) -> None:
     whole_conversation(page, key)
     the_queue(page, viewer, key)
     twice(page, key)
+    another_tuning(page, viewer)
     end_and_seek(page, viewer, key)
     screens_and_reload(page, viewer, key)
     silence(page, viewer, key)
@@ -289,6 +290,21 @@ def twice(page: Page, key: dict[str, str]) -> None:
     open_queue(page)
     assert times(page) == ["17:59:45", "17:59:50", "17:59:55", "17:59:55", "18:00:01"]
     expect(queue(page).nth(1)).to_have_attribute("aria-current", "true")
+    shut(page)
+
+
+def another_tuning(page: Page, viewer: Viewer) -> None:
+    """A copy from another tuning need not have come from a second receiver."""
+    press(page, "Clear the queue and close the player")
+    load(viewer, calls.tuned())
+    name = "ex-tuned-first-900.mp3"
+    assert viewer.audio
+    tone(viewer.audio / name, 1)
+    show(page, viewer, keys(viewer)[name])
+    page.locator("#panel").get_by_role("button", name="Add to queue").click()
+    open_queue(page)
+    expect(queue(page)).to_contain_text("451.1009 MHz")
+    expect(queue(page)).to_contain_text("Copy of a call in the same recording")
     shut(page)
 
 

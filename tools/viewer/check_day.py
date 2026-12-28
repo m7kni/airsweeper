@@ -4,8 +4,11 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import Page, expect
 
+from airsweeper.harvest import leases
+from tests.viewer.data import servers
 from tests.viewer.data.unusual import weeks
 from tools.viewer import check_calls
+from tools.viewer.check_recordings import _job
 from tools.viewer.check_search import prepare, settled, visit
 from tools.viewer.run import Viewer
 
@@ -64,12 +67,25 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     assert len(result["items"]) == 8
     assert result["filter"]["from"].startswith("2026-04-10T23:")
     assert result["filter"]["to"].startswith("2026-04-11T23:")
+    expect(page.get_by_label("From, in MHz")).to_have_value("150")
+    expect(page.get_by_label("Below, in MHz")).to_have_value("150")
     page.go_back()
     expect(first).to_be_focused()
+    expect(page.get_by_text("Search groups matching tunings", exact=False)).to_be_visible()
     previous = page.get_by_role("link", name="Previous day", exact=True)
     viewer.tab_to(page, previous)
     page.keyboard.press("Enter")
     expect(page.get_by_text("No recording for this day.", exact=True)).to_be_visible()
     page.go_back()
     expect(previous).to_be_focused()
+    viewer.pg.execute(leases.SCHEMA, prepare=False)
+    _job(viewer, 1, "ready")
+    viewer.pg.execute(f"GRANT SELECT ON harvest_job TO {servers.READER}")
+    page.keyboard.press("Enter")
+    expect(page.get_by_text("No recording for this day has been loaded yet.")).to_be_visible()
+    refresh = page.get_by_role("button", name="Refresh", exact=True)
+    viewer.tab_to(page, refresh)
+    with page.expect_response(lambda r: urlsplit(r.url).path == "/api/v1/day"):
+        page.keyboard.press("Enter")
+    expect(refresh).to_be_focused()
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")

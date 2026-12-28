@@ -339,6 +339,20 @@ def test_a_second_refresh_changes_nothing(world: World, evening_in: list) -> Non
     assert versions(world) == before
 
 
+def test_idle_refresh_reads_each_load_once(world: World) -> None:
+    world.load("first", ("Example one", 1))
+    world.load("second", ("Example two", 2))
+    catch_up(world)
+    # Count rows read from the loader, including reads by separate transactions.
+    world.pg.execute("""ALTER TABLE radio.batch RENAME TO batches;
+        CREATE SEQUENCE radio.visits;
+        CREATE VIEW radio.batch AS SELECT * FROM radio.batches WHERE nextval('radio.visits')>0;
+        GRANT SELECT ON radio.batch TO example_edit;
+        GRANT USAGE ON SEQUENCE radio.visits TO example_edit""")
+    catch_up(world)
+    assert world.pg.execute("SELECT last_value FROM radio.visits").fetchone() == (2,)
+
+
 def test_replace_remove_and_add_again(world: World, evening_in: list) -> None:
     catch_up(world)
     first, before = {table: rows(world, table) for table in TABLES}, versions(world)

@@ -12,6 +12,8 @@ from playwright.sync_api import Locator, Page, expect
 
 from airsweeper import listen_search, listen_store
 from tests.viewer import data
+from tests.viewer.data import calls
+from tools.viewer.check_calls import load
 from tools.viewer.check_search import (
     ORDINARY,
     box,
@@ -151,6 +153,19 @@ def what_it_says(page: Page, viewer: Viewer) -> None:
     expect(total(page)).to_contain_text(f"{wanted} items")
     did = table(page, "What it did")
     assert sum(int(did[name][0]) for name in did if "osition" in name) == wanted
+
+
+def tunings(page: Page, viewer: Viewer) -> None:
+    """Explain why two calls have six records and make the other tunings reachable."""
+    load(viewer, calls.tuned())
+    catch_up(viewer)
+    visit(page, viewer, "#/identity?id=dmr-group::EX-TG-Tuned")
+    expect(total(page)).to_contain_text("6 items")
+    expect(count(page)).to_have_text("2 items")
+    page.get_by_text("Why can the counts differ?", exact=True).press("Enter")
+    expect(page.get_by_text("one row per transmission", exact=False)).to_be_visible()
+    rows(page).first.click()
+    expect(page.locator("#panel")).to_contain_text("3 tunings in 1 recording")
 
 
 def dates(page: Page, viewer: Viewer) -> None:
@@ -302,7 +317,7 @@ def check(page: Page, viewer: Viewer) -> None:
     prepare(viewer)
     page.add_init_script(HOLD)
     for part in (
-        three_ways_in, what_it_says, dates, left_and_back, odd_addresses, narrow, one_marker,
+        three_ways_in, what_it_says, dates, left_and_back, odd_addresses, narrow, one_marker, tunings,
     ):  # fmt: skip
         try:
             part(page, viewer)

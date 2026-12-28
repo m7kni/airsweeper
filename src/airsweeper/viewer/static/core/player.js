@@ -80,6 +80,17 @@ function title({ info }) {
 const known = new Map(); // by key and recording
 const asking = new Map();
 
+function copyLabel(call, originals) {
+  // A key can occur in several recordings, or the original can be on another page.
+  if (originals?.length !== 1) return "Copy of a call";
+  const [original] = originals;
+  if (original.recording === call.recording) return "Copy of a call in the same recording";
+  if (original.receiver && call.receiver && original.receiver !== call.receiver) {
+    return "Copy of a call that another receiver heard too";
+  }
+  return "Copy of a call in another recording";
+}
+
 async function ask(one) {
   let found;
   try {
@@ -89,8 +100,12 @@ async function ask(one) {
     return { missing: error.message }; // not kept, because it can come back
   }
   // One reply tells about the calls around it too, so a whole conversation needs one request.
-  for (const call of found.calls || []) known.set(nameOf(call), call);
   if (found.several) return { missing: "It is in more than one recording." };
+  const originals = Map.groupBy(found.calls.filter((call) => !call.copy_of), (call) => call.key);
+  for (const call of found.calls) {
+    if (call.copy_of) call.copyLabel = copyLabel(call, originals.get(call.copy_of));
+    known.set(nameOf(call), call);
+  }
   const call = found.calls.find((each) => nameOf(each) === nameOf(found));
   if (!call) return { missing: "Only calls have sound." };
   known.set(nameOf(one), call); // it may have had another key before a better decoder moved it
@@ -664,7 +679,7 @@ function row(one) {
     h("div", { class: "line" }, h("b", {}, name),
       h("span", { class: "quiet small" }, [info?.t && date(info.t), info && seconds(info.seconds), source].filter(Boolean).join(", ")),
       one.problem && badge(`No sound: ${one.problem}`, { icon: "warn", tone: "bad" }),
-      info?.copy_of && badge("Copy of a call that another receiver heard too", { icon: "call" }),
+      info?.copyLabel && badge(info.copyLabel, { icon: "call" }),
       queue.some((each) => each !== one && nameOf(itemOf(each)) === nameOf(itemOf(one))) && badge("In the queue more than once", { icon: "warn" })),
     h("div", { class: "queue-acts" },
       act("Play next", () => playNext(one), { cls: "small", name: "next", aria: `Play next: ${name}`, off: mine }),

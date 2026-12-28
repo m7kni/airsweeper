@@ -59,6 +59,41 @@ def test_device_list_history_budget(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
 
+def test_empty_device_recording_uses_current_party_counts(world: World) -> None:
+    recording = reports._rows()[0]
+    recording.rows.clear()
+    recording.heard("example", 1, decoded={"type": "state"})
+    load(world, recording)
+    catch_up(world)
+    client = world.browser()
+    # An upgrade can leave the device step behind the other summaries. Neither
+    # the list nor the worker needs the individual reports to rule this file out.
+    world.pg.execute("DELETE FROM viewer_derived.loaded WHERE step=%s", (totals.STEP,))
+    world.pg.execute("REVOKE SELECT ON radio.event_party FROM example_edit,example_read")
+    try:
+        assert ask(client, "devices")["devices"] == []
+        catch_up(world)
+        assert world.pg.execute(
+            "SELECT stamp IS NOT NULL AND failed IS NULL FROM viewer_derived.loaded WHERE step=%s",
+            (totals.STEP,),
+        ).fetchall() == [(True,)]
+    finally:
+        world.pg.execute("GRANT SELECT ON radio.event_party TO example_edit,example_read")
+
+    # The same file can gain reports. Its old party counts no longer prove absence.
+    load(world, reports._rows()[0], "2")
+    [meter] = ask(client, "devices", tab="meters", device=reports.METER)["devices"]
+    assert meter["receptions"] == 12
+    expected = ask(client, "devices", tab="meters")
+    assert meter in expected["devices"]
+    catch_up(world)
+    assert ask(client, "devices", tab="meters") == expected
+    load(world, recording, "3")
+    assert ask(client, "devices", tab="meters")["devices"] == []
+    catch_up(world)
+    assert ask(client, "devices", tab="meters")["devices"] == []
+
+
 def test_device_list_matches_reports_through_loads(world: World) -> None:
     shifts = reports._rows()
     for shift in shifts:
@@ -128,7 +163,8 @@ def test_device_list_matches_reports_through_loads(world: World) -> None:
         assert stamp
         await refresh._failed(db, totals.STEP, uid, stamp, ValueError())
         async with db.read() as conn:
-            assert (totals.STEP, uid, stamp) not in await refresh._due(conn)
+            due, _ = await refresh._due(conn)
+            assert (totals.STEP, uid, stamp) not in due
 
     on(world, fail)
     assert [ask(client, "devices", **params) for params in filters] == from_reports()

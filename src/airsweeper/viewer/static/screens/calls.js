@@ -70,7 +70,10 @@ function person(label, name, filters, open, signal) {
   }
   const words = (who) => (who.name ? `${who.name} (${who.value})` : who.value);
   const system = (who) => `${words(who)} on ${who.scheme.replace(/-(radio|group)$/, "").toUpperCase()}`;
-  const use = (who) => open((now) => ({ ...now, id: [...(now.id || []).filter((id) => !matches(id)), who.id] }));
+  const use = (who) => open((now) => {
+    const others = (now.id || []).filter((id) => !matches(id));
+    return { ...now, id: who ? [...others, who.id] : others };
+  });
   let asked; // {text, say} until its answer is here
   let stop;
   async function look() {
@@ -98,6 +101,7 @@ function person(label, name, filters, open, signal) {
     found.replaceChildren();
     asked = text ? { text, say } : undefined;
     look();
+    if (!text && current) use();
   }, h("fieldset", {}, h("legend", {}, label),
     h("div", { class: "pair" },
       h("input", { name, value, id: `c-${name}`, list: suggestions.id, "aria-label": `${label}, number or name`, autocomplete: "off" }),

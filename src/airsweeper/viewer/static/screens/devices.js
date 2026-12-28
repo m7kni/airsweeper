@@ -48,7 +48,9 @@ function controls(ctx, kind, choices) {
   const one = (key) => ctx.filters[key] || "";
   const local = (value) => {
     try {
-      return value ? `${dateOf(value)}T${time(value).slice(0, 8)}` : "";
+      // datetime-local omits zero seconds. Match its spelling so an unchanged
+      // input keeps the full precision of the linked reading interval.
+      return value ? `${dateOf(value)}T${time(value).slice(0, 8).replace(/:00$/, "")}` : "";
     } catch {
       return ""; // leave an invalid address for the API to explain
     }

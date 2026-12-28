@@ -105,7 +105,7 @@ function search({ filters, data }, cell) {
   return link("search", { filters: { ...next, q } });
 }
 
-function chart(series, title, key, label, max) {
+function chart(series, title, key, label) {
   const cells = series.data[key];
   if (!cells.length) return null;
   const headers = [title, "Receptions", "Sent¹", "Covered", "Rec/h", "Sent/h"];
@@ -114,7 +114,7 @@ function chart(series, title, key, label, max) {
     const covered = cell.covered_seconds;
     const n = cell.receptions;
     const bar = h("a", { class: "activity", href: search(series, cell), "aria-label": `${text}, ${n} receptions, open in Search` },
-      h("span", { class: "track", "aria-hidden": "true" }, h("span", { style: { width: `${100 * n / max}%` } })), n);
+      h("span", { class: "track", "aria-hidden": "true" }, h("span", { style: { width: `calc(${100 * n}% / var(--max-${key}))` } })), n);
     return h("tr", {}, h("th", { scope: "row" }, text), h("td", {}, !covered && !n ? "Not recorded" : bar),
       [covered || n ? cell.transmissions : "n/a", covered ? seconds(covered) : "None", rate(cell.receptions_per_hour), rate(cell.transmissions_per_hour)].map((v) => h("td", {}, v)));
   });
@@ -122,10 +122,10 @@ function chart(series, title, key, label, max) {
     h("thead", {}, h("tr", {}, headers.map((text) => h("th", { scope: "col" }, text)))), h("tbody", {}, rows));
 }
 
-function results(series, all) {
+function results(series) {
   const { data, title } = series;
   const { total, gaps } = data;
-  const table = (heading, key, label) => chart(series, heading, key, label, Math.max(1, ...all.flatMap((s) => s.data[key].map((c) => c.receptions))));
+  const table = (heading, key, label) => chart(series, heading, key, label);
   const heading = `${title} · ${date(total.from)} · ${clock(total.from)} to ${dateOf(total.from) !== dateOf(total.to) ? date(total.to) + " " : ""}${clock(total.to)}`;
   return h("section", { class: "card period scroll" }, h("h2", {}, heading),
     h("a", { href: search(series, total) }, `${total.receptions} receptions · ${total.transmissions} transmissions`),
@@ -146,15 +146,36 @@ async function render(view, ctx) {
     const filters = { ...ctx.address.filters };
     const { form, questions } = controls(filters, choices, ctx, status);
     view.insertBefore(form, status);
-    const all = await Promise.all(questions.map(async (filters, i) => ({ filters, title: i ? "Second" : "First", data: await get("/analysis", question(filters), ctx.signal) })));
-    if (ctx.signal.aborted) return;
-    const partial = all.find((s) => !s.data.complete);
-    if (partial) return status.replaceChildren(note(`${partial.title}: ${partial.data.message}`));
-    const unequal = all[0].data.total.covered_seconds !== all[1].data.total.covered_seconds;
+    const slots = ["First", "Second"].map((title) => h("div", { class: "card period", role: "status" }, `${title}: reading the recordings…`));
+    const pair = h("div", { class: "comparisons" }, slots);
+    const complete = [];
     status.replaceChildren(h("span", { class: "quiet small" }, "Choose a count to open its receptions in Search. ¹ Sent counts distinct transmissions in each row. Rates use time recorded in any selected band, counting overlaps once."));
-    if (all.some((s) => s.data.loading)) view.append(note("The worker is still checking coverage and copies. These figures may change."));
-    if (unequal) view.append(note("Unequal coverage. Compare the rates per covered hour."));
-    view.append(h("div", { class: "comparisons" }, all.map((s) => results(s, all))));
+    view.append(pair);
+    // Start with the latest evening by default. Keep each finished period usable
+    // even if the other needs a shorter range. Rescale without replacing a focused link.
+    await Promise.all([1, 0].map(async (i) => {
+      const title = i ? "Second" : "First";
+      const filters = questions[i];
+      try {
+        const data = await get("/analysis", question(filters), ctx.signal);
+        if (ctx.signal.aborted) return;
+        if (!data.complete) return slots[i].replaceChildren(note(`${title}: ${data.message}`));
+        const section = results({ filters, title, data });
+        complete.push(data);
+        for (const key of ["hours", "days", "channels"]) {
+          const max = Math.max(1, ...complete.flatMap((d) => d[key].map((cell) => cell.receptions)));
+          pair.style.setProperty(`--max-${key}`, max);
+        }
+        slots[i].replaceWith(section);
+      } catch (error) {
+        if (!ctx.signal.aborted) slots[i].replaceChildren(note(`${title}: ${error.message}`));
+      }
+    }));
+    if (ctx.signal.aborted) return;
+    if (complete.some((data) => data.loading)) status.append(note("Recordings and copies are still being checked. These figures may change."));
+    if (complete.length === 2 && complete[0].total.covered_seconds !== complete[1].total.covered_seconds) {
+      status.append(note("Unequal coverage. Compare the rates per covered hour."));
+    }
   } catch (error) {
     if (!ctx.signal.aborted) status.replaceChildren(note(error.message));
   }

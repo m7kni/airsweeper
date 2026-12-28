@@ -42,3 +42,13 @@ export function redraw(draw) {
   draw();
   if (place && idle()) restore(place);
 }
+
+/** Restore the chosen column after sorting, ready for Enter to reverse the order. */
+export function keepSortFocus(content, go) {
+  content.addEventListener("click", (event) => {
+    const heading = event.target.closest("thead a");
+    if (!heading || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    redraw(() => go(heading.hash));
+  });
+}
