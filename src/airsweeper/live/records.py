@@ -10,7 +10,7 @@ import os
 import re
 import time
 from contextlib import closing
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -54,6 +54,7 @@ class Recording:
     asked: str
     state: str = RUNNING
     reason: str = ""  # why it is not complete
+    save_note: str = field(default="", kw_only=True)  # temporary status, not a stop reason
     began: str = ""
     ended: str = ""
     recorded_s: float = 0.0
@@ -186,22 +187,22 @@ class Records:
             first = self.folder.recordings / f"{one.id}.sigmf-data"
             at = first.stat().st_mtime - files[0][1] / one.rate_hz if first.exists() else 0
             one.began = datetime.fromtimestamp(at, UTC).isoformat() if at else one.asked
-        if files:
-            self._queue(one, files)
-        one.parts = [name for name, _ in files]
+        # The catalogue may be busy. Show the actual length but do not offer parts for lookup yet.
         one.recorded_s = round(total / one.rate_hz, 3)
+        if files:
+            one.save_note = "Waiting for the catalogue. The service will retry automatically."
+            self._queue(one, files)
+            one.save_note = ""
         if total >= one.wanted:
-            state, one.reason = COMPLETE, ""
+            state, reason = COMPLETE, ""
         elif total:
-            state, one.reason = PARTIAL, one.reason or "samples are missing at the end"
+            state, reason = PARTIAL, one.reason or "samples are missing at the end"
         else:
-            state, one.reason = FAILED, one.reason or "no samples arrived"
-        one.state = state
-        try:
-            self.save(one)
-        except OSError:
-            one.state = SAVING
-            raise
+            state, reason = FAILED, one.reason or "no samples arrived"
+        # Readers share one with this worker. Publish the result only after the state file is safe.
+        names = [name for name, _ in files]
+        self.save(replace(one, parts=names, state=state, reason=reason))
+        one.parts, one.reason, one.state = names, reason, state
 
     def _queue(self, one: Recording, files: list[tuple[str, int]]) -> None:
         start = datetime.fromisoformat(one.began)
@@ -275,4 +276,7 @@ def shown(one: Recording) -> dict[str, Any]:
     """What a client may see. Nothing about folders."""
     names = ("id", "radio", "hz", "mode", "centre_hz", "rate_hz", "seconds", "asked", "state")
     more = ("reason", "began", "ended", "recorded_s", "dropped", "parts")
-    return {name: getattr(one, name) for name in (*names, *more)}
+    result = {name: getattr(one, name) for name in (*names, *more)}
+    if result["state"] == SAVING and one.save_note:
+        result["save_note"] = one.save_note
+    return result

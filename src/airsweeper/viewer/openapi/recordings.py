@@ -92,6 +92,7 @@ _LIVE = {
     "seconds": N,
     "asked": T,
     "state": enum("running", "saving", "complete", "partial", "failed"),
+    "optional": {"save_note": S},
     "reason": S,
     "began": _WHEN,
     "ended": _WHEN,
