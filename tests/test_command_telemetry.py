@@ -92,6 +92,51 @@ def test_workers_share_recording_and_leave_results_unchanged(receiver, tmp_path,
     )
 
 
+def test_loop_traces_link_each_recording_to_process(receiver):
+    with diagnostics.command("run"):
+        for _ in range(3):
+            with (
+                diagnostics.operation(None, diagnostics.token()),
+                diagnostics.operation(None, diagnostics.token(), "worker"),
+            ):
+                pass
+    _, spans, _ = signals(receiver)
+    (process,) = [s for s in spans if s.name == "command"]
+    roots = [s for s in spans if s.name == "recording"]
+    assert len({s.trace_id for s in roots}) == 3, "recordings shared a trace"
+    for root in roots:
+        assert not root.parent_span_id and root.trace_id != process.trace_id
+        (link,) = root.links
+        assert (link.trace_id, link.span_id) == (process.trace_id, process.span_id)
+        (worker,) = [s for s in spans if s.trace_id == root.trace_id and s.name == "worker"]
+        assert worker.parent_span_id == root.span_id
+
+
+def test_wrapper_trace_includes_command(receiver, tmp_path):
+    command = [sys.executable, "-m", "airsweeper", "detectors", "--data", str(tmp_path)]
+    direct = subprocess.run(
+        command,
+        capture_output=True,
+        timeout=30,
+        check=True,
+        env=os.environ | {"OTEL_SDK_DISABLED": "true"},
+    )
+    wrapped = subprocess.run(
+        [sys.executable, "-m", "airsweeper.telemetry", "--", *command],
+        capture_output=True,
+        timeout=30,
+        check=True,
+    )
+    assert wrapped.stdout == direct.stdout and wrapped.stdout
+    assert wrapped.stderr == direct.stderr
+    _, spans, _ = signals(receiver)
+    commands = [s for s in spans if s.name == "command"]
+    assert len({s.trace_id for s in commands}) == 1, "wrapper lost child context"
+    (root,) = [s for s in commands if not s.parent_span_id]
+    (child,) = [s for s in commands if s.parent_span_id]
+    assert child.parent_span_id == root.span_id
+
+
 def test_spawned_bench_workers_export_before_exit(receiver):
     with diagnostics.command("bench"):
         done = bench.execute([bench.Task("type", "m17", 25.0, seed) for seed in (4, 7)], jobs=2)
