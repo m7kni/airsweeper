@@ -7,6 +7,7 @@ import hashlib
 import math
 import random
 import secrets
+from collections import OrderedDict
 from dataclasses import replace
 from typing import Any
 from uuid import UUID
@@ -35,6 +36,41 @@ _POOL = f"""FROM viewer.selection_item s {_CALL}
     WHERE s.selection=%(selection)s AND c.mp3<>''"""
 _READING = "t.state IN ('done','no speech')"
 _AUDIBLE = sorted(files.AUDIBLE)
+_WAV_CACHE_BYTES = 16 << 20
+_WAV_CACHE_ENTRIES = 64
+
+# Scope reuse to a blind slot. Reusing a render across tests could give away the
+# variant by timing. The source digest and recipe must still match on every hit.
+type _WavKey = tuple[UUID, int, int, str, str]
+
+
+class _Wavs:
+    """A viewer-only LRU, with nothing written to disk or sent to the browser as cacheable."""
+
+    def __init__(self) -> None:
+        self._saved: OrderedDict[_WavKey, files.Audio] = OrderedDict()
+        self._bytes = 0
+
+    def get(self, key: _WavKey) -> files.Audio | None:
+        if found := self._saved.get(key):
+            self._saved.move_to_end(key)
+        return found
+
+    def keep(self, key: _WavKey, data: bytes) -> files.Audio:
+        if found := self.get(key):  # another request may have rendered it in the meantime
+            return found
+        size = len(data)
+        fits = size <= _WAV_CACHE_BYTES
+        if fits:
+            while self._bytes + size > _WAV_CACHE_BYTES or len(self._saved) >= _WAV_CACHE_ENTRIES:
+                self._bytes -= self._saved.popitem(last=False)[1].size
+        # The cache and any active replies share this reservation, even after eviction.
+        space = files.Space(size)
+        found = files.Audio(size, hashlib.sha256(data).hexdigest(), False, bytearray(data), space)
+        if fits:
+            self._saved[key] = found
+            self._bytes += size
+        return found
 
 
 async def pool(request: Request) -> JSONResponse:
@@ -306,10 +342,17 @@ async def sound(request: Request) -> Response:
     audio = await request.app.state.files.audio(item, recording.hex)
     if kind not in _SOUND:
         return media.stream(request, audio)
-    data = await asyncio.to_thread(listening.version, audio.data, choices[slot - 1]["models"][0])
-    made = files.Audio(
-        len(data), hashlib.sha256(data).hexdigest(), False, bytearray(data), files.Space(len(data))
-    )
+    # All requests still check the current round, audio permission and source bytes above.
+    cache = getattr(request.app.state, "listening_wavs", None)
+    if cache is None:
+        cache = request.app.state.listening_wavs = _Wavs()
+    recipe = choices[slot - 1]["models"][0]
+    lookup = (key, place, slot, audio.digest, recipe)
+    made = cache.get(lookup)
+    if made is None:
+        data = await asyncio.to_thread(listening.version, audio.data, recipe)
+        del audio  # stop charging for the source before reserving the rendered WAV
+        made = cache.keep(lookup, data)
     return media.stream(request, made, "audio/wav")
 
 
