@@ -87,7 +87,7 @@ def test_bulk_clips_resume(shelf: Shelf) -> None:
     [absent] = shelf.keys.values()
     missing = client.get(f"/api/v1/items/{absent}/measure")
     assert missing.status_code == 200, missing.text
-    assert not missing.json()["retained"]
+    assert "retained" not in missing.json()
     assert missing.json()["why"][0]["code"] in {"waiting", "file_missing", "original_removed"}
     assert client.get(f"{item}/measure").json()["retained"]["clip"]
     for first in (0, RATE):
