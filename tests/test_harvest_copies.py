@@ -278,36 +278,28 @@ def test_stored_receiver_copies(postgres, tmp_path):
     replica.initialise(pg)
     original = tmp_path / "placeholder.mp3"
     original.touch()
-    pg.execute("""INSERT INTO protocol(name,family) VALUES ('dmr','test') ON CONFLICT DO NOTHING""")
-    pg.execute("INSERT INTO decoder(name,version) VALUES ('example','1')")
-    recordings = []
     for n, slot in enumerate((None, 1, 1, 2)):
-        uid, rid = pg.execute(
-            """INSERT INTO recording(uid,path,radio,start,rate)
-            VALUES (gen_random_uuid(),%s,%s,'2026-01-01T00:00:00Z',48000) RETURNING uid,id""",
-            (f"take{n}", f"receiver{n}"),
-        ).fetchone()
-        recordings.append(uid)
-        fields = {"source": "left"}
+        path = tmp_path / f"take{n}.db"
+        row = {
+            "mode": "dmr",
+            "frequency_hz": HZ,
+            "seconds": 2,
+            "source": "left",
+            "recording": f"take{n}",
+            "receiver": f"receiver{n}",
+            "utc": f"2026-01-01T00:00:00.0{n}0Z",
+            "slot": slot,
+            "encrypted": n == 1,
+            "status": "encrypted-skip" if n == 1 else "audio",
+            "file": "" if n == 1 else original.name,
+        }
         if n == 1:
-            fields.update(destination="group", group=True, colour=3)
-        event = pg.execute(
-            """INSERT INTO event(t,freq_hz,uid,recording_id,seconds,protocol_id,decoder_id,
-            kind,checked,encrypted,fields,event_key)
-            SELECT start + %s * interval '10 milliseconds',440000000,gen_random_uuid(),r.id,2,
-            p.id,d.id,'call','none',%s,%s::jsonb,%s FROM recording r,protocol p,decoder d
-            WHERE r.id=%s AND p.name='dmr' AND d.name='example' RETURNING id""",
-            (n, n == 1, json.dumps(fields), f"{n:064x}", rid),
-        ).fetchone()[0]
-        pg.execute(
-            "INSERT INTO call(event_id,status,slot,mp3,audio_seconds) VALUES (%s,%s,%s,%s,2)",
-            (
-                event,
-                "encrypted-skip" if n == 1 else "audio",
-                slot,
-                None if n == 1 else str(original),
-            ),
-        )
+            row.update(destination="group", group=True, colour=3)
+        with listen_store.run(path, {}) as (db, run_id):
+            listen_store.write(db, run_id, tmp_path, [("calls", row)])
+        digest = hashlib.sha256(path.name.encode()).hexdigest()
+        listen_search.sync(pg, path, owner=digest, part="events", digest=digest)
+    recordings = [uid for (uid,) in pg.execute("SELECT uid FROM recording ORDER BY id")]
 
     def state():
         return pg.execute("""SELECT e.encrypted,c.status,c.mp3 FROM event e
