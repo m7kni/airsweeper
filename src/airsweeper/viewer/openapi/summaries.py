@@ -79,6 +79,9 @@ _TRUNKED = {
     "freq": I
     | {"minimum": 0, "maximum": 9_999_999_999_999, "description": "Exact frequency in Hz."},
     **dict.fromkeys(("group", "radio", "sender", "recipient"), _WHO),
+    "activity": S | {"description": "Match an exact timeline breakdown label."},
+    "talkgroup": S
+    | {"description": "Exact group value or full identity. Do not combine with group."},
     **dict.fromkeys(("slot", "network", "site", "opcode", "service", "colour", "frame"), S),
     "protection": S | {"description": "Match true or false as text."},
     "kind": enum("frame", "call", "message"),
@@ -99,6 +102,18 @@ _TRUNKED_ITEM = obj(
     encrypted=B,
     slot=nullable(S),
     activity=S,
+    optional={
+        "seconds": nullable(N),
+        "audio": nullable(enum("stored", "not_stored", "encrypted", "left_out")),
+        "snippet": nullable(S | {"maxLength": 160}),
+        "possible_call": nullable(obj(key=KEY, freq_hz=I))
+        | {
+            "description": "Unique observed call in this recording within two seconds of a grant, matching unit, group and any granted slot. Not a confirmed link."
+        },
+        "grant_channel": nullable(I) | {"description": "Granted traffic channel number, not Hz."},
+        "grant_slot": nullable(I)
+        | {"description": "Granted traffic slot, not the signalling slot."},
+    },
     **{"from": arr(_PERSON), "to": arr(_PERSON)},
 )
 _RANK = {"events": I, "first": T, "last": T}
@@ -115,7 +130,14 @@ _TRUNKED_SUMMARY = either(
     obj(**_SUMMARY, breakdown=arr(obj(label=S, events=I))),
     obj(
         **_SUMMARY,
-        rows=arr(either(ref("TrunkedChannel"), ref("TrunkedRadio"), ref("TrunkedPair"))),
+        rows=arr(
+            either(
+                ref("TrunkedChannel"),
+                ref("TrunkedRadio"),
+                ref("TrunkedPair"),
+                ref("TrunkedAffiliation"),
+            )
+        ),
         total=I,
     ),
 )
@@ -171,7 +193,14 @@ _UNKNOWN = obj(
         "description": "Matching rows that this page of faint energy left out as likely noise. "
         "Null in other views and with noise=1."
     },
-    optional={"members": I, "membership": S},
+    optional={
+        "members": I,
+        "membership": S,
+        "spectra": arr(REC)
+        | {
+            "description": "Recordings on this page with stored spectra, when clips are configured."
+        },
+    },
     names={"type": "object", "additionalProperties": S},
     reference=nullable(obj(**_MEASURED, key=_FULL, optional={"overlap": _OVERLAP})),
     items=arr(
@@ -183,6 +212,17 @@ _UNKNOWN = obj(
                 group=UUID,
                 members=I,
                 best_snr_db=nullable(N),
+                snr_quartiles=nullable(arr(N) | {"minItems": 2, "maxItems": 2})
+                | {
+                    "description": "Lower and upper strength quartiles in dB, null if none measured."
+                },
+                repeat_counts=arr(I | {"minimum": 0})
+                | {
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "description": "Measured repeat intervals in seconds: below 1, 1 to below 10, "
+                    "10 to below 60, and 60 or more.",
+                },
                 structured=B,
                 repeating=B,
                 optional={"overlap": _OVERLAP},
@@ -252,6 +292,10 @@ SCHEMAS = {
     ),
     "SummaryIdentity": obj(id=S, scheme=S, value=S, name=nullable(S)),
     "TrunkedPerson": obj(id=S, value=S, name=nullable(S)),
+    "TrunkedAffiliation": obj(unit=_PERSON, talkgroup=_PERSON, last=T)
+    | {
+        "description": "Latest observed unit-to-group activity in this selection, not confirmed membership."
+    },
     "TrunkedChannel": obj(**_RANK, freq_hz=I, system=_SYSTEM, frames=I, calls=I),
     "TrunkedRadio": obj(**_RANK, who=_PERSON, frames=I, calls=I, encrypted=I),
     "TrunkedPair": obj(**_RANK, **{"from": _PERSON, "to": _PERSON}, kind=S),
@@ -395,7 +439,14 @@ OPERATIONS = {
             "after": AFTER,
             "marker": MARKER,
             "view": enum(
-                "overview", "channels", "groups", "pairs", "handsets", "frames", "timeline"
+                "overview",
+                "channels",
+                "groups",
+                "pairs",
+                "handsets",
+                "frames",
+                "timeline",
+                "affiliations",
             )
             | {"default": "overview"},
             "all": S
@@ -425,9 +476,9 @@ OPERATIONS = {
                 for name in _MEASURES
             },
         },
-        description="Groups rank all matching members. Clear and faint filter 50 candidates at a "
-        "time. Faint passes over up to 1,000 rows of likely noise to find them. The moves view "
-        "ignores measurements.",
+        description="Groups rank all matching members. Clear and faint apply measurement filters "
+        "before paging. Faint checks up to 1,000 matching rows for likely noise to show up to 50. "
+        "The moves view ignores measurements.",
     ),
     "POST /unknown/preview": op(
         obj(selection=UUID, items=I, target=nullable(UUID)),

@@ -25,7 +25,7 @@ def _decode(tmp_path, monkeypatch, iq, mode, rate, frames=()):
         stdout = "\n".join(json.dumps(dict(row, id="TEST", type=mode)) for row in frames).encode()
         return CompletedProcess(args, 0, stdout=stdout)
 
-    monkeypatch.setattr(listen_sondes.subprocess, "run", run)
+    monkeypatch.setattr(listen_sondes, "capture", run)
     cut = Cut(
         tmp_path / "absent",
         datetime(2000, 1, 1, tzinfo=UTC),

@@ -34,19 +34,66 @@ function pages(offset, next, move) {
     next != null && button("Next 50", () => move(next)));
 }
 
+function detectors(signal) {
+  const status = h("p", { class: "quiet", role: "status" }, "Reading harvest progress…");
+  const list = h("div", {}, message("loading"));
+  const box = inform("Detectors", h("div", { class: "sweep-detail" }, status,
+    h("p", {}, "Availability is for this viewer host. Benchmark marks describe published tests, not this sweep."), list));
+  box.classList.add("sweep-box");
+  const stop = new AbortController();
+  box.addEventListener("close", () => stop.abort());
+  const active = AbortSignal.any([signal, stop.signal]);
+  get("/harvest", {}, active).then(({ published, waiting }) => {
+    status.textContent = published == null ? "No shared harvest counts available." :
+      `Harvest · ${count(published)} published · ${count(waiting)} waiting for import`;
+  }).catch((error) => { status.textContent = error.message; });
+  get("/detectors", {}, active).then(({ types }) => {
+    const rows = h("div", { class: "sweep-detectors" });
+    const show = (text) => {
+      const found = types.filter((r) => [r.label, r.family, ...r.detectors].join(" ").toLowerCase().includes(text.trim().toLowerCase()));
+      rows.replaceChildren(found.length ? table("Detector status", ["Signal", "Available", "Detector", "Benchmark", "Tested"],
+        found.map((r) => [r.label, r.available ? "Yes" : r.missing.length ? `Needs ${r.missing.join(", ")}` : "No",
+          r.detectors.join(", ") || r.reason || (r.recognition === "none" ? "Not implemented" : "Group of types"),
+          !r.detectors.length ? "Not applicable" : r.experimental ? "Experimental" : r.weak ? "Weak" : "Good",
+          ({ synthetic: "Invented signals", real: "Real and invented signals", untested: "Not tested" })[r.tested] || r.tested])) :
+        note("No matching detectors."));
+    };
+    list.replaceChildren(field("Find a signal or detector", { type: "search", name: "detector", on: { input: (e) => show(e.target.value) } }), rows);
+    show("");
+  }).catch((error) => list.replaceChildren(note(error.message)));
+}
+
+function register(freq, signal) {
+  const list = h("div", { role: "status" });
+  const ask = button("Check Ofcom register", async () => {
+    ask.disabled = true;
+    try {
+      const { dated, possible_users: users, attribution } = await get("/register", { hz: freq }, signal);
+      list.replaceChildren(note(dated ? `Register dated ${dated}. A licence does not identify a signal.` : "No register available."),
+        users.length ? table("Possible users", ["Organisation", "Licence", "Frequency"],
+          users.map((r) => [r.name || "Not published", r.licence, mhz(r.hz)])) : dated ? "No matching licences." : "",
+        attribution ? h("p", { class: "small quiet" }, attribution) : "");
+    } catch (error) {
+      list.textContent = error.message;
+      ask.disabled = false;
+    }
+  }, { cls: "small" });
+  return h("div", {}, ask, list);
+}
+
 function events(freq, signal) {
   const results = h("div", { role: "status" }, "Reading events…");
   get("/sweep/events", { hz: freq }, signal).then(({ events, more }) => {
     results.replaceChildren(events.length ?
       table("Individual events", ["Time", "Type", "Kind", "Check", "Radio", "Level", "Width"],
-        events.map((r) => [when(r.t), r.type || "Unknown", r.kind, r.checked, r.radio || "Unknown", db(r.level_db), width(r.bandwidth_hz)])) :
+        events.map((r) => [when(r.t), r.type || "Unknown", r.kind, r.unconfirmed ? "Unconfirmed" : r.checked, r.radio || "Unknown", db(r.level_db), width(r.bandwidth_hz)])) :
       "No events at this exact frequency in the search copy. Coverage may be incomplete.",
       more ? h("small", {}, "Showing the latest 20 events.") : "");
   }).catch((error) => { results.textContent = error.message; });
   return h("section", { class: "sweep-events" },
     h("h3", {}, `Events at ${mhz(freq)}`),
     h("p", { class: "quiet" }, "These are individual events in the search copy. A shared frequency does not prove a shared source. ",
-      h("a", { href: search(freq) }, "Open in Search")), results);
+      h("a", { href: search(freq) }, "Open in Search")), results, register(freq, signal));
 }
 
 function detail(key, root, signal) {
@@ -259,7 +306,8 @@ function lookup(p, ctx) {
       ctx.go(link("sweep", { filters: { hz: value, hidden: "show", snapshot: p.snapshot } }));
     } catch (error) { problem.textContent = error.message; }
   } } }, input, h("button", { class: "btn" }, "Look up"),
-    p.hz && anchor(`Search ${mhz(Number(p.hz))}`, search(p.hz), { cls: "small" }), problem);
+    p.hz && anchor(`Search ${mhz(Number(p.hz))}`, search(p.hz), { cls: "small" }),
+    button("Detectors", () => detectors(ctx.signal)), problem);
 }
 
 async function render(view, ctx) {

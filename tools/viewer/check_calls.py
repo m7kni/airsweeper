@@ -781,7 +781,9 @@ def filters(page: Page, viewer: Viewer) -> None:
     settled(page)
     all_calls = stored(viewer, CALL)
     expect(count(page)).to_have_text(f"{len(all_calls)} items")
-    side = page.get_by_role("group", name="Filters")
+    expect(page.get_by_role("combobox", name="Status", exact=True)).to_be_visible()
+    side = page.get_by_role("group", name="Filters", exact=True)
+    assert side.count() == 1, "Calls must expose one group named Filters"
 
     def expects(where: str) -> None:
         inside = stored(viewer, f"{CALL} AND {where}")

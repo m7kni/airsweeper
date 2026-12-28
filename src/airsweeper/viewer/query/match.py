@@ -466,9 +466,8 @@ async def compile(
         match.add(f"e.checked IN ({checks})")
         match.hints.append(f"s.checked IN ({checks})")
     if given.encrypted is not None:
-        no = "" if given.encrypted else "NOT "
-        match.add(f"{no}e.encrypted")
-        match.hints.append(f"{no}s.encrypted")
+        # Read the current item even when the search row predates its latest state.
+        match.add(f"NOT {_CLEAR}" if given.encrypted else _CLEAR)
     if given.receivers:
         match.add(f"r.radio=ANY({match.value(list(given.receivers))})")
     if given.recordings:

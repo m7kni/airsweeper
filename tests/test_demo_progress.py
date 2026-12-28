@@ -46,3 +46,14 @@ def test_demo_flushes_each_completion(tmp_path: Path, monkeypatch: pytest.Monkey
             "analysed 1 of 2\n",
             "analysed 2 of 2\n",
         ], "each demo completion must be flushed separately"
+
+
+def test_demo_refuses_remote_docker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(demo, "demo_ranges", lambda: ((40.0, 41.0),))
+    monkeypatch.delenv("AIRSWEEPER_DEMO_SIDECAR", raising=False)
+    monkeypatch.setenv("DOCKER_HOST", "tcp://remote.invalid")
+    assert main(["demo", "--data", str(tmp_path), "--seconds", "1"]) == 1
+    reason = capsys.readouterr().err
+    assert "temporary PostgreSQL" in reason and "local Docker" in reason

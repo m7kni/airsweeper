@@ -1,6 +1,7 @@
 """Keep the sample stream to rtl_433 identical to complex resampling."""
 
 import subprocess
+import tracemalloc
 
 import numpy as np
 import pytest
@@ -53,3 +54,26 @@ def test_sensor_pcm_matches_complex_reference(monkeypatch, rate, count, dtype, s
     ):
         assert actual_rate == expected_rate
         assert actual_bytes == expected_bytes
+
+
+def test_sensor_pipe_keeps_one_padded_buffer(monkeypatch):
+    rate = 1_000_000
+    wave = sensors.weather(np.random.default_rng(27))
+    iq = np.resize(wave, rate).astype(np.complex64)
+    expected = _pcm(iq, 600_000)
+    sent = []
+
+    def receive(cmd, *, input, **_):
+        sent.append(input)
+        return subprocess.CompletedProcess(cmd, 0, b"")
+
+    monkeypatch.setattr(subprocess, "run", receive)
+    tracemalloc.start()
+    try:
+        assert list(packets(iq, rate, "sensor-rtl433")) == []
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert sent == [expected]
+    # Allow scratch space for conversion but not another window-sized copy.
+    assert peak < len(expected) + 2_000_000

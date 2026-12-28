@@ -1465,7 +1465,7 @@ class ShortRange:
     """Known frames first. Only when there are none does it fall back on describing the pulses."""
 
     name = "srd"
-    version = 13
+    version = 14
     scope: Literal["channel"] = "channel"
     types = (
         *PACKETS,
@@ -1547,7 +1547,7 @@ class ShortRange:
                 track = _box(burst.track, 0.6 * rate_hz / mode.baud)
                 low, high = (mode.baud * (1 + side * mode.tolerance) for side in (-1, 1))
                 rate = _rate(track, rate_hz, low, high)
-                if rate.line_db < 8 and mode.name != "R2":
+                if rate.line_db < 8 and mode.name != "R2" and mode.type != "wmbus":
                     continue
                 found = []
                 if rate.line_db >= 8:
@@ -1555,6 +1555,14 @@ class ShortRange:
                     if mode.name == "R2" and abs(_middle(values)) > subject.candidate.width_hz / 2:
                         continue
                     found = list(_frames(values + subject.candidate.centre_hz, mode))
+                if mode.type == "wmbus" and not any(f.checked for f in found):
+                    # Sparse transitions can hide the clock line. Retry as in
+                    # listen, counting a checked link only once across phases.
+                    for frame, baud in _fixed(burst, rate_hz, mode):
+                        if named := _sweep_frame(frame):
+                            frames.append((mode, named, baud))
+                            found.clear()
+                            break
                 if mode.name == "R2" and not any(f.checked for f in found):
                     recovered = _r2_retry(burst, rate_hz)
                     if recovered:

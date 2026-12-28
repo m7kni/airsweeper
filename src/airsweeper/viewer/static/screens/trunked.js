@@ -3,16 +3,19 @@ import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { bars } from "../core/chart.js";
 import { h } from "../core/dom.js";
-import { count, mhz } from "../core/format.js";
+import { count, mhz, seconds } from "../core/format.js";
 import { systemName } from "../core/names.js";
 import { anchor, badge, button, facts, field, note, tabs } from "../core/parts.js";
 import { table } from "../core/rows.js";
 import { message, region } from "../core/states.js";
 import { full } from "../core/time.js";
 import { times } from "./search.js";
+import { channels as channelChart, scanner } from "../trunked/incident.js";
+import { called, groupPlayer, play, playable } from "../trunked/play.js";
 
 const TABS = [["overview", "Overview"], ["channels", "Channels"], ["groups", "Talkgroups"],
-  ["pairs", "Who talks to whom"], ["handsets", "Handsets"], ["frames", "Frames"]];
+  ["pairs", "Who talks to whom"], ["handsets", "Handsets"], ["affiliations", "Affiliations"],
+  ["frames", "Frames"], ["timeline", "Timeline"], ["scanner", "Scanner wall"]];
 const SYSTEMS = ["DMR", "NXDN", "TETRA", "MPT 1327", "P25", "EDACS", "SmartNet"];
 const RADIOS = new Set(["dmr-radio", "nxdn-radio", "nxdn48-radio", "nxdn96-radio", "idas-radio",
   "tetra-ssi", "tetra-tsi", "mpt-radio", "p25-radio", "edacs-radio", "smartnet-radio"]);
@@ -20,13 +23,12 @@ const ADVANCED = [["network", "Network"], ["site", "Site"], ["opcode", "Opcode"]
   ["service", "Service"], ["colour", "Colour code"], ["protection", "Protection"], ["freq", "Channel (Hz)"]];
 const LABELS = new Map([...ADVANCED, ["system", "System"], ["slot", "Slot"], ["group", "Talkgroup"],
   ["radio", "Radio"], ["sender", "From radio"], ["recipient", "To radio or group"], ["from", "From"],
-  ["to", "Before"], ["frame", "Frame type"], ["kind", "Kind"]]);
+  ["to", "Before"], ["frame", "Frame type"], ["kind", "Kind"], ["talkgroup", "Talkgroup"], ["activity", "Activity"]]);
 const ACTIVITIES = new Map([["call", "Call"], ["grant", "Grant"], ["registration", "Registration"],
   ["status", "Status"], ["text", "Text"], ["position", "Location"], ["text with position", "Text with location"],
   ["control", "Control frame"], ["reading", "Reading"], ["message", "Message"], ["frame", "Frame"]]);
 const views = new WeakMap();
 const one = (filters, name) => filters[name]?.[0] ?? "";
-const called = ({ name, value }) => (name ? `${name} (${value})` : value);
 const activityName = (label) => ACTIVITIES.get(label) || label;
 const quantity = (n, label) => `${count(n)} ${label}${n === 1 ? "" : "s"}`;
 const waiting = (n, reload) => note(`Counts are incomplete while the viewer checks ${quantity(n, "recording")}. `,
@@ -65,6 +67,9 @@ function controls(filters, apply, signal) {
     const use = (radio) => {
       form.reset();
       cancel();
+      const group = one(filters, "group");
+      if (group && changed.talkgroup === identity(group, true)) delete changed.talkgroup;
+      else changed.group = "";
       apply({ ...filters, ...changed, radio });
     };
     if (!changed.radio || changed.radio.includes(":")) return use(changed.radio);
@@ -90,6 +95,7 @@ function controls(filters, apply, signal) {
     h("form", { on: { submit, input: cancel } },
       h("div", { class: "controls" }, input("system", "System", [["", "Any system"], ...SYSTEMS.map((s) => [s, s])]),
         field("Radio identity", { id: "trunk-radio", name: "radio", value: identity(current, true), placeholder: "Radio number" }),
+        field("Talkgroup", { id: "trunk-talkgroup", name: "talkgroup", value: one(filters, "talkgroup") || identity(one(filters, "group"), true) }),
         input("slot", "Slot"), h("button", { class: "btn main", type: "submit", id: "trunk-apply" }, "Apply filters")),
       choices,
       h("details", { open: advanced }, h("summary", {}, "Signalling filters"),
@@ -117,14 +123,17 @@ function channels(rows, href) {
   ] });
 }
 
-function groups(rows, href, who) {
+function groups(rows, href, who, ctx, scope) {
   return h("ul", { class: "cards trunk-groups" }, rows.map(({ who: person, calls, frames, encrypted, events }) =>
     h("li", { class: "card" }, h("h2", {}, who(person)),
       h("p", { class: "quiet small" }, quantity(events, "item")),
       h("div", { class: "trunk-stats" }, facts([["Calls", calls ? anchor(count(calls), href("groups", { group: person.id, kind: "call" }),
         { cls: "", aria: `${quantity(calls, "call")} for ${called(person)}` }) : "0"], ["Frames", count(frames)], ["Encrypted", count(encrypted)]])),
       h("div", { class: "acts" }, anchor("Timeline", href("groups", { group: person.id }), { cls: "btn small", aria: `Timeline for ${called(person)}` }),
-        anchor("Frames", href("frames", { group: person.id }), { cls: "btn small", aria: `Frames for ${called(person)}` })))));
+        anchor("Frames", href("frames", { group: person.id }), { cls: "btn small", aria: `Frames for ${called(person)}` }),
+        anchor("Open in Calls", link("calls", { tab: "calls", filters: { id: person.id, from: scope.from, to: scope.to } }),
+          { cls: "btn small", aria: `Open in Calls: ${called(person)}` }),
+        calls > 0 && groupPlayer(person, ctx, scope)))));
 }
 
 function pairs(rows, href, who) {
@@ -140,7 +149,13 @@ function handsets(rows, href, who) {
     col("", (x) => anchor("Timeline", href("handsets", { radio: x.who.id }), { cls: "", aria: `Timeline for ${called(x.who)}` }))] });
 }
 
-const RANKINGS = { channels, groups, pairs, handsets };
+function affiliations(rows, href, who) {
+  return [h("p", { class: "quiet" }, "Latest observed group activity per unit in this selection, not confirmed membership."),
+    table({ label: "Observed affiliations", rows, columns: [col("Unit", (x) => who(x.unit)),
+      col("Talkgroup", (x) => anchor(called(x.talkgroup), href("groups", { group: x.talkgroup.id }), { cls: "" })), heard[1]] })];
+}
+
+const RANKINGS = { channels, groups, pairs, handsets, affiliations };
 
 function ranking(ctx, selected, href, filters) {
   let after;
@@ -179,19 +194,24 @@ function ranking(ctx, selected, href, filters) {
       if (selected === "overview") return [scope, overview(data, href)];
       if (!data.rows.length) return [scope, message("empty", { title: "No matching entries", text: partial ? "None in this section." : "Widen the date range or remove a filter." })];
       const short = data.rows.length < data.total;
-      const noun = { channels: "channel", groups: "talkgroup", pairs: "entry", handsets: "handset" }[selected];
+      const noun = { channels: "channel", groups: "talkgroup", pairs: "entry", handsets: "handset", affiliations: "unit" }[selected];
       const total = short ? `Top ${count(data.rows.length)} of ${count(data.total)}`
         : noun === "entry" ? `${count(data.total)} by direction and type` : quantity(data.total, noun);
       const toggle = short ? "Show all" : "Show top 40";
       return [scope, h("div", { class: "controls trunk-rank" }, h("b", {}, total),
         (short || all) && (partial ? button(toggle, () => move(after, data.marker, short), { cls: "small" })
-          : anchor(toggle, href(selected, {}, short ? "all" : undefined), { cls: "btn small" }))), RANKINGS[selected](data.rows, href, ctx.who)];
+          : anchor(toggle, href(selected, {}, short ? "all" : undefined), { cls: "btn small" }))), RANKINGS[selected](data.rows, href, ctx.who, ctx,
+            { ...filters, ...ctx.range, marker: data.marker, before: after || ctx.range.before, through: data.after || ctx.range.through })];
     },
   });
   return part;
 }
 
-function itemTable(rows, frames, who) {
+function itemTable(rows, frames, ctx) {
+  const { who } = ctx;
+  const grant = (x) => [x.grant_channel != null && `Channel ${x.grant_channel} `,
+    x.grant_slot != null && `Slot ${x.grant_slot} `,
+    x.possible_call && anchor("Possible voice call", ctx.callLink(x, x.possible_call.key), { cls: "" })];
   const names = (people) => people.flatMap((person, i) => [i > 0 && ", ", who(person)]);
   return table({ label: frames ? "Frames" : "Activity timeline", rows,
     item: (x) => ({ key: x.key, rec: x.recording }), columns: [col("Time", (x) => full(x.t), true),
@@ -200,6 +220,9 @@ function itemTable(rows, frames, who) {
         frames ? x.frame_type || "Unspecified" : activityName(x.activity), x.encrypted && badge("Encrypted", { icon: "lock" }))),
       col("Channel", (x) => mhz(x.freq_hz), true), col("From", (x) => names(x.from)), col("To", (x) => names(x.to)),
       col("Slot", (x) => x.slot ?? "–", true),
+      col(frames ? "Grant" : "Audio or grant", (x) => x.activity === "grant" ? grant(x) : x.kind === "call" &&
+        h("div", { class: "trunk-audio" }, playable(x) && button("Play", () => play([x]), { cls: "small" }),
+          seconds(x.seconds), x.snippet && h("div", {}, x.snippet))),
       col("Signal", (x) => anchor("Workbench", link("workbench", { filters: { recording: x.recording, key: x.key } }), { cls: "" })),
     ] });
 }
@@ -207,6 +230,7 @@ function itemTable(rows, frames, who) {
 function activity(view, ctx, selected, href, filters) {
   const frames = selected === "frames";
   const query = { ...filters, ...ctx.range, view: frames ? "frames" : "timeline" };
+  if (selected === "scanner" && !query.kind) query.kind = "call";
   let run;
   const part = region(ctx, {
     label,
@@ -227,7 +251,9 @@ function activity(view, ctx, selected, href, filters) {
       let checking = false;
       const finished = h("p", { class: "quiet small", role: "status", tabindex: "-1" });
       const failure = h("div", { role: "alert" });
-      const list = itemTable(page.items, frames, ctx.who);
+      const incident = selected === "timeline" ? channelChart(ctx.callLink) : selected === "scanner" ? scanner() : null;
+      incident?.append(page.items, page.after);
+      const list = itemTable(page.items, frames, ctx);
       let after = page.after;
       let length = page.items.length;
       let timer;
@@ -260,7 +286,8 @@ function activity(view, ctx, selected, href, filters) {
             sorted.length ? h("div", { class: "acts", "aria-label": frames ? "Frame type counts" : "Activity counts", role: "group" },
               sorted.map(([type, events]) => {
                 const text = `${frames ? type : activityName(type)} (${count(events)})`;
-                return frames && !one(filters, "frame") ? anchor(text, href("frames", { frame: type }), { cls: "btn small" }) : badge(text);
+                const name = frames ? "frame" : "activity";
+                return one(filters, name) ? badge(text) : anchor(text, href(selected, { [name]: type }), { cls: "btn small" });
               })) : h("span", { hidden: true }));
         } catch (error) {
           if (!ctx.signal.aborted) show(note(error.message, " ", error.code === "list_expired" ? button("Refresh list", ctx.reload)
@@ -302,9 +329,10 @@ function activity(view, ctx, selected, href, filters) {
           const found = await get("/trunked/items", { ...query, after }, ctx.signal);
           if (ctx.signal.aborted) return;
           const tbody = list.querySelector("tbody");
-          const rows = itemTable(found.items, frames, ctx.who).querySelector("tbody");
+          const rows = itemTable(found.items, frames, ctx).querySelector("tbody");
           const first = rows.querySelector("button[data-open]");
           tbody.append(...rows.children);
+          incident?.append(found.items, found.after);
           length += found.items.length;
           after = found.after;
           arrivals(found.arrivals);
@@ -328,7 +356,7 @@ function activity(view, ctx, selected, href, filters) {
       if (after && !length) finished.textContent = `No matches yet. Searched back to ${full(page.searched_back_to)}.`;
       countRows();
       return [ctx.section && note("Showing the selected section only. ", button("Search the whole period", ctx.reload, { cls: "small" })),
-        summary, news, length || after ? list : message("empty", { title: frames ? "No frames matched" : "No activity matched", text: "Widen the date range or remove a filter." }),
+        summary, news, incident?.node, length || after ? list : message("empty", { title: frames ? "No frames matched" : "No activity matched", text: "Widen the date range or remove a filter." }),
         h("div", { class: "trunk-page" }, more, finished), failure];
     },
   });
@@ -342,9 +370,10 @@ function render(view, source) {
   const { marker, before, through, ...filters } = source.address.filters;
   const range = { marker: marker?.[0], before: before?.[0], through: through?.[0] };
   const shown = { ...range };
-  const href = (tab, extra = {}, sort) => link("trunked", { tab, filters: { ...filters, ...shown, ...extra }, sort });
+  const href = (tab, extra = {}, sort) => link("trunked", { tab, filters: { ...filters, ...shown, ...extra, talkgroup: extra.group ? undefined : filters.talkgroup }, sort });
   const nav = tabs("Trunked radio views", TABS.map(([tab, name]) => [name, href(tab), selected === tab]));
   const ctx = { ...source, address: { ...source.address, filters }, range, section: Boolean(before || through),
+    callLink: (x, key) => link("trunked", { ...source.address, item: { key, rec: x.recording } }),
     who(person) {
       // Identity shows the whole period, including control frames. Section markers belong to trunked lists.
       const { from, to } = filters;
@@ -361,7 +390,7 @@ function render(view, source) {
     if (url !== location.hash) ctx.go(url);
   };
   const timeline = (selected === "groups" && one(filters, "group")) || (selected === "handsets" && one(filters, "radio"));
-  const chosen = selected === "frames" || timeline ? activity(view, ctx, selected, href, filters) : ranking(ctx, selected, href, filters);
+  const chosen = ["frames", "timeline", "scanner"].includes(selected) || timeline ? activity(view, ctx, selected, href, filters) : ranking(ctx, selected, href, filters);
   const title = selected === "groups" ? "Talkgroup timeline" : "Handset timeline";
   view.append(...ctx.head("Follow a system, channel, talkgroup or radio down to the individual frames."),
     nav, h("div", { class: "trunked" }, controls(filters, apply, ctx.signal), timeline && h("h2", {}, title), chosen.node));

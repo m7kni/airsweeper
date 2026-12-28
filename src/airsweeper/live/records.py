@@ -61,6 +61,8 @@ class Recording:
     gaps: list[list[int]] = field(default_factory=list)
     parts: list[str] = field(default_factory=list)
     full_scale: float = 0.0
+    publish: bool = False
+    published: list[str] = field(default_factory=list)
 
     @property
     def part_samples(self) -> int:
@@ -148,6 +150,8 @@ class Records:
         chosen = {name: facts[name] for name in names}
         chosen["full_scale"] = facts.get("full_scale", 0.0)
         one = Recording(made, radio, driver, seconds=seconds, asked=now(), **chosen)
+        # Only recordings requested while the loader is enabled may be published.
+        one.publish = bool(os.environ.get("AIRSWEEPER_LIVE_DSN_FILE"))
         self.save(one)
         self.known[one.id] = one
         return one
@@ -246,6 +250,11 @@ class Records:
 
     def processing(self, one: Recording) -> list[dict[str, str]]:
         """How far the analysis is with each part."""
+        if one.publish:
+            return [
+                {"name": name, "state": "done" if name in one.published else "waiting for import"}
+                for name in one.parts
+            ]
         if not one.parts or not self.folder.catalogue.exists():
             return []
         marks = ",".join("?" * len(one.parts))

@@ -5,9 +5,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from airsweeper.detectors.dsc import DETECTORS, listen, symbols
+from airsweeper.detectors.dsc import DETECTORS, listen, parse, symbols
 from airsweeper.model import Certainty
-from airsweeper.synth import generators
+from airsweeper.synth import dsc, generators
 from airsweeper.synth.base import IQ, Generator, fm, speech, unit
 from airsweeper.synth.dsc import sequence, symbol
 from airsweeper.synth.scene import Placement
@@ -48,6 +48,43 @@ def test_named(type_id: str, rate: int, snr_db: float) -> None:
     assert found.content == ()
     for marker in generators()[type_id].markers:
         assert marker not in str(dict(found.facts))
+
+
+@pytest.mark.parametrize(
+    ("quadrant", "lat", "lon"), [(0, "N", "E"), (1, "N", "W"), (2, "S", "E"), (3, "S", "W")]
+)
+def test_area_address(monkeypatch: pytest.MonkeyPatch, quadrant: int, lat: str, lon: str) -> None:
+    # M.493-16: quadrant, two latitude digits, three longitude digits and two extents.
+    latitude, longitude = 1, 2
+    south, east = 3, 14
+    address = [
+        10 * quadrant + latitude // 10,
+        10 * (latitude % 10) + longitude // 100,
+        longitude % 100,
+        south,
+        east,
+    ]
+    message = [102, *address, 108, *dsc.identity(dsc.STATIONS[0]), 100, *[dsc.NOTHING] * 7, 127]
+    monkeypatch.setattr(dsc, "call", lambda rng: message)
+    bits = np.array(sequence(np.random.default_rng(1), 20), np.uint8)
+    _, (call,) = listen([bits])
+    assert call.text == (
+        f"area call, safety to area {latitude:02d}{lat} {longitude:03d}{lon}, "
+        f"{south:02d} degrees south, {east:02d} degrees east from {dsc.STATIONS[0]}"
+    )
+
+
+@pytest.mark.parametrize("address", [[40, 10, 2, 3, 14], [9, 10, 2, 3, 14], [0, 11, 81, 3, 14]])
+def test_invalid_area_address_keeps_all_digits(address: list[int]) -> None:
+    sender = dsc.identity(dsc.STATIONS[0])
+    call = parse([102, *address, 108, *sender, 100, *[dsc.NOTHING] * 7, 127])
+    raw = "".join(f"{pair:02d}" for pair in address)
+    assert call is not None and f"unrecognised area {raw}" in call.text
+
+
+def test_area_address_rejects_non_decimal_symbol() -> None:
+    sender = dsc.identity(dsc.STATIONS[0])
+    assert parse([102, 0, 10, 2, 3, 100, 108, *sender, 100, *[dsc.NOTHING] * 7, 127]) is None
 
 
 def test_text_goes_to_content() -> None:

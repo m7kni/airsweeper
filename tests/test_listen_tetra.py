@@ -227,8 +227,149 @@ def test_broadcast_sds():
     assert read(sds + "10" + "1" * 64 + "0")[0]["data_hex"] == "ff" * 8
     text = sds + "11" + f"{32:011b}" + "000000100000000101001111010010110"
     assert read(text)[0]["text"] == "OK"
-    assert not read(text, private=True)
+    # Clear addressed CMCE is in scope too. An SSI alone does not say group or individual.
+    addressed = read(text, private=True)[0]
+    assert addressed["type"] == "sds" and addressed["text"] == "OK"
+    assert addressed["destination"] == (1 << 24) - 2
+    assert "broadcast_address" not in addressed
+    assert not read(text, private=True, cipher=True)
+    unknown = sds + "11" + f"{16:011b}" + "11111111000000000"
+    assert not read(unknown, private=True)
     assert not read(text, cipher=True)
     protected = read(sds + "11" + f"{16:011b}" + "10001000111111110")[0]
     assert protected["encrypted"] and "frame_hex" not in protected and "data_hex" not in protected
     assert not read(sds + "11" + "1" * 11)
+
+
+def test_clear_fragmented_sds():
+    # EN 300 392-2 tables 21.55, 21.57 and 21.59. Split mid-octet and
+    # include both a fill marker and unrelated trailing data in the final block.
+    text = b"ABC" * 21
+    payload = np.unpackbits(np.frombuffer(b"\x02\x01" + text, dtype=np.uint8))
+    resource = f"0000000111111001{42:024b}0000010010"
+    sds = f"0111101{123:024b}11{len(payload):011b}" + "".join(map(str, payload)) + "0"
+    start = (resource + sds)[:268]
+    rest = (resource + sds)[268:]
+    middle = "0100" + rest[:264]
+    last = rest[264:]
+    size = (13 + len(last) + 1 + 7) // 8
+    end = (f"01110{size:06b}00" + last + "1").ljust(size * 8, "0").ljust(268, "1")
+
+    def receive(*parts):
+        series = tuple(np.array(list(map(int, part)), np.uint8) for part in parts)
+        iq = make_down(np.random.default_rng(8), 2, sequence=series)
+        return [d for _, d in blocks(resample_poly(iq, 2, 3)) if d["type"] == "sds"]
+
+    found = receive(start, middle, end)
+    assert found, "lost a clear fragmented short message"
+    assert {(d["destination"], d["text"], d["fragments"]) for d in found} == {
+        (42, text.decode(), 3)
+    }
+    assert not receive(start, end)
+    assert not receive(start, middle, "0" * 268, end)
+    assert not receive(start, middle, start, end)
+    assert not receive(start, middle, end[:5] + "111111" + end[11:])
+
+
+def test_fragmented_sds_window_boundary():
+    # Eight consecutive full slots span 397 ms. Find the end in an uncut
+    # recording, then put the very same bursts across the four-second boundary.
+    text = b"ABCDEFGHIJKLMNO" * 15
+    payload = np.unpackbits(np.frombuffer(b"\x02\x01" + text, dtype=np.uint8))
+    resource = f"0000000111111001{42:024b}0000010010"
+    sds = f"0111101{123:024b}11{len(payload):011b}" + "".join(map(str, payload)) + "0"
+    parts = [(resource + sds)[:268]]
+    rest = (resource + sds)[268:]
+    while len(rest) > 251:
+        parts.append("0100" + rest[:264])
+        rest = rest[264:]
+    size = (13 + len(rest) + 1 + 7) // 8
+    parts.append((f"01110{size:06b}00" + rest + "1").ljust(268, "0"))
+    series = tuple(np.array(list(map(int, part)), np.uint8) for part in parts)
+    iq = resample_poly(make_down(np.random.default_rng(8), 3, sequence=series), 2, 3)
+    rate = 48_000
+
+    def messages(samples):
+        return [(at, d["text"], d["fragments"]) for at, d in blocks(samples) if d["type"] == "sds"]
+
+    original = messages(iq)
+    at = next(
+        at
+        for at, value, count in original
+        if rate < at < 2 * rate and value == text.decode() and count == 8
+    )
+    target = 4 * rate + 7200
+    shifted = np.pad(iq, (target - at, 0))
+    hits = [row for row in messages(shifted) if abs(row[0] - target) < rate // 4]
+    assert hits, "lost a clear short message spanning the reader boundary"
+    assert hits == [(target, text.decode(), 8)]
+
+    # Erase one whole burst just before the boundary. No later continuation
+    # may revive the original start, even when the surviving bursts are valid.
+    gap = target - 3 * 2720
+    shifted[gap - 32 : gap + 650] = 0
+    assert not any(abs(pos - target) < rate // 4 for pos, _, _ in messages(shifted))
+
+
+def test_aach_three_uncertain_bits():
+    from airsweeper.listen.tetra import _assign
+    from airsweeper.synth.tetra import _scrambling, _turns
+
+    word = np.array([int(b) for b in "100000000000001001101101100000"], np.uint8)
+    cell = {"colour_code": 0, "parties": [], "frame": 18, "slot": 4}
+    values = np.exp(0.25j * np.pi * _turns(word ^ _scrambling(30)))
+    for i in (0, 4, 13):
+        values.imag[i] *= -0.1
+    result = _assign(values, cell, 1)
+    assert result is not None, "lost a correctable access assignment"
+    assert result["header"] == 2 and result["downlink_marker"] == 0
+    assert result["corrected_bits"] == 3
+    values.real[6] *= -0.1
+    assert _assign(values, cell, 1) is None
+
+
+def test_listen_saves_clear_allocated_grant(tmp_path):
+    # SSI with usage marker, a standard channel allocation and a BL-UDATA grant.
+    allocation = "0000101100" + f"{73:012b}" + "001"
+    grant = "01011" + f"{17:014b}" + "010000"
+    body = f"110{42:024b}{5:06b}001" + allocation + "0010010" + grant
+    size = (13 + len(body) + 7) // 8
+    bits = "0010000" + f"{size:06b}" + body
+    data = np.array([int(b) for b in bits.ljust(268, "0")], np.uint8)
+    iq = resample_poly(make_down(np.random.default_rng(8), 2, broadcast=data), 2, 3)
+    write_scene(tmp_path / "recordings", "demo", iq, 440_000_000, 48_000)
+    database = tmp_path / "out" / "listen.db"
+    args = ["listen", "440", "--mode", "tetra-bsch", "--data", str(tmp_path), "--save-data"]
+    assert cli.main([*args, "--out", str(database.parent), "--database", str(database)]) == 0
+    with closing(sqlite3.connect(database)) as db:
+        rows = db.execute("select fields from messages where protocol='tetra' and passed=1")
+        decoded = [json.loads(fields)["decoded"] for (fields,) in rows]
+    assert {
+        (f["carrier"], f["usage_marker"], f["call_id"])
+        for f in decoded
+        if f["type"] == "d-tx-granted"
+    } == {(73, 5, 17)}
+
+
+def test_addressed_calls_and_location():
+    def receive(cmce):
+        body = "0000010010" + cmce
+        size = (40 + len(body) + 7) // 8
+        return _downlink("0010000" + f"{size:06b}001{42:024b}" + body, 268)
+
+    call = f"{17:014b}"
+    setup = "00111" + call + "000100" + "00000100" + "01000100"
+    grant = "01011" + call + "010000"
+    for body, kind in ((setup, "d-setup"), (grant, "d-tx-granted")):
+        fields = receive(body)[0]
+        assert fields["type"] == kind and fields["destination"] == 42
+        assert fields["call_id"] == 17 and fields["transmission_grant"] == 1
+    assert not receive(grant[:-3] + "100")
+    assert not receive(setup[:28] + "1" + setup[29:])
+
+    # TS 100 392-18-1 table 6.1: one quantisation step either side of zero.
+    lip = "00001010" + "0000" + "1" * 25 + f"{1:024b}" + "0" * 23
+    sds = "0111101" + f"{123:024b}11{len(lip):011b}"
+    report = receive(sds + lip + "0")[0]
+    assert report["longitude"] == -360 / 2**25 and report["latitude"] == 180 / 2**24
+    assert not receive(sds[:-11] + f"{len(lip) - 1:011b}" + lip[:-1] + "0")

@@ -37,6 +37,14 @@ For the results of a [shared harvest](../listen.md), `prefix` must be the folder
 
 Add `recording=UID` if the same key is in more than one recording.
 
+## Download a conversation
+
+Open a call in **Calls**. In **Conversation**, choose **Download original** or **Download cleaned** for one MP3 in playback order. The viewer uses the chosen reception of each call and keeps up to a second of each pause. Joining calls needs FFmpeg on the viewer machine.
+
+The viewer checks the whole conversation before sending any sound. An encrypted call rules out the download. Every turn must have the version you chose. Unlike the older page, the viewer never fills a gap in the cleaned version with an original. Make the missing cleaned copies first, or choose the original. The input files together and the resulting file must each fit within 64 MiB.
+
+Use `/api/v1/items/KEY/conversation/audio?copy=original` or `copy=cleaned` with the key of any call in the conversation. Add `&recording=UID` for a key shared by recordings.
+
 ## Why a call does not play
 
 | Code | Meaning | What helps |

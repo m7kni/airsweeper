@@ -85,9 +85,9 @@ async def plan(
         return _quote(options, {}, 0, [])
     groups: dict[tuple, dict] = {}
     rows = []
-    remaining = min(
-        options["daily"] - options["spent"], int(options["left"] * 1000000 / options["price"])
-    )
+    remaining = options["daily"] - options["spent"]
+    if options["price"]:
+        remaining = min(remaining, int(options["left"] * 1000000 / options["price"]))
     scan = scans.get(after)
     if after and (
         not scan
@@ -116,7 +116,7 @@ async def plan(
                 {
                     "day": str(part["day"]),
                     "field": part["field"],
-                    "model": sender.MODEL,
+                    "model": options["model"],
                     "possible": 0,
                     "ready": 0,
                     "failed": 0,
@@ -136,7 +136,7 @@ async def plan(
         room = len(chosen) < embedding.BATCH and tokens < remaining
         if not room and too_long:
             continue
-        n = sender.tokens(part["text"])
+        n = sender.count_tokens(part["text"], options["price"])
         if n > options["daily"]:
             too_long = True
         elif room and tokens + n <= remaining:

@@ -14,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from jsonschema import Draft202012Validator
 from starlette.testclient import TestClient
 
 from airsweeper.catalogue import Catalogue
@@ -22,6 +23,7 @@ from airsweeper.live.app import create_app
 from airsweeper.sigmf import read_meta
 from airsweeper.sources import lock
 from airsweeper.storage import Folder
+from airsweeper.viewer.openapi import SCHEMAS
 from tests.live.programs import Bench, Events
 from tests.live.simulated import AIR_HZ, RADIO_COMMAND, RATE, VOICE_HZ
 from tests.live.waiting import until
@@ -115,6 +117,30 @@ def test_without_a_lock_a_plan_starts_and_live_does_not(bench: Bench) -> None:
     code, found = bench.post("/radios/a/tune", {"hz": VOICE_HZ, "mode": "nfm"})
     assert code == 409
     assert "lock" in found["error"]["message"]
+
+
+def test_live_radio_schema(bench: Bench) -> None:
+    bench.start()
+    schema = Draft202012Validator(SCHEMAS["LiveRadio"])
+    tuned = bench.tune("a", VOICE_HZ)
+    schema.validate(tuned)
+    schema.validate(bench.radio("b"))
+    # A viewer can still point at a service that predates the gain picker.
+    legacy = {k: v for k, v in tuned.items() if k not in {"gains", "rates", "usable_hz"}}
+    schema.validate(legacy)
+    assert not schema.is_valid(tuned | {"rates": ["fast"]})
+
+
+def test_live_gain_choices(bench: Bench) -> None:
+    bench.start()
+    bench.tune("a", VOICE_HZ)
+    radio = bench.radio("a")
+    assert radio["gains"] == [0, 10]
+    assert radio["rates"] == [RATE]
+    assert radio["usable_hz"] == 204_800
+    code, tuned = bench.post("/radios/a/tune", {"hz": VOICE_HZ, "mode": "nfm", "gain": 10})
+    assert (code, tuned["gain"]) == (200, 10)
+    assert bench.radio("a")["gain"] == 10
 
 
 def test_tuning_that_would_spoil_a_recording_is_refused(bench: Bench) -> None:
@@ -336,6 +362,20 @@ def test_no_recording_starts_without_room_for_the_plan(bench: Bench) -> None:
     code, found = bench.post("/radios/a/record", {"seconds": 5})
     assert (code, found["error"]["code"]) == (409, "no_room")
     assert not list(bench.folder.recordings.iterdir())
+
+
+def test_a_busy_catalogue_holds_up_saving_not_capture(bench: Bench) -> None:
+    bench.start()
+    bench.tune("a", VOICE_HZ)
+    with closing(Catalogue(bench.folder.catalogue)) as writer, writer.transaction():
+        name = bench.begin("a", 1)
+        # The samples and metadata are complete, but the queue needs the writer lock.
+        until((bench.folder.recordings / f"{name}.sigmf-meta").exists, what="the sidecar")
+        with pytest.raises(AssertionError, match=f"state=saving, data_bytes={4 * RATE}"):
+            bench.ended(name, seconds=0)
+    one = bench.ended(name)
+    assert one["state"] == "complete"
+    assert one["processing"] == [{"name": name, "state": "ready"}]
 
 
 def test_a_finished_recording_is_analysed_under_its_own_name(bench: Bench) -> None:

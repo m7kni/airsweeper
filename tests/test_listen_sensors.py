@@ -120,6 +120,83 @@ def test_tyre_pass_keeps_only_checked_unprotected_tyres(monkeypatch):
     assert rows[1][0] == pytest.approx(0.010)
 
 
+def test_tyre_native_retry(monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    from airsweeper.listen_fields import packets
+    from airsweeper.synth.scene import resample
+
+    iq = resample(sensors.tyre(np.random.default_rng(9)), 500_000, 250_000)
+    iq = np.pad(iq, (5000, 5000))
+    # Digital zeros are file padding, not the idle floor between bursts.
+    iq += np.random.default_rng(17).normal(0, 0.01, len(iq))
+    calls = []
+    replies = [
+        {"model": "Renault", "mic": "CRC", "time": t, "id": 1, "pressure_kPa": 215}
+        for t in (0.020, 0.0794, 0.1388)
+    ]
+    primary = []
+
+    def run(cmd, **kwargs):
+        rate = int(cmd[cmd.index("-s") + 1])
+        calls.append(rate)
+        rows = primary if rate == 1_000_000 else replies
+        return SimpleNamespace(stdout=b"\n".join(json.dumps(row).encode() for row in rows))
+
+    monkeypatch.setattr(listen_sensors, "run_program", run)
+
+    def read(samples):
+        calls.clear()
+        return [(t, data["model"]) for t, _, data in packets(samples, 250_000, "tyre-rtl433")]
+
+    assert read(iq) == [(0.020, "Renault"), (0.0794, "Renault"), (0.1388, "Renault")]
+    assert calls == [1_000_000, 250_000]
+    replies.append(dict(replies[0], time=0.0201))
+    assert read(iq) == [(0.020, "Renault"), (0.0794, "Renault"), (0.1388, "Renault")]
+    replies.pop()
+    assert not read(np.ones_like(iq))
+    assert calls == [1_000_000]
+    replies.pop()
+    replies.pop()
+    assert not read(iq), "a single native report cannot confirm a tyre"
+    primary.append({"model": "Toyota", "mic": "CRC", "time": 0.62})
+    assert read(iq) == [(pytest.approx(0.02), "Toyota")]
+    assert calls == [1_000_000]
+
+
+@pytest.mark.skipif(not shutil.which("rtl_433"), reason="external rtl_433 needed")
+def test_tyre_channel_widths(tmp_path):
+    from airsweeper.harvest.stream import Tuning, windows
+    from airsweeper.listen_fields import packets
+    from airsweeper.synth import generators
+    from airsweeper.synth.scene import Placement
+    from tests.helpers import record
+
+    hz = 433_920_000
+    for seed in (1, 2, 3):
+        placement = Placement(generators()["sensor-tyre"], hz, 15)
+        meta, source = record(tmp_path, [placement], 1, seed, hz - 125_000, 1_000_000)
+        source.close()
+        tunes = {Tuning(hz, width) for width in (95_000, 250_000)}
+        found = {}
+        readings = {}
+        for _, tune, channel, _ in windows(tmp_path / meta.file, meta, tunes):
+            reports = list(packets(channel.iq, channel.rate_hz, "tyre-rtl433"))
+            assert {data["model"] for _, _, data in reports} == {"Renault"}
+            found[tune.width] = [t for t, _, _ in reports]
+            readings[tune.width] = [
+                (check, data["pressure_kPa"], data["temperature_C"]) for _, check, data in reports
+            ]
+        # Two trains of three separate bursts, not two views of the same packet.
+        assert len(found[95_000]) == 6
+        assert min(np.diff(found[95_000])) > 0.05
+        # Compare native timestamps with the transmitted chips, not the padded
+        # decoder's block boundaries. Each repeat follows 180 chips and 50 ms idle.
+        assert found[95_000][:3] == pytest.approx([0.1, 0.15936, 0.21872], abs=0.002)
+        assert readings[250_000] == readings[95_000]
+
+
 def test_scanned_checks_need_independent_evidence(monkeypatch):
     import json
 

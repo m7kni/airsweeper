@@ -9,7 +9,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from shutil import which
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
@@ -21,6 +21,9 @@ from airsweeper.diagnostics import run_program
 from airsweeper.model import Candidate, Evidence, Fact
 from airsweeper.sigmf import Reader
 from airsweeper.survey import Survey
+
+if TYPE_CHECKING:
+    from airsweeper.packet_spec import PacketTrials
 
 OUTPUT_LIMIT = 4_000_000
 
@@ -39,6 +42,7 @@ class Context:
     centre_hz: int
     rate_hz: int
     seconds: float
+    packet_trials: PacketTrials | None = None  # only during a complete offline sweep
 
     def run_tool(self, argv: Sequence[str], data: bytes, suffix: str, timeout: float) -> bytes:
         return run_tool(argv, data, suffix, timeout)

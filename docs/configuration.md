@@ -91,6 +91,12 @@ The following settings use the table names shown above. There is no default loca
 | `storage.reserve_gb` | `20` | Disk space kept free. |
 | `storage.limit_gb` | `0` | Recording limit in GB; zero means no limit. |
 | `storage.lossless` | `false` | Keep 16-bit samples. |
+| `retention.enabled` | `false` | Allow explicit changes to [managed IQZ copies](operations.md#manage-wideband-copies). Requires `storage.delete_oldest = false`. |
+| `retention.budget_mb` | `0` | Wide copy budget in decimal MB. Zero means unlimited. |
+| `retention.ttl_hours` | `0` | Lifetime from capture time in hours. Zero means no expiry. |
+| `retention.pass_hours` | `[]` | Pairs of pass name and lifetime overriding `ttl_hours`. |
+| `retention.pin` | `[]` | Recording names whose wide copies cannot expire. |
+| `retention.auto_pin` | `[]` | Keep wide copies containing `decoded`, `unknown` or `rare` signals. Rare means at most one visit or not yet merged. |
 | `storage.delete_oldest` | `false` | Delete oldest analysed samples to make room. |
 | `storage.collection` | `""` | Private collection folder, relative to the configuration file. See [the collection guide](operations.md#keep-a-personal-signal-collection). |
 | `analysis.memory_mb` | `2048` | Data limit per examiner in MiB. Preparation uses a separate 1,024 MiB limit. |
@@ -159,6 +165,9 @@ The following settings use the table names shown above. There is no default loca
 | `radio.serial` | `""` | Radio serial. |
 | `radio.rate_hz` | `0` | Sample rate; zero selects the radio's best rate. |
 | `radio.gain` | `"auto"` | Automatic or numeric gain. |
+| `radio.antenna_type` | empty | Generic antenna type: `dipole`, `monopole`, `biconical`, `loop`, `discone`, `yagi` or `vertical`. No identifying model text. |
+| `radio.acq_scale_factor` | absent | Positive acquisition scale factor for converting IQ to real power. Set only with known attenuation. |
+| `radio.attenuation_db` | absent | Input attenuation in dB, zero or more. Set with `acq_scale_factor`. Neither setting changes radio controls. |
 | `radio.low_hz` | `0` | Lower frequency limit; zero uses the radio limit. |
 | `radio.high_hz` | `0` | Upper frequency limit; zero uses the radio limit. |
 | `pass.name` | required | Pass name. |

@@ -96,14 +96,6 @@ recognition = "none"
 description = "Digital voice on EDACS networks."
 reason = "The EDACS check identifies the control channel, not the voice format on a traffic channel."
 
-[tetra-dmo]
-label = "TETRA direct mode"
-kind = "signal"
-parent = "digital-voice"
-recognition = "none"
-description = "TETRA radios talking without a network."
-reason = "The sweep checks for bursts to and from a base station, not the sync pattern for direct calls."
-
 [dect]
 label = "DECT"
 kind = "signal"

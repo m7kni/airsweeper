@@ -26,6 +26,7 @@ const OVER = ["done", "failed", "cancelled", "expired"];
 const cards = new Map(); // by the id of the export
 const mine = new Set(); // started in this page, so the file is fetched as soon as it is there
 let timer;
+let size;
 let asking = false;
 
 /** The id of an export in a key of the storage, if the key is one of ours. */
@@ -63,6 +64,12 @@ function box() {
     styles("actions/export.css");
     found = h("section", { id: "exports", "aria-label": "Exports" });
     document.body.append(found);
+    // The notice and the mobile page need the actual height as cards change or wrap.
+    const exports = found;
+    size = new ResizeObserver(() => {
+      document.documentElement.style.setProperty("--export-height", `${exports.offsetHeight}px`);
+    });
+    size.observe(exports);
   }
   return found;
 }
@@ -85,7 +92,11 @@ function drop(id) {
   const had = card.node.contains(document.activeElement);
   card.node.remove();
   cards.delete(id);
-  if (!cards.size) $("#exports")?.remove();
+  if (!cards.size) {
+    size.disconnect();
+    document.documentElement.style.removeProperty("--export-height");
+    $("#exports")?.remove();
+  }
   if (had) ($("#exports button, #exports a") || $("#main")).focus();
 }
 

@@ -7,26 +7,45 @@ import sys
 from pathlib import Path
 
 # Each check runs both paths in both themes. Sum the gaps between passes and
-# scale the first check's three gaps by 4/3. Use four successful CI runs, rounding
-# median totals of at least 30s to 10s. Most other checks are close to 20s.
+# scale the first check's three gaps by 4/3. Round median totals from four
+# successful CI runs to 5s. Omit checks that round to the default.
 DEFAULT_SECONDS = 20
 SECONDS = {
-    "calls": 70,
+    "alerts": 25,
+    "calls": 155,
+    "catalogue": 15,
+    "chart_contrast": 15,
+    "collections": 15,
+    "coverage": 25,
     "day": 50,
     "detail": 40,
-    "edits": 80,
-    "export": 100,
-    "identity": 90,
+    "devices": 25,
+    "edits": 75,
+    "export": 95,
+    "follow": 30,
+    "frame": 15,
+    "identity": 85,
     "journeys": 60,
-    "live": 110,
+    "listening": 25,
+    "live": 115,
+    "matches": 15,
+    "measure": 30,
+    "names": 25,
     "offline": 30,
-    "player": 160,
+    "pictures": 15,
+    "player": 170,
+    "receptions": 25,
+    "recordings": 15,
     "redecode": 40,
-    "release": 60,
-    "search": 330,
+    "release": 70,
+    "rowtext": 15,
+    "rules": 25,
+    "search": 310,
+    "shell": 15,
     "trunked": 70,
-    "unknown": 40,
-    "workbench": 40,
+    "unknown": 45,
+    "unusual": 15,
+    "workbench": 35,
 }
 
 

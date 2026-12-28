@@ -1,0 +1,39 @@
+.trunked-timeline details { margin-block: 8px; }
+.trunked-timeline summary { width: fit-content; cursor: pointer; color: var(--link); }
+.trunked-timeline details .card { margin-block: 8px 0; }
+.trunked-timeline .timeline-scroll { overflow: auto; padding: 4px; }
+.trunked-timeline .timeline-chart { min-width: 36rem; }
+.trunked-timeline .timeline-lane {
+  display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: 12px;
+  align-items: center; padding: 4px 1rem 4px 0; border-bottom: 1px solid var(--grid);
+}
+.trunked-timeline .timeline-scale { color: var(--ink-2); }
+.trunked-timeline .timeline-axis { position: relative; height: 1.5rem; white-space: nowrap; }
+.trunked-timeline .timeline-axis span {
+  position: absolute; left: var(--at); translate: -50% 0; font-variant-numeric: tabular-nums;
+}
+.trunked-timeline .timeline-track {
+  position: relative; height: 2rem; border-right: 1px solid var(--grid);
+  background: linear-gradient(to right, var(--grid) 1px, transparent 1px) 0 / 25% 100%;
+}
+.trunked-timeline .timeline-mark {
+  position: absolute; left: var(--at); top: 3px; width: var(--length); min-width: 3px; height: 26px;
+  border: 1px solid var(--link); border-radius: 5px; color: var(--link); background: var(--surface);
+  font-size: .875rem; line-height: 24px; text-decoration: none;
+}
+.trunked-timeline .timeline-mark > span:not(.sr) {
+  display: block; padding-inline: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  background: var(--wash); border-radius: inherit;
+}
+.trunked-timeline a.timeline-mark:hover { box-shadow: 0 0 0 1px currentColor; }
+.trunked-timeline a.timeline-mark:focus-visible { outline-color: var(--ink); z-index: 1; }
+.trunked-timeline .timeline-point {
+  width: 24px; translate: -50% 0; display: grid; place-items: center;
+  background: transparent; border: 0; border-radius: 0;
+}
+.trunked-timeline .timeline-point::before {
+  content: ""; width: 10px; height: 10px; border: 2px solid currentColor; background: var(--surface);
+}
+.trunked-timeline .timeline-point.grant::before { rotate: 45deg; background: var(--link); }
+.trunked-timeline span.timeline-point { color: var(--ink-2); }
+.trunked-timeline span.timeline-point.grant::before { background: var(--surface); }

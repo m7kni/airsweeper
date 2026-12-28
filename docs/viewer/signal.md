@@ -6,7 +6,9 @@ reader: integrator
 
 # Spectrums and raw clips
 
-The viewer has two sources for a picture of the signal. The stored spectrum covers a whole recording at a fixed resolution. A raw clip holds the samples of a short stretch, so it can be drawn again with other settings. Both come from the [clip sets](clip-format.md) in `viewer.roots.clips`.
+The stored spectrum shows a recording at a fixed resolution. A raw clip holds the samples of a short stretch, so it can be drawn again with other settings. The viewer prefers [clip sets](clip-format.md) in `viewer.roots.clips`.
+
+For a prepared survey recording with no clip set, the viewer can also use the original archive and saved spectrum. Set the clips root `prefix` to the data directory as named in the search copy, and `folder` to its local mount. The stored path must point directly inside that prefix's `recordings` folder. The viewer reads the matching archive and sidecar from `recordings` and the waterfall from `spectra`. It leaves both directories unchanged. Raw cuts are short, at the original sample rate, and are offered only where the entire cut passes the sample policy. A known missing or unusable clip set does not grant access to the original.
 
 Every reply names its `source`: `stored` or `raw`.
 
@@ -144,7 +146,9 @@ The stored spectrum has levels and no samples. It covers all frequencies, also t
 
 ## Workbench
 
-The address keeps your zoom and picture settings. **Measure this range** and **Workbench** carry the sample interval and frequency bounds between screens. The viewer checks that the requested clip still covers the range and can still be shown.
+The address keeps your zoom and picture settings. When you pan or zoom, the last picture stays aligned to the recording while the new view loads. Overlapping parts remain visible; newly exposed parts can be blank.
+
+**Measure this range** and **Workbench** carry the sample interval, frequency bounds and picture colours between screens. Measure uses whole-Hz cursor bounds, so a view between adjacent hertz opens the nearest 1 Hz range inside the clip. The viewer checks that the requested clip still covers the range and can still be shown.
 
 Links to one item carry its public key and recording, so they survive a reload and do not pick a different reception. A link can also give `first` and `samples` to open an exact interval on the recording clock, such as a missing picture line. These counts select the view; they do not grant access to raw samples. The overlay uses the recording sample clock like the tiles, with a time offset only when the copy has no start sample. Full views count starts in time and frequency cells. Detailed views show a box only when the length is known. Folding groups routine frames on the same channel into display marks without claiming their bytes match.
 
