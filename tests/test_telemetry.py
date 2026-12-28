@@ -58,6 +58,96 @@ def signals(seen):
     return logs, spans, metrics
 
 
+def resources(seen):
+    signals = (
+        ("/v1/traces", ExportTraceServiceRequest, "resource_spans"),
+        ("/v1/metrics", ExportMetricsServiceRequest, "resource_metrics"),
+        ("/v1/logs", ExportLogsServiceRequest, "resource_logs"),
+    )
+    return {
+        path: [
+            {a.key: a.value.string_value for a in group.resource.attributes}
+            for endpoint, body in seen
+            if endpoint == path
+            for group in getattr(request.FromString(body), field)
+        ]
+        for path, request, field in signals
+    }
+
+
+@pytest.mark.parametrize("host", [None, "operator.example"])
+def test_otlp_resource_attributes(receiver, monkeypatch, host):
+    from importlib.metadata import entry_points, version
+
+    from opentelemetry.sdk.resources import Resource
+
+    # If enabled by mistake, host detection would see only invented values.
+    (detector,) = entry_points(group="opentelemetry_resource_detector", name="host")
+    monkeypatch.setattr(
+        detector.load(), "detect", lambda self: Resource({"host.name": "detected.example"})
+    )
+    monkeypatch.setenv("OTEL_EXPERIMENTAL_RESOURCE_DETECTORS", "host")
+    monkeypatch.setenv("OTEL_TRACES_SAMPLER", "always_on")
+    monkeypatch.setenv("OTEL_SERVICE_NAME", "operator-service")
+    monkeypatch.setenv(
+        "OTEL_RESOURCE_ATTRIBUTES",
+        "deployment.environment.name=synthetic%20test,service.name=other,"
+        "service.namespace=other,service.version=other,radio.node=operator-node"
+        + (f",host.name={host}" if host else ""),
+    )
+    ot.init("example")
+    ot.start().finish()
+    ot.shutdown()
+
+    for path, groups in resources(receiver).items():
+        assert groups, path
+        for attrs in groups:
+            assert attrs["service.version"] == version("airsweeper"), (
+                "service.version must match the installed airsweeper version"
+            )
+            assert attrs["service.name"] == "example"
+            assert attrs["service.namespace"] == "airsweeper"
+            assert attrs["deployment.environment.name"] == "synthetic test"
+            assert attrs["telemetry.sdk.language"] == "python"
+            assert attrs["telemetry.sdk.name"] == "opentelemetry"
+            assert attrs["telemetry.sdk.version"] == version("opentelemetry-sdk")
+            assert attrs.get("host.name") == host
+            assert attrs["radio.node"] == "operator-node"
+
+    # An operator's resource attribute must not become an application metric label.
+    _, _, metrics = signals(receiver)
+    files_done = next(m for m in metrics if m.name == "radio.job.files.done")
+    assert all(a.key != "radio.node" for p in files_done.gauge.data_points for a in p.attributes)
+
+
+@pytest.mark.parametrize(
+    ("alias", "role", "expected"),
+    [
+        ("pool", "main", "pool-main"),
+        ("pool", "worker", "pool-worker"),
+        ("invalid/alias", "main", None),
+    ],
+)
+def test_otlp_resource_instance(receiver, monkeypatch, alias, role, expected):
+    from uuid import UUID
+
+    monkeypatch.setenv("OTEL_RESOURCE_ATTRIBUTES", f"service.instance.id={alias}")
+    monkeypatch.setenv("OTEL_TRACES_SAMPLER", "always_on")
+    ot.init("example", role)
+    ot.start().finish()
+    ot.shutdown()
+
+    instances = set()
+    for path, groups in resources(receiver).items():
+        assert groups, path
+        instances.update(attrs["service.instance.id"] for attrs in groups)
+    (instance,) = instances
+    if expected:
+        assert instance == expected
+    else:
+        assert UUID(instance).version == 4
+
+
 def test_dashboard_uses_exported_metrics(receiver):
     import json
     import re
