@@ -1279,7 +1279,8 @@ def _keying(subject: Channel, smooth_s: float) -> Evidence | None:
     pulses, gaps = found
     typical = float(np.median(gaps))
     inside = gaps < 6 * typical
-    if not 40e-6 < np.median(pulses) < 5e-3 or typical > 10e-3 or inside.mean() < 0.7:
+    typical_pulse = float(np.median(pulses))
+    if not 40e-6 < typical_pulse < 5e-3 or typical > 10e-3 or inside.mean() < 0.7:
         return None
     pulse_group, pulse_kinds, pulse_share = _groups(pulses)
     gap_group, gap_kinds, gap_share = _groups(gaps[inside])
@@ -1295,8 +1296,13 @@ def _keying(subject: Channel, smooth_s: float) -> Evidence | None:
     for stop in np.flatnonzero(~inside).tolist():
         packets.append(tuple(marks[start : stop + 1]))
         start = stop + 1
+    # A series of short bursts can have regular pauses (for example, RFID
+    # inventory rounds). Require a data-sized word even without a repeat.
+    minimum_marks = 12
+    if not any(len(packet) >= minimum_marks for packet in packets):
+        return None
     same = sum(
-        len(a) == len(b) >= 12
+        len(a) == len(b) >= minimum_marks
         and len(set(a[:-1])) > 1
         and sum(x == y for x, y in zip(a, b, strict=True)) >= 0.9 * len(a)
         for a, b in itertools.pairwise(packets)
@@ -1307,7 +1313,10 @@ def _keying(subject: Channel, smooth_s: float) -> Evidence | None:
     }
     if same:
         return Evidence("ook-device", Certainty.MEASURED, score_count(same + 1, 2), facts)
-    if sorted_share < 0.95:
+    # Smoothing can turn frequency shifts into brief dips. Without a repeated
+    # word, require enough time for the filter to settle both on and off.
+    window_s = round(smooth_s * subject.rate_hz) / subject.rate_hz
+    if sorted_share < 0.95 or min(typical_pulse, typical) < window_s:
         return None
     return Evidence("ook-device", Certainty.LIKELY, 0.0, facts)
 
@@ -1465,7 +1474,7 @@ class ShortRange:
     """Known frames first. Only when there are none does it fall back on describing the pulses."""
 
     name = "srd"
-    version = 13
+    version = 14
     scope: Literal["channel"] = "channel"
     types = (
         *PACKETS,
