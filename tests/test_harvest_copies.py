@@ -321,6 +321,62 @@ def test_receiver_tuning_context(postgres, tmp_path, later_ms, linked):
     assert original.exists()
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("marked", [0, 1])
+@pytest.mark.parametrize(
+    "long_slot,short_slot,linked",
+    [(None, 2, False), (2, None, False), (None, 1, True), (None, None, True)],
+)
+def test_receiver_tuning_clues(postgres, tmp_path, reverse, marked, long_slot, short_slot, linked):
+    from airsweeper import listen_conversations as conversations
+
+    pg, _ = postgres
+    pg.execute(leases.SCHEMA, prepare=False)
+    replica.initialise(pg)
+    inputs = [(0, HZ, 2, long_slot), (0, HZ + 400, 1, short_slot), (1, HZ, 2, 1)]
+    if reverse:
+        inputs.reverse()
+    local = tmp_path / "all.db"
+    with listen_store.run(local, {}) as (db, run_id):
+        for receiver in dict.fromkeys(item[0] for item in inputs):
+            path = tmp_path / f"take{receiver}.db"
+            with listen_store.run(path, {}) as (one, run_one):
+                for radio, hz, seconds, slot in inputs:
+                    if radio != receiver:
+                        continue
+                    row = {
+                        "mode": "dmr",
+                        "frequency_hz": hz,
+                        "seconds": seconds,
+                        "source": "left",
+                        "recording": path.stem,
+                        "receiver": f"receiver{radio}",
+                        "utc": "2026-01-01T00:00:00Z",
+                        "slot": slot,
+                        "encrypted": radio == marked,
+                        "status": "encrypted-skip" if radio == marked else "unknown",
+                    }
+                    listen_store.write(one, run_one, tmp_path, [("calls", row)])
+                    listen_store.write(db, run_id, tmp_path, [("calls", row)])
+            digest = hashlib.sha256(path.name.encode()).hexdigest()
+            listen_search.sync(pg, path, owner=digest, part="events", digest=digest)
+        counts = conversations.rebuild(db)
+        local_flags = sorted(r[0] for r in db.execute("SELECT encrypted FROM calls"))
+
+    target = pg.execute(
+        "SELECT uid FROM recording WHERE radio=%s", (f"receiver{1 - marked}",)
+    ).fetchone()[0]
+    parts = map(conversations._part, pg.execute(conversations._POSTGRES))
+    groups = list(conversations._transmissions(parts, local=True))
+    expected = {target} if linked else set()
+    scoped = set(mark_copies.correct(pg, recording=target))
+    full = set(mark_copies.correct(pg))
+    assert scoped == full == expected
+    assert [len(group) for group in groups] == ([2] if linked else [1, 1])
+    assert counts["copies"] == (2 if linked else 1)
+    assert local_flags == sorted(int(linked or radio == marked) for radio, *_ in inputs)
+
+
 def test_call_group_context_across_receivers(postgres, tmp_path):
     pg, _ = postgres
     recordings, original = _receiver_inputs(pg, tmp_path, (1, None, 2), 90)
