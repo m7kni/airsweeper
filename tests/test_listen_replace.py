@@ -59,6 +59,14 @@ def test_replace_reader(postgres):
     # The same event key can occur on another recording in the dedicated replica.
     replace_reader(pg, second, reader, [event(0)])
     replace_reader(pg, first, other, [event(99)])
+    assert (
+        pg.execute("""SELECT attname FROM pg_attribute
+        WHERE attrelid='event'::regclass AND atttypid='bytea'::regtype AND attname LIKE 'event_key%'""").fetchall()
+        == [("event_key_bytes",)]
+    )
+    assert pg.execute(
+        "SELECT event_key,octet_length(event_key_bytes) FROM event ORDER BY id"
+    ).fetchall() == [(event(0).event_key, 32), (event(99).event_key, 32)]
     before = retained()
     assert [row[3] for row in before] == ["invented 0", "invented 99"]
     for i in range(14):
