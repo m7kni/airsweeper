@@ -11,7 +11,7 @@ has a chance of 2^-50 at each place it is tried, and it is tried at fewer than 1
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import Literal
+from typing import Literal, TypedDict
 
 import numpy as np
 from numpy.typing import NDArray
@@ -111,10 +111,19 @@ def _station(found: list[tuple[int, int]]) -> str | None:
     return "".join(parts[i] for i in range(4)).strip() if len(parts) == 4 else None
 
 
-def metadata(found: list[tuple[int, int]]) -> dict:
-    """IEC 62106 groups 0A and 2A/B. Never splice different stations or text cycles."""
+class Service(TypedDict, total=False):
+    """Fields from checked RDS groups. No raw blocks or programme samples."""
+
+    pi: str
+    pty: int
+    af_khz: list[int]
+    radiotext: str
+
+
+def metadata(found: list[tuple[int, int]], *, include_text: bool = False) -> Service:
+    """IEC 62106 groups 0A and 2A/B. Do not assemble RadioText for metadata-only readers."""
     blocks = dict(found)
-    result: dict = {}
+    result: Service = {}
     af: set[int] = set()
     text: dict[int, bytes] = {}
     cycle = None
@@ -138,7 +147,7 @@ def metadata(found: list[tuple[int, int]]) -> dict:
                     skip_pair = True
                 elif 1 <= code <= 204:
                     af.add(87500 + 100 * code)
-        if b >> 12 != 2:
+        if not include_text or b >> 12 != 2:
             continue
         short = bool(b & 0x800)
         current = (short, b & 16)
@@ -204,9 +213,30 @@ def _rds_bits(
     return hard[1:] ^ hard[:-1]
 
 
+def checked_blocks(
+    iq: NDArray[np.complex64], rate: int, *, stereo: bool = False
+) -> list[tuple[int, int]]:
+    """Return checked service blocks only after a run of five consecutive offset words."""
+    if rate < 120_000 or iq.size < MIN_RDS_S * rate:
+        return []
+    multiplex = _frequency(iq, rate)
+    if iq.size < 0.2 * rate and abs(np.mean(multiplex)) > 10000:
+        return []
+    subcarrier = 3 * PILOT_HZ
+    if stereo:  # the subcarrier is locked to the pilot, which is far easier to measure
+        size = multiplex.size
+        t = np.arange(size) / rate
+        tone = multiplex * np.exp(-2j * np.pi * PILOT_HZ * t)
+        parts = tone[: size // 20 * 20].reshape(20, -1).mean(axis=1)
+        turn = np.angle(np.sum(parts[1:] * np.conj(parts[:-1])))
+        subcarrier += 3 * float(turn) / (2 * np.pi) * rate / (size // 20)
+    longest, _, found = _blocks(_rds_bits(multiplex, rate, subcarrier))
+    return found if longest >= NEEDED_BLOCKS else []
+
+
 class BroadcastFm:
     name = "broadcast-fm"
-    version = 3
+    version = 4
     scope: Literal["channel"] = "channel"
     types = ("wfm", "rds")
     needs: tuple[str, ...] = ()
@@ -286,21 +316,13 @@ class BroadcastFm:
         return wobble < 0.06 and 15 <= deviation_khz <= 100 and low > high > 0 and low > 30 * above
 
     def _rds(self, channel: Channel, stereo: bool) -> Iterable[Evidence]:
-        rate = channel.rate_hz
-        multiplex = _frequency(_start(channel, RDS_S), rate)
-        subcarrier = 3 * PILOT_HZ
-        if stereo:  # the subcarrier is locked to the pilot, which is far easier to measure
-            size = multiplex.size
-            t = np.arange(size) / rate
-            tone = multiplex * np.exp(-2j * np.pi * PILOT_HZ * t)
-            parts = tone[: size // 20 * 20].reshape(20, -1).mean(axis=1)
-            turn = np.angle(np.sum(parts[1:] * np.conj(parts[:-1])))
-            subcarrier += 3 * float(turn) / (2 * np.pi) * rate / (size // 20)
-        longest, good, found = _blocks(_rds_bits(multiplex, rate, subcarrier))
-        if longest < NEEDED_BLOCKS:
+        found = checked_blocks(_start(channel, RDS_S), channel.rate_hz, stereo=stereo)
+        if not found:
             return
+        good = len(found)
         name = _station(found)
-        info = metadata(found)
+        # Only the sweep's gated content field carries text. It never goes in facts.
+        info = metadata(found, include_text=True)
         # The metadata reader uses slot zero as the station name, even on short cuts.
         content = [name or ""] if name or info else []
         if info:

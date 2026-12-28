@@ -78,10 +78,14 @@ def test_rds_checked_metadata():
     from airsweeper.synth.broadcast import _rds_bits
 
     _, _, good = _blocks(_rds_bits(16 * 104))
-    assert metadata(good) == {"pi": "FACE", "pty": 10, "radiotext": "TEST1 RADIOTEXT ON AIRSWEEPER"}
+    assert metadata(good, include_text=True) == {
+        "pi": "FACE",
+        "pty": 10,
+        "radiotext": "TEST1 RADIOTEXT ON AIRSWEEPER",
+    }
     # A new PI, an AF list length followed by one VHF channel, then 2B with a text change.
     groups = [0xABCD, 0, 0xE101, 0, 0xABCD, 0x2800, 0xABCD, 0x4142, 0xABCD, 0x2811, 0xABCD, 0x4344]
-    assert metadata(good + list(enumerate(groups, 64))) == {
+    assert metadata(good + list(enumerate(groups, 64)), include_text=True) == {
         "pi": "ABCD",
         "pty": 0,
         "af_khz": [87600],
@@ -173,6 +177,39 @@ def test_rds_reader_content(tmp_path, monkeypatch, caplog, capsys, selected):
     assert not list(tmp_path.glob("*.mp3"))
     damaged = np.random.default_rng(8).permutation(iq)
     assert not read(damaged).messages
+
+
+def test_rds_harvest_retention_is_not_content_opt_in(tmp_path, monkeypatch, capsys, caplog):
+    import sqlite3
+    from contextlib import closing
+
+    from airsweeper.cli import main
+    from airsweeper.synth.scene import write_scene
+
+    iq, rate = _service_signal(monkeypatch)
+    write_scene(tmp_path, "example", iq, CENTRE, rate)
+    assert (
+        main(
+            [
+                "harvest",
+                "--data",
+                str(tmp_path),
+                "--retain",
+                "--channel",
+                f"{CENTRE}:180000:broadcast-fm",
+                str(tmp_path / "example.sigmf-meta"),
+            ]
+        )
+        == 0
+    )
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        assert db.execute(
+            "SELECT 1 FROM observations WHERE protocol='rds' AND json_extract(fields,'$.metadata_only')=1"
+        ).fetchone()
+        assert not db.execute("SELECT 1 FROM messages").fetchone()
+        assert "radiotext" not in "".join(db.iterdump()).lower()
+    assert "RADIOTEXT" not in caplog.text + str(capsys.readouterr())
+    assert not (tmp_path / "audio").exists()
 
 
 def test_mono_is_only_likely() -> None:

@@ -444,7 +444,9 @@ With private database output and data saving enabled, `dme` measures pulse pairs
 
 For `lrpt` and `hrpt`, install SatDump and select a compatible pipeline with `SATDUMP_WEATHER` if needed. The command saves verified PNGs in the private output folder. An explicit private `SATDUMP_PICTURES` folder still takes precedence. A picture without enough checked transfer frames is not published.
 
-The sweep recognises second-generation 406 MHz beacons but reports only the self-test flag. Only the private `beacon-406-sgb` reader unpacks identity and position. First-generation beacons can recover three wrong bits in the first protected word and two in the second when sync is exact. RDS programme codes, alternative FM frequencies and RadioText are optional sweep content, never detector facts.
+The sweep recognises second-generation 406 MHz beacons but reports only the self-test flag. Only the private `beacon-406-sgb` reader unpacks identity and position. First-generation beacons can recover three wrong bits in the first protected word and two in the second when sync is exact. RDS programme codes, alternative FM frequencies and RadioText are never detector facts.
+
+For RDS service data, call `listen.decode_channel` with `mode="rds"` and centred FM samples. The API expects 240 kHz unless you specify `channel_rate`. It checks the block sequence before returning the programme identification code (`pi`), programme type (`pty`) and any alternative FM frequencies (`af_khz`). It produces no audio or raw blocks. By default it omits RadioText. To include and index RadioText, pass `content=config.content` with `rds` or its parent `wfm` in the existing `content.store_for` list. Harvest retention alone does not request RadioText.
 
 Use `aprs` to select APRS alone. With private database output it uses the same packet reader as `ax25`, including direct FM at 9600 baud. It saves senders, recipients, relay paths, messages, weather and telemetry alongside checked positions. The same reports are available inside `il2p` and `fx25`. Loose APRS reports remain positions only, at 1200 baud.
 

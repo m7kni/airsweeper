@@ -24,6 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from airsweeper import diagnostics, listen_dmr, listen_store, telemetry
+from airsweeper.config import Content
 from airsweeper.listen import analogue
 from airsweeper.listen import frames as speech
 from airsweeper.listen.bank import IQ, RATE, TETRA_PASSBAND_HZ, extract, stretches
@@ -354,10 +355,13 @@ def decode_channel(
     database: bool = True,
     channel_rate: int | None = None,
     aprs_reports: bool = False,
+    content: Content | None = None,
 ) -> Batch:
     """Opt in to private content for one contiguous channel. Broadcast FM needs 240 kHz and other voice needs 48 kHz.
 
-    Device modes use their bank rate unless channel_rate is supplied.
+    Device modes use their bank rate unless channel_rate is supplied. The rds API takes
+    a centred FM channel (240 kHz by default) and the caller's content configuration.
+    It never writes audio and returns RadioText only for an explicit RDS or WFM opt-in.
     Sample zero is cut.start. The source file is never reopened. Give each job a
     private staging directory. The APRS position reader remains fixes-only unless
     aprs_reports selects private packet output. Publish audio before saving
@@ -371,7 +375,7 @@ def decode_channel(
     if (
         mode not in analogue.PROFILES
         and mode not in FLAGS
-        and mode not in ("auto", "aprs", *_LISTEN_DATA_MODES)
+        and mode not in ("auto", "aprs", "rds", *_LISTEN_DATA_MODES)
     ):
         raise ValueError("unknown channel mode")
     if codec not in ("mp3", "aac", "wav") or hz <= 0 or cut.start.utcoffset() is None:
@@ -383,6 +387,40 @@ def decode_channel(
     batch = Batch()
     calls, positions = batch.calls, batch.positions
     if not iq.size or (previous is not None and not previous.retry and not upgrade):
+        return batch
+
+    if mode == "rds":
+        from airsweeper.detectors import broadcast
+
+        rate = 240000 if channel_rate is None else channel_rate
+        if rate < 120000 or not database:
+            raise ValueError("RDS needs a wide FM channel and database output")
+        include_text = content is not None and any(
+            kind in ("rds", "wfm") for kind in content.store_for
+        )
+        size = round(rate * broadcast.RDS_S)
+        for first in range(0, iq.size, size):
+            blocks = broadcast.checked_blocks(iq[first : first + size], rate)
+            service = broadcast.metadata(blocks, include_text=include_text)
+            if not service:
+                continue
+            fields = {"type": "rds", "blocks": len(blocks), **service}
+            if text := service.get("radiotext"):
+                # The private writer indexes only the typed text field. Never pass raw blocks.
+                fields["text"] = text
+            batch.messages.append(
+                {
+                    "utc": (start_utc + timedelta(seconds=first / rate)).isoformat(),
+                    "frequency_hz": hz,
+                    "mode": mode,
+                    "sample_offset": cut.first + round(first * cut.rate / rate),
+                    "decoder": broadcast.BroadcastFm.name,
+                    "decoder_version": broadcast.BroadcastFm.version,
+                    "check": "RDS block checks and offset sequence",
+                    "passed": True,
+                    "decoded": fields,
+                }
+            )
         return batch
 
     if mode in LISTEN_DEVICES:
