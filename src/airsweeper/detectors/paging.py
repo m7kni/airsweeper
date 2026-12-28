@@ -9,7 +9,7 @@ in each symbol, and looks for the sync word with any offset, any deviation and e
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Literal
 
@@ -452,6 +452,22 @@ class Flex:
                 if value is None or (value >> 8 & 3) + 1 != value >> 10 & 63:
                     return False
         return True
+
+    def empty_frames(self, subject: Channel) -> Iterator[tuple[float, int, int, int]]:
+        """Seconds to the sync word, mode, cycle and number of each frame without an address."""
+        frequency = _Frequency(subject)
+        symbol = frequency.rate_hz / self.BAUD
+        for hit in frequency.search(self.MARKER, self.BAUD, 0.75):
+            start = hit.at - 16 * symbol
+            if not frequency.holds(start, 64, self.BAUD):
+                continue
+            mode = self._mode(frequency, hit, start)
+            if mode is None:
+                continue
+            value = self._information(frequency, hit, start + 80 * symbol)
+            if value is not None and self._empty(frequency, hit, start + 112 * symbol, mode):
+                at = (hit.at - 0.5 * symbol) / frequency.rate_hz
+                yield at, mode, value >> 4 & 15, value >> 8 & 127
 
     def _words(
         self, frequency: _Frequency, hit: _Hit, first: float, baud: int, require_run: bool

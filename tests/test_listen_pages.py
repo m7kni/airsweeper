@@ -55,7 +55,7 @@ def test_paging_export(tmp_path, monkeypatch, mode, capsys):
     with closing(sqlite3.connect(db)) as conn:
         rows = conn.execute("select fields from messages where passed=1").fetchall()
     item = json.loads(rows[0][0])
-    assert item["decoder"] == "listen_paging" and item["decoder_version"] == 3
+    assert item["decoder"] == "listen_paging" and item["decoder_version"] == 4
     if mode == "flex":
         assert len(rows) == 2
         assert item["decoded"]["text"] == "example"
@@ -180,6 +180,58 @@ def test_page_locations_without_external_reader(speed, monkeypatch):
         paging.crossing_pages(speed), paging.RATE, "pocsag" if speed else "flex"
     )
     assert [at for at, _, _ in rows] == pytest.approx([30, 60], abs=0.4)
+
+
+@pytest.mark.parametrize("code", [0x78F3, 0x4F97, 0x84E7, 0x215F])
+def test_flex_frame_that_stops_after_an_empty_first_block(code, monkeypatch):
+    monkeypatch.setattr(
+        listen_paging, "run_program", lambda c, **k: subprocess.CompletedProcess(c, 0, b"")
+    )
+    rng = np.random.default_rng(8)
+    iq = paging.empty_flex(rng, code) * np.float32(0.5)
+    iq += mix([], 0, paging.RATE, iq.size / paging.RATE, rng, noise_rms=0.03)[: iq.size]
+    rows, _ = listen_paging.read(iq, paging.RATE, "flex")
+    # The sync word follows 32 reversals and 16 mode bits, 30 ms into each frame.
+    assert [at for at, _, _ in rows] == pytest.approx([0.53, 2.405, 4.28], abs=0.001)
+    assert all(check and row["type"] == "idle" for _, check, row in rows)
+    assert [row["routing"] for *_, row in rows] == ["03.060", "03.061", "03.062"]
+    assert not any("address" in row or "text" in row for *_, row in rows)
+    # A block information word with one wrong checksum bit proves nothing.
+    monkeypatch.setattr(paging, "_flex_sum", lambda value: value | 1)
+    damaged = paging.empty_flex(np.random.default_rng(8), code)
+    assert not listen_paging.read(damaged, paging.RATE, "flex")[0]
+
+
+def test_flex_frame_with_an_address_is_never_idle(monkeypatch):
+    monkeypatch.setattr(
+        listen_paging, "run_program", lambda c, **k: subprocess.CompletedProcess(c, 0, b"")
+    )
+    for seed in range(4):
+        iq = paging.make_flex(np.random.default_rng(seed), 6)
+        assert not listen_paging.read(iq, paging.RATE, "flex")[0]
+
+
+def test_harvest_names_idle_flex_frames(tmp_path, monkeypatch):
+    from airsweeper.harvest import decode, parse
+
+    monkeypatch.setattr(
+        listen_paging, "run_program", lambda c, **k: subprocess.CompletedProcess(c, 0, b"")
+    )
+    rng = np.random.default_rng(3)
+    iq = mix([], 0, paging.RATE, 6.2, rng, noise_rms=0.02)
+    wave = paging.empty_flex(rng)
+    iq[: wave.size] += 0.4 * wave
+    meta = write_scene(tmp_path, "idle", iq, 440000000, paging.RATE)
+    plan = parse(["440000000:15000:packet-flex"])
+    work = decode.Work(tmp_path / "idle.sigmf-meta", meta, plan, 0, False, tmp_path, True)
+    [result] = decode.scan(work, None)[0].values()
+    # Without the checked frames, each burst is left as an unknown signal of 0.275 s.
+    assert [kind for kind, _ in result.output] == ["messages"] * 3
+    for _, row in result.output:
+        assert row["passed"] and row["decoded"]["type"] == "idle"
+        # From the sync word to the end of the block, and not a search window.
+        assert row["length_samples"] == round(0.245 * paging.RATE)
+        assert "timing" not in row and not row.get("time_basis")
 
 
 def test_flex_ambiguous_route_keeps_range():

@@ -227,6 +227,12 @@ address slot or FLEX phase. Conflicting text may be withheld. A word check
 does not guarantee every character. FLEX routing and service fields are
 kept separately from text.
 
+A FLEX system with nothing to send can stop each frame after its first block.
+The reader gives such a frame as `type=idle`, with its cycle and frame number and no
+address. It checks the sync word, the frame information and the block information word of every
+phase, so it needs 0.3 s of signal and not a whole frame. A frame that announces an address
+but cannot be read stays unread.
+
 ## Read amateur transmissions
 
 Choose one mode for an authorised recording. For example, run
