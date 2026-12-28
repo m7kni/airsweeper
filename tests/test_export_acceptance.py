@@ -159,7 +159,19 @@ def test_export_selected(postgres_template, tmp_path):
         ).fetchall() == [(1,), (3,)]
 
 
-def test_ambiguous_stem(tmp_path):
+def test_interrupted_export_leaves_no_partial_file(tmp_path, monkeypatch):
+    from tools import export_acceptance
+
+    def fail_sync(fd):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(export_acceptance.os, "fsync", fail_sync)
+    with pytest.raises(OSError, match="disk full"):
+        export_acceptance._write(tmp_path / "output", {"expected": 1}, [{"ordinal": 1}])
+    assert not list(tmp_path.iterdir())
+
+
+def test_ambiguous_stem():
     from tools.export_acceptance import select
 
     raw = b"\n".join(
