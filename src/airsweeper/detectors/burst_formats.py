@@ -198,11 +198,20 @@ class BurstFormats:
         taps = _ppm_taps(rate) if rate >= 20_000 and subject.candidate.width_hz <= 50_000 else None
         found: set[str] = set()
         trials = context.packet_trials
+        # This detector also accepts narrow PPM channels. An undersampled
+        # channel narrower than the minimum tone separation is not an FSK
+        # trial. At a usable rate count every check, even on a narrow cut.
+        if (
+            not LENGTH_FSK.supports_rate(rate)
+            and subject.candidate.width_hz < 2 * LENGTH_FSK.deviation_hz[0]
+        ):
+            trials = None
+        # The channeliser keeps only whole output samples.
         if trials is not None and (
             len(subject.times) != 1
             or subject.times[0].start != 0
-            or subject.times[0].stop != context.seconds
-            or subject.iq.size != round(context.seconds * rate)
+            or subject.times[0].stop != subject.iq.size / rate
+            or subject.iq.size != int(context.seconds * rate)
         ):
             # A budgeted cut can omit failed checks. It cannot justify a decode.
             trials.complete = False

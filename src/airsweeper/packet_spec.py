@@ -128,6 +128,9 @@ class PacketSpec:
         # are 24 symbols apart, more than twice the framing tolerance.
         return min(self.lengths, key=lambda length: abs(len(bits) - start - 8 * (length + 1)))
 
+    def supports_rate(self, fs: int) -> bool:
+        return 3 * fs >= 10 * self.baud
+
     def bursts(
         self,
         x: NDArray[np.complex64],
@@ -139,7 +142,7 @@ class PacketSpec:
         """Yield start, offset and size. Exhaust the iterator to count every trial."""
         step = fs / self.baud
         shortest, longest = self.burst_symbols
-        if step < 10 / 3:
+        if not self.supports_rate(fs):
             if trials is not None:
                 trials.complete = False
             return
