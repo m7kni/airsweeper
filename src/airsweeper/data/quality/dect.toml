@@ -4,4 +4,4 @@ weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "synthetic"
-crosscheck = ""
+crosscheck = "No suitable real beacon recording found."

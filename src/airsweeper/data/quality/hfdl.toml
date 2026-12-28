@@ -6,4 +6,4 @@ weak = false
 floor = 0.82
 false_limit = 0.01
 tested = "synthetic"
-crosscheck = ""
+crosscheck = "Both real examples were too short to check two adjacent bursts."

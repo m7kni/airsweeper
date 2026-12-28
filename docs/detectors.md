@@ -68,7 +68,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
-| Bluetooth Low Energy advertising | good | synthetic recordings | - | A short burst with the LE 1M preamble and fixed advertising sync on a primary channel. No device or message is read. |
+| Bluetooth Low Energy advertising | good | real and synthetic recordings | Measured advertising on public examples. No independent recall baseline. | A short burst with the LE 1M preamble and fixed advertising sync on a primary channel. No device or message is read. |
 
 ## broadcast
 
@@ -112,7 +112,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
-| DECT | good | synthetic recordings | - | Cordless base station timing in the European DECT band. Short bursts with the fixed part sync word repeat every 10 ms. No calls or subscriber details are read. |
+| DECT | good | synthetic recordings | No suitable real beacon recording found. | Cordless base station timing in the European DECT band. Short bursts with the fixed part sync word repeat every 10 ms. No calls or subscriber details are read. |
 
 ## dmr_short_lc
 
@@ -173,7 +173,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
-| HFDL | good | synthetic recordings | - | Aircraft data link on short wave. Two adjacent slots share a training pattern and a 1,800 baud clock. No messages are read. |
+| HFDL | good | synthetic recordings | Both real examples were too short to check two adjacent bursts. | Aircraft data link on short wave. Two adjacent slots share a training pattern and a 1,800 baud clock. No messages are read. |
 
 ## homematic
 
