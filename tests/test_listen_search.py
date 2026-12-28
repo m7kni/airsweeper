@@ -311,6 +311,35 @@ def test_existing_empty_schema(postgres):
     assert pg.execute("select version from radio.search_version").fetchone() == (1,)
 
 
+def test_prepare_upgrades_existing_embedding_indexes(postgres, tmp_path):
+    pg, dsn = postgres
+    listen_search.initialise(pg)
+    pg.execute(listen_search._sql("indexes"), prepare=False)
+    pg.execute("DROP INDEX radio.embedding_near_512, radio.embedding_near_768")
+    existing = pg.execute("SELECT 'radio.event_uid'::regclass::oid").fetchone()
+    args = [
+        "listen",
+        "embed",
+        "--dsn-file",
+        str(dsn),
+        "--settings",
+        str(tmp_path / "unused"),
+        "--prepare",
+    ]
+    assert cli.main(args) == 0
+    indexes = """SELECT indexname, indexdef FROM pg_indexes WHERE schemaname='radio'
+        AND tablename='embedding' AND indexdef LIKE '%USING hnsw%'"""
+    installed = dict(pg.execute(indexes).fetchall())
+    for dims in (512, 768):
+        definition = installed.get(f"embedding_near_{dims}", "")
+        assert f"halfvec({dims})" in definition
+        assert "halfvec_cosine_ops" in definition and f"vector_dims(vec) = {dims}" in definition
+    assert "embedding_near" in installed
+    assert cli.main(args) == 0
+    assert pg.execute("SELECT 'radio.event_uid'::regclass::oid").fetchone() == existing
+    assert dict(pg.execute(indexes).fetchall()) == installed
+
+
 def test_embedding_endpoint():
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from threading import Thread

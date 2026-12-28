@@ -154,6 +154,7 @@ def create_app(settings: Settings) -> ASGIApp:
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncGenerator[None]:
         app.state.settings = settings
+        app.state.meaning_pages = {}
         app.state.meaning_scans = {}
         app.state.db = Database(settings.read_dsn, settings.edit_dsn)
         await app.state.db.open()
