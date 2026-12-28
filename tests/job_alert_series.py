@@ -1,6 +1,7 @@
-"""Run explicitly with pytest and promtool installed to evaluate the provisioned PromQL."""
+"""Run explicitly with pytest and either promtool or Docker to evaluate the provisioned PromQL."""
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -116,4 +117,28 @@ def test_job_alert_series(tmp_path):
     assert covered == {(uid, state) for uid in rules for state in (True, False)}
     fixture = tmp_path / "series.yaml"
     fixture.write_text(json.dumps({"tests": cases}))
-    subprocess.run(["promtool", "test", "rules", str(fixture)], check=True, timeout=30)
+    if shutil.which("promtool"):
+        subprocess.run(["promtool", "test", "rules", str(fixture)], check=True, timeout=30)
+        return
+
+    # Hosted pytest has Docker but no promtool. Give the image only the invented series.
+    fixture.chmod(0o644)
+    subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--entrypoint",
+            "/bin/promtool",
+            "--mount",
+            f"type=bind,src={fixture},dst=/series.yaml,readonly",
+            "prom/prometheus@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c",
+            "test",
+            "rules",
+            "/series.yaml",
+        ],
+        check=True,
+        timeout=180,
+    )
