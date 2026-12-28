@@ -58,7 +58,7 @@ def test_partial_stays_separate(world: World) -> None:
 def test_partial_never_affects_alerts(world: World, when: str) -> None:
     client = world.browser()
     rule = {"name": "Pages", "when": when, "minutes": 1, "search": {"q": "kind:frame"}}
-    enable(client, **rule)
+    enable(client, 0, **rule)
     made = Recording("alerts", "EX-T", calls.SIX, calls.CHANNEL)
     page = {"address": paging.DIGITS}
     made.add(
