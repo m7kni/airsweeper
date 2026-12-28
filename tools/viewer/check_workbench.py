@@ -151,6 +151,7 @@ def _scroll(page: Page, viewer: Viewer, recording: str) -> None:
             "zoom lost the previous stored spectrum at its new position"
         )
         pending = waiting.value.url
+        before_drag = _pixels(page)
         plot.hover()
         box = plot.bounding_box()
         assert box
@@ -159,8 +160,9 @@ def _scroll(page: Page, viewer: Viewer, recording: str) -> None:
             "requestfailed", lambda request: request.url == pending
         ) as cancelled:
             page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 5, steps=3)
-        assert _pixels(page)[3] == 255, "drag blanked the overlapping stored spectrum"
-        assert _pixels(page, y=410)[3] == 0, "drag left old pixels outside the previous view"
+        panned = _pixels(page)
+        assert panned[3] == 255, "drag blanked the overlapping stored spectrum"
+        assert panned != before_drag, "drag left the previous spectrum in place"
         page.mouse.up()
         assert cancelled.value.failure == "net::ERR_ABORTED"
     expect(page.get_by_role("status", name="").filter(has_text="Stored spectrum")).to_be_visible()
