@@ -6,7 +6,8 @@ PPM timing. Timing alone cannot establish Nexus identity. The 24-bit variant and
 both FSK formats have no confirmed public match.
 
 The measured fast FSK layout has about 64 alternating symbols at 30 kbaud, roughly
-19 kHz deviation, a 2DD4 marker and a length of 25 or 28 octets. The measured slow
+19 kHz deviation, a 2DD4 marker and a length of 25 or 28 octets. Its terminal
+CRC-8/MAXIM-DOW agreement is empirical (see packet_spec). The measured slow
 layout has a 5 kbaud clock, roughly 4.6 kHz tone separation, bursts near 32 and
 14 ms starting 39 ms apart and a half-second repeat. All tolerances, repeat minima,
 clock search bounds, confidence scores, filter settings, sampling rates, analysis
@@ -182,7 +183,7 @@ def _pairs(bursts: list[tuple[int, int]]) -> Iterator[str]:
 
 class BurstFormats:
     name = "burst-formats"
-    version = 2
+    version = 3
     types = ("ppm-24", "ppm-36", "fsk-pairs", "fsk-length-30k")
     scope: Literal["channel"] = "channel"
     needs = ()

@@ -8,9 +8,20 @@ See data/packets/fsk-length-30k.toml for a complete document. Burst duration
 and mean absolute deviation must lie strictly between the given bounds. Sync
 starts after an inclusive range of alternating symbols, with at most the given
 number of missed transitions. The first octet after sync counts the following
-payload octets. The measured tail may differ by less than one octet because
-thresholding can clip or extend either end. There is no check field in this
-format. Validate any future checked format separately before raising certainty.
+octets. Thresholding can shift either edge by a few bits. A checked frame must
+still contain the entire terminal octet. The optional CRC-8/MAXIM-DOW parameters
+come from the RevEng catalogue; its coverage here is empirical, not a device
+specification. A match measures a format, not a decode.
+
+Noise bound for the shipped rule, assuming independent fair sliced bits per
+candidate (not a guarantee for interference): in a window of N samples at fs,
+at most N * 30000 / (270 * fs) disjoint active runs get one clock and polarity
+each. Count all nine sync positions, including non-byte alignments. For each,
+the first 59 transitions allow up to three misses, then require 16 exact sync
+bits, one of two lengths and eight check bits. Union bound per run:
+9 * (1 + 59 + 1711 + 32509) / 2**59 * 2 / 2**32. Sum over all windows,
+including overlaps, channels and both readers. No independence between runs
+or repeats is assumed.
 """
 
 from __future__ import annotations
@@ -28,6 +39,17 @@ from airsweeper.channel import percentile
 from airsweeper.model import Certainty
 
 
+def _maxim_dow(data: bytes) -> int:
+    # Reflected 0x31, zero initial value and no final XOR. Keep the packet
+    # reader independent of the separately fingerprinted SRD detector.
+    value = 0
+    for octet in data:
+        value ^= octet
+        for _ in range(8):
+            value = (value >> 1) ^ (0x8C if value & 1 else 0)
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class PacketSpec:
     """A validated framing rule. The spec cannot set its own certainty or emit payloads."""
@@ -41,6 +63,7 @@ class PacketSpec:
     sync: bytes
     lengths: tuple[int, ...]
     tail_tolerance_bits: int
+    crc: str | None = None
 
     certainty: Certainty = field(default=Certainty.MEASURED, init=False)
 
@@ -50,16 +73,23 @@ class PacketSpec:
         pos = bits.tobytes().find(marker, first, last + len(marker))
         if pos < 0 or np.count_nonzero(np.diff(bits[:pos])) < pos - 1 - self.missed_transitions:
             return None
-        body = pos + len(marker) + 8
-        if len(bits) < body:
+        start = pos + len(marker)
+        if len(bits) < start + 8:
             return None
-        size = int(np.packbits(bits[body - 8 : body])[0])
-        if size in self.lengths and abs(len(bits) - body - size * 8) <= self.tail_tolerance_bits:
-            return size
-        return None
+        size = int(np.packbits(bits[start : start + 8])[0])
+        end = start + (size + 1) * 8
+        if size not in self.lengths or abs(len(bits) - end) > self.tail_tolerance_bits:
+            return None
+        if self.crc is not None:
+            if len(bits) < end:
+                return None
+            packet = np.packbits(bits[start:end], bitorder="big").tobytes()
+            if _maxim_dow(packet[2:size]) != packet[size]:
+                return None
+        return size
 
     def bursts(self, x: NDArray[np.complex64], fs: int) -> Iterator[tuple[int, float, int]]:
-        """Yield start sample, offset in Hz and payload octets within a contiguous window."""
+        """Yield start sample, offset in Hz and declared length within a contiguous window."""
         step = fs / self.baud
         shortest, longest = self.burst_symbols
         if step < 10 / 3 or len(x) < shortest * step:
@@ -138,10 +168,15 @@ def parse_packet_spec(text: str) -> PacketSpec:
         raise ValueError("lengths needs a list of payload sizes")
     lengths = tuple(_number(size, "lengths", 1, 255) for size in sizes)
     tolerance = number("tail_tolerance_bits", 0, 7)
+    crc = data.pop("crc", None)
+    if crc is not None and (crc != "CRC-8/MAXIM-DOW" or min(lengths) < 3):
+        raise ValueError("crc requires CRC-8/MAXIM-DOW and lengths of at least three")
     if data:
         raise ValueError(f"unknown packet spec key: {next(iter(data))}")
     for size in lengths:
         symbols = (len(sync) + 1 + size) * 8
         if not burst[0] < preamble[0] + symbols <= preamble[1] + symbols < burst[1]:
             raise ValueError("burst_symbols must contain every allowed frame length")
-    return PacketSpec(baud, deviation, offset, burst, preamble, misses, sync, lengths, tolerance)
+    return PacketSpec(
+        baud, deviation, offset, burst, preamble, misses, sync, lengths, tolerance, crc
+    )

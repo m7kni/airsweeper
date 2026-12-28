@@ -10,6 +10,8 @@ from airsweeper.detectors.base import Context
 from airsweeper.model import Candidate, Certainty, Span
 from airsweeper.packet_spec import parse_packet_spec
 from airsweeper.synth.burst_formats import framed
+from airsweeper.synth.pulses import fsk
+from airsweeper.synth.scene import mix
 
 SPEC = """
 version = 1
@@ -92,3 +94,51 @@ def test_readers_use_same_local_spec(tmp_path, monkeypatch) -> None:
             }
             assert row["length"] in (25, 28)
             assert abs(row["offset_hz"]) < 8000
+
+
+def _read_both(iq, expected):
+    rate = 240000
+    duration = len(iq) / rate
+    spans = (Span(0, duration),)
+    candidate = Candidate(0, -37500, 37500, 0, 20, -30, duration, spans)
+    channel = Channel(candidate, rate, iq.astype(np.complex64), spans, 0.0001)
+    hits = list(burst_formats.BurstFormats().examine(channel, Context(0, rate, duration)))
+    rows = list(listen_pulses.read(iq, rate, "fsk-30000"))
+    assert [hit.type for hit in hits] == (["fsk-length-30k"] if expected else [])
+    for hit in hits:
+        assert hit.certainty == Certainty.MEASURED and not hit.facts and not hit.content
+    assert [row["length"] for _, _, row in rows] == expected
+    for _, check, row in rows:
+        assert check is None and row["certainty"] == "measured"
+        assert set(row) == {"modulation", "symbol_rate", "sync", "length", "offset_hz", "certainty"}
+
+
+@pytest.mark.parametrize(
+    ("length", "options"),
+    [
+        (25, {"flip": 8}),  # first covered bit
+        (25, {"flip": -9}),  # last covered bit
+        (25, {"flip": -1}),  # check itself
+        (25, {"truncate": 5}),  # within the framing tolerance but incomplete
+        (28, {}),  # actual size 25
+        (26, {"size": 26}),  # consistent but not permitted
+    ],
+)
+def test_checked_readers_reject_damaged_or_wrong_length(length, options):
+    iq, _ = fsk(np.random.default_rng(15), length, **options)
+    _read_both(iq, [])
+
+
+def test_checked_readers_measure_repeats_and_distinct_packets_separately():
+    rng = np.random.default_rng(17)
+    first, _ = fsk(rng, 25, flip=0)  # the octet after length is outside the check
+    second, _ = fsk(rng, 28, size=28)
+    _read_both(np.tile(first, 3), [25, 25, 25])
+    _read_both(np.concatenate([first, second]), [25, 28])
+
+
+def test_checked_readers_noise():
+    # 960000 samples per recording. With overlap the readers process 4.96
+    # and 4.045 seconds, so at most 1001 candidate runs per recording.
+    for seed in range(4):
+        _read_both(mix([], 0, 240000, 4, np.random.default_rng(seed)), [])
