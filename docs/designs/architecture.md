@@ -454,6 +454,77 @@ embedding across identical texts per model and dimension. A dry run counts token
 text needs an explicit flag. Each request first commits its hashes, token count and cost in the search copy. The daily and lifetime limits include failed attempts. The two processes report counts and timing through the job telemetry
 module. Neither runs in the recording or analysis process.
 
+### Monthly telemetry on a dedicated replica
+
+The [monthly migration](../../src/airsweeper/viewer/sql/radio/0090_monthly-frames.sql)
+registers `radio.install_monthly()` for a fresh dedicated replica. The loader
+initialises the radio schema and capture tables first, then creates the
+dedicated indexes and harvest tables. `replica.initialise` calls the installer
+after `evidence.migrate`, in the same transaction, before grants or the first
+load. Restarting the loader leaves existing partitions in place.
+An ordinary search copy and a populated replica are not conversion targets.
+Keep all original recordings, sidecars and worker results.
+
+The loader already serialises changes and allocates event IDs from one sequence.
+It writes through `radio.event`, which now reads hot events and frame partitions
+without exposing a second copy. Only frames with dependent rows need a small
+parent in the hot table for the existing foreign keys. A parent has neither
+frame JSON nor raw bytes. The loader checks recording and event keys across
+both stores under its transaction lock. Do not insert directly into a leaf.
+
+Control filters use typed columns on `radio.frame`. The trigger follows the
+same rules as `listen_frames.frame_columns`: nested decoded values win unless
+null and invalid numeric codes stay in the original JSON. The JSON index
+covers only non-frame events. A filter on the raw JSON is not a substitute
+for using the typed control index.
+
+A recording prepares the UTC months it covers and one extra month before the
+burst copy starts. This native fallback also handles out of order recordings
+without a scheduler. For a result outside the declared interval the loader can
+call `radio.ensure_telemetry_month` with the observation time before copying.
+A missing month aborts the load rather than discarding evidence. The viewer
+replica tests use this layout through the same loader as a dedicated replica.
+
+#### Exporting closed months
+
+Install the optional `archive` extra. Keep a private directory on durable storage
+(mode 0700) and a private loader connection file. Run this while loading is idle:
+
+```console
+airsweeper archive detach-partitions --dsn-file loader.dsn --directory exports --before 2025-02-01
+```
+
+Only complete UTC months ending by the cutoff qualify. Without `--detach`
+the command exports a new private folder and verifies it without removing rows.
+Check the destination and keep a backup. Adding `--detach` explicitly authorises
+a fresh export, verification and removal of those frame and burst partitions.
+There is no automatic expiry. Do not detach a month still receiving recordings:
+a sealed month cannot be reopened by a later import. Recordings and original
+result files are never removed.
+
+Each Zstd Parquet row carries the full PostgreSQL row as JSON alongside time,
+recording, decoder and frequency. The command syncs files and directories,
+rereads the manifest and every row, then checks SHA-256, counts, time bounds
+and frequency totals. It holds the loader lock throughout. The archive ledger
+and partition removal commit together. Failed runs can leave files but do not
+commit a partial detach. An export alone is not proof of detachment: compare
+the manifest hash with `radio.archived_month`. Calls, messages, positions,
+measurements, transcripts and existing summaries stay in the database.
+
+For optional historical counts, mount one verified export folder read only
+on a separate PostgreSQL server with `pg_duckdb`. Use a private connection
+file for that server, not the loader. The query runs in a read-only
+transaction and reports `[recording_id, decoder_id, count]` for each group
+in `burst` and `frame`. It does not install extensions, contact object
+storage or write back to the replica.
+
+```console
+airsweeper archive counts --dsn-file analytics.dsn --directory /archive
+```
+
+`just test-archive` compares the results from a disposable analytics server
+with both tables before detachment, using invented data.
+
 ## Where the build differs
 
 The original proposal begins at [Overview](#overview). Its interface sketches, milestones and

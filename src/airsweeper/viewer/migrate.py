@@ -192,7 +192,9 @@ def _restore_signal_columns(conn: Connection, baseline: bytes) -> None:
     if row == (0,) and conn.execute("""SELECT to_regclass('radio.harvest_source') IS NOT NULL
         AND NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('radio.harvest_source')
             AND attname='loader' AND NOT attisdropped)""").fetchone() == (True,):
-        conn.execute(baseline, prepare=False)
+        # Only the column DDL needs replaying. The final COMMENT clears the
+        # empty template marker on first install, before event can be a view.
+        conn.execute(baseline.removesuffix(b"COMMENT ON TABLE event IS NULL;\n"), prepare=False)
         return
     raise ValueError("unsupported radio signal layout; use a new database")
 

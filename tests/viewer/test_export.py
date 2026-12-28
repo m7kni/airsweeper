@@ -551,7 +551,9 @@ def test_no_stored_place_and_no_row_number(exports: Exports) -> None:
         """UPDATE radio.recording SET setup='{"gain":3,"home":"/invented/x","serial":"EX-1"}'"""
     )
     # Numbers that nothing else in the file has.
-    pg.execute("ALTER TABLE radio.event DISABLE TRIGGER ALL")
+    # The public event view spans the physical hot and monthly tables.
+    pg.execute("ALTER TABLE radio.hot_event DISABLE TRIGGER ALL")
+    pg.execute("ALTER TABLE radio.frame DISABLE TRIGGER ALL")
     items = exports.items()
     texts = [exports.write(format_, items) for format_ in export.FORMATS]
     numbers = {str(n) for (n,) in pg.execute("SELECT id FROM radio.event")}
@@ -895,6 +897,8 @@ MARKED = {
         **{name: name for name in ("level_db", "kind", "checked", "encrypted", "frame_type")},
         "t": "time",
         "uid": "no: the first half of the key",
+        "xmin": "no: a PostgreSQL row version, private to the replica",
+        "ctid": "no: a PostgreSQL row location, private to the replica",
         "event_key": "key",
         "event_key_bytes": "no: the binary storage of the public hexadecimal key",
         "fields": "fields",
@@ -1064,7 +1068,7 @@ def test_every_marked_column_is_exported(exports: Exports) -> None:
     keys = pg.execute("SELECT encode(event_key_bytes,'hex') FROM radio.event ORDER BY 1").fetchall()
     assert sorted(row["key"] for row in rows) == [key for (key,) in keys]
     for row in rows:
-        assert not {"event_key", "event_key_bytes"} & row.keys()
+        assert not {"event_key", "event_key_bytes", "xmin", "ctid"} & row.keys()
         assert (
             not {"receiver_profile_id", "capture_pass_key", "span", "visit", "part", "dropped"}
             & row["recording"].keys()

@@ -134,7 +134,7 @@ def test_dense_frames_are_not_a_partial_chart(world: World) -> None:
     world.pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,decoder_id,protocol_id,kind,checked)
         SELECT e.t + i * interval '1 ms',freq_hz,md5(i::text)::uuid,decode(repeat(md5(i::text),2),'hex'),
         recording_id,decoder_id,protocol_id,'frame','none' FROM radio.event e CROSS JOIN generate_series(1,100000) i""")
-    world.pg.execute("ANALYZE radio.event")
+    world.pg.execute("ANALYZE radio.hot_event,radio.frame,radio.archived_fact")
     client = world.browser()
     filters = {"from": "2025-05-02T18:00Z", "to": "2025-05-02T19:00Z"}
     assert analyse(client, filters)["total"]["transmissions"] == 1
@@ -172,7 +172,7 @@ def test_busy_evening(world: World) -> None:
         WHERE r.uid=%s AND e.kind='message'""",
         (uid,),
     )
-    world.pg.execute("ANALYZE radio.event")
+    world.pg.execute("ANALYZE radio.hot_event,radio.frame,radio.archived_fact")
     world.run(lambda conn: rebuild(conn, uid))
     world.pg.execute("ANALYZE viewer_derived.reception")
     client = world.browser()

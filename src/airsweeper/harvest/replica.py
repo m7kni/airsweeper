@@ -19,9 +19,12 @@ SOURCE = "encode(sha256(convert_to('recording:'||j.plan||':'||j.ordinal,'UTF8'))
 
 def initialise(pg):
     """Choose the recording-local index only on an empty, dedicated replica."""
-    listen_search.initialise(pg)
-    _dedicated(pg)
-    evidence.migrate(pg)
+    # Keep the ledger and physical layout atomic if an old replica is refused.
+    with pg.transaction():
+        listen_search.initialise(pg)
+        _dedicated(pg)
+        evidence.migrate(pg)
+        pg.execute("CALL radio.install_monthly()")
 
 
 def _dedicated(pg):
