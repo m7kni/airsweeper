@@ -615,6 +615,8 @@ class App:
         return OK
 
     def viewer(self) -> int:
+        from airsweeper import listen_service_metrics
+
         try:
             from airsweeper.viewer import migrate, serve, settings
         except ModuleNotFoundError as error:
@@ -629,7 +631,8 @@ class App:
             except (OSError, ValueError) as error:
                 raise Failure(str(error)) from error
             return OK
-        serve(self.config.viewer, self.config_path.parent)
+        with listen_service_metrics.command():
+            serve(self.config.viewer, self.config_path.parent)
         return OK
 
     def live(self) -> int:

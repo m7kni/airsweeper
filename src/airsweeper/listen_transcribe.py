@@ -13,7 +13,7 @@ import sys
 import time
 import tomllib
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from functools import partial
 from http.client import HTTPConnection, HTTPException
@@ -96,7 +96,7 @@ def _request(endpoint: str, model: str, mp3: bytes) -> dict:
         + f"\r\n--{boundary}--\r\n".encode()
     )
     client = HTTPConnection(url.hostname or "", url.port, timeout=60)
-    try:
+    with service_metrics.speech_post(model), closing(client):
         client.request(
             "POST", url.path, body, {"Content-Type": "multipart/form-data; boundary=" + boundary}
         )
@@ -119,8 +119,6 @@ def _request(endpoint: str, model: str, mp3: bytes) -> dict:
                     raise RuntimeError("speech model unavailable")
             raise RequestFailure(response.status)
         return json.loads(response.read())
-    finally:
-        client.close()
 
 
 def _pcm(mp3: bytes, rate: int = AUDIO_HZ) -> np.ndarray:
@@ -237,8 +235,7 @@ def _read(mp3: bytes, config: Settings | Parakeet) -> tuple:
         if not _plausible(segment["text"], segment["start"], segment["end"], audio):
             return unclear
         return "transcribed", segment["text"], "en", json.dumps([segment]), trust
-    with service_metrics.post("speech.first", model=config.model):
-        first = _candidate(_request(config.endpoint, config.model, mp3), audio)
+    first = _candidate(_request(config.endpoint, config.model, mp3), audio)
     if first is None:
         return unclear
     language, segments, trust = first
@@ -246,7 +243,7 @@ def _read(mp3: bytes, config: Settings | Parakeet) -> tuple:
     words = _words(text)
     if len(words) < 2:
         return unclear
-    with service_metrics.post("speech.verify", model=config.verifier):
+    with service_metrics.verification():
         second = _candidate(_request(config.endpoint, config.verifier, mp3), audio)
     if (
         second is None
@@ -495,6 +492,7 @@ def _profile(*, backend=None, **settings) -> Automatic | Cohere | Parakeet | Set
             raise ValueError
 
 
+@service_metrics.command()
 def command(argv: list[str]) -> int:
     """Process each pending MP3 once, reporting only counts and elapsed time."""
     parser = argparse.ArgumentParser(prog="airsweeper listen transcribe")
@@ -520,10 +518,7 @@ def command(argv: list[str]) -> int:
             raise ValueError
         speakers = Speakers(**settings.get("speakers", {}))
         telemetry.init("radio-transcribe", source=__file__, decoders=("transcribe",))
-        with (
-            service_metrics.command(),
-            listen_store.run(args.database, asdict(config), "transcribe") as (db, run),
-        ):
+        with listen_store.run(args.database, asdict(config), "transcribe") as (db, run):
             if isinstance(config, Automatic):
                 db.executescript(_SCHEMA)
             deadlines: dict[int, float] | None = {} if args.watch else None

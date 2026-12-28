@@ -258,6 +258,7 @@ def request(settings, texts):
 def _request(url, settings, texts):
     client = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
     conn = client(url.hostname, url.port, timeout=60)
+    response = None
     try:
         conn.request(
             "POST",
@@ -272,7 +273,6 @@ def _request(url, settings, texts):
             {"Content-Type": "application/json", **settings.get("headers", {})},
         )
         response = conn.getresponse()
-        service_metrics.response_status(response.status)
         if response.status != 200:
             raise ValueError("embedding request failed")
         rows = sorted(json.loads(response.read(8 * 1024 * 1024))["data"], key=lambda r: r["index"])
@@ -291,6 +291,8 @@ def _request(url, settings, texts):
                 raise ValueError("invalid vector")
         return [v["embedding"] for v in rows]
     finally:
+        if response is not None:
+            service_metrics.response_status(response.status)
         conn.close()
 
 

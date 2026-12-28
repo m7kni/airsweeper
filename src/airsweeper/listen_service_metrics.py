@@ -7,8 +7,13 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from http.client import HTTPException
+from threading import Lock
+from typing import TYPE_CHECKING
 
 from airsweeper import diagnostics, telemetry
+
+if TYPE_CHECKING:
+    from opentelemetry.sdk.metrics import MeterProvider
 
 _SDK_ERRORS = (ImportError, AttributeError, OSError, RuntimeError, TypeError, ValueError)
 _OUTCOMES = frozenset(
@@ -47,7 +52,48 @@ class _Meters:
         self.share = meter.create_gauge("radio.embedding.budget.used", unit="1")
 
 
-_meters: ContextVar[_Meters | None] = ContextVar("listen_service_meters", default=None)
+class _Scope:
+    def __init__(self):
+        self.provider: MeterProvider | None = None
+        self.instruments: _Meters | None = None
+        self.started = False
+        self.lock = Lock()
+
+    def meters(self):
+        owner = _owner()
+        if owner is None:
+            return None
+        # The command can enter the scope before telemetry starts. Initialise
+        # on first use and share instruments across viewer request threads.
+        with self.lock:
+            if not self.started:
+                self.started = True
+                with suppress(*_SDK_ERRORS):
+                    self._start(owner.tp.resource)
+            return self.instruments
+
+    def _start(self, resource):
+        from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
+        from opentelemetry.metrics import NoOpMeterProvider
+        from opentelemetry.sdk.metrics import MeterProvider
+        from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+
+        # The job meter provider is private to its dispatcher. Use the same
+        # resource and timeout rules, without exporting SDK internal metrics.
+        exporter = OTLPMetricExporter(
+            timeout=telemetry._export_timeout("metrics"), meter_provider=NoOpMeterProvider()
+        )
+        reader = PeriodicExportingMetricReader(
+            exporter, export_interval_millis=10000, export_timeout_millis=400
+        )
+        self.provider = MeterProvider(
+            resource=resource, metric_readers=[reader], shutdown_on_exit=False
+        )
+        self.instruments = _Meters(self.provider.get_meter("airsweeper.listen.services"))
+
+
+_scope: ContextVar[_Scope | None] = ContextVar("listen_service_scope", default=None)
+_verify: ContextVar[bool] = ContextVar("listen_speech_verifier", default=False)
 
 
 def _owner():
@@ -55,38 +101,43 @@ def _owner():
     return telemetry._run if telemetry.enabled() else None
 
 
+def _meters():
+    if scope := _scope.get():
+        return scope.meters()
+    return None
+
+
 @contextmanager
 def command():
     """Own the service instruments for one CLI invocation, including watch mode."""
-    provider = meters = None
-    if (owner := _owner()) and any(
-        os.getenv(key)
-        for key in ("OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")
+    if not any(
+        os.getenv(k) for k in ("OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")
     ):
-        # The job MeterProvider is private to its dispatch thread. Keep service
-        # metrics on a separate reader with the same resource and opt-in rules.
-        with suppress(*_SDK_ERRORS):
-            from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
-            from opentelemetry.sdk.metrics import MeterProvider
-            from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
-
-            reader = PeriodicExportingMetricReader(
-                OTLPMetricExporter(timeout=0.25),
-                export_interval_millis=10000,
-                export_timeout_millis=400,
-            )
-            provider = MeterProvider(
-                resource=owner.tp.resource, metric_readers=[reader], shutdown_on_exit=False
-            )
-            meters = _Meters(provider.get_meter("airsweeper.listen.services"))
-    token = _meters.set(meters)
+        yield
+        return
+    scope = _Scope()
+    token = _scope.set(scope)
     try:
         yield
     finally:
-        _meters.reset(token)
-        if provider is not None:
+        _scope.reset(token)
+        if scope.provider is not None:
             with suppress(*_SDK_ERRORS):
-                provider.shutdown(timeout_millis=400)
+                scope.provider.shutdown(timeout_millis=400)
+
+
+@contextmanager
+def verification():
+    """Mark only the verifier request, without changing the transport signature."""
+    token = _verify.set(True)
+    try:
+        yield
+    finally:
+        _verify.reset(token)
+
+
+def speech_post(model: str):
+    return post("speech.verify" if _verify.get() else "speech.first", model=model)
 
 
 @dataclass
@@ -118,7 +169,7 @@ def _error(error: Exception, status: int | None) -> str:
 
 @contextmanager
 def post(role: str, *, model: str | None = None):
-    """Time a request plus its response validation, without propagating context."""
+    """Time a request and read its reply without propagating context."""
     owner = _owner()
     if owner is None:
         yield
@@ -174,12 +225,12 @@ def post(role: str, *, model: str | None = None):
                 if ERROR_TYPE in labels:
                     span.set_status(trace.StatusCode.ERROR)
                 span.end()
-            if meters := _meters.get():
+            if meters := _meters():
                 meters.duration.record(elapsed, labels, context=context)
 
 
 def transcript(outcome: str) -> None:
-    if (meters := _meters.get()) is not None:
+    if (meters := _meters()) is not None:
         if re.fullmatch(r"http_[1-5]\d\d", outcome, re.ASCII):
             outcome = outcome[:6] + "xx"
         if outcome in _OUTCOMES:
@@ -188,7 +239,7 @@ def transcript(outcome: str) -> None:
 
 
 def embedding(tokens: int, day: float, lifetime: float) -> None:
-    if (meters := _meters.get()) is not None:
+    if (meters := _meters()) is not None:
         with suppress(*_SDK_ERRORS):
             if tokens:
                 meters.tokens.add(tokens)

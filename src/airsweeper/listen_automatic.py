@@ -86,25 +86,24 @@ class Automatic:
 def _atc(config, mp3):
     from airsweeper.listen_transcribe import _request
 
-    with service_metrics.post("speech.first", model=config.model):
-        response = _request(config.endpoint, config.model, mp3)
-        text = response["text"].strip()
-        segments = []
-        for s in response["segments"]:
-            score = None
-            if "avg_logprob" in s and "no_speech_prob" in s:
-                p, quiet = float(s["avg_logprob"]), float(s["no_speech_prob"])
-                if math.isfinite(p) and p <= 0 and 0 <= quiet <= 1:
-                    score = min(math.exp(p), 1 - quiet)
-            segments.append(
-                {
-                    "text": s["text"],
-                    "start": float(s["start"]),
-                    "end": float(s["end"]),
-                    "confidence": score,
-                }
-            )
-        return _result(text, segments, response.get("language"))
+    response = _request(config.endpoint, config.model, mp3)
+    text = response["text"].strip()
+    segments = []
+    for s in response["segments"]:
+        score = None
+        if "avg_logprob" in s and "no_speech_prob" in s:
+            p, quiet = float(s["avg_logprob"]), float(s["no_speech_prob"])
+            if math.isfinite(p) and p <= 0 and 0 <= quiet <= 1:
+                score = min(math.exp(p), 1 - quiet)
+        segments.append(
+            {
+                "text": s["text"],
+                "start": float(s["start"]),
+                "end": float(s["end"]),
+                "confidence": score,
+            }
+        )
+    return _result(text, segments, response.get("language"))
 
 
 def _result(text, segments, language):
