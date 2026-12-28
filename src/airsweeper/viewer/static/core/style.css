@@ -338,7 +338,7 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
   .two { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 640px) {
-  #topf, #helpb, .zone span { display: none; }
+  #topf, .zone span { display: none; }
   #top { gap: 6px; padding: 0 8px; }
   .zone { margin-left: auto; }
   .brand { font-size: 16px; }

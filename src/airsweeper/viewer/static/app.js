@@ -15,7 +15,7 @@ import { closePanel, setSections, showPanel } from "./core/panel.js";
 import { button, head, tabs } from "./core/parts.js";
 import { address, go, reset, startRouter } from "./core/router.js";
 import { keep, settings, watchSettings } from "./core/settings.js";
-import { command, help, startShortcuts } from "./core/shortcuts.js";
+import { command, drawShortcuts, help, startShortcuts } from "./core/shortcuts.js";
 import { setZone, zone, ZONES } from "./core/time.js";
 import { startTips } from "./core/tips.js";
 
@@ -159,8 +159,9 @@ document.addEventListener("alerts-changed", refreshBadge);
 // The header is usable while the other modules are still loading.
 watchSettings((saved) => {
   // A running player and its queue stay under this tab's control.
-  Object.assign(settings, { theme: saved.theme, zone: saved.zone });
+  Object.assign(settings, { theme: saved.theme, zone: saved.zone, singleKeyShortcuts: saved.singleKeyShortcuts });
   drawTheme();
+  drawShortcuts();
   if ($("#zone").value !== zone()) {
     $("#zone").value = zone();
     reset();
