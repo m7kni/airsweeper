@@ -175,7 +175,27 @@ SCHEMAS = {
     "PictureRun": obj(**_PICTURE, lines=nullable(arr(obj(row=I, first=I, samples=I)))),
 }
 
+_BATCH = {"minItems": 1, "maxItems": 200}
+_RESOLUTION = either(
+    obj(status=enum("current", "moved"), key=KEY, recording=REC),
+    obj(status=enum("gone")),
+    obj(
+        status=enum("ambiguous"),
+        candidates=arr(ref("ItemRef")) | {"minItems": 2, "maxItems": 20},
+        more=B | {"description": "Further candidates were omitted."},
+    ),
+)
+
 OPERATIONS = {
+    "POST /items/resolve": op(
+        obj(items=arr(_RESOLUTION) | _BATCH),
+        body=obj(items=arr(ref("ItemRef")) | _BATCH),
+        description=(
+            "One answer per saved link in order. A current link still matches in its recording. "
+            "For moved, use the returned key and recording. A kept link takes precedence over "
+            "matches elsewhere. Choose among ambiguous candidates. Gone means no match now."
+        ),
+    ),
     "GET /items/{key}": op(
         either(ref("ItemDetail"), ref("ItemChoices")),
         query=_WITHIN,
