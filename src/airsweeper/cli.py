@@ -163,6 +163,10 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--to", dest="before", metavar="ISO_TIME")
     command = add("analyse", "only analyse")
     command.add_argument("--once", action="store_true", help="stop when nothing is left to do")
+    integrations = commands.add_parser("integrations", help="run an opt-in integration")
+    integrations.add_subparsers(required=True).add_parser(
+        "sondehub", help="preview or send checked weather balloon telemetry to a local receiver"
+    )
     commands.add_parser("cluster", help="run and control a shared harvest across machines")
     commands.add_parser("cluster-plan", help="plan a shared harvest from recordings or a catalogue")
     commands.add_parser("cluster-check", help="check a shared harvest node before seeding")
@@ -983,6 +987,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             "build-clips": build_clips.main,
         }
         return publish[values[1]](values[2:])
+    if values[:2] == ["integrations", "sondehub"]:
+        from airsweeper.sondehub_command import command as sondehub
+
+        return sondehub(values[2:], prog="airsweeper integrations sondehub")
     if values[:1] == ["cluster"]:
         from airsweeper.harvest import cluster
 
