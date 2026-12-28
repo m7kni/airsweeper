@@ -212,6 +212,10 @@ colour code and the time on air in `duration_s`. Every idle burst must pass its 
 code and product code and hold the exact message of the standard. The message has no
 CRC, so it does not count in the CRC totals. If one slot is busy there is no idle row.
 
+Some systems change the checksum of their signalling to keep other radios out. Every
+such message counts as a failed CRC, and the reader saves nothing of it. Clear signals
+with failures only point to this. Weak signals fail now and then and pass in between.
+
 An offline caller can use `listen_dmr.read(iq, rate, "dmr")` on one channel
 or cut. It returns rows with offsets in seconds and separate CRC pass and
 failure totals. The decoder name and version travel with each row.
