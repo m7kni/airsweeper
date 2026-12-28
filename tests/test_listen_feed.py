@@ -23,10 +23,10 @@ def test_call_update(tmp_path, name):
         first = dict(_CALL, file="first.mp3", status="audio")
         listen_store.write(db, run, tmp_path, [("calls", first)])
         query = "SELECT encrypted,mp3 FROM calls"
-        assert db.execute(query).fetchall() == [(0, str(tmp_path / "first.mp3"))]
+        assert [tuple(row) for row in db.execute(query)] == [(0, str(tmp_path / "first.mp3"))]
         retry = dict(first, encrypted=True, status="encrypted-skip", seconds=1, file=name)
         listen_store.write(db, run, tmp_path, [("calls", retry)])
-        assert db.execute(query).fetchall() == [(1, None)]
+        assert [tuple(row) for row in db.execute(query)] == [(1, None)]
 
 
 def test_feed_documents(tmp_path):
