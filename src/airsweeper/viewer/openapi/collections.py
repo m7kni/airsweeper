@@ -8,6 +8,7 @@ from airsweeper.viewer.openapi.schema import (
     UUID,
     B,
     I,
+    N,
     S,
     T,
     arr,
@@ -35,29 +36,44 @@ _PERSONAL = obj(
     links={"type": "object", "additionalProperties": obj(**_PAIR)},
     revision=nullable(UUID),
 )
-_ENTRY = {
-    "type": "object",
-    "required": ["id", "name"],
-    "properties": {
-        "id": S,
-        "name": S,
+_FILES_BY_ROLE = {"type": "object", "additionalProperties": UUID}
+_ENTRY = obj(
+    id=S,
+    name=S,
+    description=S,
+    # The guide describes a type. An imported entry describes what one catalogue published.
+    # The list leaves out examples, methods, measurements and downloads unless exported.
+    optional={
         "source": S,
         "slug": S,
         "type": S,
-        "description": S,
+        "category": S,
+        "reason": S,
+        "certainty": S,
+        "bands": arr(S),
+        "where": S,
+        "keywords": S,
+        "original_verified": B,
         "personal": nullable(_PERSONAL),
         "count": I,
-        "measurements": {"type": "object"},
+        "first": nullable(S),
+        "last": nullable(S),
+        "strength": nullable(N),
+        "illustrated": B,
+        "measurements": {"type": "object", "additionalProperties": S},
         "methods": arr(S),
         "missing": arr(S),
+        "unlinked": I,
+        "audio": B,
+        "downloads": _FILES_BY_ROLE,
         "examples": arr(
-            {
-                "type": "object",
-                "properties": {"files": {"type": "object", "additionalProperties": UUID}},
-            }
+            obj(files=_FILES_BY_ROLE, optional={"caption": S, "pinned": B, "hz": nullable(I)})
         ),
+        "loading": B,
+        "refreshed": nullable(T),
+        "writable": B,
     },
-}
+)
 _RECORDS = {
     **_BOOK,
     "id": UUID,

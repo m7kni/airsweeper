@@ -114,7 +114,21 @@ def test_two_sources_same_slug_and_an_unmatched_recording(world: World) -> None:
     detail = {
         "name": "Night",
         "description": "Pulse train",
-        "examples": [{"files": {"audio": str(sound)}}],
+        "category": "telemetry",
+        "certainty": "measured",
+        "bands": ["Upper"],
+        "where": "Upper",
+        "keywords": "pulse",
+        "count": 3,
+        "first": "2001-02-03",
+        "last": None,
+        "strength": 12.5,
+        "methods": ["Timing"],
+        "measurements": {"Width": "2 kHz"},
+        "downloads": {"helper": str(uuid4())},
+        "examples": [
+            {"files": {"audio": str(sound)}, "caption": "2 s", "pinned": True, "hz": None}
+        ],
     }
     for source, entry in [("One", earlier), ("Two", later)]:
         world.pg.execute(
