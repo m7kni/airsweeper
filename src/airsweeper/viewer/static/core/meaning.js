@@ -94,9 +94,8 @@ export function meaning(ctx, answered, submitted) {
         if (page.partial && !warning.childElementCount) warning.append(note("Some of the archive has no vector yet. These results cover only the indexed text. ",
           anchor("Check coverage", link("coverage", { filters }), { cls: "" })));
         for (const item of page.items) {
-          for (const { field, key, recording } of item.hearings) {
-            if (field === "Transcript") calls.set(recording + key, { key, rec: recording });
-          }
+          const call = item.hearings.find(({ field }) => field === "Transcript");
+          if (call) calls.set(call.recording + call.key, { key: call.key, rec: call.recording });
           list.append(result(ctx.address, item));
         }
         listen.hidden = !calls.size;

@@ -7,6 +7,8 @@ from playwright.sync_api import Page, expect
 
 from airsweeper.viewer import refresh
 from tests.viewer.data.embeddings import gateway
+from tests.viewer.test_search import transcribe
+from tools.viewer.check_calls import keys
 from tools.viewer.check_search import arrive, catch_up, prepare, settled
 from tools.viewer.run import Viewer
 
@@ -34,6 +36,12 @@ def viewer_settings(folder, pg):
 
 
 def check(page: Page, viewer: Viewer) -> None:
+    # The later pager message shares its words with two earlier calls.
+    calls = keys(viewer)
+    repeated = "Please send the equipment to gate 250"
+    transcribe(viewer, calls["ex-000.mp3"], "example", TEXT)
+    for name in ("ex-001.mp3", "ex-002.mp3"):
+        transcribe(viewer, calls[name], "example", repeated)
     prepare(viewer)
     page.goto(viewer.url + "#/search?q=unfindable&kind=call&check=none&receiver=EX-Receiver-1")
     settled(page)
@@ -86,8 +94,9 @@ def check(page: Page, viewer: Viewer) -> None:
     # Give the query another page of tied matches without spending any more of the allowance.
     viewer.pg.execute("""INSERT INTO embedding(text_hash,model,vec)
         SELECT left(encode(digest,'hex'),32)::uuid,b.model,b.vec FROM
-          (SELECT DISTINCT digest FROM viewer_derived.coverage_passage
-           WHERE protocol='pocsag' ORDER BY digest LIMIT 52) x
+          ((SELECT DISTINCT digest FROM viewer_derived.coverage_passage
+            WHERE protocol='pocsag' ORDER BY digest LIMIT 52)
+           UNION SELECT digest FROM viewer_derived.coverage_passage WHERE field='Transcript') x
         CROSS JOIN (SELECT model,vec FROM embedding LIMIT 1) b ON CONFLICT DO NOTHING""")
     page.reload()
     more = page.get_by_role("button", name="More", exact=True)
@@ -107,6 +116,26 @@ def check(page: Page, viewer: Viewer) -> None:
     links.first.click()
     expect(page.locator("#panel")).to_be_visible()
     assert parse_qs(page.url.split("?")[1]) == addresses[0]
+    page.go_back()
+
+    viewer.pg.execute("UPDATE embedding_control SET speech=true")
+    page.goto(viewer.url + "#/search?q=car&mode=meaning")
+    page.get_by_text(repeated, exact=True).click()
+    expect(links).to_have_count(1)
+    expect(
+        page.get_by_role("region", name="Results").get_by_role("link", name="Call")
+    ).to_have_count(2)
+    more.click()
+    expect(more).to_be_hidden()
+    with page.expect_response("**/listening/pool") as pool:
+        page.get_by_role("button", name="Listening test", exact=True).click()
+    assert pool.value.status == 201
+    chosen = pool.value.request.post_data_json["items"]
+    expected = [calls["ex-000.mp3"], calls["ex-002.mp3"]]
+    assert sorted(item["key"] for item in chosen) == sorted(expected), (
+        f"Expected the newest call for each of two texts, got {len(chosen)} calls"
+    )
+    page.wait_for_url("**/#/listening?selection=*")
     page.go_back()
     page.get_by_role("link", name="Coverage and settings").click()
     page.get_by_role("button", name="Turn off meaning search").click()
