@@ -155,7 +155,7 @@ def test_migrate_twice(world: World, capsys: pytest.CaptureFixture[str]) -> None
     assert cli.main(["viewer", "migrate", "--config", str(world.config)]) == cli.OK
     assert (
         capsys.readouterr().out
-        == "added 0004_edits, 0030_runs, 0038_choices, 0043_follow, 0065_alerts, 0066_suggestions, 0067_listening, 0070_alert-calls\n"
+        == "added 0004_edits, 0030_runs, 0038_choices, 0043_follow, 0065_alerts, 0066_suggestions, 0067_listening, 0070_alert-calls, 0080_idempotency\n"
     )
     one = nine(world)[0]
     change(world.browser(), "note", "hello", one)
