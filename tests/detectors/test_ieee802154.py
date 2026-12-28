@@ -23,7 +23,7 @@ def test_raster_and_offset(hz: int, channel: int) -> None:
     seen = analyse(
         [Placement(wave, hz + 85000, 15)],
         hz - 550000,
-        0.2,
+        0.4,
         rate_hz=4800000,
         detectors=["ieee802154"],
     )
@@ -46,13 +46,15 @@ def test_half_sine_chips() -> None:
     assert chips == bytes.fromhex("d9c3522e" * 8 + "9c3522ed7b8c9607")
 
 
-@pytest.mark.parametrize("control", ["noise", "off-grid", "preamble", "reversed", "conjugate"])
-def test_no_match(control: str) -> None:
+@pytest.mark.parametrize(
+    "control", ["valid", "noise", "off-grid", "preamble", "reversed", "conjugate"]
+)
+def test_header_controls(control: str) -> None:
     from dataclasses import replace
 
     wave = generators()["ieee802154"]
     hz = 2410000000 if control != "off-grid" else 2412500000
-    iq = wave.make(np.random.default_rng(2), 0.1)
+    iq = wave.make(np.random.default_rng(2), 0.4)
     start = int(np.flatnonzero(abs(iq) > 0.99)[0])
     header = iq[start : start + 640].copy()
     if control == "preamble":
@@ -62,10 +64,11 @@ def test_no_match(control: str) -> None:
     if control == "conjugate":
         header = header.conj()
     iq.fill(0)
-    iq[start : start + 640] = header
+    # Straddle a 100 ms boundary with the only header in the recording.
+    iq[399680:400320] = header
     placed = (
         [] if control == "noise" else [Placement(replace(wave, make=lambda rng, s: iq), hz, 25)]
     )
-    seen = analyse(placed, hz, 0.1, rate_hz=4000000, detectors=["ieee802154"])
+    seen = analyse(placed, hz, 0.4, rate_hz=4000000, detectors=["ieee802154"])
     assert not any(f.error for o in seen for f in o.findings)
-    assert not any(evidence(o, "ieee802154") for o in seen)
+    assert any(evidence(o, "ieee802154") for o in seen) == (control == "valid")
