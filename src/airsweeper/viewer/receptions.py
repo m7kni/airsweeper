@@ -14,9 +14,13 @@ from airsweeper.viewer import content, refresh
 # collection. Include the original even when the request names only a copy.
 _KNOWN = """SELECT m.call,coalesce(m.copy_of,m.call) AS original FROM conversation_members m
     WHERE m.call IN (SELECT id FROM wanted) AND (m.copy_of IS NOT NULL OR
-        EXISTS(SELECT FROM conversation_members x WHERE x.copy_of=m.call))"""
+        m.call IN (SELECT copy_of FROM conversation_members WHERE copy_of IS NOT NULL))"""
+# Two equality joins let a busy follow hash the members once. An OR here
+# makes it scan every conversation member for every matched copy.
 _KNOWN_MEMBERS = """SELECT k.call,m.call AS peer,k.original,'known' AS reason FROM known k
-    JOIN conversation_members m ON m.copy_of=k.original OR m.call=k.original"""
+    JOIN conversation_members m ON m.call=k.original
+    UNION ALL SELECT k.call,m.call,k.original,'known' FROM known k
+    JOIN conversation_members m ON m.copy_of=k.original AND m.call<>k.original"""
 _NOT_KNOWN = """AND NOT EXISTS(SELECT FROM conversation_members m
     WHERE m.copy_of=e.id OR (m.call=e.id AND m.copy_of IS NOT NULL))"""
 
@@ -45,11 +49,16 @@ _CHOICES = """saved_refs AS (SELECT DISTINCT unnest(members) AS ref FROM viewer.
 _LINKS = """WITH wanted(id) AS MATERIALIZED ({targets}),known AS ({known}),
     neighbours AS (
         SELECT w.id AS call,e.id AS peer,b.t,b.recording,b.evidence,b.signature,
-            e.snr_db,band.span FROM wanted w JOIN event v ON v.id=w.id
-        JOIN recording s ON s.id=v.recording_id
-        JOIN viewer_derived.reception a ON a.recording=s.uid AND a.key=v.event_key
-        JOIN viewer_derived.reception b ON b.signature=a.signature
-            AND b.t BETWEEN a.t-interval '100 ms' AND a.t+interval '100 ms'
+            e.snr_db,band.span FROM wanted w {resolve}
+        -- Start with each requested key, never join every possible pair to
+        -- every target. Single recordings cannot pass the distinct test.
+        CROSS JOIN LATERAL (SELECT a.signature,a.t FROM viewer_derived.reception a
+            WHERE a.recording={recording} AND a.key={key} AND EXISTS (
+                SELECT FROM viewer_derived.reception other WHERE other.signature=a.signature
+                AND other.t BETWEEN a.t-interval '100 ms' AND a.t+interval '100 ms'
+                AND other.recording<>a.recording OFFSET 0) OFFSET 0) a
+        CROSS JOIN LATERAL (SELECT * FROM viewer_derived.reception b WHERE b.signature=a.signature
+            AND b.t BETWEEN a.t-interval '100 ms' AND a.t+interval '100 ms' OFFSET 0) b
         JOIN recording r ON r.uid=b.recording
         JOIN event e ON e.recording_id=r.id AND e.uid=left(b.key,32)::uuid AND e.event_key=b.key
         LEFT JOIN call c ON c.event_id=e.id
@@ -62,7 +71,9 @@ _LINKS = """WITH wanted(id) AS MATERIALIZED ({targets}),known AS ({known}),
         FROM neighbours GROUP BY call,signature HAVING count(*)>1 AND count(*)=count(DISTINCT recording)
             AND bool_or(call=peer) AND max(t)-min(t)<=interval '100 ms'
             AND NOT coalesce(isempty(range_intersect_agg(span)),false)),
-    likely AS (
+    -- A broad follow can look like one row to the planner. Group once,
+    -- not once per neighbour in a nested loop back to the same set.
+    likely AS MATERIALIZED (
         SELECT * FROM candidates a WHERE NOT EXISTS(SELECT FROM viewer_derived.reception b
             WHERE b.signature=a.signature AND b.t BETWEEN a.first_t-interval '100 ms' AND a.last_t+interval '100 ms'
                 AND b.t NOT BETWEEN a.first_t AND a.last_t)),
@@ -87,15 +98,21 @@ _LINKS = """WITH wanted(id) AS MATERIALIZED ({targets}),known AS ({known}),
     ) d ON true JOIN identified i USING(call)"""
 
 
-async def links(conn: AsyncConnection, targets: str) -> str:
+async def links(conn: AsyncConnection, targets: str, *, keyed: bool = False) -> str:
     """Return peers, favouring an exact choice over a single inherited preference.
 
     A decision to keep items separate applies only to the full set. If two
     choices tie after regrouping, leave the default in place until the user picks.
+    A keyed target already supplies the event's key and recording beside its id.
     """
     grouped = bool(await refresh.existing(conn, "radio.conversation_members"))
     return _LINKS.format(
         targets=targets,
+        resolve=""
+        if keyed
+        else "JOIN event v ON v.id=w.id JOIN recording s ON s.id=v.recording_id",
+        recording="w.recording" if keyed else "s.uid",
+        key="w.key" if keyed else "v.event_key",
         choices=_CHOICES,
         known=_KNOWN if grouped else "SELECT NULL::bigint AS call WHERE false",
         members=_KNOWN_MEMBERS + " UNION ALL " if grouped else "",
