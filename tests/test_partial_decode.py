@@ -25,6 +25,28 @@ def report():
     }
 
 
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("passed", [False, None])
+def test_partial_raw(tmp_path, first, passed):
+    row = report()
+    row["passed"] = passed
+    row["partial_decode"] = {"reason": "check_failed" if passed is False else "truncated"}
+    row["decoded"] = {"frame_hex": "00aB"}
+    checked = {k: v for k, v in row.items() if k != "partial_decode"}
+    checked.update(passed=True, check="test")
+    items = [("messages", item) for item in ((row, checked) if first else (checked, row))]
+    with listen_store.run(tmp_path / "private.db", {}) as (db, run):
+        for _ in range(2):
+            listen_store.write(db, run, tmp_path, items)
+        rows = db.execute("SELECT passed,raw,fields FROM messages ORDER BY passed DESC").fetchall()
+        assert [(ok, data) for ok, data, _ in rows] == [(1, b"\0\xab"), (passed, b"\0\xab")]
+        assert "partial_decode" not in json.loads(rows[0][2])
+        assert json.loads(rows[1][2])["partial_decode"] == row["partial_decode"]
+        db.execute("UPDATE messages SET raw=x'00cc' WHERE passed IS NOT 1")
+        with pytest.raises(ValueError, match="partial"):
+            list(listen_search._rows(db, "messages"))
+
+
 def test_partial_round_trip(tmp_path):
     path = tmp_path / "private.db"
     row = report()

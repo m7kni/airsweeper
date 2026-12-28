@@ -219,6 +219,33 @@ def test_search_sync(postgres, tmp_path, monkeypatch, capsys):
         assert pg.execute("select count(*) from radio." + table).fetchone()[0] == 0
 
 
+def test_partial_raw_replica(postgres, tmp_path):
+    pg, dsn = postgres
+    path = tmp_path / "raw-partial.db"
+    row = {
+        "mode": "ax25",
+        "frequency_hz": 100000,
+        "sample_offset": 4,
+        "utc": "2025-01-01T00:00:00Z",
+        "decoded": {"frame_hex": "00ab", "measurements": {"temperature": 12}},
+    }
+    with listen_store.run(path, {}) as (db, run):
+        items = [
+            ("messages", dict(row, passed=False, partial_decode={"reason": "check_failed"})),
+            ("messages", dict(row, passed=True, check="test", decoded={"frame_hex": "00ab"})),
+        ]
+        listen_store.write(db, run, tmp_path, items)
+    for _ in range(2):
+        assert cli.main(["listen", "sync", "--dsn-file", str(dsn), "--database", str(path)]) == 0
+        assert pg.execute("""SELECT checked::text,encode(raw,'hex'),fields->'partial_decode'
+            FROM radio.event ORDER BY checked::text""").fetchall() == [
+            ("failed", "00ab", {"reason": "check_failed"}),
+            ("passed", "00ab", None),
+        ]
+        for table in ("party", "event_party", "position", "document", "measurement"):
+            assert pg.execute(f"SELECT count(*) FROM radio.{table}").fetchone() == (0,)
+
+
 def test_partial_replica(postgres, tmp_path):
     pg, dsn = postgres
     path = tmp_path / "partial.db"
