@@ -222,9 +222,12 @@ def build(name: str) -> str:
     if name in {"psk31", "listen-psk31"}:
         files.append(Path(listen_fields.__file__).with_name("varicode.py"))
     # Helpers used by individual modes, including lazy imports.
+    # The PPM reader shares the detector module but never applies the length rule.
+    length_fsk = ("packet_spec.py", "data/packets/fsk-length-30k.toml")
     by_reader = {
         "packet-repeated-ppm": ("detectors/burst_formats.py",),
-        "packet-fsk-30000": ("detectors/burst_formats.py",),
+        "packet-fsk-30000": ("detectors/burst_formats.py", *length_fsk),
+        "burst-formats": length_fsk,
         "packet-fsk-2504": ("detectors/srd.py",),
         "packet-polled-20000": ("detectors/polled_fsk.py",),
         "packet-cc-50000": ("detectors/cc50.py",),
@@ -526,12 +529,22 @@ def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str |
         and not work.gated
         and sum(req.decoder == SENSOR for req in work.requests) > 1
     )
+    voice_pool = nullcontext()
+    if launcher := os.environ.get("AIRSWEEPER_HARVEST_DECODER_POOL"):
+        from airsweeper.listen.pool import decoder_pool
+
+        digital = {f"listen-{mode}" for mode in amateur.CALLS - events.ANALOGUE}
+        if any(req.decoder in digital for req in work.requests):
+            voice_pool = decoder_pool(Path(launcher), forward_program=True)
     with (
+        voice_pool as voice_decoder,
         checkpoint.staging(work) as staging,
         ThreadPoolExecutor(max_workers=width) if parallel else nullcontext() as pool,
     ):
         neighbours = association.Neighbours(work)
-        rows, errors, elapsed, digest = _scan(work, parent, staging, pool, width, neighbours)
+        rows, errors, elapsed, digest = _scan(
+            work, parent, staging, pool, width, neighbours, voice_decoder
+        )
         # Only now is every reading of a call known, and no audio has left the staging folder yet.
         # They are compared as the store will write them, where a run of headers is one row.
         heard = defaultdict(list)
@@ -658,7 +671,7 @@ def publish(staging: Path, folder: Path, group: str, name: str) -> None:
 
 
 def _scan(
-    work: Work, parent: dict | None, staging: Path, pool, width: int, neighbours
+    work: Work, parent: dict | None, staging: Path, pool, width: int, neighbours, voice_decoder
 ) -> tuple[Results, Errors, float, str | None]:
     job = telemetry.start(parent=parent, kind="worker")
     rows: Results = {}
@@ -1009,6 +1022,9 @@ def _scan(
                                         work.path,
                                         own,
                                         stop,
+                                        decoder=voice_decoder
+                                        if mode not in events.ANALOGUE
+                                        else None,
                                     )
                             else:
                                 out = list(events.voice(meta, channel, mode, staging, work.path))

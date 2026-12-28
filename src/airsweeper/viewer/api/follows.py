@@ -178,11 +178,20 @@ async def seen(request: Request) -> JSONResponse:
 
 
 async def remove(request: Request) -> JSONResponse:
-    """Stop following this choice and forget its read position."""
+    """Forget the follow's read position without removing any alert."""
+    key = request.path_params["id"]
     async with tables(request.app.state.db.edit()) as conn:
-        await conn.execute(
-            "DELETE FROM viewer.follow WHERE listed AND id=%s", (request.path_params["id"],)
+        rows = await conn.execute(
+            "SELECT alert IS NOT NULL FROM viewer.follow WHERE listed AND id=%s FOR UPDATE", (key,)
         )
+        if row := await rows.fetchone():
+            if row[0]:
+                await conn.execute(
+                    "UPDATE viewer.follow SET listed=false,marked=NULL WHERE id=%s", (key,)
+                )
+                await conn.execute("DELETE FROM viewer.follow_seen WHERE follow=%s", (key,))
+            else:
+                await conn.execute("DELETE FROM viewer.follow WHERE id=%s", (key,))
     return JSONResponse({})
 
 

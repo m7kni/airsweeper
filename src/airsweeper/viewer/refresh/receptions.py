@@ -60,7 +60,7 @@ async def follow_transcripts(conn: AsyncConnection) -> None:
     )
 
 
-@refresh.step(STEP)
+@refresh.step(STEP, depends=("search",))
 async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
     """Replace this recording's comparable items and the time it covered on each frequency."""
     # Keep the follower's invalidation from being overwritten by an in-flight rebuild.

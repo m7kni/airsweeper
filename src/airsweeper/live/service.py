@@ -9,6 +9,7 @@ import os
 import sqlite3
 import sys
 import time
+from collections import deque
 from collections.abc import Generator
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
@@ -49,6 +50,32 @@ class Message:
     kind: str
     head: dict[str, Any]
     data: bytes = b""
+
+
+class _EventFeed:
+    """Keep control notices in order and only the latest status and spectrum."""
+
+    def __init__(self) -> None:
+        self._notices: deque[Message] = deque()
+        self._latest: dict[str, Message] = {}
+        self._ready = asyncio.Event()
+
+    def put(self, message: Message) -> None:
+        if message.kind in ("warning", "released"):
+            self._notices.append(message)
+            if message.kind == "released":
+                self._latest.clear()  # nothing pending still describes this radio session
+        else:
+            self._latest[message.kind] = message
+        self._ready.set()
+
+    async def get(self) -> Message:
+        while not (self._notices or self._latest):
+            self._ready.clear()
+            await self._ready.wait()
+        if self._notices:
+            return self._notices.popleft()
+        return self._latest.pop(next(iter(self._latest)))
 
 
 def _iso(at: float) -> str:
@@ -95,6 +122,7 @@ class Station:
         self._number = 0
         self._turn = asyncio.Lock()
         self._queues: dict[asyncio.Queue[Message | None], tuple[str, ...]] = {}
+        self._events: set[_EventFeed] = set()
         self._used = time.monotonic()
         self._due_since = 0.0
         self._warned = 0.0
@@ -155,7 +183,21 @@ class Station:
             del self._queues[queue]
             self._used = time.monotonic()
 
+    @contextmanager
+    def events(self) -> Generator[_EventFeed]:
+        """Read notices ahead of status and spectrum without slowing the radio."""
+        feed = _EventFeed()
+        self._events.add(feed)
+        try:
+            yield feed
+        finally:
+            self._events.remove(feed)
+            self._used = time.monotonic()
+
     def _tell(self, message: Message | None) -> None:
+        if message is not None and message.kind in ("warning", "released", "status", "spectrum"):
+            for feed in self._events:
+                feed.put(message)
         for queue, kinds in self._queues.items():
             if message is None or message.kind in kinds:
                 if queue.full():
@@ -398,7 +440,7 @@ class Station:
                     self._tell(
                         Message("warning", {"seconds": round(left), **self.status()["warning"]})
                     )
-            if self._queues or self.recording:
+            if self._queues or self._events or self.recording:
                 self._used = now
             elif now - self._used > self.service.config.live.idle_s and not self._turn.locked():
                 with suppress(Refused):

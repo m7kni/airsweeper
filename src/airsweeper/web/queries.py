@@ -363,7 +363,7 @@ class Queries:
             **self._signal(row, heard),
             "capped": bool(row["capped"]),
             "description": known[row["type"]].description if row["type"] in known else None,
-            "band_detail": _band(band) if band else None,
+            "band_detail": _band(band, row["type"]) if band else None,
             "allocated_to": reference.allocations(country, row["centre_hz"]),
             "channel": packs.channel(country, row["centre_hz"]),
             "possible_users": [asdict(user) for user in users],
@@ -659,13 +659,14 @@ def _numbers(values: np.ndarray) -> list[float | None]:
     return [None if np.isnan(v) else round(float(v), 1) for v in values]
 
 
-def _band(band: packs.Band) -> dict[str, Any]:
+def _band(band: packs.Band, type_id: str | None = None) -> dict[str, Any]:
+    raster = band.raster_for(type_id)[0] if type_id is not None else band.raster_hz
     return {
         "low_hz": band.low_hz,
         "high_hz": band.high_hz,
         "name": band.name,
         "types": [_type(t) for t in band.types],
-        "raster_hz": band.raster_hz,
+        "raster_hz": raster,
         "source": band.source,
     }
 

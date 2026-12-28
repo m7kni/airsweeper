@@ -79,6 +79,8 @@ ORGANISATION = frozenset(
     ]
 )
 MOST = 20
+_NARROW_SLACK_HZ = 3_000
+_WIDE_CHANNEL_HZ = 25_000
 
 
 class RegisterError(Exception):
@@ -200,20 +202,29 @@ class Register:
         lines = zstd.decompress(packed).decode().splitlines()
         self.dated = lines[0].rsplit(" ", 1)[-1]
         self.lines = lines[2:]
-        self.hz = [int(line.split(",", 1)[0]) for line in self.lines]
+        self.hz: list[int] = []
+        self._wide: list[tuple[int, int, int]] = []
+        for index, line in enumerate(self.lines):
+            centre, width, _ = line.split(",", 2)
+            hz, width_hz = int(centre), int(width or 0)
+            self.hz.append(hz)
+            if width_hz >= _WIDE_CHANNEL_HZ:
+                half = width_hz // 2
+                self._wide.append((index, hz - half, hz + half))
 
     def possible_users(
         self, centre_hz: int, type_id: str | None = None, location: Location | None = None
     ) -> list[User]:
-        reach = 12_500
-        first = bisect_left(self.hz, centre_hz - reach)
-        last = bisect_right(self.hz, centre_hz + reach)
+        first = bisect_left(self.hz, centre_hz - _NARROW_SLACK_HZ)
+        last = bisect_right(self.hz, centre_hz + _NARROW_SLACK_HZ)
+        indices = list(range(first, last))
+        # Check wide rows separately so one very wide licence does not widen every search.
+        indices.extend(
+            i for i, low, high in self._wide if not first <= i < last and low <= centre_hz <= high
+        )
         found: dict[tuple[str, str, int], User] = {}
-        for row in csv.reader(self.lines[first:last]):
-            hz, width = int(row[0]), int(row[1] or 0)
-            slack = max(3000, width // 2) if width >= 25_000 else 3000
-            if abs(hz - centre_hz) > slack:
-                continue
+        for row in csv.reader(self.lines[i] for i in sorted(indices)):
+            hz = int(row[0])
             km = None
             if location and row[7]:
                 km = round(distance_km(location, float(row[7]), float(row[8])))
@@ -232,12 +243,20 @@ def _order(user: User) -> tuple[bool, bool, int, str]:
 def fits(emission: str, type_id: str | None) -> bool:
     """Whether an ITU emission code, such as 8K50F3E, is of the same kind as a type."""
     kind = emission[4:7]
-    if not kind or type_id is None:
+    if len(kind) != 3 or type_id is None:
         return False
     if type_id == "am-voice":
         return kind[0] in "AHJR"
-    analogue = kind[1:] in {"3E", "2D", "2E"}
-    return analogue if type_id == "nfm-voice" else not analogue
+    # ITU emission classes (Radio Regulations, Appendix 1): type of modulation,
+    # nature of the modulating signal and type of information, after the bandwidth.
+    if type_id == "ssb-voice":
+        return kind in {"H3E", "J3E", "R3E"}
+    if type_id in {"wfm", "rds"}:
+        return kind in {"F3E", "F8E"}
+    if type_id == "radio-mic":
+        return kind == "F3E"
+    voice = kind[1:] in {"3E", "2D", "2E"}
+    return voice if type_id == "nfm-voice" else not (voice or kind == "F8E")
 
 
 def distance_km(here: Location, lat: float, lon: float) -> float:
