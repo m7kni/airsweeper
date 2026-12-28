@@ -126,6 +126,19 @@ class Tones:
     share: float
 
 
+def _tone_power(parts: Samples, step: float) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+    """Power share of each line and total power around its putative carrier."""
+    # Padding to a faster length would move the three bins used to measure each line.
+    power = np.abs(fft.fft(parts, axis=1)) ** 2
+    line = power + np.roll(power, 1, axis=1) + np.roll(power, -1, axis=1)
+    reach = round(100_000 / step)
+    # the carrier lies 67.7 kHz below the tone
+    around = ndimage.uniform_filter1d(power, 2 * reach + 1, axis=1, mode="wrap") * (2 * reach + 1)
+    del power
+    around = np.roll(around, round(TONE_HZ / step), axis=1)
+    return np.divide(line, np.maximum(around, 1e-30), out=line), around
+
+
 def find_tones(x: Samples, rate_hz: float) -> Tones | None:
     """Moments of 0.4 ms when nearly all power near a frequency sits in one line."""
     size, hop = round(384e-6 * rate_hz), round(128e-6 * rate_hz)
@@ -133,21 +146,34 @@ def find_tones(x: Samples, rate_hz: float) -> Tones | None:
     if rows < 32:
         return None
     parts = np.lib.stride_tricks.sliding_window_view(x, size)[::hop]
-    power = np.abs(fft.fft(parts, axis=1)) ** 2
     step = rate_hz / size
-    line = power + np.roll(power, 1, axis=1) + np.roll(power, -1, axis=1)
-    reach = round(100_000 / step)
-    # the carrier lies 67.7 kHz below the tone
-    around = ndimage.uniform_filter1d(power, 2 * reach + 1, axis=1, mode="wrap") * (2 * reach + 1)
-    del power
-    around = np.roll(around, round(TONE_HZ / step), axis=1)
-    loud = around > 0.3 * np.percentile(around.max(axis=1), 90)
-    # Each matrix can occupy tens of MiB on a wide channel.
-    np.maximum(around, 1e-30, out=around)
-    share = np.divide(line, around, out=line)
-    share[~loud] = 0
-    best = np.argmax(share, axis=1)
-    top = share[np.arange(rows), best]
+    batch = 256
+    peak = np.empty(rows, np.float32)
+    level = np.empty(rows, np.float32)
+    best = np.empty(rows, np.intp)
+    top = np.empty(rows, np.float32)
+    for start in range(0, rows, batch):
+        block = slice(start, start + batch)
+        share, around = _tone_power(parts[block], step)
+        peak[block] = around.max(axis=1)
+        best[block] = np.argmax(share, axis=1)
+        pick = np.arange(len(share)), best[block]
+        top[block], level[block] = share[pick], around[pick]
+        del share, around
+
+    # The loudness cut spans the whole channel. Only revisit a row if its winner is
+    # too quiet but a weaker share could still pass both cuts.
+    threshold = 0.3 * np.percentile(peak, 90)
+    quiet = ~(level > threshold)
+    retry = np.flatnonzero(quiet & (peak > threshold) & (top > 0.6))
+    top[quiet] = 0
+    for start in range(0, retry.size, batch):
+        indices = retry[start : start + batch]
+        share, around = _tone_power(parts[indices], step)
+        share[~(around > threshold)] = 0
+        best[indices] = np.argmax(share, axis=1)
+        top[indices] = share[np.arange(indices.size), best[indices]]
+        del share, around
     hit = (top > 0.6) & (top < 1.6)
     if not 3 <= hit.sum() < 0.15 * rows:
         return None
