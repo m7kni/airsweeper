@@ -36,9 +36,12 @@ STRONG_DB = 30  # the loader keeps an index of items from this strength on
 COLUMNS = {"text": "text", "said": "transcript", "type": "title", "place": "place"}
 _EDITED = "EXISTS(SELECT FROM viewer.edit d WHERE d.item=v.id{})"
 _ITEM = "EXISTS(SELECT FROM viewer.item v WHERE v.recording=r.uid AND v.key=e.event_key AND {})"
+# A regroup can change a call in place. Check freshness on the indexed branch
+# only: an independent correction or party may still match the same event.
 # As a value and not as EXISTS: with OR around it, the search extension cannot plan the latter.
 _ROW = """coalesce((SELECT {} FROM viewer_derived.search_item s
-    WHERE s.recording=r.uid AND s.uid=e.uid AND s.event=e.id AND s.t=e.t),false)"""
+    WHERE s.recording=r.uid AND s.uid=e.uid AND s.event=e.id AND s.t=e.t
+    AND (e.kind<>'call' OR NOT e.encrypted OR s.encrypted)),false)"""
 # OFFSET 0 keeps PostgreSQL from reading every link of a busy identity at once.
 _PARTY = """EXISTS(SELECT FROM event_party x
     WHERE x.event_id=e.id AND x.party_id IN ({}){} OFFSET 0)"""
@@ -568,9 +571,6 @@ async def _terms(conn: AsyncConnection, match: Match) -> None:
     match.terms = [Term(one, []) for one in (*given.identities, *given.words)]
     await _people(conn, match.terms, given.mode)
     await _written(conn, match)
-    # A regroup may change a call in place before the worker remakes its search row.
-    if given.words:
-        match.add(f"(e.kind<>'call' OR NOT e.encrypted OR {_ROW.format('s.encrypted')})")
     role = f" AND x.role=ANY({match.value(list(given.roles))})" if given.roles else ""
     for term in match.terms:
         named = _numbers([one.party for one in term.people])

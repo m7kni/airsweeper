@@ -246,10 +246,16 @@ class Rows(_Smaller):
         hints = " AND ".join([*self.match.hints, before])
         # The row must be made from this very load of the item, or its words may be old ones.
         return (
-            f"""SELECT s.t,s.uid,s.recording,s.event FROM viewer_derived.search_item s WHERE {hints}
+            f"""SELECT s.t,s.uid,s.recording,s.event,s.encrypted FROM viewer_derived.search_item s WHERE {hints}
             ORDER BY s.t DESC,s.uid DESC,s.recording DESC""",
             values,
-            " AND ".join(["e.id=c.event AND e.t=c.t", *self.match.unproven]),
+            " AND ".join(
+                [
+                    "e.id=c.event AND e.t=c.t",
+                    "(e.kind<>'call' OR NOT e.encrypted OR c.encrypted)",
+                    *self.match.unproven,
+                ]
+            ),
         )
 
 
