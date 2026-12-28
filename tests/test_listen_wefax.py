@@ -103,3 +103,61 @@ def test_wefax_cli(tmp_path, monkeypatch, capsys):
     with Image.open(path) as image:
         assert image.size == (1809, 14)
         assert np.abs(np.asarray(image, dtype=int) - expected[:, :, None]).mean() < 2
+
+
+def test_wefax_cli_multiple_charts(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
+    rate = 12000
+    pixels = geometry()
+    # A short stop, then phasing without a new start tone. There is no gap in the capture.
+    first = capture(pixels, rate)[: 44 * rate]
+    second = capture(pixels[::-1], rate)[5 * rate :]
+    partial = capture(pixels[:, ::-1], rate)[: 39 * rate + rate // 4]
+    iq = np.concatenate((first, second, partial))
+    write_scene(tmp_path / "recordings", "invented-charts", iq, 10_111_900, rate)
+    out = tmp_path / "private"
+    db = out / "listen.db"
+    args = [
+        "listen",
+        "10.1119",
+        "--mode",
+        "wefax",
+        "--save-data",
+        "--data",
+        str(tmp_path),
+        "--out",
+        str(out),
+        "--database",
+        str(db),
+    ]
+
+    def observations():
+        with closing(sqlite3.connect(db)) as connection:
+            return connection.execute(
+                "SELECT event_key,sample_offset,fields FROM observations ORDER BY sample_offset"
+            ).fetchall()
+
+    assert cli.main(args) == 0
+    rows = observations()
+    assert len(rows) == 3, "expected two complete weather fax charts and one terminal partial chart"
+    for (_, sample, fields), (start, expected, complete) in zip(
+        rows,
+        [
+            (35, pixels, True),
+            (first.size / rate + 30, pixels[::-1], True),
+            ((first.size + second.size) / rate + 35, pixels[:8, ::-1], False),
+        ],
+        strict=True,
+    ):
+        assert sample / rate == pytest.approx(start, abs=0.001)
+        picture = json.loads(fields)["decoded"]
+        assert picture["complete"] is complete
+        with Image.open(out / picture["file"]) as image:
+            assert image.size == (1809, len(expected))
+            assert np.abs(np.asarray(image, dtype=int) - expected[:, :, None]).mean() < 2
+
+    files = set(out.glob("*.ppm"))
+    assert len(files) == 3
+    assert cli.main(args) == 0
+    assert observations() == rows and set(out.glob("*.ppm")) == files
