@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
@@ -196,15 +196,15 @@ def _filters(page: Page, viewer: Viewer) -> None:
     expect(page.get_by_label("Site", exact=True)).to_have_value("6")
 
 
-def _busy_rows(viewer: Viewer, rows: int) -> None:
+def _busy_rows(viewer: Viewer, rows: int, *, first: int = 1) -> None:
     viewer.pg.execute(
         """INSERT INTO event(t,freq_hz,uid,event_key,recording_id,protocol_id,
         decoder_id,kind,checked,frame_type)
         SELECT t+n*interval '1 millisecond',freq_hz,left(k,32)::uuid,k,recording_id,
             protocol_id,decoder_id,kind,checked,'busy'
         FROM (SELECT * FROM event WHERE frame_type='channel grant' LIMIT 1) original,
-            (SELECT n,encode(sha256(int8send(n)),'hex') k FROM generate_series(1,%s) n) numbers""",
-        (rows,),
+            (SELECT n,encode(sha256(int8send(n)),'hex') k FROM generate_series(%s::int,%s) n) numbers""",
+        (first, rows),
     )
     viewer.pg.execute("UPDATE batch SET copied=clock_timestamp()")
 
@@ -250,6 +250,13 @@ def _busy_keyboard(page: Page, viewer: Viewer) -> None:
     further = page.get_by_role("button", name="Count further")
     expect(further).to_be_visible()
     viewer.tab_to(page, further)
+    fault = "503 for /api/v1/trunked/summary"
+    viewer.expected.add(fault)
+    with viewer.pg.transaction():
+        viewer.pg.execute("LOCK TABLE protocol IN ACCESS EXCLUSIVE MODE")
+        page.keyboard.press("Enter")
+        expect(page.get_by_role("button", name="Count again")).to_be_focused()
+    viewer.expected.remove(fault)
     page.keyboard.press("Enter")
     expect(total).to_contain_text("At least 20,000 frames")
     expect(further).to_be_focused()
@@ -282,6 +289,47 @@ def _busy_keyboard(page: Page, viewer: Viewer) -> None:
     assert rows.evaluate_all("rows => rows.map(row => row.dataset.key)") == [k for (k,) in wanted]
 
 
+def _burst(page: Page, viewer: Viewer) -> None:
+    """Continue through the same recording at one frame per millisecond."""
+    _busy_rows(viewer, 500001, first=20002)
+    viewer.pg.execute("ANALYSE event")
+    further = page.get_by_role("button", name="Count further")
+    total = page.locator("#trunk-total")
+    summary = "**/api/v1/trunked/summary?*"
+    marker = None
+    counted = 0
+    before = trunked.END
+    while True:
+        with page.expect_response(summary) as reply:
+            if marker is None:
+                page.reload()
+            else:
+                page.keyboard.press("Enter")
+        assert reply.value.ok, reply.value.text()
+        data = reply.value.json()
+        if marker is None:
+            marker = data["marker"]
+            expect(further).to_be_visible()
+            viewer.tab_to(page, further)
+        assert marker and data["marker"] == marker
+        # Every timestamp in this burst is unique. Check each section independently.
+        start = datetime.fromisoformat(data["searched_back_to"]) if data["after"] else trunked.START
+        assert start < before
+        assert viewer.pg.execute(
+            "SELECT count(*) FROM event WHERE frame_type='busy' AND t>=%s AND t<%s",
+            (start, before),
+        ).fetchone() == (data["events"],)
+        before = start
+        counted += data["events"]
+        if not data["after"]:
+            break
+        expect(total).to_contain_text(f"At least {counted:,} frames")
+        expect(further).to_be_focused()
+    assert counted == 500001 and data["count_state"] == "exact"
+    expect(total).to_have_text("500,001 frames")
+    expect(total).to_be_focused()
+
+
 def keyboard(page: Page, viewer: Viewer) -> None:
     initialise(viewer)
     page.goto(viewer.url + address())
@@ -303,3 +351,4 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     expect(panel).to_be_visible()
     expect(panel.get_by_role("heading", name="EX-Handset to EX-Group", exact=True)).to_be_visible()
     _busy_keyboard(page, viewer)
+    _burst(page, viewer)

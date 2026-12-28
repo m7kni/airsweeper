@@ -104,6 +104,7 @@ class Match:
     corrected: list[str] = field(default_factory=list)  # over v, one for each decoder field
     touched: list[str] = field(default_factory=list)  # over v; edits that can make an item fit
     kinds: tuple[str, ...] | None = None  # of the items to look at; None for every kind
+    lookup_recording: bool = False  # keep the event scan in time order for expensive filters
     nothing: bool = False  # some part of the filter fits no item at all
     notes: list[str] = field(default_factory=list)
 
