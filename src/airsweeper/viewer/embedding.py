@@ -38,9 +38,9 @@ async def settings(conn: AsyncConnection, config: Settings) -> dict[str, Any]:
         "revision": 0,
         "types": TYPES,
         "configured": False,
-        "model": sender.MODEL,
-        "dimensions": sender.DIMENSIONS,
-        "price": float(sender.PRICE),
+        "model": server["model"] if server else sender.MODEL,
+        "dimensions": server["dimensions"] if server else sender.DIMENSIONS,
+        "price": float(server["price_per_million"] if server else sender.PRICE),
         "spent": 0,
         "dollars": 0,
         "left": float(sender.LIMIT),
@@ -123,22 +123,32 @@ async def send(config: Settings, options: dict, passages: dict, query: str | Non
         ) from error
 
 
-# The search copy uses the first half of the digest as its UUID.
 MODEL_ID = f"""(SELECT id FROM radio.embedding_model
     WHERE name='{sender.MODEL}' AND dimensions={sender.DIMENSIONS})"""
-JOIN = f"""LEFT JOIN radio.embedding b ON b.model={MODEL_ID}
-    AND b.text_hash=left(encode(x.digest,'hex'),32)::uuid AND vector_dims(b.vec)=1024
-    LEFT JOIN radio.embedding_send s ON s.model={MODEL_ID}
-    AND s.text_hash=left(encode(x.digest,'hex'),32)::uuid"""
 
 
-async def cached(conn: AsyncConnection, query: str) -> str | None:
+def _join(name: str, dimensions: str) -> str:
+    """The search copy uses the first half of the digest as its UUID."""
+    return f"""LEFT JOIN radio.embedding_model m ON m.name={name} AND m.dimensions={dimensions}
+        LEFT JOIN radio.embedding b ON b.model=m.id
+        AND b.text_hash=left(encode(x.digest,'hex'),32)::uuid AND vector_dims(b.vec)=m.dimensions
+        LEFT JOIN radio.embedding_send s ON s.model=m.id
+        AND s.text_hash=left(encode(x.digest,'hex'),32)::uuid"""
+
+
+async def cached(
+    conn: AsyncConnection,
+    query: str,
+    model: str = sender.MODEL,
+    dimensions: int = sender.DIMENSIONS,
+) -> str | None:
     """Opening an address can read a vector. Only Search may buy one."""
     row = await (
         await conn.execute(
-            f"""SELECT vec::text FROM radio.embedding WHERE model={MODEL_ID}
-        AND text_hash=left(encode(sha256(convert_to(%s,'UTF8')),'hex'),32)::uuid AND vector_dims(vec)=1024""",
-            (query,),
+            """SELECT vec::text FROM radio.embedding WHERE model=(
+            SELECT id FROM radio.embedding_model WHERE name=%s AND dimensions=%s)
+        AND text_hash=left(encode(sha256(convert_to(%s,'UTF8')),'hex'),32)::uuid AND vector_dims(vec)=%s""",
+            (model, dimensions, query, dimensions),
         )
     ).fetchone()
     return row[0] if row else None
@@ -174,7 +184,8 @@ async def passages(
         raw
         if recording is not None
         else f"""SELECT x.*,s.reserved AS updated,b.text_hash IS NOT NULL AS ready
-        FROM ({raw}) x {JOIN} ORDER BY x.t DESC,x.id,x.field,x.digest"""
+        FROM ({raw}) x {_join(found.value(options["model"]), found.value(options["dimensions"]))}
+        ORDER BY x.t DESC,x.id,x.field,x.digest"""
     )
     async with conn.cursor("passages", row_factory=dict_row) as cur:
         await cur.execute(sql.encode(), found.params)
@@ -247,24 +258,40 @@ async def ranked(
         SELECT x.digest,left(encode(x.digest,'hex'),32)::uuid text_hash,
             max(x.t) newest,array_agg(x.event) events
         FROM {source} WHERE {where} GROUP BY x.digest)"""
-    asked = f"{found.value(vector)}::halfvec(1024)"
+    dimensions = int(options["dimensions"])
+    model = f"""(SELECT id FROM radio.embedding_model
+        WHERE name={found.value(options["model"])} AND dimensions={dimensions})"""
+    asked = f"{found.value(vector)}::halfvec({dimensions})"
+    # Match the dimension-specific partial indexes in listen_indexes.sql.
     if previous is None:
         await conn.execute("SET LOCAL hnsw.iterative_scan=strict_order")
         # Membership filters the ordered scan. IS TRUE keeps it a subplan, not a join.
-        # HNSW orders the neighbours it finds but can miss the best of a cluster
-        # of nearly parallel vectors. Include a neighbour beyond the page and
-        # its lookahead. Rank exactly if any gap is below float32 epsilon at 1.
+        # HNSW can miss neighbours even when the returned distances are well
+        # separated. For up to 1024 eligible texts (2 MiB of half vectors),
+        # fill every gap by primary key before sorting. For broader searches
+        # keep the indexed page and its lookahead unless distances nearly tie.
+        # Materialise candidates so a nested loop cannot repeat the point
+        # lookups for every group when the planner underestimates the filter.
         sql = f"""WITH {groups}, nearest AS MATERIALIZED (
-            SELECT b.text_hash,(b.vec::halfvec(1024)) <=> {asked} AS distance
-            FROM radio.embedding b WHERE b.model={MODEL_ID} AND vector_dims(b.vec)=1024
+            SELECT b.text_hash,(b.vec::halfvec({dimensions})) <=> {asked} AS distance
+            FROM radio.embedding b WHERE b.model={model} AND vector_dims(b.vec)={dimensions}
             AND (b.text_hash IN (SELECT text_hash FROM groups)) IS TRUE
-            ORDER BY distance LIMIT 52)
+            ORDER BY distance LIMIT 52),
+        bounded AS (SELECT NOT EXISTS (SELECT FROM groups OFFSET 1024)),
+        candidates AS MATERIALIZED (
+            SELECT text_hash,distance FROM nearest
+            UNION ALL
+            SELECT g.text_hash,(
+                SELECT b.vec <=> {asked} FROM radio.embedding b WHERE b.text_hash=g.text_hash
+                    AND b.model={model} AND vector_dims(b.vec)={dimensions})
+            FROM groups g WHERE (SELECT * FROM bounded)
+                AND g.text_hash NOT IN (SELECT text_hash FROM nearest))
             SELECT digest,newest,events,distance,
                 EXISTS(SELECT FROM groups g WHERE NOT EXISTS(
                     SELECT FROM radio.embedding b WHERE b.text_hash=g.text_hash
-                    AND b.model={MODEL_ID} AND vector_dims(b.vec)=1024 OFFSET 0))
-            FROM nearest JOIN groups USING(text_hash)
-            WHERE NOT EXISTS (
+                    AND b.model={model} AND vector_dims(b.vec)={dimensions} OFFSET 0))
+            FROM candidates JOIN groups USING(text_hash)
+            WHERE (SELECT * FROM bounded) OR NOT EXISTS (
                 SELECT FROM (SELECT distance,lag(distance) OVER (ORDER BY distance) AS prior
                     FROM nearest) pairs WHERE distance - prior < 1.2e-7)
             ORDER BY distance,newest DESC,digest DESC"""
@@ -279,13 +306,13 @@ async def ranked(
     if previous:
         digest = previous.uid.bytes + previous.recording.bytes
         seek = f"""WHERE (-distance,newest,digest) < (
-            (SELECT -(vec <=> {asked}) FROM radio.embedding WHERE model={MODEL_ID}
-                AND text_hash={found.value(previous.uid)} AND vector_dims(vec)=1024),
+            (SELECT -(vec <=> {asked}) FROM radio.embedding WHERE model={model}
+                AND text_hash={found.value(previous.uid)} AND vector_dims(vec)={dimensions}),
             {found.value(previous.t)}, {found.value(digest)}) OR distance IS NULL"""
     sql = f"""WITH {groups}, scores AS (
-        SELECT digest,newest,events,CASE WHEN vector_dims(b.vec)=1024
+        SELECT digest,newest,events,CASE WHEN vector_dims(b.vec)={dimensions}
             THEN b.vec <=> {asked} END AS distance
-        FROM groups LEFT JOIN radio.embedding b ON b.text_hash=groups.text_hash AND b.model={MODEL_ID})
+        FROM groups LEFT JOIN radio.embedding b ON b.text_hash=groups.text_hash AND b.model={model})
         SELECT digest,newest,events,distance,bool_or(distance IS NULL) OVER ()
         FROM scores {seek} ORDER BY distance NULLS LAST,newest DESC,digest DESC"""
     return await _ranked_page(conn, options, found, sql)
@@ -328,8 +355,8 @@ async def _ranked_page(conn: AsyncConnection, options: dict, found: match.Match,
 async def summary(conn: AsyncConnection, options: dict, position: tuple | None = None):
     """Use the worker's keys but read vector state live, including sends by the CLI."""
     fields = ["Message", "Transcript"] if options["speech"] else ["Message"]
-    params = (options["allowed"], fields)
-    source = f"""FROM viewer_derived.coverage_passage x {JOIN}
+    params = (options["model"], options["dimensions"], options["allowed"], fields)
+    source = f"""FROM viewer_derived.coverage_passage x {_join("%s", "%s")}
         WHERE x.protocol=ANY(%s::text[]) AND x.field=ANY(%s::text[])"""
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
@@ -338,7 +365,7 @@ async def summary(conn: AsyncConnection, options: dict, position: tuple | None =
             coalesce(sum(items) FILTER(WHERE b.text_hash IS NULL AND s.reserved IS NOT NULL),0)::bigint failed,
             coalesce(sum(items) FILTER(WHERE b.text_hash IS NULL AND s.reserved IS NULL),0)::bigint waiting,
             max(s.reserved)::text updated {source} GROUP BY day,field ORDER BY day DESC,field""".encode(),
-            (sender.MODEL, *params),
+            (options["model"], *params),
         )
         rows = await cur.fetchall()
     # Freeze arrivals. Seek *after* choosing the newest copy so an older copy
@@ -389,12 +416,20 @@ async def find(
             raise Problem("bad_page", "Use the continuation from the previous page.")
         token = search._Token.open(after, purpose, given) if after else None
         await match.compile(conn, given)
-        vector = await cached(conn, query) if options["enabled"] else None
+        vector = (
+            await cached(conn, query, options["model"], options["dimensions"])
+            if options["enabled"]
+            else None
+        )
     if not vector:
         if token:
             raise Problem("changed", "Start this search again.", 409)
         if not consent:
-            tokens = await asyncio.to_thread(sender.tokens, query) if options["enabled"] else 0
+            tokens = (
+                await asyncio.to_thread(sender.count_tokens, query, options["price"])
+                if options["enabled"]
+                else 0
+            )
             return {**options, "words": len(query.split()), "tokens": tokens, "query": query}
         _, vector = await send(config, options, {}, query)
     async with tables(db.read()) as conn:

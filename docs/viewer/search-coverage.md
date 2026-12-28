@@ -18,7 +18,7 @@ Edits and names are read when you open the page. A new speech reading can take t
 
 Meaning search is off by default. Exact and fuzzy searches work without it. Use a private viewer. Anyone who can open an editable viewer can change these settings and spend the allowance.
 
-1. Install the `search` extra. Preload the `cl100k_base` tokenizer for both processes. Give the viewer and the listener the same private JSON settings file, readable only by their account. Replace the example address with the base URL of your OpenAI-compatible gateway. The sender appends `/embeddings`. The gateway supplies the key.
+1. Install the `search` extra. Give the viewer and the listener the same private JSON settings file, readable only by their account. Replace the example address with the base URL of your OpenAI-compatible gateway. The sender appends `/embeddings`. For the paid model below, preload the `cl100k_base` tokenizer for both processes. The gateway supplies the key.
 
     ```json
     {
@@ -30,6 +30,10 @@ Meaning search is off by default. Exact and fuzzy searches work without it. Use 
       "tokens_per_day": 1000000
     }
     ```
+
+    To keep text on this computer, use a model server that runs offline and set `address` to its numeric loopback URL, for example `http://127.0.0.1:8080/v1`. A private IPv4 or unique local IPv6 address also works but sends text across the network. Check that the server does not forward requests.
+
+    Set `price_per_million` to `0`, `model` to your local model name and `dimensions` to `512`, `768` or `1024`. The name above is reserved for paid use. Give different models distinct names: the cache uses the name and dimensions together. Changing either local setting requires fresh permission. Omit `encoding`. Local requests need no tokenizer download and count one unit per UTF-8 byte towards the shared daily token limit. The dollar limit does not apply.
 
 2. Stop old embedding jobs. Upgrade the search copy as its owner. This command sends nothing.
 

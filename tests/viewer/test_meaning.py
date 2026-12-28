@@ -2,6 +2,8 @@
 
 import json
 import os
+import socket
+import sys
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -10,7 +12,7 @@ import pytest
 from psycopg import AsyncServerCursor
 
 from airsweeper import listen_embed
-from airsweeper.viewer import migrate
+from airsweeper.viewer import embedding, migrate
 from tests.viewer import data
 from tests.viewer.data import servers
 from tests.viewer.data.embeddings import MODEL, allow, gateway
@@ -94,6 +96,49 @@ def browser(world: World):
             world.settings, embedding=json.loads((world.folder / "embedding.json").read_bytes())
         )
         yield world.browser(), received
+
+
+@pytest.mark.parametrize("dimensions", [512, 1024])
+def test_local_meaning(world, dimensions, monkeypatch):
+    pg = world.pg
+    allow(pg)
+    pg.execute("TRUNCATE radio.embedding,radio.embedding_model,radio.embedding_send,radio.budget")
+    pg.execute("INSERT INTO radio.budget VALUES(current_date-1,1,10)")
+    pg.execute("UPDATE radio.embedding_control SET enabled=false")
+    with gateway(world.folder, model="example/local", dimensions=dimensions, price="0") as received:
+        server = json.loads((world.folder / "embedding.json").read_bytes())
+        monkeypatch.setattr(world, "settings", replace(world.settings, embedding=server))
+        client = world.browser()
+        connect = socket.socket.connect
+
+        def local(sock, address):
+            if sock.family in (socket.AF_INET, socket.AF_INET6):
+                assert address[0] in ("127.0.0.1", "::1")
+            return connect(sock, address)
+
+        monkeypatch.setattr(socket.socket, "connect", local)
+        monkeypatch.setitem(sys.modules, "tiktoken", None)
+        assert client.post(BASE + "meaning/settings", json=OPTIONS).is_success
+        report = client.get(BASE + "coverage").json()
+        assert report["model"] == "example/local" and report["dimensions"] == dimensions
+        assert report["price"] == report["left"] == 0
+        assert report["preview"]["tokens"] == len(MESSAGE) and not received
+        quote = report["preview"]["quote"]
+        assert client.post(BASE + "meaning/index", json={"quote": quote}).json() == {"indexed": 1}
+        query = BASE + "meaning/query"
+        assert client.post(query, json={"q": "car"}).json()["tokens"] == 3
+        for send in (True, False):
+            result = client.post(query, json={"q": "car", "send": send}).json()
+            assert [item["passage"] for item in result["items"]] == [MESSAGE]
+        assert received == [MESSAGE, "car"]
+        assert pg.execute(
+            "SELECT sum(dollars),sum(tokens) FROM radio.embedding_send"
+        ).fetchone() == (0, len(MESSAGE) + 3)
+        rows, waiting, _ = world.run(lambda conn: embedding.summary(conn, report))
+        assert not waiting and rows[0]["model"] == "example/local" and rows[0]["ready"] == 1
+        other = report | {"model": "another"}
+        rows, waiting, _ = world.run(lambda conn: embedding.summary(conn, other))
+        assert len(waiting) == 1 and rows[0]["ready"] == 0
 
 
 def test_preview_and_consent(browser):
