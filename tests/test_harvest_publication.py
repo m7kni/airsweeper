@@ -7,6 +7,7 @@ import signal
 import time
 from contextlib import nullcontext
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -201,6 +202,39 @@ class Accepted(Queue):
             assert "state='done'" in sql and "expires IS NULL" in sql
             return SimpleNamespace(fetchone=lambda: (self.artifact, self.digest, "worker"))
         return super().execute(sql, params)
+
+
+def test_readback_never_blocks_sibling_renewal(node, monkeypatch):
+    renewed = Event()
+    blocked = []
+
+    class Siblings(Accepted):
+        def execute(self, sql, params: tuple = ()):
+            if sql.startswith("UPDATE radio.harvest_job j SET heartbeat"):
+                if params[1] == [2]:
+                    renewed.set()
+                return [(i, 1) for i in params[1]]
+            return super().execute(sql, params)
+
+    def stalled(*args):
+        if not renewed.wait(timeout=1):
+            blocked.append(True)
+        raise OSError("unavailable")
+
+    seal(node)
+    node.target.parents[2].mkdir()
+    recording.execute(node.root)
+    other = leases.Lease(2, 1, 1, 1)
+    active = {
+        node.lease: cluster.Child(node.root, Mock(poll=lambda: 0), 1),
+        other: cluster.Child(node.spool / "2-1", Mock(poll=lambda: None), 2),
+    }
+    pg = Siblings()
+    monkeypatch.setattr(cluster, "_readback", stalled)
+    for _ in range(2):
+        cluster.supervise(pg, node.cfg, node.plan, [], node.spool, active, None, False, False)
+    assert renewed.is_set() and not blocked, "publication readback blocked sibling heartbeat"
+    assert list(active) == [other]
 
 
 def test_accepted_scene(node, tmp_path, monkeypatch):
