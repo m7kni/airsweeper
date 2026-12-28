@@ -9,7 +9,7 @@ from airsweeper.detectors.cellular import find_tones
 from airsweeper.model import Certainty
 from airsweeper.synth import generators
 from airsweeper.synth.base import IQ, Generator, fm, speech, unit
-from airsweeper.synth.cellular import GSM_HZ, gsm, nr
+from airsweeper.synth.cellular import GSM_HZ, NR_HZ, gsm, nr
 from airsweeper.synth.scene import Placement
 from tests.harness import analyse, assert_named, evidence
 
@@ -66,6 +66,18 @@ def test_public_sync_multiframe(type_id: str) -> None:
     assert found.facts["long_sync_ms"] == 50.77
 
 
+@pytest.mark.parametrize("period_ms", [5, 10, 40])
+def test_nr_reports_the_observed_interval_not_the_search_period(period_ms: int) -> None:
+    signal = Generator(
+        "nr", NR_HZ, 4_500_000, (0, 0), lambda rng, s: nr(rng, s, period_ms=period_ms)
+    )
+    found = analyse([Placement(signal, CENTRE, 20)], CENTRE, 0.35, 1, 6_000_000, OWN)
+    assert [o.named.type for o in found if o.named.type] == ["nr"]
+    (sync,) = [e for o in found if (e := evidence(o, "nr"))]
+    assert sync.facts["sync_ms"] == period_ms
+    assert 220 // period_ms <= int(sync.facts["sync_bursts"]) <= 225 // period_ms + 1
+
+
 def test_every_tone_is_followed_by_a_synchronisation_burst() -> None:
     found = evidence(assert_named("gsm", Certainty.MEASURED, detectors=OWN), "gsm")
     assert found is not None
@@ -94,6 +106,8 @@ def test_traffic_carrier_without_tones(offset: int) -> None:
     assert len(kept) == 1
     assert "slots" in kept[0].facts
     assert "tones" not in kept[0].facts
+    assert "multiframe_boundaries" not in kept[0].facts
+    assert "long_sync_ms" not in kept[0].facts
 
 
 def test_railway_band_ends_at_925_mhz() -> None:
@@ -118,6 +132,7 @@ def test_neighbours_in_a_wide_slice_keep_their_names_and_edges() -> None:
     kept_nr = [e for o in found if (e := evidence(o, "nr"))]
     assert len(kept_nr) == 1
     assert kept_nr[0].facts["spacing_hz"] == 30_000
+    assert kept_nr[0].facts["sync_ms"] == 20
 
 
 def test_without_a_synchronisation_signal_it_stays_ofdm() -> None:
