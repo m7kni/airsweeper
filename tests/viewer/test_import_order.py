@@ -113,11 +113,11 @@ def test_public_pair_rank(world: World, refreshed: bool) -> None:
     items = trunked(client, "items", view="timeline", **directed)["items"]
     assert [row["t"][11:13] for row in items] == ["12", "11", "10", "09"]
     if refreshed:
-        summary = get(client, "pairs", limit=1, **span)
+        summary = get(client, "pairs", 200, limit=1, **span)
         assert summary["more"]
         [first] = summary["pairs"]
         assert (first["from"]["id"], first["to"]["id"], first["events"]) == (a, b, 5)
-        assert len(get(client, "pairs", **span)["pairs"]) == 43
+        assert len(get(client, "pairs", 200, **span)["pairs"]) == 43
 
 
 @pytest.mark.parametrize("refreshed", [False, True])
