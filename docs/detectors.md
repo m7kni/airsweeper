@@ -154,6 +154,12 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | Mains-rate pulses | good | synthetic recordings | - | Short pulses repeat at 50 or 60 Hz. The receiver checks their timing and harmonics to distinguish them from smooth hum. |
 | Interference: broadband pulses | experimental | synthetic recordings | - | Very short bursts that fill the whole slice, from sparks, switches, motors or electric fences. |
 
+## lj1200
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| LJ1200 tracking tower | good | real and synthetic recordings | - | A radio tower of a stolen vehicle tracking system. It sends short trains of two audio tones with checked commands for the units in vehicles. |
+
 ## lora
 
 | Type | Status | Tested against | Also checked with | What it is |
