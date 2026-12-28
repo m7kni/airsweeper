@@ -39,6 +39,8 @@ sys.modules["soundfile"] = SimpleNamespace(
 sys.modules["dpdfnet"] = SimpleNamespace(enhance=lambda data, *args, **kwargs: data)
 print("stdout-program-marker")
 print("stderr-program-marker", file=sys.stderr)
+if len(sys.argv) != 4:
+    raise SystemExit("unexpected interpreter arguments")
 sys.argv = sys.argv[2:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
