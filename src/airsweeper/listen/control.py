@@ -27,6 +27,11 @@ def read(iq: IQ, cut: Cut, hz: int, mode: str) -> Batch:
             sample = base + round(RATE * delay)
             if not start <= sample < start + 4 * RATE:
                 continue
+            verdict = (
+                "LICH parity and CAC CRC16"
+                if mode == "nxdn-data" and fields.get("variant") == "cac"
+                else check
+            )
             batch.messages.append(
                 {
                     "utc": (
@@ -36,7 +41,7 @@ def read(iq: IQ, cut: Cut, hz: int, mode: str) -> Batch:
                     "sample_offset": cut.first + round(sample * cut.rate / RATE),
                     "mode": mode,
                     "decoder": mode,
-                    "decoder_version": {"p25-data": "5", "edacs": "2", "nxdn-data": "3"}.get(
+                    "decoder_version": {"p25-data": "5", "edacs": "2", "nxdn-data": "4"}.get(
                         mode, "1"
                     ),
                     "decoded": fields,
@@ -51,7 +56,7 @@ def read(iq: IQ, cut: Cut, hz: int, mode: str) -> Batch:
                         if fields.get("variant") == "lcch"
                         else "DUID, RS parity and MAC CRC12",
                         "packet": "NID BCH, PDU CRC16 and CRC32",
-                    }.get(fields["type"], check),
+                    }.get(fields["type"], verdict),
                 }
             )
     return batch

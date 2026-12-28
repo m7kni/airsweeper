@@ -101,6 +101,15 @@ remove its old listening copy before running the command again. For sealed share
 results, use the [private listening-copy directory](web-page.md#browse-a-shared-harvest)
 instead of writing beside the originals.
 
+## Read NXDN Type C control messages
+
+Use `--mode nxdn-data --database calls/listen.db --save-data` on the control
+frequency. The reader checks outbound common access frames at 2,400 or 4,800
+symbols per second. Single messages can report voice assignments, site and
+neighbour information, control channel numbers and registration responses or
+commands. The channel numbers assume logical channel addressing, not direct
+frequency assignment. Tests use invented frames and damaged checksums.
+
 ## Keep a digital squelch code without speech
 
 Run `airsweeper listen 440 --mode dcs --database calls/listen.db --save-data`.
