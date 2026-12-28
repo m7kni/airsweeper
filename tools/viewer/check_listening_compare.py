@@ -61,9 +61,23 @@ def switch(page: Page, previous: str, next_: str) -> None:
 
 def check(page: Page, viewer: Viewer) -> None:
     fixture(viewer)
+    key = keys(viewer)["ex-lamp-compare.mp3"]
+    visit(page, viewer, f"#/calls?item={key}")
+    page.get_by_role("button", name="Add to queue", exact=True).click()
+    expect(page.locator("#player")).to_be_visible()
     start(page, viewer, "sound")
     page.locator('audio[aria-label="Sound A"]').evaluate("a => { a.pause(); a.currentTime = 3.5; }")
     switch(page, "A", "B")
+    page.evaluate("document.activeElement.blur()")
+    sound = page.locator('audio[aria-label="Sound B"]')
+    queue = page.locator("#player audio")
+    expect(queue).to_have_js_property("paused", True)
+    page.keyboard.press("Space")
+    assert sound.evaluate("a => a.paused"), "Space did not pause the selected comparison"
+    assert queue.evaluate("a => a.paused"), "Space started the queue during a comparison"
+    page.keyboard.press("Space")
+    expect(sound).to_have_js_property("paused", False)
+    assert queue.evaluate("a => a.paused")
     switch(page, "B", "C")
     switch(page, "C", "A")
 
