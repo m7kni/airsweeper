@@ -14,6 +14,39 @@ from tests.harness import analyse, assert_named
 OWN = ["steady-comb", "pulsed-comb", "pulses", "carrier"]
 
 
+@pytest.mark.parametrize("rate", [2_400_000, 5_000_000])
+@pytest.mark.parametrize("snr", [10, 20])
+def test_whole_slice_pulses(rate: int, snr: int) -> None:
+    """Repeated radio bursts have shoulders, unlike a whole-slice impulse."""
+    from dataclasses import replace
+
+    hz = 2_430_000_000
+    waves = generators()
+    # White noise at the recording rate, not upsampled narrow pulses.
+    source = waves["pulses"]
+    pulse = replace(
+        source,
+        rate_hz=rate,
+        width_hz=0.8 * rate,
+        make=lambda rng, seconds: source.make(rng, seconds * rate / source.rate_hz),
+    )
+    for wave, expected, seconds in [
+        (pulse, "pulses", 2.0),
+        (waves["ieee802154"], "ieee802154", 1.0),
+    ]:
+        found = analyse(
+            [Placement(wave, hz, snr)],
+            hz,
+            seconds,
+            rate_hz=rate,
+            detectors=["ieee802154", "pulses"],
+        )
+        assert not any(f.error for o in found for f in o.findings)
+        assert {o.named.type for o in found if o.named.certainty >= Certainty.MEASURED} == {
+            expected
+        }
+
+
 @pytest.mark.parametrize("type_id", ["comb-steady", "comb-pulsed", "pulses", "carrier"])
 @pytest.mark.parametrize("seed", [1, 2])
 def test_named(type_id: str, seed: int) -> None:

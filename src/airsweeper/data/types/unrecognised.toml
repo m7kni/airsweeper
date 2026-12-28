@@ -286,7 +286,7 @@ kind = "signal"
 parent = "short-range-device"
 recognition = "none"
 description = "Smart home networks at 2.4 GHz. Smart meters near 868 MHz are a type of their own."
-reason = "The smart meter check does not cover Zigbee or Thread at 2.4 GHz."
+reason = "The IEEE 802.15.4 radio signal alone does not distinguish Zigbee from Thread."
 
 [homematic]
 label = "Homematic, EnOcean and similar"

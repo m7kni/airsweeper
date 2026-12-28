@@ -29,6 +29,7 @@ from airsweeper.model import (
     score_count,
     score_db,
 )
+from airsweeper.survey import UNDER, Survey
 
 SPACING_HZ = (20_000, 320_000)
 TEETH = 8
@@ -294,9 +295,39 @@ class PulsedComb:
                 yield Evidence("comb-pulsed", Certainty.MEASURED, score, facts, target)
 
 
+def _fills_slice(survey: Survey, spans: tuple[Span, ...]) -> bool:
+    """Check the spectral shape at burst peaks, not just the search width."""
+    if survey.bursts is None:
+        return False
+    low, high = np.searchsorted(
+        survey.burst_freqs,
+        [survey.centre_hz - survey.usable_hz / 2, survey.centre_hz + survey.usable_hz / 2],
+    )
+    if high - low < 10:
+        return False
+    # A wide search patch can include quiet skirts. Take one vote per
+    # burst, bounding the work on long trains. Map cells are in half dB
+    # relative to the local floor, so receiver gain slope divides out.
+    peaks = []
+    for i in np.linspace(0, len(spans) - 1, min(len(spans), 64), dtype=int):
+        span = spans[i]
+        start = round(span.start / survey.burst_row_s)
+        stop = round(span.stop / survey.burst_row_s)
+        rows = survey.bursts[start:stop, low:high]
+        if rows.size:
+            peaks.append(rows[rows.mean(axis=1).argmax()])
+    if len(peaks) < 3:
+        return False
+    # Narrow carriers must not stand in for broadband energy. Require
+    # all tenths of the passband to rise, within 3 dB of one another.
+    profile = np.median(peaks, axis=0)
+    levels = [np.median(part) for part in np.array_split(profile, 10)]
+    return bool(min(levels) > UNDER and np.ptp(levels) <= 6)
+
+
 class Pulses:
     name = "pulses"
-    version = 1
+    version = 2
     scope = "slice"
     types = ("pulses",)
     needs: tuple[str, ...] = ()
@@ -308,7 +339,7 @@ class Pulses:
     def examine(self, subject: SliceSubject, context: Context) -> Iterator[Evidence]:
         for c in subject.candidates:
             share = c.width_hz / subject.survey.usable_hz
-            if share < 0.6 or len(c.spans) < 3:
+            if share < 0.6 or len(c.spans) < 3 or not _fills_slice(subject.survey, c.spans):
                 continue
             facts = {"pulses": len(c.spans), "rate": round(len(c.spans) / context.seconds, 2)}
             yield Evidence("pulses", Certainty.MEASURED, score_count(len(c.spans), 3), facts, c)
