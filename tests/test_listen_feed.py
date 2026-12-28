@@ -161,7 +161,7 @@ def test_feed_bounded_delta(tmp_path, monkeypatch):
     connect = sqlite3.connect
 
     class CountingConnection(sqlite3.Connection):
-        def set_progress_handler(self, callback, _n, /):
+        def set_progress_handler(self, callback, /, n):
             def count():
                 nonlocal samples
                 samples += 1
