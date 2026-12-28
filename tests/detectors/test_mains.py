@@ -44,6 +44,8 @@ def test_sweep():
     [
         (30, {"frame_type": "short", "voltage_v": 230.1}),
         (34, {"frame_type": "medium"}),
+        (38, {"frame_type": "length-38"}),
+        (56, {"frame_type": "length-56"}),
         (
             61,
             {
@@ -74,6 +76,17 @@ def test_omit_implausible_values_and_withhold_on_excessive_search():
 @pytest.mark.parametrize("flip", [*range(56), 62, 100, 552, 567])
 def test_no_bit_repairs(flip):
     assert not _read(mains.burst(np.random.default_rng(42), flip=flip))
+
+
+@pytest.mark.parametrize("length", [37, 39, 55, 57])
+def test_neighbouring_lengths_rejected_even_with_valid_crc(length):
+    assert not _read(mains.burst(np.random.default_rng(7), length))
+
+
+@pytest.mark.parametrize("length", [38, 56])
+def test_new_lengths_require_intact_crc(length):
+    # First check bit follows the seven header octets, length and payload.
+    assert not _read(mains.burst(np.random.default_rng(7), length, flip=8 * (8 + length)))
 
 
 def test_unknown_length_incomplete_frame_and_noise():
@@ -144,9 +157,14 @@ def test_full_recording_budget(tmp_path):
     iq = np.pad(_short(), 128000)
     meta = write_scene(tmp_path, "budget", iq, 868000000, 640000)
     path = tmp_path / "budget.sigmf-meta"
-    # Feed the bank one real synthetic window, but charge every second of the
-    # enclosing recording. At 640 kS/s the 40 hypotheses cross 1e-6 between these.
-    for seconds, expected in [(90000, Certainty.DECODED), (110000, Certainty.MEASURED)]:
+    # Charge the full recording. Five lengths at 40 hypotheses cross 1e-6
+    # near 61,538 seconds at 640 kS/s, earlier than with three lengths.
+    for seconds, expected in [
+        (61000, Certainty.DECODED),
+        (62000, Certainty.MEASURED),
+        (90000, Certainty.MEASURED),
+        (110000, Certainty.MEASURED),
+    ]:
         recording = replace(meta, samples=seconds * meta.rate_hz)
         ctx = Context(recording.centre_hz, recording.rate_hz, recording.seconds)
         bank = windows(path, recording, {Tuning(868000000, 200000)}, blocks=iter([iq]))
@@ -155,9 +173,18 @@ def test_full_recording_budget(tmp_path):
         assert bool(hits[0].facts) == (expected == Certainty.DECODED)
 
 
-def test_explicit_mains_harvest(tmp_path):
+@pytest.mark.parametrize(
+    ("length", "expected"),
+    [
+        (30, {"frame_type": "short", "voltage_v": 230.1}),
+        (38, {"frame_type": "length-38"}),
+        (56, {"frame_type": "length-56"}),
+    ],
+)
+def test_explicit_mains_harvest(tmp_path, length, expected):
     rate = 640000
-    iq = np.pad(_short(), rate // 5)
+    wave = _short() if length == 30 else mains.burst(np.random.default_rng(16), length)
+    iq = np.pad(wave, rate // 5)
     meta = write_scene(tmp_path, "burst", iq, 868000000, rate)
     requests = parse(["868000000:200000:mains-energy"])
     path = tmp_path / "burst.sigmf-meta"
@@ -169,4 +196,4 @@ def test_explicit_mains_harvest(tmp_path):
         for row in rows.values()
         for kind, item in row.output
         if kind == "messages"
-    ] == [(True, {"frame_type": "short", "voltage_v": 230.1})]
+    ] == [(True, expected)]
