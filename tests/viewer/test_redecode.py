@@ -1,10 +1,12 @@
-"""A second reading of a generated clip. No recordings or external decoders."""
+"""A second reading of generated IQ, with a stand-in for the optional FLEX tool."""
 
 from __future__ import annotations
 
 import asyncio
+import os
 from dataclasses import replace
 from importlib.util import find_spec
+from pathlib import Path
 from uuid import uuid4
 
 import numpy as np
@@ -42,6 +44,124 @@ def test_second_reading_of_generated_clip() -> None:
         bad = asyncio.run(redecode.decode(samples(), spec | change))
         assert bad["checked"] == "no match"
         assert "text" not in bad
+
+
+def flex_iq() -> np.ndarray:
+    iq, _ = paging.continuous_pages("flex", 2)
+    return iq
+
+
+@pytest.fixture
+def flex_tool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    # The tool accepts either polarity. Only the synthetic phase with all 88
+    # words checked may supply text, and only in the selected polarity.
+    output = "\n".join(
+        [
+            f"FLEX_NEXT|time|1600/2|01.000.A|0001|S|ALN|flags|{paging.TEXT}",
+            "FLEX_NEXT|1600/2|01.000.A|BCH|POS|0:88|1:0|2:0|U:0",
+            "FLEX_NEXT|time|1600/2|01.000.B|0002|S|ALN|flags|bad page",
+            "FLEX_NEXT|1600/2|01.000.B|BCH|POS|0:87|1:0|2:0|U:1",
+        ]
+    )
+    executable = tmp_path / "multimon-ng"
+    executable.write_text(f"#!/bin/sh\n/bin/cat >/dev/null\nprintf '%s\\n' '{output}'\n")
+    executable.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    return executable
+
+
+def paging_spec(decoder: str, seconds: int) -> dict:
+    return {
+        "decoder": decoder,
+        "mode": "normal",
+        "start_ms": 0,
+        "end_ms": seconds * 1000,
+        "offset_hz": 0,
+    }
+
+
+def pcm_bytes(iq: np.ndarray) -> bytes:
+    return np.rint(iq.view("f4") * 16384).astype("<i2").tobytes()
+
+
+@pytest.mark.parametrize("decoder", ["pocsag", "flex"])
+def test_generated_paging_respects_selected_polarity(decoder: str, flex_tool: Path) -> None:
+    from airsweeper.viewer import redecode
+
+    iq, seconds = (flex_iq(), 4) if decoder == "flex" else (paging.adjacent_pages(), 2)
+    spec = paging_spec(decoder, seconds)
+    for conjugated in (False, True):
+        data = pcm_bytes(iq.conj() if conjugated else iq)
+        wrong, right = ("normal", "inverted") if conjugated else ("inverted", "normal")
+        refused = asyncio.run(redecode.decode(data, spec | {"mode": wrong}))
+        assert refused["checked"] == "no match"
+        assert "text" not in refused
+        answer = asyncio.run(redecode.decode(data, spec | {"mode": right}))
+        assert answer["checked"] == "passed"
+        assert answer["text"] == paging.TEXT
+
+
+def test_generated_flex_returns_only_checked_text(flex_tool: Path) -> None:
+    from airsweeper.viewer import redecode
+
+    answer = asyncio.run(redecode.decode(pcm_bytes(flex_iq()), paging_spec("flex", 4)))
+    assert answer["text"] == paging.TEXT
+    assert answer["checked"] == "passed"
+    assert "address" not in answer and "routing" not in answer
+
+
+@pytest.mark.parametrize("missing", [False, True], ids=["failed", "missing"])
+def test_generated_flex_tool_failure(
+    flex_tool: Path, missing: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from airsweeper.viewer import redecode
+
+    if missing:
+        # Keep the installed tool, if any, out of this case's executable search path.
+        flex_tool.unlink()
+        monkeypatch.setenv("PATH", str(flex_tool.parent))
+    else:
+        flex_tool.write_text("#!/bin/sh\n/bin/cat >/dev/null\nexit 1\n")
+    match = "Install multimon-ng" if missing else "resource limit"
+    with pytest.raises(Problem, match=match):
+        asyncio.run(redecode.decode(pcm_bytes(flex_iq()), paging_spec("flex", 4)))
+
+
+def test_api_generated_flex_text_and_polarity(
+    bench: Bench, flex_tool: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    iq, start = flex_iq().conj(), 20
+    bench.load(page_item(start, "flex"))
+    bench.set(
+        Cut(
+            start,
+            4,
+            rate=paging.RATE,
+            wave=lambda t: iq[np.rint((t - start) * paging.RATE).astype(int)],
+        )
+    )
+    store = bench.world
+    monkeypatch.setattr(jobs, "settings", store.settings)
+    client = store.browser()
+    key = bench.keys[f"{CENTRE} {start}"]
+    path = f"/api/v1/redecode/{bench.recording().hex}/{key}"
+    [clip] = client.get(path).json()["clips"]
+    worker = uuid4()
+    for mode in ("normal", "inverted"):
+        queued = client.post(path, json=paging_spec("flex", 4) | {"clip": clip, "mode": mode})
+        assert queued.status_code == 202
+        number = store.run(lambda conn: jobs.claim(conn, worker, "slow"))
+        assert str(number) == queued.json()["id"]
+
+        def advance(conn, number=number):
+            return jobs.step(conn, number, worker)
+
+        assert [store.run(advance) for _ in range(3)] == [True, True, False]
+    runs = {run["input"]["mode"]: run["answer"] for run in client.get(path).json()["runs"]}
+    assert runs["normal"]["checked"] == "no match"
+    assert runs["inverted"]["text"] == paging.TEXT
+    assert "address" not in runs["inverted"]
+    assert paging.TEXT not in client.get("/api/v1/jobs").text
 
 
 def second_samples() -> bytes:

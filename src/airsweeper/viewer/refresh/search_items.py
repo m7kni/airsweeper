@@ -16,6 +16,7 @@ from airsweeper.viewer import alerts, content, jobs, refresh
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.ids import Identity
+from airsweeper.viewer.refresh import receptions
 
 STEP = "search"
 _EDITS = "edits"  # its row in "refreshed"
@@ -272,6 +273,10 @@ async def _follow_edits(db: Database) -> None:
 
 async def transcripts(db: Database) -> None:
     """A transcript can arrive, change or go without a new load of its recording."""
+    async with refresh.writing(db) as conn:
+        if not await refresh.ready(conn):
+            return
+        await receptions.follow_transcripts(conn)
     async with db.read(60) as conn:
         if not await refresh.ready(conn):
             return

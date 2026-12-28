@@ -9,13 +9,49 @@ from scipy import signal
 from airsweeper.detectors.trunking import _mpt_passes
 
 NAME = "mpt"
-VERSION = 2
+VERSION = 3
 MODES = ("mpt",)
+ALLI = 8191
+IPFIXI = 8189
 ALOHA = ("ALH", "ALHS", "ALHD", "ALHE", "ALHR", "ALHX", "ALHF", "reserved")
 ACK = ("ACK", "ACKI", "ACKQ", "ACKX", "ACKV", "ACKE", "ACKT", "ACKB")
 MISC = ("MARK", "MAINT", "CLEAR", "MOVE", "BCAST", "reserved", "reserved", "reserved")
 REQUEST = ("RQS", "spare", "RQX", "RQT", "RQE", "RQR", "RQQ", "RQC")
 AHOY = ("AHY", "spare", "AHYX", "reserved", "reserved", "AHYP", "AHYQ", "AHYC")
+
+
+def _user_ident(ident: int) -> bool:
+    # Section 4: zero is dummy, and larger idents are reserved or special.
+    return 1 <= ident <= 8100
+
+
+def _party(prefix: int, ident: int, kind: str, role: str) -> dict:
+    return {"scheme": f"mpt-{kind}", "role": role, "value": f"{prefix}/{ident}"}
+
+
+def _caller(row: dict) -> list[dict]:
+    if _user_ident(row["ident2"]):
+        return [_party(row["prefix"], row["ident2"], "radio", "sender")]
+    return []
+
+
+def _diversion(row: dict, samples: np.ndarray) -> None:
+    """Section 5.5.2: an interprefix ACKT extension distinguishes groups and radios."""
+    parties = _caller(row)
+    if samples.size == 64:
+        word = int.from_bytes(np.packbits(samples), "big")
+        data = word >> 16
+        ident = data & 8191
+        if data >> 21 == 0 and _user_ident(ident) and _mpt_passes(word):
+            prefix = data >> 13 & 127
+            group = bool(data >> 20 & 1)
+            parties.append(
+                _party(
+                    prefix, ident, "group" if group else "radio", "group" if group else "receiver"
+                )
+            )
+    if parties:
+        row["parties"] = parties
 
 
 def mpt_word(word: int, traffic: bool) -> dict | None:
@@ -39,6 +75,13 @@ def mpt_word(word: int, traffic: bool) -> dict | None:
             ident2=d >> 2 & 8191,
             n=d & 3,
         )
+        parties = _caller(row)
+        # GTC has no bit to distinguish an ordinary called group from a radio.
+        # Only the system-wide all-call is explicit, and it has no prefix.
+        if row["ident1"] == ALLI:
+            parties.append({"scheme": "mpt-group", "role": "group", "value": str(ALLI)})
+        if parties:
+            row["parties"] = parties
     else:
         category = d >> 23 & 7
         row.update(type="address", parameters=d >> 27 & 0xFFFFF, category=category)
@@ -110,6 +153,13 @@ def mpt(iq: np.ndarray, fs: int) -> Iterator[tuple[float, dict]]:
                 word = int.from_bytes(np.packbits(hard[i + 160 : i + 800 : 10]), "big")
                 row = mpt_word(word, traffic)
                 if row:
+                    if (
+                        not traffic
+                        and row.get("message") == "ACKT"
+                        and row["qualifier"] == 0
+                        and row["ident1"] == IPFIXI
+                    ):
+                        _diversion(row, hard[i + 800 : i + 1440 : 10])
                     if not traffic and i >= 480:
                         previous = int.from_bytes(np.packbits(hard[i - 480 : i + 160 : 10]), "big")
                         if (

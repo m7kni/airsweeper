@@ -1,0 +1,60 @@
+# Build the repository Dockerfile first. The setup recipe pins the local image by ID.
+x-node: &node
+  image: ${NODE_IMAGE:?run just cluster-setup first}
+  pull_policy: never
+  user: ${NODE_USER:?set NODE_USER to the private file owner}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:mode=1777"]
+  environment:
+    OPENBLAS_NUM_THREADS: "1"
+    OMP_NUM_THREADS: "1"
+    PYTHONDONTWRITEBYTECODE: "1"
+  command: [cluster, /config/node.json, run]
+  stop_grace_period: 30s
+
+services:
+  db:
+    image: paradedb/paradedb:18-v0.28.0
+    user: ${NODE_USER}
+    environment:
+      POSTGRES_DB: harvest
+      POSTGRES_PASSWORD_FILE: /run/secrets/admin
+    volumes:
+      - ./database/data:/var/lib/postgresql
+      - ./database/admin:/run/secrets/admin:ro
+      - ./database/writer:/run/secrets/writer:ro
+      - ./init.sql:/docker-entrypoint-initdb.d/20_harvest.sql:ro
+    healthcheck:
+      test: [CMD, pg_isready, -h, "127.0.0.1", -U, postgres, -d, harvest]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Only this one-off service can create inputs and write the plan.
+  prepare:
+    <<: *node
+    profiles: [tools]
+    command: [cluster-plan, /input/recordings]
+    volumes:
+      - ./shared/input:/input
+      - ./prepare:/data
+
+  one:
+    <<: *node
+    profiles: [workers]
+    volumes:
+      - &input {type: bind, source: ./shared/input, target: /input, read_only: true, bind: {create_host_path: false}}
+      - &results {type: bind, source: ./shared/results, target: /results, bind: {create_host_path: false}}
+      - ./one/config:/config:ro
+      - ./one/spool:/data
+
+  two:
+    <<: *node
+    profiles: [workers]
+    volumes:
+      - *input
+      - *results
+      - ./two/config:/config:ro
+      - ./two/spool:/data

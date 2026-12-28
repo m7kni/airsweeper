@@ -52,7 +52,9 @@ def measure(name: str, channel: Channel, history: KeyHistory | None) -> tuple[di
         raise ValueError("unknown signalling reader")
     if rate < 8_000_000:
         return {"insufficient_rate": True}, 0
-    result = dvbt.search(channel.iq[: rate // 4], rate)
+    # A cell ID needs an even/odd TPS frame pair. With an 8k mode quarter guard,
+    # each frame is about 76 ms, and a cut can start just after a pair begins.
+    result = dvbt.search(channel.iq[: rate * 320 // 1000], rate)
     return (asdict(result), result.blocks) if result else ({"blocks": 0}, 0)
 
 

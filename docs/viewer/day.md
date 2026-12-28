@@ -1,5 +1,5 @@
 ---
-description: Open a day in airwaves, check first sightings and calls against the recording times, then share a link or print the summary.
+description: Open a day in airsweeper, check first sightings and calls against the recording times, then share a link or print the summary.
 kind: guide
 reader: user
 ---

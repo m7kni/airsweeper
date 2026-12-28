@@ -113,6 +113,7 @@ FAMILIES = {
         "paired-fsk": 250000,
         "paired-2400": 250000,
         "v23-kermit": 48000,
+        "manchester-7812": 250000,
     },
     "pulses": {
         "repeated-ppm": 250000,
