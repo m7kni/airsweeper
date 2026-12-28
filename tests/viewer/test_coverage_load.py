@@ -8,7 +8,7 @@ from uuid import UUID
 from airsweeper.viewer import embedding, meaning
 from airsweeper.viewer.refresh import coverage, search_items
 from tests.viewer import data
-from tests.viewer.test_edits import change
+from tests.viewer.test_edits import EVENT_READS, change
 from tests.viewer.test_meaning import BASE, MESSAGE, OPTIONS, browser, world
 from tests.viewer.test_refresh import catch_up, frames_for_many, load, on, remove
 from tests.viewer.test_search import NOON, transcribe
@@ -47,10 +47,7 @@ def test_coverage_reads_less_than_one_pass(world, browser, monkeypatch):
         async def measure(*args, **kwargs):
             async with read(*args, **kwargs) as conn:
                 yield conn
-                row = await (
-                    await conn.execute("""SELECT seq_tup_read+idx_tup_fetch
-                    FROM pg_stat_xact_user_tables WHERE schemaname='radio' AND relname='event'""")
-                ).fetchone()
+                row = await (await conn.execute(EVENT_READS)).fetchone()
                 work.append(row[0])
 
         monkeypatch.setattr(db, "read", measure)
@@ -295,7 +292,9 @@ def test_ranking_thousands_of_vectors(world, browser, monkeypatch):
             FROM (SELECT e.* FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
                     WHERE r.radio='EX-Receiver-2' LIMIT 1) original,
                 (SELECT encode(sha256(int8send(n)),'hex') k FROM generate_series(1,600000) n) keys""")
-        pg.execute("ANALYZE radio.event,radio.embedding,viewer_derived.coverage_passage")
+        pg.execute(
+            "ANALYZE radio.hot_event,radio.frame,radio.archived_fact,radio.embedding,viewer_derived.coverage_passage"
+        )
         db = client.app.app.state.db
         read = db.read
 
@@ -335,10 +334,7 @@ def test_coverage_visits_each_edited_event_once(world, browser, monkeypatch):
         work = []
 
         async def visited(conn):
-            row = await (
-                await conn.execute("""SELECT seq_tup_read+idx_tup_fetch
-                FROM pg_stat_xact_user_tables WHERE schemaname='radio' AND relname='event'""")
-            ).fetchone()
+            row = await (await conn.execute(EVENT_READS)).fetchone()
             return row[0]
 
         @asynccontextmanager

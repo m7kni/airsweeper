@@ -116,7 +116,7 @@ def test_busy_weeks(world: World) -> None:
         (CASE WHEN i%5=0 THEN 'message' ELSE 'frame' END)::radio.event_kind,'none',uuid_send(md5(i::text)::uuid)
         FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id CROSS JOIN generate_series(0,95999) i
         WHERE e.t=start+interval '10 seconds' """)
-    world.pg.execute("ANALYZE radio.event")
+    world.pg.execute("ANALYZE radio.hot_event,radio.frame,radio.archived_fact")
     catch_up(world)
     world.pg.execute("ANALYZE viewer_derived.reception")
     started = perf_counter()

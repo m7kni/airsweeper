@@ -198,12 +198,26 @@ BEGIN
     END IF;
     NEW.event_key := encode(NEW.event_key_bytes,'hex');
     IF TG_OP='UPDATE' THEN
-        IF NEW.id IS DISTINCT FROM OLD.id OR (NEW.kind='frame' AND OLD.kind<>'frame') THEN
+        IF NEW.id IS DISTINCT FROM OLD.id THEN
             RAISE EXCEPTION 'replace rather than move an event';
         END IF;
         IF (NEW.uid,NEW.recording_id) IS DISTINCT FROM (OLD.uid,OLD.recording_id) AND
            EXISTS(SELECT FROM event WHERE recording_id=NEW.recording_id AND uid=NEW.uid AND id<>OLD.id) THEN
             RAISE unique_violation USING MESSAGE='duplicate event in recording';
+        END IF;
+        IF OLD.kind<>'frame' AND NEW.kind='frame' THEN
+            -- Keep the parent of existing child rows, not a second copy of the payload.
+            INSERT INTO frame VALUES (NEW.id,NEW.t,NEW.sample_start,NEW.freq_hz,NEW.uid,
+                NEW.recording_id,NEW.seconds,NEW.bandwidth_hz,NEW.snr_db,NEW.level_db,
+                NEW.protocol_id,NEW.decoder_id,NEW.kind,NEW.checked,NEW.encrypted,
+                NEW.frame_type,NEW.fields,NEW.raw,NEW.event_key_bytes);
+            UPDATE hot_event SET (t,uid,recording_id,event_key_bytes,freq_hz,decoder_id,checked,
+                protocol_id,encrypted,frame_type,kind)=(NEW.t,NEW.uid,NEW.recording_id,
+                NEW.event_key_bytes,NEW.freq_hz,NEW.decoder_id,NEW.checked,NEW.protocol_id,
+                NEW.encrypted,NEW.frame_type,NEW.kind), sample_start=NULL, seconds=NULL,
+                bandwidth_hz=NULL, snr_db=NULL, level_db=NULL, fields=NULL, raw=NULL
+                WHERE id=OLD.id;
+            RETURN NEW;
         END IF;
         IF OLD.kind='frame' AND NEW.kind<>'frame' THEN
             -- Reclassification can add a call or message to a position. Promote

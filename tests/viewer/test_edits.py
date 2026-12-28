@@ -25,6 +25,13 @@ pytest_plugins = ["tests.test_listen_search"]
 
 NAME = "sensor::EX-101"
 
+# The event view has no heap. Count frame leaves, hot events, frame anchors
+# and facts retained after a partition was archived.
+EVENT_READS = """SELECT sum(seq_tup_read+idx_tup_fetch)::bigint
+    FROM pg_stat_xact_user_tables
+    WHERE relid IN ('radio.hot_event'::regclass,'radio.archived_fact'::regclass)
+       OR relid IN (SELECT relid FROM pg_partition_tree('radio.frame') WHERE isleaf)"""
+
 
 def digest(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()

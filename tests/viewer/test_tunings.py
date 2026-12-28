@@ -8,7 +8,7 @@ from airsweeper.viewer import jobs
 from airsweeper.viewer.query import Filter, search
 from tests.viewer.data import Recording, calls
 from tests.viewer.test_calls import group
-from tests.viewer.test_edits import World, change, world
+from tests.viewer.test_edits import EVENT_READS, World, change, world
 from tests.viewer.test_export import Exports, exports
 from tests.viewer.test_refresh import catch_up, load
 from tests.viewer.test_search import ask, everything, total
@@ -207,7 +207,7 @@ def test_pager_lists_skip_unrelated_frames(world: World, group_name: str, expect
         SELECT t+i*interval '1 second',freq_hz,md5(i::text)::uuid,decode(repeat(md5(i::text),2),'hex'),recording_id,decoder_id,protocol_id,kind,checked
         FROM (SELECT e.* FROM radio.event e JOIN radio.protocol p ON p.id=e.protocol_id WHERE p.name='example') seed
         CROSS JOIN generate_series(1,3000) i""")
-    world.pg.execute("ANALYZE radio.event")
+    world.pg.execute("ANALYZE radio.hot_event,radio.frame,radio.archived_fact")
     world.pg.execute("ANALYZE radio.protocol")
 
     async def read(conn):
@@ -215,12 +215,7 @@ def test_pager_lists_skip_unrelated_frames(world: World, group_name: str, expect
         assert [row["type"] for row in page["items"]] == [expected]
         assert page["after"] is None
         # Include heap reads through indexes as well as a scan of the whole table.
-        [(visited,)] = await (
-            await conn.execute(
-                """SELECT seq_tup_read+idx_tup_fetch FROM pg_stat_xact_user_tables
-            WHERE schemaname='radio' AND relname='event'"""
-            )
-        ).fetchall()
+        [(visited,)] = await (await conn.execute(EVENT_READS)).fetchall()
         assert visited < 100, f"Read {visited} events to find a single pager frame"
 
     world.run(read)
