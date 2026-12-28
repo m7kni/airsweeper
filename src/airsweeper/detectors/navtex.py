@@ -2,7 +2,14 @@
 
 At 100 baud a character takes 70 ms. Its second copy starts 350 ms later,
 after four intervening characters. Either copy can repair a weight error,
-but two different legal words are ambiguous. Keep no text or identifiers.
+but two different legal traffic words are ambiguous. Keep no text or identifiers.
+
+ITU-R M.625-4 sections 4.4.2 and 4.6.2 place phasing signal 2 in DX
+and signal 1 in RX during collective traffic breaks. Four consecutive
+pairs are recommended per 100 DX positions. Our 60-second search covers
+at most 429 positions: allow up to five such groups in the body. This
+is a search limit, not a limit imposed by the standard. Phasing never
+contributes a matching pair or changes the alignment or header tests.
 
 Even ignoring framing, require eight exact legal pairs in the first sixteen
 characters. The pairs use disjoint bits: first copies start every 14 bits,
@@ -48,8 +55,10 @@ HEADER = re.compile(
     + DIGIT * 2
     + b"\x5a?\x78+\x6c"
 )
-# No erasures or phasing signals in the body. A letters shift can precede NNNN.
-BODY = re.compile(rb"[^\x00\x0f\x33\x66]+?\x78\x6c\x5a?\x59{4}")
+# A phasing pair has a sentinel outside the seven-bit alphabet. Require
+# actual traffic too. Neither the heading nor the end accepts the sentinel.
+BODY = re.compile(rb"([^\x00\x0f\x33\x66]+?)\x78\x6c\x5a?\x59{4}")
+PHASING = re.compile(rb"\xff{4}")
 VALID = np.array([word.bit_count() == 4 for word in range(128)])
 
 
@@ -64,14 +73,17 @@ def bulletin(bits: Bits) -> bool:
     agree = VALID[first] & (first == repeat)
     repaired = np.where(VALID[first], first, repeat)
     repaired[~VALID[repaired] | (VALID[first] & VALID[repeat] & ~agree)] = 0
+    repaired[(first == 0x66) & (repeat == 0x0F)] = 0xFF
     for phase in range(14):
         stream = repaired[phase::14].tobytes()
         for header in HEADER.finditer(stream):
             start = header.start()
             if np.count_nonzero(agree[phase::14][start : start + 16]) < 8:
                 continue
-            if BODY.match(stream, header.end()):
-                return True
+            if match := BODY.match(stream, header.end()):
+                traffic, groups = PHASING.subn(b"", match[1])
+                if traffic and groups <= 5 and b"\xff" not in traffic:
+                    return True
     return False
 
 
