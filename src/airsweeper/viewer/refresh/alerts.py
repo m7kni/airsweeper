@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
-from airsweeper.viewer import alerts, jobs, refresh, unknown, webhook
+from airsweeper.viewer import alerts, jobs, refresh, unknown, webhook, work_signals
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.query import Filter
 from airsweeper.viewer.refresh import receptions, rules, search_items
@@ -131,4 +131,10 @@ async def notify(db: Database) -> None:
         )
         count = sum(n for (n,) in await rows.fetchall())
     if count:
-        await asyncio.to_thread(webhook.send, settings.alert_webhook, count, "/#/alerts")
+        try:
+            await asyncio.to_thread(webhook.send, settings.alert_webhook, count, "/#/alerts")
+        except Exception:  # the worker still reports the error to stderr
+            work_signals.work.count("alert.digests", outcome="failed")
+            raise
+        else:
+            work_signals.work.count("alert.digests", outcome="sent")

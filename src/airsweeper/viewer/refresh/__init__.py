@@ -23,7 +23,7 @@ from uuid import UUID
 from psycopg import AsyncConnection
 
 from airsweeper.harvest.evidence import LOADER
-from airsweeper.viewer import jobs, unknown
+from airsweeper.viewer import jobs, unknown, work_signals
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.edits import store
 from airsweeper.viewer.paging import stamp as written
@@ -163,26 +163,40 @@ async def _due(conn: AsyncConnection) -> tuple[list[tuple[str, UUID, str | None]
     Keep the combined stamp even when nothing is due. This is the only pass over
     the loader's tables on a quiet tick, before taking the refresh lock.
     """
+    signals = work_signals.work
+    columns, totals = "0,0", ""
+    if signals.metrics:
+        # Count distinct recordings before limiting the batch of steps we can run.
+        columns = "n.ready,n.delayed"
+        totals = """CROSS JOIN (SELECT count(DISTINCT recording) FILTER (WHERE runnable) AS ready,
+            count(DISTINCT recording) FILTER (WHERE runnable IS NOT TRUE) AS delayed FROM pending) n"""
     rows = await (
         await conn.execute(
-            f"""WITH loads AS MATERIALIZED ({await _stamps(conn)})
-            SELECT step,recording,stamp,combined FROM (SELECT {_COMBINED} AS combined FROM loads) summary
-            LEFT JOIN (
-                SELECT l.step,l.recording,NULL::text AS stamp,NULL::timestamptz AS start
+            f"""WITH loads AS MATERIALIZED ({await _stamps(conn)}), pending AS (
+                SELECT l.step,l.recording,NULL::text AS stamp,NULL::timestamptz AS start,
+                    coalesce(l.retry<=now(),true) AS runnable
                 FROM viewer_derived.loaded l
                 WHERE NOT EXISTS(SELECT FROM radio.recording r WHERE r.uid=l.recording)
-                    AND l.step=ANY(%(steps)s) AND coalesce(l.retry<=now(),true)
-                UNION ALL SELECT x.step,s.recording,s.stamp,s.start FROM loads s
+                    AND l.step=ANY(%(steps)s)
+                UNION ALL SELECT x.step,s.recording,s.stamp,s.start,
+                    l.failed IS DISTINCT FROM s.stamp OR l.retry<=now() AS runnable FROM loads s
                 CROSS JOIN unnest(%(steps)s::text[]) x(step)
                 LEFT JOIN viewer_derived.loaded l ON l.step=x.step AND l.recording=s.recording
                 LEFT JOIN ({_CLIP_STAMPS}) c ON c.parent=s.recording AND x.step='{unknown.STEP}'
-                WHERE (l.stamp IS DISTINCT FROM s.stamp OR l.clips IS DISTINCT FROM c.clips)
-                    AND (l.failed IS DISTINCT FROM s.stamp OR l.retry<=now())) due ON true
-            ORDER BY start DESC NULLS FIRST,recording,step<>'parties',step LIMIT 100""".encode(),
+                WHERE l.stamp IS DISTINCT FROM s.stamp OR l.clips IS DISTINCT FROM c.clips)
+            SELECT step,recording,stamp,combined,{columns}
+            FROM (SELECT {_COMBINED} AS combined FROM loads) summary {totals}
+            LEFT JOIN (SELECT * FROM pending WHERE runnable
+                ORDER BY start DESC NULLS FIRST,recording,step<>'parties',step LIMIT 100) due ON true
+            ORDER BY start DESC NULLS FIRST,recording,step<>'parties',step""".encode(),
             {"steps": list(_STEPS)},
         )
     ).fetchall()
-    return [(step, rec, stamp) for step, rec, stamp, _ in rows if step is not None], rows[0][3]
+    _, _, _, combined, waiting, aside = rows[0]
+    signals.aside = aside
+    signals.gauge("refresh.due", waiting)
+    signals.gauge("refresh.set_aside", aside)
+    return [(step, rec, stamp) for step, rec, stamp, *_ in rows if step is not None], combined
 
 
 async def _one(db: Database, name: str, recording: UUID, before: str | None) -> bool:
@@ -229,26 +243,38 @@ async def _failed(
         )
 
 
-async def _over_all(db: Database, before: str, *, quiet: bool) -> None:
+async def _over_all(db: Database, before: str, *, quiet: bool) -> bool:
+    complete = True
     for name, rebuild in _WHOLE.items():
-        async with writing(db) as conn:
-            if not await alone(conn):
-                return
-            due = await _value(
-                conn,
-                """SELECT stamp IS DISTINCT FROM %s AND (%s OR at<now()-%s*interval '1 second')
-                FROM viewer_derived.refreshed WHERE step=%s""",
-                (before, quiet, _PAUSE, name),
-            )
-            if due is False:
-                continue
-            await rebuild(conn)
-            if await _all(conn) == before:
-                await conn.execute(
-                    """INSERT INTO viewer_derived.refreshed(step,stamp,at) VALUES(%s,%s,now())
-                    ON CONFLICT(step) DO UPDATE SET stamp=excluded.stamp,at=excluded.at""",
-                    (name, before),
+        began = None
+        outcome = "failed"
+        try:
+            async with writing(db) as conn:
+                if not await alone(conn):
+                    return False
+                due = await _value(
+                    conn,
+                    """SELECT stamp IS DISTINCT FROM %s AND (%s OR at<now()-%s*interval '1 second')
+                    FROM viewer_derived.refreshed WHERE step=%s""",
+                    (before, quiet, _PAUSE, name),
                 )
+                if due is False:
+                    continue
+                began = time.monotonic()
+                await rebuild(conn)
+                matched = await _all(conn) == before
+                if matched:
+                    await conn.execute(
+                        """INSERT INTO viewer_derived.refreshed(step,stamp,at) VALUES(%s,%s,now())
+                        ON CONFLICT(step) DO UPDATE SET stamp=excluded.stamp,at=excluded.at""",
+                        (name, before),
+                    )
+            complete = complete and matched
+            outcome = "ok" if matched else "moved"
+        finally:
+            if began is not None:
+                work_signals.work.refresh_step(name, began, outcome)
+    return complete
 
 
 async def refresh(db: Database, seconds: float = _BUDGET) -> bool:
@@ -269,19 +295,29 @@ async def refresh(db: Database, seconds: float = _BUDGET) -> bool:
         for name, recording, before in due:
             if time.monotonic() >= end:
                 break
+            started = time.monotonic()
+            outcome = "failed"
             try:
-                if not await _one(db, name, recording, before):
+                committed = await _one(db, name, recording, before)
+                outcome = "ok" if committed else "contended"
+                if not committed:
                     return False
             except _Moved:
-                continue
+                outcome = "moved"
             except Exception as error:  # noqa: BLE001 - one bad recording must not stop the others
                 await _failed(db, name, recording, before, error)
-    await _over_all(db, combined, quiet=not due)
+            finally:
+                work_signals.work.refresh_step(name, started, outcome)
+    whole_complete = await _over_all(db, combined, quiet=not due)
     if due:
         return False
+    noted = False
     async with db.edit() as conn:
         if await alone(conn):
             await _note(conn, begun, combined)
+            noted = True
+    if noted and whole_complete and not work_signals.work.aside:
+        work_signals.work.completed = time.monotonic()
     return True
 
 
@@ -308,7 +344,8 @@ def beside(name: str, work: Callable[[Database], Awaitable[Any]], db: Database) 
     """Start work that the other regular checks must not wait for, unless it still runs."""
 
     async def run() -> None:
-        await work(db)
+        with work_signals.work.tick(name):
+            await work(db)
 
     before = _running.get(name)
     if before and not before.done():
