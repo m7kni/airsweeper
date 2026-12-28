@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import itertools
+import os
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
@@ -14,6 +16,7 @@ from airsweeper.maintain import rename
 from airsweeper.model import Candidate, Certainty, Evidence, Finding, Measurements, Span
 from airsweeper.naming import Named, name
 from airsweeper.sigmf import Meta
+from airsweeper.storage import Folder
 from airsweeper.taxonomy import Taxonomy, load
 
 M = Certainty.MEASURED
@@ -68,6 +71,42 @@ def recording(catalogue: Catalogue, number: int, centre: int = 446_000_000) -> i
 @pytest.fixture
 def catalogue(tmp_path: Path) -> Catalogue:
     return Catalogue(tmp_path / "catalogue.db")
+
+
+def test_catalogue_layout(tmp_path: Path) -> None:
+    folder = Folder(tmp_path / "data")
+    previous = os.umask(0o022)
+    try:
+        folder.make()
+        for directory in (folder.root, folder.recordings, folder.root / "spectra", folder.working):
+            assert directory.stat().st_mode & 0o777 == 0o700
+        direct = tmp_path / "direct" / "catalogue.db"
+        with closing(Catalogue(direct)):
+            assert direct.parent.stat().st_mode & 0o777 == 0o700
+            for suffix in ("", "-wal", "-shm"):
+                assert Path(f"{direct}{suffix}").stat().st_mode & 0o777 == 0o600
+    finally:
+        os.umask(previous)
+
+
+def test_catalogue_layout_reopen(tmp_path: Path) -> None:
+    folder = Folder(tmp_path / "volume")
+    folder.root.mkdir()
+    folder.root.chmod(0o755)
+    folder.make()
+    files = [Path(f"{folder.catalogue}{suffix}") for suffix in ("", "-wal", "-shm")]
+    with closing(Catalogue(folder.catalogue)) as writer:
+        writer.radio("fixture", "file")
+        for path in files:
+            path.chmod(0o644)
+        with closing(Catalogue(folder.catalogue, readonly=True)) as reader:
+            assert reader.rows("SELECT label FROM radio")[0][0] == "fixture"
+            assert all(path.stat().st_mode & 0o777 == 0o644 for path in files)
+        with closing(Catalogue(folder.catalogue)) as reopened:
+            assert reopened.rows("SELECT label FROM radio")[0][0] == "fixture"
+            for path in files:
+                assert path.stat().st_mode & 0o777 == 0o600
+    assert folder.root.stat().st_mode & 0o777 == 0o755
 
 
 def test_storing_twice_changes_nothing(catalogue: Catalogue) -> None:
