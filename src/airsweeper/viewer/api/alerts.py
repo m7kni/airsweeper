@@ -10,7 +10,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from airsweeper.viewer import alerts, ids, refresh, rules, unknown
+from airsweeper.viewer import alert_delivery, alerts, ids, refresh, rules, unknown
 from airsweeper.viewer.api import follows
 from airsweeper.viewer.api.changes import _uuid, body, tables
 from airsweeper.viewer.api.search import _filter
@@ -39,9 +39,36 @@ async def index(request: Request) -> JSONResponse:
             async for key, name, listed, filters, rule, enabled, unread, seen in rows
         ]
         age = await refresh.status(conn, alerts.STEP)
+        settings = request.app.state.settings
+        delivery = None
+        if settings.listeners and settings.edit_dsn:
+            targets = [alert_delivery.target(listener.url) for listener in settings.listeners]
+            [(queued, retrying)] = await (
+                await conn.execute(
+                    "SELECT count(*),count(*) FILTER (WHERE failures>0) FROM viewer.alert_delivery WHERE target=ANY(%s)",
+                    (targets,),
+                )
+            ).fetchall()
+            delivery = {"targets": len(targets), "queued": queued, "retrying": retrying}
     return JSONResponse(
-        {"alerts": found, "writable": bool(request.app.state.settings.edit_dsn), **age}
+        {"alerts": found, "writable": bool(settings.edit_dsn), "delivery": delivery, **age}
     )
+
+
+async def test_delivery(request: Request) -> JSONResponse:
+    """Queue a zero-count test. The browser cannot supply URLs or content."""
+    if await body(request):
+        raise Problem("bad_test", "A test delivery takes no options.")
+    listeners = request.app.state.settings.listeners
+    if not listeners:
+        raise Problem("disabled", "Alert delivery is off.")
+    async with tables(request.app.state.db.edit()) as conn:
+        for listener in listeners:
+            await conn.execute(
+                "INSERT INTO viewer.alert_delivery(target,count) VALUES(%s,0)",
+                (alert_delivery.target(listener.url),),
+            )
+    return JSONResponse({})
 
 
 async def count(request: Request) -> JSONResponse:
@@ -174,20 +201,26 @@ async def remove(request: Request) -> JSONResponse:
     """Remove the alert and its receipts, keeping any original follow."""
     key = request.path_params["id"]
     async with tables(request.app.state.db.edit()) as conn:
-        await conn.execute("DELETE FROM viewer.follow WHERE id=%s AND NOT listed", (key,))
-        await conn.execute(
-            """UPDATE viewer.follow SET alert=NULL,alert_on=false,unread=NULL,seen=NULL,pending=0
-            WHERE id=%s""",
-            (key,),
-        )
-        await conn.execute("DELETE FROM viewer.alert_call WHERE follow=%s", (key,))
-        await conn.execute("DELETE FROM viewer.alert_key WHERE follow=%s", (key,))
+        # Read listed only after taking the same row lock as follows.remove.
+        rows = await conn.execute("SELECT listed FROM viewer.follow WHERE id=%s FOR UPDATE", (key,))
+        if row := await rows.fetchone():
+            if row[0]:
+                await conn.execute(
+                    """UPDATE viewer.follow SET alert=NULL,alert_on=false,unread=NULL,seen=NULL,pending=0
+                    WHERE id=%s""",
+                    (key,),
+                )
+                await conn.execute("DELETE FROM viewer.alert_call WHERE follow=%s", (key,))
+                await conn.execute("DELETE FROM viewer.alert_key WHERE follow=%s", (key,))
+            else:
+                await conn.execute("DELETE FROM viewer.follow WHERE id=%s", (key,))
     return JSONResponse({})
 
 
 routes = [
     Route("/alerts", index),
     Route("/alerts/count", count),
+    Route("/alerts/test", test_delivery, methods=["POST"]),
     Route("/alerts/preview", preview, methods=["POST"]),
     Route("/alerts/save", save, methods=["POST"]),
     Route("/alerts/{id:uuid}/seen", seen, methods=["POST"]),

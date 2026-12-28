@@ -9,6 +9,7 @@ from airsweeper.channel import Channel
 from airsweeper.detectors import srd
 from airsweeper.model import Candidate, Certainty, Span
 from airsweeper.synth import generators
+from airsweeper.synth import srd as synth_srd
 from airsweeper.synth.base import (
     IQ,
     Generator,
@@ -99,6 +100,24 @@ def _found(wave: Generator, seconds: float) -> list[tuple[str, Certainty, dict[s
 def test_named(type_id: str, certainty: Certainty) -> None:
     seen = harness.assert_named(type_id, certainty, detectors=MINE, rate_hz=RATE)
     assert seen.named.type == type_id
+
+
+@pytest.mark.parametrize("bad", [False, True])
+def test_knx_rf_ready_sweep(bad: bool) -> None:
+    wave = synth_srd._generator(
+        "knx-rf",
+        16 * 32_768,
+        190_000,
+        (868_300_000, 868_300_000),
+        lambda _: synth_srd.knx(bad=bad),
+        (0.2, 0.5),
+    )
+    found = _found(wave, 1.5)
+    if bad:
+        assert not {kind for kind, _, _ in found} & {"knx-rf", "wmbus"}
+    else:
+        assert {(kind, level) for kind, level, _ in found} == {("knx-rf", Certainty.DECODED)}
+        assert {facts["mode"] for _, _, facts in found} == {"S"}
 
 
 @pytest.mark.parametrize("mode", ["S", "T", "C"])

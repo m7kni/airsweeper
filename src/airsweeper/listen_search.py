@@ -56,29 +56,12 @@ def _sql(name):
 
 
 def initialise(pg):
+    from airsweeper.viewer import migrate
+
     pg.execute("SET search_path=radio,public")
     pg.execute("SET TIME ZONE 'UTC'")
     with pg.transaction():
-        pg.execute("SELECT pg_advisory_xact_lock(119323301)")
-        if pg.execute("SELECT to_regclass('radio.search_version')").fetchone()[0] is None:
-            if pg.execute("SELECT current_schema()").fetchone()[0] != "radio":
-                raise ValueError("prepare the radio schema first")
-            if pg.execute("SELECT to_regclass('radio.event')").fetchone()[0] is None:
-                pg.execute(_sql("search"), prepare=False)
-            elif pg.execute("SELECT EXISTS(SELECT FROM radio.event)").fetchone()[0]:
-                raise ValueError("unversioned populated replica")
-            pg.execute(_sql("replica"), prepare=False)
-        if pg.execute("SELECT max(version) FROM radio.search_version").fetchone()[0] != 1:
-            raise ValueError("unsupported schema")
-        if not pg.execute("""SELECT 1 FROM pg_attribute WHERE attrelid='radio.signal_shape'::regclass
-                AND attname='evidence'""").fetchone():
-            # Why a signal has a row: a detector named it, structure was measured, or only strong energy.
-            pg.execute("""ALTER TABLE signal_shape ADD COLUMN occupied_hz real, ADD COLUMN line_hz real,
-                ADD COLUMN layout text, ADD COLUMN evidence text
-                CHECK(evidence IN ('named','structured','strong'))""")
-        if pg.execute("SELECT to_regclass('radio.embedding_send')").fetchone()[0] is None:
-            pg.execute(_sql("embedding"), prepare=False)
-        listen_transcripts.initialise(pg)
+        migrate.initialise_radio(pg)
 
 
 def _rows(db, table, query=None):
@@ -266,21 +249,41 @@ def sync(
             uid = r["uid"] or hashlib.sha256(r["path"].encode()).hexdigest()
             if len(uid) != 64 or not all(c in "0123456789abcdef" for c in uid):
                 uid = hashlib.sha256(uid.encode()).hexdigest()
-            recs[r["id"]] = pg.execute(
-                """INSERT INTO recording(uid,path,radio,start,seconds,centre_hz,rate)
-                VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(uid) DO UPDATE SET path=excluded.path,
-                radio=excluded.radio,start=excluded.start,seconds=excluded.seconds,
-                centre_hz=excluded.centre_hz,rate=excluded.rate RETURNING id""",
-                (
-                    uid[:32],
-                    r["location"] or r["path"],
-                    r["radio"],
-                    r["origin"],
-                    r["seconds"],
-                    r["centre_hz"],
-                    r["rate"],
-                ),
-            ).fetchone()[0]
+            values = (
+                uid[:32],
+                r["location"] or r["path"],
+                r["radio"],
+                r["origin"],
+                r["seconds"],
+                r["centre_hz"],
+                r["rate"],
+            )
+            existing = None
+            if not owner:
+                # Under the import lock, update metadata only if it has changed. The
+                # SELECT sees the same id whether or not the CTE updated the row.
+                existing = pg.execute(
+                    """WITH metadata(uid,path,radio,start,seconds,centre_hz,rate) AS (
+                        VALUES(%s::uuid,%s::text,%s::text,%s::timestamptz,%s::real,%s::bigint,%s::int)
+                    ), updated AS (
+                        UPDATE recording r SET (path,radio,start,seconds,centre_hz,rate) =
+                            (m.path,m.radio,m.start,m.seconds,m.centre_hz,m.rate)
+                        FROM metadata m WHERE r.uid=m.uid
+                        AND (r.path,r.radio,r.start,r.seconds,r.centre_hz,r.rate) IS DISTINCT FROM
+                            (m.path,m.radio,m.start,m.seconds,m.centre_hz,m.rate)
+                    )
+                    SELECT r.id FROM recording r JOIN metadata USING(uid)""",
+                    values,
+                ).fetchone()
+            if existing is None:
+                existing = pg.execute(
+                    """INSERT INTO recording(uid,path,radio,start,seconds,centre_hz,rate)
+                    VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(uid) DO UPDATE SET path=excluded.path,
+                    radio=excluded.radio,start=excluded.start,seconds=excluded.seconds,
+                    centre_hz=excluded.centre_hz,rate=excluded.rate RETURNING id""",
+                    values,
+                ).fetchone()
+            recs[r["id"]] = existing[0]
         tables = {"messages": None, "calls": None, "observations": None}
         if owner:
             sources = evidence.parts(db, recording, layers)

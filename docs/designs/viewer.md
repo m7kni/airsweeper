@@ -84,7 +84,9 @@ A transcript can change without a new load of its recording. The transcript foll
 
 [Alerts](../viewer/edits-and-backup.md#alerts) extend follows with a condition and two shared summaries. A rule preview and save read the same search predicate as the worker. Saving records existing matches in the edit schema, so rebuilding the search copy keeps the baseline. The worker rechecks only the recording being refreshed, after the tag rules, search rows and copy decisions are ready. A later transcript also makes that recording due.
 
-A preferred reception may change. Remember every linked public reference, including those outside the filter, and the subject for a first sighting. A match involving any remembered copy is already accounted for. Commit the keys, summary and refresh stamp together. Claim a pending webhook count in a separate transaction before sending it. A lost delivery leaves the inbox intact and a restart cannot resend a claimed count.
+A preferred reception may change. Remember every linked public reference, including those outside the filter, and the subject for a first sighting. A match involving any remembered copy is already accounted for. Commit the keys, summary and refresh stamp together. In a separate transaction, move pending webhook counts to `viewer.alert_delivery` and clear the corresponding waiting flags. Each queued count belongs to the exact configured destination, identified by a digest of the URL.
+
+The worker commits a short lease before sending, without holding database locks over HTTP. Only the current lease token can remove or reschedule the count. A separate periodic check picks up failed deliveries and expired leases even if no new matches arrive. See [local webhook delivery](../viewer/edits-and-backup.md#local-webhook) for what the listener can receive twice.
 
 ## Catalogue and collections
 

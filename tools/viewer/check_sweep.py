@@ -2,7 +2,8 @@
 
 from playwright.sync_api import Page, expect
 
-from tests.viewer.data.sweep import fill
+from tests.viewer.data.sweep import SNAPSHOT, fill
+from tools.viewer.check_player import until
 from tools.viewer.check_search import prepare, settled, shown, stored, visit
 from tools.viewer.run import Viewer
 
@@ -15,6 +16,46 @@ def begin(page: Page, viewer: Viewer) -> None:
     fill(viewer.pg)
     page.reload()
     expect(page.get_by_role("table", name="Signals found")).to_contain_text("EX mesh")
+
+
+def missing_band(page: Page, viewer: Viewer, *, keyboard_only: bool = False) -> None:
+    # A gap can be a missing row, not just a saved row whose bins are all null.
+    viewer.pg.execute(
+        "DELETE FROM viewer_derived.sweep_cell WHERE sweep=%s AND cell=1", (SNAPSHOT,)
+    )
+    visit(page, viewer, "#/sweep?cell=0" if keyboard_only else "#/sweep")
+    found = page.get_by_role("table", name="Signals found")
+    expect(found).to_contain_text("EX mesh")
+    zoom = page.get_by_label("Zoom to band")
+
+    def in_gap() -> None:
+        until(
+            page,
+            """() => document.querySelector('.sweep .state.error') ||
+            document.querySelector('.sweep')?.textContent.includes('No signals match.')""",
+        )
+        error = page.locator(".sweep .state.error p")
+        assert not error.is_visible(), error.inner_text()
+        expect(zoom).to_have_value("1")
+        expect(page.get_by_text("No trace was saved for this band.")).to_be_visible()
+        expect(page.get_by_role("button", name="Whole sweep")).to_be_visible()
+
+    if keyboard_only:
+        viewer.tab_to(page, zoom)
+        page.keyboard.press("ArrowDown")
+        in_gap()
+    else:
+        page.get_by_role("button", name="152.000 MHz to 156.000 MHz", exact=False).click()
+        in_gap()
+        page.get_by_role("button", name="Whole sweep").click()
+        expect(found).to_contain_text("EX mesh")
+        chart = page.get_by_role("img", name="Strongest level", exact=False)
+        bounds = chart.bounding_box()
+        assert bounds
+        chart.click(position={"x": bounds["width"] / 2, "y": 10})
+        in_gap()
+    page.reload()
+    in_gap()
 
 
 def check(page: Page, viewer: Viewer) -> None:
@@ -78,6 +119,7 @@ def check(page: Page, viewer: Viewer) -> None:
     page.get_by_role("link", name="Open in Search", exact=True).click()
     settled(page)
     assert shown(page) == stored(viewer, "e.freq_hz=450025000")
+    missing_band(page, viewer)
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
@@ -124,3 +166,4 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     page.keyboard.press("Enter")
     settled(page)
     assert shown(page) == stored(viewer, "e.freq_hz=450025000")
+    missing_band(page, viewer, keyboard_only=True)

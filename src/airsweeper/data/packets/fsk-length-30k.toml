@@ -1,0 +1,12 @@
+# Empirical bounds, not a protocol identification.
+version = 1
+format = "2-fsk-length-u8"
+baud = 30000
+deviation_hz = [12000, 28000]
+max_offset_hz = 11000
+burst_symbols = [270, 360]
+preamble_symbols = [60, 68]
+missed_transitions = 3
+sync = "2DD4"
+lengths = [25, 28]
+tail_tolerance_bits = 6

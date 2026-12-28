@@ -58,6 +58,9 @@ def _recordings(folder, reader):
         pytest.param("packet-repeated-ppm", "listen_pulses.py", id="pulse-reader"),
         pytest.param("packet-repeated-ppm", "detectors/burst_formats.py", id="ppm-helper"),
         pytest.param("packet-fsk-30000", "detectors/burst_formats.py", id="fsk-helper"),
+        pytest.param(
+            "packet-fsk-30000", "data/packets/fsk-length-30k.toml", id="packet-spec-replay"
+        ),
         pytest.param("packet-fsk-2504", "detectors/srd.py", id="pattern-helper"),
         pytest.param("packet-telemetry-crc8", "detectors/srd.py", id="telemetry-helper"),
         pytest.param("packet-polled-20000", "detectors/polled_fsk.py", id="polled-helper"),
@@ -151,6 +154,14 @@ def test_helper_edits_make_completed_cuts_outstanding(
             },
         ),
         ("listen_srd.py", {"packet-zwave", "packet-wmbus", "packet-e9ca", "packet-telemetry-crc8"}),
+        pytest.param(
+            "packet_spec.py", {"packet-fsk-30000", "burst-formats"}, id="packet-spec-engine"
+        ),
+        pytest.param(
+            "data/packets/fsk-length-30k.toml",
+            {"packet-fsk-30000", "burst-formats"},
+            id="packet-spec-rule",
+        ),
         ("detectors/cc50.py", {"packet-cc-50000", "cc50"}),
         ("detectors/telemetry.py", {"telemetry", "telemetry-4fsk", "packet-wize-ld1200"}),
         ("detectors/aviation.py", {"packet-dme", "packet-nav-ident"}),
@@ -188,11 +199,15 @@ def test_imported_dependency_changes_cached_cut_fingerprint(monkeypatch, depende
         "observe",
         "listen-am",
         "packet-fsk-30000",
+        "packet-repeated-ppm",
+        "packet-polled-20000",
         "packet-sensor-rtl433",
         "packet-telemetry-crc8",
         "packet-lora",
         "packet-x3d",
     }
+    if "burst-formats" in affected:
+        readers.add("packet-fsk-2504")
     source = Path(__file__).resolve().parents[1] / "src" / "airsweeper" / dependency
     read_bytes = Path.read_bytes
 

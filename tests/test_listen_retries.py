@@ -41,7 +41,7 @@ verifier_version = "b"
         )
     with listen_store.run(dbpath, {}) as (db, run):
         listen_store.write(db, run, tmp_path, rows)
-    monkeypatch.setattr(reader, "_pcm", lambda b: np.ones(24000))
+    monkeypatch.setattr(reader, "_pcm", lambda b, rate: np.ones(3 * rate))
     monkeypatch.setattr(reader, "_heard", lambda audio: True)
     return (
         dbpath,

@@ -30,10 +30,11 @@ KIND = "clip_decode"
 
 
 def enabled(settings: Settings) -> bool:
-    return (os.environ.get("AIRSWEEPER_LISTEN") or settings.listen) in (
-        "127.0.0.1",
-        "::1",
-    ) and bool(settings.edit_dsn)
+    if not settings.edit_dsn:
+        return False
+    if settings.allow_redecode is not None:
+        return settings.allow_redecode
+    return (os.environ.get("AIRSWEEPER_LISTEN") or settings.listen) in ("127.0.0.1", "::1")
 
 
 async def available(signals: Signals, where: Where) -> tuple[dict[str, dict[str, int]], str]:

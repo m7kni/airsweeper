@@ -31,10 +31,10 @@ from airsweeper.listen.decoder import FLAGS, Call, Decoder, Dsd, decode, run
 from airsweeper.listen.positions import Fix, aprs, embedded
 from airsweeper.listen.recordings import Cut, find
 from airsweeper.listen.sync import receive, transmissions
-from airsweeper.listen_devices import DEVICES
+from airsweeper.listen_devices import DEVICES, LISTEN_DEVICES
 from airsweeper.listen_devices import packets as device_packets
 from airsweeper.listen_metadata import same_dmr_report
-from airsweeper.listen_readers import NARROW_MODES, ReaderError, reader
+from airsweeper.listen_readers import NARROW_MODES, OFFLINE_PICTURE_READERS, ReaderError, reader
 from airsweeper.storage import Folder
 
 FIELDS = (
@@ -90,6 +90,8 @@ DATA_MODES = (
     "m17-data",
     "nxdn-data",
 )
+# DATA_MODES also describes the data readers shared with harvest.
+_LISTEN_DATA_MODES = (*DATA_MODES, *OFFLINE_PICTURE_READERS)
 
 
 def _csv_text(text: str) -> str:
@@ -193,6 +195,9 @@ def _checkpoint(
     if mode == "tetra-bsch":
         # Recut completed inputs that used the narrow voice filter.
         settings["passband_hz"] = TETRA_PASSBAND_HZ
+    elif mode == "wefax":
+        # Replay windows previously marked complete after exporting just the first chart.
+        settings["version"] = 2
     if out is None:
         info = cut.data.stat()
         settings.update(
@@ -229,7 +234,7 @@ def _checkpoint(
             compressed=cut.compressed,
             known_end=cut.known_end,
             size=info.st_size,
-            channel_rate=DEVICES[mode][1] if mode in DEVICES else analogue.rate(mode),
+            channel_rate=LISTEN_DEVICES[mode][1] if mode in LISTEN_DEVICES else analogue.rate(mode),
         )
         digest = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
         stamp = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
@@ -363,7 +368,7 @@ def decode_channel(
     if (
         mode not in analogue.PROFILES
         and mode not in FLAGS
-        and mode not in ("auto", "aprs", *DATA_MODES)
+        and mode not in ("auto", "aprs", *_LISTEN_DATA_MODES)
     ):
         raise ValueError("unknown channel mode")
     if codec not in ("mp3", "aac", "wav") or hz <= 0 or cut.start.utcoffset() is None:
@@ -377,8 +382,8 @@ def decode_channel(
     if not iq.size or (previous is not None and not previous.retry and not upgrade):
         return batch
 
-    if mode in DEVICES:
-        rate = DEVICES[mode][1] if channel_rate is None else channel_rate
+    if mode in LISTEN_DEVICES:
+        rate = LISTEN_DEVICES[mode][1] if channel_rate is None else channel_rate
         if rate <= 0 or not database:
             raise ValueError("device modes need a positive rate and database output")
         for index, (delay, check, fields, name, version) in enumerate(
@@ -543,17 +548,24 @@ def decode_channel(
                     power = analogue.mean_power(iq[start:stop])
                     levels[start] = round(10 * np.log10(max(power, 1e-15)), 2)
                 metadata.update(width_hz=18000, level_db=levels[start])
-            batch.messages.append(
-                {
-                    **metadata,
-                    "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
-                    "frequency_hz": hz,
-                    "mode": mode,
-                    "check": check,
-                    "passed": bool(check),
-                    "decoded": fields,
-                }
-            )
+            row = {
+                **metadata,
+                "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
+                "frequency_hz": hz,
+                "mode": mode,
+                "check": check,
+                "passed": bool(check),
+                "decoded": fields,
+            }
+            if mode == "acars" and check and fields.get("position_format") == mode:
+                # A position also writes its parent message. Keep the full block once.
+                positions.append(
+                    dict(
+                        row, format=mode, latitude=fields["latitude"], longitude=fields["longitude"]
+                    )
+                )
+            else:
+                batch.messages.append(row)
         return batch
 
     def position(fix: Fix, base: int) -> None:
@@ -861,8 +873,9 @@ def listen(
     database: Path | None = None,
     save_data: bool = False,
 ) -> tuple[int, int, int, int]:
-    if mode in DATA_MODES and not save_data:
-        raise ValueError("packet mode needs --save-data and --database")
+    if mode in _LISTEN_DATA_MODES and not save_data:
+        kind = "picture" if mode in OFFLINE_PICTURE_READERS else "packet"
+        raise ValueError(f"{kind} mode needs --save-data and --database")
     if save_data and database is None:
         raise ValueError("--save-data needs --database")
     if database is not None and codec != "mp3":
@@ -877,7 +890,7 @@ def listen(
         ThreadPoolExecutor(workers) as pool,
         ExitStack() as stack,
     ):
-        if mode not in DATA_MODES and mode != "aprs":
+        if mode not in _LISTEN_DATA_MODES and mode != "aprs":
             voice = Dsd.program(mode)
             for program in (
                 (voice, "ffmpeg")
@@ -948,7 +961,9 @@ def listen(
             )
 
         # A narrow voice slice must never hide a wider packet recording.
-        selection = {"minimum_width": DEVICES[mode][1] // 2} if mode in DEVICES else {}
+        selection = (
+            {"minimum_width": LISTEN_DEVICES[mode][1] // 2} if mode in LISTEN_DEVICES else {}
+        )
         for cut, wanted in find(
             folder,
             paths,
@@ -1005,7 +1020,11 @@ def listen(
                             fault(key)
                         continue
                     with diagnostics.phase("cut"):
-                        output_rate = DEVICES[mode][1] if mode in DEVICES else analogue.rate(mode)
+                        output_rate = (
+                            LISTEN_DEVICES[mode][1]
+                            if mode in LISTEN_DEVICES
+                            else analogue.rate(mode)
+                        )
                         fft_workers = max(1, workers - 1)
                         if mode == "tetra-bsch":
                             files = extract(
@@ -1110,6 +1129,13 @@ def listen(
                 ]
                 for hz, job, path in zip(pending, jobs, files, strict=True):
                     batch = job.result()
+                    if save_data and mode == "nfm" and path.stat().st_size:
+                        from airsweeper.listen import calling, tones
+
+                        channel = np.memmap(path, dtype=np.complex64, mode="r")
+                        batch.messages.extend(tones.messages(channel, cut, hz))
+                        batch.messages.extend(calling.messages(channel, cut, hz))
+                        del channel
                     path.unlink()
                     positions += len(batch.positions)
                     saved += sum(row["status"] == "audio" for row in batch.calls)

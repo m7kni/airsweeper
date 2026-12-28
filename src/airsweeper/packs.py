@@ -23,6 +23,14 @@ class Band:
     raster_hz: int = 0
     offset_hz: int = 0
     source: str = ""
+    raster_overrides: tuple[tuple[str, int, int], ...] = ()
+
+    def raster_for(self, type_id: str) -> tuple[int, int]:
+        """Return the channel spacing and grid offset for this type in the band."""
+        for kind, raster, offset in self.raster_overrides:
+            if kind == type_id:
+                return raster, offset
+        return self.raster_hz, self.offset_hz
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +131,13 @@ def _read_bandplan(path: Traversable, country: str) -> BandPlan:
         for type_id in band.types:
             if type_id not in taxonomy:
                 raise ConfigError(f"{where}: unknown type {type_id!r}; see airsweeper detectors")
+        overrides: set[str] = set()
+        for type_id, raster, _ in band.raster_overrides:
+            if type_id not in band.types or type_id in overrides or raster <= 0:
+                raise ConfigError(
+                    f"{where}: raster_overrides need distinct entries from types and positive spacing"
+                )
+            overrides.add(type_id)
         bands.append((index, band))
     bands.sort(key=lambda item: item[1].low_hz)
     for (first, before), (second, after) in itertools.pairwise(bands):
