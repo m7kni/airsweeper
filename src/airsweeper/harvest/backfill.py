@@ -5,14 +5,13 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import multiprocessing
 import sqlite3
 import time
 from collections import deque
 from collections.abc import Generator, Iterator
 from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import closing, nullcontext
+from contextlib import ExitStack, closing
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from importlib import import_module
@@ -22,14 +21,13 @@ from typing import LiteralString
 from airsweeper import diagnostics, listen_store, telemetry
 from airsweeper.sigmf import Meta, RecordingError
 
-from . import Incomplete, parse, slices, store
+from . import Incomplete, _pool, parse, slices, store
 from .calls import MAX_SAMPLES, RATE
 from .decode import (
     Errors,
     Results,
     Work,
     build,
-    init_worker,
     reader_context,
     reader_minimum_rate,
     scan,
@@ -439,17 +437,17 @@ def _replays(db: sqlite3.Connection, jobs: list[Work], limit: int) -> Generator[
     # Never prepare another tuning of a path before its previous write: that
     # write may change the restrictions we must read under the writer lock.
     pending: deque[_Replay] = deque()
-    with (
-        ProcessPoolExecutor(
-            limit, mp_context=multiprocessing.get_context("spawn"), initializer=init_worker
-        )
-        if limit > 1
-        else nullcontext()
-    ) as pool:
+    with ExitStack() as stack:
+        # Closing this generator throws GeneratorExit through every harvest pool.
+        # That stops running children, including the one already yielded to the
+        # writer. Cancelling futures alone would wait for those scans to finish.
+        pools = [stack.enter_context(_pool(slot))[0] for slot in range(limit)] if limit > 1 else []
         try:
-            for work in jobs:
+            for index, work in enumerate(jobs):
                 while len(pending) >= limit or any(p.work.path == work.path for p in pending):
                     yield pending.popleft()
+                # FIFO consumption frees each slot before its next turn.
+                pool = pools[index % limit] if pools else None
                 pending.append(_submit(db, work, pool))
             while pending:
                 yield pending.popleft()
