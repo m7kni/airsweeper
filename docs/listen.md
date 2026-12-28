@@ -442,6 +442,16 @@ With both `--database` and `--save-data`, use `--mode ax25` for packet radio, in
 
 Use `--mode pocsag-512-batch` with the same storage options to recover individual words when a full page is unavailable. Each batch needs at least four uncorrected words with valid BCH and parity, or five if the sync has one error. At least two words must differ. The reader saves their indices and values without guessing missing words.
 
+### Read Mode S and UAT
+
+Use the private database and data export options together. These readers need no external decoder. The tests use invented recordings.
+
+At 1090 MHz, `ads-b` reads direct extended squitters. `mode-s` also reads all-call replies. For a reply carrying a radar code, it needs a clean DF17 or zero-code DF11 with the same aircraft address anywhere in the cut. It does not save the radar code or the raw reply carrying it.
+
+Address parity (AP) matches an address but does not independently check the message. `mode-s` counts an AP reply only after a clean DF17 or zero-code DF11 from that aircraft in the previous 60 seconds. AP replies cannot confirm an address or renew that time limit. They carry no saved identity or raw frame. The first reply gives a count only. A second reply from the same aircraft within 60 seconds can give a matching squawk or an altitude consistent with the time between replies.
+
+An airborne position needs an even and an odd report from the same source within ten seconds of each other in one cut. Neither mode guesses a surface position. At 978 MHz, `uat` reads aircraft state vectors and FIS-B product headers, not product bodies.
+
 ## Decode a channel in memory
 
 An offline worker can call the same reader with a one-dimensional `complex64` array at 48,000 samples a second, or 240,000 for `broadcast-fm`. Set `cut.start` to the time of the first sample, with its UTC offset. Use a separate cut for each gap. `cut.rate` and `cut.first` describe the original recording. The reader never opens that recording.

@@ -411,7 +411,18 @@ def decode_channel(
                 row["event_index"] = index
             if check:
                 if (
-                    mode in ("beacon-406", "beacon-406-sgb", "rs41", "dfm", "m10", "m20")
+                    mode
+                    in (
+                        "beacon-406",
+                        "beacon-406-sgb",
+                        "rs41",
+                        "dfm",
+                        "m10",
+                        "m20",
+                        "ads-b",
+                        "mode-s",
+                        "uat",
+                    )
                     and "latitude" in fields
                 ):
                     batch.positions.append(
