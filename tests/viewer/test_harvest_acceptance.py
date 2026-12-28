@@ -1,6 +1,7 @@
 """Restore selected receipts, not samples, workers or previous load marks."""
 
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -159,6 +160,56 @@ def test_import_ownership(postgres, tmp_path, legacy, orphan):
     with pytest.raises(leases.PlanError, match="inconsistent"):
         cluster.command([settings, *arguments(tmp_path / "export", records, store)])
     assert not pg.execute("SELECT 1 FROM radio.harvest_plan").fetchone()
+
+
+@pytest.mark.parametrize("folder", [False, True])
+@pytest.mark.parametrize("fault", ["owner", "mode"])
+def test_closed_store_privacy(postgres, tmp_path, capsys, monkeypatch, folder, fault):
+    pg, dsn = postgres
+    settings, store, _, (header, _, row, _) = export(tmp_path, dsn)
+    header.update(expected=1, artifacts=0, legacy=1)
+    install = arguments(tmp_path / "export", [header, row], expected=1)
+    pg.execute(leases.SCHEMA, prepare=False)
+    target = store.parent if folder else store
+    original = Path.lstat
+
+    def metadata(path):
+        info = original(path)
+        if path != target:
+            return info
+        fields = list(info)
+        if fault == "owner":
+            fields[4] = info.st_uid + 1
+        else:
+            fields[0] |= 0o040
+        return os.stat_result(fields)
+
+    def run(*args):
+        return cli.main(["cluster", settings, *args, "--legacy", str(store)])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "lstat", metadata)
+        with pytest.raises(SystemExit, match=r"owner.*0700.*0600") as refused:
+            run(*install)
+        assert store.name not in str(refused.value)
+        for table in ("harvest_plan", "harvest_control", "harvest_job"):
+            assert not pg.execute(f"SELECT 1 FROM radio.{table}").fetchone()
+
+    assert run(*install) == 0
+    capsys.readouterr()
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "lstat", metadata)
+        with pytest.raises(SystemExit, match=r"owner.*0700.*0600") as refused:
+            run("verify")
+        assert store.name not in str(refused.value)
+        assert run("load") == 0
+        out, err = capsys.readouterr()
+        assert "loaded 0 failed 1" in out
+        assert err.strip() == f"Cannot load --legacy: {refused.value}"
+        assert leases.counts(pg, header["plan"]) == {"done": 1, "loaded": 0}
+
+    assert run("verify") == run("load") == 0
+    assert leases.counts(pg, header["plan"]) == {"done": 1, "loaded": 1}
 
 
 def test_import_missing_control(postgres, tmp_path):
