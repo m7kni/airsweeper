@@ -56,6 +56,11 @@ def _tabs(page: Page, viewer: Viewer) -> None:
     timeline = page.get_by_role("link", name="Timeline for EX-Group")
     expect(timeline).to_be_visible()
     shot(page, viewer, "talkgroups")
+    # Another recording names the same group nine days before this period.
+    page.get_by_role("link", name="EX-Group", exact=True).click()
+    expect(page.locator("#total")).to_have_text("135 items")
+    expect(page.locator("#view .count")).to_have_text("135 items")
+    page.go_back()
     activity = page.get_by_role("table", name="Activity timeline")
     page.get_by_role("link", name="2 calls for EX-Group").click()
     expect(activity.locator("tbody tr")).to_have_count(2)

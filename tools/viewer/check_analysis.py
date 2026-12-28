@@ -95,6 +95,26 @@ def gap_targets(page: Page) -> None:
             )
 
 
+def busy_evening(page: Page, viewer: Viewer) -> None:
+    # The first evening is too busy to compare. The other still has one
+    # message, and its link must open only that evening.
+    viewer.pg.execute("""INSERT INTO event(t,freq_hz,uid,event_key,recording_id,decoder_id,protocol_id,kind,checked)
+        SELECT t,freq_hz,md5(i::text)::uuid,repeat(md5(i::text),2),recording_id,decoder_id,protocol_id,kind,checked
+        FROM (SELECT e.* FROM event e JOIN recording r ON r.id=e.recording_id
+            WHERE r.radio='EX-A' AND e.t>='2026-06-05T17:00Z' AND e.t<'2026-06-05T23:00Z'
+            AND e.kind='message' LIMIT 1) seed CROSS JOIN generate_series(1,26000) i""")
+    visit(page, viewer, "#/analysis?receiver=EX-A&kind=message")
+    result = page.get_by_role("table", name="Second: Hour").get_by_role("link", name="19:00 BST")
+    expect(result).to_have_text("1")
+    expect(page.get_by_role("table", name="First: Hour")).to_have_count(0)
+    expect(page.get_by_role("status").filter(has_text="First")).to_be_visible()
+    with page.expect_response(lambda r: urlsplit(r.url).path == "/api/v1/search") as reply:
+        result.click()
+    settled(page)
+    [message] = reply.value.json()["items"]
+    assert message["t"].startswith("2026-06-06T18:")
+
+
 def check(page: Page, viewer: Viewer) -> None:
     begin(page, viewer, single=False)
     original = page.url
@@ -138,6 +158,7 @@ def check(page: Page, viewer: Viewer) -> None:
         expect(anchor).to_be_visible()
     page.keyboard.press("Home")
     expect(page.get_by_role("heading", level=1)).to_be_in_viewport(ratio=1)
+    busy_evening(page, viewer)
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:

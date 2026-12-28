@@ -278,7 +278,9 @@ async def devices(request: Request) -> JSONResponse:
                 conn,
                 f"""SELECT recording FROM ({await refresh._stamps(conn)}) s
                 FULL JOIN (SELECT * FROM viewer_derived.loaded WHERE step=%(step)s) l USING(recording)
-                WHERE s.stamp IS DISTINCT FROM l.stamp""",
+                WHERE s.stamp IS DISTINCT FROM l.stamp
+                AND (NOT ({totals.NO_DEVICES}) OR EXISTS (
+                    SELECT FROM viewer_derived.device_total d WHERE d.recording=s.recording))""",
                 {"step": totals.STEP},
             )
         reports = _reports(indexed and not changed)
@@ -314,10 +316,12 @@ async def devices(request: Request) -> JSONResponse:
                           "last_heard": reception, "last_measured": latest, "also_heard": other})  # fmt: skip
         if found and await refresh.existing(conn, "viewer.name"):
             await _name(conn, [row["device"] for row in found])
+    following = found[-1]["device"]["id"] if len(rows) > 60 else None
     return JSONResponse(
         {
             "devices": found,
-            "next": found[-1]["device"]["id"] if len(rows) > 60 else None,
+            "after": following,
+            "next": following,
             "series": _series(points),
             "more_series": bool(points and points[-1]["series"] > 12),
             "recent": [_reception(row, row if row["name"] is not None else None) for row in recent],
@@ -471,7 +475,7 @@ async def packets(request: Request) -> JSONResponse:
                 break
     if counting:
         return JSONResponse({"count": len(items), "complete": found.after is None})
-    return JSONResponse({"items": items, "next": found.after,
+    return JSONResponse({"items": items, "after": found.after, "next": found.after,
                          "types": [{"type": r["name"], "title": title(r["name"])} for r in types]})  # fmt: skip
 
 

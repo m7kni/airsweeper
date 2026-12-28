@@ -9,7 +9,6 @@ GROUPS = ("messages", "pages", "batches")
 _PAGER: LiteralString = (
     """e.protocol_id IN (SELECT id FROM protocol WHERE name IN ('pocsag','flex'))"""
 )
-_BATCH: LiteralString = "e.protocol_id IN (SELECT id FROM protocol WHERE name='pocsag-512-batch')"
 # A decoder can return only spaces. The importer classifies it as a message but keeps no document.
 _DOCUMENT: LiteralString = (
     "EXISTS (SELECT FROM document d WHERE d.event_id=e.id AND d.part='message')"
@@ -36,16 +35,19 @@ _TEXT: LiteralString = """e.kind='message' AND NOT EXISTS (SELECT FROM protocol 
     WHERE p.id=e.protocol_id AND p.name IN ('pocsag-512-batch','ax25','il2p','fx25','aprs',
     'ais','acars','vdl2','vdl-2','ads-b','adsb','mode-s'))"""
 
-CONDITIONS: dict[str, tuple[tuple[str, ...], LiteralString]] = {
+# Kinds, required protocols (empty for any), and the remaining evidence.
+CONDITIONS: dict[str, tuple[tuple[str, ...], tuple[str, ...], LiteralString]] = {
     "messages": (
         ("message", "frame"),
+        (),
         f"""(({_TEXT} AND ({_PAGER} IS NOT TRUE OR {_DOCUMENT})) OR (e.kind='frame' AND {_DMR}))""",
     ),
     "pages": (
         ("frame", "message"),
-        f"""(e.kind IN ('frame','message') AND {_PAGER} AND NOT {_DOCUMENT} AND EXISTS (
+        ("pocsag", "flex"),
+        f"""(e.kind IN ('frame','message') AND NOT {_DOCUMENT} AND EXISTS (
         SELECT FROM (VALUES (e.fields),(e.fields->'decoded')) f(v)
         WHERE nullif(btrim(v->>'address'),'') IS NOT NULL))""",
     ),
-    "batches": (("frame",), f"(e.kind='frame' AND {_BATCH})"),
+    "batches": (("frame",), ("pocsag-512-batch",), "e.kind='frame'"),
 }

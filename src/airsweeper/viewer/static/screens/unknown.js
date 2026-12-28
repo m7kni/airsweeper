@@ -4,6 +4,7 @@ import { get } from "../core/api.js";
 import { edit } from "../core/dialog.js";
 import { h } from "../core/dom.js";
 import { apply, editEvents, publicItem, put } from "../core/editing.js";
+import { redraw } from "../core/focus.js";
 import { count, mhz } from "../core/format.js";
 import { anchor, button, check, facts, field, tabs } from "../core/parts.js";
 import { message } from "../core/states.js";
@@ -80,12 +81,15 @@ const shapes = {
   fsk: "Switches between frequencies", fm: "Frequency varies", am: "Strength varies",
 };
 
+// Let a list wrap between terms without changing the text used for an exact filter.
+const terms = (text) => text.split(",").map((part, i) => [i > 0 && [",", h("wbr")], part]);
+
 function groups(ctx, data, merge) {
   const here = links(ctx);
   return h("ul", { class: "cards" }, data.items.map((one) => {
     const { group, modulation } = one;
     const shape = modulation?.split(",").map((part) => shapes[part.trim().toLowerCase()]).filter(Boolean).join(" · ");
-    const filter = modulation && anchor(modulation.split(",").map((part, i) => [i > 0 && [",", h("wbr")], part]),
+    const filter = modulation && anchor(terms(modulation),
       here({ ...ctx.filters, after: null, modulation }), { cls: "", aria: modulation });
     const frequency = one.freq_hz && mhz(one.freq_hz);
     const name = data.names[group];
@@ -120,7 +124,9 @@ function table(data, select, openGroup) {
       h("th", { scope: "row" }, base && h("b", {}, "Reference burst"),
         one.key ? anchor(full(one.t), work(one), { cls: "" }) : full(one.t), overlap(one)),
       openGroup && h("td", {}, anchor(title(one.group, data.names), openGroup(one.group), { cls: "" })),
-      Object.keys(labels).map((name) => h("td", {}, shown(one[name]), !base && difference(one.difference?.[name]))));
+      Object.keys(labels).map((name) => h("td", {},
+        name === "modulation" && one.modulation ? terms(one.modulation) : shown(one[name]),
+        !base && difference(one.difference?.[name]))));
   }
   return h("div", { class: "card unknown-table" }, h("table", {},
     h("thead", {}, h("tr", {}, [select && "Keep", "Heard", openGroup && "Group", ...Object.values(labels)].filter(Boolean).map((text) => h("th", { scope: "col" }, text)))),
@@ -218,7 +224,7 @@ function render(view, ctx) {
   };
   async function load() {
     const mine = ++ctx.version;
-    out.replaceChildren(message("loading"));
+    redraw(() => out.replaceChildren(message("loading")));
     try {
       const reviewGroup = group && mode === "clear";
       const saved = reviewGroup && history.state?.unknown?.group === group ? history.state.unknown : null;
@@ -227,8 +233,11 @@ function render(view, ctx) {
       const data = await get("/unknown", query, ctx.signal);
       if (mine !== ctx.version || !ctx.active()) return;
       if (saved && data.membership !== saved.membership) return ctx.changed(group);
-      out.replaceChildren();
-      if (data.loading) out.append(h("p", { role: "status" }, "Refresh in progress. Results may be incomplete.", button("Refresh", load)));
+      redraw(() => {
+        out.replaceChildren();
+        if (data.loading) out.append(h("p", { role: "status" },
+          "Results may be incomplete while recordings are being loaded or indexed.", button("Refresh", load)));
+      });
       if (mode !== "faint" && mode !== "moves") {
         const total = data.explained.reduce((n, part) => n + part.count, 0);
         out.append(h("div", { class: "acts" },

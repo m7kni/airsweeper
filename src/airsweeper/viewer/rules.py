@@ -212,6 +212,11 @@ async def evaluate(
                     (rec, UUID(hex=key[:32])) for places in writes.values() for key, rec in places
                 }
                 await search_items._items(conn, changed)
+    for part in lists.values():
+        part["after"] = None
+        if part["more"]:
+            last = part["items"][-1]
+            part["after"] = last["key"] + last["recording"]
     signature = digest.hexdigest()
     if after or (not save and token and token != signature):
         raise stale()

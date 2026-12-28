@@ -87,6 +87,11 @@ def _kept(page: Page) -> None:
     assert all(parts[k] == [v] for k, v in _FILTERS.items()), parts
 
 
+def _dated_identity(link: Locator) -> None:
+    params = parse_qs((link.get_attribute("href") or "").partition("?")[2])
+    assert params["from"] == [made.START] and params["to"] == [made.END], params
+
+
 def _open(page: Page, run, opener: Locator, viewer: Viewer) -> None:
     with page.expect_response(
         lambda r: r.ok and re.fullmatch(r"/api/v1/items/[0-9a-f]{64}", urlsplit(r.url).path)
@@ -233,7 +238,9 @@ def check(page: Page, viewer: Viewer) -> None:
         lines.evaluate_all("nodes => new Set(nodes.map(n => getComputedStyle(n).stroke)).size") == 2
     )
     for label in (made.A, made.B):
-        expect(page.get_by_role("link", name=f"{label} on dmr-radio")).to_be_visible()
+        sender = page.get_by_role("link", name=f"{label} on dmr-radio")
+        expect(sender).to_be_visible()
+        _dated_identity(sender)
     expect(page.get_by_text(re.compile("Trails stop at gaps over 6 hours"))).to_contain_text(
         "1 gap"
     )
@@ -291,12 +298,19 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     table = page.get_by_role("table", name="Position reports")
     expect(table.get_by_role("row")).to_have_count(8)
     expect(table.get_by_text("Handset location", exact=True)).to_have_count(7)
+    _dated_identity(table.get_by_role("link", name=f"{made.A} on dmr-radio").first)
     expect(table.get_by_text("unknown", exact=True)).to_have_count(18)
     enter(table.get_by_role("link", name="Height"))
     expect(table.get_by_role("columnheader", name="Height")).to_have_attribute(
         "aria-sort", "ascending"
     )
     expect(table.locator("tbody tr").first.get_by_text("0 m", exact=True)).to_be_visible()
+    expect(table.get_by_role("link", name="Height")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(table.get_by_role("columnheader", name="Height")).to_have_attribute(
+        "aria-sort", "descending"
+    )
+    expect(table.get_by_role("link", name="Height")).to_be_focused()
     _open(page, enter, table.get_by_role("button").first, viewer)
     enter(page.get_by_role("button", name="Close details"))
     expect(table).to_be_visible()

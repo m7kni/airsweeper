@@ -286,9 +286,10 @@ def test_the_preview_covers_every_page_and_undo_restores_both_slots(world: World
     assert part["count"] == 55 and part["more"]
     edge = part["items"][-1]
     draft = DRAFT | {"id": preview["rule"]["id"], "token": preview["token"]}
-    page = draft | {"after": edge["key"] + edge["recording"]}
+    assert part["after"] == edge["key"] + edge["recording"]
+    page = draft | {"after": part["after"]}
     rest = post(client, "/preview", page)["lists"]["add"]
-    assert not rest["more"]
+    assert not rest["more"] and rest["after"] is None
     assert [item["key"] for item in part["items"] + rest["items"]] == [
         old[f"rain {n}"] for n in reversed(range(55))
     ]

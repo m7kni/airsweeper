@@ -81,7 +81,8 @@ function lead(data) {
   const { date, page } = data;
   const title = h("h2", {}, calendarDate(date));
   if (!page) return h("section", { class: "card day-lead" }, title,
-    h("p", {}, data.state === "absent" ? "No recording for this day." : "The worker is preparing this day."),
+    h("p", {}, data.state === "pending" ? "The worker is preparing this day."
+      : data.loading ? "No recording for this day has been loaded yet." : "No recording for this day."),
     sub(text("Check the recording timeline", recordings(data))));
   const { counts: number, seconds, first, channels } = page;
   const total = Object.values(first).reduce((n, part) => n + part.total, 0);
@@ -92,6 +93,7 @@ function lead(data) {
     h("p", {}, duration, " The archive holds ", heard("call"), ", ", heard("message"), " and ", heard("signal"), ". ",
       total > 0 && `There ${total === 1 ? "was" : "were"} ${items(total, "first sighting")}. `,
       top && [text(mhz(top.hz), channelLink(data, top)), ` had ${rate(top.rate)} receptions per recorded hour, up from ${rate(top.normal)}.`]),
+    sub("These counts include every reception. Search groups matching tunings in each recording into one result."),
     sub(text(items(number.frame, "frame"), search(data, { kind: "frame", routine: "yes" })), " counted separately. ",
       text(items(page.recordings, "recording"), recordings(data)), " · Updated ", full(data.built)));
 }

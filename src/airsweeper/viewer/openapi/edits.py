@@ -104,11 +104,13 @@ _DRAFT = {
 _OPTIONS = {
     "version": I | {"default": 0, "description": "Current saved version, zero for a new rule."},
     "filters": _FILTERS,
-    "after": S | {"description": "Concatenate the last item's key and recording. Include token."},
+    "after": S
+    | {"description": "Pass after from the chosen preview list with the rule id and token."},
 }
 _LIST = obj(
     count=I,
     more=B,
+    after=nullable(S),
     items=arr(obj(key=KEY, recording=REC, kind=S, t=T, freq_hz=I, shared=B)),
 )
 _FORMAT = enum("json", "csv")

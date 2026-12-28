@@ -43,7 +43,7 @@ def test_picture_export_contains_metadata_only() -> None:
 
 
 @pytest.mark.skipif(os.getenv("TEST_PARADEDB") != "1", reason="needs the disposable ParadeDB")
-def test_pictures(tmp_path: Path) -> None:
+def test_pictures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     with servers.paradedb() as (_, dsn), servers.connect(dsn) as pg:
         listen_search.initialise(pg)
         made = pictures.load(pg, tmp_path, bad_files=True)
@@ -80,6 +80,21 @@ def test_pictures(tmp_path: Path) -> None:
                 key for version, key in made.keys.items() if version not in {"unchecked", "portal"}
             }
             assert made.filenames["1.1"] not in gallery.text and pictures.MEMO not in gallery.text
+            with monkeypatch.context() as small:
+                small.setattr("airsweeper.viewer.api.pictures.PAGE", 1)
+                path = "/api/v1/pictures"
+                page = client.get(path).json()
+                seen = list(page["items"])
+                assert page["after"]
+                while page["after"] is not None:
+                    assert len(seen) < len(gallery.json()["items"])
+                    legacy = client.get(path, params=page["after"]).json()
+                    page = client.get(path, params={"after": json.dumps(page["after"])}).json()
+                    assert page["items"] == legacy["items"]
+                    seen.extend(page["items"])
+                assert seen == gallery.json()["items"]
+                for bad in ("broken", "[]", '{"key":null,"recording":null}'):
+                    assert client.get(path, params={"after": bad}).status_code == 400
             runs = client.get(route)
             assert runs.status_code == 200
             items = {item["version"]: item for item in runs.json()["items"]}

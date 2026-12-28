@@ -3,22 +3,36 @@
 from __future__ import annotations
 
 import json
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 from jsonschema import Draft202012Validator
+from jsonschema.protocols import Validator
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from airsweeper.viewer import api
-from airsweeper.viewer.openapi import OPERATIONS, SCHEMAS
 
-_VALIDATOR = Draft202012Validator({"components": {"schemas": SCHEMAS}})
 _ROUTES = [route for route in api.discover() if isinstance(route, Route)]
 
 
-def _check(reply: httpx.Response) -> None:
+def _exact(record: dict) -> dict:
+    # A client may ignore future fields. Our own server must describe every field it sends,
+    # including those in nested records and components. Leave typed dictionaries alone.
+    if record.get("type") == "object" and "properties" in record:
+        record["additionalProperties"] = False
+    return record
+
+
+@lru_cache(maxsize=4)
+def _contract(path: Path) -> Validator:
+    return Draft202012Validator(json.loads(path.read_bytes(), object_hook=_exact))
+
+
+def _check(client: TestClient, reply: httpx.Response) -> None:
     request = reply.request
     if not request.url.path.startswith(api.PREFIX + "/") or request.method == "HEAD":
         return
@@ -26,8 +40,11 @@ def _check(reply: httpx.Response) -> None:
     for route in _ROUTES:
         if not route.path_regex.fullmatch(path) or request.method not in (route.methods or ()):
             continue
-        key = f"{request.method} {route.path_format}"
-        operation = OPERATIONS[key]
+        key = api.PREFIX + route.path_format
+        validator = _contract(client.app.app.state.openapi)
+        document = validator.schema
+        assert isinstance(document, dict)
+        operation = document["paths"][key][request.method.lower()]
         if reply.is_success:
             for param in operation["parameters"]:
                 if param["in"] == "query" and param["required"]:
@@ -35,7 +52,7 @@ def _check(reply: httpx.Response) -> None:
             body = operation.get("requestBody")
             if body and (request.content or body["required"]):
                 schema = body["content"]["application/json"]["schema"]
-                _VALIDATOR.evolve(schema=schema).validate(json.loads(request.content))
+                validator.evolve(schema=schema).validate(json.loads(request.content))
             response = operation["responses"][str(reply.status_code)]
             if reply.status_code == 204:
                 assert "content" not in response and not reply.content, key
@@ -48,8 +65,10 @@ def _check(reply: httpx.Response) -> None:
         else:
             if reply.headers.get("content-type") != "application/json":
                 return
-            schema = SCHEMAS["Error"]
-        _VALIDATOR.evolve(schema=schema).validate(reply.json())
+            responses = operation["responses"]
+            response = responses.get(str(reply.status_code), responses["default"])
+            schema = response["content"]["application/json"]["schema"]
+        validator.evolve(schema=schema).validate(reply.json())
         return
 
 
@@ -61,7 +80,7 @@ def check_api(monkeypatch: pytest.MonkeyPatch) -> None:
     def checked(client: TestClient, request: httpx.Request, **kwargs: Any) -> httpx.Response:
         reply = send(client, request, **kwargs)
         if not kwargs.get("stream"):
-            _check(reply)
+            _check(client, reply)
         return reply
 
     monkeypatch.setattr(TestClient, "send", checked)

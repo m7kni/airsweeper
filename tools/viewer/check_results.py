@@ -2,13 +2,37 @@
 
 from playwright.sync_api import Page, expect
 
-from tools.viewer.check_search import HOLD, WAIT, arrive, land, prepare, rows, settled, shown, visit
+from tools.viewer.check_search import (
+    HOLD,
+    WAIT,
+    arrive,
+    count,
+    land,
+    prepare,
+    rows,
+    settled,
+    shown,
+    slow,
+    visit,
+)
 from tools.viewer.run import Viewer
 
 
 def check(page: Page, viewer: Viewer) -> None:
     prepare(viewer)
     page.add_init_script(HOLD)
+    # The list can show a full page before the separate counter finds its first match.
+    land(page, viewer)
+    page.evaluate(WAIT)
+    page.evaluate("location.hash = '#/search?length=1..'")
+    expect(rows(page)).to_have_count(50)
+    with slow(viewer, 0.02):
+        page.evaluate("window.letGo()")
+        settled(page, "working")
+        progress = int(count(page).inner_text().split()[0].replace(",", ""))
+        assert progress >= rows(page).count()
+    settled(page)
+
     land(page, viewer)
     page.evaluate(WAIT)
     page.evaluate("location.hash = '#/search'")

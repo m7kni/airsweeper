@@ -407,10 +407,12 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
 
   function drawCounts() {
     const { state, count: n } = run.count;
+    // The list and its counter advance independently through the same search.
+    const progress = state === "working" ? Math.max(n, run.shown) : n;
     // Counting again cannot help a list from before a restart of the viewer. Its foot offers to load it again.
     const again = (name, aria) => run[name].state === "failed" && run.trouble?.code !== "list_expired" &&
       button("Count again", () => { run[name] = { state: "pending" }; tally(); }, { cls: "link", name: `count again: ${name}`, aria });
-    redraw(() => total.replaceChildren(...[counts[state](n), again("count")].flat().filter(Boolean)));
+    redraw(() => total.replaceChildren(...[counts[state](progress), again("count")].flat().filter(Boolean)));
     total.dataset.state = state;
     const left = run.routine;
     const words = left.count > 0 && left.state in counts && left.state !== "failed" && left.state !== "pending";

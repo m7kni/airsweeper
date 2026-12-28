@@ -7,17 +7,20 @@ from dataclasses import fields
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
+from jsonschema.protocols import Validator
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from airsweeper.viewer import api, create_app
 from airsweeper.viewer.openapi import OPERATIONS
 from airsweeper.viewer.query import Filter
+from tests.viewer.contract import _exact
 from tests.viewer.test_app import settings
+from tests.viewer.test_devices import browser
 from tests.viewer.test_edits import World, nine, world
 from tests.viewer.test_files import SOUND, Shop, shop
 
-__all__ = ["shop", "world"]
+__all__ = ["browser", "shop", "world"]
 pytest_plugins = ["tests.test_listen_search"]
 
 _URL = "/api/v1/openapi.json"
@@ -46,6 +49,52 @@ def test_static_description(tmp_path: Path) -> None:
             responses = document["paths"][path]["get"]["responses"]
             schema = responses[str(reply.status_code)]["content"]["application/json"]["schema"]
             validator.evolve(schema=schema).validate(reply.json())
+
+
+def test_open_replies_and_strict_requests(tmp_path: Path) -> None:
+    with TestClient(create_app(settings(tmp_path)), "http://localhost") as client:
+        document = client.get(_URL).json()
+        path = "/api/v1/search/fields"
+        fields_reply = client.get(path).json()
+    validator = Draft202012Validator(document)
+
+    def reply(operation: dict) -> Validator:
+        return validator.evolve(
+            schema=operation["responses"]["200"]["content"]["application/json"]["schema"]
+        )
+
+    reply(document["paths"][path]["get"]).validate(fields_reply | {"future": True})
+    resolve = document["paths"]["/api/v1/items/resolve"]["post"]
+    request = validator.evolve(
+        schema=resolve["requestBody"]["content"]["application/json"]["schema"]
+    )
+    link = {"key": "a" * 64, "recording": "b" * 32}
+    request.validate({"items": [link]})
+    assert not request.is_valid({"items": [link | {"future": True}]})
+    assert not request.is_valid({"items": [link], "future": True})
+    candidates = [link | {"future": True}, link | {"recording": "c" * 32}]
+    result = {"status": "ambiguous", "candidates": candidates, "more": False, "future": True}
+    reply(resolve).validate({"items": [result]})
+    assert not reply(resolve).is_valid({"items": [result | {"more": "not a boolean"}]})
+
+
+def test_device_reply_fields(browser: TestClient) -> None:
+    document = browser.get(_URL)
+    path = "/api/v1/devices"
+    data = browser.get(path).json()
+
+    def accepts(description: dict) -> bool:
+        operation = description["paths"][path]["get"]
+        schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+        return Draft202012Validator(description).evolve(schema=schema).is_valid(data)
+
+    exact = json.loads(document.content, object_hook=_exact)
+    assert accepts(exact)
+    reception = data["devices"][0]["last_heard"]
+    reception["future"] = True
+    assert accepts(document.json()) and not accepts(exact)
+    del reception["future"], reception["reading_state"]
+    assert not accepts(document.json()) and not accepts(exact)
 
 
 def test_map_with_and_without_an_archive(tmp_path: Path) -> None:
@@ -153,17 +202,28 @@ def test_registered_routes_and_fields(tmp_path: Path) -> None:
         {"start": "from", "end": "to"}.get(field.name, field.name) for field in fields(Filter)
     }
 
-    def check_refs(node: object) -> None:
+    visited: set[str] = set()
+
+    def check_refs(node: object, *, reply: bool = False) -> None:
         if isinstance(node, dict):
+            if reply:
+                assert node.get("additionalProperties") is not False
             if "$ref" in node:
-                assert node["$ref"].removeprefix("#/components/schemas/") in schemas
+                name = node["$ref"].removeprefix("#/components/schemas/")
+                assert name in schemas
+                if reply and name not in visited:
+                    visited.add(name)
+                    check_refs(schemas[name], reply=True)
             for child in node.values():
-                check_refs(child)
+                check_refs(child, reply=reply)
         elif isinstance(node, list):
             for child in node:
-                check_refs(child)
+                check_refs(child, reply=reply)
 
     check_refs(document)
+    for methods in document["paths"].values():
+        for operation in methods.values():
+            check_refs(operation["responses"], reply=True)
 
 
 def test_audio_ranges(shop: Shop) -> None:

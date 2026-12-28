@@ -84,6 +84,9 @@ function overview(ctx, open) {
     const dated = filters.from || filters.to;
     const parts = [
       h("p", { class: "sum" }, h("b", { id: "total" }, items(found.events)), found.events > 0 && `: ${count(ordinary)} ordinary and ${count(found.routine)} routine`, dated && " in the chosen time"),
+      found.events > 0 && h("details", {}, h("summary", {}, "Why can the counts differ?"),
+        h("p", {}, "The totals and tables count each stored record. The list groups matching tunings into one row per transmission in each recording. Open a row to see the other tunings."),
+        h("p", {}, "Dates apply to every count. Other filters only change the list.")),
       found.state === "stale" && note("New recordings are still being read, so these numbers are too low. ", button("Count again", () => ask(), { cls: "link" })),
       facts([["Name", identity.name || "No name given"], ["First heard", when(found.first)], ["Last heard", when(found.last)]]),
       beside({ identities: [identity] }, ctx),
@@ -143,7 +146,7 @@ function one(view, ctx, id, who) {
     h("div", { class: "card" }, h("h2", { id: "who" }, who.value),
       facts([["System", schemeName(who.scheme)], ["Network", who.network || "Not known. Different networks can share this number."]]),
       h("details", {}, h("summary", {}, "Technical detail"), h("code", {}, id))),
-    dates, numbers.box, h("h2", {}, "All items"), list.node);
+    dates, numbers.box, h("h2", {}, "Matching items"), list.node);
   if (who.scheme.endsWith("-group")) view.querySelector("h1").textContent = schemeName(who.scheme);
   views.set(view, list);
   numbers.ask();

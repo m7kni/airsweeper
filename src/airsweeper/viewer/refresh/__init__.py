@@ -118,8 +118,11 @@ async def _stamp(conn: AsyncConnection, recording: UUID) -> str | None:
     return await _value(conn, query, (recording,))
 
 
+_COMBINED = "md5(coalesce(string_agg(stamp,'' ORDER BY recording),''))"
+
+
 async def _all(conn: AsyncConnection) -> str:
-    query = f"SELECT md5(coalesce(string_agg(stamp,'' ORDER BY recording),'')) FROM ({await _stamps(conn)}) s"
+    query = f"SELECT {_COMBINED} FROM ({await _stamps(conn)}) s"
     return await _value(conn, query)
 
 
@@ -141,12 +144,17 @@ class _Moved(Exception):
     """A load committed meanwhile. Ends the transaction, so that nothing mixed is stored."""
 
 
-async def _due(conn: AsyncConnection) -> list[tuple[str, UUID, str | None]]:
-    """Recordings that have gone, then the newest ones whose load a step has not read."""
-    return await (
+async def _due(conn: AsyncConnection) -> tuple[list[tuple[str, UUID, str | None]], str]:
+    """Removed files first, then newest loads. Count roles before looking for devices.
+
+    Keep the combined stamp even when nothing is due. This is the only pass over
+    the loader's tables on a quiet tick, before taking the refresh lock.
+    """
+    rows = await (
         await conn.execute(
             f"""WITH loads AS MATERIALIZED ({await _stamps(conn)})
-            SELECT step,recording,stamp FROM (
+            SELECT step,recording,stamp,combined FROM (SELECT {_COMBINED} AS combined FROM loads) summary
+            LEFT JOIN (
                 SELECT l.step,l.recording,NULL::text AS stamp,NULL::timestamptz AS start
                 FROM viewer_derived.loaded l
                 WHERE NOT EXISTS(SELECT FROM radio.recording r WHERE r.uid=l.recording)
@@ -155,11 +163,12 @@ async def _due(conn: AsyncConnection) -> list[tuple[str, UUID, str | None]]:
                 CROSS JOIN unnest(%(steps)s::text[]) x(step)
                 LEFT JOIN viewer_derived.loaded l ON l.step=x.step AND l.recording=s.recording
                 WHERE l.stamp IS DISTINCT FROM s.stamp
-                    AND (l.failed IS DISTINCT FROM s.stamp OR l.retry<=now())) due
-            ORDER BY start DESC NULLS FIRST,recording,step LIMIT 100""".encode(),
+                    AND (l.failed IS DISTINCT FROM s.stamp OR l.retry<=now())) due ON true
+            ORDER BY start DESC NULLS FIRST,recording,step<>'parties',step LIMIT 100""".encode(),
             {"steps": list(_STEPS)},
         )
     ).fetchall()
+    return [(step, rec, stamp) for step, rec, stamp, _ in rows if step is not None], rows[0][3]
 
 
 async def _one(db: Database, name: str, recording: UUID, before: str | None) -> bool:
@@ -203,12 +212,11 @@ async def _failed(
         )
 
 
-async def _over_all(db: Database, *, quiet: bool) -> None:
+async def _over_all(db: Database, before: str, *, quiet: bool) -> None:
     for name, rebuild in _WHOLE.items():
         async with writing(db) as conn:
             if not await alone(conn):
                 return
-            before = await _all(conn)
             due = await _value(
                 conn,
                 """SELECT stamp IS DISTINCT FROM %s AND (%s OR at<now()-%s*interval '1 second')
@@ -235,7 +243,7 @@ async def refresh(db: Database, seconds: float = _BUDGET) -> bool:
             if not await ready(conn):
                 return False
             begun = await _value(conn, "SELECT now()")
-            due = await _due(conn)
+            due, combined = await _due(conn)
             if not due or time.monotonic() >= end:
                 break
             if not await alone(conn):
@@ -251,16 +259,16 @@ async def refresh(db: Database, seconds: float = _BUDGET) -> bool:
                 continue
             except Exception as error:  # noqa: BLE001 - one bad recording must not stop the others
                 await _failed(db, name, recording, before, error)
-    await _over_all(db, quiet=not due)
+    await _over_all(db, combined, quiet=not due)
     if due:
         return False
     async with db.edit() as conn:
         if await alone(conn):
-            await _note(conn, begun)
+            await _note(conn, begun, combined)
     return True
 
 
-async def _note(conn: AsyncConnection, at: Any) -> None:
+async def _note(conn: AsyncConnection, at: Any, combined: str) -> None:
     """Every step that has read everything matched the search copy at this time."""
     await conn.execute(
         """INSERT INTO viewer_derived.refreshed(step,at)
@@ -272,7 +280,7 @@ async def _note(conn: AsyncConnection, at: Any) -> None:
     await conn.execute(
         """UPDATE viewer_derived.refreshed SET at=%s
         WHERE step=ANY(%s) AND stamp=%s""",
-        (at, list(_WHOLE), await _all(conn)),
+        (at, list(_WHOLE), combined),
     )
 
 
