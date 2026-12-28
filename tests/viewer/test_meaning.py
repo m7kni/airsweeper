@@ -598,10 +598,16 @@ def test_ranked_uses_nearest_index_with_filters(world, browser, monkeypatch):
         recording.heard("example", i + 100, decoded={"type": "state"})
 
     plans = []
+    short_walk = False
     execute = AsyncServerCursor.execute
 
     async def explain(cur, sql, params=None, **kwargs):
         if cur.name == "ranked":
+            # Limit the graph walk so the nearest index alone cannot fill
+            # the page. The bounded candidate lookup must supply the rest.
+            if short_walk:
+                await cur.connection.execute("SET LOCAL hnsw.ef_search=1")
+                await cur.connection.execute("SET LOCAL hnsw.max_scan_tuples=1")
             plan = await (
                 await cur.connection.execute(
                     b"EXPLAIN (FORMAT JSON) DECLARE ranked_probe CURSOR FOR " + sql, params
@@ -665,6 +671,14 @@ def test_ranked_uses_nearest_index_with_filters(world, browser, monkeypatch):
         assert second.is_success, second.json()
         assert [item["passage"] for item in second.json()["items"]] == texts[50:]
         assert second.json()["partial"] and not second.json()["more"] and not received
+        # Every flag mentions the query. Repeat without the lexical leg so
+        # those hits cannot mask an omission from the vector candidates.
+        plans.clear()
+        short_walk = True
+        plain = client.post(BASE + "meaning/query", json=query | {"hybrid": False})
+        assert plain.is_success, plain.json()
+        assert plain.json()["items"] == first["items"] and not received
+        assert len(plans) == 1, "bounded recovery must not repeat the whole ranking"
     finally:
         remove(world, recording.name)
         catch_up(world)
