@@ -27,6 +27,9 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
       - uses: rknightion/.github/.github/actions/setup-uv@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
+      - &verify-audio
+        name: Check FFmpeg is ready without a package download
+        run: ffmpeg -version
       - name: Install FFmpeg
         run: |
           sudo apt-get update
@@ -49,6 +52,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
       - uses: rknightion/.github/.github/actions/setup-uv@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
+      - *verify-audio
+      - &verify-db
+        name: Check the test database is local before starting any containers
+        run: docker image inspect --format '{{.Id}}' paradedb/paradedb:18-v0.28.0
       - name: Install FFmpeg and pull ParadeDB
         run: |
           docker pull paradedb/paradedb:18-v0.28.0 &
@@ -74,6 +81,15 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
       - uses: rknightion/.github/.github/actions/setup-uv@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
+      - *verify-audio
+      - *verify-db
+      - name: Launch the pinned Chromium shell without a browser download
+        run: |
+          uv run --locked --with playwright==1.66.1 python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as api, api.chromium.launch() as browser:
+              print(browser.version)
+          PY
       - name: Install FFmpeg and pull ParadeDB
         run: |
           docker pull paradedb/paradedb:18-v0.28.0 &
