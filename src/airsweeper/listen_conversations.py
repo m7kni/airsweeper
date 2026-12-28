@@ -467,8 +467,10 @@ def _replica_decisions(cur, members, decisions):
                 UPDATE event e SET encrypted=true,
                     fields=(e.fields-ARRAY['file','mp3']) || '{"encrypted":true,"status":"encrypted-skip"}'::jsonb
                 FROM marked m WHERE e.id=m.event_id AND e.kind='call' AND NOT e.encrypted
-            ) UPDATE call c SET status='encrypted-skip',mp3=NULL FROM marked m
-              WHERE c.event_id=m.event_id AND (c.mp3 IS NOT NULL OR c.status<>'encrypted-skip')""",
+            ) UPDATE call c SET mp3=NULL,
+                status=CASE WHEN c.observed_encrypted THEN c.status ELSE 'encrypted-skip' END
+              FROM marked m WHERE c.event_id=m.event_id
+                AND (c.mp3 IS NOT NULL OR (NOT c.observed_encrypted AND c.status<>'encrypted-skip'))""",
             (withheld,),
         )
 
