@@ -15,5 +15,7 @@
 .trunked .trunk-stats dl { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .trunked .trunk-stats dl > div { display: block; border: 0; padding: 0; }
 .trunked .trunk-stats dd { font-weight: 640; }
+.trunked .trunk-audio { min-width: 135px; max-width: 280px; white-space: normal; overflow-wrap: anywhere; }
+.trunked .trunk-audio button { margin-right: 6px; }
 .trunked .trunk-activity { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 .trunked .trunk-page { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 12px 0; }

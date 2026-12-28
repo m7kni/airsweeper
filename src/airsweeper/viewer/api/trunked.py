@@ -298,6 +298,41 @@ async def _playback(conn: AsyncConnection, rows: list[dict[str, Any]]) -> None:
         row["snippet"] = text[:160] if text else None
 
 
+async def _grant_links(conn: AsyncConnection, rows: list[dict[str, Any]]) -> None:
+    """Suggest a call only for an unambiguous directed grant within one recording.
+
+    Logical channel numbers are not frequencies. Use the candidate call's observed
+    frequency, never a conversion from the control channel or a band plan.
+    """
+    grants = {}
+    for row in rows:
+        event = row.pop("event_id")
+        row["possible_call"] = None
+        if row["activity"] == "grant" and len(row["to"]) == len(row["from"]) == 1:
+            grants[event] = row
+    if not grants:
+        return
+    candidates = await _rows(
+        conn,
+        f"""WITH wanted AS (
+            SELECT e.id,e.recording_id,e.t,{_field("grant_slot")} AS slot,parties.*
+            FROM {_SELECTED} CROSS JOIN LATERAL ({hours.PEOPLE}) parties)
+        SELECT g.id,min(c.event_key) AS key,min(c.freq_hz) AS freq_hz
+        FROM wanted g JOIN party p ON p.id=g.recipient
+        CROSS JOIN LATERAL (
+            SELECT e.event_key,e.freq_hz FROM event e
+            CROSS JOIN LATERAL ({hours.PEOPLE}) parties
+            WHERE e.kind='call' AND e.recording_id=g.recording_id AND e.t>=g.t
+            AND e.t<=g.t+interval '2 seconds' AND parties.sender=g.sender
+            AND parties.recipient=g.recipient AND (g.slot IS NULL OR {hours.SLOT}=g.slot)
+            LIMIT 2) c
+        WHERE {hours.GROUP} GROUP BY g.id HAVING count(*)=1""",
+        {"ids": list(grants)},
+    )
+    for candidate in candidates:
+        grants[candidate.pop("id")]["possible_call"] = candidate
+
+
 async def items(request: Request) -> JSONResponse:
     """Page through frames or a timeline, keeping the list still across new loads."""
     frames = request.query_params.get("view", "frames")
@@ -315,7 +350,7 @@ async def items(request: Request) -> JSONResponse:
             (SELECT name FROM protocol WHERE id=e.protocol_id) AS protocol,
             e.kind::text AS kind,e.freq_hz,e.frame_type,e.encrypted,{hours.SLOT} AS slot,
             {hours.ACTIVITY} AS activity,{_PARTIES} AS people,
-            CASE WHEN e.kind='call' THEN e.id END AS call_id,e.seconds,
+            e.id AS event_id,CASE WHEN e.kind='call' THEN e.id END AS call_id,e.seconds,
             coalesce({_field("channel")},{_field("rf_channel")}) AS grant_channel,
             {_field("grant_slot")} AS grant_slot FROM {_SELECTED}
             JOIN recording r ON r.id=e.recording_id ORDER BY e.t DESC,e.uid DESC,r.uid DESC""",
@@ -344,6 +379,7 @@ async def items(request: Request) -> JSONResponse:
                 found = {p["id"]: p for p in (_person(p) for p in roles if p["role"] in needed)}
                 row[name] = [found[key] for key in sorted(found)]
                 people.extend(row[name])
+        await _grant_links(conn, rows)
         await _playback(conn, rows)
         await _name(conn, people)
         later = {"count": 0, "state": "exact"}

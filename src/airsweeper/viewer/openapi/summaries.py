@@ -106,6 +106,10 @@ _TRUNKED_ITEM = obj(
         "seconds": nullable(N),
         "audio": nullable(enum("stored", "not_stored", "encrypted", "left_out")),
         "snippet": nullable(S | {"maxLength": 160}),
+        "possible_call": nullable(obj(key=KEY, freq_hz=I))
+        | {
+            "description": "Unique observed call in this recording within two seconds of a grant, matching unit, group and any granted slot. Not a confirmed link."
+        },
         "grant_channel": nullable(I) | {"description": "Granted traffic channel number, not Hz."},
         "grant_slot": nullable(I)
         | {"description": "Granted traffic slot, not the signalling slot."},

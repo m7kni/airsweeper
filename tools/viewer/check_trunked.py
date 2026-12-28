@@ -11,10 +11,13 @@ from urllib.parse import urlencode
 from playwright.sync_api import Locator, Page, expect
 
 from tests.viewer.data import trunked
-from tools.viewer.check_player import until
+from tools.viewer.check_calls import keys, load
+from tools.viewer.check_player import press, tone, until, watch
 from tools.viewer.check_search import catch_up, prepare
 from tools.viewer.run import Viewer
 
+SOUND = True
+INCIDENT = {"from": trunked.END.isoformat(), "to": (trunked.END + timedelta(hours=1)).isoformat()}
 DATE = {"from": trunked.START.isoformat(), "to": trunked.END.isoformat()}
 
 
@@ -234,10 +237,83 @@ def _busy(page: Page, viewer: Viewer) -> None:
     expect(total).to_be_focused()
 
 
+def _incident(viewer: Viewer) -> list[str]:
+    assert viewer.audio
+    made = trunked.recording("ex-incident", trunked.END)
+    made.heard("dmr", 9, decoded={
+        "type": "channel grant", "channel": 12, "grant_slot": 1, "slot": 2,
+        "source": "EX-One", "talkgroup": "EX-Amber", "group": True,
+    })  # fmt: skip
+    files = []
+    for n, (group, at, channel, slot, source) in enumerate(
+        (
+            ("Amber", 10, 2, 1, "One"),
+            ("Blue", 11, 2, 2, "Two"),
+            ("Green", 12, 4, 1, "Three"),
+            ("Amber", 18, 2, 1, "One"),
+        )
+    ):
+        name = f"ex-incident-{n}.mp3"
+        files.append(name)
+        made.add("calls", "dmr", at, channel, slot=slot, seconds=4, status="audio", file=name,
+                 talkgroup=f"EX-{group}", source=f"EX-{source}", group=True)  # fmt: skip
+        tone(viewer.audio / name, 0.7, pitch=400 + 50 * n)
+    load(viewer, made)
+    by_name = keys(viewer)
+    viewer.pg.execute(
+        """INSERT INTO transcript(event_key,model,version,state,text,attempts,priority,settings,
+           run_started,source,digest) VALUES (%s,'example','1','done','Invented lantern',1,1,
+           '{}',now(),'example','example')""",
+        (by_name[files[0]],),
+    )
+    catch_up(viewer)
+    return [by_name[name] for name in files]
+
+
+def _listen(page: Page, viewer: Viewer) -> None:
+    first, _, _, last = _incident(viewer)
+    page.goto(viewer.url + address(tab="timeline", **INCIDENT))
+    activity = page.get_by_role("table", name="Activity timeline")
+    expect(activity.locator("tbody tr")).to_have_count(5)
+    page.get_by_label("Talkgroup", exact=True).fill("EX-Amber")
+    page.get_by_role("button", name="Apply filters").click()
+    expect(activity.locator("tbody tr")).to_have_count(3)
+    row = activity.get_by_role("row").filter(has_text="Invented lantern")
+    expect(row).to_contain_text("4.0 s")
+    watch(page)
+    row.get_by_role("button", name="Play", exact=True).click()
+    until(page, "key => window.starts[0]?.[0] === key", arg=first)
+    press(page, "Clear the queue and close the player")
+    shot(page, viewer, "activity")
+    page.get_by_role("link", name="Grant (1)").click()
+    expect(activity.locator("tbody tr")).to_have_count(1)
+    expect(activity).to_contain_text("Channel 12 Slot 1")
+    activity.get_by_role("link", name="Possible voice call").click()
+    expect(page.get_by_role("complementary", name="Details")).to_be_visible()
+    assert f"item={first}" in page.url
+    page.go_back()
+    page.go_back()
+    tabs(page, "Affiliations").click()
+    expect(page.get_by_role("table", name="Observed affiliations")).to_contain_text("EX-One")
+    shot(page, viewer, "affiliations")
+    tabs(page, "Talkgroups").click()
+    page.evaluate("window.starts = []")
+    page.get_by_role("button", name="Play talkgroup EX-Amber").click()
+    until(page, "() => window.starts.length >= 2")
+    assert page.evaluate("window.starts.map(([key]) => key)") == [first, last]
+    press(page, "Clear the queue and close the player")
+    page.get_by_role("link", name="Open in Calls: EX-Amber").click()
+    expect(page.locator("#c-talkgroup")).to_have_value("EX-Amber")
+    results = page.get_by_role("region", name="Results").get_by_role("listitem")
+    expect(results).to_have_count(2)
+    assert results.evaluate_all("rows => rows.map(row => row.dataset.key)") == [last, first]
+
+
 def check(page: Page, viewer: Viewer) -> None:
     initialise(viewer)
     page.goto(viewer.url + address())
     _tabs(page, viewer)
+    _listen(page, viewer)
     _paging(page, viewer)
     _filters(page, viewer)
     _busy(page, viewer)
