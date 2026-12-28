@@ -180,7 +180,7 @@ def _rows() -> list[Recording]:
     return shifts
 
 
-def fill(pg: psycopg.Connection, folder: Path) -> None:
+def fill(pg: psycopg.Connection, folder: Path, *extra: Recording) -> None:
     """Write the invented reports into a search copy whose schema already exists."""
     history = []
     for day in (2, 5):
@@ -193,7 +193,7 @@ def fill(pg: psycopg.Connection, folder: Path) -> None:
                 {"name": "temperature_C", "unit": "C", "value": n - 50 + day},
             ])  # fmt: skip
         history.append(r)
-    for r in [*_rows(), *history]:
+    for r in [*_rows(), *history, *extra]:
         path = folder / f"{r.name}.db"
         with listen_store.run(path, {}) as (store, run):
             listen_store.insert(store, run, AUDIO, r.rows, r.source)

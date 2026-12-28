@@ -17,7 +17,7 @@ __all__ = ["world"]
 
 def test_unconfirmed_tyre(world: World) -> None:
     client = world.browser()
-    rule = {"name": "Checked tyres", "search": {"q": "check:passed routine:yes"}}
+    rule: dict = {"name": "Checked tyres", "search": {"q": "check:passed routine:yes"}}
     enable(client, **rule)
     reports = devices.tyres()
     load(world, replace(reports, rows=reports.rows[-1:]))
@@ -39,6 +39,11 @@ def test_unconfirmed_tyre(world: World) -> None:
     assert [r["checked"] for r in pair] == ["passed", "passed"]
     item = ask(client, "items/" + weak["key"], recording=weak["recording"])
     assert item["unconfirmed"]
+    assert item["checks"]["payload"][0]["value"] == "none"
+    event = ask(client, "sweep/events", hz=str(reports.centre))["events"][0]
+    assert event["unconfirmed"] and event["checked"] == "none"
+    overlay = ask(client, f"recordings/{weak['recording']}/overlay-source", key=weak["key"])
+    assert overlay["item"]["unconfirmed"] and overlay["item"]["checked"] == "none"
     assert ask(client, "search/count", q="check:passed routine:yes")["count"] == 2
     counts = ask(
         client, "summary/counts", **{"from": "2026-02-06T00:00Z", "to": "2026-02-06T01:00Z"}
