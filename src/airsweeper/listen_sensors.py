@@ -173,7 +173,11 @@ def _external(iq, rate, model, *, native=False):
         peak = float(np.max(abs(iq)))
     samples = np.ascontiguousarray(iq, dtype=np.complex64).view(np.float32)
     pad = 0 if native else int((0.05 if model in ("Toyota", "DeltaDore-X3D") else 0.6) * rate)
-    pcm = np.pad((samples * (28000 / peak)).astype("<i2"), 2 * pad)
+    # Convert straight into the middle of one zero-filled pipe buffer.
+    # Keep float32 multiplication before truncating to little-endian CS16.
+    pcm = np.zeros(samples.size + 4 * pad, dtype="<i2")
+    payload = pcm[2 * pad : 2 * pad + samples.size]
+    np.multiply(samples, 28000 / peak, out=payload, casting="unsafe")
     cmd = [
         "rtl_433",
         "-f",
@@ -194,7 +198,7 @@ def _external(iq, rate, model, *, native=False):
     try:
         out = run_program(
             cmd,
-            input=pcm.tobytes(),
+            input=memoryview(pcm).cast("B"),
             env=decoder_env(),
             capture_output=True,
             check=True,
