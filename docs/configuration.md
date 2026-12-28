@@ -8,6 +8,8 @@ reader: operator
 
 Settings are read from `config.toml` in the data folder. Optional tables can be omitted. A name that airsweeper does not know is an error, so a spelling mistake does not go unnoticed.
 
+Before upgrading, add each non-loopback name or IP address you use to reach the page or viewer to `hosts` under `[web]` or `[viewer]` respectively. Otherwise the service returns HTTP 403. For example, use `hosts = ["radio.example", "192.0.2.10", "2001:db8::5"]`. Leave out schemes, ports and brackets. Both services always accept `localhost` and loopback addresses.
+
 ```toml
 country = "generic"        # or a country pack, such as "uk"
 bandplan = ""              # optional band plan file
@@ -26,7 +28,7 @@ time_factor = 10.0         # examination time budget, at least 300 seconds
 [web]
 listen = "127.0.0.1"       # the container sets this to every address
 port = 8080
-hosts = []                 # host names, besides IP addresses, that the page answers to
+hosts = []                 # additional names and addresses for the page
 share_samples = false      # true lets the page hand out pieces of recordings
 conversation_database = "" # call database for the Conversations view, see "The web page"
 conversation_dsn_file = "" # or a file with a PostgreSQL connection string, not both
@@ -36,7 +38,7 @@ conversation_copies = ""   # optional private copies for a shared harvest
 [viewer]                   # optional: see "Set up the viewer"
 listen = "127.0.0.1"
 port = 8090
-hosts = []                 # host names, besides IP addresses, that the viewer answers to
+hosts = []                 # additional names and addresses for the viewer
 read_dsn_file = ""         # file with a PostgreSQL connection string that can only read
 edit_dsn_file = ""         # another for edits; empty turns editing off
 copies = ""                # private folder for cleaned copies and exports, separate from all roots
@@ -95,7 +97,7 @@ The following settings use the table names shown above. There is no default loca
 | `analysis.time_factor` | `10.0` | Examination budget in multiples of the recording length, with a minimum of 300 seconds. |
 | `web.listen` | `127.0.0.1` | Page listen address. |
 | `web.port` | `8080` | Page port. |
-| `web.hosts` | `[]` | Additional host names accepted by the page. |
+| `web.hosts` | `[]` | Additional names and IP addresses accepted by the page. |
 | `web.share_samples` | `false` | Allow browsers to download samples. |
 | `web.conversation_database` | `""` | SQLite store for conversation search. |
 | `web.conversation_dsn_file` | `""` | PostgreSQL connection file for conversation search. Choose this or `web.conversation_database`. |
@@ -103,7 +105,7 @@ The following settings use the table names shown above. There is no default loca
 | `web.conversation_copies` | `""` | Private directory for [shared listening copies](web-page.md#browse-a-shared-harvest), absolute or relative to the data folder. |
 | `viewer.listen` | `127.0.0.1` | Viewer listen address. See [Set up the viewer](viewer/setup.md). |
 | `viewer.port` | `8090` | Viewer port. |
-| `viewer.hosts` | `[]` | Additional host names accepted by the viewer. |
+| `viewer.hosts` | `[]` | Additional names and IP addresses accepted by the viewer. |
 | `viewer.read_dsn_file` | `""` | PostgreSQL connection file for reading. The viewer does not start without it. |
 | `viewer.edit_dsn_file` | `""` | PostgreSQL connection file for edits. Empty turns editing off. See [Edits and backup](viewer/edits-and-backup.md). |
 | `viewer.roots.audio.prefix`, `viewer.roots.audio.folder` | `""` | `prefix` and `folder` of the audio files. See [Give the viewer its files](viewer/files.md). |
