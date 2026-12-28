@@ -14,7 +14,7 @@ from pathlib import Path
 from airsweeper import listen_store
 from airsweeper.sigmf import Meta, read_meta
 
-from . import checkpoint
+from . import checkpoint, copies
 from .decode import SENSOR, Errors, Request, Results, Work, build
 
 SCHEMA = """
@@ -431,6 +431,42 @@ def finish(
             "insert or ignore into metadata_only values(?,?,?,?,?)",
             [(path, *v) for v in restrictions],
         )
+        # Old observations survive a replay. Withdraw references to a
+        # replaced slot or phase before writing any new ones, irrespective
+        # of which tuning is written first. Leave unsearched intervals alone.
+        prior = (
+            db.execute(
+                "SELECT recording FROM recording_identity WHERE uid=?",
+                (listen_store.identity(recording),),
+            ).fetchone()
+            if work.retain
+            else None
+        )
+        if prior:
+            for request in work.requests:
+                if request in errors or request.decoder not in ("packet-dmr", "packet-flex"):
+                    continue
+                hz = request.tuning.centre
+                cuts = [
+                    c for c in work.saved if (c["hz"], c["width"]) == (hz, request.tuning.width)
+                ]
+                for start, stop in ranges(cuts, m.rate_hz) if work.saved else [(0, 2**63 - 1)]:
+                    db.execute(
+                        """UPDATE observations SET fields=json_remove(fields,'$.facts.association')
+                        WHERE recording=? AND frequency_hz>? AND frequency_hz<? AND protocol='unknown'
+                        AND json_extract(fields,'$.facts.association.frequency_hz')=?
+                        AND json_extract(fields,'$.facts.association.protocol')=?
+                        AND json_extract(fields,'$.facts.association.sample_offset') BETWEEN ? AND ?""",
+                        (
+                            prior[0],
+                            hz - copies.CARRIER,
+                            hz + copies.CARRIER,
+                            hz,
+                            request.decoder[7:],
+                            start,
+                            stop - 1,
+                        ),
+                    )
         for request in work.requests:
             identity = key(work.path, request)
             error = errors.get(request)
@@ -462,6 +498,24 @@ def finish(
                     if r == request
                     for event in value.output
                 ]
+                if prior:
+                    # The shared writer merges JSON. A new measurement must
+                    # replace a previous one in full, including absent keys.
+                    db.executemany(
+                        """UPDATE observations SET fields=json_remove(fields,
+                        '$.facts.association','$.facts.fragment','$.facts.clock','$.facts.periodicity')
+                        WHERE recording=? AND frequency_hz=? AND sample_offset=?
+                        AND protocol='unknown' AND json_extract(fields,'$.timing')='energy'
+                        AND json_extract(fields,'$.facts')<>'{}'""",
+                        (
+                            (prior[0], item["frequency_hz"], item["sample_offset"])
+                            for kind, item in events
+                            if kind == "observations"
+                            and item.get("mode") == "unknown"
+                            and item.get("timing") in {"window", "energy"}
+                            and "event_index" not in item
+                        ),
+                    )
                 cuts = [c for c in work.saved if (c["hz"], c["width"]) == identity[1:3]]
                 bounds = ranges(cuts, m.rate_hz) if work.saved else [(0, 2**63 - 1)]
                 if request.reason:

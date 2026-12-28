@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from airsweeper.channel import Channel
+from airsweeper.listen import fragments, periodicity
 from airsweeper.listen_devices import DEVICES, PACKET_LEAD_DIVISOR, PACKET_LOOKAHEAD
 from airsweeper.model import Certainty, Evidence
 from airsweeper.sigmf import Meta
@@ -691,10 +692,23 @@ def observations(
             duration_s=duration,
             level_db=10 * math.log10(max(float(np.mean(power[first:stop])), 1e-20)),
         )
+        item["facts"] = dict(facts) if mode == "unknown" else facts
+        if (
+            mode == "unknown"
+            and group.size
+            and (piece := fragments.read(channel, first, stop, decoder))
+        ):
+            item["facts"] = {**facts, "fragment": piece}
         pending.append(item)
     if not pending:
         return
     del power  # Do not keep another sample array alive during measurement.
+    if (
+        mode == "unknown"
+        and decoder in {"observe", "telemetry-4fsk"}
+        and pending[0]["timing"] == "energy"
+    ):
+        periodicity.measure(channel, meta.centre_hz, meta.rate_hz, pending)
     m = channel.measurements
     modulation = ",".join(sorted(m.waveform)) or None
     for item in pending:
@@ -707,7 +721,6 @@ def observations(
             sync=facts.get("sync"),
             layout=facts.get("layout"),
             group_id=f"{c.centre_hz}:{c.width_hz}:{m.levels}",
-            facts=facts,
         )
         yield "observations", item
 
