@@ -142,11 +142,10 @@ def create_app(settings: Settings) -> ASGIApp:
     process = diagnostics.token()
     signals = None
     if process:
-        from airsweeper import telemetry
+        from airsweeper.telemetry import request_signals
 
         # The process owns the providers, including their shutdown and flush.
-        if source := getattr(telemetry, "request_signals", None):
-            signals = source("airsweeper.viewer")
+        signals = request_signals("airsweeper.viewer")
     api_routes = api.discover()
     probes = [Route("/healthz", healthz), Route("/readyz", readyz)]
 

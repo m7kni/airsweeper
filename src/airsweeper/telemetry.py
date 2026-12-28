@@ -23,10 +23,16 @@ import time
 import uuid
 from collections import Counter
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
 from airsweeper import __version__
 from airsweeper.diagnostics import reader_job
+
+if TYPE_CHECKING:
+    from opentelemetry.logs import Logger
+    from opentelemetry.metrics import Meter
+    from opentelemetry.trace import Tracer
 
 _PHASES = (
     "idle",
@@ -154,6 +160,7 @@ _SIGNALS = ("traces", "metrics", "logs")
 _run: _Run | None = None
 _INIT_ERRORS = (OSError, RuntimeError, ValueError, TypeError)
 _SDK_ERRORS = (ImportError, AttributeError, *_INIT_ERRORS)
+_STARTUP_TIMEOUT = 2.5
 
 
 def _instance(role, pairs):
@@ -432,6 +439,20 @@ def enabled() -> bool:
     return _run is not None and _run.pid == os.getpid() and not _run.closed
 
 
+def request_signals(scope: str) -> tuple[Tracer, Meter, Logger] | None:
+    """At server startup, borrow the process's instruments without using the job queue."""
+    run = _run
+    if run is None or run.pid != os.getpid() or run.closed:
+        return None
+    # A command can start before its batch processors attach. A request must
+    # not end a span before then. Bound the wait if optional setup stalls.
+    if not run.providers_ready.wait(_STARTUP_TIMEOUT) or run.closed:
+        return None
+    if (sdk := run.providers) is None:
+        return None
+    return sdk.tp.get_tracer(scope), sdk.mp.get_meter(scope), sdk.lp.get_logger(scope)
+
+
 def oldest(since: float | None) -> None:
     """Oldest outstanding enqueue time, in Unix seconds. Export only the age."""
     if _run and _run.pid == os.getpid():
@@ -468,7 +489,7 @@ def shutdown():
             and signal.getsignal(signal.SIGTERM) is _terminate
         ):
             signal.signal(signal.SIGTERM, signal.SIG_DFL)
-        run.thread.join(timeout=0.85 if run.ready else 2.5)
+        run.thread.join(timeout=0.85 if run.ready else _STARTUP_TIMEOUT)
         if run.thread.is_alive():
             with contextlib.suppress(OSError, ValueError, AttributeError):
                 sys.stderr.write("Telemetry shutdown timed out. Some events may be missing.\n")
@@ -551,6 +572,8 @@ class _Run:
         self.pid = os.getpid()
         self.closed = False
         self.ready = False
+        self.providers: _Providers | None = None
+        self.providers_ready = threading.Event()
         self.lost = 0
         self.allowed = _DECODERS
         self.q = queue.Queue(512)
@@ -573,7 +596,9 @@ class _Run:
         # Optional dependencies and exporter failures must never terminate a radio job.
         try:
             sdk = _Providers(*config)
+            self.providers = sdk
             self.ready = True
+            self.providers_ready.set()
             due = time.monotonic() + 0.5
             while not self.closed or not self.q.empty():
                 try:
@@ -601,6 +626,8 @@ class _Run:
             sdk.close(self.lost)
         except _SDK_ERRORS:
             self.closed = True
+        finally:
+            self.providers_ready.set()
 
 
 class _Bridge(logging.Handler):
