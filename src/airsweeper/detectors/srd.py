@@ -602,7 +602,7 @@ RAMSES_SYNC = _bits("011001100101010101010110010101")
 RAMSES_MESSAGES = ("request", "information", "write", "response")
 
 
-def _ramses(bits: Bits) -> Iterator[_Frame]:
+def _ramses(bits: Bits, rejected: set[int] | None = None) -> Iterator[_Frame]:
     for at in _find(bits, RAMSES_SYNC, 0):
         rest = bits[at:]
         rows = rest[: rest.size // 10 * 10].reshape(-1, 10)
@@ -635,6 +635,8 @@ def _ramses(bits: Bits) -> Iterator[_Frame]:
                 message=RAMSES_MESSAGES[data[0] >> 4 & 3],
                 size=len(data),
             )
+        elif rejected is not None:
+            rejected.add(at - len(RAMSES_SYNC))
 
 
 def _toyota(bits: Bits, baud: float) -> Iterator[_Frame]:
@@ -1022,7 +1024,9 @@ def _paired(bits: Bits) -> Iterator[_Frame]:
             yield _Frame("paired-fsk", "IBM-3740", True, size=len(packet), wire=packet, onset=start)
 
 
-def _frames(values: Floats, mode: _Mode) -> Iterator[_Frame]:
+def _frames(
+    values: Floats, mode: _Mode, ramses_rejected: set[int] | None = None
+) -> Iterator[_Frame]:
     """Frames in symbols given as frequencies in Hz."""
     if mode.name == "Pattern":
         yield from _pattern(values)
@@ -1041,7 +1045,7 @@ def _frames(values: Floats, mode: _Mode) -> Iterator[_Frame]:
         elif mode.name == "V.23":
             yield from _v23(bits)
         elif mode.name == "RAMSES":
-            yield from _ramses(bits)
+            yield from _ramses(bits, ramses_rejected)
         elif mode.name == "Toyota":
             yield from _toyota(bits, mode.baud)
         elif mode.name == "Paired":
@@ -1068,7 +1072,9 @@ def _frames(values: Floats, mode: _Mode) -> Iterator[_Frame]:
             yield from _zwave(bits, mode.name)
 
 
-def _fixed(burst: _Burst, rate_hz: int, mode: _Mode) -> Iterator[tuple[_Frame, float]]:
+def _fixed(
+    burst: _Burst, rate_hz: int, mode: _Mode, *, ramses_counts: Counter[str] | None = None
+) -> Iterator[tuple[_Frame, float]]:
     """Hold the symbol clock through unmodulated stretches and the last few chips."""
     if mode.name == "Hopper":
         if hop := _hopper(burst, rate_hz, mode):
@@ -1188,11 +1194,22 @@ def _fixed(burst: _Burst, rate_hz: int, mode: _Mode) -> Iterator[tuple[_Frame, f
         for frame in max(groups, key=lambda group: sum(f.good_blocks or 0 for f in group)):
             yield frame, rate_hz / period
     else:
+        rejected: set[int] | None = None
+        if mode.name == "RAMSES" and ramses_counts is not None:
+            rejected = set()
+        found = []
         for values in grids:
-            if found := list(_frames(values, mode)):
-                for frame in found:
-                    yield frame, rate_hz / period
+            if found := list(_frames(values, mode, rejected)):
                 break
+        if ramses_counts is not None and rejected is not None:
+            # Changing phase shifts a sync by at most one chip on this clock.
+            # A pass supersedes any rejection at that same position.
+            ramses_counts["passed"] += len(found)
+            for frame in found:
+                rejected.difference_update(range(frame.onset - 1, frame.onset + 2))
+            ramses_counts["failed"] += sum(at - 1 not in rejected for at in rejected)
+        for frame in found:
+            yield frame, rate_hz / period
 
 
 # Devices known only by their pulses
