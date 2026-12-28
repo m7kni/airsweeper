@@ -11,10 +11,13 @@ from uuid import uuid4
 
 import numpy as np
 import pytest
+from starlette.testclient import TestClient
 
+from airsweeper.config import load
 from airsweeper.synth import paging
 from airsweeper.viewer import jobs
 from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.settings import resolve
 from tests.viewer.test_edits import world
 from tests.viewer.test_media_catalogue import CENTRE, message, shelf
 from tests.viewer.test_signal import Bench, Cut, bench
@@ -211,6 +214,52 @@ def test_crash_and_memory_exhaustion(monkeypatch: pytest.MonkeyPatch) -> None:
                 asyncio.run(redecode.decode(samples(), {}))
     spec = {"start_ms": 0, "end_ms": 2000, "offset_hz": 0, "mode": "normal", "decoder": "pocsag"}
     assert asyncio.run(redecode.decode(samples(), spec))["text"] == paging.TEXT
+
+
+def test_redecode_container_opt_in(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    bench.load(page_item(20))
+    bench.set(generated())
+    store = bench.world
+    raw = load(store.config).viewer
+    key = bench.keys[f"{CENTRE} 20"]
+    path = f"/api/v1/redecode/{bench.recording().hex}/{key}"
+
+    def browser(*, editing: bool = True) -> TestClient:
+        store.settings = resolve(raw if editing else replace(raw, edit_dsn_file=""), store.folder)
+        return store.browser()
+
+    monkeypatch.delenv("AIRSWEEPER_ALLOW_REDECODE", raising=False)
+    monkeypatch.setenv("AIRSWEEPER_LISTEN", "127.0.0.1")
+    [clip] = browser().get(path).json()["clips"]
+    spec = paging_spec("pocsag", 2) | {"clip": clip}
+
+    def disabled(client: TestClient) -> None:
+        reply = client.post(path, json=spec)
+        assert reply.status_code == 403 and reply.json()["error"]["code"] == "disabled"
+        assert set(client.get(path).json()) == {"why"}
+
+    monkeypatch.setenv("AIRSWEEPER_LISTEN", "0.0.0.0")
+    disabled(browser())
+    monkeypatch.setenv("AIRSWEEPER_ALLOW_REDECODE", "true")
+    client = browser()
+    monkeypatch.setattr(jobs, "settings", store.settings)
+    queued = client.post(path, json=spec)
+    assert queued.status_code == 202, queued.text
+    worker = uuid4()
+    number = store.run(lambda conn: jobs.claim(conn, worker, "slow"))
+    assert str(number) == queued.json()["id"]
+    assert [store.run(lambda conn: jobs.step(conn, number, worker)) for _ in range(3)] == [
+        True,
+        True,
+        False,
+    ]
+    [run] = client.get(path).json()["runs"]
+    assert run["answer"]["checked"] == "passed" and run["answer"]["text"] == paging.TEXT
+
+    disabled(browser(editing=False))
+    monkeypatch.setenv("AIRSWEEPER_LISTEN", "127.0.0.1")
+    monkeypatch.setenv("AIRSWEEPER_ALLOW_REDECODE", "false")
+    disabled(browser())
 
 
 def test_read_cancel_and_reclassify(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
