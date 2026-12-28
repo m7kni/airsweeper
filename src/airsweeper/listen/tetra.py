@@ -1,7 +1,10 @@
-"""Clear downlink broadcasts. ETSI EN 300 392-2 V3.8.1 tables 9.9, 21.76 and 18.17."""
+"""Clear TETRA downlink signalling, ETSI EN 300 392-2 V3.8.1 tables 9.9, 14.13 to 14.18,
+18.17, 21.55 and 21.76. Short location reports follow ETSI TS 100 392-18-1 table 6.1.
+"""
 
 from collections.abc import Iterator
 from datetime import UTC, timedelta
+from itertools import combinations
 
 import numpy as np
 
@@ -72,16 +75,40 @@ _RM = (
 )
 
 
+def _repairs() -> dict[int, tuple[int, ...]]:
+    # Systematic code: each parity bit changes one syndrome bit. The minimum
+    # distance of eight makes every pattern of up to three errors unambiguous.
+    columns = (*_RM, *(1 << i for i in reversed(range(16))))
+    repairs = {}
+    for count in (1, 2, 3):
+        for positions in combinations(range(30), count):
+            syndrome = 0
+            for i in positions:
+                syndrome ^= columns[i]
+            repairs[syndrome] = positions
+    return repairs
+
+
+_REPAIRS = _repairs()
+
+
 def _assign(values: np.ndarray, cell: dict, delta: int) -> dict | None:
     if len(values) != 15:
         return None
-    bits = (_soft(values[None], cell)[0] < 0).astype(np.uint8)
+    soft = _soft(values[None], cell)[0]
+    bits = (soft < 0).astype(np.uint8)
     check = 0
     for enabled, row in zip(bits[:14], _RM, strict=True):
         if enabled:
             check ^= row
-    if int(fourfsk.number(bits[14:])) != check:
+    syndrome = int(fourfsk.number(bits[14:])) ^ check
+    repair = _REPAIRS.get(syndrome, ())
+    # Without a CRC, accepting every nearby word would admit 7% of random blocks.
+    # Only reverse uncertain decisions (ideal magnitude is 1/sqrt(2)).
+    if syndrome and (not repair or any(abs(soft[i]) > 0.35 for i in repair)):
         return None
+    for i in repair:
+        bits[i] ^= 1
     index = (cell["frame"] - 1) * 4 + cell["slot"] - 1 + delta
     frame = index // 4 % 18 + 1
     header = int(fourfsk.number(bits[:2]))
@@ -91,6 +118,7 @@ def _assign(values: np.ndarray, cell: dict, delta: int) -> dict | None:
         "type": "access-assign",
         "variant": "aach",
         "frame_bits": 30,
+        "corrected_bits": len(repair),
         "frame_hex": np.packbits(bits).tobytes().hex(),
         "parties": cell["parties"],
         "frame": frame,
@@ -293,14 +321,51 @@ def _remove(take, info):
             info[f"reserved_{i}"] = take(width)
 
 
-def _short_data(take, info):
-    # EN 300 392-2, tables 14.13 and 14.14, within a clear all-stations MAC-RESOURCE.
+def _call(take, info, kind):
+    info.update(type="d-setup" if kind == 7 else "d-tx-granted", call_id=take(14))
+    if kind == 7:
+        info.update(call_timeout=take(4), hook=take(1), duplex=take(1), basic_service=take(8))
+        if info["basic_service"] & 16:  # encryption flag, table 14.35
+            return False
+        info["communication_type"] = (info["basic_service"] >> 2) & 3
+    info.update(transmission_grant=take(2), request_permission=take(1))
+    if kind == 7:
+        info["priority"] = take(4)
+    elif take(1) or take(1):  # encryption control or reserved bit
+        return False
+    info["optional_elements"] = bool(take(1))
+    return True
+
+
+def _location(data, size, info):
+    # The short report has 76 bits after the eight-bit protocol identifier.
+    if size != 84 or data[1] >> 6:
+        return False
+    bits = np.unpackbits(np.frombuffer(data, dtype=np.uint8))
+
+    def signed(start, width):
+        value = int(fourfsk.number(bits[start : start + width]))
+        return value - (int(bits[start]) << width)
+
+    info.update(
+        longitude=signed(12, 25) * (360 / 2**25),
+        latitude=signed(37, 24) * (180 / 2**24),
+        position_error=int(fourfsk.number(bits[61:64])),
+    )
+    return True
+
+
+def _cmce(take, info):
     kind = take(5)
+    info["cmce_pdu"] = kind
+    if kind in (7, 11):
+        return _call(take, info, kind)
+    prefix = "broadcast-" if "broadcast_address" in info else ""
     party = take(2)
     if kind not in (8, 15) or party not in (1, 2):
         return False
     source = take(24)
-    info.update(cmce_pdu=kind, calling_party_type=party, source=source)
+    info.update(calling_party_type=party, source=source)
     if party == 2:
         extension = take(24)
         info.update(
@@ -318,13 +383,13 @@ def _short_data(take, info):
     else:
         info["parties"].append({"scheme": "tetra-ssi", "role": "sender", "value": str(source)})
     if kind == 8:
-        info.update(type="broadcast-status", status=take(16))
+        info.update(type=prefix + "status", status=take(16))
     else:
         form = take(2)
         size = take(11) if form == 3 else 16 << form
         if form == 3 and size < 8:
             return False
-        info.update(type="broadcast-sds", short_data_type=form, data_bits=size)
+        info.update(type=prefix + "sds", short_data_type=form, data_bits=size)
         data = bytearray(take(8) for _ in range(size // 8))
         if size % 8:
             data.append(take(size % 8) << (8 - size % 8))
@@ -335,6 +400,11 @@ def _short_data(take, info):
             if protocol in (1, 7, 8, 12, 136, 140):
                 info.update(encrypted=protocol in (8, 136), payload_skipped=True)
                 return True
+            if "destination" in info and protocol not in (2, 9, 10):
+                # Do not retain unknown addressed application payloads.
+                return False
+            if protocol == 10 and not _location(data, size, info) and "destination" in info:
+                return False
             if protocol in (2, 9):
                 if size < 16 or data[1] & 128:
                     return False
@@ -347,7 +417,7 @@ def _short_data(take, info):
 
 
 def _network(take, info):
-    # Only unfragmented, unencrypted MAC-RESOURCE to the all-stations SSI.
+    # Only clear MAC-RESOURCE with a subscriber identity, not a management address.
     for key, width in (
         ("fill", 1),
         ("grant_position", 1),
@@ -357,19 +427,42 @@ def _network(take, info):
         ("address_type", 3),
     ):
         info[key] = take(width)
-    if info["encryption_mode"] or info["address_type"] != 1 or take(24) != 0xFFFFFF:
+    if info["encryption_mode"] or info["address_type"] not in (1, 5, 6):
         return False
+    destination = take(24)
+    if destination == 0xFFFFFF:
+        info["broadcast_address"] = destination
+    else:
+        # A destination SSI can be individual or group. Do not infer which from its value.
+        info["destination"] = destination
+        info["parties"].append(
+            {"scheme": "tetra-ssi", "role": "receiver", "value": str(destination)}
+        )
+    if info["address_type"] == 5:
+        info["event_label"] = take(10)
+    if info["address_type"] == 6:
+        info["usage_marker"] = take(6)
     if take(1):
         info["power_control"] = take(4)
     if take(1):
         info["slot_grant"] = take(8)
-    if take(1) or take(4) != 2:
+    if take(1):
+        # Standard (non-augmented) channel allocation, table 21.87.
+        info.update(allocation_type=take(2), assigned_slots=take(4), direction=take(2))
+        if not info["direction"]:
+            return False
+        info.update(clch_permission=take(1), cell_change=take(1), carrier=take(12))
+        if take(1):
+            info["carrier_extension"] = take(10)
+        info["monitoring_pattern"] = take(2)
+        if not info["monitoring_pattern"]:
+            info["frame_18_monitoring"] = take(2)
+    if take(4) != 2:  # BL-UDATA
         return False
-    info["broadcast_address"] = 0xFFFFFF
     discriminator = take(3)
     if discriminator == 2:
-        return _short_data(take, info)
-    if discriminator != 5:
+        return _cmce(take, info)
+    if discriminator != 5 or "broadcast_address" not in info:
         return False
     kind = take(3)
     info["mle_pdu"] = kind
@@ -463,7 +556,7 @@ def _broadcast(bits: np.ndarray, cell: dict) -> dict | None:
             return None
     except ValueError:
         return None
-    # Other PDUs in this block may be addressed. Retain only the broadcast.
+    # Other PDUs in this block may be protected. Retain only the parsed PDU.
     if info.get("payload_skipped"):
         return info
     info.update(frame_bits=limit, frame_hex=np.packbits(bits[:limit]).tobytes().hex())
@@ -682,7 +775,7 @@ def read(iq: IQ, cut: Cut, hz: int) -> Batch:
                 "frequency_hz": hz,
                 "sample_offset": cut.first + round(sample * cut.rate / RATE),
                 "decoder": "tetra-bsch",
-                "decoder_version": "5",
+                "decoder_version": "6",
                 "mode": "tetra",
                 "check": "BSCH RCPC and CRC16"
                 if fields["type"] == "sync"

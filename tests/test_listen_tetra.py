@@ -222,6 +222,8 @@ def test_broadcast_sds():
     assert addressed["destination"] == (1 << 24) - 2
     assert "broadcast_address" not in addressed
     assert not read(text, private=True, cipher=True)
+    unknown = sds + "11" + f"{16:011b}" + "11111111000000000"
+    assert not read(unknown, private=True)
     assert not read(text, cipher=True)
     protected = read(sds + "11" + f"{16:011b}" + "10001000111111110")[0]
     assert protected["encrypted"] and "frame_hex" not in protected and "data_hex" not in protected
@@ -243,6 +245,29 @@ def test_aach_three_uncertain_bits():
     assert result["corrected_bits"] == 3
     values.real[6] *= -0.1
     assert _assign(values, cell, 1) is None
+
+
+def test_listen_saves_clear_allocated_grant(tmp_path):
+    # SSI with usage marker, a standard channel allocation and a BL-UDATA grant.
+    allocation = "0000101100" + f"{73:012b}" + "001"
+    grant = "01011" + f"{17:014b}" + "010000"
+    body = f"110{42:024b}{5:06b}001" + allocation + "0010010" + grant
+    size = (13 + len(body) + 7) // 8
+    bits = "0010000" + f"{size:06b}" + body
+    data = np.array([int(b) for b in bits.ljust(268, "0")], np.uint8)
+    iq = resample_poly(make_down(np.random.default_rng(8), 2, broadcast=data), 2, 3)
+    write_scene(tmp_path / "recordings", "demo", iq, 440_000_000, 48_000)
+    database = tmp_path / "out" / "listen.db"
+    args = ["listen", "440", "--mode", "tetra-bsch", "--data", str(tmp_path), "--save-data"]
+    assert cli.main([*args, "--out", str(database.parent), "--database", str(database)]) == 0
+    with closing(sqlite3.connect(database)) as db:
+        rows = db.execute("select fields from messages where protocol='tetra' and passed=1")
+        decoded = [json.loads(fields)["decoded"] for (fields,) in rows]
+    assert {
+        (f["carrier"], f["usage_marker"], f["call_id"])
+        for f in decoded
+        if f["type"] == "d-tx-granted"
+    } == {(73, 5, 17)}
 
 
 def test_addressed_calls_and_location():
