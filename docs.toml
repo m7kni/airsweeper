@@ -27,6 +27,9 @@ Settings = "configuration.md"
 "Shared harvest" = "shared-harvest.md"
 
 [[site.nav]]
+"Recover accepted results" = "acceptance-export.md"
+
+[[site.nav]]
 Telemetry = "telemetry.md"
 
 [[site.nav]]

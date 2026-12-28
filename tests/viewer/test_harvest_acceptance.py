@@ -1,6 +1,8 @@
 """Restore selected receipts, not samples, workers or previous load marks."""
 
 import json
+import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -64,6 +66,70 @@ def arguments(path, records, store=None, *, expected=3):
     if store:
         args.extend(["--legacy", str(store)])
     return args
+
+
+def test_import_acceptance_from_export(postgres, postgres_template, tmp_path, capsys):
+    from tests.viewer.data import servers
+
+    target, dsn = postgres
+    settings, store, _, (header, *rows) = export(tmp_path, dsn)
+    plan = tmp_path / "plan"
+    key, entries = leases.read_plan(plan, header["release"])
+    stems = tmp_path / "stems"
+    stems.write_text(json.dumps([row["metadata"].removesuffix(".sigmf-meta") for row in rows]))
+    receipt = tmp_path / "receipt"
+    with servers.copy(postgres_template, "old_queue") as old, servers.connect(old) as source:
+        private = tmp_path / "old"
+        private.write_text(old)
+        private.chmod(0o600)
+        leases.seed(source, key, entries, {})
+        for row in rows:
+            source.execute(
+                """UPDATE radio.harvest_job SET state='done',loaded=now(),digest=%(digest)s,
+                node=%(node)s,attempt=%(attempt)s,artifact=%(artifact)s,accepted=%(accepted)s,
+                legacy_id=%(legacy_id)s WHERE plan=%(plan)s AND ordinal=%(ordinal)s""",
+                {**row, "plan": key},
+            )
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "tools.export_acceptance",
+                "--plan",
+                plan,
+                "--release",
+                header["release"],
+                "--stems",
+                stems,
+                "--expected",
+                "3",
+                "--dsn-file",
+                private,
+                "--output",
+                receipt,
+            ],
+            check=True,
+            capture_output=True,
+            timeout=30,
+        )
+        assert leases.counts(source, key) == {"ready": 2, "done": 3, "loaded": 3}
+    for row in entries:
+        Path(row["metadata"]).unlink()
+
+    def run(*args):
+        assert cli.main(["cluster", settings, *args, "--legacy", str(store)]) == 0
+        return capsys.readouterr().out
+
+    install = ["import-acceptance", "--acceptance", str(receipt), "--expected", "3"]
+    run(*install)
+    assert leases.counts(target, key) == {"done": 3, "loaded": 0}
+    assert "verified 3 failed 0" in run("verify")
+    assert "loaded 3 failed 0" in run("load")
+    assert "signals 3" in run("finalise")
+    run(*install)
+    assert "loaded 0 failed 0" in run("load")
+    assert leases.counts(target, key) == {"done": 3, "loaded": 3}
+    assert leases.mode_of(target, key, "test") == "pause"
 
 
 def test_import_acceptance(postgres, tmp_path, capsys):

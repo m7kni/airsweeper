@@ -16,6 +16,7 @@ SEARCH = {
     "test_harvest_move_pg",
     "test_harvest_move_repair",
     "test_harvest_evidence",
+    "test_export_acceptance",
     "test_harvest_copies",
 }
 

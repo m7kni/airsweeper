@@ -175,12 +175,11 @@ def main():
         # Match leases.read_plan without importing the harvest or its database setup.
         plan = hashlib.sha256(args.release.encode() + b"\0" + raw).hexdigest()
         selected = select(raw, json.loads(args.stems.read_bytes()), args.expected)
-        with psycopg.connect(
-            _private(args.dsn_file), row_factory=dict_row, connect_timeout=10
-        ) as pg:
+        with psycopg.connect(_private(args.dsn_file), connect_timeout=10) as pg:
             pg.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            controls = _controls(pg, plan)
-            rows, legacy = _rows(pg, plan, selected)
+            with pg.cursor(row_factory=dict_row) as cursor:
+                controls = _controls(cursor, plan)
+                rows, legacy = _rows(cursor, plan, selected)
         header = {
             "version": 1,
             "plan": plan,

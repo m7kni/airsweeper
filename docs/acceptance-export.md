@@ -45,3 +45,33 @@ queue controls, and its rows include paths. It contains references, not the
 results themselves. Keep the original plan, sealed result folders and closed
 store for separate verification and import into a fresh database. Nothing is
 sent or imported automatically.
+
+## Restore into a fresh database
+
+Use a separate, empty database with the search extensions installed. Set the
+cluster settings to use that database, the original plan and release, and the
+results root that holds the sealed folders. Keep the source read-only. Do not
+seed or resume this plan. If any selected entry comes from a closed store, use
+the same frozen file at every step:
+
+```sh
+airsweeper cluster SETTINGS import-acceptance --acceptance EXPORT --expected COUNT --legacy STORE
+airsweeper cluster SETTINGS verify --legacy STORE
+airsweeper cluster SETTINGS load --legacy STORE
+airsweeper cluster SETTINGS finalise --legacy STORE
+airsweeper cluster SETTINGS load --legacy STORE
+airsweeper cluster SETTINGS status
+```
+
+Omit `--legacy STORE` when all selected recordings have their own folders.
+Import checks the plan, acceptance records, manifests, files and closed store
+before installing the selected jobs. It leaves the plan paused. The other
+ordinals are absent, not waiting for a worker. Check that the verified and
+loaded counts match the independent selection, that there are no errors and
+that the second load adds nothing. A repeated import must preserve the load
+marks in the new database.
+
+Stop on any discrepancy. Keep the old database, results and export intact.
+Do not select a newer attempt by hand, release the queue or read the recordings
+again to fill a gap. This procedure is for a single plan without replacement
+layers.
