@@ -1,5 +1,9 @@
 """A new file must run in exactly one job, even when the runners list files differently."""
 
+import json
+import os
+import subprocess
+import sys
 from collections import Counter
 from pathlib import Path
 
@@ -18,6 +22,43 @@ def test_every_file_has_one_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         path.touch()
     for database, expected in ((False, ordinary), (True, search)):
         assert Counter(files(database, "1/2") + files(database, "2/2")) == Counter(expected)
+
+
+def test_search_costs_include_all_phases_on_failure(tmp_path: Path) -> None:
+    folder = tmp_path / "tests/viewer"
+    folder.mkdir(parents=True)
+    module = folder / "test_example.py"
+    module.write_text(
+        "import pytest\n"
+        '@pytest.mark.parametrize("value", range(6))\n'
+        "def test_example(value): assert value != 4\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "tests.shares", "1/1"],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+            "TEST_PARADEDB": "1",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 1 and "1 failed, 5 passed" in result.stdout, result.stderr
+    rows = [
+        json.loads(line.removeprefix("share-cost-v1 "))
+        for line in result.stdout.splitlines()
+        if line.startswith("share-cost-v1 ")
+    ]
+    assert len(rows) == 2
+    cost, summary = rows
+    assert cost["module"] == "tests/viewer/test_example.py"
+    assert cost["phase_n"] == {"setup": 6, "call": 6, "teardown": 6}
+    assert cost["total_s"] == pytest.approx(sum(cost["phase_s"].values()))
+    assert 0 < cost["total_s"] <= summary["elapsed_s"]
+    assert "::" not in str(rows)
 
 
 def test_the_longest_file_gets_room() -> None:
