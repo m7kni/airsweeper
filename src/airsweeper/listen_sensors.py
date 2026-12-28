@@ -1,4 +1,9 @@
-"""Checked private sensor results from a separate rtl_433 process and the MAXIM-DOW reader."""
+"""Private sensor readings and unchecked thermometer observations.
+
+No published standard: see the protocol notes in rtl_433 src/devices/nexus.c
+and eurochron.c for 36-bit pulse spacing, flags and field order. The weather
+range, filter widths and timing tolerances are local acceptance choices.
+"""
 
 import json
 import subprocess
@@ -329,14 +334,120 @@ def tyres(iq, rate):
             yield at, check, fields
 
 
+def _thermometer_rows(iq, rate, sample_rate):
+    # The two views admit about +/-24 and +/-8 kHz respectively. Keep
+    # independent counts: a row seen through both filters is still one row.
+    wave = signal.resample_poly(iq, sample_rate, rate)
+    power = ndimage.uniform_filter1d(abs(wave) ** 2, max(1, sample_rate // 10000))
+    span = sample_rate // 100  # every 10 ms of a train includes pulses and gaps
+    high = ndimage.maximum_filter1d(power, span)
+    low = ndimage.minimum_filter1d(power, span)
+    active = (power > low + 0.35 * (high - low)) & (high > 4 * low)
+    edges = np.flatnonzero(np.diff(np.r_[False, active, False])).reshape(-1, 2)
+    edges = edges[edges[:, 1] - edges[:, 0] >= sample_rate * 0.0002]
+    starts, stops = edges.T
+    if len(starts) < 3 * 37:
+        return
+    # A row consists of 36 gaps between 37 marks. A sync gap separates
+    # rows; a longer silence ends the train and resets the vote.
+    unit = sample_rate / 1000
+    gaps = (starts[1:] - stops[:-1]) / unit
+    boundaries = np.flatnonzero(gaps > 2.8) + 1
+    votes = {}
+    begin = 0
+    for end in np.append(boundaries, len(starts)):
+        if end - begin == 37:
+            marks = (stops[begin:end] - starts[begin:end]) / unit
+            spaces = gaps[begin : end - 1]
+            bits = spaces > 1.5
+            if np.all(abs(marks - 0.5) <= 0.2) and np.all(abs(spaces - 1 - bits) <= 0.3):
+                word = int.from_bytes(np.packbits(bits), "big") >> 4
+                votes.setdefault(word, []).append((starts[begin], stops[end - 1]))
+        if end == len(starts) or not 3 <= gaps[end - 1] <= 5:
+            for word, rows in votes.items():
+                if len(rows) >= 3:
+                    yield float(rows[0][0] / sample_rate), float(rows[-1][1] / sample_rate), word
+            votes.clear()
+        begin = end
+
+
+def _temperature(raw):
+    return (raw - 4096 if raw >= 2048 else raw) / 10
+
+
+def _thermometer(word):
+    device = word >> 28
+    flags = (word >> 24) & 15
+    temperature = _temperature((word >> 12) & 4095)
+    humidity = word & 255
+    if word & 0xF00 == 0xF00 and flags & 3 != 3 and -60 <= temperature <= 80 and humidity <= 100:
+        return typed(
+            {
+                "model": "Nexus-TH",
+                "id": device,
+                "battery_ok": flags >> 3,
+                "channel": (flags & 3) + 1,
+                "test": (flags >> 2) & 1,
+                "temperature_C": temperature,
+                "humidity": humidity,
+            }
+        )
+    # A negative Eurochron temperature can also start with four ones.
+    temperature = _temperature(word & 4095)
+    humidity = (word >> 12) & 255
+    if word and word & 0x6F00000 == 0 and -60 <= temperature <= 80 and humidity <= 100:
+        return typed(
+            {
+                "model": "Eurochron-TH",
+                "id": device,
+                "battery_ok": 1 - (flags >> 3),
+                "button": flags & 1,
+                "temperature_C": temperature,
+                "humidity": humidity,
+            }
+        )
+    return None
+
+
+def _same_train(delay, fields, start, stop, word):
+    if start - 0.01 <= delay <= stop:
+        return True
+    # rtl_433 can time the train from a damaged leading row. Compare the
+    # same bits under its layout before discarding an earlier observation.
+    return (
+        start - 0.1 <= delay < start
+        and fields.get("id") == word >> 28
+        and fields.get("humidity") == (word >> 12) & 255
+        and fields.get("temperature_C") == _temperature(word & 4095)
+    )
+
+
 def observations(iq, rate):
-    """An unverified model hint. No integrity check exists for this pulse train."""
+    """An unverified model hint. No integrity check exists for these pulse trains."""
+    if len(iq) < 0.12 * rate:
+        trains = []
+    else:
+        trains = list(_thermometer_rows(iq, rate, 48000))
+        for start, stop, word in _thermometer_rows(iq, rate, 16000):
+            if not any(a < stop and start < b and w == word for a, b, w in trains):
+                trains.append((start, stop, word))
+    readings = []
+    for start, _, word in trains:
+        if fields := _thermometer(word):
+            readings.append((start, fields))
+    # Keep outside reports for other trains, including pulses whose timing
+    # drifted beyond the local slicer. Never reinterpret a rejected row.
     for delay, _, fields in external(iq, rate, "Eurochron-TH"):
+        if any(_same_train(delay, fields, *train) for train in trains):
+            continue
+        if -60 <= fields.get("temperature_C", 0) <= 80 and 0 <= fields.get("humidity", 0) <= 100:
+            readings.append((delay, fields))
+    for delay, fields in sorted(readings, key=lambda pair: pair[0]):
         yield (
             delay,
             {
                 "modulation": "OOK",
-                "variant": "Eurochron-TH compatible",
+                "variant": fields["model"] + " compatible",
                 "passed": False,
                 "decoded": fields,
             },
