@@ -24,7 +24,7 @@ def _parties(data, protocol, kind):
             yield from party("destination", family + "-radio", "receiver")
     elif mode in ("pocsag", "flex"):
         yield from party("address", mode, "receiver")
-    elif mode in ("aprs", "ax25", "il2p", "d-star", "ysf", "m17"):
+    elif mode in ("aprs", "ax25", "fx25", "il2p", "d-star", "ysf", "m17"):
         yield from party("source", "callsign", "sender")
     elif mode == "ais":
         yield from party("mmsi", "mmsi", "sender")
