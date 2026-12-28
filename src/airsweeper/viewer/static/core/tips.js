@@ -3,6 +3,7 @@ import { h } from "./dom.js";
 
 const box = h("div", { class: "tip", hidden: true });
 const triggers = "[data-tip], [data-line]";
+const openDialog = "dialog[open]";
 let hover, focus, owner, dismissedHover, dismissedFocus, timer;
 
 function cancelHide() {
@@ -17,6 +18,8 @@ function clear() {
 }
 
 function reveal(at, text, x, top, bottom = top) {
+  // The shared box is outside the modal and cannot receive pointer input there.
+  if (at?.closest(openDialog)) return clear();
   cancelHide();
   owner = at;
   box.textContent = text;
@@ -74,6 +77,7 @@ export function startTips() {
     leaveSoon();
   });
   document.addEventListener("focusin", (event) => {
+    if (event.target.closest(openDialog)) return clear();
     // Opening a chart point moves focus to its details. The chart hint is no longer needed.
     if (owner?.matches("[data-line]") && !owner.contains(event.target)) clear();
     if (!event.target.matches(":focus-visible")) return;
@@ -86,6 +90,7 @@ export function startTips() {
   });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || event.defaultPrevented || box.hidden) return;
+    if (document.querySelector(openDialog)) return clear(); // let the browser close the modal
     dismissedHover = box.matches(":hover") ? owner : hover;
     dismissedFocus = focus;
     clear();
