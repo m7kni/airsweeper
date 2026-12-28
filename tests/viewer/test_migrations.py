@@ -19,7 +19,12 @@ __all__ = ["world"]
 
 def test_startup_gate_requests(world: World) -> None:
     pg = world.pg
-    pg.execute("UPDATE viewer_derived.migration SET checksum=repeat('0',64)")
+    saved = pg.execute(
+        "SELECT checksum FROM viewer_derived.migration WHERE name='0006_summaries'"
+    ).fetchone()
+    pg.execute(
+        "UPDATE viewer_derived.migration SET checksum=repeat('0',64) WHERE name='0006_summaries'"
+    )
     client = world.browser()
     assert client.get("/healthz").status_code == 200
     body = {"kind": "name", "subject": "sensor::EX-101", "value": "Example"}
@@ -31,6 +36,12 @@ def test_startup_gate_requests(world: World) -> None:
     assert pg.execute("SELECT count(*) FROM viewer.idempotency").fetchone() == (0,)
     assert client.get("/readyz").status_code == 503
     assert client.get("/api/v1/health").json()["database"]["state"] == "unavailable"
+    pg.execute("UPDATE viewer_derived.migration SET checksum=%s WHERE name='0006_summaries'", saved)
+    assert (
+        client.post("/api/v1/changes", json=body, headers={"Idempotency-Key": "probe"}).status_code
+        == 200
+    )
+    assert pg.execute("SELECT count(*) FROM viewer.change_set").fetchone() == (1,)
 
 
 def test_startup_gate_worker(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -161,6 +172,13 @@ def test_schema_owner_without_database_create(postgres) -> None:
         assert pg.execute("SHOW lock_timeout").fetchone() == ("10s",)
         assert pg.execute("SELECT count(*) FROM radio.event").fetchone() == (0,)
         assert pg.execute("SELECT to_regnamespace('control')").fetchone() == (None,)
+
+
+def test_refuse_partial_signal_layout(world: World) -> None:
+    world.pg.execute("ALTER TABLE radio.signal_shape DROP COLUMN evidence")
+    with pytest.raises(ValueError, match="unsupported radio signal layout"):
+        listen_search.initialise(world.pg)
+    assert world.browser().get("/readyz").status_code == 503
 
 
 def test_incomplete_restore(world: World) -> None:

@@ -9,6 +9,7 @@ import asyncio
 import hashlib
 from collections.abc import Collection
 from pathlib import Path
+from typing import Literal
 
 import psycopg
 from psycopg import AsyncConnection, Connection, sql
@@ -158,12 +159,29 @@ def apply(conn: Connection, group: str, only: Collection[str] | None = None) -> 
         conn.execute(scripts[_LEDGER], prepare=False)
         _record(conn, schema, _LEDGER, expected[_LEDGER])
     done = _checked_history(conn, schema, expected)
+    if group == "radio" and "0081_radio-baseline" in done:
+        _restore_signal_columns(conn, scripts["0081_radio-baseline"])
     fresh = [name for name in scripts if name not in done and (only is None or name in only)]
     for name in fresh:
         if not (template and name == "0081_search"):
             conn.execute(scripts[name], prepare=False)
         _record(conn, schema, name, expected[name])
     return fresh
+
+
+def _restore_signal_columns(conn: Connection, baseline: bytes) -> None:
+    """A previous harvest loader can leave a tracked replica in its calls-only layout."""
+    row = conn.execute("""SELECT count(*) FROM pg_attribute
+        WHERE attrelid=to_regclass('radio.signal_shape') AND NOT attisdropped
+        AND attname IN ('occupied_hz','line_hz','layout','evidence')""").fetchone()
+    if row == (4,):
+        return
+    if row == (0,) and conn.execute("""SELECT to_regclass('radio.harvest_source') IS NOT NULL
+        AND NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('radio.harvest_source')
+            AND attname='loader' AND NOT attisdropped)""").fetchone() == (True,):
+        conn.execute(baseline, prepare=False)
+        return
+    raise ValueError("unsupported radio signal layout; use a new database")
 
 
 def initialise_radio(conn: Connection) -> None:
@@ -175,29 +193,51 @@ def initialise_radio(conn: Connection) -> None:
     apply(conn, "radio")
 
 
-async def verify(conn: AsyncConnection, *, editing: bool) -> None:
-    """Compare the reader's snapshot to the installed files without running DDL."""
+type Scope = Literal["reader", "editor", "loader"]
+
+
+async def verify(
+    conn: AsyncConnection, *, editing: bool, worker: bool = False, scope: Scope = "reader"
+) -> bool:
+    """Check installed files. Only the worker may see a completely detached search copy."""
     # A search-only installation needs no viewer tables. Check optional groups as soon
     # as they have a ledger, even when this particular viewer has no edit connection.
-    rows = await conn.execute("""SELECT nspname FROM pg_namespace n WHERE nspname='control'
-        OR EXISTS(SELECT FROM pg_class WHERE relnamespace=n.oid AND relname='migration')""")
+    rows = await conn.execute("""SELECT nspname FROM pg_namespace n WHERE nspname IN ('radio','control')
+        OR EXISTS(SELECT FROM pg_class WHERE relnamespace=n.oid AND (relname='migration'
+            OR nspname='viewer' AND relname='edit'
+            OR nspname='viewer_derived' AND relname='loaded'))""")
     installed = {schema for (schema,) in await rows.fetchall()}
     groups = [
         group
         for group, schema in _ALL.items()
-        if group == "radio" or schema in installed or (editing and group in SCHEMAS)
+        # Pending edits can account for gone items during a complete search rebuild.
+        # Never accept a present radio schema without its ledger, even during a rebuild.
+        if (group == "radio" and not worker)
+        or schema in installed
+        or (editing and group in SCHEMAS)
     ]
+    # Only the reader has a grant on the control ledger. After a restore, the
+    # editor can see its own schema before the reader receives the new grants.
+    if scope == "editor":
+        groups = [group for group in groups if group != "control"]
+    elif scope == "loader":
+        groups = [group for group in groups if group not in SCHEMAS]
     expected = await asyncio.to_thread(_installed_checksums, groups)
     for schema, checksums in expected.items():
         done = dict(await (await conn.execute(_history(schema))).fetchall())
         if done != checksums:
             raise ValueError(f"incomplete or changed migrations for {schema}")
     # Also resolve the core columns: a ledger alone cannot serve a page after a partial restore.
-    await conn.execute("SELECT event_key,recording_id FROM radio.event LIMIT 0")
+    if "radio" in expected:
+        await conn.execute("SELECT event_key,recording_id FROM radio.event LIMIT 0")
+        await conn.execute(
+            "SELECT occupied_hz,line_hz,layout,evidence FROM radio.signal_shape LIMIT 0"
+        )
     if "viewer" in expected:
         await conn.execute("SELECT item,value FROM viewer.edit LIMIT 0")
     if "viewer_derived" in expected:
         await conn.execute("SELECT step,recording FROM viewer_derived.loaded LIMIT 0")
+    return "radio" in expected
 
 
 def _installed_checksums(groups: list[str]) -> dict[str, dict[str, str]]:

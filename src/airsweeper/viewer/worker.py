@@ -123,6 +123,25 @@ class _Lanes:
         try:
             for db in databases:
                 await db.open()
+            # All lanes share the same two roles. Do not claim a job or launch even
+            # the first periodic check until both pass. The supervisor retries on exit.
+            try:
+                if not await checks.check_worker():
+                    # During a full search rebuild, finish one existing bulk edit so
+                    # it records its missing items. No new ticks or slow work may start.
+                    me = uuid4()
+                    async with quick.edit() as conn:
+                        number = await jobs.claim(conn, me, "quick")
+                        if number and await (
+                            await conn.execute("SELECT kind FROM viewer.job WHERE id=%s", (number,))
+                        ).fetchone() != ("edit",):
+                            raise Problem("wrong_schema", "The search copy is not attached.", 503)
+                    if number:
+                        await self.run(quick, number, me)
+                    return
+            except (Problem, psycopg.Error) as error:
+                _say("cannot verify database migrations", error)
+                return
             async with asyncio.TaskGroup() as group:
                 group.create_task(self.queue(quick, "quick"))
                 group.create_task(self.queue(slow, "slow"))
