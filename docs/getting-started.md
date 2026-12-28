@@ -23,7 +23,7 @@ To roll back, use the saved digest rather than `latest`. Check data compatibilit
 With the search extra installed, run these commands on the Docker host:
 
 ```sh
-docker pull paradedb/paradedb:18-v0.28.0
+docker pull paradedb/paradedb@sha256:1dd713d6ea329e63ff60cff28c910162909aa59b4fc233b074bfeabd850fbf4c
 airsweeper demo
 ```
 
@@ -43,7 +43,8 @@ With a POSIX shell and OpenSSL, run this block together. The two containers shar
   export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
   export AIRSWEEPER_DEMO_SIDECAR="$POSTGRES_PASSWORD"
   db=$(docker run -d -p 127.0.0.1:8080:8080 -e POSTGRES_PASSWORD \
-    -e POSTGRES_DB=airsweeper_demo paradedb/paradedb:18-v0.28.0 \
+    -e POSTGRES_DB=airsweeper_demo \
+    paradedb/paradedb@sha256:1dd713d6ea329e63ff60cff28c910162909aa59b4fc233b074bfeabd850fbf4c \
     -c listen_addresses=127.0.0.1)
   trap 'docker rm -fv "$db"' EXIT
   docker run --rm --network "container:$db" -e AIRSWEEPER_DEMO_SIDECAR \

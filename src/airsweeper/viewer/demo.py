@@ -25,9 +25,8 @@ from airsweeper.harvest import replica
 from airsweeper.sigmf import meta_path, read_meta
 from airsweeper.storage import Folder
 from airsweeper.viewer import migrate, serve, settings
+from airsweeper.viewer.database_image import database_image
 from airsweeper.viewer.import_sweep import import_sweep
-
-IMAGE = "paradedb/paradedb:18-v0.28.0"
 
 
 def _docker(*args: str, password: str = "") -> str:
@@ -91,7 +90,7 @@ def _server() -> Generator[tuple[str, str]]:
             "POSTGRES_PASSWORD",
             "-e",
             "POSTGRES_DB=airsweeper_demo",
-            IMAGE,
+            database_image(),
             password=password,
         )
         signal.pthread_sigmask(signal.SIG_SETMASK, former)

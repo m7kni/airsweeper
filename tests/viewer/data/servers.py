@@ -18,7 +18,8 @@ import psycopg
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
-IMAGE = "paradedb/paradedb:18-v0.28.0"
+from airsweeper.viewer.database_image import database_image
+
 READER = "viewer_read"
 
 
@@ -49,7 +50,7 @@ def paradedb(*options: str, settings: tuple[str, ...] = ()) -> Generator[tuple[s
     """
     port = "127.0.0.1::5432"
     trust = ("-e", "POSTGRES_HOST_AUTH_METHOD=trust")
-    container = docker("run", "-d", *trust, "-p", port, *options, IMAGE, *settings)
+    container = docker("run", "-d", *trust, "-p", port, *options, database_image(), *settings)
     try:
         address = docker("port", container, "5432/tcp").split(":")[-1]
         dsn = f"host=127.0.0.1 port={address} user=postgres dbname=postgres"
