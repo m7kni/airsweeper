@@ -12,6 +12,7 @@ let box, status, timer, request, update;
 const tracked = new Map();
 const stopping = new Set();
 let checkedAt, received, previous;
+let checking = true, failures = 0;
 
 export const active = (one) => ["running", "saving"].includes(one.state);
 export const processing = (id) => link("live", { filters: { processing: id } });
@@ -26,7 +27,7 @@ function elapsed() {
 }
 
 function draw() {
-  const key = JSON.stringify([status?.available, ...tracked.values(), ...stopping]);
+  const key = JSON.stringify([checking, ...tracked.values(), ...stopping]);
   if (key === previous) return;
   previous = key;
   box.hidden = !tracked.size;
@@ -34,10 +35,10 @@ function draw() {
   styles("screens/live.css");
   redraw(() => box.replaceChildren(...Array.from(tracked.values(), (one) => {
     const { id, radio, began, state, reason } = one;
-    const checking = active(one) && !status?.available;
-    const running = state === "running" && !checking;
+    const stale = active(one) && checking;
+    const running = state === "running" && !stale;
     return h("div", { class: "acts num", "data-key": id },
-      h("b", {}, checking ? "Checking recording status" : `Recording: ${state}`),
+      h("b", {}, stale ? "Checking recording status" : `Recording: ${state}`),
       h("strong", {}, radio), h("span", {}, channel(one)),
       began && h("span", {}, `Started ${full(began)}`),
       running && began && h("time", { role: "timer", datetime: began }),
@@ -75,9 +76,13 @@ export async function refresh(started) {
   request = new AbortController();
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(6000)]);
   const current = request;
-  let found;
+  let found, failed;
   try {
-    found = await get("/live", {}, signal);
+    const reply = await get("/live", {}, signal);
+    if (reply.available && (!Array.isArray(reply.radios) || !Array.isArray(reply.recordings))) {
+      throw new Error("The live service gave an answer that makes no sense.");
+    }
+    found = reply;
     if (found.available) {
       // Status lists only the newest recordings. A missing entry does not mean it ended.
       const ids = new Set([...tracked.keys(), ...found.radios.map((r) => r.recording).filter(Boolean)]);
@@ -88,18 +93,26 @@ export async function refresh(started) {
       }
     }
   } catch (error) {
-    found = { available: false, reason: signal.aborted ? "The radio service did not answer in time." : error.message };
+    failed = { available: false, reason: signal.aborted ? "The radio service did not answer in time." : error.message };
   }
   if (current !== request) return;
-  status = found;
-  if (found.available) {
+  checking = Boolean(failed) || !found?.available;
+  // A missed poll or recording lookup is not proof that a radio's streams have ended.
+  status = found ?? (status?.available ? status : failed);
+  if (found?.available) {
     checkedAt = Date.parse(found.checked);
     received = performance.now();
     for (const one of found.recordings) if (active(one) || tracked.has(one.id)) tracked.set(one.id, one);
   }
   draw();
-  const busy = [...tracked.values()].some(active);
-  if (busy || update || found.available) timer = setTimeout(refresh, busy || update ? 2000 : 15000);
+  const frequent = update || [...tracked.values()].some(active);
+  const interval = frequent ? 2000 : 15000;
+  const ceiling = frequent ? 15000 : 60000;
+  failures = checking ? Math.min(failures + 1, 4) : 0;
+  const delay = failures > 1
+    ? Math.min(interval * 2 ** (failures - 1), ceiling) * (0.8 + Math.random() * 0.2)
+    : interval;
+  timer = setTimeout(refresh, delay);
   update?.(status);
 }
 
