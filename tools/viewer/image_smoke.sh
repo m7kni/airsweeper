@@ -39,12 +39,13 @@ until_ok() {
 
 # What is in the image
 docker run --rm -i --network none --entrypoint python "$image" - <<'EOF'
-import os, subprocess, tempfile, wave
+import importlib.util, os, subprocess, tempfile, wave
 from pathlib import Path
 import numpy as np
 from scipy.io import wavfile
 import psycopg, psycopg_pool, opentelemetry.sdk, opentelemetry.exporter.otlp.proto.http
 assert os.getuid() and os.getgid(), "the image runs as root"
+assert importlib.util.find_spec("ensurepip") is None, "the image still includes ensurepip"
 os.chdir(tempfile.mkdtemp())
 RATE = 16000
 tone = 0.5 * np.sin(2 * np.pi * 440 * np.arange(3 * RATE) / RATE)
