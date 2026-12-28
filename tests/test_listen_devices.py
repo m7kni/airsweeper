@@ -10,13 +10,15 @@ from scipy import signal
 
 from airsweeper import cli
 from airsweeper.listen_devices import DEVICES, packets
-from airsweeper.synth import lora, srd, telemetry
+from airsweeper.synth import lora, qam_packet, srd, telemetry
 from airsweeper.synth.scene import write_scene
 
 
 def generated(mode):
     if mode == "enocean":
         return np.pad(srd.erp1(), 6000), 500000
+    if mode == "qam-10000":
+        return np.pad(qam_packet.frame(np.random.default_rng(7)), 4000), qam_packet.RATE
     if mode == "knx-rf":
         return np.pad(srd.knx(), 6000), 16 * 32768
     if mode == "lorawan":

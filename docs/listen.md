@@ -529,6 +529,8 @@ For an already centred complex64 array, pass its actual sample rate as `channel_
 
 Use `cc-50000` for coherent 50 kbaud packets with a passing CRC. The `repeated-ppm`, `fsk-30000` and `fsk-2504` modes retain framing observations only. The command writes them to the SQLite observations table and excludes them from checked messages.
 
+Use `qam-10000` for bursts of 10 kbaud QAM packet radio in a 12.5 kHz channel. Each burst gives a row with its start and its measured length. A QPSK frame that passes its BCH code is a checked message. Every other burst, including all in 16QAM and 64QAM, is an observation. The rows hold the lengths from the header and the frame, never the contents. The maker and the meaning are unknown.
+
 
 ### Times from external readers
 
