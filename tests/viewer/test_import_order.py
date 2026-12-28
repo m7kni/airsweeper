@@ -41,6 +41,86 @@ def _frame(name: str, hour: int, network: str) -> Event:
 
 
 @pytest.mark.parametrize("refreshed", [False, True])
+@pytest.mark.parametrize("view", ["identity", "item", "search", "trunked", "first"])
+def test_public_event_roles(world: World, refreshed: bool, view: str) -> None:
+    """Two network parties may denote the same public identity in a single event."""
+    recording, readers = _writers(world)
+    radio, group = "dmr-radio::EX-A", "dmr-group::EX-A"
+
+    def party(role, network):
+        return {
+            "scheme": "dmr-group" if role == "group" else "dmr-radio",
+            "value": "EX-A",
+            "role": role,
+            "network": network,
+        }
+
+    events = [_frame("paired", 9, "one"), _frame("again", 9, "two"), _frame("self", 10, "two")]
+    for event in events[:2]:
+        event.fields["parties"] = [
+            party(role, net) for net in ("one", "two") for role in ("sender", "group")
+        ]
+    events[2].fields["parties"] = [party("sender", "one"), party("receiver", "three")]
+    replace_reader(world.pg, recording, readers[0], events)
+    assert world.pg.execute("SELECT count(*) FROM radio.event_party").fetchone() == (10,)
+    if refreshed:
+        catch_up(world)
+    client = world.browser()
+    span = {"from": "2025-01-01T09:00:00Z", "to": "2025-01-01T11:00:00Z"}
+    if view == "identity":
+        for params in ({}, {"from": "2025-01-01T08:59:00Z", "to": "2025-01-01T10:01:00Z"}):
+            one = identity_page(client, id=radio, **params)
+            assert one["events"] == 3
+            assert one["roles"] == {"sender": 3, "receiver": 1}
+            assert one["met_count"] == 1
+            assert [(p["id"], p["events"]) for p in one["met"]] == [(group, 2)]
+            peer = identity_page(client, id=group, **params)
+            assert peer["events"] == 2 and peer["roles"] == {"group": 2}
+            assert [(p["id"], p["events"]) for p in peer["met"]] == [(radio, 2)]
+    elif view == "item":
+        key = events[0].event_key
+        listed = identity_page(client, "/item/" + key)["identities"]
+        assert [(p["id"], p["roles"]) for p in listed] == [(group, ["group"]), (radio, ["sender"])]
+        detail = client.get("/api/v1/items/" + key)
+        assert detail.status_code == 200
+        assert len(detail.json()["identities"]) == 2
+    elif view == "search":
+        given = {"identities": [{"id": radio}], "routine": True}
+        found = ask(client, filter=given)["items"]
+        assert len(found) == 3
+        assert [len(row["identities"]) for row in found] == [2, 2, 2]
+        assert [len(row["matched"][0]["identities"]) for row in found] == [2, 1, 1]
+        [chosen] = ask(client, "/identities", filter=given)["identities"]
+        assert {r["role"]: r["events"] for r in chosen["uses"]} == {"sender": 3, "receiver": 1}
+    elif view == "trunked":
+        for filters, n in (({}, 2), (span, 2), ({"network": "one"}, 1)):
+            ranked = trunked(client, "summary", view="pairs", **filters)
+            assert [(r["from"]["id"], r["to"]["id"], r["events"]) for r in ranked["rows"]] == [
+                (radio, group, n)
+            ]
+            assert (
+                len(trunked(client, "items", sender=radio, recipient=group, **filters)["items"])
+                == n
+            )
+            assert not trunked(client, "items", sender=radio, recipient=radio, **filters)["items"]
+        for name, n in (("groups", 2), ("handsets", 3)):
+            assert trunked(client, "summary", view=name)["rows"][0]["events"] == n
+            assert trunked(client, "summary", view="overview")[name]["rows"][0]["events"] == n
+        if refreshed:
+            pairs = get(client, "pairs", 200, **span)["pairs"]
+            assert [(p["from"]["id"], p["to"]["id"], p["events"]) for p in pairs] == [
+                (radio, group, 2)
+            ]
+    else:
+        path = "/api/v1/recordings/first-heard"
+        first = client.get(path, params=span).json()["identities"]
+        assert sorted(row["id"] for row in first) == [group, radio]
+        assert not client.get(path, params={**span, "from": "2025-01-01T10:00:00Z"}).json()[
+            "identities"
+        ]
+
+
+@pytest.mark.parametrize("refreshed", [False, True])
 def test_public_pair_rank(world: World, refreshed: bool) -> None:
     recording, readers = _writers(world)
     (second,) = world.pg.execute("""INSERT INTO radio.recording(uid,path,start)
