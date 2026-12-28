@@ -17,6 +17,7 @@ from airsweeper.analyse import running
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config, PassPlan, Radio
 from airsweeper.plan import BACKLOG, BYTES, GAIN_TEST_S, Slice, parts, slices
+from airsweeper.rf_health import RFHealth
 from airsweeper.sigmf import DTYPES, FULL_SCALE, Meta, recording_name, sync_folder, write_meta
 from airsweeper.sources import shared
 from airsweeper.sources.base import Capture, RadioInfo, Source, SourceError
@@ -80,6 +81,7 @@ class Recorder:
         self.say = say
         folder.make()
         self.catalogue = Catalogue(folder.catalogue)
+        self.rf_health = RFHealth()
         self.catalogue.radio(radio.label, radio.driver)
         for path in folder.recordings.glob(f"*_{radio.label}.part"):
             path.unlink()  # a capture that never finished; the plan repeats it
@@ -232,7 +234,8 @@ class Recorder:
         )
         write_meta(base, meta)
         size = (base / meta.file).stat().st_size
-        self.catalogue.add_recording(meta, size, self.radio.driver, pass_id)
+        recording = self.catalogue.add_recording(meta, size, self.radio.driver, pass_id)
+        self.rf_health.publish(self.catalogue, recording)
         if op := diagnostics.current():
             op.seconds = meta.seconds
 
