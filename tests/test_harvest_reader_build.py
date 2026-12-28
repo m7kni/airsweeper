@@ -17,6 +17,56 @@ from airsweeper.synth.scene import mix, write_scene
 HZ = 144_144_000
 
 
+def test_reader_input_selection(tmp_path, monkeypatch, capsys):
+    reader = "packet-repeated-ppm"
+    width = _recordings(tmp_path, reader)
+    data = ["--data", str(tmp_path)]
+    channel = f"{HZ}:{width}:observe"
+    assert (
+        main(["harvest", *data, "--jobs", "1", "--retain", "--channel", channel, str(tmp_path)])
+        == 0
+    )
+    replay = ["backfill", *data, "--kind", "signal", "--reader", reader, "--read-from", "original"]
+    assert main([*replay, "--apply"]) == 0
+    capsys.readouterr()
+    package = Path(__file__).resolve().parents[1] / "src" / "airsweeper"
+    read = Path.read_bytes
+
+    def outstanding(dependency, expected):
+        def edited(path):
+            return read(path) + (b"# edit" if path == package / dependency else b"")
+
+        build.cache_clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "read_bytes", edited)
+            assert main(replay) == 0
+            assert f"{expected} outstanding cuts" in capsys.readouterr().out, dependency
+
+    try:
+        outstanding("listen_pulses.py", 2)
+        outstanding("listen_aprs.py", 0)
+        outstanding("model.py", 2)
+    finally:
+        build.cache_clear()
+
+
+def test_reader_input_transitive_helper(monkeypatch):
+    readers = {"packet-ax25", "packet-fx25", "observe", "packet-repeated-ppm"}
+    read = Path.read_bytes
+
+    def edited(path):
+        return read(path) + (b"# edit" if path.name == "listen_aprs.py" else b"")
+
+    before = {name: fingerprint([], name) for name in readers}
+    build.cache_clear()
+    try:
+        monkeypatch.setattr(Path, "read_bytes", edited)
+        changed = {name for name in readers if fingerprint([], name) != before[name]}
+        assert changed == {"packet-ax25", "packet-fx25"}, "wrong APRS helper consumers"
+    finally:
+        build.cache_clear()
+
+
 def _recordings(folder, reader):
     rng = np.random.default_rng(7)
     match reader:
