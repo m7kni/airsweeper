@@ -6,8 +6,9 @@ import fcntl
 import json
 import os
 import sqlite3
+import stat
 from collections.abc import Generator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from importlib.resources import files
@@ -77,19 +78,43 @@ def to_json(value: Measurements | Mapping[str, Any]) -> str:
     )
 
 
+def _prepare_files(path: Path) -> None:
+    # SQLite takes the sidecar modes from the main file. Never open and close
+    # an existing inode here: that drops this process's SQLite record locks.
+    with suppress(FileExistsError):
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600))
+    for target in (path, Path(f"{path}-wal"), Path(f"{path}-shm"), Path(f"{path}-journal")):
+        try:
+            info = target.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError("catalogue needs regular files without links")
+            if info.st_uid == os.geteuid() and info.st_mode & 0o077:
+                target.chmod(info.st_mode & 0o600, follow_symlinks=False)
+        except FileNotFoundError:
+            # Another connection can remove its sidecars as it closes.
+            if target == path:
+                raise
+
+
 class Catalogue:
     def __init__(self, path: Path, readonly: bool = False) -> None:
         if readonly:
             self.db = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True, timeout=30)
         else:
-            path.parent.mkdir(parents=True, exist_ok=True)
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             # The WAL switch cannot run inside the migration transaction. Lock a
             # separate inode so closing it cannot release SQLite's record locks.
             sidecar = path.with_name("." + path.name + ".open")
             flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
             with os.fdopen(os.open(sidecar, flags, 0o600), "r+b") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-                self.db = sqlite3.connect(path, timeout=60, isolation_level=None)
+                _prepare_files(path)
+                self.db = sqlite3.connect(
+                    f"{path.absolute().as_uri()}?mode=rw",
+                    uri=True,
+                    timeout=60,
+                    isolation_level=None,
+                )
                 self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA foreign_keys=ON")
             self._migrate()
