@@ -7,8 +7,9 @@ from contextlib import closing
 import numpy as np
 from scipy.signal import resample_poly
 
-from airsweeper import cli
+from airsweeper import cli, listen
 from airsweeper.listen.tetra import blocks
+from airsweeper.synth.base import fm
 from airsweeper.synth.scene import write_scene
 from airsweeper.synth.tetra import make_down, make_up
 
@@ -49,6 +50,67 @@ def test_broadcast(tmp_path):
                 assert len(raw) == 10 and raw[-1] & 15 == 0 and f["frame_bits"] == 76
                 offsets.append(row["sample_offset"])
             assert min(np.diff(offsets)) > 45000
+
+
+def test_tetra_bsch_extraction_preserves_passband(tmp_path, monkeypatch):
+    rate = 144_000
+    offset = 24_000
+    probe_seconds, frame_seconds = 0.1, 2
+    # Measure the bank on either side of the 18 kBd frame's 12.15 kHz RRC edge.
+    tones = (-15_000, -12_000, 0, 12_000, 15_000)
+    probe = 0.1 * sum(fm(np.full(round(rate * probe_seconds), offset + hz), rate) for hz in tones)
+    frame = resample_poly(make_down(np.random.default_rng(1), frame_seconds), 2, 1)
+    frame *= 0.3 * fm(np.full(frame.size, offset), rate)
+    write_scene(tmp_path / "recordings", "demo", np.r_[probe, frame], 440_000_000, rate)
+
+    # Observe the real extracted IQ before the reader's own matched filter.
+    # The CLI still extracts, decodes and saves through the usual path.
+    extract = listen.extract
+    extracted = []
+
+    def observe(*args, **kwargs):
+        paths = extract(*args, **kwargs)
+        extracted.append(np.fromfile(paths[0], dtype=np.complex64))
+        return paths
+
+    monkeypatch.setattr(listen, "extract", observe)
+    database = tmp_path / "out" / "listen.db"
+    assert (
+        cli.main(
+            [
+                "listen",
+                "440.024",
+                "--mode",
+                "tetra-bsch",
+                "--data",
+                str(tmp_path),
+                "--out",
+                str(database.parent),
+                "--database",
+                str(database),
+                "--save-data",
+            ]
+        )
+        == 0
+    )
+    (iq,) = extracted
+    # Use the middle 20 ms of the probe, clear of both transitions.
+    samples_per_50th = round(iq.size / (probe_seconds + frame_seconds) / 50)
+    window = iq[2 * samples_per_50th : 3 * samples_per_50th]
+    spectrum = np.abs(np.fft.fft(window)) / window.size
+    assert np.allclose(spectrum[np.array(tones) // 50], 0.1, atol=0.002), (
+        "TETRA extraction does not preserve a 30 kHz flat passband"
+    )
+
+    with closing(sqlite3.connect(database)) as db:
+        rows = db.execute("select fields from messages where protocol='tetra' and passed=1")
+        decoded = [json.loads(fields)["decoded"] for (fields,) in rows]
+    assert [
+        (f["mcc"], f["mnc"], f["frame"], f["frame_bits"]) for f in decoded if f["type"] == "sync"
+    ] == [
+        (999, 13579, 18, 76),
+        (999, 13579, 18, 76),
+    ]
 
 
 def test_no_broadcast():
