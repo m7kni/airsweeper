@@ -67,6 +67,86 @@ def test_picture(tmp_path, make, variant, rate):
     assert len(blob.split(b"\n", 3)[3]) == 320 * 256 * 3
 
 
+@pytest.mark.parametrize(("side", "modulation"), [(1, "usb"), (-1, "lsb")])
+def test_sstv_sideband(tmp_path, side, modulation):
+    from airsweeper.synth.base import fm
+
+    # A strong tone on the other side of the dial must not hide the picture.
+    picture = amateur.colour_test(8)
+    if side == -1:
+        picture = picture.conj()
+    blocker = fm(np.full(picture.size, -side * 1700), 12000)
+    rows = _decode(tmp_path, picture + 4 * blocker, "sstv").observations
+    assert len(rows) == 1, "SSTV must reject interference on the opposite sideband"
+    data = rows[0]["decoded"]
+    assert data["modulation"] == modulation
+    assert data["variant"] == "robot-36"
+    pixels = np.frombuffer((tmp_path / data["file"]).read_bytes().split(b"\n", 3)[3], "u1")
+    assert np.mean(abs(pixels.astype(float) - 128) < 3) > 0.98
+
+
+def test_wspr_wave_name(tmp_path, monkeypatch):
+    from tests.test_listen import _tool
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    name = tmp_path / "name"
+    _tool(
+        tmp_path,
+        "wsprd",
+        f"""import sys,wave
+from pathlib import Path
+with wave.open(sys.argv[-1]) as f:
+    assert f.getframerate()==12000 and f.getnframes()==1440000
+Path({str(name)!r}).write_text(sys.argv[-1])
+""",
+    )
+    _decode(tmp_path, amateur.ft8(np.random.default_rng(3), 120), "wspr")
+    assert name.read_text() == "260101_0000.wav", "wsprd needs a UTC filename without seconds"
+
+
+def test_wspr_stdout(tmp_path, monkeypatch):
+    from tests.test_listen import _tool
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    # Invented calls and grid tokens, not reports or excerpts from a reception.
+    _tool(
+        tmp_path,
+        "wsprd",
+        """print('0000 -21  0.4  28.001497 -2  0A0XX AA00  7')
+print('0000 -19 -0.2  28.001501  0  0B0XX/7  30')
+print('0000 -18  0.5  28.001505  1  <0B0XX/7> AA00AA  30')
+print('0000 -26  0.0  28.001512  2  <...> AA00  3')
+print('0000 -21  0.4  28.001497 bad  0A0XX AA00  7')
+print('0000 -21  0.4  28.001497 -2  0A0XX AA00  bad')
+print('0000 -21  0.4  28.001497 -2  0A0XX  7')
+print('<DecodeFinished>')
+""",
+    )
+    batch = _decode(tmp_path, amateur.ft8(np.random.default_rng(3), 120), "wspr")
+    assert not batch.messages
+    assert len(batch.observations) == 4, "wsprd stdout must yield one observation per valid spot"
+    rows = [row["decoded"] for row in batch.observations]
+    assert [row["text"] for row in rows] == [
+        "0A0XX AA00 7",
+        "0B0XX/7 30",
+        "<0B0XX/7> AA00AA 30",
+        "<...> AA00 3",
+    ]
+    assert [row.get("locator") for row in rows] == ["AA00", None, "AA00AA", "AA00"]
+    assert [row["parties"] for row in rows] == [
+        [{"scheme": "callsign", "role": "sender", "value": call}]
+        for call in ("0A0XX", "0B0XX/7", "0B0XX/7")
+    ] + [[]]
+    assert [row["frequency_hz"] for row in rows] == pytest.approx(
+        [28_001_497, 28_001_501, 28_001_505, 28_001_512], abs=0.01, rel=0
+    )
+    metrics = [{m["name"]: m["value"] for m in row["measurements"]} for row in rows]
+    assert [m["drift"] for m in metrics] == [-2, 0, 1, 2]
+    assert [m["power"] for m in metrics] == [7, 30, 30, 3]
+    assert metrics[0]["frequency_offset"] == pytest.approx(1497, abs=0.01)
+    assert metrics[0]["time_offset"] == 0.4 and metrics[0]["snr"] == -21
+
+
 def test_weak_slot_to_store(tmp_path, monkeypatch):
     from airsweeper.listen_readers import ReaderError
     from tests.test_listen import _tool
