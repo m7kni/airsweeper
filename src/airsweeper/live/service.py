@@ -185,6 +185,8 @@ class Station:
             store = self.service.records
             if why := await asyncio.to_thread(store.lacks_room, self.facts, seconds):
                 raise Refused("no_room", f"There is no room for this recording: {why}.")
+            # The reader can lose the radio and clear its tuning during the disk check.
+            self._require_open()
             try:
                 one = await asyncio.to_thread(
                     store.begin, self.radio.label, self.radio.driver, self.facts, seconds
@@ -248,9 +250,12 @@ class Station:
             self._child.stdin.write(json.dumps(order).encode() + b"\n")
             await self._child.stdin.drain()
 
-    async def _ask(self, do: str, **more: Any) -> dict[str, Any]:
+    def _require_open(self) -> None:
         if not self._child:
             raise Refused("fault", self.fault or "The radio is not open.")
+
+    async def _ask(self, do: str, **more: Any) -> dict[str, Any]:
+        self._require_open()
         self._number += 1
         answer = asyncio.get_running_loop().create_future()
         self._asked[self._number] = answer

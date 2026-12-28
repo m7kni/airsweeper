@@ -31,6 +31,7 @@ RATE = 256_000
 VOICE_HZ = 100_000_000  # narrow FM with a tone of 1 kHz
 AIR_HZ = 100_050_000  # AM with a tone of 1 kHz
 BLOCK_S = 0.02
+RADIO_COMMAND = (sys.executable, "-m", "tests.live.simulated", "radio")
 LIVE: list[bool] = []  # not empty in the process that has a radio for live use
 
 
@@ -128,7 +129,7 @@ def main() -> None:
         app.serve(
             folder,
             load(folder.config),
-            (sys.executable, "-m", "tests.live.simulated", "radio"),
+            RADIO_COMMAND,
             fd=int(rest[1]) if len(rest) > 1 else None,
         )
     else:
