@@ -93,7 +93,7 @@ def _waterfall(page: Page) -> None:
         page,
         """() => {
         const c = document.querySelector('canvas[aria-label^="Waterfall"]');
-        return c && c.getContext('2d').getImageData(0, 0, 1, 1).data[3] === 255;
+        return c && c.width <= 256 && c.getContext('2d').getImageData(0, 0, 1, 1).data[3] === 255;
     }""",
     )
 

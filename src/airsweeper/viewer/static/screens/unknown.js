@@ -156,7 +156,12 @@ function previews(data, ctx) {
       const span = Math.max(1, one.seconds || 0, meta.levels[0].row_seconds * 8);
       const width = Math.max(10000, one.bandwidth_hz || 0, meta.levels[0].bin_hz * 16);
       const view = { t0: t - span / 2, t1: t + span, f0: one.freq_hz - width, f1: one.freq_hz + width };
+      // Workbench painters may set a full-size backing store for high-DPI screens.
+      const { width: pixels, height } = canvas;
       const paint = painter(canvas);
+      canvas.width = pixels;
+      canvas.height = height;
+      canvas.getContext("2d").scale(pixels / WIDTH, height / HEIGHT);
       const settings = { palette: "Viridis", floor: meta.level_low, ceiling: meta.level_low + 200 * meta.level_step, contrast: 1 };
       if (await read(view, signal, (tile) => paint(tile, view, settings))) return;
     } catch {
@@ -176,7 +181,6 @@ function previews(data, ctx) {
     if (!one.freq_hz || !data.spectra?.includes(one.recording)) return null;
     const canvas = h("canvas", { width, height: Math.round(width * HEIGHT / WIDTH), role: "img",
       "aria-label": `Waterfall at ${mhz(one.freq_hz)}, ${full(one.t)}`, style: { "max-width": "100%" } });
-    canvas.getContext("2d").scale(width / WIDTH, canvas.height / HEIGHT);
     places.set(canvas, one);
     observer.observe(canvas);
     return canvas;
