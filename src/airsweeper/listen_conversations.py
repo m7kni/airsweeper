@@ -371,6 +371,12 @@ def _rebuild(db, replica, overrides):
             db.execute("""CREATE TEMP TABLE saved_conversation_speakers AS
                 SELECT s.* FROM main.transcript_speakers s JOIN conversation_members m
                 ON m.call=s.call AND m.conversation=s.conversation""")
+            # Compare against the last grouping, not calls already updated by the writer.
+            db.execute("""CREATE TEMP TABLE saved_speaker_evidence(
+                call INTEGER PRIMARY KEY, speaker TEXT, copy_of BIGINT)""")
+            db.execute("""INSERT INTO temp.saved_speaker_evidence
+                SELECT m.call,m.speaker,m.copy_of FROM temp.saved_conversation_speakers s
+                JOIN conversation_members m ON m.call=s.call""")
             db.execute("DELETE FROM main.transcript_speakers")
     db.execute("DELETE FROM conversations")
     mark = "%s" if replica else "?"
@@ -444,7 +450,10 @@ def _rebuild(db, replica, overrides):
         db.execute("""INSERT INTO main.transcript_speakers
             SELECT s.* FROM temp.saved_conversation_speakers s JOIN conversation_members m
                 ON m.call=s.call AND m.conversation=s.conversation
+            JOIN temp.saved_speaker_evidence e ON e.call=m.call
+                AND e.speaker IS m.speaker AND e.copy_of IS m.copy_of
             JOIN calls c ON c.id=m.call AND NOT c.encrypted""")
+        db.execute("DROP TABLE temp.saved_speaker_evidence")
         db.execute("DROP TABLE temp.saved_conversation_speakers")
     return counts
 
