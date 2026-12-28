@@ -10,6 +10,7 @@ from contextlib import closing
 from itertools import groupby
 from pathlib import Path
 
+from airsweeper.catalogue import start_utc
 from airsweeper.channel import channel_rate
 from airsweeper.examine import Examiner
 from airsweeper.sigmf import Reader, RecordingError, meta_path, read_meta
@@ -56,10 +57,11 @@ def _observations(reader, saved):
         # The catalogue keeps a scan whose detectors failed. Its gaps are not silence.
         if json.loads(errors):
             raise PlanError(_FAILED)
-        if (centre, rate, start, seconds) != (
+        scanned_at = start_utc(start)
+        if scanned_at is None or (centre, rate, scanned_at, seconds) != (
             meta.centre_hz,
             meta.rate_hz,
-            meta.start,
+            start_utc(meta.start),
             meta.seconds,
         ):
             raise PlanError("scan no longer matches recording")
