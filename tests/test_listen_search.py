@@ -382,7 +382,8 @@ def test_embedding_service_reservation_telemetry(
         )
         shares = metric_points(receiver, "radio.embedding.budget.used", "gauge")
         assert {attributes(p)["radio.budget.period"]: p.as_double for p in shares} == {
-            "day": pytest.approx(tokens / 100),
+            # PostgreSQL sums bigint into Decimal; OTLP ratios are doubles.
+            "day": pytest.approx(float(tokens / 100)),
             "lifetime": pytest.approx(float(dollars / 10)),
         }
         points = metric_points(receiver, "http.client.request.duration", "histogram")

@@ -12,7 +12,7 @@ from threading import Event, Thread
 import numpy as np
 import pytest
 
-from airsweeper import cli, listen_store, listen_transcribe
+from airsweeper import cli, listen_store, listen_transcribe, telemetry
 from airsweeper.synth.base import speech
 from tests.test_telemetry import signals
 
@@ -164,14 +164,30 @@ verifier_version = "1"
         ]
     )
 
+    # The first reply can arrive before the exporter thread attaches the span
+    # processor. Release startup only once that request has returned to speech.
+    start_exporters = Event()
+    providers = telemetry._Providers
+
+    def delayed_providers(*args):
+        start_exporters.wait(5)
+        return providers(*args)
+
     def local_connection(host, port, *, timeout):
         assert timeout > 0
+        if len(requests) == 1:
+            start_exporters.set()
         return HTTPConnection(host, port, timeout=0.35)
 
+    monkeypatch.setattr(telemetry, "_Providers", delayed_providers)
     monkeypatch.setattr(listen_transcribe, "HTTPConnection", local_connection)
-    assert (
-        cli.main(["listen", "transcribe", "--database", str(db_path), "--config", str(config)]) == 1
-    )
+    try:
+        assert (
+            cli.main(["listen", "transcribe", "--database", str(db_path), "--config", str(config)])
+            == 1
+        )
+    finally:
+        start_exporters.set()
     with closing(sqlite3.connect(db_path)) as db:
         assert db.execute(
             "SELECT reason,attempts FROM transcript_failures ORDER BY call"
