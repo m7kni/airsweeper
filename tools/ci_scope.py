@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from functools import cache
+from pathlib import Path
 
 FULL = {"ordinary", "database", "browser", "image", "bench"}
 
@@ -154,6 +156,24 @@ BACKEND = {
 }
 
 
+@cache
+def import_lines() -> dict[str, str]:
+    """The import lines of every test and tool in the tested tree."""
+    return {
+        str(p): "\n".join(re.findall(r"^\s*(?:from|import)\s.*", p.read_text(), re.MULTILINE))
+        for root in ("tests", "tools")
+        for p in Path(root).rglob("*.py")
+    }
+
+
+def imported(path: str) -> bool:
+    """Whether another test or tool imports this one, so more than one suite may need it."""
+    if not re.fullmatch(r"(?:tests|tools)/(?:\w+/)*(?:test_\w+|\w+_test|check_\w+)\.py", path):
+        return False
+    name = re.compile(rf"\b{Path(path).stem}\b")
+    return any(name.search(lines) for p, lines in import_lines().items() if p != path)
+
+
 def jobs(path: str, change: str) -> set[str]:
     """Keep the full browser suite for direct inputs and anything unrecognised."""
     selected = consumers(path, change)
@@ -173,7 +193,7 @@ def jobs(path: str, change: str) -> set[str]:
 
 def consumers(path: str, change: str) -> set[str]:
     """Return all consumers, including test fixtures and files opened outside Python."""
-    if not path.isprintable() or path in SHARED:
+    if not path.isprintable() or path in SHARED or imported(path):
         return FULL
     if path in {
         "docs/telemetry.md",
@@ -210,9 +230,6 @@ def consumers(path: str, change: str) -> set[str]:
         return {"database"}
     if path in {"src/airsweeper/bench.py", "README.md"}:
         return {"ordinary", "image", "bench"}
-    # A database test imports this browser check.
-    if path == "tools/viewer/check_search.py":
-        return {"database", "browser"}
     if re.fullmatch(r"tools/viewer/check_\w+\.py", path):
         return {"browser"}
     if path == "tests/viewer/test_pointer.py":
