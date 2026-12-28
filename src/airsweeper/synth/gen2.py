@@ -50,7 +50,11 @@ def pie(intervals_us: Sequence[float], width_us: float, modulation: str = "DSB")
 
 
 def query_train(
-    packet: IQ, seconds: float, rng: np.random.Generator, period_s: float = 0.004, jitter: float = 0.2
+    packet: IQ,
+    seconds: float,
+    rng: np.random.Generator,
+    period_s: float = 0.004,
+    jitter: float = 0.2,
 ) -> IQ:
     """Put generated Queries among CW intervals with varying pauses between rounds."""
     count = round(seconds * RATE)

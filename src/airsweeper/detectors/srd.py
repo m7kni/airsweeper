@@ -1283,9 +1283,10 @@ def _diffuse_pauses(subject: Channel, pulse: float, gaps: Floats) -> bool:
     lengths = np.sort(np.log(gaps[gaps > pause / 2]))
     trim = lengths.size // 10
     body = lengths[trim : lengths.size - trim]
-    # The middle 80% must span more than one _groups window, without
-    # a break that would separate two distinct space lengths.
-    if body[-1] - body[0] <= 0.25 or np.any(np.diff(body) > 0.2):
+    # A break between space lengths supports a genuine pulse alphabet.
+    # At low duty cycles even one timing group can be a train of rounds:
+    # jitter need not fill a whole _groups window. Keep checking the tone.
+    if np.any(np.diff(body) > 0.2) or (pause < 6 * pulse and body[-1] - body[0] <= 0.25):
         return False
     # A keyed tone keeps the same phase advance within each mark, even
     # off centre. Keep it if at least half the lag products add coherently.
