@@ -15,7 +15,7 @@ from airsweeper import listen_dmr_data as applications
 from airsweeper.detectors import fourfsk as radio
 
 NAME = "dmr-data"
-VERSION = 11
+VERSION = 12
 RATE = 48_000
 SPS = 10  # 4800 symbols/s
 DATA_LOOKAHEAD = 8.25  # At most 127 blocks, each up to 64 ms from the last, plus the burst tail.
@@ -197,7 +197,8 @@ def _alias(frames):
 
 
 _VENDOR_LINKS = {(4, 16), (9, 104)}
-_LINKS = {(0, 0), (3, 0), (48, 0), *_VENDOR_LINKS}
+# Motorola's own group and unit calls, (0, 16) and (3, 16), keep the standard layout.
+_LINKS = {(0, 0), (3, 0), (48, 0), (0, 16), (3, 16), *_VENDOR_LINKS}
 
 
 def _link(t, key, raw, calls, aliases):
@@ -449,18 +450,63 @@ def _idle(dibits):
 
 _MASKS = {0: 0x6969, 3: 0xA5A5, 4: 0xAAAA, 6: 0xCCCC, 11: 0x3333}
 _REPAIR = {0: 3, 1: 3, 2: 3, 3: 2, 4: 2, 6: 2, 11: 2}  # wrong slot code bits by slot type
+# Motorola's Restricted Access to System keeps the message in clear. Its check also covers the first
+# octets of an access word, and all 104 bits are put in an order that the word sets. The reserved
+# bit R(2) marks such a block. Method: US patent 9071964 B2 and DSD-FME (ISC), whose public source
+# also gives this word: the vendor's default, not the choice of any one system. With another word
+# the check fails, and the block counts as failed.
+_ACCESS_WORD = bytes.fromhex("6df241bc4ae2ec")
+_RESTRICTED = [1, 0, 0]  # R(2), R(1) and R(0)
+_RESTRICTED_KINDS = (0, 3, 6)  # privacy header, CSBK and data header
+
+
+@cache
+def _access_order():
+    """Take the bits off a ring. The last four octets of the word give the step."""
+    step = int.from_bytes(_ACCESS_WORD[3:])
+    ring = list(range(104))
+    order, at = [], 0
+    while ring:
+        at = (at + step) % len(ring)
+        order.append(ring.pop(at))
+    return np.array(order)
+
+
+def _access_data(message):
+    """The 13 octets that a restricted check covers."""
+    data = np.frombuffer(message + _ACCESS_WORD[: 13 - len(message)], np.uint8)
+    return np.packbits(np.unpackbits(data)[_access_order()]).tobytes()
+
+
+def _crc_passes(data, raw, kind):
+    return binascii.crc_hqx(data, 0) ^ 0xFFFF ^ _MASKS[kind] == int.from_bytes(raw[10:])
+
+
+def _restricted_control(rows):
+    """The link control of a marked voice header, once its Reed-Solomon check passes."""
+    data = radio.number(rows[3:].reshape(12, 8))
+    covered = np.frombuffer(_access_data(data[:9].astype(np.uint8).tobytes()), np.uint8)
+    checked = np.r_[covered.astype(data.dtype), data[9:] ^ 0x96]
+    return data[:9] if radio.reed_solomon_passes(checked) else None
 
 
 def _checked(dibits, kind):
     """Keep the systematic read even if parity symbols were damaged."""
     air = np.unpackbits(dibits[:, None], axis=1)[:, -2:].ravel()
     v = air[np.arange(196) * 181 % 196]
-    direct = np.r_[v[4:12], v[16:136].reshape(8, 15)[:, :11].ravel()]
-    for info in (direct, radio.block_decode(air)):
-        if info is None:
+    direct = np.r_[v[1:12], v[16:136].reshape(8, 15)[:, :11].ravel()]
+    reads = []
+    for rows in (direct, radio.block_rows(air)):
+        if rows is None:
             continue
-        raw = np.packbits(info).tobytes()
-        if binascii.crc_hqx(raw[:10], 0) ^ 0xFFFF ^ _MASKS[kind] == int.from_bytes(raw[10:]):
+        raw = np.packbits(rows[3:]).tobytes()
+        if _crc_passes(raw[:10], raw, kind):
+            return raw
+        reads.append((rows[:3].tolist(), raw))
+    # Only after the standard check failed on both reads.
+    for mark, raw in reads:
+        marked = mark == _RESTRICTED and kind in _RESTRICTED_KINDS
+        if marked and _crc_passes(_access_data(raw[:10]), raw, kind):
             return raw
     return None
 
@@ -673,9 +719,10 @@ def _fields(raw, kind):
         return info
     if info["protected"]:
         return info
-    # Hytera Aloha and announcement CSBKs retain the standard system fields.
+    # Hytera Aloha and announcement CSBKs and Motorola's Aloha retain the standard system fields.
     hytera = kind == 3 and (raw[1], op) in ((104, 25), (104, 40), (8, 40))
-    if raw[1] and not hytera:
+    capacity_max = kind == 3 and (raw[1], op) == (16, 25)
+    if raw[1] and not hytera and not capacity_max:
         return _vendor(raw, info) if kind == 3 else info
     target = int.from_bytes(raw[4:7])
     source = int.from_bytes(raw[7:10])
@@ -778,7 +825,7 @@ def _fields(raw, kind):
         )
     if "system" in info:
         info.update(
-            variant="Hytera Tier III" if hytera else "Tier III",
+            variant="Hytera Tier III" if hytera else "Capacity Max" if capacity_max else "Tier III",
             **_system(info["system"] >> 2),
             partition=info["system"] & 3,
         )
@@ -1207,6 +1254,7 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                 continue
             if kind in (None, 1, 2):
                 check = "EMB, BPTC and LC sum"
+                restricted = False
                 if kind is None:
                     raw = dibits
                 else:
@@ -1214,16 +1262,21 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                         calls.pop(key, None)
                         aliases.pop(key, None)
                     air = np.unpackbits(dibits[:, None], axis=1)[:, -2:].ravel()
-                    info = radio.block_decode(air)
-                    if info is None:
+                    rows_read = radio.block_rows(air)
+                    if rows_read is None:
                         continue
                     if kind == 2:
-                        info[72:] ^= np.tile(np.unpackbits(np.array([15], dtype="u1")), 3)
-                    control = radio._header_control(info)
+                        rows_read[75:] ^= np.tile(np.unpackbits(np.array([15], dtype="u1")), 3)
+                    control = radio._header_control(rows_read[3:])
+                    if control is None and rows_read[:3].tolist() == _RESTRICTED:
+                        control = _restricted_control(rows_read)
+                        restricted = control is not None
                     if control is None or (repaired and radio._is_private(control) is None):
                         continue
                     raw = bytes(control.astype(np.uint8))
                     check = "slot Golay, BPTC and RS(12,9)"
+                    if restricted:
+                        check = "slot Golay, BPTC and restricted access RS(16,13)"
                 if kind is None or tuple(raw[:2]) in _LINKS:
                     fields = _link(t, key, raw, calls, aliases)
                 else:
@@ -1243,7 +1296,10 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                     bad += not repaired
                     continue
                 good += 1
+                restricted = not _crc_passes(raw[:10], raw, kind)
                 check = "DMR slot Golay and CRC-16"
+                if restricted:
+                    check = "DMR slot Golay and restricted access CRC-16"
                 fields = _fields(raw, kind)
                 if kind == 0:
                     calls.pop(key, None)
@@ -1274,6 +1330,8 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                     fields.update(
                         frame_hex=raw.hex(), layout="80 information bits and masked CRC-16"
                     )
+            if restricted:
+                fields["access_restricted"] = True
             begin = max(0, round((t - 0.01125) * rate))
             power = float(np.mean(np.abs(iq[begin : begin + round(rate * 0.0275)]) ** 2))
             fields.update(
