@@ -3,6 +3,7 @@
 import argparse
 import json
 from dataclasses import replace
+from itertools import pairwise
 from unittest.mock import patch
 
 import numpy as np
@@ -183,3 +184,22 @@ def test_dmr_packet_protected_body_stays_metadata_only(tmp_path):
         "payload_state",
     }
     assert data["payload_state"] == "encrypted"
+
+
+def test_an_idle_base_station_reaches_the_harvest(tmp_path):
+    from airsweeper.synth import fourfsk
+
+    rng = np.random.default_rng(8)
+    idle = fourfsk.dmr_data(fourfsk.DATA_IDLE, fourfsk.IDLE, fourfsk.BS_DATA)
+    tx = fourfsk.dmr_iq(fourfsk.dmr_downlink(rng, [idle] * 200, [idle] * 200))
+    iq = mix([], CENTRE, RATE, 20, rng, noise_rms=0.005)
+    iq[3 * RATE : 3 * RATE + len(tx)] += 0.5 * tx
+    work = _scene(tmp_path, [])
+    work = replace(work, meta=write_scene(tmp_path, "packets", iq, CENTRE, RATE))
+    items = [item for _, item in _checked(decode.scan(work, None))]
+    assert items and {item["mode"] for item in items} == {"dmr"}
+    assert all(item["passed"] and item["decoded"]["type"] == "idle" for item in items)
+    # The cuts overlap. Together the rows cover the 12 s on air once.
+    spans = sorted((i["sample_offset"] / RATE, i["duration_s"]) for i in items)
+    assert sum(length for _, length in spans) == pytest.approx(12, abs=0.3)
+    assert all(a + n <= b + 0.02 for (a, n), (b, _) in pairwise(spans))

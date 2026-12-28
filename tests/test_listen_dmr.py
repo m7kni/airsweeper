@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from airsweeper import cli, listen_dmr
-from airsweeper.synth import trunking
+from airsweeper.synth import fourfsk, trunking
 from airsweeper.synth.scene import mix, write_scene
 
 
@@ -950,3 +950,63 @@ def test_text_location_in_a_motorola_header():
     assert fix["fix_time"] == "2031-02-03T04:05:06+00:00"
     head, rest = _motorola(1, LRRP_FIX)
     assert data.mnis(head, rest)["position_format"] == "dmr-lrrp"
+
+
+def _downlink(bursts, second=None, *, seed=3, noise=0.05, offset=150):
+    rng = np.random.default_rng(seed)
+    iq = fourfsk.dmr_iq(fourfsk.dmr_downlink(rng, bursts, second or bursts))
+    iq = iq * np.exp(2j * np.pi * offset * np.arange(iq.size) / 48000)
+    return iq + mix([], 0, 48000, iq.size / 48000, rng, noise_rms=noise)
+
+
+def test_an_idle_base_station_is_named_once_with_its_time_on_air():
+    idle = fourfsk.dmr_data(fourfsk.DATA_IDLE, fourfsk.IDLE, fourfsk.BS_DATA)
+    iq = _downlink([idle] * 100)
+    rows, counts = listen_dmr.read(iq, 48000)
+    assert counts == (0, 0)  # an idle message has no CRC to count
+    [(at, check, fields)] = rows
+    assert at < 0.1 and check
+    assert (fields["type"], fields["colour"]) == ("idle", fourfsk.COLOUR)
+    assert fields["duration_s"] == pytest.approx(6, abs=0.1)
+
+    # A cut that overlaps the last one owns only what comes after it.
+    [(at, _, fields)] = listen_dmr.read(iq, 48000, data_owned=2.0)[0]
+    assert 2 <= at < 2.1 and fields["duration_s"] == pytest.approx(4, abs=0.1)
+
+
+def test_idle_needs_the_fixed_message_and_a_whole_second():
+    idle = fourfsk.dmr_data(fourfsk.DATA_IDLE, fourfsk.IDLE, fourfsk.BS_DATA)
+    rng = np.random.default_rng(4)
+    other = [
+        fourfsk.dmr_data(fourfsk.DATA_IDLE, rng.permutation(fourfsk.IDLE), fourfsk.BS_DATA)
+        for _ in range(60)
+    ]
+    assert not listen_dmr.read(_downlink(other), 48000)[0]
+    damaged = idle.copy()
+    damaged[:98:3] ^= 1  # more than the product code can repair
+    assert not listen_dmr.read(_downlink([damaged] * 60), 48000)[0]
+    assert not listen_dmr.read(_downlink([idle] * 14), 48000)[0]
+    # Two short stretches with a break between them do not make one long one.
+    assert not listen_dmr.read(_downlink([*[idle] * 14, *other[:12], *[idle] * 14]), 48000)[0]
+
+
+def test_a_base_station_with_one_busy_slot_is_not_idle():
+    control = trunking.make_dmr_tier3(np.random.default_rng(1), 4)
+    call = fourfsk.make_dmr_base(np.random.default_rng(1), 4)
+    for iq in (control, call):
+        assert "idle" not in {fields["type"] for _, _, fields in listen_dmr.read(iq, 48000)[0]}
+
+
+@pytest.mark.parametrize("busy", [34, 100])
+def test_a_slot_that_becomes_busy_ends_the_idle_stretch(busy):
+    idle = fourfsk.dmr_data(fourfsk.DATA_IDLE, fourfsk.IDLE, fourfsk.BS_DATA)
+    rng = np.random.default_rng(4)
+    other = [
+        fourfsk.dmr_data(fourfsk.DATA_IDLE, rng.permutation(fourfsk.IDLE), fourfsk.BS_DATA)
+        for _ in range(busy)
+    ]
+    second = [*[idle] * 34, *other, *[idle] * 34]
+    rows, _ = listen_dmr.read(_downlink([idle] * len(second), second), 48000)
+    found = [(at, fields["duration_s"]) for at, _, fields in rows if fields["type"] == "idle"]
+    assert [length for _, length in found] == pytest.approx([2, 2], abs=0.1)
+    assert found[1][0] == pytest.approx((34 + busy) * 0.06, abs=0.1)
