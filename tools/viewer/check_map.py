@@ -60,6 +60,9 @@ def viewer_settings(folder: Path, pg) -> str:
 def _start(page: Page, viewer: Viewer) -> Locator:
     with TemporaryDirectory() as folder:
         made.load(viewer.pg, Path(folder))
+        viewer.pg.execute(
+            "UPDATE radio.position SET course_deg=90, speed_kmh=300 WHERE course_deg=0"
+        )
         # Two pairs at opposite ends of a diagonal, plus one close neighbour.
         near = data.Recording("near", made.RECEIVER, datetime(2025, 2, 1, tzinfo=UTC), data.TRUNKED)
         for second, offset in enumerate((0, 0, 5, 100, 100), 1):
@@ -75,6 +78,24 @@ def _start(page: Page, viewer: Viewer) -> Locator:
         path = Path(folder) / "near.db"
         with listen_store.run(path, {}) as (db, run):
             listen_store.insert(db, run, data.AUDIO, near.rows, near.source)
+        listen_search.sync(viewer.pg, path)
+        dense = data.Recording(
+            "dense", made.RECEIVER, datetime(2025, 3, 1, tzinfo=UTC), data.TRUNKED
+        )
+        for second in range(120):
+            dense.add(
+                "positions",
+                made.MODE,
+                second,
+                passed=True,
+                check="example",
+                decoded={"source": made.A},
+                latitude=second / 10000,
+                longitude=second / 10000,
+            )
+        path = Path(folder) / "dense.db"
+        with listen_store.run(path, {}) as (db, run):
+            listen_store.insert(db, run, data.AUDIO, dense.rows, dense.source)
         listen_search.sync(viewer.pg, path)
     prepare(viewer)
     page.goto(viewer.url + "#/search?" + urlencode(_FILTERS))
@@ -238,6 +259,54 @@ def _crowded(page: Page, viewer: Viewer, activate, keyboard: bool) -> None:
     expect(three).to_be_focused()
 
 
+def _playback(page: Page, grid: Locator) -> None:
+    east = grid.get_by_role("button", name=re.compile(f"^Open point: {made.A}")).last
+    expect(east).to_have_attribute("data-tip", re.compile("0 m.*300 km/h.*90 °"))
+    assert (
+        east.locator("i").evaluate("node => new DOMMatrix(getComputedStyle(node).transform).b") == 1
+    )
+    colour = page.get_by_label("Colour by")
+    colour.select_option("altitude_m")
+    hue = "node => getComputedStyle(node, '::before').backgroundColor"
+    until(
+        page, "n => n.style.getPropertyValue('--station-hue') === '240'", arg=east.element_handle()
+    )
+    height = east.evaluate(hue)
+    colour.select_option("speed_kmh")
+    until(page, f"n => ({hue})(n) !== '{height}'", arg=east.element_handle())
+    grid.focus()
+    page.keyboard.press("t")
+    expect(grid.locator("svg line")).to_have_count(0)
+    page.keyboard.press("t")
+    expect(grid.locator("svg line")).to_have_count(2)
+    page.keyboard.press("l")
+    expect(grid.locator("button span:visible")).to_have_count(0)
+    page.keyboard.press("l")
+    expect(grid.locator("button span:visible")).to_have_count(2)
+    east.focus()
+    page.keyboard.press("i")
+    station = page.get_by_label("Station on this page")
+    expect(station).to_have_value(f"dmr-radio::{made.A}")
+    grid.focus()
+    page.keyboard.press("i")
+    expect(station).to_have_value("")
+    slider = page.get_by_role("slider", name="Replay time")
+    slider.press("Home")
+    expect(grid.get_by_role("button")).to_have_count(1)
+    assert parse_qs(urlsplit(page.url).fragment.partition("?")[2])["replay"][0].startswith(
+        "2025-01-01"
+    )
+    page.reload()
+    expect(grid.get_by_role("button")).to_have_count(1)
+    page.get_by_role("button", name="Play", exact=True).click()
+    page.get_by_role("button", name="Pause", exact=True).click()
+    page.get_by_label("Replay speed").select_option("8")
+    page.get_by_role("button", name="Play", exact=True).click()
+    expect(grid.get_by_role("button")).to_have_count(7)
+    assert "replay=" not in page.url
+    _kept(page)
+
+
 def check(page: Page, viewer: Viewer) -> None:
     opener = _start(page, viewer)
     with page.expect_response(
@@ -274,6 +343,7 @@ def check(page: Page, viewer: Viewer) -> None:
     _open(page, lambda node: node.click(), unknown.first, viewer)
     page.get_by_role("button", name="Close details").click()
 
+    _playback(page, grid)
     station = page.get_by_label("Station on this page")
     station.select_option(f"dmr-radio::{made.B}")
     expect(dots).to_have_count(2)
@@ -303,6 +373,20 @@ def check(page: Page, viewer: Viewer) -> None:
     _kept(page)
     station.select_option("")
     expect(dots).to_have_count(7)
+    query = urlencode({**_FILTERS, "from": "2025-03-01T00:00:00Z", "to": "2025-03-02T00:00:00Z"})
+    page.goto(viewer.url + "#/map?" + query)
+    lines = grid.locator("svg line")
+    expect(lines.first).to_be_attached()
+    overview = lines.count()
+    assert 0 < overview < 119
+    page.get_by_role("button", name="Zoom in").click()
+    until(
+        page,
+        "([node,n]) => node.querySelectorAll('line').length > n",
+        arg=[grid.element_handle(), overview],
+    )
+    station.select_option(f"dmr-radio::{made.A}")
+    expect(lines).to_have_count(119)
     _crowded(page, viewer, lambda node: node.click(), False)
 
 
