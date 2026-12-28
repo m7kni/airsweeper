@@ -84,6 +84,54 @@ def test_cu8_bias_does_not_cross_a_gap(tmp_path: Path) -> None:
     assert survey.waterfall_db[-1, survey.index(CENTRE)] < -60
 
 
+@pytest.mark.parametrize("kind", ["carrier", "am", "fm"])
+def test_cu8_delayed_shifted_signal(tmp_path: Path, kind: str) -> None:
+    iq = mix([], CENTRE, RATE, 1, np.random.default_rng(9))
+    # A short late transmission, with quiet rows on both sides.
+    t = np.arange(RATE // 5) / RATE
+    tone = np.sin(2 * np.pi * 2300 * t)
+    modulation = {"carrier": 1, "am": 1 + 0.4 * tone, "fm": np.exp(1j * tone)}[kind]
+    iq[RATE // 2 : 7 * RATE // 10] += 0.003 * modulation * np.exp(2j * np.pi * 1000 * t)
+    iq += (1 - 1j) / 127.5
+    meta = write_scene(tmp_path, kind, iq, CENTRE, RATE, format_="cu8")
+    with Reader(tmp_path, meta) as reader:
+        survey = make_survey(reader)
+        prepared = make_survey(reader, burst_map=False)
+    centre = survey.index(CENTRE)
+    assert survey.waterfall_db[0, centre] < -60
+    assert survey.waterfall_db[-1, centre] < -60
+    assert survey.waterfall_db[5, centre + 1] > -56
+    np.testing.assert_array_equal(prepared.waterfall_db, survey.waterfall_db)
+    assert survey.bursts is not None
+    assert survey.bursts[:20, survey.bursts.shape[1] // 2].mean() < 55
+
+
+@pytest.mark.parametrize("kind", ["am", "fm"])
+def test_cu8_delayed_centre_signal(tmp_path: Path, kind: str) -> None:
+    iq = mix([], CENTRE, RATE, 1, np.random.default_rng(10))
+    t = np.arange(RATE // 2) / RATE
+    tone = np.sin(2 * np.pi * 2300 * t)
+    modulation = 1 + 0.4 * tone if kind == "am" else np.exp(1j * tone)
+    iq[RATE // 2 :] += modulation / 127.5
+    # Simultaneous independent energy is not enough to prove a stable bias.
+    iq[RATE // 2 :] += 0.012 * np.exp(2j * np.pi * 1000 * t)
+    meta = write_scene(tmp_path, kind, iq, CENTRE, RATE, format_="cu8")
+    with Reader(tmp_path, meta) as reader:
+        survey = make_survey(reader)
+    assert survey.waterfall_db[0, survey.index(CENTRE)] < -60
+    assert survey.dc == 0j
+
+
+def test_cu8_first_row_is_not_a_stable_bias(tmp_path: Path) -> None:
+    placed = [Placement(generators()["carrier"], CENTRE + 1000, 18, seconds=0.1)]
+    iq = mix(placed, CENTRE, RATE, 1, np.random.default_rng(11))
+    iq[: RATE // 10] += (1 + 1j) / 127.5
+    meta = write_scene(tmp_path, "transient", iq, CENTRE, RATE, format_="cu8")
+    with Reader(tmp_path, meta) as reader:
+        survey = make_survey(reader)
+    assert survey.waterfall_db[-1, survey.index(CENTRE)] < -60
+
+
 def test_cu8_analysis_preserves_clipping_and_bytes(tmp_path: Path) -> None:
     placed = [Placement(generators()["carrier"], CENTRE + 1000, 18)]
     iq = mix(placed, CENTRE, RATE, 1, np.random.default_rng(3))
