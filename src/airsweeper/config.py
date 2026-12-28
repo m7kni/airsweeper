@@ -22,6 +22,7 @@ class Storage:
     lossless: bool = False
     delete_oldest: bool = False
     collection: str = ""
+    keep_raw: bool = False
 
 
 @dataclass(frozen=True, slots=True)

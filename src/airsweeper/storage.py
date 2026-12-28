@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import shutil
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 from airsweeper.catalogue import Catalogue, start_utc
 from airsweeper.config import Config
-from airsweeper.sigmf import RecordingError, meta_path, read_meta, write_meta
+from airsweeper.sigmf import (
+    Meta,
+    RecordingError,
+    finish_staging,
+    mark_removed,
+    meta_path,
+    read_meta,
+)
 
 GB = 1_000_000_000
 
@@ -86,7 +93,7 @@ def _remove(folder: Folder, catalogue: Catalogue, recording: int) -> int:
     meta = read_meta(path) if path.exists() else None
     if meta and not meta.removed:
         # The sidecar is the recovery record if the unlink or database commit fails.
-        write_meta(folder.recordings, replace(meta, removed=True))
+        mark_removed(folder.recordings, meta)
     catalogue.db.execute(
         "UPDATE recording SET state = 'removed', bytes = 0, attempts = 0, error = NULL WHERE id = ?",
         (recording,),
@@ -115,32 +122,54 @@ def remove_oldest(folder: Folder, config: Config, catalogue: Catalogue, wanted: 
     return count
 
 
-def adopt(folder: Folder, catalogue: Catalogue) -> list[str]:
+def finish_archive(folder: Folder, meta: Meta, keep_raw: bool) -> str | None:
+    """Report recovery failures with both paths, never choose a winner by name alone."""
+    raw = folder.recordings / f"{meta.name}.sigmf-data"
+    data = folder.recordings / meta.file
+    try:
+        if meta.frames:
+            finish_staging(folder.recordings, meta, keep_raw=keep_raw)
+        elif meta.file.endswith(".zst"):
+            raise RecordingError("missing frame index")
+        elif (other := raw.with_name(raw.name + ".zst")).exists():
+            return f"unexpected {other.name}; kept original {data.name}"
+    except (RecordingError, OSError, ValueError, TypeError, KeyError, OverflowError) as error:
+        return f"{data.name}: {error}; kept original {raw.name}"
+    return None
+
+
+def adopt(folder: Folder, catalogue: Catalogue, *, keep_raw: bool = False) -> list[str]:
     """Make the catalogue match the metadata files, which are the truth. Returns the names of damaged ones."""
     damaged = []
-    present = set()
     for path in sorted(folder.recordings.glob("*.sigmf-meta")):
         try:
             meta = read_meta(path)
-        except RecordingError:
-            damaged.append(path.name)
+        except RecordingError, ValueError, TypeError, OverflowError:
+            original = path.with_suffix(".sigmf-data")
+            damaged.append(
+                path.name + (f"; kept original {original.name}" if original.exists() else "")
+            )
             continue
         if start_utc(meta.start) is None:
             damaged.append(path.name)
             continue
-        present.add(meta.name)
         data = folder.recordings / meta.file
+        raw = folder.recordings / f"{meta.name}.sigmf-data"
         if meta.removed:
-            data.unlink(missing_ok=True)
+            for restored in {data, raw, raw.with_name(raw.name + ".zst")}:
+                if restored.exists():
+                    damaged.append(f"{path.name} marks removal; kept {restored.name}")
             catalogue.add_recording(meta, 0)
             continue
-        if not data.exists():
-            damaged.append(path.name)
+        if not data.exists() or not data.stat().st_size:
+            damaged.append(
+                f"{path.name}: missing or empty {data.name}"
+                + (f"; kept original {raw.name}" if raw != data and raw.exists() else "")
+            )
             continue
-        for ending in (".sigmf-data", ".sigmf-data.zst", ".sigmf-data.zst.tmp"):
-            other = folder.recordings / f"{meta.name}{ending}"
-            if other.name != meta.file:
-                other.unlink(missing_ok=True)
+        if problem := finish_archive(folder, meta, keep_raw):
+            damaged.append(problem)
+            continue
         surveyed = survey_path(folder.root, meta.name).exists()
         catalogue.add_recording(meta, data.stat().st_size, surveyed=surveyed)
     return damaged
