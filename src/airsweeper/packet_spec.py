@@ -11,7 +11,8 @@ number of missed transitions. The first octet after sync counts the following
 octets. Thresholding can shift either edge by a few bits. A checked frame must
 still contain the entire terminal octet. The optional CRC-8/MAXIM-DOW parameters
 come from the RevEng catalogue; its coverage here is empirical, not a device
-specification. A match measures a format, not a decode.
+specification. A single match measures a format, not a decode. Octets zero
+and one are unprotected. Neither contributes to the distinct packet key.
 
 Noise bound for the shipped rule, assuming independent fair sliced bits per
 candidate (not a guarantee for interference): in a window of N samples at fs,
@@ -50,6 +51,25 @@ def _maxim_dow(data: bytes) -> int:
     return value
 
 
+class PacketTrials:
+    """One channel's distinct complete trials. Only counts leave the detector."""
+
+    def __init__(self) -> None:
+        self._seen: set[bytes] = set()
+        self.matches = 0
+
+    @property
+    def total(self) -> int:
+        return len(self._seen)
+
+    def _count(self, checked: bytes, agrees: bool) -> None:
+        # Include the received check itself: different guesses for the same
+        # body are different trials, not a free retry until one agrees.
+        if checked not in self._seen:
+            self._seen.add(checked)
+            self.matches += int(agrees)
+
+
 @dataclass(frozen=True, slots=True)
 class PacketSpec:
     """A validated framing rule. The spec cannot set its own certainty or emit payloads."""
@@ -67,7 +87,7 @@ class PacketSpec:
 
     certainty: Certainty = field(default=Certainty.MEASURED, init=False)
 
-    def _length(self, bits: NDArray[np.bool_]) -> int | None:
+    def _length(self, bits: NDArray[np.bool_], trials: PacketTrials | None) -> int | None:
         first, last = self.preamble_symbols
         marker = np.unpackbits(np.frombuffer(self.sync, dtype=np.uint8)).tobytes()
         pos = bits.tobytes().find(marker, first, last + len(marker))
@@ -83,13 +103,20 @@ class PacketSpec:
         if self.crc is not None:
             if len(bits) < end:
                 return None
-            packet = np.packbits(bits[start:end], bitorder="big").tobytes()
-            if _maxim_dow(packet[2:size]) != packet[size]:
-                return None
+            # With a complete frame and less than one octet of tail, report
+            # the measured size, not a fact from the unprotected length field.
+            measured = (len(bits) - start) // 8 - 1
+            checked = np.packbits(bits[start + 16 : end], bitorder="big").tobytes()
+            agrees = _maxim_dow(checked[:-1]) == checked[-1]
+            if trials is not None:
+                trials._count(checked, agrees)
+            return measured if agrees else None
         return size
 
-    def bursts(self, x: NDArray[np.complex64], fs: int) -> Iterator[tuple[int, float, int]]:
-        """Yield start sample, offset in Hz and declared length within a contiguous window."""
+    def bursts(
+        self, x: NDArray[np.complex64], fs: int, *, trials: PacketTrials | None = None
+    ) -> Iterator[tuple[int, float, int]]:
+        """Yield start, offset and size. Exhaust the iterator to count every trial."""
         step = fs / self.baud
         shortest, longest = self.burst_symbols
         if step < 10 / 3 or len(x) < shortest * step:
@@ -125,7 +152,7 @@ class PacketSpec:
             low, high = self.deviation_hz
             if abs(offset) > self.max_offset_hz or not low < np.mean(abs(u - offset)) < high:
                 continue
-            size = self._length(z > offset)
+            size = self._length(z > offset, trials)
             if size is not None:
                 yield int(a), offset, size
 
