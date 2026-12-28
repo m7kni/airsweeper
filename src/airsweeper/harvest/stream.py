@@ -66,6 +66,18 @@ def passes(tunings: set[Tuning], rate: int, minimum: dict[Tuning, int]) -> list[
     return groups[1:] + groups[:1] if total else groups
 
 
+def busy_bank(group: dict[Tuning, int]) -> bool:
+    return sum(rate for rate in group.values() if rate <= 50_000) > 1_000_000
+
+
+def window_seconds(rate: int, busy: bool) -> int:
+    """Reader context charged to the pass, excluding the half-second overlap."""
+    if rate <= 50_000 and not busy:
+        return 60
+    # Repeated header measurements need at least four seconds of context.
+    return 4 if rate <= 250_000 else 2
+
+
 class Filter:
     def __init__(self, meta: Meta, tune: Tuning, size: int, minimum: int = 0) -> None:
         self.tune = tune
@@ -84,12 +96,7 @@ class Filter:
 
     @property
     def seconds(self) -> int:
-        # Repeated header measurements need at least four seconds of context.
-        if self.busy:
-            return 2 if self.rate > 250_000 else 4
-        if self.rate <= 50_000:
-            return 60
-        return 4 if self.rate <= 250_000 else 2
+        return window_seconds(self.rate, self.busy)
 
     def take(self, spectrum: IQ, start: int, duration: float, noise: float) -> None:
         trim = self.rate // 100
@@ -167,7 +174,7 @@ def windows(
             on_bytes = on_disk = on_iq = None
         return
     bank = [Filter(meta, tune, size, minimum.get(tune, 0)) for tune in sorted(tunings)]
-    if sum(f.rate for f in bank if f.rate <= 50_000) > 1_000_000:
+    if busy_bank(groups[0]):
         # Keep a busy bank in memory without reopening the recording by batch.
         for f in bank:
             f.busy = True

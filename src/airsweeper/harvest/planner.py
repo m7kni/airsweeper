@@ -19,7 +19,7 @@ from airsweeper.taxonomy import load
 from . import parse, readers
 from .decode import EXTRA, channel_passes, registry
 from .leases import PlanError
-from .stream import Tuning
+from .stream import Tuning, busy_bank, window_seconds
 
 _FAILED = "scan reported detector errors, check the decoders and scan again"
 
@@ -131,14 +131,15 @@ def _entry(path, meta, channels):
         groups = channel_passes(parse(channels), meta.rate_hz)
     except RecordingError as error:
         raise PlanError(str(error)) from error
-    # One second of input and two complex64 copies of the largest pass's windows.
-    samples = max(
-        sum(
-            rate * min(meta.seconds, 60 if rate <= 50000 else 4 if rate <= 250000 else 2)
-            for rate in group.values()
+
+    # Charge the largest resident pass, including its half-second guard.
+    def samples_in(group):
+        busy = busy_bank(group)
+        return sum(
+            rate * min(meta.seconds, window_seconds(rate, busy) + 0.5) for rate in group.values()
         )
-        for group in groups
-    )
+
+    samples = max(map(samples_in, groups))
     return {
         "metadata": str(path),
         "channels": channels,

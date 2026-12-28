@@ -3,6 +3,8 @@
 import hashlib
 import json
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing, contextmanager
 
 import numpy as np
@@ -94,6 +96,23 @@ def test_busy_narrow_windows_stay_together(tmp_path, monkeypatch):
     assert {t for t, _, start, _ in split if start == 3.5} == tunes
 
 
+def test_pass_cap_counts_shared_tunings_once(monkeypatch):
+    monkeypatch.setattr(stream, "PASS_RATE", 2_500_000)
+    requests = parse(
+        [
+            f"{CENTRE}:15000:observe",
+            f"{CENTRE}:15000:gen2-query",
+            f"{CENTRE + 100000}:40000:observe",
+            f"{CENTRE - 100000}:40000:observe",
+        ]
+    )
+    groups = decode.channel_passes(requests, 4_000_000)
+    assert sorted(sum(group.values()) for group in groups) == [100_000, 2_500_000]
+    assert sorted(tune for group in groups for tune in group) == sorted(
+        {r.tuning for r in requests}
+    )
+
+
 def test_busy_recording_completes(tmp_path, capsys):
     # 33 different tunings at 2 MS/s each, just over the old 64 MS/s ceiling.
     iq = mix([], CENTRE, 2_000_000, 0.4, np.random.default_rng(4))
@@ -108,7 +127,30 @@ def test_busy_recording_completes(tmp_path, capsys):
     assert entry["cost"] > 33 * entry["seconds"]
     result = tmp_path / "result"
     args = ["harvest", "--data", str(result), "--retain", entry["metadata"], *channels]
-    assert cli.main(args) == 0
+    # Give the CLI its own process so the worker peak excludes earlier tests.
+    measure = """
+import resource
+import sys
+import time
+from airsweeper import cli
+
+start = time.monotonic()
+code = cli.main(sys.argv[1:])
+rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+print(time.monotonic() - start, rss / (2**20 if sys.platform == 'darwin' else 1024))
+sys.exit(code)
+"""
+    run = subprocess.run(
+        [sys.executable, "-c", measure, *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    seconds, peak = map(float, run.stdout.splitlines()[-1].split())
+    budget = entry["memory_mib"]
+    print(f"66 MS/s in 5 passes: {seconds:.2f} s, peak {peak:.1f} MiB of {budget} MiB")
+    assert 0 < peak <= budget < 700
     with closing(sqlite3.connect(result / "harvest.db")) as db:
         assert db.execute("select hz,visits from harvest order by hz").fetchall() == [
             (hz, 1) for hz in centres
