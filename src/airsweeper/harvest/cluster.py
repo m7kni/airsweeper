@@ -146,7 +146,97 @@ def setup(cfg, plan, entry, lease, slot, spool):
     return root
 
 
-def reconcile(pg, plan, cfg, root, lease):
+def _verify_accepted(cfg, plan, name, deadline):
+    """One isolated reader, never the supervisor's connection or transaction."""
+    with connect(cfg) as pg, _spool_fd(Path(cfg["spool"]) / plan) as base:
+        return _clean_attempt(pg, plan, cfg, base, name, deadline=deadline)
+
+
+def _reader_main():
+    try:
+        cfg, plan, name, deadline = json.load(sys.stdin)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            sys.exit(1)
+        # Bound the reader even if its supervisor dies during a filesystem read.
+        signal.setitimer(signal.ITIMER_REAL, remaining)
+        verified = _verify_accepted(cfg, plan, name, deadline)
+    except Exception as error:  # noqa: BLE001 - never expose connection or filesystem details
+        sys.exit("Publication verification failed: " + type(error).__name__)
+    # A normal refusal already logged the retained size. Only an abrupt exit
+    # needs the supervisor to report it instead.
+    sys.exit(0 if verified else 2)
+
+
+def _launch_reader(cfg, plan, name, deadline, lock):
+    # No pipe to fill, no credentials on the command line and no inherited DB
+    # sockets. The inherited node lock excludes a second supervisor on restart.
+    with tempfile.TemporaryFile(mode="w+t", dir=Path(cfg["spool"]) / plan) as request:
+        json.dump([cfg, plan, name, deadline], request)
+        request.seek(0)
+        return subprocess.Popen(
+            [
+                sys.executable,
+                "-BsP",
+                "-c",
+                "from airsweeper.harvest.cluster import _reader_main; _reader_main()",
+            ],
+            stdin=request,
+            pass_fds=(lock.fileno(),),
+            start_new_session=True,
+        )
+
+
+class Readbacks:
+    """A completed decoder lends its slot to verification, without a pending queue."""
+
+    def __init__(self, cfg, plan, lock):
+        self.cfg = cfg
+        self.plan = plan
+        self.lock = lock
+        self.jobs = {}
+
+    def __len__(self):
+        return len(self.jobs)
+
+    def _retain(self, name):
+        with _spool_fd(Path(self.cfg["spool"]) / self.plan) as base:
+            _clean_attempt(None, self.plan, self.cfg, base, name, retain=True)
+
+    def submit(self, name):
+        if name in self.jobs or len(self) >= self.cfg["workers"]:
+            self._retain(name)
+            return
+        deadline = time.monotonic() + min(
+            120, self.cfg.get("timeout_seconds", 3600), self.cfg.get("idle_seconds", 1500)
+        )
+        try:
+            proc = _launch_reader(self.cfg, self.plan, name, deadline, self.lock)
+        except OSError:
+            self._retain(name)
+        else:
+            self.jobs[name] = proc, deadline
+
+    def poll(self):
+        for name, (proc, deadline) in list(self.jobs.items()):
+            if proc.poll() is None:
+                if time.monotonic() >= deadline:
+                    proc.kill()
+                continue  # Never wait on the heartbeat path, even after SIGKILL.
+            del self.jobs[name]
+            if proc.returncode not in (0, 2):
+                self._retain(name)
+
+    def close(self):
+        for proc, _ in self.jobs.values():
+            proc.kill()
+        end = time.monotonic() + 10
+        for proc, _ in self.jobs.values():
+            proc.wait(timeout=max(0, end - time.monotonic()))
+        self.poll()
+
+
+def reconcile(pg, plan, cfg, root, lease, readers=None):
     if not cfg.get("spool"):
         return False
     spool = Path(cfg["spool"]) / plan
@@ -173,11 +263,14 @@ def reconcile(pg, plan, cfg, root, lease):
     name = root.with_suffix(suffix).name
     with _spool_fd(spool) as base:
         os.rename(root.name, name, src_dir_fd=base, dst_dir_fd=base)
-        _clean_attempt(pg, plan, cfg, base, name, retain=suffix == ".stale")
+        if suffix == ".accepted" and readers is not None:
+            readers.submit(name)
+        else:
+            _clean_attempt(pg, plan, cfg, base, name, retain=True)
     return True
 
 
-def recovery(pg, plan, cfg, spool, lock, active):
+def recovery(pg, plan, cfg, spool, lock, active, readers=None):
     """Resume publication after supervisor death, including a lost commit response."""
     for path in sorted(spool.glob("*/attempt.json")):
         root = path.parent
@@ -185,14 +278,16 @@ def recovery(pg, plan, cfg, spool, lock, active):
             continue
         spec = progress.read(path)
         lease = leases.Lease(**spec["lease"])
-        if lease in active or reconcile(pg, plan, cfg, root, lease):
+        if lease in active:
+            continue
+        if len(active) + len(readers or ()) >= cfg["workers"]:
+            return False
+        if reconcile(pg, plan, cfg, root, lease, readers):
             continue
         if (root / "result/manifest.json").exists():
             if not leases.heartbeat(pg, plan, cfg, [lease]):
                 root.rename(root.with_suffix(".stale"))
                 continue
-            if len(active) >= cfg["workers"]:
-                return False
             active[lease] = start(root, spec["slot"], lock)
         else:
             leases.finish(pg, plan, cfg["node"], lease.ordinal, lease.attempt, stopped=True)
@@ -428,7 +523,9 @@ def _readback(cfg, plan, ordinal, attempt, row, fd, inventory, sealed):
                 raise ValueError
 
 
-def _clean_tree(pg, plan, ordinal, parent, name, attempt, preview, cfg=None, journal=None):
+def _clean_tree(
+    pg, plan, ordinal, parent, name, attempt, preview, cfg=None, journal=None, deadline=None
+):
     with _directory(parent, name) as fd, ExitStack() as locks:
         prefix = "result/" if attempt is None else ""
         device = os.fstat(parent).st_dev
@@ -466,6 +563,8 @@ def _clean_tree(pg, plan, ordinal, parent, name, attempt, preview, cfg=None, jou
                 raise ValueError
             if _snapshot(_inventory(fd, prefix, device, sealed=sealed)) != _snapshot(inventory):
                 raise ValueError
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
             size = _discard(fd, inventory, preview)
             if not preview:
                 os.rmdir(name, dir_fd=parent)
@@ -501,7 +600,7 @@ def _size(fd):
     return total
 
 
-def _clean_attempt(pg, plan, cfg, base, name, *, preview=False, retain=False):
+def _clean_attempt(pg, plan, cfg, base, name, *, preview=False, retain=False, deadline=None):
     match = _ATTEMPT.fullmatch(name)
     if not match:
         raise leases.PlanError("select one attempt from clean-preview")
@@ -516,7 +615,9 @@ def _clean_attempt(pg, plan, cfg, base, name, *, preview=False, retain=False):
                 _directory(marks, str(ordinal)) as journal,
                 _existing_lock(journal, "lock"),
             ):
-                if _clean_tree(pg, plan, ordinal, base, name, attempt, False, cfg, journal):
+                if _clean_tree(
+                    pg, plan, ordinal, base, name, attempt, False, cfg, journal, deadline
+                ):
                     return True
     except OSError, ValueError, KeyError, RecursionError:
         pass
@@ -604,7 +705,7 @@ def local_progress(cfg, plan):
     return result
 
 
-def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover):
+def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover, readers=None):
     """No database transaction spans decoding, transfer or waiting for a result."""
     node = cfg["node"]
     mode = leases.mode_of(pg, plan, node)
@@ -613,7 +714,7 @@ def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover):
         root = child.root
         if (lease.ordinal, lease.attempt) not in renewed:
             reap(child)
-            if not reconcile(pg, plan, cfg, root, lease):
+            if not reconcile(pg, plan, cfg, root, lease, readers):
                 root.rename(root.with_suffix(".stale"))
             del active[lease]
             continue
@@ -625,7 +726,7 @@ def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover):
             if not stopping and not timeout:
                 continue
             reap(child)
-        if not reconcile(pg, plan, cfg, root, lease):
+        if not reconcile(pg, plan, cfg, root, lease, readers):
             sealed = (root / "result/manifest.json").exists()
             error = None if timeout else progress.read(root / "error.json").get("error")
             if (
@@ -651,12 +752,12 @@ def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover):
             root.rename(root.with_suffix(".interrupted"))
         del active[lease]
     if restoring and mode in ("resume", "drain"):
-        restoring = not recovery(pg, plan, cfg, spool, lock, active)
+        restoring = not recovery(pg, plan, cfg, spool, lock, active, readers)
     stats = leases.counts(pg, plan)
     closing = (
         not active and not stats.get("running") and not stats.get("ready") and not stats.get("kept")
     )
-    while not restoring and mode == "resume" and len(active) < cfg["workers"]:
+    while not restoring and mode == "resume" and len(active) + len(readers or ()) < cfg["workers"]:
         if shutil.disk_usage(spool).free <= cfg["floor_bytes"] + (1 + len(active)) * cfg.get(
             "reserve_bytes", 0
         ):
@@ -681,7 +782,10 @@ def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover):
         worker_idle={worker["slot"]: worker["idle_seconds"] for worker in workers},
     )
     return restoring, mode == "stop" or (
-        not active and not restoring and (mode == "drain" or (mode == "resume" and closing))
+        not active
+        and not readers
+        and not restoring
+        and (mode == "drain" or (mode == "resume" and closing))
     )
 
 
@@ -704,8 +808,10 @@ def run(cfg, plan, entries):
     next_cleanup = connected
     with (spool / "node.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        readers = Readbacks(cfg, plan, lock)
         try:
             while True:
+                readers.poll()
                 try:
                     if pg is None:
                         pg = connect(cfg)
@@ -729,6 +835,7 @@ def run(cfg, plan, entries):
                         lock,
                         restoring,
                         now - connected >= cfg["lease_seconds"],
+                        readers,
                     )
                     # Do not scan protected leftovers on every heartbeat.
                     if done or now >= next_cleanup:
@@ -758,13 +865,17 @@ def run(cfg, plan, entries):
                         pg.close()
                     pg = None
                     print("Queue unavailable, retaining local results", file=sys.stderr, flush=True)
-                time.sleep(min(0.5 if active and pg else 3, cfg["lease_seconds"] / 4))
+                time.sleep(min(0.5 if (active or readers) and pg else 3, cfg["lease_seconds"] / 4))
         finally:
-            if pg is not None:
-                pg.close()
             for child in active.values():
                 child.signal(signal.SIGKILL)
-                child.proc.wait(timeout=10)
+            try:
+                readers.close()
+            finally:
+                if pg is not None:
+                    pg.close()
+                for child in active.values():
+                    child.proc.wait(timeout=10)
 
 
 def audit(cfg, plan, entries, ordinal, pg, legacy=None):

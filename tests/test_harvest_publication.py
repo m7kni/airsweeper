@@ -3,7 +3,9 @@
 import fcntl
 import itertools
 import os
+import select
 import signal
+import subprocess
 import time
 from contextlib import nullcontext
 from pathlib import Path
@@ -204,12 +206,17 @@ class Accepted(Queue):
         return super().execute(sql, params)
 
 
-def test_readback_never_blocks_sibling_renewal(node, monkeypatch):
+@pytest.mark.parametrize("shutdown", [False, True])
+def test_readback_never_blocks_sibling_renewal(node, monkeypatch, shutdown):
     renewed = Event()
     blocked = []
 
     class Siblings(Accepted):
+        mode = "drain"
+
         def execute(self, sql, params: tuple = ()):
+            if sql.startswith("SELECT node,mode FROM"):
+                return [("", self.mode)]
             if sql.startswith("UPDATE radio.harvest_job j SET heartbeat"):
                 if params[1] == [2]:
                     renewed.set()
@@ -231,10 +238,71 @@ def test_readback_never_blocks_sibling_renewal(node, monkeypatch):
     }
     pg = Siblings()
     monkeypatch.setattr(cluster, "_readback", stalled)
-    for _ in range(2):
-        cluster.supervise(pg, node.cfg, node.plan, [], node.spool, active, None, False, False)
-    assert renewed.is_set() and not blocked, "publication readback blocked sibling heartbeat"
-    assert list(active) == [other]
+    # The real reader process reports reaching readback through a pipe and then
+    # stalls. No mount or live PostgreSQL server is involved.
+    read_fd, write_fd = os.pipe()
+    launch = subprocess.Popen
+
+    def reader(args, **kwargs):
+        kwargs["pass_fds"] += (write_fd,)
+        script = f"""
+import os, signal, sys
+from contextlib import nullcontext
+sys.path.insert(0, os.getcwd())
+from tests.test_harvest_publication import Accepted
+from airsweeper.harvest import cluster
+cluster.connect = lambda cfg: nullcontext(Accepted())
+def stall(*args):
+    os.write({write_fd}, b'R')
+    signal.pause()
+cluster._readback = stall
+"""
+        return launch([*args[:-1], script + args[-1]], **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", reader)
+    with (node.spool / "node.lock").open("rb") as lock:
+        readers = cluster.Readbacks(node.cfg, node.plan, lock)
+        try:
+
+            def tick():
+                return cluster.supervise(
+                    pg, node.cfg, node.plan, [], node.spool, active, lock, False, False, readers
+                )
+
+            assert tick() == (False, False)
+            assert select.select([read_fd], [], [], 10)[0], "reader never reached readback"
+            assert os.read(read_fd, 1) == b"R"
+            assert tick() == (False, False)
+            assert renewed.is_set() and not blocked, (
+                "publication readback blocked sibling heartbeat"
+            )
+            assert list(active) == [other]
+            # The two slots are still occupied. Resume must not claim another
+            # job, and drain must not finish when only verification remains.
+            pg.mode = "resume"
+            assert tick() == (False, False)
+            pg.mode = "drain"
+            active.clear()
+            assert tick() == (False, False)
+            [(proc, deadline)] = readers.jobs.values()
+            assert proc.poll() is None
+            if shutdown:
+                readers.close()
+            else:
+                monkeypatch.setattr(
+                    cluster, "time", SimpleNamespace(monotonic=lambda: deadline + 1)
+                )
+                readers.poll()
+            assert proc.wait(timeout=5) == -signal.SIGKILL
+            readers.poll()
+            assert not readers
+            assert (
+                node.root.with_suffix(".accepted") / "result/harvest.db"
+            ).read_bytes() == b"synthetic"
+        finally:
+            os.close(read_fd)
+            os.close(write_fd)
+            readers.close()
 
 
 def test_accepted_scene(node, tmp_path, monkeypatch):
@@ -250,7 +318,38 @@ def test_accepted_scene(node, tmp_path, monkeypatch):
     recording.execute(root)
     digest = progress.read(root / "receipt.json")["digest"]
     pg = Accepted()
-    assert cluster.reconcile(pg, node.plan, node.cfg, root, lease)
+    # Recover the published receipt through the real subprocess boundary. Only
+    # replace the database connection, with a separately constructed winner.
+    launch = subprocess.Popen
+
+    def reader(args, **kwargs):
+        script = f"""
+import os, sys
+from contextlib import nullcontext
+sys.path.insert(0, os.getcwd())
+from tests.test_harvest_publication import Accepted
+from airsweeper.harvest import cluster
+pg = Accepted()
+pg.artifact = 1
+pg.digest = {digest!r}
+cluster.connect = lambda cfg: nullcontext(pg)
+"""
+        return launch([*args[:-1], script + args[-1]], **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", reader)
+    with (node.spool / "node.lock").open("rb") as lock:
+        readers = cluster.Readbacks(node.cfg, node.plan, lock)
+        try:
+            # The fixture's unfinished sibling already owns the other slot.
+            assert cluster.recovery(
+                pg, node.plan, node.cfg, node.spool, lock, {node.lease: None}, readers
+            )
+            [(proc, _)] = readers.jobs.values()
+            assert proc.wait(timeout=15) == 0
+            readers.poll()
+            assert not readers
+        finally:
+            readers.close()
     cluster.clean_marks(pg, node.plan, node.spool, [], node.cfg)
     bundles.verify(node.target.parents[1] / "2/1", digest)
     assert bundles.sha(source) == original
@@ -258,7 +357,17 @@ def test_accepted_scene(node, tmp_path, monkeypatch):
     assert not (node.spool / "marks/2/result").exists()
 
 
-def test_many_accepted_publications(node):
+def inline_reader(node, pg, monkeypatch):
+    # Run the same verification entry point without a process per matrix case.
+    monkeypatch.setattr(cluster, "connect", lambda cfg: nullcontext(pg))
+    return SimpleNamespace(
+        submit=lambda name: cluster._verify_accepted(
+            node.cfg, node.plan, name, time.monotonic() + 10
+        )
+    )
+
+
+def test_many_accepted_publications(node, monkeypatch):
     pg = Accepted()
     node.target.parents[2].mkdir()
     for i in range(1, 21):
@@ -270,7 +379,9 @@ def test_many_accepted_publications(node):
             (node.folder / "harvest.db").write_bytes(f"example {i}".encode())
         digest = seal(node)
         recording.execute(node.root)
-        assert cluster.reconcile(pg, node.plan, node.cfg, node.root, node.lease)
+        assert cluster.reconcile(
+            pg, node.plan, node.cfg, node.root, node.lease, inline_reader(node, pg, monkeypatch)
+        )
         bundles.verify(node.target.parents[1] / str(i) / "1", digest)
     assert not list(node.spool.rglob("harvest.db")), "verified publications leaked private copies"
 
@@ -279,7 +390,7 @@ def test_many_accepted_publications(node):
     "fault",
     ["damage", "missing", "digest", "attempt", "busy", "alias", "transaction", "store-lock"],
 )
-def test_retain_unconfirmed_publication(node, fault, capsys):
+def test_retain_unconfirmed_publication(node, fault, capsys, monkeypatch):
     class Uncertain(Accepted):
         def execute(self, sql, params: tuple = ()):
             result = super().execute(sql, params)
@@ -307,7 +418,9 @@ def test_retain_unconfirmed_publication(node, fault, capsys):
     with path.open("a") as lock:
         if fault in ("busy", "store-lock"):
             fcntl.flock(lock, fcntl.LOCK_EX)
-        assert cluster.reconcile(pg, node.plan, node.cfg, node.root, node.lease)
+        assert cluster.reconcile(
+            pg, node.plan, node.cfg, node.root, node.lease, inline_reader(node, pg, monkeypatch)
+        )
     [manifest] = node.spool.rglob("manifest.json")
     bundles.verify(manifest.parent, digest)
     log = capsys.readouterr().err
