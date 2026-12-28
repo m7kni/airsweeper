@@ -30,6 +30,8 @@ One filter serves the search box, the buttons, links, saved searches, rules and 
 
 Several values of one filter mean either. Different words, identities, tags and fields must all fit. A plain number of hertz can also be an identity, so the reply lists identities with that number. Put quotes around it to search for it as a word.
 
+For tyre reports, a short check can pass by chance. If the reader needs another report and has not found one, Search shows **Unconfirmed sensor report**. Use `routine:yes check:none` to include these reports. The viewer keeps the observation but does not count it as a confirmed reading or include it in `check:passed` alerts.
+
 Bad text gives the error `bad_query` with a plain message, and `at` with the start and end of the mistake.
 
 A bare field name works if no filter has that name. `field.` in front always means the decoder's field, such as `field.kind:x`. `src/airsweeper/viewer/fields.py` lists the fields by type.
