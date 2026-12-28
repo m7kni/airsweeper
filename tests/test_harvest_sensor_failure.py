@@ -119,6 +119,59 @@ def test_crash_at_sensor_boundary(tmp_path, monkeypatch):
         assert store.claim(db, path, requests, 0, False, False, tmp_path, True, False) is not None
 
 
+@pytest.mark.parametrize("failed_left", [False, True])
+def test_sensor_stop_ownership(tmp_path, monkeypatch, failed_left):
+    centre, rate = 200_000_000, 160_000
+    iq = scene.mix([], centre, rate, 5, np.random.default_rng(27))
+    scene.write_scene(tmp_path, "ownership", iq, centre, rate)
+    path = tmp_path / "ownership.sigmf-meta"
+    requests = parse([f"{centre}:60000:packet-sensor-rtl433"])
+
+    def external(*args, **kwargs):
+        reports = next(windows)
+        if reports is None:
+            raise ReaderError("synthetic process failure")
+        for delay, value in reports:
+            yield delay, "CRC", {"model": "Synthetic", "value": value}
+
+    monkeypatch.setattr(listen_sensors, "external", external)
+    with store.connect(tmp_path, {}) as (db, run):
+
+        def scan(left, right):
+            nonlocal windows
+            windows = iter([left, right])
+            work = store.claim(db, path, requests, 0, False, True, tmp_path, True, False)
+            assert work is not None
+            result = decode.scan(work, None)
+            failed = left is None or right is None
+            assert result[1] == ({requests[0]: "ReaderError"} if failed else {})
+            store.finish(db, run, work, *result)
+            return [
+                tuple(row)
+                for row in db.execute(
+                    "select sample_offset, json_extract(fields,'$.decoded.value') from messages order by 1,2"
+                )
+            ]
+
+        windows = iter([])
+        edge = 4 * rate
+        assert scan([(4, 1)], []) == [(edge, 1)]
+        if failed_left:
+            assert scan(None, [(0.5, 2)]) == [(edge, 1), (edge, 2)]
+            assert scan(None, []) == [(edge, 1)]
+        else:
+            assert scan([(4, 1)], None) == [(edge, 1)]
+            assert scan([(4, 1), (4, 2)], None) == [(edge, 1), (edge, 2)]
+            assert scan([(4, 3)], None) == [(edge, 3)]
+            assert scan([], None) == []
+        # Older rows without a cut of origin cannot be assigned by time alone.
+        assert scan([(4, 6)], []) == [(edge, 6)]
+        db.execute("update messages set fields=json_remove(fields,'$.window_first','$.window_samples')")
+        assert scan(None, [(0.5, 7)]) == [(edge, 6), (edge, 7)]
+        assert scan([(4, 4)], [(0.5, 5)]) == [(edge, 4), (edge, 5)]
+        assert store.claim(db, path, requests, 0, False, False, tmp_path, True, False) is None
+
+
 def test_missing_program_stops_reader(tmp_path, monkeypatch):
     centre, rate = 200_000_000, 160_000
     iq = scene.mix([], centre, rate, 5, np.random.default_rng(2))
