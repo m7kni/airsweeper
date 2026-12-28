@@ -104,6 +104,62 @@ def test_scale_requires_both_warm_phases(
         gets.extend([(0.5, 1.0), (2.0, 2.5), (3.0, 3.5)])
 
 
+@pytest.mark.parametrize("name", ["overview", "frames", "timeline"])
+def test_pending_hourly_summary(name: str) -> None:
+    """Only the unrelated pager recording is waiting. All control frames must remain."""
+    viewer = MagicMock()
+    result = {
+        "count_state": "at least",
+        "after": None,
+        "pending": 1,
+        "events": 100 if name == "frames" else 103,
+    }
+    if name == "overview":
+        result.update(
+            frames=100, **{key: {"rows": [{}]} for key in ("channels", "groups", "handsets")}
+        )
+    elif name == "frames":
+        result.update(breakdown=[{"label": "control-1", "events": 100}])
+    else:
+        result.update(
+            breakdown=[{"label": "control", "events": 100}, {"label": "call", "events": 3}]
+        )
+    reply = viewer.get.return_value
+    reply.json.return_value = result
+    scale.screens.read(viewer, name, "", 100, [])
+    with pytest.raises(AssertionError):
+        scale.screens.read(viewer, name, "", 100)
+    # The response can agree with itself yet disagree with the database.
+    with pytest.raises(AssertionError):
+        scale.screens.read(viewer, name, "", 101, [])
+    for change in ({"pending": 0}, {"pending": 2}, {"count_state": "exact"}, {"events": 99}):
+        reply.json.return_value = result | change
+        with pytest.raises(AssertionError):
+            scale.screens.read(viewer, name, "", 100, [])
+    reply.json.return_value = result | (
+        {"groups": {"rows": []}} if name == "overview" else {"breakdown": []}
+    )
+    with pytest.raises(AssertionError):
+        scale.screens.read(viewer, name, "", 100, [])
+
+
+def test_bounded_summary_requires_a_cursor() -> None:
+    viewer = MagicMock()
+    result = {
+        "count_state": "at least",
+        "after": "next",
+        "events": 10,
+        "breakdown": [{"label": "control-1", "events": 10}],
+    }
+    reply = viewer.get.return_value
+    reply.json.return_value = result
+    scale.screens.read(viewer, "frames", "", 100, [])
+    for change in ({"after": None}, {"pending": 1}, {"count_state": "exact"}):
+        reply.json.return_value = result | change
+        with pytest.raises(AssertionError):
+            scale.screens.read(viewer, "frames", "", 100, [])
+
+
 def test_screen_defaults_exclude_missing_routes(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
