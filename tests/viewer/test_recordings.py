@@ -16,6 +16,7 @@ from starlette.testclient import TestClient
 
 from airsweeper import listen_search, listen_store
 from airsweeper.config import load as load_config
+from airsweeper.harvest import move_schema
 from airsweeper.viewer import create_app
 from airsweeper.viewer.settings import resolve
 from tests.viewer import data
@@ -426,6 +427,24 @@ def test_jobs(night: Night) -> None:
     assert failed["technical"]["error"] == "MemoryKill"
     night.pg.execute("INSERT INTO radio.harvest_control VALUES(%s,'','pause')", (PLAN,))
     assert night.get("/jobs")["queue"] == "paused"
+
+
+def test_jobs_follow_accepted_releases(night: Night) -> None:
+    uid = night.record("original", 0)
+    pg = night.pg
+    pg.execute(move_schema.SCHEMA, prepare=False)
+    pg.execute("GRANT SELECT ON radio.harvest_move TO example_read")
+    previous = PLAN
+    for attempt, release in enumerate(("second", "third", "fourth"), 1):
+        plan = digest(release)
+        night.job(1, plan=plan, attempt=attempt)
+        pg.execute("INSERT INTO radio.harvest_move VALUES(%s,%s,'{}','accepted')", (plan, previous))
+        previous = plan
+    [job] = night.get("/jobs")["jobs"]
+    assert (job["recording"], job["attempt"]) == (uid, 3)
+    pg.execute("UPDATE radio.harvest_move SET phase='reverted' WHERE plan=%s", (previous,))
+    [job] = night.get("/jobs")["jobs"]
+    assert (job["recording"], job["attempt"]) == (uid, 2)
 
 
 def test_job_pages(night: Night) -> None:

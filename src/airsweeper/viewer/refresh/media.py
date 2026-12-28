@@ -29,6 +29,7 @@ import psycopg
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
+from airsweeper.harvest.move_schema import ACCEPTED_ROOTS
 from airsweeper.viewer import files, jobs, refresh
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import Problem
@@ -478,28 +479,27 @@ async def link(conn: AsyncConnection) -> None:
     if "radio.harvest_source" in there:
         source = "SELECT source,recording_id FROM radio.harvest_source"
     # After a release move, the results of the new plan are kept under the name of the old one.
-    moved = "SELECT NULL::text AS plan,NULL::text AS previous WHERE false"
+    moved = "SELECT NULL::text AS plan,NULL::text AS original,NULL::text AS previous WHERE false"
     if "radio.harvest_move" in there and await refresh._value(
         conn, "SELECT has_table_privilege('radio.harvest_move','SELECT')"
     ):
-        moved = "SELECT plan,previous FROM radio.harvest_move WHERE phase='accepted'"
+        moved = ACCEPTED_ROOTS
     # The name in the set comes first. "published" still says whose results are shown.
     for table, own in (("clip_set", "s.uid"), ("original_removed", "NULL::uuid")):
         await conn.execute(
             f"""WITH moved AS ({moved}), names AS (
-                SELECT s.plan,s.ordinal,{own} AS own,{_key("s.plan")} AS source
-                FROM viewer_derived.{table} s
-                UNION ALL SELECT s.plan,s.ordinal,{own},{_key("m.previous")}
-                FROM viewer_derived.{table} s JOIN moved m USING(plan)),
+                SELECT s.plan,s.ordinal,{own} AS own,{_key("coalesce(m.original,s.plan)")} AS source
+                FROM viewer_derived.{table} s LEFT JOIN moved m USING(plan)),
             now AS (SELECT n.plan,n.ordinal,min(r.uid::text)::uuid AS uid,
+                    n.plan NOT IN (SELECT previous FROM moved) AND count(r.uid)>0 AS published,
                     min(o.uid::text)::uuid AS own FROM names n
                 LEFT JOIN radio.recording o ON o.uid=n.own
                 LEFT JOIN ({source}) h USING(source)
                 LEFT JOIN radio.recording r ON r.id=h.recording_id GROUP BY 1,2)
             UPDATE viewer_derived.{table} s
-            SET recording=coalesce(n.own,n.uid,s.recording),published=n.uid IS NOT NULL FROM now n
+            SET recording=coalesce(n.own,n.uid,s.recording),published=n.published FROM now n
             WHERE n.plan=s.plan AND n.ordinal=s.ordinal AND (s.recording,s.published)
-                IS DISTINCT FROM (coalesce(n.own,n.uid,s.recording),n.uid IS NOT NULL)""".encode()
+                IS DISTINCT FROM (coalesce(n.own,n.uid,s.recording),n.published)""".encode()
         )
 
 

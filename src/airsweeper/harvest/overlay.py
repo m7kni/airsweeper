@@ -8,6 +8,9 @@ from pathlib import Path
 
 from . import bundles
 
+# One main database and SQLite's ten default attachments, per recording.
+MAX_SOURCES = 11
+
 
 def fingerprint(layers):
     if len(layers) == 1:
@@ -17,8 +20,8 @@ def fingerprint(layers):
 
 @contextmanager
 def sources(root, ordinal, layers, legacy=None, *, spool=None, floor=0, snapshots=None):
-    """Authenticate both sides before opening either as the effective result."""
-    if type(ordinal) is not int or ordinal < 1 or not 1 <= len(layers) <= 2:
+    """Authenticate every selected source before publishing the recording."""
+    if type(ordinal) is not int or ordinal < 1 or not 1 <= len(layers) <= MAX_SOURCES:
         raise ValueError("invalid recording index")
     result = []
     readers = set()
@@ -63,18 +66,28 @@ def sources(root, ordinal, layers, legacy=None, *, spool=None, floor=0, snapshot
         yield result
 
 
+def schema_name(index):
+    """Name an attachment consistently across events, transcripts and coverage."""
+    return f"extra{index}" if index else "main"
+
+
+def local_id(column, index, count):
+    """Keep the first store's positive keys and interleave the rest below zero."""
+    return f"-(({column}-1)*{count - 1}+{index})" if index else column
+
+
 def project(db, sources):
-    """Union selected events only, remapping the second database's local integer keys."""
+    """Union selected events only, remapping each database's local integer keys."""
     rid = int(sources[0][1])
     for table, column in (("recordings", "id"), ("observations", "recording")):
         db.execute(f"CREATE TEMP VIEW {table} AS SELECT * FROM main.{table} WHERE {column}={rid}")
     pieces = {table: [] for table in ("calls", "messages", "positions", "runs")}
     for index, (path, recording, readers, folder) in enumerate(sources):
-        schema = "extra" if index else "main"
+        schema = schema_name(index)
         if index:
-            db.execute("ATTACH DATABASE ? AS extra", (path.as_uri() + "?immutable=1",))
+            db.execute(f"ATTACH DATABASE ? AS {schema}", (path.as_uri() + "?immutable=1",))
             if (
-                db.execute("SELECT uid FROM extra.recording_identity").fetchone()
+                db.execute(f"SELECT uid FROM {schema}.recording_identity").fetchone()
                 != db.execute(
                     "SELECT uid FROM main.recording_identity WHERE recording=?", (rid,)
                 ).fetchone()
@@ -96,7 +109,7 @@ def project(db, sources):
                 elif col == "mp3":
                     expr = f"CASE WHEN encrypted=1 THEN NULL ELSE audio{index}(mp3) END"
                 elif index and col in {"id", "run", "message", "call"}:
-                    expr = "-" + col
+                    expr = local_id(col, index, len(sources))
                 values.append(f'({expr}) AS "{col}"')
             query = f"SELECT {','.join(values)} FROM {schema}.{table}"
             if table in ("calls", "messages"):

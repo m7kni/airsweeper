@@ -26,6 +26,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from airsweeper.harvest.evidence import LOADER
+from airsweeper.harvest.move_schema import ACCEPTED_ROOTS
 from airsweeper.harvest.replica import SOURCE
 from airsweeper.viewer import content, files, ids, refresh
 from airsweeper.viewer.api.summary import _open
@@ -122,13 +123,15 @@ async def _jobs(conn: AsyncConnection) -> str | None:
     there = await refresh.existing(conn, "radio.harvest_job", "radio.harvest_move")
     if "radio.harvest_job" not in there:
         return None
-    lost = ""
+    lost, source = "", SOURCE
     if "radio.harvest_move" in there and await _may_read(conn, "radio.harvest_move"):
         # After a release move, nobody will run or load the jobs of the queue that lost. The first
         # move makes this table, so the right to read it can be missing. Those jobs then still show.
-        lost = """WHERE NOT EXISTS(SELECT FROM radio.harvest_move m
+        lost = f"""LEFT JOIN ({ACCEPTED_ROOTS}) a USING(plan)
+            WHERE NOT EXISTS(SELECT FROM radio.harvest_move m
             WHERE m.phase='accepted' AND m.previous=j.plan OR m.phase='reverted' AND m.plan=j.plan)"""
-    return f"""(SELECT {SOURCE} AS source,j.plan,j.seconds,j.node,j.attempt,j.crashes,j.heartbeat,
+        source = SOURCE.replace("j.plan", "coalesce(a.original,j.plan)")
+    return f"""(SELECT {source} AS source,j.plan,j.seconds,j.node,j.attempt,j.crashes,j.heartbeat,
         j.loaded,j.error,j.load_error,CASE
             WHEN j.state='error' THEN 'failed'
             WHEN j.state='running' AND j.expires<=now() THEN 'stalled'

@@ -1140,3 +1140,23 @@ def test_the_set_of_the_plan_that_is_shown_comes_first(shelf: Shelf) -> None:
     pg.execute("UPDATE radio.harvest_move SET phase='reverted'")
     assert shelf.read()
     assert [one.key for one in shelf.item(CENTRE, 20).clips] == [old.key]
+
+
+def test_latest_clip_set_follows_the_original_recording(shelf: Shelf) -> None:
+    shelf.load(message(20))
+    pg = shelf.world.pg
+    pg.execute(move_schema.SCHEMA, prepare=False)
+    pg.execute("GRANT SELECT ON radio.harvest_move TO example_edit")
+    third, fourth = digest("third"), digest("fourth")
+    for parent, child in ((PLAN, NEXT_PLAN), (NEXT_PLAN, third), (third, fourth)):
+        pg.execute("INSERT INTO radio.harvest_move VALUES(%s,%s,'{}','accepted')", (child, parent))
+    latest, earlier = Made(19, 3), Made(18, 5)
+    shelf.write([latest], plan=fourth)
+    assert shelf.read()
+    # The older set arrives later. Insertion order must not choose the winner.
+    shelf.write([earlier], plan=third)
+    assert shelf.read()
+    assert [one.key for one in shelf.item(CENTRE, 20).clips] == [latest.key]
+    pg.execute("UPDATE radio.harvest_move SET phase='reverted' WHERE plan=%s", (fourth,))
+    assert shelf.read()
+    assert [one.key for one in shelf.item(CENTRE, 20).clips] == [earlier.key]
