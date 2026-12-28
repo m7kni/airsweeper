@@ -28,6 +28,12 @@ The **Main** and **Sensitive** scans can both report a signal. **Side by side** 
 * **Only** means exactly one radio reported a hit. Other radios may have missed the signal or never visited that frequency. The list subtracts the second radio's peak level from the first. **Radio comparison** instead takes the median difference of the two mean traces at a common tuning. It needs at least two bins where either mean exceeds 10 dB above the floor. The visits may have taken place at different times.
 * **Plan** shows how many planned visits have analysis results. An absent plan or an unchecked loss is unknown. The saved plan may cover only one stage.
 
+## Check a quiet range
+
+Choose **Quiet channels** to see the recordings averaged for each radio and tuning. **Quiet** means the survey found nothing above the limits shown. **Faint signal** means a peak stands out in the average. It may be part of a stronger signal. Averages help with steady signals, not short bursts or transmissions at other times.
+
+Both answers need at least two comparable recordings, complete coverage of the recorded visits and measurable limits. Otherwise the answer is **Not enough data**. A known signal rules out quiet even when there are no faint peaks. If an older snapshot has no report, import the survey again to calculate one.
+
 ## Where the history comes from
 
 Install the search extra and run `airsweeper viewer migrate` with the viewer settings. After analysis finishes, run this command with the survey data folder and the same viewer settings:
@@ -36,7 +42,21 @@ Install the search extra and run `airsweeper viewer migrate` with the viewer set
 airsweeper viewer import-sweep DATA --config viewer.toml
 ```
 
-The command reads `DATA/catalogue.db` without changing it. It uses the survey's own band plan and reads saved traces from `DATA/spectra`. A missing trace leaves a gap. An unreadable trace stops the import. The command uses the viewer's edit connection to publish all the rows together and prints a fresh snapshot ID. Keep the source for reimport after rebuilding the derived tables. A backup of viewer edits does not include them.
+The command reads `DATA/catalogue.db` without changing it. It uses the survey's own band plan and reads saved traces from `DATA/spectra`. A missing trace leaves a gap. An unreadable trace stops the import. The command uses the viewer's edit connection to publish all the rows together and prints the snapshot ID. Repeating an unchanged import returns the same ID without adding rows. Changes to the results, saved spectra, band plan or sample availability can produce a new snapshot. Earlier links still open the earlier snapshot. Keep the source for reimport after rebuilding the derived tables. A backup of viewer edits does not include them.
+
+## Find the source recording
+
+Choose **Source recordings** to see every visit, including failures and visits with no observations. Select a recording to see its observations. A signal's history also links each visit to its recording. Recording numbers belong to that sweep alone. They do not identify entries in the separate search copy.
+
+**Unavailable** means the samples were removed or the importer could not find them with a usable sidecar. **Present** reports a file at import time, not a playback check. The importer does not read or copy sample data. You can still follow the links without it. For a sweep saved before recording links were added, run the import again after migrating the viewer.
+
+## Check a slice
+
+In **Sweep history**, choose **Detector outcomes** and enter a slice number in plan order. Each visit has its own results, even at a repeated tuning. The count of candidates not examined belongs to the whole slice. It is unknown if analysis never finished.
+
+Failed detectors come first. Their counts are faults, not findings. The same fault in a candidate and the slice summary counts once. The viewer keeps only broad fault classes and recognises detector names from the importer’s registry. Disabled means the survey explicitly turned the detector off.
+
+For detectors that ran, the count is saved findings. The catalogue has no log of checks that found nothing. For the same analyser version, the importer infers those runs from the slice stage and the saved channels that qualified for each built-in check. It cannot do that for outside programs or a different version. **Not examined** means there is no evidence of a check, not that the band was quiet. Import older sweeps again after migrating to see these results.
 
 ## Check detectors and licences
 

@@ -397,8 +397,10 @@ the other calls. Memory pressure defers the affected recording without using an 
 ## Optional private search
 
 The viewer also reads [saved sweeps](../viewer/sweep.md). An importer writes a separate
-snapshot to the viewer's derived schema. Its merged signal keys have meaning only within
-that snapshot. The viewer reads search events independently by frequency, so reloading
+snapshot to the viewer's derived schema. A unique digest makes a repeat import reuse
+that snapshot. Every observation keeps its recording's plan position, even if another
+peak represents the visit. Recording positions and merged signal keys have meaning only
+within that snapshot. The viewer reads search events independently by frequency, so reloading
 the search copy cannot attach an old identification to a different event.
 
 PostgreSQL upgrades use [one runner](../../src/airsweeper/viewer/migrate.py) but two writers.
