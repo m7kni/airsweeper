@@ -1,7 +1,8 @@
 """What explains an unknown signal, independent of the proposed or edited family.
 
 A direct coincidence in time and frequency comes first. Otherwise a transmission beside the
-signal may explain it. A line that never stops and fits a clock comes last and names no item.
+signal may explain it. A line that never stops and fits a clock, or one that breaks off together
+with several others, comes last and names no item.
 Only derived rows change, so removing a rule and rebuilding undoes it.
 """
 
@@ -213,8 +214,11 @@ async def _lines(
         "SELECT seconds,centre_hz,rate FROM radio.recording WHERE uid=%s", (recording,)
     )
     [(seconds, centre, rate)] = await tuned.fetchall()
-    places = steady.places([(row["freq_hz"], start, n) for row, start, n in carriers], seconds)
-    if not (found := steady.lines(places, centre, rate)):
+    heard = [(row["freq_hz"], start, n) for row, start, n in carriers]
+    found: dict[int, tuple[str, str | None]] = {}
+    found |= dict.fromkeys(steady.together(heard), ("together", None))
+    found |= steady.lines(steady.places(heard, seconds), centre, rate)
+    if not found:
         return
     checked = [hz async for (hz,) in await conn.execute(_HEARD, (sources,))]
     found = {hz: line for hz, line in found.items() if not steady.beside(hz, checked)}

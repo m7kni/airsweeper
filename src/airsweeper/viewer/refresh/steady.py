@@ -1,9 +1,10 @@
-"""Lines that never stop and carry no data, told apart from real transmitters by a clock.
+"""Lines that carry no data, told apart from real transmitters by a second, independent sign.
 
 A transmitter can also be a bare carrier: a beacon, a broadcast between words, an idle base
-station. The stored values cannot tell that from a clock line. So a line needs a second,
-independent sign: a place that fits the receiver's sample rate or a common clock frequency.
-Most channels do not have one. Even then this says what the line fits, not what made it.
+station. The stored values cannot tell that from a clock line. So a line that never stops needs
+a place that fits the receiver's sample rate or a common clock frequency. Most channels do not
+have one. A line that keeps breaking off needs several others that stop and start at the same
+moments: separate transmitters do not. Even then this says what fits, not what made the line.
 """
 
 from __future__ import annotations
@@ -20,6 +21,16 @@ BESIDE = 9_375  # Hz to a checked signal: its own 12.5 kHz channel and half of t
 RECEIVER = 1_000  # Hz from a tenth or three tenths of the sample rate beside the centre
 CRYSTAL = 12e-6  # share of the frequency. A wider limit would take in ordinary channels.
 READING = 300  # Hz, how far a reading may lie from its line
+
+# Lines from one source break off together. The energy is timed in steps of 5 ms at both edges.
+PAUSE = 4_000  # µs. A line that never stops is cut into readings that only just meet.
+BREAKS = 8  # breaks in a line, so that a chance match of all of them is out of the question
+ON = 0.5  # share of the time from its first to its last reading that the line must be on
+EDGE = 12_500  # µs between the edges of two breaks
+SHARED = 0.8  # share of its breaks that another line must have too
+OTHERS = 3  # lines that share the breaks
+APART = 12_500  # Hz between them, or one strong line shows in several cuts
+REACH = 100_000  # Hz from the lowest to the highest, more than one narrow transmitter takes up
 
 # Steps are wide, so about one place in five hundred or fewer fits one by chance. Finer grids fit
 # ordinary channels too often to say anything about one line.
@@ -45,6 +56,63 @@ def places(rows: Iterable[tuple[int, int, int]], seconds: float | None) -> list[
         if filled >= FILL * seconds * 1e6:
             steady.append(hz)
     return steady
+
+
+def _breaks(spans: Iterable[tuple[int, int]]) -> tuple[list[tuple[int, int]], float]:
+    """The pauses between readings of one line, and the share of its time that it is on."""
+    ordered = sorted(spans)
+    first, end = ordered[0]
+    pauses = []
+    for start, stop in ordered[1:]:
+        if start - end >= PAUSE:
+            pauses.append((end, start))
+        end = max(end, stop)
+    off = sum(b - a for a, b in pauses)
+    return pauses, 1 - off / (end - first)
+
+
+def _share(breaks: list[tuple[int, int]], other: list[tuple[int, int]]) -> float:
+    """The share of the breaks that the other line has at the same moments."""
+    found = 0
+    for stop, start in breaks:
+        near = bisect_left(other, (stop - EDGE, 0))
+        while near < len(other) and other[near][0] <= stop + EDGE:
+            if abs(other[near][1] - start) <= EDGE:
+                found += 1
+                break
+            near += 1
+    return found / len(breaks)
+
+
+def together(rows: Iterable[tuple[int, int, int]]) -> list[int]:
+    """Frequencies of lines that break off with several others. Rows are Hz, start and length in µs."""
+    by_hz: dict[int, list[tuple[int, int]]] = defaultdict(list)
+    for hz, start, length in rows:
+        by_hz[hz].append((start, start + length))
+    groups: list[list[int]] = []
+    for hz in sorted(by_hz):
+        if groups and hz - groups[-1][0] <= SAME:
+            groups[-1].append(hz)
+        else:
+            groups.append([hz])
+    broken = []
+    for group in groups:
+        breaks, on = _breaks(span for hz in group for span in by_hz[hz])
+        if len(breaks) >= BREAKS and on >= ON:
+            broken.append((group, breaks))
+    if len(broken) <= OTHERS:
+        return []
+    found: list[int] = []
+    for group, breaks in broken:
+        hz = group[0]
+        others: list[int] = []
+        for other, theirs in broken:
+            clear = abs(other[0] - hz) >= APART and (not others or other[0] - others[-1] >= APART)
+            if clear and _share(breaks, theirs) >= SHARED:
+                others.append(other[0])
+        if len(others) >= OTHERS and max(*others, hz) - min(*others, hz) >= REACH:
+            found += group
+    return found
 
 
 def _clock(hz: int) -> str | None:
