@@ -42,6 +42,7 @@ def _prepare(viewer: Viewer) -> None:
     """A shared harvest in which one decoder failed and one recording was not imported yet."""
     pg = viewer.pg
     pg.execute(leases.SCHEMA, prepare=False)
+    pg.execute("INSERT INTO harvest_plan(plan) VALUES(%s)", (PLAN,))
     pg.execute("""CREATE TABLE harvest_source(source text PRIMARY KEY,
         recording_id int UNIQUE NOT NULL REFERENCES recording ON DELETE CASCADE,digest text NOT NULL)""")
     evidence.migrate(pg)

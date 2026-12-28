@@ -155,6 +155,78 @@ def accept(pg, cfg, key, entries, layouts, change=None):
         assert leases.finish(pg, key, "test", i, lease.attempt, digest=digest(manifest))
 
 
+def result_matrix(root):
+    """Use the same sealed files for a release comparison and a repeat load."""
+    from airsweeper.harvest import recording
+    from tests.test_harvest_cluster import example
+
+    for i, layout in enumerate(("loose", "first", "indexed"), 1):
+        entry = capture(root, i)
+        result(
+            root / layout,
+            layout,
+            [(i, entry)],
+            f"""INSERT INTO calls(event_key,run,recording,utc,frequency_hz,protocol,status,seconds,encrypted,fields)
+            VALUES('{str(i) * 64}',1,1,'2026-01-01T00:00:0{i}Z',200000000,'dmr','encrypted-skip',0.5,1,
+                '{{"decoder":"observe","decoder_version":"old-{i}","network":"example","source":"EX-A"}}')""",
+        )
+    entry = example(root, 4)
+    entry["channels"] = ["200000000:15000:observe"]
+    folder = root / "current"
+    recording.record({"release": "example"}, entry, folder, folder)
+
+
+def replay_matrix(pg, root):
+    """Read each layout, comparing every persisted row including import clocks on replay."""
+    from psycopg import sql
+
+    from airsweeper import listen_search
+    from airsweeper.harvest import replica
+
+    pg.execute(leases.SCHEMA, prepare=False)
+    replica.initialise(pg)
+    for layout in ("loose", "first", "indexed", "current"):
+        folder = root / layout
+        path = folder / "harvest.db"
+        replica._check_layout(path)
+        seal = digest(path if layout == "loose" else folder / "manifest.json")
+        listen_search.sync(
+            pg,
+            path,
+            recording=1 if layout == "loose" else None,
+            owner=layout,
+            part="events",
+            digest=seal,
+            sidecars={} if layout == "loose" else replica.sidecars([(folder, seal)]),
+        )
+    tables = pg.execute("SELECT tablename FROM pg_tables WHERE schemaname='radio'").fetchall()
+    return {
+        table: [
+            row
+            for (row,) in pg.execute(
+                sql.SQL("SELECT to_jsonb(t.*) FROM radio.{} t ORDER BY to_jsonb(t.*)").format(
+                    sql.Identifier(table)
+                )
+            )
+        ]
+        for (table,) in tables
+    }
+
+
+def test_repeat_result_matrix(postgres, tmp_path):
+    pg, _ = postgres
+    result_matrix(tmp_path)
+    before = snapshot(tmp_path)
+    once = replay_matrix(pg, tmp_path)
+    assert {r["source"] for r in once["harvest_source"]} == {"loose", "first", "indexed", "current"}
+    assert len(once["recording"]) == 4
+    assert {row["status"] for row in once["call"]} == {"encrypted-skip"}
+    assert {row["network"] for row in once["party"]} == {"example"}
+    assert {row["event_key"] for row in once["event"]} >= {str(i) * 64 for i in (5, 6, 7)}
+    assert replay_matrix(pg, tmp_path) == once
+    assert snapshot(tmp_path) == before
+
+
 def test_load_old_results(postgres, tmp_path):
     pg, dsn = postgres
     entries = [capture(tmp_path, i) for i in range(1, 5)]

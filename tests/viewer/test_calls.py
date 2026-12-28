@@ -312,8 +312,9 @@ def test_other_items_and_two_recordings(world: World, client: TestClient) -> Non
     assert ask(client, "0" * 64, 404)["error"]["code"]
     three = keys(world)["ex-lamp-three.mp3"]
     world.pg.execute(
-        """WITH r AS (INSERT INTO radio.recording OVERRIDING SYSTEM VALUE SELECT (jsonb_populate_record(r,jsonb_build_object(
-            'id',(SELECT max(id)+1 FROM radio.recording),'uid',gen_random_uuid()))).*
+        """WITH r AS (INSERT INTO radio.recording(id,uid,path,radio,stage,start,seconds,centre_hz,rate,setup)
+            OVERRIDING SYSTEM VALUE SELECT (SELECT max(id)+1 FROM radio.recording),gen_random_uuid(),
+            r.path,r.radio,r.stage,r.start,r.seconds,r.centre_hz,r.rate,r.setup
             FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
             WHERE e.event_key=%(key)s RETURNING id),
         e AS (INSERT INTO radio.event(id,t,sample_start,freq_hz,uid,event_key_bytes,recording_id,seconds,
