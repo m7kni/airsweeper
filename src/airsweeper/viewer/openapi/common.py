@@ -177,6 +177,22 @@ def stream(path: str, media: str, *other: str, query: Schema | None = None) -> S
 
 
 OPERATIONS = {
+    "GET /client.json": op(
+        either(
+            {"type": "null"},
+            obj(
+                version=S,
+                url=S,
+                name=S,
+                environment=S,
+                samplingRate=N,
+                tracing=B,
+                replay=B,
+                replaySamplingRate=N,
+                fullText=B,
+            ),
+        )
+    ),
     "GET /healthz": op(obj(status=enum("ok"))),
     "GET /readyz": op(
         obj(status=enum("ready")),
