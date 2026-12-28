@@ -195,6 +195,7 @@ def test_harvest_nested_aprs_controls(tmp_path):
         dict(packet, report={"kind": "position", "latitude": 0}),
         dict(packet, report={**packet["report"], "longitude": 181}),
         dict(packet, report={**packet["report"], "live": False}),
+        dict(packet, report={**packet["report"], "partial": True}),
         dict(packet, partial=True),
         dict(packet, certainty="partial"),
         dict(packet, aprs=False),
