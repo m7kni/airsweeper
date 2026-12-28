@@ -8,6 +8,7 @@ from contextlib import closing
 import pytest
 from starlette.testclient import TestClient
 
+from airsweeper import listen_feed, listen_shared, listen_store
 from airsweeper.config import Config, Web
 from airsweeper.storage import Folder
 from airsweeper.web import create_app
@@ -56,3 +57,26 @@ def test_reseed_shared_page(tmp_path, extra):
         [part] = item["parts"]
         assert part["utc"].startswith("2025-01-01T09:00:00.")
         assert part["transcript"] == "edited fixture"
+
+
+def test_reseed_empty_release_and_reject_mismatch(tmp_path):
+    root = tmp_path / "results"
+    legacy = root / "legacy"
+    legacy.mkdir(parents=True, mode=0o700)
+    seed, frozen, page = (tmp_path / name for name in ("seed.db", "frozen.db", "page.db"))
+    with listen_store.run(legacy / "harvest.db", {}):
+        pass
+    listen_feed.publish(legacy / "harvest.db", seed, legacy)
+    index = tmp_path / "index.json"
+    index.write_text(json.dumps({"recordings": []}))
+    listen_shared.publish(index, frozen, root, legacy, seed=seed)
+    listen_shared.publish(index, page, root, legacy, seed=frozen)
+    with closing(sqlite3.connect(page)) as db:
+        assert db.execute("SELECT recordings,waiting FROM shared_publication").fetchall() == [
+            (0, 0)
+        ]
+    before = page.read_bytes()
+    index.write_text(json.dumps({"recordings": [{"ordinal": 1, "legacy": None, "layers": []}]}))
+    with pytest.raises(ValueError, match="recordings do not match"):
+        listen_shared.publish(index, page, root, legacy, seed=frozen)
+    assert page.read_bytes() == before
