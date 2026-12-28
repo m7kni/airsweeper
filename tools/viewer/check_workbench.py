@@ -420,8 +420,9 @@ def _one_hz(page: Page, viewer: Viewer, recording: str) -> None:
     panel.get_by_role("link", name="Workbench").click()
     expect(page.get_by_role("link", name="Measure this range")).to_be_visible()
     assert [int(float(_params(page)[name][0])) for name in ("low", "high")] == [low, low + 1]
-    for label, value in (("Colours", "Grey"), ("Darkest", "-130"), ("Brightest", "-50")):
-        expect(page.get_by_label(label)).to_have_value(value)
+    expect(page.get_by_label("Colours")).to_have_value("Grey")
+    for label, value in (("Darkest", "-130"), ("Brightest", "-50")):
+        expect(page.get_by_role("slider", name=label)).to_have_value(value)
 
 
 def _missing(page: Page, viewer: Viewer, recording: str) -> None:
