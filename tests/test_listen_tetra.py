@@ -230,6 +230,36 @@ def test_broadcast_sds():
     assert not read(sds + "11" + "1" * 11)
 
 
+def test_clear_fragmented_sds():
+    # EN 300 392-2 tables 21.55, 21.57 and 21.59. Split mid-octet and
+    # include both a fill marker and unrelated trailing data in the final block.
+    text = b"ABC" * 21
+    payload = np.unpackbits(np.frombuffer(b"\x02\x01" + text, dtype=np.uint8))
+    resource = f"0000000111111001{42:024b}0000010010"
+    sds = f"0111101{123:024b}11{len(payload):011b}" + "".join(map(str, payload)) + "0"
+    start = (resource + sds)[:268]
+    rest = (resource + sds)[268:]
+    middle = "0100" + rest[:264]
+    last = rest[264:]
+    size = (13 + len(last) + 1 + 7) // 8
+    end = (f"01110{size:06b}00" + last + "1").ljust(size * 8, "0").ljust(268, "1")
+
+    def receive(*parts):
+        series = tuple(np.array(list(map(int, part)), np.uint8) for part in parts)
+        iq = make_down(np.random.default_rng(8), 2, sequence=series)
+        return [d for _, d in blocks(resample_poly(iq, 2, 3)) if d["type"] == "sds"]
+
+    found = receive(start, middle, end)
+    assert found, "lost a clear fragmented short message"
+    assert {(d["destination"], d["text"], d["fragments"]) for d in found} == {
+        (42, text.decode(), 3)
+    }
+    assert not receive(start, end)
+    assert not receive(start, middle, "0" * 268, end)
+    assert not receive(start, middle, start, end)
+    assert not receive(start, middle, end[:5] + "111111" + end[11:])
+
+
 def test_aach_three_uncertain_bits():
     from airsweeper.listen.tetra import _assign
     from airsweeper.synth.tetra import _scrambling, _turns

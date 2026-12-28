@@ -113,6 +113,7 @@ def make_down(
     *,
     sysinfo: bool = False,
     broadcast: Bits | None = None,
+    sequence: tuple[Bits, ...] = (),
 ) -> IQ:
     count = round(seconds * RATE)
     slots = count // (SLOT * SPS) + 3
@@ -120,6 +121,7 @@ def make_down(
     start = int(rng.integers(0, 60 * 18 * 4))
     turns = []
     normal = signalling(broadcast, colour) if broadcast is not None else None
+    series = [signalling(data, colour) for data in sequence]
     for n in range(start, start + slots):
         slot, frame, multiframe = n % 4 + 1, n // 4 % 18 + 1, n // 72 % 60 + 1
         block = None
@@ -130,7 +132,7 @@ def make_down(
                 rng,
                 block,
                 _sysinfo(colour) if sysinfo and block is not None else None,
-                normal if slot == 2 else None,
+                (series[(n // 4) % len(series)] if series else normal) if slot == 2 else None,
             )
         )
     phase = np.cumsum(np.concatenate(turns)) % 8
