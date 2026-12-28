@@ -164,6 +164,23 @@ PACKET_LOOKAHEAD = {"mesh": 10, "sigfox": 3, "pulse_train": 6, "ffsk_sync": 1}
 PACKET_LEAD_DIVISOR = 20
 
 
+def packets_with_checks(iq, rate, mode, **context):
+    """Return standalone packets and available (passed, failed) frame totals."""
+    if mode != "ramses2":
+        return packets(iq, rate, mode, **context), None
+
+    from airsweeper import listen_home
+
+    # Failed trials have no row or onset to assign to an overlapping window.
+    # Read the contiguous cut once, including frames spanning a second boundary.
+    rows, checks = listen_home.read_counted(iq, rate, mode)
+    reports = (
+        (round(delay * rate) / rate, check, fields, listen_home.NAME, listen_home.VERSION)
+        for delay, check, fields in rows
+    )
+    return reports, checks
+
+
 def packets(iq, rate, mode, **context):
     family, _ = LISTEN_DEVICES[mode]
     module = import_module("airsweeper.listen_" + family)
