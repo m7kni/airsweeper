@@ -6,11 +6,13 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import closing, contextmanager
+from dataclasses import replace
 
 import numpy as np
 
 from airsweeper import cli
 from airsweeper.harvest import bundles, decode, parse, recording, store, stream
+from airsweeper.harvest.bursts import BurstPass
 from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement, mix, write_scene
 
@@ -193,6 +195,43 @@ recording.record({'release':'synthetic'}, json.loads(sys.argv[2]), root/'first',
             assert db.execute("select distinct hz from intervals order by hz").fetchall() == [
                 (hz,) for hz in centres
             ]
+
+
+def test_failed_accelerator_discards_its_batches_and_restarts_on_cpu(tmp_path, monkeypatch):
+    iq = mix([], CENTRE, 192000, 2.4, np.random.default_rng(17))
+    meta = write_scene(tmp_path, "observer", iq, CENTRE, 192000)
+    channels = parse([f"{CENTRE + i}:40000:observe" for i in (0, 20000)])
+    path = tmp_path / "observer.sigmf-meta"
+    work = decode.Work(path, meta, channels, 0, False, tmp_path, True)
+    batches = []
+
+    class Accelerator:
+        calls = 0
+        asnumpy = staticmethod(np.asarray)
+
+        def __getattr__(self, name):
+            return getattr(np, name)
+
+        def asarray(self, block):
+            self.calls += 1
+            if self.calls == 2:
+                raise RuntimeError("accelerator stopped")
+            return np.asarray(block)
+
+    def collect(path, meta, batch, stop):
+        batches.append((batch.tolist(), stop))
+
+    monkeypatch.setattr(stream, "PASS_RATE", 100000)
+    expected = decode.scan(replace(work, observer=BurstPass(collect)), None)
+    cpu = batches.copy()
+    assert len(cpu) > 1 and cpu[-1][1] == iq.size
+    batches.clear()
+    accelerator = Accelerator()
+    observer = BurstPass(collect, backend=lambda: accelerator)
+    actual = decode.scan(replace(work, observer=observer, checkpoint=True), None)
+    assert accelerator.calls == 2
+    assert batches == cpu
+    assert actual == expected
 
 
 def test_busy_recording_completes(tmp_path, capsys):
