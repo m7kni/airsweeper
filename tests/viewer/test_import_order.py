@@ -71,12 +71,12 @@ def test_public_event_roles(world: World, refreshed: bool, view: str) -> None:
     span = {"from": "2025-01-01T09:00:00Z", "to": "2025-01-01T11:00:00Z"}
     if view == "identity":
         for params in ({}, {"from": "2025-01-01T08:59:00Z", "to": "2025-01-01T10:01:00Z"}):
-            one = identity_page(client, id=radio, **params)
+            one = identity_page(client, "/one", 200, id=radio, **params)
             assert one["events"] == 3
             assert one["roles"] == {"sender": 3, "receiver": 1}
             assert one["met_count"] == 1
             assert [(p["id"], p["events"]) for p in one["met"]] == [(group, 2)]
-            peer = identity_page(client, id=group, **params)
+            peer = identity_page(client, "/one", 200, id=group, **params)
             assert peer["events"] == 2 and peer["roles"] == {"group": 2}
             assert [(p["id"], p["events"]) for p in peer["met"]] == [(radio, 2)]
     elif view == "item":
