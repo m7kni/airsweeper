@@ -589,6 +589,10 @@ def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str |
     return _attempt(replace(work, observer=cpu), parent)
 
 
+class _ScanFailure(Exception):
+    """A bank failed outside a reader. Only the exception class may cross worker IPC."""
+
+
 def _attempt(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str | None]:
     # A narrow reader can finish before the wide classifier. Publish
     # nothing from an overlapping passband before the entire input is done.
@@ -617,9 +621,12 @@ def _attempt(work: Work, parent: dict | None) -> tuple[Results, Errors, float, s
         if len(groups) > 1 and (joined := checkpoint.load_pass(0, work)):
             return joined[:4]
         neighbours = association.Neighbours(work)
-        rows, errors, elapsed, digest = _passes(
-            groups, work, parent, staging, pool, width, neighbours, voice_decoder
-        )
+        try:
+            rows, errors, elapsed, digest = _passes(
+                groups, work, parent, staging, pool, width, neighbours, voice_decoder
+            )
+        except _ScanFailure as exc:
+            return {}, dict.fromkeys(work.requests, str(exc)), 0, None
         # Only now is every reading of a call known, and no audio has left the staging folder yet.
         # They are compared as the store will write them, where a run of headers is one row.
         heard = defaultdict(list)
@@ -781,8 +788,8 @@ def _passes(groups, work, parent, staging, pool, width, neighbours, voice_decode
         )
         if stamp != input_stamp(work.path, work.meta):
             raise RecordingError("recording changed between channel passes")
-        if not found and failed:
-            return {}, {r: next(iter(failed.values())) for r in work.requests}, 0, None
+        # A pass with only failed readers still consumed its share of the input.
+        # Keep the individual errors and continue with the other tunings.
         covered.update({r.tuning for r, _ in found} | {r.tuning for r in failed})
         if index == 1:
             digest = checksum
@@ -829,8 +836,8 @@ def _scan(
                 errors[request] = "MissingTool"
                 continue
             by_tune.setdefault(request.tuning, []).append(request)
-        if not by_tune:
-            raise FileNotFoundError("missing detector tool")
+        # Even if every tool is missing, the first pass owns the observer
+        # and both recording digests. Drain it without running any filters.
         job.phase("load")
         meta = work.meta
         started = time.monotonic()
@@ -1336,7 +1343,7 @@ def _scan(
                         collector.finish()
                 except Exception as exc:  # noqa: BLE001 - same request boundary as feed
                     errors[req] = type(exc).__name__
-        if not rows:
+        if not rows and (by_tune or not errors):
             raise RecordingError("no complete samples")
         rows = {k: r for k, r in rows.items() if k[0] not in errors}
         if work.retain:
@@ -1397,4 +1404,4 @@ def _scan(
         # process pool must still return only error classes across IPC.
         if work.raise_scan_errors or isinstance(exc, _AcceleratorError):
             raise
-        return {}, {r: type(exc).__name__ for r in work.requests}, 0, None, None
+        raise _ScanFailure(type(exc).__name__) from None
