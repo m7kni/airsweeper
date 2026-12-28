@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import struct
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -66,7 +67,21 @@ async def gallery(request: Request) -> JSONResponse:
     """List recent decoded pictures, newest first, by public item and recording."""
     params = request.query_params
     before = ()
-    if "key" in params or "recording" in params:
+    if "after" in params:
+        try:
+            edge = json.loads(params["after"])
+        except (ValueError, RecursionError) as error:
+            raise Problem("bad_place", "Give the picture key and recording as JSON.") from error
+        if (
+            not isinstance(edge, dict)
+            or edge.keys() != {"key", "recording"}
+            or not all(isinstance(value, str) for value in edge.values())
+            or "key" in params
+            or "recording" in params
+        ):
+            raise Problem("bad_place", "Give one picture key and recording.")
+        before = (ids.recording(edge["recording"]), ids.item(edge["key"]))
+    elif "key" in params or "recording" in params:
         before = (ids.recording(params.get("recording", "")), ids.item(params.get("key", "")))
     async with request.app.state.db.read() as conn:
         found = []

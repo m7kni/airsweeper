@@ -260,10 +260,10 @@ OPERATIONS = {
             at=T,
             through=nullable(T),
         ),
-        query={"key": KEY, "recording": REC},
+        query={"after": ref("ItemRef"), "key": KEY, "recording": REC},
         description=(
-            "For the next page of up to 12 pictures send both fields of after as query "
-            "parameters. Stop when after is null."
+            "For the next page of up to 12 pictures send after as JSON or send both fields "
+            "as separate query parameters. Stop when after is null."
         ),
     ),
     "GET /pictures/{recording}/{key}": op(

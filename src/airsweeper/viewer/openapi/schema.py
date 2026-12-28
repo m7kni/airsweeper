@@ -97,7 +97,7 @@ def op(
             "in": "query",
             "required": schema.pop("x-required", False),
         }
-        if name == "filter" and schema.get("$ref") == ref("Filter")["$ref"]:
+        if schema in (ref("Filter"), ref("ItemRef")):
             parameter["content"] = {"application/json": {"schema": schema}}
         else:
             parameter["schema"] = schema

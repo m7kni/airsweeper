@@ -17,6 +17,16 @@ Check `GET /readyz` for database access. Download `/api/v1/openapi.json` for the
 3. Repeat the query with the returned `after`, even after a short or empty page. Stop at null. Keep tokens opaque. Counts have their own continuation. Start afresh on `410 list_expired` or `409 other_search`.
 4. Keep the first page's `marker`. While the list is visible, poll `/search/arrivals` with the same filters and that marker. A positive count means more items were loaded, possibly from older recordings. Refresh from page one for a new marker. For conversation lists use `/calls/conversations/arrivals`. Live radio events describe a radio, so they cannot tell you about new search results.
 
+For example, `GET /search?q=kind%3Acall&limit=20` can return these fields when the viewer has checked part of the list but found no matches yet:
+
+```json
+{"items": [], "after": "example-token", "complete": false}
+```
+
+Ask for `GET /search?q=kind%3Acall&limit=20&after=example-token` using the actual token, URL encoded. Read each page until `after` is null. An empty `items` array alone does not mean you are done.
+
+Use `after` for all paged lists. For pictures encode the returned object as JSON, then URL encode it. You can also send its `key` and `recording` separately. For a rule preview take `after` from the list you want and include the rule `id` and `token` in the next preview. Devices, packets and sweep pages also return the same value as `next`. Sweep pages accept `offset` instead of `after`.
+
 To check saved links together, `POST /items/resolve` with `Content-Type: application/json`
 and an `Origin` matching the viewer, including the port. Send a JSON object with
 `items`, a list of 1 to 200 objects each containing `key` and `recording`.
@@ -46,7 +56,7 @@ Read [Alerts](edits-and-backup.md#alerts) for the effect of turning a rule off a
 
 Check `/items/{key}/audio/state?recording={recording}` before offering playback. When `original.state` is `available`, give the full `/items/{key}/audio?recording={recording}` URL to `AVPlayer`. On iOS enable the audio background mode, set `AVAudioSession` to `.playback` and activate it when playback begins. See [Apple's playback guide](https://developer.apple.com/documentation/avfoundation/configuring-your-app-for-media-playback).
 
-The MP3 supports one byte range. To resume a download, send `Range` and the saved `ETag` in `If-Range`. Append only a matching `206` range. Replace your copy on `200`. Check the size again on `416`. Use `copy=cleaned` only when that copy is available.
+Each available copy reports `bytes` and `etag`. The latter includes the quotes and matches the `ETag` header for that copy. The MP3 supports one byte range. To resume a download, send `Range` and the saved `ETag` in `If-Range`. Append only a matching `206` range. Replace your copy on `200`. Check the size again on `416`. Use `copy=cleaned` only when that copy is available.
 
 ## Save and undo
 

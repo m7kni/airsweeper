@@ -424,6 +424,7 @@ OPERATIONS = {
     "GET /devices": op(
         obj(
             devices=arr(_DEVICE),
+            after=nullable(AFTER),
             next=nullable(S),
             series=arr(_SERIES),
             more_series=B,
@@ -437,14 +438,19 @@ OPERATIONS = {
             "unit": _TEXT,
             "after": AFTER,
         },
-        description="Pass next as after. A device adds up to 12 series and 25 recent receptions. "
+        description="Next is an alias for after. A device adds up to 12 series and 25 recent receptions. "
         "Series above 240 readings use buckets instead of points. Name and unit filter readings "
         "without lowering reception counts.",
     ),
     "GET /packets": op(
-        obj(items=arr(_PACKET), next=nullable(S), types=arr(obj(type=S, title=S))),
+        obj(
+            items=arr(_PACKET),
+            after=nullable(AFTER),
+            next=nullable(S),
+            types=arr(obj(type=S, title=S)),
+        ),
         query=_PACKETS,
-        description="Pass next as after, even if none of the 60 candidates matched.",
+        description="Continue with after (also called next), even if none of the candidates matched.",
     ),
     "GET /packets/count": op(
         obj(count=I, complete=B),

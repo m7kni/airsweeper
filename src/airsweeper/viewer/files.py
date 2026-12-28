@@ -324,6 +324,11 @@ class Checked:
     digest: str
     listed: bool  # the bytes match the manifest that was sealed with them
 
+    @property
+    def etag(self) -> str:
+        """The exact validator a player can send in If-Range."""
+        return f'"{self.digest}"'
+
 
 @dataclass(frozen=True, slots=True)
 class Audio(Checked):
@@ -477,13 +482,22 @@ class Files:
                 raise
             state = _state(problem)
             return {"original": state, "cleaned": state}
-        state = {"state": "available", "checked": original.listed, "bytes": original.size}
+        state = {
+            "state": "available",
+            "checked": original.listed,
+            "bytes": original.size,
+            "etag": original.etag,
+        }
         try:
             self._cleanable(call)
             copy = await self._copy(original.digest, _check)
         except Problem as problem:
             return {"original": state, "cleaned": _state(problem)}
-        cleaned = {"state": "available", "bytes": copy.size} if copy else {"state": "not_made"}
+        cleaned = (
+            {"state": "available", "bytes": copy.size, "etag": copy.etag}
+            if copy
+            else {"state": "not_made"}
+        )
         return {"original": state, "cleaned": cleaned}
 
     def _cleanable(self, call: _Call) -> tuple[Path, ...]:

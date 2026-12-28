@@ -17,7 +17,9 @@ from airsweeper.viewer.openapi.schema import (
 )
 
 _RADIOS = {"a": S, "b": S}
-_PAGE = {"offset": I | {"minimum": 0, "maximum": 100000}}
+_OFFSET = I | {"minimum": 0, "maximum": 100000}
+_PAGE = {"after": _OFFSET | {"description": "Takes precedence over offset."}, "offset": _OFFSET}
+_CONTINUATION = {"after": nullable(I), "next": nullable(I)}
 _LEVEL = nullable(N)
 _HZ = I | {"minimum": 0}
 _SCAN = enum("main", "sensitive")
@@ -98,7 +100,7 @@ OPERATIONS = {
         description="Exact frequency only. These events have no survey identity.",
     ),
     "GET /sweep/{snapshot}/signals": op(
-        obj(signals=arr(ref("SweepSignal")) | {"maxItems": 50}, next=nullable(I)),
+        obj(signals=arr(ref("SweepSignal")) | {"maxItems": 50}, **_CONTINUATION),
         query=_PAGE
         | _RADIOS
         | {
@@ -118,7 +120,7 @@ OPERATIONS = {
                 "pattern": "^-?(frequency|type|confidence|method|check|band|a|b|difference|share|duty|width|first|last)$"
             },
         },
-        description="Use next as offset with the same filters. Both omits sensitive repeats. The high edge is exclusive.",
+        description="Continue with after and the same filters. Next and offset still work. Both omits sensitive repeats. The high edge is exclusive.",
     ),
     "GET /sweep/{snapshot}/signals/{key}": op(
         obj(
@@ -126,7 +128,7 @@ OPERATIONS = {
             neighbours=arr(obj(key=UUID, scan=_SCAN, hz=_HZ, type=S, confidence=nullable(S)))
             | {"maxItems": 12},
             visits=arr(ref("SweepVisit")) | {"maxItems": 50},
-            next=nullable(I),
+            **_CONTINUATION,
         ),
         query=_PAGE,
     ),
@@ -145,14 +147,14 @@ OPERATIONS = {
                 )
             )
             | {"maxItems": 50},
-            next=nullable(I),
+            **_CONTINUATION,
         ),
         query=_PAGE,
     ),
     "GET /sweep/{snapshot}/compare": op(
         obj(
             comparison=arr(obj(centre_hz=I, bins=I, difference_db=_LEVEL)) | {"maxItems": 50},
-            next=nullable(I),
+            **_CONTINUATION,
         ),
         query=_PAGE | _RADIOS,
     ),
