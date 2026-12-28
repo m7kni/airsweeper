@@ -565,6 +565,60 @@ Use `cc-50000` for coherent 50 kbaud packets with a passing CRC. The `repeated-p
 Use `qam-10000` for bursts of 10 kbaud QAM packet radio in a 12.5 kHz channel. Each burst gives a row with its start and its measured length. A QPSK frame that passes its BCH code is a checked message. Every other burst, including all in 16QAM and 64QAM, is an observation. The rows hold the lengths from the header and the frame, never the contents. The maker and the meaning are unknown.
 
 
+#### How much does a 30 kbaud match tell you?
+
+Both the sweep and `fsk-30000` keep a size measurement when the framing fits,
+even if the empirical CRC-8/MAXIM-DOW check fails or the tail is up to six bits
+short. The first two bytes after sync are **unprotected**. The first supplies the
+length for framing only. Neither reader saves the packet or identifies the transmitter.
+
+Listening reports only `measured` observations. A sweep can report `decoded`
+for the format alone, only on channels with at least one matching check. The
+sweep must finish every channel tried for this format and have full coverage
+with no known sample loss. A cut cannot establish this.
+
+The sweep counts all `n` distinct complete packets with the required framing
+and length, including failed checks. A short tail is not a trial. The sweep
+counts `k` matches among them. Copies with identical protected bytes and
+terminal byte count once across all windows and channels in the recording,
+even if the unprotected header differs. Different terminal bytes for the same
+body count as separate trials. Assuming independent uniform terminal bytes,
+the chance of at least `k` matches in `n` trials is the binomial upper tail
+with probability `1/256` per trial. The sweep tests this once at the end and
+requires a result strictly below `0.000001`. Three matches in five qualify.
+Three in six do not. This model need not hold for other structured signals.
+
+For a noise estimate, suppose the bits **after** burst selection, clock fitting
+and slicing are independent and equally likely within each candidate. Each
+active run gets one start, one clock and one polarity. Count all nine possible
+sync starts after 60 to 68 symbols, including non-byte alignments. At most
+three of the first 59 transitions can be missing. Either initial bit works.
+Then 16 sync bits must match, one of two length bytes must follow and the
+terminal byte must agree. Adding the chances gives an upper bound per run of
+`9 × (1 + 59 + 1711 + 32509) / 2^59 × 2 / 2^32`. This does not assume that
+overlapping searches are independent.
+
+For a whole recording, add the run limits for every window of every channel
+and piece in both readers, counting overlaps again. Runs in a window are
+disjoint and longer than 270 symbols. For `N` samples at `fs` samples per
+second, count at most `floor(N × 30000 / (270 × fs))` runs. For example,
+on one continuous four-second channel at 240000 samples per second:
+
+* The sweep searches three 1.32 second windows and one second: at most `3 × 146 + 111` runs.
+* Listening searches three 1.015 second windows and one second: at most `3 × 112 + 111` runs.
+
+That gives at most 996 runs or 8964 sync starts, so the model puts the chance
+of any check agreement below `2.49 × 10^-19` per such recording. For framing
+alone multiply by 256, giving less than `6.36 × 10^-17`. Filtering and the fitted
+clock and threshold can correlate bits. This is not a guarantee for radio noise
+or interference.
+
+Neither reader reported a match in 16 synthetic noise recordings of that size
+(64 seconds in total). The two readers saw the same recordings. With zero hits
+in 16 independent trials, the one-sided 95% upper confidence limit for a hit in
+either reader is `1 - 0.05^(1/16)`, about 17%. The test does not establish a
+one-in-a-million rate.
+
 ### Times from external readers
 
 rtl_433 gives a relative packet time. The reader subtracts its leading pad and

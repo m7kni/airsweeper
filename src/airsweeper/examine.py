@@ -16,8 +16,10 @@ from airsweeper.catalogue import Analysis, Observed
 from airsweeper.channel import WIDEST_HZ, Channel, Channeliser, measure
 from airsweeper.detectors import detectors, missing_programs
 from airsweeper.detectors.base import Context, Detector, SliceSubject, ToolError
+from airsweeper.detectors.burst_formats import LENGTH_FORMAT, BurstFormats
 from airsweeper.model import Candidate, Certainty, Finding, Measurements, Span, overlap_s
 from airsweeper.naming import Named, check, from_findings
+from airsweeper.packet_spec import PacketTrials
 from airsweeper.sigmf import Meta, Reader, archive
 from airsweeper.storage import survey_path
 from airsweeper.survey import Survey, make_survey
@@ -260,6 +262,16 @@ class Examiner:
         return out + sorted((c for c in found if known(c)), key=lambda c: -c.snr_db)
 
     def run(self) -> Analysis:
+        # Channels run in sequence, including the helper finishing each one.
+        # Discard the distinct packet set even on an interrupted examination.
+        original = self.context
+        self.context = replace(original, packet_trials=PacketTrials())
+        try:
+            return self._run()
+        finally:
+            self.context = original
+
+    def _run(self) -> Analysis:
         began = time.monotonic()
         self.step("survey")
         with diagnostics.phase("transform"):
@@ -295,6 +307,27 @@ class Examiner:
                     break
                 self.step("channels")
         made.bursts = None
+        trials = self.context.packet_trials
+        meta = self.reader.meta
+        if (
+            trials is not None
+            and not meta.gaps
+            and not meta.dropped
+            and not self.errors
+            and all(c.id in examined for c in narrow)
+        ):
+            # A late failure on another channel can overturn an early match.
+            # No cut, including a live first cut, makes this decision itself.
+            for channel_id in trials.confirmed_channels():
+                rows = findings[channel_id]
+                for index, row in enumerate(rows):
+                    item = row.evidence
+                    if row.detector == BurstFormats.name and item and item.type == LENGTH_FORMAT:
+                        rows[index] = replace(
+                            row, evidence=replace(item, certainty=Certainty.DECODED)
+                        )
+                        if active := diagnostics.current():
+                            active.checks[LENGTH_FORMAT] += 1
         inside |= self._explained(found, findings)
         self.step("naming")
         observations = []

@@ -6,14 +6,15 @@ PPM timing. Timing alone cannot establish Nexus identity. The 24-bit variant and
 both FSK formats have no confirmed public match.
 
 The measured fast FSK layout has about 64 alternating symbols at 30 kbaud, roughly
-19 kHz deviation, a 2DD4 marker and a length of 25 or 28 octets. The measured slow
-layout has a 5 kbaud clock, roughly 4.6 kHz tone separation, bursts near 32 and
-14 ms starting 39 ms apart and a half-second repeat. All tolerances, repeat minima,
+19 kHz deviation, a 2DD4 marker and a length of 25 or 28 octets. Only a whole
+recording can support its empirical CRC-8/MAXIM-DOW check (see packet_spec).
+The measured slow layout has a 5 kbaud clock, roughly 4.6 kHz tone separation,
+bursts near 32 and 14 ms starting 39 ms apart and a half-second repeat.
+All tolerances, repeat minima,
 clock search bounds, confidence scores, filter settings, sampling rates, analysis
 windows and power gates are detector choices. None is a protocol requirement.
 
-Only the relative pulse lengths, symbol timing and frame structure are tested. No fixed
-radio channel, device identity, transmitted row or payload enters the result.
+No fixed radio channel, device identity, transmitted row or payload enters the result.
 """
 
 from __future__ import annotations
@@ -117,6 +118,7 @@ def _ppm_bursts(
                 break
 
 
+LENGTH_FORMAT = "fsk-length-30k"
 LENGTH_FSK = parse_packet_spec(
     files("airsweeper").joinpath("data/packets/fsk-length-30k.toml").read_text(encoding="utf-8")
 )
@@ -182,8 +184,8 @@ def _pairs(bursts: list[tuple[int, int]]) -> Iterator[str]:
 
 class BurstFormats:
     name = "burst-formats"
-    version = 2
-    types = ("ppm-24", "ppm-36", "fsk-pairs", "fsk-length-30k")
+    version = 3
+    types = ("ppm-24", "ppm-36", "fsk-pairs", LENGTH_FORMAT)
     scope: Literal["channel"] = "channel"
     needs = ()
     facts: Mapping[str, Fact] = {}
@@ -195,6 +197,15 @@ class BurstFormats:
         rate = subject.rate_hz
         taps = _ppm_taps(rate) if rate >= 20_000 and subject.candidate.width_hz <= 50_000 else None
         found: set[str] = set()
+        trials = context.packet_trials
+        if trials is not None and (
+            len(subject.times) != 1
+            or subject.times[0].start != 0
+            or subject.times[0].stop != context.seconds
+            or subject.iq.size != round(context.seconds * rate)
+        ):
+            # A budgeted cut can omit failed checks. It cannot justify a decode.
+            trials.complete = False
         bursts: list[tuple[int, int]] = []
         for piece, span in zip(subject.pieces, subject.times, strict=True):
             x = subject.iq[piece]
@@ -206,11 +217,15 @@ class BurstFormats:
                 if taps is not None:
                     for _, bits, _ in _ppm_bursts(window, rate, taps, first_per_format=True):
                         found.add(f"ppm-{bits}")
-                if next(LENGTH_FSK.bursts(window, rate), None) is not None:
-                    found.add("fsk-length-30k")
+                for _ in LENGTH_FSK.bursts(
+                    window, rate, trials=trials, channel_id=subject.candidate.id
+                ):
+                    found.add(LENGTH_FORMAT)
+                    if trials is None:
+                        break
         found.update(_pairs(bursts))
-        for key in sorted(found):
-            yield Evidence(key, Certainty.MEASURED, 0.8, {})
+        for format_id in sorted(found):
+            yield Evidence(format_id, Certainty.MEASURED, 0.8, {})
 
 
 DETECTORS = (BurstFormats(),)

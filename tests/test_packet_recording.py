@@ -58,6 +58,11 @@ def test_recording_counts_distinct_trials_across_channels(monkeypatch, failures)
     assert levels[-1] == Certainty.MEASURED
 
 
+def test_split_agreements_count_once_and_cannot_promote_an_unchecked_channel(monkeypatch):
+    groups = [[packet(1), packet(2)], [packet(1), packet(3)], [packet(4, short=True)]]
+    assert sweep(monkeypatch, groups) == [Certainty.DECODED, Certainty.DECODED, Certainty.MEASURED]
+
+
 def test_split_repeats_do_not_make_three_distinct_matches(monkeypatch):
     groups = [[packet(1), packet(2)], [packet(1, header=2), packet(2)], [packet(7, damaged=True)]]
     assert sweep(monkeypatch, groups) == [Certainty.MEASURED] * 3
