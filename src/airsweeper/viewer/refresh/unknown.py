@@ -112,7 +112,9 @@ async def _clear(conn: AsyncConnection, recording: UUID) -> None:
     await explained.link(conn, recording, rows)
     async with (
         conn.cursor() as cur,
-        cur.copy("COPY viewer_derived.unknown_signal FROM STDIN") as copy,
+        cur.copy(
+            f"COPY viewer_derived.unknown_signal ({','.join(rows[0])}) FROM STDIN".encode()
+        ) as copy,
     ):
         for row in rows:
             await copy.write_row(tuple(row.values()))
@@ -128,7 +130,10 @@ async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
             (recording, STEP),
         )
     ).fetchone()
-    # A migration clears the stamp to rebuild groups without losing the last real moves.
+    # A clip load only changes explanations. Preserve the last real membership
+    # changes, just as when a migration clears the stamp to rebuild the groups.
+    if previous and previous[0] and previous[0] == await refresh._stamp(conn, recording):
+        previous = (None,)
     if previous != (None,):
         await conn.execute("DELETE FROM viewer_derived.unknown_move WHERE recording=%s", args)
     baseline = previous is not None and previous[0] is not None

@@ -23,10 +23,11 @@ from uuid import UUID
 from psycopg import AsyncConnection
 
 from airsweeper.harvest.evidence import LOADER
-from airsweeper.viewer import jobs
+from airsweeper.viewer import jobs, unknown
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.edits import store
 from airsweeper.viewer.paging import stamp as written
+from airsweeper.viewer.refresh import explained
 
 _LOCK = 319000403
 _SEARCH = 319000404
@@ -144,6 +145,18 @@ class _Moved(Exception):
     """A load committed meanwhile. Ends the transaction, so that nothing mixed is stored."""
 
 
+# Most recordings have no loaded clip. Leave the normal load stamp alone so a
+# clip replacement does not rebuild search, identities, alerts and day pages.
+_CLIP_STAMPS = f"""SELECT parent,md5(string_agg(child::text||stamp,'' ORDER BY child)) AS clips
+    FROM ({explained.CLIPS}) links JOIN loads ON recording=child GROUP BY parent"""
+
+
+async def _clip_stamp(conn: AsyncConnection, recording: UUID) -> str | None:
+    query = f"""WITH loads AS NOT MATERIALIZED ({await _stamps(conn)})
+        SELECT clips FROM ({_CLIP_STAMPS}) c WHERE parent=%s"""
+    return await _value(conn, query, (recording,))
+
+
 async def _due(conn: AsyncConnection) -> tuple[list[tuple[str, UUID, str | None]], str]:
     """Removed files first, then newest loads. Count roles before looking for devices.
 
@@ -162,7 +175,8 @@ async def _due(conn: AsyncConnection) -> tuple[list[tuple[str, UUID, str | None]
                 UNION ALL SELECT x.step,s.recording,s.stamp,s.start FROM loads s
                 CROSS JOIN unnest(%(steps)s::text[]) x(step)
                 LEFT JOIN viewer_derived.loaded l ON l.step=x.step AND l.recording=s.recording
-                WHERE l.stamp IS DISTINCT FROM s.stamp
+                LEFT JOIN ({_CLIP_STAMPS}) c ON c.parent=s.recording AND x.step='{unknown.STEP}'
+                WHERE (l.stamp IS DISTINCT FROM s.stamp OR l.clips IS DISTINCT FROM c.clips)
                     AND (l.failed IS DISTINCT FROM s.stamp OR l.retry<=now())) due ON true
             ORDER BY start DESC NULLS FIRST,recording,step<>'parties',step LIMIT 100""".encode(),
             {"steps": list(_STEPS)},
@@ -176,7 +190,10 @@ async def _one(db: Database, name: str, recording: UUID, before: str | None) -> 
     async with writing(db) as conn:
         if not await alone(conn):
             return False
+        clips = await _clip_stamp(conn, recording) if name == unknown.STEP else None
         await _STEPS[name](conn, recording)
+        if name == unknown.STEP and await _clip_stamp(conn, recording) != clips:
+            raise _Moved
         if await _stamp(conn, recording) != before:
             raise _Moved
         if before is None:
@@ -186,10 +203,10 @@ async def _one(db: Database, name: str, recording: UUID, before: str | None) -> 
             )
         else:
             await conn.execute(
-                """INSERT INTO viewer_derived.loaded(step,recording,stamp) VALUES(%s,%s,%s)
+                """INSERT INTO viewer_derived.loaded(step,recording,stamp,clips) VALUES(%s,%s,%s,%s)
                 ON CONFLICT(step,recording) DO UPDATE
-                SET stamp=excluded.stamp,at=now(),failed=NULL,retry=NULL""",
-                (name, recording, before),
+                SET stamp=excluded.stamp,clips=excluded.clips,at=now(),failed=NULL,retry=NULL""",
+                (name, recording, before, clips),
             )
     return True
 
@@ -343,6 +360,15 @@ async def status(conn: AsyncConnection, name: str = "") -> dict[str, Any]:
             """SELECT count(*) FROM (VALUES(1)) one WHERE NOT EXISTS(
                 SELECT FROM viewer_derived.refreshed WHERE step=%s AND stamp=%s)""",
             (name, await _all(conn)),
+        )
+    elif name == unknown.STEP:
+        behind = await _value(
+            conn,
+            f"""WITH loads AS MATERIALIZED ({await _stamps(conn)})
+            SELECT count(*) FROM loads s LEFT JOIN ({_CLIP_STAMPS}) c ON c.parent=s.recording
+            FULL JOIN (SELECT * FROM viewer_derived.loaded WHERE step=%s) l ON l.recording=s.recording
+            WHERE (l.stamp,l.clips) IS DISTINCT FROM (s.stamp,c.clips)""",
+            (name,),
         )
     elif name:
         behind = await _value(

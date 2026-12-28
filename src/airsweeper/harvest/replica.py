@@ -215,13 +215,16 @@ def compare(pg, cfg, plan, legacy, clips_path):
         actual = pg.execute(
             """SELECT count(*) FILTER(WHERE e.kind='call'),count(*) FILTER(WHERE e.kind IN ('message','frame')),
             count(*) FILTER(WHERE e.kind='signal')
-            +(SELECT count(*) FROM burst b WHERE b.recording_id=i.recording_id),i.loader
+            +(SELECT count(*) FROM burst b WHERE b.recording_id=i.recording_id),i.loader,
+            (SELECT setup->'clip_repeats' FROM recording WHERE id=i.recording_id)
            FROM harvest_source i LEFT JOIN event e USING(recording_id) WHERE i.source=%s
            GROUP BY i.source,i.recording_id,i.loader""",
             (hashlib.sha256(key.encode()).hexdigest(),),
         ).fetchone()
         if actual and actual[3] < evidence.LOADER:
             raise PlanError("run load again to top up this recording")
+        if actual and actual[4]:
+            expected = tuple(n - repeated for n, repeated in zip(expected, actual[4], strict=True))
         if not actual or actual[:3] != expected:
             raise PlanError("recording totals differ")
         return expected

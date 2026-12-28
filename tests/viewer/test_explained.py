@@ -272,8 +272,10 @@ def test_upgrade_serves_no_explanation_without_its_reason(world: World) -> None:
         DROP COLUMN checked_reason, DROP COLUMN checked_offset_hz, DROP COLUMN checked_clock""")
     world.pg.execute("""CREATE INDEX unknown_explanations
         ON viewer_derived.unknown_signal(checked_protocol) WHERE checked_protocol IS NOT NULL""")
-    world.pg.execute("""DELETE FROM viewer_derived.migration
-        WHERE name IN ('0071_explained-reason','0072_steady-lines')""")
+    world.pg.execute("""ALTER TABLE viewer_derived.unknown_signal DROP COLUMN checked_recording;
+        ALTER TABLE viewer_derived.loaded DROP COLUMN clips;
+        DELETE FROM viewer_derived.migration
+        WHERE name IN ('0071_explained-reason','0072_steady-lines','0073_clip-parents')""")
     migrate.migrate(world.settings)
     client = world.browser()
     [item] = client.get(URL, params={"explained": 1}).json()["items"]
@@ -485,6 +487,7 @@ def test_a_steady_line_is_hidden_and_comes_back_without_the_rule(world: World, m
     shown = client.get(URL, params={"explained": 1}).json()["items"]
     match = next(i["overlap"] for i in shown if i["freq_hz"] == 270_000_000)
     assert (match["key"], match["protocol"], match["offset_hz"]) == (None, None, None)
+    assert all(i["overlap"]["recording"] is None for i in shown if "overlap" in i)
     [stored] = world.pg.execute("""SELECT array_agg(DISTINCT p.name) FROM radio.event e
         JOIN radio.protocol p ON p.id=e.protocol_id""").fetchall()
     assert stored == (["unknown"],)
@@ -507,7 +510,9 @@ def test_upgrade_explains_steady_lines_in_loaded_recordings(world: World) -> Non
         DROP CONSTRAINT unknown_signal_checked_reason_check,
         ADD CONSTRAINT unknown_signal_checked_reason_check
             CHECK (checked_reason IN ('overlap','packet','sideband'))""")
-    world.pg.execute("DELETE FROM viewer_derived.migration WHERE name='0072_steady-lines'")
+    world.pg.execute("""ALTER TABLE viewer_derived.unknown_signal DROP COLUMN checked_recording;
+        ALTER TABLE viewer_derived.loaded DROP COLUMN clips;
+        DELETE FROM viewer_derived.migration WHERE name IN ('0072_steady-lines','0073_clip-parents')""")
     migrate.migrate(world.settings)
     [item] = world.browser().get(URL).json()["items"][:1]
     assert item["freq_hz"] == 270_000_000  # until the worker has explained it
