@@ -12,6 +12,7 @@ import psycopg
 from playwright.sync_api import Locator, Page, expect
 
 from tests.viewer.data import RATE, pictures, servers
+from tools.viewer.check_player import until
 from tools.viewer.run import Viewer
 
 
@@ -42,8 +43,10 @@ def _image(page: Page, run: str, version: str, key: str, view: str = "colour") -
     expect(figure.get_by_text(version, exact=True)).to_be_visible()
     picture = figure.get_by_role("img")
     expect(picture).to_have_attribute("src", re.compile(f"/{key}/image\\?view={view}\\b"))
-    page.wait_for_function(
-        "img => img.complete && img.naturalWidth === 640", arg=picture.element_handle()
+    until(
+        page,
+        "img => img.complete && img.naturalWidth === 640",
+        arg=picture.element_handle(),
     )
 
 
