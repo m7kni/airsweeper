@@ -340,6 +340,14 @@ def sync_folder(folder: Path) -> None:
         os.close(handle)
 
 
+def import_sidecar(path: Path) -> Path:
+    """Check the supplied pair member and its sidecar before import or conversion."""
+    sidecar = path.with_suffix(".sigmf-meta")
+    if path.is_symlink() or (sidecar != path and sidecar.is_symlink()):
+        raise RecordingError(f"{path.name}: cannot import a symbolic link")
+    return sidecar
+
+
 def _check_index(meta: Meta, size: int | None = None) -> None:
     if type(meta.samples) is not int or meta.samples < 0:
         raise RecordingError(f"{meta.file}: invalid sample count")
