@@ -81,12 +81,27 @@ _RECORDS = {
     "present": arr(B),
     "records": arr(nullable(either(ref("CatalogueEntry"), obj(name=S, kind=S, t=T, hz=I)))),
 }
-SCHEMAS = {"CatalogueEntry": _ENTRY, "Collection": obj(**_RECORDS, writable=B)}
+# Original SigMF files retain their own fields and extensions. They need not carry
+# the provenance that the viewer adds to clips it makes itself.
+_METADATA = obj(
+    **{"global": {"type": "object"}},
+    captures=arr({"type": "object"}),
+    annotations=arr({"type": "object"}),
+)
+SCHEMAS = {
+    "CatalogueEntry": _ENTRY,
+    "CatalogueMetadata": _METADATA,
+    "Collection": obj(**_RECORDS, writable=B),
+}
 
 
 _EXAMPLE = op(BINARY, media="image/png")
 _EXAMPLE["responses"]["200"]["content"]["audio/wav"] = {"schema": BINARY}
 _FILES = ("image/png", "audio/mpeg", "audio/wav", "application/json", "application/octet-stream")
+_DOWNLOAD = stream("/catalogue/files/{id}", *_FILES)
+# Only the complete metadata download is JSON. A byte range can cut through a field.
+_FULL = _DOWNLOAD["GET /catalogue/files/{id}"]["responses"]["200"]
+_FULL["content"]["application/json"] = {"schema": ref("CatalogueMetadata")}
 OPERATIONS = {
     "GET /catalogue": op(
         obj(loading=B, refreshed=nullable(T), writable=B, entries=arr(ref("CatalogueEntry"))),
@@ -101,7 +116,7 @@ OPERATIONS = {
         description="Send the displayed personal object with your changes. Links use zero-based example numbers as keys.",
     ),
     "GET /catalogue/{entry}/example.{extension}": _EXAMPLE,
-    **stream("/catalogue/files/{id}", *_FILES),
+    **_DOWNLOAD,
     "GET /collections": op(
         obj(collections=arr(obj(id=UUID, name=S, count=I, unverified=I)), writable=B)
     ),
