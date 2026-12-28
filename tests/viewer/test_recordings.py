@@ -182,20 +182,20 @@ def test_latest_night_reply(night: Night) -> None:
         for key in sorted(available_timezones())
         if EVENING.astimezone(ZoneInfo(key)).utcoffset() == offset
     )
-    query = {"last": "2025-10-25", "zone": zone}
+    last = "2025-10-25"
     route = "/latest-night"
-    assert night.get(route, **query) == {"night": None}
+    assert night.get(route, last=last, zone=zone) == {"night": None}
     assert night.get(route, 400, zone=zone)["error"]["code"] == "bad_date"
-    assert night.get(route, 400, **(query | {"zone": "not-a-zone"}))["error"]["code"] == "bad_zone"
+    assert night.get(route, 400, last=last, zone="not-a-zone")["error"]["code"] == "bad_zone"
 
     night.record("ends-at-start", -490)  # 11:50 to 12:00 UTC
     night.record("starts-at-end", 420)  # next day at 03:00 UTC
-    assert night.get(route, **query) == {"night": None}
+    assert night.get(route, last=last, zone=zone) == {"night": None}
     night.record("rounded-evening", -475)  # 12:05 UTC, before 18:00 locally
-    assert night.get(route, **query) == {"night": "2025-10-25"}
+    assert night.get(route, last=last, zone=zone) == {"night": "2025-10-25"}
     night.record("rounded-morning", 1840)  # two days later at 02:40 UTC, after 08:00 locally
-    assert night.get(route, **(query | {"last": "2025-10-26"})) == {"night": "2025-10-26"}
-    assert night.get(route, **query) == {"night": "2025-10-25"}
+    assert night.get(route, last="2025-10-26", zone=zone) == {"night": "2025-10-26"}
+    assert night.get(route, last=last, zone=zone) == {"night": "2025-10-25"}
 
 
 def test_each_state(night: Night) -> None:
