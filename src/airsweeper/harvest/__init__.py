@@ -36,6 +36,11 @@ from .stream import Tuning
 events.LONG_PACKET_LOOKAHEAD["packet-pulse-12"] = PACKET_LOOKAHEAD["pulse_train"]
 events.LONG_PACKET_LOOKAHEAD["packet-ffsk-3b28"] = PACKET_LOOKAHEAD["ffsk_sync"]
 
+# Keep the interval with its first packet. Only inspect the far end after a hit.
+events.LONG_PACKET_LOOKAHEAD.update(
+    {"packet-slotted-fsk": 2, "packet-countdown-fsk": 16, "packet-repeated-block-fsk": 13}
+)
+
 
 def parse(channels: Sequence[str]) -> tuple[Request, ...]:
     readers = registry()

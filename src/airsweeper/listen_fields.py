@@ -223,7 +223,7 @@ def packets(iq, rate, mode, *, centre=None, owned=None):
     if rate <= 0 or iq.ndim != 1:
         raise ValueError("expected one channel at a positive sample rate")
     options = {"centre": centre} if mode == "iridium" and centre is not None else {}
-    if mode == "lora" and owned is not None:
+    if (mode == "lora" or PACKET_READERS.get(mode) == "listen_waveforms") and owned is not None:
         options["owned"] = owned
     result = module.read(iq, rate, mode, **options)
     yield from _visible(mode, result[0] if mode in ("pocsag", "flex") else result)
