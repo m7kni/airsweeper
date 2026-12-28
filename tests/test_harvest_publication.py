@@ -186,6 +186,69 @@ def test_sealed_timeout(node, monkeypatch, elapsed):
     bundles.verify(node.root.with_suffix(".interrupted") / "result", digest)
 
 
+class Accepted(Queue):
+    autocommit = True
+
+    def execute(self, sql, params: tuple = ()):
+        if "state=CASE" in sql:
+            self.digest = params[7]
+            self.artifact = params[8]
+            return SimpleNamespace(rowcount=1)
+        if "FOR UPDATE" in sql:
+            assert "state='done'" in sql and "expires IS NULL" in sql
+            return SimpleNamespace(fetchone=lambda: (self.artifact, self.digest, "worker"))
+        return super().execute(sql, params)
+
+
+def test_many_accepted_publications(node):
+    pg = Accepted()
+    node.target.parents[2].mkdir()
+    for i in range(1, 21):
+        if i > 1:
+            node.lease = leases.Lease(i, 1, 1, 1)
+            node.root = cluster.setup(node.cfg, node.plan, {}, node.lease, 1, node.spool)
+            node.folder = node.root / "result"
+            node.folder.mkdir()
+            (node.folder / "harvest.db").write_bytes(f"example {i}".encode())
+        digest = seal(node)
+        recording.execute(node.root)
+        assert cluster.reconcile(pg, node.plan, node.cfg, node.root, node.lease)
+        bundles.verify(node.target.parents[1] / str(i) / "1", digest)
+    assert not list(node.spool.rglob("harvest.db")), "verified publications leaked private copies"
+
+
+@pytest.mark.parametrize("fault", ["damage", "missing", "digest", "attempt", "busy", "alias"])
+def test_retain_unconfirmed_publication(node, fault, capsys):
+    class Uncertain(Accepted):
+        def execute(self, sql, params: tuple = ()):
+            result = super().execute(sql, params)
+            if "state=CASE" in sql:
+                if fault == "digest":
+                    self.digest = "0" * 64
+                elif fault == "attempt":
+                    self.artifact = 2
+            return result
+
+    digest = seal(node)
+    node.target.parents[2].mkdir()
+    recording.execute(node.root)
+    if fault == "damage":
+        (node.target / "harvest.db").write_bytes(b"changed")
+    elif fault == "missing":
+        node.target.rename(node.target.with_name("lost"))
+    elif fault == "alias":
+        node.target.rename(node.target.with_name("other"))
+        node.target.symlink_to(node.folder, target_is_directory=True)
+    with (node.marks / "lock").open("rb") as lock:
+        if fault == "busy":
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        assert cluster.reconcile(Uncertain(), node.plan, node.cfg, node.root, node.lease)
+    [manifest] = node.spool.rglob("manifest.json")
+    bundles.verify(manifest.parent, digest)
+    log = capsys.readouterr().err
+    assert "ordinal=1" in log and "bytes=" in log and str(node.root) not in log
+
+
 def test_expired_writer_and_unrelated_worker(node, capsys):
     stale = node.root.rename(node.root.with_suffix(".stale"))
     other = leases.Lease(2, 1, 1, 1)
