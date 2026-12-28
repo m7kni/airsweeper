@@ -271,7 +271,7 @@ def corrected(pg, tmp_path, monkeypatch, recordings, split=66):
     return {name: {key: int(now[key]) for key in found} for name, found in keys.items()}
 
 
-def _receiver_inputs(pg, tmp_path, slots, spacing_ms):
+def _receiver_inputs(pg, tmp_path, slots, spacing_ms, *, sibling=None):
     pg.execute(leases.SCHEMA, prepare=False)
     replica.initialise(pg)
     original = tmp_path / "placeholder.mp3"
@@ -295,9 +295,30 @@ def _receiver_inputs(pg, tmp_path, slots, spacing_ms):
             row.update(destination="group", group=True, colour=3)
         with listen_store.run(path, {}) as (db, run_id):
             listen_store.write(db, run_id, tmp_path, [("calls", row)])
+            if n == 1 and sibling:
+                later = dict(row, frequency_hz=HZ + 400, **sibling)
+                listen_store.write(db, run_id, tmp_path, [("calls", later)])
         digest = hashlib.sha256(path.name.encode()).hexdigest()
         listen_search.sync(pg, path, owner=digest, part="events", digest=digest)
     return [uid for (uid,) in pg.execute("SELECT uid FROM recording ORDER BY id")], original
+
+
+@pytest.mark.parametrize("later_ms,linked", [(180, False), (450, False), (95, True)])
+def test_receiver_tuning_context(postgres, tmp_path, later_ms, linked):
+    from airsweeper import listen_conversations as conversations
+
+    pg, _ = postgres
+    sibling = {"utc": f"2026-01-01T00:00:00.{later_ms:03d}Z", "snr_db": 20}
+    recordings, original = _receiver_inputs(pg, tmp_path, (1, 1), 90, sibling=sibling)
+    parts = map(conversations._part, pg.execute(conversations._POSTGRES))
+    groups = list(conversations._transmissions(parts, local=True))
+    assert [[p.channel for p in group] for group in groups] == (
+        [[HZ, HZ + 400]] if linked else [[HZ], [HZ + 400]]
+    )
+    expected = {recordings[0]} if linked else set()
+    assert set(mark_copies.correct(pg, recording=recordings[0])) == expected
+    assert set(mark_copies.correct(pg)) == expected
+    assert original.exists()
 
 
 def test_call_group_context_across_receivers(postgres, tmp_path):
