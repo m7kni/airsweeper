@@ -577,4 +577,5 @@ def command(argv: list[str]) -> int:
         print(f"Transcription failed ({type(error).__name__})", file=sys.stderr)
         return 1
     finally:
+        service_metrics.flush_traces()
         telemetry.shutdown()

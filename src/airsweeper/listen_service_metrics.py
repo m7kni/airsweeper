@@ -1,5 +1,7 @@
 """Opt-in service measurements. Pass only fixed roles, counts and response status."""
 
+from __future__ import annotations
+
 import os
 import re
 import time
@@ -7,13 +9,14 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from http.client import HTTPException
-from threading import Lock
+from threading import Lock, Thread
 from typing import TYPE_CHECKING
 
 from airsweeper import diagnostics, telemetry
 
 if TYPE_CHECKING:
     from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.trace import Span
 
 _SDK_ERRORS = (ImportError, AttributeError, OSError, RuntimeError, TypeError, ValueError)
 _OUTCOMES = frozenset(
@@ -38,6 +41,8 @@ _OUTCOMES = frozenset(
     }
 )
 _BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10)
+_STARTUP_LIMIT = 2.5  # Match the job dispatcher's cold shutdown allowance.
+_STARTUP_SPANS = 64
 
 
 class _Meters:
@@ -53,15 +58,59 @@ class _Meters:
 
 
 class _Scope:
-    def __init__(self):
+    def __init__(self, *, metrics: bool, traces: bool):
+        self.metrics = metrics
+        self.traces = traces
         self.provider: MeterProvider | None = None
         self.instruments: _Meters | None = None
         self.started = False
         self.lock = Lock()
+        self.startup: Thread | None = None
+        self.pending: list[tuple[Span, int]] = []
+
+    def end(self, owner: telemetry._Run, span: Span, stamp: int) -> None:
+        if not owner.ready and not owner.closed:
+            with self.lock:
+                if not owner.ready and not owner.closed:
+                    if len(self.pending) < _STARTUP_SPANS:
+                        # Unlike job spans, a CLIENT span can finish before the
+                        # dispatcher attaches its processor. Keep the request
+                        # end time and never wait for it on the request thread.
+                        self.pending.append((span, stamp))
+                        if self.startup is None:
+                            self.startup = Thread(
+                                target=self._drain,
+                                args=(owner,),
+                                name="radio-service-spans",
+                                daemon=True,
+                            )
+                            self.startup.start()
+                        return
+                    owner.lost += 1
+        span.end(end_time=stamp)
+
+    def _drain(self, owner: telemetry._Run) -> None:
+        deadline = time.monotonic() + _STARTUP_LIMIT
+        while not owner.ready and not owner.closed and time.monotonic() < deadline:
+            time.sleep(0.01)
+        with self.lock:
+            if not owner.ready:
+                owner.lost += len(self.pending)
+            for span, stamp in self.pending:
+                with suppress(*_SDK_ERRORS):
+                    span.end(end_time=stamp)
+            self.pending.clear()
+            self.startup = None
+
+    def flush_traces(self) -> None:
+        with self.lock:
+            startup = self.startup
+        if startup is not None:
+            startup.join(timeout=_STARTUP_LIMIT)
 
     def meters(self):
         owner = _owner()
-        if owner is None:
+        if owner is None or not self.metrics:
             return None
         # The command can enter the scope before telemetry starts. Initialise
         # on first use and share instruments across viewer request threads.
@@ -110,20 +159,28 @@ def _meters():
 @contextmanager
 def command():
     """Own the service instruments for one CLI invocation, including watch mode."""
-    if not any(
-        os.getenv(k) for k in ("OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")
-    ):
+    common = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+    metrics = bool(common or os.getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"))
+    traces = bool(common or os.getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"))
+    if not metrics and not traces:
         yield
         return
-    scope = _Scope()
+    scope = _Scope(metrics=metrics, traces=traces)
     token = _scope.set(scope)
     try:
         yield
     finally:
         _scope.reset(token)
+        scope.flush_traces()
         if scope.provider is not None:
             with suppress(*_SDK_ERRORS):
                 scope.provider.shutdown(timeout_millis=400)
+
+
+def flush_traces() -> None:
+    """Finish any spans held for startup before shutting down the job provider."""
+    if scope := _scope.get():
+        scope.flush_traces()
 
 
 @contextmanager
@@ -201,12 +258,14 @@ def post(role: str, *, model: str | None = None):
             trace_flags=trace.TraceFlags(parent["traceFlags"]),
         )
         context = trace.set_span_in_context(trace.NonRecordingSpan(sc), context)
+    scope = _scope.get()
     span = None
     began = time.monotonic()
-    with suppress(*_SDK_ERRORS):
-        span = owner.tracer.start_span(
-            "POST", context=context, kind=trace.SpanKind.CLIENT, attributes=attrs
-        )
+    if scope is None or scope.traces:
+        with suppress(*_SDK_ERRORS):
+            span = owner.tracer.start_span(
+                "POST", context=context, kind=trace.SpanKind.CLIENT, attributes=attrs
+            )
     response = _Response()
     token = _response.set(response)
     try:
@@ -216,6 +275,7 @@ def post(role: str, *, model: str | None = None):
         raise
     finally:
         elapsed = time.monotonic() - began
+        stamp = time.time_ns()
         _response.reset(token)
         if response.status is not None:
             labels[HTTP_RESPONSE_STATUS_CODE] = response.status
@@ -224,7 +284,10 @@ def post(role: str, *, model: str | None = None):
                 span.set_attributes(labels)
                 if ERROR_TYPE in labels:
                     span.set_status(trace.StatusCode.ERROR)
-                span.end()
+                if scope is None:
+                    span.end(end_time=stamp)
+                else:
+                    scope.end(owner, span, stamp)
             if meters := _meters():
                 meters.duration.record(elapsed, labels, context=context)
 
