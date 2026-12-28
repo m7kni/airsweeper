@@ -338,8 +338,8 @@ def _short_fields(value):
     return data
 
 
-def _short_link(dibits, first_slot):
-    """Four consecutive CACH fragments. No repair or state across missing bursts."""
+def _short_word(dibits, first_slot):
+    """Check four consecutive CACH fragments. Zero is a valid Null Message."""
     parts = []
     for k, expected in enumerate((1, 3, 3, 2)):
         piece = dibits(k * 144 - 66, 12)
@@ -367,7 +367,12 @@ def _short_link(dibits, first_slot):
     for shift in range(27, -1, -1):
         if remainder & (256 << shift):
             remainder ^= 0x107 << shift
-    if remainder:
+    return None if remainder else word
+
+
+def _short_link(dibits, first_slot):
+    word = _short_word(dibits, first_slot)
+    if word is None:
         return None
     fields = _short_fields(word >> 8)
     if fields is not None:
