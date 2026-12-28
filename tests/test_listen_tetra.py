@@ -216,8 +216,54 @@ def test_broadcast_sds():
     assert read(sds + "10" + "1" * 64 + "0")[0]["data_hex"] == "ff" * 8
     text = sds + "11" + f"{32:011b}" + "000000100000000101001111010010110"
     assert read(text)[0]["text"] == "OK"
-    assert not read(text, private=True)
+    # Clear addressed CMCE is in scope too. An SSI alone does not say group or individual.
+    addressed = read(text, private=True)[0]
+    assert addressed["type"] == "sds" and addressed["text"] == "OK"
+    assert addressed["destination"] == (1 << 24) - 2
+    assert "broadcast_address" not in addressed
+    assert not read(text, private=True, cipher=True)
     assert not read(text, cipher=True)
     protected = read(sds + "11" + f"{16:011b}" + "10001000111111110")[0]
     assert protected["encrypted"] and "frame_hex" not in protected and "data_hex" not in protected
     assert not read(sds + "11" + "1" * 11)
+
+
+def test_aach_three_uncertain_bits():
+    from airsweeper.listen.tetra import _assign
+    from airsweeper.synth.tetra import _scrambling, _turns
+
+    word = np.array([int(b) for b in "100000000000001001101101100000"], np.uint8)
+    cell = {"colour_code": 0, "parties": [], "frame": 18, "slot": 4}
+    values = np.exp(0.25j * np.pi * _turns(word ^ _scrambling(30)))
+    for i in (0, 4, 13):
+        values.imag[i] *= -0.1
+    result = _assign(values, cell, 1)
+    assert result is not None, "lost a correctable access assignment"
+    assert result["header"] == 2 and result["downlink_marker"] == 0
+    assert result["corrected_bits"] == 3
+    values.real[6] *= -0.1
+    assert _assign(values, cell, 1) is None
+
+
+def test_addressed_calls_and_location():
+    def receive(cmce):
+        body = "0000010010" + cmce
+        size = (40 + len(body) + 7) // 8
+        return _downlink("0010000" + f"{size:06b}001{42:024b}" + body, 268)
+
+    call = f"{17:014b}"
+    setup = "00111" + call + "000100" + "00000100" + "01000100"
+    grant = "01011" + call + "010000"
+    for body, kind in ((setup, "d-setup"), (grant, "d-tx-granted")):
+        fields = receive(body)[0]
+        assert fields["type"] == kind and fields["destination"] == 42
+        assert fields["call_id"] == 17 and fields["transmission_grant"] == 1
+    assert not receive(grant[:-3] + "100")
+    assert not receive(setup[:28] + "1" + setup[29:])
+
+    # TS 100 392-18-1 table 6.1: one quantisation step either side of zero.
+    lip = "00001010" + "0000" + "1" * 25 + f"{1:024b}" + "0" * 23
+    sds = "0111101" + f"{123:024b}11{len(lip):011b}"
+    report = receive(sds + lip + "0")[0]
+    assert report["longitude"] == -360 / 2**25 and report["latitude"] == 180 / 2**24
+    assert not receive(sds[:-11] + f"{len(lip) - 1:011b}" + lip[:-1] + "0")
