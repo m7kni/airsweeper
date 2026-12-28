@@ -305,6 +305,16 @@ and to SSTV Martin M1, Scottie S1, Robot 36 and PD90. The other profiles lack
 a confirmed positive signal test. Starting a modem or parsing a sample output
 line alone does not establish reception.
 
+## Read weather fax
+
+Use `--mode wefax` on a contiguous USB capture that includes the phasing lines.
+Give `listen` the frequency 1.9 kHz above the USB dial, not the dial frequency itself.
+The command reads IOC 576 charts at 120 lines per minute. Add `--save-data` and
+`--database` to save a private PPM and its measured observation. The observation
+marks whether the stop tone was found. It does not verify the picture's contents.
+This mode is available only in offline `listen`, not in harvest. It has been tested
+with invented signals only.
+
 ## Reuse the decoder on Linux
 
 For many short transmissions you can avoid loading the same shared libraries for every stretch.

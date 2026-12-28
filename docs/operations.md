@@ -726,6 +726,14 @@ airsweeper remove --before 2026-06-01
 
 This deletes samples and keeps their results. It says how much it will delete, and asks first.
 
+## SondeHub settings
+
+`airsweeper integrations sondehub` is off by default. Sending checked weather balloon fixes to
+local software needs both `enabled = true` in `[sondehub]` and `--execute`. Your receiver position
+stays out unless you separately enable `[sondehub.receiver]` and choose a rounding grid.
+See [Preview a SondeHub handoff](sondehub-operations.md) for the settings and how to keep the
+delivery record so retries do not repeat accepted fixes.
+
 ## Ask who might use a frequency
 
 The UK pack comes with a cut-down copy of Ofcom's licence register. A signal's page lists up to 20 possible matches by frequency. Named entries come first, then compatible emissions, then nearer sites if you set a location. A match is a possibility, not proof. To get the current register:

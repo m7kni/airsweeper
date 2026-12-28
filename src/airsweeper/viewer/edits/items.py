@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, LiteralString
 from uuid import UUID
 
 from psycopg import AsyncConnection
@@ -33,6 +33,37 @@ _SAME = "e.uid=left({w}.key,32)::uuid AND e.event_key={w}.key"
 
 
 _WANTED = "unnest(%(keys)s::text[],%(recordings)s::uuid[]) w(key,recording)"
+
+
+DEFERRED: LiteralString = "ARRAY(SELECT jsonb_build_array(key,recording) FROM anchors WHERE moved)"
+
+
+def remembering(targets: LiteralString) -> LiteralString:
+    """Anchor new event IDs under the edit lock. Return possible moves via DEFERRED."""
+    # A new anchor would take the destination away from a moved item. Defer
+    # just the matches with a nearby, now absent anchor (using item_near),
+    # rather than moving the whole set of receipts through Python.
+    return f"""anchors AS MATERIALIZED (
+        SELECT e.event_key AS key,r.uid AS recording,e.kind::text AS kind,p.name AS protocol,
+            e.freq_hz,e.t,e.sample_start AS sample,e.id AS event,{_ALONE} AS alone,
+            EXISTS(SELECT FROM viewer.item i
+                WHERE i.recording=r.uid AND i.freq_hz=e.freq_hz AND i.kind=e.kind::text
+                AND i.protocol IS NOT DISTINCT FROM p.name AND i.state='linked' AND i.alone
+                AND i.t BETWEEN e.t-{NEAR} AND e.t+{NEAR}
+                AND NOT EXISTS(SELECT FROM radio.event old WHERE old.recording_id=r.id
+                    AND old.uid=left(i.key,32)::uuid AND old.event_key=i.key)) AS moved
+        FROM ({targets}) w CROSS JOIN LATERAL (SELECT * FROM radio.event WHERE id=w.id OFFSET 0) e
+        JOIN radio.recording r ON r.id=e.recording_id LEFT JOIN radio.protocol p ON p.id=e.protocol_id
+        WHERE NOT EXISTS(SELECT FROM viewer.item i WHERE i.key=e.event_key AND i.recording=r.uid)),
+    tracked AS (INSERT INTO viewer.item(key,recording,kind,protocol,freq_hz,t,sample,event,alone)
+        SELECT key,recording,kind,protocol,freq_hz,t,sample,event,alone FROM anchors WHERE NOT moved
+        ON CONFLICT(key,recording) DO NOTHING)"""
+
+
+async def finish_remembering(conn: AsyncConnection, deferred: list[list[str]]) -> None:
+    """Reconcile and anchor only the references the bulk insert could not safely remember."""
+    if deferred:
+        await locate(conn, [(key, UUID(recording)) for key, recording in deferred])
 
 
 def _pairs(wanted: Sequence[tuple[str, UUID]]) -> dict[str, Any]:

@@ -8,6 +8,7 @@ from psycopg.types.json import Jsonb
 
 from airsweeper.viewer import alerts, jobs, refresh, unknown, webhook
 from airsweeper.viewer.db import Database
+from airsweeper.viewer.edits import store
 from airsweeper.viewer.query import Filter
 from airsweeper.viewer.refresh import receptions, rules, search_items
 
@@ -17,6 +18,7 @@ from airsweeper.viewer.refresh import receptions, rules, search_items
 )
 async def check(conn: AsyncConnection, recording: UUID) -> None:
     """Commit the matches with the load stamp. Never send a webhook in this transaction."""
+    await store.lock(conn)  # take the same locks, in order, as saving an alert
     await refresh.hold_search(conn)
     rows = await conn.execute("""SELECT id,filters,alert,unread FROM viewer.follow
         WHERE alert_on ORDER BY id FOR UPDATE""")

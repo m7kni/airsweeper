@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 import sqlite3
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
@@ -81,8 +83,14 @@ class Catalogue:
             self.db = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True, timeout=30)
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
-            self.db = sqlite3.connect(path, timeout=60, isolation_level=None)
-            self.db.execute("PRAGMA journal_mode=WAL")
+            # The WAL switch cannot run inside the migration transaction. Lock a
+            # separate inode so closing it cannot release SQLite's record locks.
+            sidecar = path.with_name("." + path.name + ".open")
+            flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
+            with os.fdopen(os.open(sidecar, flags, 0o600), "r+b") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                self.db = sqlite3.connect(path, timeout=60, isolation_level=None)
+                self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA foreign_keys=ON")
             self._migrate()
         # Retention queries also run against old rows before the analyser adopts their sidecars.

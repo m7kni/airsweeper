@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 from airsweeper import __version__, diagnostics, packs
 from airsweeper.config import ConfigError, PassPlan, load
 from airsweeper.listen_devices import DEVICES, FAMILIES
-from airsweeper.listen_readers import NARROW_MODES
+from airsweeper.listen_readers import NARROW_MODES, OFFLINE_PICTURE_READERS
 from airsweeper.storage import GB, Folder
 
 if TYPE_CHECKING:
@@ -77,6 +77,7 @@ _LISTEN_MODE_GROUPS = {
         "nxdn-data",
     ),
     **FAMILIES,
+    "offline pictures": tuple(OFFLINE_PICTURE_READERS),
 }
 
 
@@ -149,7 +150,7 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument(
         "--save-data",
         action="store_true",
-        help="save checked positions and messages in the private database",
+        help="save private data, including checked messages, positions and pictures",
     )
     command.add_argument(
         "--mode",
@@ -163,6 +164,10 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--to", dest="before", metavar="ISO_TIME")
     command = add("analyse", "only analyse")
     command.add_argument("--once", action="store_true", help="stop when nothing is left to do")
+    integrations = commands.add_parser("integrations", help="run an opt-in integration")
+    integrations.add_subparsers(required=True).add_parser(
+        "sondehub", help="preview or send checked weather balloon telemetry to a local receiver"
+    )
     commands.add_parser("cluster", help="run and control a shared harvest across machines")
     commands.add_parser("cluster-plan", help="plan a shared harvest from recordings or a catalogue")
     commands.add_parser("cluster-check", help="check a shared harvest node before seeding")
@@ -960,6 +965,10 @@ def _listen_modes(argv: Sequence[str]) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     values = list(sys.argv[1:] if argv is None else argv)
+    if values[:2] == ["integrations", "sondehub"]:
+        from airsweeper.sondehub_command import command as sondehub
+
+        return sondehub(values[2:], prog="airsweeper integrations sondehub")
     if values[:1] == ["cluster"]:
         from airsweeper.harvest import cluster
 
@@ -1000,7 +1009,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         worker = args.command == "_job"
         role = args.kind if worker else args.command
-        with diagnostics.command(role, worker=worker) as run:
+        with diagnostics.command(role, worker=worker, once=getattr(args, "once", False)) as run:
             with diagnostics.phase("load"):
                 app = App(args)
                 command: Callable[[], int] = getattr(

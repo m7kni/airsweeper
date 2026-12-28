@@ -117,6 +117,11 @@ def _connect(
             )
 
         if not read_only and v < 2:
+            if v == 1:
+                # Version one indexed inserts only. Repair edits and deletions
+                # under the open lock before the upgrade marks this store as v2.
+                with db:
+                    db.execute("INSERT INTO search(search) VALUES('rebuild')")
             db.executescript(Path(__file__).with_name("listen_observations.sql").read_text())
         if (
             not read_only
