@@ -201,11 +201,6 @@ def test_reader_minimum_raises_rate_of_observer_cut(tmp_path: Path) -> None:
     )
     source.close()
     path = tmp_path / f"{meta.name}.sigmf-meta"
-    work, observed = _direct(tmp_path / "observed", path, "observe", WIDTH, cache=True)
-    (cut,) = observed.cuts
-    assert cut["sigmf"] and cut["rate"] == 1_000_000
-    _, direct = _direct(tmp_path / "direct", path, "packet-dme", WIDTH)
-    assert direct.cuts[0]["rate"] == 2_400_000
 
     def measurements(result):
         return [
@@ -214,13 +209,39 @@ def test_reader_minimum_raises_rate_of_observer_cut(tmp_path: Path) -> None:
             if kind == "observations" and item["mode"] == "dme"
         ]
 
-    expected = measurements(direct)
-    assert expected
-    replay = _replay(work, "packet-dme", WIDTH, _args("packet-dme", "auto"))
-    assert measurements(replay) == expected
-    assert not backfill.locate(
-        _args("packet-dme", "cache"), work.folder, backfill.Plan(), str(path), meta, cut.copy()
-    )
+    outcomes = []
+    for cache in (True, False):
+        folder = tmp_path / ("cached" if cache else "original")
+        work, observed = _direct(folder / "observed", path, "observe", WIDTH, cache=cache)
+        (cut,) = observed.cuts
+        assert cut["rate"] == 1_000_000
+        _, direct = _direct(folder / "direct", path, "packet-dme", WIDTH, cache=cache)
+        (target,) = direct.cuts
+        assert target["rate"] == 2_400_000
+        for entry in (cut, target):
+            if cache:
+                assert entry["sigmf"] and "unquantised" not in entry
+            else:
+                assert entry["index_only"] and entry["unquantised"]
+
+        expected = measurements(direct)
+        assert expected
+        replay = _replay(work, "packet-dme", WIDTH, _args("packet-dme", "auto"))
+        assert measurements(replay) == expected
+        assert not backfill.locate(
+            _args("packet-dme", "cache"), work.folder, backfill.Plan(), str(path), meta, cut.copy()
+        )
+
+        # Width depends on IQ precision. Compare it exactly within each mode above.
+        discrete = []
+        for offset, variant, values in expected:
+            by_name = {m["name"]: m for m in values}
+            assert by_name["filtered_pulse_width"]["value"] > 0
+            discrete.append(
+                (offset, variant, by_name["spacing"], by_name["pair_rate"], by_name["duty"])
+            )
+        outcomes.append(discrete)
+    assert outcomes[0] == outcomes[1]
 
 
 @pytest.mark.parametrize(
