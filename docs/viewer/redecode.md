@@ -6,7 +6,9 @@ reader: operator
 
 # Decode a paging clip again
 
-Use a local viewer on the loopback address with an [edit connection](edits-and-backup.md) and a [clip folder](files.md). Run `airsweeper viewer migrate` before starting the viewer. Wait for the worker to catalogue the clips. No decode or new listen starts automatically.
+Set up an [edit connection](edits-and-backup.md) and a [clip folder](files.md). Run `airsweeper viewer migrate` before starting the viewer. Wait for the worker to catalogue the clips. No decode or new listen starts automatically.
+
+By default, reading a clip again is only available when the viewer listens on loopback. To enable it in a container that listens on all interfaces, set `AIRSWEEPER_ALLOW_REDECODE=true` in the viewer container's environment. Only do this if everyone who can reach the viewer is trusted. The viewer has no login, and anyone who can reach it can request new readings and see their results. Set `AIRSWEEPER_ALLOW_REDECODE=false` to turn it off even on loopback. An edit connection is required either way.
 
 Open **Decode again** on a POCSAG or FLEX message. The viewer offers only clips that the item may download and that have no silenced sections. A stored spectrum alone has no samples to decode. Encrypted messages, protected bodies and excluded types are not eligible.
 

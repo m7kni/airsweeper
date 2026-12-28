@@ -172,6 +172,9 @@ class Airband:
             # Whisper marks a missing closing timestamp with -1.
             if end == -1:
                 end = float(chunks[i + 1].start_ts) if i + 1 < len(chunks) else duration
+            # Keep the words in the full reading, but do not invent a timed span.
+            if 0 <= start == end <= duration:
+                continue
             if not 0 <= start < end < math.inf or start >= duration:
                 raise ValueError
             end = min(end, duration)
@@ -183,9 +186,13 @@ class Airband:
 def load(model, directory):
     ov = importlib.import_module("openvino")
     core = ov.Core()
-    (gpu,) = [d for d in core.available_devices if d.startswith("GPU")]
-    if core.get_property(gpu, "DEVICE_TYPE") != ov.properties.device.Type.DISCRETE:
-        raise ValueError
+    # Require exactly one discrete card, even when integrated graphics are visible.
+    (gpu,) = [
+        d
+        for d in core.available_devices
+        if d.startswith("GPU")
+        and core.get_property(d, "DEVICE_TYPE") == ov.properties.device.Type.DISCRETE
+    ]
     options = {"NUM_STREAMS": "1", "PERFORMANCE_HINT": "LATENCY"}
     if model == "cohere-transcribe-2":
         return Cohere(directory / "cohere", core, gpu, options)

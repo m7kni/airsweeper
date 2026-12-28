@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -48,7 +48,8 @@ def locks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     place = tmp_path / "locks"
     monkeypatch.setenv("AIRSWEEPER_LOCKS", str(place))
     monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
-    monkeypatch.delenv(sources.FOUND, raising=False)
+    # Register cleanup even when run publishes capabilities into a previously unset variable.
+    monkeypatch.setenv(sources.FOUND, "[]")
     return place
 
 
@@ -74,6 +75,50 @@ def test_each_command_has_the_lock_while_it_has_the_radio(
     assert main([command, "--data", str(tmp_path)]) == 0
     assert seen
     assert all(seen)
+    assert not in_use()
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_independent_recorders_can_share_the_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scheduled: bool
+) -> None:
+    settings = SETTINGS.replace(
+        "[[pass]]",
+        """high_hz = 50100000
+[[radio]]
+label = "other"
+driver = "synthetic"
+serial = "two"
+rate_hz = 250000
+low_hz = 50100000
+[[pass]]""",
+    ).replace("50.1]]", "50.1], [51.0, 51.1]]")
+    (tmp_path / "config.toml").write_text(settings)
+    options = ["record", "--data", str(tmp_path), "--radio"]
+    started = False
+
+    class Overlap(Synthetic):
+        def capture(self, *args, **kwargs):
+            nonlocal started
+            if not started:
+                started = True
+                # No supervisor or shared environment: the second CLI must discover both radios.
+                command = [sys.executable, "-m", "airsweeper", *options, "other"]
+                if scheduled:
+                    command.extend(["--at", "2000-01-01T00:00:00Z"])
+                result = subprocess.run(
+                    command, check=False, capture_output=True, text=True, timeout=30
+                )
+                assert result.returncode == 0, result.stderr
+                assert list((tmp_path / "recordings").glob("*_other.sigmf-meta"))
+                with pytest.raises(lock.Refused, match="planned"):
+                    sources.open_source(RADIO)
+            return super().capture(*args, **kwargs)
+
+    monkeypatch.setattr("airsweeper.sources.synthetic.Synthetic", Overlap)
+    assert main([*options, RADIO.label]) == 0
+    assert started
+    assert list((tmp_path / "recordings").glob("*_made-up.sigmf-meta"))
     assert not in_use()
 
 
@@ -135,13 +180,106 @@ def test_live_asks_and_a_plan_takes(locks: Path) -> None:
     assert not other.wanted()
     with pytest.raises(lock.Refused, match="planned"):
         lock.Live(RADIO)
-    second = lock.Planned(RADIO)  # two plans never wait for each other: the driver decides
-    second.close()
+    with pytest.raises(lock.Refused, match="planned"):
+        lock.Planned(RADIO)
     assert in_use()
     plan.close()
     lock.Live(RADIO).close()
     other.close()
     assert not any("one" in path.name for path in locks.iterdir()), "a serial number is private"
+
+
+def test_capabilities_arriving_during_discovery_expire_with_the_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with closing(lock.Planned(RADIO)) as owner:
+        # The owner is opening its device when the other recorder asks about it.
+        monkeypatch.setattr(time, "sleep", lambda _: owner.publish(INFO))
+        assert sources.describe(RADIO, other=True) == INFO
+        assert in_use()
+        with pytest.raises(lock.Refused, match="planned"):
+            sources.open_source(RADIO)
+    assert lock.published(RADIO, recording=True) is None
+
+
+def test_missing_rtl_serial_is_not_the_remaining_radio(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rtlsdr, "serials", lambda: ["present"])
+    missing = Radio("x", "rtlsdr", "absent")
+    with pytest.raises(lock.Refused, match="not plugged in"):
+        lock.Live(missing)
+    with pytest.raises(lock.Refused, match="not plugged in"):
+        lock.Planned(missing)
+    lock.Live(Radio("y", "rtlsdr", "present")).close()
+
+
+def test_planned_overlap_is_refused_across_processes() -> None:
+    with closing(lock.Planned(RADIO)):
+        code = """from airsweeper.config import Radio
+from airsweeper.sources import lock
+try:
+    lock.Planned(Radio('other-label', 'synthetic', 'one')).close()
+except lock.Refused:
+    print('refused')
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, timeout=30, check=True
+        )
+        assert result.stdout.strip() == "refused"
+        lock.Planned(Radio("other", "synthetic", "two")).close()
+    lock.Planned(RADIO).close()
+
+
+@pytest.mark.parametrize("command", ["run", "record"])
+def test_scheduled_handoff_never_releases_the_radio(
+    command: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from airsweeper.supervise import Supervisor
+
+    (tmp_path / "config.toml").write_text(SETTINGS)
+    original = sources.describe
+
+    def describe(radio: Radio, **kwargs) -> RadioInfo:
+        assert in_use(), "claim lost before description"
+        return original(radio, **kwargs)
+
+    def supervise(keeper: Supervisor) -> int:
+        assert in_use(), "claim lost before spawn"
+        with pytest.raises(lock.Refused):
+            lock.Planned(RADIO)
+        recorder = keeper.parts[0]
+        try:
+            keeper._look(recorder)
+            assert recorder.process and recorder.process.wait(60) == 0
+            keeper._look(recorder)
+            assert not in_use(), "claim outlived the recorder"
+        finally:
+            keeper._end()
+        return 0
+
+    monkeypatch.setattr(sources, "describe", describe)
+    monkeypatch.setattr(Supervisor, "run", supervise)
+    assert main([command, "--data", str(tmp_path), "--at", "2000-01-01T00:00:00Z"]) == 0
+    assert list((tmp_path / "recordings").rglob("*.sigmf-meta"))
+    assert not in_use()
+
+
+def test_scheduled_overlap_releases_the_other_radios(monkeypatch: pytest.MonkeyPatch) -> None:
+    other_radio = Radio("other", "synthetic", "two")
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(time, "sleep", advance)
+    with closing(lock.Planned(other_radio)):
+        with pytest.raises(lock.Refused, match="planned"), lock.wait([RADIO, other_radio], now + 3):
+            pytest.fail("a busy radio must stop the scheduled run")
+        assert not in_use()
+        lock.Planned(RADIO).close()
+        with pytest.raises(lock.Refused, match="planned"):
+            lock.Planned(other_radio)
 
 
 def test_a_plan_that_died_leaves_nothing(locks: Path) -> None:

@@ -4,6 +4,8 @@
 // in KEYS. A shortcut whose command nobody has added does nothing and is not in the help.
 import { inform } from "./dialog.js";
 import { $, $$, h } from "./dom.js";
+import { check } from "./parts.js";
+import { keep, settings } from "./settings.js";
 
 const KEYS = {
   "/": ["search", "Go to the search box"],
@@ -19,8 +21,20 @@ const KEYS = {
 };
 const PLACES = { h: "home", s: "search", c: "calls", w: "workbench", l: "live" };
 const commands = new Map();
+let chordAt = 0;
 
 export const command = (name, run) => commands.set(name, run);
+
+export const singleKeysEnabled = () => settings.singleKeyShortcuts !== false;
+
+/** Refresh the shortcut controls after a preference change in this tab or another. */
+export function drawShortcuts() {
+  const on = singleKeysEnabled();
+  if (!on) chordAt = 0;
+  $("#topq").placeholder = on ? "Search everything  ( / )" : "Search everything";
+  const toggle = $("dialog[open] #single-key-shortcuts");
+  if (toggle) toggle.checked = on;
+}
 
 const typing = (el) =>
   el.isContentEditable || el.matches("textarea, select, input:not([type=checkbox], [type=radio], [type=range])");
@@ -37,8 +51,16 @@ export function help() {
     .filter(([, [name]]) => commands.has(name))
     .map(([key, [, text]]) => [key === " " ? "Space" : key, text]);
   rows.push(["g then h, s, c, w, l", "Home, Search, Calls, Workbench, Live"]);
-  inform("Keyboard shortcuts", h("dl", { class: "keys" },
-    rows.map(([key, text]) => h("div", {}, h("dt", {}, h("kbd", {}, key)), h("dd", {}, text)))));
+  const toggle = check("Enable single-key shortcuts", {
+    id: "single-key-shortcuts", checked: singleKeysEnabled(), on: { change(event) {
+      keep({ singleKeyShortcuts: event.target.checked });
+      drawShortcuts();
+    } },
+  });
+  inform("Keyboard shortcuts", toggle,
+    h("p", { class: "quiet" }, "This also controls ‘g then’ navigation. Enter and Escape still work when shortcuts are off."),
+    h("dl", { class: "keys" },
+      rows.map(([key, text]) => h("div", {}, h("dt", {}, h("kbd", {}, key)), h("dd", {}, text)))));
 }
 
 /** go(screen) opens a screen. */
@@ -47,15 +69,16 @@ export function startShortcuts(go) {
   command("previous", () => step(-1));
   command("open", null); // Enter presses the button of the row that has the focus
   command("help", help);
-  let g = 0;
+  drawShortcuts();
   document.addEventListener("keydown", (event) => {
     const { key, target } = event;
     if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
     if ($("dialog[open]") || typing(target)) return;
+    if (!singleKeysEnabled() && key.length === 1) return;
     if (key === " " && target.closest("button, a, summary, input, [tabindex='0']")) return;
     if (event.repeat && key !== "j" && key !== "k") return;
-    const place = Date.now() - g < 1200 && Object.hasOwn(PLACES, key) && PLACES[key];
-    g = key === "g" ? Date.now() : 0;
+    const place = chordAt && Date.now() - chordAt < 1200 && Object.hasOwn(PLACES, key) && PLACES[key];
+    chordAt = key === "g" ? Date.now() : 0;
     const run = place ? () => go(place) : Object.hasOwn(KEYS, key) && commands.get(KEYS[key][0]);
     if (!run) return;
     event.preventDefault();

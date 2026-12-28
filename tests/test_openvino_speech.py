@@ -44,6 +44,41 @@ def test_only_one_discrete_device(core, tmp_path):
             worker.load("atc-whisper", tmp_path)
 
 
+@pytest.mark.parametrize("discrete", ["GPU.0", "GPU.1"])
+def test_whisper_on_mixed_devices(core, tmp_path, monkeypatch, discrete):
+    core.available_devices = ["CPU", "GPU.0", "GPU.1"]
+    types = {d: "discrete" if d == discrete else "integrated" for d in ("GPU.0", "GPU.1")}
+    core.get_property = lambda device, key: types[device]
+
+    def pipeline(path, device, **options):
+        assert device == discrete
+        return SimpleNamespace(generate=lambda *a, **kw: SimpleNamespace(texts=[], chunks=[]))
+
+    monkeypatch.setitem(sys.modules, "openvino_genai", SimpleNamespace(WhisperPipeline=pipeline))
+    assert _run("atc-whisper", _frame(1), tmp_path) == [
+        {"text": "", "segments": [], "gpu_mib": None}
+    ]
+
+
+def test_whisper_zero_duration_keeps_words_without_inventing_times(core, tmp_path, monkeypatch):
+    chunks = [
+        SimpleNamespace(text="red", start_ts=0, end_ts=-1),
+        SimpleNamespace(text="green", start_ts=0, end_ts=1),
+        SimpleNamespace(text="blue", start_ts=1, end_ts=1),
+    ]
+    result = SimpleNamespace(texts=["red green blue"], chunks=chunks)
+    model = SimpleNamespace(generate=lambda *a, **kw: result)
+    genai = SimpleNamespace(WhisperPipeline=lambda *a, **kw: model)
+    monkeypatch.setitem(sys.modules, "openvino_genai", genai)
+    assert _run("atc-whisper", _frame(1), tmp_path) == [
+        {
+            "text": "red green blue",
+            "segments": [{"text": "green", "start": 0, "end": 1, "confidence": None}],
+            "gpu_mib": None,
+        }
+    ]
+
+
 def test_whisper_timing_loops_and_duplicate_memory_handles(core, tmp_path, monkeypatch):
     for name, client, size in [("a", 1, "512 KiB"), ("b", 1, "512 KiB"), ("c", 2, "2 MiB")]:
         (tmp_path / name).write_text(
@@ -82,13 +117,21 @@ def test_cohere_rejects_whole_capped_call_and_recovers(core, tmp_path, monkeypat
         "attention_mask": SimpleNamespace(sum=lambda _: SimpleNamespace(numpy=lambda: [2])),
         "decoder_input_ids": np.array([[13764]]),
     }
+
+    def process(samples, **kw):
+        (audio,) = samples
+        if len(audio) < 16000:
+            assert len(audio) == 480 and np.all(audio[1:] == 0)
+        return batch
+
+    words = {13764: "", 0: "repeat " * 20, 1: "red", 2: "green"}
     processor = SimpleNamespace(
-        apply_transcription_request=lambda *a, **kw: batch,
-        decode=lambda tokens, **kw: "red" if tokens[-1] == 1 else "green",
+        apply_transcription_request=process,
+        decode=lambda tokens, **kw: words[tokens[-1]],
     )
     auto = SimpleNamespace(from_pretrained=lambda *a, **kw: processor)
     monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(AutoProcessor=auto))
-    pieces = iter([[1, 3], [1] * 450, [1, 3], [2, 3]])
+    pieces = iter([[1, 3], [1] * 450, [1, 3], [2, 3], [0, 3], [1, 3], [3]])
 
     def infer(inputs, **kw):
         if "audio_features" in inputs:
@@ -102,8 +145,14 @@ def test_cohere_rejects_whole_capped_call_and_recovers(core, tmp_path, monkeypat
     core.read_model = lambda _: SimpleNamespace(reshape=lambda shapes: None)
     core.compile_model = lambda *a: SimpleNamespace(create_infer_request=lambda: core)
     core.infer = infer
-    first, second = _run("cohere-transcribe-2", _frame(29) * 2, tmp_path)
-    assert first == {"failure": "invalid_response"}
+    data = _frame(29) * 2 + _frame(10) + _frame(28 + 1 / 16000)
+    first, second, loop, silent_tail = _run("cohere-transcribe-2", data, tmp_path)
+    assert first == loop == {"failure": "invalid_response"}
+    assert silent_tail == {
+        "text": "red",
+        "segments": [{"text": "red", "start": 0, "end": 28, "confidence": pytest.approx(0.5)}],
+        "gpu_mib": None,
+    }
     assert second == {
         "text": "red green",
         "segments": [

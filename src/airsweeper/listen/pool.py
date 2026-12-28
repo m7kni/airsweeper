@@ -75,12 +75,13 @@ class _Worker:
             raise ValueError(f"decoder pool {reason}") from error
         diagnostics.pooled(time.monotonic() - began, reply[0], restart)
         if reply[0]:
-            raise ValueError(f"dsd-fme exited with status {reply[0]}")
+            raise ValueError(f"{command[0]} exited with status {reply[0]}")
 
 
 class _Pool(Dsd):
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, forward_program: bool):
         self.path = path
+        self.forward_program = forward_program
         self.local = threading.local()
         self.workers: list[_Worker] = []
         self.lock = threading.Lock()
@@ -90,23 +91,25 @@ class _Pool(Dsd):
             self.local.worker = _Worker(self.path)
             with self.lock:
                 self.workers.append(self.local.worker)
-        # The given pool is already linked to its own vocoder. Its protocol
-        # uses a fixed argv[0], independent of standalone tools on PATH.
-        self.local.worker.execute(["dsd-fme", *command[1:]], folder, seconds)
+        # Older listen launchers require the original fixed wire name.
+        if not self.forward_program:
+            command = ["dsd-fme", *command[1:]]
+        self.local.worker.execute(command, folder, seconds)
 
 
 @contextmanager
-def decoder_pool(path: Path | None) -> Generator[Dsd | None]:
-    """The caller joins the listen executor before releasing these processes."""
+def decoder_pool(path: Path | None, *, forward_program: bool = False) -> Generator[Dsd | None]:
+    """Join callers before exit. Forwarding the reader name requires a current launcher."""
     if path is None:
         yield None
         return
+    option = "AIRSWEEPER_HARVEST_DECODER_POOL" if forward_program else "--decoder-pool"
     if not sys.platform.startswith("linux"):
-        raise ValueError("--decoder-pool requires Linux")
+        raise ValueError(f"{option} requires Linux")
     path = path.resolve()
     if not path.is_file() or not os.access(path, os.X_OK):
-        raise ValueError("--decoder-pool needs an executable file")
-    pool = _Pool(path)
+        raise ValueError(f"{option} needs an executable file")
+    pool = _Pool(path, forward_program)
     try:
         yield pool
     finally:
