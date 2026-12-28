@@ -71,6 +71,7 @@ class Part:
     tunings: list[Part] = field(default_factory=list)  # other readings of the same transmission
     grant_system: str | None = None
     restricted: bool = False
+    conflicting_address: bool = False
 
 
 def _part(row, grants=None):
@@ -177,6 +178,7 @@ def _part(row, grants=None):
         ),
         grant_system=grant_system,
         restricted=bool(encrypted),
+        conflicting_address=bool(conflict),
     )
 
 
@@ -221,6 +223,23 @@ def _compatible(a, b):
     )
 
 
+def _route_reading(readings):
+    """Use one observed route covering every known clue, never a composite."""
+    if any(one.conflicting_address for one in readings):
+        return None
+
+    # A bare destination and an identified talk group can have the same value.
+    # Include the actual audience too, so a private pair cannot stand for a group.
+    def evidence(one):
+        audience = one.route[7]
+        clues = (*one.clues[1:], audience if audience[0] != "unknown" else None)
+        return {(i, value) for i, value in enumerate(clues) if value is not None}
+
+    facts = [evidence(one) for one in readings]
+    required = set().union(*facts)
+    return next((one for one, seen in zip(readings, facts, strict=True) if seen == required), None)
+
+
 def _receivers(parts):
     """Match entire transmissions, not just the first tuning that happens to fit."""
     groups = []
@@ -246,16 +265,40 @@ def _receivers(parts):
         else:
             match.append(part)
     for group in groups:
-        best = max(group, key=lambda one: one.quality)
         readings = [one for p in group for one in (p, *p.tunings)]
-        best.tunings = [one for one in readings if one is not best]
+        if len(readings) == 1:
+            yield readings[0]
+            continue
         if any(one.clues[0] for one in readings):
+            best = max(group, key=lambda one: one.quality)
             for one in readings:
                 one.restricted = True
                 one.grant_system = None
             # Only positive-duration calls can be copies. Keep any extra
             # disambiguating suffix after the route's restriction flag.
             best.route = (*best.route[:8], True, *best.route[9:])
+        else:
+            # The best tuning for matching may have won on its route clues.
+            # Prefer stronger sound from an equally whole turn by the same speaker.
+            best = max(
+                (
+                    one
+                    for part in group
+                    for one in (part, *part.tunings)
+                    if one.speaker == part.speaker and one.end - one.start >= part.end - part.start
+                ),
+                key=lambda one: one.quality,
+            )
+            route = _route_reading(readings)
+            if route is None:
+                best.route += (best.key,)
+            else:
+                best.route = route.route
+                for one in readings:
+                    one.reason = route.reason
+        for one in readings:
+            one.tunings = []
+        best.tunings = [one for one in readings if one is not best]
         yield best
 
 

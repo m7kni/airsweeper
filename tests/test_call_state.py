@@ -476,6 +476,12 @@ def test_receiver_route(tmp_path, played, reverse, same_recording):
         ({}, {}, {"destination": "other"}),
         ({}, {}, {"slot": 2}),
         ({}, {"destination": "other", "talkgroup": "team"}, {}),
+        (
+            {"talkgroup": "team"},
+            {"group": False},
+            {"source": "team", "destination": "left", "group": False},
+        ),
+        ({"group": True}, {"group": None}, {}),
     ],
 )
 def test_receiver_route_needs_one_reading(tmp_path, strong, detail, reply):
