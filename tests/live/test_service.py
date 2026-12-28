@@ -14,13 +14,16 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from starlette.testclient import TestClient
 
 from airsweeper.catalogue import Catalogue
-from airsweeper.config import Radio
+from airsweeper.config import Radio, load
+from airsweeper.live.app import create_app
 from airsweeper.sigmf import read_meta
 from airsweeper.sources import lock
+from airsweeper.storage import Folder
 from tests.live.programs import Bench, Events
-from tests.live.simulated import AIR_HZ, RATE, VOICE_HZ
+from tests.live.simulated import AIR_HZ, RADIO_COMMAND, RATE, VOICE_HZ
 from tests.live.waiting import until
 
 
@@ -93,9 +96,9 @@ def test_a_driver_that_hangs_is_stopped_for_a_plan(bench: Bench) -> None:
     bench.start()
     bench.tune("a", VOICE_HZ)
     bench.fault("made-up-1", "hang")
+    until((bench.root / "usb" / "made-up-1.hung").exists, what="the live driver hanging")
+    bench.fault("made-up-1")  # the plan's driver must work
     plan = bench.record()
-    time.sleep(1.5)
-    bench.fault("made-up-1")
     assert plan.wait(30) == 0, plan.stdout and plan.stdout.read()
     assert len(bench.planned()) == 1
 
@@ -202,6 +205,10 @@ def test_a_restart_forgets_no_recording(bench: Bench, how: signal.Signals) -> No
     empty = None
     if how == signal.SIGKILL:  # and one that gets no samples at all
         bench.tune("b", VOICE_HZ)
+        # Tune can answer before the listening driver starts. Only the next
+        # capture, for the recording, should see the fault at start-up.
+        with Events(bench.port, "/v1/radios/b/events") as events:
+            until(lambda: events.of("spectrum"), what="samples from b")
         bench.fault("made-up-2", "late")
         empty = bench.begin("b", 30)
     service.send_signal(how)
@@ -220,7 +227,8 @@ def test_a_restart_forgets_no_recording(bench: Bench, how: signal.Signals) -> No
     assert bench.recording(done)["state"] == "complete"
     assert [p["name"] for p in one["processing"]] == [name]
     if empty:
-        assert bench.recording(empty)["state"] == "failed"
+        lost = bench.recording(empty)
+        assert (lost["state"], lost["recorded_s"], lost["parts"]) == ("failed", 0, [])
     bench.tune("a", VOICE_HZ)
 
 
@@ -236,6 +244,30 @@ def test_a_lost_radio_ends_the_recording_and_can_come_back(bench: Bench) -> None
     until(lambda: bench.radio("a")["state"] == "fault", what="the fault")
     bench.fault("made-up-1")
     bench.tune("a", VOICE_HZ)
+
+
+def test_a_radio_lost_during_the_space_check_refuses_the_recording(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for key in ("AIRSWEEPER_LOCKS", "SIMULATED"):
+        monkeypatch.setenv(key, bench.env[key])
+    app = create_app(bench.folder, load(bench.folder.config), RADIO_COMMAND)
+    with TestClient(app, base_url="http://localhost", headers={"X-Airsweeper-Viewer": "1"}) as page:
+        tuned = page.post("/v1/radios/a/tune", json={"hz": VOICE_HZ, "mode": "nfm"})
+        assert tuned.status_code == 200
+
+        def slow_disk(folder: Folder) -> int:
+            bench.fault("made-up-1", "unplug")
+            until(
+                lambda: page.get("/v1/status").json()["radios"][0]["state"] == "fault",
+                what="the radio being lost during the space check",
+            )
+            return 10**12
+
+        monkeypatch.setattr(Folder, "free", slow_disk)
+        reply = page.post("/v1/radios/a/record", json={"seconds": 30})
+        assert (reply.status_code, reply.json()["error"]["code"]) == (409, "fault")
+        assert page.get("/v1/status").json()["recordings"] == []
 
 
 def test_a_full_disk_keeps_what_was_recorded(bench: Bench) -> None:
