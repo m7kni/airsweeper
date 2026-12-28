@@ -124,7 +124,7 @@ Send `{"action":"accept"}` or `{"action":"refuse"}` to `POST /api/v1/edits/sugge
 airsweeper viewer backup /backups --config viewer.toml
 ```
 
-This writes one dated file with the whole `viewer` schema and nothing from the search copy. The file gets its name only when it is complete. The command never deletes old files. Nothing runs it for you, so add it to your scheduler.
+This writes one dated file with your edits and their history. It leaves out the search copy and the temporary replies kept for repeated requests. The file gets its name only when it is complete. The command never deletes old files. Nothing runs it for you, so add it to your scheduler.
 
 The file holds your notes and names in plain text. Keep it private.
 
@@ -134,7 +134,7 @@ The file holds your notes and names in plain text. Keep it private.
 airsweeper viewer restore /backups/viewer-20250101T030000000000Z.zip --config viewer.toml
 ```
 
-The database must have no edits yet, otherwise nothing is restored. The search copy may be loaded before or after. A job that was unfinished at the time of the backup comes back as failed. Its history shows what it had done.
+The database must have no edits yet. The restore applies viewer upgrades and grants read access in the same transaction. If a step fails or the database needs a newer release, nothing is restored. The search copy may be loaded before or after. A job that was unfinished at the time of the backup comes back as failed. Its history shows what it had done.
 
 ## What undo does
 

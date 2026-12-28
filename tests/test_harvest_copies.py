@@ -206,6 +206,64 @@ def test_whole_call_decides(tmp_path, monkeypatch, name):
     assert [row[3] for row in rows] == CASES[name][1]
 
 
+@pytest.mark.parametrize(
+    "seconds,start,expected", [(None, 2, True), (0.4, 2, True), (None, 3, False), (0.4, 3, False)]
+)
+def test_copy_order_before_store(seconds, start, expected):
+    def reading(at, duration, flag, offset=0):
+        row = call(flag=flag, colour=3, group=True)
+        row.update(mode="dmr", frequency_hz=HZ + offset, sample_offset=at * RATE, seconds=duration)
+        return copies.reading(row, RATE)
+
+    first, second = reading(2, seconds, True), reading(start, 1, None)
+    for pair in ((first, second), (second, first)):
+        assert copies.twins(pair) == ({pair.index(second)} if expected else set())
+    donor = reading(2, seconds, False, 400)
+    for pair in ((donor, second), (second, donor)):
+        assert copies.clear_copies(pair, set()) == (
+            {pair.index(second)} if expected and seconds else set()
+        )
+
+
+def test_copy_order_after_store(postgres):
+    from airsweeper.listen_replace import Event, replace_reader
+
+    pg, _ = postgres
+    pg.execute(leases.SCHEMA, prepare=False)
+    replica.initialise(pg)
+    rid, uid = pg.execute("""INSERT INTO recording(uid,path,start,rate)
+        VALUES(gen_random_uuid(),'example','2026-01-01T00:00:00Z',48000) RETURNING id,uid""").fetchone()
+    (did,) = pg.execute(
+        "INSERT INTO decoder(name,version) VALUES('calls','a') RETURNING id"
+    ).fetchone()
+
+    def event(at, duration, flag):
+        return Event(
+            listen_store._key("example", int(flag)),
+            "dmr",
+            "call",
+            f"2026-01-01T00:00:0{at}Z",
+            HZ,
+            {
+                "encrypted": int(flag),
+                "seconds": duration,
+                "slot": 1,
+                "status": "encrypted-skip" if flag else "unknown",
+            },
+            {"source": "11", "destination": "22", "time_basis": "onset"},
+        )
+
+    for duration in (None, 0.4):
+        for start in (2, 3):
+            first, second = event(2, duration, True), event(start, 1, False)
+            outcomes = []
+            for pair in ((first, second), (second, first)):
+                replace_reader(pg, rid, did, pair)
+                rows = mark_copies.correct(pg).get(uid, [])
+                outcomes.append([key for _, key, _, _ in rows])
+            assert outcomes == ([[second.event_key]] * 2 if start == 2 else [[], []])
+
+
 def test_only_an_identified_direct_copy_can_confirm_clear(tmp_path, monkeypatch):
     rows = run(
         tmp_path,

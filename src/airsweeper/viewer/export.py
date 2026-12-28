@@ -120,10 +120,12 @@ _READ = """SELECT h.place,h.listed,h.listed_in,h.moved,e.id IS NOT NULL AS prese
         o.t AS position_t,w.scheme AS sender_scheme,w.value AS sender_value,
         CASE WHEN s.event_id IS NOT NULL THEN to_jsonb(s)-'event_id'-'group_id' END AS signal,
         g.label AS group_label,g.note AS group_note,
-        (SELECT jsonb_agg(jsonb_build_object('scheme',q.scheme,'value',q.value,'role',x.role,
-                'first_heard',q.first_t,'last_heard',q.last_t)
-                ORDER BY x.role NOT IN ('sender','source'),x.role,q.scheme,q.value)
-            FROM event_party x JOIN party q ON q.id=x.party_id WHERE x.event_id=e.id) AS who,
+        (SELECT jsonb_agg(jsonb_build_object('scheme',a.scheme,'value',a.value,'role',a.role,
+                'first_heard',a.first_t,'last_heard',a.last_t)
+                ORDER BY a.role NOT IN ('sender','source'),a.role,a.scheme,a.value)
+            FROM (SELECT x.role,q.scheme,q.value,min(q.first_t) AS first_t,max(q.last_t) AS last_t
+                FROM event_party x JOIN party q ON q.id=x.party_id WHERE x.event_id=e.id
+                GROUP BY x.role,q.scheme,q.value) a) AS who,
         (SELECT jsonb_object_agg(m.name,jsonb_build_object('value',m.value,'unit',m.unit,
                 'scheme',q.scheme,'whose',q.value))
             FROM measurement m LEFT JOIN party q ON q.id=m.party_id

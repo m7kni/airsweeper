@@ -354,7 +354,8 @@ def test_an_item_that_changes(shop: Shop) -> None:
     other = shop.call(shop.sealed(3, data=b"other receiver"))
     shop.pg.execute("DROP INDEX radio.event_uid")
     shop.pg.execute(
-        "UPDATE radio.event SET uid=%s,event_key=%s WHERE event_key=%s", (key[:32], key, other)
+        "UPDATE radio.event SET uid=%s,event_key_bytes=decode(%s,'hex') WHERE event_key=%s",
+        (key[:32], key, other),
     )
     for more in ("", "/state"):
         reply = shop.get(key, more)

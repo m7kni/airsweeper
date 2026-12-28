@@ -37,7 +37,7 @@ def test_saved_links(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     first, second = rows[0][2], rows[1][2]
     # The same item keys occur in both recordings.
     world.pg.execute(
-        """UPDATE radio.event e SET uid=a.uid,event_key=a.event_key FROM radio.event a
+        """UPDATE radio.event e SET uid=a.uid,event_key_bytes=a.event_key_bytes FROM radio.event a
         JOIN radio.recording r ON r.id=a.recording_id WHERE r.uid=%s AND e.kind=a.kind
         AND e.recording_id<>a.recording_id""",
         (first,),
@@ -104,7 +104,9 @@ def test_many_candidates_without_history(world: World) -> None:
     for n in range(21):
         world.load(f"copy-{n}", (f"example {n}", 1))
     key = world.texts()[0][1]
-    world.pg.execute("UPDATE radio.event SET uid=left(%s,32)::uuid,event_key=%s", (key, key))
+    world.pg.execute(
+        "UPDATE radio.event SET uid=left(%s,32)::uuid,event_key_bytes=decode(%s,'hex')", (key, key)
+    )
     world.pg.execute("DROP SCHEMA viewer CASCADE")
     recordings = world.pg.execute(
         "SELECT uid FROM radio.recording ORDER BY uid LIMIT 20"

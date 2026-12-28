@@ -151,12 +151,12 @@ def _scope(
             person = f"""SELECT p.id FROM party p WHERE p.scheme=%({name}_scheme)s
                 AND p.value=%({name}_value)s AND {schemes}"""
             if name in ("sender", "recipient"):
-                pair.append(f"{name}=({person})")
+                pair.append(f"{name} IN ({person})")
             elif hourly:
-                conditions.append(f"({person})=ANY(e.who)")
+                conditions.append(f"ARRAY({person}) && e.who")
             else:
                 conditions.append(
-                    f"EXISTS(SELECT FROM event_party x WHERE x.event_id=e.id AND x.party_id=({person}) OFFSET 0)"
+                    f"EXISTS(SELECT FROM event_party x WHERE x.event_id=e.id AND x.party_id IN ({person}) OFFSET 0)"
                 )
     if pair:
         directed = " AND ".join(pair)
@@ -246,8 +246,8 @@ async def _window(
                 {"scheme": scheme, "value": value},
             )
             if parties:
-                person = Person(parties[0]["id"], None, scheme, value, None)
-                match.terms.append(Term(Who(id=person.id), [person]))
+                people = [Person(row["id"], None, scheme, value, None) for row in parties]
+                match.terms.append(Term(Who(id=people[0].id), people))
             else:
                 match.nothing = True
             break
@@ -545,8 +545,10 @@ async def _rank(
             SELECT sender,recipient,e.kind,{_COUNT} FROM scoped e
             WHERE sender<>recipient GROUP BY 1,2,3)
             SELECT a.scheme,a.value,b.scheme AS to_scheme,b.value AS to_value,
-                events,kind::text,first,last,count(*) OVER () AS total
+                sum(events)::bigint AS events,kind::text,min(first) AS first,max(last) AS last,
+                count(*) OVER () AS total
             FROM counted JOIN party a ON a.id=sender JOIN party b ON b.id=recipient
+            GROUP BY a.scheme,a.value,b.scheme,b.value,kind
             ORDER BY events DESC,a.scheme,a.value,b.scheme,b.value,kind LIMIT %(most)s""",
             values,
         )

@@ -122,6 +122,7 @@ def test_device_list_matches_reports_through_loads(world: World) -> None:
     assert direct[0]["devices"][1]["interval_s"] == 90  # exclude gaps between recordings
     catch_up(world)
     # Work queued for a receiver has not changed the copy the viewer actually reads.
+    world.pg.execute("INSERT INTO radio.harvest_plan(plan) VALUES('example')")
     world.pg.execute("""INSERT INTO radio.harvest_job(plan,ordinal,cost,memory_mib,threads,state)
         VALUES('example',1,1,1,1,'ready')""")
     assert ask(client, "devices", **hour) == timed

@@ -22,7 +22,17 @@ SCHEMAS = {"edit": "viewer", "derived": "viewer_derived"}
 _ALL = {**SCHEMAS, "radio": "radio", "control": "control"}
 _LEDGER = "0081_checksum-ledger"
 _BASE = Path(__file__).parents[1]
-_RADIO = ("search", "replica", "embedding", "transcripts")
+_RADIO = ("search", "replica", "event_keys", "embedding", "transcripts", "copy_marks")
+_COPY_MARKS = """SELECT EXISTS(SELECT FROM pg_trigger
+    WHERE tgrelid=to_regclass('radio.call') AND tgname='encrypted_copy'
+    AND tgfoid=to_regprocedure('radio.encrypted_copy_call()') AND tgenabled IN ('A','O')
+    AND tgtype=4 AND tgnewtable='arrived')
+    AND to_regprocedure('radio.encrypted_copy_mark(bigint[])') IS NOT NULL
+    AND (SELECT count(*) FROM pg_attribute WHERE attrelid=to_regclass('radio.encrypted_copy')
+        AND NOT attisdropped AND attname IN ('recording','event_key','status','mp3','encrypted','marked'))=6"""
+_MISSING_MARKS = (
+    "missing call copy marks or trigger; restore the database before loading or serving"
+)
 _FOLDER = Path(__file__).with_name("sql")
 _LOCK = 319000401
 
@@ -103,6 +113,7 @@ def _new_schema(conn: Connection, schema: str) -> bool:
     if schema == "radio":
         # Queue seeding can precede the first load. The queue has its own writer.
         tables -= {
+            "harvest_plan",
             "harvest_control",
             "harvest_transcript",
             "harvest_job",
@@ -160,6 +171,8 @@ def apply(conn: Connection, group: str, only: Collection[str] | None = None) -> 
         _record(conn, schema, _LEDGER, expected[_LEDGER])
     done = _checked_history(conn, schema, expected)
     if group == "radio" and "0081_radio-baseline" in done:
+        if "0081_copy_marks" not in done:
+            raise ValueError(_MISSING_MARKS)
         _restore_signal_columns(conn, scripts["0081_radio-baseline"])
     fresh = [name for name in scripts if name not in done and (only is None or name in only)]
     for name in fresh:
@@ -191,6 +204,13 @@ def initialise_radio(conn: Connection) -> None:
     if conn.execute("SELECT to_regnamespace('control')").fetchone() != (None,):
         apply(conn, "control")
     apply(conn, "radio")
+    require_copy_marks(conn)
+
+
+def require_copy_marks(conn: Connection) -> None:
+    """Never recreate a missing ledger: an empty one cannot restore past decisions."""
+    if conn.execute(_COPY_MARKS).fetchone() != (True,):
+        raise ValueError(_MISSING_MARKS)
 
 
 type Scope = Literal["reader", "editor", "loader"]
@@ -229,7 +249,9 @@ async def verify(
             raise ValueError(f"incomplete or changed migrations for {schema}")
     # Also resolve the core columns: a ledger alone cannot serve a page after a partial restore.
     if "radio" in expected:
-        await conn.execute("SELECT event_key,recording_id FROM radio.event LIMIT 0")
+        if await (await conn.execute(_COPY_MARKS)).fetchone() != (True,):
+            raise ValueError(_MISSING_MARKS)
+        await conn.execute("SELECT event_key,event_key_bytes,recording_id FROM radio.event LIMIT 0")
         await conn.execute(
             "SELECT occupied_hz,line_hz,layout,evidence FROM radio.signal_shape LIMIT 0"
         )
@@ -256,8 +278,8 @@ def _let_read(conn: Connection, reader: str) -> None:
             conn.execute(sql.SQL(text).format(sql.Identifier(schema), sql.Identifier(reader)))
 
 
-def migrate(settings: Settings) -> list[str]:
-    """Bring both schemas up to date in one transaction. Return the files that ran."""
+def _checked_reader(settings: Settings) -> str:
+    """Check the loader's schemas with the read role before changing either viewer schema."""
     with psycopg.connect(settings.read_dsn, connect_timeout=5) as conn:
         reader = conn.info.user
         # An empty restore destination is fine. Never upgrade the viewer alongside
@@ -272,12 +294,25 @@ def migrate(settings: Settings) -> list[str]:
                 expected = _checksums(_scripts(schema))
                 if _checked_history(conn, schema, expected) != expected:
                     raise ValueError(f"run the loader to upgrade {schema} first")
+                if schema == "radio":
+                    require_copy_marks(conn)
+    return reader
+
+
+def finish(conn: Connection, reader: str) -> list[str]:
+    """Upgrade and grant access inside the caller's locked edit transaction."""
+    ran = [name for group in SCHEMAS for name in apply(conn, group)]
+    if reader != conn.info.user:
+        _let_read(conn, reader)
+    return ran
+
+
+def migrate(settings: Settings) -> list[str]:
+    """Bring both schemas up to date in one transaction. Return the files that ran."""
+    reader = _checked_reader(settings)
     with psycopg.connect(settings.edit_dsn, connect_timeout=5) as conn:
         lock(conn)
-        ran = [name for group in SCHEMAS for name in apply(conn, group)]
-        if reader != conn.info.user:
-            _let_read(conn, reader)
-    return ran
+        return finish(conn, reader)
 
 
 def command(settings: Settings, action: str, path: Path | None) -> str:
@@ -305,6 +340,5 @@ def _run(settings: Settings, action: str, path: Path | None) -> str:
         from airsweeper.viewer.edits import suggestions
 
         return suggestions.load(settings.edit_dsn, path)
-    rows = backup.restore(settings.edit_dsn, path)
-    migrate(settings)
+    rows = backup.restore(settings.edit_dsn, path, reader=_checked_reader(settings))
     return f"restored {rows} rows"

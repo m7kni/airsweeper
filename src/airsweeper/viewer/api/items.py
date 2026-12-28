@@ -576,7 +576,8 @@ _ROW = """SELECT e.id,e.event_key AS key,r.uid AS recording,e.t,e.sample_start,e
 )
 _MORE = {
     "parties": """SELECT x.role,y.scheme,y.value FROM event_party x JOIN party y ON y.id=x.party_id
-        WHERE x.event_id=%(id)s ORDER BY x.role NOT IN ('sender','source'),x.role,y.scheme,y.value""",
+        WHERE x.event_id=%(id)s GROUP BY x.role,y.scheme,y.value
+        ORDER BY x.role NOT IN ('sender','source'),x.role,y.scheme,y.value""",
     "readings": """SELECT m.name,m.value,m.unit,y.scheme,y.value AS whose FROM measurement m
         LEFT JOIN party y ON y.id=m.party_id WHERE m.event_id=%(id)s ORDER BY m.name""",
     "texts": "SELECT part,text FROM document WHERE event_id=%(id)s ORDER BY part",

@@ -21,6 +21,7 @@ from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.ids import Identity
 from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
+from airsweeper.viewer.refresh import identities as activity
 from airsweeper.viewer.refresh import summaries
 
 _MOST = 1000
@@ -216,16 +217,20 @@ async def identities(
     only: LiteralString = f"AND identity={_IDENTITY}" if who else ""
     rows = await _rows(
         conn,
-        f"""SELECT f.day,i.scheme,i.value,f.first,f.last,f.uses FROM (
-            SELECT day,identity,sum(events) AS events,min(first) AS first,max(last) AS last,
-                jsonb_agg(jsonb_build_object('role',role,'kind',kind,'events',events)
-                    ORDER BY events DESC,role,kind) AS uses
-            FROM (SELECT {_DAY} AS day,identity,role,kind,sum(events)::bigint AS events,
-                    min(first_t) AS first,max(last_t) AS last
-                FROM viewer_derived.party_hour WHERE hour>=%(start)s AND hour<%(end)s {only}
-                GROUP BY 1,2,3,4) part
-            GROUP BY 1,2 ORDER BY day DESC,events DESC,identity LIMIT %(limit)s) f
-        JOIN viewer_derived.identity i ON i.id=f.identity ORDER BY f.day DESC,f.events DESC,i.id""",
+        f"""WITH counts AS MATERIALIZED (
+            SELECT {_DAY} AS day,identity,roles,kind,sum(events) AS events,min(first_t) AS first,max(last_t) AS last
+            FROM viewer_derived.identity_hour WHERE hour>=%(start)s AND hour<%(end)s {only} GROUP BY 1,2,3,4),
+        ranked AS (SELECT day,identity,sum(events) AS total,min(first) AS first,max(last) AS last
+            FROM counts GROUP BY 1,2 ORDER BY day DESC,total DESC,identity LIMIT %(limit)s),
+        uses AS (SELECT c.day,c.identity,role,c.kind,sum(c.events)::bigint AS events FROM counts c
+            JOIN ranked r ON r.identity=c.identity AND r.day IS NOT DISTINCT FROM c.day
+            CROSS JOIN LATERAL unnest(c.roles) x(role) GROUP BY 1,2,3,4)
+        SELECT r.day,i.scheme,i.value,r.first,r.last,
+            jsonb_agg(jsonb_build_object('role',role,'kind',kind,'events',events)
+                ORDER BY events DESC,role,kind) AS uses
+        FROM ranked r JOIN uses u ON u.identity=r.identity AND u.day IS NOT DISTINCT FROM r.day
+        JOIN viewer_derived.identity i ON i.id=r.identity GROUP BY r.day,i.id,r.first,r.last,r.total
+        ORDER BY r.day DESC,r.total DESC,i.id""",
         _values(span, zone, who, limit),
     )
     found = [{"identity": _public(row), **row} for row in rows]
@@ -289,7 +294,7 @@ async def show_identities(request: Request) -> JSONResponse:
     limit = _limit(request)
     async with _open(request) as conn:
         rows = await identities(conn, *asked, limit + 1)
-        return _reply(await refresh.status(conn, summaries.PARTIES), "identities", rows, limit)
+        return _reply(await refresh.status(conn, activity.STEP), "identities", rows, limit)
 
 
 async def show_pairs(request: Request) -> JSONResponse:

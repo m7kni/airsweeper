@@ -84,11 +84,11 @@ CREATE TEMP TABLE part AS SELECT i,
   a,b,c,encode(sha256(int8send(i)),'hex') key,1+floor({GROUPS}*power(c/1e6,3))::int who
   FROM (SELECT i,abs(hashint8extended(i,1)%%1000) a,abs(hashint8extended(i,2)%%1000000) b,
     abs(hashint8extended(i,3)%%1000000) c FROM generate_series(%(first)s,%(last)s) i) x;
-INSERT INTO event(id,t,sample_start,freq_hz,uid,event_key,recording_id,seconds,bandwidth_hz,snr_db,
+INSERT INTO event(id,t,sample_start,freq_hz,uid,event_key_bytes,recording_id,seconds,bandwidth_hz,snr_db,
     level_db,protocol_id,decoder_id,kind,checked,encrypted,frame_type,fields,raw)
   OVERRIDING SYSTEM VALUE
   SELECT i,t,(extract(epoch FROM t-date_trunc('hour',t))*2400000)::bigint,
-    400000000+12500*(CASE WHEN kind='frame' THEN b%%40 ELSE 40+b%%1000 END),left(key,32)::uuid,key,
+    400000000+12500*(CASE WHEN kind='frame' THEN b%%40 ELSE 40+b%%1000 END),left(key,32)::uuid,decode(key,'hex'),
     1+2*floor(extract(epoch FROM t-'2025-01-01Z')/3600)::int+b%%2,
     CASE WHEN kind='call' THEN 1+c%%12 END,12500,CASE WHEN b=0 THEN 35 WHEN b%%100000=0 THEN 31
       ELSE 3+b%%20 END,-60-c%%40,protocol,CASE WHEN protocol=12 THEN 2 ELSE 1 END,kind,

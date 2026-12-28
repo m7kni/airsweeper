@@ -521,7 +521,7 @@ def test_a_row_without_content_is_no_reason_to_refuse(exports: Exports) -> None:
     items = exports.items("p.name='pocsag'")[:20]
     made = exports.ask(format="csv", items=items)
     new = "f" * 64
-    change = "UPDATE radio.event SET event_key=%s,uid=left(%s,32)::uuid WHERE event_key=%s"
+    change = "UPDATE radio.event SET event_key_bytes=decode(%s,'hex'),uid=left(%s,32)::uuid WHERE event_key=%s"
     pg.execute(change, (new, new, items[3]["key"]))
     exports.claim()
     assert "gone" in exports.finish(made)
@@ -896,6 +896,7 @@ MARKED = {
         "t": "time",
         "uid": "no: the first half of the key",
         "event_key": "key",
+        "event_key_bytes": "no: the binary storage of the public hexadecimal key",
         "fields": "fields",
         "raw": "raw_hex",
     },
@@ -908,6 +909,12 @@ MARKED = {
     "recording": {
         "id": f"no: {_LINK}",
         "path": "no: a stored place",
+        "receiver_profile_id": f"no: {_LINK}",
+        "capture_pass_key": "no: a private reference to the capture run",
+        "visit": "no: the recording's place within the capture run",
+        "part": "no: the recording's place within a visit",
+        "dropped": "no: sample loss for the whole recording",
+        "span": f"no: {_SAME}",  # computed from recording.start and recording.seconds
         "centre_hz": "recording.centre_hz",
         **{name: f"recording.{name}" for name in ("uid", "radio", "stage", "start", "seconds")},
         "rate": "recording.rate_hz",
@@ -928,6 +935,7 @@ MARKED = {
     "party": {
         "id": f"no: {_LINK}",
         "scheme": "identities.scheme",
+        "network": "no: internal party scope, public identities group by scheme and value",
         "value": "identities.value",
         "first_t": "identities.first_heard",
         "last_t": "identities.last_heard",
@@ -1052,6 +1060,15 @@ def test_every_marked_column_is_exported(exports: Exports) -> None:
         assert set(there[name]) == set(columns), name
     _fill_every_column(pg)
     rows = exports.rows()
+    # Export one canonical key, not a second representation or a capture reference.
+    keys = pg.execute("SELECT encode(event_key_bytes,'hex') FROM radio.event ORDER BY 1").fetchall()
+    assert sorted(row["key"] for row in rows) == [key for (key,) in keys]
+    for row in rows:
+        assert not {"event_key", "event_key_bytes"} & row.keys()
+        assert (
+            not {"receiver_profile_id", "capture_pass_key", "span", "visit", "part", "dropped"}
+            & row["recording"].keys()
+        )
     for name, columns in MARKED.items():
         for column, place in columns.items():
             if not place.startswith("no: "):
@@ -1090,9 +1107,9 @@ def test_memory_stays_steady(exports: Exports, start: Callable, format_: str) ->
     """
     pg, many = exports.world.pg, int(os.getenv("EXPORT_ROWS", "30000"))
     pg.execute(
-        """INSERT INTO radio.event(t,sample_start,freq_hz,uid,event_key,recording_id,protocol_id,
+        """INSERT INTO radio.event(t,sample_start,freq_hz,uid,event_key_bytes,recording_id,protocol_id,
             decoder_id,kind,checked,encrypted,fields)
-        SELECT t+n*interval '1 second',n,200000,left(k,32)::uuid,k,recording_id,protocol_id,
+        SELECT t+n*interval '1 second',n,200000,left(k,32)::uuid,decode(k,'hex'),recording_id,protocol_id,
             decoder_id,kind,checked,n%%10=0,jsonb_build_object('n',n,'words',repeat('invented ',20))
         FROM (SELECT * FROM radio.event ORDER BY id LIMIT 1) e
         CROSS JOIN LATERAL (SELECT n,md5('a'||n)||md5('b'||n) AS k FROM generate_series(1,%s) n) x""",

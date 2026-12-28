@@ -171,7 +171,7 @@ def partial_tag(page: Page, viewer: Viewer, keys: bool) -> None:
     # Reprocessing replaced an item at another frequency, which cannot be linked automatically.
     def move(old: str, new: str, by: int) -> None:
         viewer.pg.execute(
-            """UPDATE radio.event SET event_key=%s,freq_hz=freq_hz+%s WHERE event_key=%s
+            """UPDATE radio.event SET event_key_bytes=decode(%s,'hex'),freq_hz=freq_hz+%s WHERE event_key=%s
             AND recording_id=(SELECT id FROM radio.recording WHERE uid=%s)""",
             (new, by, old, recording),
         )

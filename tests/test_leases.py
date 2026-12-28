@@ -80,7 +80,9 @@ def test_reservations_and_retry(postgres):
     leases.control(pg, "p", "", "resume")
     own = leases.claim(pg, "p", cfg, [])
     assert own.ordinal == 3
-    assert not leases.claim(pg, "p", cfg, [own])
+    small = leases.claim(pg, "p", cfg, [own])
+    assert small == leases.Lease(4, 1, 2, 1)
+    assert leases.finish(pg, "p", "a", 4, 1)
     with pytest.raises(ValueError, match="unexpected"):
         leases.adopt(pg, "p", {2: ("legacy", 1)})
     assert leases.counts(pg, "p")["kept"] == 1
@@ -108,13 +110,36 @@ def test_reservations_and_retry(postgres):
     four = leases.claim(pg, "p", cfg, [])
     assert four.ordinal == 4
     assert leases.heartbeat(pg, "p", b, [two]) == {(2, 1)}
-    assert leases.finish(pg, "p", "a", 4, 1, stopped=True)
+    assert leases.finish(pg, "p", "a", 4, 2, stopped=True)
     assert not leases.claim(pg, "p", b, [])
     assert leases.release(pg, "p", "a") == 2
     assert leases.claim(pg, "p", b, []).ordinal == 4
     assert leases.metrics(pg, "p", "a")["seconds_total"] == 0
     with pytest.raises(ValueError, match="choose"):
         leases.reject(pg, "p", None, None)
+
+
+def test_remaining_capacity_and_reset(postgres):
+    pg, _ = postgres
+    cfg = {"node": "a", "workers": 3, "threads": 3, "budget_mib": 6, "lease_seconds": 5}
+    entries = [
+        {"memory_mib": 3},
+        {"memory_mib": 5},
+        {"memory_mib": 1, "sensor_workers": 3},
+        {"memory_mib": 2},
+    ]
+    leases.seed(pg, "p", entries, {})
+    leases.control(pg, "p", "", "resume")
+    first = leases.claim(pg, "p", cfg, [])
+    assert leases.claim(pg, "p", cfg, [first]) == leases.Lease(4, 1, 2, 1)
+    assert leases.finish(pg, "p", "a", 4, 1, digest="accepted", fetched=50, published=12)
+    assert leases.reject(pg, "p", None, 4) == 1
+    assert leases.release(pg, "p", "a") == 1
+    assert (
+        pg.execute("""SELECT plan,ordinal,state,attempt,node,heartbeat,accepted,fetched,published
+        FROM radio.harvest_job JOIN radio.harvest_plan USING(plan) WHERE ordinal IN (1,4) ORDER BY ordinal""").fetchall()
+        == [("p", n, "ready", 1, None, None, None, 0, 0) for n in (1, 4)]
+    )
 
 
 def test_memory_and_deadline(postgres, tmp_path, monkeypatch):

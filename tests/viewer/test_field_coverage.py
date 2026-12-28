@@ -21,6 +21,14 @@ INDEX = "for the search index"
 INTERNAL = {
     "event.id": NUMBER,
     "event.uid": "the first half of the key",
+    "event.event_key_bytes": "the binary form of the item's address",
+    "party.network": "the scope of an identity, also kept in reader fields",
+    "recording.receiver_profile_id": NUMBER,
+    "recording.capture_pass_key": "a private reference to a capture run",
+    "recording.visit": "the recording's place within a capture run",
+    "recording.part": "the recording's place within a visit",
+    "recording.dropped": "sample loss for the whole recording",
+    "recording.span": "computed from start and duration",
     "event.recording_id": NUMBER,
     "event.protocol_id": NUMBER,
     "event.decoder_id": NUMBER,
@@ -69,6 +77,7 @@ OTHER = {
     "activity_hour", "batch", "budget", "burst", "burst_activity", "call_transcript",
     "channel_level", "embedding", "embedding_control", "embedding_model", "embedding_send", "harvest_control", "harvest_job",
     "harvest_source", "harvest_transcript", "import_source", "metadata_range", "modulation", "reading", "reading_minute",
+    "capture_gap", "capture_pass", "encrypted_copy", "harvest_plan", "media_asset", "receiver_profile",
     "migration", "recording_activity", "search_version", "transcript_model",
 }  # fmt: skip
 WORDS = {"event.kind": "call", "event.checked": "passed", "event.encrypted": False}
@@ -144,7 +153,10 @@ def test_every_column_is_shown_once_or_internal(world: World) -> None:
         INSERT INTO import_run SELECT source,1,'{}' FROM harvest_source"""
     )
     pg.execute("INSERT INTO signal_shape(event_id,group_id) VALUES(%s,%s)", (event, group))
-    pg.execute("UPDATE event SET event_key=%s,uid=%s", (special["event.event_key"], "cd" * 16))
+    pg.execute(
+        "UPDATE event SET event_key_bytes=decode(%s,'hex'),uid=%s",
+        (special["event.event_key"], "cd" * 16),
+    )
     pg.execute(
         """INSERT INTO transcript(event_key,model,version,state,text,attempts,priority,settings,
             run_started,source,digest) VALUES(%s,'x','x','done','x',1,1,'{}',now(),'x','x')""",

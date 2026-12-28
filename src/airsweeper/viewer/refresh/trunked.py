@@ -75,13 +75,14 @@ def _winner(where: LiteralString) -> LiteralString:
          AND o.t=e.t AND o.fields->'decoded'=e.fields->'decoded') OFFSET 0))"""
 
 
-# Several roles for one identity still make one item. An ambiguous direction makes no pair.
-PEOPLE: LiteralString = f"""SELECT array_agg(DISTINCT x.party_id) AS who,
-    CASE WHEN count(DISTINCT x.party_id) FILTER (WHERE {SEND})=1
-        THEN min(x.party_id) FILTER (WHERE {SEND}) END AS sender,
-    CASE WHEN count(DISTINCT x.party_id) FILTER (WHERE {RECEIVE})=1
-        THEN min(x.party_id) FILTER (WHERE {RECEIVE}) END AS recipient
-    FROM event_party x JOIN party p ON p.id=x.party_id WHERE x.event_id=e.id AND {WHO}"""
+# A representative party keeps the compact hourly format. Resolve direction only
+# after combining all of a public identity's roles on this particular item.
+PEOPLE: LiteralString = f"""SELECT array_agg(person ORDER BY person) AS who,
+    CASE WHEN count(*) FILTER (WHERE sends)=1 THEN min(person) FILTER (WHERE sends) END AS sender,
+    CASE WHEN count(*) FILTER (WHERE receives)=1 THEN min(person) FILTER (WHERE receives) END AS recipient
+    FROM (SELECT min(x.party_id) AS person,bool_or({SEND}) AS sends,bool_or({RECEIVE}) AS receives
+        FROM event_party x JOIN party p ON p.id=x.party_id
+        WHERE x.event_id=e.id AND {WHO} GROUP BY p.scheme,p.value) named"""
 
 
 @refresh.step(STEP)

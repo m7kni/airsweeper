@@ -46,7 +46,7 @@ def _first(when: str, local: bool) -> str:
     """First in the archive, even when the follow has a narrower date or receiver.
 
     Keep a receipt for the subject too. A late import can change the earliest
-    example of an already known identity. Ties use the order of arrival.
+    example of an already known identity. Public identities span networks.
     """
     if when == "protocol":
         scope = "AND p.id IN (SELECT protocol_id FROM here)" if local else ""
@@ -56,14 +56,20 @@ def _first(when: str, local: bool) -> str:
             ) hit WHERE p.name<>'unknown' {scope}"""
     role = "AND x.role='group'" if when == "group" else ""
     scope = (
-        f"""WHERE p.id IN (SELECT x.party_id FROM here h CROSS JOIN LATERAL
-            (SELECT party_id FROM event_party x WHERE x.event_id=h.id {role} OFFSET 0) x)"""
+        f"""WHERE (p.scheme,p.value) IN (SELECT q.scheme,q.value FROM here h CROSS JOIN LATERAL
+            (SELECT party_id FROM event_party x WHERE x.event_id=h.id {role} OFFSET 0) x
+            JOIN party q ON q.id=x.party_id)"""
         if local
         else ""
     )
-    return f"""SELECT hit.event_id AS id,'who:'||jsonb_build_array(p.scheme,p.value)::text AS subject,
-        p.scheme||' '||p.value AS label FROM party p CROSS JOIN LATERAL (SELECT x.event_id FROM event_party x
-            WHERE x.party_id=p.id {role} ORDER BY x.t,x.event_id LIMIT 1) hit {scope}"""
+    # Seek the first instant per physical party, then choose one representative
+    # per public receipt, including when two networks reported at the same time.
+    return f"""SELECT DISTINCT ON (p.scheme,p.value) hit.event_id AS id,
+        'who:'||jsonb_build_array(p.scheme,p.value)::text AS subject,p.scheme||' '||p.value AS label
+        FROM party p CROSS JOIN LATERAL (SELECT x.event_id,x.t FROM event_party x
+            WHERE x.party_id=p.id {role} ORDER BY x.t FETCH FIRST ROW WITH TIES) hit
+        JOIN event e ON e.id=hit.event_id JOIN recording r ON r.id=e.recording_id {scope}
+        ORDER BY p.scheme,p.value,hit.t,e.uid,r.uid"""
 
 
 def _rare() -> str:
@@ -94,8 +100,8 @@ def _extra(rule: Rule, compiled: match.Match) -> str:
         if len(who) == 1 and who[0].id:
             if not compiled.terms[0].people:
                 return "FALSE"
-            party = compiled.value(compiled.terms[0].people[0].party)
-            source = f"event_party v WHERE v.party_id={party}"
+            parties = compiled.value([one.party for one in compiled.terms[0].people])
+            source = f"event_party v WHERE v.party_id=ANY({parties}::bigint[])"
         minutes = compiled.value(rule["minutes"])
         return f"""(SELECT v.t FROM {source} AND v.t<e.t ORDER BY v.t DESC LIMIT 1)
             <=e.t-{minutes}*interval '1 minute'"""
