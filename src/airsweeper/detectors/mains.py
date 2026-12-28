@@ -64,8 +64,8 @@ def _facts(frame: bytes) -> dict[str, FactValue]:
 
 
 def _checked(high: NDArray, low: NDArray) -> bytes | None:
-    for phase in range(4):
-        ones = high[phase::4] > low[phase::4]
+    for phase in range(_PHASES):
+        ones = high[phase::_PHASES] > low[phase::_PHASES]
         bits = ones.tobytes()
         start = bits.find(_PREFIX)
         while start >= 0:
@@ -79,7 +79,7 @@ def _checked(high: NDArray, low: NDArray) -> bytes | None:
                 stop = first + 8 * (end + 2)
                 if check.to_bytes(2, "big") == wire[end : end + 2]:
                     # Filter tails into a silent gap must not supply missing bits.
-                    cells = slice(phase + 4 * start, phase + 4 * stop, 4)
+                    cells = slice(phase + _PHASES * start, phase + _PHASES * stop, _PHASES)
                     power = np.maximum(high[cells], low[cells])
                     level = np.median(power)
                     if min(power[0], power[-1]) > level / 2 and np.all(power > 0.05 * level):
@@ -91,20 +91,18 @@ def _checked(high: NDArray, low: NDArray) -> bytes | None:
 def _frame(x: NDArray[np.complex64], rate: int) -> bytes | None:
     if rate < 200_000 or len(x) < 320 * rate / BAUD:
         return None
-    # Two interleaved streams at four samples per symbol give eight phases.
+    # Keep every sample in each projection, sliding by one sample per phase.
     # Bound the polyphase filter size even for unusual source sample rates.
     ratio = (_PHASES * _CLOCK / rate).limit_denominator(8192)
     samples = resample_poly(x, ratio.numerator, ratio.denominator)
-    times = np.arange(4) / (4 * BAUD)
+    times = np.arange(_PHASES) / (_PHASES * BAUD)
     for offset in _OFFSETS:
         # Compare squared projections on the two tones over one symbol.
         tones = (offset + np.array([0.5, -0.5]) * BAUD)[:, None]
         taps = np.exp(-2j * np.pi * tones * times).astype(np.complex64)
-        for half in range(2):
-            stream = samples[half::2]
-            high, low = (abs(np.convolve(stream, tap[::-1], "valid")) ** 2 for tap in taps)
-            if frame := _checked(high, low):
-                return frame
+        high, low = (abs(np.convolve(samples, tap[::-1], "valid")) ** 2 for tap in taps)
+        if frame := _checked(high, low):
+            return frame
     return None
 
 
