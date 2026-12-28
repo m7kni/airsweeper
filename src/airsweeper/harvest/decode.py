@@ -222,9 +222,12 @@ def build(name: str) -> str:
     if name in {"psk31", "listen-psk31"}:
         files.append(Path(listen_fields.__file__).with_name("varicode.py"))
     # Helpers used by individual modes, including lazy imports.
+    # The PPM reader shares the detector module but never applies the length rule.
+    length_fsk = ("packet_spec.py", "data/packets/fsk-length-30k.toml")
     by_reader = {
         "packet-repeated-ppm": ("detectors/burst_formats.py",),
-        "packet-fsk-30000": ("detectors/burst_formats.py",),
+        "packet-fsk-30000": ("detectors/burst_formats.py", *length_fsk),
+        "burst-formats": length_fsk,
         "packet-fsk-2504": ("detectors/srd.py",),
         "packet-polled-20000": ("detectors/polled_fsk.py",),
         "packet-cc-50000": ("detectors/cc50.py",),
