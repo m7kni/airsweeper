@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
+import pytest
 from starlette.testclient import TestClient
 
 from airsweeper.viewer import rules
@@ -35,6 +36,44 @@ def post(client: TestClient, path: str, draft: dict, status: int = 200) -> dict:
 def save(client: TestClient, draft: dict) -> dict:
     checked = post(client, "/preview", draft)
     return post(client, "/save", draft | {"id": checked["rule"]["id"], "token": checked["token"]})
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_refresh_scan_leaves_loads_and_edits_free(world: World, monkeypatch, enabled) -> None:
+    client = world.browser()
+    draft = save(client, DRAFT | {"enabled": enabled})["rule"]
+    world.load("new", ("rain", 1))
+    catch_up(world)
+    (uid,) = world.pg.execute("SELECT uid FROM radio.recording").fetchone()
+    saved, plan = rules.saved, rules._plan
+    scans = []
+
+    def probe():
+        # A separate transaction tries the exclusive loader lock and the edit lock.
+        locks = world.pg.execute(
+            "SELECT pg_try_advisory_xact_lock(119323301),pg_try_advisory_xact_lock(319000402)"
+        ).fetchone()
+        assert locks == (True, True), "rule scan blocked a load or edit"
+
+    async def definitions(conn):
+        result = await saved(conn)
+        if not enabled:
+            probe()
+            scans.append(result[0]["id"])
+        return result
+
+    async def predicate(conn, rule, recording, resolved):
+        query = await plan(conn, rule, recording, resolved)
+        if resolved is None:
+            probe()
+            scans.append(rule["id"])
+        return query
+
+    monkeypatch.setattr(rules, "saved", definitions)
+    monkeypatch.setattr(rules, "_plan", predicate)
+    world.run(lambda conn: rule_step.apply(conn, uid))
+    assert draft["id"] in scans
+    assert world.tagged("Review") == (["rain"] if enabled else [])
 
 
 def test_preview_groups_restored_slots_across_cursor_batches() -> None:
