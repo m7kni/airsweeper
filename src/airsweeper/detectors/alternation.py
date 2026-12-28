@@ -1,8 +1,8 @@
 """Measure brief FM pulses with a sustained 32 kHz alternating lead.
 
 The templates are empirical. No standard, sync word or payload check is known.
-A 32 kHz line fits alternating symbols at 64 kbaud but does not prove that rate.
-The extra time in an extended pulse has no inferred meaning. Without sustained
+Check a 32-symbol alternating opening at 64 kbaud and the high tone at
+symbol 32 for an extension. Do not read the following field. Without sustained
 alternation, leave generic burst timing to the channel measurements.
 
 For one centred, continuous cut at 250 ksample/s use measure_pulse(iq). The
@@ -28,7 +28,10 @@ from airsweeper.model import Candidate, Certainty, Evidence, Fact, FactValue
 
 _RATE = 250000
 _FILTER = firwin(31, 0.48)
-_REFERENCE = np.exp(-2j * np.pi * 0.128 * np.arange(110))
+_SYMBOL = _RATE / 64000
+_LEAD = round(32 * _SYMBOL)
+_SHORT = round(33 * _SYMBOL)
+_REFERENCE = np.exp(-2j * np.pi * 0.128 * np.arange(_LEAD))
 
 
 class _Match(NamedTuple):
@@ -57,7 +60,7 @@ def _matches(iq: NDArray) -> Iterator[_Match]:
         starts = np.arange(offset, stop, 2)[keep]
         before = before[keep]
         interval = intervals[starts + 10]
-        projection = interval * _REFERENCE
+        projection = interval * _REFERENCE[:110]
         tone = projection.mean(axis=1)
         line = abs(tone)
         deviation = interval.std(axis=1)
@@ -95,8 +98,10 @@ def measure_pulse(iq: NDArray) -> int | None:
     Supply one continuous vector of centred complex IQ at 250 ksample/s.
     Return None when no complete pulse qualifies.
     """
-    best = max(_matches(iq), key=lambda match: match.score, default=None)
-    return best.length if best else None
+    best = max(_timed(iq), key=lambda pulse: pulse[3], default=None)
+    if best is None:
+        return None
+    return 130 if best[1] <= 0.00059 else 270
 
 
 def _distinct(iq: NDArray) -> Iterator[_Match]:
@@ -129,38 +134,85 @@ def _edges(iq: NDArray, match: _Match) -> tuple[int, float] | None:
     return left, (right - left) / _RATE
 
 
-def _timed(iq: NDArray) -> Iterator[tuple[int, float, int]]:
-    # Keep the channel reader's independent 12-cycle check anchored to the
-    # measured edge. Do not report the attenuated line from the template FIR.
+def _opening(iq: NDArray, start: int) -> int | None:
+    # Fit the phase on the unfiltered opening, then check each half-cycle
+    # against it. A strong line alone can hide an interrupted alternation.
+    # Keep both endpoints inside the opening, even at a rounded edge.
+    x = iq[start : start + _LEAD]
+    hz = np.angle(x[1:] * x[:-1].conj()) * (_RATE / (2 * np.pi))
+    projection = (hz - hz.mean()) * _REFERENCE[:-1]
+    tone = projection.mean()
+    agreement = (projection * tone.conjugate()).real
+    boundaries = np.rint(np.arange(32) * _SYMBOL).astype(int)
+    if np.any(np.add.reduceat(agreement, boundaries) <= 0):
+        return None
+
+    # Keep the original independent 12-cycle line measurement.
+    at = round(_RATE * 0.00006)
     n = round(_RATE * 0.000375)
-    reference = _REFERENCE[:n]
+    hz = hz[at : at + n]
+    projection = hz * _REFERENCE[:n]
+    tone = projection.mean()
+    line = float(abs(tone))
+    if abs(hz.mean()) > 10000 or not 10000 <= line <= 30000 or line < 0.4 * hz.std():
+        return None
+    if any(
+        (block.mean() * tone.conjugate()).real < 0.5 * line**2
+        for block in np.array_split(projection, 3)
+    ):
+        return None
+    return round(line)
+
+
+def _joined(iq: NDArray, start: int, end: int) -> tuple[int, int, int] | None:
+    # Look for the dip at the end of the first 33 symbols, not an arbitrary
+    # fade in an extension. Both sides must have a complete opening.
+    power = abs(iq[start:end]) ** 2
+    low = power < power[:_LEAD].mean() / 2
+    dips = np.flatnonzero(low[_LEAD : _SHORT + 5])
+    if not dips.size:
+        return None
+    stop = _LEAD + int(dips[0])
+    rise = np.flatnonzero(~low[stop:])
+    if not rise.size:
+        return None
+    second = start + stop + int(rise[0])
+    if not _LEAD + 1 <= end - second <= 0.00059 * _RATE:
+        return None
+    line = _opening(iq, second)
+    return (start + stop, second, line) if line else None
+
+
+def _timed(iq: NDArray) -> Iterator[tuple[int, float, int, float]]:
     for match in _distinct(iq):
         edges = _edges(iq, match)
         if not edges:
             continue
         start, duration = edges
-        low, high = (0.00045, 0.00059) if match.length == 130 else (0.00099, 0.00118)
+        low, high = ((_LEAD - 1) / _RATE, 0.00059) if match.length == 130 else (0.00099, 0.00118)
         if not low <= duration <= high:
             continue
-        at = start + round(_RATE * 0.00006)
-        x = iq[at : at + n + 1]
-        hz = np.angle(x[1:] * x[:-1].conj()) * (_RATE / (2 * np.pi))
-        projection = hz * reference
-        tone = projection.mean()
-        line = float(abs(tone))
-        if abs(hz.mean()) > 10000 or not 10000 <= line <= 30000 or line < 0.4 * hz.std():
+        line = _opening(iq, start)
+        if not line:
             continue
-        if any(
-            (block.mean() * tone.conjugate()).real < 0.5 * line**2
-            for block in np.array_split(projection, 3)
-        ):
-            continue
-        yield start, duration, round(line)
+        if match.length == 270:
+            end = start + round(duration * _RATE)
+            if joined := _joined(iq, start, end):
+                stop, second, following = joined
+                yield start, (stop - start) / _RATE, line, match.score
+                yield second, (end - second) / _RATE, following, match.score
+                continue
+            # Two central phase increments of symbol 32, clear of either edge.
+            at = start + _LEAD
+            indicator = np.angle(iq[at + 2] * iq[at].conj()) * (_RATE / (4 * np.pi))
+            if indicator < 10000:
+                continue
+        yield start, duration, line, match.score
 
 
 class Alternation:
     name = "alternation"
-    version = 3
+    version = 4
     scope: Literal["channel"] = "channel"
     types = ("alternating-pulse",)
     needs = ()
@@ -187,7 +239,7 @@ class Alternation:
             first = next(matches, None)
             if not first:
                 continue
-            start, duration, line = first
+            start, duration, line, _ = first
             facts: dict[str, FactValue] = {
                 "form": "short" if duration <= 0.00059 else "extended",
                 "duration": duration,

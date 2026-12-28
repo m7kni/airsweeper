@@ -63,6 +63,15 @@ def test_extended_indicator() -> None:
         assert not read_channel(np.pad(np.r_[opening(True), tail[:160]], 512))
 
 
+def test_incomplete_opening() -> None:
+    assert not read_channel(np.pad(opening(False)[: 31 * 8], 512))
+    # One wrong tone in an otherwise coherent opening.
+    tones = np.tile([-1, 1], 16)
+    tones[14] = 1
+    damaged = fm(np.repeat(tones, 8) * 26000.0, 512000)
+    assert not read_channel(np.pad(damaged, 512))
+
+
 def test_template_controls() -> None:
     for seed in np.random.SeedSequence(475).spawn(160):
         noise_seed, pulse_seed, phase_seed = seed.spawn(3)

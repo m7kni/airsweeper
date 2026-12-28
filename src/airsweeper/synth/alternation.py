@@ -28,7 +28,7 @@ def pair(
         if interrupted:
             hz[96:160] = 0
         if extended:
-            hz = np.r_[hz, np.repeat(rng.choice([-26000, 26000], 36), 8)]
+            hz = np.r_[hz, np.full(8, 26000), np.repeat(rng.choice([-26000, 26000], 35), 8)]
         out[start : start + hz.size] += level * fm(hz + rng.uniform(-4000, 4000), 512000)
     return out
 
@@ -43,6 +43,9 @@ def isolated(
     """One invented 250 ksample/s pulse with a controllable power dip."""
     t = np.arange(130) / 250000
     lead = 34000 * np.sin(2 * np.pi * 32000 * t + rng.uniform(0, 2 * np.pi))
+    # Symbol 32 begins after 125 samples. Keep the opening phase arbitrary.
+    if length > 130:
+        lead[125:] = 16000
     hz = np.r_[lead, np.full(length - lead.size, 16000)]
     burst = level * fm(hz, 250000)
     burst[dip] = 0
@@ -56,8 +59,8 @@ def pulses(rng: np.random.Generator, seconds: float) -> IQ:
     out = np.zeros(round(512000 * seconds), np.complex64)
     for at in range(8000, len(out) - 600, 6000):
         levels = np.tile([-1, 1], 16)
-        if rng.integers(2):
-            levels = np.r_[levels, rng.choice([-1, 1], 36)]
+        suffix = np.r_[1, rng.choice([-1, 1], 39)] if rng.integers(2) else [-1]
+        levels = np.r_[levels, suffix]
         hz = np.repeat(levels, 8) * 26000 + rng.uniform(-4000, 4000)
         out[at : at + len(hz)] = fm(hz, 512000)
     return out
