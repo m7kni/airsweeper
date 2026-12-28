@@ -476,6 +476,19 @@ an uncertain reader, including a known policy or tool change, name it with
 It is recorded as `kept, not proved`. A forced rerun wins. Supply
 `--legacy PATH` to the frozen database for a queue with legacy rows.
 
+To limit a move to the ordinals you name, add `--keep-others 'reason'` to
+both `dry-run` and `stage`. Give at least one `--ordinal`. Each other finished
+recording keeps all its readers with that reason, marked `kept, not proved`.
+Other unfinished recordings stay out of the new queue. Their ordinals stay
+reserved in the plan, so you can name them in a later move. An ordinary
+later move includes them again. Open leases and reservations still need
+settling before staging.
+
+The preview's `recording_counts` gives `kept`, `rerun` and `left_out`.
+A recording with any work to do counts once under `rerun`. Check the
+individual reasons too. An unavailable unfinished input still blocks
+staging unless you leave it out.
+
 Check each reason and the dependency list. Overlapping passbands can share
 protection decisions. The preview includes those extra readers and counts
 estimated fetch bytes and processing seconds once per recording needing work.

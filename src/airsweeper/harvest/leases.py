@@ -92,7 +92,7 @@ def read_plan(path: Path, release: str):
     return plan, entries
 
 
-def seed(pg, plan, entries, completed, *, nodes=None, kept=()):
+def seed(pg, plan, entries, completed, *, nodes=None, kept=(), omit=()):
     """Install a whole plan paused. Never reset an earlier attempt or a loaded mark."""
     if any(type(i) is not int or not 1 <= i <= len(entries) or i in completed for i in kept):
         raise PlanError("invalid kept list")
@@ -103,6 +103,8 @@ def seed(pg, plan, entries, completed, *, nodes=None, kept=()):
          (plan,ordinal,cost,memory_mib,threads,only_node,state,digest,legacy_id,seconds)
          FROM STDIN""") as copy:
             for i, row in enumerate(entries, 1):
+                if i in omit:
+                    continue
                 if nodes is not None and not capacity(row, nodes):
                     raise PlanError(f"no eligible node at ordinal {i}")
                 threads = row.get("sensor_workers", 1)

@@ -15,8 +15,12 @@ from tests.test_harvest_cluster import example
 pytest_plugins = ["tests.test_listen_search"]
 
 
-def half_finished(pg, dsn, tmp_path, *, frozen=False, overlap=False, third_reader=False):
+def half_finished(
+    pg, dsn, tmp_path, *, frozen=False, overlap=False, third_reader=False, extra=False
+):
     entries = [example(tmp_path, n) for n in (3, 4)]
+    if extra:
+        entries.append(example(tmp_path, 5))
     for entry in entries:
         entry.update(
             channels=["200000000:15000:listen-am", "200015000:6000:observe"], cost=4, fetch_bytes=20
@@ -403,3 +407,117 @@ def test_missing_after_preview(postgres, tmp_path, capsys):
         "SELECT reader,source_plan FROM radio.harvest_winner WHERE ordinal=1 ORDER BY reader"
     ).fetchall() == [("listen-am", old), ("observe", old)]
     assert pg.execute("SELECT count(*) FROM radio.call").fetchone() == (2,)
+
+
+def test_keep_others_and_resume_omitted_work(postgres, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(listen_feed, "_quiet", lambda name, root: False)
+    pg, dsn = postgres
+    args, old, entries = half_finished(pg, dsn, tmp_path, extra=True)
+    cfg = json.loads(Path(args[0]).read_bytes())
+    root = Path(cfg["results"])
+    prior = tmp_path / "prior"
+    prior.write_text(json.dumps({**cfg, "release": "old"}))
+    # Finish another recording, leaving the second ordinal open between two results.
+    leases.control(pg, old, "", "resume")
+    lease = leases.claim(pg, old, {**cfg, "workers": 2}, [])
+    other = leases.claim(pg, old, {**cfg, "workers": 2}, [lease])
+    assert lease is not None and other is not None
+    assert (lease.ordinal, other.ordinal) == (2, 3)
+    folder = root / old / "3" / str(other.attempt)
+    folder.parent.mkdir(parents=True)
+    recording.record({"release": "old"}, entries[2], folder, folder)
+    leases.finish(pg, old, "test", 3, other.attempt, digest=bundles.sha(folder / "manifest.json"))
+    leases.release(pg, old, "test")
+    leases.control(pg, old, "", "drain")
+    cluster.command([str(prior), "load"])
+
+    def kept_call():
+        return pg.execute(
+            "SELECT event_id FROM radio.call WHERE mp3 LIKE %s",
+            (f"%/{old}/1/%",),
+        ).fetchall()
+
+    before = kept_call()
+    assert len(before) == 1
+    inventory = json.loads(Path(args[1]).read_bytes())
+    inventory["tools"]["runtime"]["python"] = "earlier"
+    Path(args[1]).write_text(json.dumps(inventory))
+
+    def preview(*options):
+        capsys.readouterr()
+        move.command(["dry-run", *args, *options])
+        return json.loads(capsys.readouterr().out)
+
+    with pytest.raises(ValueError, match="needs --ordinal"):
+        preview("--keep-others", "keep everything")
+    with pytest.raises(ValueError, match="reason"):
+        preview("--ordinal", "1", "--keep-others", " ")
+    normal = preview("--ordinal", "3")
+    assert normal["counts"] == {"rerun": 6}
+    options = ["--ordinal", "3", "--keep-others", "only compare the last recording"]
+    Path(entries[0]["metadata"]).unlink()  # no original needed for the accepted recording
+    report = preview(*options)
+    assert normal["recording_counts"] == {"kept": 0, "rerun": 3, "left_out": 0}
+    assert report["recording_counts"] == {"kept": 1, "rerun": 1, "left_out": 1}
+    assert (report["cost"], report["fetch_bytes"]) == (4, 20)
+    plan = report["plan"]
+    assert leases.counts(pg, plan) == {"loaded": 0}
+    move.command(["stage", *args, *options])
+    capsys.readouterr()
+    cluster.command([args[0], "status"])
+    assert json.loads(capsys.readouterr().out)["total"] == 2
+    assert pg.execute(
+        "SELECT ordinal,state FROM radio.harvest_job WHERE plan=%s ORDER BY ordinal", (plan,)
+    ).fetchall() == [(1, "done"), (3, "ready")]
+    assert pg.execute(
+        "SELECT evidence->2 FROM radio.harvest_move WHERE plan=%s", (plan,)
+    ).fetchone() == ({"left_out": [2], "reason": options[-1]},)
+    (decision,) = pg.execute(
+        "SELECT decision FROM radio.harvest_selection WHERE plan=%s AND ordinal=1", (plan,)
+    ).fetchone()
+    assert all(
+        r["action"] == "kept, not proved" and options[-1] in r["reason"]
+        for r in decision["readers"].values()
+    )
+    with pytest.raises(leases.PlanError, match="finish the new queue"):
+        move.command(["accept", args[0]])
+    run_queue(args)
+    seed = tmp_path / "seed.db"
+    legacy = root / "legacy"
+    legacy.mkdir(mode=0o700)
+    with listen_store.run(legacy / "harvest.db", {}):
+        pass
+    listen_feed.publish(legacy / "harvest.db", seed, legacy)
+
+    def published(command, plans):
+        move.command([command, args[0]])
+        assert kept_call() == before
+        capsys.readouterr()
+        move.command(["index", args[0]])
+        index = tmp_path / "index"
+        index.write_text(capsys.readouterr().out)
+        jobs = json.loads(index.read_bytes())["recordings"]
+        assert [(job["ordinal"], job["layers"][0]["plan"]) for job in jobs] == list(
+            zip((1, 3), plans, strict=True)
+        )
+        page = tmp_path / "page.db"
+        listen_shared.publish(index, page, root, legacy, seed=seed)
+        with bundles.immutable(page) as db:
+            calls = db.execute("SELECT event_key,mp3 FROM calls ORDER BY event_key").fetchall()
+        assert (
+            calls
+            == pg.execute(
+                "SELECT event_key,mp3 FROM radio.event JOIN radio.call ON event_id=event.id ORDER BY event_key"
+            ).fetchall()
+        )
+        assert len(calls) == 2
+
+    published("accept", (old, plan))
+    following = successor(args, "later")
+    move.command(["stage", *following, "--ordinal", "2", "--keep-others", "finish the gap"])
+    run_queue(following)
+    move.command(["accept", following[0]])
+    assert pg.execute("SELECT count(*) FROM radio.call").fetchone() == (3,)
+    move.command(["revert", following[0]])
+    published("revert", (old, old))
+    assert leases.counts(pg, old) == {"done": 2, "ready": 1, "loaded": 2}
