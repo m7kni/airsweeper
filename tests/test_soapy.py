@@ -82,6 +82,8 @@ def test_registry_does_not_assume_a_fixed_tuning_range(
     planned = slices(PassPlan("dect", ((1880, 1900),)), [(radio, sources.describe(radio))])
     assert any(1_880_000_000 <= item.centre_hz <= 1_900_000_000 for item in planned)
     reasons = {key: item.reason for key, item in load().items() if item.recognition == "none"}
+    assert reasons["wifi"]
+    assert all(reasons.values())
     assert reasons["dect"]
     assert not {
         key: reason
