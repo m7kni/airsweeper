@@ -118,6 +118,8 @@ def _replace_recording(pg, owner, rid, digest, topup):
 
     A top-up keeps every call and message row, and replaces only the signals.
     """
+    from airsweeper import listen_replace
+
     prior = pg.execute(
         "SELECT recording_id FROM harvest_source WHERE source=%s", (owner,)
     ).fetchone()
@@ -130,7 +132,7 @@ def _replace_recording(pg, owner, rid, digest, topup):
     )
     if prior:
         pg.execute(
-            """CREATE TEMP TABLE removed ON COMMIT DROP AS
+            """INSERT INTO pg_temp.removed(id)
               SELECT id FROM event WHERE recording_id=%s AND (kind='signal' OR NOT %s)""",
             (rid, topup),
         )
@@ -140,16 +142,10 @@ def _replace_recording(pg, owner, rid, digest, topup):
             WHERE d.part='transcript' AND e.kind='call' AND NOT e.encrypted
             AND NOT EXISTS(SELECT FROM transcript t WHERE t.event_key=e.event_key)
             ON CONFLICT(event_key) DO UPDATE SET body=excluded.body,body_hash=excluded.body_hash""")
-        pg.execute("""CREATE TEMP TABLE affected_party ON COMMIT DROP AS
+        pg.execute("""INSERT INTO pg_temp.affected_party(party_id)
             SELECT DISTINCT party_id FROM event_party JOIN removed ON removed.id=event_id""")
         pg.execute("DELETE FROM event USING removed WHERE event.id=removed.id")
-    _, start, sql = _sql("fill").partition("-- Begin typed events")
-    body, boundary, remaining = sql.partition("-- Hourly rollup")
-    _, parties, remaining = remaining.partition("-- Repair parties")
-    repair, end, _ = remaining.partition("-- Whole replica cleanup")
-    if not all((start, boundary, parties, end)):
-        raise ValueError("missing scoped import boundary")
-    pg.execute(body, prepare=False)
+    pg.execute(listen_replace._projection(), prepare=False)
     pg.execute("DELETE FROM batch WHERE recording_id=%s", (rid,))
     pg.execute(
         """INSERT INTO batch(recording_id,decoder_id,source_key,rows)
@@ -163,8 +159,6 @@ def _replace_recording(pg, owner, rid, digest, topup):
           WHERE kind='call' AND v->>'encrypted'='0'
           AND EXISTS(SELECT FROM event WHERE id=r.eid AND NOT encrypted)
           AND NOT EXISTS(SELECT FROM transcript t WHERE t.event_key=r.event_key) ON CONFLICT(event_id,part) DO NOTHING""")
-    if prior:
-        pg.execute(repair, prepare=False)
 
 
 def sync(
@@ -176,7 +170,6 @@ def sync(
     owner: str | None = None,
     part: str = "all",
     digest: str | None = None,
-    layers=None,
     sidecars=None,
 ):
     """For a sealed recording, scope the source and every input table together."""
@@ -208,13 +201,7 @@ def sync(
             if loaded and loaded[0] >= evidence.LOADER:
                 return counts
             topup = bool(loaded)
-        if layers:
-            from .harvest.overlay import project
-
-            if not owner or recording is not None:
-                raise ValueError("reader sources require a dedicated recording owner")
-            project(db, layers)
-        elif recording is not None:
+        if recording is not None:
             # Filtering views keep message positions and call transcripts on the ordinary import path.
             for table in ("recordings", "calls", "messages", "observations"):
                 field = "id" if table == "recordings" else "recording"
@@ -226,7 +213,12 @@ def sync(
         db.execute("BEGIN")
         if db.execute("pragma user_version").fetchone()[0] != 2:
             raise ValueError("upgrade SQLite with the writer first")
-        pg.execute("""CREATE TEMP TABLE seen(uid uuid PRIMARY KEY) ON COMMIT DROP;
+        if owner:
+            from airsweeper import listen_replace
+
+            listen_replace._prepare(pg)
+        else:
+            pg.execute("""CREATE TEMP TABLE seen(uid uuid PRIMARY KEY) ON COMMIT DROP;
             CREATE TEMP TABLE changed(uid uuid PRIMARY KEY) ON COMMIT DROP;
             CREATE TEMP TABLE incoming(uid uuid PRIMARY KEY,digest text,rid int,protocol text,reader text,version text,
                kind event_kind,event_key text,t timestamptz,hz bigint,v jsonb,f jsonb) ON COMMIT DROP;""")
@@ -290,8 +282,9 @@ def sync(
             recs[r["id"]] = existing[0]
         tables = {"messages": None, "calls": None, "observations": None}
         if owner:
-            sources = evidence.parts(db, recording, layers)
-            evidence.project(db, sources)
+            [(local,)] = db.execute("SELECT id FROM recordings")
+            sources = [("main", local, None)]
+            db.execute("CREATE TEMP VIEW heard AS SELECT * FROM observations")
             tables["observations"] = f"SELECT * FROM heard WHERE {evidence.SIGNAL}"
             if topup:
                 tables = {"observations": tables["observations"]}
@@ -355,11 +348,6 @@ def sync(
             pg.execute(
                 "UPDATE harvest_source SET loader=%s WHERE source=%s", (evidence.LOADER, owner)
             )
-            if layers:
-                # A move imports several recordings before its outer transaction commits.
-                # Release this import's scratch space before the next one uses the names.
-                pg.execute("""DROP TABLE IF EXISTS pg_temp.seen, pg_temp.changed, pg_temp.incoming,
-                    pg_temp.removed, pg_temp.affected_party, pg_temp.ready, pg_temp.people, pg_temp.owners""")
             return counts
         # Separate from the calls: a new transcript must not replace an event.
         listen_transcripts.load(pg, db, source, whole=True)

@@ -170,7 +170,7 @@ def _models(pg, db, source):
     pg.execute("DELETE FROM transcript_model WHERE source=%s", (source,))
     for model, version, protocols, settings, started, _ in rows:
         pg.execute(
-            """INSERT INTO transcript_model AS m VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(model) DO UPDATE
+            """INSERT INTO transcript_model AS m(model,version,protocols,settings,run_started,source) VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(model) DO UPDATE
             SET version=excluded.version,protocols=excluded.protocols,settings=excluded.settings,
             run_started=excluded.run_started,source=excluded.source
             WHERE (excluded.run_started,excluded.source)>(m.run_started,m.source)""",
@@ -214,9 +214,10 @@ def load(pg, db, source, *, schemas=("main",), whole=False):
         ).rowcount
     changed = [row for pair, row in found.items() if held.get(pair) != row[-1]]
     if changed:
-        pg.execute(
-            "CREATE TEMP TABLE heard_text (LIKE transcript INCLUDING DEFAULTS) ON COMMIT DROP"
-        )
+        if pg.execute("SELECT to_regclass('pg_temp.heard_text')").fetchone()[0] is None:
+            pg.execute("CREATE TEMP TABLE heard_text (LIKE transcript INCLUDING DEFAULTS)")
+        else:
+            pg.execute("TRUNCATE pg_temp.heard_text")
         with pg.cursor().copy(f"COPY heard_text({COLUMNS}) FROM STDIN") as copy:
             for row in changed:
                 copy.write_row(row)
@@ -230,6 +231,4 @@ def load(pg, db, source, *, schemas=("main",), whole=False):
             WHERE t.source=excluded.source OR (excluded.state<>'failed',excluded.run_started,excluded.source)
             >(t.state<>'failed',t.run_started,t.source)"""
         ).rowcount
-        # A release move loads several recordings in one transaction.
-        pg.execute("DROP TABLE heard_text")
     return len(found), written, withdrawn
