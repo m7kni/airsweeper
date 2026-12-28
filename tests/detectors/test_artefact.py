@@ -66,7 +66,8 @@ def test_centre_spike_is_more_specific_than_carrier(tmp_path: Path) -> None:
     iq = mix([Placement(carrier, CENTRE, 25.0)], CENTRE, rate, 2.0, np.random.default_rng(1))
     meta = write_scene(tmp_path, "centre", iq, CENTRE, rate)
     with Reader(tmp_path, meta) as reader:
-        found = Examiner(reader, only=["artefacts", "carrier"]).run().observations
+        found = Examiner(reader, only=["artefacts", "carrier"], taxonomy=load()).run().observations
+    assert [o.named.certainty for o in found] == [Certainty.MEASURED]
     assert [o.named.type for o in found] == ["centre-spike"], "bare carrier hid the centre spike"
 
 
@@ -120,7 +121,7 @@ def test_overload_is_reported(tmp_path: Path) -> None:
         analysis = Examiner(reader, only=["artefacts"]).run()
     assert analysis.clip > 0.1
     names = {o.named.type: o.named.certainty for o in analysis.observations}
-    assert names["overload"] >= Certainty.LIKELY
+    assert names["overload"] == Certainty.MEASURED
 
 
 def test_the_skirt_of_a_strong_signal_is_not_a_signal() -> None:
