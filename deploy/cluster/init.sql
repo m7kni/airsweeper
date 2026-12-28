@@ -7,8 +7,15 @@ DO $$
 BEGIN
     EXECUTE format('CREATE ROLE harvest_writer LOGIN PASSWORD %L',
                    trim(pg_read_file('/run/secrets/writer')));
+    EXECUTE format('CREATE ROLE harvest_reader LOGIN PASSWORD %L',
+                   trim(pg_read_file('/run/secrets/reader')));
 END
 $$;
 
 CREATE SCHEMA radio AUTHORIZATION harvest_writer;
+CREATE SCHEMA viewer AUTHORIZATION harvest_writer;
+CREATE SCHEMA viewer_derived AUTHORIZATION harvest_writer;
 GRANT CONNECT, TEMP ON DATABASE harvest TO harvest_writer;
+GRANT USAGE ON SCHEMA radio TO harvest_reader;
+ALTER DEFAULT PRIVILEGES FOR ROLE harvest_writer IN SCHEMA radio
+    GRANT SELECT ON TABLES TO harvest_reader;

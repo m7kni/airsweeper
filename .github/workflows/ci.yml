@@ -216,6 +216,10 @@ jobs:
           cache-from: type=gha,scope=ci-${{ matrix.arch }}
           cache-to: ${{ github.event_name == 'push' && format('type=gha,scope=ci-{0},mode=max', matrix.arch) || '' }}
       - run: just image-check airsweeper:ci
+      - name: Check shared harvest recovery
+        if: matrix.arch == 'arm64'
+        timeout-minutes: 6
+        run: just test-cluster airsweeper:ci
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with: {image-ref: "airsweeper:ci", severity: "CRITICAL,HIGH", ignore-unfixed: true, exit-code: "1", cache: false}
   history-scans:

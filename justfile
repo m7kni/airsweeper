@@ -144,6 +144,11 @@ image:
 cluster-setup directory image="airsweeper:dev":
     python3 deploy/cluster/setup.py {{ quote(directory) }} {{ quote(image) }}
 
+# With Docker Compose, kill a worker and compare the shared results with a local harvest
+[group('check')]
+test-cluster image="airsweeper:dev":
+    python3 -u tools/check_cluster.py {{ quote(image) }}
+
 # Run the demo in the image and check that every expected signal is found
 [group('build')]
 [script("bash")]

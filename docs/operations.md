@@ -428,6 +428,8 @@ Silence in a gated run cannot justify discarding a recording.
 
 ## Plan a shared harvest
 
+For a first run, [try the two-worker example](shared-harvest.md).
+
 Use `airsweeper cluster-plan` to preview the work before you start a queue.
 Give it either a folder of SigMF pairs to scan with the generic band plan,
 or an existing `catalogue.db` with its `recordings/` folder beside it. The
@@ -498,17 +500,14 @@ docker compose up -d --wait db
 
 The recipe creates a new private folder outside the checkout. It pins
 the built image by ID and generates separate passwords for the database
-owner and harvest writer. The database starts on the Compose network
+owner, harvest writer and read-only viewer. The database starts on the Compose network
 without publishing a port. Its initialisation SQL runs on a fresh database.
 Keep `database/` private and local. The two workers use only the writer login.
 
 Put SigMF pairs in `shared/input/recordings/`. The `prepare` service can
 write there. The workers mount the input read-only. Each worker has its
 own `config/` and `spool/`. Only the inputs and results belong on a shared
-disk. To use separate machines, mount the same `shared/` folder on both,
-load the same image, and set the second worker's private connection file
-to reach the first database over a private network or tunnel. Start only
-one copy of each worker. The example user service takes the worker name
+disk. Start only one copy of each worker. The example user service takes the worker name
 as its instance and checks the node on every start.
 
 ```sh
@@ -516,6 +515,46 @@ docker compose run --rm prepare cluster-plan /input/recordings --output /input/j
 docker compose run --rm one cluster-check /config/node.json
 docker compose run --rm two cluster-check /config/node.json
 ```
+
+### Connect a second machine
+
+For Linux hosts with Docker Engine and SSH, set this up before starting
+the database. Keep the database and viewer on the first host. In its
+project folder, add this `compose.override.yml` to publish PostgreSQL
+only on the loopback interface.
+
+```yaml
+services:
+  db:
+    ports: ["127.0.0.1:5433:5432"]
+```
+
+Use the same numeric user and group IDs on both hosts. Transfer the same
+image with `docker image save` and `docker image load`. Copy only `compose.yml`,
+`.env` and `two/config/` privately to a new folder on the second host.
+Keep files at mode 0600 and directories at 0700. Create a local
+`two/spool/` there. Mount the first host's `shared/` at `shared/` in the
+new folder with write access to results. Never share the spool.
+
+Give the second host its own `compose.override.yml` so that worker two
+can use a tunnel running on that host.
+
+```yaml
+services:
+  two:
+    network_mode: host
+```
+
+On the second host, replace `host=db` with `host=127.0.0.1 port=5433` in
+`two/config/writer.dsn`. Replace `FIRST` with the first host's SSH name
+and leave this tunnel running in a separate terminal.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5433:127.0.0.1:5433 FIRST
+```
+
+Run the [second worker commands](shared-harvest.md#add-the-second-worker)
+on the second host. Run the controls, loader and viewer on the first.
 
 ## Move a shared harvest to another release
 
