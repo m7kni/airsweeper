@@ -1,7 +1,7 @@
 // These are measurements of a tuning, not a claim that a channel is empty.
-import { h } from "../core/dom.js";
-import { count, hz, mhz } from "../core/format.js";
-import { note } from "../core/parts.js";
+import { h } from "../../core/dom.js";
+import { count, hz, mhz } from "../../core/format.js";
+import { note } from "../../core/parts.js";
 
 function result({ centre_hz, radio, rate_hz, usable_hz, report: r }) {
   const half = Math.floor(usable_hz / 2);

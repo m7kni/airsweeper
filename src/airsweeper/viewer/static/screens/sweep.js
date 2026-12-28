@@ -9,7 +9,7 @@ import { anchor, badge, button, check, facts, field, note, tabs } from "../core/
 import { megahertz } from "../core/results.js";
 import { message } from "../core/states.js";
 import { dateOf, full, time } from "../core/time.js";
-import { quiet } from "./sweep-quiet.js";
+import { quiet } from "./sweep/quiet.js";
 import { sourceLink, sources } from "./sweep/sources.js";
 
 const db = (v) => v == null ? "Unknown" : `${v.toFixed(1)} dB`;
