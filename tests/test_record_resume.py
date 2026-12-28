@@ -101,4 +101,5 @@ def test_resume_reads_progress_at_most_twice_and_sees_peer_completion(data: Path
         (row,) = catalogue.rows("SELECT finished FROM pass")
         assert row["finished"]
         assert catalogue.count("ready") == 8
-    assert sum("JOIN radio" in sql and "FROM recording" in sql for sql in statements) <= 2
+    # Count pass progress reads, not the independent per-radio backlog check before capture.
+    assert sum("FROM recording" in sql and "WHERE pass =" in sql for sql in statements) <= 2
