@@ -1,6 +1,8 @@
 """Load sealed recordings into PostgreSQL and top up those loaded by an earlier release."""
 
 import hashlib
+import sqlite3
+import sys
 import time
 from contextlib import nullcontext
 from pathlib import Path
@@ -70,6 +72,42 @@ def refresh(pg, plan, *, final=False, rollup=False):
         rebuild(pg, replica=True)
 
 
+def _check_layout(path):
+    # All supported harvests share these tables, but not conversation tables or
+    # indexes. The general listen importer also accepts stores without coverage.
+    required = {
+        "runs",
+        "recordings",
+        "recording_identity",
+        "messages",
+        "calls",
+        "positions",
+        "observations",
+        "decoder_passes",
+        "harvest_format",
+        "indexed_input",
+        "work",
+        "result",
+        "intervals",
+        "metadata_only",
+        "amateur_rejections",
+        "packet_checks",
+    }
+    try:
+        with bundles.immutable(path) as db:
+            tables = {
+                name for (name,) in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")
+            }
+            if (
+                db.execute("PRAGMA user_version").fetchone() != (2,)
+                or not required <= tables
+                or db.execute("SELECT version FROM harvest_format").fetchall() != [(1,)]
+            ):
+                raise PlanError("unsupported harvest layout")
+    except sqlite3.DatabaseError as exc:
+        raise PlanError("unreadable harvest layout") from exc
+
+
 def clips(pg, plan, path):
     """A closed single-node clip store is a separate replayable source for this plan."""
     initialise(pg)
@@ -133,11 +171,14 @@ def consume(pg, cfg, plan, legacy, load, ordinal=None):
         if ordinal and not results:
             raise PlanError("no completed result")
     for i, digest, artifact, rid, topup in results:
+        # Identify the accepted file, never a temporary copy or a private directory.
+        label = f"{i}/{artifact}/harvest.db" if rid is None else "--legacy"
         try:
             if rid is not None:
                 if not legacy:
                     raise PlanError("provide the frozen legacy store with --legacy")
                 source = legacy.absolute()
+                label = f"--legacy {source.name!r}"
                 if snapshot is None:
                     snapshot = bundles.sha(source)
                 if digest != snapshot:
@@ -163,6 +204,7 @@ def consume(pg, cfg, plan, legacy, load, ordinal=None):
                         (plan, i, digest, topup),
                     ).fetchone():
                         continue
+                    _check_layout(local)
                     key = hashlib.sha256(f"recording:{plan}:{i}".encode()).hexdigest()
                     listen_search.sync(
                         pg,
@@ -187,6 +229,8 @@ def consume(pg, cfg, plan, legacy, load, ordinal=None):
                 raise
             # Public CLI refusals retain their previous class token in status.
             error = "ValueError" if type(exc) is PlanError else type(exc).__name__
+            reason = str(exc) if type(exc) is PlanError else error
+            print(f"Cannot load {label}: {reason}", file=sys.stderr)
             # A failed top-up keeps its loaded mark, because its calls and messages are still there.
             pg.execute(
                 """UPDATE radio.harvest_job SET load_error=%s WHERE plan=%s AND ordinal=%s

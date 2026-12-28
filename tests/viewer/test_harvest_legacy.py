@@ -226,3 +226,25 @@ def test_unknown_result_layout(postgres, tmp_path, capsys, change):
     assert pg.execute("SELECT path FROM radio.recording").fetchall() == []
     output = capsys.readouterr()
     assert "harvest.db" in output.out + output.err + error
+    assert "1/1/harvest.db" in output.err
+    assert str(tmp_path) not in output.err
+
+
+def test_unknown_legacy_layout(postgres, tmp_path, capsys):
+    pg, dsn = postgres
+    entries = [capture(tmp_path, i) for i in (1, 2)]
+    cfg, _, settings = queue(tmp_path, dsn, entries)
+    root = Path(cfg["results"])
+    old = result(root / "loose", "loose", enumerate(entries, 1), "DROP TABLE harvest_format")
+    loose = old.rename(old.with_name("prior.db"))
+    before = snapshot(root)
+    cluster.command([settings, "seed", "--legacy", str(loose)])
+    cluster.command([settings, "load", "--legacy", str(loose)])
+    assert snapshot(root) == before
+    assert pg.execute("SELECT loaded,load_error FROM radio.harvest_job").fetchall() == [
+        (None, "ValueError"),
+        (None, "ValueError"),
+    ]
+    assert pg.execute("SELECT path FROM radio.recording").fetchall() == []
+    errors = capsys.readouterr().err
+    assert "prior.db" in errors and str(tmp_path) not in errors
