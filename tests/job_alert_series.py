@@ -114,6 +114,52 @@ def test_job_alert_series(tmp_path):
             fires,
         )
 
+    for name, labels, values, fires in [
+        ("rejected", 'http_response_status_code="400"', "1", True),
+        ("timeout", 'error_type="timeout"', "1", True),
+        ("new failure", 'http_response_status_code="503"', "1 _ _ _ _ _ _ _ _ _ 2", True),
+        ("old failure", 'http_response_status_code="503"', "1 _ _ _ _ _ _ _ _ _ 1", False),
+        ("success", 'http_response_status_code="200"', "1", False),
+        ("no errors", "", "3", False),
+    ]:
+        check(
+            "export-failed",
+            name,
+            [sample("otel_sdk_exporter_operation_duration_seconds_count", values, labels)],
+            fires,
+        )
+    check("export-failed", "disabled", [], False)
+
+    viewer_api = 'radio_viewer_request_kind="api"'
+    failure = viewer_api + ',error_type="internal"'
+    for name, labels, values, fires in [
+        ("exception", failure, "1", True),
+        (
+            "server error",
+            viewer_api + ',error_type="503",http_response_status_code="503"',
+            "1",
+            True,
+        ),
+        ("increased", failure, "1 _ _ _ _ _ _ _ _ _ 2", True),
+        ("unchanged", failure, "1 _ _ _ _ _ _ _ _ _ 1", False),
+        ("other service", 'error_type="internal"', "1", False),
+        ("not found", viewer_api + ',http_response_status_code="404"', "1", False),
+        ("cancelled", viewer_api + ',radio_viewer_cancelled="true"', "1", False),
+        (
+            "healthy",
+            'radio_viewer_request_kind="probe",http_response_status_code="200"',
+            "1",
+            False,
+        ),
+    ]:
+        check(
+            "viewer-error",
+            name,
+            [sample("http_server_request_duration_seconds_count", values, labels)],
+            fires,
+        )
+    check("viewer-error", "never installed", [], False)
+
     assert covered == {(uid, state) for uid in rules for state in (True, False)}
     fixture = tmp_path / "series.yaml"
     fixture.write_text(json.dumps({"tests": cases}))
