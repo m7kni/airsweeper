@@ -2095,9 +2095,14 @@ stop. The stricter of the global and node rows wins. A load hold is independent.
 Each autocommit supervisor uses short transactions. `claim(pg, plan, cfg, active,
 takeover=False)` locks the controls for share and picks one eligible job with
 `FOR UPDATE SKIP LOCKED`. A claim increments the attempt, sets running and returns
-a `Lease(ordinal, attempt, memory, threads)`. Work stopped here takes priority,
-then work tied to this node, then plan order. A claim considers only jobs
+a `Lease(ordinal, attempt, memory, threads)`. A claim considers only jobs
 that fit both the threads and memory still available after active leases.
+Work stopped here takes priority, then work tied to this node. Within each
+group the highest estimated cost goes first, with ties in plan order. This
+starts long recordings early without changing ordinals or splitting a
+recording across workers. Seeding stores the plan's cost once per job
+(default 1 for hand-written entries). Seed and retry report the ordinal and
+requirements if no eligible node can fit the job even when idle.
 Charge the entire local budget for a job that must run alone here.
 
 `heartbeat(pg, plan, cfg, active)` renews all matching running attempts in one
@@ -2110,6 +2115,39 @@ a lease period. After a database outage this gives each node time to renew.
 owner or a repeat of the identical committed receipt. The winning attempt is
 stored in artifact. Reject clears the mark, artifact and digest and returns the
 job to ready. A later claim always gets a higher attempt.
+
+### Choosing worker capacity and comparing queue order
+
+Use separate workers for separate recordings. A recording stays on one
+worker. For a plan with multiple passes, the first pass owns the shared
+observer and source checks. The worker keeps its checkpoints in a private journal and
+joins the results before sealing one bundle. After a failure the same node
+can reuse matching checkpoints. Another node starts afresh. An old attempt
+cannot replace a newer winner. Recover a sealed result before repeating work.
+
+Charge each active recording for its largest resident pass and its threads.
+For example, with 16 MS/s input and 16 MS/s of output buffered for 2.5 seconds,
+allow 512 MiB plus one second of complex64 input and two copies of the
+output window. That is 1,245 MiB per worker or 4,980 MiB for four such
+recordings. This is an estimate, not a measured peak. Check the whole process
+tree, including outside readers, against memory limits before adding slots.
+
+Starting expensive recordings early can leave less time with workers idle.
+For example, `tests/test_leases.py` replays six invented jobs on two equal
+slots. With service times of 2, 2, 2, 2, 18 and 10 seconds in plan order,
+the slots finish at 14 and 22 seconds. With accurate estimates both finish
+at 18 seconds. Both schedules run the same 36 seconds of work and leave
+omitted and previously accepted recordings alone. These are model times,
+not a measured speed-up.
+
+Even with perfect estimates, elapsed time cannot beat the longer of the
+slowest recording and total work divided by compatible slots. Sharing one
+recording between workers might shorten that last recording, but would need
+extra memory per simultaneous pass, transfers, recovery and a final join.
+The queue does not split it. To check the gain, replay the same jobs with
+the same limits and compare elapsed time, idle time, peak memory, CPU time,
+bytes transferred and retries. Check that every selected recording still
+has one accepted result with the same events, times, frequencies and lengths.
 
 ### Inputs and settings
 
