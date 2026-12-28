@@ -1296,13 +1296,8 @@ def _keying(subject: Channel, smooth_s: float) -> Evidence | None:
     for stop in np.flatnonzero(~inside).tolist():
         packets.append(tuple(marks[start : stop + 1]))
         start = stop + 1
-    # A series of short bursts can have regular pauses (for example, RFID
-    # inventory rounds). Require a data-sized word even without a repeat.
-    minimum_marks = 12
-    if not any(len(packet) >= minimum_marks for packet in packets):
-        return None
     same = sum(
-        len(a) == len(b) >= minimum_marks
+        len(a) == len(b) >= 12
         and len(set(a[:-1])) > 1
         and sum(x == y for x, y in zip(a, b, strict=True)) >= 0.9 * len(a)
         for a, b in itertools.pairwise(packets)
@@ -1313,11 +1308,25 @@ def _keying(subject: Channel, smooth_s: float) -> Evidence | None:
     }
     if same:
         return Evidence("ook-device", Certainty.MEASURED, score_count(same + 1, 2), facts)
-    # Smoothing can turn frequency shifts into brief dips. Without a repeated
-    # word, require enough time for the filter to settle both on and off.
+    # Frequency shifts can look like keying when neither state lasts long
+    # enough for the smoothing filter to settle.
     window_s = round(smooth_s * subject.rate_hz) / subject.rate_hz
-    if sorted_share < 0.95 or min(typical_pulse, typical) < window_s:
+    if sorted_share < 0.95 or max(typical_pulse, typical) < window_s:
         return None
+    # Regular bursts separated by random pauses (such as RFID inventory
+    # rounds) can fill several adjacent timing groups without distinct symbols.
+    # Ignore the opening and closing marks, which can have their own timing.
+    # When only one state varies, look for a break between its sizes at the
+    # same log resolution used by _groups. Short words count too.
+    if pulse_kinds == 1 or gap_kinds == 1:
+        if gap_kinds == 1:
+            body = inside & np.r_[False, inside[:-1]]
+            lengths, groups = pulses[body], pulse_group[body]
+        else:
+            lengths, groups = gaps[inside], gap_group
+        split = np.unique(groups[groups >= 0]).size > 1
+        if split and not np.any(np.diff(np.sort(np.log(lengths))) > 0.2):
+            return None
     return Evidence("ook-device", Certainty.LIKELY, 0.0, facts)
 
 
