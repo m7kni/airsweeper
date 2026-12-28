@@ -2,7 +2,8 @@
 
 Speech is told from data by its rhythm: syllables and pauses move its level by several dB a few times a second. The
 level of data moves less, and at random from one moment to the next. The energy of speech stays between about 300 and 3,000 Hz and spreads over many frequencies. CTCSS tones and DCS (a 23-bit Golay word
-at 134.4 bit/s) follow ETSI TS 103 236 and TIA-603.
+at 134.4 bit/s) follow ETSI TS 103 236 and TIA-603. Bell 202 uses 1200 and 2200 Hz
+for 1200 bit/s packet radio.
 """
 
 from __future__ import annotations
@@ -156,7 +157,39 @@ class Speech:
         return self.rhythm_db - 2.0
 
 
-def speech(audio: NDArray[np.floating], noise_shape: str) -> Speech:
+def _signalling(
+    power: NDArray[np.float64],
+    hz: NDArray[np.float64],
+    level: NDArray[np.float64],
+    reference: float,
+) -> bool:
+    """Look at the loud frames without giving the gaps a vote on rhythm."""
+    loud = level >= 0.5 * reference
+    peaks = power[loud]
+    # A stepped call spreads its energy across the average spectrum, but
+    # within each digit a single Hann main lobe holds nearly all the power.
+    lobes = peaks[:, :-2] + peaks[:, 1:-1] + peaks[:, 2:]
+    pure = lobes.max(axis=1) > 0.8 * level[loud]
+    if pure.sum() >= 4 and pure.mean() >= 0.5:
+        return True
+
+    # Bell 202 changes tone too fast for one line per frame. The two tones
+    # and their keying sidebands fill the middle of the band, with little
+    # bass. Require a steady level inside bursts as well as this spectrum.
+    burst = level >= 0.1 * reference
+    spectrum = power[burst].sum(axis=0)
+    total = spectrum.sum()
+    middle = (hz >= 800) & (hz <= 2600)
+    return bool(
+        spectrum[middle].sum() > 0.85 * total
+        and spectrum[hz < 800].sum() < 0.05 * total
+        and np.std(10 * np.log10(level[burst])) < 2.0
+    )
+
+
+def speech(
+    audio: NDArray[np.floating], noise_shape: str, *, reject_signalling: bool = False
+) -> Speech:
     """Judge audio at 8 kHz. noise_shape is "flat" for AM and SSB, "rising" for an FM discriminator."""
     frame = 256
     count = audio.size // frame
@@ -171,11 +204,14 @@ def speech(audio: NDArray[np.floating], noise_shape: str) -> Speech:
     weight = hz**2 if noise_shape == "rising" else np.ones_like(hz)
     noise = np.median(power[:, above].mean(axis=1)) / weight[above].mean() * weight
     clean = np.maximum(power - noise, 0)
-    level = clean[:, voice].sum(axis=1) + 1e-12
+    band = clean[:, voice]
+    level = band.sum(axis=1) + 1e-12
     loud = float(np.percentile(level, 90))
     on = level > loud * 1e-3
     heard = level[on]
     if heard.size < 12:
+        return Speech(0, 0, 1, 0, 0)
+    if reject_signalling and _signalling(band, hz[voice], level, loud):
         return Speech(0, 0, 1, 0, 0)
     rhythm = float(np.std(10 * np.log10(np.maximum(heard, loud * 3e-3))))
     moves = 10 * np.log10(np.maximum(level, loud * 3e-3))
@@ -283,7 +319,7 @@ RHYTHM = Fact("dB", 0, 60)
 
 class NarrowFm:
     name = "nfm-voice"
-    version = 2
+    version = 3
     scope = "channel"
     types = ("nfm-voice",)
     needs: tuple[str, ...] = ()
@@ -311,7 +347,7 @@ class NarrowFm:
         audio = np.clip(audio, -8000, 8000)
         tone = ctcss(audio)
         code = dcs(audio) if tone is None else None
-        judged = speech(audio, "rising")
+        judged = speech(audio, "rising", reject_signalling=True)
         spoken = judged.margin_db
         if spoken < 0 and tone is None and code is None:
             return
