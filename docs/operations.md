@@ -426,6 +426,47 @@ that ran and found nothing. The audit percentage selects a repeatable sample of
 quiet channel minutes for a full check. The `sampled` column identifies these.
 Silence in a gated run cannot justify discarding a recording.
 
+## Plan a shared harvest
+
+Use `airsweeper cluster-plan` to preview the work before you start a queue.
+Give it either a folder of SigMF pairs to scan with the generic band plan,
+or an existing `catalogue.db` with its `recordings/` folder beside it. The
+catalogue saves scanning again. It uses each recording's own observations.
+Neither route needs a database server. Run the command where the recordings
+have the same absolute paths as they will on every worker.
+
+```sh
+airsweeper cluster-plan captures
+airsweeper cluster-plan scan/catalogue.db
+airsweeper cluster-plan scan/catalogue.db --reader packet-pocsag --output jobs.jsonl
+```
+
+The preview is the plan. Treat it as private. Standard error explains the
+estimates and exclusions, counting recordings from one in name order.
+For each named signal, the planner includes the channel detectors that declare
+the type and adds readers for calls, messages or measurements. For example,
+POCSAG gets both the detector and the packet reader. Broadcast FM, DAB and
+public mobile services keep their audio restrictions. The planner leaves out
+unknown signals, interference, parts of wider signals and types with no reader.
+It uses the measured centre and widest covered width per reader, limited to
+25 kHz for narrow word counts.
+
+The preview lists required external programs and checks for executables on
+this machine. A missing program leaves the plan unchanged. Install it on
+the workers or narrow the selection. See [voice](listen.md),
+[FLEX](listen.md#save-paging-data) and [amateur modes](listen.md#read-amateur-transmissions).
+Use `--detectors-only` for the channel detectors alone, or repeat `--reader`
+to keep particular readers. Repeat
+`--channel HZ:WIDTH:DETECTOR` to add a [reader](#reader-selection) to every
+recording that covers the channel, or to replace a width at the same centre.
+Use this for choices the signal type cannot settle, such as a sideband,
+an amateur dial frequency or a satellite pass.
+`--output` creates a new owner-only file. You can also edit individual lines
+to change channels, processing seconds (`cost`) or memory (`memory_mib`).
+These are estimates. Check them against a trial run. Keep the finished file
+unchanged on all machines. The release and every byte of the plan determine
+which queue the nodes use.
+
 ## Move a shared harvest to another release
 
 Use the new installation for all the commands below. Keep the exact same plan

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from itertools import groupby
 
-from airsweeper.detectors import detectors, missing_programs
+from airsweeper.detectors import detectors, detectors_by_type, missing_programs
 from airsweeper.taxonomy import Quality, SignalType, Taxonomy, load
 
 
@@ -16,14 +16,6 @@ def _status(item: SignalType, known: Taxonomy) -> str:
     if known.experimental(item.id):
         return "experimental"
     return "misses some" if known.quality[item.id].weak else "good"
-
-
-def _named_by() -> dict[str, list[str]]:
-    out: dict[str, list[str]] = {}
-    for detector in detectors():
-        for type_id in detector.types:
-            out.setdefault(type_id, []).append(detector.name)
-    return out
 
 
 def plain() -> str:
@@ -38,7 +30,7 @@ def plain() -> str:
 
 def markdown() -> str:
     known = load()
-    named_by = _named_by()
+    named_by = detectors_by_type()
     headings = {item.parent for item in known.values()}
     lines = [
         "---",
