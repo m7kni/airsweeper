@@ -8,7 +8,7 @@ reader: operator
 
 Run `listen` only on recordings you have authority to decode. It saves speech, identifiers, times and positions in a private folder. Read [law and privacy](law-and-privacy.md) first.
 
-Install airsweeper beside the recordings. The container includes [FFmpeg](https://ffmpeg.org/) with MP3 and AAC encoders. Outside the container, put FFmpeg with libmp3lame or AAC on your PATH. For digital voice install [dsd-fme](https://github.com/lwvmobile/dsd-fme) separately with per-call WAV files, the event journal and Codec2 for M17. Check the [licences and patent notice](https://github.com/rknightion/airsweeper/blob/main/THIRD_PARTY.md). APRS needs neither program.
+Install airsweeper beside the recordings. The container includes [FFmpeg](https://ffmpeg.org/) with MP3 and AAC encoders. Outside the container, put FFmpeg with libmp3lame or AAC on your PATH. For digital voice install [dsd-fme](https://github.com/lwvmobile/dsd-fme) separately with per-call WAV files, the event journal and Codec2 for M17. Check the [licences and patent notice](https://github.com/m7kni/airsweeper/blob/main/THIRD_PARTY.md). APRS needs neither program.
 
 External radio decoders use your `PATH` and the settings supplied for that decoder. Install their libraries where the system can find them without extra shell variables. The standalone and pooled voice readers still accept `AIRSWEEPER_VOCODER=legacy`.
 
@@ -317,7 +317,7 @@ airsweeper listen 440 --decoder-pool ../dsd-pool --out pooled
 ```
 
 The build uses the upstream linker command and a copy of its main object. Keep this executable
-local. Check the [component terms](https://github.com/rknightion/airsweeper/blob/main/THIRD_PARTY.md)
+local. Check the [component terms](https://github.com/m7kni/airsweeper/blob/main/THIRD_PARTY.md)
 before building. Each of up to four busy channel threads keeps one parent alive. A fresh child
 handles each stretch. Requests that still fail after any automatic retry appear in the normal retry list.
 Omit `--decoder-pool` to retry with the standalone decoder. Use separate output folders to compare both runs from scratch.
@@ -445,7 +445,7 @@ The first command processes pending calls and exits. The watcher checks every 15
 
 An alternative uses a local OpenAI-compatible transcription server. Set `endpoint`, `model`, `version`, `verifier` and `verifier_version` under `[speech]`. The two model names must differ. The endpoint must be numeric loopback HTTP with a port and path. Both readings must agree before text is accepted. Watching this profile also requires `[gpu]` with a shared `lock` path and `nvidia-smi`; the worker defers when the card has less than 6144 MiB free.
 
-For automatic search readings, use `python`, `directory`, `version` and optional `batch_size` under `[speech]`, plus `[speech.airband]` with `endpoint`, `model` and `version`, and `[gpu]` with `lock`. The default batch size is 24, with a maximum of 32. The separate Python 3.12 GPU environment and pinned dependencies are listed in [the batch worker](https://github.com/rknightion/airsweeper/blob/main/src/airsweeper/cohere_batch.py). Cohere reads every eligible call and the local airband server also reads `airband-am` and `military-am` by default. These readings are not verified. Each model and version has its own row in `automatic_transcripts`; change the version when weights change. Search shows their model names and warns that the text may contain mistakes. Search sync copies each model's reading with its state and settings, and joins them into one searchable text per call, marked as automatic; the optional embedding sender can read individual transcripts when you enable speech.
+For automatic search readings, use `python`, `directory`, `version` and optional `batch_size` under `[speech]`, plus `[speech.airband]` with `endpoint`, `model` and `version`, and `[gpu]` with `lock`. The default batch size is 24, with a maximum of 32. The separate Python 3.12 GPU environment and pinned dependencies are listed in [the batch worker](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/cohere_batch.py). Cohere reads every eligible call and the local airband server also reads `airband-am` and `military-am` by default. These readings are not verified. Each model and version has its own row in `automatic_transcripts`; change the version when weights change. Search shows their model names and warns that the text may contain mistakes. Search sync copies each model's reading with its state and settings, and joins them into one searchable text per call, marked as automatic; the optional embedding sender can read individual transcripts when you enable speech.
 
 For a verified GPU profile, use `python`, `directory`, `version`, `parakeet` and `verifier_version` under `[speech]`, plus the GPU `lock`. Install the `speech` extra for the CPU verifier. This profile compares two Cohere readings with Parakeet and withholds text unless `minimum` is set above zero and at most one. Measure that threshold on labelled local calls before relying on it. The default batch size is 16, with a maximum of 32, and calls over 30 seconds remain unclear.
 
@@ -478,7 +478,7 @@ The transcription settings file is separate from the sweep configuration. Choose
 
 Install the `openvino` extra for the job and FFmpeg for the original MP3s. The
 model process needs its own Python 3.12 with the pins in
-[`openvino_speech.py`](https://github.com/rknightion/airsweeper/blob/main/src/airsweeper/listen/openvino_speech.py).
+[`openvino_speech.py`](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/listen/openvino_speech.py).
 Expose one discrete Intel GPU. Under the model directory put the
 [INT8 Cohere conversion](https://huggingface.co/chadouming/cohere-transcribe-2.0-int8-ov/tree/e5a131989f2d1f2a80e09fb50d0092c1d5ec7f75)
 in `cohere` and the OpenVINO GenAI INT8 export of the
