@@ -33,6 +33,7 @@ def initialise(pg):
         _dedicated(pg)
         evidence.migrate(pg)
         pg.execute("CALL radio.install_monthly()")
+        pg.execute("CALL radio.install_monthly_lookups()")
 
 
 def _dedicated(pg):

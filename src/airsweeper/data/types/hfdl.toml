@@ -1,0 +1,7 @@
+[hfdl]
+label = "HFDL"
+kind = "signal"
+parent = "data"
+told_by = "timing"
+description = "Aircraft data link on short wave. Two adjacent slots share a training pattern and a 1,800 baud clock. No messages are read."
+widths_hz = [1400, 7000]

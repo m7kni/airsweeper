@@ -297,11 +297,13 @@ machine whose keyring is missing or different will not judge such a result:
   reads `AIRSWEEPER_DMR_KEYRING` from its own environment, not from the node settings. Naming the
   reader with `--rerun` or `--keep` makes the decision yours.
 - `backfill --apply` will not replace marked results. `--replace-keyring-results` replays anyway,
-  and rows that only the other keyring could open then lose their label. It adds a keyring to results
+  and rows that only the earlier keyring could open are then removed. It adds a keyring to results
   made without one without that flag.
+- `harvest.cluster run` reads the keyring once as it starts, and stops before it claims a recording
+  if the file is faulty.
 
 `listen --database` does not stop: reading an input again without the file, or with another one,
-replaces its rows, so rows only the earlier keyring could open lose their label.
+replaces its rows, so rows only the earlier keyring could open are removed.
 
 `airsweeper doctor` says how many entries it read, or what is wrong, without showing them.
 The live radio service plays analogue audio only, so it does not use the keyring.
@@ -494,6 +496,8 @@ airsweeper listen query --kind calls --mhz 440 --limit 10
 airsweeper listen query --protocol mpt --format csv --output frames.csv
 airsweeper listen query --kind positions --format geojson --output fixes.geojson
 ```
+
+To take a snapshot while the store is in use, use SQLite’s `.backup` command in a private folder and close the backup before reading it. Never copy the main file alone from a store in use. The write-ahead log (`listen.db-wal`) can hold committed results that an immutable reader would miss. The reader refuses a non-empty log. Do not delete it. Alternatively, close every connection cleanly and keep the store closed while using it as a snapshot. Keep the folder private (mode `0700`) and the files private (mode `0600`).
 
 Query defaults to JSON lines from `calls/listen.db`. Use `--from` and `--to` for a time range, `--words` for an indexed phrase or `--text` for a substring. Export to a new file. An import reads the named folders and leaves the reports in place. A position needs an explicit passing check, including on import. Older reports without a check need a fresh decode.
 

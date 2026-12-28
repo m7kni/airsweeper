@@ -24,6 +24,7 @@ from airsweeper.survey import make_survey
 from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement, mix, write_scene
 from airsweeper.web import create_app
+from tools.viewer.check_player import until
 
 LEFT, RIGHT = 20_000_000, 30_000_000
 RATE, USABLE = 2_400_000, 2_000_000
@@ -135,7 +136,7 @@ def exercise(page: Page, url: str) -> None:
     assert plan["country"] == "custom"
     assert [(band["low_hz"], band["high_hz"], band["name"]) for band in plan["bands"]] == BANDS
     expect(back).to_be_disabled()
-    page.wait_for_function(has_label, arg=SHORT)
+    until(page, has_label, arg=SHORT)
     drawn = strip()
     labels = [(x, y) for text, x, y in drawn["fillText"] if text == SHORT]
     assert len(labels) == 2 and not any(text == LONG for text, *_ in drawn["fillText"]), drawn
@@ -150,9 +151,27 @@ def exercise(page: Page, url: str) -> None:
     assert box is not None
     page.mouse.move(box["x"] + sum(narrow) / 2, box["y"] + label_y)
     expect(tip).to_contain_text(LONG)
+    page.keyboard.press("Escape")
+    expect(tip).to_be_hidden()
     page.mouse.move(box["x"] + (left[1] + right[0]) / 2, box["y"] + label_y)
     expect(tip).to_have_text("Not recorded")
     print("375 px: custom plan supplied both names; strip and tooltip leave the squeezed gap empty")
+
+    page.mouse.move(0, 0)
+    summary = page.get_by_text("Bands in this range", exact=True)
+    summary.press("Enter")
+    choice = page.get_by_role("button", name=re.compile(LONG))
+    expect(choice).to_be_visible()
+    expect(choice).to_contain_text("19.75")
+    expect(choice).to_contain_text("20.25")
+    summary.press("Tab")
+    expect(choice).to_be_focused()
+    choice.press("Enter")
+    expect(rows).to_have_text(["20.0000"])
+    assert tuple(map(float, bounds(page))) == (19.75, 20.25)
+    back.press("Enter")
+    expect(rows).to_have_count(4)
+    until(page, has_label, arg=SHORT)
 
     chosen_type = page.get_by_label(re.compile(r"^Type"))
     certainty = page.get_by_label(re.compile(r"^At least"))
@@ -172,11 +191,11 @@ def exercise(page: Page, url: str) -> None:
         drag(page, 0.82, 0.20)
     first = bounds(page)
     assert 19 < float(first[0]) < 20 and 30 < float(first[1]) < 31, first
-    page.wait_for_function(has_label, arg=SHORT)
+    until(page, has_label, arg=SHORT)
     page.evaluate("window.holdBands = true")
     drag(page, 0.16, 0.35)
     expect(rows).to_have_text(["20.0000"])
-    page.wait_for_function("() => typeof window.releaseBands === 'function'")
+    until(page, "() => typeof window.releaseBands === 'function'")
     second = bounds(page)
     assert float(first[0]) < float(second[0]) < 20 < float(second[1]) < 20.25, second
     with page.expect_response(band_reply):
@@ -185,7 +204,7 @@ def exercise(page: Page, url: str) -> None:
     expect(rows).to_have_text(["20.0000", "30.0000"])
     expect(back).to_be_focused()
     assert bounds(page) == first
-    page.wait_for_function(has_label, arg=SHORT)
+    until(page, has_label, arg=SHORT)
     restored = strip()
     page.evaluate(
         "async () => { window.releaseBands(); await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); }"
@@ -254,8 +273,12 @@ def main() -> None:
         worker.start()
         try:
             with pw.chromium.launch() as browser:
-                page = browser.new_page(viewport={"width": 375, "height": 900})
-                exercise(page, f"http://127.0.0.1:{sock.getsockname()[1]}/")
+                for theme in ("light", "dark"):
+                    page = browser.new_page(
+                        viewport={"width": 375, "height": 900}, color_scheme=theme
+                    )
+                    exercise(page, f"http://127.0.0.1:{sock.getsockname()[1]}/")
+                    page.close()
         finally:
             server.should_exit = True
             worker.join(timeout=5)

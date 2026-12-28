@@ -385,6 +385,50 @@ def _short_link(dibits, first_slot):
     return fields
 
 
+_CLEAR_RETRY = (1, 2, 3, 6)  # Voice header, terminator, CSBK and data header
+
+
+def _decide(levels, threshold):
+    return (levels < 0).astype("u1") * 2 + (abs(levels) > threshold)
+
+
+def _slot_code(symbols):
+    code = 0
+    for v in symbols:
+        code = code * 4 + int(v)
+    word, distance = radio.golay_20_8().nearest(code)
+    # Allow repair only where the payload must pass its own CRC or RS check.
+    if distance <= _REPAIR.get(word & 15, 0):
+        return word, distance
+    return None
+
+
+def _nominal_clear(levels, expected=None, measured=None):
+    """One nominal decision at the same timing and centre, for clear signalling only."""
+    slot_levels, payload = levels
+    slot = _slot_code(_decide(slot_levels, 2 * 648))
+    if slot is None or (expected is not None and slot[0] != expected):
+        return None
+    kind = slot[0] & 15
+    if kind not in _CLEAR_RETRY:
+        return None
+    bits = _decide(payload, 2 * 648)
+    if measured is not None and np.array_equal(bits, measured):
+        return None
+    rows = _header_rows(bits, kind)
+    if rows is None or rows[:3].any():
+        return None
+    if kind in (1, 2):
+        control = radio._header_control(rows[3:])
+        if control is None or control[0] not in (0, 3) or radio._is_private(control) is not False:
+            return None
+        return slot, bits, control
+    raw = np.packbits(rows[3:]).tobytes()
+    if not _crc_passes(raw[:10], raw, kind) or _fields(raw, kind).get("protected"):
+        return None
+    return slot, bits, raw
+
+
 def _bursts(x, fs):
     if len(x) < 0.030 * fs:
         return
@@ -407,7 +451,7 @@ def _bursts(x, fs):
         def dibits(i, n, j=j, offset=offset, threshold=2 * gain):
             # Halfway between the inner and outer levels measured from this burst's sync.
             a = fm[j + i * 10 : j + (i + n) * 10 : 10] - offset
-            return (a < 0).astype("u1") * 2 + (abs(a) > threshold)
+            return _decide(a, threshold)
 
         short = None
         if name.startswith("base") and j >= 660:
@@ -428,19 +472,28 @@ def _bursts(x, fs):
                 attrs["privacy_step"] = embedded[2]
             yield j, attrs, embedded[1]
         if attrs["kind"] == "data" and j >= 50 and j + 290 < len(fm):
-            code = 0
-            for v in np.r_[dibits(-5, 5), dibits(24, 5)]:
-                code = code * 4 + int(v)
-            word, distance = radio.golay_20_8().nearest(code)
-            # Golay(20,8,8) corrects three bits. Only use a repair where the burst
-            # still has to pass its own CRC or RS check. Never for an idle burst.
-            if not distance or distance <= _REPAIR.get(word & 15, 0):
-                attrs["colour"] = word >> 4
-                attrs["slot_check"] = "corrected" if distance else "pass"
-                attrs["slot_type"] = word & 15
-                if j >= 540 and j + 780 < len(fm):
-                    bits = np.r_[dibits(-54, 49), dibits(29, 49)]
-                    yield j, attrs, bits
+            slot_levels = fm[j + _SLOT_TYPE * SPS] - offset
+            slot = _slot_code(_decide(slot_levels, 2 * gain))
+            if slot:
+                attrs["colour"] = slot[0] >> 4  # Keep the original colour for Short LC.
+            if j >= 540 and j + 780 < len(fm):
+                payload = fm[j + _PAYLOAD * SPS] - offset
+                if slot is not None:
+                    bits = _decide(payload, 2 * gain)
+                    if (slot[0] & 15) in _CLEAR_RETRY:
+                        # Keep the original symbols until all measured checks have run.
+                        attrs["_levels"] = slot_levels, payload
+                elif retry := _nominal_clear((slot_levels, payload)):
+                    # A new slot must already have a complete, clear check.
+                    slot, bits, _ = retry
+                if slot is not None:
+                    word, distance = slot
+                    check = "corrected" if distance else "pass"
+                    yield (
+                        j,
+                        {**attrs, "colour": word >> 4, "slot_check": check, "slot_type": word & 15},
+                        bits,
+                    )
         if short is not None:
             yield j, {"kind": "CACH", "slot_type": -1, "colour": attrs.get("colour")}, short
 
@@ -1264,6 +1317,7 @@ def read(
     for bursts in chunks:
         for t, attrs, dibits in bursts:
             kind = attrs["slot_type"]
+            levels = attrs.pop("_levels", None)
             if kind == -1:
                 check = "four TACT, BPTC(68,36) and CRC-8"
                 first = max(0, round((t - 66 * SPS / RATE) * rate))
@@ -1358,15 +1412,19 @@ def read(
                         calls.pop(key, None)
                         aliases.pop(key, None)
                     rows_read = _header_rows(dibits, kind)
-                    if rows_read is None:
-                        continue
-                    control = radio._header_control(rows_read[3:])
-                    if control is None and rows_read[:3].tolist() == _RESTRICTED:
-                        control = _restricted_control(rows_read, _ACCESS_WORD)
-                        if control is None and access:
-                            control = _restricted_control(rows_read, access.value)
-                            keyed = access if control is not None else None
-                        restricted = control is not None
+                    control = None
+                    if rows_read is not None:
+                        control = radio._header_control(rows_read[3:])
+                        if control is None and rows_read[:3].tolist() == _RESTRICTED:
+                            control = _restricted_control(rows_read, _ACCESS_WORD)
+                            if control is None and access:
+                                control = _restricted_control(rows_read, access.value)
+                                keyed = access if control is not None else None
+                            restricted = control is not None
+                    if control is None and levels is not None:
+                        retry = _nominal_clear(levels, key[1] << 4 | kind, dibits)
+                        if retry is not None:
+                            control = retry[2]
                     if control is None or (repaired and radio._is_private(control) is None):
                         continue
                     raw = bytes(control.astype(np.uint8))
@@ -1388,6 +1446,10 @@ def read(
                 if kind not in _MASKS:
                     continue
                 raw = _checked(dibits, kind, access and access.value)
+                if raw is None and levels is not None:
+                    retry = _nominal_clear(levels, key[1] << 4 | kind, dibits)
+                    if retry is not None:
+                        raw = retry[2]
                 if raw is None:
                     bad += not repaired
                     continue

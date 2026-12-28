@@ -89,7 +89,7 @@ To see those separately, configure a metrics endpoint and set `OTEL_PYTHON_SDK_I
 | `otel.sdk.processor.span.processed` | spans | Count only points with `error.type` to see spans the trace batch processor dropped, for example when its queue was full. |
 | `otel.sdk.processor.log.processed` | log records | Count only points with `error.type` to see log records the log batch processor dropped. Metrics have no batch processor queue. |
 
-The job dashboard does not chart these SDK metrics. They do not carry `radio.program` or `radio.role`, so its Program selector cannot scope them. Inspect them in your metrics explorer, using the `service.namespace`, `service.name` and `service.instance.id` resource attributes where your backend exposes them.
+In **Health and telemetry**, compare **Telemetry lost locally** with **Telemetry delivery failures (all programs)**. The second panel shows cumulative counts for each service instance in the `airsweeper` namespace. The Program selector does not apply because SDK metrics lack `radio.program` and `radio.role`. Compare failed batches by exporter. Do not add them to the counts of individual dropped spans and log records.
 
 The SDK metrics exclude the receiver address and exemplars. They can only report a failure if a later metrics export gets through. A shutdown deadline can cut that export short too. If metrics are missing, check standard error and check receipt at the collector. The shutdown timeout warning is not a metric.
 

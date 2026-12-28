@@ -189,6 +189,13 @@ async function exercise() {
   await until(() => document.activeElement === heading(), "Signal route focus waited for its waterfall response");
   await receive(9, strong);
   await until(canvas, "The default waterfall did not render when returning to the signal");
+  const field = (name) => find(find(view, "LABEL", (l) => includes(l, name)), "INPUT");
+  const apply = find(view, "BUTTON", (b) => includes(b, "Apply range"));
+  check(apply, "No keyboard route to apply a waterfall range");
+  field("From (MHz)").value = "199.999";
+  field("To (MHz)").value = "200.001";
+  apply.click();
+  await receive(10, { ...strong, crop: [199999000, 200001000] });
 }
 
 try {

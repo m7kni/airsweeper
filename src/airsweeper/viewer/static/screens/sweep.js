@@ -144,10 +144,10 @@ function spectrum({ low_hz: start, cell_hz: step }, cells, selected, choose) {
   const first = selected ?? 0;
   const size = zoomed ? 1 : cells.at(-1).cell + 1;
   const left = start + first * step;
-  const bottom = h("output", { class: "small quiet" }, visible.length ?
-    "Point to a peak or select a band to zoom." : "Choose another band or return to the whole sweep.");
+  const bottom = h("output", { class: "small quiet", "aria-live": "off" }, visible.length ?
+    "Point at the trace or use the arrow keys to read a bin." : "Choose another band or return to the whole sweep.");
   const plot = svg("svg", { viewBox: "0 0 1024 112", preserveAspectRatio: "none", "shape-rendering": "crispEdges", role: "img",
-    "aria-label": "Strongest level over the noise floor in dB. Orange marks show signal bins." });
+    "aria-label": "Strongest level over the noise floor in dB. Ticks along the bottom mark bins with signals." });
   // Never draw more columns than we have bins. Otherwise even a full trace has holes.
   const bins = size * 128;
   const columns = Array.from({ length: Math.min(bins, 1024) }, () => ({ top: null, n: 0 }));
@@ -169,11 +169,27 @@ function spectrum({ low_hz: start, cell_hz: step }, cells, selected, choose) {
     const rect = plot.getBoundingClientRect();
     return Math.min(0.999999, Math.max(0, (event.clientX - rect.left) / rect.width));
   };
-  plot.addEventListener("pointermove", (event) => {
-    const i = Math.floor(fraction(event) * columns.length);
+  const reading = (i) => {
     const { top, n } = columns[i];
     const span = size * step / columns.length;
-    bottom.textContent = `${mhz(Math.round(left+i*span))} to ${mhz(Math.round(left+(i+1)*span))} · ${top == null ? "No trace" : db(top)} · ${n} signals`;
+    return `${mhz(Math.round(left+i*span))} to ${mhz(Math.round(left+(i+1)*span))} · ${top == null ? "No trace" : db(top)} · ${n} signals`;
+  };
+  // The native range handles keyboard steps and limits. The SVG keeps pointer zoom.
+  const bin = h("input", { type: "range", min: 0, max: columns.length - 1, value: 0,
+    "aria-label": "Trace bin", "aria-valuetext": reading(0) });
+  const cursor = svg("rect", { width: Math.max(2, w), height: 102, fill: "var(--ink)" });
+  function inspect() {
+    if (!cursor.parentNode) plot.append(cursor);
+    const i = bin.valueAsNumber;
+    cursor.setAttribute("x", i * w);
+    bottom.textContent = reading(i);
+    bin.setAttribute("aria-valuetext", bottom.textContent);
+  }
+  bin.addEventListener("focus", inspect);
+  bin.addEventListener("input", inspect);
+  plot.addEventListener("pointermove", (event) => {
+    bin.valueAsNumber = Math.floor(fraction(event) * columns.length);
+    inspect();
   });
   plot.addEventListener("click", (event) => choose(zoomed ? undefined : Math.floor(fraction(event) * size)));
   const byIndex = new Map(cells.map((c) => [c.cell, c]));
@@ -190,13 +206,13 @@ function spectrum({ low_hz: start, cell_hz: step }, cells, selected, choose) {
     h("div", { class: "acts" }, h("h2", { class: "grow" }, "Strongest trace"),
       h("span", { class: "small" }, visible.length ? `${low} to ${high} dB above the floor` : "No trace was saved for this band."),
       zoomed && button("Whole sweep", () => choose(undefined), { cls: "small" })),
-    plot, h("div", { class: "acts num small" }, mhz(left), h("span", { class: "grow center" }, bottom), mhz(left + size * step)),
+    h("div", { class: "sweep-trace" }, bin, plot), h("div", { class: "acts num small" }, mhz(left), h("span", { class: "grow center" }, bottom), mhz(left + size * step)),
     h("div", { class: "sweep-bands" }, bands.map(([i, name, n]) =>
       h("button", { type: "button", "aria-label": name, "aria-pressed": String(i === selected),
         title: name, tabindex: "-1", style: { "--shade": `${Math.min(95, 10 + 12*Math.log2(n+1))}%` },
         on: { click: () => choose(i === selected ? undefined : i) } }))),
     h("div", { class: "controls" }, select, h("p", { class: "small quiet grow" },
-      "Orange marks show signals. Deeper blue means more finds. Both include hidden results. A gap means no trace was saved.")));
+      "Ticks along the bottom mark signals. Gaps mean no trace was saved. Deeper shading in the band strip means more finds. See Zoom to band for counts. Both views include hidden results.")));
 }
 
 function filters(params, radios, url) {

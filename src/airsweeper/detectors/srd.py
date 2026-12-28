@@ -28,7 +28,7 @@ import itertools
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from functools import cache
+from functools import cache, lru_cache
 from typing import Literal
 
 import numpy as np
@@ -71,12 +71,48 @@ class _Rate:
 
 def _box(values: Floats, length: float) -> Floats:
     """Mean over a window of any length, also a broken number of samples."""
-    total = np.concatenate([[0.0], np.cumsum(values, dtype=np.float64)])
-    at = np.arange(values.size) + 0.5
-    grid = np.arange(total.size)
-    return (
-        np.interp(at + length / 2, grid, total) - np.interp(at - length / 2, grid, total)
-    ) / length
+    n = values.size
+    total = np.empty(n + 1, dtype=np.float64)
+    total[0] = 0
+    np.cumsum(values, dtype=np.float64, out=total[1:])
+
+    def edge(half: float) -> Floats:
+        # Every sample moves by the same offset. Read the adjacent prefix sums
+        # in order, extending the first and last sums beyond the ends.
+        shift = int(np.floor(0.5 + half))
+        if abs(shift) >= n:
+            return np.full(n, total[0 if shift < 0 else -1])
+        start, stop = max(0, -shift), min(n, n - shift)
+        out = np.empty(n)
+        out[:start] = total[0]
+        out[stop:] = total[-1]
+        left = total[start + shift : stop + shift]
+        if half % 1 == 0.5:
+            out[start:stop] = left
+        else:
+            right = total[start + shift + 1 : stop + shift + 1]
+            if half % 1 == 0:
+                out[start:stop] = left + 0.5 * (right - left)
+            else:
+                # Keep the rounding of the original sample coordinates, including
+                # points which round up exactly onto the next sample.
+                i = np.arange(start, stop)
+                fraction = (i + 0.5 + half) - (i + shift)
+                out[start:stop] = left + fraction * (right - left)
+                np.copyto(out[start:stop], right, where=fraction == 1)
+        return out
+
+    mean = edge(length / 2)
+    mean -= edge(-length / 2)
+    mean /= length
+    return mean
+
+
+@lru_cache(maxsize=4)
+def _hann(size: int) -> Floats:
+    window = np.hanning(size)
+    window.flags.writeable = False
+    return window
 
 
 def _rate(track: Floats, rate_hz: float, low: float, high: float) -> _Rate:
@@ -85,7 +121,9 @@ def _rate(track: Floats, rate_hz: float, low: float, high: float) -> _Rate:
     change = (track[2 * step :] - track[: -2 * step]) ** 2
     change = change - change.mean()
     size = fft.next_fast_len(max(4096, 2 * change.size))
-    power = np.abs(fft.rfft(change * np.hanning(change.size), size)) ** 2
+    # Keep at most 8 MB of tapers, never a burst or a full recording.
+    window = _hann(change.size) if change.size <= 250_000 else np.hanning(change.size)
+    power = np.abs(fft.rfft(change * window, size)) ** 2
     hz = rate_hz / size
     a, b = max(1, int(low / hz)), min(power.size, int(high / hz) + 2)
     if b - a < 8:
@@ -602,7 +640,7 @@ RAMSES_SYNC = _bits("011001100101010101010110010101")
 RAMSES_MESSAGES = ("request", "information", "write", "response")
 
 
-def _ramses(bits: Bits) -> Iterator[_Frame]:
+def _ramses(bits: Bits, rejected: set[int] | None = None) -> Iterator[_Frame]:
     for at in _find(bits, RAMSES_SYNC, 0):
         rest = bits[at:]
         rows = rest[: rest.size // 10 * 10].reshape(-1, 10)
@@ -635,6 +673,8 @@ def _ramses(bits: Bits) -> Iterator[_Frame]:
                 message=RAMSES_MESSAGES[data[0] >> 4 & 3],
                 size=len(data),
             )
+        elif rejected is not None:
+            rejected.add(at - len(RAMSES_SYNC))
 
 
 def _toyota(bits: Bits, baud: float) -> Iterator[_Frame]:
@@ -838,7 +878,8 @@ def _sum8(values: Floats) -> Iterator[_Frame]:
         if np.abs(values[at - 40 : at]).mean() < 0.55:
             continue
         body = _pack(bits[at : at + 96])
-        if sum(body[:-1]) % 256 == body[-1]:
+        payload = body[:-1]
+        if len(set(payload)) > 1 and sum(payload) % 256 == body[-1]:
             yield _Frame("paired-2400", "sum8", True, size=12, wire=body, onset=at - 40)
 
 
@@ -1022,7 +1063,9 @@ def _paired(bits: Bits) -> Iterator[_Frame]:
             yield _Frame("paired-fsk", "IBM-3740", True, size=len(packet), wire=packet, onset=start)
 
 
-def _frames(values: Floats, mode: _Mode) -> Iterator[_Frame]:
+def _frames(
+    values: Floats, mode: _Mode, ramses_rejected: set[int] | None = None
+) -> Iterator[_Frame]:
     """Frames in symbols given as frequencies in Hz."""
     if mode.name == "Pattern":
         yield from _pattern(values)
@@ -1041,7 +1084,7 @@ def _frames(values: Floats, mode: _Mode) -> Iterator[_Frame]:
         elif mode.name == "V.23":
             yield from _v23(bits)
         elif mode.name == "RAMSES":
-            yield from _ramses(bits)
+            yield from _ramses(bits, ramses_rejected)
         elif mode.name == "Toyota":
             yield from _toyota(bits, mode.baud)
         elif mode.name == "Paired":
@@ -1068,7 +1111,9 @@ def _frames(values: Floats, mode: _Mode) -> Iterator[_Frame]:
             yield from _zwave(bits, mode.name)
 
 
-def _fixed(burst: _Burst, rate_hz: int, mode: _Mode) -> Iterator[tuple[_Frame, float]]:
+def _fixed(
+    burst: _Burst, rate_hz: int, mode: _Mode, *, ramses_counts: Counter[str] | None = None
+) -> Iterator[tuple[_Frame, float]]:
     """Hold the symbol clock through unmodulated stretches and the last few chips."""
     if mode.name == "Hopper":
         if hop := _hopper(burst, rate_hz, mode):
@@ -1188,11 +1233,22 @@ def _fixed(burst: _Burst, rate_hz: int, mode: _Mode) -> Iterator[tuple[_Frame, f
         for frame in max(groups, key=lambda group: sum(f.good_blocks or 0 for f in group)):
             yield frame, rate_hz / period
     else:
+        rejected: set[int] | None = None
+        if mode.name == "RAMSES" and ramses_counts is not None:
+            rejected = set()
+        found = []
         for values in grids:
-            if found := list(_frames(values, mode)):
-                for frame in found:
-                    yield frame, rate_hz / period
+            if found := list(_frames(values, mode, rejected)):
                 break
+        if ramses_counts is not None and rejected is not None:
+            # Changing phase shifts a sync by at most one chip on this clock.
+            # A pass supersedes any rejection at that same position.
+            ramses_counts["passed"] += len(found)
+            for frame in found:
+                rejected.difference_update(range(frame.onset - 1, frame.onset + 2))
+            ramses_counts["failed"] += sum(at - 1 not in rejected for at in rejected)
+        for frame in found:
+            yield frame, rate_hz / period
 
 
 # Devices known only by their pulses
@@ -1520,7 +1576,7 @@ class ShortRange:
     """Known frames first. Only when there are none does it fall back on describing the pulses."""
 
     name = "srd"
-    version = 15
+    version = 16
     scope: Literal["channel"] = "channel"
     types = (
         *PACKETS,
@@ -1560,6 +1616,7 @@ class ShortRange:
     def named(subject: Channel, bursts: Sequence[_Burst]) -> Evidence | None:
         frames: list[tuple[_Mode, _Frame, float]] = []
         counters: list[tuple[float, int]] = []
+        sums: list[tuple[int, int, bytes]] = []
         slow: list[_Burst] | None = None
         paired = None
         format_b = None
@@ -1572,9 +1629,20 @@ class ShortRange:
                     frames.clear()
                     break
                 frames.append((R2, checked_r2, R2.baud))
-        for mode in () if frames else MODES:
-            if not mode.widths_hz[0] <= subject.candidate.width_hz <= mode.widths_hz[1]:
-                continue
+        modes = [
+            mode
+            for mode in MODES
+            if not frames and mode.widths_hz[0] <= subject.candidate.width_hz <= mode.widths_hz[1]
+        ]
+        # Keep frame checks in mode order, but fit each clock only once per burst.
+        # T/C and R3 share smoothing, not their clock search limits.
+        tolerances: dict[float, list[float]] = {}
+        for mode in modes:
+            if mode.type not in PACKETS:
+                tolerances.setdefault(mode.baud, []).append(mode.tolerance)
+        rates: dict[tuple[int, float, float], _Rate] = {}
+        samples: dict[tuple[int, float], Floats] = {}
+        for mode in modes:
             narrow = mode.name in {"N", "NB", "V.23"}
             if narrow and slow is None:
                 slow = _bursts(subject, slow=True)
@@ -1595,18 +1663,35 @@ class ShortRange:
                     if burst.seconds > (SLOW_S if narrow else BURST_S):
                         continue
                     for frame, baud in _fixed(burst, rate_hz, mode):
+                        if mode.name == "Sum8":
+                            # Count shared samples only once, even in overlapping slice cuts.
+                            origin = round((burst.start_s - burst.lead_s) * rate_hz)
+                            start = origin + round(frame.onset * rate_hz / baud)
+                            end = origin + round((frame.onset + 136) * rate_hz / baud)
+                            if any(start < b and end > a for a, b, _ in sums):
+                                continue
+                            sums.append((start, end, frame.wire))
                         frames.append((mode, frame, baud))
                         if frame.sequence is not None:
                             counters.append((burst.start_s, frame.sequence))
                     continue
-                track = _box(burst.track, 0.6 * rate_hz / mode.baud)
-                low, high = (mode.baud * (1 + side * mode.tolerance) for side in (-1, 1))
-                rate = _rate(track, rate_hz, low, high)
+                key = (id(burst), mode.baud, mode.tolerance)
+                if key not in rates:
+                    track = _box(burst.track, 0.6 * rate_hz / mode.baud)
+                    for tolerance in dict.fromkeys(tolerances[mode.baud]):
+                        low, high = (mode.baud * (1 + side * tolerance) for side in (-1, 1))
+                        rates[id(burst), mode.baud, tolerance] = _rate(track, rate_hz, low, high)
+                rate = rates[key]
                 if rate.line_db < 8 and mode.name != "R2" and mode.type != "wmbus":
                     continue
                 found = []
                 if rate.line_db >= 8:
-                    values = _symbols(burst.track, rate_hz, rate.baud)
+                    clock = (id(burst), rate.baud)
+                    values = samples.get(clock)
+                    if values is None:
+                        values = _symbols(burst.track, rate_hz, rate.baud)
+                        if len(tolerances[mode.baud]) > 1:
+                            samples[clock] = values
                     if mode.name == "R2" and abs(_middle(values)) > subject.candidate.width_hz / 2:
                         continue
                     found = list(_frames(values + subject.candidate.centre_hz, mode))
@@ -1636,7 +1721,10 @@ class ShortRange:
         good = [item for item in frames if item[1].checked]
         # A sync word with a sensible length, twice, is the waveform of the standard even if the checksum fails.
         plain = [item for item in frames if item[1].plain]
-        kept = good or plain or (frames if len(frames) > 1 else [])
+        kept = good or plain
+        if not kept:
+            counts = Counter(frame.type for _, frame, _ in frames)
+            kept = [item for item in frames if counts[item[1].type] > 1]
         if not kept:
             return None
         first = kept[0][1]
@@ -1645,6 +1733,13 @@ class ShortRange:
         # 40 bits of sync, a length in range and an 8-bit checksum: noise does that less than once in 10^8 recordings.
         # Another device with the same preamble is likelier, so the short checksum has to come right twice.
         decoded = bool(good) and (len(kept) > 1 or not short_check)
+        if first.type == "paired-2400":
+            # Under independent fair bits, 2*(1+23+253) leads in 2^24, exact 16-bit
+            # sync and an 8-bit sum give 554/2^48 per start. Across 12 padded half-
+            # second bursts at up to 2424 baud and four phases, fewer than 60,000
+            # starts give < 7e-15 for a disjoint pair per channel. Even a million
+            # channel searches in a recording stay below 1e-6 by the union bound.
+            decoded = len({wire for _, _, wire in sums}) >= 2
         facts: dict[str, FactValue] = {
             "rate": round(float(np.median([item[2] for item in kept]))),
             "frames": len(kept),
@@ -1732,7 +1827,7 @@ class SplitShortRange:
     """
 
     name = "srd-split"
-    version = 11
+    version = 12
     scope: Literal["slice"] = "slice"
     types = (*PACKETS, "wmbus", "knx-rf", "zwave", "x3d", "zigbee-subghz", "fsk-device")
     needs: tuple[str, ...] = ()

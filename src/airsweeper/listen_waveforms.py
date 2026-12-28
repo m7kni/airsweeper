@@ -1,7 +1,7 @@
-"""Three empirical FSK formats. No integrity check or application meaning is known.
+"""Empirical burst formats. No integrity check or application meaning is known.
 
-The high tone is one. Store hard decisions MSB first, with the exact bit count
-because the last slotted byte has four unused low bits.
+The high tone or mark is one. Decisions are packed MSB first with the exact
+bit count.
 """
 
 from itertools import pairwise
@@ -10,8 +10,14 @@ import numpy as np
 from scipy import ndimage, signal
 
 NAME = "listen_waveforms"
-VERSION = 1
-MODES = ("slotted-fsk", "countdown-fsk", "repeated-block-fsk")
+VERSION = 2
+MODES = (
+    "slotted-fsk",
+    "countdown-fsk",
+    "repeated-block-fsk",
+    "short-sync-fsk",
+    "paired-mark-ook",
+)
 _SLOTS = {
     (182, 40): (380, 0),
     (40, 79): (380, 1),
@@ -238,8 +244,131 @@ def _blocks(x):
             yield a + int(start), bits, agree, min(1.0, score[i, start])
 
 
+def _short_sync(x, rate):
+    # The centre carrier leads the first high chip by about six symbols.
+    # Integrate over the middle of each chip to avoid the shaped edges.
+    chip = rate / 9600
+    t = np.arange(len(x))
+    oscillator = np.exp(2j * np.pi * 24000 / rate * t).astype("c8")
+
+    def tone(mixer):
+        return abs(ndimage.uniform_filter1d(x * mixer, round(0.65 * chip))) ** 2
+
+    low, high = tone(oscillator), tone(oscillator.conj())
+    prefix = np.r_[np.tile([1, 0], 40), np.unpackbits(np.array([0x2D, 0xD4], "u1"))]
+    total = high + low
+    soft = (high - low) / np.maximum(total + np.percentile(total, 20), 1e-20)
+    # Fit the phase and the word jointly. A long alternating signal alone
+    # should not select a later boundary.
+    starts = np.arange(round(5 * chip), len(x) - round(107 * chip), max(1, round(chip / 8)))
+    if not len(starts):
+        return
+    sample = np.rint((np.arange(105) + 0.5) * chip).astype(int)
+    fits = soft[starts[:, None] + sample[:96]] @ (prefix * 2.0 - 1) / 96
+    best = fits.argmax()
+    at = int(starts[best])
+    ix = at + sample
+    bits = soft[ix] > 0
+    if (
+        fits[best] < 0.68
+        or np.count_nonzero(bits[:80] != prefix[:80]) > 2
+        or not np.array_equal(bits[80:96], prefix[80:])
+    ):
+        return
+    level = np.median(total[ix])
+    lead = x[at - round(5 * chip) : at - round(chip)]
+    # Require a carrier, an end to modulation and a real falling edge.
+    if (
+        abs(lead.mean()) ** 2 < 0.22 * level
+        or np.min(total[ix[-2:]]) < 0.2 * level
+        or np.mean(total[at + round(106 * chip) : at + round(110 * chip)]) > 0.32 * level
+    ):
+        return
+    yield _partial(
+        at / rate,
+        x[at : at + round(105 * chip)],
+        bits,
+        "Short sync FSK",
+        fits[best],
+        symbol_rate=9600,
+        alternating_chips=80,
+        tail_chips=9,
+    )
+
+
+def _paired_marks(x, rate):
+    # The opening ends with a double mark and a double space.
+    # The last visible mark has no observed partner. Do not append a zero.
+    y = signal.resample_poly(x, 50000, rate) if rate != 50000 else x
+    smooth = signal.oaconvolve(y, signal.firwin(65, 3800, fs=50000).astype("f4"), mode="same")
+    power = ndimage.uniform_filter1d(abs(smooth) ** 2, 6)
+    floor, top = np.percentile(power, [15, 90])
+    if top <= 5 * floor:
+        return
+    spans = _edges(ndimage.binary_closing(power > floor + 0.2 * (top - floor), iterations=5))
+    spans = spans[np.diff(spans).ravel() >= 12]
+    if len(spans) < 2:
+        return
+    edges = spans.ravel()
+    lengths = np.rint(np.diff(edges) / 25.6).astype(int)
+    if lengths.sum() != 71 or not np.isin(lengths, [1, 2]).all():
+        return
+    clock = np.r_[0, lengths.cumsum()]
+    unit, origin = np.polyfit(clock, edges, 1)
+    error = abs(edges - (origin + unit * clock)) / unit
+    if not 24.5 <= unit <= 26.5 or error.max() > 0.38:
+        return
+    bits = np.repeat(np.arange(len(lengths)) % 2 == 0, lengths)
+    if (
+        not np.array_equal(bits[:12], np.tile([1, 0], 6))
+        or not np.array_equal(bits[12:16], [1, 1, 0, 0])
+        or np.any(bits[16:70:2] == bits[17:70:2])
+    ):
+        return
+    first, last = map(int, edges[[0, -1]])
+    yield _partial(
+        first / 50000,
+        y[first:last],
+        bits,
+        "Paired mark OOK",
+        1 - error.mean(),
+        unit_us=round(float(unit * 20), 2),
+        marks=len(spans),
+        complete_pairs=27,
+    )
+
+
+def _short_bursts(iq, rate, mode, owned):
+    keyed = mode == "paired-mark-ook"
+    if rate < (50000 if keyed else 125000):
+        return
+    first, stop = owned or (0, len(iq))
+    lead = max(0, first - rate // 20)
+    x = iq[lead : stop + rate // 20]
+    block = rate // 1000
+    if len(x) < block * 12:
+        return
+    power = np.mean(abs(x[: len(x) // block * block].reshape(-1, block)) ** 2, axis=1)
+    active = power > np.median(power) * (2.5 if keyed else 1.6)
+    if not active.any():
+        return
+    minimum, maximum = (32, 41) if keyed else (10, 14)
+    read_wave = _paired_marks if keyed else _short_sync
+    for a, b in _edges(ndimage.binary_closing(active, iterations=2)):
+        if not minimum <= b - a <= maximum:
+            continue
+        start = max(0, int(a) - 3) * block
+        for dt, check, row in read_wave(x[start : (b + 4) * block], rate):
+            at = lead + start + round(dt * rate)
+            if first <= at < stop:
+                yield at / rate, check, row
+
+
 def read(iq, rate, mode, *, owned=None):
     """Read a tuned harvest window. Compare onsets in the next expected interval."""
+    if mode in ("short-sync-fsk", "paired-mark-ook"):
+        yield from _short_bursts(iq, rate, mode, owned)
+        return
     idx = MODES.index(mode)
     target = (50000, 500000, 100000)[idx]
     if rate < target // 2 or len(iq) < rate * 0.002:
