@@ -95,6 +95,8 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(page.get_by_role("listitem").filter(has_text="Imported late")).to_have_count(1)
     expect(page.get_by_text("New", exact=True)).to_have_count(0)
     expect(page.get_by_role("button", name="Queue unheard calls")).to_be_disabled()
+    # Finish indexing the late call so the alert saves it as a past match.
+    catch_up(viewer)
     keep_alert(page, viewer, "Lamp group", keyboard_only=False)
 
 
