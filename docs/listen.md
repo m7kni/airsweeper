@@ -432,6 +432,7 @@ For a CPU-only English profile, install `airsweeper[speech]` and FFmpeg. Obtain 
 
 ```toml
 [speech]
+backend = "parakeet"
 directory = "/opt/speech/parakeet"
 version = "v3-int8"
 ```
@@ -441,7 +442,9 @@ airsweeper listen transcribe --database calls/listen.db --config speech.toml
 airsweeper listen transcribe --database calls/listen.db --config speech.toml --watch
 ```
 
-The first command processes pending calls and exits. The watcher checks every 15 seconds. `--call ID` retries one call and cannot be combined with `--watch`. The CPU profile compares two readings at different speeds and withholds uncertain text and calls over 30 seconds. It records the result, model version and timed segments in `call_transcripts`. After three failed attempts for the same settings, repair the problem and use `--call` to retry. A changed model version permits fresh attempts.
+The first command processes pending calls and exits. The watcher checks every 15 seconds. `--call ID` retries one call and cannot be combined with `--watch`. The CPU profile compares two readings at different speeds and withholds uncertain text and calls over 30 seconds. It records the result, model version and timed segments in `call_transcripts`.
+
+For verified profiles, the watcher waits at least 60 seconds after the first temporary failure and 120 seconds after the second. It adds up to 14 seconds to each delay and retries on the next poll. Restarting clears the delay but not the limit of three attempts. Invalid audio and HTTP responses 400, 413, 415 and 422 stop automatic retries immediately. After a repair, retry the individual call. Replacing the audio or changing the model version permits fresh attempts.
 
 An alternative uses a local OpenAI-compatible transcription server. Set `endpoint`, `model`, `version`, `verifier` and `verifier_version` under `[speech]`. The two model names must differ. The endpoint must be numeric loopback HTTP with a port and path. Both readings must agree before text is accepted. Watching this profile also requires `[gpu]` with a shared `lock` path and `nvidia-smi`; the worker defers when the card has less than 6144 MiB free.
 
@@ -455,6 +458,7 @@ The transcription settings file is separate from the sweep configuration. Choose
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
+| `speech.backend` | inferred from the other settings | Choose `parakeet` (CPU), `http` (local server), `cohere` (verified GPU) or `automatic` (unverified search). Existing files need no change. Naming the same profile does not reprocess completed calls. |
 | `speech.directory` | required | Local model directory for Parakeet or Cohere. |
 | `speech.version` | required | Operator-supplied model version. |
 | `speech.python` | required for Cohere | Python executable for the GPU worker. |
