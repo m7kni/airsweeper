@@ -3,6 +3,9 @@
 from importlib import import_module
 from importlib.util import find_spec
 
+# Explicit offline modes, not harvest readers. Values are the device family and channel rate.
+OFFLINE_PICTURE_READERS = {"wefax": ("amateur", 12000)}
+
 _PULSES = ("repeated-ppm", "fsk-30000", "fsk-2504", "polled-20000")
 _FAMILIES = {
     "listen_satellite": ("beacon-406", "beacon-homing"),

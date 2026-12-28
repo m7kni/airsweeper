@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 from airsweeper import __version__, diagnostics, packs
 from airsweeper.config import ConfigError, PassPlan, load
 from airsweeper.listen_devices import DEVICES, FAMILIES
-from airsweeper.listen_readers import NARROW_MODES
+from airsweeper.listen_readers import NARROW_MODES, OFFLINE_PICTURE_READERS
 from airsweeper.storage import GB, Folder
 
 if TYPE_CHECKING:
@@ -77,6 +77,7 @@ _LISTEN_MODE_GROUPS = {
         "nxdn-data",
     ),
     **FAMILIES,
+    "offline pictures": tuple(OFFLINE_PICTURE_READERS),
 }
 
 
@@ -149,7 +150,7 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument(
         "--save-data",
         action="store_true",
-        help="save checked positions and messages in the private database",
+        help="save private data, including checked messages, positions and pictures",
     )
     command.add_argument(
         "--mode",
