@@ -94,9 +94,11 @@ class Database:
         Cancelling the task that waits for a statement also stops it on the server.
         """
         async with _limited(self._read, seconds) as conn:
-            if self._read in self._pending:
-                # Without any edits installed the search-only routes still work.
-                await _verify(conn, editing=False)
+            # Let handlers report no_copy in this read-only snapshot. Keep the gate
+            # pending until the replacement itself has passed verification.
+            if self._read in self._pending and await _verify(
+                conn, editing=False, allow_detached=True
+            ):
                 self._pending.discard(self._read)
             yield conn
 
@@ -134,7 +136,7 @@ class Database:
                         await _verify(
                             conn,
                             editing=self._edit is not None,
-                            worker=worker,
+                            allow_detached=worker,
                             scope="reader" if pool is self._read else "editor",
                         )
                     )
@@ -152,10 +154,16 @@ class Database:
 
 
 async def _verify(
-    conn: AsyncConnection, *, editing: bool, worker: bool = False, scope: migrate.Scope = "reader"
+    conn: AsyncConnection,
+    *,
+    editing: bool,
+    allow_detached: bool = False,
+    scope: migrate.Scope = "reader",
 ) -> bool:
     try:
-        return await migrate.verify(conn, editing=editing, worker=worker, scope=scope)
+        return await migrate.verify(
+            conn, editing=editing, allow_detached=allow_detached, scope=scope
+        )
     except (
         ValueError,
         errors.UndefinedTable,

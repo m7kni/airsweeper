@@ -216,9 +216,9 @@ type Scope = Literal["reader", "editor", "loader"]
 
 
 async def verify(
-    conn: AsyncConnection, *, editing: bool, worker: bool = False, scope: Scope = "reader"
+    conn: AsyncConnection, *, editing: bool, allow_detached: bool = False, scope: Scope = "reader"
 ) -> bool:
-    """Check installed files. Only the worker may see a completely detached search copy."""
+    """Check installed files and report whether the search schema is present."""
     # A search-only installation needs no viewer tables. Check optional groups as soon
     # as they have a ledger, even when this particular viewer has no edit connection.
     rows = await conn.execute("""SELECT nspname FROM pg_namespace n WHERE nspname IN ('radio','control')
@@ -229,9 +229,9 @@ async def verify(
     groups = [
         group
         for group, schema in _ALL.items()
-        # Pending edits can account for gone items during a complete search rebuild.
-        # Never accept a present radio schema without its ledger, even during a rebuild.
-        if (group == "radio" and not worker)
+        # Only a completely absent schema counts as detached during a rebuild.
+        # A replacement must have its own valid ledger from the first read.
+        if (group == "radio" and not allow_detached)
         or schema in installed
         or (editing and group in SCHEMAS)
     ]
