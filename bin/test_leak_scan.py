@@ -448,6 +448,24 @@ class GitModes(LeakScanTestCase):
         self.repo.git("commit", "-q", "--allow-empty", "-m", "fix QRX-1234")
         self.assertHit(self.repo.scan("--history"), "commit metadata: task#1")
 
+    def test_local_checkpoint_author_is_the_one_known_orca_address(self):
+        # Orca keeps its undo points under refs/orca. An ordinary push never sends them.
+        self.repo.write("leak-patterns.public.txt", (BIN.parent / "leak-patterns.public.txt").read_text())
+        at = "@"  # parts, so that this file holds no address
+        for author, clean in (("checkpoints", True), ("marlow", False), ("x.checkpoints", False)):
+            with self.subTest(author=author):
+                self.repo.write("a.txt", f"clean {author}\n")
+                self.repo.git("add", "-A")
+                self.repo.git("commit", "-q", "-m", "undo point",
+                              env={"GIT_AUTHOR_EMAIL": f"{author}{at}orca.local"})
+                proc = self.repo.scan("--history")
+                if clean:
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                else:
+                    self.assertHit(proc, "commit metadata: email")
+        self.repo.write("b.txt", f"checkpoints{at}orca.local.quillorchard.net\n")
+        self.assertHit(self.repo.scan("--path", "."), "b.txt:1: email")
+
     def test_history_checks_path_names_and_tags(self):
         self.repo.git("tag", "-a", "v1", "-m", "release for Zebracorp Holdings")
         self.assertHit(self.repo.scan("--history"), "tag v1: customer#1")

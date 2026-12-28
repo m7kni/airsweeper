@@ -26,6 +26,8 @@ def check(page: Page, viewer: Viewer) -> None:
     page.evaluate(WAIT)
     page.evaluate("location.hash = '#/search?length=1..'")
     expect(rows(page)).to_have_count(50)
+    # The filter choices also scan events. Let them finish before slowing every row.
+    expect(page.get_by_role("checkbox", name="EX-Receiver-1", exact=True)).to_be_visible()
     with slow(viewer, 0.02):
         page.evaluate("window.letGo()")
         settled(page, "working")
