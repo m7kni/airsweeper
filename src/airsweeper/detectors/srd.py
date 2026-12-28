@@ -838,7 +838,8 @@ def _sum8(values: Floats) -> Iterator[_Frame]:
         if np.abs(values[at - 40 : at]).mean() < 0.55:
             continue
         body = _pack(bits[at : at + 96])
-        if sum(body[:-1]) % 256 == body[-1]:
+        payload = body[:-1]
+        if len(set(payload)) > 1 and sum(payload) % 256 == body[-1]:
             yield _Frame("paired-2400", "sum8", True, size=12, wire=body, onset=at - 40)
 
 
@@ -1520,7 +1521,7 @@ class ShortRange:
     """Known frames first. Only when there are none does it fall back on describing the pulses."""
 
     name = "srd"
-    version = 15
+    version = 16
     scope: Literal["channel"] = "channel"
     types = (
         *PACKETS,
@@ -1560,6 +1561,7 @@ class ShortRange:
     def named(subject: Channel, bursts: Sequence[_Burst]) -> Evidence | None:
         frames: list[tuple[_Mode, _Frame, float]] = []
         counters: list[tuple[float, int]] = []
+        sums: list[tuple[int, int, bytes]] = []
         slow: list[_Burst] | None = None
         paired = None
         format_b = None
@@ -1595,6 +1597,14 @@ class ShortRange:
                     if burst.seconds > (SLOW_S if narrow else BURST_S):
                         continue
                     for frame, baud in _fixed(burst, rate_hz, mode):
+                        if mode.name == "Sum8":
+                            # Count shared samples only once, even in overlapping slice cuts.
+                            origin = round((burst.start_s - burst.lead_s) * rate_hz)
+                            start = origin + round(frame.onset * rate_hz / baud)
+                            end = origin + round((frame.onset + 136) * rate_hz / baud)
+                            if any(start < b and end > a for a, b, _ in sums):
+                                continue
+                            sums.append((start, end, frame.wire))
                         frames.append((mode, frame, baud))
                         if frame.sequence is not None:
                             counters.append((burst.start_s, frame.sequence))
@@ -1636,7 +1646,10 @@ class ShortRange:
         good = [item for item in frames if item[1].checked]
         # A sync word with a sensible length, twice, is the waveform of the standard even if the checksum fails.
         plain = [item for item in frames if item[1].plain]
-        kept = good or plain or (frames if len(frames) > 1 else [])
+        kept = good or plain
+        if not kept:
+            counts = Counter(frame.type for _, frame, _ in frames)
+            kept = [item for item in frames if counts[item[1].type] > 1]
         if not kept:
             return None
         first = kept[0][1]
@@ -1645,6 +1658,13 @@ class ShortRange:
         # 40 bits of sync, a length in range and an 8-bit checksum: noise does that less than once in 10^8 recordings.
         # Another device with the same preamble is likelier, so the short checksum has to come right twice.
         decoded = bool(good) and (len(kept) > 1 or not short_check)
+        if first.type == "paired-2400":
+            # Under independent fair bits, 2*(1+23+253) leads in 2^24, exact 16-bit
+            # sync and an 8-bit sum give 554/2^48 per start. Across 12 padded half-
+            # second bursts at up to 2424 baud and four phases, fewer than 60,000
+            # starts give < 7e-15 for a disjoint pair per channel. Even a million
+            # channel searches in a recording stay below 1e-6 by the union bound.
+            decoded = len({wire for _, _, wire in sums}) >= 2
         facts: dict[str, FactValue] = {
             "rate": round(float(np.median([item[2] for item in kept]))),
             "frames": len(kept),
@@ -1732,7 +1752,7 @@ class SplitShortRange:
     """
 
     name = "srd-split"
-    version = 11
+    version = 12
     scope: Literal["slice"] = "slice"
     types = (*PACKETS, "wmbus", "knx-rf", "zwave", "x3d", "zigbee-subghz", "fsk-device")
     needs: tuple[str, ...] = ()
