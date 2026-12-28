@@ -106,6 +106,36 @@ def test_timeout_stops_reader_and_exhaustion_survives_restart(postgres, tmp_path
     assert len((tmp_path / "invocations").read_text().splitlines()) == 3
 
 
+def test_replica_watcher_delays_timeout(postgres, tmp_path):
+    pg, _ = postgres
+    command = _command(postgres, tmp_path, "nfm")
+    (tmp_path / "hang").touch()
+    with subprocess.Popen(
+        [*command, "--watch", "1", "--timeout", "1"], stdout=subprocess.PIPE
+    ) as watcher:
+        try:
+            # Initial count, after the first failure, then after the next poll.
+            for _ in range(3):
+                assert watcher.stdout and select.select([watcher.stdout], [], [], 15)[0]
+                assert json.loads(watcher.stdout.readline())["waiting"] == 1
+            assert pg.execute("SELECT failure,attempts FROM radio.transcript").fetchall() == [
+                ("timeout", 1)
+            ]
+        finally:
+            watcher.terminate()
+            watcher.wait(timeout=10)
+
+
+def test_replica_rejects_bad_audio_once_and_continues(postgres, tmp_path):
+    pg, _ = postgres
+    command = _command(postgres, tmp_path, "nfm", "marine-fm")
+    (tmp_path / "1.mp3").write_bytes(b"invalid")
+    assert _run(command) == {"done": 1, "failed": 1, "waiting": 0}
+    assert pg.execute(
+        "SELECT failure,attempts FROM radio.transcript WHERE state='failed'"
+    ).fetchall() == [("invalid_audio", 1)]
+
+
 def test_watcher_takes_new_audio_after_idle_and_excludes_another_reader(postgres, tmp_path):
     pg, _ = postgres
     command = _command(postgres, tmp_path, "nfm")

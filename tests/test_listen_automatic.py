@@ -179,6 +179,43 @@ def test_independent_retries_and_lock(automatic, monkeypatch):
     assert cli.main(args) == 1
 
 
+def test_automatic_watcher_backs_off_per_model(automatic, monkeypatch):
+    path, file, args = automatic
+    file.write_text(file.read_text().replace("[speech]", '[speech]\nbackend="automatic"'))
+    now = 0
+    calls = []
+
+    class StopWatching(Exception):
+        pass
+
+    def poll(seconds):
+        nonlocal now
+        now += seconds
+        if now > 225:
+            raise StopWatching
+
+    def request(endpoint, model, mp3):
+        calls.append((mp3[0], now))
+        if mp3[0] == 2:
+            raise listen_transcribe.RequestFailure(422)
+        raise TimeoutError
+
+    monkeypatch.setattr(listen_transcribe, "_request", request)
+    monkeypatch.setattr(listen_transcribe.time, "sleep", poll)
+    monkeypatch.setattr(listen_transcribe.time, "monotonic", lambda: now)
+    with pytest.raises(StopWatching):
+        cli.main([*args, "--watch"])
+    assert [t for key, t in calls if key == 2] == [0]
+    first, second, third = [t for key, t in calls if key == 0]
+    assert first == 0 and 60 <= second <= 75 and 120 <= third - second <= 135
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute(
+            "SELECT call,attempts FROM automatic_transcripts WHERE failure IS NULL ORDER BY call"
+        ).fetchall() == [(1, 1), (2, 1), (3, 1)]
+    assert cli.main([*args, "--call", "3"]) == 1
+    assert calls[-1] == (2, now)
+
+
 def test_search_replica_indexes_both_readings(postgres, automatic, tmp_path):
     pg, dsn = postgres
     path, _, args = automatic
