@@ -1,4 +1,4 @@
-"""Process boundary for offline voice readers. No decoder log leaves its private directory."""
+"""Process boundary for offline readers. No decoder log leaves its private directory."""
 
 from __future__ import annotations
 
@@ -12,10 +12,11 @@ import time
 import wave
 from collections import defaultdict
 from collections.abc import Iterator
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from signal import SIGKILL
+from tempfile import TemporaryDirectory
 from typing import Literal, Protocol
 
 import numpy as np
@@ -75,13 +76,50 @@ def bound(kind, maximum):
     resource.setrlimit(kind, (cap, cap))
 
 bound(resource.RLIMIT_CORE, 0)
-bound(resource.RLIMIT_AS, 4 * 1024**3)
+bound(resource.RLIMIT_AS, int(sys.argv[2]) * 1024**3)
 bound(resource.RLIMIT_CPU, int(sys.argv[1]))
-os.execvp(sys.argv[2], sys.argv[2:])
+os.execvp(sys.argv[3], sys.argv[3:])
 """
 
 
-def run_program(command: list[str], *, timeout: float, **kwargs) -> None:
+def launcher(command: list[str], cpu: float, *, memory_gib: int = 4) -> list[str]:
+    """Apply a job's CPU and address space budgets before starting the requested tool."""
+    return [
+        sys.executable,
+        "-I",
+        "-S",
+        "-c",
+        _LAUNCH,
+        str(math.ceil(cpu)),
+        str(memory_gib),
+        *command,
+    ]
+
+
+def stop_group(pid: int) -> None:
+    """Stop the session leader and any helpers still holding the job's pipes."""
+    with suppress(ProcessLookupError):
+        os.killpg(pid, SIGKILL)
+
+
+def _execute(command, *, timeout, input, **kwargs):
+    with subprocess.Popen(launcher(command, timeout), start_new_session=True, **kwargs) as child:
+        try:
+            stdout, stderr = child.communicate(input, timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            raise subprocess.TimeoutExpired(command, timeout) from error
+        finally:
+            # Signal before the context manager reaps the leader, including on interruption.
+            if child.returncode is None:
+                stop_group(child.pid)
+        if child.returncode:
+            raise subprocess.CalledProcessError(child.returncode, command)
+        return subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
+
+
+def run_program(
+    command: list[str], *, timeout: float, cwd, env, input=None, restarted=False, **kwargs
+):
     """Time the requested tool, including start-up, and own its process group."""
     job = diagnostics.reader_job.get()
     if job is None and (active := diagnostics.current()):
@@ -89,22 +127,31 @@ def run_program(command: list[str], *, timeout: float, **kwargs) -> None:
     began = time.monotonic()
     code = None
     try:
-        launcher = [sys.executable, "-I", "-S", "-c", _LAUNCH, str(math.ceil(timeout)), *command]
-        with subprocess.Popen(launcher, start_new_session=True, **kwargs) as child:
-            try:
-                code = child.wait(timeout=timeout)
-            except subprocess.TimeoutExpired as error:
-                raise subprocess.TimeoutExpired(command, timeout) from error
-            finally:
-                # Signal before the context manager reaps the leader, including on interruption.
-                if child.returncode is None:
-                    with suppress(ProcessLookupError):
-                        os.killpg(child.pid, SIGKILL)
-            if code:
-                raise subprocess.CalledProcessError(code, command)
+        result = _execute(command, timeout=timeout, cwd=cwd, env=env, input=input, **kwargs)
+        code = result.returncode
+        return result
+    except subprocess.CalledProcessError as error:
+        code = error.returncode
+        raise
     finally:
         if job is not None:
-            job.child(command[0], time.monotonic() - began, code)
+            job.child(command[0], time.monotonic() - began, code, restarted=restarted)
+
+
+def capture(command, *, timeout, cwd=None, input=None, restarted=False, **settings):
+    """Collect a reader's output in its private workspace, creating one for pipe-only tools."""
+    with TemporaryDirectory() if cwd is None else nullcontext(cwd) as folder:
+        return run_program(
+            command,
+            timeout=timeout,
+            cwd=folder,
+            env=diagnostics.decoder_env(HOME=str(Path(folder).absolute()), **settings),
+            input=input,
+            stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            restarted=restarted,
+        )
 
 
 def run(command: list[str], folder: Path, seconds: float) -> None:

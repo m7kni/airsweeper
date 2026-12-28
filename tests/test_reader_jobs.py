@@ -3,6 +3,7 @@
 import asyncio
 import fcntl
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -10,7 +11,7 @@ import numpy as np
 import pytest
 
 from airsweeper import cli, listen_amateur, listen_space
-from airsweeper.listen import openvino_job
+from airsweeper.listen import decoder, openvino_job
 from airsweeper.listen_readers import ReaderError
 from airsweeper.synth import sondes
 from airsweeper.synth.scene import write_scene
@@ -83,14 +84,27 @@ def test_reader_job_amateur(tmp_path, record):
 def test_reader_job_space(tmp_path, record, monkeypatch):
     _tool(tmp_path, "profile", record + "print('[]')")
     monkeypatch.setenv("SATELLITES_PYTHON", str(tmp_path / "profile"))
-    _tool(tmp_path, "gr_satellites", "from pathlib import Path\nPath('result.kiss').touch()")
+    _tool(
+        tmp_path,
+        "gr_satellites",
+        """import os
+from pathlib import Path
+assert 'EXAMPLE_PARENT' not in os.environ
+assert os.environ['GR_SATELLITES_SUBMIT_TLM'] == 'no'
+Path('result.kiss').touch()
+""",
+    )
     assert not list(listen_space.read(np.zeros(100, "c8"), 64000, "sat-telemetry", norad=1))
     _check(tmp_path, python=True)
 
 
 def test_reader_job_parser(tmp_path, record, monkeypatch):
     monkeypatch.setenv("PATH", f"{tmp_path}:{Path(sys.executable).parent}")
-    _tool(tmp_path, "iridium-extractor", "print('test')")
+    _tool(
+        tmp_path,
+        "iridium-extractor",
+        "import os\nassert 'EXAMPLE_PARENT' not in os.environ\nprint('test')",
+    )
     (tmp_path / "local_table.py").write_text("value = 'test'")
     _tool(
         tmp_path,
@@ -148,7 +162,8 @@ sys.stdin.read()
     _check(tmp_path, python=True)
 
 
-def test_reader_job_model_timeout(tmp_path):
+@pytest.mark.parametrize("model", [True, False])
+def test_reader_job_timeout(tmp_path, model):
     # Only the grandchild holds the lock. A stop file releases it even on test failure.
     lock = tmp_path / "busy"
     helper = tmp_path / "helper"
@@ -186,8 +201,12 @@ with Path(__file__).with_name('busy').open('w') as lock:
                 await child.stdout.readline()
 
     try:
-        with pytest.raises(TimeoutError):
-            asyncio.run(asyncio.wait_for(wait(), 3))
+        if model:
+            with pytest.raises(TimeoutError):
+                asyncio.run(asyncio.wait_for(wait(), 3))
+        else:
+            with pytest.raises(subprocess.TimeoutExpired):
+                decoder.capture([str(tmp_path / "model")], timeout=2, input=b"test")
         with lock.open() as file:
             fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
     finally:

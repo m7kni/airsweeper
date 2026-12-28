@@ -3,21 +3,22 @@
 import argparse
 import asyncio
 import json
-import os
 import struct
 import subprocess
 import sys
 import time
 from collections import Counter
 from collections.abc import AsyncGenerator
-from contextlib import aclosing, asynccontextmanager, suppress
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass
 from itertools import zip_longest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import psycopg
 
-from airsweeper import config, listen_automatic, listen_transcribe, telemetry
+from airsweeper import config, diagnostics, listen_automatic, listen_transcribe, telemetry
+from airsweeper.listen import decoder
 from airsweeper.listen import transcript_queue as queue
 from airsweeper.listen.speech_backend import Retries, SpeechBackend
 from airsweeper.listen.speech_windows import joined, plan, validate_vad
@@ -70,36 +71,44 @@ def _options(argv):
 @asynccontextmanager
 async def _worker(args, model):
     # One model owns the device until the end of its batch. Never give it a login or a path to audio.
-    child = await asyncio.create_subprocess_exec(
-        args.python,
+    command = [
+        str(args.python if args.python.parent == Path(".") else args.python.absolute()),
+        "-I",
         "-u",
-        Path(__file__).with_name("openvino_speech.py"),
+        str(Path(__file__).with_name("openvino_speech.py")),
         model,
-        args.models,
+        str(args.models.absolute()),
         *(["--word-timestamps"] if args.word_timestamps and model in MODELS else []),
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        limit=4 << 20,
-        env={
-            **os.environ,
-            "HF_HUB_OFFLINE": "1",
-            "TOKENIZERS_PARALLELISM": "false",
-            "OTEL_SDK_DISABLED": "true",
-        },
-    )
-    try:
-        async with asyncio.timeout(300):
-            if not child.stdout or json.loads(await child.stdout.readline()) != {"ready": True}:
-                raise RuntimeError("model unavailable")
-        yield child
-    finally:
-        if child.returncode is None:
-            with suppress(ProcessLookupError):
-                child.kill()
-        # Drain unread output after a cancelled call so a full pipe cannot block exit.
-        await child.communicate()
-        telemetry.update(gpu_memory=0)
+    ]
+    # Budget for startup and up to 200 calls. Model and GPU mappings need more
+    # virtual address space than a single short-lived packet decoder.
+    with TemporaryDirectory() as work:
+        child = await asyncio.create_subprocess_exec(
+            *decoder.launcher(command, 300 + _OpenVINO.batch_size * args.timeout, memory_gib=64),
+            start_new_session=True,
+            cwd=work,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            limit=4 << 20,
+            env=diagnostics.decoder_env(
+                HOME=work,
+                HF_HUB_OFFLINE="1",
+                TOKENIZERS_PARALLELISM="false",
+                OTEL_SDK_DISABLED="true",
+            ),
+        )
+        try:
+            async with asyncio.timeout(300):
+                line = await child.stdout.readline() if child.stdout else b""
+                if not line or json.loads(line) != {"ready": True}:
+                    raise RuntimeError("model unavailable")
+            yield child
+        finally:
+            # A helper may still hold the pipes after the leader has exited.
+            decoder.stop_group(child.pid)
+            await child.communicate()
+            telemetry.update(gpu_memory=0)
 
 
 async def _read(child, store, job, args):

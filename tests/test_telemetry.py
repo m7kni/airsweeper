@@ -885,7 +885,7 @@ def test_orbcomm_timeout_restarts_once_in_fresh_directory(receiver, monkeypatch)
     ot.init("example", decoders=["packet-orbcomm"])
     job = ot.start()
     with monkeypatch.context() as patch, job.reader("packet-orbcomm"):
-        patch.setattr(subprocess, "run", external)
+        patch.setattr("airsweeper.listen.decoder._execute", external)
         assert list(listen_space.read(iq, 96000, "orbcomm")) == []
         assert attempts == [iq.tobytes()] * 2
         with pytest.raises(ReaderError):
