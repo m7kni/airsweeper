@@ -33,7 +33,7 @@ The **Main** and **Sensitive** scans can both report a signal. **Side by side** 
 Install the search extra and run `airsweeper viewer migrate` with the viewer settings. After analysis finishes, run this command with the survey data folder and the same viewer settings:
 
 ```sh
-python -m airsweeper.viewer.import_sweep DATA --config viewer.toml
+airsweeper viewer import-sweep DATA --config viewer.toml
 ```
 
 The command reads `DATA/catalogue.db` without changing it. It uses the survey's own band plan and reads saved traces from `DATA/spectra`. A missing trace leaves a gap. An unreadable trace stops the import. The command uses the viewer's edit connection to publish all the rows together and prints a fresh snapshot ID. Keep the source for reimport after rebuilding the derived tables. A backup of viewer edits does not include them.

@@ -12,7 +12,7 @@ Set [`viewer.roots.clips`](../configuration.md) to the folder that holds the pla
 
 ## Build a set from a prepared survey
 
-Run `python -m airsweeper.viewer.build_clips DATA NAME RECORDING OUTPUT --first FIRST --samples SAMPLES` in the airsweeper environment. `NAME` is the recording basename without the SigMF suffix. `RECORDING` is its viewer recording ID. Choose one uninterrupted cut of at most one second and at most 1,048,576 samples. `OUTPUT` is the folder that holds the plans. The command publishes a sealed set without changing the original or replacing an earlier set for that recording. Run it only on recordings whose samples you are allowed to retain in this output. The worker still needs to link the recording in PostgreSQL before the viewer can use the set and apply its usual sample policy.
+Run `airsweeper viewer build-clips DATA NAME RECORDING OUTPUT --first FIRST --samples SAMPLES` in the airsweeper environment. `NAME` is the recording basename without the SigMF suffix. `RECORDING` is its viewer recording ID. Choose one uninterrupted cut of at most one second and at most 1,048,576 samples. `OUTPUT` is the folder that holds the plans. The command publishes a sealed set without changing the original or replacing an earlier set for that recording. Run it only on recordings whose samples you are allowed to retain in this output. The worker still needs to link the recording in PostgreSQL before the viewer can use the set and apply its usual sample policy.
 
 ## Folders
 

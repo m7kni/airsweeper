@@ -118,7 +118,9 @@ def test_command_builds_a_set_the_existing_worker_and_viewer_can_read(
     command = [
         sys.executable,
         "-m",
-        "airsweeper.viewer.build_clips",
+        "airsweeper.cli",
+        "viewer",
+        "build-clips",
         str(shelf.root),
         NAME,
         shelf.recording().hex,

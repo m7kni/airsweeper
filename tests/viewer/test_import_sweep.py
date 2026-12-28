@@ -1,30 +1,39 @@
 """Publish an invented recording through the sweep command and read it over HTTP."""
 
+import subprocess
 from uuid import UUID
 
+import httpx
 import numpy as np
 import pytest
 
+from airsweeper import cli
 from airsweeper.storage import Folder, survey_path
 from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement, mix, write_scene
+from airsweeper.viewer import create_app
 from airsweeper.viewer.import_sweep import main
 from tests.test_program import data, finish
+from tests.viewer.test_app import _serving
 from tests.viewer.test_edits import World, world
 
 pytest_plugins = ["tests.test_listen_search"]
 __all__ = ["data", "world"]
 
 
-def test_import_sweep(world: World, data: Folder, capsys: pytest.CaptureFixture[str]) -> None:
+def test_import_sweep(world: World, data: Folder) -> None:
     finish(data)
-    args = [str(data.root), "--config", str(world.config)]
-    capsys.readouterr()
-    assert main(args) == 0
-    snapshot = UUID(capsys.readouterr().out.strip())
-    client = world.browser()
+    args = ["viewer", "import-sweep", str(data.root), "--config", str(world.config)]
     root = "/api/v1/sweep"
-    summary = client.get(root).json()
+    with _serving(create_app(world.settings)) as port:
+        published = subprocess.run(
+            ["airsweeper", *args], check=True, capture_output=True, text=True, timeout=30
+        )
+        snapshot = UUID(published.stdout.strip())
+        url = f"http://127.0.0.1:{port}{root}"
+        summary = httpx.get(url, trust_env=False, timeout=5).raise_for_status().json()
+    client = world.browser()
+    assert client.get(root).json() == summary
     saved = summary["snapshot"]
     assert saved["id"] == str(snapshot)
     assert saved["radios"] == ["synthetic"] and saved["main_visits"] == 1
@@ -52,11 +61,11 @@ def test_import_sweep(world: World, data: Folder, capsys: pytest.CaptureFixture[
     path = survey_path(data.root, "scene")
     path.write_bytes(b"not a spectrum")
     with pytest.raises(SystemExit) as failure:
-        main(args)
+        cli.main(args)
     assert failure.value.code == 1
     assert client.get(root).json() == summary
     path.unlink()
-    assert main(args) == 0
+    assert cli.main(args) == 0
     latest = client.get(root).json()
     assert latest["snapshot"]["id"] != str(snapshot)
     assert latest["cells"][0]["trace"] == [None] * 128

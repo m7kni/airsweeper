@@ -4,7 +4,7 @@ from contextlib import closing
 
 import pytest
 
-from airsweeper import config
+from airsweeper import cli, config
 from airsweeper.storage import Folder
 from airsweeper.viewer.import_catalogue import main
 from airsweeper.viewer.settings import resolve
@@ -42,7 +42,7 @@ def test_publish_collection(world: World, data: Folder) -> None:
     world.settings = resolve(config.load(world.config).viewer, world.folder)
     args = [str(path), "--config", str(world.config), "--source", "Evening"]
     before = collection.checksum(path)
-    assert main(args) == 0
+    assert cli.main(["viewer", "import-catalogue", *args]) == 0
     assert collection.checksum(path) == before
     client = world.browser()
     entries = client.get(GUIDE).json()["entries"]

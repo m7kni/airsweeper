@@ -15,7 +15,7 @@ Open **Catalogue** in airsweeper. Choose **Type guide** to read about a signal, 
 Check that everyone who uses the viewer may see the collection, including its notes and recordings. Set up [edits](edits-and-backup.md) and the [examples folder](files.md#published-examples). Run the import as the viewer user with write access to that folder. The running viewer only needs read access to the files.
 
 ```sh
-python -m airsweeper.viewer.import_catalogue collection.sqlite --config viewer.toml --source Evening
+airsweeper viewer import-catalogue collection.sqlite --config viewer.toml --source Evening
 ```
 
 Choose **Evening** under **Catalogue** to see the saved sightings. The command reads the SQLite file without changing it and copies the visible examples into a new folder. Hidden examples and withheld audio stay out. Back up the copies as well as the viewer database.

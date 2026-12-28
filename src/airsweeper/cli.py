@@ -225,6 +225,11 @@ def _parser() -> argparse.ArgumentParser:
     command = add(
         "viewer", "serve the viewer of a search database, which needs no data folder or radio"
     )
+    command.formatter_class = argparse.RawDescriptionHelpFormatter
+    command.epilog = """Publish to the viewer (use COMMAND --help for arguments):
+  import-sweep      save a survey and its spectrum
+  import-catalogue  publish a named personal collection
+  build-clips       prepare a clip set for the viewer worker"""
     command.add_argument(
         "action",
         nargs="?",
@@ -918,6 +923,22 @@ def _listen_modes(argv: Sequence[str]) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     values = list(sys.argv[1:] if argv is None else argv)
+    if (
+        len(values) >= 2
+        and values[0] == "viewer"
+        and values[1] in ("import-sweep", "import-catalogue", "build-clips")
+    ):
+        try:
+            from airsweeper.viewer import build_clips, import_catalogue, import_sweep
+        except ImportError as error:
+            print(f"the viewer needs the search extra: {error.name} is missing", file=sys.stderr)
+            return FAILED
+        publish = {
+            "import-sweep": import_sweep.main,
+            "import-catalogue": import_catalogue.main,
+            "build-clips": build_clips.main,
+        }
+        return publish[values[1]](values[2:])
     if values[:1] == ["cluster"]:
         from airsweeper.harvest import cluster
 
