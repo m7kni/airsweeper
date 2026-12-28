@@ -8,14 +8,6 @@ recognition = "none"
 description = "Aircraft data link on short wave."
 reason = "The sweep does not check for HFDL frame patterns."
 
-[navtex]
-label = "NAVTEX"
-kind = "signal"
-parent = "data"
-recognition = "none"
-description = "Safety messages for ships at 518 kHz and 490 kHz."
-reason = "The sweep does not check for NAVTEX signalling."
-
 [drm]
 label = "DRM"
 kind = "signal"

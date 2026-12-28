@@ -5,9 +5,15 @@ after four intervening characters. Either copy can repair a weight error,
 but two different legal words are ambiguous. Keep no text or identifiers.
 
 Even ignoring framing, require eight exact legal pairs in the first sixteen
-characters. For independent random bits the chance per alignment is at most
-C(16,8) * (35/128**2)**8 < 6e-18. A 20 second channel at four timings and
-both polarities gives at most 16,000 starts.
+characters. The pairs use disjoint bits: first copies start every 14 bits,
+repeats 35 bits later, in the intervening slots. For independent fair bits
+the chance per start is at most C(16,8) * (35/128**2)**8 < 6e-18.
+
+The 14 phases partition all possible start bits. With one selected tone pair,
+20 seconds at 100 baud, four timings and both polarities give at most 16,000
+starts per channel. The union bound for 6,000 survey candidates is below
+6e-10 per recording, still below 1e-6 even with a million extra channels
+from slice detectors. Starts need not be independent.
 """
 
 from __future__ import annotations
