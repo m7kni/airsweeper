@@ -374,6 +374,53 @@ def recount(world):
     catch_up(world)
 
 
+def test_completed_coverage_rechecks_eligible_passages_once(world, browser, monkeypatch):
+    client, received = browser
+    pg = world.pg
+    archive = data.Recording("older-coverage", "EX-Receiver-2", NOON, data.PAGER)
+    for i in range(1001):
+        archive.heard("example", i + 100, decoded={"type": "state"})
+    archive.add("calls", "am", 10, seconds=2, status="audio", encrypted=None)
+    load(world, archive)
+    try:
+        key = pg.execute("""SELECT e.event_key FROM radio.event e JOIN radio.protocol p
+            ON e.protocol_id=p.id WHERE p.name='am' AND e.kind='call'""").fetchone()[0]
+        text = "Please move the vehicle on CH16"
+        transcribe(world, key, "invented", text)
+        # The old worker completed text-coverage, but omitted AM and had no
+        # separate versioned stamp for the passage keys.
+        with monkeypatch.context() as old:
+            old.setattr(embedding, "TYPES", ("pocsag", "flex", "dmr"))
+            catch_up(world)
+        pg.execute("DELETE FROM viewer_derived.loaded WHERE step='meaning-passages-v2'")
+        projection = "SELECT xmin::text FROM viewer_derived.coverage_passage WHERE protocol='am'"
+        assert not pg.execute(projection).fetchall()
+        assert (
+            pg.execute("""SELECT count(*) FROM viewer_derived.loaded
+            WHERE step='text-coverage' AND stamp IS NOT NULL""").fetchone()[0]
+            >= 2
+        )
+        options = OPTIONS | {"allowed": ["am"], "speech": True}
+        assert client.post(BASE + "meaning/settings", json=options).is_success
+        catch_up(world)
+        report = client.get(BASE + "coverage").json()
+        assert report["recordings"] == report["counted"] and not report["loading"]
+        assert report["preview"]["count"] == 1
+        written = pg.execute(projection).fetchall()
+        assert len(written) == 1 and not received
+        catch_up(world)
+        assert pg.execute(projection).fetchall() == written
+        quote = report["preview"]["quote"]
+        assert client.post(BASE + "meaning/index", json={"quote": quote}).json() == {"indexed": 1}
+        reply = client.post(BASE + "meaning/query", json={"q": "car", "send": True}).json()
+        assert [item["passage"] for item in reply["items"]] == [text]
+        assert received == [text, "car"]
+    finally:
+        pg.execute("DELETE FROM radio.transcript WHERE model='invented'")
+        remove(world, archive.name)
+        catch_up(world)
+
+
 def test_short_call_never_sent(world, browser):
     client, received = browser
     pg = world.pg
