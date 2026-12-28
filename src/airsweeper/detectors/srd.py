@@ -1220,7 +1220,7 @@ def _groups(lengths: Floats) -> tuple[NDArray[np.int64], int, float]:
     return group, len(middles), float(np.mean(group >= 0))
 
 
-def _pulses(subject: Channel, smooth_s: float) -> tuple[Floats, Floats] | None:
+def _pulses(subject: Channel, smooth_s: float) -> tuple[Floats, Floats, NDArray[np.int64]] | None:
     """Lengths in seconds of the pulses and of the gaps after them, when the carrier is keyed on and off."""
     rate = subject.rate_hz
     iq = subject.iq[: round(10 * rate)]
@@ -1259,7 +1259,7 @@ def _pulses(subject: Channel, smooth_s: float) -> tuple[Floats, Floats] | None:
         return None
     pulses = (edges[:, 1] - edges[:, 0]) / rate
     gaps = np.append(edges[1:, 0] - edges[:-1, 1], round(rate)) / rate
-    return pulses, gaps
+    return pulses, gaps, edges
 
 
 def _ook(subject: Channel) -> Evidence | None:
@@ -1272,7 +1272,7 @@ def _ook(subject: Channel) -> Evidence | None:
     return best
 
 
-def _diffuse_pauses(subject: Channel, pulse: float, gaps: Floats) -> bool:
+def _diffuse_pauses(subject: Channel, pulse: float, gaps: Floats, edges: NDArray[np.int64]) -> bool:
     """Long, continuously varying pauses without a coherent keyed carrier."""
     # A narrow cut of an inventory sideband lights up once per Query.
     # Short interruptions within a Query may split that mark. Look at
@@ -1288,19 +1288,30 @@ def _diffuse_pauses(subject: Channel, pulse: float, gaps: Floats) -> bool:
     # jitter need not fill a whole _groups window. Keep checking the tone.
     if np.any(np.diff(body) > 0.2) or (pause < 6 * pulse and body[-1] - body[0] <= 0.25):
         return False
-    # A keyed tone keeps the same phase advance within each mark, even
-    # off centre. Keep it if at least half the lag products add coherently.
-    lag = max(1, round(0.3 * pulse * subject.rate_hz))
+    # Compare half a mark with adjacent samples. White noise reduces both
+    # correlations, whereas a spread of tones loses coherence with delay.
+    # Both samples must be inside one mark, never in the pause between marks.
     iq = subject.iq[: round(10 * subject.rate_hz)]
-    products = iq[lag:] * iq[:-lag].conj()
-    return bool(abs(products.sum()) < 0.5 * np.abs(products).sum())
+
+    def coherence(lag: int) -> float:
+        marks = edges[edges[:, 1] - edges[:, 0] > lag]
+        changes = np.zeros(iq.size - lag + 1, dtype=np.int8)
+        changes[marks[:, 0]] = 1
+        changes[marks[:, 1] - lag] = -1
+        inside = np.cumsum(changes[:-1], dtype=np.int8).view(np.bool_)
+        left, right = iq[:-lag][inside], iq[lag:][inside]
+        power = float((np.abs(left) ** 2 + np.abs(right) ** 2).sum())
+        return 2 * float(abs(np.vdot(left, right))) / power if power else 0.0
+
+    lag = max(1, round(0.5 * pulse * subject.rate_hz))
+    return coherence(lag) < max(0.5, 0.9 * coherence(1))
 
 
 def _keying(subject: Channel, smooth_s: float) -> Evidence | None:
     found = _pulses(subject, smooth_s)
     if found is None:
         return None
-    pulses, gaps = found
+    pulses, gaps, edges = found
     typical = float(np.median(gaps))
     inside = gaps < 6 * typical
     typical_pulse = float(np.median(pulses))
@@ -1337,7 +1348,7 @@ def _keying(subject: Channel, smooth_s: float) -> Evidence | None:
     window_s = round(smooth_s * subject.rate_hz) / subject.rate_hz
     if sorted_share < 0.95 or max(typical_pulse, typical) < window_s:
         return None
-    if _diffuse_pauses(subject, typical_pulse, gaps[inside]):
+    if _diffuse_pauses(subject, typical_pulse, gaps[inside], edges):
         return None
     # Regular bursts separated by random pauses (such as RFID inventory
     # rounds) can fill several adjacent timing groups without distinct symbols.
