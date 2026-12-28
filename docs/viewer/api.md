@@ -32,7 +32,23 @@ The MP3 supports one byte range. To resume a download, send `Range` and the save
 
 Check `/edits/items/{key}?recording={recording}` for `available` and `writable`. Every write needs `Content-Type: application/json` and an `Origin` with the viewer's scheme and authority, including any port. For a note, `POST /changes` with `kind` set to `note`, `items` containing the key and recording, `was` set to the displayed note and `value` set to the new text. Null removes it. On `409 changed_meanwhile`, show `error.current` and `error.yours` before saving again.
 
-Keep the change `id`. Send `{}` to `POST /changes/{id}/undo` or `POST /changes/{id}/redo`. For a `202`, poll `/jobs/{job}` then read `/changes/{id}`. Check `counts.held` for items [undo left alone](edits-and-backup.md#what-undo-does). If the connection drops, check history before repeating a write. It can still finish.
+Keep the change `id`. Send `{}` to `POST /changes/{id}/undo` or `POST /changes/{id}/redo`. For a `202`, poll `/jobs/{job}` then read `/changes/{id}`. Check `counts.held` for items [undo left alone](edits-and-backup.md#what-undo-does).
+
+To retry safely, choose a fresh `Idempotency-Key` for each single or bulk change, undo or redo. This includes `POST /changes/undo` for the latest change. Use 1 to 128 ASCII letters, digits or `._~-`. Save the key, path and JSON together before sending. For example, in a native app with the viewer's origin URL, a saved UUID and the encoded note:
+
+```swift
+var request = URLRequest(url: origin.appendingPathComponent("api/v1/changes"))
+request.httpMethod = "POST"
+request.setValue(origin.absoluteString, forHTTPHeaderField: "Origin")
+request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+request.setValue(savedID.uuidString, forHTTPHeaderField: "Idempotency-Key")
+request.httpBody = savedNoteJSON
+let (data, response) = try await URLSession.shared.data(for: request)
+```
+
+Use an origin without a path or trailing slash. If the reply is lost, resend the same request. The edit store remembers each successful reply for 24 hours, even across restarts. You get the original status and body, including any job identifier. The order of JSON object fields does not matter. Reusing the key for another operation, target or body gives `409 idempotency_conflict` and changes nothing. Use a new key for a new attempt on held items.
+
+Without a key or after 24 hours, a repeat counts as a new write. Check history before deciding whether to send it.
 
 ## Handle changes
 
