@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from scipy.signal import resample_poly
 
 from airsweeper.cli import main
 from airsweeper.harvest.decode import build
@@ -28,7 +29,8 @@ def _recordings(folder, reader):
             wave, rate = pulses.fsk(rng, 25)
             width = 90000
         case "packet-telemetry-crc8":
-            wave, rate, width = srd.telemetry(rng), 387240, 120000
+            rate, width = 500000, 120000
+            wave = resample_poly(srd.telemetry(rng), rate, 387240)
         case "packet-fsk-2504":
             wave, rate, width = srd.pattern(rng), 500000, 180000
         case "packet-polled-20000":
@@ -146,6 +148,11 @@ def test_helper_edits_make_completed_cuts_outstanding(
             },
         ),
         ("listen_srd.py", {"packet-zwave", "packet-wmbus", "packet-e9ca", "packet-telemetry-crc8"}),
+        ("detectors/cc50.py", {"packet-cc-50000", "cc50"}),
+        ("detectors/telemetry.py", {"telemetry", "telemetry-4fsk", "packet-wize-ld1200"}),
+        ("detectors/aviation.py", {"packet-dme", "packet-nav-ident"}),
+        ("detectors/hdlc.py", {"packet-ax25", "packet-il2p", "packet-fx25", "packet-fec"}),
+        ("listen_sensors.py", {"packet-telemetry-crc8", "packet-sensor-rtl433", "packet-x3d"}),
         (
             "detectors/sensors.py",
             {
