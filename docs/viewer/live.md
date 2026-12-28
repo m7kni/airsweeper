@@ -90,6 +90,8 @@ A recording on request that a plan interrupts is kept as partial.
 | `partial` | Shorter. `reason` says why: stopped on request, a plan, a lost radio, a full disk or a restart |
 | `failed` | No samples |
 
+While the service waits for the catalogue, `recorded_s` shows the length of the samples it captured, not the time spent waiting. The optional `save_note` explains the automatic retry. You do not need to start another recording.
+
 After a restart, the service puts away what it finds and reports it in one of the last three states.
 
 ## Addresses of the viewer

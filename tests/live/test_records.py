@@ -67,6 +67,8 @@ def test_putting_away_can_be_cut_off_anywhere(
         with pytest.raises(OSError, match="No space"):
             store.finish(one)
         assert one.state == "saving", "it must not look finished"
+        if step == "Catalogue":
+            assert records.shown(one)["recorded_s"] == 90, "not the 100 seconds requested"
     again = Records(store.folder, store.config)
     [left] = again.unfinished()
     assert left.id == one.id

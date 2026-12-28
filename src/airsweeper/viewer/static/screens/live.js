@@ -224,6 +224,7 @@ function live(view, ctx) {
         recordings.length > 0 && one.processing.length === recordings.length && one.processing.every((part) => part.state === "done"));
       detail.replaceChildren(h("h2", {}, `Processing: ${one.radio} · ${one.state}`),
         h("p", {}, `${channel(one)} · ${full(one.began || one.asked)} · ${seconds(one.recorded_s)} `, one.reason),
+        one.save_note ? h("p", {}, one.save_note) : "",
         h("p", {}, parts.join(" · ")),
         ...recordings.map((recording, i) => anchor(`See items from recording ${i + 1}`, link("search", { filters: { recording } }))),
         problem || (saved && !recordings.length ? "Waiting for saved items." : ""));
