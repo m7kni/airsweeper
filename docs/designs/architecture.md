@@ -2061,7 +2061,9 @@ back that recording and records load_error separately. Continue with the next on
 (`from_cache`) repeats the same minutes and is left out. `burst_activity.seconds` is
 the time of the bursts, without the empty windows.
 
-The strength is measured for a whole window, so every burst in a window shares it.
+A burst has its own strength, over the band noise or the quiet level of its channel if that
+is higher. Rows from an earlier release have the strength of the whole window, so every
+burst in a window shares it.
 The ordinary importer has no `burst` table. It keeps faint observations in `event`
 and leaves their `evidence` unset, as it is for signals imported by an earlier release.
 A new event does not repeat in `fields` a value that has its own column. Rows from

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-from airsweeper.channel import Channel
+from airsweeper.channel import Channel, percentile
 from airsweeper.listen import fragments, periodicity
 from airsweeper.listen_devices import DEVICES, PACKET_LEAD_DIVISOR, PACKET_LOOKAHEAD
 from airsweeper.model import Certainty, Evidence
@@ -658,7 +658,13 @@ def observations(
     step = max(1, channel.rate_hz // 200)
     starts = np.arange(0, power.size, step)
     level = np.add.reduceat(power, starts) / np.minimum(step, power.size - starts)
-    active = np.flatnonzero(level > channel.noise_power * 2.5)
+    # noise_power describes the whole band. A channel with a higher floor of its own crossed a
+    # start level based on it by chance. A window that is on for most of its time has no quiet
+    # level to read, so it keeps the band's.
+    floor, start = channel.noise_power, channel.noise_power * 2.5
+    if floor < (quiet := float(percentile(level, 35))) < start:
+        floor, start = quiet, max(start, quiet * 1.8)
+    active = np.flatnonzero(level > start)
     groups = np.split(active, np.flatnonzero(np.diff(active) > 4) + 1)
     coverage = _merge_spans(
         span
@@ -692,6 +698,8 @@ def observations(
             duration_s=duration,
             level_db=10 * math.log10(max(float(np.mean(power[first:stop])), 1e-20)),
         )
+        if group.size and floor > 0:
+            item["snr_db"] = item["level_db"] - 10 * math.log10(floor)
         item["facts"] = dict(facts) if mode == "unknown" else facts
         if (
             mode == "unknown"
