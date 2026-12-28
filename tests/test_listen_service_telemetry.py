@@ -1,5 +1,6 @@
 """Read real OTLP exports from invented speech and embedding workloads."""
 
+import fcntl
 import json
 import os
 import sqlite3
@@ -239,6 +240,107 @@ verifier_version = "1"
         "invalid_response": 1,
     }
     assert_no_payload(receiver, requests)
+
+
+@pytest.mark.parametrize(
+    "backend,contention",
+    [
+        ("http", "lock"),
+        ("http", "memory"),
+        ("automatic", "lock"),
+        ("automatic", "memory"),
+        ("automatic", "after_model_deferred"),
+    ],
+)
+def test_speech_gpu_contention_counts_deferred(
+    tmp_path, monkeypatch, local_otlp, capsys, backend, contention
+):
+    lock = tmp_path / "card.lock"
+    worker = tmp_path / "invented-model-worker"
+    config = tmp_path / "speech.toml"
+    endpoint = 'endpoint = "http://127.0.0.1:1/transcribe"\n'
+    if backend == "http":
+        settings = (
+            endpoint
+            + 'model = "first"\nversion = "1"\nverifier = "second"\nverifier_version = "1"\n'
+        )
+    else:
+        settings = (
+            f'python = "{worker}"\ndirectory = "weights"\nversion = "1"\n'
+            '[speech.airband]\nmodel = "specialist"\nversion = "1"\n' + endpoint
+        )
+    config.write_text(f'[speech]\nbackend = "{backend}"\n{settings}[gpu]\nlock = "{lock}"\n')
+    sample = "invented.mp3"
+    (tmp_path / sample).write_bytes(b"invented input for the decoder stand-in")
+    db_path = tmp_path / "listen.db"
+    with listen_store.run(db_path, {}) as (db, run):
+        listen_store.write(
+            db,
+            run,
+            tmp_path,
+            [
+                (
+                    "calls",
+                    {
+                        "mode": "airband-am",
+                        "utc": "2025-01-01T00:00:00Z",
+                        "frequency_hz": 120000000,
+                        "file": sample,
+                        "status": "audio",
+                        "encrypted": False,
+                    },
+                )
+            ],
+        )
+
+    # In the mixed case, the model defers its one row after acquiring the card.
+    # The specialist then hits the memory gate before making a request.
+    mixed = contention == "after_model_deferred"
+    memory = iter([b"16000", b"0"] if mixed else [b"0"] if contention == "memory" else [])
+
+    def check_output(command, **kwargs):
+        assert command[0] == "nvidia-smi"
+        return next(memory)
+
+    def run_child(command, **kwargs):
+        if command[0] == "ffmpeg" and backend == "automatic":
+            return subprocess.CompletedProcess(command, 0, stdout=bytes(32000))
+        if command[0] == str(worker) and mixed:
+            return subprocess.CompletedProcess(command, 75, stdout=b"")
+        pytest.fail("unexpected child process")
+
+    def no_request(*args, **kwargs):
+        pytest.fail("contention did not block the speech request")
+
+    monkeypatch.setattr(subprocess, "check_output", check_output)
+    monkeypatch.setattr(subprocess, "run", run_child)
+    monkeypatch.setattr(listen_transcribe, "HTTPConnection", no_request)
+    with lock.open("a") as held:
+        if contention == "lock":
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert (
+            cli.main(
+                [
+                    "listen",
+                    "transcribe",
+                    "--database",
+                    str(db_path),
+                    "--config",
+                    str(config),
+                    "--call",
+                    "1",
+                ]
+            )
+            == 1
+        )
+
+    expected = 2 if mixed else 1
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["deferred"] == expected and not summary.get("failed")
+    points = metric_points(local_otlp, "radio.transcript.outcomes", "sum")
+    assert {attributes(p)["radio.outcome"]: p.as_int for p in points} == {"deferred": expected}, (
+        "contention must count once in the deferred outcome"
+    )
 
 
 @pytest.mark.parametrize("mode", ["sync", "embed"])
