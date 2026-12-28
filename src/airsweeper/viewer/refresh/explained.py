@@ -55,16 +55,10 @@ _OBSERVED = f"""{_field("metadata_only")} NOT IN ('true','1')
     AND {_TIMING} IN ('','energy','measurement') AND {_BASIS}=''"""
 UNKNOWN_START = f"CASE WHEN {_OBSERVED} THEN {ONSET} END"
 
-# The packet readers store where a checked frame begins and what it holds, but no length. Its octets
-# at its own speed give the least time it can take: bit stuffing and error correction only add to it.
-_FRAMED = """e.seconds IS NULL AND d.name='packet-'||p.name AND p.name IN ('ax25','fx25','il2p')
-    AND e.fields->'decoded'->>'speed' IN ('300','1200','2400','4800','9600')"""
-
 # A sync with no recorded length is not a measured interval. In particular, imputing
 # entire DMR or MPT bursts also matches unrelated energy on busy control channels.
 _CHECKED = f"""SELECT {ONSET},e.freq_hz,e.bandwidth_hz,e.event_key,p.name,
-    CASE WHEN {_FRAMED} THEN 8.0*octet_length(e.raw)/(e.fields->'decoded'->>'speed')::integer
-         WHEN {_OBSERVED} THEN e.seconds
+    CASE WHEN {_OBSERVED} THEN e.seconds
          WHEN {_BASIS}='frame' AND {_TIMING}='frame' AND d.name='packet-flex'
               AND p.name='flex' THEN 96.0/1600+1.76
          WHEN {_BASIS}='address' AND {_TIMING}='address' AND p.name='pocsag'
@@ -75,7 +69,19 @@ FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
 JOIN radio.protocol p ON p.id=e.protocol_id JOIN radio.decoder d ON d.id=e.decoder_id
 WHERE r.uid=ANY(%s) AND e.checked='passed' AND e.kind IN ('message','frame')
   AND p.name NOT IN ('unknown','') AND e.freq_hz>0 AND e.bandwidth_hz>0 AND e.bandwidth_hz<=%s
-  AND (e.seconds>0 AND e.seconds<'Infinity' OR {_FRAMED})
+  AND e.seconds>0 AND e.seconds<'Infinity' AND {_field("metadata_only")} NOT IN ('true','1')"""
+
+# The packet readers store where a checked frame begins and what it holds, but no length. Its octets
+# at its own speed give the least time it can take: bit stuffing and error correction only add to it.
+# A query of its own, since a busy recording holds many other frames without a length.
+_FRAMES = f"""SELECT {ONSET},e.freq_hz,e.bandwidth_hz,e.event_key,p.name,
+    8.0*octet_length(e.raw)/(e.fields->'decoded'->>'speed')::integer,false,r.uid,false
+FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
+JOIN radio.protocol p ON p.id=e.protocol_id JOIN radio.decoder d ON d.id=e.decoder_id
+WHERE r.uid=ANY(%s) AND e.checked='passed' AND e.kind IN ('message','frame') AND e.seconds IS NULL
+  AND p.name IN ('ax25','fx25','il2p') AND d.name='packet-'||p.name
+  AND e.fields->'decoded'->>'speed' IN ('300','1200','2400','4800','9600')
+  AND e.freq_hz>0 AND e.bandwidth_hz>0 AND e.bandwidth_hz<=%s
   AND {_field("metadata_only")} NOT IN ('true','1')"""
 
 # Only these two readers measure a whole burst here. Other measured rows may
@@ -263,9 +269,9 @@ async def link(conn: AsyncConnection, recording: UUID, rows: list[dict]) -> None
     shifts = {uid: shift async for uid, shift in clips}
     children = list(shifts)
     shifts[recording] = 0
-    query = _CHECKED + (" UNION ALL " + _MEASURED if children else "")
+    query = f"{_CHECKED} UNION ALL {_FRAMES}" + (f" UNION ALL {_MEASURED}" if children else "")
     sources = list(shifts)
-    args = (sources, MAX_WIDTH) + ((children, MAX_WIDTH) if children else ())
+    args = (sources, MAX_WIDTH) * 2 + ((children, MAX_WIDTH) if children else ())
     checked = await conn.execute(query.encode(), args)
     async for start, hz, width, key, protocol, seconds, paging, uid, measured in checked:
         if start is None or not seconds or not (length := round(seconds * 1_000_000)):

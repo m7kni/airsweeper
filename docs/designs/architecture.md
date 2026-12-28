@@ -831,6 +831,9 @@ packet's own length gives its time on air, and energy on the air before or
 after the packet is not explained. The key, reason and offset stay in the
 viewer's derived tables, which it can rebuild without the rule.
 
+AX.25, FX.25 and IL2P frames have no stored length either. For the direct
+overlap their octets at their own speed give the least time they can take.
+
 A line that never stops and carries no data has no item to name. Its stored
 values are also those of a beacon or an idle transmitter, so the viewer
 asks for a second sign: the place of the line must fit a common clock or
