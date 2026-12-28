@@ -15,6 +15,36 @@ from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement, mix, write_scene
 
 
+def test_immutable_store_refuses_nonempty_wal(tmp_path):
+    path = tmp_path / "listen.db"
+    wal = tmp_path / "listen.db-wal"
+    query = "SELECT id FROM runs ORDER BY id"
+    with listen_store.run(path, {}) as (_, first):
+        pass
+    with listen_store.run(path, {}) as (writer, second):
+        assert wal.stat().st_size > 0
+        with closing(listen_store._open(path, read_only=True)) as reader:
+            assert [row[0] for row in reader.execute(query)] == [first, second]
+        with (
+            pytest.raises(ValueError, match="WAL"),
+            closing(listen_store._open(path, read_only=True, immutable=True)) as db,
+        ):
+            pytest.fail(f"immutable read returned run ids {[row[0] for row in db.execute(query)]}")
+        assert (
+            writer.execute("SELECT result FROM runs WHERE id=?", (second,)).fetchone()[0]
+            == "running"
+        )
+
+    with closing(listen_store._open(path, read_only=True, immutable=True)) as db:
+        assert [row[0] for row in db.execute(query)] == [first, second]
+    wal.touch(mode=0o600)
+    with closing(listen_store._open(path, read_only=True, immutable=True)) as db:
+        assert [row[0] for row in db.execute(query)] == [first, second]
+    wal.chmod(0o644)
+    with pytest.raises(ValueError, match="private database"):
+        listen_store._open(path, read_only=True, immutable=True)
+
+
 def test_database_opt_in(tmp_path):
     hz = 440_000_000
     iq = mix([Placement(generators()["aprs"], hz, 30)], hz, 50000, 12, np.random.default_rng(1))
