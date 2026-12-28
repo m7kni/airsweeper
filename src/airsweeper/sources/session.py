@@ -1,0 +1,54 @@
+"""Continuous IQ alongside the file-based Source.capture API.
+
+A driver starts a fresh SourceSession with start(config). One owner reads and
+controls it in sequence. Apply changes between reads, never part way through a
+chunk. Stop in a finally block, including after SourceError. An unexpected end
+of input is an error, not a normal end of iteration.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from typing import Protocol
+
+import numpy as np
+from numpy.typing import NDArray
+
+
+@dataclass(frozen=True, slots=True)
+class SessionConfig:
+    """Tuning applied to a whole chunk. The sample rate stays fixed until stop."""
+
+    centre_hz: int
+    rate_hz: int
+    gain: float
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class IQChunk:
+    """A non-empty, read-only vector of complex samples safe to keep across reads.
+
+    first is the zero-based sample index since start, including known losses.
+    A jump marks missing samples. A change of tuning does not reset the clock.
+    """
+
+    first: int
+    config: SessionConfig
+    iq: NDArray[np.complex64] = field(repr=False)
+
+
+class SourceSession(Iterator[IQChunk], Protocol):
+    """Read until stopped. Rejected controls raise SourceError and leave tuning alone."""
+
+    def retune(self, centre_hz: int) -> None:
+        """Use the new centre from the next chunk onwards."""
+        ...
+
+    def set_gain(self, gain: float) -> None:
+        """Use the new gain from the next chunk onwards."""
+        ...
+
+    def stop(self) -> None:
+        """End iteration and release resources. Safe to repeat."""
+        ...
