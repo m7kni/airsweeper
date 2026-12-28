@@ -6,11 +6,91 @@ import numpy as np
 import pytest
 
 from airsweeper.channel import Channel
-from airsweeper.detectors.alternation import Alternation
+from airsweeper.detectors.alternation import Alternation, measure_pulse
 from airsweeper.detectors.base import Context
 from airsweeper.model import Candidate, Certainty, Evidence, Span
+from airsweeper.synth.alternation import isolated, pair
 from airsweeper.synth.base import IQ, fm
 from tests.harness import assert_named, evidence
+
+
+def read_channel(iq: IQ, *, split: bool = False, rate: int = 512000) -> list[Evidence]:
+    spans = (Span(0, 0.003), Span(1, 1.005)) if split else (Span(0, iq.size / rate),)
+    candidate = Candidate(0, -60000, 60000, 0, 20, -20, 0.2, spans)
+    channel = Channel(candidate, rate, iq, spans, 0.0018)
+    return list(Alternation().examine(channel, Context(0, rate, iq.size / rate)))
+
+
+@pytest.mark.parametrize(("length", "form"), [(130, "short"), (270, "extended")])
+@pytest.mark.parametrize("level", [0.5, 1.0])
+def test_whole_pulse(length: int, form: str, level: float) -> None:
+    for seed in np.random.SeedSequence(816).spawn(8):
+        for dip in (slice(0, 0), slice(148, 160)):
+            iq = isolated(np.random.default_rng(seed), length, level, dip=dip)
+            assert measure_pulse(iq) == length
+            (found,) = read_channel(iq, rate=250000)
+            assert found.facts["form"] == form
+            assert found.certainty == Certainty.MEASURED and not found.content
+
+
+def test_template_controls() -> None:
+    for seed in np.random.SeedSequence(475).spawn(160):
+        noise_seed, pulse_seed, phase_seed = seed.spawn(3)
+        rng = np.random.default_rng(noise_seed)
+        noise = rng.normal(size=800) + 1j * rng.normal(size=800)
+        assert measure_pulse(noise) is None
+        iq = isolated(np.random.default_rng(pulse_seed), 270, 0.5)
+        phase = np.random.default_rng(phase_seed).uniform(-np.pi, np.pi, iq.size)
+        assert measure_pulse(abs(iq) * np.exp(1j * phase)) is None
+
+
+def test_missing_middle() -> None:
+    iq = isolated(np.random.default_rng(787), 270, 1.0, dip=slice(180, 230))
+    assert not read_channel(iq, rate=250000)
+
+
+@pytest.mark.parametrize("extended_first", [False, True])
+@pytest.mark.parametrize("level", [0.5, 1.0])
+def test_duration_and_spacing(extended_first: bool, level: float) -> None:
+    for seed in range(8):
+        iq = pair(np.random.default_rng(seed), extended_first=extended_first, level=level)
+        (found,) = read_channel(iq)
+        assert found.certainty == Certainty.MEASURED and not found.content
+        assert found.facts["form"] == ("extended" if extended_first else "short")
+        assert found.facts["duration"] == pytest.approx(
+            0.0010625 if extended_first else 0.0005, abs=0.00003
+        )
+        assert found.facts["spacing"] == pytest.approx(0.003, abs=0.00001)
+        assert found.facts["next_duration"] == pytest.approx(
+            0.0005 if extended_first else 0.0010625, abs=0.00003
+        )
+        (single,) = read_channel(iq, split=True)
+        assert "spacing" not in single.facts and "next_duration" not in single.facts
+
+
+def test_interrupted_lead() -> None:
+    assert not read_channel(pair(np.random.default_rng(1), interrupted=True))
+
+
+def test_controls() -> None:
+    rng = np.random.default_rng(2)
+    assert not read_channel(np.empty(0, np.complex64))
+    assert not read_channel(np.ones(4096, np.complex64))
+    assert not read_channel(pair(rng, rate=30000))
+    assert not read_channel(abs(pair(rng)).astype(np.complex64))
+
+
+def test_independent_controls() -> None:
+    noise_hits = phase_hits = 0
+    for seed in np.random.SeedSequence(42).spawn(160):
+        noise_seed, pulse_seed, phase_seed = seed.spawn(3)
+        rng = np.random.default_rng(noise_seed)
+        noise = rng.normal(size=4096) + 1j * rng.normal(size=4096)
+        noise_hits += bool(read_channel((0.03 * noise).astype(np.complex64)))
+        envelope = abs(pair(np.random.default_rng(pulse_seed)))
+        phase = np.random.default_rng(phase_seed).uniform(-np.pi, np.pi, envelope.size)
+        phase_hits += bool(read_channel((envelope * np.exp(1j * phase)).astype(np.complex64)))
+    assert (noise_hits, phase_hits) == (0, 0)
 
 
 def test_pulse() -> None:
