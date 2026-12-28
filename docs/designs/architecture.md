@@ -832,6 +832,8 @@ For narrow `observe` cuts, the worker can also keep evidence from the
 individual burst in `facts.fragment`. A whole DMR base data sync fits
 in five milliseconds. It says nothing about the slot type without the
 symbols on either side. FLEX needs its mode, sync and frame information.
+A FLEX frame whose first block says that no address follows is no fragment: the paging reader
+gives it as a checked idle frame, even when the transmitter stops there.
 The respective packet readers use the same fragment checks on leftover
 energy. Neither path creates a message from a fragment.
 
@@ -849,10 +851,11 @@ A DMR data packet belongs to the cut containing its header sync. That cut can
 read a bounded stretch of contiguous samples beyond its end to finish checking
 the body. Adjacent saved cuts supply the same context without owning the result.
 A gap cannot complete a packet.
-For the LoRa and Sigfox packet readers, the onset owns the result even when
-its checksum needs samples from a later cut. The bank queues this extra context
-only on the requested tunings. Other readers keep their original window sizes,
-and a saved-cut replay uses its neighbours as context without replacing them.
+For the LoRa, Sigfox and pulse-train packet readers, the onset owns the result
+even when its checksum or its end needs samples from a later cut. The bank
+queues this extra context only on the requested tunings. Other readers keep
+their original window sizes, and a saved-cut replay uses its neighbours as
+context without replacing them.
 
 The catalogue tracks analysis of a recording as a whole. Harvest needs a separate
 claim for each requested passband and detector. Its private SQLite file
@@ -2108,7 +2111,8 @@ is topped up, those hours count only the ones that are.
 
 ### Operator commands
 
-Run `python -m airsweeper.harvest.cluster NODE.json ACTION`. Commands exit zero
+Run `airsweeper cluster NODE.json ACTION`. Existing nodes can keep using
+`python -m airsweeper.harvest.cluster NODE.json ACTION`. Commands exit zero
 on success, one on refusal or failure and two on argument syntax errors. The
 loader and supervisor report per-job failures in status and can exit zero with
 errors pending. Check status even after a normal exit. N is a one-based ordinal.

@@ -159,6 +159,35 @@ def _flex_frame(rng: np.random.Generator, code: int, cycle: int, frame: int) -> 
     return np.concatenate([_hold((2.0 * head - 1) * 4800, 1600), _hold(body, baud)])
 
 
+def _empty_block(rng: np.random.Generator, information: int) -> Bits:
+    """The first block of a phase with some information words and no address."""
+    values = [(information - 1) << 8 | information << 10]
+    values += [int(v) << 4 for v in rng.integers(1, 2**17, information - 1)]
+    words = [_flex_word(_flex_sum(value)) for value in values]
+    words += [np.full(32, k % 2, np.uint8) for k in range(information, 8)]
+    return np.stack(words).T.reshape(-1)
+
+
+def empty_flex(
+    rng: np.random.Generator, code: int = 0x78F3, *, information: int = 4, frames: int = 3
+) -> IQ:
+    """An idle system: every frame stops after its first block, and the carrier goes off."""
+    baud, levels = FLEX_MODES[code]
+    streams = baud // 1600
+    pieces = []
+    for n in range(frames):
+        head = _flex_frame(rng, code, 3, 60 + n)[: round(0.115 * RATE)]
+        signs, inner = (
+            np.stack([_empty_block(rng, information) for _ in range(streams)], axis=1).reshape(-1)
+            for _ in range(2)
+        )
+        size = np.where((inner == 1) & (levels == 4), 1600.0, 4800.0)
+        wave = np.concatenate([head, _hold((2.0 * signs - 1) * size, baud)])
+        quiet = np.zeros(round(1.875 * RATE) - wave.size, np.complex64)
+        pieces += [fm(wave, RATE), quiet]
+    return np.concatenate([np.zeros(RATE // 2, np.complex64), *pieces])
+
+
 def make_flex(rng: np.random.Generator, seconds: float) -> IQ:
     count = round(seconds * RATE)
     code = int(rng.choice(list(FLEX_MODES)))

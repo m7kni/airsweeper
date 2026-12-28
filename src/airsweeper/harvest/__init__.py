@@ -14,11 +14,17 @@ from dataclasses import replace
 from pathlib import Path
 
 from airsweeper import diagnostics, telemetry
+from airsweeper.listen_devices import PACKET_LOOKAHEAD
 from airsweeper.sigmf import RecordingError
 
-from . import amateur, amateur_policy, progress, store
+from . import amateur, amateur_policy, events, progress, store
 from .decode import EXTRA, Request, Work, init_worker, reader_version, registry, scan
 from .stream import Tuning
+
+# A train outlasts the short windows of a busy bank, so its reader needs the samples after its cut.
+# It joins the table here because every reader's build covers events.py: a new line there would
+# make the finished cuts of all readers outstanding.
+events.LONG_PACKET_LOOKAHEAD["packet-pulse-12"] = PACKET_LOOKAHEAD["pulse_train"]
 
 
 def parse(channels: Sequence[str]) -> tuple[Request, ...]:
