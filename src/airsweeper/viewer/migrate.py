@@ -1,51 +1,247 @@
-"""Create and upgrade the viewer's own tables, and the commands that look after them.
+"""Checksummed PostgreSQL migrations. Each writer upgrades only the schemas it owns.
 
-A file sql/edit/NNNN_name.sql runs once in the schema "viewer", and sql/derived/NNNN_name.sql in
-"viewer_derived". Files run in order of name. Names already recorded are skipped, not only lower
-numbers, so files from different branches may arrive in any order.
+Names, not just numbers, are unique: files from different branches can arrive out of order.
 """
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 from collections.abc import Collection
 from pathlib import Path
+from typing import Literal
 
 import psycopg
-from psycopg import Connection, sql
+from psycopg import AsyncConnection, Connection, sql
 
 from airsweeper.config import ConfigError
 from airsweeper.viewer.settings import Settings
 
+# Existing callers iterate SCHEMAS with the viewer edit role, never the loader role.
 SCHEMAS = {"edit": "viewer", "derived": "viewer_derived"}
+_ALL = {**SCHEMAS, "radio": "radio", "control": "control"}
+_LEDGER = "0081_checksum-ledger"
+_BASE = Path(__file__).parents[1]
+_RADIO = ("search", "replica", "embedding", "transcripts")
 _FOLDER = Path(__file__).with_name("sql")
 _LOCK = 319000401
 
 
 def lock(conn: Connection) -> None:
+    conn.execute("SET LOCAL lock_timeout='10s'")
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK,))
+
+
+def _scripts(group: str) -> dict[str, bytes]:
+    """Hash exactly the bytes we run, including each input of the radio baseline."""
+    files = {_LEDGER: _FOLDER / f"{_LEDGER}.sql"}
+    if group == "radio":
+        for name in _RADIO:
+            files[f"0081_{name}"] = _BASE / f"listen_{name}.sql"
+    numbered = {path.stem: path for path in sorted((_FOLDER / group).glob("*.sql"))}
+    if (not numbered and group != "control") or files.keys() & numbered.keys():
+        raise ValueError(f"missing or duplicate migrations for {_ALL[group]}")
+    if group == "radio" and "0081_radio-baseline" not in numbered:
+        raise ValueError("missing radio baseline")
+    try:
+        return {name: path.read_bytes() for name, path in (files | numbered).items()}
+    except OSError as error:
+        raise ValueError(f"cannot read migrations for {_ALL[group]}") from error
+
+
+def _checksums(scripts: dict[str, bytes]) -> dict[str, str]:
+    return {name: hashlib.sha256(body).hexdigest() for name, body in scripts.items()}
+
+
+def _history(schema: str) -> sql.Composed:
+    return sql.SQL("SELECT name,checksum FROM {}.migration").format(sql.Identifier(schema))
+
+
+def _empty_template(conn: Connection, tables: set[str]) -> bool:
+    # The pre-indexed template is the one supported state before the first import.
+    # No other tables, not even a version marker from an older release, may be present.
+    if tables != {
+        "protocol",
+        "decoder",
+        "recording",
+        "batch",
+        "event",
+        "document",
+        "embedding",
+        "party",
+        "event_party",
+        "call",
+        "position",
+        "measurement",
+        "signal_group",
+        "signal_shape",
+        "activity_hour",
+    }:
+        return False
+    marker = conn.execute("SELECT obj_description('radio.event'::regclass,'pg_class')").fetchone()
+    if marker != ("0081 empty search template",):
+        return False
+    return all(
+        conn.execute(
+            sql.SQL("SELECT EXISTS(TABLE radio.{})").format(sql.Identifier(table))
+        ).fetchone()
+        == (False,)
+        for table in tables
+    )
+
+
+def _new_schema(conn: Connection, schema: str) -> bool:
+    """Refuse untracked data. Return whether the empty search template is already installed."""
+    tables = {
+        row[0]
+        for row in conn.execute(
+            """SELECT relname FROM pg_class WHERE relnamespace=to_regnamespace(%s)
+        AND relkind IN ('r','p','v','m','f')""",
+            (schema,),
+        )
+    }
+    if schema == "radio":
+        # Queue seeding can precede the first load. The queue has its own writer.
+        tables -= {
+            "harvest_control",
+            "harvest_transcript",
+            "harvest_job",
+            "harvest_move",
+            "harvest_selection",
+            "harvest_winner",
+        }
+        if _empty_template(conn, tables):
+            return True
+    if tables:
+        raise ValueError(
+            f"unsupported {schema} schema without migration history; use a new database"
+        )
+    return False
+
+
+def _checked_history(conn: Connection, schema: str, expected: dict[str, str]) -> dict[str, str]:
+    try:
+        done = dict(conn.execute(_history(schema)).fetchall())
+    except psycopg.errors.UndefinedColumn as error:
+        raise ValueError(f"unsupported {schema} migration history; use a new database") from error
+    if _LEDGER not in done or not done.keys() <= expected.keys():
+        raise ValueError(f"missing migration for {schema}; check the installed release")
+    if any(expected[name] != checksum for name, checksum in done.items()):
+        raise ValueError(f"migration checksum mismatch for {schema}")
+    return done
+
+
+def _record(conn: Connection, schema: str, name: str, checksum: str) -> None:
+    conn.execute(
+        sql.SQL("INSERT INTO {}.migration(name,checksum) VALUES(%s,%s)").format(
+            sql.Identifier(schema)
+        ),
+        (name, checksum),
+    )
 
 
 def apply(conn: Connection, group: str, only: Collection[str] | None = None) -> list[str]:
     """Run the files of one group that have not run yet, inside the caller's transaction."""
-    schema = SCHEMAS[group]
-    files = {path.stem: path for path in sorted((_FOLDER / group).glob("*.sql"))}
-    if not files:
-        return []
-    # IF NOT EXISTS would ask for the right to create schemas even when this one exists.
+    schema = _ALL[group]
+    scripts = _scripts(group)
+    expected = _checksums(scripts)
+    conn.execute("SET LOCAL lock_timeout='10s'")
     if conn.execute("SELECT to_regnamespace(%s)", (schema,)).fetchone() == (None,):
+        if group not in SCHEMAS:
+            raise ValueError(f"prepare the {schema} schema first")
         conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
     conn.execute("SELECT set_config('search_path',%s,true)", (f"{schema},public",))
-    conn.execute(
-        sql.SQL(
-            "CREATE TABLE IF NOT EXISTS {}.migration(name text PRIMARY KEY, at timestamptz NOT NULL DEFAULT now())"
-        ).format(sql.Identifier(schema))
-    )
-    done = {name for (name,) in conn.execute("SELECT name FROM migration")}
-    fresh = [name for name in files if name not in done and (only is None or name in only)]
+    if conn.execute("SELECT current_schema()").fetchone() != (schema,):
+        raise ValueError(f"cannot use the {schema} schema")
+    template = False
+    if conn.execute("SELECT to_regclass(%s)", (f"{schema}.migration",)).fetchone() == (None,):
+        template = _new_schema(conn, schema)
+        conn.execute(scripts[_LEDGER], prepare=False)
+        _record(conn, schema, _LEDGER, expected[_LEDGER])
+    done = _checked_history(conn, schema, expected)
+    if group == "radio" and "0081_radio-baseline" in done:
+        _restore_signal_columns(conn, scripts["0081_radio-baseline"])
+    fresh = [name for name in scripts if name not in done and (only is None or name in only)]
     for name in fresh:
-        conn.execute(files[name].read_bytes(), prepare=False)
-        conn.execute("INSERT INTO migration(name) VALUES(%s)", (name,))
+        if not (template and name == "0081_search"):
+            conn.execute(scripts[name], prepare=False)
+        _record(conn, schema, name, expected[name])
     return fresh
+
+
+def _restore_signal_columns(conn: Connection, baseline: bytes) -> None:
+    """A previous harvest loader can leave a tracked replica in its calls-only layout."""
+    row = conn.execute("""SELECT count(*) FROM pg_attribute
+        WHERE attrelid=to_regclass('radio.signal_shape') AND NOT attisdropped
+        AND attname IN ('occupied_hz','line_hz','layout','evidence')""").fetchone()
+    if row == (4,):
+        return
+    if row == (0,) and conn.execute("""SELECT to_regclass('radio.harvest_source') IS NOT NULL
+        AND NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('radio.harvest_source')
+            AND attname='loader' AND NOT attisdropped)""").fetchone() == (True,):
+        conn.execute(baseline, prepare=False)
+        return
+    raise ValueError("unsupported radio signal layout; use a new database")
+
+
+def initialise_radio(conn: Connection) -> None:
+    """The loader owns radio and, when provisioned, the separate control schema."""
+    conn.execute("SET LOCAL lock_timeout='10s'")
+    conn.execute("SELECT pg_advisory_xact_lock(119323301)")
+    if conn.execute("SELECT to_regnamespace('control')").fetchone() != (None,):
+        apply(conn, "control")
+    apply(conn, "radio")
+
+
+type Scope = Literal["reader", "editor", "loader"]
+
+
+async def verify(
+    conn: AsyncConnection, *, editing: bool, allow_detached: bool = False, scope: Scope = "reader"
+) -> bool:
+    """Check installed files and report whether the search schema is present."""
+    # A search-only installation needs no viewer tables. Check optional groups as soon
+    # as they have a ledger, even when this particular viewer has no edit connection.
+    rows = await conn.execute("""SELECT nspname FROM pg_namespace n WHERE nspname IN ('radio','control')
+        OR EXISTS(SELECT FROM pg_class WHERE relnamespace=n.oid AND (relname='migration'
+            OR nspname='viewer' AND relname='edit'
+            OR nspname='viewer_derived' AND relname='loaded'))""")
+    installed = {schema for (schema,) in await rows.fetchall()}
+    groups = [
+        group
+        for group, schema in _ALL.items()
+        # Only a completely absent schema counts as detached during a rebuild.
+        # A replacement must have its own valid ledger from the first read.
+        if (group == "radio" and not allow_detached)
+        or schema in installed
+        or (editing and group in SCHEMAS)
+    ]
+    # Only the reader has a grant on the control ledger. After a restore, the
+    # editor can see its own schema before the reader receives the new grants.
+    if scope == "editor":
+        groups = [group for group in groups if group != "control"]
+    elif scope == "loader":
+        groups = [group for group in groups if group not in SCHEMAS]
+    expected = await asyncio.to_thread(_installed_checksums, groups)
+    for schema, checksums in expected.items():
+        done = dict(await (await conn.execute(_history(schema))).fetchall())
+        if done != checksums:
+            raise ValueError(f"incomplete or changed migrations for {schema}")
+    # Also resolve the core columns: a ledger alone cannot serve a page after a partial restore.
+    if "radio" in expected:
+        await conn.execute("SELECT event_key,recording_id FROM radio.event LIMIT 0")
+        await conn.execute(
+            "SELECT occupied_hz,line_hz,layout,evidence FROM radio.signal_shape LIMIT 0"
+        )
+    if "viewer" in expected:
+        await conn.execute("SELECT item,value FROM viewer.edit LIMIT 0")
+    if "viewer_derived" in expected:
+        await conn.execute("SELECT step,recording FROM viewer_derived.loaded LIMIT 0")
+    return "radio" in expected
+
+
+def _installed_checksums(groups: list[str]) -> dict[str, dict[str, str]]:
+    return {_ALL[group]: _checksums(_scripts(group)) for group in groups}
 
 
 def _let_read(conn: Connection, reader: str) -> None:
@@ -64,6 +260,18 @@ def migrate(settings: Settings) -> list[str]:
     """Bring both schemas up to date in one transaction. Return the files that ran."""
     with psycopg.connect(settings.read_dsn, connect_timeout=5) as conn:
         reader = conn.info.user
+        # An empty restore destination is fine. Never upgrade the viewer alongside
+        # an incompatible loader database, or ask the editor to repair it.
+        conn.execute("SET LOCAL lock_timeout='10s'")
+        for schema in ("radio", "control"):
+            if conn.execute("SELECT to_regclass(%s)", (f"{schema}.migration",)).fetchone() == (
+                None,
+            ):
+                _new_schema(conn, schema)
+            else:
+                expected = _checksums(_scripts(schema))
+                if _checked_history(conn, schema, expected) != expected:
+                    raise ValueError(f"run the loader to upgrade {schema} first")
     with psycopg.connect(settings.edit_dsn, connect_timeout=5) as conn:
         lock(conn)
         ran = [name for group in SCHEMAS for name in apply(conn, group)]

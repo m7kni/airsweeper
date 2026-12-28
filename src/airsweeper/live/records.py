@@ -10,7 +10,7 @@ import os
 import re
 import time
 from contextlib import closing
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -30,6 +30,10 @@ LARGEST = {
     "airspy": (10_000_000, 4),
     "rtlsdr": (2_400_000, 2),
     "soapy": (2_000_000, 8),
+    "airspyhf": (912_000, 8),
+    "hydrasdr": (10_000_000, 4),
+    "ka9q": (0, 8),
+    "sdrplay": (10_000_000, 4),
     "synthetic": (2_400_000, 4),
 }
 
@@ -50,12 +54,16 @@ class Recording:
     asked: str
     state: str = RUNNING
     reason: str = ""  # why it is not complete
+    save_note: str = field(default="", kw_only=True)  # temporary status, not a stop reason
     began: str = ""
     ended: str = ""
     recorded_s: float = 0.0
     dropped: int | None = None  # None: nobody could count them
     gaps: list[list[int]] = field(default_factory=list)
     parts: list[str] = field(default_factory=list)
+    full_scale: float = 0.0
+    publish: bool = False
+    published: list[str] = field(default_factory=list)
 
     @property
     def part_samples(self) -> int:
@@ -141,7 +149,10 @@ class Records:
         while (made := recording_name(datetime.now(UTC), facts["centre_hz"], label)) in self.known:
             time.sleep(0.001)
         chosen = {name: facts[name] for name in names}
+        chosen["full_scale"] = facts.get("full_scale", 0.0)
         one = Recording(made, radio, driver, seconds=seconds, asked=now(), **chosen)
+        # Only recordings requested while the loader is enabled may be published.
+        one.publish = bool(os.environ.get("AIRSWEEPER_LIVE_DSN_FILE"))
         self.save(one)
         self.known[one.id] = one
         return one
@@ -176,22 +187,22 @@ class Records:
             first = self.folder.recordings / f"{one.id}.sigmf-data"
             at = first.stat().st_mtime - files[0][1] / one.rate_hz if first.exists() else 0
             one.began = datetime.fromtimestamp(at, UTC).isoformat() if at else one.asked
-        if files:
-            self._queue(one, files)
-        one.parts = [name for name, _ in files]
+        # The catalogue may be busy. Show the actual length but do not offer parts for lookup yet.
         one.recorded_s = round(total / one.rate_hz, 3)
+        if files:
+            one.save_note = "Waiting for the catalogue. The service will retry automatically."
+            self._queue(one, files)
+            one.save_note = ""
         if total >= one.wanted:
-            state, one.reason = COMPLETE, ""
+            state, reason = COMPLETE, ""
         elif total:
-            state, one.reason = PARTIAL, one.reason or "samples are missing at the end"
+            state, reason = PARTIAL, one.reason or "samples are missing at the end"
         else:
-            state, one.reason = FAILED, one.reason or "no samples arrived"
-        one.state = state
-        try:
-            self.save(one)
-        except OSError:
-            one.state = SAVING
-            raise
+            state, reason = FAILED, one.reason or "no samples arrived"
+        # Readers share one with this worker. Publish the result only after the state file is safe.
+        names = [name for name, _ in files]
+        self.save(replace(one, parts=names, state=state, reason=reason))
+        one.parts, one.reason, one.state = names, reason, state
 
     def _queue(self, one: Recording, files: list[tuple[str, int]]) -> None:
         start = datetime.fromisoformat(one.began)
@@ -215,6 +226,7 @@ class Records:
                     meta = Meta(
                         name=name,
                         format=one.format,
+                        full_scale=one.full_scale,
                         rate_hz=one.rate_hz,
                         centre_hz=one.centre_hz,
                         samples=samples,
@@ -239,6 +251,11 @@ class Records:
 
     def processing(self, one: Recording) -> list[dict[str, str]]:
         """How far the analysis is with each part."""
+        if one.publish:
+            return [
+                {"name": name, "state": "done" if name in one.published else "waiting for import"}
+                for name in one.parts
+            ]
         if not one.parts or not self.folder.catalogue.exists():
             return []
         marks = ",".join("?" * len(one.parts))
@@ -259,4 +276,7 @@ def shown(one: Recording) -> dict[str, Any]:
     """What a client may see. Nothing about folders."""
     names = ("id", "radio", "hz", "mode", "centre_hz", "rate_hz", "seconds", "asked", "state")
     more = ("reason", "began", "ended", "recorded_s", "dropped", "parts")
-    return {name: getattr(one, name) for name in (*names, *more)}
+    result = {name: getattr(one, name) for name in (*names, *more)}
+    if result["state"] == SAVING and one.save_note:
+        result["save_note"] = one.save_note
+    return result

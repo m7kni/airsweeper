@@ -1,7 +1,8 @@
 """GSM, GSM-R, LTE and NR base stations.
 
 Standards: 3GPP TS 45.002 (GSM bursts, frames and training sequences), 45.004 (GMSK) and 45.010
-(slot lengths); TS 36.211 (LTE); TS 38.211 and 38.213 (NR).
+(slot lengths); TS 36.211 clause 6.11 (LTE); TS 38.211 clause 7.4.2, TS 38.213 clause 4.1 and
+TS 38.331 (NR, ssb-PeriodicityServingCell).
 
 GSM: the beacon carrier of a cell sends a pure tone 67.7 kHz above its centre in frames 0, 10, 20,
 30 and 40 of every 51, and a burst with a long known sequence one frame after each. Other carriers
@@ -231,7 +232,7 @@ class Gsm:
     """GSM carriers: beacons by their tones, others by their training sequences."""
 
     name = "gsm"
-    version = 1
+    version = 2
     scope = "channel"
     types = ("gsm", "gsm-r")
     needs = ()
@@ -240,6 +241,8 @@ class Gsm:
         "sync_bursts": Fact("synchronisation bursts", 0, 100),
         "slots": Fact("slots in use", 20, 10_000),
         "sync_ms": Fact("ms", 40, 60),
+        "long_sync_ms": Fact("ms", 40, 60),
+        "multiframe_boundaries": Fact("boundaries", 1, 9),
         "symbol_rate_hz": Fact("Hz", 270_000, 271_700),
     }
 
@@ -255,12 +258,21 @@ class Gsm:
         if found and fits.size:
             offset = found.hz - TONE_HZ
             y = _to_two_a_bit(x, rate, offset)
+            sync = self._sync_bursts(y, found.times[fits])
             facts: dict[str, FactValue] = {
                 "tones": int(fits.size),
-                "sync_bursts": self._sync_bursts(y, found.times[fits]),
+                "sync_bursts": len(sync),
                 "sync_ms": round(10 * FRAME_S * 1000, 2),
                 "carries": "control",
             }
+            # Only frame 41 to frame 1 of the next multiframe spans eleven frames.
+            # A missed burst gives a gap of at least twenty, not a boundary.
+            boundaries = sum(
+                abs(b - a - 11 * FRAME_S) < 0.0006 for a, b in itertools.pairwise(sync)
+            )
+            if boundaries:
+                facts["multiframe_boundaries"] = boundaries
+                facts["long_sync_ms"] = round(11 * FRAME_S * 1000, 2)
             yield self._found(subject, offset, score_count(int(fits.size), 5), facts)
             return
         if subject.candidate.width_hz > 450_000:
@@ -274,16 +286,18 @@ class Gsm:
             facts = {"slots": slots, "symbol_rate_hz": round(BIT_HZ, 1)}
             yield self._found(subject, centre, score_count(slots, 20), facts)
 
-    def _sync_bursts(self, y: Samples, tones: NDArray[np.float64]) -> int:
-        """How many tones are followed one frame later by the long training sequence."""
+    def _sync_bursts(self, y: Samples, tones: NDArray[np.float64]) -> list[float]:
+        """Times of tones followed one frame later by the long training sequence."""
         match, power = _alike(y, _template(SYNC))
         # from the middle of one burst to the first bit of the sequence, 42 bits into the next
         starts = np.rint((tones + FRAME_S + (42 - 74) / BIT_HZ) * RATE).astype(np.int64)
-        count = 0
-        for start in starts[(starts > 200) & (starts < match.size - 200)]:
-            near = slice(start - 160, start + 160)
-            count += bool(np.max(match[near] / np.maximum(power[near], 1e-30)) > 0.5)
-        return count
+        confirmed = []
+        for tone, start in zip(tones, starts, strict=True):
+            if 200 < start < match.size - 200:
+                near = slice(start - 160, start + 160)
+                if np.max(match[near] / np.maximum(power[near], 1e-30)) > 0.5:
+                    confirmed.append(float(tone))
+        return confirmed
 
     def _found(
         self, subject: Channel, offset: float, score: float, facts: Mapping[str, FactValue]
@@ -322,8 +336,11 @@ def _search(
     delays_s: NDArray[np.float64],
     spacing_hz: int,
     period: int,
-) -> float:
-    """Best agreement with a sequence at any carrier, averaged over rows that are period apart.
+) -> tuple[float, NDArray[np.int64]]:
+    """Strength and matching half-frames of the best primary signal, without its sequence index.
+
+    Keep the naming threshold on the average over rows that are period apart. At the winning
+    carrier and symbol, check each 5 ms half-frame separately to measure the repeat interval.
 
     A small error in the timing turns the phase from carrier to carrier, so a few delays are tried.
     """
@@ -337,15 +354,31 @@ def _search(
     energy = fft.ifft(fft.fft(run, size, axis=1) * np.conj(fft.fft(used, size)), axis=1).real
     energy = energy[:, :count]
     energy = np.maximum(energy, 0.1 * float(np.median(energy)) + 1e-30) * float(used.sum())
-    best = 0.0
+    best = SYNC_LEAST
+    hits = np.empty(0, np.int64)
+    half_frame = 10 * len(slot_symbols(spacing_hz))
     for sequence in sequences:
         for delay in delays_s:
             turned = sequence * np.exp(2j * np.pi * spacing_hz * delay * np.arange(length))
             against = np.conj(fft.fft(turned.astype(np.complex64), size))
             match = np.abs(fft.ifft(spectrum * against, axis=1)[:, :count]) ** 2 / energy
             folded = match[:rows].reshape(-1, period, count).mean(axis=0)
-            best = max(best, float(folded.max()))
-    return best
+            if (peak := float(folded.max())) > best:
+                best = peak
+                row, carrier = np.unravel_index(folded.argmax(), folded.shape)
+                train = match[row % half_frame :: half_frame, carrier]
+                hits = np.flatnonzero(train > SYNC_LEAST)
+    return best, hits
+
+
+def _nr_interval(hits: NDArray[np.int64]) -> float | None:
+    """Report a recurring gap, not the 20 ms search period or an isolated pair of peaks."""
+    gaps = np.diff(hits)
+    # Even two 160 ms gaps cannot fit in the 224 ms observation.
+    for interval in (1, 2, 4, 8, 16):
+        if np.count_nonzero(gaps == interval) > max(1, gaps.size / 2):
+            return 5.0 * interval
+    return None
 
 
 def find_sync(
@@ -355,11 +388,11 @@ def find_sync(
     band_hz: float,
     spacing_hz: int,
     limit_hz: float,
-) -> tuple[str, float] | None:
+) -> tuple[str, float | None, int] | None:
     """Look for the primary synchronisation signal of LTE, then of NR, on every carrier in a patch.
 
-    band_hz is the centre of the band the prefix was measured in. Gives the type and the period in
-    ms.
+    band_hz is the centre of the band the prefix was measured in. Gives the type, interval in ms
+    where known, and number of matching half-frames.
     """
     size = 2 * int(min(place.width_hz + 200_000, limit_hz) // (2 * spacing_hz))
     rate = float(size * spacing_hz)
@@ -381,13 +414,17 @@ def find_sync(
     # All symbols are searched, not only the last of a slot: the prefix pattern looks nearly the
     # same when it is moved by a whole symbol, so the start of the slot is not certain.
     delays = np.arange(-2, 3, dtype=np.float64) * 0.5e-6 - early
-    lte = spacing_hz == 15_000
-    if lte and _search(cells, _lte_primary(), delays, 15_000, 10 * len(symbols)) > SYNC_LEAST:
-        return "lte", 5.0
-    if size < 127:
-        return None
-    if _search(cells, _nr_primary(), delays, spacing_hz, 40 * len(symbols)) > SYNC_LEAST:
-        return "nr", 20.0
+    # A 5 ms NR block can repeat a partial LTE match every half-frame. Where both
+    # signals fit, compare their normalised peaks rather than accepting LTE first.
+    lte_peak, lte_hits = SYNC_LEAST, np.empty(0, np.int64)
+    if spacing_hz == 15_000:
+        lte_peak, lte_hits = _search(cells, _lte_primary(), delays, 15_000, 10 * len(symbols))
+    if size >= 127:
+        nr_peak, nr_hits = _search(cells, _nr_primary(), delays, spacing_hz, 40 * len(symbols))
+        if nr_peak > lte_peak:
+            return "nr", _nr_interval(nr_hits), nr_hits.size
+    if lte_hits.size:
+        return "lte", 5.0, lte_hits.size
     return None
 
 
@@ -395,11 +432,11 @@ class Cellular:
     """LTE and NR: a cyclic prefix, then the primary synchronisation signal."""
 
     name = "cellular"
-    version = 1
+    version = 2
     scope = "slice"
     types = ("lte", "nr", "ofdm")
     needs = ()
-    facts: Mapping[str, Fact] = FACTS
+    facts: Mapping[str, Fact] = {**FACTS, "sync_bursts": Gsm.facts["sync_bursts"]}
 
     def wants(self, candidate: Candidate) -> bool:
         return candidate.width_hz > 100_000
@@ -431,7 +468,9 @@ class Cellular:
                 name = "ofdm"
                 facts: dict[str, FactValue] = {"spacing_hz": spacing, "prefix_ratio": 0.0703}
                 if found:
-                    name, facts["sync_ms"] = found
+                    name, interval, facts["sync_bursts"] = found
+                    if interval is not None:
+                        facts["sync_ms"] = interval
                 done.append(place)
                 score = score_db(20 * float(np.log10(prefix.contrast / CONTRAST)))
                 yield Evidence(name, Certainty.MEASURED, score, facts, attach(subject, place))

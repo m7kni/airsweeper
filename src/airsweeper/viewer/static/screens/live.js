@@ -124,6 +124,7 @@ function live(view, ctx) {
       } else if (action === "tune") {
         delete draft.mhz;
         delete draft.mode;
+        delete draft.gain;
       }
     } catch (error) {
       toast(error.message);
@@ -137,11 +138,12 @@ function live(view, ctx) {
     const label = r.radio;
     const draft = drafts.get(label) ?? {};
     drafts.set(label, draft);
-    const lock = busy(r) || Boolean(r.recording) || Boolean(r.warning);
-    const off = lock || Boolean(pending);
-    const current = status.recordings.find(active);
+    const off = busy(r) || Boolean(r.warning) || Boolean(pending);
+    const recording = Boolean(r.recording);
+    const range = r.usable_hz && r.centre_hz
+      ? `${mhz(r.centre_hz - r.usable_hz / 2)} to ${mhz(r.centre_hz + r.usable_hz / 2)}` : "the current band";
     const reason = busy(r) ? r.state === "opening" ? "The radio is opening." : "This radio is busy with a plan."
-      : r.recording ? "Tuning and release are locked while this radio records."
+      : recording ? `While recording, choose a channel that fits within ${range}. Gain and release are locked.`
       : !ready(r) ? "Tune this radio before listening or recording." : "";
     const form = h("form", { class: "live-controls controls", on: {
       input: ({ target }) => { draft[target.name] = target.value; },
@@ -149,16 +151,21 @@ function live(view, ctx) {
       field("Frequency (MHz)", { id: "live-mhz", name: "mhz", type: "number", required: true, min: 0.000001, max: 100000, step: 0.000001,
         disabled: off, value: draft.mhz ?? (r.hz ? r.hz / 1e6 : "") }),
       field("Mode", { id: "live-mode", name: "mode", options: modes, value: draft.mode ?? r.mode, disabled: off }),
+      ready(r) && r.gains?.length > 0 && field("RF gain", { id: "live-gain", name: "gain", options: r.gains.map((g) => [g, String(g)]),
+        value: recording ? r.gain : draft.gain ?? r.gain, disabled: off || recording }),
       h("button", { type: "submit", class: "btn", disabled: off }, "Tune"),
-      button("Release", () => change(label, "release"), { disabled: off || !ready(r) }),
+      button("Release", () => change(label, "release"), { disabled: off || recording || !ready(r) }),
       button(listening === label ? "Stop listening" : "Listen", () => listen(label),
         { cls: "main", icon: listening === label ? "pause" : "play", disabled: !ready(r) || Boolean(pending) }),
       h("span", { class: "grow" }));
     form.onsubmit = (event) => {
       event.preventDefault();
-      if (!off) change(label, "tune", { hz: Math.round(form.elements.mhz.value * 1e6), mode: form.elements.mode.value });
+      if (off) return;
+      const body = { hz: Math.round(form.elements.mhz.value * 1e6), mode: form.elements.mode.value };
+      if (!recording && form.elements.gain && draft.gain !== undefined) body.gain = Number(form.elements.gain.value);
+      change(label, "tune", body);
     };
-    const cannot = off || !ready(r) || Boolean(current);
+    const cannot = off || !ready(r) || recording;
     const duration = field("Seconds", { id: "live-seconds", name: "seconds", type: "number", value: draft.seconds ?? Math.min(60, status.longest_s),
       min: 1, max: status.longest_s, required: true, disabled: cannot });
     const input = $("input", duration);
@@ -166,7 +173,6 @@ function live(view, ctx) {
       if (input.reportValidity()) change(label, "record", { seconds: input.valueAsNumber });
     }, { disabled: cannot }));
     const notices = [r.reason, r.warning?.message || (r.next_planned && `Next plan: ${full(r.next_planned)}.`), reason,
-      current && current.radio !== label && `Recording on ${current.radio}. Wait for it to finish before starting another.`,
       pending && `Waiting for ${pending}…`].filter(Boolean);
     return [notices.length ? note(notices.join(" ")) : "", form];
   }
@@ -224,6 +230,7 @@ function live(view, ctx) {
         recordings.length > 0 && one.processing.length === recordings.length && one.processing.every((part) => part.state === "done"));
       detail.replaceChildren(h("h2", {}, `Processing: ${one.radio} · ${one.state}`),
         h("p", {}, `${channel(one)} · ${full(one.began || one.asked)} · ${seconds(one.recorded_s)} `, one.reason),
+        one.save_note ? h("p", {}, one.save_note) : "",
         h("p", {}, parts.join(" · ")),
         ...recordings.map((recording, i) => anchor(`See items from recording ${i + 1}`, link("search", { filters: { recording } }))),
         problem || (saved && !recordings.length ? "Waiting for saved items." : ""));

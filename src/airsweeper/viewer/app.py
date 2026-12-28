@@ -6,6 +6,7 @@ import asyncio
 import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,6 +22,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from airsweeper.config import Viewer
 from airsweeper.viewer import api, openapi, worker
+from airsweeper.viewer.access import Access
 from airsweeper.viewer.api.health import healthz, readyz
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import HANDLERS, Problem
@@ -46,7 +48,7 @@ def _matches_host(origin: str, host: str) -> bool:
 
 
 class WriteCheck:
-    """There is no login, so a write must prove that it came from the viewer's own page."""
+    """Require the viewer's own origin for writes, even from authenticated owners."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -97,6 +99,20 @@ class WriteCheck:
         await self.app(scope, replay, send)
 
 
+class SchemaGate:
+    """Keep diagnostics reachable, but do not run API handlers against known drift."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["path"] != f"{api.PREFIX}/health":
+            db: Database = scope["app"].state.db
+            if db.incompatible:
+                await db.check()
+        await self.app(scope, receive, send)
+
+
 class StopWhenDropped:
     """Cancels a read when the browser goes away before the reply starts, and its query with it.
 
@@ -140,11 +156,13 @@ def create_app(settings: Settings) -> ASGIApp:
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncGenerator[None]:
         app.state.settings = settings
+        app.state.meaning_pages = {}
         app.state.meaning_scans = {}
         app.state.db = Database(settings.read_dsn, settings.edit_dsn)
         await app.state.db.open()
         app.state.files = Files(settings, app.state.db)
         try:
+            await app.state.db.start_serving()
             with TemporaryDirectory() as folder:
                 app.state.openapi = openapi.write(folder, app.routes)
                 yield
@@ -152,14 +170,17 @@ def create_app(settings: Settings) -> ASGIApp:
             await app.state.files.close()
             await app.state.db.close()
 
+    middleware = [Middleware(WriteCheck), Middleware(StopWhenDropped)]
+    if settings.auth or settings.rate_limits:
+        middleware.insert(0, Middleware(Access, policy=settings.auth, limits=settings.rate_limits))
     app = Starlette(
         routes=[
             Route("/healthz", healthz),
             Route("/readyz", readyz),
-            Mount(api.PREFIX, routes=api.discover()),
+            Mount(api.PREFIX, routes=api.discover(), middleware=[Middleware(SchemaGate)]),
             Mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True)),
         ],
-        middleware=[Middleware(WriteCheck), Middleware(StopWhenDropped)],
+        middleware=middleware,
         exception_handlers=HANDLERS,
         lifespan=lifespan,
     )
@@ -168,16 +189,18 @@ def create_app(settings: Settings) -> ASGIApp:
 
 
 def serve(viewer: Viewer, base: Path) -> None:
-    settings = resolve(viewer, base)
+    settings = resolve(viewer, base, auth_supported=True)
     listen = os.environ.get("AIRSWEEPER_LISTEN") or settings.listen
     shown = "127.0.0.1" if listen in ("0.0.0.0", "::") else listen
     print(f"the viewer is at http://{shown}:{settings.port}/", flush=True)
-    with worker.beside(settings):
+    with worker.beside(replace(settings, auth=None)):
         uvicorn.run(
             create_app(settings),
             host=listen,
             port=settings.port,
             log_level="warning",
             access_log=False,
+            # Access needs the socket peer, not a forwarded address.
+            proxy_headers=not (settings.auth or settings.rate_limits),
             server_header=False,
         )

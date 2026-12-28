@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import cast
 
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 
 from airsweeper.synth.paging import TEXT
-from tests.viewer.data import servers
+from tests.viewer.data import AUDIO, servers
 from tests.viewer.test_edits import World
 from tests.viewer.test_media_catalogue import CENTRE, digest
 from tests.viewer.test_redecode import Bench, generated, page_item
+from tools.viewer.check_player import paused, place, play, player, reaches, says, tone, until
 from tools.viewer.check_search import prepare
 from tools.viewer.run import Viewer, _run
 
@@ -30,14 +32,35 @@ def _try(page: Page, viewer: Viewer, *, keys: bool) -> None:
         world = cast(World, SimpleNamespace(pg=viewer.pg, folder=folder, settings=settings))
         bench = Bench(world, root)
         at = 30 if keys else 20
-        bench.load(page_item(at), page_item(40), alone=True)
+        bench.load(
+            page_item(at),
+            page_item(40),
+            (
+                "Saved call",
+                "calls",
+                "nfm",
+                CENTRE,
+                48,
+                {"status": "audio", "seconds": 10, "file": "ex-saved-call.mp3"},
+            ),
+            alone=True,
+        )
+        key = bench.keys[f"{CENTRE} {at}"]
+        viewer.pg.execute(
+            "INSERT INTO radio.signal_shape(event_id,symbol_rate) "
+            "SELECT id,2400 FROM radio.event WHERE event_key=%s",
+            (key,),
+        )
+        audio = folder / "audio"
+        audio.mkdir()
+        tone(audio / "ex-saved-call.mp3", 10)
         bench.write([generated(shorter=keys)], info={"recording_uid": digest("recording 1")})
         prepare(viewer)
         with ThreadPoolExecutor(1) as other:
             assert other.submit(bench.read).result(60)
         rec = bench.recording().hex
-        key = bench.keys[f"{CENTRE} {at}"]
         other_key = bench.keys[f"{CENTRE} 40"]
+        call_key = bench.keys[f"{CENTRE} 48"]
 
         def open_section(on: Page, env: Viewer, who: str) -> None:
             on.goto(f"{env.url}#/home?item={who}&rec={rec}")
@@ -59,13 +82,67 @@ def _try(page: Page, viewer: Viewer, *, keys: bool) -> None:
                 expect(on.get_by_text("A spectrum shows levels", exact=False)).to_be_visible()
                 on.goto("about:blank")
             open_section(on, env, key)
+
+            def focus(control: Locator) -> None:
+                if not control.evaluate("el => el === document.activeElement"):
+                    env.tab_to(on, control)
+
+            def press(control: Locator) -> None:
+                if keys:
+                    focus(control)
+                    on.keyboard.press("Enter")
+                else:
+                    control.click()
+
+            def fill(control: Locator, value: str) -> None:
+                if keys:
+                    focus(control)
+                    on.keyboard.press("ControlOrMeta+a")
+                    on.keyboard.type(value)
+                else:
+                    control.fill(value)
+
             launch = on.get_by_role("button", name="Run decoder")
-            expect(on.get_by_label("End (ms)")).to_have_value("1250" if keys else "2000")
+            listen = on.get_by_role("button", name="New listen")
+            start = on.get_by_label("Start (ms)")
+            end = on.get_by_label("End (ms)")
+            limit = "1250" if keys else "2000"
+            expect(end).to_have_value(limit)
+            posts = []
+            on.on("request", lambda one: posts.append(one.url) if one.method == "POST" else None)
+            fill(start, "1000")
+            fill(end, "1099")
+            for action in (launch, listen):
+                press(action)
+                assert end.evaluate("field => field === document.activeElement"), (
+                    "An interval shorter than 100 ms did not focus End (ms)."
+                )
+            assert not posts, "Invalid inputs reached the API."
+            fill(start, "0")
+            fill(end, limit)
+
+            on.evaluate("""() => document.addEventListener('playing', ({target}) => {
+                if (target.closest('#panel')) window.previewPlayed = true;
+            }, true)""")
+            play(on, f"{call_key} {rec}")
+            reaches(on, 0.2)
+            press(listen)
+            says(on, "Paused, because other sound is playing.")
+            assert paused(on)
+            before = place(on)
+            expect(on.get_by_text("same clip, not the original audio", exact=False)).to_be_visible()
+            until(on, "window.previewPlayed === true")
+            says(on, re.compile(r"^The other sound has stopped. Resume at"))
+            assert paused(on) and place(on) == before
+            press(player(on).get_by_role("button", name="Resume", exact=True))
+            reaches(on, before + 0.2)
+            press(player(on).get_by_role("button", name="Pause", exact=True))
+
             if keys:
-                env.tab_to(on, launch)
+                focus(end)
                 on.keyboard.press("Enter")
             else:
-                on.get_by_label("End (ms)").fill("1700")
+                end.fill("1700")
                 decoder = on.get_by_role("combobox", name="Decoder", exact=True)
                 decoder.select_option("flex")
                 launch.click()
@@ -78,6 +155,17 @@ def _try(page: Page, viewer: Viewer, *, keys: bool) -> None:
             expect(table).to_contain_text(TEXT, timeout=20000)
             expect(table).to_contain_text("First reading")
             expect(table).to_contain_text("1200")
+            expect(table.get_by_role("row", name=re.compile(r"^freq hz "))).to_contain_text(
+                "150.000 MHz"
+            )
+            expect(table.get_by_role("row", name=re.compile(r"^symbol rate "))).to_contain_text(
+                "2400 Bd"
+            )
+            if not keys:
+                history = on.get_by_role("combobox", name="Recent readings")
+                expect(history.get_by_role("option").first).to_have_text(
+                    re.compile(r"\d{2}:\d{2}:\d{2} (?:GMT|BST)$")
+                )
             # Matching protocol names must not be flagged merely because one was a code.
             cells = (
                 table.get_by_role("row")
@@ -87,18 +175,20 @@ def _try(page: Page, viewer: Viewer, *, keys: bool) -> None:
             expect(cells).to_have_count(2)
             assert cells.nth(0).inner_text() == cells.nth(1).inner_text()
             adopt = on.get_by_role("button", name="Adopt text as correction")
-            if keys:
-                env.tab_to(on, adopt)
-                on.keyboard.press("Enter")
-            else:
-                adopt.click()
-            expect(on.get_by_text("Text saved as a correction.", exact=False)).to_be_visible()
+            press(adopt)
+            expect(on.get_by_role("heading", name="Your corrections")).to_be_visible()
+            expect(on.locator("#panel .corrected")).to_contain_text(TEXT)
             reply = on.request.get(f"{env.url}api/v1/items/{key}?recording={rec}").json()
             assert reply["texts"][0]["text"] == "First reading"
             assert reply["corrections"][0]["corrected"] == TEXT
+            expect(table).to_contain_text(TEXT)
+            expect(adopt).to_have_count(0)
             table.scroll_into_view_if_needed()
 
-        options = "[viewer.roots.clips]\nprefix='/invented/sets'\nfolder='sets'\n"
+        options = (
+            "[viewer.roots.clips]\nprefix='/invented/sets'\nfolder='sets'\n"
+            f"[viewer.roots.audio]\nprefix='{AUDIO}'\nfolder='audio'\n"
+        )
         browser = page.context.browser
         assert browser
         path = "keyboard" if keys else "check"

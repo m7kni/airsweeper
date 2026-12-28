@@ -12,12 +12,13 @@ import threading
 import time
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from uuid import UUID, uuid4
 
 import psycopg
 
-from airsweeper import viewer
-from airsweeper.viewer import jobs, refresh
+from airsweeper import telemetry, viewer
+from airsweeper.viewer import jobs, refresh, work_signals
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.settings import Settings
@@ -50,45 +51,119 @@ class _Lanes:
 
     async def queue(self, db: Database, group: jobs.Group) -> None:
         me = uuid4()
+        signals = work_signals.work
         while not self.over:
             try:
+                report = jobs.JobState() if signals.tracer or signals.metrics else None
                 async with db.edit() as conn:
-                    number = await jobs.claim(conn, me, group)
+                    number = await jobs.claim(conn, me, group, report=report)
                 if number:
-                    await self.run(db, number, me)
+                    await self.run(db, number, me, group, report)
                 else:
                     await self.rest()
             except psycopg.Error as error:
                 _say("cannot take a job", error)
                 await self.rest(5)
 
-    async def run(self, db: Database, number: UUID, me: UUID) -> None:
-        going = True
-        while going:
-            if self.over:
-                async with db.edit() as conn:
-                    await jobs.release(conn, number, me)
-                return
+    async def run(
+        self, db: Database, number: UUID, me: UUID, lane: jobs.Group, report: jobs.JobState | None
+    ) -> None:
+        signals = work_signals.work
+        began = time.monotonic()
+        retries = 0
+        labels = {"kind": report.kind if report else "other", "lane": lane}
+        span = (
+            signals.tracer.start_span("viewer.job", attributes=labels) if signals.tracer else None
+        )
+        outcome = "interrupted"
+        try:
+            going = not report or report.state == "running"
+            while going:
+                if self.over:
+                    async with db.edit() as conn:
+                        released = await jobs.release(conn, number, me)
+                    outcome = "released" if released else "lost"
+                    return
+                # Do not report changes from a rolled-back step or retry.
+                after = replace(report) if report else None
+                try:
+                    async with db.edit(_STEP_SECONDS) as conn:
+                        going = await jobs.step(conn, number, me, report=after)
+                    report = after
+                except Exception as error:  # noqa: BLE001 - a bad job must not stop the lane
+                    _say("a job had an error", error)
+                    after = replace(report) if report else None
+                    async with db.edit() as conn:
+                        going = await jobs.trouble(
+                            conn,
+                            number,
+                            me,
+                            final=not isinstance(error, psycopg.OperationalError),
+                            why=str(error) if isinstance(error, Problem) else None,
+                            report=after,
+                        )
+                    report = after
+                    if going and report:
+                        retries += 1
+                        signals.count("job.outcomes", outcome="retry", **labels)
+                        if span:
+                            span.add_event("retry", {"tries": report.tries})
+                    await self.rest(1)
+            if report:
+                outcome = report.state
+        finally:
+            signals.duration("job.duration", began, outcome=outcome, **labels)
+            signals.count("job.outcomes", outcome=outcome, **labels)
+            if span and report:
+                from opentelemetry.trace import StatusCode
+
+                span.set_attributes(
+                    {
+                        "outcome": outcome,
+                        "progress": report.progress,
+                        "tries": report.tries,
+                        "retries": retries,
+                    }
+                )
+                if report.total is not None:
+                    span.set_attribute("total", report.total)
+                if outcome in ("failed", "interrupted", "lost"):
+                    span.set_status(StatusCode.ERROR)
+                span.end()
+
+    async def queue_readings(self, db: Database) -> None:
+        """Sample even while both queues are busy, without a query on every poll."""
+        kinds = {kind: lane for kind, (lane, _) in jobs.HANDLERS.items()}
+        while not self.over:
+            waiting = {"quick": 0, "slow": 0}
+            oldest = {"quick": 0.0, "slow": 0.0}
             try:
-                async with db.edit(_STEP_SECONDS) as conn:
-                    going = await jobs.step(conn, number, me)
-            except Exception as error:  # noqa: BLE001 - a job may fail in any way, and the lane must live on
-                _say("a job had an error", error)
                 async with db.edit() as conn:
-                    going = await jobs.trouble(
-                        conn,
-                        number,
-                        me,
-                        final=not isinstance(error, psycopg.OperationalError),
-                        why=str(error) if isinstance(error, Problem) else None,
+                    rows = await conn.execute(
+                        """SELECT kind,count(*),extract(epoch FROM now()-min(made))::float8
+                        FROM viewer.job WHERE kind=ANY(%s) AND
+                        (state='waiting' OR state='running' AND lease<now()) GROUP BY kind""",
+                        (list(kinds),),
                     )
-                await self.rest(1)
+                    async for kind, count, age in rows:
+                        lane = kinds[kind]
+                        waiting[lane] += count
+                        oldest[lane] = max(oldest[lane], age)
+                for lane, count in waiting.items():
+                    work_signals.work.gauge("queue.waiting", count, lane=lane)
+                    work_signals.work.gauge("queue.oldest", oldest[lane], lane=lane)
+            except psycopg.Error as error:
+                _say("cannot measure the queue", error)
+            await self.rest(10)
 
     async def _repeat(self, db: Database, seconds: float, tick: jobs.Tick) -> None:
         # Wait after each run, so a slow check never overlaps itself or queues up retries.
+        module = tick.__module__.removeprefix("airsweeper.viewer.")
+        name = f"{module}.{getattr(tick, '__name__', 'other')}"
         while not self.over:
             try:
-                await tick(db)
+                with work_signals.work.tick(name):
+                    await tick(db)
             except Exception as error:  # noqa: BLE001 - the same for a regular check
                 _say("a regular check had an error", error)
             await self.rest(seconds)
@@ -123,10 +198,40 @@ class _Lanes:
         try:
             for db in databases:
                 await db.open()
+            # All lanes share the same two roles. Do not claim a job or launch even
+            # the first periodic check until both pass. The supervisor retries on exit.
+            try:
+                if not await checks.check_worker():
+                    # During a full search rebuild, finish one existing bulk edit so
+                    # it records its missing items. No new ticks or slow work may start.
+                    me, report = uuid4(), jobs.JobState()
+                    async with quick.edit() as conn:
+                        number = await jobs.claim(conn, me, "quick", report=report)
+                        if number and report.kind != "edit":
+                            raise Problem("wrong_schema", "The search copy is not attached.", 503)
+                    if not number:
+                        return
+                    await self.run(quick, number, me, "quick", report)
+                    # A standalone worker has no supervisor to restart it after the
+                    # rebuild. Wait for both ledgers before resuming normal work.
+                    while not self.over:
+                        await self.rest(2)
+                        try:
+                            await checks.check()
+                        except Problem, psycopg.Error:
+                            continue
+                        break
+                    if self.over:
+                        return
+            except (Problem, psycopg.Error) as error:
+                _say("cannot verify database migrations", error)
+                return
             async with asyncio.TaskGroup() as group:
                 group.create_task(self.queue(quick, "quick"))
                 group.create_task(self.queue(slow, "slow"))
                 group.create_task(self.ticks(checks))
+                if work_signals.work.metrics:
+                    group.create_task(self.queue_readings(quick))
         finally:
             loop.remove_signal_handler(signal.SIGTERM)
             loop.remove_signal_handler(signal.SIGINT)
@@ -151,9 +256,19 @@ def _say(what: str, error: Exception) -> None:
 
 def main(settings: Settings) -> None:
     """Work until the process is told to stop or its parent has gone."""
-    _discover()
-    jobs.settings = settings
-    asyncio.run(_Lanes(settings).all())
+    telemetry.init("radio-viewer", instance="worker", source=__file__)
+    try:
+        with work_signals.exporting("worker") as signals:
+            previous, work_signals.work = work_signals.work, signals
+            try:
+                _discover()
+                jobs.settings = settings
+                asyncio.run(_Lanes(settings).all())
+            finally:
+                work_signals.work = previous
+    finally:
+        # all() takes ownership of SIGTERM while it drains the lanes.
+        telemetry.shutdown()
 
 
 @contextmanager
@@ -166,22 +281,33 @@ def beside(settings: Settings) -> Generator[None]:
     process = context.Process(target=main, args=(settings,), daemon=True)
     process.start()
     stopping = threading.Event()
+    switching = threading.Lock()
+    with work_signals.exporting("supervisor") as signals:
 
-    def watch() -> None:
-        nonlocal process
-        while True:
-            process.join()
-            if stopping.wait(5):
-                return
-            print("viewer worker: it stopped, so it is starting again", file=sys.stderr, flush=True)
-            process = context.Process(target=main, args=(settings,), daemon=True)
-            process.start()
+        def watch() -> None:
+            nonlocal process
+            while True:
+                process.join()
+                if stopping.wait(5):
+                    return
+                with switching:
+                    if stopping.is_set():
+                        return
+                    print(
+                        "viewer worker: it stopped, so it is starting again",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    process = context.Process(target=main, args=(settings,), daemon=True)
+                    process.start()
+                    signals.count("worker.restarts")
 
-    watcher = threading.Thread(target=watch, daemon=True)
-    watcher.start()
-    try:
-        yield
-    finally:
-        stopping.set()
-        process.terminate()
-        watcher.join(_STEP_SECONDS)
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
+        try:
+            yield
+        finally:
+            with switching:
+                stopping.set()
+                process.terminate()
+            watcher.join(_STEP_SECONDS)

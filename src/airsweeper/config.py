@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import math
 import tomllib
 import types
 from dataclasses import MISSING, dataclass, field, fields, is_dataclass
+from ipaddress import IPv4Address
 from pathlib import Path
 from typing import Any, Union, get_args, get_origin, get_type_hints
 
@@ -20,6 +22,18 @@ class Storage:
     lossless: bool = False
     delete_oldest: bool = False
     collection: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Retention:
+    """Only for wideband copies created by the retain command."""
+
+    enabled: bool = False
+    budget_mb: int = 0
+    ttl_hours: float = 0.0
+    pass_hours: tuple[tuple[str, float], ...] = ()
+    pin: tuple[str, ...] = ()
+    auto_pin: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +74,25 @@ EXPORT_LIMIT_BYTES = 16 << 30
 
 
 @dataclass(frozen=True, slots=True)
+class ViewerAuth:
+    """Raw [viewer.auth] keys. Viewer startup checks the combination for the chosen mode."""
+
+    mode: str
+    owner_token_file: str | None = None
+    reader_token_file: str | None = None
+    trusted_proxy: str | None = None
+    identity_header: str | None = None
+    identities: dict | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AlertTarget:
+    url: str
+    ntfy_viewer: str = ""
+    authorization_file: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class Viewer:
     listen: str = "127.0.0.1"
     port: int = 8090
@@ -74,6 +107,16 @@ class Viewer:
     export_limit_bytes: int = EXPORT_LIMIT_BYTES
     map_file: str = ""
     alert_webhook: str = ""
+    alert_targets: tuple[AlertTarget, ...] = ()
+    cot_host: str = ""
+    cot_port: int = 8087
+    cot_positions: bool = False
+    mqtt_host: str = ""
+    mqtt_port: int = 1883
+    mqtt_tags: tuple[str, ...] = ()
+    mqtt_names: tuple[str, ...] = ()
+    auth: ViewerAuth | None = field(default=None, repr=False)
+    rate_limits: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,8 +141,13 @@ class Location:
     longitude: float
 
 
+DEFAULT_SOAPY_DRIVERS = ("bladerf",)
+
+
 @dataclass(frozen=True, slots=True)
 class Radio:
+    """Requested settings, not a report of what the hardware applied."""
+
     label: str
     driver: str
     serial: str = ""
@@ -107,6 +155,35 @@ class Radio:
     gain: str | float = "auto"
     low_hz: int = 0
     high_hz: int = 0
+    antenna: str | None = None
+    antenna_port: int | None = None
+    bias_t: bool | None = None
+    ppm: float | None = None
+    agc: bool | None = None
+    gains: dict[str, float] = field(default_factory=dict, hash=False)
+    bandwidth_hz: int | None = None
+    direct_sampling: int | None = None
+    clock_source: str | None = None
+    time_source: str | None = None
+    ka9q_group: str = field(default="", repr=False)
+    ka9q_port: int = 0
+    ka9q_ssrc: int = field(default=0, repr=False)
+    ka9q_centre_hz: int = 0
+    soapy_driver: str | None = None
+    channel: int = 0
+    allowed_drivers: tuple[str, ...] = DEFAULT_SOAPY_DRIVERS
+    device_args: dict[str, str] = field(default_factory=dict, repr=False, hash=False)
+    stream_args: dict[str, int] = field(default_factory=dict, hash=False)
+    acq_scale_factor: float | None = None
+    attenuation_db: float | None = None
+    antenna_type: str = ""
+
+    def __post_init__(self) -> None:
+        # The recorder and live guard reconstruct Radio from JSON, where tuples become lists.
+        object.__setattr__(self, "allowed_drivers", tuple(self.allowed_drivers))
+
+
+ANTENNA_TYPES = ("dipole", "monopole", "biconical", "loop", "discone", "yagi", "vertical")
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +212,7 @@ class Config:
     radios: tuple[Radio, ...] = ()
     passes: tuple[PassPlan, ...] = DEFAULT_PASSES
     bandplan: str = ""
+    retention: Retention = field(default_factory=Retention)
 
     def bandplan_file(self, data: Path) -> Path | None:
         """Find the optional band plan relative to the data folder."""
@@ -155,6 +233,9 @@ def _convert(value: Any, hint: Any, where: str) -> Any:
                 return _convert(value, option, where)
             except ConfigError:
                 continue
+        if ViewerAuth in get_args(hint):
+            # Never echo the table, even if a value was entered instead of a file name.
+            raise ConfigError(f"{where} needs a table with mode and valid authentication keys")
         raise ConfigError(f"{where}: {value!r} is not allowed here")
     if origin is tuple:
         if not isinstance(value, list):
@@ -165,6 +246,14 @@ def _convert(value: Any, hint: Any, where: str) -> Any:
         if len(value) != len(args):
             raise ConfigError(f"{where} must have {len(args)} values")
         return tuple(_convert(v, a, where) for v, a in zip(value, args, strict=True))
+    if origin is dict:
+        if not isinstance(value, dict):
+            raise ConfigError(f"{where} must be a table")
+        _, item_hint = get_args(hint)  # TOML table keys are always strings.
+        try:
+            return {key: _convert(item, item_hint, where) for key, item in value.items()}
+        except ConfigError:
+            raise ConfigError(f"{where} values must be {item_hint.__name__}") from None
     if is_dataclass(hint):
         if not isinstance(value, dict):
             raise ConfigError(f"{where} must be a table")
@@ -197,7 +286,30 @@ def read_table[T](cls: type[T], raw: dict[str, Any], where: str) -> T:
     )
 
 
+def valid_calibration(factor: float | None, attenuation: float | None) -> bool:
+    """A recording has either a complete numeric calibration or none at all."""
+    if factor is None or attenuation is None:
+        return factor is None and attenuation is None
+    return (
+        type(factor) in (int, float)
+        and 0 < factor < math.inf
+        and type(attenuation) in (int, float)
+        and 0 <= attenuation < math.inf
+    )
+
+
 def _check(config: Config) -> None:
+    policy = config.retention
+    if policy.enabled and config.storage.delete_oldest:
+        raise ConfigError("derived retention requires storage.delete_oldest = false")
+    if policy.budget_mb < 0 or any(
+        not 0 <= hours < math.inf for hours in (policy.ttl_hours, *dict(policy.pass_hours).values())
+    ):
+        raise ConfigError("retention limits must be finite and non-negative")
+    if len(dict(policy.pass_hours)) != len(policy.pass_hours):
+        raise ConfigError("duplicate retention pass")
+    if set(policy.auto_pin) - {"unknown", "decoded", "rare"}:
+        raise ConfigError("retention.auto_pin accepts unknown, decoded or rare")
     if config.web.conversation_database and config.web.conversation_dsn_file:
         raise ConfigError("choose one conversation database")
     labels = [radio.label for radio in config.radios]
@@ -208,13 +320,118 @@ def _check(config: Config) -> None:
             raise ConfigError(f"radio label {radio.label!r}: use letters, digits and hyphens")
         if radio.rate_hz < 0:
             raise ConfigError(f"radio {radio.label}: rate_hz cannot be less than 0")
+        if radio.antenna_type and radio.antenna_type not in ANTENNA_TYPES:
+            raise ConfigError(f"antenna_type must be one of {', '.join(ANTENNA_TYPES)}")
+        if not valid_calibration(radio.acq_scale_factor, radio.attenuation_db):
+            raise ConfigError(
+                "set a positive acq_scale_factor and non-negative attenuation_db together"
+            )
         _check_gain(radio.gain, {"auto"})
+        _check_front_end(radio)
+        _check_soapy(radio)
+        check_ka9q(radio)
     for plan in config.passes:
         if plan.seconds <= 0 or plan.visits < 1:
             raise ConfigError(f"pass {plan.name}: seconds and visits must be more than zero")
         if any(low >= high for low, high in plan.ranges_mhz):
             raise ConfigError(f"pass {plan.name}: a range must run from low to high")
         _check_gain(plan.gain, {"", "auto"})
+
+
+def check_ka9q(radio: Radio) -> None:
+    """Require an explicit, complete multicast subscription. Do not resolve host names."""
+    if radio.driver != "ka9q":
+        if radio.ka9q_group or radio.ka9q_port or radio.ka9q_ssrc or radio.ka9q_centre_hz:
+            raise ConfigError("ka9q settings require driver ka9q")
+        return
+    try:
+        multicast = IPv4Address(radio.ka9q_group).is_multicast
+    except ValueError:
+        multicast = False
+    if not multicast or not 1 <= radio.ka9q_port <= 65535 or not 1 <= radio.ka9q_ssrc < 2**32:
+        raise ConfigError("ka9q needs an IPv4 multicast group, port and positive 32-bit SSRC")
+    if not 1000 <= radio.rate_hz <= 1_000_000_000 or radio.ka9q_centre_hz < radio.rate_hz / 2:
+        raise ConfigError("ka9q needs rate_hz and a valid ka9q_centre_hz")
+    if radio.gain not in ("auto", 0):
+        raise ConfigError("ka9q gain belongs to the sender")
+
+
+def _check_front_end(radio: Radio) -> None:
+    where = f"radio {radio.label}"
+    if radio.antenna is not None and not _radio_text(radio.antenna):
+        raise ConfigError(f"{where}: antenna must be a non-empty name without NUL")
+    if radio.antenna_port is not None and radio.antenna_port < 0:
+        raise ConfigError(f"{where}: antenna_port cannot be less than 0")
+    if radio.ppm is not None and not math.isfinite(radio.ppm):
+        raise ConfigError(f"{where}: ppm must be finite")
+    if radio.gains and radio.agc:
+        raise ConfigError(f"{where}: gains cannot be combined with agc")
+    if (
+        radio.driver == "rtlsdr"
+        and radio.ppm is not None
+        and (not float(radio.ppm).is_integer() or not -(2**31) <= radio.ppm < 2**31)
+    ):
+        raise ConfigError(f"{where}: rtl_sdr needs whole ppm in the signed integer range")
+    if radio.gains.keys() - {"lna", "mixer", "vga"}:
+        raise ConfigError(f"{where}: gains only accepts lna, mixer and vga")
+    if any(not math.isfinite(gain) for gain in radio.gains.values()):
+        raise ConfigError(f"{where}: gains must be finite")
+    if radio.bandwidth_hz is not None and radio.bandwidth_hz <= 0:
+        raise ConfigError(f"{where}: bandwidth_hz must be positive")
+    if radio.direct_sampling is not None and (
+        radio.driver != "rtlsdr" or radio.direct_sampling not in (0, 1, 2)
+    ):
+        raise ConfigError(f"{where}: direct_sampling needs rtlsdr and 0 (off), 1 (I) or 2 (Q)")
+    for key, value in (("clock_source", radio.clock_source), ("time_source", radio.time_source)):
+        if value is not None and value not in {"internal", "external", "gpsdo"}:
+            raise ConfigError(f"{where}: {key} must be internal, external or gpsdo")
+
+
+def _radio_text(value: str) -> bool:
+    return bool(value.strip()) and "\0" not in value
+
+
+def _check_soapy(radio: Radio) -> None:
+    where = f"radio {radio.label}"
+    driver = radio.soapy_driver
+    if radio.driver not in {"soapy", "sdrplay"}:
+        if (
+            driver is not None
+            or radio.channel != 0
+            or radio.allowed_drivers != DEFAULT_SOAPY_DRIVERS
+            or radio.device_args
+            or radio.stream_args
+        ):
+            raise ConfigError(f"{where}: SoapySDR settings need driver = 'soapy'")
+        return
+    if radio.channel < 0:
+        raise ConfigError(f"{where}: channel cannot be less than 0")
+    if any(not _radio_text(name) for name in radio.allowed_drivers):
+        raise ConfigError(f"{where}: allowed_drivers needs non-empty names without NUL")
+    if driver is None and (radio.channel or radio.device_args or radio.stream_args):
+        raise ConfigError(f"{where}: channel and arguments need an explicit soapy_driver")
+    if ("bladerf" if driver is None else driver) not in radio.allowed_drivers:
+        raise ConfigError(f"{where}: soapy_driver is not in allowed_drivers")
+    remote_play = driver == "remote" and radio.device_args.get("remote:driver") == "sdrplay"
+    if radio.driver == "sdrplay":
+        if driver != "sdrplay" and not remote_play:
+            raise ConfigError(
+                f"{where}: sdrplay requires an explicit local or remote sdrplay module"
+            )
+    elif driver == "sdrplay" or remote_play:
+        raise ConfigError(f"{where}: soapy_driver sdrplay needs a separate process")
+    if radio.device_args.keys() & {"driver", "serial", "label"} or any(
+        not _radio_text(key) or not _radio_text(value) for key, value in radio.device_args.items()
+    ):
+        raise ConfigError(f"{where}: invalid device_args")
+    if driver == "remote" and "remote" not in radio.device_args:
+        raise ConfigError(f"{where}: remote soapy_driver needs an explicit endpoint in device_args")
+    if radio.stream_args and (
+        driver != "remote"
+        or radio.stream_args.keys() - {"remote:mtu", "remote:window"}
+        or any(not 0 < value < 2**31 for value in radio.stream_args.values())
+    ):
+        raise ConfigError(f"{where}: stream_args only accepts positive SoapyRemote MTU and window")
 
 
 def _check_gain(gain: str | float, words: set[str]) -> None:

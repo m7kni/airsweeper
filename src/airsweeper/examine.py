@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
@@ -16,8 +17,10 @@ from airsweeper.catalogue import Analysis, Observed
 from airsweeper.channel import WIDEST_HZ, Channel, Channeliser, measure
 from airsweeper.detectors import detectors, missing_programs
 from airsweeper.detectors.base import Context, Detector, SliceSubject, ToolError
+from airsweeper.detectors.burst_formats import LENGTH_FORMAT, BurstFormats
 from airsweeper.model import Candidate, Certainty, Finding, Measurements, Span, overlap_s
 from airsweeper.naming import Named, check, from_findings
+from airsweeper.packet_spec import PacketTrials
 from airsweeper.sigmf import Meta, Reader, archive
 from airsweeper.storage import survey_path
 from airsweeper.survey import Survey, make_survey
@@ -83,6 +86,7 @@ class Examiner:
             and (os.process_cpu_count() or 1) > 1
             and not any(d.needs for d in self.detectors if d.scope == "channel")
         )
+        self.not_examined_windows: Counter[str] = Counter()
         self._lock = Lock()
         self.errors: set[str] = set()
         self.context = Context(reader.meta.centre_hz, reader.meta.rate_hz, reader.meta.seconds)
@@ -260,6 +264,17 @@ class Examiner:
         return out + sorted((c for c in found if known(c)), key=lambda c: -c.snr_db)
 
     def run(self) -> Analysis:
+        # Channels run in sequence, including the helper finishing each one.
+        # Discard the distinct packet set even on an interrupted examination.
+        self.not_examined_windows.clear()
+        original = self.context
+        self.context = replace(original, packet_trials=PacketTrials())
+        try:
+            return self._run()
+        finally:
+            self.context = original
+
+    def _run(self) -> Analysis:
         began = time.monotonic()
         self.step("survey")
         with diagnostics.phase("transform"):
@@ -289,12 +304,47 @@ class Examiner:
                 findings.setdefault(c.id, []).extend(self._channel(channel, bank.batch_bytes, pool))
                 self.step("measure")
                 measured[c.id] = channel.measurements
-                examined.add(c.id)
+                # Count actual refusals after the helper has joined. Keep
+                # positive evidence from the other readers on this channel.
+                trials = self.context.packet_trials
+                missed = trials.below_rate[c.id] if trials is not None else 0
+                if missed:
+                    self.not_examined_windows[LENGTH_FORMAT] += missed
+                if missed and not any(f.evidence for f in findings[c.id]):
+                    diagnostics.log("skip", "SampleRateError")
+                else:
+                    examined.add(c.id)
                 if time.monotonic() > self.deadline:
                     diagnostics.log("skip", "TimeLimit")
                     break
                 self.step("channels")
         made.bursts = None
+        trials = self.context.packet_trials
+        meta = self.reader.meta
+        if (
+            trials is not None
+            and not meta.gaps
+            and not meta.dropped
+            and not self.errors
+            and all(c.id in examined for c in narrow)
+        ):
+            # A late failure on another channel can overturn an early match.
+            # No cut, including a live first cut, makes this decision itself.
+            verifying = time.monotonic() if active else 0.0
+            confirmed = trials.confirmed_channels()
+            for channel_id in confirmed:
+                rows = findings[channel_id]
+                for index, row in enumerate(rows):
+                    item = row.evidence
+                    if row.detector == BurstFormats.name and item and item.type == LENGTH_FORMAT:
+                        rows[index] = replace(
+                            row, evidence=replace(item, certainty=Certainty.DECODED)
+                        )
+            if active and confirmed:
+                active.checks[LENGTH_FORMAT] += len(confirmed)
+                active.checking[LENGTH_FORMAT] = active.checking.get(LENGTH_FORMAT, 0) + (
+                    time.monotonic() - verifying
+                )
         inside |= self._explained(found, findings)
         self.step("naming")
         observations = []

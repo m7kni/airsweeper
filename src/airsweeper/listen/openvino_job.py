@@ -3,24 +3,29 @@
 import argparse
 import asyncio
 import json
-import os
 import struct
 import subprocess
 import sys
 import time
 from collections import Counter
-from contextlib import asynccontextmanager, suppress
+from collections.abc import AsyncGenerator
+from contextlib import aclosing, asynccontextmanager
+from dataclasses import dataclass
 from itertools import zip_longest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import psycopg
 
-from airsweeper import config, listen_automatic, listen_transcribe, telemetry
+from airsweeper import config, diagnostics, listen_automatic, listen_transcribe, telemetry
+from airsweeper.listen import decoder
 from airsweeper.listen import transcript_queue as queue
+from airsweeper.listen.speech_backend import Retries, SpeechBackend
+from airsweeper.listen.speech_windows import joined, plan, validate_vad
+from airsweeper.listen_cohere import MODELS
 from airsweeper.viewer import db, files, settings
 from airsweeper.viewer.errors import Problem
 
-MODELS = ("cohere-transcribe-2", "atc-whisper")
 VERSION = "openvino-int8-1"
 
 
@@ -36,6 +41,9 @@ def _options(argv):
     parser.add_argument("--dsn-file", required=True)
     parser.add_argument("--root", type=_root, action="append", default=[])
     parser.add_argument("--models", type=Path)
+    parser.add_argument("--ten-vad")
+    parser.add_argument("--model", choices=MODELS, default=MODELS[0])
+    parser.add_argument("--word-timestamps", action="store_true")
     parser.add_argument("--python", type=Path)
     parser.add_argument("--timeout", type=int, default=180, help="maximum seconds per call")
     mode = parser.add_mutually_exclusive_group()
@@ -56,50 +64,69 @@ def _options(argv):
         parser.error("use positive seconds")
     if args.check is not None and not 1 <= args.check <= 200:
         parser.error("check 1 to 200 calls")
+    validate_vad(args.ten_vad)
     return args
 
 
 @asynccontextmanager
 async def _worker(args, model):
     # One model owns the device until the end of its batch. Never give it a login or a path to audio.
-    child = await asyncio.create_subprocess_exec(
-        args.python,
+    command = [
+        str(args.python if args.python.parent == Path(".") else args.python.absolute()),
+        "-I",
         "-u",
-        Path(__file__).with_name("openvino_speech.py"),
+        str(Path(__file__).with_name("openvino_speech.py")),
         model,
-        args.models,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        limit=4 << 20,
-        env={
-            **os.environ,
-            "HF_HUB_OFFLINE": "1",
-            "TOKENIZERS_PARALLELISM": "false",
-            "OTEL_SDK_DISABLED": "true",
-        },
-    )
-    try:
-        async with asyncio.timeout(300):
-            if not child.stdout or json.loads(await child.stdout.readline()) != {"ready": True}:
-                raise RuntimeError("model unavailable")
-        yield child
-    finally:
-        if child.returncode is None:
-            with suppress(ProcessLookupError):
-                child.kill()
-        # Drain unread output after a cancelled call so a full pipe cannot block exit.
-        await child.communicate()
-        telemetry.update(gpu_memory=0)
+        str(args.models.absolute()),
+        *(["--word-timestamps"] if args.word_timestamps and model in MODELS else []),
+    ]
+    # Budget for startup and up to 200 calls. Model and GPU mappings need more
+    # virtual address space than a single short-lived packet decoder.
+    with TemporaryDirectory() as work:
+        child = await asyncio.create_subprocess_exec(
+            *decoder.launcher(command, 300 + _OpenVINO.batch_size * args.timeout, memory_gib=64),
+            start_new_session=True,
+            cwd=work,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            limit=4 << 20,
+            env=diagnostics.decoder_env(
+                HOME=work,
+                HF_HUB_OFFLINE="1",
+                TOKENIZERS_PARALLELISM="false",
+                OTEL_SDK_DISABLED="true",
+            ),
+        )
+        try:
+            async with asyncio.timeout(300):
+                line = await child.stdout.readline() if child.stdout else b""
+                if not line or json.loads(line) != {"ready": True}:
+                    raise RuntimeError("model unavailable")
+            yield child
+        finally:
+            # A helper may still hold the pipes after the leader has exited.
+            decoder.stop_group(child.pid)
+            await child.communicate()
+            telemetry.update(gpu_memory=0)
 
 
-async def _read(child, store, job):
+async def _read(child, store, job, args):
     audio = await store.audio(job.key, job.recording)
     try:
         samples = await asyncio.to_thread(listen_transcribe._pcm, bytes(audio.data), 16000)
     finally:
         audio.space.free()
-    payload = samples.astype("<f4").tobytes()
+    samples = samples.astype("<f4")
+    bounds = await asyncio.to_thread(plan, samples, args.ten_vad)
+    readings = [await _piece(child, samples[a:b]) for a, b in bounds]
+    text, segments = joined(bounds, readings, words=args.word_timestamps and job.model in MODELS)
+    listen_automatic._result(text, segments, "en")
+    return text or None, segments, len(samples) / 16000
+
+
+async def _piece(child, samples):
+    payload = samples.tobytes()
     assert child.stdin and child.stdout
     child.stdin.write(struct.pack("<I", len(payload)))
     child.stdin.write(payload)
@@ -116,10 +143,7 @@ async def _read(child, store, job):
         raise TypeError
     # Reuse the local automatic reader's bounds and confidence checks before writing.
     listen_automatic._result(text, segments, "en")
-    seconds = len(samples) / 16000
-    if any(part["end"] > seconds + 0.01 for part in segments):
-        raise ValueError
-    return text.strip() or None, segments, seconds
+    return text, segments
 
 
 def _compare(report, reference, text):
@@ -134,19 +158,29 @@ def _compare(report, reference, text):
     report.update(compared=1, words=len(original), edits=prev[-1], identical=int(prev[-1] == 0))
 
 
-def _counts(pg):
-    done, waiting, failed = queue.count(pg)
+def _counts(pg, general):
+    done, waiting, failed = queue.count(pg, general)
     telemetry.update(calls_done=done, calls_waiting=waiting, calls_failed=failed)
     print(json.dumps({"done": done, "waiting": waiting, "failed": failed}), flush=True)
     return waiting
 
 
-async def _batch(pg, store, args, model, jobs, report):
-    for job in jobs:
-        if job.reuse:
-            queue.save(pg, job, "", None, [], None)
-    jobs = [job for job in reversed(jobs) if not job.reuse]
-    refresh = time.monotonic() + 60
+type _Responses = AsyncGenerator[tuple[queue.Job, tuple[str | None, list, str | None]]]
+
+
+@dataclass(frozen=True)
+class _OpenVINO:
+    args: argparse.Namespace
+    store: files.Files
+    model: str
+    batch_size = 200
+
+    def read(self, rows, lock):
+        # The advisory lock covers the whole command, not one device turn.
+        return _read_batch(self.args, self.store, self.model, list(reversed(rows)))
+
+
+async def _read_batch(args, store, model, jobs):
     # A timed-out response must never be consumed for the next call.
     while jobs:
         async with _worker(args, model) as child:
@@ -159,56 +193,90 @@ async def _batch(pg, store, args, model, jobs, report):
                 text, segments = None, []
                 try:
                     async with asyncio.timeout(args.timeout):
-                        text, segments, seconds = await _read(child, store, job)
+                        text, segments, seconds = await _read(child, store, job, args)
                     telemetry.update(speed=seconds / max(time.monotonic() - started, 0.001))
                 except TimeoutError, subprocess.TimeoutExpired:
                     failure = "timeout"
                 except Problem as error:
                     if error.status >= 500:
                         raise
-                    failure = "invalid_audio"
+                    failure = "missing_audio" if error.status == 404 else "invalid_audio"
                 except subprocess.CalledProcessError, listen_transcribe.EmptyAudio:
                     failure = "invalid_audio"
                 except ValueError, KeyError, TypeError, OverflowError, ConnectionError:
                     failure = "invalid_response"
                 finally:
                     trace.finish(error=RuntimeError() if failure else None)
-                if failure:
-                    report["failures"] += 1
-                if not args.check:
-                    queue.save(pg, job, VERSION, text, segments, failure)
-                elif not failure:
-                    _compare(report, job.reference, text)
-                if time.monotonic() >= refresh:
-                    _counts(pg)
-                    refresh = time.monotonic() + 60
-                if failure and failure != "invalid_audio":
+                yield job, (text, segments, failure)
+                if failure in ("timeout", "invalid_response"):
                     break
+
+
+def _key(job):
+    return job.model, job.event, job.mp3
+
+
+async def _batch(
+    pg, backend: SpeechBackend[queue.Job, _Responses], jobs, report, check, retries, general
+):
+    for job in jobs:
+        if job.reuse:
+            queue.save(pg, job, "", None, [], None)
+    refresh = time.monotonic() + 60
+    async with aclosing(backend.read([job for job in jobs if not job.reuse], None)) as results:
+        async for job, (text, segments, failure) in results:
+            if failure:
+                report["failures"] += 1
+            if not check:
+                if queue.save(pg, job, VERSION, text, segments, failure) and failure:
+                    retries.record(_key(job), failure, job.attempts + 1)
+            elif not failure:
+                _compare(report, job.reference, text)
+            if time.monotonic() >= refresh:
+                _counts(pg, general)
+                refresh = time.monotonic() + 60
 
 
 async def _run(pg, store, args):
     if not pg.execute("SELECT pg_try_advisory_lock(119323303)").fetchone()[0]:
         raise RuntimeError("another local transcription job is active")
     if not args.check:
-        queue.register(pg, VERSION)
+        queue.register(pg, VERSION, args.model)
+    retries = Retries[tuple[str, int, str]](bool(args.watch))
+    models = (args.model, "atc-whisper")
+    backends = [_OpenVINO(args, store, model) for model in models]
     while True:
-        waiting = _counts(pg)
+        waiting = _counts(pg, args.model)
         if not waiting and not args.check:
             if not args.watch:
                 return
             telemetry.update(speed=0)
             await asyncio.sleep(args.watch)
             continue
-        batches = [queue.pending(pg, m, args.check or 200, check=bool(args.check)) for m in MODELS]
+        retries.expire()
+        batches = []
+        for backend in backends:
+            # Look past every delayed job so a full batch of failures cannot starve new calls.
+            limit = args.check or backend.batch_size
+            jobs = queue.pending(
+                pg, backend.model, limit + len(retries.deadlines), check=bool(args.check)
+            )
+            batches.append(
+                [j for j in jobs if j.reuse or not j.attempts or _key(j) not in retries.deadlines][
+                    :limit
+                ]
+            )
         if args.check:
             # Alternate models while choosing the sample. Run them serially on the card.
             chosen = [job for pair in zip_longest(*batches) for job in pair if job][: args.check]
-            batches = [[j for j in chosen if j.model == m] for m in MODELS]
+            batches = [[j for j in chosen if j.model == m] for m in models]
         reports = {}
-        for model, jobs in zip(MODELS, batches, strict=True):
+        for backend, jobs in zip(backends, batches, strict=True):
             if jobs:
-                reports[model] = Counter()
-                await _batch(pg, store, args, model, jobs, reports[model])
+                reports[backend.model] = Counter()
+                await _batch(
+                    pg, backend, jobs, reports[backend.model], args.check, retries, args.model
+                )
         if args.check:
             print(json.dumps(reports), flush=True)
             if sum(r["compared"] for r in reports.values()) != args.check:
@@ -217,7 +285,10 @@ async def _run(pg, store, args):
         if not reports:
             if not args.watch:
                 return
-            await asyncio.sleep(args.watch)
+            delay = args.watch
+            if retries.deadlines:
+                delay = min(delay, max(0, min(retries.deadlines.values()) - time.monotonic()))
+            await asyncio.sleep(delay)
 
 
 async def _command(args):
@@ -233,7 +304,7 @@ async def _command(args):
         pg.execute("SET statement_timeout='15s'")
         pg.execute("SET lock_timeout='1s'")
         if args.status:
-            _counts(pg)
+            _counts(pg, args.model)
             return
         pool = db.Database(cfg.read_dsn)
         store = files.Files(cfg, pool)
@@ -245,13 +316,61 @@ async def _command(args):
             await pool.close()
 
 
-def main(argv=None):
-    args = _options(argv)
+def profile(
+    watch,
+    *,
+    backend,
+    dsn_file,
+    root,
+    python,
+    models,
+    timeout=180,
+    ten_vad=None,
+    model=MODELS[0],
+    word_timestamps=False,
+):
+    """Use the same validated replica options from listen transcribe."""
+    if (
+        backend != "openvino"
+        or model not in MODELS
+        or type(word_timestamps) is not bool
+        or not isinstance(root, list)
+        or not 1 <= len(root) <= 2
+        or not all(isinstance(v, str) and v.strip() for v in (dsn_file, python, models, *root))
+        or type(timeout) is not int
+        or timeout < 1
+    ):
+        raise ValueError
+    options = [
+        f"--dsn-file={dsn_file}",
+        f"--python={python}",
+        f"--models={models}",
+        f"--model={model}",
+        *(["--word-timestamps"] if word_timestamps else []),
+        f"--timeout={timeout}",
+        *[f"--root={item}" for item in root],
+    ]
+    if ten_vad is not None:
+        validate_vad(ten_vad)
+        options.append(f"--ten-vad={ten_vad}")
+    if watch:
+        options.append("--watch")
+    _execute(_options(options))
+
+
+def _execute(args):
     telemetry.init("radio-transcribe", source=__file__)
     try:
         asyncio.run(_command(args))
     except Exception as error:  # noqa: BLE001 - database and model errors can contain private data
-        sys.exit("Transcription stopped: " + type(error).__name__)
+        raise RuntimeError("Transcription stopped: " + type(error).__name__) from None
+
+
+def main(argv=None):
+    try:
+        _execute(_options(argv))
+    except RuntimeError as error:
+        sys.exit(str(error))
     finally:
         telemetry.shutdown()
 

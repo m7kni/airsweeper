@@ -13,6 +13,7 @@ from uuid import UUID
 from psycopg import AsyncConnection, errors
 from psycopg.rows import dict_row
 
+from airsweeper.listen_metadata import unconfirmed_sensor
 from airsweeper.viewer import content, files, paging, refresh
 from airsweeper.viewer.edits import bulk
 from airsweeper.viewer.errors import Problem
@@ -260,6 +261,8 @@ def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[st
         "text": text and text[:_SNIPPET],
         "sound": row["mp3"] is not None and not row["encrypted"] and row["type"] in files.AUDIBLE,
     }
+    if unconfirmed_sensor(row["type"], row["fields"]):
+        row["unconfirmed"] = True
     for name in ("path", "mp3", "fields"):
         del row[name]
     return {**row, "identities": identities, "matched": matched}
@@ -320,7 +323,7 @@ async def _uses(
     return found
 
 
-_BY_HOUR = {"kinds", "types", "checks", "frequencies", "receivers", "recordings", "encrypted"}
+_BY_HOUR = {"kinds", "types", "checks", "frequencies", "receivers", "recordings"}
 
 
 def _only(given: Filter, *names: str) -> bool:
@@ -339,7 +342,7 @@ async def _summed(conn: AsyncConnection, match: Match) -> int | None:
         return await _value(conn, "SELECT count(*) FROM call WHERE mp3 IS NOT NULL")
     if not _only(given, *_BY_HOUR) or not await refresh.existing(conn, "radio.recording_activity"):
         return None
-    # The totals have the same columns as an item, so the same condition fits both.
+    # Only filters using columns shared by the hourly totals and items can run here.
     timeless = Filter.read({k: v for k, v in given.json().items() if k not in ("from", "to")})
     plain = await matching.compile(conn, timeless)
     if match.kinds == ("frame",):

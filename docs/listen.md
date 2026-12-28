@@ -50,6 +50,24 @@ Give the suppressed carrier frequency for sideband speech. Broadcast FM needs
 The reader filters and levels each file and rejects unmodulated carriers. It checks
 longer narrow channels for speech. Weak calls and short access tones can be missed.
 
+In `nfm`, strong noise above the speech band can close squelch even when the
+carrier strength is steady. A sustained phase reversal after a confirmed CTCSS
+tone or a turn-off tone after a confirmed DCS code can end the clip before the
+noise burst. The recording stays intact.
+
+To keep private calling sequences, use `--mode nfm --database calls/listen.db --save-data`.
+The reader looks for DTMF sequences of at least three keys and five numeric
+ZVEI, CCIR or EEA tones, including repeats. It stores `decoded.digits` in
+messages even if there is no speech. These readings have no checksum. Keep
+them private and expect occasional mistakes. Tests use invented tones only.
+
+The same command reads single-block MDC1200 and FleetSync calls at 1,200
+symbols per second. It checks the CRC and parity before storing the fields.
+MDC1200 reports the operation, argument and unit. FleetSync reports the flags,
+fleet and source and destination numbers when present. Extended fleet numbers and
+double MDC1200 packets are not supported. The sweep reports only a frame count,
+never the numbers. Tests use synthetic bursts with good and damaged checksums.
+
 The call fields include the file start, carrier onset, duration, input level in
 dBFS and any recognised `ctcss_hz` or `dcs_code`. DCS has no start marker.
 The same repeating bits can describe more than one code and polarity.
@@ -89,6 +107,15 @@ broadcast FM, digital modes and encrypted calls. If you replace an original,
 remove its old listening copy before running the command again. For sealed shared
 results, use the [private listening-copy directory](web-page.md#browse-a-shared-harvest)
 instead of writing beside the originals.
+
+## Read NXDN Type C control messages
+
+Use `--mode nxdn-data --database calls/listen.db --save-data` on the control
+frequency. The reader checks outbound common access frames at 2,400 or 4,800
+symbols per second. Single messages can report voice assignments, site and
+neighbour information, control channel numbers and registration responses or
+commands. The channel numbers assume logical channel addressing, not direct
+frequency assignment. Tests use invented frames and damaged checksums.
 
 ## Keep a digital squelch code without speech
 
@@ -395,6 +422,14 @@ Query defaults to JSON lines from `calls/listen.db`. Use `--from` and `--to` for
 
 The packet modes `mpt` and `telemetry-4fsk` require both storage options. MPT checks the word after each sync and reads its category or channel assignment. When the preceding system word also passes its own check, the row includes the control system code. Aloha and acknowledgement rows include their function and parameters. Where direction is unknown, both request and ahoy interpretations are labelled separately. The telemetry reader saves unstuffed octets after checking the HDLC frame. Neither interprets proprietary applications. Tests use generated signals.
 
+### Read VHF aviation messages
+
+Use the private database and data export options together, as in the `mpt` example above. Neither reader needs an external decoder.
+
+`acars` keeps checked blocks including text. It recognises some Q1 times and explicit POS reports. For ground station squitters it omits station details and raw bytes.
+
+`vdl2` keeps checked link addresses and frame details, including XID groups, ISO 8208 headers and ACARS envelope lengths. These addresses are not verified aircraft identities. It does not read application messages or positions.
+
 ### Writing results from a recording
 
 The harvest and listen writers share SQLite. Use a stable recording UID or the checksum of the complete input. When neither is known the writer includes the resolved input path. This keeps two recordings with matching clocks and sample counts apart. A move without a checksum can create another recording.
@@ -406,6 +441,16 @@ The writer keeps reader fields under `decoded` and copies typed lists to the top
 With both `--database` and `--save-data`, use `--mode ax25` for packet radio, including APRS. Centre 300 baud SSB between the two tones. For 1200 baud Bell 202 and 4800 or 9600 baud scrambled direct FSK, tune to the FM carrier. The `il2p` and `fx25` modes also require the inner AX.25 frame check after Reed–Solomon correction. The private store keeps the addresses, path, control, information and frame bytes without the FCS. An IL2P frame without a valid trailer can still count as a detection.
 
 Use `--mode pocsag-512-batch` with the same storage options to recover individual words when a full page is unavailable. Each batch needs at least four uncorrected words with valid BCH and parity, or five if the sync has one error. At least two words must differ. The reader saves their indices and values without guessing missing words.
+
+### Read Mode S and UAT
+
+Use the private database and data export options together. These readers need no external decoder. The tests use invented recordings.
+
+At 1090 MHz, `ads-b` reads direct extended squitters. `mode-s` also reads all-call replies. For a reply carrying a radar code, it needs a clean DF17 or zero-code DF11 with the same aircraft address anywhere in the cut. It does not save the radar code or the raw reply carrying it.
+
+Address parity (AP) matches an address but does not independently check the message. `mode-s` counts an AP reply only after a clean DF17 or zero-code DF11 from that aircraft in the previous 60 seconds. AP replies cannot confirm an address or renew that time limit. They carry no saved identity or raw frame. The first reply gives a count only. A second reply from the same aircraft within 60 seconds can give a matching squawk or an altitude consistent with the time between replies.
+
+An airborne position needs an even and an odd report from the same source within ten seconds of each other in one cut. Neither mode guesses a surface position. At 978 MHz, `uat` reads aircraft state vectors and FIS-B product headers, not product bodies.
 
 ## Decode a channel in memory
 
@@ -447,6 +492,48 @@ Paths are absolute or relative to the data folder. For the search copy, use `con
 
 Open **Conversations** on the web page. Search by words, UTC time, frequency, type, talk group or radio ID. A matching transcript or checked message returns the whole conversation. The page lists up to 100 related messages per conversation. When a word search matches a message beyond that list but none in it, the page shows a matching excerpt separately. The web server has no login: anyone who can reach it can read this private data and play its audio. Keep it on a private interface. If the store is unavailable, check the paths and regroup it. If audio is unavailable, check the audio root and original files.
 
+### Combine clear digital voice records
+
+When two receivers recorded the same call, use the `event_key` of the primary transmission
+(the row with no `copy_of` in the conversation listing):
+
+```sh
+airsweeper listen conversations --database calls/listen.db --vote EVENT_KEY --output voted.mbe
+```
+
+This writes private binary records for `airsweeper.listen.frames.records`, not playable audio.
+The receivers need aligned clocks and explicit clear calls with saved frame parameters.
+For each matching 20 ms frame the command prefers fewer total corrections, then fewer
+first-block corrections. It retains the primary timing and does not replace either recording.
+Tests use invented parameters and complementary receiver errors, not speech.
+
+### Match control grants to calls
+
+For calls that change frequency between replies, save the checked control messages with
+`--save-data` in the same private SQLite store as the voice calls. The recordings need a
+common UTC clock. Put the control frequency and its logical channel numbers in a private
+JSON file. This invented example maps two DMR Tier III channels to voice frequencies in Hz:
+
+```json
+[{"protocol":"dmr-data","control_hz":440000000,"system_id":"demo","channels":{"3":441000000,"5":442000000}}]
+```
+
+Use one entry per control frequency and protocol. Give unrelated systems different names.
+For `p25-data`, use the full decimal channel number including the identifier bits. For
+`mpt`, map GTC channels to `nfm` calls. Use a new file for the links:
+
+```sh
+airsweeper listen conversations --database calls/listen.db --trunk-map plan.json --output links.jsonl
+```
+
+A clear call needs an unambiguous grant less than two seconds old on its exact frequency
+and slot. Digital group calls must agree with the granted destination. MPT 1327 replies
+must use the same pair of ordinary addresses. The usual pause and access checks still apply.
+Each JSON line links a voice `event_key` to the mapped `system_id` and the estimated
+`call_id` (the conversation key). Keep the links private. Regroup with the map again after
+an import or another rebuild: the store keeps the grouping, not the map or inferred identifiers.
+Tests use synthetic control signals and invented voice events, not speech or recordings from a radio.
+
 ## Transcribe calls locally
 
 Transcription reads MP3s from an existing private SQLite store. It excludes calls marked encrypted, but can transcribe calls whose encryption state was not stated. Transcripts can contain sensitive speech and can be wrong. Keep the database private and check the words against the audio.
@@ -465,15 +552,17 @@ airsweeper listen transcribe --database calls/listen.db --config speech.toml
 airsweeper listen transcribe --database calls/listen.db --config speech.toml --watch
 ```
 
-The first command processes pending calls and exits. The watcher checks every 15 seconds. `--call ID` retries one call and cannot be combined with `--watch`. The CPU profile compares two readings at different speeds and withholds uncertain text and calls over 30 seconds. It records the result, model version and timed segments in `call_transcripts`.
+The first command processes pending calls and exits. The watcher checks every 15 seconds. `--call ID` retries one call and cannot be combined with `--watch`. The CPU profile compares two readings at different speeds and withholds uncertain text. It records the result, model version and timed segments in `call_transcripts`.
 
-For verified profiles, the watcher waits at least 60 seconds after the first temporary failure and 120 seconds after the second. It adds up to 14 seconds to each delay and retries on the next poll. Restarting clears the delay but not the limit of three attempts. Invalid audio and HTTP responses 400, 413, 415 and 422 stop automatic retries immediately. After a repair, retry the individual call. Replacing the audio or changing the model version permits fresh attempts.
+For all SQLite profiles, the watcher waits at least 60 seconds after the first temporary failure and 120 seconds after the second. Automatic search readings have a separate retry budget for each model. It adds up to 14 seconds to each delay and retries on the next poll. Restarting clears the delay but not the limit of three attempts. Invalid audio and HTTP responses 400, 413, 415 and 422 stop automatic retries immediately. After a repair, retry the individual call. Replacing the audio or changing the model version permits fresh attempts.
 
 An alternative uses a local OpenAI-compatible transcription server. Set `endpoint`, `model`, `version`, `verifier` and `verifier_version` under `[speech]`. The two model names must differ. The endpoint must be numeric loopback HTTP with a port and path. Both readings must agree before text is accepted. Watching this profile also requires `[gpu]` with a shared `lock` path and `nvidia-smi`; the worker defers when the card has less than 6144 MiB free.
 
 For automatic search readings, use `python`, `directory`, `version` and optional `batch_size` under `[speech]`, plus `[speech.airband]` with `endpoint`, `model` and `version`, and `[gpu]` with `lock`. The default batch size is 24, with a maximum of 32. The separate Python 3.12 GPU environment and pinned dependencies are listed in [the batch worker](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/cohere_batch.py). Cohere reads every eligible call and the local airband server also reads `airband-am` and `military-am` by default. These readings are not verified. Each model and version has its own row in `automatic_transcripts`; change the version when weights change. Search shows their model names and warns that the text may contain mistakes. Search sync copies each model's reading with its state and settings, and joins them into one searchable text per call, marked as automatic; the optional embedding sender can read individual transcripts when you enable speech.
 
-For a verified GPU profile, use `python`, `directory`, `version`, `parakeet` and `verifier_version` under `[speech]`, plus the GPU `lock`. Install the `speech` extra for the CPU verifier. This profile compares two Cohere readings with Parakeet and withholds text unless `minimum` is set above zero and at most one. Measure that threshold on labelled local calls before relying on it. The default batch size is 16, with a maximum of 32, and calls over 30 seconds remain unclear.
+For a verified GPU profile, use `python`, `directory`, `version`, `parakeet` and `verifier_version` under `[speech]`, plus the GPU `lock`. Install the `speech` extra for the CPU verifier. This profile compares two Cohere readings with Parakeet and withholds text unless `minimum` is set above zero and at most one. Measure that threshold on labelled local calls before relying on it. The default batch size is 16, with a maximum of 32. All windows must pass verification.
+
+For local models, set `speech.ten_vad` to a local TEN VAD ONNX file and install the `speech` extra in the listener. On calls longer than 30 seconds the reader looks for pauses and shares two seconds between windows. Without the model or a suitable pause, it keeps the overlap and uses full windows. HTTP servers still receive the original MP3. No reader uses enhanced listening copies. Change the automatic model version after changing the window settings.
 
 After grouping, the worker can label speakers from radio sources. To compare anonymous voices, install a local Sherpa ONNX speaker model and set `model`, `version` and `threshold` in `[speakers]`. The default threshold is `0.55`; allowed values are `0.35` to `1`. A short or ambiguous voice can remain unlabelled. Acoustic vectors are discarded after each conversation. Synthetic tests cover the transcription queue and grouping; model accuracy on your recordings is not guaranteed.
 
@@ -481,22 +570,25 @@ The transcription settings file is separate from the sweep configuration. Choose
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `speech.backend` | inferred from the other settings | Choose `parakeet` (CPU), `http` (local server), `cohere` (verified GPU) or `automatic` (unverified search). Existing files need no change. Naming the same profile does not reprocess completed calls. |
-| `speech.directory` | required | Local model directory for Parakeet or Cohere. |
-| `speech.version` | required | Operator-supplied model version. |
+| `speech.backend` | inferred from the other settings | Choose `parakeet` (CPU), `http` (local server), `cohere` (verified GPU), `automatic` (unverified search) or `openvino` (grouped replica). Existing files need no change. Naming the same profile does not reprocess completed calls. |
+| `speech.directory` | required for CUDA and Parakeet | Local model directory for Parakeet or Cohere. |
+| `speech.ten_vad` | unset | Local TEN VAD model for pause detection on long calls. |
+| `speech.word_timestamps` | `false` | Request native Cohere word times from a compatible local model. |
+| `speech.version` | required for SQLite | Operator-supplied model version. |
 | `speech.python` | required for Cohere | Python executable for the GPU worker. |
 | `speech.parakeet` | required for verified Cohere | Local Parakeet verifier directory. |
 | `speech.verifier_version` | required for verified Cohere or HTTP | Verifier model version. |
 | `speech.minimum` | unset | Verified Cohere confidence threshold; unset withholds text. |
 | `speech.batch_size` | `16` verified, `24` automatic | Cohere batch size, from 1 to 32. |
 | `speech.endpoint` | required for HTTP | Local transcription endpoint. |
-| `speech.model` | required for HTTP | First model name. |
+| `speech.model` | required for HTTP, `cohere-transcribe-2` for Cohere | First HTTP model name or the Cohere variant, including `cohere-transcribe-2-nano`. |
 | `speech.verifier` | required for HTTP | Independent verifier model name. |
 | `speech.airband.endpoint` | required for automatic | Local airband transcription endpoint. |
 | `speech.airband.model` | required for automatic | Airband model name. |
+| `speech.airband.prompt` | unset | Optional vocabulary hint for the local server, only for `speech.airband.protocols`. Change the specialist version if you change the hint. |
 | `speech.airband.version` | required for automatic | Airband model version. |
 | `speech.airband.protocols` | `["airband-am", "military-am"]` | Protocols sent to the airband model. |
-| `gpu.lock` | unset | Shared lock path; required for Cohere and the HTTP watcher. |
+| `gpu.lock` | unset | Shared lock path; required for CUDA and the HTTP watcher. |
 | `speakers.model` | `""` | Optional local speaker model path. |
 | `speakers.version` | `"1"` | Speaker model version. |
 | `speakers.threshold` | `0.55` | Minimum anonymous speaker match score. |
@@ -512,6 +604,33 @@ in `cohere` and the OpenVINO GenAI INT8 export of the
 [ATC fine-tune](https://huggingface.co/jacktol/whisper-large-v3-finetuned-for-ATC/tree/d82c726fc7021239f28988126005285ee91c338e)
 in `atc`. The worker runs offline.
 
+For CUDA or OpenVINO, `speech.model` selects `cohere-transcribe-2` (default)
+or `cohere-transcribe-2-nano`. Keep the matching CUDA weights in the configured
+directory. OpenVINO reads Nano from `cohere-nano` instead of `cohere`. The
+reader expects an encoder and decoder with stacked caches and static layer,
+head and head-width dimensions. The two models keep separate readings.
+
+For word times set `speech.word_timestamps = true` and install torchaudio
+matching the worker's Torch build. This needs the alignment tokenizer and,
+for OpenVINO, an encoder with the `word_timestamp_logits` output. Text-only
+exports cannot produce word times. Use new versions for changed CUDA settings.
+The replica resumes existing readings rather than replacing them.
+
+Stop the previous writer. Use `airsweeper listen transcribe --config speech.toml`
+without a SQLite database. The root list takes one or two audio mounts.
+
+```toml
+[speech]
+backend = "openvino"
+dsn_file = "writer.dsn"
+root = ["/stored/results=/media/results"]
+models = "/models"
+python = "/opt/speech/bin/python"
+timeout = 180
+```
+
+For a read-only comparison use the module command:
+
 ```sh
 python -m airsweeper.listen.openvino_job --dsn-file writer.dsn \
   --root /stored/results=/media/results --models /models --python /opt/speech/bin/python --check 20
@@ -523,7 +642,9 @@ to catch up. Add `--watch` to poll every five minutes when idle. Use
 `--status` with the private login file alone for counts. Keep grouping the
 calls as results arrive. The job processes one reception per group and links
 its text to the other copies. Airband and military AM use ATC, the other
-eligible calls use Cohere. A call has 180 seconds by default and three attempts.
+eligible calls use Cohere. A call has 180 seconds by default and up to three attempts.
+The watcher uses the same delays as the SQLite watcher. A single run retries
+without waiting. Invalid audio stops retries until the stored MP3 path changes.
 Restarting resumes unfinished work. Automatic words can be wrong.
 
 ## Search a private copy
@@ -565,15 +686,73 @@ Use `--mode` with one of the following names.
 
 * Packet formats include `e9ca`, `fhss-23000`, `cc-76800`, `paired-fsk`, `paired-2400`, `si443x`, `v23-kermit` and `manchester-7812`. The last keeps the time, size and check of a message but none of its contents, which look like the changing code of a key.
 * Meter formats include `mbus-2400`, `mbus-n-b`, `wmbus`, `wize-ld1200` and `zigbee-subghz`.
-* Home and sensor formats include `ramses2`, `zwave`, `x3d`, `toyota-tpms`, `telemetry-crc8`, `sensor-rtl433` and `eurochron`. The external rtl_433 program supplies X3D, Toyota, sensor-rtl433 and Eurochron. Eurochron lacks a checksum and goes into observations.
+* Home and sensor formats include `ramses2`, `zwave`, `x3d`, `toyota-tpms`, `telemetry-crc8`, `sensor-rtl433` and `eurochron`. The external rtl_433 program supplies X3D, Toyota, sensor-rtl433 and a fallback for Eurochron. The `eurochron` reader checks for Nexus-TH first because the same pulses can fit both layouts with different readings. Three matching rows support an observation, not a checked message. Earlier results change only if you read the original recordings again.
 * Radio profiles include `lora`, `meshtastic` and `meshcore`. Check the scope of the integrity result on each row. A valid header alone cannot verify a payload. With a passing PHY CRC-16, the reader returns clear LoRa APRS text or public Meshtastic and LoRaWAN data headers. The Meshtastic application port is inside the protected body. LoRaWAN exposes the low 16 bits of the counter and an optional port. Its MIC is unchecked. Other bodies stay private.
 
 For an already centred complex64 array, pass its actual sample rate as `channel_rate` to `decode_channel`. Device modes default to their rate in `listen_devices.DEVICES`. The original recording rate determines absolute sample offsets.
+
+A mode's default rate is not a measured minimum. For example, `listen` selects 500 ksample/s for `ramses2`. A 100 kHz harvest channel from a 1 MS/s recording keeps 250 ksample/s in its saved clip. The same invented RAMSES frames passed their checks at 200, 250 and 500 ksample/s. This does not establish a lower limit on real signals.
+
+For `tyre-rtl433`, keep the original recording if you might need a wider channel. The planner uses the observed width, which can cover only part of a burst. Resampling a clip cannot restore the missing frequencies. On a missed train of Renault tyre bursts, the reader can retry once at the channel's own 250 or 500 ksample/s. It requires matching readings from separate bursts. No checked result means no packet passed, not that the channel was silent. A missing or failed `rtl_433` is an error.
 
 Use `cc-50000` for coherent 50 kbaud packets with a passing CRC. The `repeated-ppm`, `fsk-30000`, `fsk-2504`, `polled-20000`, `pulse-12` and `ffsk-3b28` modes retain framing observations only. The command writes them to the SQLite observations table and excludes them from checked messages.
 
 Use `qam-10000` for bursts of 10 kbaud QAM packet radio in a 12.5 kHz channel. Each burst gives a row with its start and its measured length. A QPSK frame that passes its BCH code is a checked message. Every other burst, including all in 16QAM and 64QAM, is an observation. The rows hold the lengths from the header and the frame, never the contents. The maker and the meaning are unknown.
 
+
+#### How much does a 30 kbaud match tell you?
+
+Both the sweep and `fsk-30000` keep a size measurement when the framing fits,
+even if the empirical CRC-8/MAXIM-DOW check fails or the tail is up to six bits
+short. The first two bytes after sync are **unprotected**. The first supplies the
+length for framing only. Neither reader saves the packet or identifies the transmitter.
+
+Listening reports only `measured` observations. A sweep can report `decoded`
+for the format alone, only on channels with at least one matching check. The
+sweep must finish every channel tried for this format and have full coverage
+with no known sample loss. A cut cannot establish this.
+
+The sweep counts all `n` distinct complete packets with the required framing
+and length, including failed checks. A short tail is not a trial. The sweep
+counts `k` matches among them. Copies with identical protected bytes and
+terminal byte count once across all windows and channels in the recording,
+even if the unprotected header differs. Different terminal bytes for the same
+body count as separate trials. Assuming independent uniform terminal bytes,
+the chance of at least `k` matches in `n` trials is the binomial upper tail
+with probability `1/256` per trial. The sweep tests this once at the end and
+requires a result strictly below `0.000001`. Three matches in five qualify.
+Three in six do not. This model need not hold for other structured signals.
+
+For a noise estimate, suppose the bits **after** burst selection, clock fitting
+and slicing are independent and equally likely within each candidate. Each
+active run gets one start, one clock and one polarity. Count all nine possible
+sync starts after 60 to 68 symbols, including non-byte alignments. At most
+three of the first 59 transitions can be missing. Either initial bit works.
+Then 16 sync bits must match, one of two length bytes must follow and the
+terminal byte must agree. Adding the chances gives an upper bound per run of
+`9 × (1 + 59 + 1711 + 32509) / 2^59 × 2 / 2^32`. This does not assume that
+overlapping searches are independent.
+
+For a whole recording, add the run limits for every window of every channel
+and piece in both readers, counting overlaps again. Runs in a window are
+disjoint and longer than 270 symbols. For `N` samples at `fs` samples per
+second, count at most `floor(N × 30000 / (270 × fs))` runs. For example,
+on one continuous four-second channel at 240000 samples per second:
+
+* The sweep searches three 1.32 second windows and one second: at most `3 × 146 + 111` runs.
+* Listening searches three 1.015 second windows and one second: at most `3 × 112 + 111` runs.
+
+That gives at most 996 runs or 8964 sync starts, so the model puts the chance
+of any check agreement below `2.49 × 10^-19` per such recording. For framing
+alone multiply by 256, giving less than `6.36 × 10^-17`. Filtering and the fitted
+clock and threshold can correlate bits. This is not a guarantee for radio noise
+or interference.
+
+Neither reader reported a match in 16 synthetic noise recordings of that size
+(64 seconds in total). The two readers saw the same recordings. With zero hits
+in 16 independent trials, the one-sided 95% upper confidence limit for a hit in
+either reader is `1 - 0.05^(1/16)`, about 17%. The test does not establish a
+one-in-a-million rate.
 
 ### Times from external readers
 

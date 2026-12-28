@@ -97,8 +97,15 @@ SCHEMAS |= {
 }
 OPERATIONS |= {
     "GET /alerts": op(
-        obj(alerts=arr(ref("FollowAlert")), writable=B, loading=B, refreshed=nullable(T))
+        obj(
+            alerts=arr(ref("FollowAlert")),
+            writable=B,
+            loading=B,
+            refreshed=nullable(T),
+            delivery=nullable(obj(targets=I, queued=I, retrying=I)),
+        )
     ),
+    "POST /alerts/test": op(obj(), body=obj()),
     "GET /alerts/count": op(obj(unread=I)),
     "POST /alerts/preview": op(
         obj(token=S, count=I, items=_EXAMPLES),

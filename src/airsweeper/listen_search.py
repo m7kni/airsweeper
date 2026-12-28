@@ -13,7 +13,7 @@ from itertools import batched
 from pathlib import Path
 
 from airsweeper import listen_pages, listen_store, listen_transcripts, telemetry
-from airsweeper.listen_metadata import normalise
+from airsweeper.listen_metadata import normalise, unconfirmed_sensor
 
 
 def private(path: Path) -> str:
@@ -52,33 +52,18 @@ STRONG_DB = 10
 
 def _sql(name):
     text = Path(__file__).with_name("listen_" + name + ".sql").read_text()
+    if name == "indexes":
+        text += "\n" + _sql("local_indexes")
     return text.replace("STRONG_DB", str(STRONG_DB))
 
 
 def initialise(pg):
+    from airsweeper.viewer import migrate
+
     pg.execute("SET search_path=radio,public")
     pg.execute("SET TIME ZONE 'UTC'")
     with pg.transaction():
-        pg.execute("SELECT pg_advisory_xact_lock(119323301)")
-        if pg.execute("SELECT to_regclass('radio.search_version')").fetchone()[0] is None:
-            if pg.execute("SELECT current_schema()").fetchone()[0] != "radio":
-                raise ValueError("prepare the radio schema first")
-            if pg.execute("SELECT to_regclass('radio.event')").fetchone()[0] is None:
-                pg.execute(_sql("search"), prepare=False)
-            elif pg.execute("SELECT EXISTS(SELECT FROM radio.event)").fetchone()[0]:
-                raise ValueError("unversioned populated replica")
-            pg.execute(_sql("replica"), prepare=False)
-        if pg.execute("SELECT max(version) FROM radio.search_version").fetchone()[0] != 1:
-            raise ValueError("unsupported schema")
-        if not pg.execute("""SELECT 1 FROM pg_attribute WHERE attrelid='radio.signal_shape'::regclass
-                AND attname='evidence'""").fetchone():
-            # Why a signal has a row: a detector named it, structure was measured, or only strong energy.
-            pg.execute("""ALTER TABLE signal_shape ADD COLUMN occupied_hz real, ADD COLUMN line_hz real,
-                ADD COLUMN layout text, ADD COLUMN evidence text
-                CHECK(evidence IN ('named','structured','strong'))""")
-        if pg.execute("SELECT to_regclass('radio.embedding_send')").fetchone()[0] is None:
-            pg.execute(_sql("embedding"), prepare=False)
-        listen_transcripts.initialise(pg)
+        migrate.initialise_radio(pg)
 
 
 def _rows(db, table, query=None):
@@ -98,6 +83,14 @@ def _rows(db, table, query=None):
             and listen_pages.project(fields, doc["passed"], labels.get(doc["id"]))
         ):
             doc["text"] = None
+        # Preserve the short check in the source. It does not certify the report.
+        if (
+            table == "messages"
+            and doc["passed"] == 1
+            and unconfirmed_sensor(doc["protocol"], fields)
+        ):
+            doc["passed"] = None
+            fields.pop("passed", None)
         key = doc["event_key"]
         body = json.dumps(doc, sort_keys=True, allow_nan=False)
         detail = json.dumps(fields, sort_keys=True, allow_nan=False)
@@ -456,10 +449,15 @@ def command(argv):
     try:
         pg = importlib.import_module("psycopg")
         with pg.connect(private(args.dsn_file), autocommit=True, connect_timeout=12) as conn:
-            if argv[0] == "sync" or args.prepare:
+            if argv[0] == "sync":
                 initialise(conn)
-                if argv[0] == "embed":
-                    return 0
+            elif args.prepare:
+                # Keep the initialisation lock until the indexes are ready.
+                # Existing copies have event_uid so skip the first-load SQL.
+                with conn.transaction():
+                    initialise(conn)
+                    conn.execute(_sql("local_indexes"), prepare=False)
+                return 0
             while True:
                 if argv[0] == "sync":
                     invalidated: set[str] = set()

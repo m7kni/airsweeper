@@ -9,6 +9,8 @@ OFFLINE_PICTURE_READERS = {"wefax": ("amateur", 12000)}
 _PULSES = ("repeated-ppm", "fsk-30000", "fsk-2504", "polled-20000")
 _FAMILIES = {
     "listen_satellite": ("beacon-406", "beacon-homing"),
+    "listen_modes": ("ads-b", "mode-s"),
+    "listen_uat": ("uat",),
     "listen_sondes": ("rs41", "dfm", "m10", "m20"),
     "listen_space": ("lrpt", "hrpt", "orbcomm", "inmarsat-c", "iridium", "sat-telemetry"),
     "listen_pulses": _PULSES,
@@ -44,6 +46,8 @@ _FAMILIES = {
     ),
     "listen_mesh": ("lora", "lorawan", "meshtastic", "meshcore"),
     "listen_sgb": ("beacon-406-sgb",),
+    "listen_acars": ("acars",),
+    "listen_vdlreader": ("vdl2",),
     "listen_dme": ("dme",),
     "listen_nav_ident": ("nav-ident",),
 }
@@ -75,6 +79,8 @@ NARROW_MODES = tuple(
     for mode in PACKET_READERS
     if mode
     in {
+        "acars",
+        "vdl2",
         "pocsag",
         "lj1200",
         "flex",

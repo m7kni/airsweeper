@@ -35,7 +35,11 @@ They run squelch, demodulation and tone measurements in process. The command pas
 map. An offline worker can pass samples straight from a channel bank. Both get the same batch of
 calls, checked positions, messages and retry offsets. The caller publishes audio before saving the batch.
 With SQLite output selected, listen_store writes a separate private WAL database in short batches.
-Only an explicit data export stores messages and fixes. The web server opens it only when configured for conversation search.
+Only an explicit data export stores messages and fixes. For narrow FM the command also reads
+calling tones from the channel before discarding the working file. DTMF and five-tone messages
+have no checksum and do not qualify as checked frames. The MDC1200 and FleetSync readers share
+their frame checks with the sweep, which keeps counts only. The web server opens the database
+only when configured for conversation search.
 The same store accepts harvest rows from any band inside the queue writer's transaction.
 An observation keeps the recording path, absolute sample offset and available measurements even
 after a reader recognises it. This allows another reader to replay that interval. A successful
@@ -73,6 +77,12 @@ code and polarity pairs. Unclassified destinations stay separate. Without a netw
 the result is an estimate. The gap limits are provisional and run from the previous end.
 A control message on the same frequency alone cannot supply a missing identity.
 
+For an explicit [local channel map](../listen.md#match-control-grants-to-calls),
+`listen_trunk` reads checked messages in UTC order alongside the calls. A recent grant can
+supply a route, never a native call identifier. The group stays uncertain. The private export
+uses the conversation key as the inferred call reference so a reused address cannot join
+separate conversations. Neither the map nor the inferred references change the original events.
+
 Each rebuild counts positive pauses before applying the limits. Counts cover consecutive
 transmissions on the same route, recording and channel. Overlaps and recording boundaries
 cannot establish silence. Use `airsweeper listen conversations --database PATH --gaps`
@@ -82,6 +92,14 @@ Once there are enough short exchanges and long pauses to distinguish them, use
 `--gap dmr=5` (an example in seconds) in place of `--gaps` to save a limit and regroup.
 Repeat the option for more modes. The search copy keeps its own settings, so repeat with
 `--dsn-file FILE` in place of `--database PATH` there.
+
+### Prepared survey media
+
+For recordings already in the search copy, the viewer can also read [prepared survey media](../viewer/signal.md) from a mapped clips root. A clip set takes precedence. Without one, bounded cuts of the original archive pass the same whole-band sample policy before the viewer reads any samples. The viewer never opens the survey catalogue on this path.
+
+### Live recordings in the search copy
+
+A live service with a loader connection keeps a publication mark per part in the recording's state file. It runs the channel detector and observation reader in a child process, then passes the sealed result to `listen_search.sync` with a stable source key. Only a committed part gets a mark. The viewer finds the public recording IDs by capture pass, without knowing a file path. The separate survey analyser still owns the catalogue queue. See [automatic publication](../viewer/live.md#publish-saved-items-automatically).
 
 ### Browser snapshots
 
@@ -151,6 +169,12 @@ as the event index. The check detects radio errors and leaves the MAC unverified
 
 ## Local speech transcription
 
+Choose a local reader with `speech.backend`. The transcription command shares
+batch admission and retry rules across SQLite and the OpenVINO replica. Each
+store rechecks ownership before saving a result. The local decoder reads an MP3
+once at 16 kHz per attempt. The speech gate uses a resampled copy, never the
+other way round. A separate speaker labelling job can read the recording again.
+
 ### Automatic transcripts for search
 
 Point the transcription service at the harvest SQLite database. It reads completed clear
@@ -180,7 +204,10 @@ Use the pinned GPU interpreter described below and expose the device to the serv
 A worker loads Cohere for one batch, processes up to six clips at once and exits before
 the GPU lock is released. The automatic watcher queues behind other GPU users so
 it gets a turn even when the card is continuously busy. A one-off command defers
-immediately on contention. Longer calls use successive 28 second pieces. The ATC server
+immediately on contention. Local readers share a window planner. A local TEN VAD
+model can place joins in pauses. Overlap protects words at joins even when
+there is no pause. Analogue voice export adjusts gain over neighbouring
+quarter seconds after measuring reception. It does not run a denoiser. The ATC server
 takes one MP3 per request. The watcher starts no further requests in a turn after
 15 seconds or one configured batch. The server operator controls its lifetime.
 
@@ -203,7 +230,7 @@ The private search copy keeps each model's own reading. `listen_transcripts.py` 
 | Object | What it holds |
 | --- | --- |
 | `transcript` | One row per call key and model: version, state, text, language, timed segments, score, failure, attempts, settings, the start of the model run and the time it was loaded |
-| `transcript_model` | The models that the latest transcription run was set to use, and for which types |
+| `transcript_model` | The models that the latest automatic transcription run was set to use, and for which types |
 | `call_transcript` | A view with one row per call and model, and one state |
 | `document` with part `transcript` | The joined text of a call for search, with the warning, model names and versions |
 
@@ -225,7 +252,8 @@ works out `waiting` and `not allowed` when it is read, so they are right as soon
   because the audio changed.
 
 Quality is a model score, not a probability that the text is right. For Cohere it is
-the lowest generated token probability, or zero for an incomplete span. For ATC use
+the lowest generated token probability across non-empty spans. Incomplete
+readings and decoder loops are rejected. For ATC use
 the lower of the geometric mean token probability and one minus the no-speech probability.
 Keep the lowest segment score. Empty results and missing scores have no quality value.
 Do not compare raw scores across models.
@@ -309,9 +337,9 @@ version = "1"
 threshold = 0.55
 ```
 
-This profile assumes English. For speech of up to 30 seconds it compares a first reading with
+This profile assumes English. For each window it compares a first reading with
 a second at a slightly different speed. The lowest token probability in either reading sets
-the trust score. Longer speech and uncertain readings stay without text. The MP3 is unchanged.
+the trust score. Uncertain readings stay without text. The MP3 is unchanged.
 Only aggregate counts and timings go to job telemetry. Set the usual OTLP environment variables
 and install the `otel` extra to export them.
 
@@ -348,9 +376,12 @@ lock = "/opt/speech/batch.lock"
 The GPU process reads local weights offline and exits before releasing the shared lock
 after each batch of up to 32 calls. It limits the Torch allocator to 48% of the device.
 CUDA context memory is additional. The decoder allows 12 new tokens per second plus eight
-for overhead. It withholds incomplete results. It bounds one segment per call using the
-first and last non-blank frames of the timestamp head, padded by two frames on each side.
-This gives approximate speech bounds in seconds. Calls over 30 seconds remain unclear.
+for overhead. It withholds incomplete results. Without word alignment it bounds each window using the first and last non-blank
+frames of the timestamp head, padded by two frames on each side. This gives approximate
+speech bounds in seconds. With alignment enabled, the processor uses the same
+encoder output to time each word. The window containing the word's midpoint owns
+it at an overlap. Word segments retain the window confidence, not an invented
+word probability. Every window must agree for a verified reading.
 
 The listener compares normal and slightly faster speech and checks the words against
 Parakeet. The confidence is the lowest token probability across both GPU passes. Set
@@ -369,6 +400,22 @@ The viewer also reads [saved sweeps](../viewer/sweep.md). An importer writes a s
 snapshot to the viewer's derived schema. Its merged signal keys have meaning only within
 that snapshot. The viewer reads search events independently by frequency, so reloading
 the search copy cannot attach an old identification to a different event.
+
+PostgreSQL upgrades use [one runner](../../src/airsweeper/viewer/migrate.py) but two writers.
+The loader upgrades `radio` and, if provisioned for it, `control` together. The loader needs
+no right to create schemas. For a separate `control` schema, grant the viewer reader usage
+and permission to read `control.migration`. The existing harvest queue stays in `radio`.
+The edit role runs `viewer migrate` for `viewer` and `viewer_derived` in one transaction.
+Neither writer needs permission to change the other writer's tables.
+
+Start with a new database, not one with untracked tables or a name-only migration history.
+Keep the original database, recordings and sidecars separate. Run the loader, then the viewer
+migration before starting an editable viewer. On later releases, add numbered SQL files in
+`viewer/sql` under `radio`, `control`, `edit` or `derived`. Do not change a shipped file,
+including the loader SQL files in the radio baseline. Each schema records the full name and
+SHA-256 of each file in `migration`. Readiness compares these with the installed release.
+A search-only viewer does not need the edit or summary tables. A missing file or different
+checksum calls for checking the installed release, not editing the history.
 
 The `listen sync` command reads one SQLite snapshot per source and transaction. It compares digests
 in batches, copies changed rows to staging tables and removes missing events after a complete scan.
@@ -394,7 +441,14 @@ and [Settings](../configuration.md). The following notes describe departures fro
 *   **Outside programs.** Sweep detectors use `rtl_433`. FLEX, the tone systems and the trunking channels have detectors of
     their own instead of going through multimon-ng, so the image does not carry it.
 *   **Sources.** There is no file source: `import` does that job. Each driver, not the survey, skips the first 50 ms after
-    tuning.
+    tuning. The [radio configuration](../radios.md#explicit-modules) can select a SoapySDR module and RX channel.
+    Explicit modules record native CS16. `RadioInfo.full_scale` lets gain tests, live processing and SigMF
+    readers normalise that same representation. Automatic bladeRF discovery retains CF32. A locked Soapy
+    source also offers a continuous session of normalised complex samples. The SDRplay driver isolates even
+    discovery in a child. A missed reply deadline ends the session rather than blocking the recorder.
+    Explicit Airspy HF+, HydraSDR and ka9q sources feed bounded queues. Native callbacks copy device memory
+    before returning. The RTP source only joins a configured multicast channel and never controls radiod.
+    The planner treats the HF+ tuning gap and the fixed RTP centre as constraints.
 *   **Lost samples.** A steady clock checks every driver, and Airspy's own count is used as well. Only a delay that never
     goes away again counts as loss, so nothing is said about the last second. The metadata holds the total and each known
     place, and the page shows them. A rate that is more than 10% off is an error. A radio may be asked for a rate that it
@@ -454,8 +508,7 @@ and [Settings](../configuration.md). The following notes describe departures fro
 *   **Benchmark.** `--trials`, `--type`, `--jobs` and `--shard` were added. CI runs four parts side by side. Scenes for the
     search alone hold one short burst, a hopping signal, a sloping floor or a drifting gain, and are judged on what is
     found, not on its name. Scenes with nothing in them count false findings.
-*   **Demo.** It keeps to `demo/` in the data folder, with its own settings. `--check` makes it a test, which CI runs in the
-    image on both processor types.
+*   **Demo.** A fresh folder under `demo/` holds the invented survey. The viewer reads the imported sweep and recording rows from a temporary local PostgreSQL server. Its clip root points at the invented survey alone. The launcher removes the database container and volumes on exit. The image can share the temporary server's network namespace instead of using the Docker socket. The separate `--no-web --check` analysis test runs in the image on both processor types.
 *   **Register.** Only transmitters from 24 MHz to 6 GHz are kept. Licences held by a person are left out, and a name that
     is not plainly an organisation's is blanked together with its position.
 *   **Tests.** Survey, candidate and channel tests are in `test_signal_path.py` and those of the program in
@@ -758,6 +811,15 @@ The [optional Linux voice pool](../listen.md#reuse-the-decoder-on-linux) belongs
 one scan, not the worker process. It can reuse the loaded reader across tunings
 without sharing a socket between recording jobs.
 
+The planner and worker pack tunings by the highest output rate their readers
+need. The narrow tunings share one pass because their combined rate sets
+the window length. Each pass starts a fresh bank and finishes its calls.
+Only the first feeds the full-band observer and computes the source digests.
+An accelerated burst observer spools batches privately until its backend
+finishes. On a backend failure the worker discards the failed attempt and
+restarts on the CPU. The worker checks coverage across passes before it
+decides what to publish and commits one recording result.
+
 For recordings with many independent sensor channels, set
 `AIRSWEEPER_SENSOR_WORKERS` to the number of concurrent `rtl_433` readers
 per recording (one by default, up to eight). Budget for these readers
@@ -806,7 +868,10 @@ on a shared monotonic clock. This lets the parent stop a stalled worker
 while other recordings finish. A managed pause freezes all of the unit's
 processes and the run clock. With checkpointing enabled, a private SQLite
 journal holds completed batches until the main transaction commits.
-Replaying the bank reconstructs ownership and joins any open calls from
+On a multi-pass input it also holds each completed pass. The narrow bank
+runs last so neighbour traces stay in memory only. Its final join replaces
+the provisional pass rows in one transaction. Replaying an interrupted
+bank reconstructs ownership and joins any open calls from
 their original PCM. The reader build, input, tuning and guard samples
 determine whether a saved batch can be reused.
 
@@ -1098,7 +1163,10 @@ width and edges are only as good as the slices around them.
 
 Channels are examined in a fixed order: strongest first, but every fourth place goes to a weak or short candidate, and
 candidates already measured as interference go last. If the time limit is near, the rest are stored as "not examined"
-and the page shows the count. A repeat with a larger `analysis.time_factor` reaches them.
+and the page shows the count. A repeat with a larger `analysis.time_factor` can reach those candidates.
+The examiner also counts 30 kbaud packet windows below the reader's minimum rate in `not_examined_windows`.
+It marks an unresolved candidate as not examined and logs a `SampleRateError` skip once per such candidate.
+More time cannot restore missing samples. Other formats still run on the original channel.
 
 **Re-analysis** has two forms. `reanalyse` queues selected finished or failed recordings for the analyser.
 It reuses an existing survey when the archive is indexed. `reanalyse --names` runs immediately across the
@@ -1134,6 +1202,9 @@ class Evidence:
 *   `context` gives the recording's centre, rate and length, and `run_tool` for external programs. It never holds the
     band plan.
 *   A detector that raises an exception is recorded as an error for that candidate. The others still run.
+*   The 30 kbaud length format reports framing measurements on each channel. The offline examiner collects distinct
+    complete checks across all channels and windows, including failures. It applies the [recording-wide test](../listen.md#how-much-does-a-30-kbaud-match-tell-you)
+    once before naming. It discards the temporary packet set even if the run fails.
 *   A detector whose `needs` are not installed is skipped, and the page lists it as unavailable.
 *   Detectors and generators are found by scanning the modules in `detectors/` and `synth/`. A module lists its objects
     in a tuple named `DETECTORS` or `GENERATORS`; no registry in the code changes. A new type also needs an entry in a
@@ -1273,6 +1344,28 @@ MHz is therefore about 160 GB, against 360 GB without scaling. That difference i
 Metadata follows SigMF 1.2, with an `airsweeper` extension for gain, scale, dropped samples and pass name. It holds no
 radio serial number, no location, and no host name. Radios have a user-chosen label. The compressed file ends
 `.sigmf-data.zst`, which is not part of the SigMF standard, so `airsweeper export` writes a standard pair.
+The archive hashes the compressed dataset. An export hashes the plain dataset instead. Gap markers index
+the original clock without adding samples to either dataset. A collection hashes each exported metadata file,
+not the source sidecar. See [Exchange recordings](../operations.md#exchange-recordings).
+
+The [SigMF project extensions](https://github.com/sigmf/SigMF/tree/v1.2.6/extensions)
+(CC BY-SA 4.0) define `antenna`, `capture_details` and `signal` version 1.0.0.
+Only generic antenna types and known calibrations cross the recording boundary.
+The analysis companion uses the catalogue's SNR, chronological reference numbers and
+recognised standards. It never infers channel bandwidth from occupied bandwidth.
+No upstream text, schema or implementation is bundled.
+
+An optional `.iqz` copy keeps bit planes out of ordinary IQ readers. Each second of `ci16_le`
+uses an independent bit shuffle and Zstd frame. A JSON footer holds the byte offsets including
+the end and the metadata of the restored pair. A four-byte little-endian footer length and `IQZ1`
+end the file. Import restores the ordinary pair before handing it to the usual readers.
+
+[Retention](../operations.md#manage-wideband-copies) applies only to derived wideband copies.
+The command reads finished catalogue rows, takes the analyser lock for changes and uses
+`maintain.cut` to carve each analysed observation. Before removing a managed copy it checks
+the original and copy against the receipt, checks both levels of the clip collection hashes,
+then publishes the closed clip directory. The original recording and analysis remain the source
+of truth. No change to an analysis or to its existing removal settings is implied.
 
 ### Catalogue
 
@@ -1343,6 +1436,10 @@ uses them, the licence number and the exact grid reference. It keeps a company n
 public-body word (the full list is in the plan), and blanks the rest. Rows with a blank name lose their position.
 One-person companies can still appear, because they are on the register as organisations. The snapshot has its own
 licence notice, date and attribution, and is not covered by MIT.
+
+The separate search viewer can [mirror local reference files](../viewer/local-exports.md#offline-reference-snapshots) into its catalogue. The CLI writes attributed entries. The viewer reads them without using them as detector evidence. SigIDWiki links on selected types open only on request. No wiki content is copied.
+
+The viewer's [local exports](../viewer/local-exports.md) are explicit CLI operations, not part of recording or decoding. MQTT reads selected sensor measurements and aggregates. Cursor on Target reads an operator-selected JSON export and requires separate position permission. The only automatic integration is the [alert worker](viewer.md), which queues counts only when local listeners are configured.
 
 ### Web page
 
@@ -1583,6 +1680,7 @@ class SliceSubject:
     def tune(self, centre_hz: float, width_hz: float, start_s: float, seconds: float, rate_hz: float) -> NDArray[complex64]
 class Context:
     centre_hz: int; rate_hz: int; seconds: float
+    packet_trials: PacketTrials | None = None
     def run_tool(self, argv: Sequence[str], data: bytes, suffix: str, timeout: float) -> bytes
         # writes data to input<suffix> in a new folder, puts its path where argv has "{input}", returns at most 4 MB of stdout
 
@@ -2060,8 +2158,10 @@ supervisor's exclusive node lock. A second lock protects
 `clock` holds two native doubles for progress time and completed windows.
 The parent monitors progress with a monotonic clock and excludes time paused.
 Pause sends SIGSTOP to the whole child process group, resume sends SIGCONT and
-stop or timeout sends SIGKILL and waits. Publication can wait for storage after
-sealing. A child reports an exception class in `error.json`. This means error
+stop or timeout sends SIGKILL and waits. Both deadlines still apply after
+sealing. A publication error gets at most five tries with waits of one, two,
+four and eight seconds. The worker holds the ordinal lock throughout.
+A child reports an exception class in `error.json`. This means error
 immediately. A SIGKILL with an increased cgroup v2 oom_kill counter also means
 error unless stopped deliberately. Use an isolated cgroup and disable group
 kills. The counter alone cannot distinguish simultaneous independent kills.
@@ -2093,10 +2193,17 @@ that supports those operations. A directory alone never establishes acceptance.
 
 A child writes `receipt.json` with digest, fetched and published bytes after
 publication. On restart the supervisor reconciles receipts, republishes sealed
-attempts and requeues unfinished work. It removes accepted local copies only
-after acknowledgement. A losing sealed copy is checked and kept in
-`results/PLAN/ORDINAL/holding/ATTEMPT` after a winner exists and the node is
-idle. Keep the spool and immutable directories through outages. An interrupted
+attempts and requeues unfinished work. A committed acknowledgement retires
+the local attempt from recovery. Before removing it the supervisor locks the
+completed job again and checks its producer, ordinal, attempt and digest.
+It reads back the published manifest and every named file and compares them
+with the local result. If a check fails, the local copy stays in the spool
+with the suffix `.accepted`. Neither an expired lease nor a manifest alone
+allows removal. The node and ordinal locks exclude late local writers.
+
+Losing attempts stay local as `.stale` or `.interrupted`. They are not
+removed automatically. See [Check local harvest space](../operations.md#check-local-harvest-space)
+for the size list and the checks on an operator's selection. An interrupted
 transfer may leave a hidden directory. Never select results by directory order.
 
 `bundles.audit_hash` compares table name and row values for indexed_input,

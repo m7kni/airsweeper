@@ -22,6 +22,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import fft, ndimage
 
+from airsweeper import dab_fic, dvbt, dvbt2_p1
 from airsweeper.candidates import times_on_air
 from airsweeper.detectors.base import Context, SliceSubject
 from airsweeper.model import (
@@ -49,6 +50,7 @@ class Piece:
 
     def __init__(self, subject: SliceSubject, start_s: float, seconds: float) -> None:
         iq = subject.read(start_s, seconds)
+        self.start_s = start_s
         self.seconds = iq.size / subject.survey.rate_hz
         self.centre_hz = subject.survey.centre_hz
         self.spectrum = fft.fft(iq)
@@ -483,7 +485,7 @@ class Ofdm:
     """Finds cyclic prefixes in every part of the slice and names the system."""
 
     name = "ofdm"
-    version = 2
+    version = 4
     scope = "slice"
     types = ("dab", "dvb-t", "dvb-t2", "ofdm")
     needs = ()
@@ -491,7 +493,14 @@ class Ofdm:
         **FACTS,
         "mode": Fact(words=frozenset({"1", "2k", "8k", "16k", "32k"})),
         "nulls": Fact("null symbols", 3, 20),
+        "fic_blocks": Fact("checked FIBs", 2, 12),
+        "ensemble_label": Fact(words=frozenset({"present"})),
+        "service_labels": Fact("labelled services", 1, 12),
+        "p1_s1": Fact(words=frozenset({"000"})),
+        "p1_s2": Fact(words=frozenset({"1000", "1110"})),
         "preambles": Fact("P1 symbols", 1, 100),
+        "code_rate": Fact(words=frozenset({"1/2", "2/3", "3/4", "5/6", "7/8"})),
+        "blocks": Fact("TPS blocks", 1, 4),
     }
 
     def wants(self, candidate: Candidate) -> bool:
@@ -522,6 +531,9 @@ class Ofdm:
             more: dict[str, FactValue] = {}
             if nulls >= max(3, 0.8 * int(look.long.seconds / DAB_FRAME_S)) and depth < 0.5:
                 more = {"mode": "1", "nulls": nulls, "sync_ms": 96.0}
+                more.update(
+                    dab_fic.read(look.short.cut(place.centre_hz, dab_fic.RATE, level=False))
+                )
             name = "dab" if more else "ofdm"
             return self._found(look, name, prefix, DAB_USEFUL_US, guard, place, more)
         for system in TELEVISION:
@@ -532,8 +544,9 @@ class Ofdm:
             x, prefix, place = self._settle(look, centre, useful, guard, system.channel_hz, prefix)
             more = {"mode": system.mode}
             if not system.t2 and scattered_pilots(x, useful, guard, prefix) > PILOTS_LEAST:
+                more.update(self._tps(look.short, system, guard, place))
                 return self._found(look, "dvb-t", prefix, useful, guard, place, more)
-            preamble = self._preamble(look, place.centre_hz, system.channel_hz)
+            preamble = self._preamble(look, place.centre_hz, system.channel_hz, system.mode)
             if not system.t2 and not preamble:
                 return self._found(look, "ofdm", prefix, useful, guard, place)
             return self._found(look, "dvb-t2", prefix, useful, guard, place, more | preamble)
@@ -566,12 +579,47 @@ class Ofdm:
             return look.short.cut(centre, BAND_HZ), prefix, place
         return x, again, patch(look.survey, place.low_hz, place.high_hz, again)
 
-    def _preamble(self, look: _Look, centre: float, channel_hz: float) -> dict[str, FactValue]:
+    @staticmethod
+    def _tps(piece: Piece, system: System, guard: float, place: Candidate) -> dict[str, FactValue]:
+        # Reuse the prefix window. The 2k grid has a quarter as many signalling
+        # tones as 8k, so take a wider cut to keep at least five in view.
+        rate = 4_000_000 if system.mode == "2k" else 2_000_000
+        centre = place.centre_hz
+        checked = dvbt.read(
+            piece.cut(centre, rate, level=False),
+            rate,
+            system.mode,
+            round(1 / guard),
+            bandwidth_mhz=7 if system.channel_hz < 7e6 else 8,
+            within_hz=(place.low_hz - centre, place.high_hz - centre),
+        )
+        # Only the checked transmission parameters belong in sweep evidence.
+        if checked is None:
+            return {}
+        return {"code_rate": checked.code_rate, "blocks": checked.blocks}
+
+    def _preamble(
+        self, look: _Look, centre: float, channel_hz: float, mode: str = ""
+    ) -> dict[str, FactValue]:
         """Facts from the DVB-T2 preamble; empty when there is none."""
         times = p1_symbols(look.long, centre, channel_hz)
         if not times:
             return {}
         out: dict[str, FactValue] = {"preambles": len(times)}
+        # S1 occupies the two outer parts of the P1 grid. A narrow slice
+        # can still show C-A-B timing, but cannot establish both fields.
+        rate = 64e6 / 7 if channel_hz > 7e6 else 8e6
+        low, high = usable_edges(look.survey)
+        if mode in ("16k", "32k") and min(centre - low, high - centre) > 0.38 * rate:
+            for at in times[:2]:
+                start = look.long.start_s + at - 512 / rate
+                if start < 0 or start + 4096 / rate > look.survey.seconds:
+                    continue
+                window = Piece(look.subject, start, 4096 / rate)
+                s2 = dvbt2_p1.read(window.cut(centre, rate, level=False), mode)
+                if s2:
+                    out.update(p1_s1="000", p1_s2=s2)
+                    break
         if len(times) > 1:
             out["sync_ms"] = round(float(np.median(np.diff(times))) * 1000, 2)
         return out

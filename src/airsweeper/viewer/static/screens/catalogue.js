@@ -152,7 +152,15 @@ function recent(row, ctx) {
     anchor("All in Search", link("search", { filters }), { cls: "btn main", icon: "search" }));
 }
 
+// Only curated type-guide pages. No remote previews or viewer data in the link.
+const sigid = new Map([
+  ["dmr", "Digital_Mobile_Radio_(DMR)"],
+  ["aprs", "Automatic_Packet_Reporting_System_(APRS)"],
+  ["pocsag", "POCSAG"],
+]);
+
 function detail(ctx, row) {
+  const page = !row.source && sigid.get(row.type);
   const when = (t) => !t || !Number.isFinite(Date.parse(t)) ? t : full(t);
   const where = [source(row), row.where, row.certainty, row.source && row.count && shown(row)].filter(Boolean).join(" · ");
   const demo = `/api/v1${endpoint(row.id)}/example`;
@@ -160,7 +168,9 @@ function detail(ctx, row) {
     h("div", {}, h("section", { class: "card" }, h("h2", {}, label(row)),
       h("p", { class: "quiet small" }, where),
       row.personal.name && row.personal.name !== row.name && h("p", {}, row.name),
-      h("p", {}, row.description), row.reason && h("p", { class: "quiet" }, row.reason), owner(row)),
+      h("p", {}, row.description), row.reason && h("p", { class: "quiet" }, row.reason),
+      page && h("p", {}, h("a", { href: `https://www.sigidwiki.com/wiki/${page}`, target: "_blank", rel: "noopener noreferrer" }, "Open SigIDWiki (external)")),
+      owner(row)),
       row.type && recent(row, ctx)),
     h("section", { class: "card" }, h("h2", {}, "Measurements"),
       facts([["First heard", when(row.first)], ["Last heard", when(row.last)], ...Object.entries(row.measurements || {})]),

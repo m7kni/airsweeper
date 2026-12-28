@@ -96,7 +96,7 @@ def test_radiosonde_complete_json(tmp_path, monkeypatch, mode):
     from contextlib import closing
     from subprocess import CompletedProcess
 
-    from airsweeper import listen_sondes
+    from airsweeper.listen import decoder
 
     sample = {
         "id": "TEST",
@@ -117,10 +117,11 @@ def test_radiosonde_complete_json(tmp_path, monkeypatch, mode):
 
     def run(args, **kwargs):
         assert "--json" in args and kwargs["input"].startswith(b"RIFF")
-        assert set(kwargs["env"]) == {"PATH"}
+        assert set(kwargs["env"]) == {"PATH", "HOME"}
+        assert kwargs["env"]["HOME"] == kwargs["cwd"]
         return CompletedProcess(args, 0, stdout=stream)
 
-    monkeypatch.setattr(listen_sondes.subprocess, "run", run)
+    monkeypatch.setattr(decoder, "run_program", run)
     result = receive(tmp_path, np.zeros(48000), mode, 48000, 403000000)
     assert len(result.positions) == len(result.messages) == 1
     with closing(sqlite3.connect(tmp_path / "listen.db")) as db:

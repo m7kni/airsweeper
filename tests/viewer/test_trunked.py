@@ -35,6 +35,48 @@ def ask(client: TestClient, path: str, **params: Any) -> dict[str, Any]:
     return reply.json()
 
 
+def test_talkgroup_timeline_and_affiliation_share_snapshot(world: World) -> None:
+    made = trunked.recording("ex-incident")
+    made.heard("dmr", 1, decoded={
+        **trunked.GROUP_FIELDS, "type": "channel grant", "channel": 7, "grant_slot": 2,
+    })  # fmt: skip
+    made.add("calls", "dmr", 2, slot=2, seconds=4, status="audio", file="ex-call.mp3",
+             **trunked.GROUP_FIELDS)  # fmt: skip
+    load(world, made)
+    client = world.browser()
+    scope = {"talkgroup": trunked.GROUP, "view": "timeline"}
+    page = ask(client, "items", **scope)
+    call, grant = page["items"]
+    assert (call["seconds"], call["audio"], call["snippet"]) == (4, "stored", None)
+    assert (grant["grant_channel"], grant["grant_slot"]) == (7, 2)
+    assert grant["possible_call"] == {"key": call["key"], "freq_hz": call["freq_hz"]}
+    late = trunked.recording("ex-later")
+    late.heard("dmr", 6, decoded={**trunked.GROUP_FIELDS, "type": "channel grant"})
+    load(world, late)
+    assert ask(client, "items", **scope, marker=page["marker"], activity="grant")["items"] == [
+        grant
+    ]
+    [row] = ask(client, "summary", view="affiliations", marker=page["marker"])["rows"]
+    assert (row["unit"]["id"], row["talkgroup"]["id"], row["last"]) == (
+        trunked.RADIO,
+        trunked.GROUP,
+        call["t"],
+    )
+
+
+def test_grant_does_not_guess_between_calls_or_slots(world: World) -> None:
+    made = trunked.recording("ex-ambiguous")
+    for slot in (1, 2):
+        made.heard("dmr", slot, decoded={
+            **trunked.GROUP_FIELDS, "type": "channel grant", "grant_slot": slot,
+        })  # fmt: skip
+    for at in (2, 3):
+        made.add("calls", "dmr", at, slot=1, seconds=1, status="failed", **trunked.GROUP_FIELDS)
+    load(world, made)
+    grants = ask(world.browser(), "items", activity="grant")["items"]
+    assert [(g["grant_slot"], g["possible_call"]) for g in grants] == [(2, None), (1, None)]
+
+
 def _pages_and_arrivals(world: World, client: TestClient) -> None:
     group = """FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
         JOIN radio.event_party x ON x.event_id=e.id JOIN radio.party p ON p.id=x.party_id

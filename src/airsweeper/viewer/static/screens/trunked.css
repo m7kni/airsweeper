@@ -11,9 +11,16 @@
 .trunked .active, .trunked .trunk-breakdown, .trunked .trunk-news:not(:empty) { margin-bottom: 12px; }
 .trunked .trunk-breakdown p { margin: 4px 0 8px; }
 .trunked .trunk-rank { align-items: center; }
+.trunked .trunk-incident { margin-block: 16px; }
+.trunked .trunk-incident h3 { margin: 0 0 4px; }
+.trunked .trunk-incident .acts { margin-top: 10px; }
+.trunked .trunk-incident button[aria-pressed=true] { color: var(--link); border-color: currentColor; background: var(--wash); font-weight: 700; }
+.trunked .trunk-incident button[aria-pressed=true]::before { content: "✓"; }
 .trunked .trunk-groups { list-style: none; padding: 0; }
 .trunked .trunk-stats dl { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .trunked .trunk-stats dl > div { display: block; border: 0; padding: 0; }
 .trunked .trunk-stats dd { font-weight: 640; }
+.trunked .trunk-audio { min-width: 135px; max-width: 280px; white-space: normal; overflow-wrap: anywhere; }
+.trunked .trunk-audio button { margin-right: 6px; }
 .trunked .trunk-activity { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 .trunked .trunk-page { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 12px 0; }
