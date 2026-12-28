@@ -41,6 +41,18 @@ Fields may be added to a reply. Changing or removing one needs `/api/v2`.
 - There is no login. A write needs the content type `application/json` and an `Origin` that matches the `Host` header. The host name check and the security headers are those of the `web` page.
 - Raise `Problem` for an error. Every error reply is `{"error": {"code", "message", "retry"}}`. The database driver's own text is never sent.
 
+## Background work
+
+The worker gives the quick and slow job queues separate connection pools. Periodic checks run
+independently, with no overlap between runs of the same check. Their pool allows one edit
+connection per check, including work handed off to a refresh task. Each check must use at most
+one edit connection at a time. A search lock holder and its waiter can then keep their
+transactions open without stopping unrelated checks from borrowing a connection.
+
+On shutdown the worker stops starting checks and gives active checks and refreshes time to
+finish. It cancels any that outlast that grace period and waits for their cleanup before closing
+the pools. The job queues still finish their current step and give unfinished jobs back.
+
 ## Public identifiers
 
 `viewer/ids.py` defines them. A database row number can change on a reload, so no reply holds one.
