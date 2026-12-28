@@ -16,11 +16,15 @@ from scipy import ndimage
 
 from airsweeper.channel import Channel, percentile
 from airsweeper.detectors.base import Context
+from airsweeper.framing import burst_edges, coherent_2fsk
 from airsweeper.model import Candidate, Certainty, Evidence, Fact
+from airsweeper.packet_rules import fsk
 
-BAUD = 32_000_000 / 417
-# Include the former nominal clock's full tolerance for weak line fits.
-_MAX_RATE = 76_800 * 1.003
+RULE = fsk("repeated-fsk-header")
+# Fit around the mains clock but allow weak fits up to the nominal clock's upper limit.
+BAUD = min(RULE.rates)
+_MIN_RATE = BAUD * (1 - RULE.tolerance)
+_MAX_RATE = max(RULE.rates) * (1 + RULE.tolerance)
 type IQ = NDArray[np.complex64]
 
 
@@ -33,26 +37,26 @@ def _header(x: IQ, fs: int, edge: int) -> NDArray | None:
     peaks = np.array([spectrum[-hi:-lo].argmax() - hi, spectrum[lo:hi].argmax() + lo])
     freq = peaks * fs / size
     rate = freq[1] - freq[0]
-    if not BAUD * 0.997 <= rate <= _MAX_RATE:
+    if not _MIN_RATE <= rate <= _MAX_RATE:
         return None
     if min(spectrum[peaks]) ** 2 < 0.025 * len(x) * np.vdot(x, x).real:
         return None
-    base = x * np.exp((-2j * np.pi / fs) * freq[:, None] * np.arange(len(x)))
-    projections = (base / base.mean(axis=1)[:, None]).real
-    integral = np.r_[0, np.cumsum(projections[1] - projections[0])]
+    integral = np.r_[0, np.cumsum(coherent_2fsk(x, fs, freq))]
     step = fs / rate
     # Integrate at quarter-symbol phases near the estimated rising edge.
     starts = edge + np.arange(-48, 145) * step / 4
-    edges = starts[:, None] + np.arange(57) * step
+    edges = starts[:, None] + np.arange(RULE.preamble + RULE.octets * 8 + 1) * step
     symbols = np.diff(np.interp(edges, np.arange(len(integral)), integral))
-    pre = symbols[:, :24]
+    pre = symbols[:, : RULE.preamble]
     score = pre[:, 1::2].sum(1) - pre[:, ::2].sum(1)
     best = abs(score).argmax()
     row = symbols[best] * np.sign(score[best]) > 0
-    if np.count_nonzero(row[:24] == np.tile([False, True], 12)) < 22:
+    alternating = np.tile([False, True], RULE.preamble // 2)
+    if np.count_nonzero(row[: RULE.preamble] != alternating) > 2:
         return None
-    word = row[24:]
-    if not 8 <= word.sum() <= 24 or np.count_nonzero(word[:16] != word[16:]) < 5:
+    word = row[RULE.preamble :]
+    half = word.size // 2
+    if not 8 <= word.sum() <= word.size - 8 or np.count_nonzero(word[:half] != word[half:]) < 5:
         return None
     return word
 
@@ -66,8 +70,7 @@ def _headers(x: IQ, fs: int) -> Iterator[NDArray]:
     peak = ndimage.maximum_filter1d(power, round(fs * 0.019))
     mask = power > np.maximum(floor * 1.9, floor + 0.23 * (peak - floor))
     active = ndimage.maximum_filter1d(mask, round(fs * 0.00025))
-    edges = np.flatnonzero(np.diff(np.r_[False, active, False])).reshape(-1, 2)
-    for a, b in edges:
+    for a, b in burst_edges(active):
         if not 0.0048 * fs <= b - a <= 0.010 * fs:
             continue
         start = max(0, a - round(0.00018 * fs))
@@ -85,13 +88,14 @@ class FastPair:
     facts: Mapping[str, Fact] = {}
 
     def wants(self, candidate: Candidate) -> bool:
-        return 60_000 <= candidate.width_hz <= 260_000 and candidate.on_air_s >= 0.009
+        low, high = RULE.widths_hz
+        return low <= candidate.width_hz <= high and candidate.on_air_s >= 0.009
 
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
         previous: list[NDArray] = []
         for piece in subject.pieces:
             for word in _headers(subject.iq[piece], subject.rate_hz):
-                if any(np.count_nonzero(word != old) <= 4 for old in previous):
+                if any(np.count_nonzero(word != old) <= RULE.repeat_errors for old in previous):
                     yield Evidence(self.types[0], Certainty.MEASURED, 0.8, {})
                     return
                 previous.append(word)
