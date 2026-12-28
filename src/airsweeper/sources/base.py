@@ -37,6 +37,7 @@ class RadioInfo:
     usable: float  # share of the rate that is flat and free of aliases
     gains: tuple[float, ...]
     format: str
+    full_scale: float = 0.0  # zero selects the sample format's standard scale
 
 
 type Gaps = tuple[tuple[int, int], ...]  # place in the file, and how many samples are missing there
@@ -50,6 +51,8 @@ class Capture:
     elapsed: float  # seconds that passed while the samples arrived
     gaps: Gaps = ()  # the places that are known; together they can be less than dropped
     gain: float | None = None  # applied gain, when the driver can read it back
+    rf_chain: dict[str, object] | None = None  # accepted controls, never device arguments
+    global_index: int | None = None  # hardware clock in samples, not UTC
 
 
 class Source(Protocol):

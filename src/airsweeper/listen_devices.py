@@ -2,6 +2,8 @@
 
 from importlib import import_module
 
+from airsweeper.listen_readers import OFFLINE_PICTURE_READERS
+
 # fldigi 4.2.10 globals.h modem IDs. Other releases can renumber them.
 _FL_PROFILES = (
     "4-125",
@@ -147,12 +149,13 @@ FAMILIES = {
 DEVICES = {
     mode: (family, rate) for family, rates in FAMILIES.items() for mode, rate in rates.items()
 }
+LISTEN_DEVICES = DEVICES | OFFLINE_PICTURE_READERS
 PACKET_LOOKAHEAD = {"mesh": 10, "sigfox": 3, "pulse_train": 6, "ffsk_sync": 1}
 PACKET_LEAD_DIVISOR = 20
 
 
 def packets(iq, rate, mode, **context):
-    family, _ = DEVICES[mode]
+    family, _ = LISTEN_DEVICES[mode]
     module = import_module("airsweeper.listen_" + family)
     if family in ("amateur", "sondes", "space"):
         options = context if family == "amateur" else {}

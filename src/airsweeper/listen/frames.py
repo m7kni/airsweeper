@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import struct
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -56,6 +56,38 @@ def records(data: bytes) -> Iterator[Frame]:
             sample += n
             length -= n
             skip = 0
+
+
+def vote(primary: Iterable[Frame], copies: Iterable[tuple[int, Iterable[Frame]]]) -> bytes:
+    """Vote clear copies of one transmission on the primary's 8 kHz clock.
+
+    Copy offsets are signed sample counts relative to the primary. Match the start
+    of the original 20 ms record, not the first sample left after clipping. Keep
+    the primary's trims and duration. Never interpolate across an off-grid copy.
+    The result is a sequence of blocks suitable for records(), not rendered audio.
+    """
+    reference = list(primary)
+    slots = {(r.sample - r.skip, r.rate) for r in reference}
+    choices = {}
+    for offset, rows in copies:
+        for row in rows:
+            key = offset + row.sample - row.skip, row.rate
+            if key not in slots:
+                continue
+            current = choices.get(key)
+            if current is None or (row.total, row.c0) < (current.total, current.c0):
+                choices[key] = row
+    if not choices:
+        raise ValueError("no aligned voice records from a second receiver")
+    out = bytearray()
+    for frame in reference:
+        other = choices.get((frame.sample - frame.skip, frame.rate), frame)
+        best = min(frame, other, key=lambda r: (r.total, r.c0))
+        mode = {2450: 1, 2400: 2, 4400: 3}[best.rate]
+        out.extend(HEADER.pack(mode, frame.skip, frame.length))
+        out.extend((best.c0, best.total))
+        out.extend(best.bits)
+    return bytes(out)
 
 
 def _journal(wav: Path) -> Path:

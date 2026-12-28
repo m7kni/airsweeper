@@ -66,6 +66,21 @@ def test_analogue_call_and_squelch(tmp_path, mode):
     assert not list(_calls(tmp_path, noise + shift, mode))
 
 
+def test_weak_reply_after_loud_station(tmp_path):
+    # Identical modulation with the second station 24 dB down.
+    audio = analogue.am(np.random.default_rng(9), 3)
+    iq = np.concatenate([audio, 1 + (audio - 1) / 16])
+    [span] = intervals(iq, "airband-am")
+    [call], _ = render(tmp_path, span, iq)
+    with wave.open(str(call.wav)) as wav:
+        samples = np.frombuffer(wav.readframes(wav.getnframes()), "<i2").astype(float)
+    loud = samples[8000:16000].std()
+    weak = samples[32000:40000].std()
+    assert loud > 1000
+    assert 0.4 * loud < weak < 1.6 * loud
+    assert np.mean(np.abs(samples) == 32767) < 0.01
+
+
 def test_no_digital_or_adjacent_fm(tmp_path):
     rng = np.random.default_rng(3)
     x = analogue.nfm(rng, 2)

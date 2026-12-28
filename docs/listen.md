@@ -50,6 +50,24 @@ Give the suppressed carrier frequency for sideband speech. Broadcast FM needs
 The reader filters and levels each file and rejects unmodulated carriers. It checks
 longer narrow channels for speech. Weak calls and short access tones can be missed.
 
+In `nfm`, strong noise above the speech band can close squelch even when the
+carrier strength is steady. A sustained phase reversal after a confirmed CTCSS
+tone or a turn-off tone after a confirmed DCS code can end the clip before the
+noise burst. The recording stays intact.
+
+To keep private calling sequences, use `--mode nfm --database calls/listen.db --save-data`.
+The reader looks for DTMF sequences of at least three keys and five numeric
+ZVEI, CCIR or EEA tones, including repeats. It stores `decoded.digits` in
+messages even if there is no speech. These readings have no checksum. Keep
+them private and expect occasional mistakes. Tests use invented tones only.
+
+The same command reads single-block MDC1200 and FleetSync calls at 1,200
+symbols per second. It checks the CRC and parity before storing the fields.
+MDC1200 reports the operation, argument and unit. FleetSync reports the flags,
+fleet and source and destination numbers when present. Extended fleet numbers and
+double MDC1200 packets are not supported. The sweep reports only a frame count,
+never the numbers. Tests use synthetic bursts with good and damaged checksums.
+
 The call fields include the file start, carrier onset, duration, input level in
 dBFS and any recognised `ctcss_hz` or `dcs_code`. DCS has no start marker.
 The same repeating bits can describe more than one code and polarity.
@@ -89,6 +107,15 @@ broadcast FM, digital modes and encrypted calls. If you replace an original,
 remove its old listening copy before running the command again. For sealed shared
 results, use the [private listening-copy directory](web-page.md#browse-a-shared-harvest)
 instead of writing beside the originals.
+
+## Read NXDN Type C control messages
+
+Use `--mode nxdn-data --database calls/listen.db --save-data` on the control
+frequency. The reader checks outbound common access frames at 2,400 or 4,800
+symbols per second. Single messages can report voice assignments, site and
+neighbour information, control channel numbers and registration responses or
+commands. The channel numbers assume logical channel addressing, not direct
+frequency assignment. Tests use invented frames and damaged checksums.
 
 ## Keep a digital squelch code without speech
 
@@ -305,6 +332,16 @@ and to SSTV Martin M1, Scottie S1, Robot 36 and PD90. The other profiles lack
 a confirmed positive signal test. Starting a modem or parsing a sample output
 line alone does not establish reception.
 
+## Read weather fax
+
+Use `--mode wefax` on a contiguous USB capture that includes the phasing lines.
+Give `listen` the frequency 1.9 kHz above the USB dial, not the dial frequency itself.
+The command reads IOC 576 charts at 120 lines per minute. Add `--save-data` and
+`--database` to save a private PPM and its measured observation. The observation
+marks whether the stop tone was found. It does not verify the picture's contents.
+This mode is available only in offline `listen`, not in harvest. It has been tested
+with invented signals only.
+
 ## Reuse the decoder on Linux
 
 For many short transmissions you can avoid loading the same shared libraries for every stretch.
@@ -385,6 +422,14 @@ Query defaults to JSON lines from `calls/listen.db`. Use `--from` and `--to` for
 
 The packet modes `mpt` and `telemetry-4fsk` require both storage options. MPT checks the word after each sync and reads its category or channel assignment. When the preceding system word also passes its own check, the row includes the control system code. Aloha and acknowledgement rows include their function and parameters. Where direction is unknown, both request and ahoy interpretations are labelled separately. The telemetry reader saves unstuffed octets after checking the HDLC frame. Neither interprets proprietary applications. Tests use generated signals.
 
+### Read VHF aviation messages
+
+Use the private database and data export options together, as in the `mpt` example above. Neither reader needs an external decoder.
+
+`acars` keeps checked blocks including text. It recognises some Q1 times and explicit POS reports. For ground station squitters it omits station details and raw bytes.
+
+`vdl2` keeps checked link addresses and frame details, including XID groups, ISO 8208 headers and ACARS envelope lengths. These addresses are not verified aircraft identities. It does not read application messages or positions.
+
 ### Writing results from a recording
 
 The harvest and listen writers share SQLite. Use a stable recording UID or the checksum of the complete input. When neither is known the writer includes the resolved input path. This keeps two recordings with matching clocks and sample counts apart. A move without a checksum can create another recording.
@@ -437,6 +482,48 @@ Paths are absolute or relative to the data folder. For the search copy, use `con
 
 Open **Conversations** on the web page. Search by words, UTC time, frequency, type, talk group or radio ID. A matching transcript or checked message returns the whole conversation. The page lists up to 100 related messages per conversation. When a word search matches a message beyond that list but none in it, the page shows a matching excerpt separately. The web server has no login: anyone who can reach it can read this private data and play its audio. Keep it on a private interface. If the store is unavailable, check the paths and regroup it. If audio is unavailable, check the audio root and original files.
 
+### Combine clear digital voice records
+
+When two receivers recorded the same call, use the `event_key` of the primary transmission
+(the row with no `copy_of` in the conversation listing):
+
+```sh
+airsweeper listen conversations --database calls/listen.db --vote EVENT_KEY --output voted.mbe
+```
+
+This writes private binary records for `airsweeper.listen.frames.records`, not playable audio.
+The receivers need aligned clocks and explicit clear calls with saved frame parameters.
+For each matching 20 ms frame the command prefers fewer total corrections, then fewer
+first-block corrections. It retains the primary timing and does not replace either recording.
+Tests use invented parameters and complementary receiver errors, not speech.
+
+### Match control grants to calls
+
+For calls that change frequency between replies, save the checked control messages with
+`--save-data` in the same private SQLite store as the voice calls. The recordings need a
+common UTC clock. Put the control frequency and its logical channel numbers in a private
+JSON file. This invented example maps two DMR Tier III channels to voice frequencies in Hz:
+
+```json
+[{"protocol":"dmr-data","control_hz":440000000,"system_id":"demo","channels":{"3":441000000,"5":442000000}}]
+```
+
+Use one entry per control frequency and protocol. Give unrelated systems different names.
+For `p25-data`, use the full decimal channel number including the identifier bits. For
+`mpt`, map GTC channels to `nfm` calls. Use a new file for the links:
+
+```sh
+airsweeper listen conversations --database calls/listen.db --trunk-map plan.json --output links.jsonl
+```
+
+A clear call needs an unambiguous grant less than two seconds old on its exact frequency
+and slot. Digital group calls must agree with the granted destination. MPT 1327 replies
+must use the same pair of ordinary addresses. The usual pause and access checks still apply.
+Each JSON line links a voice `event_key` to the mapped `system_id` and the estimated
+`call_id` (the conversation key). Keep the links private. Regroup with the map again after
+an import or another rebuild: the store keeps the grouping, not the map or inferred identifiers.
+Tests use synthetic control signals and invented voice events, not speech or recordings from a radio.
+
 ## Transcribe calls locally
 
 Transcription reads MP3s from an existing private SQLite store. It excludes calls marked encrypted, but can transcribe calls whose encryption state was not stated. Transcripts can contain sensitive speech and can be wrong. Keep the database private and check the words against the audio.
@@ -455,15 +542,17 @@ airsweeper listen transcribe --database calls/listen.db --config speech.toml
 airsweeper listen transcribe --database calls/listen.db --config speech.toml --watch
 ```
 
-The first command processes pending calls and exits. The watcher checks every 15 seconds. `--call ID` retries one call and cannot be combined with `--watch`. The CPU profile compares two readings at different speeds and withholds uncertain text and calls over 30 seconds. It records the result, model version and timed segments in `call_transcripts`.
+The first command processes pending calls and exits. The watcher checks every 15 seconds. `--call ID` retries one call and cannot be combined with `--watch`. The CPU profile compares two readings at different speeds and withholds uncertain text. It records the result, model version and timed segments in `call_transcripts`.
 
-For verified profiles, the watcher waits at least 60 seconds after the first temporary failure and 120 seconds after the second. It adds up to 14 seconds to each delay and retries on the next poll. Restarting clears the delay but not the limit of three attempts. Invalid audio and HTTP responses 400, 413, 415 and 422 stop automatic retries immediately. After a repair, retry the individual call. Replacing the audio or changing the model version permits fresh attempts.
+For all SQLite profiles, the watcher waits at least 60 seconds after the first temporary failure and 120 seconds after the second. Automatic search readings have a separate retry budget for each model. It adds up to 14 seconds to each delay and retries on the next poll. Restarting clears the delay but not the limit of three attempts. Invalid audio and HTTP responses 400, 413, 415 and 422 stop automatic retries immediately. After a repair, retry the individual call. Replacing the audio or changing the model version permits fresh attempts.
 
 An alternative uses a local OpenAI-compatible transcription server. Set `endpoint`, `model`, `version`, `verifier` and `verifier_version` under `[speech]`. The two model names must differ. The endpoint must be numeric loopback HTTP with a port and path. Both readings must agree before text is accepted. Watching this profile also requires `[gpu]` with a shared `lock` path and `nvidia-smi`; the worker defers when the card has less than 6144 MiB free.
 
 For automatic search readings, use `python`, `directory`, `version` and optional `batch_size` under `[speech]`, plus `[speech.airband]` with `endpoint`, `model` and `version`, and `[gpu]` with `lock`. The default batch size is 24, with a maximum of 32. The separate Python 3.12 GPU environment and pinned dependencies are listed in [the batch worker](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/cohere_batch.py). Cohere reads every eligible call and the local airband server also reads `airband-am` and `military-am` by default. These readings are not verified. Each model and version has its own row in `automatic_transcripts`; change the version when weights change. Search shows their model names and warns that the text may contain mistakes. Search sync copies each model's reading with its state and settings, and joins them into one searchable text per call, marked as automatic; the optional embedding sender can read individual transcripts when you enable speech.
 
-For a verified GPU profile, use `python`, `directory`, `version`, `parakeet` and `verifier_version` under `[speech]`, plus the GPU `lock`. Install the `speech` extra for the CPU verifier. This profile compares two Cohere readings with Parakeet and withholds text unless `minimum` is set above zero and at most one. Measure that threshold on labelled local calls before relying on it. The default batch size is 16, with a maximum of 32, and calls over 30 seconds remain unclear.
+For a verified GPU profile, use `python`, `directory`, `version`, `parakeet` and `verifier_version` under `[speech]`, plus the GPU `lock`. Install the `speech` extra for the CPU verifier. This profile compares two Cohere readings with Parakeet and withholds text unless `minimum` is set above zero and at most one. Measure that threshold on labelled local calls before relying on it. The default batch size is 16, with a maximum of 32. All windows must pass verification.
+
+For local models, set `speech.ten_vad` to a local TEN VAD ONNX file and install the `speech` extra in the listener. On calls longer than 30 seconds the reader looks for pauses and shares two seconds between windows. Without the model or a suitable pause, it keeps the overlap and uses full windows. HTTP servers still receive the original MP3. No reader uses enhanced listening copies. Change the automatic model version after changing the window settings.
 
 After grouping, the worker can label speakers from radio sources. To compare anonymous voices, install a local Sherpa ONNX speaker model and set `model`, `version` and `threshold` in `[speakers]`. The default threshold is `0.55`; allowed values are `0.35` to `1`. A short or ambiguous voice can remain unlabelled. Acoustic vectors are discarded after each conversation. Synthetic tests cover the transcription queue and grouping; model accuracy on your recordings is not guaranteed.
 
@@ -471,22 +560,25 @@ The transcription settings file is separate from the sweep configuration. Choose
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `speech.backend` | inferred from the other settings | Choose `parakeet` (CPU), `http` (local server), `cohere` (verified GPU) or `automatic` (unverified search). Existing files need no change. Naming the same profile does not reprocess completed calls. |
-| `speech.directory` | required | Local model directory for Parakeet or Cohere. |
-| `speech.version` | required | Operator-supplied model version. |
+| `speech.backend` | inferred from the other settings | Choose `parakeet` (CPU), `http` (local server), `cohere` (verified GPU), `automatic` (unverified search) or `openvino` (grouped replica). Existing files need no change. Naming the same profile does not reprocess completed calls. |
+| `speech.directory` | required for CUDA and Parakeet | Local model directory for Parakeet or Cohere. |
+| `speech.ten_vad` | unset | Local TEN VAD model for pause detection on long calls. |
+| `speech.word_timestamps` | `false` | Request native Cohere word times from a compatible local model. |
+| `speech.version` | required for SQLite | Operator-supplied model version. |
 | `speech.python` | required for Cohere | Python executable for the GPU worker. |
 | `speech.parakeet` | required for verified Cohere | Local Parakeet verifier directory. |
 | `speech.verifier_version` | required for verified Cohere or HTTP | Verifier model version. |
 | `speech.minimum` | unset | Verified Cohere confidence threshold; unset withholds text. |
 | `speech.batch_size` | `16` verified, `24` automatic | Cohere batch size, from 1 to 32. |
 | `speech.endpoint` | required for HTTP | Local transcription endpoint. |
-| `speech.model` | required for HTTP | First model name. |
+| `speech.model` | required for HTTP, `cohere-transcribe-2` for Cohere | First HTTP model name or the Cohere variant, including `cohere-transcribe-2-nano`. |
 | `speech.verifier` | required for HTTP | Independent verifier model name. |
 | `speech.airband.endpoint` | required for automatic | Local airband transcription endpoint. |
 | `speech.airband.model` | required for automatic | Airband model name. |
+| `speech.airband.prompt` | unset | Optional vocabulary hint for the local server, only for `speech.airband.protocols`. Change the specialist version if you change the hint. |
 | `speech.airband.version` | required for automatic | Airband model version. |
 | `speech.airband.protocols` | `["airband-am", "military-am"]` | Protocols sent to the airband model. |
-| `gpu.lock` | unset | Shared lock path; required for Cohere and the HTTP watcher. |
+| `gpu.lock` | unset | Shared lock path; required for CUDA and the HTTP watcher. |
 | `speakers.model` | `""` | Optional local speaker model path. |
 | `speakers.version` | `"1"` | Speaker model version. |
 | `speakers.threshold` | `0.55` | Minimum anonymous speaker match score. |
@@ -502,6 +594,33 @@ in `cohere` and the OpenVINO GenAI INT8 export of the
 [ATC fine-tune](https://huggingface.co/jacktol/whisper-large-v3-finetuned-for-ATC/tree/d82c726fc7021239f28988126005285ee91c338e)
 in `atc`. The worker runs offline.
 
+For CUDA or OpenVINO, `speech.model` selects `cohere-transcribe-2` (default)
+or `cohere-transcribe-2-nano`. Keep the matching CUDA weights in the configured
+directory. OpenVINO reads Nano from `cohere-nano` instead of `cohere`. The
+reader expects an encoder and decoder with stacked caches and static layer,
+head and head-width dimensions. The two models keep separate readings.
+
+For word times set `speech.word_timestamps = true` and install torchaudio
+matching the worker's Torch build. This needs the alignment tokenizer and,
+for OpenVINO, an encoder with the `word_timestamp_logits` output. Text-only
+exports cannot produce word times. Use new versions for changed CUDA settings.
+The replica resumes existing readings rather than replacing them.
+
+Stop the previous writer. Use `airsweeper listen transcribe --config speech.toml`
+without a SQLite database. The root list takes one or two audio mounts.
+
+```toml
+[speech]
+backend = "openvino"
+dsn_file = "writer.dsn"
+root = ["/stored/results=/media/results"]
+models = "/models"
+python = "/opt/speech/bin/python"
+timeout = 180
+```
+
+For a read-only comparison use the module command:
+
 ```sh
 python -m airsweeper.listen.openvino_job --dsn-file writer.dsn \
   --root /stored/results=/media/results --models /models --python /opt/speech/bin/python --check 20
@@ -513,7 +632,9 @@ to catch up. Add `--watch` to poll every five minutes when idle. Use
 `--status` with the private login file alone for counts. Keep grouping the
 calls as results arrive. The job processes one reception per group and links
 its text to the other copies. Airband and military AM use ATC, the other
-eligible calls use Cohere. A call has 180 seconds by default and three attempts.
+eligible calls use Cohere. A call has 180 seconds by default and up to three attempts.
+The watcher uses the same delays as the SQLite watcher. A single run retries
+without waiting. Invalid audio stops retries until the stored MP3 path changes.
 Restarting resumes unfinished work. Automatic words can be wrong.
 
 ## Search a private copy

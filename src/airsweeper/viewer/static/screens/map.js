@@ -1,6 +1,7 @@
 import { positionFilters } from "../actions/map.js";
 import { link } from "../core/address.js";
 import { get } from "../core/api.js";
+import { line } from "../core/chart.js";
 import { inform } from "../core/dialog.js";
 import { h, svg } from "../core/dom.js";
 import { keepSortFocus, redraw } from "../core/focus.js";
@@ -13,6 +14,8 @@ import { table } from "../core/rows.js";
 import { message } from "../core/states.js";
 import { full } from "../core/time.js";
 import { background } from "./map/tiles.js";
+import { playback, replayTime, segments } from "./map/playback.js";
+import { downloads, overlays } from "./map/layers.js";
 
 const SIZE = 200;
 const item = ({ key, recording: rec }) => ({ key, rec });
@@ -23,6 +26,12 @@ const senderLink = (who, { from, to }) =>
 const hue = (i) => (i * 137.508 + 220) % 360;
 const ink = (groups, who) => who ? { "--station-hue": hue(groups.get(who.id).colour) } : {};
 const number = (n, unit) => n === null ? "unknown" : `${n} ${unit}`;
+
+const motion = (p) => [
+  `Height ${number(p.altitude_m, "m")}`, `Speed ${number(p.speed_kmh, "km/h")}`,
+  `Course ${number(p.course_deg, "°")}`, `SNR ${number(p.snr_db, "dB")}`,
+  p.accuracy_m && `Accuracy ${p.accuracy_m} m`, p.cell_minutes && `Grid ${p.cell_minutes}′`,
+].filter(Boolean).join(" · ");
 
 const COLUMNS = [
   ["t", "Time", (p) => full(p.t)],
@@ -64,10 +73,14 @@ function plot(points) {
   const at = new Map();
   for (const p of points) {
     const x = longitude(p);
-    const y = (1 - Math.asinh(Math.tan(p.latitude * Math.PI / 180)) / Math.PI) / 2;
+    const y = mercatorY(p.latitude);
     at.set(addressOf(p), [x < start ? x + 1 : x, y]);
   }
   return at;
+}
+
+function mercatorY(latitude) {
+  return (1 - Math.asinh(Math.tan(latitude * Math.PI / 180)) / Math.PI) / 2;
 }
 
 function nearby(points) {
@@ -79,7 +92,7 @@ function nearby(points) {
   const reports = points.map((p) => h("li", {}, h("button", {
     class: "btn", type: "button", on: { click: () => choose(p) },
   }, h("strong", {}, full(p.t)), h("span", {}, stationName(p.station), " · ", p.report),
-  h("small", { class: "quiet" }, p.latitude.toFixed(6), ", ", p.longitude.toFixed(6)))));
+  h("small", { class: "quiet" }, p.latitude.toFixed(6), ", ", p.longitude.toFixed(6)), h("small", {}, motion(p)))));
   const box = inform(`${points.length} nearby reports`, h("ol", { class: "map-reports" }, reports));
 }
 
@@ -100,27 +113,33 @@ function pin(p, groups) {
     node.classList.toggle("cluster", n > 1);
     const title = `Show ${n} nearby reports`;
     node.setAttribute("aria-label", n > 1 ? title : `Open point: ${name}, ${when}`);
-    node.dataset.tip = n > 1 ? title : `${name}\n${when}`;
+    node.dataset.tip = n > 1 ? title : `${name}\n${when}\n${motion(p)}`;
     if (n > 1) node.setAttribute("aria-haspopup", "dialog");
     else node.removeAttribute("aria-haspopup");
     node.replaceChildren(n > 1 ? String(n) : label || "");
+    if (n === 1 && Number.isFinite(p.course_deg)) node.append(h("i", { class: "map-bearing",
+      "aria-hidden": "true", style: { transform: `rotate(${p.course_deg}deg)` } }));
   }
   return marker;
 }
 
-function grid(points, groups, signal) {
+function grid(points, groups, selected, ctx, isolate) {
+  const { signal } = ctx;
+  let cutoff, colour = "station", trails = true;
   const at = plot(points);
   const ys = [...at.values()].map(([, y]) => y), xs = [...at.values()].map(([x]) => x);
   const west = Math.min(...xs), east = Math.max(...xs), north = Math.min(...ys), south = Math.max(...ys);
-  const paths = points.filter((p) => p.previous && at.has(addressOf(p.previous))).map((p) => ({
-    from: at.get(addressOf(p.previous)), to: at.get(addressOf(p)),
-    line: svg("line", { style: ink(groups, p.station) }),
-  }));
+  function paint(p) {
+    if (colour === "station") return ink(groups, p.station);
+    if (!Number.isFinite(p[colour])) return { "--station-colour": "var(--ink-2)" };
+    const fraction = Math.min(1, Math.max(0, p[colour] / (colour === "altitude_m" ? 30000 : 300)));
+    return { "--station-hue": 240 * (1 - fraction) };
+  }
   const markers = points.map((p) => pin(p, groups));
   const visible = [];
   const halo = svg("path");
-  const layer = h("div", { class: "map-layer" },
-    svg("svg", { "aria-hidden": "true" }, halo, paths.map((p) => p.line)), markers.map((m) => m.node));
+  const routes = svg("svg", { "aria-hidden": "true" });
+  const layer = h("div", { class: "map-layer" }, routes, markers.map((m) => m.node));
   const canvas = h("canvas", { "aria-hidden": "true" });
   const credit = h("small", { class: "map-credit", hidden: true }, "© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright");
   const map = h("div", { class: "map-grid", tabindex: "0", role: "region", "aria-label": "Position grid. Arrow keys pan, plus and minus zoom." },
@@ -129,7 +148,14 @@ function grid(points, groups, signal) {
   // Keep the centre in world units. All layers use the same undistorted scale in pixels.
   let x, y, world, drag, current, frame, fitted = true;
   const redraw = () => { frame ??= requestAnimationFrame(draw); };
-  const tiles = background(canvas, credit, redraw, signal);
+  const status = h("small", { class: "quiet", role: "status" }, "Loading local map…");
+  const tiles = background(canvas, credit, status, redraw, signal);
+  const overlay = overlays(redraw);
+  layer.prepend(overlay.layer);
+  for (const marker of markers) {
+    for (const name of ["pointerenter", "focus"]) marker.node.addEventListener(name, () => overlay.hover(marker));
+    for (const name of ["pointerleave", "blur"]) marker.node.addEventListener(name, () => overlay.hover(null));
+  }
   function draw() {
     frame = undefined;
     const width = map.clientWidth, height = map.clientHeight;
@@ -148,7 +174,7 @@ function grid(points, groups, signal) {
     for (const marker of markers) {
       const { p, node } = marker;
       const [px, py] = screen(at.get(addressOf(p)));
-      const outside = px < 0 || px > width || py < 0 || py > height;
+      const outside = p.t > cutoff || px < 0 || px > width || py < 0 || py > height;
       const near = !outside && visible.find((m) => Math.hypot(px - m.px, py - m.py) < 34);
       node.hidden = outside || !!near;
       if (near) near.members.push(p);
@@ -165,14 +191,22 @@ function grid(points, groups, signal) {
     }
     for (const marker of visible) {
       marker.update();
+      marker.node.style.removeProperty("--station-colour");
+      marker.node.style.removeProperty("--station-hue");
+      for (const [key, value] of Object.entries(paint(marker.p))) marker.node.style.setProperty(key, value);
       marker.node.classList.toggle("current", marker.members.includes(current));
     }
     let outline = "";
-    for (const { line, from, to } of paths) {
-      const [x1, y1] = screen(from), [x2, y2] = screen(to);
-      for (const [key, value] of Object.entries({ x1, y1, x2, y2 })) line.setAttribute(key, value);
+    const position = (p) => screen(at.get(addressOf(p)));
+    overlay.draw(active, position, ([lon, lat]) => {
+      const u = (lon + 180) / 360;
+      return screen([u + Math.round((west + east) / 2 - u), mercatorY(lat)]);
+    }, world);
+    const lines = trails ? segments(active, addressOf, selected, position) : [];
+    routes.replaceChildren(halo, ...lines.map(({ from: [x1, y1], to: [x2, y2], point }) => {
       outline += `M${x1} ${y1}L${x2} ${y2}`;
-    }
+      return svg("line", { x1, y1, x2, y2, style: paint(point) });
+    }));
     halo.setAttribute("d", outline);
     tiles(left, top, world, width, height);
   }
@@ -225,59 +259,137 @@ function grid(points, groups, signal) {
     drag = e;
   });
   map.addEventListener("lostpointercapture", () => { drag = undefined; });
+  let active, onSeek;
+  const files = downloads(signal);
+  const replay = playback(points, ctx, (time) => {
+    cutoff = time;
+    active = points.filter((p) => p.t <= cutoff);
+    files.update(active);
+    onSeek?.(active);
+    redraw();
+  });
+  const tracks = button("Tracks (T)", () => {
+    trails = !trails;
+    tracks.setAttribute("aria-pressed", trails);
+    redraw();
+  }, { cls: "small", pressed: true });
+  const labels = button("Labels (L)", () => {
+    labels.setAttribute("aria-pressed", !layer.classList.toggle("hide-labels"));
+  }, { cls: "small", pressed: true });
+  function shortcut(e) {
+    if (!map.isConnected || ctx.item || e.isComposing || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.repeat ||
+        e.target.closest("input,select,textarea,[contenteditable],dialog,aside[aria-label='Details']")) return;
+    const key = e.key.toLowerCase();
+    if (key === "t") tracks.click();
+    else if (key === "l") labels.click();
+    else if (key === "h") reset();
+    else if (key === "i") {
+      const target = visible.find((m) => m.node === e.target || m.node.matches(":hover")) || visible.find((m) => m.p.station);
+      if (selected || target?.p.station) isolate(selected ? "" : target.p.station.id);
+    } else return;
+    e.preventDefault();
+  }
+  // T normally tags the open item. Reserve it only on a map without Details.
+  document.addEventListener("keydown", (e) => {
+    if (e.key.toLowerCase() === "t") shortcut(e);
+  }, { capture: true, signal });
+  document.addEventListener("keydown", shortcut, { signal });
+  const colourBy = field("Colour by", { name: "colour", options: [["station", "Station"],
+    ["altitude_m", "Height (0 to 30,000 m)"], ["speed_kmh", "Speed (0 to 300 km/h)"]],
+    on: { change: (e) => { colour = e.target.value; redraw(); } } });
   const zoomers = h("div", { class: "map-zoom", role: "group", "aria-label": "Map view" },
     button("+", () => zoom(1.5), { cls: "small", aria: "Zoom in" }),
     button("−", () => zoom(1 / 1.5), { cls: "small", aria: "Zoom out" }),
-    button("Fit points", reset, { cls: "small" }));
-  return { zoomers, map, show(p) {
-    current = p;
-    if (!fitted && !visible.some((m) => m.members.includes(p))) [x, y] = at.get(addressOf(p));
-    redraw();
-  } };
+    button("Fit points", reset, { cls: "small" }), tracks, labels, status);
+  replay.controls.append(colourBy);
+  const extras = [overlay.controls, files.controls];
+  return { zoomers, map, replay, extras,
+    observe(run) { onSeek = run; run(active); },
+    show(p) {
+      current = p;
+      if (p && !fitted && !visible.some((m) => m.members.includes(p))) [x, y] = at.get(addressOf(p));
+      redraw();
+    },
+  };
 }
 
-function mapView(points, groups, selected, { signal, filters }) {
-  const { map, zoomers, show } = grid(points, groups, signal);
-  const legend = h("ul", { class: "map-legend" },
-    [...groups.values()].filter(({ who }) => !selected || selected === who.id).map(({ who, points }) =>
-      h("li", { style: ink(groups, who) }, h("i", { "aria-hidden": "true" }),
-        senderLink(who, filters),
-        h("small", { class: "quiet" }, `${count(points.length)} ${points.length === 1 ? "point" : "points"}`))),
-    !selected && points.some((p) => !p.station) && h("li", {}, h("i", { class: "unattributed", "aria-hidden": "true" }), "Unknown sender"));
+function mapView(points, groups, selected, ctx, isolate, sync) {
+  const { filters } = ctx;
+  const { map, zoomers, show, replay, extras, observe } = grid(points, groups, selected, ctx, isolate);
+  const legend = h("ul", { class: "map-legend" });
+  const totals = new Map();
+  for (const { who } of groups.values()) {
+    if (selected && selected !== who.id) continue;
+    const total = h("small", { class: "quiet" });
+    totals.set(who.id, total);
+    legend.append(h("li", { style: ink(groups, who) }, h("i", { "aria-hidden": "true" }), senderLink(who, filters), total));
+  }
+  const unknown = h("li", {}, h("i", { class: "unattributed", "aria-hidden": "true" }), "Unknown sender");
+  legend.append(unknown);
+  function update(active) {
+    sync(active);
+    const counts = new Map();
+    for (const { station } of active) counts.set(station?.id, (counts.get(station?.id) || 0) + 1);
+    unknown.hidden = !counts.has(undefined);
+    for (const [id, total] of totals) {
+      const n = counts.get(id) || 0;
+      total.textContent = `${count(n)} ${n === 1 ? "point" : "points"}`;
+    }
+  }
   const side = h("aside", { class: "card map-stations", "aria-label": "Stations on this page" }, h("h2", {}, "Stations"), legend);
-  if (selected) {
+  if (!selected) observe(update);
+  else {
     const ordered = [...points].reverse(); // the API presents newest first
     let index = 0;
     const readout = h("p", { class: "small", role: "status" });
     const previous = button("Previous point", () => step(-1), { cls: "small" });
     const next = button("Next point", () => step(1), { cls: "small" });
     const open = button("Open packet", () => openItem(item(ordered[index])), { cls: "small" });
+    let available;
     function step(by) {
       index += by;
       const p = ordered[index];
+      if (index >= available) return replay.jump(p.t);
       show(p);
-      readout.textContent = `Point ${index + 1} of ${ordered.length}: ${full(p.t)}`;
-      previous.disabled = index === 0;
+      readout.textContent = p ? `Point ${index + 1} of ${ordered.length}: ${full(p.t)}` : "No reports yet at this time.";
+      open.disabled = !p;
+      previous.disabled = index <= 0;
       next.disabled = index === ordered.length - 1;
     }
-    step(0);
-    side.append(h("div", { class: "map-step" }, readout, h("div", { class: "acts" }, previous, next, open)));
+    const charts = h("div");
+    side.append(h("div", { class: "map-step" }, readout, h("div", { class: "acts" }, previous, next, open)), charts);
+    observe((active) => {
+      update(active);
+      available = active.length;
+      index = Math.min(Math.max(0, index), available - 1);
+      step(0);
+      charts.replaceChildren();
+      for (const [key, label, unit] of [["altitude_m", "Height", "m"], ["snr_db", "SNR", "dB"]]) {
+        const samples = ordered.slice(0, available).flatMap((p, i) => Number.isFinite(p[key]) ? [{
+          x: Date.parse(p.t), y: p[key], breakBefore: !p.previous || !Number.isFinite(ordered[i - 1]?.[key]),
+          open: () => step(i - index),
+        }] : []);
+        if (samples.length) charts.append(h("h3", {}, label), line({ label, points: samples, small: true,
+          showX: (t) => full(new Date(t).toISOString()), showY: (v) => number(v, unit), y: label }));
+      }
+    });
   }
-  return h("div", { class: "map-layout" }, h("div", {}, map, zoomers), side);
+  return h("div", { class: "map-layout" }, h("div", {}, map, zoomers, replay.controls, extras), side);
 }
 
 function render(view, ctx) {
-  const { after, station, ...search } = ctx.filters;
+  const { after, station, replay, ...search } = ctx.filters;
   const filters = positionFilters(search);
   const selected = station?.[0] || "";
   const tab = ctx.tab === "list" ? "list" : undefined;
-  const viewLink = (tab, changes = {}, sort = ctx.sort) => link("map", { tab, sort, filters: { ...filters, after, station, ...changes } });
+  const viewLink = (tab, changes = {}, sort = ctx.sort) => link("map", { tab, sort, filters: { ...filters, after, station, replay: ctx.filters.replay, ...changes } });
   const openSearch = anchor("Open in Search", link("search", { filters }));
   const labels = Object.entries(filters).flatMap(([name, values]) => values.map((v) => h("span", { class: "tag" }, name === "q" ? v : describe(name, v))));
   const content = h("div");
   if (tab) keepSortFocus(content, ctx.go);
-  view.append(...ctx.head("Checked location reports, not proof of who sent them.", openSearch),
-    tabs("Position view", [["Map", viewLink(undefined), !tab], ["List", viewLink("list", {}, ctx.sort || "-t"), !!tab]]),
+  const listLink = () => viewLink("list", {}, ctx.sort || "-t");
+  const navigation = tabs("Position view", [["Map", viewLink(undefined), !tab], ["List", listLink(), !!tab]]);
+  view.append(...ctx.head("Checked location reports, not proof of who sent them.", openSearch), navigation,
     h("div", { class: "map-filters", "aria-label": "Search filters" }, labels), content);
 
   function draw(reply) {
@@ -289,7 +401,9 @@ function render(view, ctx) {
     }
     const ordered = [...groups.values()].sort((a, b) => a.who.id.localeCompare(b.who.id));
     ordered.forEach((group, colour) => { group.colour = colour; });
-    const points = selected ? groups.get(selected)?.points || [] : reply.points;
+    const reports = selected ? groups.get(selected)?.points || [] : reply.points;
+    const limit = tab && replayTime(ctx);
+    const points = limit ? reports.filter((p) => p.t <= limit) : reports;
     const gaps = points.filter((p) => p.gap).length;
     const where = reply.searched_back_to && full(reply.searched_back_to);
     const pages = h("div", { class: "acts map-pages" },
@@ -300,32 +414,40 @@ function render(view, ctx) {
       title: selected ? "This station has no points on this page" : "No positions on this page",
       text: "Look at earlier positions or change the filters in Search.",
     });
+    const isolate = (station) => ctx.go(viewLink(tab, { station }), { replace: true });
     const picker = field("Station on this page", {
       name: "station", value: selected, options: [["", "All stations and unknown senders"], ...ordered.map(({ who }) => [who.id, stationName(who)]),
         ...(selected && !groups.has(selected) ? [[selected, "Station not on this page"]] : [])],
-      on: { change: (e) => ctx.go(viewLink(tab, { station: e.target.value }), { replace: true }) },
+      on: { change: (e) => isolate(e.target.value) },
     });
     const info = tab ? null : h("p", { class: "quiet small map-info" },
       "Drag to pan. Scroll to zoom at the pointer. Unknown senders never join a trail. ",
-      `Trails stop at gaps over ${reply.gap_seconds / 3600} hours and at page boundaries.`,
+      `Trails stop at gaps over ${reply.gap_seconds / 3600} hours and at batch boundaries.`,
       gaps ? ` ${count(gaps)} ${gaps === 1 ? "gap" : "gaps"} in these reports.` : "");
-    content.replaceChildren(h("div", { class: "map-controls" }, picker,
-      h("p", { class: "quiet small", role: "status" }, `${count(points.length)} ${points.length === 1 ? "position" : "positions"} on this page`)),
+    const total = h("p", { class: "quiet small", role: "status" });
+    function sync(active) {
+      navigation.lastElementChild.href = listLink();
+      total.textContent = `${count(active.length)} ${active.length === 1 ? "position" : "positions"} on this page`;
+    }
+    sync(points);
+    content.replaceChildren(h("div", { class: "map-controls" }, picker, total),
       ...reply.notes.map((note) => h("p", { class: "quiet small" }, note)),
-      ...(info ? [info] : []), points.length ? tab ? list(points, ctx) : mapView(points, groups, selected, ctx) : empty, pages);
+      ...(info ? [info] : []), points.length ? tab ? list(points, ctx) : mapView(points, groups, selected, ctx, isolate, sync) : empty, pages);
   }
 
   async function load() {
     content.replaceChildren(message("loading", { title: "Loading positions" }));
     try {
       let reply, from = after?.[0];
-      // A first read can run out of time before it finds one. That is not the end, so go on by itself.
+      const points = [];
+      // Bound the overview even when a sparse read finds nothing before its time limit.
       for (let reads = 0; reads < 5; reads++) {
         reply = await get("/positions", { ...question(filters), after: from, limit: SIZE }, ctx.signal);
-        if (reply.points.length || reply.complete) break;
+        points.push(...reply.points);
+        if (reply.complete || points.length >= 5 * SIZE) break;
         from = reply.after;
       }
-      if (!ctx.signal.aborted) redraw(() => draw(reply));
+      if (!ctx.signal.aborted) redraw(() => draw({ ...reply, points }));
     } catch (error) {
       if (ctx.signal.aborted) return;
       if (error.retry === undefined) console.error(error);
