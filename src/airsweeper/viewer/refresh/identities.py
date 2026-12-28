@@ -48,14 +48,14 @@ async def _identities(conn: AsyncConnection, recording: UUID) -> None:
             WHERE e.recording_id=(SELECT id FROM radio.recording WHERE uid=%(recording)s)),
         known AS MATERIALIZED {_KNOWN},
         used AS (INSERT INTO viewer_derived.identity_hour
-            SELECT %(recording)s,hour,i.id,roles,kind,what,events,first_t,last_t
+            SELECT %(recording)s,hour,i.id,roles,kind,what,sum(events),min(first_t),max(last_t)
             FROM (SELECT hour,party_id,roles,kind,what,count(*) AS events,min(t) AS first_t,max(t) AS last_t
-                FROM heard GROUP BY 1,2,3,4,5) n JOIN known i USING(party_id))
+                FROM heard GROUP BY 1,2,3,4,5) n JOIN known i USING(party_id) GROUP BY 2,3,4,5,6)
         INSERT INTO viewer_derived.met_hour
-        SELECT %(recording)s,hour,a.id,b.id,kind,events,first_t,last_t
+        SELECT %(recording)s,hour,a.id,b.id,kind,sum(events),min(first_t),max(last_t)
         FROM (SELECT h.hour,h.party_id AS one,o.party_id AS other,h.kind,count(*) AS events,
                 min(h.t) AS first_t,max(h.t) AS last_t
             FROM heard h JOIN heard o ON o.id=h.id AND o.party_id<>h.party_id GROUP BY 1,2,3,4) n
-        JOIN known a ON a.party_id=one JOIN known b ON b.party_id=other""",
+        JOIN known a ON a.party_id=one JOIN known b ON b.party_id=other GROUP BY 2,3,4,5""",
         values,
     )

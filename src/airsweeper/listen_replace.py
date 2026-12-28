@@ -27,7 +27,7 @@ class Event:
 _INCOMING = "uid,rid,protocol,reader,version,kind,event_key,t,hz,v,f"
 _PROJECTIONS = {
     "ready": f"{_INCOMING},pid,did,eid",
-    "people": "eid,t,scheme,value,role",
+    "people": "eid,t,scheme,value,role,network",
     "owners": "eid,party_id",
 }
 
@@ -54,7 +54,7 @@ def _stage(pg, recording_id, reader, version, events):
             reader text, version text, kind event_kind, event_key text, t timestamptz, hz bigint,
             v jsonb, f jsonb);
             CREATE TEMP TABLE ready(LIKE incoming, pid smallint, did smallint, eid bigint);
-            CREATE TEMP TABLE people(eid bigint,t timestamptz,scheme text,value text,role text);
+            CREATE TEMP TABLE people(eid bigint,t timestamptz,scheme text,value text,role text,network text);
             CREATE TEMP TABLE owners(eid bigint,party_id bigint);
             CREATE TEMP TABLE affected_party(party_id bigint)""",
             prepare=False,

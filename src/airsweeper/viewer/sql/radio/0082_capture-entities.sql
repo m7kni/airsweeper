@@ -1,3 +1,25 @@
+-- Unknown networks stay distinct from every known network. A party's explicit
+-- namespace wins over the shared system identifier on the event.
+ALTER TABLE party DROP CONSTRAINT party_scheme_value_key,
+    ADD COLUMN network text NOT NULL DEFAULT '',
+    ADD UNIQUE (scheme, network, value);
+CREATE INDEX party_by_value ON party(scheme,value);
+CREATE FUNCTION party_network(person jsonb, fields jsonb) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT coalesce(nullif(person->>'network',''), nullif(fields->>'network',''),
+        nullif(fields#>>'{decoded,network}',''), nullif(fields->>'system_id',''),
+        nullif(fields#>>'{decoded,system_id}',''), nullif(fields->>'system',''),
+        nullif(fields#>>'{decoded,system}',''), '')
+$$;
+
+-- Do the arithmetic in UTC, independent of the session's daylight saving rules.
+ALTER TABLE recording ALTER COLUMN seconds TYPE double precision;
+ALTER TABLE recording ADD COLUMN span tstzrange GENERATED ALWAYS AS (
+    CASE WHEN seconds IS NOT NULL THEN tstzrange(start,
+        ((start AT TIME ZONE 'UTC') + seconds * interval '1 second') AT TIME ZONE 'UTC','[)') END
+) STORED;
+CREATE INDEX recording_by_span ON recording USING gist(span);
+
 -- A profile describes a setting, not a physical receiver or its serial number.
 CREATE TABLE receiver_profile (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

@@ -70,8 +70,8 @@ async def _parties(conn: AsyncConnection, recording: UUID) -> None:
         totals AS (SELECT hour,party_id,role,kind,count(*) AS events,min(t) AS first_t,max(t) AS last_t
             FROM heard GROUP BY 1,2,3,4),
         used AS (INSERT INTO viewer_derived.party_hour
-            SELECT %(recording)s,hour,i.id,role,kind,events,first_t,last_t
-            FROM totals JOIN known i USING(party_id)),
+            SELECT %(recording)s,hour,i.id,role,kind,sum(events),min(first_t),max(last_t)
+            FROM totals JOIN known i USING(party_id) GROUP BY 2,3,4,5),
         named AS (SELECT h.id,h.hour,h.t,h.kind,
                 min(h.party_id) FILTER (WHERE h.role IN ('sender','source')) AS sender,
                 max(h.party_id) FILTER (WHERE h.role IN ('sender','source')) AS other_sender,
@@ -84,7 +84,8 @@ async def _parties(conn: AsyncConnection, recording: UUID) -> None:
             min(t) AS first_t,max(t) AS last_t FROM named
             WHERE sender=other_sender AND receiver=other_receiver AND sender<>receiver GROUP BY 1,2,3,4)
         INSERT INTO viewer_derived.pair_hour
-        SELECT %(recording)s,hour,a.id,b.id,kind,events,first_t,last_t
-        FROM counted JOIN known a ON a.party_id=sender JOIN known b ON b.party_id=receiver""",
+        SELECT %(recording)s,hour,a.id,b.id,kind,sum(events),min(first_t),max(last_t)
+        FROM counted JOIN known a ON a.party_id=sender JOIN known b ON b.party_id=receiver
+        GROUP BY 2,3,4,5""",
         values,
     )
