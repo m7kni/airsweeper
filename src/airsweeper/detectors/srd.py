@@ -2,7 +2,8 @@
 
 Wireless M-Bus: EN 13757-4 as set out in Texas Instruments SWRA234 (modes S and T: chip rates with their tolerances,
 sync words, blocks, CRC) and SWRA522 (mode C sync words); the 3-of-6 table and frame format B were checked against the
-decoder in rtl_433. Z-Wave: ITU-T G.9959 (01/2015), clauses 7.1.2, 7.1.3 and 8.1.3. Sigfox: rates and modulation from
+decoder in rtl_433. ELL and AFL control information: EN 13757-4 and EN 13757-7, see also OMS volume 2.
+Z-Wave: ITU-T G.9959 (01/2015), clauses 7.1.2, 7.1.3 and 8.1.3. Sigfox: rates and modulation from
 draft-zuniga-lpwan-sigfox-system-description, frame types from the renard project. Delta Dore X3D: the maker publishes
 nothing, so the frame is as the notes in rtl_433 (deltadore_x3d.c) describe it, and the whitening is the CCITT one of NXP
 AN5070, clause 5.2. Smart meter Zigbee: Zigbee specification 05-3474-23, annex D.12 (channels, rate, start of a frame).
@@ -16,7 +17,8 @@ CC1101 framing follows the TI datasheet and design note DN509. The 2.4 kBd paire
 is empirical. Mode N format B follows EN 13757-4. The paired 19.2 kBd format uses CRC-16/IBM-3740 from the RevEng catalogue.
 The 23 kBd hopping format has Si443x sync and CRC-16/ARC. The V.23 tones follow ITU-T V.23 and the
 serial frame uses CRC-16/KERMIT. Both reflected CRCs follow the RevEng catalogue. The 2400 baud
-meter format follows EN 13757-4 format A with mode N sync. These layouts identify no product.
+meter format follows EN 13757-4 format A with mode N sync. The Manchester message at 7812.5 bit/s is
+empirical, with CRC-8 polynomial 0x07 and start value 0xFF. These layouts identify no product.
 """
 
 from __future__ import annotations
@@ -310,6 +312,7 @@ PACKETS = (
     "fhss-23000",
     "mbus-2400",
     "v23-kermit",
+    "manchester-7812",
 )
 R2 = _Mode("R2", "zwave", 40_000, 0.01, (40_000, 170_000))
 MODES = (
@@ -329,6 +332,7 @@ MODES = (
     _Mode("Si443x", "si443x", 9600, 0.01, (55_000, 170_000)),
     _Mode("Si443x", "si443x", 4800, 0.01, (55_000, 170_000)),
     _Mode("Telemetry", "telemetry-crc8", 2420.25, 0.01, (45_000, 140_000)),
+    _Mode("Manchester", "manchester-7812", 15_625, 0.01, (60_000, 180_000)),
     _Mode("T/C", "wmbus", 100_000, 0.12, (60_000, 400_000)),
     _Mode("S", "wmbus", 32_768, 0.03, (60_000, 300_000)),
     _Mode("R3", "zwave", 100_000, 0.01, (70_000, 260_000)),
@@ -346,6 +350,9 @@ SYNC_CA = _bits(f"{0x54CD:016b}")
 SYNC_CB = _bits(f"{0x543D:016b}")
 SYNC_ZWAVE = _bits("01010101" * 4 + "11110000")
 SYNC_X3D = _bits(f"{0xAA8169967E:040b}")
+# the end of the preamble, two pairs that break the Manchester rule, then thirteen fixed bits
+SYNC_MANCHESTER = _bits("10" * 8 + "10110100" + "10100101101001010101011001")
+MANCHESTER_OCTETS = (17, 14)
 X3D_MESSAGES = ("sensor", "standard", "setup", "beacon")
 X3D_LONGEST = 64
 # the end of the preamble, the start marker, then a header that always says: one rate, short checksum, whitened,
@@ -373,6 +380,10 @@ def _format_b_good(data: bytes) -> bool:
     return len(data) >= 131 and _mbus_good(data[:128]) and _mbus_good(data[128:])
 
 
+# Treat ELL and AFL as protected without interpreting the inner layers.
+MBUS_PROTECTED_CI = frozenset({0x8C, 0x8D, 0x8E, 0x8F, 0x90})
+
+
 def _mbus(data: bytes, mode: str, layout: str) -> _Frame | None:
     """Check a frame that starts at its length byte. Format A has a CRC for each block, B one for up to 128 bytes."""
     if len(data) < 12 or data[0] < 10:
@@ -387,6 +398,9 @@ def _mbus(data: bytes, mode: str, layout: str) -> _Frame | None:
         second = data[12 : 12 + min(length - 9, 16) + 2]
         body = second[:-2] if len(second) > 2 and _mbus_good(second) else b""
     encrypted = None
+    knx = layout == "A" and data[2:4] == b"\xff\x03"
+    if good and not knx and body and body[0] in MBUS_PROTECTED_CI:
+        encrypted = True
     # the short and the long header of the transport layer hold the security mode
     for control, at in ((0x7A, 4), (0x72, 12)):
         if good and len(body) > at and body[0] == control:
@@ -706,6 +720,30 @@ def _telemetry(bits: Bits) -> Iterator[_Frame]:
             )
 
 
+def _manchester(bits: Bits) -> Iterator[_Frame]:
+    """Whole octets in Manchester pairs up to a CRC-8, ended by a carrier without pairs."""
+    for at in _find(bits, SYNC_MANCHESTER, 1):
+        most = 16 * (MANCHESTER_OCTETS[0] + 1) + 2
+        chips = bits[at : at + most]
+        pairs = chips[: chips.size // 2 * 2].reshape(-1, 2)
+        broken = np.flatnonzero(pairs[:, 0] == pairs[:, 1])
+        if not broken.size and chips.size == most:
+            continue  # the pairs go on, so this is a longer packet
+        size = (int(broken[0]) if broken.size else len(pairs)) // 8 - 1
+        # The length must come from the end of the pairs, so that the check gets one trial.
+        if size not in MANCHESTER_OCTETS or (broken.size and broken[0] % 8):
+            continue
+        data = _pack(pairs[: 8 * (size + 1), 0])
+        check = 0xFF
+        for byte in data:
+            check ^= byte
+            for _ in range(8):
+                check = (check << 1 ^ (0x07 if check & 0x80 else 0)) & 0xFF
+        if check == 0 and _has_transitions(data):
+            start = _training(bits, at - SYNC_MANCHESTER.size + 16)
+            yield _Frame("manchester-7812", "CRC-8", True, size=size, wire=data, onset=start)
+
+
 def _cc_packet(bits: Bits) -> bytes | None:
     """TI variable length frame with PN9 whitening and CRC-16/CMS."""
     if bits.size < 32:
@@ -1011,6 +1049,8 @@ def _frames(values: Floats, mode: _Mode) -> Iterator[_Frame]:
             yield from _si443x(bits, mode.baud)
         elif mode.name == "Telemetry":
             yield from _telemetry(bits)
+        elif mode.name == "Manchester":
+            yield from _manchester(bits)
         elif mode.name == "T/C":
             yield from _mbus_tc(bits)
         elif mode.name == "S":
@@ -1405,7 +1445,7 @@ class ShortRange:
     """Known frames first. Only when there are none does it fall back on describing the pulses."""
 
     name = "srd"
-    version = 11
+    version = 12
     scope: Literal["channel"] = "channel"
     types = (*PACKETS, "wmbus", "zwave", "x3d", "zigbee-subghz", "ook-device", "fsk-device", "data")
     needs: tuple[str, ...] = ()

@@ -1,7 +1,8 @@
-"""M17 specification 2.2, link setup and packet mode, including appendix E."""
+"""M17 specification 2.2, link setup, stream LICH and packet mode, including appendix E."""
 
 import contextlib
 from collections.abc import Iterator
+from dataclasses import dataclass, field
 from datetime import UTC, timedelta
 
 import numpy as np
@@ -102,8 +103,57 @@ def _packet(symbols: radio.Symbols, hit: radio.Hit) -> dict | None:
     return None
 
 
+def _lich(levels: np.ndarray) -> tuple[int, bytes] | None:
+    """The four Golay words carry five setup bytes and the chunk number."""
+    order, mask = radio._m17_order()
+    bits = (radio.bits_of_levels(levels) ^ mask)[order[:96]]
+    value = 0
+    for received in radio.number(bits.reshape(4, 24)):
+        word, errors = radio.golay_24_12().nearest(int(received))
+        if errors > 3:
+            return None
+        value = value << 12 | word
+    index = (value >> 5) & 7
+    if index >= 6 or value & 31:
+        return None
+    return index, (value >> 8).to_bytes(5)
+
+
+@dataclass
+class _Stream:
+    """A sliding cycle of six consecutive chunks, kept across receive windows."""
+
+    last_sample: int = 0
+    reported: bytes | None = None
+    previous: int = -1
+    chunks: dict[int, tuple[int, bytes]] = field(default_factory=dict)
+
+    def add(self, sample: int, index: int, data: bytes) -> tuple[int, dict] | None:
+        symbol = RATE // radio.M17.baud
+        period = 192 * symbol
+        gap = sample - self.last_sample
+        if abs(gap - period) > symbol or index != (self.previous + 1) % 6:
+            self.chunks.clear()
+        # Do not repeat the initial setup or report it again every 240 ms.
+        if gap > 6 * period:
+            self.reported = None
+        self.previous, self.last_sample = index, sample
+        self.chunks[index] = sample, data
+        if len(self.chunks) < 6:
+            return None
+        raw = b"".join(self.chunks[i][1] for i in range(6))
+        if raw == self.reported or not raw[13] & 1:
+            return None
+        if radio.crc16(np.unpackbits(np.frombuffer(raw, np.uint8)), 0x5935, 0xFFFF):
+            return None
+        self.reported = raw
+        first = self.chunks[(index + 1) % 6][0]
+        return first, _info(raw)
+
+
 def frames(iq: IQ) -> Iterator[tuple[int, dict]]:
     wave = radio.M17
+    stream = _Stream()
     for start in range(0, len(iq), 3 * RATE):
         base = max(0, start - RATE // 10)
         part = iq[base : start + 3 * RATE + 3 * RATE // 2]
@@ -118,6 +168,10 @@ def frames(iq: IQ) -> Iterator[tuple[int, dict]]:
             levels = symbols.read(hit, 8, 184)
             if levels is None:
                 continue
+            # hits accepts either polarity. FF5D is 55F7 upside down, so
+            # undo that inversion before reading the stream's LICH.
+            if (chunk := _lich(-levels)) and (late := stream.add(sample, *chunk)):
+                yield late
             bits = _decode(levels, True)
             if radio.crc16(bits, 0x5935, 0xFFFF):
                 continue
@@ -131,7 +185,9 @@ def frames(iq: IQ) -> Iterator[tuple[int, dict]]:
             order, mask = radio._m17_order()
             if np.count_nonzero(sent != (radio.bits_of_levels(levels) ^ mask)[order]) > 20:
                 continue
-            fields = _info(np.packbits(bits).tobytes())
+            raw = np.packbits(bits).tobytes()
+            stream = _Stream(sample, raw)
+            fields = _info(raw)
             yield sample, fields
             if (
                 not fields["stream"]

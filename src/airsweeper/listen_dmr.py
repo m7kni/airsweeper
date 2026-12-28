@@ -4,7 +4,7 @@ Sync and the slot code locate a burst. Neither validates its content.
 """
 
 import binascii
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from functools import cache, lru_cache
 
@@ -15,11 +15,13 @@ from airsweeper import listen_dmr_data as applications
 from airsweeper.detectors import fourfsk as radio
 
 NAME = "dmr-data"
-VERSION = 8
+VERSION = 11
 RATE = 48_000
 SPS = 10  # 4800 symbols/s
 DATA_LOOKAHEAD = 8.25  # At most 127 blocks, each up to 64 ms from the last, plus the burst tail.
 REPEAT_SECONDS = 15  # A sender's own retries follow within a few seconds.
+IDLE_SECONDS = 1.0  # Shorter idling is only the edge of a call or a packet.
+IDLE_GAP = 0.5  # Idle bursts come every 30 ms. Weak ones fail, and control bursts replace some.
 DATA_EDGE = 0.06  # One slot cycle, enough for the full burst and CACH at a cut.
 _PACKET_BLOCKS = (7, 8, 10)
 SYNCS = {
@@ -42,7 +44,14 @@ def _symbols(word):
 
 @cache
 def _receive_filter():
-    return signal.firwin(201, 6000, fs=RATE).astype(np.float32)
+    # Noise outside the signal breaks the phase steps of a weak one before any later filter helps.
+    return signal.firwin(201, 5000, fs=RATE).astype(np.float32)
+
+
+@cache
+def _symbol_filter():
+    # Part 1, clause 10.2.2: the receiver holds the other half of the Nyquist filter.
+    return radio._taps(replace(radio.DMR, sps=SPS))
 
 
 @lru_cache(maxsize=4)
@@ -71,7 +80,7 @@ def _discriminator(iq, fs):
         x = resample_iq(x, r.numerator, r.denominator)
     x = signal.oaconvolve(x, _receive_filter(), mode="same")
     fm = np.angle(x[1:] * np.conj(x[:-1])) * (RATE / (2 * np.pi))
-    return signal.oaconvolve(fm, np.ones(8) / 8, mode="same")
+    return signal.oaconvolve(fm, _symbol_filter(), mode="same")
 
 
 @cache
@@ -409,9 +418,9 @@ def _bursts(x, fs):
             for v in np.r_[dibits(-5, 5), dibits(24, 5)]:
                 code = code * 4 + int(v)
             word, distance = radio.golay_20_8().nearest(code)
-            # Golay(20,8,8) corrects three bits. Only use a repair for PI
-            # and full LC, which still have to pass their own CRC or RS check.
-            if not distance or (distance <= 3 and word & 15 in (0, 1, 2)):
+            # Golay(20,8,8) corrects three bits. Only use a repair where the burst
+            # still has to pass its own CRC or RS check. Never for an idle burst.
+            if not distance or distance <= _REPAIR.get(word & 15, 0):
                 attrs["colour"] = word >> 4
                 attrs["slot_check"] = "corrected" if distance else "pass"
                 attrs["slot_type"] = word & 15
@@ -422,7 +431,18 @@ def _bursts(x, fs):
             yield j, {"kind": "CACH", "slot_type": -1, "colour": attrs.get("colour")}, short
 
 
+# Clause 7.3 and table D.2 of part 1: what a base station sends when it has nothing to say.
+IDLE = bytes.fromhex("ff83df1732094ed1e7cd8a91")
+
+
+def _idle(dibits):
+    """Whether a burst holds the fixed idle message, once its product code has passed."""
+    info = radio.block_decode(np.unpackbits(dibits[:, None], axis=1)[:, -2:].ravel())
+    return info is not None and np.packbits(info).tobytes() == IDLE
+
+
 _MASKS = {0: 0x6969, 3: 0xA5A5, 4: 0xAAAA, 6: 0xCCCC, 11: 0x3333}
+_REPAIR = {0: 3, 1: 3, 2: 3, 3: 2, 4: 2, 6: 2, 11: 2}  # wrong slot code bits by slot type
 
 
 def _checked(dibits, kind):
@@ -1038,6 +1058,51 @@ def _assemble(packet, again, earlier):
     header["data_rate"] = {7: "1/2", 8: "3/4", 10: "1"}[ordered[0][0]]
 
 
+def _both_idle(times):
+    """First and last burst of each stretch in which neither slot stops idling for long."""
+    times = np.asarray(times)
+    # The slots take turns every 30 ms, so the count of turns tells them apart.
+    slots = np.cumsum(np.round(np.diff(times, prepend=times[0]) / 0.03)) % 2
+    spans = []
+    for own in (times[slots == 0], times[slots == 1]):
+        parts = np.split(own, np.flatnonzero(np.diff(own) > IDLE_GAP) + 1)
+        spans.append([(part[0], part[-1]) for part in parts if part.size])
+    for a, b in spans[0]:
+        for c, d in spans[1]:
+            # Keep the other slot's burst just before the start and just after the end.
+            inside = times[(times > max(a, c) - 0.045) & (times < min(b, d) + 0.045)]
+            if max(a, c) < min(b, d):
+                yield float(inside[0]), float(inside[-1])
+
+
+def _idle_rows(iq, rate, idle):
+    """One row for each stretch in which both slots idle. The carrier has no gaps in it."""
+    check = "slot Golay, BPTC and fixed idle message"
+    for colour, times in idle.items():
+        for start, end in _both_idle(times):
+            # The sync that gives the time lies 11.25 ms into a burst of 27.5 ms.
+            first, last = start - 0.01125, end + 0.01625
+            if last - first < IDLE_SECONDS:
+                continue
+            power = float(
+                np.mean(np.abs(iq[max(0, round(first * rate)) : round(last * rate)]) ** 2)
+            )
+            fields = {
+                "type": "idle",
+                "kind": "data",
+                "slot_type": 9,
+                "slot_check": "pass",
+                "colour": colour,
+                "integrity": check,
+                "decoder": NAME,
+                "decoder_version": VERSION,
+                "width_hz": 12500,
+                "duration_s": round(last - first, 4),
+                "level_db": round(10 * np.log10(max(power, 1e-15)), 2),
+            }
+            yield start, check, fields
+
+
 def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=None, data_owned=0.0):
     """Return sync-timed rows and CRC totals. Optional guards belong only to packet data."""
     if mode not in ("dmr", NAME) or rate <= 0:
@@ -1047,6 +1112,7 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
     packets = []
     controls = {}
     calls, aliases, activity = {}, {}, {}
+    idle = {}
     for bursts in _timed_bursts(iq, rate, data_before, data_after):
         for t, attrs, dibits in bursts:
             kind = attrs["slot_type"]
@@ -1127,6 +1193,10 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                 continue
             if kind in _PACKET_BLOCKS:
                 continue
+            if kind == 9:
+                if t >= data_owned and _idle(dibits):
+                    idle.setdefault(key[1], []).append(t)
+                continue
             if kind == 6 and t < data_owned:
                 continue
             if kind in (None, 1, 2):
@@ -1164,7 +1234,7 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                     continue
                 raw = _checked(dibits, kind)
                 if raw is None:
-                    bad += 1
+                    bad += not repaired
                     continue
                 good += 1
                 check = "DMR slot Golay and CRC-16"
@@ -1231,6 +1301,7 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                 and fields["packet_format"] in (0, 1, 2, 3, 13, 14)
             ):
                 packets.append(_Packet(t, key[1], fields))
+    rows.extend(_idle_rows(iq, rate, idle))
     _finish_data(iq, rate, data_after, packets)
     earlier = {}
     for packet in packets:

@@ -36,8 +36,12 @@ def group(value: Any) -> str:
 store.KINDS["group_name"] = store.Kind(False, True, group, store.KINDS["note"].value)
 store.KINDS["signal_group"] = store.Kind(True, True, store.KINDS["note"].subject, group)
 
-# These name no item: only the place of the line fits a clock.
-LINES = {"steady": "Steady line, no data", "receiver": "Steady line of the receiver"}
+# These name no item: the place of the line fits a clock, or its breaks fit those of other lines.
+LINES = {
+    "steady": "Steady line, no data",
+    "receiver": "Steady line of the receiver",
+    "together": "Broken line, no data",
+}
 
 # On an overview page, look up only the edits for the bounded slice. Inside a family,
 # visit the natural family and the owner's moves into it separately, not every signal.
@@ -100,6 +104,9 @@ def measurements(row: dict, reference: dict | None) -> dict[str, Any]:
         protocol = row["checked_protocol"]
         values["overlap"] = {
             "key": row["checked_key"],
+            "recording": (row["checked_recording"] or row["recording"]).hex
+            if row["checked_key"]
+            else None,
             "protocol": protocol,
             "title": LINES.get(reason) or title(protocol),
             "reason": reason,

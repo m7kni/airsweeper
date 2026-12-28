@@ -1,12 +1,14 @@
 """Load what a sealed recording holds beyond calls and messages, always as whole recordings."""
 
+import hashlib
 import json
+import re
 from contextlib import closing
 from pathlib import Path
 
 from airsweeper import listen_search
 
-from . import overlay
+from . import move_schema, overlay
 
 # Raise this when a loaded recording needs more rows. The next load tops it up.
 LOADER = 2
@@ -325,13 +327,83 @@ def _coverage(pg, db, source, rid, names, setup):
     yield "metadata_range", [(rid, *row) for row in sorted(protected)]
 
 
-def load(pg, db, sources, rid, versions, sidecars=None):
+def clip_parent(pg, path):
+    """The source named by a catalogued clip path, including after a release move."""
+    match = re.search(
+        r"/([0-9a-f]{64})/([1-9][0-9]*)/[0-9]+/clips/[0-9a-f]{64}\.sigmf-data\.zst$", path
+    )
+    if not match:
+        return None
+    plan, ordinal = match.groups()
+    if pg.execute("SELECT to_regclass('radio.harvest_move')").fetchone()[0]:
+        root = pg.execute(
+            f"SELECT original FROM ({move_schema.ACCEPTED_ROOTS}) roots WHERE plan=%s", (plan,)
+        ).fetchone()
+        if root:
+            plan = root[0]
+    owner = hashlib.sha256(f"recording:{plan}:{ordinal}".encode()).hexdigest()
+    found = pg.execute(
+        "SELECT recording_id FROM harvest_source WHERE source=%s", (owner,)
+    ).fetchone()
+    return found[0] if found else None
+
+
+def repeats(pg, parent):
+    """Leave a repeat with its original before making any typed rows or counting it.
+
+    The event key includes the recording. Compare the other parts of that key on
+    the absolute clock, allowing the packet slicer's phase tolerance. Unknown
+    energy can come from different readers. Different pages in a frame have
+    different event indices, even when they share text and an onset. A packet that
+    the clip completes is no repeat of the header alone, though their raw bytes agree.
+    """
+    return pg.execute(
+        """WITH repeated AS (
+        DELETE FROM incoming i WHERE EXISTS (
+            SELECT FROM event e JOIN protocol p ON p.id=e.protocol_id
+            JOIN decoder d ON d.id=e.decoder_id
+            WHERE e.recording_id=%s AND e.freq_hz=i.hz AND e.kind=i.kind AND p.name=i.protocol
+              AND (p.name='unknown' OR d.name=i.reader)
+              AND e.t>i.t-interval '4 milliseconds' AND e.t<i.t+interval '4 milliseconds'
+              AND e.fields->'event_index' IS NOT DISTINCT FROM i.f->'event_index'
+              AND e.checked=(CASE i.v->>'passed' WHEN '1' THEN 'passed' WHEN '0' THEN 'failed'
+                    ELSE 'none' END)::check_state
+              AND e.raw IS NOT DISTINCT FROM decode(i.v->>'raw','hex')
+              AND e.fields->'decoded'->>'text' IS NOT DISTINCT FROM i.f->'decoded'->>'text'
+              AND e.fields->'decoded'->>'address' IS NOT DISTINCT FROM i.f->'decoded'->>'address'
+              AND (e.fields->'decoded'->>'message_check' IS NOT NULL
+                   OR i.f->'decoded'->>'message_check' IS NULL)
+              AND e.fields->>'slot' IS NOT DISTINCT FROM i.f->>'slot'
+              AND e.fields->>'source' IS NOT DISTINCT FROM i.f->>'source'
+              AND e.fields->>'destination' IS NOT DISTINCT FROM i.f->>'destination'
+              AND e.encrypted=coalesce((i.v->>'encrypted')::boolean,false)
+              AND (i.kind<>'signal' OR abs(extract(epoch FROM e.t-i.t))<
+                   least(e.seconds,(i.v->>'duration_s')::real)/2))
+        RETURNING kind)
+        SELECT count(*) FILTER(WHERE kind='call'),count(*) FILTER(WHERE kind IN ('message','frame')),
+            count(*) FILTER(WHERE kind='signal') FROM repeated""",
+        (parent,),
+    ).fetchone()
+
+
+def load(pg, db, sources, rid, versions, sidecars=None, *, parent=None, repeated=None):
     """Replace every row this module owns for one recording, then its counts."""
     for table in ("burst", "reading", "channel_level", "metadata_range"):
         pg.execute(f"DELETE FROM {table} WHERE recording_id=%s", (rid,))
     names = _Names(pg)
     setup = dict(sidecars or {})
     copied = _bursts(pg, db, rid, names, versions)
+    if parent is not None:
+        assert repeated is not None
+        calls, messages, signals = repeated
+        signals += pg.execute(
+            """DELETE FROM burst b WHERE b.recording_id=%s AND EXISTS (
+            SELECT FROM burst p WHERE p.recording_id=%s AND p.freq_hz=b.freq_hz AND p.empty=b.empty
+              AND p.t>b.t-interval '4 milliseconds' AND p.t<b.t+interval '4 milliseconds'
+              AND abs(extract(epoch FROM p.t-b.t))<least(p.seconds,b.seconds)/2)""",
+            (rid, parent),
+        ).rowcount
+        setup["clip_repeats"] = [calls, messages, signals]
     for source in sources:
         for table, rows in _coverage(pg, db, source, rid, names, setup):
             if rows:

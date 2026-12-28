@@ -60,11 +60,13 @@ def packet(
     lost=(),
     blurred=(),
     no_sync=(),
+    wrong_code=(),
 ):
     """One packet. An extended header is sent as given and never encrypts the made-up data.
 
     Bursts count from 1 after the first header. A lost one is noise, a blurred one has a
-    wrong symbol and one without sync keeps its data. Give only to send a retry of blocks.
+    wrong symbol and one without sync keeps its data. One with a wrong code has two bad bits
+    in its slot code. Give only to send a retry of blocks.
     An answer is the block flags of a response packet."""
     size = {7: 12, 8: 18, 10: 24}[kind] - 2 * confirmed
     if udt:
@@ -142,6 +144,9 @@ def packet(
     for index in no_sync:
         slots[index] = slots[index].copy()
         slots[index][108:118:2] ^= 1
+    for index in wrong_code:
+        slots[index] = slots[index].copy()
+        slots[index][[99, 160]] ^= 1
     idle = dmr_data(DATA_IDLE, IDLE, BS_DATA)
     return dmr_iq(dmr_downlink(rng, [idle, *slots, idle], [idle] * (len(slots) + 2)))
 

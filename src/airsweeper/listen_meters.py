@@ -115,7 +115,7 @@ def records(body):
     return {"records": values, "measurements": readings}
 
 
-def meter(b, layout):
+def meter(b, layout, *, mode="wmbus"):
     """A damaged A continuation must not invalidate, or extend, the checked link."""
     if len(b) < 12 or b[0] < 9:
         return None
@@ -160,6 +160,9 @@ def meter(b, layout):
     body = data[10:]
     if body:
         result["ci"] = body[0]
+        if mode == "wmbus" and body[0] in srd.MBUS_PROTECTED_CI:
+            result.update(protected=True, type="link header only")
+            return result
         if body[0] in (0x72, 0x7A):
             at = 9 if body[0] == 0x72 else 1
             if len(body) < at + 4:
@@ -278,7 +281,7 @@ def _links(iq, rate, mode):
     found = []
     for delay, frame, baud in candidates:
         layout = frame.layout if mode == "wmbus" else frame.mode
-        item = meter(frame.wire, layout)
+        item = meter(frame.wire, layout, mode=mode)
         if not item:
             continue
         if item.get("network") == "knx-rf" and frame.mode != "S":

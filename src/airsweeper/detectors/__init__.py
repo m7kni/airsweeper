@@ -21,5 +21,14 @@ def detectors() -> tuple[Detector, ...]:
     return tuple(found.values())
 
 
+def detectors_by_type() -> dict[str, list[str]]:
+    """Return the names of all detectors declaring each type, including slice detectors."""
+    out: dict[str, list[str]] = {}
+    for detector in detectors():
+        for type_id in detector.types:
+            out.setdefault(type_id, []).append(detector.name)
+    return out
+
+
 def missing_programs(detector: Detector) -> list[str]:
     return [program for program in detector.needs if which(program) is None]

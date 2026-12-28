@@ -8,6 +8,7 @@ import numpy as np
 
 from airsweeper import cli
 from airsweeper.listen.m17 import frames
+from airsweeper.synth import fourfsk as tx
 from airsweeper.synth.fourfsk import make_m17
 from airsweeper.synth.m17 import packet
 from airsweeper.synth.scene import write_scene
@@ -40,6 +41,29 @@ def test_m17(tmp_path):
             assert fields["source"] == "TEST1" and fields["destination"] == "TEST2"
             assert len(head[2]) == 30 and data[1] == text
             assert data[2][1:-3] == text.encode()
+
+
+def test_m17_late_entry():
+    # Skip the lead, preamble, setup and two stream frames. Start halfway
+    # through chunk 2 so the first complete LICH cycle runs from 3 round to 2.
+    iq = make_m17(np.random.default_rng(7), 4)[4800 + 4 * 1920 + 960 :]
+    for signal in (iq, iq.conj(), iq[: 960 + 6 * 1920 + 100]):
+        found = list(frames(signal))
+        assert found, "missing late-entry link setup"
+        ((sample, fields),) = found
+        assert abs(sample - 960) < 10
+        assert fields["type"] == "link-setup" and fields["stream"]
+        assert fields["frame_hex"] == np.packbits(tx.m17_setup()).tobytes().hex()
+    assert not list(frames(iq[: 960 + 5 * 1920 + 100]))
+
+
+def test_m17_late_entry_bad_crc(monkeypatch):
+    # Damage the checksum before Golay coding, so all six chunks still pass.
+    setup = tx.m17_setup()
+    setup[-1] ^= 1
+    monkeypatch.setattr(tx, "m17_setup", lambda: setup)
+    iq = make_m17(np.random.default_rng(7), 1)[4800 + 2 * 1920 :]
+    assert not list(frames(iq))
 
 
 def test_m17_checks():

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import shutil
 import tarfile
 import tempfile
@@ -48,35 +49,57 @@ class BadRequest(ValueError):
     pass
 
 
-def host_name(header: str) -> str:
-    """The name in a Host header, without its port."""
-    if header.startswith("["):
-        return header[1:].split("]", 1)[0].lower()
-    return header.rsplit(":", 1)[0].lower() if header.count(":") == 1 else header.lower()
-
-
-def _is_address(name: str) -> bool:
+def _name(value: str) -> str:
     try:
-        ipaddress.ip_address(name)
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        return value.lower()
+
+
+def authority(header: str, default_port: int = 0) -> tuple[str, int] | None:
+    """Parse a Host or the authority of an HTTP origin, with brackets for IPv6."""
+    match = re.fullmatch(r"([a-zA-Z0-9_.-]+|\[[a-fA-F0-9:.]+\])(?::([0-9]{1,5}))?", header)
+    if not match:
+        return None
+    name, port = match.groups()
+    if name.startswith("["):
+        try:
+            name = str(ipaddress.IPv6Address(name[1:-1]))
+        except ValueError:
+            return None
+    number = int(port) if port else default_port
+    return (name.lower(), number) if number <= 65535 else None
+
+
+def _address_allowed(name: str, loopback_only: bool) -> bool:
+    try:
+        address = ipaddress.ip_address(name)
     except ValueError:
         return False
-    return True
+    return address.is_loopback or not loopback_only
 
 
 def _same_machine(request: Request) -> bool:
     """Whether the connection itself is local. The Host header proves nothing: the other side writes it."""
     peer = request.client.host if request.client else ""
-    if not _is_address(peer) or not ipaddress.ip_address(peer).is_loopback:
-        return False
-    return host_name(request.headers.get("host", "")) in LOCAL
+    host = authority(request.headers.get("host", ""))
+    return _address_allowed(peer, loopback_only=True) and host is not None and host[0] in LOCAL
 
 
 class Guard:
     """Refuses names that were not configured, which stops other web sites from reading the page."""
 
-    def __init__(self, app: ASGIApp, hosts: tuple[str, ...], refused: Any = None) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        hosts: tuple[str, ...],
+        refused: Any = None,
+        *,
+        loopback_only: bool = False,
+    ) -> None:
         self.app = app
-        self.hosts = {host.lower() for host in hosts} | LOCAL
+        self.hosts = {_name(host) for host in hosts} | LOCAL
+        self.loopback_only = loopback_only
         self.refused = refused or {
             "error": "this host name is not allowed; add it to [web] hosts in config.toml"
         }
@@ -85,8 +108,11 @@ class Guard:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        name = host_name(Request(scope).headers.get("host", ""))
-        if name not in self.hosts and not _is_address(name):
+        hosts = Request(scope).headers.getlist("host")
+        host = authority(hosts[0]) if len(hosts) == 1 else None
+        if host is None or (
+            host[0] not in self.hosts and not _address_allowed(host[0], self.loopback_only)
+        ):
             await JSONResponse(self.refused, 403)(scope, receive, send)
             return
 
@@ -268,7 +294,9 @@ def create_app(folder: Folder, config: Config) -> Starlette:
         Route("/api/cut", make_cut),
         Mount("/", StaticFiles(directory=STATIC, html=True)),
     ]
-    return Starlette(routes=routes, middleware=[Middleware(Guard, hosts=config.web.hosts)])
+    return Starlette(
+        routes=routes, middleware=[Middleware(Guard, hosts=config.web.hosts, loopback_only=True)]
+    )
 
 
 def serve(folder: Folder, config: Config) -> None:

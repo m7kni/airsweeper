@@ -47,12 +47,12 @@ If you drop the `radio` schema to rebuild the search copy, its grants go with it
 
 ## Install
 
-1. Make a folder, and put the [example](https://github.com/rknightion/airsweeper/blob/main/docs/viewer/compose.example.yml) in it as `compose.yml`.
+1. Make a folder, and put the [example](https://github.com/m7kni/airsweeper/blob/main/docs/viewer/compose.example.yml) in it as `compose.yml`.
 
     ```sh
     mkdir -p viewer/config viewer/copies
     cd viewer
-    curl -fsSo compose.yml https://raw.githubusercontent.com/rknightion/airsweeper/main/docs/viewer/compose.example.yml
+    curl -fsSo compose.yml https://raw.githubusercontent.com/m7kni/airsweeper/main/docs/viewer/compose.example.yml
     ```
 
 2. Write `.env` beside it. Name one release, not `latest`, so that you decide when to upgrade.
@@ -117,7 +117,7 @@ The example limits the viewer container to 4 GiB of memory, including its tempor
 | `VIEWER_AUDIO`, `VIEWER_OLDER_AUDIO`, `VIEWER_CLIPS`, `VIEWER_SPECTRUMS`, `VIEWER_PICTURES` | a folder in `media/` | Media folders, mounted read-only |
 | `VIEWER_COPIES` | `copies/` | Cleaned copies and exports, the only folder on disk the container can write to. It must be outside the media folders |
 
-If the browser uses a name to reach the viewer, add that name to `hosts` in `viewer.toml`. The viewer refuses any other name. To export telemetry, put `OTEL_EXPORTER_OTLP_ENDPOINT` in `telemetry.env`. See [Telemetry](../telemetry.md).
+If the browser uses a name or IP address other than `localhost` or a loopback address, add it to `hosts` under `[viewer]` in `viewer.toml`. See [Settings](../configuration.md). To export telemetry, put `OTEL_EXPORTER_OTLP_ENDPOINT` in `telemetry.env`. See [Telemetry](../telemetry.md).
 
 ### Reach a database in another container
 

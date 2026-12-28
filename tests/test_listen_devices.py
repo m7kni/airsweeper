@@ -23,6 +23,8 @@ def generated(mode):
         return polled_fsk.polls(np.random.default_rng(7), 1.0), polled_fsk.RATE
     if mode == "pulse-12":
         return telemetry.pulse_train(np.random.default_rng(7)), telemetry.RATE
+    if mode == "ffsk-3b28":
+        return np.pad(telemetry.ffsk(np.random.default_rng(7)), 6000), telemetry.RATE
     if mode == "knx-rf":
         return np.pad(srd.knx(), 6000), 16 * 32768
     if mode == "lorawan":
@@ -53,6 +55,7 @@ def generated(mode):
         "enocean",
         "knx-rf",
         "telemetry-crc8",
+        "manchester-7812",
         "mbus-n-b",
         "ramses2",
         "mbus-2400",
@@ -183,7 +186,16 @@ def test_repeated_frames_in_one_burst(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "mode", ["cc-50000", "repeated-ppm", "fsk-30000", "fsk-2504", "polled-20000", "pulse-12"]
+    "mode",
+    [
+        "cc-50000",
+        "repeated-ppm",
+        "fsk-30000",
+        "fsk-2504",
+        "polled-20000",
+        "pulse-12",
+        "ffsk-3b28",
+    ],
 )
 def test_coherent_and_observations(tmp_path, mode):
     from airsweeper.synth import cc50, pulses

@@ -151,11 +151,11 @@ long amateur slots must be at most 25 kHz wide.
 | Digital signalling | `packet-dmr` for DMR data and counts. For the remaining signalling modes use the list below. |
 | Paging, squelch and packet radio | `packet-pocsag`, `packet-flex`, `packet-pocsag-512-batch`, `packet-dcs`, `packet-ax25`, `packet-il2p`, `packet-fx25`, `listen-aprs` |
 | Narrow data | `mpt`, `telemetry-4fsk`, `packet-v23-kermit` |
-| Short-range and telemetry | Prefix `packet-` to `fhss-23000`, `e9ca`, `si443x`, `paired-fsk`, `paired-2400`, `cc-50000`, `cc-76800`, `telemetry-crc8`, `toyota-tpms`, `sensor-rtl433` or `eurochron` |
+| Short-range and telemetry | Prefix `packet-` to `fhss-23000`, `e9ca`, `si443x`, `paired-fsk`, `paired-2400`, `cc-50000`, `cc-76800`, `telemetry-crc8`, `manchester-7812`, `toyota-tpms`, `sensor-rtl433` or `eurochron` |
 | Metering and home devices | Prefix `packet-` to `mbus-2400`, `mbus-n-b`, `wmbus`, `wize-ld1200`, `zigbee-subghz`, `zwave`, `ramses2` or `x3d` |
 | Chirps and mesh | `packet-lora`, `packet-meshtastic`, `packet-meshcore` |
 | QAM packet radio | `packet-qam-10000` |
-| Pulse measurements | `packet-repeated-ppm`, `packet-fsk-30000`, `packet-fsk-2504`, `packet-polled-20000`, `packet-pulse-12` |
+| Pulse measurements | `packet-repeated-ppm`, `packet-fsk-30000`, `packet-fsk-2504`, `packet-polled-20000`, `packet-pulse-12`, `packet-ffsk-3b28` |
 | Navigation measurements | `packet-dme` needs at least 2 MS/s. Use `packet-nav-ident` for identifiers. |
 
 Use the canonical names `ysf`, `p25-1`, `p25-2` and `x2-tdma` for
@@ -207,8 +207,8 @@ ARDOP the previous 20 seconds. Each gets one more second for decoder
 output. Only the interval containing the end owns the result. Replay
 stops at gaps and leaves adjacent results in place.
 
-For LoRa and Sigfox packets and pulse-width trains, the interval containing
-the onset owns the result.
+For LoRa and Sigfox packets, pulse-width trains and FFSK bursts, the interval
+containing the onset owns the result.
 The reader can use samples from later cuts to finish one. A saved-cut
 replay uses adjacent cuts as context without replacing their results. A gap
 can leave a packet incomplete.
@@ -261,11 +261,13 @@ starting the audio encoder. Include the voice reader separately for calls.
 For short-range packets choose `packet-` followed by a mode from an installed
 reader's `MODES`, for example `packet-cc-50000` or `packet-wmbus`. The
 `packet-repeated-ppm`, `packet-fsk-30000`, `packet-fsk-2504`,
-`packet-polled-20000` and `packet-pulse-12` readers supply measurements
-without a check. Find them under observations. `packet-pulse-12` gives one
-row for each time the transmitter is on the air, with the measured length.
-A carrier that runs on for more than six seconds after its interval is
+`packet-polled-20000`, `packet-pulse-12` and `packet-ffsk-3b28` readers supply
+measurements without a check. Find them under observations. `packet-pulse-12`
+gives one row for each time the transmitter is on the air, with the measured
+length. A carrier that runs on for more than six seconds after its interval is
 measured up to there, and its row says `complete: false`.
+`packet-ffsk-3b28` does the same for each 1200 baud burst with the word 3B28.
+It returns none of the bits. Use `mpt` for checked MPT 1327 codewords.
 `packet-qam-10000` gives a checked message where the code of a burst passes
 and an observation where it does not. When `observe` runs in the same pass,
 both take the place of the unknown burst on that channel. Run the reader
@@ -425,6 +427,136 @@ peak over short steps. It marks a quiet minute as skipped, distinct from a detec
 that ran and found nothing. The audit percentage selects a repeatable sample of
 quiet channel minutes for a full check. The `sampled` column identifies these.
 Silence in a gated run cannot justify discarding a recording.
+
+## Plan a shared harvest
+
+For a first run, [try the two-worker example](shared-harvest.md).
+
+Use `airsweeper cluster-plan` to preview the work before you start a queue.
+Give it either a folder of SigMF pairs to scan with the generic band plan,
+or an existing `catalogue.db` with its `recordings/` folder beside it. The
+catalogue saves scanning again. It uses each recording's own observations.
+Neither route needs a database server. Run the command where the recordings
+have the same absolute paths as they will on every worker.
+
+```sh
+airsweeper cluster-plan captures
+airsweeper cluster-plan scan/catalogue.db
+airsweeper cluster-plan scan/catalogue.db --reader packet-pocsag --output jobs.jsonl
+```
+
+The preview is the plan. Treat it as private. Standard error explains the
+estimates and exclusions, counting recordings from one in name order.
+For each named signal, the planner includes the channel detectors that declare
+the type and adds readers for calls, messages or measurements. For example,
+POCSAG gets both the detector and the packet reader. Broadcast FM, DAB and
+public mobile services keep their audio restrictions. The planner leaves out
+unknown signals, interference, parts of wider signals and types with no reader.
+It uses the measured centre and widest covered width per reader, limited to
+25 kHz for narrow word counts.
+
+The preview lists required external programs and checks for executables on
+this machine. A missing program leaves the plan unchanged. Install it on
+the workers or narrow the selection. See [voice](listen.md),
+[FLEX](listen.md#save-paging-data) and [amateur modes](listen.md#read-amateur-transmissions).
+Use `--detectors-only` for the channel detectors alone, or repeat `--reader`
+to keep particular readers. Repeat
+`--channel HZ:WIDTH:DETECTOR` to add a [reader](#reader-selection) to every
+recording that covers the channel, or to replace a width at the same centre.
+Use this for choices the signal type cannot settle, such as a sideband,
+an amateur dial frequency or a satellite pass.
+`--output` creates a new owner-only file. You can also edit individual lines
+to change channels, processing seconds (`cost`) or memory (`memory_mib`).
+These are estimates. Check them against a trial run. Keep the finished file
+unchanged on all machines. The release and every byte of the plan determine
+which queue the nodes use.
+
+## Check a shared harvest node
+
+Run `airsweeper cluster-check NODE.json` on each machine as the worker user,
+with the worker's mounts. Give only that user access to the settings and
+connection files (mode 0600) and local spool (0700). Create the results folder
+on the shared disk first. To catch an empty mount or a different share,
+put a unique line in `.airsweeper-share` there and set the optional
+`share_id` in each node's settings to that line without its newline.
+
+The check reads the plan and inputs, checks directory access, space for the
+first job, reader programs, database permissions and extensions. It flags a
+clock difference of more than two seconds. It uses a read-only transaction,
+writes no test files and starts no decoders. Match the printed plan key on
+all nodes. A match confirms the plan bytes and release label. It cannot
+prove identical binaries or that a future write will succeed. Correct any
+errors and repeat until the command exits zero before seeding.
+
+### Start the example database
+
+Run these commands from a checkout with Docker Compose, Python 3.9 or later and
+`just`. Use an ordinary account that can run Docker.
+
+```sh
+just image
+just cluster-setup "$HOME/cluster-setup"
+cd "$HOME/cluster-setup"
+docker compose up -d --wait db
+```
+
+The recipe creates a new private folder outside the checkout. It pins
+the built image by ID and generates separate passwords for the database
+owner, harvest writer and read-only viewer. The database starts on the Compose network
+without publishing a port. Its initialisation SQL runs on a fresh database.
+Keep `database/` private and local. The two workers use only the writer login.
+
+Put SigMF pairs in `shared/input/recordings/`. The `prepare` service can
+write there. The workers mount the input read-only. Each worker has its
+own `config/` and `spool/`. Only the inputs and results belong on a shared
+disk. Start only one copy of each worker. The example user service takes the worker name
+as its instance and checks the node on every start.
+
+```sh
+docker compose run --rm prepare cluster-plan /input/recordings --output /input/jobs.jsonl
+docker compose run --rm one cluster-check /config/node.json
+docker compose run --rm two cluster-check /config/node.json
+```
+
+### Connect a second machine
+
+For Linux hosts with Docker Engine and SSH, set this up before starting
+the database. Keep the database and viewer on the first host. In its
+project folder, add this `compose.override.yml` to publish PostgreSQL
+only on the loopback interface.
+
+```yaml
+services:
+  db:
+    ports: ["127.0.0.1:5433:5432"]
+```
+
+Use the same numeric user and group IDs on both hosts. Transfer the same
+image with `docker image save` and `docker image load`. Copy only `compose.yml`,
+`.env` and `two/config/` privately to a new folder on the second host.
+Keep files at mode 0600 and directories at 0700. Create a local
+`two/spool/` there. Mount the first host's `shared/` at `shared/` in the
+new folder with write access to results. Never share the spool.
+
+Give the second host its own `compose.override.yml` so that worker two
+can use a tunnel running on that host.
+
+```yaml
+services:
+  two:
+    network_mode: host
+```
+
+On the second host, replace `host=db` with `host=127.0.0.1 port=5433` in
+`two/config/writer.dsn`. Replace `FIRST` with the first host's SSH name
+and leave this tunnel running in a separate terminal.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5433:127.0.0.1:5433 FIRST
+```
+
+Run the [second worker commands](shared-harvest.md#add-the-second-worker)
+on the second host. Run the controls, loader and viewer on the first.
 
 ## Move a shared harvest to another release
 

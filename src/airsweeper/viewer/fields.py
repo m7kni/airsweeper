@@ -26,6 +26,7 @@ NAMED: dict[str, tuple[str, ...]] = {
     "pocsag": _names("address corrected_bits function speed certainty"),
     "si443x": _names("symbol_rate variant"),
     "telemetry-crc8": _names("symbol_rate"),
+    "manchester-7812": _names("symbol_rate variant"),
     "paired-fsk": _names("symbol_rate variant"),
     "nxdn-data": _names(
         """call_type destination opcode source variant cipher_type key_id ran function

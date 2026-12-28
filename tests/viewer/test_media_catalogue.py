@@ -230,7 +230,8 @@ class Shelf:
             row = {"mode": mode, "frequency_hz": hz, "sample_offset": round(second * RATE)}
             row |= {"utc": (START + timedelta(seconds=second)).isoformat(), **(more or [{}])[0]}
             if kind == "messages":
-                row |= {"passed": True, "check": "example", "decoded": {"text": name}}
+                decoded = {"text": name} | row.get("decoded", {})
+                row |= {"passed": True, "check": "example", "decoded": decoded}
             found.append((kind, row))
         source = {"path": f"/invented/{ordinal}.iq", "uid": digest(f"recording {ordinal}")}
         source = {**source, "start": START.isoformat(), "seconds": 60, "hz": CENTRE, "fs": RATE}

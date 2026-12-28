@@ -17,7 +17,8 @@ from numpy.typing import NDArray
 from scipy import signal
 
 from airsweeper import __version__, packs
-from airsweeper.catalogue import Catalogue
+from airsweeper.catalogue import Catalogue, start_utc
+from airsweeper.config import ConfigError
 from airsweeper.model import (
     FOUND_BY,
     NAMED_BY,
@@ -41,6 +42,8 @@ def bring_in(folder: Folder, catalogue: Catalogue, path: Path, move: bool = Fals
     """Check a SigMF recording and copy it into the data folder. Returns its name there."""
     source = path if path.name.endswith(".sigmf-meta") else path.with_suffix(".sigmf-meta")
     meta = read_meta(source)
+    if start_utc(meta.start) is None:
+        raise RecordingError(f"{source.name}: invalid capture start")
     if meta.samples < meta.rate_hz // 10:
         raise RecordingError(f"{source.name}: shorter than a tenth of a second")
     with Reader(source.parent, meta) as reader:
@@ -224,14 +227,29 @@ def select(
     type_id: str = "",
 ) -> list[Any]:
     """Recordings that match every given limit."""
+    before_utc = start_utc(before) if before else ""
+    since_utc = start_utc(since) if since else ""
+    if before_utc is None or since_utc is None:
+        raise ConfigError("use an ISO date or time for --before and --since")
     query = (
         f"SELECT id, name, bytes FROM recording r WHERE state IN ({','.join('?' * len(states))})"
         " AND (? = 0 OR centre_hz + usable_hz / 2 > ?) AND (? = 0 OR centre_hz - usable_hz / 2 < ?)"
-        " AND (? = '' OR start < ?) AND (? = '' OR start >= ?)"
+        " AND (? = '' OR start_utc(start) < ?) AND (? = '' OR start_utc(start) >= ?)"
         " AND (? = '' OR EXISTS (SELECT 1 FROM observation o WHERE o.recording = r.id AND o.type = ?))"
-        " ORDER BY start"
+        " ORDER BY start_utc(start) NULLS LAST, id"
     )
-    limits = (low_hz, low_hz, high_hz, high_hz, before, before, since, since, type_id, type_id)
+    limits = (
+        low_hz,
+        low_hz,
+        high_hz,
+        high_hz,
+        before_utc,
+        before_utc,
+        since_utc,
+        since_utc,
+        type_id,
+        type_id,
+    )
     return catalogue.rows(query, (*states, *limits))
 
 

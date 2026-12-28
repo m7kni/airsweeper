@@ -97,6 +97,13 @@ told_by = "marker"
 parent = "short-range-device"
 description = "An initial carrier followed by Manchester pairs and a CRC-8/MAXIM-DOW check. The product and the meaning of the fields are unknown."
 
+[manchester-7812]
+label = "433.92 MHz packet at 7812.5 bit/s"
+kind = "signal"
+told_by = "marker"
+parent = "short-range-device"
+description = "Two tones carry Manchester pairs behind a mark that breaks the pair rule. A CRC-8 checks 14 or 17 octets. The product and the meaning of the octets are unknown."
+
 [e9ca]
 label = "E9CA packet at 10000 baud"
 kind = "signal"

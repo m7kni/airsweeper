@@ -179,6 +179,31 @@ def test_pager_anchors_are_not_search_windows(world: World) -> None:
     ]
 
 
+def test_a_packet_radio_frame_lasts_as_long_as_its_octets(world: World) -> None:
+    made = recording()
+    cases = [  # protocol, speed, delay, length, explained. 60 octets last 0.1 s at 4800 bit/s
+        ("il2p", 4800, -0.05, 0.2, True),  # the carrier starts before the frame
+        ("ax25", 4800, 0.05, 0.2, True),
+        ("ax25", 4800, 0.051, 0.2, False),  # under half of the frame
+        ("fx25", 1200, 0.2, 0.2, True),  # the same octets take four times as long
+        ("ax25", 0, 0, 0.1, False),
+        ("dmr", 4800, 0, 0.1, False),  # a burst on a channel that is always on the air
+    ]
+    for i, (protocol, speed, delay, length, _) in enumerate(cases, 1):
+        checked(
+            made,
+            i,
+            protocol=protocol,
+            duration=None,
+            decoder=f"packet-{protocol}",
+            decoded={"speed": speed, "frame_hex": "5a" * 60},
+        )
+        unknown(made, i + delay, duration=length)
+    assert explained(world, made) == [
+        (protocol, "overlap", 0) if good else None for protocol, *_, good in cases
+    ]
+
+
 def packet(made, second, hz=HZ, *, protocol="si443x", size=28, **fields):
     """A packet with no stored length, as the harvest keeps it. 28 octets last 26.7 ms here."""
     decoded = {"symbol_rate": 9600, "frame_hex": "5a" * size}
@@ -262,6 +287,21 @@ def test_each_packet_type_has_its_own_reach_and_length(world: World) -> None:
     ]
 
 
+def test_a_packet_without_kept_octets_explains_by_their_number(world: World) -> None:
+    made = recording()
+    long = {"symbol_rate": 15625, "payload_bytes": 17}  # 23.1 ms
+    cases = [
+        (long, 300_000, 0.032),
+        (long | {"payload_bytes": 14}, 300_000, 0.032),  # 20.0 ms, so on the air for longer
+        ({"symbol_rate": 15625}, 300_000, 0.02),  # its length cannot be worked out
+        (long, 300_001, 0.02),
+    ]
+    for i, (kept, offset, length) in enumerate(cases, 1):
+        packet(made, i, protocol="manchester-7812", decoded=kept)
+        unknown(made, i, HZ + offset, width=125000, duration=length)
+    assert explained(world, made) == [("manchester-7812", "packet", 300_000), None, None, None]
+
+
 def test_upgrade_serves_no_explanation_without_its_reason(world: World) -> None:
     made = recording()
     checked(made, 1)
@@ -272,8 +312,10 @@ def test_upgrade_serves_no_explanation_without_its_reason(world: World) -> None:
         DROP COLUMN checked_reason, DROP COLUMN checked_offset_hz, DROP COLUMN checked_clock""")
     world.pg.execute("""CREATE INDEX unknown_explanations
         ON viewer_derived.unknown_signal(checked_protocol) WHERE checked_protocol IS NOT NULL""")
-    world.pg.execute("""DELETE FROM viewer_derived.migration
-        WHERE name IN ('0071_explained-reason','0072_steady-lines')""")
+    world.pg.execute("""ALTER TABLE viewer_derived.unknown_signal DROP COLUMN checked_recording;
+        ALTER TABLE viewer_derived.loaded DROP COLUMN clips;
+        DELETE FROM viewer_derived.migration
+        WHERE name IN ('0071_explained-reason','0072_steady-lines','0073_clip-parents')""")
     migrate.migrate(world.settings)
     client = world.browser()
     [item] = client.get(URL, params={"explained": 1}).json()["items"]
@@ -469,6 +511,80 @@ def test_a_packet_comes_before_a_steady_line(world: World) -> None:
     assert lines(world, made) == {270_000_000: {("steady", "27 MHz"), ("packet", None)}}
 
 
+PAUSES = (3.1, 4.4, 9.2, 13.5, 21.7, 30.25, 36.6, 44.1, 52.9)
+
+
+def broken(made, hz, *, pauses=PAUSES, later=0.0, pause=0.06, **fields):
+    """A bare carrier that stops for a moment at each of these times."""
+    fields = {"modulation": "carrier,sidebands", "group": None} | fields
+    start = 0.0
+    for stop in (*(p + later for p in pauses), 60.0):
+        unknown(made, start, hz, duration=stop - start, **fields)
+        start = stop + pause
+
+
+TOGETHER = {("together", None)}
+
+
+def test_lines_that_break_off_together_explain_each_other(world: World) -> None:
+    made = recording(minutes=1)
+    comb = [HZ + step * 37_000 for step in range(4)]
+    for number, hz in enumerate(comb):
+        broken(made, hz, later=0.005 * (number % 2))  # one step of the clock
+    broken(made, HZ + 200_000, pauses=[p + 0.5 for p in PAUSES])  # stops at times of its own
+    broken(made, HZ + 230_000, later=0.02)
+    broken(made, HZ + 260_000, pause=0.09)  # stops with them but starts later
+    assert lines(world, made) == dict.fromkeys(comb, TOGETHER) | {
+        HZ + offset: {None} for offset in (200_000, 230_000, 260_000)
+    }
+
+
+def test_lines_together_need_three_others_far_apart(world: World) -> None:
+    few = recording("few", minutes=1)
+    for hz in (HZ, HZ + 60_000, HZ + 120_000, HZ + 129_000):  # the last two may be one line
+        broken(few, hz)
+    assert set.union(*lines(world, few).values()) == {None}
+    near = recording("near", minutes=1)
+    for step in range(5):
+        broken(near, HZ + step * 20_000)  # within one wide transmitter
+    load(world, near)
+    assert set.union(*lines(world, few).values()) == {None}
+
+
+def test_one_more_line_that_agrees_does_not_undo_an_explanation(world: World) -> None:
+    made = recording(minutes=1)
+    comb = [HZ + offset for offset in (0, 30_000, 60_000, 100_000)]
+    extra = (
+        HZ + 90_000
+    )  # too close to the highest, and without it less than 100 kHz from the lowest
+    for hz in (*comb, extra):
+        broken(made, hz)
+    assert lines(world, made) == dict.fromkeys(comb, TOGETHER) | {extra: {None}}
+
+
+def test_lines_together_need_enough_real_breaks(world: World) -> None:
+    made = recording(minutes=1)
+    for step in range(5):
+        hz = HZ + step * 60_000
+        broken(made, hz, pauses=PAUSES[:7])
+        line(made, hz + 1_000_000)  # never stops: its readings only meet
+        for second in PAUSES:  # a short packet that shows in several cuts
+            unknown(made, second, hz + 2_000_000, duration=0.02, modulation="carrier")
+        broken(made, hz + 3_000_000, symbol_rate=1200)
+    assert set.union(*lines(world, made).values()) == {None}
+
+
+def test_a_broken_line_beside_checked_frames_is_not_explained(world: World) -> None:
+    made = recording(minutes=1)
+    comb = [HZ + step * 50_000 for step in range(5)]
+    for hz in comb:
+        broken(made, hz)
+    checked(made, 50, comb[2] + 6_250)
+    found = lines(world, made)
+    assert found[comb[2]] == {None}
+    assert all(found[hz] == TOGETHER for hz in comb if hz != comb[2])
+
+
 def test_a_steady_line_is_hidden_and_comes_back_without_the_rule(world: World, monkeypatch) -> None:
     made = recording(minutes=1)
     line(made, 270_000_000)
@@ -485,6 +601,7 @@ def test_a_steady_line_is_hidden_and_comes_back_without_the_rule(world: World, m
     shown = client.get(URL, params={"explained": 1}).json()["items"]
     match = next(i["overlap"] for i in shown if i["freq_hz"] == 270_000_000)
     assert (match["key"], match["protocol"], match["offset_hz"]) == (None, None, None)
+    assert all(i["overlap"]["recording"] is None for i in shown if "overlap" in i)
     [stored] = world.pg.execute("""SELECT array_agg(DISTINCT p.name) FROM radio.event e
         JOIN radio.protocol p ON p.id=e.protocol_id""").fetchall()
     assert stored == (["unknown"],)
@@ -507,7 +624,9 @@ def test_upgrade_explains_steady_lines_in_loaded_recordings(world: World) -> Non
         DROP CONSTRAINT unknown_signal_checked_reason_check,
         ADD CONSTRAINT unknown_signal_checked_reason_check
             CHECK (checked_reason IN ('overlap','packet','sideband'))""")
-    world.pg.execute("DELETE FROM viewer_derived.migration WHERE name='0072_steady-lines'")
+    world.pg.execute("""ALTER TABLE viewer_derived.unknown_signal DROP COLUMN checked_recording;
+        ALTER TABLE viewer_derived.loaded DROP COLUMN clips;
+        DELETE FROM viewer_derived.migration WHERE name IN ('0072_steady-lines','0073_clip-parents')""")
     migrate.migrate(world.settings)
     [item] = world.browser().get(URL).json()["items"][:1]
     assert item["freq_hz"] == 270_000_000  # until the worker has explained it
