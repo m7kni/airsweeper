@@ -1,9 +1,10 @@
 // Opening a saved address, editing a filter or pressing Back can preview, but cannot send.
+import { choose } from "../actions/listening.js";
 import { link } from "./address.js";
 import { get, send } from "./api.js";
 import { h } from "./dom.js";
 import { count } from "./format.js";
-import { anchor, note } from "./parts.js";
+import { anchor, button, note } from "./parts.js";
 import { question } from "./results.js";
 
 const usd = new Intl.NumberFormat("en-GB", { style: "currency", currency: "USD", currencyDisplay: "narrowSymbol", maximumFractionDigits: 8 });
@@ -53,6 +54,9 @@ export function meaning(ctx, answered, submitted) {
         return;
       }
       node.replaceChildren(h("p", {}, reply.more ? "Best 50 likely matches. Narrow the filters to see others." : `${reply.items.length} likely ${reply.items.length === 1 ? "match" : "matches"}`),
+        ...(reply.items.length ? [button("Listening test", () => choose({
+          items: reply.items.map(({ key, recording }) => ({ key, rec: recording })),
+        }))] : []),
         ...reply.items.map((item) => h("article", { class: "card" },
           h("h2", {}, anchor("Likely match", link("search", { ...ctx.address, item: { key: item.key, rec: item.recording } }), { cls: "" })),
           h("small", {}, `${item.field} · ${item.date} UTC`), h("p", {}, item.passage))), controls);

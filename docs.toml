@@ -48,6 +48,7 @@ Viewer = [
     { "Search coverage and meaning" = "viewer/search-coverage.md" },
     { "Read a sweep" = "viewer/sweep.md" },
     { "Compare receptions" = "viewer/receptions.md" },
+    { "Listening tests" = "viewer/listening.md" },
     { "Export results" = "viewer/export.md" },
     { "One radio or device" = "viewer/identities.md" },
     { "Reported positions" = "viewer/map.md" },
