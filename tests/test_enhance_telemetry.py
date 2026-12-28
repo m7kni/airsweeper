@@ -111,7 +111,8 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             labels = attributes(point)
             assert labels["radio.role"] == "enhance"
             assert labels["radio.command"] == "python"
-            assert labels["radio.outcome"] == ("error" if bad else "ok")
+        assert attributes(call)["radio.outcome"] == ("error" if bad else "ok")
+        assert "radio.outcome" not in attributes(duration)
         assert call.as_int == 1
         assert duration.as_double > 0
         assert child_summary == {
