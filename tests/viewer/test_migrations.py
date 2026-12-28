@@ -72,6 +72,25 @@ def test_startup_gate_worker(world: World, monkeypatch: pytest.MonkeyPatch) -> N
     assert not ticks
 
 
+def test_detached_start_rechecks_the_replacement(world: World) -> None:
+    world.pg.execute("DROP SCHEMA radio CASCADE")
+    client = world.browser()
+    assert client.get("/readyz").status_code == 503
+    reply = client.get("/api/v1/summary/channels")
+    assert reply.status_code == 503
+    assert reply.json()["error"]["code"] == "no_copy"
+    assert reply.json()["error"]["retry"] is True
+
+    world.pg.execute("CREATE SCHEMA radio")
+    world.build()
+    world.pg.execute("UPDATE radio.migration SET checksum=repeat('0',64)")
+    # No readiness probe between requests: the detached read must not have opened the gate.
+    assert client.get("/api/v1/changes").json()["error"]["code"] == "wrong_schema"
+    body = {"kind": "name", "subject": "sensor::EX-101", "value": "Example"}
+    assert client.post("/api/v1/changes", json=body).status_code == 503
+    assert world.pg.execute("SELECT count(*) FROM viewer.change_set").fetchone() == (0,)
+
+
 def test_missing_migration_blocks_readiness(world: World) -> None:
     client = world.browser()
     assert client.get("/readyz").status_code == 200
