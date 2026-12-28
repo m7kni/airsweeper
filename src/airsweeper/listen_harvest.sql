@@ -9,7 +9,8 @@ CREATE TRIGGER harvest_source_replaced BEFORE UPDATE OF digest ON harvest_source
 
 CREATE TABLE modulation (id smallint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text UNIQUE NOT NULL);
 -- Faint energy that no reader recognised. Uncertain, so it stays out of "event".
--- Strength and the last five measurements describe the whole window it was found in.
+-- The last five measurements describe the whole window it was found in. So does the strength in
+-- rows from an earlier release and in empty rows.
 CREATE TABLE burst (
   uid uuid NOT NULL, t timestamptz NOT NULL, sample_start bigint NOT NULL, freq_hz bigint NOT NULL,
   recording_id int NOT NULL REFERENCES recording ON DELETE CASCADE,
