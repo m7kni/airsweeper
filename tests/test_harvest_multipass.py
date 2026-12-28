@@ -10,7 +10,7 @@ from contextlib import closing, contextmanager
 import numpy as np
 
 from airsweeper import cli
-from airsweeper.harvest import decode, parse, store, stream
+from airsweeper.harvest import bundles, decode, parse, recording, store, stream
 from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement, mix, write_scene
 
@@ -111,6 +111,69 @@ def test_pass_cap_counts_shared_tunings_once(monkeypatch):
     assert sorted(tune for group in groups for tune in group) == sorted(
         {r.tuning for r in requests}
     )
+
+
+def test_later_pass_crash_resumes_without_reading_finished_banks(tmp_path, monkeypatch):
+    iq = mix([], CENTRE, 192000, 0.4, np.random.default_rng(4))
+    write_scene(tmp_path, "resume", iq, CENTRE, 192000)
+    centres = [CENTRE + i * 10000 for i in range(4)]
+    entry = {
+        "metadata": str(tmp_path / "resume.sigmf-meta"),
+        "channels": [f"{hz}:40000:observe" for hz in centres],
+    }
+    # Exit with a live SQLite journal, midway through the third of four passes.
+    crash = """
+import json, os, sys
+from pathlib import Path
+from airsweeper.harvest import recording, stream
+root = Path(sys.argv[1])
+stream.PASS_RATE = 100000
+read = stream.sequential_blocks
+started = 0
+
+def interrupt(*args, **kwargs):
+    global started
+    started += 1
+    for block in read(*args, **kwargs):
+        yield block
+        if started == 3:
+            os._exit(37)
+
+stream.sequential_blocks = interrupt
+recording.record({'release':'synthetic'}, json.loads(sys.argv[2]), root/'first', root/'target',
+                 journal=root/'journal')
+"""
+    run = subprocess.run(
+        [sys.executable, "-c", crash, str(tmp_path), json.dumps(entry)], check=False, timeout=60
+    )
+    assert run.returncode == 37
+    monkeypatch.setattr(stream, "PASS_RATE", 100000)
+    read = stream.sequential_blocks
+    samples = []
+
+    def count(*args, **kwargs):
+        for block in read(*args, **kwargs):
+            samples.append(block.size)
+            yield block
+
+    monkeypatch.setattr(stream, "sequential_blocks", count)
+    for attempt in ("retry", "after-decode"):
+        result = tmp_path / attempt
+        recording.record(
+            {"release": "synthetic"},
+            entry,
+            result,
+            tmp_path / "target",
+            journal=tmp_path / "journal",
+        )
+        assert sum(samples) == 2 * iq.size, "a completed pass read the recording again"
+        with bundles.immutable(result / "harvest.db") as db:
+            assert db.execute("select hz,visits from harvest order by hz").fetchall() == [
+                (hz, 1) for hz in centres
+            ]
+            assert db.execute("select distinct hz from intervals order by hz").fetchall() == [
+                (hz,) for hz in centres
+            ]
 
 
 def test_busy_recording_completes(tmp_path, capsys):
