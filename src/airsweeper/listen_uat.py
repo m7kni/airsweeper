@@ -10,8 +10,9 @@ from numpy.typing import NDArray
 from airsweeper.detectors.aviation import UAT_BAUD, UAT_SPS, Uat, rs_correct
 
 NAME = "listen_uat"
-VERSION = 1
+VERSION = 2
 MODES = ("uat",)
+COUNTED_MODES = frozenset(MODES)
 CHECK = "Reed-Solomon"
 
 
@@ -87,9 +88,17 @@ class _Reader(Uat):
 
     def __init__(self, duration: float):
         self.duration = duration
+        self.passed = self.failed = 0
+        self.pending: int | None = None
         self.rows: list[tuple[float, str, dict]] = []
 
     def _bits(self, turn: NDArray[np.floating], start: int, kind: int, sync: NDArray) -> bytes:
+        # The sweep tries sync hits in time order and skips the rest on success.
+        # Keep a failure provisional while other phases of this symbol can pass.
+        if self.pending is not None and start - self.pending > UAT_SPS:
+            self.failed += 1
+            self.pending = None
+        self.start = start
         self.delay = start / (UAT_BAUD * UAT_SPS)
         # Do not count the zero fill of packbits as received bits at the end of a cut.
         available = min(
@@ -103,8 +112,11 @@ class _Reader(Uat):
             if len(data) >= size:
                 word = rs_correct(data[:size], checks)
                 if word and bool(word[0] >> 3) == (size == 48):
-                    self.rows.append((self.delay, CHECK, _aircraft(word[:-checks])))
+                    self._passed(_aircraft(word[:-checks]))
                     return size
+        # With no corrected length, do not charge a cut long frame as a bad basic one.
+        if len(data) >= 48 or (len(data) >= 30 and not data[0] >> 3):
+            self.pending = self.start
         return 0
 
     def _ground(self, data: bytes) -> int:
@@ -114,22 +126,34 @@ class _Reader(Uat):
         for row in range(6):
             word = rs_correct(data[row:552:6], 20)
             if word is None:
+                self.pending = self.start
                 return 0
             frame.extend(word[:72])
-        self.rows.append((self.delay, CHECK, _uplink(bytes(frame))))
+        self._passed(_uplink(bytes(frame)))
         return 552
+
+    def _passed(self, fields: dict) -> None:
+        self.pending = None
+        self.passed += 1
+        self.rows.append((self.delay, CHECK, fields))
 
 
 def read(iq, rate, mode):
     """Yield checked packets from a channel centred on 978 MHz."""
+    rows, _ = read_counted(iq, rate, mode)
+    yield from rows
+
+
+def read_counted(iq, rate, mode):
+    """Return packets and final frame passes/failures, not individual RS block checks."""
     if mode not in MODES or rate < 1_300_000:
         raise ValueError("expected a UAT channel at 1.3 MS/s or above")
     duration = len(iq) / rate
     if duration * UAT_BAUD < 276:
-        return
+        return [], (0, 0)
     reader = _Reader(duration)
     # The sweep searches windows of at least 300 bits; a basic frame has only 276.
     if duration * UAT_BAUD < 301:
         iq = np.pad(iq, (0, round(301 * rate / UAT_BAUD) - len(iq)))
     reader._messages(iq, rate)
-    yield from reader.rows
+    return reader.rows, (reader.passed, reader.failed + int(reader.pending is not None))
