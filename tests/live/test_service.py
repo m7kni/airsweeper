@@ -202,6 +202,10 @@ def test_a_restart_forgets_no_recording(bench: Bench, how: signal.Signals) -> No
     empty = None
     if how == signal.SIGKILL:  # and one that gets no samples at all
         bench.tune("b", VOICE_HZ)
+        # Tune can answer before the listening driver starts. Only the next
+        # capture, for the recording, should see the fault at start-up.
+        with Events(bench.port, "/v1/radios/b/events") as events:
+            until(lambda: events.of("spectrum"), what="samples from b")
         bench.fault("made-up-2", "late")
         empty = bench.begin("b", 30)
     service.send_signal(how)
@@ -220,7 +224,8 @@ def test_a_restart_forgets_no_recording(bench: Bench, how: signal.Signals) -> No
     assert bench.recording(done)["state"] == "complete"
     assert [p["name"] for p in one["processing"]] == [name]
     if empty:
-        assert bench.recording(empty)["state"] == "failed"
+        lost = bench.recording(empty)
+        assert (lost["state"], lost["recorded_s"], lost["parts"]) == ("failed", 0, [])
     bench.tune("a", VOICE_HZ)
 
 
