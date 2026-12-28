@@ -1,8 +1,9 @@
 """Time on the air of a repeated twelve-cell pulse train, the type `pulse-12`.
 
 The transmitter can send a bare carrier before and after its words. The measured time is that of the
-whole transmission, not of the words alone. One word is a short pulse, twelve pulse widths and a gap, 24 cells in all, sent again and again on
-one grid. The widths are empirical and the same as in detectors.telemetry, which only names the
+whole transmission, not of the words alone, as far as the samples go. A row that says `complete:
+false` gives a least length. One word is a short pulse, twelve pulse widths and a gap, 24 cells in
+all, sent again and again on one grid. The widths are empirical and the same as in detectors.telemetry, which only names the
 type. This module keeps its own copy, because an edit there would leave finished cuts unmarked.
 There is no checksum. The widths themselves are never returned.
 """

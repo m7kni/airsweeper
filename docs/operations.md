@@ -264,6 +264,8 @@ reader's `MODES`, for example `packet-cc-50000` or `packet-wmbus`. The
 `packet-polled-20000` and `packet-pulse-12` readers supply measurements
 without a check. Find them under observations. `packet-pulse-12` gives one
 row for each time the transmitter is on the air, with the measured length.
+A carrier that runs on for more than six seconds after its interval is
+measured up to there, and its row says `complete: false`.
 `packet-qam-10000` gives a checked message where the code of a burst passes
 and an observation where it does not. When `observe` runs in the same pass,
 both take the place of the unknown burst on that channel. Run the reader
