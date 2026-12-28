@@ -259,6 +259,51 @@ def test_concurrent_queries(world, browser):
     assert sorted(codes) == [200, 409] and received == [["car", "fire"][codes.index(200)]]
 
 
+def test_query_retry_after_rejection(world, browser):
+    client, received = browser
+    assert client.post(BASE + "meaning/settings", json=OPTIONS | {"daily": 2}).is_success
+    query = {"q": "car", "send": True}
+    path = BASE + "meaning/query"
+    received.fail = True
+    assert client.post(path, json=query).status_code == 503
+    received.fail = False
+    other = world.browser()
+    assert other.post(path, json={"q": "car"}).is_success
+    assert received == ["car"]
+    assert client.get(BASE + "coverage").json()["spent"] == 1
+
+    with ThreadPoolExecutor(2) as pool:
+        codes = sorted(pool.map(lambda c: c.post(path, json=query).status_code, [client, other]))
+    # The second caller either sees a pending reservation or reuses the vector.
+    assert codes in ([200, 409], [200, 200])
+    assert client.post(path, json=query).is_success
+    assert other.post(path, json={"q": "fire", "send": True}).status_code == 409
+    assert received == ["car", "car"]
+    assert client.get(BASE + "coverage").json()["spent"] == 2
+
+
+def test_query_retry_stops_after_uncertain_send(world, browser, monkeypatch):
+    client, received = browser
+    assert client.post(BASE + "meaning/settings", json=OPTIONS).is_success
+    query = {"q": "car", "send": True}
+    path = BASE + "meaning/query"
+    received.fail = True
+    assert client.post(path, json=query).status_code == 503
+    assert client.post(path, json=query).status_code == 503
+    assert received == ["car", "car"]
+    received.fail = False
+
+    def lost_reply(settings, texts):
+        raise TimeoutError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(listen_embed, "request", lost_reply)
+        assert client.post(path, json=query).status_code == 503
+    assert world.browser().post(path, json=query).status_code == 409
+    assert received == ["car", "car"]
+    assert client.get(BASE + "coverage").json()["spent"] == 3
+
+
 def test_interruption_and_outage(world, browser, monkeypatch):
     client, received = browser
     assert client.post(BASE + "meaning/settings", json=OPTIONS | {"daily": 5}).is_success
