@@ -263,6 +263,16 @@ def _steady(survey: Survey, moments: list[_Patch]) -> list[Candidate]:
         if stop - start > split_bins:
             smooth = ndimage.uniform_filter1d(profile, 3)
             pieces = _humps(smooth, _split(smooth, start, stop), TONES_HZ / survey.bin_hz)
+        elif (stop - start) * survey.bin_hz > TONES_HZ and not hits[start:stop].all():
+            # A few empty bins can bridge two channels on a coarse survey.
+            # Keep the join for close tones or a shallow notch in one signal.
+            gap = start + int(np.argmin(np.where(hits[start:stop], np.inf, profile[start:stop])))
+            left = start + int(np.argmax(profile[start:gap]))
+            right = gap + int(np.argmax(profile[gap:stop]))
+            if (right - left) * survey.bin_hz >= TONES_HZ and min(
+                profile[left], profile[right]
+            ) - profile[gap] >= SPLIT_DB:
+                pieces = [(start, gap), (gap + 1, stop)]
         for a, b in pieces:
             # judge the edges on whichever of the mean and the strongest rows shows the signal better
             use_peak = peak_over[a:b].max() > mean_over[a:b].max() + 3.0
