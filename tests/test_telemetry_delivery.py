@@ -105,13 +105,19 @@ def test_cli_otlp_failed_export(receiver):
     )
     logs, spans, metrics = signals(seen)
     assert logs and not spans
-    failed = {
-        m.name
-        for m in metrics
-        for point in m.sum.data_points
-        if point.as_int > 0 and any(a.key == "error.type" for a in point.attributes)
-    }
-    assert failed == {"otel.sdk.exporter.span.exported"}
+    failed = set()
+    for metric in metrics:
+        if metric.name == "otel.sdk.exporter.operation.duration":
+            for point in metric.histogram.data_points:
+                attrs = {a.key: a.value for a in point.attributes}
+                if point.count and ("error.type" in attrs or "http.response.status_code" in attrs):
+                    failed.add(
+                        (
+                            attrs["otel.component.type"].string_value,
+                            attrs["http.response.status_code"].int_value,
+                        )
+                    )
+    assert failed == {("otlp_http_span_exporter", 400)}
     lost = next(m for m in metrics if m.name == "radio.job.lost")
     assert lost.gauge.data_points[0].as_int == 0
     sdk_payload = str([m for m in metrics if m.name.startswith("otel.sdk.")])
