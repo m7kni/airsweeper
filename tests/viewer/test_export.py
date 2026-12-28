@@ -806,6 +806,7 @@ MARKED = {
         "t": "time",
         "uid": "no: the first half of the key",
         "event_key": "key",
+        "event_key_bytes": "no: the binary storage of the public hexadecimal key",
         "fields": "fields",
         "raw": "raw_hex",
     },
@@ -818,6 +819,12 @@ MARKED = {
     "recording": {
         "id": f"no: {_LINK}",
         "path": "no: a stored place",
+        "receiver_profile_id": f"no: {_LINK}",
+        "capture_pass_key": "no: a private reference to the capture run",
+        "visit": "no: the recording's place within the capture run",
+        "part": "no: the recording's place within a visit",
+        "dropped": "no: sample loss for the whole recording",
+        "span": f"no: {_SAME}",  # computed from recording.start and recording.seconds
         "centre_hz": "recording.centre_hz",
         **{name: f"recording.{name}" for name in ("uid", "radio", "stage", "start", "seconds")},
         "rate": "recording.rate_hz",
@@ -838,6 +845,7 @@ MARKED = {
     "party": {
         "id": f"no: {_LINK}",
         "scheme": "identities.scheme",
+        "network": "no: internal party scope, public identities group by scheme and value",
         "value": "identities.value",
         "first_t": "identities.first_heard",
         "last_t": "identities.last_heard",
@@ -962,6 +970,15 @@ def test_every_marked_column_is_exported(exports: Exports) -> None:
         assert set(there[name]) == set(columns), name
     _fill_every_column(pg)
     rows = exports.rows()
+    # Export one canonical key, not a second representation or a capture reference.
+    keys = pg.execute("SELECT encode(event_key_bytes,'hex') FROM radio.event ORDER BY 1").fetchall()
+    assert sorted(row["key"] for row in rows) == [key for (key,) in keys]
+    for row in rows:
+        assert not {"event_key", "event_key_bytes"} & row.keys()
+        assert (
+            not {"receiver_profile_id", "capture_pass_key", "span", "visit", "part", "dropped"}
+            & row["recording"].keys()
+        )
     for name, columns in MARKED.items():
         for column, place in columns.items():
             if not place.startswith("no: "):
