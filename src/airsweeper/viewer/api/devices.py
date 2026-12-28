@@ -158,7 +158,7 @@ ORDER BY series,bucket,t,key,recording"""
 _MATCHED = """SELECT DISTINCT ON (t,key,recording) * FROM readings
     ORDER BY t DESC,key DESC,recording DESC,name LIMIT 25"""
 _RECENT = f"""SELECT h.*,m.name,m.unit,m.value FROM
-    (SELECT * FROM heard ORDER BY t DESC,key DESC,recording DESC LIMIT 25) h
+    (SELECT * FROM receptions ORDER BY t DESC,key DESC,recording DESC LIMIT 25) h
     LEFT JOIN LATERAL ({_ONE_READING}) m ON true ORDER BY h.t DESC,h.key DESC,h.recording DESC"""
 _PACKET_COLUMNS: LiteralString = f"""e.checked::text AS checked,
     {_MARKED} OR (e.protocol_id=ANY(%(meters)s) AND {_SECURED}) AS encrypted,

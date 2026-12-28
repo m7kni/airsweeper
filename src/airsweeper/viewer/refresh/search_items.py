@@ -51,9 +51,9 @@ _ROWS: LiteralString = """INSERT INTO viewer_derived.search_item(recording,uid,e
     LEFT JOIN LATERAL (SELECT array_agg(i.id ORDER BY i.id) AS ids,
             array_agg(i.value ORDER BY i.id) AS found,
             array_agg(i.name ORDER BY i.id) FILTER (WHERE i.name IS NOT NULL) AS names
-        FROM (SELECT DISTINCT party_id FROM radio.event_party WHERE event_id=e.id) x
-        JOIN radio.party q ON q.id=x.party_id
-        JOIN viewer_derived.identity i ON i.scheme=q.scheme AND i.value=q.value) w ON true"""
+        FROM (SELECT DISTINCT q.scheme,q.value FROM radio.event_party x
+            JOIN radio.party q ON q.id=x.party_id WHERE x.event_id=e.id) people
+        JOIN viewer_derived.identity i USING(scheme,value)) w ON true"""
 # Only what was said. The loader's joined text also has a heading and the name of each model, and a
 # word of those would match every call. A joined text without its models comes from an older load.
 _JOINED: LiteralString = r"""(SELECT string_agg(CASE WHEN d.text LIKE 'automatic, may contain mistakes'||chr(10)||'%%'
