@@ -9,8 +9,9 @@ from tests.viewer.test_alerts import enable, inbox, post
 from tests.viewer.test_devices import ask as devices
 from tests.viewer.test_edits import World, change, digest, world
 from tests.viewer.test_identities import ask as identity_page
-from tests.viewer.test_refresh import catch_up
+from tests.viewer.test_refresh import catch_up, get
 from tests.viewer.test_search import ask
+from tests.viewer.test_trunked import ask as trunked
 
 pytest_plugins = ["tests.test_listen_search"]
 __all__ = ["world"]
@@ -37,6 +38,86 @@ def _frame(name: str, hour: int, network: str) -> Event:
             "parties": [{"scheme": "dmr-radio", "value": "EX-A", "role": "sender"}],
         },
     )
+
+
+@pytest.mark.parametrize("refreshed", [False, True])
+def test_public_pair_rank(world: World, refreshed: bool) -> None:
+    recording, readers = _writers(world)
+    (second,) = world.pg.execute("""INSERT INTO radio.recording(uid,path,start)
+        VALUES(gen_random_uuid(),'second','2025-01-01') RETURNING id""").fetchone()
+
+    def pair(key, hour, network, sender, recipient, *, target_network=None, kind="frame"):
+        event = _frame(key, hour, network)
+        event.fields["parties"] = [
+            {"scheme": "dmr-radio", "value": sender, "role": "sender"},
+            {
+                "scheme": "dmr-radio",
+                "value": recipient,
+                "role": "receiver",
+                "network": target_network or network,
+            },
+        ]
+        return replace(event, kind=kind)
+
+    # Each public end collides independently. Every private pair is less busy
+    # than the 41 competing rows, but their combined pair must rank first.
+    frames = [
+        pair(f"peer-{i}-{n}", 10, "one", f"EX-{i:02}", "EX-Peer")
+        for i in range(41)
+        for n in range(2)
+    ]
+    frames += [
+        pair("both-one", 9, "one", "EX-A", "EX-B"),
+        pair("sender", 10, "two", "EX-A", "EX-B", target_network="one"),
+        pair("recipient", 11, "one", "EX-A", "EX-B", target_network="two"),
+    ]
+    replace_reader(world.pg, recording, readers[0], frames)
+    replace_reader(
+        world.pg,
+        second,
+        readers[1],
+        [
+            pair("both-two", 12, "two", "EX-A", "EX-B"),
+            pair("reverse", 13, "two", "EX-B", "EX-A"),
+            pair("message", 14, "two", "EX-A", "EX-B", kind="message"),
+        ],
+    )
+    if refreshed:
+        catch_up(world)
+    client = world.browser()
+    a, b = "dmr-radio::EX-A", "dmr-radio::EX-B"
+    span = {"from": "2025-01-01T09:00:00Z", "to": "2025-01-01T15:00:00Z"}
+    for filters in ({}, span):
+        ranked = trunked(client, "summary", view="pairs", **filters)
+        assert ranked["total"] == 44
+        assert ranked["events"] == 88 and len(ranked["rows"]) == 40
+        winner = ranked["rows"][0]
+        assert (winner["from"]["id"], winner["to"]["id"], winner["kind"], winner["events"]) == (
+            a,
+            b,
+            "frame",
+            4,
+        )
+        assert (winner["first"][11:13], winner["last"][11:13]) == ("09", "12")
+        full = trunked(client, "summary", view="pairs", all="yes", **filters)
+        assert full["rows"][:40] == ranked["rows"]
+        counts = {(r["from"]["id"], r["to"]["id"], r["kind"]): r["events"] for r in full["rows"]}
+        assert len(counts) == len(full["rows"]) == 44
+        assert counts[b, a, "frame"] == counts[a, b, "message"] == 1
+    directed = {"sender": a, "recipient": b, "kind": "frame"}
+    assert trunked(client, "summary", view="pairs", **directed)["rows"] == [winner]
+    assert (
+        trunked(client, "summary", view="pairs", network="one", **directed)["rows"][0]["events"]
+        == 2
+    )
+    items = trunked(client, "items", view="timeline", **directed)["items"]
+    assert [row["t"][11:13] for row in items] == ["12", "11", "10", "09"]
+    if refreshed:
+        summary = get(client, "pairs", limit=1, **span)
+        assert summary["more"]
+        [first] = summary["pairs"]
+        assert (first["from"]["id"], first["to"]["id"], first["events"]) == (a, b, 5)
+        assert len(get(client, "pairs", **span)["pairs"]) == 43
 
 
 @pytest.mark.parametrize("refreshed", [False, True])
