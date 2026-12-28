@@ -2110,7 +2110,8 @@ is topped up, those hours count only the ones that are.
 
 ### Operator commands
 
-Run `python -m airsweeper.harvest.cluster NODE.json ACTION`. Commands exit zero
+Run `airsweeper cluster NODE.json ACTION`. Existing nodes can keep using
+`python -m airsweeper.harvest.cluster NODE.json ACTION`. Commands exit zero
 on success, one on refusal or failure and two on argument syntax errors. The
 loader and supervisor report per-job failures in status and can exit zero with
 errors pending. Check status even after a normal exit. N is a one-based ordinal.
