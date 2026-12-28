@@ -8,7 +8,9 @@ import socket
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from threading import Event
+from time import time_ns
 
 import httpx
 import pytest
@@ -16,10 +18,10 @@ from psycopg.errors import QueryCanceled
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
-from airsweeper import diagnostics, telemetry
+from airsweeper import diagnostics
 from airsweeper.viewer import api, create_app
 from tests.test_telemetry import signals
-from tests.viewer.test_app import _serving, settings
+from tests.viewer.test_app import _serving, _until, settings
 
 pytest_plugins = ("tests.test_telemetry",)
 
@@ -28,29 +30,14 @@ def _attributes(record):
     return {a.key: getattr(a.value, a.value.WhichOneof("value")) for a in record.attributes}
 
 
+@pytest.fixture(autouse=True)
+def local_only(monkeypatch):
+    for key in tuple(os.environ):
+        if key.startswith("OTEL_") or key == "_AIRSWEEPER_PARENT":
+            monkeypatch.delenv(key)
+
+
 def test_viewer_requests_export_only_safe_signals(receiver, monkeypatch, tmp_path):
-    # Publish the process's existing providers until their owner lands this accessor.
-    # Exporters, processors, application and pool still run normally.
-    constructed = Event()
-
-    class Published(telemetry._Providers):
-        def __init__(self, *args):
-            super().__init__(*args)
-            providers.append(self)
-            constructed.set()
-
-    def request_signals(scope):
-        assert constructed.wait(3), "process telemetry did not start"
-        (provider,) = providers
-        return (
-            provider.tp.get_tracer(scope),
-            provider.mp.get_meter(scope),
-            provider.lp.get_logger(scope),
-        )
-
-    providers = []
-    monkeypatch.setattr(telemetry, "_Providers", Published)
-    monkeypatch.setattr(telemetry, "request_signals", request_signals, raising=False)
     monkeypatch.setenv("OTEL_TRACES_SAMPLER", "always_on")
 
     entered = asyncio.Event()
@@ -235,16 +222,111 @@ def test_viewer_requests_export_only_safe_signals(receiver, monkeypatch, tmp_pat
         assert [metric for metric in metrics if metric.name == name], name
 
 
+def _listening(port):
+    with socket.socket() as client:
+        client.settimeout(0.25)
+        return client.connect_ex(("127.0.0.1", port)) == 0
+
+
+@contextmanager
+def _viewer(tmp_path, code):
+    with socket.socket() as reserve:
+        reserve.bind(("127.0.0.1", 0))
+        port = reserve.getsockname()[1]
+    settings(tmp_path, f"port = {port}")
+    output = tmp_path / "viewer.log"
+    args = ["viewer", "--config", str(tmp_path / "settings.toml"), "--data", str(tmp_path)]
+    env = os.environ | {"HOME": str(tmp_path), "AIRSWEEPER_LISTEN": "127.0.0.1"}
+    with (
+        output.open("w") as log,
+        subprocess.Popen(
+            [sys.executable, "-c", code, *args],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            env=env,
+            cwd=tmp_path,
+        ) as proc,
+    ):
+
+        def started():
+            assert proc.poll() is None, output.read_text()
+            return _listening(port)
+
+        try:
+            _until(started, seconds=10)
+            yield proc, port
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
+
+def test_viewer_cli_flushes_pending_requests(receiver, monkeypatch, tmp_path):
+    monkeypatch.setenv("OTEL_TRACES_SAMPLER", "always_on")
+    (tmp_path / "invented.py").write_text("""
+import asyncio
+from pathlib import Path
+from starlette.responses import StreamingResponse
+from starlette.routing import Route
+
+async def last(_):
+    async def stream():
+        yield b"first"
+        async with asyncio.timeout(8):
+            while not Path("release").exists():
+                await asyncio.sleep(0.01)
+        yield b"last"
+    return StreamingResponse(stream())
+
+routes = [Route("/last", last)]
+""")
+    code = """import sys
+from airsweeper.cli import main
+from airsweeper.viewer import api
+api.__path__ = [*api.__path__, '.']
+raise SystemExit(main(sys.argv[1:]))
+"""
+    with _viewer(tmp_path, code) as (proc, port):
+        with (
+            httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=5, trust_env=False) as client,
+            client.stream("GET", "/api/v1/last") as reply,
+        ):
+            assert reply.status_code == 200
+            chunks = reply.iter_bytes()
+            assert next(chunks) == b"first"
+            stopping = time_ns()
+            proc.terminate()
+            _until(lambda: not _listening(port), seconds=3)
+            assert proc.poll() is None, "viewer stopped before finishing its active response"
+            (tmp_path / "release").touch()
+            assert b"".join(chunks) == b"last"
+        assert proc.wait(timeout=5) == 0
+    _, spans, metrics = signals(receiver)
+    late = [s for s in spans if s.name == "GET /api/v1/last"]
+    assert len(late) == 1, "CLI did not export its final request span after SIGTERM"
+    assert late[0].start_time_unix_nano < stopping < late[0].end_time_unix_nano
+    assert not _attributes(late[0]).get("radio.viewer.cancelled")
+    assert any(
+        point.count == 1 and _attributes(point).get("http.route") == "/api/v1/last"
+        for metric in metrics
+        if metric.name == "http.server.request.duration"
+        for point in metric.histogram.data_points
+    ), "CLI did not flush its final request duration after SIGTERM"
+
+
 def test_viewer_without_endpoint_does_not_import_otel(tmp_path):
     code = """import sys
-from pathlib import Path
-from starlette.testclient import TestClient
-from airsweeper import diagnostics
-from airsweeper.viewer import create_app
-from tests.viewer.test_app import settings
-with diagnostics.command('viewer'), TestClient(create_app(settings(Path(sys.argv[1]))), 'http://localhost') as browser:
-    assert browser.get('/api/v1/openapi.json').status_code == 200
-assert not any(m.startswith('opentelemetry') for m in sys.modules)
+from airsweeper.cli import main
+code = main(sys.argv[1:])
+assert 'airsweeper.telemetry' not in sys.modules
+assert not any(m == 'opentelemetry' or m.startswith('opentelemetry.') for m in sys.modules)
+raise SystemExit(code)
 """
-    env = {k: v for k, v in os.environ.items() if not k.startswith("OTEL_")}
-    subprocess.run([sys.executable, "-c", code, str(tmp_path)], env=env, check=True, timeout=20)
+    with _viewer(tmp_path, code) as (proc, port):
+        with httpx.Client(
+            base_url=f"http://127.0.0.1:{port}", timeout=5, trust_env=False
+        ) as client:
+            assert client.get("/api/v1/openapi.json").status_code == 200
+        proc.terminate()
+        assert proc.wait(timeout=5) == 0, (tmp_path / "viewer.log").read_text()
