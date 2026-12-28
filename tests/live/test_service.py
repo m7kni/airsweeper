@@ -96,9 +96,9 @@ def test_a_driver_that_hangs_is_stopped_for_a_plan(bench: Bench) -> None:
     bench.start()
     bench.tune("a", VOICE_HZ)
     bench.fault("made-up-1", "hang")
+    until((bench.root / "usb" / "made-up-1.hung").exists, what="the live driver hanging")
+    bench.fault("made-up-1")  # the plan's driver must work
     plan = bench.record()
-    time.sleep(1.5)
-    bench.fault("made-up-1")
     assert plan.wait(30) == 0, plan.stdout and plan.stdout.read()
     assert len(bench.planned()) == 1
 

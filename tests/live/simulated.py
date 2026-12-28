@@ -2,9 +2,9 @@
 
 python -m tests.live.simulated COMMAND ... runs an airsweeper command with these radios behind the "synthetic" driver.
 Each radio is opened by one process at a time, like a real one. A file SERIAL.fault in the folder SIMULATED makes it
-fail: "unplug" and "hang" give no more samples and never return, "late" does not start to give any. "silent" and "stray"
-are for live use only: the driver starts a real program that has the radio, gives nothing and ignores SIGTERM. A stray
-one also leaves the process group.
+fail: "unplug" stops the samples, "hang" blocks the current capture permanently and "late" delays the first samples.
+"silent" and "stray" are for live use only: the driver starts a real program that has the radio, gives nothing and
+ignores SIGTERM. A stray one also leaves the process group.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import os
 import resource
 import subprocess
 import sys
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -79,7 +80,10 @@ class Simulated:
         began = time.monotonic()
         with path.open("wb", buffering=0) as out:
             while done < wanted:
-                while self._fault() in ("unplug", "hang"):
+                while (kind := self._fault()) in ("unplug", "hang"):
+                    if kind == "hang":
+                        (self._folder / f"{self._serial}.hung").touch()
+                        threading.Event().wait()  # only stopping the process can free the radio
                     time.sleep(0.02)
                 count = min(step, wanted - done)
                 block = np.rint(waves(centre_hz, done, count).view(np.float64) * 20_000)
