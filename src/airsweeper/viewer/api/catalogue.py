@@ -89,6 +89,7 @@ async def _types(conn: AsyncConnection, wanted: str | None = None) -> tuple[Reco
             types[key] = _guide(key)
         row = types[key]
         row.update(count=n, first=stamp(first), last=stamp(last), strength=best)
+        row.update(low_hz=low, high_hz=high)
         row["measurements"]["Channels heard"] = f"{channels:,}"
         row["measurements"]["Lowest frequency"] = f"{low:,} Hz"
         row["measurements"]["Highest frequency"] = f"{high:,} Hz"
