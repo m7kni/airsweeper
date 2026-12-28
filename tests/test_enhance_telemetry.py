@@ -124,9 +124,12 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         assert not calls and not durations and not child_summary
 
     program = [attributes(log) for log in logs if log.body.string_value == "child"]
-    assert len(program) == int(bool(good + bad))
-    if program:
-        assert program[0]["radio.command"] == "python"
-        assert program[0]["radio.exit_code"] == int(bool(bad))
-        assert program[0]["radio.duration"] > 0
+    if bad:
+        (failure,) = program
+        assert failure["radio.command"] == "python"
+        assert failure["radio.exit_code"] == 1
+        assert failure["radio.duration"] > 0
+    else:
+        # Short successes are visible in the aggregates, not individual logs.
+        assert not program
     assert all(b"-marker" not in body for _, body in seen)
