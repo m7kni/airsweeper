@@ -525,7 +525,7 @@ def test_cluster_run_stops_on_a_faulty_keyring_before_it_claims(use, tmp_path, m
     plan.write_text(
         json.dumps({"metadata": str(source), "channels": [CHANNEL], "memory_mib": 512}) + "\n"
     )
-    cfg = dict.fromkeys(("workers", "budget_mib", "threads", "copy_slots"), 1)
+    cfg: dict[str, object] = dict.fromkeys(("workers", "budget_mib", "threads", "copy_slots"), 1)
     cfg |= {"floor_bytes": 0, "result_floor_bytes": 0, "lease_seconds": 5, "env": env}
     cfg |= {"node": "proof", "release": "one", "plan": str(plan), "dsn_file": str(tmp_path / "dsn")}
     cfg |= {"spool": str(tmp_path / "spool"), "results": str(tmp_path / "results")}
