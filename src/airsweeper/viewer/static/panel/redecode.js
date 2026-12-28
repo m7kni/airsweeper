@@ -31,7 +31,7 @@ function compare(item, run, note) {
   };
   const names = new Set(["text", "checked", "type", ...Object.keys(answer), ...first.keys()]);
   names.delete("version");
-  return [h("p", { class: "small" }, `${input.decoder.toUpperCase()} v${answer.version} · ${input.mode} · ${input.offset_hz} Hz · ${input.start_ms} to ${input.end_ms} ms`),
+  const parts = [h("p", { class: "small" }, `${input.decoder.toUpperCase()} v${answer.version} · ${input.mode} · ${input.offset_hz} Hz · ${input.start_ms} to ${input.end_ms} ms`),
     h("table", { "aria-label": "Decode comparison" },
       h("thead", {}, h("tr", {}, ["Field", "Original", "Second"].map((title) => h("th", {}, title)))),
       h("tbody", {}, [...names].map((name) => {
@@ -41,8 +41,11 @@ function compare(item, run, note) {
         return h("tr", { class: changed ? "different" : "" }, h("th", { scope: "row" }, name.replaceAll("_", " ")),
           h("td", {}, before == null ? "–" : words(part)),
           h("td", {}, changed && h("strong", { "aria-label": "Different" }, "≠ "), after == null ? "–" : String(after)));
-      }))),
-    answer.text && answer.text !== text && answer.text !== was && button("Adopt text as correction", adopt, { cls: "small" })];
+      })))];
+  if (answer.text && answer.text !== text && answer.text !== was) {
+    parts.push(button("Adopt text as correction", adopt, { cls: "small" }));
+  }
+  return parts;
 }
 
 function form(item, path, state, signal) {
