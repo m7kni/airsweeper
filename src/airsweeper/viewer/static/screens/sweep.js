@@ -257,7 +257,8 @@ function lookup(p, ctx) {
       event.target.reset();
       ctx.go(link("sweep", { filters: { hz: value, hidden: "show", snapshot: p.snapshot } }));
     } catch (error) { problem.textContent = error.message; }
-  } } }, input, h("button", { class: "btn" }, "Look up"), problem);
+  } } }, input, h("button", { class: "btn" }, "Look up"),
+    p.hz && anchor(`Search ${mhz(Number(p.hz))}`, search(p.hz), { cls: "small" }), problem);
 }
 
 async function render(view, ctx) {

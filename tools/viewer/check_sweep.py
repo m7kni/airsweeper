@@ -111,3 +111,16 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     expect(page.get_by_role("table", name="Signals found")).to_contain_text("EX mesh")
     page.keyboard.press("Home")
     expect(page.get_by_role("heading", level=1)).to_be_in_viewport(ratio=1)
+
+    visit(page, viewer, "#/sweep")
+    viewer.tab_to(page, page.get_by_label("Exact frequency in MHz"))
+    page.keyboard.type("450.025")
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("table", name="Individual events")).to_contain_text("frame")
+    # Reach the channel from the lookup before the band controls and sortable columns.
+    channel = page.get_by_role("link", name="Search 450.025 MHz")
+    expect(channel).to_be_visible()
+    viewer.tab_to(page, channel, most=3)
+    page.keyboard.press("Enter")
+    settled(page)
+    assert shown(page) == stored(viewer, "e.freq_hz=450025000")
