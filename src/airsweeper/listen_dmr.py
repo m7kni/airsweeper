@@ -1050,16 +1050,31 @@ def _assemble(packet, again, earlier):
     header["data_rate"] = {7: "1/2", 8: "3/4", 10: "1"}[ordered[0][0]]
 
 
+def _both_idle(times):
+    """First and last burst of each stretch in which neither slot stops idling for long."""
+    times = np.asarray(times)
+    # The slots take turns every 30 ms, so the count of turns tells them apart.
+    slots = np.cumsum(np.round(np.diff(times, prepend=times[0]) / 0.03)) % 2
+    spans = []
+    for own in (times[slots == 0], times[slots == 1]):
+        parts = np.split(own, np.flatnonzero(np.diff(own) > IDLE_GAP) + 1)
+        spans.append([(part[0], part[-1]) for part in parts if part.size])
+    for a, b in spans[0]:
+        for c, d in spans[1]:
+            # Keep the other slot's burst just before the start and just after the end.
+            inside = times[(times > max(a, c) - 0.045) & (times < min(b, d) + 0.045)]
+            if max(a, c) < min(b, d):
+                yield float(inside[0]), float(inside[-1])
+
+
 def _idle_rows(iq, rate, idle):
     """One row for each stretch in which both slots idle. The carrier has no gaps in it."""
     check = "slot Golay, BPTC and fixed idle message"
     for colour, times in idle.items():
-        breaks = np.flatnonzero(np.diff(times) > IDLE_GAP) + 1
-        for run in np.split(times, breaks):
+        for start, end in _both_idle(times):
             # The sync that gives the time lies 11.25 ms into a burst of 27.5 ms.
-            first, last = float(run[0]) - 0.01125, float(run[-1]) + 0.01625
-            # With one slot busy, idle bursts come only every 60 ms.
-            if last - first < IDLE_SECONDS or np.median(np.diff(run)) > 0.045:
+            first, last = start - 0.01125, end + 0.01625
+            if last - first < IDLE_SECONDS:
                 continue
             power = float(
                 np.mean(np.abs(iq[max(0, round(first * rate)) : round(last * rate)]) ** 2)
@@ -1077,7 +1092,7 @@ def _idle_rows(iq, rate, idle):
                 "duration_s": round(last - first, 4),
                 "level_db": round(10 * np.log10(max(power, 1e-15)), 2),
             }
-            yield float(run[0]), check, fields
+            yield start, check, fields
 
 
 def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=None, data_owned=0.0):
