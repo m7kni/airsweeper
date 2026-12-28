@@ -203,6 +203,11 @@ def words_of_a_copy(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     expect(mine).to_contain_text("too short to trust")
     expect(mine).not_to_contain_text("copper kettle")
 
+    # The search copy must have dropped the short call's words too, before we compare visits.
+    visit(page, viewer, "#/calls?q=copper")
+    settled(page)
+    expect(cards(page)).to_have_count(0)
+
 
 def room_for_words(page: Page, viewer: Viewer) -> None:
     """With the panel open, the Play button is a picture with a name, and the title has two lines."""
