@@ -15,11 +15,13 @@ from airsweeper import listen_dmr_data as applications
 from airsweeper.detectors import fourfsk as radio
 
 NAME = "dmr-data"
-VERSION = 8
+VERSION = 9
 RATE = 48_000
 SPS = 10  # 4800 symbols/s
 DATA_LOOKAHEAD = 8.25  # At most 127 blocks, each up to 64 ms from the last, plus the burst tail.
 REPEAT_SECONDS = 15  # A sender's own retries follow within a few seconds.
+IDLE_SECONDS = 1.0  # Shorter idling is only the edge of a call or a packet.
+IDLE_GAP = 0.5  # Idle bursts come every 30 ms. Weak ones fail, and control bursts replace some.
 DATA_EDGE = 0.06  # One slot cycle, enough for the full burst and CACH at a cut.
 _PACKET_BLOCKS = (7, 8, 10)
 SYNCS = {
@@ -420,6 +422,16 @@ def _bursts(x, fs):
                     yield j, attrs, bits
         if short is not None:
             yield j, {"kind": "CACH", "slot_type": -1, "colour": attrs.get("colour")}, short
+
+
+# Clause 7.3 and table D.2 of part 1: what a base station sends when it has nothing to say.
+IDLE = bytes.fromhex("ff83df1732094ed1e7cd8a91")
+
+
+def _idle(dibits):
+    """Whether a burst holds the fixed idle message, once its product code has passed."""
+    info = radio.block_decode(np.unpackbits(dibits[:, None], axis=1)[:, -2:].ravel())
+    return info is not None and np.packbits(info).tobytes() == IDLE
 
 
 _MASKS = {0: 0x6969, 3: 0xA5A5, 4: 0xAAAA, 6: 0xCCCC, 11: 0x3333}
@@ -1038,6 +1050,36 @@ def _assemble(packet, again, earlier):
     header["data_rate"] = {7: "1/2", 8: "3/4", 10: "1"}[ordered[0][0]]
 
 
+def _idle_rows(iq, rate, idle):
+    """One row for each stretch in which both slots idle. The carrier has no gaps in it."""
+    check = "slot Golay, BPTC and fixed idle message"
+    for colour, times in idle.items():
+        breaks = np.flatnonzero(np.diff(times) > IDLE_GAP) + 1
+        for run in np.split(times, breaks):
+            # The sync that gives the time lies 11.25 ms into a burst of 27.5 ms.
+            first, last = float(run[0]) - 0.01125, float(run[-1]) + 0.01625
+            # With one slot busy, idle bursts come only every 60 ms.
+            if last - first < IDLE_SECONDS or np.median(np.diff(run)) > 0.045:
+                continue
+            power = float(
+                np.mean(np.abs(iq[max(0, round(first * rate)) : round(last * rate)]) ** 2)
+            )
+            fields = {
+                "type": "idle",
+                "kind": "data",
+                "slot_type": 9,
+                "slot_check": "pass",
+                "colour": colour,
+                "integrity": check,
+                "decoder": NAME,
+                "decoder_version": VERSION,
+                "width_hz": 12500,
+                "duration_s": round(last - first, 4),
+                "level_db": round(10 * np.log10(max(power, 1e-15)), 2),
+            }
+            yield float(run[0]), check, fields
+
+
 def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=None, data_owned=0.0):
     """Return sync-timed rows and CRC totals. Optional guards belong only to packet data."""
     if mode not in ("dmr", NAME) or rate <= 0:
@@ -1047,6 +1089,7 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
     packets = []
     controls = {}
     calls, aliases, activity = {}, {}, {}
+    idle = {}
     for bursts in _timed_bursts(iq, rate, data_before, data_after):
         for t, attrs, dibits in bursts:
             kind = attrs["slot_type"]
@@ -1126,6 +1169,10 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                 header.update(blocks_hex=[v.hex() for v in blocks], message_check="CRC-16")
                 continue
             if kind in _PACKET_BLOCKS:
+                continue
+            if kind == 9:
+                if t >= data_owned and _idle(dibits):
+                    idle.setdefault(key[1], []).append(t)
                 continue
             if kind == 6 and t < data_owned:
                 continue
@@ -1231,6 +1278,7 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                 and fields["packet_format"] in (0, 1, 2, 3, 13, 14)
             ):
                 packets.append(_Packet(t, key[1], fields))
+    rows.extend(_idle_rows(iq, rate, idle))
     _finish_data(iq, rate, data_after, packets)
     earlier = {}
     for packet in packets:

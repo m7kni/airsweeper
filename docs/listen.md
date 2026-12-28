@@ -206,6 +206,12 @@ the product code and the link control sum. A gap or privacy indication stops
 assembly. Tests use generated calls. A slot or party absent from the signalling
 is null.
 
+A base station with nothing to send fills both slots with a fixed idle message. The
+reader saves one row of type `idle` for each stretch of at least a second, with the
+colour code and the time on air in `duration_s`. Every idle burst must pass its slot
+code and product code and hold the exact message of the standard. The message has no
+CRC, so it does not count in the CRC totals. If one slot is busy there is no idle row.
+
 An offline caller can use `listen_dmr.read(iq, rate, "dmr")` on one channel
 or cut. It returns rows with offsets in seconds and separate CRC pass and
 failure totals. The decoder name and version travel with each row.
