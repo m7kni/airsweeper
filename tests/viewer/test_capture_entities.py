@@ -93,6 +93,52 @@ def test_capture_ingest(postgres, tmp_path: Path) -> None:
     assert pg.execute("SELECT sha256 FROM radio.media_asset").fetchall() == [(digest,)]
 
 
+def test_network_scoped_parties(postgres) -> None:
+    from airsweeper.harvest import leases, replica
+    from airsweeper.listen_replace import Event, replace_reader
+
+    pg, _ = postgres
+    pg.execute(leases.SCHEMA, prepare=False)
+    replica.initialise(pg)
+    (rid,) = pg.execute("""INSERT INTO recording(uid,path,start,seconds)
+        VALUES(gen_random_uuid(),'example','2025-01-01',1.123456) RETURNING id""").fetchone()
+    (did,) = pg.execute(
+        "INSERT INTO decoder(name,version) VALUES('example','1') RETURNING id"
+    ).fetchone()
+    sender = {"scheme": "dmr-radio", "value": "EX-A"}
+    events = [
+        Event(
+            listen_store._key("example", number),
+            "dmr",
+            "frame",
+            "2025-01-01T00:00:00Z",
+            100000,
+            {},
+            {
+                "decoded": {"network": network},
+                "parties": [
+                    {**sender, "role": "sender"},
+                    {"scheme": "dmr-group", "value": "EX-B", "role": "group"},
+                ],
+                "measurements": [{"party": sender, "name": "level", "value": number, "unit": "dB"}],
+            },
+        )
+        for number, network in enumerate(("first", "second", None))
+    ]
+    replace_reader(pg, rid, did, events)
+    assert pg.execute(
+        "SELECT scheme,value,count(*) FROM party GROUP BY 1,2 ORDER BY 1"
+    ).fetchall() == [("dmr-group", "EX-B", 3), ("dmr-radio", "EX-A", 3)]
+    assert pg.execute("""SELECT p.network,m.value FROM measurement m JOIN party p ON p.id=m.party_id
+        JOIN event_party e USING(event_id,party_id) ORDER BY m.value""").fetchall() == [
+        ("first", 0),
+        ("second", 1),
+        ("", 2),
+    ]
+    assert pg.execute("""SELECT seconds, lower(span)=start, upper(span)-start=interval '1.123456 seconds',
+        upper_inc(span) FROM recording""").fetchone() == (1.123456, True, True, False)
+
+
 def test_capture_refusal(postgres, tmp_path: Path) -> None:
     from airsweeper import listen_capture
 
