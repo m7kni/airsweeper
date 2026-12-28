@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 
 from airsweeper.model import Certainty
-from airsweeper.synth import generators
-from airsweeper.synth.base import IQ, Generator, fm, speech, unit
+from airsweeper.synth import generators, ofdm
+from airsweeper.synth.base import IQ, Bits, Generator, bits_of, crc, fm, speech, unit
 from airsweeper.synth.ofdm import ELEMENT_HZ, dvb_t, dvb_t2
 from airsweeper.synth.scene import Placement
 from tests.harness import analyse, assert_named, evidence
@@ -71,6 +71,41 @@ def test_dvb_t_mode_and_guard_interval(is_8k: bool, guard: int) -> None:
     assert kept[0].facts["prefix_ratio"] == pytest.approx(1 / guard, abs=1e-3)
 
 
+@pytest.mark.parametrize("is_8k", [False, True])
+@pytest.mark.parametrize("damaged", [False, True])
+def test_dvb_t_checked_parameters(
+    monkeypatch: pytest.MonkeyPatch, is_8k: bool, damaged: bool
+) -> None:
+    original = ofdm._tps_block
+
+    def signalling(frame: int, guard: int, large: bool) -> Bits:
+        # ETSI EN 300 744 section 4.6.2: include a cell byte and select rate 3/4.
+        block = original(frame, guard, large)
+        block[17:23] = bits_of(31, 6)
+        block[30:33] = bits_of(2, 3)
+        block[40:48] = bits_of(7 if frame % 2 else 9, 8)
+        block[54:] = bits_of(crc(block[1:54], 0x377, 14), 14)
+        if damaged:
+            block[-1] ^= 1
+        return block
+
+    monkeypatch.setattr(ofdm, "_tps_block", signalling)
+    signal = Generator(
+        "dvb-t", ELEMENT_HZ, 7_610_000, (0, 0), lambda rng, s: dvb_t(rng, s, 32, is_8k)
+    )
+    found = analyse([Placement(signal, CENTRE, 20)], CENTRE, 0.32, 41, 10_000_000, OWN)
+    (reading,) = [e for o in found if (e := evidence(o, "dvb-t"))]
+    assert reading.certainty == Certainty.MEASURED
+    assert not reading.content
+    keys = {"mode", "prefix_ratio", "spacing_hz"}
+    if not damaged:
+        assert reading.facts["code_rate"] == "3/4"
+        blocks = reading.facts["blocks"]
+        assert isinstance(blocks, int) and 2 <= blocks <= 4
+        keys.update(("code_rate", "blocks"))
+    assert set(reading.facts) == keys
+
+
 def test_dvb_t2_finds_the_preamble_of_every_frame() -> None:
     signal = Generator(
         "dvb-t2", ELEMENT_HZ, 7_770_000, (0, 0), lambda rng, s: dvb_t2(rng, s, 32768)
@@ -89,6 +124,8 @@ def test_wide_slice_shows_true_edges_and_7_mhz_channels() -> None:
     found = analyse([Placement(signal, CENTRE, 20)], CENTRE, 1.0, 1, 10_000_000, OWN)
     kept = [o for o in found if evidence(o, "dvb-t")]
     assert len(kept) == 1
+    reading = evidence(kept[0], "dvb-t")
+    assert reading is not None and reading.facts["code_rate"] == "2/3"
     assert kept[0].candidate.width_hz == pytest.approx(6_660_000, rel=0.03)
     assert kept[0].candidate.centre_hz == pytest.approx(CENTRE, abs=30_000)
 
