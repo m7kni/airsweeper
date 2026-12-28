@@ -1,0 +1,410 @@
+"""Make short London day pages in the worker. A late recording can change other days too."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Any
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+from psycopg import AsyncConnection, Error
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
+from airsweeper.viewer import content, files, jobs, refresh, unknown
+from airsweeper.viewer.db import Database
+from airsweeper.viewer.ids import Identity
+from airsweeper.viewer.paging import stamp
+from airsweeper.viewer.query.conversations import _members
+from airsweeper.viewer.refresh import pictures, summaries
+
+STEP = "viewer-days"  # follows parties, pictures and unknown in the recording refresh
+ZONE = ZoneInfo("Europe/London")
+HISTORY = 28
+Row = dict[str, Any]
+
+
+def bounds(day: date) -> tuple[datetime, datetime]:
+    """A fixed civil day for every reader of the link, including both clock changes."""
+    start = datetime.combine(day, time(), ZONE)
+    return start.astimezone(UTC), (start + timedelta(days=1)).astimezone(UTC)
+
+
+# Count even a recording that straddles midnight without an item on one side.
+# As in Analysis, the upper band edge and the end of the recording are exclusive.
+_SPANS = """WITH source AS (
+    SELECT start,start+seconds*interval '1 second' AS finish,
+        CASE WHEN rate>0 AND centre_hz IS NOT NULL THEN
+            int8range(centre_hz-rate/2,centre_hz+(rate+1::bigint)/2) END AS band
+    FROM recording WHERE uid=%(rec)s),
+    days AS (
+        SELECT generate_series((start AT TIME ZONE 'Europe/London')::date,
+            greatest((start AT TIME ZONE 'Europe/London')::date,
+                ((finish-interval '1 microsecond') AT TIME ZONE 'Europe/London')::date),
+            interval '1 day')::date AS day FROM source
+        UNION SELECT day FROM viewer_derived.day_count WHERE recording=%(rec)s)
+    INSERT INTO viewer_derived.day_span
+    SELECT %(rec)s,day,band,CASE WHEN finish>start THEN tstzrange(start,finish) *
+        tstzrange(day::timestamp AT TIME ZONE 'Europe/London',
+            (day+1)::timestamp AT TIME ZONE 'Europe/London') END
+    FROM days CROSS JOIN source"""
+
+_COUNTS = f"""INSERT INTO viewer_derived.day_count
+    SELECT %(rec)s,(e.t AT TIME ZONE 'Europe/London')::date,e.freq_hz,p.name,min(e.t),max(e.t),
+        count(*) FILTER (WHERE e.kind='call'),count(*) FILTER (WHERE e.kind='message'),
+        count(*) FILTER (WHERE e.kind='signal'),count(*) FILTER (WHERE e.kind='frame'),
+        count(*) FILTER (WHERE e.checked='passed' AND EXISTS (
+            SELECT FROM radio.position o LEFT JOIN radio.call c ON c.event_id=o.event_id
+            WHERE o.event_id=e.id AND NOT {content.ENCRYPTED}))
+    FROM radio.event e LEFT JOIN radio.protocol p ON p.id=e.protocol_id
+    WHERE e.recording_id=(SELECT id FROM radio.recording WHERE uid=%(rec)s)
+    GROUP BY 2,3,4"""
+
+# A family is the worker's measured group. Keep its representative signal, so that
+# the link still names that signal after the owner splits or merges a group.
+_SEEN = """INSERT INTO viewer_derived.day_seen
+    SELECT %(rec)s,(t AT TIME ZONE 'Europe/London')::date,kind,scheme,value,t,hz,key
+    FROM (
+        SELECT DISTINCT ON (kind,scheme,value) * FROM (
+            SELECT CASE role WHEN 'group' THEN 'talkgroup' ELSE 'device' END AS kind,
+                i.scheme,i.value,h.first_t AS t,NULL::bigint AS hz,NULL::text AS key
+            FROM viewer_derived.party_hour h JOIN viewer_derived.identity i ON i.id=h.identity
+            WHERE recording=%(rec)s AND role IN ('device','group')
+            UNION ALL SELECT 'protocol','',protocol,first_t,hz,NULL
+            FROM viewer_derived.day_count WHERE recording=%(rec)s AND protocol NOT IN ('unknown','')
+            UNION ALL SELECT 'unknown','',family::text,t,freq_hz,key
+            FROM viewer_derived.unknown_signal WHERE recording=%(rec)s
+        ) subjects ORDER BY kind,scheme,value,t,hz,key
+    ) firsts"""
+
+# Before removing the old rows and after adding the new rows, revisit the next
+# sighting of each subject, even if it lies months beyond the rate comparison.
+_DIRTY = """WITH changed AS (
+        SELECT day FROM viewer_derived.day_span WHERE recording=%(rec)s),
+    revisit AS (
+        SELECT day FROM changed
+        UNION SELECT p.day FROM viewer_derived.day_page p JOIN changed c
+            ON p.day>c.day AND p.day<=c.day+%(history)s
+        UNION SELECT following.day FROM viewer_derived.day_seen a CROSS JOIN LATERAL (
+            SELECT b.day FROM viewer_derived.day_seen b
+            WHERE (b.kind,b.scheme,b.value)=(a.kind,a.scheme,a.value)
+              AND b.day>a.day ORDER BY b.day LIMIT 1) following
+        WHERE a.recording=%(rec)s)
+    INSERT INTO viewer_derived.day_page(day) SELECT day FROM revisit ORDER BY day
+    ON CONFLICT(day) DO UPDATE SET due=now() WHERE day_page.due IS NULL"""
+
+
+@refresh.step(STEP)
+async def replace(conn: AsyncConnection, recording: UUID) -> None:
+    """Refresh contributions atomically with the recording stamp, including on removal."""
+    args = {"rec": recording, "history": HISTORY}
+    # Do not leave a permanent hole if an earlier step failed on this load.
+    deps = [summaries.PARTIES, pictures.STEP, unknown.STEP]
+    if await (
+        await conn.execute(
+            """SELECT 1 FROM viewer_derived.loaded l JOIN recording r ON r.uid=l.recording
+        WHERE l.recording=%s AND l.step=ANY(%s) AND l.failed IS NOT NULL LIMIT 1""",
+            (recording, deps),
+        )
+    ).fetchone():
+        raise ValueError("A day page is waiting for the recording summaries.")
+    await conn.execute(_DIRTY, args)
+    for table in ("span", "count", "seen"):
+        await conn.execute(
+            f"DELETE FROM viewer_derived.day_{table} WHERE recording=%s".encode(), (recording,)
+        )
+    await conn.execute(_COUNTS, args)
+    await conn.execute(_SPANS, args)
+    await conn.execute(_SEEN, args)
+    await conn.execute(_DIRTY, args)
+
+
+async def _rows(conn: AsyncConnection, sql: str, params: Row) -> list[Row]:
+    async with conn.cursor(row_factory=dict_row) as cursor:
+        await cursor.execute(sql.encode(), params)
+        return await cursor.fetchall()
+
+
+# Merge overlaps before adding seconds. The same channel may have been covered
+# by a wider, narrower or shifted passband on any of the preceding days.
+_TOTAL = """SELECT count(*) AS recordings,
+        count(*) FILTER (WHERE band IS NULL OR span IS NULL OR isempty(span)) AS incomplete,
+        coalesce((SELECT sum(extract(epoch FROM upper(x)-lower(x)))::float8
+            FROM unnest(range_agg(span)) x),0) AS seconds
+    FROM viewer_derived.day_span WHERE day=%(day)s"""
+
+_BANDS = """WITH found AS (
+        SELECT recording,sum(calls+messages+signals+frames) AS items
+        FROM viewer_derived.day_count WHERE day=%(day)s GROUP BY recording),
+    recorded AS (
+        SELECT band,range_agg(span) AS spans,coalesce(sum(items),0)::bigint AS heard
+        FROM viewer_derived.day_span LEFT JOIN found USING(recording)
+        WHERE day=%(day)s AND band IS NOT NULL AND NOT isempty(span) GROUP BY band),
+    amounts AS (
+        SELECT band,heard,(SELECT sum(extract(epoch FROM upper(x)-lower(x)))::float8
+            FROM unnest(spans) x) AS seconds FROM recorded)
+    SELECT lower(band) AS low,upper(band) AS high,seconds,heard,count(*) OVER () AS total
+    FROM amounts ORDER BY seconds DESC,band LIMIT 24"""
+
+# Suppress a past band if even part of it was covered today. A change of
+# centre frequency or sample rate alone is no evidence of a missing band.
+_ABSENT = """WITH previous AS (
+        SELECT band,range_agg(span) AS spans FROM viewer_derived.day_span
+        WHERE day>=%(since)s AND day<%(day)s AND band IS NOT NULL AND NOT isempty(span)
+        GROUP BY band)
+    SELECT lower(band) AS low,upper(band) AS high,count(*) OVER () AS total,
+        (SELECT sum(extract(epoch FROM upper(x)-lower(x)))::float8 FROM unnest(spans) x) AS seconds
+    FROM previous p WHERE NOT EXISTS (SELECT FROM viewer_derived.day_span b
+        WHERE b.day=%(day)s AND b.band && p.band AND NOT isempty(b.span))
+    ORDER BY seconds DESC,band LIMIT 6"""
+
+_CHANNELS = """WITH activity AS (
+        SELECT hz,day,calls+messages+signals AS items,
+            coalesce(band @> hz AND span @> first_t AND span @> last_t,false) AS covered
+        FROM viewer_derived.day_count JOIN viewer_derived.day_span USING(recording,day)
+        WHERE day BETWEEN %(since)s AND %(day)s AND calls+messages+signals>0),
+    totals AS (
+        SELECT hz,sum(items) FILTER (WHERE day=%(day)s)::bigint AS items,
+            coalesce(sum(items) FILTER (WHERE day<%(day)s),0)::bigint AS past,
+            bool_and(covered) FILTER (WHERE day=%(day)s) AS valid,
+            bool_and(covered) AS comparable
+        FROM activity GROUP BY hz HAVING bool_or(day=%(day)s)),
+    coverage AS (
+        SELECT n.hz,b.day,range_agg(b.span) AS spans
+        FROM totals n JOIN viewer_derived.day_span b ON b.band @> n.hz
+        WHERE b.day BETWEEN %(since)s AND %(day)s AND NOT isempty(b.span) GROUP BY 1,2),
+    lengths AS (
+        SELECT hz,count(DISTINCT day) FILTER (WHERE day<%(day)s) AS past_days,
+            sum(extract(epoch FROM upper(x)-lower(x))) FILTER (WHERE day=%(day)s)::float8 AS seconds,
+            sum(extract(epoch FROM upper(x)-lower(x))) FILTER (WHERE day<%(day)s)::float8 AS past_seconds
+        FROM coverage CROSS JOIN LATERAL unnest(spans) x GROUP BY hz)
+    SELECT hz,items,past,coalesce(seconds,0) AS seconds,coalesce(past_days,0) AS past_days,
+        coalesce(past_seconds,0) AS past_seconds,CASE WHEN valid THEN items*3600.0/nullif(seconds,0) END AS rate,
+        CASE WHEN comparable AND seconds>0 AND past_days>=2 AND past_seconds>=3600
+            THEN past*3600.0/past_seconds END AS normal,count(*) OVER () AS total
+    FROM totals LEFT JOIN lengths USING(hz)
+    ORDER BY rate DESC NULLS LAST,items DESC,hz LIMIT 10"""
+
+_FIRST = """WITH firsts AS (
+        SELECT DISTINCT ON (kind,scheme,value) kind,scheme,value,hz,key,recording,t
+        FROM viewer_derived.day_seen a WHERE day=%(day)s AND NOT EXISTS (
+            SELECT FROM viewer_derived.day_seen b WHERE b.kind=a.kind AND b.scheme=a.scheme
+                AND b.value=a.value AND b.day<a.day)
+        ORDER BY kind,scheme,value,t,recording),
+    numbered AS (
+        SELECT *,row_number() OVER (PARTITION BY kind ORDER BY t,scheme,value) AS n,
+            count(*) OVER (PARTITION BY kind) AS total FROM firsts)
+    SELECT * FROM numbered WHERE n<=6 ORDER BY kind,n"""
+
+
+async def _first(conn: AsyncConnection, args: Row) -> dict[str, Row]:
+    first: dict[str, Row] = {
+        k: {"total": 0, "items": []} for k in ("talkgroup", "device", "protocol", "unknown")
+    }
+    for row in await _rows(conn, _FIRST, args):
+        part = first[row["kind"]]
+        part["total"] = row["total"]
+        item = {"t": stamp(row["t"]), "hz": row["hz"]}
+        if row["kind"] == "unknown":
+            item.update(key=row["key"], rec=row["recording"].hex, group=row["value"])
+        elif row["kind"] == "protocol":
+            item.update(value=row["value"])
+        else:
+            item.update(
+                value=row["value"],
+                scheme=row["scheme"],
+                id=str(Identity(row["scheme"], row["value"])),
+            )
+        part["items"].append(item)
+    return first
+
+
+# A rebuild replaces every member, even when no call changes group. The version
+# identifies the algorithm. Compare the actual assignments, in a stable order,
+# including speakers and copies but ignoring ordinals and gaps unused by the picks.
+_STAMP = """md5(string_agg(md5(jsonb_build_array(call,conversation,speaker,copy_of)::text),
+    '' ORDER BY call))"""
+
+
+async def available(conn: AsyncConnection) -> bool:
+    """Older viewer tables have day pages but no record of their grouping."""
+    rows = await conn.execute("""SELECT 1 FROM pg_attribute
+        WHERE attrelid=to_regclass('viewer_derived.day_page') AND attname='member_stamp'
+            AND NOT attisdropped""")
+    return await rows.fetchone() is not None
+
+
+async def _assignments(conn: AsyncConnection) -> str:
+    """The grouping used by calls starting in one day, including calls across midnight."""
+    return f"""SELECT m.call,m.conversation,m.speaker,m.copy_of FROM {await _members(conn)} m
+        JOIN event e ON e.id=m.call WHERE e.kind='call' AND e.t>=%(start)s AND e.t<%(end)s"""
+
+
+async def regroup(db: Database) -> None:
+    """Check grouped calls independently of loads. Losing the last member counts too."""
+    async with refresh.writing(db) as conn:
+        if not await available(conn) or not await refresh.ready(conn):
+            return
+        # Start with the members and look up only their times, not the whole event table.
+        await conn.execute(
+            f"""WITH current AS (
+                SELECT (e.t AT TIME ZONE 'Europe/London')::date AS day,{_STAMP} AS stamp
+                FROM {await _members(conn)} m CROSS JOIN LATERAL (
+                    SELECT t FROM event WHERE id=m.call AND kind='call' OFFSET 0) e GROUP BY 1),
+            changed AS (
+                SELECT p.day FROM viewer_derived.day_page p LEFT JOIN current c USING(day)
+                WHERE p.due IS NULL AND p.member_stamp IS DISTINCT FROM c.stamp)
+            UPDATE viewer_derived.day_page p SET due=now() FROM changed c
+            WHERE p.day=c.day AND p.due IS NULL""".encode()
+        )
+
+
+@jobs.every(60)
+async def _follow_groups(db: Database) -> None:
+    refresh.beside("day-groups", regroup, db)
+
+
+async def conversations(
+    conn: AsyncConnection, day: date, words: str = ""
+) -> tuple[list[Row], str | None]:
+    """Rank by speakers and time with sound. A word search links to the matching call."""
+    start, end = bounds(day)
+    index = ""
+    hit = "true"
+    if words:
+        # Only a deliberate word lookup needs the local transcript index. Recheck the
+        # full load and sound policy. Neither a transcript nor a path goes in the reply.
+        index = """LEFT JOIN viewer_derived.search_item s ON s.recording=r.uid AND s.uid=e.uid
+            AND s.event=e.id AND s.t=e.t"""
+        hit = """coalesce(to_tsvector('simple',s.transcript) @@ plainto_tsquery('simple',%(words)s),false)"""
+    # The stamp and the ranking must see the same snapshot. If the replica
+    # commits while the page is being made, the next comparison sees the change.
+    query = f"""WITH members AS MATERIALIZED ({await _assignments(conn)}),
+    audible AS (
+        SELECT coalesce(m.conversation,'single:'||e.id) AS id,m.speaker,
+            e.event_key AS key,r.uid AS recording,e.t,e.freq_hz AS hz,
+            CASE WHEN e.seconds>0 AND e.seconds<'Infinity' THEN e.seconds ELSE 0 END AS duration,
+            {hit} AS hit
+        FROM event e JOIN recording r ON r.id=e.recording_id JOIN call c ON c.event_id=e.id
+        JOIN protocol p ON p.id=e.protocol_id LEFT JOIN members m ON m.call=e.id
+        {index}
+        WHERE e.kind='call' AND e.t>=%(start)s AND e.t<%(end)s AND m.copy_of IS NULL
+            AND c.mp3<>'' AND p.name=ANY(%(audible)s) AND NOT {content.ENCRYPTED}),
+    groups AS (
+        SELECT id,count(*) AS calls,count(DISTINCT speaker) AS speakers,
+            sum(duration::float8) AS seconds,
+            (array_agg(key ORDER BY t,key,recording) FILTER (WHERE hit))[1] AS key,
+            (array_agg(recording ORDER BY t,key,recording) FILTER (WHERE hit))[1] AS recording,
+            min(t) FILTER (WHERE hit) AS t,
+            (array_agg(hz ORDER BY t,key,recording) FILTER (WHERE hit))[1] AS hz
+        FROM audible GROUP BY id HAVING bool_or(hit)),
+    ranked AS (
+        SELECT *,row_number() OVER (ORDER BY speakers DESC,seconds DESC,id) AS talk,
+            row_number() OVER (ORDER BY seconds DESC,speakers DESC,id) AS length
+        FROM groups)
+    SELECT stamp,key,recording,t,hz,calls,speakers,seconds,talk=1 AND speakers>1 AS most,
+        length=1 AND seconds>0 AS longest
+    FROM (SELECT {_STAMP} AS stamp FROM members) s LEFT JOIN ranked ON true
+    ORDER BY least(talk,length),length LIMIT 5"""
+    found = await _rows(
+        conn, query, {"start": start, "end": end, "audible": sorted(files.AUDIBLE), "words": words}
+    )
+    member_stamp = found[0]["stamp"]
+    if found[0]["key"] is None:
+        return [], member_stamp
+    for row in found:
+        del row["stamp"]
+        row["rec"] = row.pop("recording").hex
+        row["t"] = stamp(row["t"])
+    return found, member_stamp
+
+
+async def _make(conn: AsyncConnection, day: date) -> tuple[Row, str | None] | None:
+    start, end = bounds(day)
+    args = {"day": day, "since": day - timedelta(days=HISTORY), "start": start, "end": end}
+    [page] = await _rows(conn, _TOTAL, args)
+    if not page["recordings"]:
+        return None
+    [page["counts"]] = await _rows(
+        conn,
+        """SELECT coalesce(sum(calls),0)::bigint AS call,
+        coalesce(sum(messages),0)::bigint AS message,coalesce(sum(signals),0)::bigint AS signal,
+        coalesce(sum(frames),0)::bigint AS frame,coalesce(sum(positions),0)::bigint AS positions
+        FROM viewer_derived.day_count WHERE day=%(day)s""",
+        args,
+    )
+    page["bands"] = await _rows(conn, _BANDS, args)
+    page["absent"] = await _rows(conn, _ABSENT, args)
+    page["channels"] = await _rows(conn, _CHANNELS, args)
+    page["first"] = await _first(conn, args)
+    page["conversations"], member_stamp = await conversations(conn, day)
+    page["pictures"] = await _rows(
+        conn,
+        """SELECT key,replace(recording::text,'-','') AS rec,
+        source,count(*) OVER () AS total FROM viewer_derived.picture WHERE t>=%(start)s AND t<%(end)s
+        ORDER BY t,key,recording LIMIT 4""",
+        args,
+    )
+    page["devices"] = await _rows(
+        conn,
+        """SELECT i.scheme,i.value,d.reports,count(*) OVER () AS total FROM (
+        SELECT identity,sum(events)::bigint AS reports FROM viewer_derived.party_hour
+        WHERE role='device' AND hour>=%(start)s AND hour<%(end)s GROUP BY identity) d
+        JOIN viewer_derived.identity i ON i.id=d.identity ORDER BY reports DESC,i.scheme,i.value LIMIT 5""",
+        args,
+    )
+    for device in page["devices"]:
+        device["id"] = str(Identity(device["scheme"], device["value"]))
+    return page, member_stamp
+
+
+async def publish(db: Database) -> bool:
+    """Take one pending date. A refresh touching it meanwhile must queue it again."""
+    async with refresh.writing(db) as conn:
+        if not await available(conn) or not await refresh.ready(conn):
+            return False
+        row = await (
+            await conn.execute("""SELECT day FROM viewer_derived.day_page
+            WHERE due<=now() ORDER BY due,day DESC LIMIT 1 FOR UPDATE SKIP LOCKED""")
+        ).fetchone()
+        if not row:
+            return False
+        (day,) = row
+        try:
+            async with conn.transaction():
+                result = await _make(conn, day)
+                if result:
+                    page, member_stamp = result
+                    start, end = bounds(day)
+                    # Leave the date pending if regrouping overtook the ranking.
+                    # A later commit is picked up by the independent comparison.
+                    await conn.execute(
+                        f"""UPDATE viewer_derived.day_page SET body=%(body)s,
+                            member_stamp=%(stamp)s,built=now(),due=NULL
+                        WHERE day=%(day)s AND %(stamp)s::text IS NOT DISTINCT FROM
+                            (SELECT {_STAMP} FROM ({await _assignments(conn)}) members)""".encode(),
+                        {
+                            "day": day,
+                            "body": Jsonb(page),
+                            "stamp": member_stamp,
+                            "start": start,
+                            "end": end,
+                        },
+                    )
+                else:
+                    await conn.execute("DELETE FROM viewer_derived.day_page WHERE day=%s", (day,))
+            return True
+        except Error as error:
+            # Let the other days through after a timeout. Report the failure only
+            # once the new due time has committed, so the worker can log its type.
+            await conn.execute(
+                "UPDATE viewer_derived.day_page SET due=now()+interval '1 minute' WHERE day=%s",
+                (day,),
+            )
+            failure = error
+    raise failure
+
+
+@jobs.every(2)
+async def _tick(db: Database) -> None:
+    refresh.beside("day-pages", publish, db)

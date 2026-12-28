@@ -11,6 +11,7 @@ from airsweeper.viewer.openapi.schema import (
     T,
     arr,
     either,
+    enum,
     nullable,
     obj,
     op,
@@ -63,4 +64,60 @@ OPERATIONS = {
         },
     ),
     "DELETE /follows/{id}": op(obj()),
+}
+
+_ALERT_WHEN = enum("match", "identity", "group", "protocol", "rare", "word", "pause", "similar")
+_ALERT_OPTIONS = {
+    "word": S | {"minLength": 1, "maxLength": 500},
+    "minutes": I | {"minimum": 1, "maximum": 525600},
+    "group": UUID,
+}
+_DRAFT = {
+    **_ALERT_OPTIONS,
+    "when": _ALERT_WHEN,
+    "source": obj(key=KEY, recording=REC),
+    "search": obj(optional=SEARCH | {"filter": either(ref("Filter"), S)}),
+}
+_EXAMPLES = arr(
+    obj(key=KEY, recording=REC, kind=S, t=T, freq_hz=I, type=nullable(S), first=arr(S))
+) | {"maxItems": 5}
+SCHEMAS |= {
+    "AlertSummary": obj(marker=UUID, count=I, items=_EXAMPLES),
+    "FollowAlert": obj(
+        id=UUID,
+        name=_NAME,
+        listed=B,
+        enabled=B,
+        filter=ref("Filter"),
+        when=_ALERT_WHEN,
+        unread=nullable(ref("AlertSummary")),
+        seen=nullable(ref("AlertSummary")),
+        optional=_ALERT_OPTIONS,
+    ),
+}
+OPERATIONS |= {
+    "GET /alerts": op(
+        obj(alerts=arr(ref("FollowAlert")), writable=B, loading=B, refreshed=nullable(T))
+    ),
+    "GET /alerts/count": op(obj(unread=I)),
+    "POST /alerts/preview": op(
+        obj(token=S, count=I, items=_EXAMPLES),
+        body=either(obj(name=_NAME, optional=_DRAFT), obj(follow=UUID, optional=_DRAFT)),
+        description="A word needs word, a pause needs minutes and similarity needs group or source. "
+        "Pass a follow ID to use its filters or resume a paused alert.",
+    ),
+    "POST /alerts/save": op(
+        obj(id=UUID),
+        body=either(
+            obj(name=_NAME, token=S, optional=_DRAFT), obj(follow=UUID, token=S, optional=_DRAFT)
+        ),
+        responses={"409": response(ref("Error"), description="Preview again.")},
+    ),
+    "POST /alerts/{id}/seen": op(
+        obj(),
+        body=obj(marker=UUID),
+        responses={"409": response(ref("Error"), description="Refresh the inbox.")},
+    ),
+    "POST /alerts/{id}/off": op(obj(), body=obj()),
+    "DELETE /alerts/{id}": op(obj()),
 }

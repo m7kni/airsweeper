@@ -1,0 +1,249 @@
+"""Preview and check the same follow, with one durable receipt per transmission.
+
+Only an interactive preview or save looks through the archive. A refresh starts
+with one recording. The history probes use the party, frequency and protocol
+time indexes. No event number leaves the statement that resolves the copies.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from uuid import UUID
+
+from psycopg import AsyncConnection
+
+from airsweeper.viewer import content, receptions, refresh, unknown
+from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.query import Filter, match, tunings, walk
+from airsweeper.viewer.query.filter import Word
+
+STEP = "watch_follows"  # after search, tag rules, tunings and unknowns
+EXAMPLES = 5
+_FIRST = ("group", "identity", "protocol")
+type Rule = dict[str, Any]
+
+
+def condition(asked: Rule) -> Rule:
+    """Check the extra condition. The scope is the follow's ordinary Search filter."""
+    when = asked.get("when", "match")
+    result = {"when": when}
+    if when == "word":
+        result["word"] = Word(asked.get("word", "")).text
+    elif when == "pause":
+        minutes = asked.get("minutes")
+        if type(minutes) is not int or not 1 <= minutes <= 525600:
+            raise Problem("bad_pause", "Choose a pause of 1 to 525600 whole minutes.")
+        result["minutes"] = minutes
+    elif when == "similar":
+        result["group"] = unknown.group(asked.get("group"))
+    elif when not in (*_FIRST, "match", "rare"):
+        raise Problem("bad_alert", "Choose when you want an alert.")
+    return result
+
+
+def _first(when: str, local: bool) -> str:
+    """First in the archive, even when the follow has a narrower date or receiver.
+
+    Keep a receipt for the subject too. A late import can change the earliest
+    example of an already known identity. Ties use the order of arrival.
+    """
+    if when == "protocol":
+        scope = "AND p.id IN (SELECT protocol_id FROM here)" if local else ""
+        return f"""SELECT hit.id,'type:'||p.name AS subject,p.name AS label FROM protocol p CROSS JOIN LATERAL (
+            SELECT e.id FROM event e WHERE e.protocol_id=p.id ORDER BY e.t,e.id LIMIT 1
+            ) hit WHERE p.name<>'unknown' {scope}"""
+    role = "AND x.role='group'" if when == "group" else ""
+    scope = (
+        f"""WHERE p.id IN (SELECT x.party_id FROM here h CROSS JOIN LATERAL
+            (SELECT party_id FROM event_party x WHERE x.event_id=h.id {role} OFFSET 0) x)"""
+        if local
+        else ""
+    )
+    return f"""SELECT hit.event_id AS id,'who:'||jsonb_build_array(p.scheme,p.value)::text AS subject,
+        p.scheme||' '||p.value AS label FROM party p CROSS JOIN LATERAL (SELECT x.event_id FROM event_party x
+            WHERE x.party_id=p.id {role} ORDER BY x.t,x.event_id LIMIT 1) hit {scope}"""
+
+
+def _rare() -> str:
+    """Three indexed seeks for different UTC days, not a count of every past frame."""
+    edge = "date_trunc('day',e.t)"
+    for _ in range(3):
+        edge = f"""(SELECT date_trunc('day',v.t) FROM event v
+            WHERE v.protocol_id=e.protocol_id AND v.t<{edge} ORDER BY v.t DESC LIMIT 1)"""
+    return f"""coalesce({edge}<date_trunc('day',e.t)-interval '30 days',true)"""
+
+
+def _extra(rule: Rule, compiled: match.Match) -> str:
+    when = rule["when"]
+    if when in _FIRST:
+        return "EXISTS(SELECT FROM firsts f WHERE f.id=e.id)"
+    if when == "rare":
+        return "p.name<>'unknown' AND (e.protocol_id,e.t::date) IN (SELECT * FROM rare)"
+    if when == "similar":
+        group = compiled.value(rule["group"])
+        return f"""EXISTS(SELECT FROM viewer_derived.unknown_signal u
+            WHERE u.recording=r.uid AND u.key=e.event_key AND coalesce({unknown.CHOICE},u.family)={group}::uuid)"""
+    if when == "pause":
+        # One precise identity means its activity on any channel. Otherwise
+        # each matched frequency has its own clock. The first sighting is not a return.
+        who = compiled.filter.identities
+        source = "event v WHERE v.freq_hz=e.freq_hz"
+        if len(who) == 1 and who[0].id:
+            if not compiled.terms[0].people:
+                return "FALSE"
+            party = compiled.value(compiled.terms[0].people[0].party)
+            source = f"event_party v WHERE v.party_id={party}"
+        minutes = compiled.value(rule["minutes"])
+        return f"""(SELECT v.t FROM {source} AND v.t<e.t ORDER BY v.t DESC LIMIT 1)
+            <=e.t-{minutes}*interval '1 minute'"""
+    if when == "word":
+        pattern = compiled.value(match._whole(rule["word"]))
+        return f"""NOT {content.ENCRYPTED} AND EXISTS(SELECT FROM viewer_derived.search_item s
+            WHERE s.recording=r.uid AND s.uid=e.uid AND s.event=e.id
+            AND (s.transcript ~* {pattern} OR s.text ~* {pattern}) OFFSET 0)"""
+    return "TRUE"
+
+
+async def _copies(conn: AsyncConnection) -> str:
+    """The same choice as Following, plus alternate tunings of a message or signal."""
+    grouped = await refresh.existing(conn, "radio.conversation_members")
+    # copy_of has no leading index. Restrict that lookup to the conversations
+    # of these calls, including neighbours that did not match the search.
+    nearby = (
+        """conversation_members AS MATERIALIZED (
+        SELECT call,copy_of,conversation FROM radio.conversation_members WHERE conversation IN (
+            SELECT conversation FROM radio.conversation_members
+            WHERE call IN (SELECT id FROM hits WHERE kind='call'))),"""
+        if grouped
+        else ""
+    )
+    links = await receptions.links(conn, "SELECT id FROM hits WHERE kind IN ('call','message')")
+    tunes = await tunings.readings(conn, "SELECT id FROM hits WHERE kind<>'call'", None)
+    return f"""{nearby}
+        copies AS MATERIALIZED ({links}),
+        tunes AS MATERIALIZED ({tunes}),
+        units AS MATERIALIZED (SELECT h.*,coalesce(x.peer,g.best,h.id) AS unit
+            FROM hits h LEFT JOIN copies x ON x.call=h.id AND x.preferred AND NOT x.separate
+            LEFT JOIN tunes g ON g.id=h.id),
+        refs AS MATERIALIZED (
+            SELECT unit,id,key||recording::text AS ref FROM units
+            UNION ALL SELECT u.unit,x.peer,x.ref FROM units u JOIN copies x ON x.call=u.id AND NOT x.separate
+            UNION ALL SELECT u.unit,t.id,t.ref FROM units u JOIN tunes g ON g.id=u.id
+                JOIN tunes t ON t.best=g.best)"""
+
+
+async def evaluate(
+    conn: AsyncConnection,
+    given: Filter,
+    rule: Rule,
+    *,
+    follow: UUID | None = None,
+    recording: UUID | None = None,
+    waiting: bool = False,
+) -> Rule:
+    """Count and sample in SQL. Save seeds the receipts without raising historical alerts."""
+    compiled = await match.compile(conn, given)
+    local = recording is not None
+    where = [compiled.where or "TRUE", _extra(rule, compiled)]
+    if not local:
+        where.append(await walk.candidates(conn, compiled))
+    # Never let stale index text or a place in a protected body trigger an alert.
+    for term in compiled.terms:
+        if not isinstance(term.asked, Word) or term.asked.place not in (
+            "",
+            "text",
+            "said",
+            "place",
+        ):
+            continue
+        # A plain word can also match public details. Use the search predicate
+        # for each edit, including its check on which correction fields are visible.
+        details = [f"NOT {content.ENCRYPTED}"]
+        if not term.asked.place:
+            details.append(match._ROW.format(term.columns["type"]))
+            details.extend(match._ITEM.format(sql) for sql in term.edits.values())
+            if term.people:
+                details.append(
+                    match._PARTY.format(match._numbers([p.party for p in term.people]), "")
+                )
+        where.append(" OR ".join(details))
+    source = "event"
+    prefix = ""
+    if local:
+        # Keep the recording boundary inside the query even for a broad follow.
+        # The planner can drop unused columns (including raw bytes) for each pass.
+        prefix = """here AS NOT MATERIALIZED (SELECT * FROM event
+            WHERE recording_id=(SELECT id FROM recording WHERE uid=%(rec)s) OFFSET 0),"""
+        source = "here"
+    if rule["when"] == "rare":
+        # Do the three history probes once per type and day, not once per frame.
+        prefix += f"""days AS MATERIALIZED (
+            SELECT DISTINCT protocol_id,t::date AS t FROM {source} WHERE protocol_id IS NOT NULL),
+            rare AS MATERIALIZED (SELECT e.* FROM days e WHERE {_rare()}),"""
+    remember = "SELECT ref FROM refs"
+    if local:
+        # A peer can be known before its recording is checked. Either receipt
+        # prevents a new alert, but only a direct match has already been counted
+        # or set aside. A save sets aside the whole baseline, including its peers.
+        remember = """SELECT CASE WHEN id IN (SELECT id FROM hits) THEN ref
+            ELSE 'peer:'||ref END AS ref FROM refs"""
+    labels = "ARRAY[]::text[]"
+    if rule["when"] in _FIRST:
+        labels = "ARRAY(SELECT label FROM firsts WHERE id=fresh.id ORDER BY label LIMIT 5)"
+        prefix += f"firsts AS MATERIALIZED ({_first(rule['when'], local)}),"
+        if local:
+            where.append("""EXISTS(SELECT FROM firsts f WHERE f.id=e.id AND NOT EXISTS(
+                SELECT FROM viewer.alert_key k WHERE k.follow=%(follow)s AND k.ref=f.subject))""")
+        remember += " UNION ALL SELECT subject FROM firsts"
+        if local:
+            remember += " WHERE id IN (SELECT id FROM here)"
+    unseen = (
+        """WHERE NOT EXISTS(SELECT FROM refs a JOIN viewer.alert_key k
+        ON k.follow=%(follow)s AND k.ref IN (a.ref,'peer:'||a.ref) WHERE a.unit=u.unit)"""
+        if local
+        else ""
+    )
+    write = (
+        f""", saved AS (INSERT INTO viewer.alert_key(follow,ref)
+        SELECT %(follow)s,ref FROM ({remember}) a ON CONFLICT DO NOTHING)"""
+        if follow
+        else ""
+    )
+    sample = f"""jsonb_build_object('key',key,'recording',replace(recording::text,'-',''),
+        'kind',kind,'t',t,'freq_hz',freq_hz,'type',protocol,'first',{labels})"""
+    if local:
+        # A receipt can belong to a baseline, a seen item or a still unread one.
+        # Only the last can gain a matching copy. Keep it for later choices or
+        # splits, inheriting the original's delivery state even before the next tick.
+        write += f""", unread AS (
+            SELECT x.call,bool_and(a.waiting) AS waiting FROM copies x
+            JOIN viewer.alert_call a ON a.follow=%(follow)s AND a.recording=x.recording AND a.key=x.key
+            WHERE NOT x.separate GROUP BY x.call),
+        recorded AS (
+            INSERT INTO viewer.alert_call(follow,recording,key,item,counted,waiting)
+            SELECT %(follow)s,recording,key,{sample},counted,waiting FROM (
+                SELECT u.*,coalesce(u.id=f.id,false) AS counted,coalesce(a.waiting,%(waiting)s) AS waiting
+                FROM units u LEFT JOIN fresh f USING(unit) LEFT JOIN unread a ON a.call=u.id
+                WHERE u.kind IN ('call','message') AND (f.id IS NOT NULL OR (
+                    a.call IS NOT NULL AND NOT EXISTS(SELECT FROM viewer.alert_key k
+                        WHERE k.follow=%(follow)s AND k.ref=u.key||u.recording::text)))
+            ) fresh ON CONFLICT DO NOTHING)"""
+    query = f"""WITH {prefix}hits AS MATERIALIZED (
+            SELECT e.id,e.t,e.kind,e.freq_hz,e.event_key AS key,r.uid AS recording,p.name AS protocol
+            FROM {source} e JOIN recording r ON r.id=e.recording_id
+            LEFT JOIN protocol p ON p.id=e.protocol_id LEFT JOIN call c ON c.event_id=e.id
+            WHERE {" AND ".join(f"({part})" for part in where)}),
+        {await _copies(conn)},
+        fresh AS MATERIALIZED (SELECT DISTINCT ON (unit) * FROM units u {unseen}
+            ORDER BY unit,(id=unit) DESC,t,key,recording) {write}
+        SELECT count(*),bit_xor(hashtextextended(key||recording::text,0)),
+            ARRAY(SELECT {sample} FROM fresh ORDER BY t DESC,key,recording LIMIT %(examples)s)
+        FROM fresh"""
+    params = compiled.params | {
+        "rec": recording,
+        "follow": follow,
+        "examples": EXAMPLES,
+        "waiting": waiting,
+    }
+    [(count, check, items)] = await (await conn.execute(query.encode(), params)).fetchall()
+    return {"count": count, "check": check, "items": items}

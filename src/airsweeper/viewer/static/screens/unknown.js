@@ -179,6 +179,7 @@ function review(ctx, data, group, out, saved) {
     remember();
   }
   out.append(h("div", {}, h("div", { class: "acts" }, h("h2", {}, title(group, data.names)),
+    data.writable && anchor("Alert on similar signals", link("alerts", { tab: "family", filters: { group } })),
     data.writable && button("Name this group", () => rename(group, data.names[group])),
     anchor("Membership changes", here({ ...ctx.filters, view: "moves", group })), anchor("All groups", ctx.list("clear"))),
   data.writable && h("section", { class: "card unknown-actions" }, h("div", { class: "acts" },

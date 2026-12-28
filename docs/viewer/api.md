@@ -22,6 +22,13 @@ Read `/follows/{id}` to get unseen calls and late imports. Its queue calls the
 recording field `rec`. Only when the listener chooses to mark the results as seen,
 post the report's `marker` to `/follows/{id}/seen`. Refresh on `409 stale`.
 
+## Alert on new matches
+
+[Preview an alert rule](search.md#alert-rules) and show the count before saving. Poll
+`GET /alerts/count` for unread summaries. Read `GET /alerts` for the matching examples.
+Mark a summary seen with its own marker. This leaves the follow's listening queue alone.
+Read [Alerts](edits-and-backup.md#alerts) for the effect of turning a rule off and on.
+
 ## Play a stored call
 
 Check `/items/{key}/audio/state?recording={recording}` before offering playback. When `original.state` is `available`, give the full `/items/{key}/audio?recording={recording}` URL to `AVPlayer`. On iOS enable the audio background mode, set `AVAudioSession` to `.playback` and activate it when playback begins. See [Apple's playback guide](https://developer.apple.com/documentation/avfoundation/configuring-your-app-for-media-playback).

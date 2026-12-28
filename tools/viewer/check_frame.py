@@ -12,6 +12,7 @@ from tools.viewer.run import Viewer
 MENU = [
     "Home",
     "Search",
+    "Alerts",
     "Calls",
     "Messages and data",
     "Trunked radio",

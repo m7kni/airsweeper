@@ -168,8 +168,11 @@ async function exercise() {
   expect(signalRequests === beforeDrag && !find(".select") && low.value === "500.000" && high.value === "100.000", "An empty chart accepted a drag");
   expect(errors.length === 0, `Spectrum raised a console error: ${errors.join("; ")}`);
 
+  button("Show everything").focus();
   button("Show everything").click();
-  await until(() => find("canvas") !== canvas && rows().length > 0, "Show everything did not restore the spectrum");
+  await until(() => visible(find("canvas")) && rows().length > 0, "Show everything did not restore the spectrum");
+  expect(document.activeElement === button("Show everything"), "Show everything lost focus");
+  expect(!find("input").value && !view.querySelectorAll("input")[1].value, "Show everything kept a frequency bound");
   const advance = async () => {
     const count = rows().length, body = find("tbody");
     button("Show more").click();

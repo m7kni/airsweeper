@@ -7,6 +7,7 @@
 //   core/player.js and core/recording-strip.js   start(element) fills the bar and unhides it
 import { setActions } from "./core/actions.js";
 import { link } from "./core/address.js";
+import { get } from "./core/api.js";
 import { $, $$, h } from "./core/dom.js";
 import { editEvents, turn } from "./core/editing.js";
 import { icon } from "./core/icons.js";
@@ -19,7 +20,7 @@ import { setZone, zone, ZONES } from "./core/time.js";
 import { startTips } from "./core/tips.js";
 
 const MENU = [
-  ["Find", [["home", "Home", "home"], ["search", "Search", "search"]]],
+  ["Find", [["home", "Home", "home"], ["search", "Search", "search"], ["alerts", "Alerts", "bell"]]],
   ["Listen and read", [["calls", "Calls", "call"], ["messages", "Messages and data", "msg"], ["trunked", "Trunked radio", "tree"], ["map", "Map", "map"], ["recordings", "Recordings", "recording"], ["pictures", "Pictures", "pic"]]],
   ["Examine", [["workbench", "Workbench", "wave"], ["unknown", "Unknown signals", "q"], ["analysis", "Analysis", "chart"]]],
   ["Now", [["live", "Live radio", "live"]]],
@@ -29,7 +30,7 @@ const QUICK = [["home", "Home", "home"], ["search", "Search", "search"], ["calls
 // Screens that are reached from another one, and the menu entry they belong to.
 const UNDER = {
   __proto__: null, // the screen comes from the address, so it may be called "constructor"
-  coverage: "search", identity: "search", following: "home", devices: "messages", packets: "messages",
+  coverage: "search", identity: "search", following: "home", day: "home", devices: "messages", packets: "messages",
   measure: "workbench", compare: "workbench", unusual: "analysis", rules: "tags",
 };
 // Tabs that lead to more than one screen: [label, screen, tab].
@@ -40,7 +41,7 @@ const TABS = {
   tags: ["What to manage", [["Tags", "tags"], ["Names", "tags", "names"], ["Corrections", "tags", "corrections"], ["Automatic rules", "rules"], ["History", "tags", "history"], ["Saved searches", "tags", "saved"], ["Needs a look", "tags", "review"]]],
 };
 const SECTIONS = ["conversation", "summary", "checks", "edits", "identities", "copies", "fields", "raw", "source", "redecode"];
-const ACTIONS = ["tag", "queue", "map", "export", "rule", "follow", "compare", "bookmark"];
+const ACTIONS = ["tag", "queue", "map", "export", "rule", "follow", "alert", "compare", "bookmark"];
 const BARS = { "recording-strip": "#strip", player: "#player", meaning: null };
 
 const screens = [...MENU.flatMap(([, list]) => list.map(([name]) => name)), ...Object.keys(UNDER)];
@@ -74,10 +75,22 @@ function top(at, title, sub, right) {
   return parts;
 }
 
+// One badge for the whole inbox. Do not interrupt listening for every reception.
+const unread = h("span", { class: "badge", role: "status", hidden: true });
+async function refreshBadge() {
+  if (document.hidden) return;
+  try {
+    const response = await get("/alerts/count");
+    unread.hidden = !response.unread;
+    unread.textContent = response.unread ? String(response.unread) : "";
+  } catch {
+    unread.hidden = true;
+  }
+}
 function drawMenu({ screen }) {
   const entry = under(screen);
   const item = ([name, label, picture], text = h("span", {}, label)) =>
-    h("a", { href: link(name), "aria-current": name === entry && "page" }, icon(picture), text);
+    h("a", { href: link(name), "aria-current": name === entry && "page" }, icon(picture), text, name === "alerts" && unread);
   $("#side").replaceChildren(...MENU.map(([group, list]) =>
     h("div", { class: "ng" }, h("span", { class: "nh" }, group), list.map((one) => item(one)))));
   $("#bottom").replaceChildren(...QUICK.map((one) => item(one, one[1])),
@@ -139,6 +152,10 @@ command("close", () => {
 });
 
 startHeader();
+refreshBadge();
+setInterval(refreshBadge, 60_000);
+document.addEventListener("visibilitychange", refreshBadge);
+document.addEventListener("alerts-changed", refreshBadge);
 // The header is usable while the other modules are still loading.
 watchSettings((saved) => {
   // A running player and its queue stay under this tab's control.

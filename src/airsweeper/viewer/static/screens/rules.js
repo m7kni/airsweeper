@@ -158,6 +158,7 @@ function render(view, ctx) {
       out.replaceChildren(h("div", { class: "acts" }, writable ? anchor("New rule", link("rules", { tab: "new" }), { cls: "btn main" }) : "Editing is not set up.", anchor("Open Search", link("search"))),
         rules.length ? h("ul", { class: "plain card rule-list" }, rules.map((one) => h("li", {},
           h("b", {}, `${one.name} · v${one.version}`), chip(one.tag), one.enabled ? "On" : "Off",
+          writable && anchor("Create alert", link("alerts", { tab: "new", filters: one.filters }), { cls: "btn small", aria: `Create alert for ${one.name}` }),
           anchor("See matches", link("search", { filters: one.filters }), { cls: "btn small" }),
           writable && anchor("Edit", link("rules", { tab: "edit", filters: { rule: one.id } }), { cls: "btn small", aria: `Edit ${one.name}` }))))
           : message("empty", { title: "No automatic rules yet", text: "Try a search, then choose Make a rule above the results." }));

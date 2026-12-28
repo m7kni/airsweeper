@@ -195,7 +195,9 @@ export default {
     const counts = region(plain, counted(when, loadTimeline));
     counts.reload();
     view.append(
-      ...ctx.head(moments(from, to), h("div", { class: "acts" }, anchor("Earlier night", go(-1), { cls: "btn small" }), day < last && anchor("Later night", go(1), { cls: "btn small" }))),
+      ...ctx.head(moments(from, to), h("div", { class: "acts" },
+        anchor("Daily summary", link("day"), { cls: "btn small", icon: "clock" }),
+        anchor("Earlier night", go(-1), { cls: "btn small" }), day < last && anchor("Later night", go(1), { cls: "btn small" }))),
       ...(older ? [note("Nothing was recorded last night. This is the newest night with a recording.")] : []),
       h("div", { class: "night-columns" },
         h("div", {}, card(day === last ? "Last night" : `The night of ${date(from)}`, lastNight(when, loadTimeline), missing(when)),

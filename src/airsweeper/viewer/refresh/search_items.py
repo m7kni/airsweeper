@@ -12,7 +12,7 @@ from uuid import UUID
 from psycopg import AsyncConnection
 
 from airsweeper.harvest.copies import CARRIER
-from airsweeper.viewer import content, jobs, refresh
+from airsweeper.viewer import alerts, content, jobs, refresh
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.ids import Identity
@@ -287,7 +287,14 @@ async def transcripts(db: Database) -> None:
         async with refresh.writing(db) as conn:
             if await refresh.ready(conn):
                 await refresh.hold_search(conn)
-                await _items(conn, changed[start : start + 1000])
+                batch = changed[start : start + 1000]
+                await _items(conn, batch)
+                # New words do not change the loader's stamp. Check only the affected recordings.
+                await conn.execute(
+                    """UPDATE viewer_derived.loaded SET stamp=NULL WHERE step=%s
+                    AND recording=ANY(%s) AND EXISTS(SELECT FROM viewer.follow WHERE alert_on)""",
+                    (alerts.STEP, list({rec for rec, _ in batch})),
+                )
 
 
 @jobs.every(60)

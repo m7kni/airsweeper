@@ -247,7 +247,60 @@ SCHEMAS = {
 }
 
 _CELL = ref("AnalysisCell")
+_DAY_DATE = S | {"format": "date"}
+_DAY_CALL = obj(key=KEY, rec=REC, t=T, hz=I, calls=I, speakers=I, seconds=N, most=B, longest=B)
+_DAY_FIRST = obj(
+    total=I,
+    items=arr(
+        obj(
+            t=T,
+            hz=nullable(I),
+            optional={"scheme": S, "value": S, "id": S, "group": UUID, "key": KEY, "rec": REC},
+        )
+    ),
+)
+_DAY_PAGE = obj(
+    recordings=I,
+    incomplete=I,
+    seconds=N,
+    counts=obj(call=I, message=I, signal=I, frame=I, positions=I),
+    channels=arr(
+        obj(
+            hz=I,
+            items=I,
+            past=I,
+            seconds=N,
+            past_days=I,
+            past_seconds=N,
+            rate=nullable(N),
+            normal=nullable(N),
+            total=I,
+        )
+    ),
+    first=obj(talkgroup=_DAY_FIRST, device=_DAY_FIRST, protocol=_DAY_FIRST, unknown=_DAY_FIRST),
+    conversations=arr(_DAY_CALL),
+    pictures=arr(obj(key=KEY, rec=REC, source=S, total=I)),
+    devices=arr(obj(scheme=S, value=S, reports=I, total=I, id=S)),
+    bands=arr(obj(low=I, high=I, seconds=N, heard=I, total=I)),
+    absent=arr(obj(low=I, high=I, seconds=N, total=I)),
+    optional={"matches": arr(_DAY_CALL)},
+)
+
 OPERATIONS = {
+    "GET /day": op(
+        obj(
+            **_STATE,
+            **_SPAN,
+            date=_DAY_DATE,
+            calendar=arr(_DAY_DATE),
+            state=enum("ready", "pending", "absent"),
+            page=nullable(_DAY_PAGE),
+            built=nullable(T),
+            history=I,
+        ),
+        query={"date": _DAY_DATE, "words": S | {"maxLength": 80}},
+        description="London day, latest by default. Words select calls with all the words in their transcript. Rates count receptions per recorded hour.",
+    ),
     "GET /unusual": op(
         either(
             obj(**_STATE, complete={"const": False}, message=S),

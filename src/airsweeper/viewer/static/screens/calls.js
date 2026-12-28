@@ -7,7 +7,7 @@ import { redraw } from "../core/focus.js";
 import { conversations } from "../core/conversations.js";
 import { button, choice, field } from "../core/parts.js";
 import { firstPage, resultList } from "../core/results.js";
-import { ticks, times } from "./search.js";
+import { band, ticks, times } from "./search.js";
 
 const CALLS = { kind: "call" };
 const STATUS = [["", "Any"], ["audio", "Decoded"], ["encrypted-skip", "Encrypted, not decoded"], ["failed", "Decoding failed"]];
@@ -220,6 +220,7 @@ function render(view, ctx) {
     people = [person("Talkgroup", "talkgroup", filters, open, ctx.signal), person("Radio", "radio", filters, open, ctx.signal)];
     side.replaceChildren(
       times(filters, open),
+      band(filters, open),
       ...people.map((one_) => one_.node),
       pick("Status", "field.status", STATUS, filters, open),
       pick("Encrypted", "encrypted", [["", "Any"], ["yes", "Only encrypted"], ["no", "Not encrypted"]], secret ? { encrypted: [secret] } : filters, open),
