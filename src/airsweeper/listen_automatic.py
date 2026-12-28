@@ -9,6 +9,7 @@ from http.client import HTTPException
 
 import numpy as np
 
+from airsweeper import listen_service_metrics as service_metrics
 from airsweeper import telemetry
 from airsweeper.listen_cohere import decode_batch
 
@@ -85,24 +86,25 @@ class Automatic:
 def _atc(config, mp3):
     from airsweeper.listen_transcribe import _request
 
-    response = _request(config.endpoint, config.model, mp3)
-    text = response["text"].strip()
-    segments = []
-    for s in response["segments"]:
-        score = None
-        if "avg_logprob" in s and "no_speech_prob" in s:
-            p, quiet = float(s["avg_logprob"]), float(s["no_speech_prob"])
-            if math.isfinite(p) and p <= 0 and 0 <= quiet <= 1:
-                score = min(math.exp(p), 1 - quiet)
-        segments.append(
-            {
-                "text": s["text"],
-                "start": float(s["start"]),
-                "end": float(s["end"]),
-                "confidence": score,
-            }
-        )
-    return _result(text, segments, response.get("language"))
+    with service_metrics.post("speech.first", model=config.model):
+        response = _request(config.endpoint, config.model, mp3)
+        text = response["text"].strip()
+        segments = []
+        for s in response["segments"]:
+            score = None
+            if "avg_logprob" in s and "no_speech_prob" in s:
+                p, quiet = float(s["avg_logprob"]), float(s["no_speech_prob"])
+                if math.isfinite(p) and p <= 0 and 0 <= quiet <= 1:
+                    score = min(math.exp(p), 1 - quiet)
+            segments.append(
+                {
+                    "text": s["text"],
+                    "start": float(s["start"]),
+                    "end": float(s["end"]),
+                    "confidence": score,
+                }
+            )
+        return _result(text, segments, response.get("language"))
 
 
 def _result(text, segments, language):
@@ -205,6 +207,7 @@ def _cohere(config, pending, gpu):
 
 def _save(db, run, row, config, result, counts):
     if result is None:
+        service_metrics.transcript("deferred")
         counts["deferred"] += 1
         return
     failure = result if isinstance(result, str) else None
@@ -233,6 +236,7 @@ def _save(db, run, row, config, result, counts):
             ),
         )
     status = "failed" if failure else "transcribed" if text else "empty"
+    service_metrics.transcript(failure or status)
     counts[status if saved.rowcount else "superseded"] += 1
 
 

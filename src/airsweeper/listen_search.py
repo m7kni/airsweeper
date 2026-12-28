@@ -9,11 +9,15 @@ import stat
 import sys
 import time
 from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from itertools import batched
 from pathlib import Path
 
 from airsweeper import listen_pages, listen_store, listen_transcripts, telemetry
+from airsweeper import listen_service_metrics as service_metrics
 from airsweeper.listen_metadata import normalise
+
+_command_reports: ContextVar[bool] = ContextVar("search_command_reports", default=False)
 
 
 def private(path: Path) -> str:
@@ -33,8 +37,8 @@ def activity(command, delay=0):
     try:
         with job.reader(command):
             yield totals
-    except BaseException:
-        job.finish(error=RuntimeError("search batch failed"))
+    except BaseException as exc:
+        job.finish(error=exc, reported=_command_reports.get() and isinstance(exc, Exception))
         raise
     else:
         read, written = totals
@@ -453,9 +457,13 @@ def command(argv):
     if args.loop < 0:
         parser.error("use a nonnegative interval")
     telemetry.init("radio-" + argv[0], instance="main", source=__file__, decoders=("sync", "embed"))
+    reporter = _command_reports.set(True)
     try:
         pg = importlib.import_module("psycopg")
-        with pg.connect(private(args.dsn_file), autocommit=True, connect_timeout=12) as conn:
+        with (
+            service_metrics.command(),
+            pg.connect(private(args.dsn_file), autocommit=True, connect_timeout=12) as conn,
+        ):
             if argv[0] == "sync" or args.prepare:
                 initialise(conn)
                 if argv[0] == "embed":
@@ -491,8 +499,9 @@ def command(argv):
                 time.sleep(args.loop)
     except Exception as exc:  # noqa: BLE001 - never echo client exceptions or statements
         # Neither database diagnostics nor response bodies are safe to print.
-        telemetry.start(kind="command").finish(error=RuntimeError("search operation failed"))
+        telemetry.start(kind="command").finish(error=exc)
         print("search operation failed", type(exc).__name__, file=sys.stderr)
         return 1
     finally:
+        _command_reports.reset(reporter)
         telemetry.shutdown()

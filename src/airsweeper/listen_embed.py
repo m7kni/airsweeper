@@ -10,6 +10,7 @@ from decimal import Decimal
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from airsweeper import listen_service_metrics as service_metrics
 from airsweeper import telemetry
 from airsweeper.listen_search import activity
 
@@ -250,6 +251,11 @@ def validate(settings):
 def request(settings, texts):
     url = urlsplit(settings["address"])
     validate_address(settings)
+    with service_metrics.post("embed"):
+        return _request(url, settings, texts)
+
+
+def _request(url, settings, texts):
     client = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
     conn = client(url.hostname, url.port, timeout=60)
     try:
@@ -266,6 +272,7 @@ def request(settings, texts):
             {"Content-Type": "application/json", **settings.get("headers", {})},
         )
         response = conn.getresponse()
+        service_metrics.response_status(response.status)
         if response.status != 200:
             raise ValueError("embedding request failed")
         rows = sorted(json.loads(response.read(8 * 1024 * 1024))["data"], key=lambda r: r["index"])
@@ -411,6 +418,7 @@ def send(pg, settings, passages, *, query=None, revision=None):
                 selected[key] = (text, kind, n)
                 total += n
         if not selected:
+            service_metrics.embedding(0, float(today / daily), float(spent / LIMIT))
             if revision is not None or query is not None:
                 raise Refused("The budget is exhausted or the batch has changed.")
             return 0, None
@@ -425,6 +433,10 @@ def send(pg, settings, passages, *, query=None, revision=None):
                 "INSERT INTO radio.embedding_send VALUES(%s,%s,%s,%s,%s,%s)",
                 [(model, key, kind, n, n * rate, when) for key, (_, kind, n) in selected.items()],
             )
+    # Charge each committed attempt, including a failure with no vector.
+    service_metrics.embedding(
+        total, float((today + total) / daily), float((spent + total * rate) / LIMIT)
+    )
     # Never retry an uncertain send. A reservation without a vector explains the gap.
     vectors = request(settings, [v[0] for v in selected.values()])
     with pg.transaction(), pg.cursor() as cur:

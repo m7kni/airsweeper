@@ -22,7 +22,12 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
-from airsweeper import diagnostics, listen_store, telemetry
+from airsweeper import (
+    diagnostics,
+    listen_store,
+    telemetry,
+)
+from airsweeper import listen_service_metrics as service_metrics
 from airsweeper.detectors.analogue import AUDIO_HZ, speech
 from airsweeper.listen.speech_backend import SpeechBackend, retry_delay, retryable
 from airsweeper.listen_automatic import Airband, Automatic, process
@@ -96,6 +101,7 @@ def _request(endpoint: str, model: str, mp3: bytes) -> dict:
             "POST", url.path, body, {"Content-Type": "multipart/form-data; boundary=" + boundary}
         )
         response = client.getresponse()
+        service_metrics.response_status(response.status)
         if response.status != 200:
             if response.status in (401, 403, 404, 405) or 300 <= response.status < 400:
                 raise RuntimeError("speech service configuration")
@@ -231,7 +237,8 @@ def _read(mp3: bytes, config: Settings | Parakeet) -> tuple:
         if not _plausible(segment["text"], segment["start"], segment["end"], audio):
             return unclear
         return "transcribed", segment["text"], "en", json.dumps([segment]), trust
-    first = _candidate(_request(config.endpoint, config.model, mp3), audio)
+    with service_metrics.post("speech.first", model=config.model):
+        first = _candidate(_request(config.endpoint, config.model, mp3), audio)
     if first is None:
         return unclear
     language, segments, trust = first
@@ -239,7 +246,8 @@ def _read(mp3: bytes, config: Settings | Parakeet) -> tuple:
     words = _words(text)
     if len(words) < 2:
         return unclear
-    second = _candidate(_request(config.endpoint, config.verifier, mp3), audio)
+    with service_metrics.post("speech.verify", model=config.verifier):
+        second = _candidate(_request(config.endpoint, config.verifier, mp3), audio)
     if (
         second is None
         or language != second[0]
@@ -404,6 +412,13 @@ def _process(
         last = rows[-1]["id"]
         try:
             for row, result in backend.read(rows, lock):
+                service_metrics.transcript(
+                    "deferred"
+                    if result is None
+                    else result
+                    if isinstance(result, str)
+                    else result[0]
+                )
                 if result is None:
                     counts["deferred"] += 1
                     continue
@@ -505,7 +520,10 @@ def command(argv: list[str]) -> int:
             raise ValueError
         speakers = Speakers(**settings.get("speakers", {}))
         telemetry.init("radio-transcribe", source=__file__, decoders=("transcribe",))
-        with listen_store.run(args.database, asdict(config), "transcribe") as (db, run):
+        with (
+            service_metrics.command(),
+            listen_store.run(args.database, asdict(config), "transcribe") as (db, run),
+        ):
             if isinstance(config, Automatic):
                 db.executescript(_SCHEMA)
             deadlines: dict[int, float] | None = {} if args.watch else None
