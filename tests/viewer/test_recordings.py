@@ -70,6 +70,9 @@ class Night:
         if state == "running":
             row["expires"] = datetime.now(UTC) + timedelta(hours=1)
         row |= more
+        self.pg.execute(
+            "INSERT INTO radio.harvest_plan(plan) VALUES(%s) ON CONFLICT DO NOTHING", (row["plan"],)
+        )
         marks = ",".join(["%s"] * len(row))
         self.pg.execute(
             f"INSERT INTO radio.harvest_job({','.join(row)}) VALUES({marks})", list(row.values())

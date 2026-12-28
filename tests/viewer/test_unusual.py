@@ -25,6 +25,7 @@ def test_pending_comparison_reports_existing_evenings(world: World) -> None:
     load(world, now)
     # A queued import says nothing about which of the four earlier dates exist.
     catch_up(world)
+    world.pg.execute("INSERT INTO radio.harvest_plan(plan) VALUES('example')")
     world.pg.execute("""INSERT INTO radio.harvest_job(plan,ordinal,cost,memory_mib,threads,state)
         VALUES('example',1,1,1,1,'ready')""")
     client = world.browser()
