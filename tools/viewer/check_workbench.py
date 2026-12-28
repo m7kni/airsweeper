@@ -66,10 +66,10 @@ def keyboard(page: Page, viewer: Viewer) -> None:
 def _sparse_window(page: Page, viewer: Viewer, key: str, recording: str) -> None:
     """Earlier decoder windows do not turn a sparse view into a density plot."""
     viewer.pg.execute(
-        """WITH added AS (INSERT INTO event(t,sample_start,freq_hz,uid,event_key,recording_id,decoder_id,
+        """WITH added AS (INSERT INTO event(t,sample_start,freq_hz,uid,event_key_bytes,recording_id,decoder_id,
             protocol_id,kind,checked,seconds,fields)
         SELECT e.t - (10+i*0.001)*interval '1 second',e.sample_start-24000000-i*2400,
-            e.freq_hz,g.key::uuid,g.key||g.key,e.recording_id,e.decoder_id,e.protocol_id,
+            e.freq_hz,g.key::uuid,decode(g.key||g.key,'hex'),e.recording_id,e.decoder_id,e.protocol_id,
             CASE WHEN i=0 THEN 'call'::event_kind ELSE 'frame'::event_kind END,'passed',30,
             CASE i%%3 WHEN 0 THEN '{"timing":"window"}'::jsonb
                 WHEN 1 THEN '{"decoded":{"metadata_only":true}}'::jsonb

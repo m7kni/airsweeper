@@ -110,8 +110,8 @@ def test_busy_weeks(world: World) -> None:
     for rec in weeks(full=True):
         load(world, rec)
     # 19,200 ordinary events per evening alongside 76,800 control frames.
-    world.pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key,recording_id,decoder_id,protocol_id,kind,checked,raw)
-        SELECT start + i * interval '225 ms',freq_hz,md5(i::text)::uuid,repeat(md5(i::text),2),recording_id,decoder_id,protocol_id,
+    world.pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,decoder_id,protocol_id,kind,checked,raw)
+        SELECT start + i * interval '225 ms',freq_hz,md5(i::text)::uuid,decode(repeat(md5(i::text),2),'hex'),recording_id,decoder_id,protocol_id,
         (CASE WHEN i%5=0 THEN 'message' ELSE 'frame' END)::radio.event_kind,'none',uuid_send(md5(i::text)::uuid)
         FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id CROSS JOIN generate_series(0,95999) i
         WHERE e.t=start+interval '10 seconds' """)

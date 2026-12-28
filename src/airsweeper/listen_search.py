@@ -124,7 +124,7 @@ def _replace_recording(pg, owner, rid, digest, topup):
     if prior and prior[0] != rid:
         raise ValueError("recording identity changed")
     pg.execute(
-        """INSERT INTO harvest_source VALUES(%s,%s,%s)
+        """INSERT INTO harvest_source(source,recording_id,digest) VALUES(%s,%s,%s)
         ON CONFLICT(source) DO UPDATE SET digest=excluded.digest""",
         (owner, rid, digest),
     )
@@ -135,7 +135,7 @@ def _replace_recording(pg, owner, rid, digest, topup):
             (rid, topup),
         )
         # Text with no model behind it, from an earlier release. The database rebuilds the rest.
-        pg.execute("""INSERT INTO harvest_transcript SELECT e.event_key,d.text,d.text_hash
+        pg.execute("""INSERT INTO harvest_transcript(event_key,body,body_hash) SELECT e.event_key,d.text,d.text_hash
             FROM removed r JOIN event e ON r.id=e.id JOIN document d ON d.event_id=e.id
             WHERE d.part='transcript' AND e.kind='call' AND NOT e.encrypted
             AND NOT EXISTS(SELECT FROM transcript t WHERE t.event_key=e.event_key)
@@ -239,7 +239,7 @@ def sync(
         )
         oldest = time.time()
         pg.execute("DELETE FROM import_run WHERE source=%s", (source,))
-        with pg.cursor().copy("COPY import_run FROM STDIN") as copy:
+        with pg.cursor().copy("COPY import_run(source,run_id,details) FROM STDIN") as copy:
             for i, run in runs.items():
                 copy.write_row((source, i, json.dumps(run)))
         recs = {}
@@ -268,7 +268,7 @@ def sync(
                 # SELECT sees the same id whether or not the CTE updated the row.
                 existing = pg.execute(
                     """WITH metadata(uid,path,radio,start,seconds,centre_hz,rate) AS (
-                        VALUES(%s::uuid,%s::text,%s::text,%s::timestamptz,%s::real,%s::bigint,%s::int)
+                        VALUES(%s::uuid,%s::text,%s::text,%s::timestamptz,%s::float8,%s::bigint,%s::int)
                     ), updated AS (
                         UPDATE recording r SET (path,radio,start,seconds,centre_hz,rate) =
                             (m.path,m.radio,m.start,m.seconds,m.centre_hz,m.rate)
@@ -309,7 +309,7 @@ def sync(
                                 (source, keys),
                             )
                         }
-                        with cur.copy("COPY seen FROM STDIN") as copy:
+                        with cur.copy("COPY seen(uid) FROM STDIN") as copy:
                             for key in keys:
                                 copy.write_row((key,))
                     changed = [item for item in chunk if past.get(item[0]) != item[1]]
@@ -319,7 +319,9 @@ def sync(
                                 oldest, min(produced.get(item[-1]) or oldest for item in changed)
                             )
                             telemetry.oldest(oldest)
-                        with cur.copy("COPY incoming FROM STDIN") as copy:
+                        with cur.copy(
+                            "COPY incoming(uid,digest,rid,protocol,reader,version,kind,event_key,t,hz,v,f) FROM STDIN"
+                        ) as copy:
                             for v in changed:
                                 copy.write_row(
                                     (
@@ -363,7 +365,7 @@ def sync(
         listen_transcripts.load(pg, db, source, whole=True)
         db.rollback()
         pg.execute(
-            """INSERT INTO import_source SELECT %s,uid,digest FROM incoming
+            """INSERT INTO import_source(source,uid,digest) SELECT %s,uid,digest FROM incoming
           ON CONFLICT(source,uid) DO UPDATE SET digest=excluded.digest""",
             (source,),
         )
@@ -381,7 +383,7 @@ def sync(
         counts[2] = pg.execute(
             """WITH gone AS (DELETE FROM import_source WHERE source=%s AND NOT EXISTS
             (SELECT FROM seen WHERE uid=import_source.uid) RETURNING uid)
-            INSERT INTO changed SELECT uid FROM gone WHERE NOT EXISTS
+            INSERT INTO changed(uid) SELECT uid FROM gone WHERE NOT EXISTS
             (SELECT FROM import_source i WHERE i.uid=gone.uid AND i.source<>%s)""",
             (source, source),
         ).rowcount
@@ -390,7 +392,7 @@ def sync(
             if pg.execute("""SELECT EXISTS(SELECT FROM incoming i JOIN event e ON i.uid=e.uid
                          WHERE i.event_key<>e.event_key)""").fetchone()[0]:
                 raise ValueError("event key collision")
-            pg.execute("INSERT INTO changed SELECT uid FROM incoming")
+            pg.execute("INSERT INTO changed(uid) SELECT uid FROM incoming")
             calls_changed = pg.execute("""SELECT EXISTS(SELECT FROM incoming WHERE kind='call')
                 OR EXISTS(SELECT FROM changed JOIN event USING(uid) WHERE kind='call')""").fetchone()[
                 0

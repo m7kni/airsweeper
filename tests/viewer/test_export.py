@@ -435,7 +435,7 @@ def test_a_row_without_content_is_no_reason_to_refuse(exports: Exports) -> None:
     items = exports.items("p.name='pocsag'")[:20]
     made = exports.ask(format="csv", items=items)
     new = "f" * 64
-    change = "UPDATE radio.event SET event_key=%s,uid=left(%s,32)::uuid WHERE event_key=%s"
+    change = "UPDATE radio.event SET event_key_bytes=decode(%s,'hex'),uid=left(%s,32)::uuid WHERE event_key=%s"
     pg.execute(change, (new, new, items[3]["key"]))
     exports.claim()
     assert "gone" in exports.finish(made)
@@ -1000,9 +1000,9 @@ def test_memory_stays_steady(exports: Exports, start: Callable, format_: str) ->
     """
     pg, many = exports.world.pg, int(os.getenv("EXPORT_ROWS", "30000"))
     pg.execute(
-        """INSERT INTO radio.event(t,sample_start,freq_hz,uid,event_key,recording_id,protocol_id,
+        """INSERT INTO radio.event(t,sample_start,freq_hz,uid,event_key_bytes,recording_id,protocol_id,
             decoder_id,kind,checked,encrypted,fields)
-        SELECT t+n*interval '1 second',n,200000,left(k,32)::uuid,k,recording_id,protocol_id,
+        SELECT t+n*interval '1 second',n,200000,left(k,32)::uuid,decode(k,'hex'),recording_id,protocol_id,
             decoder_id,kind,checked,n%%10=0,jsonb_build_object('n',n,'words',repeat('invented ',20))
         FROM (SELECT * FROM radio.event ORDER BY id LIMIT 1) e
         CROSS JOIN LATERAL (SELECT n,md5('a'||n)||md5('b'||n) AS k FROM generate_series(1,%s) n) x""",

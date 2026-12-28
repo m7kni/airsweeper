@@ -463,10 +463,10 @@ def test_the_order_of_loads_and_checks(world: World, steps: str, place: str, sta
                         world.pg.execute("DELETE FROM radio.event WHERE event_key=%s", (key,))
                         continue
                     world.pg.execute(
-                        """INSERT INTO radio.event(t,sample_start,freq_hz,uid,event_key,
+                        """INSERT INTO radio.event(t,sample_start,freq_hz,uid,event_key_bytes,
                             recording_id,protocol_id,decoder_id,kind,checked)
                         SELECT t+%(by)s*interval '1 second',sample_start,freq_hz,
-                            left(%(key)s,32)::uuid,%(key)s,recording_id,protocol_id,decoder_id,
+                            left(%(key)s,32)::uuid,decode(%(key)s,'hex'),recording_id,protocol_id,decoder_id,
                             kind,checked
                         FROM radio.event WHERE event_key=%(far)s""",
                         {"by": seconds[name] - seconds["far"], "key": key, "far": keys["far"]},

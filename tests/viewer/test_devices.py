@@ -159,9 +159,9 @@ def test_packet_rate_tolerance_and_earlier_match(postgres, browser: TestClient) 
     pg, _ = postgres
     pg.execute("""WITH original AS (SELECT * FROM event WHERE protocol_id=(
         SELECT id FROM protocol WHERE name='ax25') ORDER BY t DESC LIMIT 1)
-        INSERT INTO event(t,freq_hz,uid,event_key,recording_id,protocol_id,decoder_id,
+        INSERT INTO event(t,freq_hz,uid,event_key_bytes,recording_id,protocol_id,decoder_id,
             kind,checked,fields)
-        SELECT t+n*interval '1 second',freq_hz,left(k,32)::uuid,k,recording_id,
+        SELECT t+n*interval '1 second',freq_hz,left(k,32)::uuid,decode(k,'hex'),recording_id,
             protocol_id,decoder_id,kind,checked,
             jsonb_build_object('symbol_rate',CASE WHEN n=1 THEN 1370.375 ELSE 1371 END)
         FROM original,(SELECT n,encode(sha256(int8send(n)),'hex') k FROM generate_series(1,90) n) a""")

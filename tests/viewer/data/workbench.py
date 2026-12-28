@@ -117,9 +117,9 @@ def _fill(viewer: Viewer, bench: LongSpectrum) -> tuple[str, str, str]:
         (key,),
     )
     pg.execute(
-        """INSERT INTO event(t,sample_start,freq_hz,uid,event_key,recording_id,decoder_id,protocol_id,kind,checked)
+        """INSERT INTO event(t,sample_start,freq_hz,uid,event_key_bytes,recording_id,decoder_id,protocol_id,kind,checked)
         SELECT r.start + g.second*interval '1 second',round(g.second*r.rate),g.frequency,
-            g.key::uuid,g.key||g.key,r.id,e.decoder_id,e.protocol_id,'frame','passed'
+            g.key::uuid,decode(g.key||g.key,'hex'),r.id,e.decoder_id,e.protocol_id,'frame','passed'
         FROM recording r JOIN event e ON e.recording_id=r.id AND e.event_key=%s
         CROSS JOIN (SELECT md5('invented workbench frame '||i) AS key,
             CASE WHEN i<=3 THEN 20.31+i*0.001 ELSE 60+(i-4)*7139.0/(%s-4) END AS second,

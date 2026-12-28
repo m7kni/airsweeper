@@ -46,7 +46,7 @@ def test_midnight_fold_overlap_and_choices(world: World) -> None:
         rec.heard("dmr", 1800 - offset, decoded={"text": "matching words"})
         load(world, rec)
     # The same public key may exist in both recordings, even at exactly midnight.
-    world.pg.execute("""UPDATE radio.event e SET uid=v.uid,event_key=v.event_key
+    world.pg.execute("""UPDATE radio.event e SET uid=v.uid,event_key_bytes=v.event_key_bytes
         FROM radio.event v WHERE e.id>v.id""")
     repeated = Recording("later", "EX-A", start + timedelta(minutes=90), CHANNEL, minutes=60)
     repeated.heard("dmr", 1, decoded={"text": "first hour"})
@@ -131,8 +131,8 @@ def test_dense_frames_are_not_a_partial_chart(world: World) -> None:
     rec.heard("dmr", 30, decoded={"text": "invented"})
     load(world, rec)
     catch_up(world)
-    world.pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key,recording_id,decoder_id,protocol_id,kind,checked)
-        SELECT e.t + i * interval '1 ms',freq_hz,md5(i::text)::uuid,repeat(md5(i::text),2),
+    world.pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,decoder_id,protocol_id,kind,checked)
+        SELECT e.t + i * interval '1 ms',freq_hz,md5(i::text)::uuid,decode(repeat(md5(i::text),2),'hex'),
         recording_id,decoder_id,protocol_id,'frame','none' FROM radio.event e CROSS JOIN generate_series(1,100000) i""")
     world.pg.execute("ANALYZE radio.event")
     client = world.browser()
@@ -164,8 +164,8 @@ def test_busy_evening(world: World) -> None:
     # Give every message distinct evidence so the reception index is busy too.
     uid = UUID(hex=first.source["uid"][:32])
     world.pg.execute(
-        """INSERT INTO radio.event(t,freq_hz,uid,event_key,recording_id,decoder_id,protocol_id,kind,checked,seconds,raw)
-        SELECT start + i * interval '225 ms',e.freq_hz+12500,md5(i::text)::uuid,repeat(md5(i::text),2),
+        """INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,decoder_id,protocol_id,kind,checked,seconds,raw)
+        SELECT start + i * interval '225 ms',e.freq_hz+12500,md5(i::text)::uuid,decode(repeat(md5(i::text),2),'hex'),
         recording_id,decoder_id,protocol_id,(CASE WHEN i%%40=0 THEN 'call' WHEN i%%5=0 THEN 'message' ELSE 'frame' END)::radio.event_kind,
         'none',CASE WHEN i%%40=0 THEN 3 END,uuid_send(md5(i::text)::uuid)
         FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id CROSS JOIN generate_series(0,95999) i

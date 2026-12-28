@@ -22,7 +22,7 @@ SCHEMAS = {"edit": "viewer", "derived": "viewer_derived"}
 _ALL = {**SCHEMAS, "radio": "radio", "control": "control"}
 _LEDGER = "0081_checksum-ledger"
 _BASE = Path(__file__).parents[1]
-_RADIO = ("search", "replica", "embedding", "transcripts", "copy_marks")
+_RADIO = ("search", "replica", "event_keys", "embedding", "transcripts", "copy_marks")
 _COPY_MARKS = """SELECT EXISTS(SELECT FROM pg_trigger
     WHERE tgrelid=to_regclass('radio.call') AND tgname='encrypted_copy'
     AND tgfoid=to_regprocedure('radio.encrypted_copy_call()') AND tgenabled IN ('A','O')
@@ -113,6 +113,7 @@ def _new_schema(conn: Connection, schema: str) -> bool:
     if schema == "radio":
         # Queue seeding can precede the first load. The queue has its own writer.
         tables -= {
+            "harvest_plan",
             "harvest_control",
             "harvest_transcript",
             "harvest_job",
@@ -250,7 +251,7 @@ async def verify(
     if "radio" in expected:
         if await (await conn.execute(_COPY_MARKS)).fetchone() != (True,):
             raise ValueError(_MISSING_MARKS)
-        await conn.execute("SELECT event_key,recording_id FROM radio.event LIMIT 0")
+        await conn.execute("SELECT event_key,event_key_bytes,recording_id FROM radio.event LIMIT 0")
         await conn.execute(
             "SELECT occupied_hz,line_hz,layout,evidence FROM radio.signal_shape LIMIT 0"
         )

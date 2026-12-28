@@ -316,8 +316,11 @@ def test_other_items_and_two_recordings(world: World, client: TestClient) -> Non
             'id',(SELECT max(id)+1 FROM radio.recording),'uid',gen_random_uuid()))).*
             FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
             WHERE e.event_key=%(key)s RETURNING id),
-        e AS (INSERT INTO radio.event OVERRIDING SYSTEM VALUE SELECT (jsonb_populate_record(e,jsonb_build_object(
-            'id',(SELECT max(id)+1 FROM radio.event),'recording_id',r.id))).*
+        e AS (INSERT INTO radio.event(id,t,sample_start,freq_hz,uid,event_key_bytes,recording_id,seconds,
+            bandwidth_hz,snr_db,level_db,protocol_id,decoder_id,kind,checked,encrypted,frame_type,fields,raw)
+            OVERRIDING SYSTEM VALUE SELECT (SELECT max(id)+1 FROM radio.event),e.t,e.sample_start,e.freq_hz,
+            e.uid,e.event_key_bytes,r.id,e.seconds,e.bandwidth_hz,e.snr_db,e.level_db,e.protocol_id,e.decoder_id,
+            e.kind,e.checked,e.encrypted,e.frame_type,e.fields,e.raw
             FROM radio.event e,r WHERE e.event_key=%(key)s RETURNING id)
         INSERT INTO radio.call(event_id,status) SELECT id,'audio' FROM e""",
         {"key": three},

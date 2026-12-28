@@ -288,9 +288,9 @@ def test_ranking_thousands_of_vectors(world, browser, monkeypatch):
                 FROM viewer_derived.coverage_passage JOIN radio.recording r ON r.uid=recording
                 WHERE r.radio='EX-Receiver-2' AND protocol='flex') x""")
         # On a real copy nearly every event is a frame, so the planner expects few passages.
-        pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key,recording_id,protocol_id,
+        pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,protocol_id,
                 decoder_id,kind,checked,frame_type)
-            SELECT t,freq_hz,left(k,32)::uuid,k,recording_id,protocol_id,decoder_id,'frame',checked,'busy'
+            SELECT t,freq_hz,left(k,32)::uuid,decode(k,'hex'),recording_id,protocol_id,decoder_id,'frame',checked,'busy'
             FROM (SELECT e.* FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
                     WHERE r.radio='EX-Receiver-2' LIMIT 1) original,
                 (SELECT encode(sha256(int8send(n)),'hex') k FROM generate_series(1,600000) n) keys""")

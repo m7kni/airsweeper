@@ -14,9 +14,9 @@ INSERT INTO decoder(name,version)
 CREATE TEMP TABLE ready ON COMMIT DROP AS
   SELECT i.*,p.id pid,d.id did,nextval(pg_get_serial_sequence('event','id')) eid
   FROM incoming i JOIN protocol p ON p.name=i.protocol JOIN decoder d ON d.name=i.reader AND d.version=i.version;
-INSERT INTO event(id,t,sample_start,freq_hz,uid,event_key,recording_id,seconds,bandwidth_hz,snr_db,level_db,
+INSERT INTO event(id,t,sample_start,freq_hz,uid,event_key_bytes,recording_id,seconds,bandwidth_hz,snr_db,level_db,
   protocol_id,decoder_id,kind,checked,encrypted,frame_type,fields,raw) OVERRIDING SYSTEM VALUE
- SELECT eid,t,(v->>'sample_offset')::bigint,hz,uid,event_key,rid,
+ SELECT eid,t,(v->>'sample_offset')::bigint,hz,uid,decode(event_key,'hex'),rid,
  coalesce(v->>'seconds',v->>'duration_s',f->>'duration_s')::real,coalesce(v->>'width_hz',f->>'width_hz')::real,
  coalesce((v->>'snr')::real,(f->>'snr_db')::real),coalesce(v->>'level_db',f->>'level_db')::real,pid,did,kind,
  (CASE v->>'passed' WHEN '1' THEN 'passed' WHEN '0' THEN 'failed' ELSE 'none' END)::check_state,
