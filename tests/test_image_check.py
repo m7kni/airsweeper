@@ -27,10 +27,18 @@ fi
     viewer.parent.mkdir(parents=True)
     docker.write_text("""#!/bin/bash
 case "$*" in
-    'run --rm synthetic:check demo --no-web --check') leg=demo ;;
+    'run --rm '*'synthetic:check demo --no-web --check') leg=demo ;;
     'run --rm --user root '*'--entrypoint bash synthetic:check -ec '*'python -m pytest '*) leg=tests ;;
     *) exit 2 ;;
 esac
+if [[ $leg == tests ]]; then
+    # The ordinary shards lack rtl_433 and can skip the channel-width check.
+    [[ " $* " == *' tests/test_listen_sensors.py '* ]] || exit 4
+fi
+[[ " $* " == *' --network none '* && " $* " == *' --pull never '* ]] || {
+    echo 'image tests allow network access or image pulls' >&2
+    exit 3
+}
 echo "$leg"
 [[ $FAILURE != "$leg" ]]
 """)

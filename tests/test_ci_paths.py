@@ -179,6 +179,8 @@ def test_ci_paths_full_gate(tmp_path: Path, event: str) -> None:
             FULL - {"bench"},
         ),
         (("tools/viewer/check_calls.py",), {"browser"}),
+        (("tests/test_listen_sensors.py",), {"ordinary", "image"}),
+        (("src/airsweeper/listen_sensors.py",), SMOKE - {"bench"}),
         (
             (
                 "src/airsweeper/listen_mesh.py",

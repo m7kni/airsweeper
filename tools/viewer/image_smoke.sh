@@ -13,13 +13,13 @@ say() { printf 'image-smoke: %s\n' "$*"; }
 fail() { say "FAILED: $*" >&2; exit 1; }
 compose() { docker compose --project-directory "$work" --project-name "$name" "$@"; }
 sql() { docker exec -i "$name-db" psql -X -q -v ON_ERROR_STOP=1 -U postgres "$@"; }
-as_root() { docker run --rm -i --user root --network none --volume "$work:/work" --entrypoint sh "$image" -ec "$1"; }
+as_root() { docker run --pull never --rm -i --user root --network none --volume "$work:/work" --entrypoint sh "$image" -ec "$1"; }
 
 cleanup() {
     status=$?
     trap - EXIT
     if [ "$status" != 0 ] && [ -f "$work/compose.yml" ]; then compose logs --no-color --tail 50 >&2 || true; fi
-    if [ -f "$work/compose.yml" ]; then compose down --timeout 5 >/dev/null 2>&1 || true; fi
+    if [ -f "$work/compose.yml" ]; then compose down --volumes --timeout 5 >/dev/null 2>&1 || true; fi
     docker rm -f -v "$name-db" >/dev/null 2>&1 || true
     docker network rm "$name" >/dev/null 2>&1 || true
     as_root 'rm -rf /work/* /work/.env' >/dev/null 2>&1 || true
@@ -38,13 +38,14 @@ until_ok() {
 }
 
 # What is in the image
-docker run --rm -i --network none --entrypoint python "$image" - <<'EOF'
-import os, subprocess, tempfile, wave
+docker run --pull never --rm -i --network none --entrypoint python "$image" - <<'EOF'
+import importlib.util, os, subprocess, tempfile, wave
 from pathlib import Path
 import numpy as np
 from scipy.io import wavfile
 import psycopg, psycopg_pool, opentelemetry.sdk, opentelemetry.exporter.otlp.proto.http
 assert os.getuid() and os.getgid(), "the image runs as root"
+assert importlib.util.find_spec("ensurepip") is None, "the image still includes ensurepip"
 os.chdir(tempfile.mkdtemp())
 RATE = 16000
 tone = 0.5 * np.sin(2 * np.pi * 440 * np.arange(3 * RATE) / RATE)
@@ -93,7 +94,7 @@ assert b"Lesser General Public" in ffmpeg("-L"), "FFmpeg is not LGPL"
 listed = subprocess.run(["ffmpeg", "-hide_banner", "-protocols"], capture_output=True, text=True).stdout
 assert {line.strip() for line in listed.splitlines()[1:]} == {"Input:", "Output:", "file", "pipe"}, listed
 EOF
-docker run --rm -i --network none --read-only --entrypoint python "$image" - <<'EOF'
+docker run --pull never --rm -i --network none --read-only --entrypoint python "$image" - <<'EOF'
 import http.server, os, subprocess, threading
 seen = set()
 class Collector(http.server.BaseHTTPRequestHandler):
@@ -113,19 +114,20 @@ EOF
 say "driver, telemetry and FFmpeg work, and the image does not run as root"
 
 # A database with invented rows, filled by the image's own command
-docker network create "$name" >/dev/null
-docker run -d --name "$name-db" --network "$name" --network-alias database \
+# Only the database, loader and viewer share this private network.
+docker network create --internal "$name" >/dev/null
+docker run --pull never -d --name "$name-db" --network "$name" --network-alias database \
     -e POSTGRES_PASSWORD="$secret" paradedb/paradedb:18-v0.28.0 >/dev/null
 until_ok docker exec "$name-db" pg_isready -h 127.0.0.1 -U postgres
 sql -c 'CREATE EXTENSION IF NOT EXISTS vector' -c 'CREATE EXTENSION IF NOT EXISTS pg_search' \
     -c 'CREATE EXTENSION IF NOT EXISTS postgis' -c 'CREATE SCHEMA radio' 2>/dev/null
 mkdir "$work/config" "$work/copies" "$work/shares" "$work/shares/audio" "$work/shares/older"
-docker run --rm --network none --entrypoint ffmpeg "$image" -v error -f s16le -ar 8000 -ac 1 -i /dev/zero -t 2 \
+docker run --pull never --rm --network none --entrypoint ffmpeg "$image" -v error -f s16le -ar 8000 -ac 1 -i /dev/zero -t 2 \
     -f mp3 pipe:1 >"$work/shares/audio/example.mp3"
 cp "$work/shares/audio/example.mp3" "$work/shares/older/example.mp3"
 printf 'host=database user=postgres dbname=postgres password=%s' "$secret" >"$work/config/load.dsn"
 as_root 'chown -R 10001:10001 /work/config /work/copies; chmod 600 /work/config/load.dsn; chmod 700 /work/copies'
-docker run --rm -i --network "$name" --volume "$work/config:/config" --entrypoint python "$image" - <<'EOF'
+docker run --pull never --rm -i --network "$name" --volume "$work/config:/config" --entrypoint python "$image" - <<'EOF'
 import subprocess, tempfile
 from pathlib import Path
 from airsweeper import listen_store
@@ -148,6 +150,7 @@ printf "ALTER ROLE viewer_read PASSWORD '%s'; ALTER ROLE viewer_edit PASSWORD '%
 # The example, exactly as the guide installs it, with the media folders missing
 cp "$here/docs/viewer/compose.example.yml" "$work/compose.yml"
 printf 'networks: {default: {external: true, name: "%s"}}\n' "$name" >"$work/compose.override.yml"
+printf 'services:\n  viewer:\n    pull_policy: never\n' >>"$work/compose.override.yml"
 printf 'VIEWER_IMAGE=%s\nVIEWER_ADDRESS=127.0.0.1:0\n' "$image" >"$work/.env"
 as_root 'cd /work/config; rm load.dsn; cat >viewer.toml; chown 10001:10001 viewer.toml' <<'EOF'
 [viewer]
@@ -166,10 +169,30 @@ for role in read edit; do
 done
 # As in the deployment guide, migrate before the first editable viewer or worker starts.
 compose run --rm viewer viewer migrate --config /etc/airsweeper/viewer.toml >/dev/null 2>&1 || fail "initial viewer migrate"
-if ! compose up --detach --wait --quiet-pull 2>"$work/up.log"; then cat "$work/up.log" >&2; fail "the viewer did not start"; fi
+if ! compose up --detach --wait --pull never 2>"$work/up.log"; then cat "$work/up.log" >&2; fail "the viewer did not start"; fi
 
-get() { curl --silent --show-error --max-time 15 "http://$(compose port viewer 8090)$1" "${@:2}"; }
-status() { get "$1" --output /dev/null --write-out '%{http_code}'; }
+# The internal bridge does not publish host ports. Use the installed
+# interpreter inside the viewer so the same HTTP checks still run offline.
+get() {
+    compose exec -T viewer python - "$@" <<'EOF'
+import http.client, sys
+
+path, *options = sys.argv[1:]
+client = http.client.HTTPConnection("127.0.0.1", 8090, timeout=15)
+if options == ["clean"]:
+    client.request("POST", path, b"{}", {"Origin": "http://127.0.0.1:8090", "Content-Type": "application/json"})
+else:
+    client.request("GET", path)
+response = client.getresponse()
+if options == ["status"]:
+    print(response.status)
+else:
+    sys.stdout.buffer.write(response.read())
+    if options == ["clean"]:
+        sys.stdout.buffer.write(f" {response.status}".encode())
+EOF
+}
+status() { get "$1" status; }
 answers() { [ "$(status "$1")" = "$2" ]; }
 files() { get /api/v1/health | jq -c '.files | map_values(.state)'; }
 answers /healthz 200 || fail "/healthz"
@@ -195,8 +218,7 @@ say "plays a call from both audio folders"
 
 # The image has no model, so cleaning is off. It says so, and the rest does not need it.
 [ "$(heard original) $(heard cleaned)" = "available cleaning_off" ] || fail "state: $(heard original) $(heard cleaned)"
-origin="http://$(compose port viewer 8090)"
-answer=$(get "/api/v1/items/$call/audio/cleaned" --request POST --header "origin: $origin" --json '{}' --write-out ' %{http_code}')
+answer=$(get "/api/v1/items/$call/audio/cleaned" clean)
 [ "${answer##* }" = 409 ] && [[ "$answer" = *'"cleaning_off"'*"Cleaning is not set up on this viewer."* ]] || fail "cleaning: $answer"
 answers /readyz 200 || fail "/readyz without a cleaner"
 answers "/api/v1/items/$call/audio" 200 || fail "audio without a cleaner"
@@ -252,8 +274,8 @@ async def step(conn, job):
     job.progress += 1
     return "end" in job.spec
 EOF
-package=$(docker run --rm --network none --entrypoint python "$image" -c 'import airsweeper.viewer as v; print(v.__path__[0])')
-printf 'services: {viewer: {volumes: ["%s:%s/invented.py:ro"]}}\n' "$work/invented.py" "$package" >>"$work/compose.override.yml"
+package=$(docker run --pull never --rm --network none --entrypoint python "$image" -c 'import airsweeper.viewer as v; print(v.__path__[0])')
+printf '    volumes: ["%s:%s/invented.py:ro"]\n' "$work/invented.py" "$package" >>"$work/compose.override.yml"
 compose run --rm viewer viewer migrate --config /etc/airsweeper/viewer.toml >/dev/null 2>&1 || fail "viewer migrate"
 compose up --detach --wait 2>/dev/null
 sql -c "INSERT INTO viewer.job(kind,spec) VALUES('invented','{}')"

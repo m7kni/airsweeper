@@ -79,6 +79,7 @@ jobs:
               fi ;;
             *) echo '::error::Unknown proof suite'; exit 1 ;;
           esac
+      - uses: rknightion/.github/.github/actions/setup-just@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version-file: .python-version
