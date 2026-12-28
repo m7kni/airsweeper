@@ -78,6 +78,33 @@ A copyright licence alone does not establish permission to use patented technolo
 
 Wire formats follow the references in the four-level FSK and HDLC detectors, the [M17 specification](https://spec.m17project.org/files/M17_spec.pdf), and the [APRS specification](https://www.aprs.org/doc/APRS101.PDF). For interoperability the reader also uses the published X2 sync patterns and output formats of dsd-fme and the YSF report format documented by [YSFGateway](https://github.com/g4klx/YSFClients/blob/master/YSFGateway/GPS.cpp) (GPL-2.0 or later). No source from those projects is included.
 
+### Operator build of standalone DSD-neo on Linux
+
+Keep this build outside the airsweeper checkout and image. These are source pins,
+not permission to distribute a build. Read the [DSD-neo licensing review](https://github.com/arancormonk/dsd-neo/blob/13b014fbd62c0a6e4a2d26e888c085f89e3a7bea/legal/status.md)
+and [mbelib-neo licensing review](https://github.com/arancormonk/mbelib-neo/blob/4fd42bd0fe379c4cbef8ab7b5a8b6a06c5e11385/legal/status.md)
+first. Both leave questions open, including permission to redistribute the TETRA tables.
+Check patent rights separately. Stop if you cannot establish the rights you need.
+
+1. Use clean local source trees. Check `git rev-parse HEAD` against the revision in
+   each link below. Keep the upstream dependency pins, including the shared
+   [pffft-neo revision](https://github.com/arancormonk/pffft-neo/tree/e8596da7ce2b28b325b3224bf95bcf88427aefbb).
+2. Build [mbelib-neo 2.6.16](https://github.com/arancormonk/mbelib-neo/blob/4fd42bd0fe379c4cbef8ab7b5a8b6a06c5e11385/docs/source-build.md)
+   first. Use the release build in the [DSD-neo build guide](https://github.com/arancormonk/dsd-neo/blob/13b014fbd62c0a6e4a2d26e888c085f89e3a7bea/docs/build-installation.md#build-mbelib-neo)
+   with a new private install prefix, not a system library directory.
+3. In that DSD-neo revision, follow the guide's offline build instructions with
+   the `dev-release` preset. Set `CMAKE_PREFIX_PATH` to the private prefix and
+   `CMAKE_INSTALL_RPATH` to its installed library directory. The reader starts
+   with a clean environment, so a library path exported in your shell is not enough.
+   Install into the same prefix and put its `bin` directory on the reader's `PATH`.
+
+This builds the separate Fusion reader, not a core for `dsd-pool`. It does not
+replace the existing FME build. The [upstream replay format](https://github.com/arancormonk/dsd-neo/blob/13b014fbd62c0a6e4a2d26e888c085f89e3a7bea/docs/iq-capture-replay.md)
+describes a whole channel, not a guarantee that every transmission is clear.
+The TETRA signalling reader does not send recordings to this program.
+The build instructions were checked against upstream documentation only.
+The local compile test uses stand-in headers, not an installed vocoder.
+
 ## Private satellite and balloon readers
 
 These optional programs run as separate processes. Use private database output. Frame decoders that return no sample clock mark their time as the start of a window. An event index keeps separate reports at that time. The homing sweep is a measurement. Only a checked position goes into the position table.
