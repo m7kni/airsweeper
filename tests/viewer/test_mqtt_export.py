@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from socket import socket
 
-from airsweeper import cli
+from airsweeper import cli, listen_sensors
 from tests.viewer.data import SENSOR, Recording
 from tests.viewer.test_edits import World, change, world
 from tests.viewer.test_refresh import catch_up, load
@@ -35,11 +35,14 @@ def _broker(listener: socket) -> dict:
 def test_local_snapshot(world: World) -> None:
     recording = Recording("bench", "EX-Receiver", datetime.now(UTC) - timedelta(minutes=10), SENSOR)
     for i, device in enumerate(("EX-A", "EX-B", "EX-C"), 1):
+        report = listen_sensors.typed({"model": "example", "id": device, "temperature_C": i + 10})
         recording.heard(
             "sensor-rtl433",
             i,
-            parties=[{"scheme": "rtl433/example", "value": device, "role": "device"}],
-            measurements=[{"name": "temperature", "unit": "C", "value": i + 10}],
+            parties=report["parties"],
+            measurements=report["measurements"]
+            if i != 2
+            else [{"name": "temperature", "unit": "C", "value": i + 10}],
         )
     load(world, recording)
     catch_up(world)

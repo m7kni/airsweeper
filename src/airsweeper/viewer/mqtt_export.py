@@ -15,6 +15,7 @@ from airsweeper.viewer.webhook import local_endpoint
 _METRICS = {
     ("temperature", "C"): "temperature_c",
     ("temperature_C", "C"): "temperature_c",
+    ("temperature_C", "°C"): "temperature_c",
     ("humidity", "%"): "humidity_pct",
     ("pressure_hPa", "hPa"): "pressure_hpa",
 }
