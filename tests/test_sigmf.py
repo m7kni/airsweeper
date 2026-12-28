@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from compression import zstd
 from dataclasses import replace
 from datetime import datetime, timedelta
 from hashlib import sha512
@@ -111,6 +112,64 @@ def test_foreign_and_hostile_metadata(tmp_path: Path) -> None:
     path.write_text(json.dumps(document))
     with pytest.raises(RecordingError):
         read_meta(path)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("samples", -1),
+        ("samples", True),
+        ("samples", RATE + 0.5),
+        ("frames", None),
+        ("frames", [0]),
+        ("frames", [-1, 2, 3]),
+        ("frames", [0, True, 3]),
+        ("frames", [0, 2.5, 3]),
+        ("frames", [0, 2, 2]),
+        ("frames", [0, 3, 2]),
+    ],
+)
+def test_archive_index_metadata(tmp_path: Path, field: str, value: object) -> None:
+    iq = mix([], 100_000_000, RATE, 2.5, np.random.default_rng(7))
+    original = write_scene(tmp_path, "scene", iq, 100_000_000, RATE)
+    path = meta_path(tmp_path, original.name)
+    document = json.loads(path.read_text())
+    document["global"][f"airsweeper:{field}"] = value
+    path.write_text(json.dumps(document))
+    with pytest.raises(RecordingError):
+        read_meta(path)
+
+
+def test_archive_index_reader(tmp_path: Path) -> None:
+    iq = mix([], 100_000_000, RATE, 1.5, np.random.default_rng(7))
+    original = write_scene(tmp_path, "scene", iq, 100_000_000, RATE)
+    packed = archive(tmp_path, original, 0.01, lossless=True)
+    size = (tmp_path / packed.file).stat().st_size
+    for offsets in [(0,), (0, size), (0, size + 1)]:
+        with pytest.raises(RecordingError), Reader(tmp_path, replace(packed, frames=offsets)):
+            pass
+
+
+def test_archive_index_streamed_second(tmp_path: Path) -> None:
+    iq = mix([], 100_000_000, RATE, 0.5, np.random.default_rng(7))
+    original = write_scene(tmp_path, "scene", iq, 100_000_000, RATE)
+    raw = (tmp_path / original.file).read_bytes()
+    packed = replace(original, file="scene.sigmf-data.zst", frames=(0,))
+    path = tmp_path / packed.file
+    with zstd.open(path, "wb") as stream:
+        stream.write(raw)
+    frame = path.read_bytes()
+    assert zstd.get_frame_info(frame).decompressed_size is None
+    with Reader(tmp_path, packed) as reader:
+        assert reader.raw(0, packed.samples).tobytes() == raw
+    for delta in (-1, 1):
+        changed = replace(packed, samples=packed.samples + delta)
+        with Reader(tmp_path, changed) as reader, pytest.raises(RecordingError):
+            reader.read(0, 1)
+    for incomplete in (frame[:-1], frame + zstd.compress(b"")):
+        path.write_bytes(incomplete)
+        with Reader(tmp_path, packed) as reader, pytest.raises(RecordingError):
+            reader.read(0, 1)
 
 
 def test_export_is_a_plain_pair(tmp_path: Path) -> None:
