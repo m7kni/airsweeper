@@ -182,6 +182,7 @@ function editor(ctx, data, item) {
         if (!values.length) delete filters[key];
         drawChips();
         reset();
+        (chips.querySelector("button") || form.elements.q).focus();
       } })));
     }
   }

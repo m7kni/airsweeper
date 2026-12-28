@@ -7,6 +7,7 @@ from psycopg import AsyncConnection
 
 from airsweeper.viewer import content, refresh
 from airsweeper.viewer.media.hidden import CARRIER
+from airsweeper.viewer.refresh.summaries import PARTIES
 
 STEP = "devices-v2"
 METERS = ("mbus-2400", "mbus-n-b", "wmbus", "wmbus-c", "wmbus-t", "wize-ld1200")
@@ -34,6 +35,14 @@ HEADS = """SELECT DISTINCT ON (meters,party_id,recording) *,
         count(*) OVER w AS reports,min(t) OVER w AS first_t
     FROM heard WINDOW w AS (PARTITION BY meters,party_id,recording)
     ORDER BY meters,party_id,recording,t DESC,key DESC"""
+
+
+# The party summary counts every role, including devices with no readings. Only
+# trust a negative result for the very same load, in the same statement snapshot.
+NO_DEVICES = f"""EXISTS (SELECT FROM viewer_derived.loaded p
+    WHERE p.recording=s.recording AND p.step='{PARTIES}' AND p.stamp=s.stamp AND p.failed IS NULL)
+    AND NOT EXISTS (SELECT FROM viewer_derived.party_hour h
+        WHERE h.recording=s.recording AND h.role='device' AND h.kind IN ('frame','message'))"""
 
 
 # Start from this recording's events. OFFSET 0 keeps PostgreSQL from joining the whole
@@ -65,6 +74,14 @@ def for_recording(uid: LiteralString) -> LiteralString:
 @refresh.step(STEP)
 async def _devices(conn: AsyncConnection, recording: UUID) -> None:
     await conn.execute("DELETE FROM viewer_derived.device_total WHERE recording=%s", (recording,))
+    if await (
+        await conn.execute(
+            f"""SELECT 1 FROM ({await refresh._stamps(conn)}) s
+            WHERE s.recording=%s AND {NO_DEVICES}""".encode(),
+            (recording,),
+        )
+    ).fetchone():
+        return
     await conn.execute(
         f"INSERT INTO viewer_derived.device_total {for_recording('%(recording)s')}",
         {"recording": recording, "meter_types": list(METERS)},

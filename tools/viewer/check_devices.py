@@ -114,6 +114,17 @@ def check(page: Page, viewer: Viewer) -> None:
     page.go_back()
     expect(early).to_be_visible()
 
+    # A zoom can end a microsecond after the last reading. Changing just the unit
+    # must not swap the final reading for the one before the start.
+    limits = {"from": "2026-02-02T00:00:00.500000Z", "to": "2026-02-02T00:01:00.000001Z"}
+    _open(page, viewer, "devices", tab="sensors", device=devices.BUSY, name="temperature", **limits)
+    expect(chart).to_be_visible()
+    page.get_by_label("Unit", exact=True).fill("C")
+    page.get_by_role("button", name="Filter readings").click()
+    chart.locator("summary").click()
+    expect(chart.get_by_role("link", name="12 C", exact=True)).to_be_visible()
+    expect(chart.get_by_role("link", name="-48 C", exact=True)).to_have_count(0)
+
     page.locator("input[name=from]").fill("2026-10-25T01:00:00")
     page.locator("input[name=to]").fill("2026-10-25T01:30:00")
     page.get_by_role("button", name="Filter readings").click()

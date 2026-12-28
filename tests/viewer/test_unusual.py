@@ -20,6 +20,28 @@ def compare(client: TestClient) -> dict:
     return reply.json()
 
 
+def test_pending_comparison_reports_existing_evenings(world: World) -> None:
+    now, earlier, *_ = weeks()
+    load(world, now)
+    # A queued import says nothing about which of the four earlier dates exist.
+    catch_up(world)
+    world.pg.execute("""INSERT INTO radio.harvest_job(plan,ordinal,cost,memory_mib,threads,state)
+        VALUES('example',1,1,1,1,'ready')""")
+    client = world.browser()
+    empty = compare(client)
+    assert empty["loading"] and not empty["complete"]
+    assert "0 of 4" in empty["message"]
+    # Two overlapping recordings on the same evening still supply only one date.
+    load(world, earlier)
+    overlap = Recording("overlap", "EX-B", earlier.start, HZ, 30)
+    overlap.heard("dmr", 1, decoded={"text": "example"})
+    load(world, overlap)
+    pending = compare(client)
+    assert not pending["complete"] and "1 of 4" in pending["message"]
+    missing = client.get("/api/v1/unusual?date=2026-04-12").json()
+    assert not missing["complete"] and "no recording" in missing["message"].lower()
+
+
 def test_unequal_hours_and_late_import(world: World) -> None:
     for rec in weeks():
         load(world, rec)

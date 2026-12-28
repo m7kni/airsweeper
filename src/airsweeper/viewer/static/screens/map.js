@@ -3,6 +3,7 @@ import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { inform } from "../core/dialog.js";
 import { h, svg } from "../core/dom.js";
+import { keepSortFocus, redraw } from "../core/focus.js";
 import { count } from "../core/format.js";
 import { anchor, button, field, tabs } from "../core/parts.js";
 import { describe, question } from "../core/results.js";
@@ -16,6 +17,8 @@ const SIZE = 200;
 const item = ({ key, recording: rec }) => ({ key, rec });
 const addressOf = (p) => `${p.recording}:${p.key}`;
 const stationName = (who) => who ? `${who.name ? `${who.name} (${who.value})` : who.value} on ${who.scheme}` : "Unknown sender";
+const senderLink = (who, { from, to }) =>
+  anchor(stationName(who), link("identity", { filters: { id: who.id, from, to } }), { cls: "" });
 const hue = (i) => (i * 137.508 + 220) % 360;
 const ink = (groups, who) => who ? { "--station-hue": hue(groups.get(who.id).colour) } : {};
 const number = (n, unit) => n === null ? "unknown" : `${n} ${unit}`;
@@ -23,7 +26,7 @@ const number = (n, unit) => n === null ? "unknown" : `${n} ${unit}`;
 const COLUMNS = [
   ["t", "Time", (p) => full(p.t)],
   ["report", "Report"],
-  ["station", "Sender", (p) => p.station ? anchor(stationName(p.station), link("identity", { filters: { id: p.station.id } }), { cls: "" }) : stationName(null)],
+  ["station", "Sender", (p, filters) => p.station ? senderLink(p.station, filters) : stationName(null)],
   ["latitude", "Latitude", (p) => p.latitude.toFixed(6), true],
   ["longitude", "Longitude", (p) => p.longitude.toFixed(6), true],
   ["altitude_m", "Height", (p) => number(p.altitude_m, "m"), true],
@@ -31,7 +34,7 @@ const COLUMNS = [
   ["course_deg", "Course", (p) => number(p.course_deg, "°"), true],
 ];
 
-function list(points, sort = "-t") {
+function list(points, { sort = "-t", filters }) {
   const field = sort.replace(/^-/, "");
   const desc = sort.startsWith("-") ? -1 : 1;
   const value = (p) => field === "station" ? p.station && stationName(p.station) : p[field];
@@ -42,7 +45,7 @@ function list(points, sort = "-t") {
     return desc * (typeof left === "string" ? left.localeCompare(right) : left - right);
   }) : points;
   return table({ label: "Position reports", columns: COLUMNS.map(([name, label, cell, num]) => ({
-    name, label, cell: cell || ((p) => p[name]), num,
+    name, label, cell: (p) => cell ? cell(p, filters) : p[name], num,
   })), rows, item });
 }
 
@@ -232,12 +235,12 @@ function grid(points, groups, signal) {
   } };
 }
 
-function mapView(points, groups, selected, signal) {
+function mapView(points, groups, selected, { signal, filters }) {
   const { map, zoomers, show } = grid(points, groups, signal);
   const legend = h("ul", { class: "map-legend" },
     [...groups.values()].filter(({ who }) => !selected || selected === who.id).map(({ who, points }) =>
       h("li", { style: ink(groups, who) }, h("i", { "aria-hidden": "true" }),
-        anchor(stationName(who), link("identity", { filters: { id: who.id } }), { cls: "" }),
+        senderLink(who, filters),
         h("small", { class: "quiet" }, `${count(points.length)} ${points.length === 1 ? "point" : "points"}`))),
     !selected && points.some((p) => !p.station) && h("li", {}, h("i", { class: "unattributed", "aria-hidden": "true" }), "Unknown sender"));
   const side = h("aside", { class: "card map-stations", "aria-label": "Stations on this page" }, h("h2", {}, "Stations"), legend);
@@ -271,6 +274,7 @@ function render(view, ctx) {
   const openSearch = anchor("Open in Search", link("search", { filters }));
   const labels = Object.entries(filters).flatMap(([name, values]) => values.map((v) => h("span", { class: "tag" }, name === "q" ? v : describe(name, v))));
   const content = h("div");
+  if (tab) keepSortFocus(content, ctx.go);
   view.append(...ctx.head("Checked location reports, not proof of who sent them.", openSearch),
     tabs("Position view", [["Map", viewLink(undefined), !tab], ["List", viewLink("list", {}, ctx.sort || "-t"), !!tab]]),
     h("div", { class: "map-filters", "aria-label": "Search filters" }, labels), content);
@@ -307,7 +311,7 @@ function render(view, ctx) {
     content.replaceChildren(h("div", { class: "map-controls" }, picker,
       h("p", { class: "quiet small", role: "status" }, `${count(points.length)} ${points.length === 1 ? "position" : "positions"} on this page`)),
       ...reply.notes.map((note) => h("p", { class: "quiet small" }, note)),
-      ...(info ? [info] : []), points.length ? tab ? list(points, ctx.sort) : mapView(points, groups, selected, ctx.signal) : empty, pages);
+      ...(info ? [info] : []), points.length ? tab ? list(points, ctx) : mapView(points, groups, selected, ctx) : empty, pages);
   }
 
   async function load() {
@@ -320,7 +324,7 @@ function render(view, ctx) {
         if (reply.points.length || reply.complete) break;
         from = reply.after;
       }
-      if (!ctx.signal.aborted) draw(reply);
+      if (!ctx.signal.aborted) redraw(() => draw(reply));
     } catch (error) {
       if (ctx.signal.aborted) return;
       if (error.retry === undefined) console.error(error);

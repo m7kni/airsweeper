@@ -278,7 +278,9 @@ async def devices(request: Request) -> JSONResponse:
                 conn,
                 f"""SELECT recording FROM ({await refresh._stamps(conn)}) s
                 FULL JOIN (SELECT * FROM viewer_derived.loaded WHERE step=%(step)s) l USING(recording)
-                WHERE s.stamp IS DISTINCT FROM l.stamp""",
+                WHERE s.stamp IS DISTINCT FROM l.stamp
+                AND (NOT ({totals.NO_DEVICES}) OR EXISTS (
+                    SELECT FROM viewer_derived.device_total d WHERE d.recording=s.recording))""",
                 {"step": totals.STEP},
             )
         reports = _reports(indexed and not changed)

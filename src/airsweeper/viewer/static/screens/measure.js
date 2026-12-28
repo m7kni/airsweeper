@@ -159,7 +159,8 @@ export async function render(view, ctx, places, switches) {
       resolve(linked(place, ctx.filters, i, saved), signal, Boolean(saved))));
     if (signal.aborted) return;
     const locks = { time: false, span: false, width: false, contrast: false, ...saved?.locks };
-    const picture = Object.fromEntries(["average", "palette", "floor", "ceiling"].map((k) => [k, ctx.filters[k]]));
+    const picture = Object.fromEntries(["average", "palette", "floor", "ceiling", "type", "id", "check", "frames"]
+      .map((k) => [k, ctx.filters[k]]));
     const [a, b] = data.map((d) => d.one);
     const source = { key: a.key, recording: a.recording, other: b?.key, second: b?.recording };
     const current = anchor("Current view", link(ctx.screen, ctx.address));

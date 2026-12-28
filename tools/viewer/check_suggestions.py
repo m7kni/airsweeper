@@ -61,6 +61,9 @@ def check(page: Page, viewer: Viewer) -> None:
     assert viewer.pg.execute("SELECT identity,name FROM viewer.name").fetchall() == [
         (CHANNEL, "EX Yard")
     ]
+    page.get_by_role("table", name="Names").get_by_role("link", name="451.000 MHz · dmr").click()
+    expect(page.get_by_label("From, in MHz")).to_have_value("451")
+    expect(page.get_by_label("Below, in MHz")).to_have_value("451")
     visit(page, viewer, item)
     expect(panel).to_contain_text("EX Yard")
     expect(panel.get_by_role("link", name="Possibly EX Lantern")).to_have_count(0)

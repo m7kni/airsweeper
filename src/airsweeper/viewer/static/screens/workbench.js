@@ -56,6 +56,19 @@ function pictureSettings(filters) {
   return settings;
 }
 
+function overlayFilters(filters) {
+  const layers = { frames: "fold" };
+  for (const key of ["type", "id", "check", "frames"]) {
+    if (!filters[key]) continue;
+    if (filters[key].length !== 1) throw new Error("Give each item filter once.");
+    layers[key] = filters[key][0];
+  }
+  if ((layers.check && !Object.hasOwn(CHECKS, layers.check)) || !["fold", "hide", "show"].includes(layers.frames)) {
+    throw new Error("Check the linked item filters.");
+  }
+  return layers;
+}
+
 function around(item) {
   const dt = Math.max(2, (item.seconds || 0) * 2), df = Math.max(5000, (item.bandwidth_hz || 0) * 2);
   const at = item.second + (item.seconds || 0) / 2;
@@ -160,7 +173,7 @@ function build(view, ctx, source) {
   }
   const startView = { ...(item ? fitView(around(item), bounds) : bounds), ...range };
   let area = startView, shown = blank(), marks = [], previousHits = "", settingClip;
-  let layers = { frames: "fold" }, settings = pictureSettings(ctx.filters);
+  let layers = overlayFilters(ctx.filters), settings = pictureSettings(ctx.filters);
   let active, flight, timer, readTiles, metadata, metadataWork, mediaError = "", drag;
   let anchorClips = [], clipInfo, clipWork;
   const types = new Map(), people = new Set();
@@ -211,8 +224,10 @@ function build(view, ctx, source) {
   const avg = control("Averaging", [[1, "1 transform"], [3, "3 transforms"], [5, "5 transforms"], [9, "9 transforms"]], settings.average,
     (n) => { settings = { ...settings, average: Number(n) }; remember(); update(false); }, { "aria-describedby": "wb-raw-reason", disabled: true });
   const rawReason = h("p", { id: "wb-raw-reason", class: "quiet small" }, NO_RAW);
-  const type = control("Type", [["", "All types"]], "", (type) => filter({ type }));
-  const who = field("Identity", { name: "id", list: "wb-identities", placeholder: "scheme:network:value", on: {
+  // A linked type must still be visible when no item matches all the filters.
+  if (layers.type) types.set(layers.type, layers.type);
+  const type = control("Type", [["", "All types"], ...types], layers.type, (type) => filter({ type }));
+  const who = field("Identity", { name: "id", value: layers.id, list: "wb-identities", placeholder: "scheme:network:value", on: {
     change: (event) => filter({ id: event.target.value.trim() }),
     keydown: (event) => {
       if (event.key !== "Enter") return;
@@ -251,8 +266,8 @@ function build(view, ctx, source) {
     message, help, picked),
   h("section", { class: "card wb-items", "aria-label": "Decoded items" }, h("h2", {}, "Decoded items"),
     h("div", { class: "wb-controls" }, type,
-      control("Check", [["", "All checks"], ...Object.entries(CHECKS)], "", (check) => filter({ check })),
-      who, identities, control("Control frames", [["fold", "Fold repeats"], ["show", "Show all"], ["hide", "Hide"]], "fold", (frames) => filter({ frames }))),
+      control("Check", [["", "All checks"], ...Object.entries(CHECKS)], layers.check, (check) => filter({ check })),
+      who, identities, control("Control frames", [["fold", "Fold repeats"], ["show", "Show all"], ["hide", "Hide"]], layers.frames, (frames) => filter({ frames }))),
     overlayState, list));
 
   function colour() {
@@ -275,7 +290,7 @@ function build(view, ctx, source) {
     const one = settingClip;
     const { first, samples: length } = samples(area, rate);
     const filters = { recording, key: !one || one.path === itemPath || one.filters.guard ? item?.key : undefined,
-      first, samples: length, clip: one?.id, frequency: one?.filters.frequency, ...settings };
+      first, samples: length, clip: one?.id, frequency: one?.filters.frequency, ...settings, ...layers };
     if (!initial) rememberFilters(ctx, { ...filters, low: area.f0, high: area.f1 });
     if (one) measure.href = link("measure", { filters: { ...filters, low: Math.ceil(area.f0), high: Math.floor(area.f1) } });
   }
@@ -351,6 +366,8 @@ function build(view, ctx, source) {
 
   function filter(changes) {
     layers = { ...layers, ...changes };
+    rememberFilters(ctx, { ...ctx.filters, ...layers });
+    remember(true);
     // Layer changes have no effect on spectrum bytes or raw settings.
     update(true);
   }

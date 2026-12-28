@@ -29,8 +29,6 @@ const ACTIVITIES = new Map([["call", "Call"], ["grant", "Grant"], ["registration
 const views = new WeakMap();
 const one = (filters, name) => filters[name]?.[0] ?? "";
 const called = ({ name, value }) => (name ? `${name} (${value})` : value);
-const who = (person) => anchor(called(person), link("identity", { filters: { id: person.id } }), { cls: "" });
-const names = (people) => people.flatMap((person, i) => [i > 0 && ", ", who(person)]);
 const activityName = (label) => ACTIVITIES.get(label) || label;
 const quantity = (n, label) => `${count(n)} ${label}${n === 1 ? "" : "s"}`;
 const waiting = (n, reload) => note(`Counts are incomplete while the viewer checks ${quantity(n, "recording")}. `,
@@ -121,7 +119,7 @@ function channels(rows, href) {
   ] });
 }
 
-function groups(rows, href) {
+function groups(rows, href, who) {
   return h("ul", { class: "cards trunk-groups" }, rows.map(({ who: person, calls, frames, encrypted, events }) =>
     h("li", { class: "card" }, h("h2", {}, who(person)),
       h("p", { class: "quiet small" }, quantity(events, "item")),
@@ -131,14 +129,14 @@ function groups(rows, href) {
         anchor("Frames", href("frames", { group: person.id }), { cls: "btn small", aria: `Frames for ${called(person)}` })))));
 }
 
-function pairs(rows, href) {
+function pairs(rows, href, who) {
   return table({ label: "Directed pairs", rows, columns: [col("From", (x) => who(x.from)), col("To", (x) => who(x.to)),
     col("Type", (x) => activityName(x.kind)), ...heard,
     col("Items", (x) => anchor(count(x.events), href("handsets", { radio: x.from.id, sender: x.from.id, recipient: x.to.id, kind: x.kind }),
       { cls: "", aria: `${quantity(x.events, "item")} from ${called(x.from)} to ${called(x.to)}` }), true)] });
 }
 
-function handsets(rows, href) {
+function handsets(rows, href, who) {
   return table({ label: "Handset activity", rows, columns: [col("Radio", (x) => who(x.who)),
     col("Items", (x) => count(x.events), true), col("Calls", (x) => count(x.calls), true), ...heard,
     col("", (x) => anchor("Timeline", href("handsets", { radio: x.who.id }), { cls: "", aria: `Timeline for ${called(x.who)}` }))] });
@@ -189,13 +187,14 @@ function ranking(ctx, selected, href, filters) {
       const toggle = short ? "Show all" : "Show top 40";
       return [scope, h("div", { class: "controls trunk-rank" }, h("b", {}, total),
         (short || all) && (partial ? button(toggle, () => move(after, data.marker, short), { cls: "small" })
-          : anchor(toggle, href(selected, {}, short ? "all" : undefined), { cls: "btn small" }))), RANKINGS[selected](data.rows, href)];
+          : anchor(toggle, href(selected, {}, short ? "all" : undefined), { cls: "btn small" }))), RANKINGS[selected](data.rows, href, ctx.who)];
     },
   });
   return part;
 }
 
-function itemTable(rows, frames) {
+function itemTable(rows, frames, who) {
+  const names = (people) => people.flatMap((person, i) => [i > 0 && ", ", who(person)]);
   return table({ label: frames ? "Frames" : "Activity timeline", rows,
     item: (x) => ({ key: x.key, rec: x.recording }), columns: [col("Time", (x) => full(x.t), true),
       col("System", (x) => x.system),
@@ -230,7 +229,7 @@ function activity(view, ctx, selected, href, filters) {
       let checking = false;
       const finished = h("p", { class: "quiet small", role: "status", tabindex: "-1" });
       const failure = h("div", { role: "alert" });
-      const list = itemTable(page.items, frames);
+      const list = itemTable(page.items, frames, ctx.who);
       let after = page.after;
       let length = page.items.length;
       let timer;
@@ -305,7 +304,7 @@ function activity(view, ctx, selected, href, filters) {
           const found = await get("/trunked/items", { ...query, after }, ctx.signal);
           if (ctx.signal.aborted) return;
           const tbody = list.querySelector("tbody");
-          const rows = itemTable(found.items, frames).querySelector("tbody");
+          const rows = itemTable(found.items, frames, ctx.who).querySelector("tbody");
           const first = rows.querySelector("button[data-open]");
           tbody.append(...rows.children);
           length += found.items.length;
@@ -342,6 +341,11 @@ function render(view, source) {
   const href = (tab, extra = {}, sort) => link("trunked", { tab, filters: { ...filters, ...shown, ...extra }, sort });
   const nav = tabs("Trunked radio views", TABS.map(([tab, name]) => [name, href(tab), selected === tab]));
   const ctx = { ...source, address: { ...source.address, filters }, range, section: Boolean(before || through),
+    who(person) {
+      // Identity shows the whole period, including control frames. Section markers belong to trunked lists.
+      const { from, to } = filters;
+      return anchor(called(person), link("identity", { filters: { id: person.id, from, to, routine: "yes" } }), { cls: "" });
+    },
     freeze(snapshot, start, end) {
       Object.assign(shown, { marker: snapshot, before: start || range.before, through: end || range.through });
       TABS.forEach(([tab], i) => { nav.children[i].href = href(tab); });

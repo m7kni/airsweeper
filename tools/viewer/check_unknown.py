@@ -8,14 +8,17 @@ import psycopg
 from playwright.sync_api import Page, expect
 
 from airsweeper import listen_search, listen_store
+from airsweeper.harvest import leases
 from tests.viewer import data
+from tests.viewer.data import servers
 from tests.viewer.test_unknown import family as make_family
 from tools.viewer.check_edits import activate
+from tools.viewer.check_recordings import _job
 from tools.viewer.check_search import prepare, visit
 from tools.viewer.run import Viewer
 
 EDITS = True
-SHAPE = "carrier,constant_envelope,sidebands"
+SHAPE = "carrier,constant_envelope,sidebands,noise_like,on_off,ook,fsk,fm,am"
 
 
 def viewer_settings(folder: Path, pg: psycopg.Connection) -> str:
@@ -46,6 +49,9 @@ def viewer_settings(folder: Path, pg: psycopg.Connection) -> str:
 def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
     page.set_viewport_size({"width": 1500, "height": 950})
     prepare(viewer)
+    viewer.pg.execute(leases.SCHEMA, prepare=False)
+    _job(viewer, 1, "ready")
+    viewer.pg.execute(f"GRANT SELECT ON harvest_job TO {servers.READER}")
     visit(page, viewer, "#/unknown")
     press = activate(page, viewer, keys)
 
@@ -61,6 +67,10 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
     match = page.get_by_role("link", name="At the same time and place as a checked DMR signal")
     frequency = page.get_by_text("450.025 MHz", exact=True)
     expect(page.get_by_text("1 explained across all clear signals")).to_be_visible()
+    refresh = button("Refresh")
+    with page.expect_response(lambda response: "/api/v1/unknown?" in response.url):
+        press(refresh)
+    expect(refresh).to_be_focused()
     expect(frequency).to_have_count(0)
     press(page.get_by_role("link", name="Show explained"))
     expect(frequency).to_be_visible()
@@ -78,6 +88,17 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
     expect(page.get_by_role("textbox", name="Modulation")).to_have_value(SHAPE)
     expect(single).to_be_visible()
     expect(family()).to_have_count(0)
+
+    # The long shape is on the next page. It must not push the last column off screen.
+    page.set_viewport_size({"width": 1440, "height": 900})
+    press(page.get_by_role("link", name="Clear signals", exact=True))
+    press(page.get_by_role("link", name="Continue before"))
+    table = page.get_by_role("table")
+    expect(table.get_by_text(SHAPE, exact=True).first).to_be_visible()
+    available, needed = table.evaluate(
+        "t => [t.parentElement.clientWidth, t.parentElement.scrollWidth]"
+    )
+    assert needed <= available, (needed, available)
 
     # Only one matches this width. Opening it must still show the whole family.
     visit(page, viewer, "#/unknown?bandwidth_hz=12000")

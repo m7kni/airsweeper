@@ -504,7 +504,7 @@ async def compile(
         match.add(f"({own} OR {_ITEM.format(corrected)})", plain=own)
     await _edits(conn, match)
     await _terms(conn, match)
-    _kinds(match, hidden=hidden)
+    await _kinds(conn, match, hidden=hidden)
     if "audio" in given.has:
         match.nothing |= match.kinds is not None and "call" not in match.kinds
         match.kinds = ("call",)
@@ -569,15 +569,24 @@ async def _terms(conn: AsyncConnection, match: Match) -> None:
         match.hints.append(f"({' OR '.join(hints) or 'FALSE'})")
 
 
-def _kinds(match: Match, *, hidden: bool) -> None:
+async def _kinds(conn: AsyncConnection, match: Match, *, hidden: bool) -> None:
     given = match.filter
     edited = _ITEM.format(_EDITED.format(""))
     special = bool(match.terms or match.edits)
     if given.message_group:
         # This scope explicitly selects its frames, so it leaves no routine frames hidden.
-        kinds, condition = MESSAGE_GROUPS[given.message_group]
+        kinds, protocols, condition = MESSAGE_GROUPS[given.message_group]
         match.kinds = tuple(kind for kind in kinds if not given.kinds or kind in given.kinds)
         match.nothing |= hidden or not match.kinds
+        if protocols:
+            # As for a type filter, give the planner the actual numbers. A join on
+            # names can walk hours of unrelated frames backwards in time order.
+            rows = await conn.execute(
+                "SELECT id FROM protocol WHERE name=ANY(%s)", (list(protocols),)
+            )
+            numbers = [number async for (number,) in rows]
+            match.nothing |= not numbers
+            match.add(f"e.protocol_id IN ({_numbers(numbers)})")
         match.add(condition)
         if given.kinds:
             chosen = ",".join(f"'{one}'" for one in given.kinds)  # from a fixed list

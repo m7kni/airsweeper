@@ -5,7 +5,7 @@ import json
 import pytest
 
 from airsweeper.viewer import jobs
-from airsweeper.viewer.query import search
+from airsweeper.viewer.query import Filter, search
 from tests.viewer.data import Recording, calls
 from tests.viewer.test_calls import group
 from tests.viewer.test_edits import World, change, world
@@ -192,3 +192,35 @@ def test_message_candidates_include_handset_headers_before_refresh(world: World)
     assert total(client, filter=page["filter"])["count"] == 4
     frozen = client.post("/api/v1/search/freeze", json={"filter": page["filter"]}).json()
     assert frozen["items"] == 4
+
+
+@pytest.mark.parametrize(
+    ("group_name", "expected"), [("pages", "pocsag"), ("batches", "pocsag-512-batch")]
+)
+def test_pager_lists_skip_unrelated_frames(world: World, group_name: str, expected: str) -> None:
+    made = Recording("gap", "EX-T", calls.SIX, calls.CHANNEL)
+    made.heard("pocsag", 1, decoded={"address": "EX-5", "type": "tone"})
+    made.heard("pocsag-512-batch", 2, decoded={"type": "batch"})
+    made.heard("example", 3, decoded={"type": "state"})
+    load(world, made)
+    world.pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key,recording_id,decoder_id,protocol_id,kind,checked)
+        SELECT t+i*interval '1 second',freq_hz,md5(i::text)::uuid,repeat(md5(i::text),2),recording_id,decoder_id,protocol_id,kind,checked
+        FROM (SELECT e.* FROM radio.event e JOIN radio.protocol p ON p.id=e.protocol_id WHERE p.name='example') seed
+        CROSS JOIN generate_series(1,3000) i""")
+    world.pg.execute("ANALYZE radio.event")
+    world.pg.execute("ANALYZE radio.protocol")
+
+    async def read(conn):
+        page = await search.page(conn, Filter(message_group=group_name))
+        assert [row["type"] for row in page["items"]] == [expected]
+        assert page["after"] is None
+        # Include heap reads through indexes as well as a scan of the whole table.
+        [(visited,)] = await (
+            await conn.execute(
+                """SELECT seq_tup_read+idx_tup_fetch FROM pg_stat_xact_user_tables
+            WHERE schemaname='radio' AND relname='event'"""
+            )
+        ).fetchall()
+        assert visited < 100, f"Read {visited} events to find a single pager frame"
+
+    world.run(read)
