@@ -199,10 +199,16 @@ def test_the_range_of_a_search_comes_back(world: World, client: TestClient) -> N
 def test_refresh_after_regroup(world: World, client: TestClient) -> None:
     key = keys(world)["ex-lamp-three.mp3"]
 
-    def found():
-        reply = client.get("/api/v1/search", params={"q": "lantern"})
+    def found(q="lantern"):
+        reply = client.get("/api/v1/search", params={"q": q})
         assert reply.status_code == 200
         return key in {item["key"] for item in reply.json()["items"]}
+
+    def metadata():
+        assert found("id:dmr-radio::EX-301"), "missing live party match"
+        assert found("EX-301")
+        assert not found("id:dmr-radio::EX-301 lantern")
+        assert not found("said:lantern")
 
     def copied():
         return world.pg.execute(
@@ -214,6 +220,9 @@ def test_refresh_after_regroup(world: World, client: TestClient) -> None:
 
     catch_up(world)
     assert found()
+    assert found("id:dmr-radio::EX-301")
+    assert found("id:dmr-radio::EX-301 lantern")
+    assert found("said:lantern")
     before = copied()
     later = Recording("later", "EX-Receiver-3", calls.SIX, calls.CHANNEL)
     later.add(
@@ -231,8 +240,10 @@ def test_refresh_after_regroup(world: World, client: TestClient) -> None:
     changed = copied()
     assert changed > before, "recording version did not advance"
     assert not found()
+    metadata()
     catch_up(world)
     assert not found()
+    metadata()
     assert world.pg.execute(
         """SELECT s.encrypted,s.transcript FROM viewer_derived.search_item s
         JOIN radio.event e ON e.id=s.event WHERE e.event_key=%s""",
