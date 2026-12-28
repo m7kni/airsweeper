@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, LiteralString
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, errors
 from psycopg.types.json import Jsonb
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -153,11 +153,27 @@ def _matching(where: LiteralString, values: dict[str, Any]) -> LiteralString:
     return chosen
 
 
+def _frame_timeout(request: Request, code: str, status: int) -> Problem | None:
+    route = request.url.path.rsplit("/", 1)[-1]
+    default = "overview" if route == "summary" else "frames"
+    if request.query_params.get("view", default) != "frames":
+        return None
+    section = {"items": "list", "summary": "count", "arrivals": "arrival check"}[route]
+    return Problem(
+        code, f"Frames {section} took too long. Try again from here.", status, retry=True
+    )
+
+
 @asynccontextmanager
 async def _read(request: Request) -> AsyncGenerator[AsyncConnection]:
-    async with _open(request) as conn:
-        await conn.execute("SET LOCAL jit=off")
-        yield conn
+    try:
+        async with _open(request) as conn:
+            await conn.execute("SET LOCAL jit=off")
+            yield conn
+    except errors.QueryCanceled as exc:
+        if problem := _frame_timeout(request, "too_slow", 504):
+            raise problem from exc
+        raise
 
 
 def _person(row: dict[str, Any]) -> dict[str, Any]:
@@ -214,6 +230,8 @@ async def _window(
     rows = found.rows[:limit]
     edge = rows[-1].place if len(found.rows) > limit else found.place
     if edge and edge == place:
+        if problem := _frame_timeout(request, "too_busy", 503):
+            raise problem
         raise Problem("too_busy", "Could not search further. Choose a shorter time range.", 503)
     values["ids"] = [row.event for row in rows]
     return {
