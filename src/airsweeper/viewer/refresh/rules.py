@@ -181,7 +181,7 @@ async def _resolve(
         raise RuntimeError("Automatic tags did not settle.")
 
 
-@refresh.step(STEP)
+@refresh.step(STEP, depends=(search_items.STEP,))
 async def apply(conn: AsyncConnection, recording: UUID) -> None:
     """Each changed rule writes one history entry. The refresh stamp commits with the tags."""
     before = await _revision(conn)
