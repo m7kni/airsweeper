@@ -263,6 +263,79 @@ def test_rebuild_preserves_speaker_labels(tmp_path):
     assert saved_labels()[1][1:] == (2, "speaker 1", "radio", None, None)
 
 
+def test_rebuild_drops_labels_for_changed_speaker_evidence(tmp_path):
+    path = tmp_path / "listen.db"
+    speakers = Speakers()
+
+    def turn(index, source, **fields):
+        return "calls", {
+            "mode": "dmr",
+            "frequency_hz": 440000000,
+            "seconds": 1,
+            "status": "audio",
+            "recording": "a",
+            "receiver": "a",
+            "utc": f"2025-01-01T00:00:{2 * index:02d}Z",
+            "event_index": index,
+            "source": source,
+            "destination": "test group",
+            "group": True,
+            **fields,
+        }
+
+    def transcribe(db, run):
+        with db:
+            db.execute(
+                """INSERT OR IGNORE INTO call_transcripts
+                SELECT id,?,'fixture','first','1','second','1','no_speech',NULL,NULL,'[]',1
+                FROM calls""",
+                (run,),
+            )
+        return speakers.update(db, run)
+
+    def saved(db):
+        return [tuple(row) for row in db.execute("SELECT * FROM transcript_speakers ORDER BY call")]
+
+    with listen_store.run(path, {}) as (db, run):
+        initial = [turn(i, src) for i, src in enumerate(("left", "right", None, None, "left"))]
+        listen_store.write(db, run, tmp_path, initial)
+        assert cli.main(["listen", "conversations", "--database", str(path), "--gap", "dmr=2"]) == 0
+        with listen_store.run(path, {}, program="transcribe") as (speech, job):
+            speech.executescript(listen_transcribe._SCHEMA)
+            assert transcribe(speech, job) == 5
+        old = saved(db)
+        assert [row[2:] for row in old] == [
+            ("speaker 1", "radio", None, None),
+            ("speaker 2", "radio", None, None),
+            (None, "unknown", "off", "no_speech"),
+            (None, "unknown", "off", "no_speech"),
+            ("speaker 1", "radio", None, None),
+        ]
+        # A second batch in the same writer run can correct source evidence without
+        # changing the event key, run or transcript. A better reception can arrive too.
+        winner = turn(4, "left", receiver="b", recording="b", snr_db=20)
+        listen_store.write(db, run, tmp_path, [turn(1, "left"), turn(2, "left"), winner])
+        assert saved(db) == old
+
+    with listen_store.run(path, {}, program="transcribe") as (db, run):
+        members = db.execute(
+            "SELECT conversation,call,copy_of FROM conversation_members ORDER BY call"
+        )
+        assert [tuple(row) for row in members] == [
+            (old[0][0], i, 6 if i == 5 else None) for i in range(1, 7)
+        ]
+        assert saved(db) == [old[0], old[3]], "rebuild retained stale speaker evidence"
+        assert transcribe(db, run) == 5
+        assert [row[1:] for row in saved(db)] == [
+            (1, "speaker 1", "radio", None, None),
+            (2, "speaker 1", "radio", None, None),
+            (3, "speaker 1", "radio", None, None),
+            (4, None, "unknown", "off", "no_speech"),
+            (6, "speaker 1", "radio", None, None),
+        ]
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+
+
 def test_missing_audio_keeps_paths_private(tmp_path, capsys):
     import pytest
 
