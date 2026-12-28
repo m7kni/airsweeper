@@ -16,7 +16,7 @@ from airsweeper.catalogue import Analysis, Observed
 from airsweeper.channel import WIDEST_HZ, Channel, Channeliser, measure
 from airsweeper.detectors import detectors, missing_programs
 from airsweeper.detectors.base import Context, Detector, SliceSubject, ToolError
-from airsweeper.model import Candidate, Certainty, Finding, Measurements, Span
+from airsweeper.model import Candidate, Certainty, Finding, Measurements, Span, overlap_s
 from airsweeper.naming import Named, check, from_findings
 from airsweeper.sigmf import Meta, Reader, archive
 from airsweeper.storage import survey_path
@@ -210,14 +210,18 @@ class Examiner:
                 if c.id == w.id or c.width_hz >= 0.95 * w.width_hz:
                     continue
                 overlap = min(c.high_hz, w.high_hz) - max(c.low_hz, w.low_hz)
-                if overlap > 0.5 * c.width_hz and c.peak_db < w.peak_db + 10:
+                if (
+                    overlap > 0.5 * c.width_hz
+                    and c.peak_db < w.peak_db + 10
+                    and overlap_s(c.spans, w.spans)
+                ):
                     inside.add(c.id)
         return inside
 
     def _explained(self, found: list[Candidate], findings: dict[int, list[Finding]]) -> set[int]:
         """Candidates in a range that a detector says belongs to another one."""
         ranges = [
-            (c.id, f.evidence.covers)
+            (c, f.evidence.covers)
             for c in found
             for f in findings.get(c.id, ())
             if f.evidence and f.evidence.covers and f.evidence.certainty >= Certainty.MEASURED
@@ -226,8 +230,9 @@ class Examiner:
             c.id
             for c in found
             for owner, (low, high) in ranges
-            if c.id != owner
+            if c.id != owner.id
             and low <= c.centre_hz <= high
+            and overlap_s(c.spans, owner.spans)
             and not self._own(findings.get(c.id, ()))
         }
 

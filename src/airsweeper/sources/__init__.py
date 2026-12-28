@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import asdict
@@ -39,12 +40,14 @@ class Locked:
             self.held.close()
 
 
-def open_source(radio: Radio, *, live: lock.Live | None = None) -> Locked:
+def open_source(
+    radio: Radio, *, live: lock.Live | None = None, inherited: Sequence[int] = ()
+) -> Locked:
     """The only way to open a radio. A planned use takes it from a live one, never the other way round.
 
     A live user brings the lock, because the parent process holds it too. See airsweeper.live.guard.
     """
-    held = live or lock.Planned(radio)
+    held = live or lock.Planned(radio, inherited=inherited)
     try:
         return Locked(_driver(radio), held)
     except BaseException:
@@ -52,11 +55,21 @@ def open_source(radio: Radio, *, live: lock.Live | None = None) -> Locked:
         raise
 
 
-def describe(radio: Radio) -> RadioInfo:
-    """What a radio can do. A live user is asked, not interrupted."""
-    if info := lock.published(radio):
-        return info
-    with closing(open_source(radio)) as source:
+def describe(radio: Radio, *, inherited: Sequence[int] = (), other: bool = False) -> RadioInfo:
+    """Ask a live user, or a recorder on a radio we only need for planning."""
+    limit = time.monotonic() + 2
+    while True:
+        if info := lock.published(radio, recording=other):
+            return info
+        try:
+            opened = open_source(radio, inherited=inherited) if inherited else open_source(radio)
+            break
+        except lock.Busy:
+            # The owner may still be opening the radio or briefly inspecting it for a plan.
+            if not other or time.monotonic() >= limit:
+                raise
+            time.sleep(0.02)
+    with closing(opened) as source:
         return source.describe()
 
 

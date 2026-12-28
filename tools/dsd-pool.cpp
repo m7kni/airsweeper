@@ -59,7 +59,9 @@ int main() {
         return 2;
       argv[argc++] = arg;
     }
-    if (!argc || std::strcmp(argv[0], "dsd-fme") != 0)
+    // This names the linked core, never an executable to launch.
+    if (!argc || (std::strcmp(argv[0], "dsd-fme") != 0 &&
+                  std::strcmp(argv[0], "dsd-fme-neo") != 0))
       return 2;
     int dir;
     std::memcpy(&dir, CMSG_DATA(c), sizeof(dir));
@@ -72,7 +74,11 @@ int main() {
     do {
       done = child > 0 ? waitpid(child, &code, 0) : -1;
     } while (child > 0 && done < 0 && errno == EINTR);
-    char result = (done > 0 && WIFEXITED(code)) ? WEXITSTATUS(code) : 125;
+    unsigned char result = 125;  // fork, wait or child setup failure
+    if (done > 0 && WIFEXITED(code))
+      result = WEXITSTATUS(code);
+    else if (done > 0 && WIFSIGNALED(code))
+      result = 128 + WTERMSIG(code);
     if (send(0, &result, 1, MSG_NOSIGNAL) != 1)
       return 3;
   }

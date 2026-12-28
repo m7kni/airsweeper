@@ -15,6 +15,15 @@ description = "Home automation: switches, locks and sensors that talk to a contr
 widths_hz = [40000, 220000]
 waveform = ["constant_envelope"]
 
+[knx-rf]
+label = "KNX RF Ready"
+kind = "signal"
+told_by = "marker"
+parent = "short-range-device"
+description = "Building controls such as switches, blinds and lighting. These telegrams share the wireless M-Bus S-mode waveform but carry a KNX link header."
+widths_hz = [60000, 300000]
+waveform = ["constant_envelope"]
+
 [wmbus]
 label = "Wireless M-Bus"
 kind = "signal"

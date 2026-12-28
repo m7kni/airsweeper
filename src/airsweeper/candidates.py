@@ -10,7 +10,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import ndimage, optimize, special, stats
 
-from airsweeper.model import Candidate, Span, shared_time
+from airsweeper.model import Candidate, Span, overlap_s, shared_time
 from airsweeper.survey import GROUP, LOWEST_DB, OVERLAPPED, UNDER, Survey
 
 STEADY_DB = 3.0  # mean over the floor
@@ -718,10 +718,12 @@ def _splatter(burst: Candidate, steady: Sequence[Candidate]) -> bool:
     """A strong signal that peaks for a moment also spills over its own edges, about 25 dB down."""
     for other in steady:
         gap = max(burst.low_hz - other.high_hz, other.low_hz - burst.high_hz)
+        if gap > max(1.5 * other.width_hz, CLICK_HZ) or not overlap_s(burst.spans, other.spans):
+            continue
         edge = gap < EDGE_HZ and burst.width_hz < 0.5 * other.width_hz
         if edge and other.duty > 0.5 and burst.peak_db < other.peak_db - 3:
             return True  # a wide FM signal swings past its usual edge on loud passages
-        if gap > max(1.5 * other.width_hz, CLICK_HZ) or burst.duty > 0.1:
+        if burst.duty > 0.1:
             continue
         if gap < 1.5 * other.width_hz and burst.peak_db < other.peak_db - 14:
             return True

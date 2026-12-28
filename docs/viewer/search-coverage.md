@@ -66,7 +66,7 @@ airsweeper listen embed --dsn-file writer.dsn --settings embedding.json --execut
 
 In **Search**, select **Meaning**, type your words and choose **Search**. This sends new search words straight away. Filters stay local. Opening a link or changing a filter can reuse a saved vector. It never sends words to the gateway.
 
-Each distinct text appears once, best match first. The most recent hearing breaks a tie. Open the text to see each message or call, newest first. The count, times and channels reflect your filters. Two identical transcripts of the same call count as one hearing.
+Each distinct text appears once, best match first among the texts found. The first page can use an approximate index, so it can miss some close matches. The most recent hearing breaks a tie. Open the text to see each message or call, newest first. The count, times and channels reflect your filters. Two identical transcripts of the same call count as one hearing.
 
 Choose **More** to see the next texts without sending your words again. Start the search again to include new recordings.
 

@@ -1,6 +1,11 @@
 """Check sample identity through the durable harvest journal."""
 
 import hashlib
+import json
+import sqlite3
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import closing
+from threading import Barrier, Event
 from types import SimpleNamespace
 
 import numpy as np
@@ -95,3 +100,119 @@ def test_sample_identity_separates_core_guard_and_shared_context(bank):
         read(5, extra)
         core.iq[0] *= -1
         read(6, extra)
+
+
+def test_checkpoint_workers_wait_for_existing_writer(bank):
+    centre, rate = bank.meta.centre_hz, bank.meta.rate_hz
+    times = (Span(0, 0.02),)
+    candidate = Candidate(-1, centre - 30_000, centre + 30_000, centre, 0, 0, 0, times)
+    samples = mix([], centre, rate, 0.02, np.random.default_rng(11))
+    channel = Channel(candidate, rate, samples, times, 1)
+    batches = {value: ([("observations", {"decoded": {"value": value}})], None) for value in (1, 2)}
+    ready = Barrier(len(batches) + 1, timeout=15)
+
+    def capture(value):
+        def read():
+            ready.wait()
+            return batches[value]
+
+        return checkpoint.capture(channel, ("packet", value), read)
+
+    with checkpoint.staging(bank) as stage, ThreadPoolExecutor(len(batches)) as pool:
+        with closing(sqlite3.connect(stage / "windows.db")) as writer, writer:
+            writer.execute("BEGIN IMMEDIATE")
+            futures = {value: checkpoint.submit(pool, capture, value) for value in batches}
+            ready.wait()
+            # Keep the write lock beyond the old SQLite default, or release it
+            # early if a worker has already failed.
+            wait(futures.values(), timeout=7, return_when=FIRST_COMPLETED)
+        assert {value: result.result(timeout=15) for value, result in futures.items()} == batches
+
+    def unexpected_read():
+        pytest.fail("committed checkpoint batch was not replayed")
+
+    with checkpoint.staging(bank):
+        for value, batch in batches.items():
+            assert checkpoint.capture(channel, ("packet", value), unexpected_read) == batch
+
+
+def _checkpoint_channel(bank):
+    centre, rate = bank.meta.centre_hz, bank.meta.rate_hz
+    times = (Span(0, 0.02),)
+    candidate = Candidate(-1, centre - 30_000, centre + 30_000, centre, 0, 0, 0, times)
+    samples = mix([], centre, rate, 0.02, np.random.default_rng(11))
+    return Channel(candidate, rate, samples, times, 1)
+
+
+def test_checkpoint_workers_serialize_commits(bank, monkeypatch):
+    channel = _checkpoint_channel(bank)
+    batches = {value: ([("observations", {"decoded": {"value": value}})], None) for value in (1, 2)}
+    decoding = Barrier(2, timeout=15)
+    first_committing, second_decoded, second_done = Event(), Event(), Event()
+    connect = sqlite3.connect
+
+    class HeldCommit(sqlite3.Connection):
+        def __exit__(self, *exc):
+            if not first_committing.is_set() and self.in_transaction and exc[0] is None:
+                first_committing.set()
+                assert second_decoded.wait(15)
+                # Give a writer without the local lock time to hit the real SQLite lock.
+                second_done.wait(3)
+            return super().__exit__(*exc)
+
+    def connect_without_busy_wait(*args, **kwargs):
+        db = connect(*args, **kwargs, factory=HeldCommit)
+        db.execute("pragma busy_timeout=0")
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", connect_without_busy_wait)
+
+    def capture(value):
+        def read():
+            decoding.wait()
+            if value == 2:
+                assert first_committing.wait(15)
+                second_decoded.set()
+            return batches[value]
+
+        try:
+            return checkpoint.capture(channel, ("packet", value), read)
+        finally:
+            if value == 2:
+                second_done.set()
+
+    # Separate staging contexts for the same file must share the write lock.
+    with checkpoint.staging(bank), ThreadPoolExecutor(2) as pool:
+        first = checkpoint.submit(pool, capture, 1)
+        with checkpoint.staging(bank):
+            second = checkpoint.submit(pool, capture, 2)
+            assert first.result(timeout=25) == batches[1]
+            assert second.result(timeout=25) == batches[2]
+
+    def unexpected_read():
+        pytest.fail("committed checkpoint batch was not replayed")
+
+    with checkpoint.staging(bank):
+        for value, batch in batches.items():
+            assert checkpoint.capture(channel, ("packet", value), unexpected_read) == batch
+
+
+def test_checkpoint_replays_previous_journal(bank):
+    channel = _checkpoint_channel(bank)
+    mode = ("packet", "packet-sensor-rtl433", True)
+    batch = ([("observations", {"decoded": {"value": 37}})], (2, 1))
+    root = checkpoint.path(bank)
+    root.mkdir(parents=True)
+    # Seed the previous journal format directly, without the current checkpoint writer.
+    identity = (bank.meta.centre_hz, 60_000, bank.meta.rate_hz, channel.times, mode)
+    key = hashlib.sha256(repr(identity).encode() + channel.iq.tobytes()).hexdigest()
+    with closing(sqlite3.connect(root / "windows.db")) as db, db:
+        db.execute("pragma journal_mode=wal")
+        db.execute("create table batches(key text primary key, result text) without rowid")
+        db.execute("insert into batches values (?, ?)", (key, json.dumps((batch, []))))
+
+    def unexpected_read():
+        pytest.fail("previous checkpoint batch was not replayed")
+
+    with checkpoint.staging(bank):
+        assert checkpoint.capture(channel, mode, unexpected_read) == batch
