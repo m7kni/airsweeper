@@ -128,7 +128,7 @@ jobs:
     needs: [changes, test-tools]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.test-tools.result == 'success' && needs.changes.outputs.ordinary == 'true' }}
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix: {share: [1/3, 2/3, 3/3]}
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -171,7 +171,7 @@ jobs:
     timeout-minutes: 20
     permissions: {contents: read}
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix: {share: [1/3, 2/3, 3/3]}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -210,7 +210,7 @@ jobs:
     timeout-minutes: 40
     permissions: {contents: read}
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       # Search occupies the first share. Pair shorter shares on the other
       # three runners, each with its own browser, server and database.
       matrix:
@@ -350,7 +350,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix: {shard: [1, 2, 3, 4, 5, 6]}
     permissions: {contents: read}
     steps:
@@ -369,7 +369,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         include:
           - {arch: amd64, runner: ubuntu-latest}
