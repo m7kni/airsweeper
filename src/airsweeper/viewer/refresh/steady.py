@@ -105,12 +105,17 @@ def together(rows: Iterable[tuple[int, int, int]]) -> list[int]:
     found: list[int] = []
     for group, breaks in broken:
         hz = group[0]
+        same = [
+            other[0]
+            for other, theirs in broken
+            if abs(other[0] - hz) >= APART and _share(breaks, theirs) >= SHARED
+        ]
+        # Lines close to each other count once. The last one counted can always be the highest.
         others: list[int] = []
-        for other, theirs in broken:
-            clear = abs(other[0] - hz) >= APART and (not others or other[0] - others[-1] >= APART)
-            if clear and _share(breaks, theirs) >= SHARED:
-                others.append(other[0])
-        if len(others) >= OTHERS and max(*others, hz) - min(*others, hz) >= REACH:
+        for other in same:
+            if not others or other - others[-1] >= APART:
+                others.append(other)
+        if len(others) >= OTHERS and max(*same, hz) - min(*same, hz) >= REACH:
             found += group
     return found
 

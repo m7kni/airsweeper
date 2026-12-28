@@ -551,6 +551,17 @@ def test_lines_together_need_three_others_far_apart(world: World) -> None:
     assert set.union(*lines(world, few).values()) == {None}
 
 
+def test_one_more_line_that_agrees_does_not_undo_an_explanation(world: World) -> None:
+    made = recording(minutes=1)
+    comb = [HZ + offset for offset in (0, 30_000, 60_000, 100_000)]
+    extra = (
+        HZ + 90_000
+    )  # too close to the highest, and without it less than 100 kHz from the lowest
+    for hz in (*comb, extra):
+        broken(made, hz)
+    assert lines(world, made) == dict.fromkeys(comb, TOGETHER) | {extra: {None}}
+
+
 def test_lines_together_need_enough_real_breaks(world: World) -> None:
     made = recording(minutes=1)
     for step in range(5):
