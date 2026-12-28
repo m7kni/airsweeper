@@ -10,6 +10,7 @@ import pytest
 
 from airsweeper import listen_sensors
 from airsweeper.harvest import decode, parse, store
+from airsweeper.listen_readers import ReaderError
 from airsweeper.synth import scene
 
 
@@ -76,6 +77,40 @@ def test_crashed_middle_window(tmp_path, monkeypatch, prior):
             )
         ] == [4, 5, 6]
         assert store.claim(db, path, requests, 0, False, False, tmp_path, True, False) is None
+
+
+def test_crash_at_sensor_boundary(tmp_path, monkeypatch):
+    centre, rate = 200_000_000, 160_000
+    iq = scene.mix([], centre, rate, 10, np.random.default_rng(19))
+    scene.write_scene(tmp_path, "boundary", iq, centre, rate)
+    path = tmp_path / "boundary.sigmf-meta"
+    requests = parse([f"{centre}:60000:packet-sensor-rtl433"])
+    # Windows span [0, 4), [3.5, 7.5) and [7, 10). The first report on
+    # retry shares its timestamp with a different report in the failed cut.
+    reports = iter([[(1, 1)], [(0.5, 2), (1.5, 3)], [(1, 4)], [(4, 5)], None, [(3, 6)]])
+
+    def external(*args, **kwargs):
+        readings = next(reports)
+        if readings is None:
+            raise ReaderError("synthetic process failure")
+        for delay, value in readings:
+            yield delay, "CRC", {"model": "Synthetic", "value": value}
+
+    monkeypatch.setattr(listen_sensors, "external", external)
+    with store.connect(tmp_path, {}) as (db, run):
+        for repeat in (False, True):
+            work = store.claim(db, path, requests, 0, False, repeat, tmp_path, True, False)
+            assert work is not None
+            result = decode.scan(work, None)
+            assert result[1] == ({requests[0]: "ReaderError"} if repeat else {})
+            store.finish(db, run, work, *result)
+        assert [
+            tuple(row)
+            for row in db.execute(
+                "select sample_offset, json_extract(fields,'$.decoded.value') from messages order by 1,2"
+            )
+        ] == [(4 * rate, 2), (4 * rate, 5), (5 * rate, 3), (10 * rate, 6)]
+        assert store.claim(db, path, requests, 0, False, False, tmp_path, True, False) is not None
 
 
 def test_missing_program_stops_reader(tmp_path, monkeypatch):
