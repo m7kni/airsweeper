@@ -61,6 +61,13 @@ ZVEI, CCIR or EEA tones, including repeats. It stores `decoded.digits` in
 messages even if there is no speech. These readings have no checksum. Keep
 them private and expect occasional mistakes. Tests use invented tones only.
 
+The same command reads single-block MDC1200 and FleetSync calls at 1,200
+symbols per second. It checks the CRC and parity before storing the fields.
+MDC1200 reports the operation, argument and unit. FleetSync reports the flags,
+fleet and source and destination numbers when present. Extended fleet numbers and
+double MDC1200 packets are not supported. The sweep reports only a frame count,
+never the numbers. Tests use synthetic bursts with good and damaged checksums.
+
 The call fields include the file start, carrier onset, duration, input level in
 dBFS and any recognised `ctcss_hz` or `dcs_code`. DCS has no start marker.
 The same repeating bits can describe more than one code and polarity.

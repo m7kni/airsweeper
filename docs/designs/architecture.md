@@ -36,9 +36,10 @@ map. An offline worker can pass samples straight from a channel bank. Both get t
 calls, checked positions, messages and retry offsets. The caller publishes audio before saving the batch.
 With SQLite output selected, listen_store writes a separate private WAL database in short batches.
 Only an explicit data export stores messages and fixes. For narrow FM the command also reads
-calling tones from the channel before discarding the working file. These private messages have
-no checksum and do not qualify as checked frames. The web server opens the database only when
-configured for conversation search.
+calling tones from the channel before discarding the working file. DTMF and five-tone messages
+have no checksum and do not qualify as checked frames. The MDC1200 and FleetSync readers share
+their frame checks with the sweep, which keeps counts only. The web server opens the database
+only when configured for conversation search.
 The same store accepts harvest rows from any band inside the queue writer's transaction.
 An observation keeps the recording path, absolute sample offset and available measurements even
 after a reader recognises it. This allows another reader to replay that interval. A successful

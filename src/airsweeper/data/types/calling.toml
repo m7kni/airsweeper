@@ -1,0 +1,15 @@
+[mdc1200]
+label = "MDC1200"
+kind = "signal"
+told_by = "checksum"
+description = "Short unit signalling bursts on a narrow FM voice channel, with a 40-bit sync word and checked interleaved data."
+widths_hz = [4000, 13000]
+waveform = ["constant_envelope"]
+
+[fleetsync]
+label = "FleetSync"
+kind = "signal"
+told_by = "checksum"
+description = "Short fleet calling messages on narrow FM, sent as two audio tones with a cyclic check and even parity."
+widths_hz = [4000, 13000]
+waveform = ["constant_envelope"]

@@ -8,36 +8,17 @@ import numpy as np
 import pytest
 
 from airsweeper import cli
-from airsweeper.synth import trunking as tx
-from airsweeper.synth.base import fm
+from airsweeper.synth import calling
 from airsweeper.synth.scene import write_scene
 
 
-def _mdc(damage):
-    info = np.unpackbits(np.array([1, 128, 0, 21], np.uint8), bitorder="little")
-    check = tx.crc(info, 0x1021, 16) ^ 65535 ^ damage
-    word = np.concatenate([info, tx.bits_of(check, 16), np.zeros(8, np.uint8)])
-    parity = np.convolve(word, [1, 0, 1, 0, 0, 1, 1])[:56] % 2
-    block = np.concatenate([word, parity]).reshape(16, 7).T.ravel()
-    packet = np.concatenate([tx.bits_of(0x07092A446F, 40), block])
-    return np.r_[1, packet[1:] == packet[:-1]]
-
-
-def _fleet(damage):
-    # ANI, fleet 102, sender 1020, receiver 1022.
-    word = (0x0080 << 32) | (3 << 24) | (21 << 12) | 23
-    check = tx.mpt_checks(word) ^ damage
-    return np.concatenate([tx.bits_of(0xAAAA23EB, 32), tx.bits_of(word, 48), tx.bits_of(check, 16)])
-
-
-@pytest.mark.parametrize("mode,make", [("mdc1200", _mdc), ("fleetsync", _fleet)])
-def test_checked_calling_burst(tmp_path, mode, make):
-    parts = []
-    for damage in (0, 1):
-        data = np.concatenate([np.tile([1, 0], 32), make(damage)])
-        freq = np.repeat(np.where(data, 1200, 1800), 40)
-        parts.append(np.pad(np.sin(2 * np.pi * np.cumsum(freq) / 48000), 9600))
-    iq = fm(1500 * np.concatenate(parts), 48000)
+@pytest.mark.parametrize(
+    "mode,make,unit", [("mdc1200", calling.mdc, 21), ("fleetsync", calling.fleet, 1020)]
+)
+def test_checked_calling_burst(tmp_path, mode, make, unit):
+    iq = np.concatenate(
+        [np.pad(calling.burst(make(unit, damage)), 9600) for damage in (False, True)]
+    )
     write_scene(tmp_path / "recordings", "demo", iq, 440000000, 48000)
     path = tmp_path / "out" / "listen.db"
     args = [
