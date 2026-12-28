@@ -636,7 +636,9 @@ def _broadcast(bits: np.ndarray, cell: dict, pending=None, place=0) -> dict | No
     return info
 
 
-def _normal(step, anchors):
+def _normal(step, anchors, base, start, chains):
+    # Positions in the fragment clock are absolute samples at the radio rate.
+    origin = base * radio.RATE // RATE
     for name in ("n", "p"):
         match = radio._match(step, radio.PATTERNS[name])
         by_cell = {}
@@ -658,18 +660,24 @@ def _normal(step, anchors):
                 yield int(place) - 7 * radio.SPS, assignment
             key = cell["mcc"], cell["mnc"], cell["colour_code"]
             by_cell.setdefault(key, (cell, []))[1].append(place)
-        for cell, places in by_cell.values():
+        for key, (cell, places) in by_cell.items():
             offsets = np.r_[np.arange(-115, -7), np.arange(19, 127)]
             values = step[np.array(places)[:, None] + radio.SPS * offsets]
             values *= np.exp(-1j * np.angle(match[places]))[:, None]
             if name == "p":
                 values = values.reshape(-1, 108)
-            pending = {} if name == "n" else None
+            pending = chains.setdefault(key, {}) if name == "n" else None
             for i, bits in enumerate(_sch(values, cell)):
-                burst = i if name == "n" else i // 2
-                if info := _broadcast(bits, cell, pending, int(places[burst])):
-                    offset = 19 if name == "p" and i % 2 else -115
-                    yield int(places[burst]) + offset * radio.SPS, info
+                place = int(places[i if name == "n" else i // 2])
+                offset = 19 if name == "p" and i % 2 else -115
+                pos = place + offset * radio.SPS
+                # Padding aids acquisition, but only the owning window may
+                # advance a chain. Use the same timestamp as the output filter.
+                at = base + round(pos * RATE / radio.RATE)
+                if not start <= at < start + 4 * RATE:
+                    continue
+                if info := _broadcast(bits, cell, pending, origin + place):
+                    yield pos, info
 
 
 def _sysinfo(bits: np.ndarray, cell: dict) -> dict:
@@ -762,7 +770,14 @@ def _sysinfo(bits: np.ndarray, cell: dict) -> dict:
 
 def blocks(iq: IQ) -> Iterator[tuple[int, dict]]:
     """Time is the start of the 120-bit block, before the sync training sequence."""
+    # One channel per invocation. A continuation is due one frame later.
+    # Drop stale cells even when the next window has no sync or fragments.
+    chains = {}
     for start in range(0, len(iq), 4 * RATE):
+        earliest = start * radio.RATE // RATE - 4 * radio.SLOT - 2 * radio.SPS
+        chains = {
+            key: pending for key, pending in chains.items() if pending and max(pending) >= earliest
+        }
         base = max(0, start - RATE // 10)
         part = iq[base : start + 4 * RATE + RATE // 10]
         if len(part) < RATE // 200:
@@ -834,7 +849,7 @@ def blocks(iq: IQ) -> Iterator[tuple[int, dict]]:
             ):
                 yield at, info
         if anchors:
-            for pos, info in _normal(step, anchors):
+            for pos, info in _normal(step, anchors, base, start, chains):
                 at = base + round(pos * RATE / radio.RATE)
                 if start <= at < start + 4 * RATE:
                     yield at, info
@@ -849,7 +864,7 @@ def read(iq: IQ, cut: Cut, hz: int) -> Batch:
                 "frequency_hz": hz,
                 "sample_offset": cut.first + round(sample * cut.rate / RATE),
                 "decoder": "tetra-bsch",
-                "decoder_version": "7",
+                "decoder_version": "8",
                 "mode": "tetra",
                 "check": "BSCH RCPC and CRC16"
                 if fields["type"] == "sync"
