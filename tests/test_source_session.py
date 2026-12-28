@@ -303,6 +303,44 @@ def test_callback_transition_accounts_for_inflight_iq(
         stream.stop()
 
 
+def test_callback_can_run_during_driver_control_and_retired_queue_drain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    radio = _CallbackRadio()
+    raw = radio.start(SessionConfig(CARRIER, 1000, 0))
+    tune, get = radio._tune, raw.blocks.get_nowait
+    fresh = []
+    try:
+        radio.emit()
+        next(raw)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+
+            def tuning(centre: int) -> None:
+                # A driver can wait for its callback before returning from tune.
+                pool.submit(radio.emit).result(timeout=5)
+                tune(centre)
+
+            def drain() -> bytes:
+                # The next callback must already reach the new queue.
+                fresh.append(pool.submit(radio.emit).result(timeout=5))
+                return get()
+
+            monkeypatch.setattr(radio, "_tune", tuning)
+            monkeypatch.setattr(raw.blocks, "get_nowait", drain)
+            raw.retune(CARRIER - 137)
+        after = next(raw)
+        assert (after.first, after.discarded) == (114, 107)
+        np.testing.assert_array_equal(after.iq, fresh[0][50:])
+        queued = radio.emit()
+        with pytest.raises(SourceError, match="gain"):
+            raw.set_gain(100)
+        unchanged = next(raw)
+        assert (unchanged.first, unchanged.discarded, unchanged.config) == (121, 0, after.config)
+        np.testing.assert_array_equal(unchanged.iq, queued)
+    finally:
+        raw.stop()
+
+
 @pytest.mark.parametrize("fault", ["overflow", "invalid"])
 def test_callback_transition_preserves_reported_loss(tmp_path: Path, fault: str) -> None:
     config = SessionConfig(CARRIER, 1000, 0)

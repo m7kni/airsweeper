@@ -14,6 +14,7 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Lock
 
 import numpy as np
 
@@ -96,19 +97,23 @@ class Incoming(Iterator[IQChunk]):
         self.stopped = False
         self.failed = False
         self.skip = round(config.rate_hz * SETTLE_S)
+        self._accept = Lock()
         self.blocks: queue.Queue[bytes] = queue.Queue(maxsize=32)
         source._begin(config, self._deliver)
 
     def _deliver(self, data: bytes) -> None:
-        if self.stopped or self.failed:
-            return
-        if not data or len(data) > MAX_BLOCK or len(data) % self.unit:
-            self.failed = True
-            return
-        try:
-            self.blocks.put_nowait(data)
-        except queue.Full:
-            self.failed = True
+        # Selecting the queue and accepting the block are one operation. Never
+        # wait for space, call the driver or perform I/O while holding this lock.
+        with self._accept:
+            if self.stopped or self.failed:
+                return
+            if not data or len(data) > MAX_BLOCK or len(data) % self.unit:
+                self.failed = True
+                return
+            try:
+                self.blocks.put_nowait(data)
+            except queue.Full:
+                self.failed = True
 
     def block(self) -> bytes:
         if self.stopped:
@@ -146,8 +151,12 @@ class Incoming(Iterator[IQChunk]):
         return chunk
 
     def _changed(self, config: SessionConfig) -> None:
-        self.config = config
-        old, self.blocks = self.blocks, queue.Queue(maxsize=32)
+        fresh: queue.Queue[bytes] = queue.Queue(maxsize=self.blocks.maxsize)
+        with self._accept:
+            old, self.blocks = self.blocks, fresh
+            self.config = config
+        # Only the reader owns the retired queue now. Count it outside the lock
+        # so callbacks for the new tuning can continue during the drain.
         while self.first and not old.empty():
             self._discarded += len(old.get_nowait()) // self.unit
         self.skip = round(config.rate_hz * SETTLE_S)
@@ -167,6 +176,8 @@ class Incoming(Iterator[IQChunk]):
             self._changed(replace(self.config, gain=gain))
 
     def stop(self) -> None:
-        if not self.stopped:
+        with self._accept:
+            if self.stopped:
+                return
             self.stopped = True
-            self.source._end()
+        self.source._end()
