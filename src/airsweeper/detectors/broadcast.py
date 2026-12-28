@@ -111,6 +111,62 @@ def _station(found: list[tuple[int, int]]) -> str | None:
     return "".join(parts[i] for i in range(4)).strip() if len(parts) == 4 else None
 
 
+def metadata(found: list[tuple[int, int]]) -> dict:
+    """IEC 62106 groups 0A and 2A/B. Never splice different stations or text cycles."""
+    blocks = dict(found)
+    result: dict = {}
+    af: set[int] = set()
+    text: dict[int, bytes] = {}
+    cycle = None
+    skip_pair = False
+    for index, pi in found:
+        if index % 4 or index + 1 not in blocks:
+            continue
+        b = blocks[index + 1]
+        if result.get("pi") != f"{pi:04X}":
+            result = {"pi": f"{pi:04X}"}
+            text.clear()
+            af.clear()
+            skip_pair = False
+        result["pty"] = (b >> 5) & 31
+        c, d = blocks.get(index + 2), blocks.get(index + 3)
+        if b >> 11 == 0 and c is not None:
+            for code in c.to_bytes(2):
+                if skip_pair:
+                    skip_pair = False
+                elif code == 250:  # following frequency is LF/MF, not VHF
+                    skip_pair = True
+                elif 1 <= code <= 204:
+                    af.add(87500 + 100 * code)
+        if b >> 12 != 2:
+            continue
+        short = bool(b & 0x800)
+        current = (short, b & 16)
+        if current != cycle:
+            text.clear()
+            cycle = current
+        if d is None or (not short and c is None):
+            continue
+        segment = b & 15
+        part = d.to_bytes(2)
+        if not short and c is not None:
+            part = c.to_bytes(2) + part
+        if segment in text and text[segment] != part:
+            text.clear()
+        text[segment] = part
+    if af:
+        result["af_khz"] = sorted(af)
+    joined = b""
+    for i in range(16):
+        if i not in text:
+            break
+        joined += text[i]
+    if joined:
+        letters = joined.partition(b"\r")[0]
+        result["radiotext"] = "".join(chr(c) if 32 <= c <= 126 else "?" for c in letters).rstrip()
+    return result
+
+
 def _rds_bits(
     multiplex: NDArray[np.float32], rate_hz: float, subcarrier_hz: float
 ) -> NDArray[np.uint8]:
@@ -150,7 +206,7 @@ def _rds_bits(
 
 class BroadcastFm:
     name = "broadcast-fm"
-    version = 2
+    version = 3
     scope: Literal["channel"] = "channel"
     types = ("wfm", "rds")
     needs: tuple[str, ...] = ()
@@ -244,12 +300,20 @@ class BroadcastFm:
         if longest < NEEDED_BLOCKS:
             return
         name = _station(found)
+        info = metadata(found)
+        content = [name] if name else []
+        if info:
+            content.extend((f"PI {info['pi']}", f"PTY {info['pty']}"))
+            if "af_khz" in info:
+                content.append("AF kHz " + ", ".join(map(str, info["af_khz"])))
+            if info.get("radiotext"):
+                content.append("RadioText " + info["radiotext"])
         yield Evidence(
             "rds",
             Certainty.DECODED,
             score_count(good, NEEDED_BLOCKS),
             {"stereo": stereo, "rds_blocks": good},
-            content=(name,) if name else (),
+            content=tuple(content),
         )
 
 

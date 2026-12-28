@@ -34,6 +34,14 @@ parent = "satellite"
 description = "Short bursts from Iridium satellite phones and the satellites that serve them."
 widths_hz = [15000, 80000]
 
+[beacon-406-sgb]
+label = "Second-generation 406 MHz beacon"
+kind = "signal"
+told_by = "rate"
+parent = "satellite"
+description = "A spread-spectrum emergency beacon burst with a checked codeword."
+widths_hz = [24000, 150000]
+
 [beacon-406]
 label = "406 MHz emergency beacon"
 kind = "signal"

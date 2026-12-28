@@ -65,7 +65,23 @@ def test_the_station_name_is_there_for_those_who_ask() -> None:
     place = Placement(generators()["rds"], CENTRE + 300_000, 25.0)
     seen = analyse([place], CENTRE, 1.5, detectors=NAMES, store_content_for=("wfm",))
     texts = [t for o in seen for f in o.findings if f.evidence for t in f.evidence.content]
-    assert texts == [STATION]
+    assert texts[:3] == [STATION, "PI FACE", "PTY 10"]
+    assert any(text.startswith("RadioText TEST1") for text in texts)
+
+
+def test_rds_checked_metadata():
+    from airsweeper.detectors.broadcast import _blocks, metadata
+    from airsweeper.synth.broadcast import _rds_bits
+
+    _, _, good = _blocks(_rds_bits(16 * 104))
+    assert metadata(good) == {"pi": "FACE", "pty": 10, "radiotext": "TEST1 RADIOTEXT ON AIRSWEEPER"}
+    # A new PI, an AF list length followed by one VHF channel, then 2B with a text change.
+    groups = [0xABCD, 0, 0xE101, 0, 0xABCD, 0x2800, 0xABCD, 0x4142, 0xABCD, 0x2811, 0xABCD, 0x4344]
+    assert metadata(good + list(enumerate(groups, 64))) == {
+        "pi": "ABCD",
+        "pty": 0,
+        "af_khz": [87600],
+    }
 
 
 def test_mono_is_only_likely() -> None:

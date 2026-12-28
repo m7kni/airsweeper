@@ -104,6 +104,43 @@ def test_each_type_is_named(type_id: str, aim: Certainty) -> None:
     assert_named(type_id, aim, detectors=OWN, rate_hz=rate)
 
 
+def test_sgb_sweep_only_reports_test_flag() -> None:
+    from tests.test_listen_sgb import waveform, word
+
+    def make(rng: np.random.Generator, seconds: float) -> IQ:
+        # Invented test message with all fourteen spare bits set.
+        burst = waveform(word((1 << 62) - (1 << 48)))
+        return np.pad(burst, (30000, round(seconds * 153600) - 183600))
+
+    name = "beacon-406-sgb"
+    generator = Generator(name, 153600, 60000, (406000000, 406100000), make)
+    seen = analyse(
+        [Placement(generator, 406050000, 25)],
+        406300000,
+        1.5,
+        detectors=(name,),
+        store_content_for=(name,),
+    )
+    found = [e for o in seen if (e := evidence(o, name))]
+    assert found and all(
+        e.certainty == Certainty.DECODED and not e.content and e.facts == {"self_test": True}
+        for e in found
+    )
+
+
+@pytest.mark.parametrize("damage", [(24, 35, 101, 107, 143), (25,), (106, 108)])
+def test_beacon_repairs_both_words(damage):
+    from airsweeper.detectors.satellite import Beacon406
+
+    iq = satellite.beacon(np.random.default_rng(3), 1)[4800:]
+    for index in damage:
+        at = 3840 + index * 60
+        iq[at : at + 60] = np.roll(iq[at : at + 60], 30)
+    hit = Beacon406().burst(iq, 24000)
+    assert hit and hit[0] == Certainty.DECODED
+    np.testing.assert_array_equal(hit[3], satellite.beacon_message(True))
+
+
 def test_the_faster_weather_signal_is_told_apart() -> None:
     place = Placement(satellite.LRPT_80K, 137_900_000, 20.0)
     seen = analyse([place], 137_700_000, 1.0, detectors=OWN)
