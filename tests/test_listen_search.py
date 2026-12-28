@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from datetime import datetime
 from decimal import Decimal
 
 import pytest
@@ -216,6 +217,88 @@ def test_search_sync(postgres, tmp_path, monkeypatch, capsys):
     ).fetchone() == (1,)
     for table in ("party", "event_party", "measurement"):
         assert pg.execute("select count(*) from radio." + table).fetchone()[0] == 0
+
+
+def test_sync_recording_replay(postgres, tmp_path, capsys):
+    pg, dsn = postgres
+    path = tmp_path / "calls.db"
+    args = ["listen", "sync", "--dsn-file", str(dsn), "--database", str(path)]
+    first, later = "2025-01-01T00:00:00Z", "2025-01-01T00:01:00Z"
+
+    def add_message(db, run, utc, name):
+        row = {
+            "mode": "example",
+            "utc": utc,
+            "frequency_hz": 100000,
+            "sample_offset": 10,
+            "passed": True,
+            "check": "test",
+            "parties": [{"scheme": "sensor", "value": "example", "role": "device"}],
+        }
+        listen_store.insert(
+            db, run, tmp_path, [("messages", row)], {"path": name, "uid": name, "seconds": 0.1}
+        )
+
+    with listen_store.run(path, {}) as (db, run):
+        add_message(db, run, first, "original")
+    assert cli.main(args) == 0
+    capsys.readouterr()
+    sequence = "SELECT last_value FROM radio.recording_id_seq"
+    recordings = """SELECT id,path,radio,start,seconds,centre_hz,rate,stage,setup,xmin::text
+        FROM radio.recording ORDER BY id"""
+    parties = "SELECT id,first_t,last_t,xmin::text FROM radio.party WHERE scheme='sensor'"
+    allocated = pg.execute(sequence).fetchone()[0]
+    [recording] = pg.execute(recordings).fetchall()
+    [party] = pg.execute(parties).fetchall()
+    assert recording[1] == "original"
+    assert party[1:3] == (datetime.fromisoformat(first), datetime.fromisoformat(first))
+
+    assert cli.main(args) == 0
+    assert "written 0 skipped 1" in capsys.readouterr().out
+    assert pg.execute(sequence).fetchone()[0] == allocated, "no-op sync advanced recording_id_seq"
+    assert pg.execute(recordings).fetchall() == [recording]
+    assert pg.execute(parties).fetchall() == [party]
+
+    pg.execute("""UPDATE radio.recording SET stage='example',setup='{"example":true}'""")
+    with listen_store.run(path, {}) as (db, _), db:
+        db.execute("UPDATE recording_identity SET location='moved'")
+        db.execute(
+            "UPDATE recordings SET radio='example',start=?,seconds=1.5,centre_hz=100000,rate=48000",
+            (later,),
+        )
+    assert cli.main(args) == 0
+    [updated] = pg.execute(recordings).fetchall()
+    assert updated[:-1] == (
+        recording[0],
+        "moved",
+        "example",
+        datetime.fromisoformat(later),
+        1.5,
+        100000,
+        48000,
+        "example",
+        {"example": True},
+    )
+    assert pg.execute(sequence).fetchone()[0] == allocated
+    assert pg.execute(parties).fetchall() == [party]
+
+    with listen_store.run(path, {}) as (db, run):
+        add_message(db, run, later, "second")
+    assert cli.main(args) == 0
+    after = pg.execute(recordings).fetchall()
+    assert after[0] == updated
+    assert after[1][:2] == (allocated + 1, "second")
+    [extended] = pg.execute(parties).fetchall()
+    assert extended[:3] == (party[0], datetime.fromisoformat(first), datetime.fromisoformat(later))
+    assert pg.execute("SELECT recording_id FROM radio.event ORDER BY t").fetchall() == [
+        (recording[0],),
+        (after[1][0],),
+    ]
+
+    assert cli.main(args) == 0
+    assert pg.execute(sequence).fetchone()[0] == allocated + 1
+    assert pg.execute(recordings).fetchall() == after
+    assert pg.execute(parties).fetchall() == [extended]
 
 
 def test_existing_empty_schema(postgres):

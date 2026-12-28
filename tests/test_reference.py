@@ -11,6 +11,9 @@ import pytest
 
 from airsweeper import packs, reference
 from airsweeper.config import Location
+from airsweeper.model import Candidate, Certainty, Measurements, Span
+from airsweeper.naming import bandplan_evidence
+from airsweeper.taxonomy import SignalType, Taxonomy
 
 HEAD = (
     "Frequency (Hz),Station Type,Channel Width (Hz),Antenna ERP,Antenna ERP Unit,Antenna ERP Type,Antenna Height,"
@@ -66,6 +69,102 @@ def test_the_likeliest_user_comes_first(
     assert found[-1].name == ""
     assert (found[0].km is None) == (location is None)
     assert small.possible_users(453_012_500, type_id, location) == []
+
+
+def _invented_register(tmp_path: Path, rows: list[tuple[int, str, str]]) -> reference.Register:
+    source, target = tmp_path / "in.csv", tmp_path / "out.zst"
+    source.write_text(
+        HEAD
+        + "\n"
+        + "".join(
+            f"500000000,T,{width},-,-,-,-,{emission},-,-,{name},Example Licence,-,-,-,-\n"
+            for width, emission, name in rows
+        ),
+        "utf-8",
+    )
+    assert reference.build(source, target, date(2026, 1, 2)) == len(rows)
+    return reference.Register(target.read_bytes())
+
+
+def test_wide_wtr_licence_covers_its_full_width(tmp_path: Path) -> None:
+    wide, narrow = "Example Wide Ltd", "Example Narrow Ltd"
+    register = _invented_register(
+        tmp_path, [(80_000, "80K0F3E", wide), (12_500, "11K0F3E", narrow)]
+    )
+
+    for edge in (499_960_000, 500_040_000):
+        assert [user.name for user in register.possible_users(edge)] == [wide], (
+            "wide licence missing at its inclusive edge"
+        )
+    assert register.possible_users(499_959_999) == register.possible_users(500_040_001) == []
+    assert [user.name for user in register.possible_users(500_000_000)] == [narrow, wide]
+    assert [user.name for user in register.possible_users(500_003_001)] == [wide]
+
+
+@pytest.mark.parametrize(
+    ("type_id", "matching"),
+    [
+        ("wfm", {"Example Mono Ltd", "Example Stereo Ltd"}),
+        ("rds", {"Example Mono Ltd", "Example Stereo Ltd"}),
+        ("radio-mic", {"Example Mono Ltd"}),
+        ("ssb-voice", {"Example Ssb Ltd"}),
+        ("dmr", {"Example Digital Ltd"}),
+    ],
+)
+def test_wtr_voice_emissions(tmp_path: Path, type_id: str, matching: set[str]) -> None:
+    register = _invented_register(
+        tmp_path,
+        [
+            (200_000, "180KF3E", "Example Mono Ltd"),
+            (200_000, "180KF8EHF", "Example Stereo Ltd"),
+            (3_000, "2K70J3E", "Example Ssb Ltd"),
+            (12_500, "7K60FXE", "Example Digital Ltd"),
+        ],
+    )
+    users = register.possible_users(500_000_000, type_id)
+    assert {user.name for user in users if user.fits} == matching, "wrong emission matches"
+    assert {user.name for user in users[: len(matching)]} == matching
+
+
+@pytest.mark.parametrize(
+    ("centre", "width", "expected"),
+    [
+        # Ofcom IR 2009 and ETSI EN 303 405: 6.25 kHz digital and 12.5 kHz analogue/digital.
+        (446_003_125, 3_200, "dpmr"),
+        (446_196_875, 3_200, "dpmr"),
+        (446_006_250, 9_000, "nfm-voice"),
+        (446_193_750, 12_000, "dmr"),
+        (446_012_500, 3_200, None),
+        # Ofcom IR 2027 Table 3.2: 10 kHz steps from 27.60125 MHz, with some tuning error.
+        (27_612_250, 9_000, "nfm-voice"),
+        (27_609_500, 9_000, None),
+    ],
+)
+def test_uk_channel_rasters(centre: int, width: int, expected: str | None) -> None:
+    types = Taxonomy(
+        {
+            type_id: SignalType(
+                type_id,
+                type_id,
+                "test",
+                "signal",
+                "invented shape",
+                widths_hz=(nominal - 500, nominal + 500),
+                waveform=frozenset({"constant_envelope"}),
+            )
+            for type_id, nominal in (("nfm-voice", 9_000), ("dmr", 12_000), ("dpmr", 3_200))
+        },
+        {},
+    )
+    candidate = Candidate(
+        0, centre - width // 2, centre + width // 2, centre, 20, 20, 1, (Span(0, 1),)
+    )
+    measured = Measurements(width, 1, None, 0, 0, 0, 0, None, 0, frozenset({"constant_envelope"}))
+    found, hint = bandplan_evidence(candidate, measured, packs.bandplan("uk"), types)
+    assert (found.type if found else None) == expected, "wrong UK channel raster"
+    assert hint is None
+    if found:
+        assert found.certainty is Certainty.LIKELY
 
 
 def test_a_changed_layout_is_an_error(tmp_path: Path) -> None:

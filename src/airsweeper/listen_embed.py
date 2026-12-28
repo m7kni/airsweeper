@@ -247,6 +247,10 @@ def validate(settings):
     return price / 1000000
 
 
+class _Rejected(ValueError):
+    """The gateway temporarily refused the request, rather than losing the reply."""
+
+
 def request(settings, texts):
     url = urlsplit(settings["address"])
     validate_address(settings)
@@ -266,6 +270,8 @@ def request(settings, texts):
             {"Content-Type": "application/json", **settings.get("headers", {})},
         )
         response = conn.getresponse()
+        if response.status in (429, 503):
+            raise _Rejected("embedding request failed")
         if response.status != 200:
             raise ValueError("embedding request failed")
         rows = sorted(json.loads(response.read(8 * 1024 * 1024))["data"], key=lambda r: r["index"])
@@ -362,6 +368,29 @@ def _live(pg, speech, allowed, passages):
         return {(r["id"], r["digest"]): (r["text"], r["field"]) for r in cur if safe(r)}
 
 
+def _retry_keys(attempt):
+    # The ledger is insert-only. Give each rejection receipt and its one allowed
+    # retry distinct keys outside the UTF-8 text namespace. Never move the vector.
+    digest = hashlib.sha256(b"\xff" + attempt.bytes).digest()
+    return UUID(bytes=digest[:16]), UUID(bytes=digest[16:])
+
+
+def _next_attempt(pg, model, attempt):
+    """Follow only confirmed rejections, under the same lock as the new charge."""
+    while True:
+        receipt, retry = _retry_keys(attempt)
+        row = pg.execute(
+            """SELECT EXISTS (SELECT FROM radio.embedding_send WHERE model=%s AND text_hash=%s)
+            FROM radio.embedding_send WHERE model=%s AND text_hash=%s AND kind='Query rejected'""",
+            (model, retry, model, receipt),
+        ).fetchone()
+        if not row:
+            raise Refused("This query was reserved but has no vector.")
+        if not row[0]:
+            return retry
+        attempt = retry
+
+
 def send(pg, settings, passages, *, query=None, revision=None):
     """Re-read quoted events and reserve once. Return the number written and a query vector."""
     if not pg.autocommit or pg.info.transaction_status:
@@ -389,6 +418,7 @@ def send(pg, settings, passages, *, query=None, revision=None):
             if len(asked) != len(passages):
                 raise Refused("The source changed. Check coverage again.")
         keys = {UUID(bytes=d[:16]): v for d, v in asked.items()}
+        attempt = next(iter(keys)) if query is not None else None
         known = pg.execute(
             """SELECT k,b.vec::text,s.reserved FROM unnest(%s::uuid[]) k
             LEFT JOIN radio.embedding b ON b.text_hash=k AND b.model=%s
@@ -400,8 +430,9 @@ def send(pg, settings, passages, *, query=None, revision=None):
                 if query is not None:
                     if vec:
                         return 0, vec
-                    raise Refused("This query was reserved but has no vector.")
-                del keys[key]
+                    attempt = _next_attempt(pg, model, key)
+                else:
+                    del keys[key]
         spent, today, when = pg.execute(SPEND).fetchone()
         selected = {}
         total = 0
@@ -423,10 +454,22 @@ def send(pg, settings, passages, *, query=None, revision=None):
         with pg.cursor() as cur:
             cur.executemany(
                 "INSERT INTO radio.embedding_send VALUES(%s,%s,%s,%s,%s,%s)",
-                [(model, key, kind, n, n * rate, when) for key, (_, kind, n) in selected.items()],
+                [
+                    (model, attempt or key, kind, n, n * rate, when)
+                    for key, (_, kind, n) in selected.items()
+                ],
             )
     # Never retry an uncertain send. A reservation without a vector explains the gap.
-    vectors = request(settings, [v[0] for v in selected.values()])
+    try:
+        vectors = request(settings, [v[0] for v in selected.values()])
+    except _Rejected:
+        if attempt is not None:
+            receipt, _ = _retry_keys(attempt)
+            pg.execute(
+                "INSERT INTO radio.embedding_send VALUES(%s,%s,'Query rejected',0,0,now())",
+                (model, receipt),
+            )
+        raise
     with pg.transaction(), pg.cursor() as cur:
         cur.executemany(
             "INSERT INTO radio.embedding VALUES(%s,%s,%s::halfvec) ON CONFLICT DO NOTHING",

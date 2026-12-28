@@ -12,7 +12,9 @@ from airsweeper.viewer.query import Filter
 from airsweeper.viewer.refresh import receptions, rules, search_items
 
 
-@refresh.step(alerts.STEP)
+@refresh.step(
+    alerts.STEP, depends=(receptions.STEP, search_items.STEP, rules.STEP, "tunings", unknown.STEP)
+)
 async def check(conn: AsyncConnection, recording: UUID) -> None:
     """Commit the matches with the load stamp. Never send a webhook in this transaction."""
     await refresh.hold_search(conn)
@@ -24,14 +26,6 @@ async def check(conn: AsyncConnection, recording: UUID) -> None:
     stamp = await refresh._stamp(conn, recording)
     if not stamp:
         return
-    needs = [receptions.STEP, search_items.STEP, rules.STEP, "tunings", unknown.STEP]
-    done = await conn.execute(
-        """SELECT step FROM viewer_derived.loaded
-        WHERE recording=%s AND stamp=%s AND step=ANY(%s)""",
-        (recording, stamp, needs),
-    )
-    if done.rowcount != len(needs):
-        raise RuntimeError("Waiting for the recording's search rows, tags and copy decisions.")
     for key, filters, rule, unread in active:
         waiting = bool(jobs.settings and jobs.settings.alert_webhook)
         result = await alerts.evaluate(

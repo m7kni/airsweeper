@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from contextlib import suppress
 from dataclasses import dataclass, field, fields
@@ -35,6 +36,7 @@ class Settings:
     cleaner: tuple[Path, ...]  # the Python and the model for cleaned copies, or empty
     live: str
     alert_webhook: str = field(default="", kw_only=True)
+    allow_redecode: bool | None = field(default=None, kw_only=True)  # None: loopback only
     export_limit_bytes: int = EXPORT_LIMIT_BYTES
     map_file: Path | None = None
     embedding: dict | None = None
@@ -84,6 +86,9 @@ def resolve(raw: Viewer, base: Path) -> Settings:
         raise ConfigError("viewer.port must be from 1 to 65535")
     if raw.export_limit_bytes < 1:
         raise ConfigError("viewer.export_limit_bytes must be positive")
+    allow_redecode = os.environ.get("AIRSWEEPER_ALLOW_REDECODE")
+    if allow_redecode not in (None, "true", "false"):
+        raise ConfigError("AIRSWEEPER_ALLOW_REDECODE must be true or false")
     roots = {}
     for spec in fields(raw.roots):
         root = getattr(raw.roots, spec.name)
@@ -132,6 +137,7 @@ def resolve(raw: Viewer, base: Path) -> Settings:
         read_dsn=_dsn("read_dsn_file", raw.read_dsn_file, base),
         edit_dsn=_dsn("edit_dsn_file", raw.edit_dsn_file, base) if raw.edit_dsn_file else "",
         alert_webhook=raw.alert_webhook,
+        allow_redecode=None if allow_redecode is None else allow_redecode == "true",
         roots=roots,
         copies=copies,
         cleaner=tuple(base / part for part in raw.cleaner),

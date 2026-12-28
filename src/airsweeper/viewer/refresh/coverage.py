@@ -116,7 +116,7 @@ async def _calls(conn: AsyncConnection, where: LiteralString) -> str:
         WHERE e.kind='call' {where} GROUP BY r.uid"""
 
 
-@refresh.step(STEP)
+@refresh.step(STEP, depends=("search",))
 async def _recording(conn: AsyncConnection, recording: UUID) -> None:
     values = {"recording": recording}
     for table in ("field", "parties", "gap", "call"):

@@ -100,21 +100,11 @@ async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
     )
 
 
-@refresh.step(TOTALS)
+@refresh.step(TOTALS, depends=(STEP,))
 async def totals(conn: AsyncConnection, recording: UUID) -> None:
     """Fold the same winning copies into whole-recording totals, including on upgrade."""
     for table in ("trunked_channel", "trunked_party", "trunked_pair", "trunked_activity"):
         await conn.execute(f"DELETE FROM viewer_derived.{table} WHERE recording=%s", (recording,))
-    stamp = await refresh._stamp(conn, recording)
-    if stamp is None:
-        return
-    # Steps run in name order. If the hourly step failed, retry after it catches up.
-    if not await refresh._value(
-        conn,
-        "SELECT 1 FROM viewer_derived.loaded WHERE step=%s AND recording=%s AND stamp=%s",
-        (STEP, recording, stamp),
-    ):
-        raise RuntimeError("Waiting for this recording's trunked activity")
     await conn.execute(
         """INSERT INTO viewer_derived.trunked_channel
         SELECT recording,freq_hz,%s::jsonb->>p.name,kind,sum(n),min(first_t),max(last_t)

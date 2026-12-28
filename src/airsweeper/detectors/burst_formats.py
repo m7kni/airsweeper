@@ -21,6 +21,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from importlib.resources import files
 from itertools import pairwise
 from typing import Literal
 
@@ -31,6 +32,7 @@ from scipy import ndimage, signal
 from airsweeper.channel import Channel, percentile
 from airsweeper.detectors.base import Context
 from airsweeper.model import Candidate, Certainty, Evidence, Fact
+from airsweeper.packet_spec import parse_packet_spec
 
 type IQ = NDArray[np.complex64]
 
@@ -115,49 +117,9 @@ def _ppm_bursts(
                 break
 
 
-_SYNC = np.unpackbits(np.array([0x2D, 0xD4], dtype="u1")).tobytes()
-_BAUD = 30_000
-
-
-def _fsk_bursts(x: IQ, fs: int) -> Iterator[tuple[int, float, int]]:
-    """Yield sample starts, carrier offsets in Hz and byte lengths for 30 kbaud bursts."""
-    if len(x) < 0.009 * fs:
-        return
-    step = fs / _BAUD
-    taps = signal.firwin(round(fs / 7500) | 1, 45_000, fs=fs).astype("f4")
-    y = signal.fftconvolve(x, taps, mode="same")
-    power = ndimage.uniform_filter1d(abs(y) ** 2, round(3 * step))
-    floor = percentile(power, 10)
-    active = ndimage.binary_closing(power > 8 * floor, iterations=round(2 * step))
-    edges = np.flatnonzero(np.diff(np.r_[False, active, False])).reshape(-1, 2)
-    for lo, hi in edges:
-        if not 270 * step < hi - lo < 360 * step:
-            continue
-        if np.vdot(y[lo:hi], y[lo:hi]).real < 0.18 * np.vdot(x[lo:hi], x[lo:hi]).real:
-            continue
-        # Refine both ends against the plateau to limit dependence on SNR.
-        level = np.median(power[lo:hi]) * 0.26
-        ix = np.flatnonzero(power[lo:hi] > level)
-        if not len(ix):
-            continue
-        a, b = lo + ix[0], lo + ix[-1] + 1
-        fm = np.angle(y[a + 1 : b] * y[a : b - 1].conj()) * fs / (2 * np.pi)
-        fm = ndimage.uniform_filter1d(fm, round(step * 0.69))
-        i = np.arange(len(fm) - 1)
-        phase = np.angle(np.sum(abs(np.diff(fm)) * np.exp(2j * np.pi * i / step)))
-        ticks = np.arange((phase / (2 * np.pi) + 0.5) % 1 * step, len(fm) - 1, step)
-        z = fm[ticks.round().astype(int)]
-        u = z[:60]
-        offset = float(np.mean(u))
-        if abs(offset) > 11_000 or not 12_000 < np.mean(abs(u - offset)) < 28_000:
-            continue
-        bits = z > offset
-        sync = bits.tobytes().find(_SYNC, 60, 84)
-        if sync < 0 or np.count_nonzero(np.diff(bits[:sync])) < sync - 4:
-            continue
-        length = int(np.packbits(bits[sync + 16 : sync + 24])[0])
-        if length in (25, 28) and abs(len(bits) - sync - 24 - length * 8) <= 6:
-            yield int(a), offset, length
+LENGTH_FSK = parse_packet_spec(
+    files("airsweeper").joinpath("data/packets/fsk-length-30k.toml").read_text(encoding="utf-8")
+)
 
 
 RATE = 25000
@@ -244,7 +206,7 @@ class BurstFormats:
                 if taps is not None:
                     for _, bits, _ in _ppm_bursts(window, rate, taps, first_per_format=True):
                         found.add(f"ppm-{bits}")
-                if rate >= 100_000 and next(_fsk_bursts(window, rate), None) is not None:
+                if next(LENGTH_FSK.bursts(window, rate), None) is not None:
                     found.add("fsk-length-30k")
         found.update(_pairs(bursts))
         for key in sorted(found):

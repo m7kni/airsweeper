@@ -19,7 +19,8 @@ import stat
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -41,6 +42,7 @@ CHUNK = 256 << 10
 MOST_AUDIO = 64 << 20
 MOST_MANIFEST = 16 << 20
 MOST_HELD = 256 << 20  # audio in memory for all replies together, until each has been sent
+_KEPT_DIGESTS = 512  # verified metadata only, never payloads or open files
 CLEAN_SECONDS = 300
 MOST_CLEANS = 4  # different calls being cleaned or waiting for it. One runs at a time
 
@@ -254,6 +256,16 @@ def _open(root: Path, parts: tuple[str, ...], step: Step) -> int:
         os.close(top)
 
 
+def _info(file: int, most: int, step: Step) -> os.stat_result:
+    step()
+    info = os.fstat(file)
+    if not stat.S_ISREG(info.st_mode):
+        raise _refused()
+    if not 0 < info.st_size <= most:
+        raise _unreadable()
+    return info
+
+
 def _scan(
     root: Path,
     parts: tuple[str, ...],
@@ -265,12 +277,7 @@ def _scan(
     """Pass a file on in pieces, after begin(size). Gives its size. Nothing is kept here."""
     file = _open(root, parts, step)
     try:
-        step()
-        info = os.fstat(file)
-        if not stat.S_ISREG(info.st_mode):
-            raise _refused()
-        if not 0 < info.st_size <= most:
-            raise _unreadable()
+        info = _info(file, most, step)
         begin(info.st_size)
         size = 0
         while size <= info.st_size:
@@ -311,7 +318,7 @@ def _listed(root: Path, parts: tuple[str, ...], sealed: bool, step: Step) -> str
         digest = json.loads(data)["files"]["/".join(parts[-2:])]
     except ValueError, KeyError, TypeError, RecursionError:
         raise _changed() from None
-    if not isinstance(digest, str):
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise _changed()
     return digest
 
@@ -374,6 +381,43 @@ def _load(root: Path, parts: tuple[str, ...], listed: str | None, step: Step) ->
     return Audio(found.size, found.digest, found.listed, data, spaces[0])
 
 
+type _Version = tuple[int, int, int, int, int]
+
+
+def _version(info: os.stat_result) -> _Version:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _verified_digest(file: int, info: os.stat_result, step: Step) -> str:
+    digest = hashlib.sha256()
+    left = info.st_size
+    while left:
+        step()
+        part = os.read(file, min(CHUNK, left))
+        if not part:
+            raise _changed()
+        digest.update(part)
+        left -= len(part)
+    step()
+    if _version(os.fstat(file)) != _version(info):
+        raise _changed()
+    return digest.hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class StoredAudio:
+    """Audio metadata and a bounded read of the exact version that supplies it."""
+
+    size: int
+    digest: str | None
+    read: Callable[[int, int], Awaitable[bytes]]
+
+    @property
+    def etag(self) -> str | None:
+        """A cold HEAD on an older file without a manifest has no known validator."""
+        return f'"{self.digest}"' if self.digest else None
+
+
 @dataclass(frozen=True, slots=True)
 class _Call:
     key: str
@@ -387,6 +431,8 @@ class Files:
         self._settings = settings
         self._db = db
         self._lanes = {name: Lane() for name in (*settings.roots, "copies")}
+        self._digests: OrderedDict[tuple[Path, tuple[str, ...], _Version], str] = OrderedDict()
+        self._digest_lock = threading.Lock()
         self._cleaning = asyncio.Lock()
         self._cleans: dict[_Call, asyncio.Task[None]] = {}
 
@@ -458,6 +504,77 @@ class Files:
             return read(root.folder, parts, _listed(root.folder, parts, sealed, step), step)
 
         return await self._lanes[name].run(work)
+
+    def _playable(
+        self, lane: Lane, *, head: bool
+    ) -> Callable[[Path, tuple[str, ...], str | None, Step], StoredAudio]:
+        def prepare(
+            root: Path, parts: tuple[str, ...], listed: str | None, step: Step
+        ) -> StoredAudio:
+            file = _open(root, parts, step)
+            try:
+                info = _info(file, MOST_AUDIO, step)
+                version = _version(info)
+                key = root, parts, version
+                with self._digest_lock:
+                    digest = self._digests.get(key)
+                if digest is None and not head:
+                    digest = _verified_digest(file, info, step)
+                if digest is not None and listed not in (None, digest):
+                    raise _changed()
+                if digest is not None:
+                    with self._digest_lock:
+                        self._digests[key] = digest
+                        self._digests.move_to_end(key)
+                        if len(self._digests) > _KEPT_DIGESTS:
+                            self._digests.popitem(last=False)
+            finally:
+                os.close(file)
+
+            async def read(offset: int, size: int) -> bytes:
+                def piece(step: Step) -> bytes:
+                    # Open and close on the same worker, even if the request is cancelled while
+                    # storage is not answering. Never send bytes of a replacement file.
+                    file = _open(root, parts, step)
+                    try:
+                        if _version(_info(file, MOST_AUDIO, step)) != version:
+                            raise _changed()
+                        step()
+                        part = os.pread(file, size, offset)
+                        step()
+                        if not part or _version(os.fstat(file)) != version:
+                            raise _changed()
+                        return part
+                    finally:
+                        os.close(file)
+
+                return await lane.run(piece)
+
+            return StoredAudio(info.st_size, digest or listed, read)
+
+        return prepare
+
+    async def playback(
+        self, key: str, recording: str = "", *, cleaned: bool = False, head: bool = False
+    ) -> StoredAudio:
+        """Find the audio for an HTTP reply without loading it into memory."""
+        call = await self._call(key, recording)
+        if cleaned:
+            self._cleanable(call)
+        name, _, _ = self._place(call.path)
+        lane = self._lanes[name]
+        original = await self._original(call, self._playable(lane, head=head))
+        if not cleaned:
+            return original
+        if original.digest is None:
+            # The older store has no manifest. Its copy is named by content, so a cold
+            # HEAD for that copy needs a bounded scan of the original to find it.
+            original = await self._original(call, self._playable(lane, head=False))
+        assert original.digest is not None
+        copy = await self._copy(original.digest, self._playable(self._lanes["copies"], head=head))
+        if not copy:
+            raise Problem("not_cleaned", "No cleaned copy has been made yet.", 404)
+        return copy
 
     async def audio(self, key: str, recording: str = "", *, cleaned: bool = False) -> Audio:
         """The original audio of a call, or the cleaned copy that was made from it."""

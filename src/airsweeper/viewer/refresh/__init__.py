@@ -16,11 +16,13 @@ import sys
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from graphlib import TopologicalSorter
 from importlib import import_module
 from typing import Any
 from uuid import UUID
 
 from psycopg import AsyncConnection
+from psycopg.types.json import Jsonb
 
 from airsweeper.harvest.evidence import LOADER
 from airsweeper.viewer import jobs, unknown, work_signals
@@ -39,21 +41,47 @@ Rebuild = Callable[[AsyncConnection, UUID], Awaitable[None]]
 Whole = Callable[[AsyncConnection], Awaitable[None]]
 _STEPS: dict[str, Rebuild] = {}
 _WHOLE: dict[str, Whole] = {}
+_DEPENDS: dict[str, tuple[str, ...]] = {}
 
 
-def step(name: str) -> Callable[[Rebuild], Rebuild]:
+def step(name: str, *, depends: tuple[str, ...] = ()) -> Callable[[Rebuild], Rebuild]:
     """Mark a function that replaces every row of one recording.
 
     It is also called for a recording that has gone, and must then only remove its rows. Every
     identity of the recording has its row in "identity" by then. Change the name when the rows get
-    another meaning, so that all of them are made again.
+    another meaning, so that all of them are made again. Name the other recording steps whose
+    rows this one reads in depends. It waits for them and runs again when they rebuild.
     """
 
     def add(rebuild: Rebuild) -> Rebuild:
         _STEPS[name] = rebuild
+        _DEPENDS[name] = depends
         return rebuild
 
     return add
+
+
+def _graph() -> dict[str, list[str]]:
+    """All prerequisites in execution order. A suspended step suspends its readers too."""
+    graph: dict[str, list[str]] = {}
+    for name in TopologicalSorter({key: _DEPENDS[key] for key in _STEPS}).static_order():
+        if name not in _DEPENDS:
+            raise ValueError(f"Unknown refresh dependency: {name}")
+        parents = _DEPENDS[name]
+        if name in _STEPS and all(parent in graph for parent in parents):
+            graph[name] = sorted(set(parents).union(*(graph[parent] for parent in parents)))
+    return graph
+
+
+async def invalidate_readers(conn: AsyncConnection, name: str, recordings: list[UUID]) -> None:
+    """Forget downstream stamps with the changed rows, retaining removal bookkeeping."""
+    readers = [step for step, needs in _graph().items() if name in needs]
+    if readers:
+        await conn.execute(
+            """UPDATE viewer_derived.loaded SET stamp=NULL,failed=NULL,retry=NULL
+            WHERE recording=ANY(%s) AND step=ANY(%s) AND (stamp IS NOT NULL OR retry IS NOT NULL)""",
+            (recordings, readers),
+        )
 
 
 def whole(name: str) -> Callable[[Whole], Whole]:
@@ -146,7 +174,7 @@ class _Moved(Exception):
 
 
 # Most recordings have no loaded clip. Leave the normal load stamp alone so a
-# clip replacement does not rebuild search, identities, alerts and day pages.
+# clip replacement only rebuilds unknown signals and the steps that read them.
 _CLIP_STAMPS = f"""SELECT parent,md5(string_agg(child::text||stamp,'' ORDER BY child)) AS clips
     FROM ({explained.CLIPS}) links JOIN loads ON recording=child GROUP BY parent"""
 
@@ -158,38 +186,43 @@ async def _clip_stamp(conn: AsyncConnection, recording: UUID) -> str | None:
 
 
 async def _due(conn: AsyncConnection) -> tuple[list[tuple[str, UUID, str | None]], str]:
-    """Removed files first, then newest loads. Count roles before looking for devices.
+    """Removed files first, then newest loads. Order steps before cutting the batch.
 
     Keep the combined stamp even when nothing is due. This is the only pass over
     the loader's tables on a quiet tick, before taking the refresh lock.
     """
+    graph = _graph()
     signals = work_signals.work
     columns, totals = "0,0", ""
     if signals.metrics:
-        # Count distinct recordings before limiting the batch of steps we can run.
+        # Use the scheduler's eligibility before limiting the batch to 100 steps.
         columns = "n.ready,n.delayed"
         totals = """CROSS JOIN (SELECT count(DISTINCT recording) FILTER (WHERE runnable) AS ready,
-            count(DISTINCT recording) FILTER (WHERE runnable IS NOT TRUE) AS delayed FROM pending) n"""
+            count(DISTINCT recording) FILTER (WHERE NOT runnable) AS delayed FROM eligible) n"""
     rows = await (
         await conn.execute(
             f"""WITH loads AS MATERIALIZED ({await _stamps(conn)}), pending AS (
                 SELECT l.step,l.recording,NULL::text AS stamp,NULL::timestamptz AS start,
-                    coalesce(l.retry<=now(),true) AS runnable
+                    l.retry>now() AS deferred
                 FROM viewer_derived.loaded l
                 WHERE NOT EXISTS(SELECT FROM radio.recording r WHERE r.uid=l.recording)
                     AND l.step=ANY(%(steps)s)
-                UNION ALL SELECT x.step,s.recording,s.stamp,s.start,
-                    l.failed IS DISTINCT FROM s.stamp OR l.retry<=now() AS runnable FROM loads s
+                UNION ALL SELECT x.step,s.recording,s.stamp,s.start,l.failed=s.stamp AND l.retry>now()
+                FROM loads s
                 CROSS JOIN unnest(%(steps)s::text[]) x(step)
                 LEFT JOIN viewer_derived.loaded l ON l.step=x.step AND l.recording=s.recording
                 LEFT JOIN ({_CLIP_STAMPS}) c ON c.parent=s.recording AND x.step='{unknown.STEP}'
-                WHERE l.stamp IS DISTINCT FROM s.stamp OR l.clips IS DISTINCT FROM c.clips)
+                WHERE l.stamp IS DISTINCT FROM s.stamp OR l.clips IS DISTINCT FROM c.clips
+                    OR l.failed=s.stamp), eligible AS (
+                SELECT p.*, deferred IS NOT TRUE AND NOT EXISTS(
+                    SELECT FROM pending d WHERE d.deferred AND d.recording=p.recording
+                    AND (%(graph)s::jsonb->p.step) ? d.step) AS runnable
+                FROM pending p)
             SELECT step,recording,stamp,combined,{columns}
             FROM (SELECT {_COMBINED} AS combined FROM loads) summary {totals}
-            LEFT JOIN (SELECT * FROM pending WHERE runnable
-                ORDER BY start DESC NULLS FIRST,recording,step<>'parties',step LIMIT 100) due ON true
-            ORDER BY start DESC NULLS FIRST,recording,step<>'parties',step""".encode(),
-            {"steps": list(_STEPS)},
+            LEFT JOIN (SELECT * FROM eligible WHERE runnable) due ON true
+            ORDER BY start DESC NULLS FIRST,recording,array_position(%(steps)s::text[],step) LIMIT 100""".encode(),
+            {"steps": list(graph), "graph": Jsonb(graph)},
         )
     ).fetchall()
     _, _, _, combined, waiting, aside = rows[0]
@@ -204,6 +237,19 @@ async def _one(db: Database, name: str, recording: UUID, before: str | None) -> 
     async with writing(db) as conn:
         if not await alone(conn):
             return False
+        # A prerequisite may have failed or moved since this batch was picked. On removal
+        # a prerequisite has finished when its tracking row has gone.
+        needs = _graph()[name]
+        if needs:
+            rows = await conn.execute(
+                """SELECT nullif(stamp,failed) FROM viewer_derived.loaded
+                WHERE recording=%s AND step=ANY(%s)""",
+                (recording, needs),
+            )
+            stamps = [stamp async for (stamp,) in rows]
+            expected = [] if before is None else [before] * len(needs)
+            if stamps != expected:
+                raise _Moved
         clips = await _clip_stamp(conn, recording) if name == unknown.STEP else None
         await _STEPS[name](conn, recording)
         if name == unknown.STEP and await _clip_stamp(conn, recording) != clips:
@@ -222,6 +268,7 @@ async def _one(db: Database, name: str, recording: UUID, before: str | None) -> 
                 SET stamp=excluded.stamp,clips=excluded.clips,at=now(),failed=NULL,retry=NULL""",
                 (name, recording, before, clips),
             )
+            await invalidate_readers(conn, name, [recording])
     return True
 
 
@@ -241,6 +288,8 @@ async def _failed(
             ON CONFLICT(step,recording) DO UPDATE SET failed=excluded.failed,retry=excluded.retry""",
             {"step": name, "recording": recording, "stamp": tried},
         )
+        if tried is not None:
+            await invalidate_readers(conn, name, [recording])
 
 
 async def _over_all(db: Database, before: str, *, quiet: bool) -> bool:
@@ -323,12 +372,14 @@ async def refresh(db: Database, seconds: float = _BUDGET) -> bool:
 
 async def _note(conn: AsyncConnection, at: Any, combined: str) -> None:
     """Every step that has read everything matched the search copy at this time."""
+    graph = _graph()
     await conn.execute(
         """INSERT INTO viewer_derived.refreshed(step,at)
         SELECT step,%(at)s FROM unnest(%(steps)s::text[]) given(step)
-        WHERE NOT EXISTS(SELECT FROM viewer_derived.loaded l WHERE l.step=given.step AND l.failed IS NOT NULL)
+        WHERE NOT EXISTS(SELECT FROM viewer_derived.loaded l WHERE (l.failed IS NOT NULL OR l.retry>now())
+            AND (l.step=given.step OR (%(graph)s::jsonb->given.step) ? l.step))
         ON CONFLICT(step) DO UPDATE SET at=excluded.at""",
-        {"steps": list(_STEPS), "at": at},
+        {"steps": list(graph), "graph": Jsonb(graph), "at": at},
     )
     await conn.execute(
         """UPDATE viewer_derived.refreshed SET at=%s

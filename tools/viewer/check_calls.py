@@ -160,6 +160,22 @@ def one_panel(page: Page) -> None:
     expect(panel.get_by_text("Item", exact=True)).to_have_count(0)
 
 
+def follow_words(viewer: Viewer) -> None:
+    """Run the minute job now, then finish the summaries it invalidated."""
+
+    async def follow() -> None:
+        db = Database(viewer.pg.info.dsn, viewer.pg.info.dsn)
+        await db.open()
+        try:
+            await search_items.transcripts(db)
+        finally:
+            await db.close()
+
+    with ThreadPoolExecutor(1) as other:  # Playwright has an event loop in this thread
+        other.submit(lambda: asyncio.run(follow())).result(60)
+    catch_up(viewer)
+
+
 def words_of_a_copy(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     """A search that finds a copy shows the words on that copy."""
     copy = key["ex-lamp-copy.mp3"]
@@ -172,16 +188,7 @@ def words_of_a_copy(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
 
     catch_up(viewer)  # with the long conversation
 
-    async def follow() -> None:  # the worker does this each minute
-        db = Database(viewer.pg.info.dsn, viewer.pg.info.dsn)
-        await db.open()
-        try:
-            await search_items.transcripts(db)
-        finally:
-            await db.close()
-
-    with ThreadPoolExecutor(1) as other:  # Playwright has an event loop in this thread
-        other.submit(lambda: asyncio.run(follow())).result(60)
+    follow_words(viewer)
     visit(page, viewer, "#/calls?q=copper")
     expect(count(page)).to_have_text("1 conversation")
     expect(cards(page)).to_contain_text("First words: the copper kettle is on")
@@ -202,6 +209,12 @@ def words_of_a_copy(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     page.reload()
     expect(mine).to_contain_text("too short to trust")
     expect(mine).not_to_contain_text("copper kettle")
+
+    # The minute job would otherwise change the Receptions panel between visits.
+    follow_words(viewer)
+    visit(page, viewer, "#/calls?q=copper")
+    settled(page)
+    expect(cards(page)).to_have_count(0)
 
 
 def room_for_words(page: Page, viewer: Viewer) -> None:
@@ -429,6 +442,8 @@ def come_back(page: Page) -> None:
 
 def left_and_back(page: Page, viewer: Viewer) -> None:
     """Leaving while any one request is open, and coming back, gives the page of who never left."""
+    from tools.viewer.check_player import until  # check_player imports our call fixtures
+
     search = page.get_by_role("searchbox", name="Search the calls")
     status_ = page.get_by_role("combobox", name="Status", exact=True)
     more = page.get_by_role("button", name="Show more")
@@ -501,13 +516,17 @@ def left_and_back(page: Page, viewer: Viewer) -> None:
         page.evaluate(check_search.QUIET)
 
     def same(case: str, wanted: dict[str, Any]) -> None:
-        found: dict[str, Any] = {}
-        for _ in range(40):
-            page.evaluate(check_search.QUIET)
+        page.evaluate(check_search.QUIET)
+        try:
+            until(
+                page,
+                f"wanted => JSON.stringify(({STATE})()) === JSON.stringify(wanted)",
+                timeout=20,
+                arg=wanted,
+            )
+            return
+        except AssertionError:
             found = page.evaluate(STATE)
-            if found == wanted:
-                return
-            page.wait_for_timeout(50)
         other = []
         for name in (name for name in wanted if found[name] != wanted[name]):
             old, new = (
@@ -519,6 +538,17 @@ def left_and_back(page: Page, viewer: Viewer) -> None:
             )
         problems.append(f"{case}: {'; '.join(other)}")
 
+    # Receptions reports progress across all recordings. Wait before opening any panel:
+    # each visit keeps the status it read, even after the worker has finished.
+    until(
+        page,
+        """async key => {
+            const reply = await fetch(`/api/v1/items/${key}/receptions`);
+            return (await reply.json()).loading === false;
+        }""",
+        timeout=30,
+        arg=every[225],
+    )
     for name, (address, act, held) in cases.items():
         start(address, ())
         ready(address)
@@ -528,8 +558,14 @@ def left_and_back(page: Page, viewer: Viewer) -> None:
             wait_for(
                 page, lambda old=before: page.evaluate(STATE) != old, f"{name}: nothing changed"
             )
-            page.evaluate(check_search.QUIET)
-            page.wait_for_timeout(300)
+        if address == long or "panel" in held:
+            until(
+                page,
+                """key => !!document.querySelector('#panel [aria-label="Compare receptions"]')
+                    && !!document.querySelector(key ? `#panel [data-call='${key}']` : '#panel [data-call]')""",
+                timeout=20,
+                arg=every[0] if act is earlier else None,
+            )
         page.evaluate(check_search.QUIET)
         never_left = page.evaluate(STATE)
         for times, answered in ((1, "away"), (1, "back"), (2, "back")):

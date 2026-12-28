@@ -85,14 +85,14 @@ Repeat the option for more modes. The search copy keeps its own settings, so rep
 
 ### Browser snapshots
 
-An append-only harvest commits each recording with its calls. The optional
-[page feed](../web-page.md#browse-a-growing-call-store) takes a recording ID high water
-mark and closes each bounded read before sleeping, decoding audio or writing locally.
-It walks the frequency and time index only over call windows. Observations stay in the
-source. A single writer stages the previous snapshot, appends new recordings, refreshes
-transcripts and regroups locally when calls may have changed. An atomic rename publishes
-the closed file. Requests already reading the old file can finish on that version.
-Start a fresh snapshot if recordings are replaced or decoded again.
+The optional [page feed](../web-page.md#browse-a-growing-call-store) takes separate ID high
+water marks for recordings, calls and messages, so a later batch can add rows to an older
+recording. It closes each bounded read before sleeping, opening audio or writing locally.
+New call windows can bring in earlier messages. New messages also match existing windows,
+without scanning old calls. Observations stay in the source. A single writer stages the
+previous snapshot, refreshes transcripts and regroups locally when calls change. An atomic
+rename publishes the snapshot and its cursors together. Requests already reading the old
+file can finish on that version. Start a fresh snapshot if rows are replaced or decoded again.
 
 For a shared harvest the [shared feed](../web-page.md#browse-a-shared-harvest)
 takes accepted attempts from the job ledger. A sealed folder can survive a lost lease,
@@ -754,6 +754,9 @@ one sequential reader to each worker. The overlap-save bank shares each forward
 transform and reuses the candidate channel filter. Every requested detector on the
 same centre and width receives the same cut. The detector registry, evidence rules
 and optional process telemetry are shared with the rest of the application.
+The [optional Linux voice pool](../listen.md#reuse-the-decoder-on-linux) belongs to
+one scan, not the worker process. It can reuse the loaded reader across tunings
+without sharing a socket between recording jobs.
 
 For recordings with many independent sensor channels, set
 `AIRSWEEPER_SENSOR_WORKERS` to the number of concurrent `rtl_433` readers
@@ -1872,8 +1875,8 @@ and first-name columns only to drop rows. A company name is kept if one of its w
 ltd, limited, plc, llp, cic, council, university, college, school, academy, nhs, trust, hospital, police, fire,
 ambulance, constabulary, authority, airport, port, harbour, railway, network, bbc, corporation, company, association,
 society, club, ministry, agency, department, government. `possible_users(centre_hz, type, location) -> list` returns at
-most 20 rows within 3 kHz, or 12.5 kHz for widths of at least 25 kHz. Named entries come first, then matching
-emissions, then nearer sites when a location is set.
+most 20 rows within 3 kHz of their centre, or within half the licensed channel width for widths of at least 25 kHz.
+Named entries come first, then matching emissions, then nearer sites when a location is set.
 
 ### Verification Plan
 
