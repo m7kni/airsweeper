@@ -1295,15 +1295,19 @@ class Signals:
 
     # The stored spectrum
 
-    async def _picture(self, recording: UUID) -> Spectrum:
-        async with self._db.read() as conn:
-            found = await catalogue.spectrum(conn, recording)
-            known = None if found else await catalogue._set(conn, recording)
+    @staticmethod
+    async def _picture_in(conn: AsyncConnection, recording: UUID) -> Spectrum:
+        found = await catalogue.spectrum(conn, recording)
         if not found:
+            known = await catalogue._set(conn, recording)
             code = known if isinstance(known, str) else "unreadable"
             raise Problem(code, WHY[code], 404)
         _state(found.state)
         return found
+
+    async def _picture(self, recording: UUID) -> Spectrum:
+        async with self._db.read() as conn:
+            return await self._picture_in(conn, recording)
 
     async def _index(self, lane: files.Lane, found: Spectrum) -> _Index:
         if found.index_sha256 not in self._indexes:
@@ -1459,7 +1463,13 @@ class Signals:
         async with _one_of(self._turns):
             async with self._db.read() as conn:
                 place = await _find(conn, where)
-            why, one, asked = place.why, _pick(place, where), place.asked
+                why, one, asked = place.why, _pick(place, where), place.asked
+                # A raw file can fail later. Take the fallback from this snapshot too, but
+                # release the connection before reading files or drawing either spectrum.
+                try:
+                    stored: Spectrum | Problem = await self._picture_in(conn, asked.recording)
+                except Problem as problem:
+                    stored = problem
             if one:
                 first, stop = one.inside(asked.first, asked.stop)
                 if place.all:
@@ -1492,15 +1502,17 @@ class Signals:
             assert why
             known = place.known
             try:
-                found = await self._picture(asked.recording)
-                index = await self._index(self._heavy, found)
-                assert known
+                if isinstance(stored, Problem):
+                    raise stored
+                if known is None:
+                    return _text({"source": None, "why": why})
+                index = await self._index(self._heavy, stored)
                 text = await self._heavy.run(
                     lambda step: _text(
                         {
                             "why": why,
                             "whole": True,
-                            **_stored_part(root, found, index, asked, view, known.rate_hz, step),
+                            **_stored_part(root, stored, index, asked, view, known.rate_hz, step),
                         }
                     )
                 )

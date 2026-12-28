@@ -9,6 +9,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from psycopg import AsyncCursor
 from psycopg.errors import QueryCanceled
 from psycopg_pool import AsyncConnectionPool
 from starlette.testclient import TestClient
@@ -184,6 +185,64 @@ def test_trunked_scope_and_frozen_pages(world: World) -> None:
     _pages_and_arrivals(world, client)
     bad = client.get("/api/v1/trunked/summary", params={"raw": "something"})
     assert bad.status_code == 400 and bad.json()["error"]["code"] == "bad_filter"
+
+
+def test_overview_scans_each_projection_once(world: World) -> None:
+    """Count actual table reads in the plans for one complete HTTP response."""
+    trunked.fill(world.pg, world.folder, replica=True)
+    catch_up(world)
+    client = world.browser()
+    execute = AsyncCursor.execute
+    scans: Counter[str] = Counter()
+
+    def inspect(node: dict[str, Any]) -> None:
+        if table := node.get("Relation Name"):
+            scans[table] += 1
+        for child in node.get("Plans", []):
+            inspect(child)
+
+    async def explain(cursor: AsyncCursor, query: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(query, bytes) and b"viewer_derived.trunked_" in query:
+            async with cursor.connection.cursor() as probe:
+                await execute(probe, b"EXPLAIN (ANALYSE, FORMAT JSON) " + query, *args, **kwargs)
+                [[plan]] = await probe.fetchall()
+                inspect(plan[0]["Plan"])
+        return await execute(cursor, query, *args, **kwargs)
+
+    for filters in ({}, DATES):
+        scans.clear()
+        with patch.object(AsyncCursor, "execute", explain):
+            overview = ask(client, "summary", **filters)
+        for view in ("channels", "groups", "handsets"):
+            full = ask(client, "summary", view=view, **filters)
+            assert overview[view] == {"rows": full["rows"][:7], "total": full["total"]}
+            assert overview["events"] == full["events"]
+        if filters:
+            # One check for competing tunings, then one pass over the matching hours.
+            assert scans["trunked_hour"] == 2
+        else:
+            assert scans["trunked_channel"] == scans["trunked_party"] == 1
+
+
+def test_frames_count_progress_under_load(world: World) -> None:
+    """Simulate a busy database cancelling large reads after a continuation."""
+    trunked.fill(world.pg, world.folder, replica=True)
+    client = world.browser()
+    query = {**DATES, "view": "frames", "protection": "false"}
+    first = ask(client, "items", limit=1, **query)
+    assert first["after"]
+    expected = ask(client, "summary", **query)
+    execute = AsyncCursor.execute
+
+    async def busy(cursor: AsyncCursor, sql: Any, params: Any = None, **kwargs: Any) -> Any:
+        if isinstance(params, dict) and params.get("_want", 0) > 5000:
+            raise QueryCanceled
+        return await execute(cursor, sql, params, **kwargs)
+
+    with patch.object(AsyncCursor, "execute", busy):
+        rest = ask(client, "summary", after=first["after"], **query)
+    assert rest["marker"] == first["marker"]
+    assert rest["count_state"] == "exact" and rest["events"] == expected["events"] - 1
 
 
 def test_frames_statement_timeout(tmp_path: Path) -> None:

@@ -227,9 +227,20 @@ async def _window(
             break
     place = Place(start.t, start.uid, start.recording) if start else None
     # Leave time in the first second for ranking or fetching item detail.
-    found = await walk(conn, match, place, limit + 1, Clock(0.65))
-    rows = found.rows[:limit]
-    edge = rows[-1].place if len(found.rows) > limit else found.place
+    clock = Clock(0.65)
+    # A cancelled time scan retries with a shorter span. In a dense burst even that
+    # can still ask for the entire count. Secure a smaller continuation point first.
+    want = limit + 1
+    batch = min(want, 2000) if view == "frames" and not match.terms else want
+    found = await walk(conn, match, place, batch, clock)
+    rows, edge = found.rows, found.place
+    if edge and len(rows) == batch < want and clock.left > 0.05:
+        rest = await walk(conn, match, edge, want - batch, clock, found.stretch)
+        rows.extend(rest.rows)
+        edge = rest.place
+    if len(rows) > limit:
+        rows = rows[:limit]
+        edge = rows[-1].place
     if edge and edge == place:
         if problem := _frame_timeout(request, "too_busy", 503):
             raise problem
@@ -289,7 +300,13 @@ async def items(request: Request) -> JSONResponse:
     return JSONResponse({**page, "items": rows, "arrivals": later})
 
 
-def _totals(view: str) -> LiteralString:
+def _current(values: dict[str, Any]) -> LiteralString:
+    if values["skipped"]:
+        return "e.recording NOT IN (SELECT unnest(%(skipped)s::uuid[]))"
+    return "true"
+
+
+def _totals(view: str, values: dict[str, Any]) -> LiteralString:
     """Choose the compact projection for a read with no filters."""
     table = "trunked_channel"
     if view in ("groups", "handsets"):
@@ -299,23 +316,86 @@ def _totals(view: str) -> LiteralString:
     elif view in ("frames", "timeline"):
         table = "trunked_activity"
     frames = "AND kind='frame'" if view == "frames" else ""
-    return f"""WITH scoped AS (SELECT * FROM viewer_derived.{table}
-        WHERE recording NOT IN (SELECT unnest(%(skipped)s::uuid[])) {frames})"""
+    return (
+        f"WITH scoped AS (SELECT * FROM viewer_derived.{table} e WHERE {_current(values)} {frames})"
+    )
+
+
+_COUNT: LiteralString = "sum(n)::bigint AS events,min(e.first_t) AS first,max(e.last_t) AS last"
+_ACTIVITY: LiteralString = f"""{_COUNT},
+    coalesce(sum(n) FILTER (WHERE kind='frame'),0)::bigint AS frames,
+    coalesce(sum(n) FILTER (WHERE kind='call'),0)::bigint AS calls"""
+_PERSON_ACTIVITY: LiteralString = f"""{_ACTIVITY},
+    coalesce(sum(n) FILTER (WHERE encrypted),0)::bigint AS encrypted"""
+
+
+async def _overview(
+    conn: AsyncConnection, scope: LiteralString | None, values: dict[str, Any]
+) -> dict[str, Any]:
+    """Share filtered hours or selected events, and count each archive projection once."""
+    if scope:
+        channels = "scoped e"
+        people = "scoped e CROSS JOIN LATERAL unnest(e.who) x(party_id)"
+        current = "true"
+    else:
+        channels = "viewer_derived.trunked_channel e"
+        people = "viewer_derived.trunked_party e"
+        current = _current(values)
+    # Count systems on the grouped channels, before limiting the list. A party
+    # join here would multiply frames with several identities and lose anonymous ones.
+    rows = await _rows(
+        conn,
+        f"""{scope + "," if scope else "WITH"} channels AS (
+            SELECT freq_hz,system,{_ACTIVITY} FROM {channels} WHERE {current} GROUP BY 1,2),
+        people AS (
+            SELECT CASE WHEN {hours.GROUP} THEN 'groups' ELSE 'handsets' END AS part,
+                p.scheme,p.value,{_PERSON_ACTIVITY} FROM {people} JOIN party p ON p.id=party_id
+            WHERE {current} AND {hours.WHO} GROUP BY 1,2,3),
+        ranked AS (
+            SELECT *,count(*) OVER (PARTITION BY part) AS total,
+                row_number() OVER (PARTITION BY part ORDER BY events DESC,scheme,value) AS pos
+            FROM people)
+        (SELECT 'channels' AS part,freq_hz,system,events,first,last,frames,calls,
+            NULL::text AS scheme,NULL::text AS value,NULL::bigint AS encrypted,
+            count(*) OVER () AS total,sum(events) OVER ()::bigint AS all_events,
+            sum(frames) OVER ()::bigint AS all_frames,(SELECT count(DISTINCT system) FROM channels) AS systems
+            FROM channels ORDER BY events DESC,freq_hz,system LIMIT %(most)s)
+        UNION ALL
+        SELECT part,NULL,NULL,events,first,last,frames,calls,scheme,value,encrypted,total,NULL,NULL,NULL
+        FROM ranked WHERE pos<=%(most)s
+        ORDER BY part,events DESC,freq_hz,system,scheme,value""",
+        values,
+    )
+    result: dict[str, Any] = {"events": 0, "frames": 0, "systems": 0}
+    for part in ("channels", "groups", "handsets"):
+        result[part] = {"rows": [], "total": 0}
+    shown = []
+    for row in rows:
+        part = row["part"]
+        result[part]["total"] = row["total"]
+        item = {key: row[key] for key in ("events", "first", "last", "frames", "calls")}
+        if part == "channels":
+            result.update(
+                events=row["all_events"], frames=row["all_frames"], systems=row["systems"]
+            )
+            item.update(freq_hz=row["freq_hz"], system=row["system"])
+        else:
+            item.update(who=_person(row), encrypted=row["encrypted"])
+            shown.append(item["who"])
+        result[part]["rows"].append(item)
+    await _name(conn, shown)
+    return result
 
 
 async def _rank(
     conn: AsyncConnection, scope: LiteralString | None, values: dict[str, Any], view: str
 ) -> dict[str, Any]:
-    scoped = scope or _totals(view)
-    count: LiteralString = "sum(n)::bigint AS events,min(e.first_t) AS first,max(e.last_t) AS last"
-    activity: LiteralString = f"""{count},
-        coalesce(sum(n) FILTER (WHERE kind='frame'),0)::bigint AS frames,
-        coalesce(sum(n) FILTER (WHERE kind='call'),0)::bigint AS calls"""
+    scoped = scope or _totals(view, values)
     if view == "channels":
         rows = await _rows(
             conn,
             f"""{scoped}
-            SELECT freq_hz,system,{activity},count(*) OVER () AS total
+            SELECT freq_hz,system,{_ACTIVITY},count(*) OVER () AS total
             FROM scoped e GROUP BY 1,2 ORDER BY events DESC,1,2 LIMIT %(most)s""",
             values,
         )
@@ -325,7 +405,7 @@ async def _rank(
         rows = await _rows(
             conn,
             f"""{scoped}
-            SELECT p.scheme,p.value,{activity},coalesce(sum(n) FILTER (WHERE encrypted),0)::bigint AS encrypted,
+            SELECT p.scheme,p.value,{_PERSON_ACTIVITY},
                 count(*) OVER () AS total FROM scoped e
             {people} JOIN party p ON p.id=party_id WHERE {schemes}
             GROUP BY 1,2 ORDER BY events DESC,1,2 LIMIT %(most)s""",
@@ -339,7 +419,7 @@ async def _rank(
         rows = await _rows(
             conn,
             f"""{scoped}, counted AS (
-            SELECT sender,recipient,e.kind,{count} FROM scoped e
+            SELECT sender,recipient,e.kind,{_COUNT} FROM scoped e
             WHERE sender<>recipient GROUP BY 1,2,3)
             SELECT a.scheme,a.value,b.scheme AS to_scheme,b.value AS to_value,
                 events,kind::text,first,last,count(*) OVER () AS total
@@ -420,8 +500,8 @@ async def _counts(
                     SELECT e.n,e.first_t,e.last_t WHERE e.first_t>=lo AND e.last_t<hi
                     UNION ALL SELECT count(*),min(t),max(t) FROM unnest(e.times) t
                     WHERE (e.first_t<lo OR e.last_t>=hi) AND t>=lo AND t<hi HAVING count(*)>0
-                ) b WHERE e.hour<hi AND e.hour+interval '1 hour'>lo
-                AND e.recording NOT IN (SELECT unnest(%(skipped)s::uuid[])) AND {saved})"""
+                ) b WHERE e.hour<hi AND e.hour>lo-interval '1 hour'
+                AND {_current(values)} AND {saved})"""
             return scoped, page
 
     page = await _window(conn, request, where, values, paging.COUNTED, view)
@@ -452,7 +532,7 @@ async def summary(request: Request) -> JSONResponse:
     async with _read(request) as conn:
         scope, page = await _counts(conn, request, values, view, where)
         # Only channels count every event exactly once, including those without identities.
-        scoped = scope or _totals(view if view in ("frames", "timeline") else "channels")
+        scoped = scope or _totals(view if view in ("frames", "timeline") else "channels", values)
         found: dict[str, Any]
         if view in ("frames", "timeline"):
             label = _FRAME if view == "frames" else "activity"
@@ -464,14 +544,7 @@ async def summary(request: Request) -> JSONResponse:
             )
             found = {"breakdown": breakdown, "events": sum(row["events"] for row in breakdown)}
         elif view == "overview":
-            [found] = await _rows(
-                conn,
-                f"""{scoped} SELECT coalesce(sum(n) FILTER (WHERE kind='frame'),0)::bigint AS frames,
-                coalesce(sum(n),0)::bigint AS events,count(DISTINCT system) AS systems FROM scoped""",
-                values,
-            )
-            for part in ("channels", "groups", "handsets"):
-                found[part] = await _rank(conn, scope, values, part)
+            found = await _overview(conn, scope, values)
         else:
             found = await _rank(conn, scope, values, view)
             if "ids" in values:

@@ -85,14 +85,14 @@ Repeat the option for more modes. The search copy keeps its own settings, so rep
 
 ### Browser snapshots
 
-An append-only harvest commits each recording with its calls. The optional
-[page feed](../web-page.md#browse-a-growing-call-store) takes a recording ID high water
-mark and closes each bounded read before sleeping, decoding audio or writing locally.
-It walks the frequency and time index only over call windows. Observations stay in the
-source. A single writer stages the previous snapshot, appends new recordings, refreshes
-transcripts and regroups locally when calls may have changed. An atomic rename publishes
-the closed file. Requests already reading the old file can finish on that version.
-Start a fresh snapshot if recordings are replaced or decoded again.
+The optional [page feed](../web-page.md#browse-a-growing-call-store) takes separate ID high
+water marks for recordings, calls and messages, so a later batch can add rows to an older
+recording. It closes each bounded read before sleeping, opening audio or writing locally.
+New call windows can bring in earlier messages. New messages also match existing windows,
+without scanning old calls. Observations stay in the source. A single writer stages the
+previous snapshot, refreshes transcripts and regroups locally when calls change. An atomic
+rename publishes the snapshot and its cursors together. Requests already reading the old
+file can finish on that version. Start a fresh snapshot if rows are replaced or decoded again.
 
 For a shared harvest the [shared feed](../web-page.md#browse-a-shared-harvest)
 takes accepted attempts from the job ledger. A sealed folder can survive a lost lease,
@@ -778,6 +778,9 @@ one sequential reader to each worker. The overlap-save bank shares each forward
 transform and reuses the candidate channel filter. Every requested detector on the
 same centre and width receives the same cut. The detector registry, evidence rules
 and optional process telemetry are shared with the rest of the application.
+The [optional Linux voice pool](../listen.md#reuse-the-decoder-on-linux) belongs to
+one scan, not the worker process. It can reuse the loaded reader across tunings
+without sharing a socket between recording jobs.
 
 For recordings with many independent sensor channels, set
 `AIRSWEEPER_SENSOR_WORKERS` to the number of concurrent `rtl_433` readers
@@ -855,12 +858,20 @@ packet's own length gives its time on air, and energy on the air before or
 after the packet is not explained. The key, reason and offset stay in the
 viewer's derived tables, which it can rebuild without the rule.
 
+AX.25, FX.25 and IL2P frames have no stored length either. For the direct
+overlap their octets at their own speed give the least time they can take.
+
 A line that never stops and carries no data has no item to name. Its stored
 values are also those of a beacon or an idle transmitter, so the viewer
 asks for a second sign: the place of the line must fit a common clock or
 the receiver's own sample rate. It then says which clock fits, and never
 that the line is interference. A steady line that fits none, or lies
 beside a checked signal in the recording or one of its linked clips, stays unknown.
+
+A line that keeps breaking off gets the same treatment when at least three
+others, spread over 100 kHz, stop and start at the same moments. Separate
+transmitters do not do that. One device can, and so can a gap in the
+recording, so the viewer says only that the lines break off together.
 
 For narrow `observe` cuts, the worker can also keep evidence from the
 individual burst in `facts.fragment`. A whole DMR base data sync fits
@@ -885,9 +896,9 @@ A DMR data packet belongs to the cut containing its header sync. That cut can
 read a bounded stretch of contiguous samples beyond its end to finish checking
 the body. Adjacent saved cuts supply the same context without owning the result.
 A gap cannot complete a packet.
-For the LoRa, Sigfox and pulse-train packet readers, the onset owns the result
-even when its checksum or its end needs samples from a later cut. The bank
-queues this extra context only on the requested tunings. Other readers keep
+For the LoRa, Sigfox, pulse-train and FFSK burst packet readers, the onset owns
+the result even when its checksum or its end needs samples from a later cut. The
+bank queues this extra context only on the requested tunings. Other readers keep
 their original window sizes, and a saved-cut replay uses its neighbours as
 context without replacing them.
 
@@ -909,6 +920,28 @@ therefore resume after interruption without treating a partial backfill
 as a full pass. A failed detector remains
 retryable alongside the completed requests. No recording moves or changes state
 in the catalogue. See [operations](../operations.md#check-known-channels).
+
+### Optional RF health metrics
+
+Set `AIRSWEEPER_RF_HEALTH_DIR` for `record` and `analyse` to an existing Prometheus node exporter
+textfile directory. Use a separate directory for each catalogue. The commands write local files only,
+independently of OTLP job telemetry. The directory must be writable by the commands and readable by
+the exporter.
+
+`record` publishes the last saved capture's dropped sample count, omitting it if the source could
+not measure it. `analyse` publishes the noise floor in dB per survey bin, the fraction of clipped I
+and Q values, and an overload flag using the same clipping threshold as the artefact detector. All
+are gauges for the latest recording in the slice, not running totals. The files contain acquisition
+times and catalogue-local slot numbers, not radio names, tuned frequencies, recording names or decoded
+data. The radio slot is the local catalogue row number. Slice slots follow first insertion order for
+that radio. A change in gain, sample rate or usable width starts a different series. An older recording
+analysed later does not replace a newer reading.
+
+Load the [RF rules](https://github.com/m7kni/airsweeper/blob/main/deploy/airsweeper-rf-health.rules.yml)
+in Prometheus to compare a fresh floor against its rolling history. Match the freshness window to the
+sweep revisit time and the analysis delay. Check the radio and its gain before treating a shift as an
+antenna fault. To disable the metrics, unset the setting and remove the `airsweeper-rf-*.prom` files.
+Clear those files before using the directory with a replacement catalogue.
 
 ### Optional job telemetry
 
@@ -1866,8 +1899,8 @@ and first-name columns only to drop rows. A company name is kept if one of its w
 ltd, limited, plc, llp, cic, council, university, college, school, academy, nhs, trust, hospital, police, fire,
 ambulance, constabulary, authority, airport, port, harbour, railway, network, bbc, corporation, company, association,
 society, club, ministry, agency, department, government. `possible_users(centre_hz, type, location) -> list` returns at
-most 20 rows within 3 kHz, or 12.5 kHz for widths of at least 25 kHz. Named entries come first, then matching
-emissions, then nearer sites when a location is set.
+most 20 rows within 3 kHz of their centre, or within half the licensed channel width for widths of at least 25 kHz.
+Named entries come first, then matching emissions, then nearer sites when a location is set.
 
 ### Verification Plan
 

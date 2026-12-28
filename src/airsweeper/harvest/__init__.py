@@ -21,10 +21,11 @@ from . import amateur, amateur_policy, events, progress, store
 from .decode import EXTRA, Request, Work, init_worker, reader_version, registry, scan
 from .stream import Tuning
 
-# A train outlasts the short windows of a busy bank, so its reader needs the samples after its cut.
-# It joins the table here because every reader's build covers events.py: a new line there would
-# make the finished cuts of all readers outstanding.
+# These readers measure whole transmissions, so they need the samples after their cut. The onset
+# owns the row. They join the table here because every reader's build covers events.py: a new line
+# there would make the finished cuts of all readers outstanding.
 events.LONG_PACKET_LOOKAHEAD["packet-pulse-12"] = PACKET_LOOKAHEAD["pulse_train"]
+events.LONG_PACKET_LOOKAHEAD["packet-ffsk-3b28"] = PACKET_LOOKAHEAD["ffsk_sync"]
 
 
 def parse(channels: Sequence[str]) -> tuple[Request, ...]:

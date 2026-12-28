@@ -29,6 +29,7 @@ const reasons = {
   sideband: (title, away) => `Sideband of a measured pulse train (${title}), ${away}`,
   steady: (title, away, clock) => `${title}. It fits a ${clock} clock`,
   receiver: (title) => `${title}. It fits the receiver's own clock`,
+  together: (title) => `${title}. At least three other lines stop and start at the same moments`,
 };
 
 function overlap({ recording, overlap: match }) {
@@ -273,7 +274,7 @@ function render(view, ctx) {
           data.explained.map((part) => `${part.title} ${count(part.count)}`).join(" · "),
           anchor(including(ctx) ? "Hide explained" : "Show explained",
             here({ ...ctx.filters, after: null, explained: including(ctx) ? null : "1" }))),
-          h("p", { class: "small quiet" }, "A known signal at the same time explains these, or they are steady lines without data that fit a clock. Each one says why. Their protocol remains unknown. Hidden readings stay out of group edits."));
+          h("p", { class: "small quiet" }, "A known signal at the same time explains these, or they are lines without data that fit a clock or break off together. Each one says why. Their protocol remains unknown. Hidden readings stay out of group edits."));
       }
       if (mode === "faint") out.append(noiseLine(ctx, data.hidden));
       if (group && data.reference) return review(ctx, data, group, out, saved);

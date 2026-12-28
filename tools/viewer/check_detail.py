@@ -32,6 +32,11 @@ HOME = "192.0.2.10"
 NESTED = {"length": 12, "flags": {"last": False}, "ports": [7, 9]}
 
 
+def viewer_settings(_folder: Path, _pg: Any) -> str:
+    """Serve the clipboard check at its simulated home network address too."""
+    return f"hosts = ['{HOME}']\n"
+
+
 def _pick(viewer: Viewer, where: str) -> tuple[str, str]:
     row = viewer.pg.execute(
         f"""SELECT e.event_key,r.uid FROM event e JOIN recording r ON r.id=e.recording_id

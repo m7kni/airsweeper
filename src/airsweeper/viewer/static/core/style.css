@@ -9,7 +9,7 @@
   --grid: light-dark(#e7e7e7, #303030);
   --axis: light-dark(#8a8a8a, #757575);
   --s1: light-dark(#257de0, #338ced);
-  --s2: light-dark(#f47230, #e76624);
+  --s2: light-dark(#d65514, #e76624);
   --main: #1b64be;
   --link: light-dark(#1b64be, #6aabf1);
   --wash: light-dark(#257de018, #338ced2b);
@@ -338,7 +338,7 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
   .two { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 640px) {
-  #topf, #helpb, .zone span { display: none; }
+  #topf, .zone span { display: none; }
   #top { gap: 6px; padding: 0 8px; }
   .zone { margin-left: auto; }
   .brand { font-size: 16px; }

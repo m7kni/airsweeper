@@ -1,0 +1,117 @@
+{
+  "apiVersion": 1,
+  "groups": [
+    {
+      "orgId": 1,
+      "name": "Job health",
+      "folder": "airsweeper",
+      "interval": "1m",
+      "rules": [
+        {
+          "uid": "airsweeper-harvest-stopped",
+          "title": "Harvest stopped with work left",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "datasourceUid": "job-prometheus",
+              "relativeTimeRange": {"from": 3600, "to": 0},
+              "model": {
+                "refId": "A",
+                "instant": true,
+                "range": false,
+                "expr": "(time() - topk by (radio_node, radio_role) (1, last_over_time(radio_job_heartbeat_seconds{radio_program=\"radio-harvest\"}[1h])) >= bool 600) and (last_over_time(radio_job_files_waiting{radio_program=\"radio-harvest\"}[1h]) > 0) unless (last_over_time(radio_job_paused_ratio{radio_program=\"radio-harvest\"}[1h]) > 0)"
+              }
+            },
+            {
+              "refId": "B",
+              "datasourceUid": "__expr__",
+              "model": {"refId": "B", "type": "math", "expression": "$A > 0"}
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "0s"
+        },
+        {
+          "uid": "airsweeper-worker-stuck",
+          "title": "Worker stuck",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "datasourceUid": "job-prometheus",
+              "relativeTimeRange": {"from": 600, "to": 0},
+              "model": {
+                "refId": "A",
+                "instant": true,
+                "range": false,
+                "expr": "(time() - (radio_job_worker_last_progress_seconds > 0) > bool 7200) and ignoring (radio_slot) (radio_job_paused_ratio == 0)"
+              }
+            },
+            {
+              "refId": "B",
+              "datasourceUid": "__expr__",
+              "model": {"refId": "B", "type": "math", "expression": "$A > 0"}
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "0s"
+        },
+        {
+          "uid": "airsweeper-disk-low",
+          "title": "Disk nearly full",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "datasourceUid": "job-prometheus",
+              "relativeTimeRange": {"from": 600, "to": 0},
+              "model": {
+                "refId": "A",
+                "instant": true,
+                "range": false,
+                "expr": "radio_job_disk_free_bytes < bool 50000000000"
+              }
+            },
+            {
+              "refId": "B",
+              "datasourceUid": "__expr__",
+              "model": {"refId": "B", "type": "math", "expression": "$A > 0"}
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "0s"
+        },
+        {
+          "uid": "airsweeper-viewer-down",
+          "title": "Viewer down",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "datasourceUid": "job-prometheus",
+              "relativeTimeRange": {"from": 86400, "to": 0},
+              "model": {
+                "refId": "A",
+                "instant": true,
+                "range": false,
+                "expr": "time() - max(last_over_time(radio_job_heartbeat_seconds{radio_program=\"airsweeper\",radio_role=\"viewer\"}[1d])) >= bool 600"
+              }
+            },
+            {
+              "refId": "B",
+              "datasourceUid": "__expr__",
+              "model": {"refId": "B", "type": "math", "expression": "$A > 0"}
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "0s"
+        }
+      ]
+    }
+  ]
+}

@@ -11,6 +11,7 @@ import sys
 import time
 import wave
 from collections import defaultdict
+from collections.abc import Iterator
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -134,6 +135,30 @@ def run(command: list[str], folder: Path, seconds: float) -> None:
         raise ValueError(f"{command[0]} timed out") from error
 
 
+def _discriminator(data: IQ, rate: int, mode: str) -> Iterator[bytes]:
+    # As in the sync bank, estimate the carrier from the power-weighted phase
+    # step. Do not chase traffic beyond half a 6.25 kHz tuning step.
+    limit = 2 * np.pi * 3125 / rate
+    turn = float(np.angle(np.vdot(data[:-1], data[1:])))
+    turn = max(-limit, min(limit, turn))
+    half = 3125 if mode in ("dpmr", "nxdn48") else 6250
+    guard = 64
+    taps = signal.firwin(2 * guard + 1, half, fs=rate)
+    # Shift the filter to the carrier, then remove its phase step at the
+    # discriminator. Overlap both shoulders so block edges cost no samples.
+    band = (taps * np.exp(1j * turn * np.arange(-guard, guard + 1))).astype(np.complex64)
+    correction = np.complex64(np.exp(-1j * turn))
+    block = rate * 10
+    for first in range(0, data.size - 1, block):
+        left = max(0, first - guard)
+        stop = min(first + block + 1, data.size)
+        filtered = np.convolve(data[left : stop + guard], band, "full")
+        part = filtered[first - left + guard : stop - left + guard]
+        fm = np.angle(part[1:] * part[:-1].conj() * correction)
+        # Four counts per Hz leaves headroom for peaks up to about 8 kHz.
+        yield np.clip(fm * (rate * 2 / np.pi), -32767, 32767).astype("<i2").tobytes()
+
+
 def decode(
     decoder: Decoder, folder: Path, tx: Transmission, iq: IQ, dmr_rows=None
 ) -> tuple[list[Call], list[Fix]]:
@@ -151,12 +176,8 @@ def decode(
             out.setparams((1, 2, decoder.rate, 0, "NONE", ""))
             # Supply a lead-in for sync acquisition even when the cut begins inside a call.
             out.writeframesraw(bytes(decoder.rate // 5))
-            for first in range(1, data.size, decoder.rate * 10):
-                part = data[first - 1 : first + decoder.rate * 10]
-                fm = np.angle(part[1:] * part[:-1].conj())
-                out.writeframesraw(
-                    np.clip(fm * (decoder.rate * 4 / np.pi), -32767, 32767).astype("<i2").tobytes()
-                )
+            for pcm in _discriminator(data, decoder.rate, tx.mode):
+                out.writeframesraw(pcm)
             out.writeframes(bytes(decoder.rate))
     seconds = data.size / decoder.rate
     if isinstance(decoder, Dsd) and tx.mode != "m17":

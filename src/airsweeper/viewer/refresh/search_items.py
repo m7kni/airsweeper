@@ -12,7 +12,7 @@ from uuid import UUID
 from psycopg import AsyncConnection
 
 from airsweeper.harvest.copies import CARRIER
-from airsweeper.viewer import alerts, content, jobs, refresh
+from airsweeper.viewer import content, jobs, refresh
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.ids import Identity
@@ -273,6 +273,7 @@ async def _follow_edits(db: Database) -> None:
 
 async def transcripts(db: Database) -> None:
     """A transcript can arrive, change or go without a new load of its recording."""
+    refresh.discover()
     async with refresh.writing(db) as conn:
         if not await refresh.ready(conn):
             return
@@ -293,15 +294,13 @@ async def transcripts(db: Database) -> None:
     for start in range(0, len(changed), 1000):
         async with refresh.writing(db) as conn:
             if await refresh.ready(conn):
+                # A reader must not stamp old words after this invalidation commits.
+                await conn.execute("SELECT pg_advisory_xact_lock(%s)", (refresh._LOCK,))
                 await refresh.hold_search(conn)
                 batch = changed[start : start + 1000]
                 await _items(conn, batch)
                 # New words do not change the loader's stamp. Check only the affected recordings.
-                await conn.execute(
-                    """UPDATE viewer_derived.loaded SET stamp=NULL WHERE step=%s
-                    AND recording=ANY(%s) AND EXISTS(SELECT FROM viewer.follow WHERE alert_on)""",
-                    (alerts.STEP, list({rec for rec, _ in batch})),
-                )
+                await refresh.invalidate_readers(conn, STEP, list({rec for rec, _ in batch}))
 
 
 @jobs.every(60)

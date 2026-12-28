@@ -652,10 +652,15 @@ def sigfox(baud: int, kinds: tuple[int, ...]) -> Generator:
     )
 
 
+def _knx_burst(_: np.random.Generator) -> IQ:
+    return knx()
+
+
 GENERATORS = (
     sigfox(100, (0, 1, 2, 3, 4)),
     zwave("R3"),
     wmbus(("T", "C")),
+    _generator("knx-rf", 16 * 32_768, 190_000, (868_300_000, 868_300_000), _knx_burst, (0.2, 0.5)),
     x3d(),
     _generator("ramses2", 460_800, 150_000, (868_300_000, 868_300_000), ramses, (0.2, 0.4)),
     _generator("toyota-tpms", 461_520, 100_000, (433_920_000, 433_920_000), toyota, (0.2, 0.4)),
