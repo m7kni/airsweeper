@@ -86,9 +86,13 @@ def _paired_export(tmp_path, dsn):
     settings, store, manifest, records = export(tmp_path, dsn)
     with closing(sqlite3.connect(manifest.parent / "harvest.db")) as db, db:
         for i, flag in enumerate((True, False, False, None)):
-            fields = dict(
-                source="11", destination="22", time_basis="onset", colour=5, encrypted=flag
-            )
+            fields = {
+                "source": "11",
+                "destination": "22",
+                "time_basis": "onset",
+                "colour": 5,
+                "encrypted": flag,
+            }
             if i == 2:
                 fields["privacy_evidence"] = "embedded LC"
             db.execute(
@@ -109,14 +113,16 @@ def _paired_export(tmp_path, dsn):
     return [settings, "load", "--legacy", str(store)]
 
 
-def test_offline_copy_decisions(postgres, tmp_path):
+def test_offline_copy_decisions(postgres, tmp_path, capsys):
     pg, dsn = postgres
     load = _paired_export(tmp_path, dsn)
-    for _ in range(2):
+    for changes in (1, 0):
         cluster.command(load)
+        output = capsys.readouterr().out
         assert pg.execute("SELECT count(*) FROM radio.call").fetchone() == (4,)
         assert not mark_copies.correct(pg), "pending copy decisions after load"
         assert not mark_copies.correct(pg, clear=True), "pending copy confirmations after load"
+        assert f"copies marked {changes} confirmed {changes}" in output
         assert pg.execute("""SELECT e.encrypted,c.mp3 IS NOT NULL
             FROM radio.event e JOIN radio.call c ON c.event_id=e.id
             ORDER BY e.freq_hz""").fetchall() == [
@@ -153,6 +159,14 @@ def test_offline_copy_verification(postgres, tmp_path, monkeypatch, pending):
     assert pg.execute("SELECT count(loaded) FROM radio.harvest_job").fetchone() == (0,)
     cluster.command(load)
     assert pg.execute("SELECT count(*) FROM radio.call").fetchone() == (4,)
+
+    def outstanding(conn, *, clear):
+        return {"pending": [1]} if clear == pending else {}
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mark_copies, "correct", outstanding)
+        with pytest.raises(leases.PlanError, match="copy"):
+            cluster.command([load[0], "finalise", *load[2:]])
 
 
 def test_ordinary_seed_requires_observations(postgres, tmp_path, capsys):

@@ -58,11 +58,43 @@ def _dedicated(pg):
            recording_id int UNIQUE NOT NULL REFERENCES recording ON DELETE CASCADE,digest text NOT NULL)""")
 
 
+def _offline(pg, plan):
+    """Only the offline acceptance command installs receipts on a paused plan."""
+    if (
+        not plan
+        or not pg.execute("""SELECT 1 FROM pg_attribute
+            WHERE attrelid=to_regclass('radio.harvest_job')
+            AND attname='offline_receipt' AND NOT attisdropped""").fetchone()
+    ):
+        return False
+    return bool(
+        pg.execute(
+            "SELECT 1 FROM radio.harvest_job WHERE plan=%s AND offline_receipt IS NOT NULL LIMIT 1",
+            (plan,),
+        ).fetchone()
+    )
+
+
+def _check_copies(pg, *, apply=False):
+    from .mark_copies import correct
+
+    marked = confirmed = 0
+    if apply:
+        marked = sum(map(len, correct(pg, apply=True).values()))
+        confirmed = sum(map(len, correct(pg, apply=True, clear=True).values()))
+    for clear in (False, True):
+        if correct(pg, clear=clear):
+            raise PlanError("pending copy decisions; repeat the offline load")
+    return marked, confirmed
+
+
 def refresh(pg, plan, *, final=False, rollup=False):
     """Group live calls and refresh hourly counts at finalisation or a move batch boundary."""
     initialise(pg)
     with pg.transaction():
         pg.execute("SELECT pg_advisory_xact_lock(119323301)")
+        if _offline(pg, plan):
+            _check_copies(pg)
         if final or rollup:
             if (
                 final
@@ -177,12 +209,29 @@ def sidecars(results):
 
 
 def consume(pg, cfg, plan, legacy, load, ordinal=None):
-    """The recording and loaded mark commit together. One bad recording cannot block another."""
+    """Publish an offline batch only after both copy passes and their checks."""
+    if load:
+        initialise(pg)
+    offline = load and _offline(pg, plan)
+    # Individual recordings still use savepoints. No other connection can read
+    # restored calls or their media references between import and verification.
+    with pg.transaction() if offline else nullcontext():
+        if offline:
+            pg.execute("SELECT pg_advisory_xact_lock(119323301)")
+        checked, failed, updated = _consume(pg, cfg, plan, legacy, load, ordinal, offline)
+        corrections = _check_copies(pg, apply=True) if offline else None
+    if corrections is not None:
+        print("copies marked", corrections[0], "confirmed", corrections[1])
+    print("loaded" if load else "verified", checked, "failed", failed, flush=True)
+    if updated:
+        print("topped up", updated)
+
+
+def _consume(pg, cfg, plan, legacy, load, ordinal, offline):
     snapshot = None
     checked = failed = updated = 0
     grouped = time.monotonic()
     if load:
-        initialise(pg)
         results = _jobs(pg, plan, ordinal)
     else:
         results = pg.execute(
@@ -234,6 +283,8 @@ def consume(pg, cfg, plan, legacy, load, ordinal=None):
                     ).fetchone()
                     if not job:
                         continue
+                    if job[0] and not offline:
+                        raise PlanError("offline import started; repeat the load")
                     old_layout = _check_layout(local)
                     key = hashlib.sha256(f"recording:{plan}:{i}".encode()).hexdigest()
                     listen_search.sync(
@@ -269,12 +320,10 @@ def consume(pg, cfg, plan, legacy, load, ordinal=None):
                 (error, plan, i, digest, topup),
             )
             failed += 1
-        if load and time.monotonic() - grouped >= 3600:
+        if load and not offline and time.monotonic() - grouped >= 3600:
             refresh(pg, plan)
             grouped = time.monotonic()
-    print("loaded" if load else "verified", checked, "failed", failed, flush=True)
-    if updated:
-        print("topped up", updated)
+    return checked, failed, updated
 
 
 def compare(pg, cfg, plan, legacy, clips_path):

@@ -2419,8 +2419,14 @@ these observations. It adds a nullable `offline_receipt` JSON column to
 `radio.harvest_job` and records the selected job and result together. The
 loader checks the receipt against the locked job. A historical call keeps
 both observations unset and records the reason. It keeps the original
-playback decision and takes no part in regrouping. The Calls page counts
-these calls under the same filters as the list.
+playback decision subject to the copy checks and takes no part in regrouping.
+The Calls page counts these calls under the same filters as the list.
+
+An offline load holds the replica writer lock in one transaction. It applies
+the copy marks, then confirms clear copies and checks both passes again
+before the calls and their load marks become visible. The hourly regroup
+does not run during the load. Ordinary plans still commit each recording
+separately.
 
 The source key hashes UTF-8 `recording:PLAN:ORDINAL` or `clips:PLAN:SQLITE_ID`
 with SHA-256. The job's attempt and the directory never enter that key.
