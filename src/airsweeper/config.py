@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import tomllib
 import types
 from dataclasses import MISSING, dataclass, field, fields, is_dataclass
@@ -98,8 +99,13 @@ class Location:
     longitude: float
 
 
+DEFAULT_SOAPY_DRIVERS = ("bladerf",)
+
+
 @dataclass(frozen=True, slots=True)
 class Radio:
+    """Requested settings, not a report of what the hardware applied."""
+
     label: str
     driver: str
     serial: str = ""
@@ -107,6 +113,25 @@ class Radio:
     gain: str | float = "auto"
     low_hz: int = 0
     high_hz: int = 0
+    antenna: str | None = None
+    antenna_port: int | None = None
+    bias_t: bool | None = None
+    ppm: float | None = None
+    agc: bool | None = None
+    gains: dict[str, float] = field(default_factory=dict, hash=False)
+    bandwidth_hz: int | None = None
+    direct_sampling: int | None = None
+    clock_source: str | None = None
+    time_source: str | None = None
+    soapy_driver: str | None = None
+    channel: int = 0
+    allowed_drivers: tuple[str, ...] = DEFAULT_SOAPY_DRIVERS
+    device_args: dict[str, str] = field(default_factory=dict, repr=False, hash=False)
+    stream_args: dict[str, int] = field(default_factory=dict, hash=False)
+
+    def __post_init__(self) -> None:
+        # The recorder and live guard reconstruct Radio from JSON, where tuples become lists.
+        object.__setattr__(self, "allowed_drivers", tuple(self.allowed_drivers))
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +190,14 @@ def _convert(value: Any, hint: Any, where: str) -> Any:
         if len(value) != len(args):
             raise ConfigError(f"{where} must have {len(args)} values")
         return tuple(_convert(v, a, where) for v, a in zip(value, args, strict=True))
+    if origin is dict:
+        if not isinstance(value, dict):
+            raise ConfigError(f"{where} must be a table")
+        _, item_hint = get_args(hint)  # TOML table keys are always strings.
+        try:
+            return {key: _convert(item, item_hint, where) for key, item in value.items()}
+        except ConfigError:
+            raise ConfigError(f"{where} values must be {item_hint.__name__}") from None
     if is_dataclass(hint):
         if not isinstance(value, dict):
             raise ConfigError(f"{where} must be a table")
@@ -209,12 +242,78 @@ def _check(config: Config) -> None:
         if radio.rate_hz < 0:
             raise ConfigError(f"radio {radio.label}: rate_hz cannot be less than 0")
         _check_gain(radio.gain, {"auto"})
+        _check_front_end(radio)
+        _check_soapy(radio)
     for plan in config.passes:
         if plan.seconds <= 0 or plan.visits < 1:
             raise ConfigError(f"pass {plan.name}: seconds and visits must be more than zero")
         if any(low >= high for low, high in plan.ranges_mhz):
             raise ConfigError(f"pass {plan.name}: a range must run from low to high")
         _check_gain(plan.gain, {"", "auto"})
+
+
+def _check_front_end(radio: Radio) -> None:
+    where = f"radio {radio.label}"
+    if radio.antenna is not None and not _radio_text(radio.antenna):
+        raise ConfigError(f"{where}: antenna must be a non-empty name without NUL")
+    if radio.antenna_port is not None and radio.antenna_port < 0:
+        raise ConfigError(f"{where}: antenna_port cannot be less than 0")
+    if radio.ppm is not None and not math.isfinite(radio.ppm):
+        raise ConfigError(f"{where}: ppm must be finite")
+    if radio.gains.keys() - {"lna", "mixer", "vga"}:
+        raise ConfigError(f"{where}: gains only accepts lna, mixer and vga")
+    if any(not math.isfinite(gain) for gain in radio.gains.values()):
+        raise ConfigError(f"{where}: gains must be finite")
+    if radio.bandwidth_hz is not None and radio.bandwidth_hz <= 0:
+        raise ConfigError(f"{where}: bandwidth_hz must be positive")
+    if radio.direct_sampling is not None and (
+        radio.driver != "rtlsdr" or radio.direct_sampling not in (0, 1, 2)
+    ):
+        raise ConfigError(f"{where}: direct_sampling needs rtlsdr and 0 (off), 1 (I) or 2 (Q)")
+    for key, value in (("clock_source", radio.clock_source), ("time_source", radio.time_source)):
+        if value is not None and value not in {"internal", "external", "gpsdo"}:
+            raise ConfigError(f"{where}: {key} must be internal, external or gpsdo")
+
+
+def _radio_text(value: str) -> bool:
+    return bool(value.strip()) and "\0" not in value
+
+
+def _check_soapy(radio: Radio) -> None:
+    where = f"radio {radio.label}"
+    driver = radio.soapy_driver
+    if radio.driver != "soapy":
+        if (
+            driver is not None
+            or radio.channel != 0
+            or radio.allowed_drivers != DEFAULT_SOAPY_DRIVERS
+            or radio.device_args
+            or radio.stream_args
+        ):
+            raise ConfigError(f"{where}: SoapySDR settings need driver = 'soapy'")
+        return
+    if radio.channel < 0:
+        raise ConfigError(f"{where}: channel cannot be less than 0")
+    if any(not _radio_text(name) for name in radio.allowed_drivers):
+        raise ConfigError(f"{where}: allowed_drivers needs non-empty names without NUL")
+    if driver is None and (radio.channel or radio.device_args or radio.stream_args):
+        raise ConfigError(f"{where}: channel and arguments need an explicit soapy_driver")
+    if ("bladerf" if driver is None else driver) not in radio.allowed_drivers:
+        raise ConfigError(f"{where}: soapy_driver is not in allowed_drivers")
+    if driver == "sdrplay":
+        raise ConfigError(f"{where}: soapy_driver sdrplay needs a separate process")
+    if radio.device_args.keys() & {"driver", "serial", "label"} or any(
+        not _radio_text(key) or not _radio_text(value) for key, value in radio.device_args.items()
+    ):
+        raise ConfigError(f"{where}: invalid device_args")
+    if driver == "remote" and "remote" not in radio.device_args:
+        raise ConfigError(f"{where}: remote soapy_driver needs an explicit endpoint in device_args")
+    if radio.stream_args and (
+        driver != "remote"
+        or radio.stream_args.keys() - {"remote:mtu", "remote:window"}
+        or any(not 0 < value < 2**31 for value in radio.stream_args.values())
+    ):
+        raise ConfigError(f"{where}: stream_args only accepts positive SoapyRemote MTU and window")
 
 
 def _check_gain(gain: str | float, words: set[str]) -> None:
