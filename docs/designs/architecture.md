@@ -1331,6 +1331,28 @@ MHz is therefore about 160 GB, against 360 GB without scaling. That difference i
 Metadata follows SigMF 1.2, with an `airsweeper` extension for gain, scale, dropped samples and pass name. It holds no
 radio serial number, no location, and no host name. Radios have a user-chosen label. The compressed file ends
 `.sigmf-data.zst`, which is not part of the SigMF standard, so `airsweeper export` writes a standard pair.
+The archive hashes the compressed dataset. An export hashes the plain dataset instead. Gap markers index
+the original clock without adding samples to either dataset. A collection hashes each exported metadata file,
+not the source sidecar. See [Exchange recordings](../operations.md#exchange-recordings).
+
+The [SigMF project extensions](https://github.com/sigmf/SigMF/tree/v1.2.6/extensions)
+(CC BY-SA 4.0) define `antenna`, `capture_details` and `signal` version 1.0.0.
+Only generic antenna types and known calibrations cross the recording boundary.
+The analysis companion uses the catalogue's SNR, chronological reference numbers and
+recognised standards. It never infers channel bandwidth from occupied bandwidth.
+No upstream text, schema or implementation is bundled.
+
+An optional `.iqz` copy keeps bit planes out of ordinary IQ readers. Each second of `ci16_le`
+uses an independent bit shuffle and Zstd frame. A JSON footer holds the byte offsets including
+the end and the metadata of the restored pair. A four-byte little-endian footer length and `IQZ1`
+end the file. Import restores the ordinary pair before handing it to the usual readers.
+
+[Retention](../operations.md#manage-wideband-copies) applies only to derived wideband copies.
+The command reads finished catalogue rows, takes the analyser lock for changes and uses
+`maintain.cut` to carve each analysed observation. Before removing a managed copy it checks
+the original and copy against the receipt, checks both levels of the clip collection hashes,
+then publishes the closed clip directory. The original recording and analysis remain the source
+of truth. No change to an analysis or to its existing removal settings is implied.
 
 ### Catalogue
 

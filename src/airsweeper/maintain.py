@@ -31,19 +31,61 @@ from airsweeper.model import (
 )
 from airsweeper.naming import from_findings
 from airsweeper.receiver import mark
-from airsweeper.sigmf import Meta, Reader, RecordingError, meta_path, read_meta, write_meta
+from airsweeper.sigmf import (
+    Meta,
+    Reader,
+    RecordingError,
+    file_sha512,
+    read_meta,
+    write_meta,
+)
 from airsweeper.storage import Folder
 from airsweeper.taxonomy import load
 
 BLOCK_S = 1.0
+
+# SigMF v1.2.6 extensions/signal v1.0.0. A measured width isn't a channel plan.
+# Only describe standards identified by the analysis, never a particular emitter.
+_STANDARDS = {
+    "ax25-1200": "AX.25",
+    "ax25-9600": "AX.25",
+    "aprs": "APRS",
+    "dmr": "DMR",
+    "dstar": "D-STAR",
+    "m17": "M17",
+    "pocsag": "POCSAG",
+    "flex": "FLEX",
+    "lorawan": "LoRaWAN",
+    "lora": "LoRa",
+    "wmbus": "Wireless M-Bus",
+    "dab": "DAB",
+    "dvb-t": "DVB-T",
+    "dvb-t2": "DVB-T2",
+    "lte": "LTE",
+}
 
 
 def bring_in(folder: Folder, catalogue: Catalogue, path: Path, move: bool = False) -> str:
     """Check a SigMF recording and copy it into the data folder. Returns its name there."""
     source = path if path.name.endswith(".sigmf-meta") else path.with_suffix(".sigmf-meta")
     meta = read_meta(source)
+    if meta.removed:
+        raise RecordingError(f"{source.name}: metadata only")
+    expected = json.loads(source.read_text("utf-8"))["global"].get("core:sha512")
+    if expected is not None and expected != file_sha512(source.parent / meta.file):
+        raise RecordingError(f"{source.name}: dataset hash mismatch")
     if start_utc(meta.start) is None:
         raise RecordingError(f"{source.name}: invalid capture start")
+    if move and (
+        meta.frames
+        or meta.driver
+        or meta.rf_chain is not None
+        or meta.global_index is not None
+        or expected is not None
+    ):
+        raise RecordingError(
+            "archives, checksummed pairs and hardware readbacks can only be copied"
+        )
     if meta.samples < meta.rate_hz // 10:
         raise RecordingError(f"{source.name}: shorter than a tenth of a second")
     with Reader(source.parent, meta) as reader:
@@ -52,7 +94,10 @@ def bring_in(folder: Folder, catalogue: Catalogue, path: Path, move: bool = Fals
     base = re.sub(r"[^A-Za-z0-9._-]+", "-", meta.name).strip(".-")[:120] or "recording"
     name = base
     for number in itertools.count(2):
-        if not meta_path(folder.recordings, name).exists():
+        if not any(
+            (folder.recordings / f"{name}{suffix}").exists()
+            for suffix in (".sigmf-meta", ".sigmf-data", ".sigmf-data.zst", ".part")
+        ):
             break
         name = f"{base}-{number}"
     ending = ".sigmf-data.zst" if meta.frames else ".sigmf-data"
@@ -66,7 +111,7 @@ def bring_in(folder: Folder, catalogue: Catalogue, path: Path, move: bool = Fals
     # only the fields that airsweeper knows are kept, so an author's name or a location is not copied
     radio = re.sub(r"[^A-Za-z0-9-]+", "-", meta.radio)[:40] or "import"
     kept = replace(meta, name=name, file=target.name, radio=radio, visit=0, part=0, pass_name="")
-    write_meta(folder.recordings, kept)
+    write_meta(folder.recordings, kept, dataset_sha512=expected)
     if move:
         source.unlink()
     catalogue.add_recording(kept, target.stat().st_size, surveyed=False)
@@ -133,6 +178,16 @@ def annotations(
             "core:comment": "; ".join(parts),
             "core:generator": f"airsweeper {__version__}",
         }
+        if row["certainty"] >= Certainty.MEASURED:
+            if standard := _STANDARDS.get(row["type"]):
+                what["signal:detail"] = {"type": "digital", "standard": standard}
+            elif row["type"] in ("nfm-voice", "wfm", "am-voice"):
+                what["signal:detail"] = {
+                    "type": "analog",
+                    "mod_class": "am" if row["type"] == "am-voice" else "fm",
+                }
+        if made.calibrated:
+            what["capture_details:SNRdB"] = row["snr_db"]
         # a signal so weak that only the average shows it has no times, and is taken as steady
         for begin, stop in json.loads(row["spans"]) or [(start, end)]:
             if min(stop, end) > max(begin, start):
@@ -141,7 +196,11 @@ def annotations(
                 last = max(first + 1, min(made.samples, round((stop - start) * made.rate_hz)))
                 place = {"core:sample_start": first, "core:sample_count": last - first}
                 out.append(place | what)
-    return sorted(out, key=lambda note: note["core:sample_start"])
+    out.sort(key=lambda note: note["core:sample_start"])
+    if made.calibrated:
+        for index, note in enumerate(out, 1):
+            note["capture_details:signal_reference_number"] = f"{made.name}-{index}"
+    return out
 
 
 def cut(
@@ -153,6 +212,8 @@ def cut(
     start: float = 0.0,
     seconds: float | None = None,
     catalogue: Catalogue | None = None,
+    *,
+    clip_number: int | None = None,
 ) -> Meta:
     """Write part of a recording's spectrum as a small SigMF pair in 32-bit floats, with what was found there."""
     if low_hz >= high_hz:
@@ -169,6 +230,8 @@ def cut(
     centre = (low_hz + high_hz) // 2
     out.mkdir(parents=True, exist_ok=True)
     name = f"{meta.name}_cut_{round(low_hz / 1000)}-{round(high_hz / 1000)}"
+    if clip_number is not None:
+        name = f"{meta.name}_clip_{clip_number:06d}"
     first, last = round(start * meta.rate_hz), round((start + length) * meta.rate_hz)
     placed = sum(count for _, count in meta.gaps) == meta.dropped
     inside = [(at - first, count) for at, count in meta.gaps if first < at < last]
@@ -203,7 +266,14 @@ def cut(
                 written += piece.size
     made = replace(made, samples=written)
     begun = first / meta.rate_hz
-    write_meta(out, made, annotations(catalogue, meta.name, made, begun) if catalogue else ())
+    write_meta(
+        out,
+        made,
+        annotations(catalogue, meta.name, made, begun) if catalogue else (),
+        dataset_sha512=file_sha512(out / made.file) if clip_number is not None else None,
+        source_name=meta.name,
+        public=True,
+    )
     return made
 
 
