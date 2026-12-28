@@ -128,6 +128,11 @@ def read_counted(iq, rate, mode):
     attempts = []
     for left, start, hz in blocks(iq, rate):
         if mode == "il2p":
+            # The phase of FFT round-off in a silent interval can set the
+            # slicer above both tones of an isolated burst. Ignore phase
+            # below -100 dB relative to this block, not an absolute level.
+            amplitude = np.abs(iq[left : left + hz.size])
+            hz[amplitude < amplitude.max() * 1e-5] = 0
             for offset, speed, data in _il_words(hz, rate):
                 sample = left + offset
                 if not start <= sample < start + 4 * rate:
