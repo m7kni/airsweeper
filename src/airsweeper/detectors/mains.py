@@ -25,14 +25,14 @@ BAUD = float(_CLOCK)
 _PHASES = 8
 _OFFSETS = (0, -1000, 1000, -2000, 2000)
 _PREFIX = np.unpackbits(np.frombuffer(bytes.fromhex("aaaaaa69817e96"), dtype=np.uint8)).tobytes()
-_TYPES = {30: "short", 34: "medium", 61: "long"}
+_TYPES = {30: "short", 34: "medium", 38: "length-38", 56: "length-56", 61: "long"}
 _VOLTAGE = Fact("V", 90, 265)
 _FREQUENCY = Fact("Hz", 45, 65)
 
 
 def _certainty(context: Context) -> Certainty:
     # Under independent fair noise bits, each alignment needs 24 preamble,
-    # 32 sync and 16 check bits, plus one of three lengths in eight bits.
+    # 32 sync and 16 check bits, plus one of the supported lengths in eight bits.
     # Union bound, not assuming independent trials. Charge the entire recording
     # at every integer Hz of tuning, all phases and double for window overlap.
     trials = 2 * context.rate_hz * _PHASES * len(_OFFSETS) * math.ceil(context.seconds * BAUD)
