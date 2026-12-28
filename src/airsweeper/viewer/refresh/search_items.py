@@ -35,7 +35,7 @@ _ROWS: LiteralString = """INSERT INTO viewer_derived.search_item(recording,uid,e
     SELECT r.uid,e.uid,e.id,e.t,e.freq_hz,e.kind::text,coalesce(p.name,''),e.checked::text,e.encrypted,
         coalesce(w.ids,'{}'),(SELECT d.text FROM radio.document d
             WHERE d.event_id=e.id AND d.part='message' AND NOT {encrypted}),
-        CASE WHEN NOT {encrypted} THEN {said} END,
+        CASE WHEN NOT {encrypted} AND ({short}) IS NOT TRUE THEN {said} END,
         coalesce(w.found,'{}'),coalesce(w.names,'{}'),
         ARRAY(SELECT DISTINCT g.name FROM viewer.item_tag g
             WHERE g.key=e.event_key AND g.recording=r.uid ORDER BY 1),
@@ -67,7 +67,7 @@ async def _insert(conn: AsyncConnection) -> LiteralString:
     """The statement that makes rows. An older search copy has no transcripts by model."""
     by_model = await refresh.existing(conn, "radio.transcript")
     said = _SAID if by_model else _JOINED
-    rows = _ROWS.replace("{encrypted}", content.ENCRYPTED)
+    rows = _ROWS.replace("{encrypted}", content.ENCRYPTED).replace("{short}", content.SHORT_CALL)
     return rows.replace("{heard}", _HEARD).replace("{said}", said)
 
 
@@ -80,7 +80,7 @@ async def _recording(conn: AsyncConnection, recording: UUID) -> None:
     await conn.execute(
         f"""WITH wanted AS MATERIALIZED ({_WORTH} AND r.uid=%(recording)s
             UNION {_EDITED} AND v.recording=%(recording)s) {await _insert(conn)}""",
-        {"recording": recording},
+        {"recording": recording} | content.SHORT_PARAMS,
     )
 
 
@@ -101,7 +101,7 @@ async def _items(conn: AsyncConnection, places: Collection[Place]) -> None:
         f"""WITH wanted AS MATERIALIZED (
             {_WORTH} AND (r.uid,e.uid) IN (SELECT recording,uid FROM {given})
             UNION {_EDITED} AND (r.uid,e.uid) IN (SELECT recording,uid FROM {given})) {await _insert(conn)}""",
-        values,
+        values | content.SHORT_PARAMS,
     )
     # A recording that no refresh has read must be known too, or its rows would outlive it.
     await conn.execute(
@@ -279,7 +279,9 @@ async def transcripts(db: Database) -> None:
             f"""SELECT r.uid,e.uid FROM radio.call c JOIN radio.event e ON e.id=c.event_id
             JOIN radio.recording r ON r.id=e.recording_id
             JOIN viewer_derived.search_item s ON s.recording=r.uid AND s.uid=e.uid
-            WHERE s.heard IS DISTINCT FROM {_HEARD}"""
+            WHERE s.heard IS DISTINCT FROM {_HEARD}
+            OR (s.transcript IS NOT NULL AND {content.SHORT_CALL})""",
+            content.SHORT_PARAMS,
         )
         changed = await rows.fetchall()
     # Making a row again reads the item anew, so it does not matter what happened in between.

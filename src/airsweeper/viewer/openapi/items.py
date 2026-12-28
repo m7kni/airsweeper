@@ -103,7 +103,7 @@ SCHEMAS = {
             obj(
                 model=nullable(S),
                 version=nullable(S),
-                state=enum("done", "no speech", "failed"),
+                state=enum("done", "no speech", "failed", "too_short"),
                 text=nullable(S),
                 optional={"language": nullable(S), "failure": nullable(S)},
             )
