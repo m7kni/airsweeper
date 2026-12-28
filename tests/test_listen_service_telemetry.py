@@ -355,3 +355,23 @@ def test_search_failure_keeps_class_and_frames(tmp_path, local_otlp, capsys, mod
     assert [a["exception.type"] for a in failure] == ["FileNotFoundError"]
     assert "listen_search.py:" in failure[0]["exception.stacktrace"]
     assert_no_payload(receiver, [])
+
+
+def test_search_failure_withholds_unsafe_class_name(tmp_path, local_otlp, monkeypatch):
+    import psycopg
+
+    dsn = tmp_path / "dsn"
+    dsn.write_text("unused")
+    dsn.chmod(0o600)
+    unsafe_error = type(MARKERS[0], (ValueError,), {})
+
+    def fail(*args, **kwargs):
+        raise unsafe_error(MARKERS[2])
+
+    monkeypatch.setattr(psycopg, "connect", fail)
+    assert cli.main(["listen", "embed", "--dsn-file", str(dsn), "--settings", str(dsn)]) == 1
+    logs, _, _ = signals(local_otlp)
+    (failure,) = [attributes(log) for log in logs if log.body.string_value == "failure"]
+    assert failure["exception.type"] == "Error"
+    assert failure["exception.message"] == "Operation failed"
+    assert_no_payload(local_otlp, [])

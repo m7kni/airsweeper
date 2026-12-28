@@ -15,6 +15,7 @@ from tests.test_listen_service_telemetry import (
     attributes,
     metric_points,
 )
+from tests.test_telemetry import signals
 
 pytest_plugins = ("tests.test_listen_service_telemetry",)
 
@@ -340,10 +341,12 @@ def test_embedding_service_reservation_telemetry(
     args = ["listen", "embed", "--dsn-file", str(dsn), "--settings", str(config)]
     listen_search.initialise(pg)
     source = tmp_path / "source.db"
+    rejection_classes = {}
     for i, (text, status) in enumerate(
         [
             ("Please bring the spare batteries.", 200),
             (f"Please bring the {MARKERS[1]} box.", 429),
+            (f"Please bring the {MARKERS[1]} crate.", 503),
         ]
     ):
         with listen_store.run(source, {"data": True}) as (db, run):
@@ -387,16 +390,34 @@ def test_embedding_service_reservation_telemetry(
             "lifetime": pytest.approx(float(dollars / 10)),
         }
         points = metric_points(receiver, "http.client.request.duration", "histogram")
-        assert [attributes(p)["http.response.status_code"] for p in points] == [status]
+        (duration,) = [attributes(p) for p in points]
+        logs, spans, _ = signals(receiver)
+        (client,) = [attributes(span) for span in spans if span.kind == span.SPAN_KIND_CLIENT]
+        for fields in (duration, client):
+            assert fields["http.response.status_code"] == status
+            assert fields.get("error.type") == (str(status) if status != 200 else None)
+            assert "gen_ai.request.model" not in fields
+        failures = [attributes(log) for log in logs if log.body.string_value == "failure"]
+        if status == 200:
+            assert not failures
+        else:
+            (failure,) = failures
+            rejection_classes[status] = failure["exception.type"]
+            assert failure["exception.message"] == "Operation failed"
+            assert "listen_embed.py:" in failure["exception.stacktrace"]
+            assert all(b"embedding request failed" not in body for _, body in receiver)
         assert requests[-1][1]["Example"] == MARKERS[3]
         assert json.loads(requests[-1][2])["input"] == [text]
         assert_no_payload(receiver, requests)
     # A reserved failure never sends again or spends twice.
     assert cli.main([*args, "--execute"]) == 0
-    assert len(requests) == 2
+    assert len(requests) == 3
     assert pg.execute("SELECT sum(tokens),sum(dollars) FROM radio.budget").fetchone() == (
         tokens,
         dollars,
+    )
+    assert rejection_classes == {429: "EmbeddingRejectedError", 503: "EmbeddingRejectedError"}, (
+        "expected a safe exception class for both gateway refusals"
     )
 
 
