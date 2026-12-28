@@ -418,7 +418,8 @@ def _scoped_inputs(name: str) -> set[str]:
 
 
 @cache
-def _build(name: str | None) -> bytes:
+def build(name: str | None) -> str:
+    """Fingerprint an installed reader, or just the shared inputs for None."""
     # Hash the shared inventory once per process. It has the same lifetime as
     # the individual builds, including when a caller clears the cache.
     package = Path(listen_fields.__file__).parent
@@ -430,7 +431,7 @@ def _build(name: str | None) -> bytes:
             if path.suffix in {".py", ".toml"}
         )
     else:
-        digest.update(_build(None))
+        digest.update(bytes.fromhex(build(None)))
         sources = _scoped_inputs(name)
     for source in sorted(sources):
         digest.update(source.encode() + b"\0")
@@ -443,15 +444,7 @@ def _build(name: str | None) -> bytes:
         ):
             digest.update(hashlib.sha256(Path(manifest).read_bytes()).digest())
         digest.update(keyring_input(name))
-    return digest.digest()
-
-
-def build(name: str) -> str:
-    """Fingerprint the installed reader, its helpers and shared package inputs."""
-    return _build(name).hex()
-
-
-build.cache_clear = _build.cache_clear
+    return digest.hexdigest()
 
 
 @dataclass(frozen=True)
