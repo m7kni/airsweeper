@@ -6,11 +6,12 @@ import json
 import os
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import urllib.request
-from contextlib import closing
+from contextlib import ExitStack, closing, suppress
 from importlib import import_module
 from pathlib import Path
 
@@ -20,6 +21,7 @@ URL = (
 )
 SHA256 = "6218f1dbd6e4bac5768c63b7d899fe7b84b3788f2a35c4e246d4ab0946165c5d"
 SIZE = 10_188_357
+_COUNTS = struct.Struct("!QQ")
 
 
 def _verify(data: bytes) -> None:
@@ -169,6 +171,8 @@ def _shared_inputs(database: Path, root: Path, copies: Path) -> list[tuple[str, 
 
 
 def command(argv: list[str]) -> int:
+    from airsweeper import diagnostics
+
     parser = argparse.ArgumentParser(prog="airsweeper listen enhance")
     parser.add_argument("--model", type=Path, required=True, help="local DPDFNet2 8 kHz ONNX file")
     parser.add_argument(
@@ -188,25 +192,65 @@ def command(argv: list[str]) -> int:
     if any(shared_paths) and not all(shared_paths):
         parser.error("use --shared, --results and --copies together")
     try:
-        _model(args.model, args.fetch)
-        if args.fetch:
-            return 0
-        if args.shared:
-            root = args.results.resolve(strict=True)
-            if not root.is_dir():
-                raise ValueError("expected a shared result directory")
-            paths = _shared_inputs(args.shared, root, private_copies(args.copies, root))
-        else:
-            paths = _inputs(args.out, args.database)
-        if not paths:
-            print("No new analogue MP3s")
-            return 0
-        return subprocess.run(
-            [args.python, "-I", __file__, args.model], check=False, input=json.dumps(paths).encode()
-        ).returncode
+        with diagnostics.command("enhance") as active:
+            result = _enhance(args)
+            if active and result:
+                active.error = "ExitCode"
+            return result
     except (OSError, ValueError, sqlite3.Error) as error:
         print(f"listen enhance: {error}", file=sys.stderr)
         return 1
+
+
+def _enhance(args: argparse.Namespace) -> int:
+    from airsweeper import telemetry
+
+    telemetry.update(files_done=0, errors=0, files_waiting=0)
+    _model(args.model, args.fetch)
+    if args.fetch:
+        return 0
+    if args.shared:
+        root = args.results.resolve(strict=True)
+        if not root.is_dir():
+            raise ValueError("expected a shared result directory")
+        paths = _shared_inputs(args.shared, root, private_copies(args.copies, root))
+    else:
+        paths = _inputs(args.out, args.database)
+    if not paths:
+        print("No new analogue MP3s")
+        return 0
+    return _run_batch([args.python, "-I", __file__, args.model], paths)
+
+
+def _run_batch(program, paths) -> int:
+    from airsweeper import diagnostics, telemetry
+
+    payload = json.dumps(paths).encode()
+    if diagnostics.current() is None:
+        return subprocess.run(program, check=False, input=payload).returncode
+
+    telemetry.update(files_waiting=len(paths))
+    # Leave the child's stdout and stderr alone. The unlinked file holds
+    # only two integers, with one overwrite per processed file.
+    with ExitStack() as stack:
+        status = None
+        with suppress(OSError):
+            status = stack.enter_context(tempfile.TemporaryFile())
+        if status is not None:
+            fd = status.fileno()
+            try:
+                return diagnostics.run_program(
+                    [*program, str(fd)], check=False, input=payload, pass_fds=(fd,)
+                ).returncode
+            finally:
+                with suppress(OSError, struct.error):
+                    done, failed = _COUNTS.unpack(os.pread(fd, _COUNTS.size, 0))
+                    if done + failed <= len(paths):
+                        # Failed items have no copy and still wait for a later pass.
+                        telemetry.update(
+                            files_done=done, errors=failed, files_waiting=len(paths) - done
+                        )
+    return diagnostics.run_program(program, check=False, input=payload).returncode
 
 
 # Run once per batch in the optional model environment, independent of airsweeper.
@@ -222,7 +266,7 @@ def _copy(path: Path, model: Path, sf, dpdfnet, output: Path | None = None) -> N
         os.link(tmp.name, target)
 
 
-def _batch(model: Path, paths: list[str | tuple[str, str]]) -> int:
+def _batch(model: Path, paths: list[str | tuple[str, str]], status_fd: int | None = None) -> int:
     try:
         sf = import_module("soundfile")
         dpdfnet = import_module("dpdfnet")
@@ -230,7 +274,7 @@ def _batch(model: Path, paths: list[str | tuple[str, str]]) -> int:
         print("Use --python with dpdfnet and soundfile installed", file=sys.stderr)
         return 1
     failed = 0
-    for item in paths:
+    for i, item in enumerate(paths, 1):
         try:
             if isinstance(item, str):
                 _copy(Path(item), model, sf, dpdfnet)
@@ -240,9 +284,13 @@ def _batch(model: Path, paths: list[str | tuple[str, str]]) -> int:
         except (OSError, RuntimeError, ValueError) as error:
             print(f"Could not make listening copy ({type(error).__name__})", file=sys.stderr)
             failed += 1
+        if status_fd is not None:
+            with suppress(OSError):
+                os.pwrite(status_fd, _COUNTS.pack(i - failed, failed), 0)
     print(f"Listening copies made {len(paths) - failed}, failed {failed}")
     return int(bool(failed))
 
 
 if __name__ == "__main__":
-    raise SystemExit(_batch(Path(sys.argv[1]), json.load(sys.stdin)))
+    status_fd = int(sys.argv[2]) if len(sys.argv) == 3 else None
+    raise SystemExit(_batch(Path(sys.argv[1]), json.load(sys.stdin), status_fd))
