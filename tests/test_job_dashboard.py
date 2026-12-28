@@ -41,7 +41,48 @@ _GAUGE_PANELS = [
 ]
 
 
+def test_viewer_tab_queries():
+    tabs = json.loads(_DASHBOARD.read_text())["spec"]["layout"]["spec"]["tabs"]
+    panels = {"viewer-rate", "viewer-errors", "viewer-p95", "viewer-pool"}
+    viewer = [tab["spec"] for tab in tabs if tab["spec"]["title"] == "Viewer"]
+    assert viewer, "Missing Viewer tab"
+    items = viewer[0]["layout"]["spec"]["items"]
+    assert {item["spec"]["element"]["name"] for item in items} == panels
+    queries = _job_queries()
+    for panel in panels:
+        # Viewer instruments do not carry the job's program label.
+        assert "$program" not in queries[panel, "A"]
+    assert 'radio_viewer_request_kind="api"' in queries["viewer-rate", "A"]
+    assert "error_type" in queries["viewer-errors", "A"]
+    assert "http_route" in queries["viewer-p95", "A"]
+    assert "db_client_connection_pool_name" in queries["viewer-pool", "A"]
+
+
+def _viewer_series():
+    def series(metric, labels, per_minute):
+        values = " ".join(str(per_minute * minute) for minute in range(8, 13))
+        return {"series": metric + _labels(**labels), "values": "_ " * 8 + values}
+
+    duration = "http_server_request_duration_seconds"
+    api = {"radio_viewer_request_kind": "api", "http_route": "/items/{id}"}
+    yield series(duration + "_count", dict(api, http_response_status_code="200"), 45)
+    yield series(duration + "_count", dict(api, http_response_status_code="404"), 9)
+    yield series(
+        duration + "_count", dict(api, error_type="internal", http_response_status_code="500"), 6
+    )
+    yield series(duration + "_count", {"radio_viewer_request_kind": "probe"}, 120)
+    for metric, labels, bound in (
+        (duration, api, 1),
+        (duration, dict(api, http_route="/list"), 2),
+        ("db_client_connection_wait_time_seconds", {"db_client_connection_pool_name": "read"}, 3),
+        ("db_client_connection_wait_time_seconds", {"db_client_connection_pool_name": "edit"}, 4),
+    ):
+        for le in (str(bound), "+Inf"):
+            yield series(metric + "_bucket", dict(labels, le=le), 60)
+
+
 def _sample_series():
+    yield from _viewer_series()
     # The short worker exits before its first periodic export. It flushes at 10m,
     # then goes stale. The long worker exports before and within the window.
     hist = "stage_duration_seconds"
@@ -103,6 +144,30 @@ def _sample_series():
             "values": "_ _ _ _ _ _ _ _ _ _ 0 stale",
         }
 
+    # SDK counters have resource labels, not the dashboard's Program label.
+    for metric, labels, value in [
+        ("exporter_operation_duration_seconds_count", {"http_response_status_code": "400"}, 2),
+        ("exporter_operation_duration_seconds_count", {"error_type": "Timeout"}, 3),
+        ("exporter_operation_duration_seconds_count", {}, 50),
+        ("processor_span_processed_total", {"error_type": "queue_full"}, 8),
+        ("processor_span_processed_total", {}, 100),
+        ("processor_log_processed_total", {"error_type": "queue_full"}, 9),
+    ]:
+        if metric.startswith("exporter"):
+            labels["otel_component_type"] = "otlp_http_span_exporter"
+        for namespace in ("airsweeper", "unrelated"):
+            yield {
+                "series": "otel_sdk_"
+                + metric
+                + _labels(
+                    service_namespace=namespace,
+                    service_name="job",
+                    service_instance_id="short",
+                    **labels,
+                ),
+                "values": f"_ _ _ _ _ _ _ _ _ _ _ _ {value}",
+            }
+
 
 def _prometheus_cases(queries):
     def case(panel, samples, ref="A", program="example"):
@@ -125,6 +190,7 @@ def _prometheus_cases(queries):
             (_labels(radio_decoder="example-long"), long),
         ]
 
+    sdk = {"service_name": "job", "service_instance_id": "short"}
     main = _labels(radio_program="example", radio_role="main")
     phase = _labels(radio_phase="decode")
     stage_times = [
@@ -142,6 +208,22 @@ def _prometheus_cases(queries):
     buckets = [(_labels(le=le), value) for le, value in (("1", 1), ("2", 2), ("4", 3), ("+Inf", 3))]
     table = [("A", 3, 7), ("B", 2, 5), ("C", 1, 2), ("D", 1 / 3, 2 / 7), ("E", 4, 1.5), ("F", 1, 3)]
     return [case("st-decoder-table", decoders(short, long), ref) for ref, short, long in table] + [
+        case("hl-delivery", [(_labels(**sdk, otel_component_type="otlp_http_span_exporter"), 5)]),
+        case("hl-delivery", [(_labels(**sdk), 8)], "B"),
+        case("hl-delivery", [(_labels(**sdk), 9)], "C"),
+        case("viewer-rate", [("{}", 1)]),
+        case("viewer-errors", [(_labels(error_type="internal"), 0.1)]),
+        case(
+            "viewer-p95",
+            [(_labels(http_route="/items/{id}"), 0.95), (_labels(http_route="/list"), 1.9)],
+        ),
+        case(
+            "viewer-pool",
+            [
+                (_labels(db_client_connection_pool_name="read"), 2.85),
+                (_labels(db_client_connection_pool_name="edit"), 3.8),
+            ],
+        ),
         case("ov-check-fail", [("{}", 0.3)]),
         case("ov-check-fail", [], program="zero-checks"),
         case("panel-12", stage_times),
@@ -198,6 +280,19 @@ def check_prometheus(tmp_path):
         timeout=15,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_job_dashboard_delivery():
+    dashboard = json.loads(_DASHBOARD.read_text())["spec"]
+    tabs = dashboard["layout"]["spec"]["tabs"]
+    health = next(tab["spec"] for tab in tabs if tab["spec"]["title"] == "Health and telemetry")
+    panels = [item["spec"]["element"]["name"] for item in health["layout"]["spec"]["items"]]
+    assert "hl-delivery" in panels, "Missing SDK delivery counts beside local loss"
+    assert panels.index("hl-delivery") == panels.index("panel-17") + 1
+    queries = _job_queries()
+    for ref in "ABC":
+        expr = queries["hl-delivery", ref]
+        assert 'service_namespace="airsweeper"' in expr and "$program" not in expr
 
 
 def test_job_dashboard_counts_single_sample_series(tmp_path):
