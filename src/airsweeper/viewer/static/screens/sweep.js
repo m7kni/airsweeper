@@ -90,10 +90,10 @@ function detail(key, root, signal) {
 // display column, while the zoom reads every bin in one cell.
 function spectrum({ low_hz: start, cell_hz: step }, cells, selected, choose) {
   if (!cells.length) return note("No spectrum was stored.");
-  const chosen = cells.find((r) => r.cell === selected);
-  const visible = chosen ? [chosen] : cells;
-  const first = chosen?.cell ?? 0;
-  const size = chosen ? 1 : cells.at(-1).cell + 1;
+  const zoomed = selected != null;
+  const visible = zoomed ? cells.filter((r) => r.cell === selected) : cells;
+  const first = selected ?? 0;
+  const size = zoomed ? 1 : cells.at(-1).cell + 1;
   const left = start + first * step;
   const bottom = h("output", { class: "small quiet" }, "Point to a peak or select a band to zoom.");
   const plot = svg("svg", { viewBox: "0 0 1024 112", preserveAspectRatio: "none", "shape-rendering": "crispEdges", role: "img",
@@ -125,7 +125,7 @@ function spectrum({ low_hz: start, cell_hz: step }, cells, selected, choose) {
     const span = size * step / columns.length;
     bottom.textContent = `${mhz(Math.round(left+i*span))} to ${mhz(Math.round(left+(i+1)*span))} · ${top == null ? "No trace" : db(top)} · ${n} signals`;
   });
-  plot.addEventListener("click", (event) => choose(chosen ? undefined : Math.floor(fraction(event) * size)));
+  plot.addEventListener("click", (event) => choose(zoomed ? undefined : Math.floor(fraction(event) * size)));
   const byIndex = new Map(cells.map((c) => [c.cell, c]));
   const bands = Array.from({ length: cells.at(-1).cell + 1 }, (_, i) => {
     const c = byIndex.get(i);
@@ -133,18 +133,18 @@ function spectrum({ low_hz: start, cell_hz: step }, cells, selected, choose) {
     const name = `${mhz(start + step*i)} to ${mhz(start+step*(i+1))} · ${n} signals${c?.trace.some((v) => v != null) ? "" : " · no trace"}`;
     return [i, name, n];
   });
-  const select = field("Zoom to band", { name: "cell", value: chosen?.cell ?? "",
+  const select = field("Zoom to band", { name: "cell", value: selected ?? "",
     options: [["", "Whole sweep"], ...bands.map(([i, name]) => [i, name])],
     on: { change: (event) => choose(event.target.value || undefined) } });
   return h("section", { class: "card sweep-spectrum" },
     h("div", { class: "acts" }, h("h2", { class: "grow" }, "Strongest trace"),
-      h("span", { class: "small" }, `${low} to ${high} dB above the floor`),
-      chosen && button("Whole sweep", () => choose(undefined), { cls: "small" })),
+      h("span", { class: "small" }, visible.length ? `${low} to ${high} dB above the floor` : "No trace was saved for this band."),
+      zoomed && button("Whole sweep", () => choose(undefined), { cls: "small" })),
     plot, h("div", { class: "acts num small" }, mhz(left), h("span", { class: "grow center" }, bottom), mhz(left + size * step)),
     h("div", { class: "sweep-bands" }, bands.map(([i, name, n]) =>
-      h("button", { type: "button", "aria-label": name, "aria-pressed": String(i === chosen?.cell),
+      h("button", { type: "button", "aria-label": name, "aria-pressed": String(i === selected),
         title: name, tabindex: "-1", style: { "--shade": `${Math.min(95, 10 + 12*Math.log2(n+1))}%` },
-        on: { click: () => choose(i === chosen?.cell ? undefined : i) } }))),
+        on: { click: () => choose(i === selected ? undefined : i) } }))),
     h("div", { class: "controls" }, select, h("p", { class: "small quiet grow" },
       "Orange marks show signals. Deeper blue means more finds. Both include hidden results. A gap means no trace was saved.")));
 }
@@ -298,11 +298,14 @@ async function render(view, ctx) {
         tab === "compare" ? compare(data.comparison, s.radios, p, url) : plan(data.plan), pages(offset, data.next, next));
       return;
     }
-    const cell = cells.find((c) => c.cell === Number(p.cell));
-    if (p.cell && !cell) throw new Error("This band was not saved in the sweep.");
-    const low = cell && s.low_hz + cell.cell * s.cell_hz;
-    const range = cell ? { low, high: low+s.cell_hz } : {};
-    body.append(spectrum(s, cells, cell?.cell, (cell) => ctx.go(url({ cell, hz: undefined }))),
+    // The chart offers every band up to the last saved cell, even where the trace is missing.
+    const cell = p.cell == null ? undefined : Number(p.cell);
+    if (cell != null && (!Number.isInteger(cell) || cell < 0 || cell > (cells.at(-1)?.cell ?? -1))) {
+      throw new Error("This band was not saved in the sweep.");
+    }
+    const low = cell == null ? undefined : s.low_hz + cell * s.cell_hz;
+    const range = low == null ? {} : { low, high: low+s.cell_hz };
+    body.append(spectrum(s, cells, cell, (cell) => ctx.go(url({ cell, hz: undefined }))),
       filters(p, s.radios, url),
       h("div", { class: "acts" }, h("h2", {}, "Signals found"),
         p.type && anchor(`Clear type · ${p.type}`, url({ type: undefined }), { cls: "btn small" }),
