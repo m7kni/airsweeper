@@ -38,7 +38,7 @@ PROFILES = {
 
 
 def rate(mode: str) -> int:
-    return 240000 if mode == "broadcast-fm" else RATE
+    return 240000 if mode in ("broadcast-fm", "rds") else RATE
 
 
 # Each frame is 20 ms. Keep RF workspace independent of the call length.

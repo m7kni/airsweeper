@@ -61,6 +61,7 @@ _LISTEN_MODE_GROUPS = {
     ),
     "packet and signalling": (
         "aprs",
+        "rds",
         "dmr-data",
         "dcs",
         *(mode for mode in NARROW_MODES if mode not in DEVICES),
@@ -590,6 +591,7 @@ class App:
                     decoder=decoder,
                     database=args.database,
                     save_data=args.save_data,
+                    content=self.config.content if args.mode == "rds" else None,
                 )
         except (OSError, ValueError, sqlite3.Error, wave.Error, zstd.ZstdError, EOFError) as error:
             raise Failure(str(error)) from error

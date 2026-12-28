@@ -88,6 +88,18 @@ def _rows(db, table, query=None):
             and listen_pages.project(fields, doc["passed"], labels.get(doc["id"]))
         ):
             doc["text"] = None
+        # Metadata observations have no SQLite passed column. Only the native
+        # checked service, not a declared broadcast channel, supplies a verdict.
+        if (
+            table == "observations"
+            and doc["protocol"] == "rds"
+            and fields.get("decoder") == "broadcast-fm"
+            and fields.get("metadata_only") is True
+            and fields.get("passed") is True
+            and fields.get("check") == "RDS block checks and offset sequence"
+            and "partial_decode" not in fields
+        ):
+            doc["passed"] = 1
         # Preserve the short check in the source. It does not certify the report.
         if (
             table == "messages"

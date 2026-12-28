@@ -29,7 +29,9 @@ A DMR decoder that times out gets one fresh attempt on either path, as described
 The adapter reports sample offsets on the 48 kHz channel clock. The exporter dates these from SigMF
 capture times and recorded gaps. Neither the catalogue nor a detector fact receives the exports.
 `listen.decode_channel` accepts a contiguous voice channel at 48 kHz, except for mono
-broadcast FM at 240 kHz. Device readers use their own rates or an explicit `channel_rate`.
+broadcast FM at 240 kHz. The explicit `rds` data mode uses the same wide channel without
+exporting audio. Its checkpoint includes the RadioText choice so a later opt-in can read
+an interval already processed for metadata. Device readers use their own rates or an explicit `channel_rate`.
 Analogue modes use the same bank and call writer.
 They run squelch, demodulation and tone measurements in process. The command passes a memory
 map. An offline worker can pass samples straight from a channel bank. Both get the same batch of
@@ -41,6 +43,10 @@ have no checksum and do not qualify as checked frames. The MDC1200 and FleetSync
 their frame checks with the sweep, which keeps counts only. The web server opens the database
 only when configured for conversation search.
 The same store accepts harvest rows from any band inside the queue writer's transaction.
+For broadcast FM, the harvest takes checked RDS service fields from the same block run
+as the detector, separately from detector facts. It never asks for RadioText. The checked
+observation and a declared passband use distinct event indices so the search copy cannot
+attribute a passing check to a declaration.
 An observation keeps the recording path, absolute sample offset and available measurements even
 after a reader recognises it. This allows another reader to replay that interval. A successful
 pass can replace the results of its decoder on one frequency and half-open sample interval.

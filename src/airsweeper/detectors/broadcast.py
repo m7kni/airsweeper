@@ -65,6 +65,12 @@ def _blocks(bits: NDArray[np.uint8]) -> tuple[int, int, list[tuple[int, int]]]:
     """The longest run of good blocks, how many are good, and the good ones as (place in group,
     data).
     """
+    longest, _, found = _aligned_blocks(bits)
+    return longest, len(found), found
+
+
+def _aligned_blocks(bits: NDArray[np.uint8]) -> tuple[int, int, list[tuple[int, int]]]:
+    """Return the longest run, complete word slots and good blocks on the winning phase."""
     count = bits.size - BLOCK + 1
     if bits.size < BLOCK * NEEDED_BLOCKS:
         return 0, 0, []
@@ -84,6 +90,7 @@ def _blocks(bits: NDArray[np.uint8]) -> tuple[int, int, list[tuple[int, int]]]:
         for hit in np.flatnonzero(remainder == offset).tolist():
             phase = (hit - place * BLOCK) % (4 * BLOCK)
             phases.setdefault(phase, []).append(hit)
+    slots = 0
     for phase, hits in phases.items():
         if len(hits) <= best[0]:
             continue
@@ -96,7 +103,10 @@ def _blocks(bits: NDArray[np.uint8]) -> tuple[int, int, list[tuple[int, int]]]:
             continue
         found = [((pos - phase) // BLOCK, int(data[pos])) for pos in hits]
         best = (longest, len(hits), found)
-    return best
+        # A phase locates group A modulo 104 bits. B, C or D may be the
+        # first whole word in the cut. Neither clipped end is a trial.
+        slots = (bits.size - phase % BLOCK) // BLOCK
+    return best[0], slots, best[2]
 
 
 def _station(found: list[tuple[int, int]]) -> str | None:
@@ -217,11 +227,18 @@ def checked_blocks(
     iq: NDArray[np.complex64], rate: int, *, stereo: bool = False
 ) -> list[tuple[int, int]]:
     """Return checked service blocks only after a run of five consecutive offset words."""
+    return blocks_with_checks(iq, rate, stereo=stereo)[0]
+
+
+def blocks_with_checks(
+    iq: NDArray[np.complex64], rate: int, *, stereo: bool = False
+) -> tuple[list[tuple[int, int]], tuple[int, int]]:
+    """Count one offset check per whole block only when the five-word lock holds."""
     if rate < 120_000 or iq.size < MIN_RDS_S * rate:
-        return []
+        return [], (0, 0)
     multiplex = _frequency(iq, rate)
     if iq.size < 0.2 * rate and abs(np.mean(multiplex)) > 10000:
-        return []
+        return [], (0, 0)
     subcarrier = 3 * PILOT_HZ
     if stereo:  # the subcarrier is locked to the pilot, which is far easier to measure
         size = multiplex.size
@@ -230,8 +247,10 @@ def checked_blocks(
         parts = tone[: size // 20 * 20].reshape(20, -1).mean(axis=1)
         turn = np.angle(np.sum(parts[1:] * np.conj(parts[:-1])))
         subcarrier += 3 * float(turn) / (2 * np.pi) * rate / (size // 20)
-    longest, _, found = _blocks(_rds_bits(multiplex, rate, subcarrier))
-    return found if longest >= NEEDED_BLOCKS else []
+    longest, slots, found = _aligned_blocks(_rds_bits(multiplex, rate, subcarrier))
+    if longest < NEEDED_BLOCKS:
+        return [], (0, 0)
+    return found, (len(found), slots - len(found))
 
 
 class BroadcastFm:
@@ -249,7 +268,10 @@ class BroadcastFm:
     def wants(self, candidate: Candidate) -> bool:
         return 55_000 <= candidate.width_hz <= 400_000 and candidate.longest_s >= MIN_RDS_S
 
-    def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
+    def examine(
+        self, subject: Channel, context: Context, *, service: Service | None = None
+    ) -> Iterable[Evidence]:
+        """Supply an empty service for metadata-only reads, without assembling any text."""
         rate = subject.rate_hz
         iq = _start(subject, QUICK_S)
         if rate < 120_000 or iq.size < MIN_RDS_S * rate:
@@ -272,12 +294,12 @@ class BroadcastFm:
         if iq.size < 0.2 * rate:
             # A short pilot alone can leak in from a neighbouring programme.
             if stereo:
-                yield from self._rds(subject, stereo)
+                yield from self._rds(subject, stereo, service)
             return
         if stereo and deviation > 100:
             # Wide digital signals can mimic the pilot. Above the mono deviation
             # ceiling, require independent evidence from checked RDS blocks.
-            yield from self._rds(subject, stereo)
+            yield from self._rds(subject, stereo, service)
             return
         if stereo:
             yield Evidence(
@@ -295,7 +317,7 @@ class BroadcastFm:
                 0.0,
                 {"stereo": False, "deviation": round(deviation, 1)},
             )
-        yield from self._rds(subject, stereo)
+        yield from self._rds(subject, stereo, service)
 
     def _programme(
         self,
@@ -315,17 +337,21 @@ class BroadcastFm:
         above = float(power[(freqs > 17_000) & (freqs < 27_000)].sum())
         return wobble < 0.06 and 15 <= deviation_khz <= 100 and low > high > 0 and low > 30 * above
 
-    def _rds(self, channel: Channel, stereo: bool) -> Iterable[Evidence]:
+    def _rds(self, channel: Channel, stereo: bool, service: Service | None) -> Iterable[Evidence]:
         found = checked_blocks(_start(channel, RDS_S), channel.rate_hz, stereo=stereo)
         if not found:
             return
         good = len(found)
-        name = _station(found)
-        # Only the sweep's gated content field carries text. It never goes in facts.
-        info = metadata(found, include_text=True)
-        # The metadata reader uses slot zero as the station name, even on short cuts.
-        content = [name or ""] if name or info else []
-        if info:
+        content = []
+        info = metadata(found, include_text=service is None)
+        if service is not None:
+            service.update(info)
+        else:
+            # Only the sweep's gated content field carries text. Keep slot zero for the name.
+            name = _station(found)
+            if name or info:
+                content.append(name or "")
+        if info and service is None:
             content.extend((f"PI {info['pi']}", f"PTY {info['pty']}"))
             if "af_khz" in info:
                 content.append("AF kHz " + ", ".join(map(str, info["af_khz"])))

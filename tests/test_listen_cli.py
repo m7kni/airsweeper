@@ -59,7 +59,7 @@ def test_listen_mode_parity(capsys):
     analogue = listen.analogue.PROFILES.keys()
     voice = listen.FLAGS.keys()
     data = set(listen.DATA_MODES)
-    modes = {"auto", "aprs", "wefax", *analogue, *voice, *listen.MODES.values(), *data}
+    modes = {"auto", "aprs", "rds", "wefax", *analogue, *voice, *listen.MODES.values(), *data}
 
     # Read argparse's actual choices, not the table used to print the listing.
     commands = next(a for a in cli._parser()._actions if isinstance(a, argparse._SubParsersAction))

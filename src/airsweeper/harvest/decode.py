@@ -24,6 +24,7 @@ from airsweeper import diagnostics, listen_dmr, listen_fields, telemetry
 from airsweeper.channel import Channel
 from airsweeper.detectors import detectors, missing_programs
 from airsweeper.detectors.base import ChannelDetector, Context
+from airsweeper.detectors.broadcast import BroadcastFm, Service
 from airsweeper.detectors.mains import MainsBurst
 from airsweeper.model import Certainty, Evidence
 from airsweeper.naming import check
@@ -1183,7 +1184,13 @@ def _scan(
                         elif name != "observe" and name not in DECLARED:
                             detector = readers[name]
                             onsets: list[int] = []
-                            for item in detector.examine(channel, context):
+                            service: Service = {}
+                            evidence_rows = (
+                                detector.examine(channel, context, service=service)
+                                if isinstance(detector, BroadcastFm)
+                                else detector.examine(channel, context)
+                            )
+                            for item in evidence_rows:
                                 keep = detector.types if work.retain else ()
                                 evidence = check(
                                     item, detector.types, detector.facts, keep, taxonomy
@@ -1195,7 +1202,21 @@ def _scan(
                                     metadata_only = True
                                     row.restrictions.append((0, 2**63 - 1))
                                     protected.add((tune.centre, tune.width))
-                                    out.append(events.metadata(meta, channel, name, evidence))
+                                    observation = events.metadata(meta, channel, name, evidence)
+                                    if (
+                                        evidence.type == "rds"
+                                        and evidence.certainty == Certainty.DECODED
+                                    ):
+                                        # Keep the checked service separate from an unchecked
+                                        # metadata-rds declaration on the same sample.
+                                        observation[1].update(
+                                            service,
+                                            event_index=1,
+                                            passed=True,
+                                            check="RDS block checks and offset sequence",
+                                            blocks=evidence.facts["rds_blocks"],
+                                        )
+                                    out.append(observation)
                                 elif not restricted and not (
                                     item.facts.get("encrypted") or item.facts.get("protected")
                                 ):
