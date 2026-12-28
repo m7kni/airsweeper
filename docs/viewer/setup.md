@@ -14,8 +14,8 @@ reader: operator
 - Fill the search copy with `airsweeper listen sync` or a shared harvest.
 - Create a database user that can only read the `radio` schema.
 
-!!! warning "There is no login"
-    Anyone who can reach the port can read everything in the search copy. Keep `listen` at `127.0.0.1`, or put the port behind something that checks who is asking.
+!!! warning "Access is unrestricted by default"
+    Anyone who can reach the port can use all enabled features. Keep `listen` at `127.0.0.1` or [set up sharing](deploy.md#share-the-viewer).
 
 ## Start it
 

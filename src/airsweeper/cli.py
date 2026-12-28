@@ -673,7 +673,10 @@ class App:
 
                     print(f"Sent {send_export(self.config.viewer, self.args.path)} position events")
                     return OK
-                found = settings.resolve(self.config.viewer, self.config_path.parent)
+                # Local maintenance opens no HTTP listener. Validate as serve() does.
+                found = settings.resolve(
+                    self.config.viewer, self.config_path.parent, auth_supported=True
+                )
                 if self.args.action in ("satnogs", "sondehub"):
                     from airsweeper.viewer.references import mirror
 
