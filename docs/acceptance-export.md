@@ -68,8 +68,16 @@ Import checks the plan, acceptance records, manifests, files and closed store
 before installing the selected jobs. It leaves the plan paused. The other
 ordinals are absent, not waiting for a worker. Check that the verified and
 loaded counts match the independent selection, that there are no errors and
-that the second load adds nothing. A repeated import must preserve the load
-marks in the new database.
+that the second load adds nothing. Check `errors` and `failed_ordinals` even
+when the command exits successfully. The status `total` counts jobs in this
+database. It must equal the selection count, not `plan_size`. Check that
+`omitted` matches the rest of the original plan.
+
+Repeat the import with the same export after loading. It must find the exact
+same jobs and leave the new load marks intact. This detects a missing job
+that would not appear in the totals. The import checks foreign keys once
+per store, including the shared closed store. It will refuse an inconsistent
+store even if a manifest matches.
 
 Stop on any discrepancy. Keep the old database, results and export intact.
 Do not select a newer attempt by hand, release the queue or read the recordings

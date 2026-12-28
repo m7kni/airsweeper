@@ -172,6 +172,16 @@ def test_import_missing_control(postgres, tmp_path):
     assert leases.counts(pg, plan) == {"done": 3, "loaded": 0}
 
 
+def test_import_load_errors(postgres, tmp_path, capsys):
+    pg, dsn = postgres
+    settings, store, _, records = export(tmp_path, dsn)
+    cluster.command([settings, *arguments(tmp_path / "export", records, store)])
+    pg.execute("UPDATE radio.harvest_job SET load_error='OSError' WHERE ordinal=4")
+    capsys.readouterr()
+    cluster.command([settings, "status"])
+    assert json.loads(capsys.readouterr().out)["failed_ordinals"] == [4]
+
+
 def test_import_acceptance(postgres, tmp_path, capsys):
     pg, dsn = postgres
     settings, store, _, records = export(tmp_path, dsn)
@@ -193,6 +203,7 @@ def test_import_acceptance(postgres, tmp_path, capsys):
     assert leases.claim(pg, plan, cfg, []) is None
     status = json.loads(act("status"))
     assert (status["plan_size"], status["total"], status["omitted"]) == (5, 3, 2)
+    assert not status["failed_ordinals"]
     assert not Path(cfg["spool"]).exists()
     assert pg.execute("""SELECT ordinal,node,attempt,artifact,accepted,legacy_id,digest
           FROM radio.harvest_job ORDER BY ordinal""").fetchall() == [

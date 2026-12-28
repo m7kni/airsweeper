@@ -1140,6 +1140,9 @@ def command(argv=None, *, prog=None):
                 elif not _clean_attempt(pg, plan, cfg, base, args.attempt):
                     raise leases.PlanError("cannot safely remove this attempt")
             return
+        if args.action in ("verify", "load", "finalise"):
+            # These actions can commit work before the final status report.
+            leases.mode_of(pg, plan, cfg["node"])
         if args.action == "seed":
             prior = bundles.carry_over(args.legacy.absolute(), entries) if args.legacy else {}
             kept = ()
@@ -1203,6 +1206,8 @@ def command(argv=None, *, prog=None):
             ),
         )
         if args.action == "status":
+            stats["plan_size"] = len(entries)
+            stats["omitted"] = len(entries) - stats["total"]
             stats["errors"] = list(
                 pg.execute(
                     "SELECT ordinal,error,load_error FROM radio.harvest_job WHERE plan=%s AND (error IS NOT NULL OR load_error IS NOT NULL)",
@@ -1217,7 +1222,8 @@ def command(argv=None, *, prog=None):
             stats["failed_ordinals"] = [
                 r[0]
                 for r in pg.execute(
-                    "SELECT ordinal FROM radio.harvest_job WHERE plan=%s AND state='error' ORDER BY ordinal",
+                    """SELECT ordinal FROM radio.harvest_job WHERE plan=%s
+                    AND (state='error' OR load_error IS NOT NULL) ORDER BY ordinal""",
                     (plan,),
                 )
             ]

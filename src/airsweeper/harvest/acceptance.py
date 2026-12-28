@@ -187,6 +187,7 @@ def _verify(selected, root, legacy):
     for i, row in selected.items():
         label = f"{i}/{row['artifact']}/harvest.db" if row["legacy_id"] is None else "--legacy"
         try:
+            first = True
             if row["legacy_id"] is None:
                 folder = root / str(i) / str(row["artifact"])
                 bundles.verify(folder, row["digest"])
@@ -204,6 +205,10 @@ def _verify(selected, root, legacy):
                 if first:
                     replica._check_layout(path)
             with bundles.immutable(path) as db:
+                # A matching manifest does not prove that result minutes still
+                # belong to work. Check each immutable store once, not per job.
+                if first and db.execute("PRAGMA foreign_key_check").fetchone():
+                    raise PlanError("inconsistent result store")
                 uid = _identity(db, row)
             if uid in seen:
                 raise PlanError("repeated recording identity")
