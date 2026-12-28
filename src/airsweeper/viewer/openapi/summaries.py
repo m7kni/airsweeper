@@ -158,6 +158,11 @@ _UNKNOWN = obj(
     through=nullable(T),
     writable=B,
     explained=arr(obj(protocol=S, title=S, count=I)),
+    hidden=nullable(I)
+    | {
+        "description": "Matching rows that this page of faint energy left out as likely noise. "
+        "Null in other views and with noise=1."
+    },
     optional={"members": I, "membership": S},
     names={"type": "object", "additionalProperties": S},
     reference=nullable(obj(**_MEASURED, key=_FULL, optional={"overlap": _OVERLAP})),
@@ -174,7 +179,7 @@ _UNKNOWN = obj(
                 repeating=B,
                 optional={"overlap": _OVERLAP},
             ),
-            obj(**_MEASURED, uid=REC),
+            obj(**_MEASURED, uid=REC, optional={"noise": obj(above_window_db=N)}),
             obj(key=_FULL, recording=REC, t=T, group=UUID, joined=B),
         )
     ),
@@ -404,6 +409,7 @@ OPERATIONS = {
             "group": UUID | {"description": "Only for clear readings and membership changes."},
             "explained": enum("1")
             | {"description": "Include readings that a known signal explains."},
+            "noise": enum("1") | {"description": "Include likely noise in faint energy, marked."},
             "after": AFTER,
             "modulation": S | {"description": "Exact match ignoring case."},
             **{
@@ -412,7 +418,8 @@ OPERATIONS = {
             },
         },
         description="Groups rank all matching members. Clear and faint filter 50 candidates at a "
-        "time. The moves view ignores measurements.",
+        "time. Faint passes over up to 1,000 rows of likely noise to find them. The moves view "
+        "ignores measurements.",
     ),
     "POST /unknown/preview": op(
         obj(selection=UUID, items=I, target=nullable(UUID)),

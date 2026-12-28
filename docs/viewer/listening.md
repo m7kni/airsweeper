@@ -14,7 +14,7 @@ Use **Manage** > **Listening tests** to compare transcripts or versions of the s
 2. Choose a test and how many calls to draw. Pick the speech models or three versions of the sound. Only calls with a finished reading from every chosen model qualify. A model that heard no speech counts as a finished reading.
 3. Choose **Start test**. The viewer draws without replacement and stores both the call order and the order of choices on each call. Under **Repeat a draw**, enter a previous seed to repeat that draw on the same eligible calls and choices.
 
-A conversation includes its calls without the extra copies. A search by meaning uses only the matches returned to the page. For a broad search, narrow the time or type if the viewer times out. Calls need stored audio from a supported type. The viewer checks the file when it plays. If the folder is away, return later or skip the call. Encrypted calls are excluded.
+A conversation includes its calls without the extra copies. In a meaning search, **Listening test** takes the newest call for each text on screen and skips texts found only in messages. For a broad search, narrow the time or type if the viewer times out. Calls need stored audio from a supported type. The viewer checks the file when it plays. If the folder is away, return later or skip the call. Encrypted calls are excluded.
 
 ## Listen and answer
 

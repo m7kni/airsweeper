@@ -28,6 +28,12 @@ The list leaves out readings that a known signal explains. Add `explained=1`, or
 
 A direct overlap comes before the other two, and then the nearest packet or train. The reading stays unknown and the harvest's own rows do not change. The worker rebuilds the reasons from those rows, so removing a rule brings the readings back.
 
+Faint energy leaves out likely noise. `hidden` counts the matching rows that this page passed over, and `noise=1` includes them, each with `noise.above_window_db`. **Show likely noise** does the same on the screen and stays in the address. Nothing stored changes.
+
+A row is likely noise when it is at most 100 ms long, the mean of its window is under 4 dB over the noise, and it is less than 1.5 dB above that mean. The rule is only for rows that carry the mean strength of their window, as earlier harvests stored them. A row with its own strength, or without a stored level for its window, is never marked. Some marked rows are weak real signals. The hourly totals in `/api/v1/summary/counts` still count every row.
+
+A page passes over at most 1,000 rows to find 50 to show, so it can be short or empty in a noisy hour.
+
 Use `view=groups` for one card per group. The viewer ranks the matching readings across all pages. A measured repeat period or separate bursts come first, then a clear pattern, higher peak strength and more matching readings. Open **Latest measurements** for the precise values. Select the modulation to filter by it. Open a card with `group` to compare all its members with the newest reading, including members outside the filters.
 
 The viewer keeps a recorded signature. For unlabelled signals it starts with frequency, modulation and rounded symbol rate or width. Some harvest labels include the tuning itself. For these and unlabelled signals it also compares readings in the same recording. They must be less than 3,125 Hz apart, overlap for at least half the shorter burst and agree on measured shape. Missing measurements give no evidence of agreement. Each match is direct, so small steps cannot lead to another channel. The worker revisits existing groups after migration.

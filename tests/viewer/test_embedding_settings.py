@@ -68,10 +68,11 @@ def test_listener_and_viewer_share_allowance(world):
             found = await match.compile(conn, Filter())
             return await embedding.ranked(conn, before, found, vector, live=live)
 
-        items, partial = world.run(find)
+        items, partial, last = world.run(find)
+        assert last is None
         assert [item["passage"] for item in items] == [MESSAGE] and not partial
         pg.execute("DELETE FROM viewer_derived.coverage_passage")
-        assert world.run(lambda conn: find(conn, live=True)) == (items, partial)
+        assert world.run(lambda conn: find(conn, live=True)) == (items, partial, last)
         with pytest.raises(Problem, match="budget"):
             asyncio.run(embedding.send(config, before, {}, "fire"))
         assert len(received) == 3

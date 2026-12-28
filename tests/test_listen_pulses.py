@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from airsweeper import listen_pulses
-from airsweeper.synth import pulses, srd
+from airsweeper.synth import polled_fsk, pulses, srd
 
 
 @pytest.mark.parametrize("bits", [24, 36, 0, 128])
@@ -33,6 +33,23 @@ def test_observations(bits):
     assert not list(
         listen_pulses.read(x * np.exp(2j * np.pi * 0.455 * np.arange(len(x))) + noise, rate, mode)
     )
+
+
+def test_polled_calls_across_reader_windows():
+    x = polled_fsk.polls(np.random.default_rng(3), 3.2)
+    # The second of these calls straddles the end of the reader's first window.
+    calls = list(listen_pulses.read(x, polled_fsk.RATE, "polled-20000"))
+    shift = round((1.007 - calls[1][0]) * polled_fsk.RATE)
+    moved = np.r_[np.zeros(max(0, shift), "c8"), x[max(0, -shift) :]]
+    rows = list(listen_pulses.read(moved, polled_fsk.RATE, "polled-20000"))
+    assert len(calls) == len(rows) >= 4
+    assert [r[0] - c[0] for r, c in zip(rows, calls, strict=True)] == pytest.approx(
+        [shift / polled_fsk.RATE] * len(rows), abs=0.0005
+    )
+    assert all(r[1] is None and r[2]["frame_bits"] == 114 for r in rows)
+    # Without a length of its own, the harvest would take a call to last until the end of its cut.
+    assert [r[2].get("duration_s") for r in rows] == pytest.approx([0.013] * len(rows))
+    assert [r[2]["blank"] for r in rows][:4] == [True, True, True, False]
 
 
 def test_pattern_below_another_burst():

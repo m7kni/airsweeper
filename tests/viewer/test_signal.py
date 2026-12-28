@@ -506,6 +506,23 @@ def test_measure_keeps_short_off_centre_ranges_and_rechecks_the_file(bench: Benc
     assert codes(bench.get(path + "/measure", **params)) == ["file_changed"]
 
 
+def test_measure_picks_the_first_uninterrupted_clip_or_the_named_one(bench: Bench) -> None:
+    bench.load(message(20))
+    partly = Cut(20, 2, width=6000, kept=[[0, 16000]])
+    bench.set(
+        partly,
+        Cut(20, 2, width=8000, wave=tone(300, -20)),
+        Cut(20, 2, width=12000, wave=tone(-400, -20)),
+        spoil=lambda db: newer({partly.key: 1})(db),
+    )
+    skipped, best, other = bench.of("clips", CENTRE, 20).json()["clips"]
+    assert skipped["partly_silent"]
+    assert bench.of("measure", CENTRE, 20).json()["retained"] == best
+    named = bench.of("measure", CENTRE, 20, clip=other["clip"]).json()
+    assert named["retained"] == other
+    assert named["trace"]["frequency_hz"][100] == pytest.approx(CENTRE - 400, abs=1)
+
+
 def test_measure_requires_a_complete_clip_and_keeps_the_trace_limit(
     bench: Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1083,6 +1100,44 @@ def test_a_clip_of_too_many_seconds(
     monkeypatch.setattr(signal, "_MOST_FRAMES", 5)
     said = bench.of(what, CENTRE, 20)
     assert (said.json()["source"], codes(said)) == ("stored", ["bad_format"])
+
+
+@pytest.mark.parametrize(
+    ("offset", "first", "count"),
+    [(0, 0, 41), (-821, 731, 19), (731, 83, 170123), (-371, 12_345_678, 711111)],
+)
+def test_mixer_matches_the_absolute_sample_phase(offset: int, first: int, count: int) -> None:
+    """A repeated float32 cycle alone would drift by one bit near rounding boundaries."""
+    rate = 32000
+    samples = np.ones(count, np.complex64)
+    signal._mix(samples, first, offset, rate, lambda: None)
+    phase = (offset / rate) * np.arange(first, first + count, dtype=np.float64)
+    expected = np.exp(2j * np.pi * np.remainder(phase, 1)).astype(np.complex64)
+    np.testing.assert_array_equal(samples, expected)
+
+
+@pytest.mark.parametrize(("size", "width"), [(7, 16000), (8, 16000), (1331, 6300.5), (4096, 125)])
+def test_channel_filter_matches_both_sides_of_the_spectrum(size: int, width: float) -> None:
+    bins = np.ones(size, np.complex64)
+    signal._filter_channel(bins, 16000, width)
+    hz = np.abs(np.fft.fftfreq(size, 1 / 16000))
+    slope = np.clip((hz / (width / 2) - 0.8) / 0.2, 0, 1)
+    expected = (0.5 + 0.5 * np.cos(np.pi * slope)).astype(np.float32)
+    np.testing.assert_array_equal(bins, expected)
+
+
+def test_long_off_centre_measurement_keeps_the_recording_clock(bench: Bench) -> None:
+    """Keep both plots within the space of five complex64 buffers, including FFT scratch."""
+    bench.load(message(20))
+    rate = 64_000
+    bench.set(Cut(0, 50, centre=CENTRE + 1731, rate=rate, width=40000, wave=tone(-831, -20)))
+    reply, most = peak(lambda: bench.of("measure", CENTRE, 20))
+    trace = reply.json()["trace"]
+    assert (trace["first"], trace["samples"], trace["points"]) == (0, 50 * RATE, 4096)
+    assert trace["first_point_second"] == 25 / 4096
+    assert trace["point_seconds"] == trace["resolution_seconds"] == 50 / 4096
+    assert trace["frequency_hz"][1:-1] == pytest.approx([CENTRE + 900] * 4094, abs=0.1)
+    assert most < 128
 
 
 def test_the_largest_trace_and_picture_have_a_bound(bench: Bench) -> None:

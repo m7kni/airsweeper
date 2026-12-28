@@ -69,7 +69,7 @@ def test_optional_measurement_registry(monkeypatch):
     monkeypatch.setattr("importlib.util.find_spec", lambda name: object())
     registry = runpy.run_path(listen_readers.__file__)
     measured = registry["MEASUREMENT_READERS"]
-    for mode in ("repeated-ppm", "fsk-30000", "fsk-2504"):
+    for mode in ("repeated-ppm", "fsk-30000", "fsk-2504", "polled-20000"):
         assert measured[mode] == "listen_pulses"
     assert measured["eurochron"] == "listen_sensors"
     assert registry["PACKET_READERS"]["cc-50000"] == "listen_srd"

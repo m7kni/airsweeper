@@ -227,6 +227,89 @@ def test_faint_pages(world: World) -> None:
     assert client.get(URL, params={"view": "faint"}).json()["items"] == []
 
 
+# One searched channel with a floor of -60 dB, and three windows with means of 2, 2.5 and 5 dB.
+LEVELS = """INSERT INTO radio.channel_level
+    SELECT id,1000000,12500,'{0,3.5,8}','{4,7.5,12}','{1e-6,1e-6,1e-6}','{2,2.5,5}','{6,6,9}'
+    FROM radio.recording ORDER BY id LIMIT 1"""
+
+
+def burst(world: World, second: float, above: float, snr: float = 2, **change: float) -> str:
+    """A 10 ms burst this far above the mean of its window. Returns its identifier."""
+    row = {"seconds": 0.01, "width": 12500, "count": 1, "level": -60 + snr + above} | change
+    rows = world.pg.execute(
+        """INSERT INTO radio.burst(uid,t,sample_start,freq_hz,recording_id,seconds,bandwidth_hz,
+            snr_db,level_db,decoder_id,empty)
+        SELECT gen_random_uuid(),r.start+(%(second)s+i*1e-4)*interval '1 second',i,1000000,r.id,
+            %(seconds)s,%(width)s,%(snr)s,%(level)s,1,false
+        FROM (SELECT * FROM radio.recording ORDER BY id LIMIT 1) r,
+            generate_series(1,%(count)s::int) i RETURNING uid""",
+        row | {"second": second, "snr": snr},
+    ).fetchall()
+    return rows[0][0].hex
+
+
+def test_likely_noise_is_marked_and_hidden(world: World) -> None:
+    load(world, family(size=1))
+    world.pg.execute(LEVELS)
+    noise = {burst(world, 1, 0.5), burst(world, 1.1, -0.4), burst(world, 6, 1.4, snr=2.5)}
+    noise.add(burst(world, 1.2, 0.5, seconds=0.1))
+    kept = {
+        burst(world, 2, 1.6),  # stands out from its window
+        burst(world, 2.1, 0.5, seconds=0.105),  # too long
+        burst(world, 9, 0.5, snr=5),  # in a window with a clear signal
+        # A later harvest gives the burst its own strength, so it is not the mean of a window.
+        burst(world, 2.2, 0.5, snr=2.1),
+        burst(world, 20, 0.5),  # no window was measured then
+        burst(world, 2.3, 0.5, width=25000),  # nor on this channel
+        burst(world, 2.4, 0.5, level=float("nan")),
+        burst(world, 2.5, 0.5, level=float("-inf")),
+    }
+    client = world.browser()
+
+    def get(**params):
+        reply = client.get(URL, params={"view": "faint", **params})
+        assert reply.status_code == 200, reply.text
+        return reply.json()
+
+    page = get()
+    assert {i["uid"] for i in page["items"]} == kept and page["hidden"] == 4
+    assert not any("noise" in i for i in page["items"]) and page["after"] is None
+    # The count follows the other filters.
+    assert get(snr_db="2.4..3")["hidden"] == 1
+    page = get(noise="1")
+    assert page["hidden"] is None and {i["uid"] for i in page["items"]} == noise | kept
+    marked = {i["uid"]: i["noise"]["above_window_db"] for i in page["items"] if "noise" in i}
+    assert marked.keys() == noise
+    assert sorted(round(n, 3) for n in marked.values()) == [-0.4, 0.5, 0.5, 1.4]
+    assert client.get(URL).json()["hidden"] is None
+
+
+def test_noise_does_not_empty_or_unbound_a_page(world: World) -> None:
+    load(world, family(size=1))
+    world.pg.execute(LEVELS)
+    burst(world, 1, 3, count=60)
+    burst(world, 2, 0.5, count=1030)
+    burst(world, 3, 3, count=2)
+    client = world.browser()
+    expected = [
+        uid.hex
+        for (uid,) in world.pg.execute(
+            "SELECT uid FROM radio.burst WHERE level_db>-57 ORDER BY t DESC,uid DESC"
+        )
+    ]
+    found, sizes, params = [], [], {"view": "faint"}
+    while True:
+        page = client.get(URL, params=params).json()
+        found.extend(i["uid"] for i in page["items"])
+        sizes.append((len(page["items"]), page["hidden"]))
+        if not page["after"]:
+            break
+        params["after"] = page["after"]
+    assert found == expected
+    # The first page stops after 1,000 rows. The next one fills up past the rest of the noise.
+    assert sizes == [(2, 998), (50, 32), (10, 0)]
+
+
 def test_upgrade_faint_copy(world: World) -> None:
     with world.pg.transaction():
         world.pg.execute("DROP SCHEMA viewer_derived CASCADE")
