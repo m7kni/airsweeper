@@ -329,6 +329,8 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         ]
         press(re.compile("^A .*recording"))
         expect(gain).to_have_value("7.5")
+        # Let A's event stream open before taking the service offline or shutting it down.
+        expect(page.locator("canvas")).to_be_visible()
         if keyboard:
             # No stop request this time: the recording ends while the link is down.
             peer.off = True
