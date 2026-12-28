@@ -3,10 +3,99 @@
 import binascii
 
 import numpy as np
+import pytest
+from scipy.signal import resample_poly
 
+from airsweeper.channel import Channel
+from airsweeper.detectors.base import Context
+from airsweeper.detectors.fast_pair import FastPair
+from airsweeper.detectors.mains import MainsEnergy
 from airsweeper.harvest import decode, parse
+from airsweeper.model import Candidate, Certainty, Span
+from airsweeper.synth import mains
 from airsweeper.synth.base import fm
 from airsweeper.synth.scene import write_scene
+from tests.harness import assert_named, evidence
+
+
+def _channel(iq, rate=mains.RATE):
+    spans = (Span(0, len(iq) / rate),)
+    candidate = Candidate(0, -80000, 80000, 0, 20, -30, 1, spans)
+    return Channel(candidate, rate, iq, spans, 0.0001)
+
+
+def _read(wave, seconds=3600):
+    subject = _channel(np.pad(wave, 1000))
+    return list(MainsEnergy().examine(subject, Context(0, 2400000, seconds)))
+
+
+def test_sweep():
+    observed = assert_named(
+        "mains-energy", Certainty.DECODED, detectors=["mains-energy", "fast-pair"]
+    )
+    hit = evidence(observed, "mains-energy")
+    assert hit and not hit.content and hit.facts["frame_type"] in {"short", "medium", "long"}
+
+
+@pytest.mark.parametrize(
+    ("length", "expected"),
+    [
+        (30, {"frame_type": "short", "voltage_v": 230.1}),
+        (34, {"frame_type": "medium"}),
+        (
+            61,
+            {
+                "frame_type": "long",
+                "voltage_1_v": 230.1,
+                "voltage_2_v": 229.9,
+                "voltage_3_v": 231.0,
+                "frequency_hz": 50.02,
+            },
+        ),
+    ],
+)
+@pytest.mark.parametrize("padding", [0, 3, 21])
+def test_checked_fields_only(length, expected, padding):
+    (hit,) = _read(mains.burst(np.random.default_rng(42), length, padding=padding))
+    assert hit.certainty == Certainty.DECODED
+    assert hit.facts == expected and not hit.content
+
+
+def test_omit_implausible_values_and_withhold_on_excessive_search():
+    wave = mains.burst(np.random.default_rng(5), readings=(0, 2410, 60000, 334))
+    (hit,) = _read(wave)
+    assert hit.facts == {"frame_type": "long", "voltage_2_v": 241.0}
+    (hit,) = _read(wave, seconds=10**7)
+    assert hit.certainty == Certainty.MEASURED and not hit.facts and not hit.content
+
+
+@pytest.mark.parametrize("flip", [0, 23, 24, 55, 62, 100, 552, 567])
+def test_no_bit_repairs(flip):
+    assert not _read(mains.burst(np.random.default_rng(42), flip=flip))
+
+
+def test_unknown_length_incomplete_frame_and_noise():
+    rng = np.random.default_rng(11)
+    assert not _read(mains.burst(rng, 31))
+    wave = mains.burst(rng, padding=0)
+    assert not _read(wave[:-100])
+    assert not _read(wave[9:])  # Even a missing leading zero is not implicit.
+    assert not _read(wave[:-9])
+    assert not _read((rng.normal(size=200000) + 1j * rng.normal(size=200000)).astype("c8"))
+
+
+@pytest.mark.parametrize("rate", [250000, 500000, 640000])
+def test_repeated_weak_bursts_stay_measurable(rate):
+    rng = np.random.default_rng(12)
+    frame = mains.burst(rng, 61, flip=200)
+    samples = resample_poly(np.tile(np.pad(frame, 17000), 6), rate, mains.RATE)
+    noise = rng.normal(size=len(samples)) + 1j * rng.normal(size=len(samples))
+    iq = (samples + 0.24 * noise).astype("c8")
+    channel = _channel(iq, rate)
+    context = Context(0, rate, channel.seconds)
+    assert not list(MainsEnergy().examine(channel, context))
+    (hit,) = FastPair().examine(channel, context)
+    assert hit.certainty == Certainty.MEASURED and not hit.content and not hit.facts
 
 
 def test_explicit_mains_harvest(tmp_path):
