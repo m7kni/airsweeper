@@ -23,7 +23,7 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.model import Candidate, Span
 
 NAME = "listen_amateur"
-VERSION = 4
+VERSION = 5
 SSTV_LOOKAHEAD_S = 296
 _TEXT = {"cw": amateur.Cw, "rtty": amateur.Rtty, "psk31": amateur.Psk31}
 _WSJT = {
@@ -343,6 +343,12 @@ def _slots(iq, rate, mode, start, hz):
                 )
                 text = " ".join(row[5:])
                 freq = freq * 1e6 - hz
+                # Overlapping reads can omit or reorder spots. Use the slot,
+                # carrier (wsprd prints whole Hz) and payload, not line number
+                # or varying signal estimates. Keep the private index numeric
+                # and exactly representable in JSON clients, without raw text.
+                spot = f"{when:.0f}:{hz + freq:.0f}:{text}"
+                index = int(hashlib.sha256(spot.encode()).hexdigest()[:13], 16)
                 sender, locator = message
                 if locator is not None:
                     fields["locator"] = locator

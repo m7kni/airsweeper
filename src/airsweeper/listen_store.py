@@ -130,6 +130,13 @@ def _connect(
             ).fetchone()
         ):
             _install_links(db)
+        if not read_only and any(
+            row["from"] == "copy_of" and row["on_delete"] == "CASCADE"
+            for row in db.execute("PRAGMA foreign_key_list(conversation_members)")
+        ):
+            from airsweeper.listen_conversations import upgrade_members
+
+            upgrade_members(db)
         if read_only:
             listen_pages.register(db)
         return db

@@ -123,7 +123,9 @@ def check_local_progress(tmp_path, monkeypatch, clock, gauge):
         "threads": 1,
         "copy_slots": 1,
         "lease_seconds": 30,
-        "idle_seconds": 900,
+        # Publication now honours idle timeouts too. Keep this progress
+        # snapshot below the deadline throughout the simulated pause.
+        "idle_seconds": 1100,
         "timeout_seconds": 5000,
         "floor_bytes": 0,
         "result_floor_bytes": 0,
@@ -224,4 +226,5 @@ def check_local_progress(tmp_path, monkeypatch, clock, gauge):
     assert sample() == (False, True)
     local("fresh", 0, [])
     assert status()["done"] == 1
+    assert (spool / "1-1.accepted/result/manifest.json").is_file()
     assert gauge() == {1: 0}

@@ -378,6 +378,31 @@ def test_a_busy_catalogue_holds_up_saving_not_capture(bench: Bench) -> None:
     assert one["processing"] == [{"name": name, "state": "ready"}]
 
 
+def test_a_busy_catalogue_keeps_the_captured_duration_visible(bench: Bench) -> None:
+    bench.start()
+    bench.tune("a", VOICE_HZ)
+    with closing(Catalogue(bench.folder.catalogue)) as writer, writer.transaction():
+        name = bench.begin("a", 2)
+        data = bench.folder.recordings / f"{name}.sigmf-data"
+        meta = bench.folder.recordings / f"{name}.sigmf-meta"
+        until(meta.exists, what="the captured samples and metadata")
+        captured = data.read_bytes(), meta.read_bytes()
+        assert read_meta(meta).samples == 2 * RATE
+        waiting = bench.recording(name)
+        assert waiting["state"] == "saving"
+        assert waiting["recorded_s"] == 2
+        assert "catalogue" in waiting["save_note"] and "retry" in waiting["save_note"]
+        assert not waiting["processing"]
+        [recent] = bench.get("/status")[1]["recordings"]
+        assert recent["save_note"] == waiting["save_note"]
+        assert (recent["state"], recent["recorded_s"]) == ("saving", 2)
+    done = bench.ended(name)
+    assert (done["state"], done["recorded_s"], done["reason"]) == ("complete", 2, "")
+    assert not done.get("save_note")
+    assert done["processing"] == [{"name": name, "state": "ready"}]
+    assert (data.read_bytes(), meta.read_bytes()) == captured
+
+
 def test_a_finished_recording_is_analysed_under_its_own_name(bench: Bench) -> None:
     bench.start()
     bench.tune("a", VOICE_HZ)

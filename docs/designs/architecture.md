@@ -1163,7 +1163,10 @@ width and edges are only as good as the slices around them.
 
 Channels are examined in a fixed order: strongest first, but every fourth place goes to a weak or short candidate, and
 candidates already measured as interference go last. If the time limit is near, the rest are stored as "not examined"
-and the page shows the count. A repeat with a larger `analysis.time_factor` reaches them.
+and the page shows the count. A repeat with a larger `analysis.time_factor` can reach those candidates.
+The examiner also counts 30 kbaud packet windows below the reader's minimum rate in `not_examined_windows`.
+It marks an unresolved candidate as not examined and logs a `SampleRateError` skip once per such candidate.
+More time cannot restore missing samples. Other formats still run on the original channel.
 
 **Re-analysis** has two forms. `reanalyse` queues selected finished or failed recordings for the analyser.
 It reuses an existing survey when the archive is indexed. `reanalyse --names` runs immediately across the
@@ -2155,8 +2158,10 @@ supervisor's exclusive node lock. A second lock protects
 `clock` holds two native doubles for progress time and completed windows.
 The parent monitors progress with a monotonic clock and excludes time paused.
 Pause sends SIGSTOP to the whole child process group, resume sends SIGCONT and
-stop or timeout sends SIGKILL and waits. Publication can wait for storage after
-sealing. A child reports an exception class in `error.json`. This means error
+stop or timeout sends SIGKILL and waits. Both deadlines still apply after
+sealing. A publication error gets at most five tries with waits of one, two,
+four and eight seconds. The worker holds the ordinal lock throughout.
+A child reports an exception class in `error.json`. This means error
 immediately. A SIGKILL with an increased cgroup v2 oom_kill counter also means
 error unless stopped deliberately. Use an isolated cgroup and disable group
 kills. The counter alone cannot distinguish simultaneous independent kills.
@@ -2188,10 +2193,17 @@ that supports those operations. A directory alone never establishes acceptance.
 
 A child writes `receipt.json` with digest, fetched and published bytes after
 publication. On restart the supervisor reconciles receipts, republishes sealed
-attempts and requeues unfinished work. It removes accepted local copies only
-after acknowledgement. A losing sealed copy is checked and kept in
-`results/PLAN/ORDINAL/holding/ATTEMPT` after a winner exists and the node is
-idle. Keep the spool and immutable directories through outages. An interrupted
+attempts and requeues unfinished work. A committed acknowledgement retires
+the local attempt from recovery. Before removing it the supervisor locks the
+completed job again and checks its producer, ordinal, attempt and digest.
+It reads back the published manifest and every named file and compares them
+with the local result. If a check fails, the local copy stays in the spool
+with the suffix `.accepted`. Neither an expired lease nor a manifest alone
+allows removal. The node and ordinal locks exclude late local writers.
+
+Losing attempts stay local as `.stale` or `.interrupted`. They are not
+removed automatically. See [Check local harvest space](../operations.md#check-local-harvest-space)
+for the size list and the checks on an operator's selection. An interrupted
 transfer may leave a hidden directory. Never select results by directory order.
 
 `bundles.audit_hash` compares table name and row values for indexed_input,

@@ -46,6 +46,15 @@ def markdown() -> str:
         'that it finds fewer than that, though the names it gives are sound. "Experimental" means that its name was',
         'given wrongly in more than 1% of trials, so it is never shown as more than "likely".',
         "",
+        "## Broadcast and mobile metadata",
+        "",
+        "DAB, DVB-T, DVB-T2, GSM, GSM-R, LTE and NR report measurements only. Their findings contain",
+        "no programmes, user traffic, names, identifiers or locations. DAB Mode I reports checked blocks",
+        "and label coverage from one frame, not a station list. DVB-T2 needs both edges of the preamble",
+        "to report signalling fields and recognises only two single-input, single-output patterns (16K and 32K).",
+        "GSM and GSM-R count confirmed multiframe boundaries. LTE and NR count synchronisation bursts.",
+        "NR reports an interval only when the gap repeats and accounts for most of the observed gaps.",
+        "",
     ]
     items = sorted(
         (i for i in known.values() if i.recognition == "detector" and i.id in named_by),

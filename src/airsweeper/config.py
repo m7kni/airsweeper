@@ -74,6 +74,18 @@ EXPORT_LIMIT_BYTES = 16 << 30
 
 
 @dataclass(frozen=True, slots=True)
+class ViewerAuth:
+    """Raw [viewer.auth] keys. Viewer startup checks the combination for the chosen mode."""
+
+    mode: str
+    owner_token_file: str | None = None
+    reader_token_file: str | None = None
+    trusted_proxy: str | None = None
+    identity_header: str | None = None
+    identities: dict | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class AlertTarget:
     url: str
     ntfy_viewer: str = ""
@@ -103,6 +115,8 @@ class Viewer:
     mqtt_port: int = 1883
     mqtt_tags: tuple[str, ...] = ()
     mqtt_names: tuple[str, ...] = ()
+    auth: ViewerAuth | None = field(default=None, repr=False)
+    rate_limits: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,6 +233,9 @@ def _convert(value: Any, hint: Any, where: str) -> Any:
                 return _convert(value, option, where)
             except ConfigError:
                 continue
+        if ViewerAuth in get_args(hint):
+            # Never echo the table, even if a value was entered instead of a file name.
+            raise ConfigError(f"{where} needs a table with mode and valid authentication keys")
         raise ConfigError(f"{where}: {value!r} is not allowed here")
     if origin is tuple:
         if not isinstance(value, list):
