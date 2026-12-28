@@ -385,7 +385,7 @@ jobs:
           cache-from: type=gha,scope=ci-${{ matrix.arch }}
           cache-to: ${{ github.event_name == 'push' && format('type=gha,scope=ci-{0},mode=max', matrix.arch) || '' }}
       - id: database
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: paradedb-${{ matrix.cache_arch }}-v1-${{ env.PARADEDB }}
           path: *database
@@ -400,17 +400,9 @@ jobs:
           else
             docker pull "paradedb/paradedb@$PARADEDB"
             docker tag "paradedb/paradedb@$PARADEDB" paradedb/paradedb:18-v0.28.0
-            docker save -o database.tar paradedb/paradedb:18-v0.28.0
-            sha256sum database.tar > database.sha256
           fi
       - *verify-db
-      - id: pytest
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          key: image-test-${{ matrix.arch }}-v1-${{ hashFiles('Dockerfile', 'pyproject.toml', 'uv.lock') }}
-          path: .venv/image-test
       - name: Export the locked runner outside the runtime image
-        if: steps.pytest.outputs.cache-hit != 'true'
         run: docker build --target image-test-tools --output type=local,dest=.venv/image-test .
       # A proved push still populates both architecture caches and scans the images.
       - if: github.event_name != 'push' || needs.changes.outputs.ordinary != 'false'
