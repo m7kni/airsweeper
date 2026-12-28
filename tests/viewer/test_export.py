@@ -401,6 +401,8 @@ def test_partial_decode_stays_with_its_event(exports: Exports) -> None:
         panel = detail(item)
         assert panel["partial_decode"] == marker
         assert panel["checks"]["payload"][0]["value"] == check
+        if "corrected" in marker:
+            assert [part["value"] for part in panel["checks"]["corrected"]] == [marker["corrected"]]
         assert panel["identities"] == panel["position"] == []
         validator.validate(panel)
         row, flat = rows[item["key"]], csv_rows[item["key"]]
