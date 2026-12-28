@@ -22,6 +22,7 @@ URL = (
 SHA256 = "6218f1dbd6e4bac5768c63b7d899fe7b84b3788f2a35c4e246d4ab0946165c5d"
 SIZE = 10_188_357
 _COUNTS = struct.Struct("!QQ")
+_STATUS_FD = "_AIRSWEEPER_ENHANCE_STATUS_FD"
 
 
 def _verify(data: bytes) -> None:
@@ -240,7 +241,11 @@ def _run_batch(program, paths) -> int:
             fd = status.fileno()
             try:
                 return diagnostics.run_program(
-                    [*program, str(fd)], check=False, input=payload, pass_fds=(fd,)
+                    program,
+                    check=False,
+                    input=payload,
+                    env={**os.environ, _STATUS_FD: str(fd)},
+                    pass_fds=(fd,),
                 ).returncode
             finally:
                 with suppress(OSError, struct.error):
@@ -292,5 +297,8 @@ def _batch(model: Path, paths: list[str | tuple[str, str]], status_fd: int | Non
 
 
 if __name__ == "__main__":
-    status_fd = int(sys.argv[2]) if len(sys.argv) == 3 else None
+    try:
+        status_fd = int(os.environ.pop(_STATUS_FD, ""))
+    except ValueError:
+        status_fd = None
     raise SystemExit(_batch(Path(sys.argv[1]), json.load(sys.stdin), status_fd))
