@@ -344,8 +344,16 @@ def test_wmbus_repeats_with_clock_error(variant, clock):
 
 
 def window_probe(mode):
-    from airsweeper.synth import cc50, pulses, sensors
+    from airsweeper.synth import cc50, listen_modes, pulses, sensors, uat
 
+    if mode in ("ads-b", "mode-s"):
+        burst = listen_modes.flight(17) if mode == "ads-b" else listen_modes.replies()
+        # The repeat straddles the 20 ms chunk edge. Its first Mode S reply
+        # now has address evidence from the first burst's all-call reply.
+        repeat = 80_000 - 600
+        return np.concatenate([np.pad(burst, (0, repeat - len(burst))), burst]), 4_000_000
+    if mode == "uat":
+        return np.concatenate([uat.aircraft(), uat.ground(), uat.aircraft()]), uat.RATE
     rng = np.random.default_rng(7)
     if mode == "beacon-406":
         from airsweeper.synth.satellite import beacon
