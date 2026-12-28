@@ -48,7 +48,8 @@ def locks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     place = tmp_path / "locks"
     monkeypatch.setenv("AIRSWEEPER_LOCKS", str(place))
     monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
-    monkeypatch.delenv(sources.FOUND, raising=False)
+    # Register cleanup even when run publishes capabilities into a previously unset variable.
+    monkeypatch.setenv(sources.FOUND, "[]")
     return place
 
 
