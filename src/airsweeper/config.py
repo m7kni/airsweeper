@@ -60,6 +60,18 @@ EXPORT_LIMIT_BYTES = 16 << 30
 
 
 @dataclass(frozen=True, slots=True)
+class ViewerAuth:
+    """Raw [viewer.auth] keys. Viewer startup checks the combination for the chosen mode."""
+
+    mode: str
+    owner_token_file: str | None = None
+    reader_token_file: str | None = None
+    trusted_proxy: str | None = None
+    identity_header: str | None = None
+    identities: dict | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Viewer:
     listen: str = "127.0.0.1"
     port: int = 8090
@@ -74,6 +86,7 @@ class Viewer:
     export_limit_bytes: int = EXPORT_LIMIT_BYTES
     map_file: str = ""
     alert_webhook: str = ""
+    auth: ViewerAuth | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +168,9 @@ def _convert(value: Any, hint: Any, where: str) -> Any:
                 return _convert(value, option, where)
             except ConfigError:
                 continue
+        if ViewerAuth in get_args(hint):
+            # Never echo the table, even if a value was entered instead of a file name.
+            raise ConfigError(f"{where} needs a table with mode and valid authentication keys")
         raise ConfigError(f"{where}: {value!r} is not allowed here")
     if origin is tuple:
         if not isinstance(value, list):
