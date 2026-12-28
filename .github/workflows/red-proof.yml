@@ -8,12 +8,17 @@ on:
         description: Full pushed commit SHA
         type: string
         required: true
+      suite:
+        description: Run ordinary pytest, pytest with ParadeDB, or one Chromium check
+        type: choice
+        options: [pytest, paradedb, browser]
+        default: pytest
       package:
-        description: Python test file relative to the repository root
+        description: Relative Python test file or tools/viewer/check_NAME.py
         type: string
         required: true
       run_pattern:
-        description: pytest -k expression
+        description: pytest -k expression or the single browser check NAME
         type: string
         required: true
 
@@ -23,12 +28,16 @@ permissions:
 jobs:
   red-proof:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: ${{ inputs.suite == 'pytest' && 10 || 25 }}
     defaults:
       run:
         shell: bash
     env:
       PROOF_REF: ${{ inputs.ref }}
+      PROOF_SUITE: ${{ inputs.suite }}
+      PROOF_PACKAGE: ${{ inputs.package }}
+      PROOF_PATTERN: ${{ inputs.run_pattern }}
+      OPENBLAS_NUM_THREADS: '1'
     steps:
       - name: Check the requested SHA
         run: |
@@ -48,6 +57,28 @@ jobs:
             exit 1
           fi
           printf 'Tested SHA: %s\n' "$actual"
+      - name: Check the selector before installing dependencies
+        run: |
+          package=${PROOF_PACKAGE#./}
+          if [[ "$package" != *.py || ! -f "$package" ||
+                "$(realpath -- "$package")" != "$(pwd -P)/$package" ]]; then
+            echo '::error::Choose a repository-relative Python file'
+            exit 1
+          fi
+          case "$PROOF_SUITE" in
+            pytest|paradedb)
+              if [[ ! "$PROOF_PATTERN" =~ [^[:space:]] ]]; then
+                echo '::error::Provide a non-empty pytest -k expression'
+                exit 1
+              fi ;;
+            browser)
+              if [[ ! "$PROOF_PATTERN" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ||
+                    "$package" != "tools/viewer/check_$PROOF_PATTERN.py" ]]; then
+                echo '::error::Choose one existing browser check matching the file name'
+                exit 1
+              fi ;;
+            *) echo '::error::Unknown proof suite'; exit 1 ;;
+          esac
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version-file: .python-version
@@ -62,26 +93,41 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends ffmpeg
-      - name: Run selected pytest cases
-        env:
-          PROOF_PACKAGE: ${{ inputs.package }}
-          PROOF_PATTERN: ${{ inputs.run_pattern }}
-          OPENBLAS_NUM_THREADS: '1'
+      - name: Prepare the disposable test database image
+        if: inputs.suite != 'pytest'
         run: |
-          package=${PROOF_PACKAGE#./}
-          if [[ "$package" != *.py || ! -f "$package" ||
-                "$(realpath -- "$package")" != "$(pwd -P)/$package" ]]; then
-            echo '::error::Choose a repository-relative Python test file'
-            exit 1
-          fi
-          if [[ ! "$PROOF_PATTERN" =~ [^[:space:]] ]]; then
-            echo '::error::Provide a non-empty pytest -k expression'
-            exit 1
+          # Give the pinned image the local tag used by tests.viewer.data.servers.
+          image=paradedb/paradedb@sha256:1dd713d6ea329e63ff60cff28c910162909aa59b4fc233b074bfeabd850fbf4c
+          docker pull "$image"
+          docker tag "$image" paradedb/paradedb:18-v0.28.0
+      - name: Install Chromium
+        if: inputs.suite == 'browser'
+        run: uv run --locked --with playwright==1.66.1 playwright install --with-deps --only-shell chromium
+      - name: Run selected browser check
+        if: inputs.suite == 'browser'
+        run: |
+          report=$(mktemp)
+          trap 'rm -f -- "$report"' EXIT
+          uv run --locked --extra search --with playwright==1.66.1 python -m tools.viewer.run "$PROOF_PATTERN" | tee "$report"
+          for theme in light dark; do
+            for path in check keyboard; do
+              grep -Fxq "passed  $PROOF_PATTERN $theme $path" "$report"
+            done
+          done
+          grep -Fxq '0 of 4 runs failed' "$report"
+          echo '4 passed'
+      - name: Run selected pytest cases
+        if: inputs.suite != 'browser'
+        run: |
+          extra=()
+          if [[ "$PROOF_SUITE" == paradedb ]]; then
+            export TEST_PARADEDB=1
+            extra=(--extra search)
           fi
           report=$(mktemp)
           trap 'rm -f -- "$report"' EXIT
-          uv run --locked python -m pytest -q -ra --junitxml="$report" -k "$PROOF_PATTERN" -- "$package"
-          python -I - "$report" <<'PY'
+          uv run --locked "${extra[@]}" python -m pytest -q -ra --junitxml="$report" -k "$PROOF_PATTERN" -- "${PROOF_PACKAGE#./}"
+          python3 -I - "$report" <<'PY'
           import sys
           import xml.etree.ElementTree as ET
 

@@ -2,20 +2,25 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import shutil
 import subprocess
+import sys
+import time
 import wave
 from collections import defaultdict
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from signal import SIGKILL
 from typing import Literal, Protocol
 
 import numpy as np
 from scipy import signal
 
-from airsweeper.diagnostics import decoder_env, run_program
+from airsweeper import diagnostics
 from airsweeper.listen import frames as speech
 from airsweeper.listen.bank import IQ, RATE
 from airsweeper.listen.positions import Fix, checked
@@ -59,12 +64,59 @@ class Decoder(Protocol):
     def read(self, folder: Path, tx: Transmission) -> tuple[list[Call], list[Fix]]: ...
 
 
+# Set limits in a fresh interpreter, not a preexec_fn in a threaded worker.
+_LAUNCH = """
+import os, resource, sys
+
+def bound(kind, maximum):
+    soft, hard = resource.getrlimit(kind)
+    cap = min(x for x in (soft, hard, maximum) if x != resource.RLIM_INFINITY)
+    resource.setrlimit(kind, (cap, cap))
+
+bound(resource.RLIMIT_CORE, 0)
+bound(resource.RLIMIT_AS, 4 * 1024**3)
+bound(resource.RLIMIT_CPU, int(sys.argv[1]))
+os.execvp(sys.argv[2], sys.argv[2:])
+"""
+
+
+def run_program(command: list[str], *, timeout: float, **kwargs) -> None:
+    """Time the requested tool, including start-up, and own its process group."""
+    job = diagnostics.reader_job.get()
+    if job is None and (active := diagnostics.current()):
+        job = active.job
+    began = time.monotonic()
+    code = None
+    try:
+        launcher = [sys.executable, "-I", "-S", "-c", _LAUNCH, str(math.ceil(timeout)), *command]
+        with subprocess.Popen(launcher, start_new_session=True, **kwargs) as child:
+            try:
+                code = child.wait(timeout=timeout)
+            except subprocess.TimeoutExpired as error:
+                raise subprocess.TimeoutExpired(command, timeout) from error
+            finally:
+                # Signal before the context manager reaps the leader, including on interruption.
+                if child.returncode is None:
+                    with suppress(ProcessLookupError):
+                        os.killpg(child.pid, SIGKILL)
+            if code:
+                raise subprocess.CalledProcessError(code, command)
+    finally:
+        if job is not None:
+            job.child(command[0], time.monotonic() - began, code)
+
+
 def run(command: list[str], folder: Path, seconds: float) -> None:
+    """Use the caller's private scratch folder for files, HOME and XDG configuration.
+
+    Only PATH and the optional legacy FME vocoder selection come from the parent.
+    """
     # Decoder diagnostics may contain content. Never include them in errors.
     program = Path(command[0]).name
-    env = decoder_env(vocoder=program in ("dsd-fme", "dsd-fme-neo"))
-    if program != "ffmpeg":
-        env.update(HOME=str(folder), XDG_CONFIG_HOME=str(folder))
+    home = str(folder.absolute())
+    env = diagnostics.decoder_env(
+        vocoder=program in ("dsd-fme", "dsd-fme-neo"), HOME=home, XDG_CONFIG_HOME=home
+    )
     try:
         with (folder / "diagnostics").open("wb") as log:
             run_program(
@@ -74,7 +126,6 @@ def run(command: list[str], folder: Path, seconds: float) -> None:
                 stdin=subprocess.DEVNULL,
                 stdout=log,
                 stderr=subprocess.STDOUT,
-                check=True,
                 timeout=max(30, seconds * 4),
             )
     except subprocess.CalledProcessError as error:

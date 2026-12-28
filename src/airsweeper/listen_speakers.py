@@ -97,7 +97,7 @@ class Speakers:
             yield call, f"speaker {who}", "audio", self.profile, None
 
     def update(self, db: sqlite3.Connection, run: int = 0) -> int:
-        """Run after grouping. Rebuilding membership invalidates labels by cascade."""
+        """Label missing or outdated turns after grouping, within each conversation."""
         if not db.execute(
             "SELECT 1 FROM sqlite_schema WHERE name='conversation_members'"
         ).fetchone():

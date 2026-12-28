@@ -23,7 +23,10 @@ READER = "viewer_read"
 
 
 def docker(*args: str, timeout: float = 120) -> str:
-    return subprocess.check_output(["docker", *args], timeout=timeout, text=True).strip()
+    # Let viewer-dev collect the container ID and remove its volumes even on Ctrl+C.
+    return subprocess.check_output(
+        ["docker", *args], timeout=timeout, text=True, start_new_session=True
+    ).strip()
 
 
 def connect(dsn: str, seconds: float = 60) -> psycopg.Connection:
