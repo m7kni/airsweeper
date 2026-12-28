@@ -198,8 +198,8 @@ def check_float_samples(name: str, iq: NDArray[np.complex64]) -> None:
 def _cu8_dc(iq: NDArray[np.complex64], window: NDArray[np.float32], step: float) -> complex:
     """Estimate a small, constant bias from the first waterfall row, not each FFT.
 
-    A lone centre carrier and a receiver bias are indistinguishable. Keep the
-    line unless there is other energy within a few bins of the tuning point.
+    A centre carrier and a receiver bias are indistinguishable. Only remove
+    the line when the nearby signal is clearly displaced from the centre.
     """
     mean = complex(iq.mean(dtype=np.complex128))
     if not 0.25 * step <= max(abs(mean.real), abs(mean.imag)) <= 2.5 * step:
@@ -214,12 +214,14 @@ def _cu8_dc(iq: NDArray[np.complex64], window: NDArray[np.float32], step: float)
     if power[peak] <= 4 * np.median(background):
         return 0j
 
-    # With AM at the tuning point, the mean is the carrier. In its phase
-    # frame the envelope is real, so opposite sidebands are conjugates.
-    # Keep the carrier if over half the pair's power is coherent this way.
-    rotate = mean.conjugate() / abs(mean)
-    paired = np.mean(bins[:, peak] * bins[:, -peak]) * rotate**2
-    if paired.real > 0.5 * (power[peak] + power[-peak]) / 2:
+    # Require at least 3 dB more energy on one side of centre. Even unequal
+    # sidebands can belong to the centre carrier if their phases track each
+    # other. Keep the line for coherence above 0.5, regardless of phase.
+    lower, upper = power[-4:].sum(), power[1:5].sum()
+    if max(lower, upper) <= 2 * min(lower, upper):
+        return 0j
+    paired = np.mean(bins[:, peak] * bins[:, -peak])
+    if abs(paired) > 0.5 * np.sqrt(power[peak] * power[-peak]):
         return 0j
     return mean
 
