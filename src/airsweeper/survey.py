@@ -9,7 +9,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import fft, ndimage
 
-from airsweeper.sigmf import Reader, RecordingError
+from airsweeper.sigmf import FULL_SCALE, Reader, RecordingError
 
 VERSION = 1
 BIN_HZ = 1220.0
@@ -42,6 +42,7 @@ class Survey:
     waterfall_db: NDArray[np.float16]
     burst_freqs: NDArray[np.float64]
     bursts: NDArray[np.uint8] | None = None  # half-dB steps from UNDER steps below the floor
+    dc: complex = 0j  # analysis only, shared with the channel cuts of this pass
 
     @property
     def bin_hz(self) -> float:
@@ -194,6 +195,23 @@ def check_float_samples(name: str, iq: NDArray[np.complex64]) -> None:
         )
 
 
+def _cu8_dc(iq: NDArray[np.complex64], window: NDArray[np.float32], step: float) -> complex:
+    """Estimate a small, constant bias from the first waterfall row, not each FFT.
+
+    A lone centre carrier and a receiver bias are indistinguishable. Keep the
+    line unless there is other energy within a few bins of the tuning point.
+    """
+    mean = complex(iq.mean(dtype=np.complex128))
+    if not 0.25 * step <= max(abs(mean.real), abs(mean.imag)) <= 2.5 * step:
+        return 0j
+    residual = (iq - mean).reshape(-1, window.size)
+    power = np.mean(np.abs(fft.fft(residual * window, axis=1)) ** 2, axis=0)
+    # Require a peak at least 6 dB over the local background after DC removal.
+    nearby = np.r_[power[-4:], power[:5]]
+    background = np.r_[power[-64:-8], power[9:65]]
+    return mean if nearby.max() > 4 * np.median(background) else 0j
+
+
 def make_survey(reader: Reader, usable_hz: int = 0, burst_map: bool = True) -> Survey:
     """Survey a recording. Without the burst map, which is never stored, it takes half as long."""
     meta = reader.meta
@@ -211,6 +229,7 @@ def make_survey(reader: Reader, usable_hz: int = 0, burst_map: bool = True) -> S
     waterfall = np.empty((rows, size), np.float32)
     bursts = np.empty((rows * per_row, size // GROUP), np.uint8) if burst_map else None
     clipped = 0
+    dc = 0j
     limit = 0.985
 
     def spectrum(iq: NDArray[np.complex64]) -> NDArray[np.float32]:
@@ -230,6 +249,11 @@ def make_survey(reader: Reader, usable_hz: int = 0, burst_map: bool = True) -> S
             iq = iq[: block + size // 2]
         parts = iq[:block].view(np.float32)
         clipped += int(np.count_nonzero(np.abs(parts) >= limit))
+        if row == 0 and meta.format == "cu8":
+            full = meta.full_scale or FULL_SCALE[meta.format]
+            dc = _cu8_dc(iq[:block], window, 1 / (meta.scale * full))
+        if dc:
+            iq -= dc
         short = spectrum(iq[:block])
         waterfall[row] = short.mean(axis=0)
         if bursts is None:
@@ -250,6 +274,7 @@ def make_survey(reader: Reader, usable_hz: int = 0, burst_map: bool = True) -> S
         seconds=rows * block / rate,
         usable_hz=min(usable_hz or meta.usable_hz or round(rate * 0.8), rate),
         clip=clipped / (2 * rows * block),
+        dc=dc,
         row_s=block / rate,
         burst_row_s=burst_row_s,
         averages=averages * OVERLAPPED,

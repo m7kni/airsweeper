@@ -12,6 +12,9 @@ from dataclasses import replace
 from pathlib import Path
 from threading import Lock
 
+import numpy as np
+from numpy.typing import NDArray
+
 from airsweeper import __version__, candidates, diagnostics, packs, survey
 from airsweeper.catalogue import Analysis, Observed
 from airsweeper.channel import WIDEST_HZ, Channel, Channeliser, measure
@@ -45,6 +48,19 @@ def prepare(folder: Path, meta: Meta, lossless: bool, *, keep_raw: bool = False)
     path.parent.mkdir(parents=True, exist_ok=True)
     found.save(path)
     return archive(recordings, meta, found.noise_rms(), lossless, keep_raw=keep_raw)
+
+
+class _CentredReader(Reader):
+    """Give slice detectors and the channel bank the same samples as the survey."""
+
+    def __init__(self, source: Reader, dc: complex) -> None:
+        super().__init__(source.folder, source.meta)
+        self.dc = dc
+
+    def read(self, start: int, count: int) -> NDArray[np.complex64]:
+        iq = super().read(start, count)
+        iq -= self.dc
+        return iq
 
 
 class Examiner:
@@ -279,6 +295,17 @@ class Examiner:
         self.step("survey")
         with diagnostics.phase("transform"):
             made = make_survey(self.reader)
+        if not made.dc:
+            return self._examine(made, began)
+        original = self.reader
+        with _CentredReader(original, made.dc) as reader:
+            self.reader = reader
+            try:
+                return self._examine(made, began)
+            finally:
+                self.reader = original
+
+    def _examine(self, made: Survey, began: float) -> Analysis:
         self.step("candidates")
         with diagnostics.phase("gate"):
             found = candidates.find(made)

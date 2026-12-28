@@ -46,7 +46,9 @@ def test_cu8_analysis_preserves_clipping_and_bytes(tmp_path: Path) -> None:
     placed = [Placement(generators()["carrier"], CENTRE + 1000, 18)]
     iq = mix(placed, CENTRE, RATE, 1, np.random.default_rng(3))
     iq += (2 - 2j) / 127.5
-    iq[::100] = 1 - 1j
+    # Balance the rails so that clipping does not change the measured bias.
+    iq[::200] = 1 - 1j
+    iq[100::200] = -1 + 1j
     meta = write_scene(tmp_path, "scene", iq, CENTRE, RATE, format_="cu8")
     original = (tmp_path / meta.file).read_bytes()
     with Reader(tmp_path, meta) as reader:
