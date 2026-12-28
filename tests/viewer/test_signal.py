@@ -506,6 +506,23 @@ def test_measure_keeps_short_off_centre_ranges_and_rechecks_the_file(bench: Benc
     assert codes(bench.get(path + "/measure", **params)) == ["file_changed"]
 
 
+def test_measure_picks_the_first_uninterrupted_clip_or_the_named_one(bench: Bench) -> None:
+    bench.load(message(20))
+    partly = Cut(20, 2, width=6000, kept=[[0, 16000]])
+    bench.set(
+        partly,
+        Cut(20, 2, width=8000, wave=tone(300, -20)),
+        Cut(20, 2, width=12000, wave=tone(-400, -20)),
+        spoil=lambda db: newer({partly.key: 1})(db),
+    )
+    skipped, best, other = bench.of("clips", CENTRE, 20).json()["clips"]
+    assert skipped["partly_silent"]
+    assert bench.of("measure", CENTRE, 20).json()["retained"] == best
+    named = bench.of("measure", CENTRE, 20, clip=other["clip"]).json()
+    assert named["retained"] == other
+    assert named["trace"]["frequency_hz"][100] == pytest.approx(CENTRE - 400, abs=1)
+
+
 def test_measure_requires_a_complete_clip_and_keeps_the_trace_limit(
     bench: Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:

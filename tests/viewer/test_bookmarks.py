@@ -27,11 +27,10 @@ def test_saved_window_after_item_moves(monkeypatch: pytest.MonkeyPatch) -> None:
         "clip": "b" * 32,
     }
     moved = catalogue._Asked(uid, CENTRE, 20 * RATE + 9600, 21 * RATE, "message", "example", 1)
-    monkeypatch.setattr(signal.ids, "find", AsyncMock(return_value={"items": [view]}))
-    monkeypatch.setattr(signal, "_item", AsyncMock(return_value=moved))
-    monkeypatch.setattr(catalogue, "_set", AsyncMock(return_value=catalogue._Set(1, RATE, RATE)))
+    known = catalogue._Set(1, RATE, RATE)
+    monkeypatch.setattr(catalogue, "_set", AsyncMock(return_value=known))
     monkeypatch.setattr(
-        catalogue, "for_item", AsyncMock(return_value=catalogue.Found(why=["other"]))
+        catalogue, "_item", AsyncMock(return_value=(moved, known, catalogue.Found(why=["other"])))
     )
 
     # An exclusion on the saved range must be reported, not the absence of a clip at the new item.

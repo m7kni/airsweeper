@@ -187,6 +187,11 @@ class Cleared:
         """Its public name. It comes from the content, so it says nothing about the place."""
         return self.clip.sha256[:32]
 
+    @property
+    def complete(self) -> bool:
+        """Whether this clip is available without any parts stored as silence."""
+        return self.kept is None and self.clip.state == "available"
+
     def second(self, sample: float) -> float:
         """The second of the recording at which a sample of the clip was heard."""
         return self.clip.first / self.source_rate + sample / self.clip.rate_hz
@@ -309,31 +314,10 @@ async def _cleared(
     return one
 
 
-async def _item(conn: AsyncConnection, item: dict[str, str], rate: int) -> catalogue._Asked:
-    """An item in samples of its recording, as catalogue.for_item sees it."""
-    rows = await conn.execute(
-        f"""SELECT r.uid,e.freq_hz,e.sample_start,extract(epoch FROM e.t-r.start)::float8,
-            coalesce(e.seconds,0)::float8,{catalogue._KIND},coalesce(p.name,''),e.id
-        FROM event e JOIN recording r ON r.id=e.recording_id LEFT JOIN protocol p ON p.id=e.protocol_id
-        WHERE e.uid=%s AND e.event_key=%s AND r.uid=%s""",
-        (item["key"][:32], item["key"], ids.recording(item["recording"])),
-    )
-    row = await rows.fetchone()
-    assert row, "both statements read one snapshot"
-    uid, freq, first, second, seconds, kind, protocol, number = row
-    if first is None:
-        first = round(second * rate)
-    stop = first + max(1, round(seconds * rate))
-    return catalogue._Asked(uid, freq, first, stop, kind, protocol, number)
-
-
-async def _find(conn: AsyncConnection, where: Where) -> _Place:
-    """The clips of an item or a stretch that may be shown, the best first, or why there is none."""
+async def _find(conn: AsyncConnection, where: Where, *, first_complete: bool = False) -> _Place:
+    """Check clips in preference order. Measure needs only the first usable match."""
     if where.item:
-        found = await catalogue.for_item(conn, where.item, where.recording)
-        [item] = (await ids.find(conn, where.item, where.recording))["items"]
-        known = await catalogue._set(conn, ids.recording(item["recording"]))
-        asked = await _item(conn, item, 1 if isinstance(known, str) else known.rate_hz)
+        asked, known, found = await catalogue._item(conn, where.item, where.recording)
         if where.message_types and (
             asked.kind != "message" or asked.protocol not in where.message_types
         ):
@@ -368,6 +352,8 @@ async def _find(conn: AsyncConnection, where: Where) -> _Place:
                 one = await _cleared(conn, known, asked, clip)
                 if isinstance(one, Cleared):
                     clips.append(one)
+                    if first_complete and one.complete and (not where.clip or one.id == where.clip):
+                        break
                 elif one not in why:
                     why.append(one)
     except TimeoutError:
@@ -1536,8 +1522,8 @@ class Signals:
         """Select one uninterrupted clip and draw both plots under the same policy check."""
         async with _one_of(self._turns):
             async with self._db.read() as conn:
-                place = await _find(conn, where)
-            complete = [c for c in place.clips if c.kept is None and c.clip.state == "available"]
+                place = await _find(conn, where, first_complete=True)
+            complete = [c for c in place.clips if c.complete]
             one = _pick(replace(place, clips=complete), where)
             if one is None:
                 why = place.why or [

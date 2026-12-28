@@ -372,6 +372,14 @@ async def _look(conn: AsyncConnection, known: _Set, asked: _Asked) -> Found:
 
 async def for_item(conn: AsyncConnection, key: str, recording: str = "") -> Found:
     """The clips that hold an item of the search copy, or why there is none."""
+    _, _, found = await _item(conn, key, recording)
+    return found
+
+
+async def _item(
+    conn: AsyncConnection, key: str, recording: str
+) -> tuple[_Asked, _Set | str, Found]:
+    """Resolve the recording clock and the clip policy in one lookup for raw views."""
     found = await ids.find(conn, key, recording)
     if not found["items"]:
         raise Problem("no_item", "This item is not in the search copy.", 404)
@@ -390,15 +398,17 @@ async def for_item(conn: AsyncConnection, key: str, recording: str = "") -> Foun
     row = await rows.fetchone()
     assert row, "both statements read one snapshot"
     freq_hz, first, second, seconds, kind, protocol, encrypted, number = row
-    if encrypted:
-        return Found(why=["encrypted"])
     known = await _set(conn, where)
-    if isinstance(known, str):
-        return Found(why=[known])
+    rate = 1 if isinstance(known, str) else known.rate_hz
     if first is None:
-        first = round(second * known.rate_hz)
-    stop = first + max(1, round(seconds * known.rate_hz))
-    return await _look(conn, known, _Asked(where, freq_hz, first, stop, kind, protocol, number))
+        first = round(second * rate)
+    stop = first + max(1, round(seconds * rate))
+    asked = _Asked(where, freq_hz, first, stop, kind, protocol, number)
+    if encrypted:
+        return asked, known, Found(why=["encrypted"])
+    if isinstance(known, str):
+        return asked, known, Found(why=[known])
+    return asked, known, await _look(conn, known, asked)
 
 
 async def at(
