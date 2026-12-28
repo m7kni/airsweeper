@@ -1,11 +1,14 @@
 """G.9959 MAC headers, evofw3 serial framing and external Delta Dore reports."""
 
+from collections import Counter
+
 from airsweeper.listen_fields import fields
 from airsweeper.listen_sensors import external
 from airsweeper.listen_srd import frames
 
 NAME = "listen_home"
-VERSION = 2
+VERSION = 3
+COUNTED_MODES = frozenset({"ramses2"})
 MODES = ("zwave", "ramses2", "x3d")
 
 
@@ -24,12 +27,25 @@ def temperatures(data):
 
 
 def read(iq, rate, mode):
+    yield from _read(iq, rate, mode)
+
+
+def read_counted(iq, rate, mode, **options):
+    """Return existing rows and sum8 verdicts for complete RAMSES II frames."""
+    if mode not in COUNTED_MODES:
+        raise ValueError("no check totals for this home protocol")
+    counts = Counter()
+    rows = list(_read(iq, rate, mode, ramses_counts=counts, **options))
+    return rows, (counts["passed"], counts["failed"])
+
+
+def _read(iq, rate, mode, *, ramses_counts=None):
     if mode not in MODES:
         raise ValueError("unknown home protocol")
     if mode == "x3d":
         yield from external(iq, rate, "DeltaDore-X3D")
         return
-    for delay, frame, baud in frames(iq, rate, mode):
+    for delay, frame, baud in frames(iq, rate, mode, ramses_counts=ramses_counts):
         b = frame.wire
         data = fields(
             "ramses2" if mode == "ramses2" else "zwave_r2",
