@@ -46,23 +46,30 @@ def _first(when: str, local: bool) -> str:
     """First in the archive, even when the follow has a narrower date or receiver.
 
     Keep a receipt for the subject too. A late import can change the earliest
-    example of an already known identity. Ties use the order of arrival.
+    example of an already known identity. Public identities span networks.
     """
     if when == "protocol":
         scope = "AND p.id IN (SELECT protocol_id FROM here)" if local else ""
         return f"""SELECT hit.id,'type:'||p.name AS subject,p.name AS label FROM protocol p CROSS JOIN LATERAL (
-            SELECT e.id FROM event e WHERE e.protocol_id=p.id ORDER BY e.t,e.id LIMIT 1
+            SELECT e.id FROM event e WHERE e.protocol_id=p.id AND e.fields->'partial_decode' IS NULL
+            ORDER BY e.t,e.id LIMIT 1
             ) hit WHERE p.name<>'unknown' {scope}"""
     role = "AND x.role='group'" if when == "group" else ""
     scope = (
-        f"""WHERE p.id IN (SELECT x.party_id FROM here h CROSS JOIN LATERAL
-            (SELECT party_id FROM event_party x WHERE x.event_id=h.id {role} OFFSET 0) x)"""
+        f"""WHERE (p.scheme,p.value) IN (SELECT q.scheme,q.value FROM here h CROSS JOIN LATERAL
+            (SELECT party_id FROM event_party x WHERE x.event_id=h.id {role} OFFSET 0) x
+            JOIN party q ON q.id=x.party_id)"""
         if local
         else ""
     )
-    return f"""SELECT hit.event_id AS id,'who:'||jsonb_build_array(p.scheme,p.value)::text AS subject,
-        p.scheme||' '||p.value AS label FROM party p CROSS JOIN LATERAL (SELECT x.event_id FROM event_party x
-            WHERE x.party_id=p.id {role} ORDER BY x.t,x.event_id LIMIT 1) hit {scope}"""
+    # Seek the first instant per physical party, then choose one representative
+    # per public receipt, including when two networks reported at the same time.
+    return f"""SELECT DISTINCT ON (p.scheme,p.value) hit.event_id AS id,
+        'who:'||jsonb_build_array(p.scheme,p.value)::text AS subject,p.scheme||' '||p.value AS label
+        FROM party p CROSS JOIN LATERAL (SELECT x.event_id,x.t FROM event_party x
+            WHERE x.party_id=p.id {role} ORDER BY x.t FETCH FIRST ROW WITH TIES) hit
+        JOIN event e ON e.id=hit.event_id JOIN recording r ON r.id=e.recording_id {scope}
+        ORDER BY p.scheme,p.value,hit.t,e.uid,r.uid"""
 
 
 def _rare() -> str:
@@ -70,7 +77,8 @@ def _rare() -> str:
     edge = "date_trunc('day',e.t)"
     for _ in range(3):
         edge = f"""(SELECT date_trunc('day',v.t) FROM event v
-            WHERE v.protocol_id=e.protocol_id AND v.t<{edge} ORDER BY v.t DESC LIMIT 1)"""
+            WHERE v.protocol_id=e.protocol_id AND v.t<{edge} AND v.fields->'partial_decode' IS NULL
+            ORDER BY v.t DESC LIMIT 1)"""
     return f"""coalesce({edge}<date_trunc('day',e.t)-interval '30 days',true)"""
 
 
@@ -88,12 +96,12 @@ def _extra(rule: Rule, compiled: match.Match) -> str:
         # One precise identity means its activity on any channel. Otherwise
         # each matched frequency has its own clock. The first sighting is not a return.
         who = compiled.filter.identities
-        source = "event v WHERE v.freq_hz=e.freq_hz"
+        source = "event v WHERE v.freq_hz=e.freq_hz AND v.fields->'partial_decode' IS NULL"
         if len(who) == 1 and who[0].id:
             if not compiled.terms[0].people:
                 return "FALSE"
-            party = compiled.value(compiled.terms[0].people[0].party)
-            source = f"event_party v WHERE v.party_id={party}"
+            parties = compiled.value([one.party for one in compiled.terms[0].people])
+            source = f"event_party v WHERE v.party_id=ANY({parties}::bigint[])"
         minutes = compiled.value(rule["minutes"])
         return f"""(SELECT v.t FROM {source} AND v.t<e.t ORDER BY v.t DESC LIMIT 1)
             <=e.t-{minutes}*interval '1 minute'"""
@@ -145,7 +153,9 @@ async def evaluate(
     """Count and sample in SQL. Save seeds the receipts without raising historical alerts."""
     compiled = await match.compile(conn, given)
     local = recording is not None
-    where = [compiled.where or "TRUE", _extra(rule, compiled)]
+    # A partial frame must neither fire a follow nor change its history. Party
+    # probes already exclude these frames because the writer creates no party.
+    where = [compiled.where or "TRUE", "e.fields->'partial_decode' IS NULL", _extra(rule, compiled)]
     if not local:
         where.append(await walk.candidates(conn, compiled))
     # Never let stale index text or a place in a protected body trigger an alert.

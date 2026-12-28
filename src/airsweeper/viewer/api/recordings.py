@@ -840,9 +840,11 @@ async def show_first(request: Request) -> JSONResponse:
     async with _open(request) as conn:
         rows = await _rows(
             conn,
-            """SELECT scheme,value,first_t AS first FROM radio.party
-            WHERE first_t>=%(start)s AND first_t<%(end)s
-            ORDER BY first_t DESC,id LIMIT %(limit)s""",
+            """SELECT p.scheme,p.value,min(p.first_t) AS first FROM radio.party p
+            WHERE p.first_t>=%(start)s AND p.first_t<%(end)s AND NOT EXISTS (
+                SELECT FROM radio.party earlier WHERE earlier.scheme=p.scheme
+                AND earlier.value=p.value AND earlier.first_t<%(start)s)
+            GROUP BY p.scheme,p.value ORDER BY first DESC,p.scheme,p.value LIMIT %(limit)s""",
             {"start": start, "end": end, "limit": limit + 1},
         )
         found = [

@@ -397,8 +397,10 @@ the other calls. Memory pressure defers the affected recording without using an 
 ## Optional private search
 
 The viewer also reads [saved sweeps](../viewer/sweep.md). An importer writes a separate
-snapshot to the viewer's derived schema. Its merged signal keys have meaning only within
-that snapshot. The viewer reads search events independently by frequency, so reloading
+snapshot to the viewer's derived schema. A unique digest makes a repeat import reuse
+that snapshot. Every observation keeps its recording's plan position, even if another
+peak represents the visit. Recording positions and merged signal keys have meaning only
+within that snapshot. The viewer reads search events independently by frequency, so reloading
 the search copy cannot attach an old identification to a different event.
 
 PostgreSQL upgrades use [one runner](../../src/airsweeper/viewer/migrate.py) but two writers.
@@ -417,12 +419,35 @@ SHA-256 of each file in `migration`. Readiness compares these with the installed
 A search-only viewer does not need the edit or summary tables. A missing file or different
 checksum calls for checking the installed release, not editing the history.
 
+A loader that has the original SigMF sidecar and samples can attach them with
+`listen_capture.ingest`. A result alone needs neither. Each named pass needs a stable
+key for that run. An asset path is relative to its tier root. Replaying the import checks
+the sample digest and refuses a different file. Recording spans use UTC and exclude the
+end. Party numbers belong to a network when the reader supplies one. Unknown networks
+stay in their own group. Older viewer summaries still group by scheme and value.
+
 The `listen sync` command reads one SQLite snapshot per source and transaction. It compares digests
 in batches, copies changed rows to staging tables and removes missing events after a complete scan.
-The original event key stays in the search copy. Its first 128 bits identify the event in PostgreSQL.
+PostgreSQL stores each full key in `event_key_bytes` and computes `event_key` in hex on read.
+Its first 128 bits identify the event within a recording. Links and exports keep their original keys.
 The import replaces affected events and their dependent rows together. Typed tables link parties,
 measurements, positions, calls and unread signals. Text search indexes the document table. Hourly
 counts are recalculated for affected hours. Indexes follow the initial load.
+
+A private message can carry `fields.partial_decode`. The writer validates this marker
+before storing the event and the loader checks it again against the SQLite columns.
+Its `reason` is `check_failed` for `passed=false`, or `repeat_only`, `no_check` or
+`truncated` for `passed=null`. These become `failed` and `none` respectively, never
+`passed`. The optional `corrected` counts corrections. The optional `fields` lists
+readable names in `decoded`. Without that list the whole reading is in doubt.
+Confidence is at most measured. Readers must leave missing characters missing and
+never supply protected content. Clear text, digits, addresses and positions stay in
+`decoded` with the marker, not in a text index, party, measurement or position row.
+A reader may keep the original clear frame in `decoded.frame_hex` for replay. The loader
+checks those bytes against the raw column. Raw bytes alone do not turn a failed check into a
+success. A checked event at the same sample has a different key and cannot upgrade a partial.
+An absent marker preserves the original rules. This storage contract does not enable
+partial output for any reader.
 
 The independent `listen embed` process reads checked messages and, with permission, individual completed transcripts. It shares one
 embedding across identical texts per model and dimension. A dry run counts tokens locally. Sending
@@ -1035,12 +1060,16 @@ is the moment a change takes effect:
 
 1.  `record` writes samples to `<name>.part`, flushes, renames it to `.sigmf-data`, writes `.sigmf-meta` through a
     temporary name, and then adds the row in state `ready`.
-2.  `prepare` writes and checks `.sigmf-data.zst`, replaces `.sigmf-meta` with one that names it, updates the row, and
-    deletes `.sigmf-data`.
+2.  `prepare` writes and checks `.sigmf-data.zst` without overwriting an existing archive. It updates the local
+    sidecar, keeping annotations and extension fields. `airsweeper:staging` records the raw format, SHA-512 and
+    whether the operator chose to keep the raw file. The parent updates the catalogue before releasing staging.
 
-At start, `analyse` trusts the metadata files. A recording without a row gets one, a row is corrected to match its
-metadata, and a sample file that no metadata names is deleted if the recording has another. `record` deletes its own
-radio's `.part` files, which are captures that never finished. Tests kill the process between each pair of steps.
+At start, `analyse` reconciles the catalogue with the sidecars. Normal completion and recovery use the same
+check before releasing staging. They verify the raw and compressed file hashes, sample count and frame index.
+Every frame must read back with the SHA-512 of the original samples or their expected scaled values. The archive,
+sidecar and directory must be synced to disk. A missing receipt, failed check or failed sync leaves both files in
+place and reports the original by name. A removal marker is not permission to delete a restored file. `record`
+cleans up its own radio's unfinished `.part` files.
 
 **A detector that crashes** must not cost the rest of the results. Python errors are caught per detector, and external
 programs already run apart. What is left is a native crash, a hang or a memory kill in our own code, which should be
@@ -1134,7 +1163,8 @@ it stopped. When all slices are done the pass is marked finished and `record` en
     floor per bin, a waterfall with one row per 100 ms, and a **burst map** with one row per 2 ms and bins of about 5
     kHz. The noise floor and waterfall are kept in `spectra/` (about 5 MB a recording at 10 MS/s). The burst map is
     about 60 MB, so it is not kept: examine makes it again from the samples.
-2.  **Archive.** Samples are packed and compressed, read back and compared, and only then replace the raw file.
+2.  **Archive.** Samples are packed and compressed, read back and compared. Unless `storage.keep_raw` is on,
+    the checked archive replaces the staging file.
 3.  **Candidates.** Three searches feed one list. The steady search looks at averages against the floor. The burst search
     looks for connected patches in the burst map that are above a threshold set for one false patch or fewer per
     recording in pure noise. The scan looks for weak bursts by averaging over many lengths and widths. Each candidate has
@@ -1163,7 +1193,10 @@ width and edges are only as good as the slices around them.
 
 Channels are examined in a fixed order: strongest first, but every fourth place goes to a weak or short candidate, and
 candidates already measured as interference go last. If the time limit is near, the rest are stored as "not examined"
-and the page shows the count. A repeat with a larger `analysis.time_factor` reaches them.
+and the page shows the count. A repeat with a larger `analysis.time_factor` can reach those candidates.
+The examiner also counts 30 kbaud packet windows below the reader's minimum rate in `not_examined_windows`.
+It marks an unresolved candidate as not examined and logs a `SampleRateError` skip once per such candidate.
+More time cannot restore missing samples. Other formats still run on the original channel.
 
 **Re-analysis** has two forms. `reanalyse` queues selected finished or failed recordings for the analyser.
 It reuses an existing survey when the archive is indexed. `reanalyse --names` runs immediately across the
@@ -1737,6 +1770,7 @@ country = "generic"
 reserve_gb = 20          # free space always left
 limit_gb = 0             # 0 means no limit
 lossless = false
+keep_raw = false
 delete_oldest = false
 [analysis]
 memory_mb = 2048
@@ -2004,12 +2038,13 @@ commit together. One plan owns the replica. A [release move](../operations.md#mo
 keeps the original plan and ordinal as the source key even for a replacement.
 The additional tables in `harvest/move_schema.py` separate the proposed reader
 selection from the published winners. The supervisor filters requests before
-starting a child. Each new attempt still seals a separate directory. Temporary
-SQLite views select each reader from exactly one authenticated source and
-keep its audio path. The replica importer and browser rebuild use those same
-views. A recording replacement can change local event ids but not the source
-key. The browser index records reader ownership even when a reader found
-nothing. Reverting selects the original sources without decoding.
+starting a child. Each new attempt still seals a separate directory. Both the
+replica and the optional browser snapshot use `harvest/winners.py` to authenticate
+the selected files. The replica reads each file separately, without attaching
+SQLite databases. Its writer reuses temporary tables across recording commits.
+Only changed readers lose their old rows. The winner index records ownership
+even if a reader found nothing. Reverting selects the original sources without
+decoding. The browser snapshot builds its own SQLite views of those sources.
 
 A move limited to named ordinals can leave unfinished recordings out of the
 new queue. The plan keeps its original numbering. The move stores these gaps
@@ -2025,14 +2060,16 @@ by the queue and the additional source table created by `harvest/replica.py`
 after the ordinary search tables.
 
 ```sql
+CREATE TABLE IF NOT EXISTS radio.harvest_plan(
+ plan text PRIMARY KEY, created timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS radio.harvest_control(
- plan text, node text, mode text NOT NULL CHECK(mode IN ('resume','pause','drain','stop')),
+ plan text REFERENCES radio.harvest_plan, node text, mode text NOT NULL CHECK(mode IN ('resume','pause','drain','stop')),
  hold_load boolean NOT NULL DEFAULT false,
  PRIMARY KEY(plan,node));
 CREATE TABLE IF NOT EXISTS radio.harvest_transcript(
  event_key text PRIMARY KEY, body text NOT NULL, body_hash uuid NOT NULL);
 CREATE TABLE IF NOT EXISTS radio.harvest_job(
- plan text, ordinal int CHECK(ordinal>0), cost double precision NOT NULL,
+ plan text REFERENCES radio.harvest_plan, ordinal int CHECK(ordinal>0), cost double precision NOT NULL,
  memory_mib int NOT NULL CHECK(memory_mib>0), threads int NOT NULL CHECK(threads>0),
  only_node text, resume_node text, seconds double precision NOT NULL DEFAULT 0,
  fetched bigint DEFAULT 0, published bigint DEFAULT 0, accepted timestamptz,
@@ -2059,8 +2096,8 @@ Each autocommit supervisor uses short transactions. `claim(pg, plan, cfg, active
 takeover=False)` locks the controls for share and picks one eligible job with
 `FOR UPDATE SKIP LOCKED`. A claim increments the attempt, sets running and returns
 a `Lease(ordinal, attempt, memory, threads)`. Work stopped here takes priority,
-then work tied to this node, then plan order. Skip jobs that can never fit this
-node. Wait for the next eligible large job if it will fit once other jobs end.
+then work tied to this node, then plan order. A claim considers only jobs
+that fit both the threads and memory still available after active leases.
 Charge the entire local budget for a job that must run alone here.
 
 `heartbeat(pg, plan, cfg, active)` renews all matching running attempts in one
@@ -2155,8 +2192,10 @@ supervisor's exclusive node lock. A second lock protects
 `clock` holds two native doubles for progress time and completed windows.
 The parent monitors progress with a monotonic clock and excludes time paused.
 Pause sends SIGSTOP to the whole child process group, resume sends SIGCONT and
-stop or timeout sends SIGKILL and waits. Publication can wait for storage after
-sealing. A child reports an exception class in `error.json`. This means error
+stop or timeout sends SIGKILL and waits. Both deadlines still apply after
+sealing. A publication error gets at most five tries with waits of one, two,
+four and eight seconds. The worker holds the ordinal lock throughout.
+A child reports an exception class in `error.json`. This means error
 immediately. A SIGKILL with an increased cgroup v2 oom_kill counter also means
 error unless stopped deliberately. Use an isolated cgroup and disable group
 kills. The counter alone cannot distinguish simultaneous independent kills.
@@ -2188,10 +2227,17 @@ that supports those operations. A directory alone never establishes acceptance.
 
 A child writes `receipt.json` with digest, fetched and published bytes after
 publication. On restart the supervisor reconciles receipts, republishes sealed
-attempts and requeues unfinished work. It removes accepted local copies only
-after acknowledgement. A losing sealed copy is checked and kept in
-`results/PLAN/ORDINAL/holding/ATTEMPT` after a winner exists and the node is
-idle. Keep the spool and immutable directories through outages. An interrupted
+attempts and requeues unfinished work. A committed acknowledgement retires
+the local attempt from recovery. Before removing it the supervisor locks the
+completed job again and checks its producer, ordinal, attempt and digest.
+It reads back the published manifest and every named file and compares them
+with the local result. If a check fails, the local copy stays in the spool
+with the suffix `.accepted`. Neither an expired lease nor a manifest alone
+allows removal. The node and ordinal locks exclude late local writers.
+
+Losing attempts stay local as `.stale` or `.interrupted`. They are not
+removed automatically. See [Check local harvest space](../operations.md#check-local-harvest-space)
+for the size list and the checks on an operator's selection. An interrupted
 transfer may leave a hidden directory. Never select results by directory order.
 
 `bundles.audit_hash` compares table name and row values for indexed_input,
@@ -2331,6 +2377,8 @@ They are sealed, so `python -m airsweeper.harvest.mark_copies NODE.json` correct
   Rerun after replacing a recording. A copied verdict cannot confirm another reading.
 - `encrypted_copy` holds the marked calls by recording and call key, with the state that the last
   load gave them. A trigger on `call` marks them again after each load, also one by an older release.
+  The ledger belongs to the initial schema even before the first mark. If it or its trigger is
+  missing, restore the database before loading or serving. An empty replacement loses decisions.
 - Readers hide the transcripts of a marked call at once. The next load of that recording removes them,
   as for each encrypted call. After an undo, run `airsweeper.harvest.transcripts` to bring them back.
 - An undo removes the mark, so a later `--apply` marks the call again. A repeat changes nothing.

@@ -1,0 +1,4 @@
+version = 1
+id = "generic"
+source = "See the source for each band in bandplan.toml"
+licence = "MIT"

@@ -57,6 +57,12 @@ def test_import_sweep(world: World, data: Folder) -> None:
     (tuning,) = client.get(f"{base}/plan").json()["plan"]
     assert tuning["centre_hz"] == 433_000_000 and tuning["done"] == 1
 
+    # A replay must keep even the public links into this immutable snapshot.
+    assert cli.main(args) == 0
+    assert client.get(root).json() == summary
+    assert world.pg.execute("SELECT count(*) FROM viewer_derived.sweep").fetchone() == (1,)
+    assert client.get(f"{base}/signals/{carrier['key']}").json() == detail
+
     # A bad spectrum must roll back the snapshot, even after writing the signals.
     path = survey_path(data.root, "scene")
     path.write_bytes(b"not a spectrum")
@@ -100,5 +106,12 @@ def test_two_radios_and_an_unheard_visit(world: World) -> None:
     assert pager["confidence"] == "decoded" and pager["method"]
     assert (pager["heard"], pager["covered"]) == (2, 3)
     assert pager["levels"]["A"] > pager["levels"]["B"]
+    history = client.get(f"{base}/signals/{pager['key']}").json()["visits"]
+    assert [(r["radio"], r["recording"]) for r in history] == [("B", 2), ("A", 1)]
+    for visit in history:
+        source = client.get(f"{base}/sources/{visit['recording']}").json()
+        assert source["source"]["radio"] == visit["radio"]
+        assert source["source"]["start_t"] == visit["at"]
+        assert any(peak["signal"] == pager["key"] for peak in source["peaks"])
     (pair,) = client.get(f"{base}/compare").json()["comparison"]
     assert pair["bins"] >= 2 and pair["difference_db"] > 10

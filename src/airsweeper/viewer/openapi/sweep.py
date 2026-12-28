@@ -55,7 +55,21 @@ SCHEMAS = {
         duty=_LEVEL,
         levels={"type": "object", "additionalProperties": _LEVEL},
     ),
+    "SweepSource": obj(
+        recording=I,
+        centre_hz=I,
+        radio=S,
+        stage=nullable(S),
+        start_t=T,
+        seconds=N,
+        rate_hz=I,
+        usable_hz=I,
+        state=S,
+        samples_present=B,
+        observations=I,
+    ),
     "SweepVisit": obj(
+        recording=nullable(I),
         at=T,
         radio=S,
         stage=nullable(S),
@@ -164,6 +178,43 @@ OPERATIONS = {
         ),
         query=_PAGE,
     ),
+    "GET /sweep/{snapshot}/quiet": op(
+        obj(
+            quiet=arr(
+                obj(
+                    centre_hz=I,
+                    radio=S,
+                    rate_hz=I,
+                    usable_hz=I,
+                    report=obj(
+                        answer=enum("quiet", "faint signal", "not enough data"),
+                        recordings=I,
+                        expected=I,
+                        verdict=nullable(S),
+                        carrier_db=_LEVEL,
+                        steady_db=_LEVEL,
+                        burst_db=_LEVEL,
+                        faint=arr(obj(low_hz=I, high_hz=I, over_db=N)),
+                    ),
+                )
+            )
+            | {"maxItems": 50},
+            **_CONTINUATION,
+        ),
+        query=_PAGE,
+    ),
+    "GET /sweep/{snapshot}/sources": op(
+        obj(sources=arr(ref("SweepSource")) | {"maxItems": 50}, **_CONTINUATION),
+        query=_PAGE,
+    ),
+    "GET /sweep/{snapshot}/sources/{position}": op(
+        obj(
+            source=ref("SweepSource"),
+            peaks=arr(obj(peak=S, signal=nullable(UUID), hz=I, inside=B)) | {"maxItems": 50},
+            next=nullable(S),
+        ),
+        query={"peak": S},
+    ),
     "GET /sweep/{snapshot}/plan": op(
         obj(
             plan=arr(
@@ -182,6 +233,28 @@ OPERATIONS = {
             **_CONTINUATION,
         ),
         query=_PAGE,
+    ),
+    "GET /sweep/{snapshot}/outcomes": op(
+        obj(
+            position=I,
+            total=I,
+            centre_hz=I,
+            radio=S,
+            start_t=nullable(T),
+            not_examined=nullable(I),
+            outcomes=arr(
+                obj(
+                    detector=S,
+                    stage=enum("slice", "channel"),
+                    state=enum("ran", "failed", "disabled", "not examined"),
+                    count=I,
+                    fault=nullable(
+                        enum("timeout", "missing tool", "tool failure", "other", "multiple")
+                    ),
+                )
+            ),
+        ),
+        query={"slice": I | {"minimum": 1, "maximum": 100000}},
     ),
     "GET /sweep/{snapshot}/compare": op(
         obj(

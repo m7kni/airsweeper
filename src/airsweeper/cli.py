@@ -242,7 +242,8 @@ def _parser() -> argparse.ArgumentParser:
     command.epilog = """Publish to the viewer (use COMMAND --help for arguments):
   import-sweep      save a survey and its spectrum
   import-catalogue  publish a named personal collection
-  build-clips       prepare a clip set for the viewer worker"""
+  build-clips       prepare a clip set for the viewer worker
+  bulk-clips        prepare unknown signal clips within a byte budget"""
     command.add_argument(
         "action",
         nargs="?",
@@ -673,7 +674,10 @@ class App:
 
                     print(f"Sent {send_export(self.config.viewer, self.args.path)} position events")
                     return OK
-                found = settings.resolve(self.config.viewer, self.config_path.parent)
+                # Local maintenance opens no HTTP listener. Validate as serve() does.
+                found = settings.resolve(
+                    self.config.viewer, self.config_path.parent, auth_supported=True
+                )
                 if self.args.action in ("satnogs", "sondehub"):
                     from airsweeper.viewer.references import mirror
 
@@ -1075,10 +1079,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if (
         len(values) >= 2
         and values[0] == "viewer"
-        and values[1] in ("import-sweep", "import-catalogue", "build-clips")
+        and values[1] in ("import-sweep", "import-catalogue", "build-clips", "bulk-clips")
     ):
         try:
-            from airsweeper.viewer import build_clips, import_catalogue, import_sweep
+            from airsweeper.viewer import build_clips, bulk_clips, import_catalogue, import_sweep
         except ImportError as error:
             print(f"the viewer needs the search extra: {error.name} is missing", file=sys.stderr)
             return FAILED
@@ -1086,6 +1090,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "import-sweep": import_sweep.main,
             "import-catalogue": import_catalogue.main,
             "build-clips": build_clips.main,
+            "bulk-clips": bulk_clips.main,
         }
         return publish[values[1]](values[2:])
     if values[:1] == ["cluster"]:

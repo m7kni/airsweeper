@@ -91,14 +91,23 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with: {version: '0.14.0', enable-cache: false, github-token: '', download-from-astral-mirror: false}
       - name: Collect packages from signed Ubuntu archives and the Playwright browser
+        timeout-minutes: 5
         if: steps.packages.outputs.cache-hit != 'true'
         run: |
           mkdir -p ~/ci-packages/debs
           # Capture actual .debs before apt cleans up, including the libraries
           # and fonts selected by this exact Playwright release.
-          echo "DPkg::Pre-Install-Pkgs { \"xargs -r cp -t $HOME/ci-packages/debs\"; };" | sudo tee /etc/apt/apt.conf.d/99ci
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends ffmpeg
+          sudo tee /etc/apt/apt.conf.d/99ci <<EOF
+          Acquire::Retries "2";
+          Acquire::http::Timeout "20";
+          Acquire::https::Timeout "20";
+          DPkg::Pre-Install-Pkgs { "xargs -r cp -t $HOME/ci-packages/debs"; };
+          EOF
+          if ! ffmpeg -version >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends ffmpeg
+            ffmpeg -version
+          fi
           if [ "$BROWSER" = true ]; then
             export PLAYWRIGHT_BROWSERS_PATH="$HOME/ci-packages/browsers"
             uvx --from "playwright==$PLAYWRIGHT" playwright install --with-deps --only-shell chromium
@@ -128,12 +137,42 @@ jobs:
     needs: [changes, test-tools]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.test-tools.result == 'success' && needs.changes.outputs.ordinary == 'true' }}
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix: {share: [1/3, 2/3, 3/3]}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions: {contents: read}
     steps:
+      - &queue-current
+        name: Stop obsolete queue jobs before setup
+        if: github.event_name == 'merge_group'
+        env:
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+          QUEUE_SHA: ${{ github.event.merge_group.head_sha }}
+          GIT_TERMINAL_PROMPT: '0'
+        shell: python
+        run: |
+          import os, re, subprocess
+
+          ref, sha = os.environ['QUEUE_REF'], os.environ['QUEUE_SHA']
+          remote = os.environ['GITHUB_SERVER_URL'] + '/' + os.environ['GITHUB_REPOSITORY'] + '.git'
+          main = 'refs/heads/main'
+          # A successful public read must include main. Uncertain answers
+          # leave the job running. Never turn a stale head into a green skip.
+          try:
+              data = subprocess.check_output(
+                  ['git', 'ls-remote', '--refs', remote, main, ref], timeout=8, text=True)
+              refs = {name: oid for oid, name in (line.split('\t') for line in data.splitlines())}
+          except (OSError, subprocess.SubprocessError, ValueError):
+              refs = {}
+          if (re.fullmatch(r'refs/heads/gh-readonly-queue/main/pr-[0-9]+-[0-9a-f]+', ref)
+                  and re.fullmatch(r'[0-9a-f]{40}', sha)
+                  and re.fullmatch(r'[0-9a-f]{40}', refs.get(main, ''))
+                  and (ref not in refs or re.fullmatch(r'[0-9a-f]{40}', refs[ref]))):
+              if refs.get(ref) != sha:
+                  raise SystemExit('This merge group has been removed or rebuilt.')
+          else:
+              print('Could not confirm the queue ref. Continuing with normal checks.')
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - uses: rknightion/.github/.github/actions/setup-just@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
@@ -155,6 +194,9 @@ jobs:
           cd ~/ci-packages
           sha256sum --quiet -c packages.sha256
           test "$(<runner-os)" = "$ImageOS"
+          # A runner image can already provide every package. The next step
+          # still verifies FFmpeg on every consuming runner.
+          if ! compgen -G './debs/*.deb' >/dev/null; then exit 0; fi
           mkdir empty
           touch empty/offline.list
           sudo apt-get -o Dir::Etc::sourcelist="$PWD/empty/offline.list" -o Dir::Etc::sourceparts="$PWD/empty" \
@@ -171,9 +213,10 @@ jobs:
     timeout-minutes: 20
     permissions: {contents: read}
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix: {share: [1/3, 2/3, 3/3]}
     steps:
+      - *queue-current
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - uses: rknightion/.github/.github/actions/setup-just@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
@@ -207,12 +250,20 @@ jobs:
     needs: [changes, test-tools]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.test-tools.result == 'success' && needs.changes.outputs.browser == 'full' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 25
     permissions: {contents: read}
     strategy:
-      fail-fast: false
-      matrix: {share: [1/4, 2/4, 3/4, 4/4]}
+      fail-fast: ${{ github.event_name == 'merge_group' }}
+      # Search occupies the first share. Pair shorter shares on the other
+      # three runners, each with its own browser, server and database.
+      matrix:
+        include:
+          - {share: 1/7, partner: ''}
+          - {share: 2/7, partner: 7/7}
+          - {share: 3/7, partner: 6/7}
+          - {share: 4/7, partner: 5/7}
     steps:
+      - *queue-current
       - &browser-checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
@@ -237,10 +288,19 @@ jobs:
           with sync_playwright() as api, api.chromium.launch() as browser:
               print(browser.version)
           PY
-      - if: matrix.share == '3/4'
+      - if: matrix.share == '3/7'
         run: just viewer-check-pointer
-      - run: just viewer-check-share "$SHARE"
-        env: {SHARE: '${{ matrix.share }}'}
+      - name: Run the assigned browser checks
+        timeout-minutes: 20
+        env:
+          SHARE: ${{ matrix.share }}
+          PARTNER: ${{ matrix.partner }}
+        run: |
+          if [ -n "$PARTNER" ]; then
+            just viewer-check-pair "$SHARE" "$PARTNER"
+          else
+            just viewer-check-share "$SHARE"
+          fi
   viewer-smoke:
     needs: [changes, test-tools]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.test-tools.result == 'success' && needs.changes.outputs.browser == 'smoke' }}
@@ -248,6 +308,7 @@ jobs:
     timeout-minutes: 8
     permissions: {contents: read}
     steps:
+      - *queue-current
       - *browser-checkout
       - *browser-just
       - *browser-python
@@ -311,6 +372,7 @@ jobs:
     timeout-minutes: 15
     permissions: {contents: read}
     steps:
+      - *queue-current
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -336,10 +398,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix: {shard: [1, 2, 3, 4, 5, 6]}
     permissions: {contents: read}
     steps:
+      - *queue-current
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: {name: image-amd64, path: '${{ runner.temp }}'}
       - run: docker load --input "$RUNNER_TEMP/image.tar"
@@ -355,7 +418,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         include:
           - {arch: amd64, runner: ubuntu-latest, cache_arch: x64}
@@ -365,6 +428,7 @@ jobs:
       PARADEDB: sha256:1dd713d6ea329e63ff60cff28c910162909aa59b4fc233b074bfeabd850fbf4c
     permissions: {contents: read}
     steps:
+      - *queue-current
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - uses: rknightion/.github/.github/actions/setup-just@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8

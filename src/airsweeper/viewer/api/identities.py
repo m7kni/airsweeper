@@ -120,14 +120,14 @@ class Reader:
         found = await _rows(
             self.conn, f"{stored} AND {self.whole} AND recording<>ALL(%(skipped)s)", self.values
         )
+        people = """SELECT event_id,p.scheme,p.value,array_agg(DISTINCT role ORDER BY role) AS roles
+            FROM event_party a JOIN party p ON p.id=a.party_id WHERE party_id=ANY(%(parties)s)"""
         if self.rest != "FALSE":
-            edges = f"""(SELECT event_id,party_id,array_agg(role ORDER BY role) AS roles FROM event_party
-                WHERE party_id=ANY(%(parties)s) AND ({self.rest}) GROUP BY 1,2) x
+            edges = f"""({people} AND ({self.rest}) GROUP BY 1,2,3) x
                 JOIN event e ON e.id=x.event_id WHERE e.recording_id<>ALL(%(new)s)"""
             found += await _rows(self.conn, direct.format(edges), self.values)
         if self.values["new"]:
-            new = """event e CROSS JOIN LATERAL (SELECT party_id,array_agg(role ORDER BY role) AS roles
-                FROM event_party WHERE event_id=e.id AND party_id=ANY(%(parties)s) GROUP BY 1 OFFSET 0) x
+            new = f"""event e CROSS JOIN LATERAL ({people} AND event_id=e.id GROUP BY 1,2,3 OFFSET 0) x
                 WHERE e.recording_id=ANY(%(new)s) AND e.id<=%(marker)s
                 AND (%(_start)s::timestamptz IS NULL OR e.t>=%(_start)s)
                 AND (%(_end)s::timestamptz IS NULL OR e.t<%(_end)s)"""
@@ -144,9 +144,9 @@ class Reader:
             """SELECT i.scheme,i.value,h.roles,h.kind,h.what,h.events,h.first_t,h.last_t
             FROM viewer_derived.identity_hour h JOIN viewer_derived.identity i ON i.id=h.identity
             WHERE h.identity=ANY(%(numbers)s)""",
-            f"""SELECT p.scheme,p.value,n.* FROM (SELECT x.party_id,x.roles,e.kind::text AS kind,
-                {WHAT} AS what,count(*) AS events,min(e.t) AS first_t,max(e.t) AS last_t
-                FROM {{}} GROUP BY 1,2,3,4) n JOIN party p ON p.id=n.party_id""",
+            f"""SELECT x.scheme,x.value,x.roles,e.kind::text AS kind,{WHAT} AS what,
+                count(*) AS events,min(e.t) AS first_t,max(e.t) AS last_t
+                FROM {{}} GROUP BY 1,2,3,4,5""",
         )
 
     async def met(self) -> list[Row]:
@@ -155,11 +155,11 @@ class Reader:
             """SELECT i.scheme,i.value,h.kind,h.events,h.first_t,h.last_t
             FROM viewer_derived.met_hour h JOIN viewer_derived.identity i ON i.id=h.other
             WHERE h.identity=ANY(%(numbers)s)""",
-            """SELECT p.scheme,p.value,n.* FROM (SELECT o.party_id,m.kind,count(*) AS events,
-                    min(m.t) AS first_t,max(m.t) AS last_t
-                FROM (SELECT e.id,e.kind::text AS kind,e.t,x.party_id FROM {}) m CROSS JOIN LATERAL
-                    (SELECT DISTINCT party_id FROM event_party WHERE event_id=m.id AND party_id<>m.party_id) o
-                GROUP BY 1,2) n JOIN party p ON p.id=n.party_id""",
+            """SELECT o.scheme,o.value,m.kind,count(*) AS events,min(m.t) AS first_t,max(m.t) AS last_t
+                FROM (SELECT e.id,e.kind::text AS kind,e.t,x.scheme,x.value FROM {}) m CROSS JOIN LATERAL
+                    (SELECT DISTINCT p.scheme,p.value FROM event_party a JOIN party p ON p.id=a.party_id
+                     WHERE event_id=m.id AND (p.scheme,p.value)<>(m.scheme,m.value)) o
+                GROUP BY 1,2,3""",
         )
 
     async def edited(self) -> int:
@@ -237,7 +237,7 @@ async def one(conn: AsyncConnection, given: Filter, marker: str | None, most: in
     others = [_shown(other) | tally.json() | {"kinds": by} for other, (tally, by) in often[:most]]
     same = await _rows(
         conn,
-        "SELECT scheme,value FROM party WHERE value=%(value)s AND scheme<>%(scheme)s ORDER BY scheme LIMIT 20",
+        "SELECT DISTINCT scheme,value FROM party WHERE value=%(value)s AND scheme<>%(scheme)s ORDER BY scheme LIMIT 20",
         {"scheme": who.scheme, "value": who.value},
     )
     twins = [_shown(Identity(row["scheme"], row["value"])) for row in same]
@@ -299,7 +299,7 @@ async def show_list(request: Request) -> JSONResponse:
         found: list[Identity] = []
         if value is not None:
             rows = await conn.execute(
-                "SELECT scheme,value FROM party WHERE lower(value)=lower(%s) ORDER BY 1,2 LIMIT %s",
+                "SELECT DISTINCT scheme,value FROM party WHERE lower(value)=lower(%s) ORDER BY 1,2 LIMIT %s",
                 (value.strip(), _MOST + 1),
             )
             found = [Identity(*row) async for row in rows]
@@ -356,7 +356,7 @@ async def show_item(request: Request) -> JSONResponse:
             return JSONResponse({"several": True, "identities": []})
         rows = await _rows(
             conn,
-            """SELECT p.scheme,p.value,array_agg(x.role ORDER BY x.role) AS roles
+            """SELECT p.scheme,p.value,array_agg(DISTINCT x.role ORDER BY x.role) AS roles
             FROM event e JOIN recording r ON r.id=e.recording_id JOIN event_party x ON x.event_id=e.id
             JOIN party p ON p.id=x.party_id
             WHERE e.uid=left(%(key)s,32)::uuid AND e.event_key=%(key)s AND r.uid=%(recording)s::uuid

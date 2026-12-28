@@ -75,3 +75,168 @@ def test_optional_measurement_registry(monkeypatch):
     assert registry["PACKET_READERS"]["cc-50000"] == "listen_srd"
     assert "cc-50000" not in measured
     assert not set(registry["NARROW_MODES"]).intersection(measured)
+
+
+def _address(category, body, parameters=0):
+    data = (1 << 47) | (parameters << 27) | (1 << 26) | (category << 23) | body
+    return data << 16 | trunking.mpt_checks(data)
+
+
+def _broadcast(sysdef, arguments):
+    return _address(0, (3 << 21) | (4 << 18) | arguments, (sysdef << 15) | 123)
+
+
+def _read_words(words):
+    from airsweeper.synth.base import fm
+
+    bits = np.concatenate([trunking.bits_of(word, 64) for word in words])
+    tones = np.repeat(np.where(bits, 1200.0, 1800.0), 40)
+    iq = fm(1500 * np.sin(2 * np.pi * np.cumsum(tones) / 48000), 48000)
+    return [r for _, _, r in fields.narrow(iq, 48000, "mpt")]
+
+
+def test_broadcasts_through_checked_control_channel():
+    # Distinguish the transmitting system from the advertised one. Drop the damaged copy.
+    reg = _broadcast(3, (3 << 12) | (1 << 11))
+    maintenance_word = _broadcast(2, (12 << 12) | (1 << 11) | 9)
+    c = trunking.mpt_system_word(41)
+    rows = _read_words([c, maintenance_word, c, reg ^ 1, c, reg])
+    assert [r["sysdef"] for r in rows] == [2, 3]
+    assert all(r["message"] == "BCAST" and r["broadcast_system"] == 123 for r in rows)
+    assert rows[1]["control_system"] == 41 and rows[1]["system_word"] == "CCSC"
+    maintenance, registration = rows
+    assert maintenance["broadcast"] == "call maintenance"
+    assert maintenance["maintenance_interval_s"] == 12
+    assert not maintenance["pressel_on_required"]
+    assert not maintenance["individual_maintenance_address"]
+    assert maintenance["mpt1343"]["call_limit_s"] == 780
+    assert registration["broadcast"] == "registration"
+    assert registration["mpt1343"]["registration_records"] == 3
+    assert registration["mpt1343"]["registration_mode"] == "temporary"
+
+
+def test_broadcast_boundaries_and_unknown_services():
+    for code, seconds in [(1, 300), (10, 10), (254, 254)]:
+        row = fields.mpt_word(_broadcast(2, code), False)
+        assert row and row["mpt1343"]["call_limit_s"] == seconds
+    for code, limit in [(0, "configured"), (255, "unlimited")]:
+        row = fields.mpt_word(_broadcast(2, (1 << 17) | (1 << 10) | code), False)
+        assert row and row["mpt1343"]["call_limit"] == limit
+        assert "maintenance_interval_s" not in row and not row["periodic_maintenance"]
+        assert row["pressel_on_required"] and row["individual_maintenance_address"]
+    row = fields.mpt_word(_broadcast(3, 0), False)
+    assert row and row["mpt1343"]["registration_records"] is None
+    assert row["mpt1343"]["registration_mode"] == "normal"
+    for code, name in (
+        (0, "announce control channel"),
+        (1, "withdraw control channel"),
+        (4, "adjacent control channel"),
+        (5, "vote now"),
+    ):
+        row = fields.mpt_word(_broadcast(code, (321 << 8) | 128 | 3), False)
+        assert row and row["broadcast"] == name and row["control_channel"] == 321
+        assert ("adjacent_site" in row) == (code >= 4)
+        assert ("mpt1343" in row) == (code != 1)
+        if code >= 4:
+            assert row["adjacent_site"] == 3
+        if code != 1:
+            assert row["mpt1343"]["time_sharing_possible"]
+    for code, name in [(6, "reserved"), (15, "reserved"), (16, "custom"), (31, "custom")]:
+        row = fields.mpt_word(_broadcast(code, 789), False)
+        assert row and row["arguments"] == 789 and row["broadcast"] == name
+        assert "control_channel" not in row and "mpt1343" not in row
+
+
+def test_frame_markers_and_miscellaneous_commands():
+    for n, length in [(0, 0), (11, 12), (15, 32)]:
+        row = fields.mpt_word(_address(0, (6 << 11) | n), False)
+        assert row and row["frame_slots"] == length and row["wait_slots"] == 10
+        assert row["invitation"] == "any single word"
+    for n, length in enumerate((0, 1, 3, 6)):
+        data = (1 << 47) | n
+        gtc = fields.mpt_word(data << 16 | trunking.mpt_checks(data), False)
+        assert gtc and gtc["type"] == "GTC" and gtc["frame_slots"] == length
+    maint = fields.mpt_word(_address(0, (25 << 18) | (33 << 8) | (2 << 5)), True)
+    assert maint and maint["operation"] == "periodic" and maint["channel"] == 33
+    clear = fields.mpt_word(_address(0, (26 << 18) | 0xAAA, (46 << 10) | 17), True)
+    assert clear and clear["channel"] == 46 and clear["control_channel"] == 17
+    move = fields.mpt_word(_address(0, (27 << 18) | (21 << 8) | (5 << 3)), False)
+    assert move and move["control_channel"] == 21 and move["qualifier_bits"] == 5
+
+
+def test_standard_data_names_preserve_direction_uncertainty():
+    head = fields.mpt_word(_address(1, (1 << 22) | (2 << 20) | (5 << 13) | 11), False)
+    assert head and head["message"] == "HEAD" and head["data_words"] == 3
+    assert (head["prefix2"], head["ident2"]) == (5, 11)
+    for kind, inbound in [(0, "SAMIS"), (1, "SAMIU")]:
+        row = fields.mpt_word(_address(1, kind << 21), False)
+        assert row and row["outbound_message"] == "SAMO" and row["inbound_message"] == inbound
+    for kind, outbound, inbound in [(0, "GTT", "DRUGI"), (1, "AHYD", "RQD")]:
+        row = fields.mpt_word(_address(2, kind << 22), False)
+        assert row and row["outbound_message"] == outbound and row["inbound_message"] == inbound
+        assert "channel" not in row and "message" not in row
+    for job, name in enumerate(
+        (
+            "DACK+DAL",
+            "DACK+DALG",
+            "DACK+DALN",
+            "DACK+GO",
+            "DACKZ",
+            "DACKD",
+            "reserved",
+            "spare",
+            "DAHY",
+            "reserved",
+            "DRQG",
+            "reserved",
+            None,
+            "reserved",
+            None,
+            "RLA",
+        )
+    ):
+        row = fields.mpt_word(_address(5, job << 18), True)
+        assert row and row["job"] == job and row.get("message") == name
+        if name is None:
+            assert (row["outbound_message"], row["inbound_message"]) == (
+                ("DAHYZ", "DRQZ") if job == 12 else ("DAHYX", "DRQX")
+            )
+    for task, name in enumerate(("SACK", "SITH")):
+        row = fields.mpt_word(_address(5, (1 << 22) | (task << 21) | 7), True)
+        assert row and row["message"] == name and row["task"] == task
+    for cat in (3, 4, 6, 7):
+        row = fields.mpt_word(_address(cat, 131), False)
+        assert row and row["message"] == ("spare" if cat < 5 else "reserved")
+        assert row["arguments"] == 131
+
+
+def test_direction_needs_a_checked_system_word():
+    data = trunking.mpt_system_word(81, data_channel=True)
+    control = trunking.mpt_system_word(30)
+    system = fields.mpt_word(data, True)
+    assert system and system["message"] == "DCSC" and system["system"] == 81
+    control_word = fields.mpt_word(control, False)
+    assert control_word and control_word["message"] == "CCSC"
+    grant = _address(2, (71 << 12) | 37)
+    # Keep the sync intact while damaging a system bit in the middle pair.
+    rows = _read_words([control, grant, control ^ (1 << 50), grant, data, grant])
+    assert len(rows) == 3
+    assert rows[0]["message"] == "GTT" and rows[0]["outbound_channel"] == 71
+    assert rows[0]["transaction"] == 37
+    assert "message" not in rows[1] and "control_system" not in rows[1]
+    assert rows[2]["system_word"] == "DCSC" and rows[2]["data_system"] == 81
+    assert rows[2]["message"] == "GTT" and "control_system" not in rows[2]
+
+
+def test_data_fragment_lengths_and_transactions():
+    for group, words, offset in [(0, 42, 7), (1, 189, 5)]:
+        body = (3 << 21) | (group << 20) | (1 << 19) | (39 << 13) | (words << offset) | 1
+        row = fields.mpt_word(_address(5, body, 13 << 10), True)
+        assert row and row["message"] == "SITH" and row["fragment_words"] == words
+        assert row["transaction"] == 13 and row["last_bit"] == 39 and row["more"]
+    ack = fields.mpt_word(
+        _address(5, (3 << 18) | (1 << 14) | (13 << 7) | (24 << 1), (7 << 10) | 9), True
+    )
+    assert ack and ack["message"] == "DACK+GO" and ack["positive"]
+    assert (ack["ack_transaction"], ack["reply_transaction"]) == (7, 9)
+    assert (ack["next_receive_words"], ack["next_transmit_words"]) == (13, 24)

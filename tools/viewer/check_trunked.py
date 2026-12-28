@@ -201,9 +201,9 @@ def _filters(page: Page, viewer: Viewer) -> None:
 
 def _busy_rows(viewer: Viewer, rows: int, *, first: int = 1) -> None:
     viewer.pg.execute(
-        """INSERT INTO event(t,freq_hz,uid,event_key,recording_id,protocol_id,
+        """INSERT INTO event(t,freq_hz,uid,event_key_bytes,recording_id,protocol_id,
         decoder_id,kind,checked,frame_type)
-        SELECT t+n*interval '1 millisecond',freq_hz,left(k,32)::uuid,k,recording_id,
+        SELECT t+n*interval '1 millisecond',freq_hz,left(k,32)::uuid,decode(k,'hex'),recording_id,
             protocol_id,decoder_id,kind,checked,'busy'
         FROM (SELECT * FROM event WHERE frame_type='channel grant' LIMIT 1) original,
             (SELECT n,encode(sha256(int8send(n)),'hex') k FROM generate_series(%s::int,%s) n) numbers""",

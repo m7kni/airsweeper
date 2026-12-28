@@ -91,9 +91,13 @@ jobs:
           github-token: ''
           download-from-astral-mirror: false
       - name: Install FFmpeg
+        timeout-minutes: 3
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends ffmpeg
+          if ffmpeg -version >/dev/null 2>&1; then exit 0; fi
+          options=(-o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
+          sudo apt-get "${options[@]}" update
+          sudo apt-get "${options[@]}" install --yes --no-install-recommends ffmpeg
+          ffmpeg -version
       - name: Prepare the disposable test database image
         if: inputs.suite != 'pytest'
         run: |

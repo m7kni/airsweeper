@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -143,10 +144,14 @@ def test_switch_and_revert(postgres, tmp_path, capsys, monkeypatch):
     prior = tmp_path / "prior"
     prior.write_text(json.dumps({**settings, "release": "old"}))
     cluster.command([str(prior), "load"])
+    kept = """SELECT e.id,e.xmin,c.xmin,b.xmin FROM radio.event e
+        JOIN radio.call c ON c.event_id=e.id JOIN radio.batch b USING(recording_id,decoder_id)
+        WHERE e.event_key=%s"""
     [(old_key, audio)] = pg.execute(
         "SELECT event_key,mp3 FROM radio.event JOIN radio.call ON event.id=call.event_id"
     )
     root = Path(settings["results"])
+    before = pg.execute(kept, (old_key,)).fetchone()
     original = root / old / "1/1"
     digest = bundles.sha(original / "manifest.json")
     move.command(["stage", *args, "--rerun", "observe"])
@@ -166,6 +171,7 @@ def test_switch_and_revert(postgres, tmp_path, capsys, monkeypatch):
         "SELECT count(*) FROM radio.event WHERE event_key=%s", (old_key,)
     ).fetchone() == (1,)
     assert pg.execute("SELECT count(*) FROM radio.call").fetchone() == (2,)
+    assert pg.execute(kept, (old_key,)).fetchone() == before
     # The kept reader and the replacement both show where they searched.
     assert pg.execute(
         """SELECT array_agg(name ORDER BY name) FROM radio.reading
@@ -377,6 +383,41 @@ def test_legacy_retention(postgres, tmp_path, capsys, monkeypatch):
     move.command(["revert", third[0]])
     move.command(["revert", second[0], "--legacy", str(legacy)])
     assert publish(second[0]) == "legacy"
+
+
+@pytest.mark.parametrize("action", ["failed-stage", "stage", "failed-accept", "revert"])
+def test_move_releases_before_disconnect(postgres, tmp_path, monkeypatch, action):
+    pg, dsn = postgres
+    args, _, _ = half_finished(pg, dsn, tmp_path, overlap=True)
+    stage = ["stage", *args, "--rerun", "observe"]
+    revert = ["revert", args[0]]
+    cfg = cluster.settings(Path(args[0]))
+    # Keep the real backend alive past the command, as when PostgreSQL has
+    # not yet processed a client disconnect. The next operator must not wait.
+    with cluster.connect(cfg) as first:
+        if action in ("failed-accept", "revert"):
+            move.command([*stage, "--expand"])
+        with monkeypatch.context() as patch:
+            patch.setattr(cluster, "connect", lambda cfg: nullcontext(first))
+            if action == "failed-stage":
+                with pytest.raises(leases.PlanError, match="expand"):
+                    move.command(stage)
+            elif action == "failed-accept":
+                with pytest.raises(leases.PlanError, match="finish the new queue"):
+                    move.command(["accept", args[0]])
+            elif action == "stage":
+                move.command([*stage, "--expand"])
+            else:
+                move.command(revert)
+        assert first.execute("SELECT 1").fetchone() == (1,)
+        if action == "failed-stage":
+            move.command([*stage, "--expand"])
+        move.command(revert)
+        assert pg.execute("SELECT phase FROM radio.harvest_move").fetchone() == ("reverted",)
+        # Refuse a genuine competitor even on a no-op revert.
+        assert first.execute("SELECT pg_try_advisory_lock(119323304)").fetchone() == (True,)
+        with pytest.raises(leases.PlanError, match="another release move is active"):
+            move.command(revert)
 
 
 def test_expansion_and_abort(postgres, tmp_path):

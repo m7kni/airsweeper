@@ -27,13 +27,15 @@ REPORT: LiteralString = f"""x.party_id,p.scheme,p.value AS device,e.id AS event_
     coalesce(e.fields#>>'{{decoded,complete}}',e.fields->>'complete','true')='false' AS incomplete"""
 READABLE = "NOT h.encrypted AND h.checked<>'failed' AND NOT h.incomplete"
 ONE_READING: LiteralString = f"""SELECT m.name,m.unit,m.value FROM measurement m
-    WHERE m.event_id=h.event_id AND m.party_id=h.party_id AND {READABLE} ORDER BY m.name LIMIT 1"""
+    WHERE m.event_id=h.event_id AND m.party_id=ANY(h.parties) AND {READABLE} ORDER BY m.name LIMIT 1"""
 HEARD: LiteralString = f"""heard AS MATERIALIZED (
-    SELECT * FROM reports WHERE previous_hz IS NULL OR freq_hz-previous_hz>{CARRIER}
-)"""
+    SELECT *,array_agg(party_id) OVER (PARTITION BY event_id,scheme,device ORDER BY party_id
+        ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS parties
+    FROM reports WHERE previous_hz IS NULL OR freq_hz-previous_hz>{CARRIER}
+), receptions AS (SELECT * FROM heard WHERE party_id=parties[1])"""
 HEADS = """SELECT DISTINCT ON (meters,party_id,recording) *,
         count(*) OVER w AS reports,min(t) OVER w AS first_t
-    FROM heard WINDOW w AS (PARTITION BY meters,party_id,recording)
+    FROM receptions WINDOW w AS (PARTITION BY meters,party_id,recording)
     ORDER BY meters,party_id,recording,t DESC,key DESC"""
 
 

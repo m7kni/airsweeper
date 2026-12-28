@@ -46,7 +46,8 @@ async function run({ items, address, marker, freeze }) {
     title: many ? `Tag ${words(n)}` : "Add a tag",
     body: [
       many && [h("p", {}, `Only these ${words(n)} will change.`), filtersInUse(address.filters)],
-      field("Tag", { name: "tag", required: true, maxlength: 40 }),
+      // A pattern counts Unicode code points like the API. maxlength can cut a paste short.
+      field("Tag", { name: "tag", required: true, pattern: ".{1,120}", hint: "Up to 120 characters." }),
       progress,
     ],
     save: "Add tag",

@@ -96,9 +96,9 @@ async def _evening(conn: AsyncConnection, bounds: Span) -> Evening | None:
         by_event[item.event] = item
     # Probe only the selected events, not every role of every control frame.
     rows = await conn.execute(
-        """SELECT e.id,p.scheme,p.value FROM unnest(%s::bigint[]) e(id)
-        CROSS JOIN LATERAL (SELECT DISTINCT party_id FROM event_party WHERE event_id=e.id OFFSET 0) x
-        JOIN party p ON p.id=x.party_id""",
+        """SELECT e.id,x.scheme,x.value FROM unnest(%s::bigint[]) e(id)
+        CROSS JOIN LATERAL (SELECT DISTINCT p.scheme,p.value FROM event_party a
+            JOIN party p ON p.id=a.party_id WHERE a.event_id=e.id OFFSET 0) x""",
         (list(by_event),),
     )
     async for event, scheme, value in rows:

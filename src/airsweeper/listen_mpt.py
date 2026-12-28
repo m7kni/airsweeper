@@ -1,4 +1,4 @@
-"""MPT 1327 (1997), sections 3.2 and 5.1 to 5.8. Checked words in a single cut."""
+"""MPT 1327 (1997), sections 3.2, 5 and 7. MPT 1343 (1997) section 11.5.5.4.5."""
 
 import re
 from collections.abc import Iterator
@@ -9,7 +9,7 @@ from scipy import signal
 from airsweeper.detectors.trunking import _mpt_passes
 
 NAME = "mpt"
-VERSION = 3
+VERSION = 4
 MODES = ("mpt",)
 ALLI = 8191
 IPFIXI = 8189
@@ -18,6 +18,234 @@ ACK = ("ACK", "ACKI", "ACKQ", "ACKX", "ACKV", "ACKE", "ACKT", "ACKB")
 MISC = ("MARK", "MAINT", "CLEAR", "MOVE", "BCAST", "reserved", "reserved", "reserved")
 REQUEST = ("RQS", "spare", "RQX", "RQT", "RQE", "RQR", "RQQ", "RQC")
 AHOY = ("AHY", "spare", "AHYX", "reserved", "reserved", "AHYP", "AHYQ", "AHYC")
+
+
+# MPT 1327 tables 7-1 and 7-2. Zero does not start a new access frame.
+FRAME_SLOTS = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 19, 25, 32)
+WAIT_SLOTS = (0, 1, 2, 3, 4, 5, 10, 15)
+INVITATIONS = (
+    "any single word",
+    "except standard data",
+    "except simple calls",
+    "emergency only",
+    "registration or emergency",
+    "except registration",
+    "fall-back",
+    "reserved",
+)
+BROADCASTS = (
+    "announce control channel",
+    "withdraw control channel",
+    "call maintenance",
+    "registration",
+    "adjacent control channel",
+    "vote now",
+)
+MAINTENANCE = (
+    "pressel on",
+    "pressel off",
+    "periodic",
+    "disconnect",
+    "custom",
+    "reserved",
+    "clear invalid call label",
+    "disable transmission",
+)
+# Section 5.3 groups jobs by transmitter. The two ambiguous pairs need direction.
+JOBS = (
+    "DACK+DAL",
+    "DACK+DALG",
+    "DACK+DALN",
+    "DACK+GO",
+    "DACKZ",
+    "DACKD",
+    "reserved",
+    "spare",
+    "DAHY",
+    "reserved",
+    "DRQG",
+    "reserved",
+    None,
+    "reserved",
+    None,
+    "RLA",
+)
+
+
+def _broadcast(row: dict) -> None:
+    """The named system need not be the transmitter. MPT 1343 reuses spare bits."""
+    code = row["parameters"] >> 15
+    args = row["arguments"]
+    row.update(sysdef=code, broadcast_system=row["parameters"] & 32767)
+    if code >= len(BROADCASTS):
+        row["broadcast"] = "reserved" if code < 16 else "custom"
+        return
+    row["broadcast"] = BROADCASTS[code]
+    if code == 2:
+        periodic = not (args & (1 << 17))
+        row.update(
+            periodic_maintenance=periodic,
+            pressel_on_required=not (args & (1 << 11)),
+            individual_maintenance_address=bool(args & (1 << 10)),
+            reserved=args >> 8 & 3,
+            spare=args & 255,
+        )
+        if periodic:
+            row["maintenance_interval_s"] = args >> 12 & 31
+        limit = args & 255
+        if limit in (0, 255):
+            row["mpt1343"] = {"call_limit": "configured" if limit == 0 else "unlimited"}
+        else:
+            row["mpt1343"] = {"call_limit_s": 60 * (limit + 4) if limit < 10 else limit}
+    elif code == 3:
+        row.update(reserved=args >> 14, spare=args & 16383)
+        row["mpt1343"] = {
+            "registration_records": (args >> 12 & 3) or None,
+            "registration_mode": "temporary" if args & (1 << 11) else "normal",
+            "spare": args >> 6 & 31,
+            "reserved": args & 63,
+        }
+    else:
+        row.update(control_channel=args >> 8, spare=args >> 6 & 3)
+        if code in (4, 5):
+            row.update(adjacent_site=(args & 15) or None, reserved=args >> 4 & 3)
+        else:
+            row["reserved"] = args & 63
+        if code != 1:
+            row["mpt1343"] = {"time_sharing_possible": bool(args & 128)}
+
+
+def _miscellaneous(row: dict, fn: int) -> None:
+    row["message"] = MISC[fn]
+    head, args = row["parameters"], row["arguments"]
+    if fn == 0:
+        row.update(
+            channel_low=head >> 16, marker_a=head >> 15 & 1, system=head & 32767, marker_b=args
+        )
+    elif fn == 1:
+        row.update(
+            prefix=head >> 13,
+            ident1=head & 8191,
+            channel=args >> 8,
+            operation=MAINTENANCE[args >> 5 & 7],
+            reserved=args & 31,
+        )
+    elif fn == 2:
+        row.update(
+            channel=head >> 10,
+            control_channel=head & 1023,
+            reserved=args >> 14,
+            spare=args >> 12 & 3,
+            reversals=args & 4095,
+        )
+    elif fn == 3:
+        row.update(
+            prefix=head >> 13,
+            ident1=head & 8191,
+            control_channel=args >> 8,
+            qualifier_bits=args >> 3 & 31,
+            reserved=args >> 1 & 3,
+            spare=args & 1,
+        )
+    elif fn == 4:
+        _broadcast(row)
+
+
+def _standard_data(row: dict) -> None:
+    """Section 5.8. Retain the whole body even for a reserved job."""
+    head, body = row["parameters"], row["body"]
+    if row["kind"]:
+        task = body >> 21
+        row.update(
+            task=task,
+            message="SITH" if task else "SACK",
+            transaction=head >> 10,
+            item_number=body & 1,
+        )
+        if task:
+            group = bool(body & (1 << 20))
+            row.update(
+                group_fragment=group,
+                more=bool(body & (1 << 19)),
+                last_bit=body >> 13 & 63,
+                fragment_words=body >> 5 & 255 if group else body >> 7 & 63,
+            )
+        else:
+            row["appended"] = bool(body & 2)
+        return
+    job = body >> 18
+    row["job"] = job
+    if job in (12, 14):
+        row.update(
+            outbound_message="DAHYZ" if job == 12 else "DAHYX",
+            inbound_message="DRQZ" if job == 12 else "DRQX",
+        )
+    else:
+        row["message"] = JOBS[job]
+    if job <= 3:
+        row.update(
+            ack_transaction=head >> 10,
+            reply_transaction=head & 1023,
+            positive=bool(body & (1 << 14)),
+            next_transmit_words=body >> 1 & 63,
+            item_number=body & 1,
+        )
+        if job == 3:
+            row["next_receive_words"] = body >> 7 & 63
+        else:
+            row.update(wait_frames=body >> 15 & 7, data_aloha=body >> 7 & 31)
+    elif job in (4, 12):
+        row.update(transaction=head >> 10, expedited_type=body >> 15 & 7, cause=body & 255)
+    elif job in (5, 14):
+        row["transaction"] = body & 1023
+        row["reason" if job == 5 else "close_type"] = body >> 10 & 7
+    elif job in (8, 10, 15):
+        row["transaction"] = head >> 10
+
+
+def _address(row: dict, d: int) -> None:
+    category = row["category"]
+    row["arguments"] = d & 0x7FFFFF
+    if category not in (1, 2, 5):
+        row["message"] = "spare" if category in (3, 4) else "reserved"
+        return
+    kind, body = d >> 22 & 1, d & 0x3FFFFF
+    row.update(kind=kind, body=body)
+    if category == 5:
+        _standard_data(row)
+    elif category == 1:
+        if kind:
+            row.update(
+                message="HEAD",
+                data_words=1 + (body >> 20),
+                prefix=d >> 40 & 127,
+                ident1=d >> 27 & 8191,
+                prefix2=body >> 13 & 127,
+                ident2=body & 8191,
+            )
+        else:
+            row.update(outbound_message="SAMO", inbound_message="SAMIU" if body >> 21 else "SAMIS")
+            if not body >> 21:
+                row["inbound_descriptor"] = body >> 18 & 7
+    else:
+        row.update(prefix=d >> 40 & 127, ident1=d >> 27 & 8191)
+        if kind:
+            row.update(
+                outbound_message="AHYD",
+                inbound_message="RQD",
+                port=body >> 19,
+                ident2=body >> 5 & 8191,
+                emergency=bool(body & 2),
+            )
+        else:
+            row.update(
+                outbound_message="GTT",
+                inbound_message="DRUGI",
+                transaction=body & 1023,
+                outbound_channel=body >> 12,
+                inbound_receive_words=body >> 16,
+                inbound_transmit_words=body >> 10 & 63,
+            )
 
 
 def _user_ident(ident: int) -> bool:
@@ -65,6 +293,9 @@ def mpt_word(word: int, traffic: bool) -> dict | None:
     }
     if d >> 47 == 0:
         row.update(type="data", data=d & ((1 << 47) - 1))
+        # Section 5.1. The completion sequence makes the check bits double as sync.
+        if word & 0xFFFFFFFF == (0xAAAA3B28 if traffic else 0xAAAAC4D7):
+            row.update(message="DCSC" if traffic else "CCSC", system=word >> 48)
     elif d >> 26 & 1 == 0:
         row.update(
             type="GTC",
@@ -74,6 +305,7 @@ def mpt_word(word: int, traffic: bool) -> dict | None:
             channel=d >> 15 & 1023,
             ident2=d >> 2 & 8191,
             n=d & 3,
+            frame_slots=(0, 1, 3, 6)[d & 3],
         )
         parties = _caller(row)
         # GTC has no bit to distinguish an ordinary called group from a radio.
@@ -98,6 +330,9 @@ def mpt_word(word: int, traffic: bool) -> dict | None:
             if kind == 0:
                 row.update(
                     message=ALOHA[fn],
+                    invitation=INVITATIONS[fn],
+                    wait_slots=WAIT_SLOTS[d >> 11 & 7],
+                    frame_slots=FRAME_SLOTS[d & 15],
                     channel_low=d >> 14 & 15,
                     wait=d >> 11 & 7,
                     reserved=d >> 9 & 3,
@@ -110,23 +345,9 @@ def mpt_word(word: int, traffic: bool) -> dict | None:
                 # Direction is not part of a single isolated word.
                 row.update(request=REQUEST[fn], ahoy=AHOY[fn])
             else:
-                row.update(message=MISC[fn])
-                if fn == 0:
-                    row.update(
-                        channel_low=d >> 43 & 15,
-                        marker_a=d >> 42 & 1,
-                        system=d >> 27 & 32767,
-                        marker_b=d & 0x3FFFF,
-                    )
+                _miscellaneous(row, fn)
         else:
-            if category in (1, 2, 5):
-                row.update(kind=d >> 22 & 1, body=d & 0x3FFFFF)
-                if category == 5:
-                    if d >> 22 & 1:
-                        row.update(task=d >> 21 & 1)
-                    else:
-                        row.update(job=d >> 18 & 15)
-            row["arguments"] = d & 0x7FFFFF
+            _address(row, d)
     return row
 
 
@@ -160,16 +381,21 @@ def mpt(iq: np.ndarray, fs: int) -> Iterator[tuple[float, dict]]:
                         and row["ident1"] == IPFIXI
                     ):
                         _diversion(row, hard[i + 800 : i + 1440 : 10])
-                    if not traffic and i >= 480:
+                    if i >= 480:
                         previous = int.from_bytes(np.packbits(hard[i - 480 : i + 160 : 10]), "big")
-                        if (
-                            previous >> 63 == 0
-                            and (previous >> 16 & 65535) == 0xAAAA
-                            and _mpt_passes(previous)
-                        ):
-                            row.update(
-                                control_system=previous >> 48, system_word_hex=f"{previous:016x}"
-                            )
+                        system = mpt_word(previous, traffic)
+                        if system and system.get("message") in ("CCSC", "DCSC"):
+                            row["system_word"] = system["message"]
+                            row["data_system" if traffic else "control_system"] = system["system"]
+                            row["system_word_hex"] = f"{previous:016x}"
+                            # A checked system word immediately before this address establishes
+                            # the controller direction. A sync pattern alone cannot do that.
+                            if "outbound_message" in row:
+                                row["message"] = row["outbound_message"]
+                            elif "ahoy" in row:
+                                row["message"] = row["ahoy"]
+                            elif row["type"] == "acknowledgement":
+                                row["frame_slots"] = FRAME_SLOTS[row["n"]]
                     conf = float(np.mean(abs(one[i : i + 800 : 10] - zero[i : i + 800 : 10])))
                     hits.append((i, conf, row))
     hits.sort(key=lambda v: v[0])

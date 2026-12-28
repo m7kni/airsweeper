@@ -64,7 +64,7 @@ def refresh(pg, plan, *, final=False, rollup=False):
             if evidence.outdated(pg):
                 # Recordings from an earlier release have no counts of their own yet.
                 pg.execute("""DELETE FROM activity_hour;
-                     INSERT INTO activity_hour SELECT date_trunc('hour',t),protocol_id,
+                     INSERT INTO activity_hour(hour,protocol_id,freq_mhz,kind,events,seconds) SELECT date_trunc('hour',t),protocol_id,
                      (freq_hz/1000000)::smallint,kind,count(*),coalesce(sum(seconds),0)
                      FROM event GROUP BY 1,2,3,4""")
             else:
@@ -73,6 +73,7 @@ def refresh(pg, plan, *, final=False, rollup=False):
 
 
 def _check_layout(path):
+    """Validate a sealed source before either a load or a release move."""
     # All supported harvests share these tables, but not conversation tables or
     # indexes. The general listen importer also accepts stores without coverage.
     required = {
@@ -103,9 +104,9 @@ def _check_layout(path):
                 or not required <= tables
                 or db.execute("SELECT version FROM harvest_format").fetchall() != [(1,)]
             ):
-                raise PlanError("unsupported harvest layout")
+                raise PlanError(f"{path.name}: unsupported harvest layout")
     except sqlite3.DatabaseError as exc:
-        raise PlanError("unreadable harvest layout") from exc
+        raise PlanError(f"{path.name}: unreadable harvest layout") from exc
 
 
 def clips(pg, plan, path):

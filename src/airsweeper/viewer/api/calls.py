@@ -29,7 +29,7 @@ from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query import conversations
 from airsweeper.viewer.query.match import names
-from airsweeper.viewer.refresh import summaries
+from airsweeper.viewer.refresh import identities
 
 HALF = 100  # calls on each side of the one that was asked for
 _CHOICES = 50
@@ -300,9 +300,10 @@ async def _people(conn: AsyncConnection, *, groups: bool, text: str = "") -> lis
     called = [who for who, name in named.items() if text and text.lower() in name.lower()]
     rows = await _rows(
         conn,
-        """SELECT i.scheme,i.value,sum(h.events)::bigint AS calls FROM viewer_derived.party_hour h
+        """SELECT i.scheme,i.value,sum(h.events)::bigint AS calls FROM viewer_derived.identity_hour h
         JOIN viewer_derived.identity i ON i.id=h.identity
-        WHERE h.kind='call' AND (h.role='group')=%(groups)s AND (%(text)s='' OR lower(i.value)=lower(%(text)s)
+        WHERE h.kind='call' AND CASE WHEN %(groups)s THEN 'group'=ANY(h.roles)
+            ELSE 'group'<>ANY(h.roles) END AND (%(text)s='' OR lower(i.value)=lower(%(text)s)
             OR (i.scheme,i.value) IN (SELECT * FROM unnest(%(schemes)s::text[],%(values)s::text[])))
         GROUP BY 1,2 ORDER BY calls DESC,1,2 LIMIT %(most)s""",
         {
@@ -327,7 +328,7 @@ async def choices(request: Request) -> JSONResponse:
     if any("\0" in one or len(one) > 500 for one in text.values()):
         raise Problem("bad_filter", "This is not a number or name.")
     async with _open(request) as conn:
-        found: Row = await refresh.status(conn, summaries.PARTIES)
+        found: Row = await refresh.status(conn, identities.STEP)
         if text["talkgroup"] or not text["radio"]:
             found["talkgroups"] = await _people(conn, groups=True, text=text["talkgroup"])
         if text["radio"] or not text["talkgroup"]:

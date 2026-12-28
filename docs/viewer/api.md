@@ -6,9 +6,17 @@ reader: integrator
 
 # Connect an app to the viewer
 
-Use the same server address as the viewer page. Ask the operator for an address your device can reach. The viewer prints its address at startup, but a loopback address on a phone points to the phone itself. There is no login. Use a trusted connection and follow the [setup guidance](setup.md).
+Use the same server address as the viewer page. Ask the operator for an address your device can reach. The viewer prints its address at startup, but a loopback address on a phone points to the phone itself. Use a trusted connection and follow the [setup guidance](setup.md).
 
 Check `GET /readyz` for database access. Download `/api/v1/openapi.json` for the OpenAPI 3.1 description of that server. Its paths start at the server root. The examples below are relative to `/api/v1`.
+
+## Authenticate requests
+
+Ask the operator which [access mode](deploy.md#share-the-viewer) is in use. By default no credential is needed. In proxy mode sign in through the proxy. In token mode send `Authorization: Bearer <token>` on every request, including range requests. Alternatively, a trusted gateway can set the `viewer_token` cookie with `Path=/`, `Secure`, `HttpOnly` and `SameSite=Strict`. The viewer does not issue cookies. Send one credential only and never put a token in a URL.
+
+- `401 unauthenticated`: supply a valid credential or sign in again.
+- `403 owner_required`: readers can use `GET` and `HEAD` except under `/live`. Other methods, including previews and meaning queries, need an owner. A `writable` or `editable` flag describes server configuration, not a role grant. Owners still need the origin and JSON headers for writes.
+- `429 rate_limited`: wait at least the number of seconds in `Retry-After` before asking again. Requests for other items in the same [group](deploy.md#limit-expensive-requests) count towards the same limit.
 
 ## Find and follow items
 

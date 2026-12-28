@@ -608,7 +608,7 @@ def gone_and_moved(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     recording, new = two.split()[1], hashlib.sha256(b"moved").hexdigest()
     pg = viewer.pg
     pg.execute(
-        "UPDATE event SET event_key=%s,uid=left(%s,32)::uuid WHERE event_key=%s", (new, new, key["two"])
+        "UPDATE event SET event_key_bytes=decode(%s,'hex'),uid=left(%s,32)::uuid WHERE event_key=%s", (new, new, key["two"])
     )  # fmt: skip
     pg.execute(
         """WITH i AS (INSERT INTO viewer.item(key,recording,kind,freq_hz,t,alone,event)

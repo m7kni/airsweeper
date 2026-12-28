@@ -296,6 +296,7 @@ def test_history(world: World) -> None:
         ({"kind": "example", "value": True}, "bad_kind"),
         ({"kind": "tag", "tag": "a", "value": 1}, "bad_value"),
         ({"kind": "tag", "tag": " ", "value": True}, "bad_subject"),
+        ({"kind": "tag", "tag": "é" * 120 + "📻", "value": True}, "bad_subject"),
         ({"kind": "note", "value": "a\0b"}, "bad_value"),
         ({"kind": "correction", "subject": "text", "value": "a\0b"}, "bad_value"),
         ({"kind": "correction", "value": "a"}, "bad_subject"),
@@ -463,10 +464,10 @@ def test_the_order_of_loads_and_checks(world: World, steps: str, place: str, sta
                         world.pg.execute("DELETE FROM radio.event WHERE event_key=%s", (key,))
                         continue
                     world.pg.execute(
-                        """INSERT INTO radio.event(t,sample_start,freq_hz,uid,event_key,
+                        """INSERT INTO radio.event(t,sample_start,freq_hz,uid,event_key_bytes,
                             recording_id,protocol_id,decoder_id,kind,checked)
                         SELECT t+%(by)s*interval '1 second',sample_start,freq_hz,
-                            left(%(key)s,32)::uuid,%(key)s,recording_id,protocol_id,decoder_id,
+                            left(%(key)s,32)::uuid,decode(%(key)s,'hex'),recording_id,protocol_id,decoder_id,
                             kind,checked
                         FROM radio.event WHERE event_key=%(far)s""",
                         {"by": seconds[name] - seconds["far"], "key": key, "far": keys["far"]},

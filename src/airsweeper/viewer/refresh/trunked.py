@@ -46,6 +46,10 @@ ACTIVITY: LiteralString = f"""CASE WHEN e.kind='frame' AND (e.frame_type='GTC' O
     THEN 'grant' ELSE {WHAT} END"""
 
 
+# A partial frame is neither a grant nor a competing tuning of one.
+_ELIGIBLE: LiteralString = "e.fields->'partial_decode' IS NULL"
+
+
 def one(where: LiteralString) -> LiteralString:
     """Choose the lowest matching tuning across the whole list, even across page boundaries.
 
@@ -54,7 +58,12 @@ def one(where: LiteralString) -> LiteralString:
     Adding zero keeps it off the indexes by recording and frequency. PostgreSQL would read
     every frame of a large recording for each of its frames.
     """
-    return f"""({where}) AND (e.kind<>'frame' OR NOT EXISTS (
+    where = f"({where}) AND {_ELIGIBLE}"
+    return f"{where} AND {_winner(where)}"
+
+
+def _winner(where: LiteralString) -> LiteralString:
+    return f"""(e.kind<>'frame' OR NOT EXISTS (
     SELECT FROM (SELECT * FROM event e WHERE {where}) o
     WHERE o.recording_id+0=e.recording_id AND o.protocol_id=e.protocol_id
     AND o.kind='frame' AND o.t BETWEEN e.t-interval '0.5 ms' AND e.t+interval '0.5 ms'
@@ -66,13 +75,14 @@ def one(where: LiteralString) -> LiteralString:
          AND o.t=e.t AND o.fields->'decoded'=e.fields->'decoded') OFFSET 0))"""
 
 
-# Several roles for one identity still make one item. An ambiguous direction makes no pair.
-PEOPLE: LiteralString = f"""SELECT array_agg(DISTINCT x.party_id) AS who,
-    CASE WHEN count(DISTINCT x.party_id) FILTER (WHERE {SEND})=1
-        THEN min(x.party_id) FILTER (WHERE {SEND}) END AS sender,
-    CASE WHEN count(DISTINCT x.party_id) FILTER (WHERE {RECEIVE})=1
-        THEN min(x.party_id) FILTER (WHERE {RECEIVE}) END AS recipient
-    FROM event_party x JOIN party p ON p.id=x.party_id WHERE x.event_id=e.id AND {WHO}"""
+# A representative party keeps the compact hourly format. Resolve direction only
+# after combining all of a public identity's roles on this particular item.
+PEOPLE: LiteralString = f"""SELECT array_agg(person ORDER BY person) AS who,
+    CASE WHEN count(*) FILTER (WHERE sends)=1 THEN min(person) FILTER (WHERE sends) END AS sender,
+    CASE WHEN count(*) FILTER (WHERE receives)=1 THEN min(person) FILTER (WHERE receives) END AS recipient
+    FROM (SELECT min(x.party_id) AS person,bool_or({SEND}) AS sends,bool_or({RECEIVE}) AS receives
+        FROM event_party x JOIN party p ON p.id=x.party_id
+        WHERE x.event_id=e.id AND {WHO} GROUP BY p.scheme,p.value) named"""
 
 
 @refresh.step(STEP)
@@ -84,8 +94,8 @@ async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
     await conn.execute(
         f"""INSERT INTO viewer_derived.trunked_hour
         WITH candidates AS (
-            SELECT e.*, {one("true")} AS kept FROM event e
-            WHERE e.recording_id=(SELECT id FROM recording WHERE uid=%(recording)s)
+            SELECT e.*, {_winner(_ELIGIBLE)} AS kept FROM event e
+            WHERE e.recording_id=(SELECT id FROM recording WHERE uid=%(recording)s) AND {_ELIGIBLE}
             AND e.kind IN ('frame','call','message') AND e.protocol_id IN
                 (SELECT id FROM protocol WHERE name=ANY(%(protocols)s)) OFFSET 0
         ), ranked AS (

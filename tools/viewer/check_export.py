@@ -71,9 +71,9 @@ def many(viewer: Viewer) -> None:
             FOR EACH ROW EXECUTE FUNCTION public.slowly()"""
     )
     viewer.pg.execute(
-        """INSERT INTO event(t,sample_start,freq_hz,uid,event_key,recording_id,protocol_id,
+        """INSERT INTO event(t,sample_start,freq_hz,uid,event_key_bytes,recording_id,protocol_id,
             decoder_id,kind,checked,fields)
-        SELECT t-n*interval '1 second',n,200000000,left(k,32)::uuid,k,recording_id,protocol_id,
+        SELECT t-n*interval '1 second',n,200000000,left(k,32)::uuid,decode(k,'hex'),recording_id,protocol_id,
             decoder_id,kind,checked,'{"words":"invented"}'
         FROM (SELECT * FROM event WHERE kind='message' ORDER BY id LIMIT 1) e
         CROSS JOIN LATERAL (SELECT n,md5('a'||n)||md5('b'||n) AS k FROM generate_series(1,%s) n) x""",

@@ -25,9 +25,13 @@ SEARCH = {
 SECONDS = {
     "tests/live/test_tree.py": 180,
     "tests/test_harvest.py": 170,
-    "tests/detectors/test_timing.py": 140,
+    # These four ordinary files exceeded their weights in the slowest 15
+    # phases alone. Median phase sums from eight hosted runs, rounded to 5s.
+    "tests/detectors/test_timing.py": 180,
+    "tests/detectors/test_timing_fast.py": 120,
+    "tests/test_long.py": 45,
+    "tests/test_rf_health.py": 25,
     "tests/live/test_service.py": 120,
-    "tests/detectors/test_timing_fast.py": 110,
     "tests/test_quiet.py": 100,
     "tests/test_program.py": 95,
     "tests/detectors/test_gen2.py": 90,
@@ -95,7 +99,12 @@ def files(search: bool, part: str) -> list[str]:
     selected = [
         str(p) for p in paths if (p.stem in SEARCH or p.is_relative_to(tests / "viewer")) == search
     ]
-    return share(selected, part, SECONDS, 6)
+    chosen = share(selected, part, SECONDS, 6)
+    if search:
+        return chosen
+    # xdist takes ordinary tests in small consecutive batches. Start slow
+    # modules before workers run out of other work to overlap with them.
+    return sorted(chosen, key=lambda name: -SECONDS.get(name, 6))
 
 
 if __name__ == "__main__":

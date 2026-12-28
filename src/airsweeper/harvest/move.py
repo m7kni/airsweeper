@@ -14,7 +14,7 @@ from airsweeper.listen_devices import FLDIGI
 from airsweeper.listen_sondes import PROGRAMS
 from airsweeper.sigmf import RecordingError
 
-from . import bundles, changeover, cluster, decode, leases, overlay, parse, store
+from . import bundles, changeover, cluster, decode, leases, parse, store, winners
 
 
 def inventory(release, package, tools):
@@ -121,6 +121,11 @@ def differences(old, new, name):
             "harvest/changeover.py",
             "harvest/move_schema.py",
             "harvest/overlay.py",
+            "harvest/winners.py",
+            "listen_replace.py",
+            "listen_event_keys.sql",
+            "listen_copy_marks.sql",
+            "listen_capture.py",
             "listen_shared.py",
             "listen_search.py",
             # These only write sealed results to PostgreSQL.
@@ -393,13 +398,10 @@ def inspect_plan(pg, cfg, entries, old, new, args):
                 names = {r.decoder for r in parse(entry["channels"])}
                 layers = [changeover.source_layer(plan, artifact, legacy, digest, names)]
             legacy = layers[0]["legacy"]
-            with overlay.sources(
+            with winners.sources(
                 Path(cfg["results"]), i, layers, args.legacy, snapshots=snapshots
             ) as inputs:
                 decision = _inspect(entry, layers, inputs, releases, new, options, other)
-            kept, rerun = changeover.select(layers, decision["readers"])
-            if len(kept) + bool(rerun) > overlay.MAX_SOURCES:
-                raise leases.PlanError(f"rerun more readers together at ordinal {i}")
         else:
             decision = decide(entry, None, old, new, **options)
         decisions.append(
@@ -467,9 +469,9 @@ def command(argv=None):
         if new != inventory(cfg["release"], Path(__file__).parents[1], new["tools"]):
             raise ValueError("target inventory does not match installed package")
         plan, entries = leases.read_plan(Path(cfg["plan"]), cfg["release"])
-        with cluster.connect(cfg) as pg:
+        with cluster.connect(cfg) as pg, ExitStack() as stack:
             if args.action == "stage":
-                changeover.lock(pg)
+                stack.enter_context(changeover.locked(pg))
             with pg.transaction():
                 if args.action == "stage":
                     pg.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")

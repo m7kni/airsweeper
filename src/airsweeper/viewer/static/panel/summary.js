@@ -11,6 +11,20 @@ const KINDS = { __proto__: null, call: ["Call", "call"], message: ["Message", "m
 const FROM = ["sender", "source", "device"];
 const LONG = 90;
 
+const PARTIAL = {
+  __proto__: null,
+  check_failed: "The payload check failed.",
+  repeat_only: "Repeated copies agree, but there was no payload check.",
+  no_check: "This message has no payload check.",
+  truncated: "Too little was received to check the payload.",
+};
+
+function partial({ reason, corrected, fields }) {
+  return note(h("strong", {}, "Partial decode. "), PARTIAL[reason],
+    corrected !== undefined && ` Corrections: ${corrected}.`,
+    fields ? ` Readable but unverified: ${fields.join(", ")}.` : " All fields are uncertain.");
+}
+
 const called = (who) => who.name || who.value;
 const role = (who) => roleHeading(who.role, who.scheme);
 
@@ -79,10 +93,12 @@ export default {
       found.unconfirmed && note("A short check alone cannot confirm this reading. It does not count as a checked result."),
       kind === "call" && h("h3", {}, "This call"),
       found.moved && note("A newer decoder gave this item a new key. This is where it is now."),
+      found.partial_decode && partial(found.partial_decode),
       encrypted && note(found.reason),
+      found.partial_decode && found.fields.length > 0 && lines(found.fields),
       h("div", { class: "acts" }, anchor("See the signal",
         link("workbench", { filters: { recording: found.recording, key: found.key } }), { cls: "btn small", icon: "wave" }),
-        anchor("Create alert from item", link("alerts", { tab: "source", filters: { key: found.key, recording: found.recording } }),
+        !found.partial_decode && anchor("Create alert from item", link("alerts", { tab: "source", filters: { key: found.key, recording: found.recording } }),
           { cls: "btn small", icon: "bell" })),
       // A short text is the heading already.
       texts.filter((one, i) => i > 0 || one.hidden || one.text.length > LONG || one.text.includes("\n")).map((one) => h("p", { class: one.hidden ? "quiet" : "text" }, one.hidden || one.text)),

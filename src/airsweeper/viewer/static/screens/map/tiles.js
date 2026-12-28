@@ -1,5 +1,5 @@
 // Local Protomaps vector tiles. Never use links, markup or fonts from the archive.
-import { localArchive } from "./archive.js";
+import { cachedTile, localArchive } from "./archive.js";
 import { renderer } from "./gl.js";
 
 const light = {
@@ -125,19 +125,17 @@ export function background(canvas, credit, status, redraw, signal) {
 
   function tile(z, x, y) {
     const key = `${z}/${x}/${y}`;
-    if (!cache.has(key)) {
-      cache.set(key, undefined);
-      archive.layers(z, x, y).then((result) => {
-        if (signal.aborted || !cache.has(key)) return;
-        cache.set(key, result ? decode(result, vector) : null);
+    return cachedTile(cache, key, () => {
+      // Completion is not a cache access. Never restore an evicted or superseded read.
+      const entry = {};
+      function finish(result) {
+        if (signal.aborted || cache.get(key) !== entry) return;
+        entry.value = result ? decode(result, vector) : null;
         redraw();
-      }).catch(() => {
-        if (signal.aborted) return;
-        cache.set(key, null);
-        redraw();
-      });
-    }
-    return cache.get(key);
+      }
+      archive.layers(z, x, y).then(finish).catch(() => finish(null));
+      return entry;
+    }).value;
   }
 
   return (left, top, world, width, height) => {
@@ -173,6 +171,5 @@ export function background(canvas, credit, status, redraw, signal) {
     overlay.scale(text.width / width, text.height / height);
     places(overlay, labels, zoom, palette);
     credit.hidden = !previous.length;
-    while (cache.size > 64) cache.delete(cache.keys().next().value);
   };
 }

@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import re
 import tomllib
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
@@ -61,6 +62,7 @@ class PacketTrials:
         self.matches = 0
         self.complete = True
         self._matched_channels: set[int] = set()
+        self.below_rate: Counter[int] = Counter()
 
     @property
     def total(self) -> int:
@@ -145,6 +147,7 @@ class PacketSpec:
         if not self.supports_rate(fs):
             if trials is not None:
                 trials.complete = False
+                trials.below_rate[channel_id] += 1
             return
         if len(x) < shortest * step:
             return

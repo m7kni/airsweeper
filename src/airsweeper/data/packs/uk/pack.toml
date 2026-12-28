@@ -1,0 +1,13 @@
+version = 1
+id = "uk"
+source = "See NOTICE.md and the source for each band and channel group"
+licence = "See NOTICE.md for terms and attribution by table"
+register = "ofcom-wtr"
+register_url = "https://static.ofcom.org.uk/static/radiolicensing/html/register/WTR.csv"
+organisation_tokens = [
+  "ltd", "limited", "plc", "llp", "cic", "council", "university", "college",
+  "school", "academy", "nhs", "trust", "hospital", "police", "fire", "ambulance",
+  "constabulary", "authority", "airport", "port", "harbour", "railway", "network",
+  "bbc", "corporation", "company", "association", "society", "club", "ministry",
+  "agency", "department", "government",
+]

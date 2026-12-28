@@ -54,7 +54,7 @@ def test_one_receiver_overlapping_times_and_a_different_band(world: World) -> No
     )
     # Two receptions can have the very same full public key. The recording still matters.
     world.pg.execute(
-        """UPDATE radio.event e SET uid=v.uid,event_key=v.event_key FROM radio.event v
+        """UPDATE radio.event e SET uid=v.uid,event_key_bytes=v.event_key_bytes FROM radio.event v
         JOIN radio.recording r ON r.id=v.recording_id WHERE r.uid=%s AND e.t=v.t AND e.freq_hz=v.freq_hz
         AND v.t=%s AND e.id<>v.id""",
         (first.source["uid"][:32], calls.SIX + timedelta(seconds=1810)),

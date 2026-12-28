@@ -6,7 +6,10 @@ import numpy as np
 import pytest
 
 from airsweeper.catalogue import Observed
-from airsweeper.model import Certainty
+from airsweeper.channel import Channel
+from airsweeper.detectors import amateur as modes
+from airsweeper.detectors.base import ChannelDetector, Context
+from airsweeper.model import Candidate, Certainty, Span
 from airsweeper.synth import amateur, generators
 from airsweeper.synth.base import IQ, Generator, fm, random_bits, speech, unit
 from airsweeper.synth.scene import Placement
@@ -145,3 +148,25 @@ def test_other_signals_are_not_amateur_modes() -> None:
     seen = analyse(places, CENTRE, 6.0, detectors=OWN, rate_hz=SLICE)
     assert len(seen) >= len(places)
     assert _surest(seen) < Certainty.MEASURED
+
+
+@pytest.mark.parametrize(
+    ("detector", "width"),
+    [
+        (modes.Cw(), 5_000),
+        (modes.Rtty(), 5_000),
+        (modes.Psk31(), 5_000),
+        (modes.Ft8(), 5_000),
+        (modes.Sstv(), 5_000),
+        (modes.Sstv(), 12_000),
+    ],
+)
+def test_short_pieces_do_not_make_a_continuous_signal(
+    detector: ChannelDetector, width: int
+) -> None:
+    spans = (Span(0, 0.06), Span(5, 5.06))
+    candidate = Candidate(0, CENTRE - width // 2, CENTRE + width // 2, CENTRE, 10, -12, 0.02, spans)
+    iq = _carrier(np.random.default_rng(0), 0.12)
+    channel = Channel(candidate, int(RATE), iq, spans, 0.001)
+    assert detector.wants(candidate)
+    assert list(detector.examine(channel, Context(CENTRE, SLICE, 60))) == []

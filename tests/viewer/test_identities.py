@@ -350,7 +350,7 @@ def test_the_identities_of_an_item(full: World) -> None:
     change(client, "favourite", True, items=[{"key": key, "recording": uid.hex}])
     new = key[::-1]
     full.pg.execute(
-        "UPDATE radio.event SET event_key=%s,uid=left(%s,32)::uuid WHERE event_key=%s",
+        "UPDATE radio.event SET event_key_bytes=decode(%s,'hex'),uid=left(%s,32)::uuid WHERE event_key=%s",
         (new, new, key),
     )
     ask(client, f"/item/{key}", status=404)

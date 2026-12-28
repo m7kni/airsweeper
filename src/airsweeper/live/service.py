@@ -497,6 +497,8 @@ class Service:
                     self._publish.set()
             except SAVE_ERRORS as error:
                 one.state = records.SAVING
+                if not isinstance(error, sqlite3.Error):
+                    one.save_note = "Saving is delayed. The service will retry automatically."
                 print(f"live: {one.id} is not put away yet: {error}", file=sys.stderr, flush=True)
 
     async def start(self) -> None:

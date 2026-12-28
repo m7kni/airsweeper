@@ -47,9 +47,9 @@ def many(world: World) -> None:
     """Copy one loaded item many times, each with its own key."""
     nine(world)
     world.pg.execute(
-        """INSERT INTO radio.event(t,sample_start,freq_hz,uid,event_key,recording_id,protocol_id,
+        """INSERT INTO radio.event(t,sample_start,freq_hz,uid,event_key_bytes,recording_id,protocol_id,
             decoder_id,kind,checked)
-        SELECT t+n*interval '10 seconds',n,200000,left(k,32)::uuid,k,recording_id,protocol_id,
+        SELECT t+n*interval '10 seconds',n,200000,left(k,32)::uuid,decode(k,'hex'),recording_id,protocol_id,
             decoder_id,kind,checked
         FROM (SELECT * FROM radio.event ORDER BY id LIMIT 1) e
         CROSS JOIN LATERAL (SELECT n,md5('a'||n)||md5('b'||n) AS k FROM generate_series(1,%s) n) x""",

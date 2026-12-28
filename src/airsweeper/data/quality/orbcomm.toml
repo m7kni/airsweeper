@@ -1,0 +1,10 @@
+# Synthetic family benchmark: 40/40 at 15 dB and 12/12 across 10 and 20 dB.
+# The sweep needs no outside reader. Repeat in the image for the full cross-check.
+
+[orbcomm]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""

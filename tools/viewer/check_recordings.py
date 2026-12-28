@@ -27,6 +27,9 @@ def _uid(name: str) -> str:
 def _job(viewer: Viewer, number: int, state: str, name: str = "", **more: str) -> None:
     """Add a job to the queue. More columns are given as SQL."""
     viewer.pg.execute(
+        "INSERT INTO harvest_plan(plan) VALUES(%s) ON CONFLICT(plan) DO NOTHING", (PLAN,)
+    )
+    viewer.pg.execute(
         f"""INSERT INTO harvest_job(plan,ordinal,cost,memory_mib,threads,seconds,attempt,heartbeat,node,
             state{"".join("," + column for column in more)})
         VALUES(%s,%s,1,1,1,1800,2,now()-interval '3 hours','ex-node',%s{"".join("," + v for v in more.values())})""",

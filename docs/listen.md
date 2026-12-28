@@ -240,9 +240,18 @@ colour code and the time on air in `duration_s`. Every idle burst must pass its 
 code and product code and hold the exact message of the standard. The message has no
 CRC, so it does not count in the CRC totals. If one slot is busy there is no idle row.
 
-Some systems change the checksum of their signalling to keep other radios out. Every
-such message counts as a failed CRC, and the reader saves nothing of it. Clear signals
-with failures only point to this. Weak signals fail now and then and pass in between.
+Some Motorola systems change the check of their signalling to keep other radios out. It then also
+covers a secret access word. The message stays in clear, and one reserved bit marks the block. The
+reader tries this form only on a marked block that fails the standard check, and only with the
+vendor’s default word, which [DSD-FME](https://github.com/lwvmobile/dsd-fme/blob/audio_work/src/crypt-md5.c)
+publishes. It covers control blocks, data headers, privacy headers, voice headers and terminators.
+Such a row has `access_restricted`. This is not encryption, which is still read from the message
+itself. Embedded link control and multi-block headers of this form are not read. The data, privacy
+and voice headers have only been tested on made-up transmissions.
+
+On a system with a word of its own, every such message counts as a failed CRC, and the reader
+saves nothing of it. Clear signals with failures only point to this. Weak signals fail now and
+then and pass in between.
 
 An offline caller can use `listen_dmr.read(iq, rate, "dmr")` on one channel
 or cut. It returns rows with offsets in seconds and separate CRC pass and
@@ -420,7 +429,11 @@ airsweeper listen query --kind positions --format geojson --output fixes.geojson
 
 Query defaults to JSON lines from `calls/listen.db`. Use `--from` and `--to` for a time range, `--words` for an indexed phrase or `--text` for a substring. Export to a new file. An import reads the named folders and leaves the reports in place. A position needs an explicit passing check, including on import. Older reports without a check need a fresh decode.
 
-The packet modes `mpt` and `telemetry-4fsk` require both storage options. MPT checks the word after each sync and reads its category or channel assignment. When the preceding system word also passes its own check, the row includes the control system code. Aloha and acknowledgement rows include their function and parameters. Where direction is unknown, both request and ahoy interpretations are labelled separately. The telemetry reader saves unstuffed octets after checking the HDLC frame. Neither interprets proprietary applications. Tests use generated signals.
+The packet modes `mpt` and `telemetry-4fsk` require both storage options. The telemetry reader saves unstuffed octets after checking the HDLC frame. Tests use generated signals.
+
+MPT checks the word after each sync. A checked preceding system word identifies the transmitting system and resolves the direction of requests and invitations. Where direction is unknown the reader keeps both interpretations. An Aloha invitation describes access to the channel. Its `frame_slots` value is zero when no new frame starts. A traffic assignment uses a separate GTC word.
+
+A BCAST row names the setting in `broadcast`. Its `broadcast_system` may differ from the transmitting system. The reader keeps spare bits and shows their possible Band III meanings under `mpt1343`. Use those values only when that profile applies to the network. Reserved and operator-defined broadcasts keep their numeric fields.
 
 ### Read VHF aviation messages
 

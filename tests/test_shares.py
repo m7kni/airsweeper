@@ -31,3 +31,16 @@ def test_the_longest_file_gets_room() -> None:
 def test_bad_or_empty_share_fails(part: str) -> None:
     with pytest.raises(ValueError):
         share(["one"], part, {}, 1)
+
+
+def test_start_expensive_ordinary_modules_while_workers_are_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests import shares
+
+    monkeypatch.chdir(tmp_path)
+    Path("tests").mkdir()
+    for name in ("test_a", "test_b", "test_z"):
+        Path(f"tests/{name}.py").touch()
+    monkeypatch.setattr(shares, "SECONDS", {"tests/test_z.py": 50, "tests/test_b.py": 15})
+    assert files(False, "1/1") == ["tests/test_z.py", "tests/test_b.py", "tests/test_a.py"]

@@ -63,7 +63,8 @@ async def overview(request: Request) -> JSONResponse:
                 conn,
                 """SELECT id::text,imported,low_hz,cell_hz,radios,
                 main_visits,sensitive_visits,main,sensitive,additional FROM viewer_derived.sweep
-                WHERE (%(id)s::uuid IS NULL OR id=%(id)s) ORDER BY imported DESC,id LIMIT 1""",
+                WHERE (%(id)s::uuid IS NULL OR id=%(id)s)
+                ORDER BY coalesce(republished,imported) DESC,id LIMIT 1""",
                 {"id": key},
             )
             if rows:
@@ -197,12 +198,26 @@ async def history(request: Request) -> JSONResponse:
         rows = await _rows(
             conn,
             """SELECT at,radio,stage,seconds,hz,level_db,duty,width_hz,
-            gain,snr_db,type,confidence FROM viewer_derived.sweep_hearing
+            gain,snr_db,type,confidence,recording FROM viewer_derived.sweep_hearing
             WHERE sweep=%(id)s AND signal=%(key)s ORDER BY at DESC,visit
             LIMIT %(limit)s OFFSET %(offset)s""",
             values,
         )
     return _page("visits", rows, values, signal=signals[0], neighbours=neighbours)
+
+
+async def quiet(request: Request) -> JSONResponse:
+    """Saved limits and faint peaks by tuning. An absent report is not silence."""
+    async with _open(request) as conn:
+        values = await _params(request, conn)
+        rows = await _rows(
+            conn,
+            """SELECT centre_hz,radio,rate_hz,usable_hz,report
+            FROM viewer_derived.sweep_quiet WHERE sweep=%(id)s
+            ORDER BY centre_hz,radio,rate_hz,usable_hz LIMIT %(limit)s OFFSET %(offset)s""",
+            values,
+        )
+    return _page("quiet", rows, values)
 
 
 async def plan(request: Request) -> JSONResponse:
@@ -217,6 +232,31 @@ async def plan(request: Request) -> JSONResponse:
             values,
         )
     return _page("plan", rows, values)
+
+
+async def outcomes(request: Request) -> JSONResponse:
+    """Detector results for one recorded slice in sweep plan order."""
+    position = _number(request, "slice", 1, 100001)
+    async with _open(request) as conn:
+        values = {"id": request.path_params["snapshot"], "position": position}
+        plan = await _rows(
+            conn,
+            """SELECT position,centre_hz,radio,start_t,not_examined,
+            (SELECT max(position) FROM viewer_derived.sweep_plan WHERE sweep=%(id)s) AS total
+            FROM viewer_derived.sweep_plan WHERE sweep=%(id)s AND position=%(position)s""",
+            values,
+        )
+        if not plan:
+            raise Problem("gone", "This slice was not saved in the sweep.", 404)
+        rows = await _rows(
+            conn,
+            """SELECT detector,stage,state,count,fault FROM viewer_derived.sweep_outcome
+            WHERE sweep=%(id)s AND position=%(position)s
+            ORDER BY array_position(ARRAY['failed','disabled','ran','not examined'],state),
+            count DESC,detector""",
+            values,
+        )
+    return JSONResponse({**plan[0], "outcomes": rows})
 
 
 async def compare(request: Request) -> JSONResponse:
@@ -282,7 +322,9 @@ routes = [
     Route("/sweep/events", events),
     Route("/sweep/{snapshot:uuid}/signals", signals),
     Route("/sweep/{snapshot:uuid}/signals/{key:uuid}", history),
+    Route("/sweep/{snapshot:uuid}/quiet", quiet),
     Route("/sweep/{snapshot:uuid}/plan", plan),
+    Route("/sweep/{snapshot:uuid}/outcomes", outcomes),
     Route("/sweep/{snapshot:uuid}/compare", compare),
     Route("/sweep/{snapshot:uuid}/growth", growth),
 ]

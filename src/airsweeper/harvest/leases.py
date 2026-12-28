@@ -7,14 +7,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS radio.harvest_plan(
+ plan text PRIMARY KEY, created timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS radio.harvest_control(
- plan text, node text, mode text NOT NULL CHECK(mode IN ('resume','pause','drain','stop')),
+ plan text REFERENCES radio.harvest_plan, node text, mode text NOT NULL CHECK(mode IN ('resume','pause','drain','stop')),
  hold_load boolean NOT NULL DEFAULT false,
  PRIMARY KEY(plan,node));
 CREATE TABLE IF NOT EXISTS radio.harvest_transcript(
  event_key text PRIMARY KEY, body text NOT NULL, body_hash uuid NOT NULL);
 CREATE TABLE IF NOT EXISTS radio.harvest_job(
- plan text, ordinal int CHECK(ordinal>0), cost double precision NOT NULL,
+ plan text REFERENCES radio.harvest_plan, ordinal int CHECK(ordinal>0), cost double precision NOT NULL,
  memory_mib int NOT NULL CHECK(memory_mib>0), threads int NOT NULL CHECK(threads>0),
  only_node text, resume_node text, seconds double precision NOT NULL DEFAULT 0,
  fetched bigint DEFAULT 0, published bigint DEFAULT 0, accepted timestamptz,
@@ -98,7 +100,10 @@ def seed(pg, plan, entries, completed, *, nodes=None, kept=(), omit=()):
         raise PlanError("invalid kept list")
     with pg.transaction():
         pg.execute(SCHEMA, prepare=False)
-        pg.execute("INSERT INTO radio.harvest_control VALUES(%s,'','pause')", (plan,))
+        pg.execute("INSERT INTO radio.harvest_plan(plan) VALUES(%s)", (plan,))
+        pg.execute(
+            "INSERT INTO radio.harvest_control(plan,node,mode) VALUES(%s,'','pause')", (plan,)
+        )
         with pg.cursor().copy("""COPY radio.harvest_job
          (plan,ordinal,cost,memory_mib,threads,only_node,state,digest,legacy_id,seconds)
          FROM STDIN""") as copy:
@@ -143,7 +148,7 @@ def control(pg, plan, node, mode):
         ).fetchone():
             raise PlanError("plan has not been seeded")
         pg.execute(
-            """INSERT INTO radio.harvest_control VALUES(%s,%s,%s)
+            """INSERT INTO radio.harvest_control(plan,node,mode) VALUES(%s,%s,%s)
         ON CONFLICT(plan,node) DO UPDATE SET mode=excluded.mode""",
             (plan, node, mode),
         )
@@ -163,7 +168,7 @@ def mode_of(pg, plan, node):
 
 
 def claim(pg, plan, cfg, active, *, takeover=False):
-    """Do not fill small holes by skipping a node's next large recording."""
+    """Lock only a recording that fits the resources left on this node."""
     node = cfg["node"]
     if len(active) >= cfg["workers"]:
         return None
@@ -180,8 +185,8 @@ def claim(pg, plan, cfg, active, *, takeover=False):
                 plan,
                 node,
                 node,
-                cfg["budget_mib"],
-                cfg["threads"],
+                cfg["budget_mib"] - sum(x.memory for x in active),
+                cfg["threads"] - sum(x.threads for x in active),
                 [x.ordinal for x in active],
                 node,
                 takeover,
@@ -190,11 +195,6 @@ def claim(pg, plan, cfg, active, *, takeover=False):
         if row is None:
             return None
         ordinal, memory, threads = row
-        if (
-            memory + sum(x.memory for x in active) > cfg["budget_mib"]
-            or threads + sum(x.threads for x in active) > cfg["threads"]
-        ):
-            return None
         attempt = pg.execute(
             """UPDATE radio.harvest_job SET state='running',
           node=%s,resume_node=NULL,attempt=attempt+1,heartbeat=clock_timestamp(),
@@ -302,7 +302,9 @@ def retry_publish(pg, plan, node, lease):
 def release(pg, plan, node):
     """Fence a dead node without counting a crash."""
     return pg.execute(
-        """UPDATE radio.harvest_job SET state='ready', expires=NULL,resume_node=NULL
+        """UPDATE radio.harvest_job SET state='ready',expires=NULL,resume_node=NULL,node=NULL,
+            heartbeat=NULL,accepted=NULL,fetched=0,published=0,error=NULL,load_error=NULL,
+            digest=NULL,artifact=NULL,loaded=NULL,legacy_id=NULL
         WHERE plan=%s AND node=%s AND (state='running' OR resume_node IS NOT NULL)""",
         (plan, node),
     ).rowcount
@@ -314,7 +316,8 @@ def reject(pg, plan, node, ordinal):
         raise PlanError("choose either --ordinal or --node")
     return pg.execute(
         """UPDATE radio.harvest_job SET state='ready',node=NULL,digest=NULL,artifact=NULL,
-            loaded=NULL,load_error=NULL,crashes=0 WHERE plan=%s AND state='done'
+            loaded=NULL,load_error=NULL,crashes=0,resume_node=NULL,heartbeat=NULL,
+            accepted=NULL,fetched=0,published=0,error=NULL WHERE plan=%s AND state='done'
             AND legacy_id IS NULL AND (ordinal=%s OR node=%s)""",
         (plan, ordinal, node),
     ).rowcount

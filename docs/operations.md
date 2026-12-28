@@ -74,7 +74,7 @@ airsweeper export first --include second --out /other/both.sigmf-collection
 airsweeper import /other/both.sigmf-collection
 ```
 
-Use the recording name without its suffix. A `.sigmf` file is an uncompressed tar of one pair. A collection needs the plain pairs beside it. Send the whole folder if sharing is permitted. Raw samples can contain private data. Use fresh names on a filesystem that supports hard links. Export includes the current analysis annotations. Import checks the collection's metadata hashes and each supplied dataset hash. It copies the samples, not the analysis results. Imports of bundles, archives, checksummed pairs and recordings with hardware readbacks are copy only. The move option remains available for ordinary unmarked plain pairs. These paths have been tested with synthetic recordings.
+Use the recording name without its suffix. A `.sigmf` file is an uncompressed tar of one pair. A collection needs the plain pairs beside it. Send the whole folder if sharing is permitted. Raw samples can contain private data. Use fresh names on a filesystem that supports hard links. Export includes the current analysis annotations. Import checks the collection's metadata hashes and each supplied dataset hash. It copies the samples, not the analysis results. Imports of bundles, archives, checksummed pairs and recordings with hardware readbacks are copy only. The move option remains available for ordinary unmarked plain pairs. It needs room for a full copy. It checks the copy before removing the source and forces lossless storage even when `storage.lossless` is off. Import still drops unknown fields and annotations for privacy. These paths have been tested with synthetic recordings.
 
 Use `airsweeper export first --out /out/first.analysis.json` to save just the current SigMF metadata and analysis annotations. Choose a fresh output name to refresh them. Keep this companion with the exact dataset it describes. It is not another recording. Where the analysis identifies a standard or modulation, the annotation gives those details, not the emitter. A recording without a supplied calibration omits the capture details rather than guessing them. Synthetic captures use unit scale, zero attenuation and no antenna.
 
@@ -622,6 +622,35 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5433:127.0.0.1:5433 FIRST
 Run the [second worker commands](shared-harvest.md#add-the-second-worker)
 on the second host. Run the controls, loader and viewer on the first.
 
+## Check local harvest space
+
+A storage outage no longer holds a worker indefinitely. After the last
+publication retry, fix the storage problem before retrying the failed job.
+A sealed result without a receipt is not a completed job.
+
+When a node reports retained bytes, stop that node and list its local
+attempts. Use its own settings and the same plan and results mount.
+
+```sh
+airsweeper cluster NODE.json clean-preview
+```
+
+The list shows sizes, not permission to delete. Check the reason for a
+missing or damaged published copy first. Restore the share if necessary.
+To check one entry again and remove it only if safe, substitute the exact
+attempt name from the list:
+
+```sh
+airsweeper cluster NODE.json clean-attempt --attempt 1-2.accepted
+```
+
+The command checks the completed job and reads the published result again.
+It refuses a busy node, an uncertain copy or a sealed losing attempt.
+Stale and interrupted attempts are never removed automatically. Only known
+unsealed working files for a completed ordinal can be cleared from those
+attempts. A refusal leaves the attempt for investigation. Never clear a
+spool by deleting its contents or move files out of the results mount.
+
 ## Move a shared harvest to another release
 
 Use the new installation for all the commands below. Keep the exact same plan
@@ -726,10 +755,10 @@ accepted move and its winners. No old job or seal is rewritten.
 
 Run a supervisor on each new worker. Check for errors before accepting.
 Pass the same `--legacy PATH` to `accept` and `revert` when needed.
-Acceptance and reversion commit bounded batches of whole recordings.
+Acceptance and reversion commit one recording at a time.
 Calls, messages, the reader index, loaded marks and conversation membership
 switch together. A new reader with no rows still replaces the old reader.
-A failed batch keeps its old view. Earlier batches can already have committed.
+A failed recording keeps its old view. Earlier recordings can already have committed.
 Fix the cause and repeat `accept`, or revert directly. Do not export until
 the switch completes.
 
@@ -740,9 +769,9 @@ make a fresh inventory for C. Repeat the preview and stage steps with C's
 settings. Keep B drained. The preview compares each reader with the release
 that produced it, which can still be A. Supply the frozen database whenever
 a reader still uses it or a rollback would restore it. A missing original
-keeps the previous set of readers. If a recording would need more than
-eleven result databases at once, rerun more of its readers together to fit
-the SQLite attachment limit.
+keeps the previous set of readers. PostgreSQL loads one result at a time, so
+there is no attachment limit on a move. Only the optional SQLite browser
+snapshot still needs all the selected results to fit its attachment limit.
 
 Only one move can be in progress. Finish or revert it before starting another.
 A load hold belongs to a particular plan and node. Check the producing queues
