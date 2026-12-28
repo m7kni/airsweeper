@@ -6,6 +6,8 @@ live, ahead of any inference. Only the comparable evidence is a worker summary.
 
 from __future__ import annotations
 
+from typing import LiteralString
+
 from psycopg import AsyncConnection
 
 from airsweeper.viewer import content, refresh
@@ -23,7 +25,7 @@ _NOT_KNOWN = """AND NOT EXISTS(SELECT FROM conversation_members m
 # Permit clock error, not a chain of successively later repeats. Reject a set
 # if any member could also match an item outside that set. One reception
 # per recording, and overlapping recording windows if both lengths are known.
-_LINKS = """WITH wanted(id) AS MATERIALIZED ({targets}),known AS ({known}),
+_LINKS: LiteralString = """WITH wanted(id) AS MATERIALIZED ({targets}),known AS ({known}),
     neighbours AS (
         SELECT w.id AS call,e.id AS peer,b.t,b.recording,b.evidence,b.signature,
             e.snr_db,band.span FROM wanted w JOIN event v ON v.id=w.id
@@ -59,7 +61,19 @@ _LINKS = """WITH wanted(id) AS MATERIALIZED ({targets}),known AS ({known}),
     SELECT i.*,g.members,d.members IS NOT NULL AS decided,
         d.members IS NOT NULL AND d.preferred IS NULL AS separate,
         CASE WHEN d.members IS NULL THEN i.original=i.peer ELSE i.ref=d.preferred END AS preferred
-    FROM identified i JOIN grouped g USING(call) LEFT JOIN viewer.reception_choice d USING(members)"""
+    FROM identified i JOIN grouped g USING(call) {choice}"""
+
+
+def choice(members: LiteralString) -> LiteralString:
+    """Use the most specific saved decision whose entire set is still present."""
+    # The primary key handles exact sets. Look for an inherited decision only
+    # in groups large enough to contain a smaller saved set (at least two).
+    return f"""LEFT JOIN LATERAL (
+        WITH exact AS (SELECT members,preferred FROM viewer.reception_choice WHERE members={members})
+        SELECT * FROM exact UNION ALL (
+            SELECT members,preferred FROM viewer.reception_choice
+            WHERE cardinality({members})>2 AND NOT EXISTS(SELECT FROM exact) AND members <@ {members}
+            ORDER BY cardinality(members) DESC,members LIMIT 1)) d ON true"""
 
 
 async def links(conn: AsyncConnection, targets: str) -> str:
@@ -71,6 +85,7 @@ async def links(conn: AsyncConnection, targets: str) -> str:
         members=_KNOWN_MEMBERS + " UNION ALL " if grouped else "",
         exclude=_NOT_KNOWN if grouped else "",
         encrypted=content.ENCRYPTED,
+        choice=choice("g.members"),
     )
 
 

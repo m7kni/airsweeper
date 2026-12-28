@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, LiteralString
 from uuid import UUID
 
 from psycopg import AsyncConnection
@@ -33,6 +33,16 @@ _SAME = "e.uid=left({w}.key,32)::uuid AND e.event_key={w}.key"
 
 
 _WANTED = "unnest(%(keys)s::text[],%(recordings)s::uuid[]) w(key,recording)"
+
+
+def remembering(targets: LiteralString) -> LiteralString:
+    """Remember the current place of each event ID in the writer's snapshot. Needs the edit lock."""
+    return f"""INSERT INTO viewer.item(key,recording,kind,protocol,freq_hz,t,sample,event,alone)
+        SELECT e.event_key,r.uid,e.kind::text,p.name,e.freq_hz,e.t,e.sample_start,e.id,{_ALONE}
+        FROM ({targets}) w CROSS JOIN LATERAL (SELECT * FROM radio.event WHERE id=w.id OFFSET 0) e
+        JOIN radio.recording r ON r.id=e.recording_id LEFT JOIN radio.protocol p ON p.id=e.protocol_id
+        WHERE NOT EXISTS(SELECT FROM viewer.item i WHERE i.key=e.event_key AND i.recording=r.uid)
+        ON CONFLICT(key,recording) DO NOTHING"""
 
 
 def _pairs(wanted: Sequence[tuple[str, UUID]]) -> dict[str, Any]:

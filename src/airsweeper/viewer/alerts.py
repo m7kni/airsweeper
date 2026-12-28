@@ -13,6 +13,7 @@ from uuid import UUID
 from psycopg import AsyncConnection
 
 from airsweeper.viewer import content, receptions, refresh, unknown
+from airsweeper.viewer.edits import items
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.query import Filter, match, tunings, walk
 from airsweeper.viewer.query.filter import Word
@@ -204,7 +205,8 @@ async def evaluate(
         else ""
     )
     write = (
-        f""", saved AS (INSERT INTO viewer.alert_key(follow,ref)
+        f""", tracked AS ({items.remembering("SELECT DISTINCT id FROM refs")}),
+        saved AS (INSERT INTO viewer.alert_key(follow,ref)
         SELECT %(follow)s,ref FROM ({remember}) a ON CONFLICT DO NOTHING)"""
         if follow
         else ""
@@ -245,5 +247,5 @@ async def evaluate(
         "examples": EXAMPLES,
         "waiting": waiting,
     }
-    [(count, check, items)] = await (await conn.execute(query.encode(), params)).fetchall()
-    return {"count": count, "check": check, "items": items}
+    [(count, check, examples)] = await (await conn.execute(query.encode(), params)).fetchall()
+    return {"count": count, "check": check, "items": examples}
