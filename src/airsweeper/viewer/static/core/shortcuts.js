@@ -25,11 +25,11 @@ let chordAt = 0;
 
 export const command = (name, run) => commands.set(name, run);
 
-const enabled = () => settings.singleKeyShortcuts !== false;
+export const singleKeysEnabled = () => settings.singleKeyShortcuts !== false;
 
 /** Refresh the shortcut controls after a preference change in this tab or another. */
 export function drawShortcuts() {
-  const on = enabled();
+  const on = singleKeysEnabled();
   if (!on) chordAt = 0;
   $("#topq").placeholder = on ? "Search everything  ( / )" : "Search everything";
   const toggle = $("dialog[open] #single-key-shortcuts");
@@ -52,7 +52,7 @@ export function help() {
     .map(([key, [, text]]) => [key === " " ? "Space" : key, text]);
   rows.push(["g then h, s, c, w, l", "Home, Search, Calls, Workbench, Live"]);
   const toggle = check("Enable single-key shortcuts", {
-    id: "single-key-shortcuts", checked: enabled(), on: { change(event) {
+    id: "single-key-shortcuts", checked: singleKeysEnabled(), on: { change(event) {
       keep({ singleKeyShortcuts: event.target.checked });
       drawShortcuts();
     } },
@@ -74,7 +74,7 @@ export function startShortcuts(go) {
     const { key, target } = event;
     if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
     if ($("dialog[open]") || typing(target)) return;
-    if (!enabled() && key.length === 1) return;
+    if (!singleKeysEnabled() && key.length === 1) return;
     if (key === " " && target.closest("button, a, summary, input, [tabindex='0']")) return;
     if (event.repeat && key !== "j" && key !== "k") return;
     const place = chordAt && Date.now() - chordAt < 1200 && Object.hasOwn(PLACES, key) && PLACES[key];
