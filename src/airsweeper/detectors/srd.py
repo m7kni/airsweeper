@@ -28,7 +28,7 @@ import itertools
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from functools import cache
+from functools import cache, lru_cache
 from typing import Literal
 
 import numpy as np
@@ -71,12 +71,48 @@ class _Rate:
 
 def _box(values: Floats, length: float) -> Floats:
     """Mean over a window of any length, also a broken number of samples."""
-    total = np.concatenate([[0.0], np.cumsum(values, dtype=np.float64)])
-    at = np.arange(values.size) + 0.5
-    grid = np.arange(total.size)
-    return (
-        np.interp(at + length / 2, grid, total) - np.interp(at - length / 2, grid, total)
-    ) / length
+    n = values.size
+    total = np.empty(n + 1, dtype=np.float64)
+    total[0] = 0
+    np.cumsum(values, dtype=np.float64, out=total[1:])
+
+    def edge(half: float) -> Floats:
+        # Every sample moves by the same offset. Read the adjacent prefix sums
+        # in order, extending the first and last sums beyond the ends.
+        shift = int(np.floor(0.5 + half))
+        if abs(shift) >= n:
+            return np.full(n, total[0 if shift < 0 else -1])
+        start, stop = max(0, -shift), min(n, n - shift)
+        out = np.empty(n)
+        out[:start] = total[0]
+        out[stop:] = total[-1]
+        left = total[start + shift : stop + shift]
+        if half % 1 == 0.5:
+            out[start:stop] = left
+        else:
+            right = total[start + shift + 1 : stop + shift + 1]
+            if half % 1 == 0:
+                out[start:stop] = left + 0.5 * (right - left)
+            else:
+                # Keep the rounding of the original sample coordinates, including
+                # points which round up exactly onto the next sample.
+                i = np.arange(start, stop)
+                fraction = (i + 0.5 + half) - (i + shift)
+                out[start:stop] = left + fraction * (right - left)
+                np.copyto(out[start:stop], right, where=fraction == 1)
+        return out
+
+    mean = edge(length / 2)
+    mean -= edge(-length / 2)
+    mean /= length
+    return mean
+
+
+@lru_cache(maxsize=4)
+def _hann(size: int) -> Floats:
+    window = np.hanning(size)
+    window.flags.writeable = False
+    return window
 
 
 def _rate(track: Floats, rate_hz: float, low: float, high: float) -> _Rate:
@@ -85,7 +121,9 @@ def _rate(track: Floats, rate_hz: float, low: float, high: float) -> _Rate:
     change = (track[2 * step :] - track[: -2 * step]) ** 2
     change = change - change.mean()
     size = fft.next_fast_len(max(4096, 2 * change.size))
-    power = np.abs(fft.rfft(change * np.hanning(change.size), size)) ** 2
+    # Keep at most 8 MB of tapers, never a burst or a full recording.
+    window = _hann(change.size) if change.size <= 250_000 else np.hanning(change.size)
+    power = np.abs(fft.rfft(change * window, size)) ** 2
     hz = rate_hz / size
     a, b = max(1, int(low / hz)), min(power.size, int(high / hz) + 2)
     if b - a < 8:
@@ -1572,9 +1610,20 @@ class ShortRange:
                     frames.clear()
                     break
                 frames.append((R2, checked_r2, R2.baud))
-        for mode in () if frames else MODES:
-            if not mode.widths_hz[0] <= subject.candidate.width_hz <= mode.widths_hz[1]:
-                continue
+        modes = [
+            mode
+            for mode in MODES
+            if not frames and mode.widths_hz[0] <= subject.candidate.width_hz <= mode.widths_hz[1]
+        ]
+        # Keep frame checks in mode order, but fit each clock only once per burst.
+        # T/C and R3 share smoothing, not their clock search limits.
+        tolerances: dict[float, list[float]] = {}
+        for mode in modes:
+            if mode.type not in PACKETS:
+                tolerances.setdefault(mode.baud, []).append(mode.tolerance)
+        rates: dict[tuple[int, float, float], _Rate] = {}
+        samples: dict[tuple[int, float], Floats] = {}
+        for mode in modes:
             narrow = mode.name in {"N", "NB", "V.23"}
             if narrow and slow is None:
                 slow = _bursts(subject, slow=True)
@@ -1599,14 +1648,23 @@ class ShortRange:
                         if frame.sequence is not None:
                             counters.append((burst.start_s, frame.sequence))
                     continue
-                track = _box(burst.track, 0.6 * rate_hz / mode.baud)
-                low, high = (mode.baud * (1 + side * mode.tolerance) for side in (-1, 1))
-                rate = _rate(track, rate_hz, low, high)
+                key = (id(burst), mode.baud, mode.tolerance)
+                if key not in rates:
+                    track = _box(burst.track, 0.6 * rate_hz / mode.baud)
+                    for tolerance in dict.fromkeys(tolerances[mode.baud]):
+                        low, high = (mode.baud * (1 + side * tolerance) for side in (-1, 1))
+                        rates[id(burst), mode.baud, tolerance] = _rate(track, rate_hz, low, high)
+                rate = rates[key]
                 if rate.line_db < 8 and mode.name != "R2" and mode.type != "wmbus":
                     continue
                 found = []
                 if rate.line_db >= 8:
-                    values = _symbols(burst.track, rate_hz, rate.baud)
+                    clock = (id(burst), rate.baud)
+                    values = samples.get(clock)
+                    if values is None:
+                        values = _symbols(burst.track, rate_hz, rate.baud)
+                        if len(tolerances[mode.baud]) > 1:
+                            samples[clock] = values
                     if mode.name == "R2" and abs(_middle(values)) > subject.candidate.width_hz / 2:
                         continue
                     found = list(_frames(values + subject.candidate.centre_hz, mode))
