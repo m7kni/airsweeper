@@ -59,6 +59,8 @@ def test_restore_into_an_empty_database(
     assert [(tag["name"], tag["items"]) for tag in tags] == [("keep", 1), ("wrong", 0)]
     assert [(who["id"], who["name"]) for who in names] == [(NAME, "Example meter")]
 
+    world.pg.execute("""INSERT INTO viewer.idempotency(key,fingerprint,status,reply)
+        VALUES('temporary','example',200,'cached')""")
     folder = tmp_path / "backups"
     folder.mkdir()
     capsys.readouterr()
@@ -72,7 +74,8 @@ def test_restore_into_an_empty_database(
     tables = world.pg.execute(
         "SELECT tablename FROM pg_tables WHERE schemaname='viewer' AND tablename<>'migration'"
     )
-    assert archived == {name for (name,) in tables} == {table["name"] for table in about["tables"]}
+    durable = {name for (name,) in tables} - {"idempotency"}
+    assert archived == durable == {table["name"] for table in about["tables"]}
 
     # It never writes over edits.
     assert run(world, "restore", path) == cli.FAILED
@@ -80,6 +83,7 @@ def test_restore_into_an_empty_database(
     assert world.edits() == edits
 
     assert run(destination, "restore", path) == cli.OK
+    assert destination.pg.execute("TABLE viewer.idempotency").fetchall() == []
     assert nine(destination) == keys
     assert destination.edits() == edits
     client = destination.browser()
@@ -95,6 +99,31 @@ def test_restore_into_an_empty_database(
     assert client.post(f"/api/v1/changes/{batch['id']}/redo", json={}).status_code == 200
     assert destination.tagged("wrong") == [f"invented {n}" for n in range(9)]
     assert world.edits() == edits
+
+
+def test_restore_before_the_loader(world: World, destination: World, tmp_path: Path) -> None:
+    change(world.browser(), "note", "saved", nine(world)[0])
+    assert run(world, "backup", tmp_path) == cli.OK
+    [path] = tmp_path.glob("*.zip")
+    destination.pg.execute("DROP SCHEMA viewer_derived, radio CASCADE")
+    assert run(destination, "restore", path) == cli.OK
+    with servers.connect(destination.settings.read_dsn) as reader:
+        assert reader.execute("SELECT value FROM viewer.edit").fetchall() == [("saved",)]
+        assert reader.execute("TABLE viewer_derived.loaded").fetchall() == []
+        assert reader.execute("SELECT to_regnamespace('radio')").fetchone() == (None,)
+
+
+def test_restore_rolls_back_on_newer_target(
+    world: World, destination: World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    change(world.browser(), "note", "saved", nine(world)[0])
+    assert run(world, "backup", tmp_path) == cli.OK
+    [path] = tmp_path.glob("*.zip")
+    destination.pg.execute("""INSERT INTO viewer_derived.migration(name,checksum)
+        VALUES('9999_future',repeat('a',64))""")
+    assert run(destination, "restore", path) == cli.FAILED
+    assert "missing migration for viewer_derived" in capsys.readouterr().err
+    assert destination.pg.execute("SELECT to_regnamespace('viewer')").fetchone() == (None,)
 
 
 def test_a_bad_file_restores_nothing(

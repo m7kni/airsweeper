@@ -1,0 +1,8 @@
+[navtex]
+label = "NAVTEX"
+kind = "signal"
+parent = "data"
+told_by = "marker"
+description = "Maritime safety bulletins sent by SITOR-B on 518 kHz, 490 kHz and 4209.5 kHz. Only complete bulletins are recognised."
+widths_hz = [200, 4000]
+waveform = ["constant_envelope"]

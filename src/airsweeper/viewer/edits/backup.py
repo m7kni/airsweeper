@@ -19,6 +19,7 @@ import psycopg
 from psycopg import Connection, IsolationLevel, sql
 
 from airsweeper.viewer import migrate
+from airsweeper.viewer.edits import store
 
 _FORMAT = 1
 _CHUNK = 1 << 20
@@ -73,6 +74,8 @@ def write(dsn: str, folder: Path) -> Path:
             with zipfile.ZipFile(file, "w", zipfile.ZIP_DEFLATED) as bundle:
                 tables = []
                 for table, columns in _tables(conn).items():
+                    if table == "idempotency":
+                        continue
                     with (
                         conn.cursor() as cursor,
                         bundle.open(f"{table}.copy", "w", force_zip64=True) as out,
@@ -95,7 +98,7 @@ def write(dsn: str, folder: Path) -> Path:
     return target
 
 
-def restore(dsn: str, path: Path) -> int:
+def restore(dsn: str, path: Path, *, reader: str | None = None) -> int:
     """Fill a database that has no edits yet. Either everything is restored or nothing."""
     try:
         bundle = zipfile.ZipFile(path)
@@ -106,7 +109,8 @@ def restore(dsn: str, path: Path) -> int:
         raise ValueError("this backup has another format")
     with bundle, _connect(dsn) as conn:
         migrate.lock(conn)
-        # The tables as they were at the backup. The caller then upgrades them, with the rows inside.
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (store._LOCK,))
+        # Load the rows in their original layout before running any later migrations.
         migrate.apply(conn, "edit", about["migrations"])
         now = {name for (name,) in conn.execute("SELECT name FROM viewer.migration")}
         if not now >= set(about["migrations"]):
@@ -119,6 +123,8 @@ def restore(dsn: str, path: Path) -> int:
                 raise ValueError("this database already has edits, so nothing was restored")
         total = 0
         for table in about["tables"]:
+            if table["name"] == "idempotency":  # Older archives included cached replies.
+                continue
             with conn.cursor() as cursor, bundle.open(f"{table['name']}.copy") as source:
                 with cursor.copy(_copy(table["name"], table["columns"], "in")) as rows:
                     while data := source.read(_CHUNK):
@@ -131,6 +137,7 @@ def restore(dsn: str, path: Path) -> int:
             """UPDATE viewer.job SET state='failed',finished=now(),
             error='It was not finished when the backup was made.' WHERE state IN ('waiting','running')"""
         )
+        migrate.finish(conn, reader or conn.info.user)
     return total
 
 
@@ -141,9 +148,14 @@ def _continue_numbers(conn: Connection, table: str, columns: list[str]) -> None:
             "SELECT pg_get_serial_sequence(format('viewer.%%I',%s::text),%s)", (table, column)
         ).fetchone()
         if row and row[0]:
-            conn.execute(
-                sql.SQL("SELECT setval(%s,max({0})) FROM viewer.{1} HAVING count(*)>0").format(
-                    sql.Identifier(column), sql.Identifier(table)
-                ),
-                (row[0],),
-            )
+            names = sql.Identifier(table), sql.Identifier(column)
+            largest = conn.execute(
+                sql.SQL("SELECT max({1}) FROM viewer.{0}").format(*names)
+            ).fetchone()
+            if largest and largest[0] is not None:
+                # Unlike setval, restarting an identity rolls back with the restored rows.
+                conn.execute(
+                    sql.SQL("ALTER TABLE viewer.{} ALTER COLUMN {} RESTART WITH {}").format(
+                        *names, sql.Literal(largest[0] + 1)
+                    )
+                )

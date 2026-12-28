@@ -18,6 +18,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+from jsonschema import Draft202012Validator
 from psycopg.rows import class_row
 from starlette.testclient import TestClient
 
@@ -366,6 +367,91 @@ def test_an_encrypted_item_of_any_kind_with_every_field(exports: Exports) -> Non
     secret.check(secret.told(text), text)
 
 
+def test_partial_decode_keeps_unverified_values(exports: Exports) -> None:
+    # A previously loaded reading can have projections that the partial
+    # panel now hides. Its source fields must remain beside the warning.
+    item = exports.items("p.name='example-sensor'")[0]
+    exports.world.pg.execute(
+        """UPDATE radio.event e SET checked='failed',fields=jsonb_build_object(
+            'partial_decode',jsonb_build_object('reason','check_failed'),
+            'decoded',jsonb_build_object(
+                'parties',(SELECT jsonb_agg(jsonb_build_object(
+                    'scheme',p.scheme,'value',p.value,'role',x.role))
+                    FROM radio.event_party x JOIN radio.party p ON p.id=x.party_id
+                    WHERE x.event_id=e.id),
+                'measurements',(SELECT jsonb_agg(jsonb_build_object(
+                    'name',m.name,'unit',m.unit,'value',m.value))
+                    FROM radio.measurement m WHERE m.event_id=e.id)))
+            WHERE event_key=%s""",
+        (item["key"],),
+    )
+    response = exports.client.get(
+        f"/api/v1/items/{item['key']}", params={"recording": item["recording"]}
+    )
+    assert response.status_code == 200
+    panel = response.json()
+    assert panel["identities"] == panel["readings"] == []
+    fields = {part["name"]: part for part in panel["fields"]}
+    for name in ("parties", "measurements"):
+        assert fields[name]["parts"]
+        assert '"find":' not in json.dumps(fields[name])
+
+
+def test_partial_decode_stays_with_its_event(exports: Exports) -> None:
+    items = exports.items("e.kind='frame' AND NOT e.encrypted AND e.checked='passed'")[:6]
+    cases = [
+        ("failed", {"reason": "check_failed", "corrected": 0, "fields": ["text", "digits"]}),
+        ("none", {"reason": "repeat_only"}),
+        ("none", {"reason": "no_check"}),
+        ("none", {"reason": "truncated", "corrected": 2}),
+        ("none", {"reason": "truncated"}),
+    ]
+    for item, (check, marker) in zip(items[:-1], cases, strict=True):
+        decoded = {"text": "A?C", "digits": [1, None, 3], "protected": item == items[-2]}
+        fields = {"partial_decode": marker, "decoded": decoded, "certainty": "measured"}
+        exports.world.pg.execute(
+            "UPDATE radio.event SET fields=%s,checked=%s WHERE event_key=%s",
+            (json.dumps(fields), check, item["key"]),
+        )
+
+    def detail(item: dict[str, str]) -> dict[str, Any]:
+        reply = exports.client.get(
+            f"/api/v1/items/{item['key']}", params={"recording": item["recording"]}
+        )
+        assert reply.status_code == 200, reply.text
+        return reply.json()
+
+    assert "partial_decode" not in detail(items[-1])
+    document = exports.client.get("/api/v1/openapi.json").json()
+    schema = document["components"]["schemas"]["ItemDetail"]
+    validator = Draft202012Validator(document).evolve(schema=schema)
+    rows = {row["key"]: row for row in json.loads(exports.write("json", items))["items"]}
+    csv_rows = {row["key"]: row for row in table(exports.write("csv", items))}
+    for item, (check, marker) in zip(items[:-1], cases, strict=True):
+        panel = detail(item)
+        assert panel["partial_decode"] == marker
+        assert panel["checks"]["payload"][0]["value"] == check
+        if "corrected" in marker:
+            assert [part["value"] for part in panel["checks"]["corrected"]] == [marker["corrected"]]
+        assert panel["identities"] == panel["position"] == []
+        validator.validate(panel)
+        row, flat = rows[item["key"]], csv_rows[item["key"]]
+        assert row["checked"] == flat["checked"] == check
+        assert row["fields"]["partial_decode"] == marker
+        assert flat["fields.partial_decode.reason"] == marker["reason"]
+        assert row["identities"] == [] and row["position"] is None
+        if item == items[-2]:
+            assert panel["encrypted"] and "A?C" not in json.dumps([panel, row, flat])
+            assert "digits" not in row["fields"]["decoded"]
+        else:
+            fields = {one["name"]: one for one in panel["fields"]}
+            assert fields["text"]["value"] == "A?C"
+            assert [p["value"] for p in fields["digits"]["parts"]] == [1, None, 3]
+            assert row["fields"]["decoded"]["text"] == "A?C"
+            assert json.loads(flat["fields.decoded.digits"]) == [1, None, 3]
+    assert "partial_decode" in schema["properties"]
+
+
 def test_a_protected_body_is_encrypted_too(exports: Exports) -> None:
     """Such a message is not marked in its column, but its fields say so."""
     pg = exports.world.pg
@@ -435,7 +521,7 @@ def test_a_row_without_content_is_no_reason_to_refuse(exports: Exports) -> None:
     items = exports.items("p.name='pocsag'")[:20]
     made = exports.ask(format="csv", items=items)
     new = "f" * 64
-    change = "UPDATE radio.event SET event_key=%s,uid=left(%s,32)::uuid WHERE event_key=%s"
+    change = "UPDATE radio.event SET event_key_bytes=decode(%s,'hex'),uid=left(%s,32)::uuid WHERE event_key=%s"
     pg.execute(change, (new, new, items[3]["key"]))
     exports.claim()
     assert "gone" in exports.finish(made)
@@ -692,8 +778,9 @@ def test_a_file_is_kept_for_a_day(exports: Exports) -> None:
     assert left == [(77,), (88,)]
 
 
+@pytest.mark.parametrize("format_", ["json", "csv"])
 def test_finished_exports_keep_the_newest_that_fit(
-    exports: Exports, monkeypatch: pytest.MonkeyPatch
+    exports: Exports, monkeypatch: pytest.MonkeyPatch, format_: str
 ) -> None:
     items = exports.items()[:3]
 
@@ -703,8 +790,8 @@ def test_finished_exports_keep_the_newest_that_fit(
         exports.finish(made)
         return exports.show(made)
 
-    old, middle = finish("csv"), finish("json")
-    # Two identical JSON exports and their one-byte-per-item records fit exactly.
+    old, middle = finish("csv"), finish(format_)
+    # Two matching exports and their one-byte-per-item records fit exactly.
     limit = 2 * (middle["bytes"] + len(items))
     world = exports.world
     original = world.config.read_text()
@@ -716,15 +803,18 @@ def test_finished_exports_keep_the_newest_that_fit(
         monkeypatch.setattr(jobs, "settings", resolve(load(world.config).viewer, world.folder))
 
     budget(limit)
-    last = finish("json")
+    last = finish(format_)
     assert exports.show(old)["state"] == "expired"
     assert exports.client.get(old["file"]).status_code == 410
     assert not list(exports.folder.glob(f"{old['id']}.*"))
     for kept in (middle, last):
         assert exports.client.get(kept["file"]).status_code == 200
 
+    exports.tidy()
+    assert sum(file.stat().st_size for file in exports.folder.iterdir()) == limit
+
     # Apply a lower setting even without a new export. Leave the running one alone.
-    running = exports.ask(format="json", items=items)
+    running = exports.ask(format=format_, items=items)
     exports.claim()
     assert exports.step(running)
     budget(limit - 1)
@@ -806,6 +896,7 @@ MARKED = {
         "t": "time",
         "uid": "no: the first half of the key",
         "event_key": "key",
+        "event_key_bytes": "no: the binary storage of the public hexadecimal key",
         "fields": "fields",
         "raw": "raw_hex",
     },
@@ -818,6 +909,12 @@ MARKED = {
     "recording": {
         "id": f"no: {_LINK}",
         "path": "no: a stored place",
+        "receiver_profile_id": f"no: {_LINK}",
+        "capture_pass_key": "no: a private reference to the capture run",
+        "visit": "no: the recording's place within the capture run",
+        "part": "no: the recording's place within a visit",
+        "dropped": "no: sample loss for the whole recording",
+        "span": f"no: {_SAME}",  # computed from recording.start and recording.seconds
         "centre_hz": "recording.centre_hz",
         **{name: f"recording.{name}" for name in ("uid", "radio", "stage", "start", "seconds")},
         "rate": "recording.rate_hz",
@@ -838,6 +935,7 @@ MARKED = {
     "party": {
         "id": f"no: {_LINK}",
         "scheme": "identities.scheme",
+        "network": "no: internal party scope, public identities group by scheme and value",
         "value": "identities.value",
         "first_t": "identities.first_heard",
         "last_t": "identities.last_heard",
@@ -962,6 +1060,15 @@ def test_every_marked_column_is_exported(exports: Exports) -> None:
         assert set(there[name]) == set(columns), name
     _fill_every_column(pg)
     rows = exports.rows()
+    # Export one canonical key, not a second representation or a capture reference.
+    keys = pg.execute("SELECT encode(event_key_bytes,'hex') FROM radio.event ORDER BY 1").fetchall()
+    assert sorted(row["key"] for row in rows) == [key for (key,) in keys]
+    for row in rows:
+        assert not {"event_key", "event_key_bytes"} & row.keys()
+        assert (
+            not {"receiver_profile_id", "capture_pass_key", "span", "visit", "part", "dropped"}
+            & row["recording"].keys()
+        )
     for name, columns in MARKED.items():
         for column, place in columns.items():
             if not place.startswith("no: "):
@@ -1000,9 +1107,9 @@ def test_memory_stays_steady(exports: Exports, start: Callable, format_: str) ->
     """
     pg, many = exports.world.pg, int(os.getenv("EXPORT_ROWS", "30000"))
     pg.execute(
-        """INSERT INTO radio.event(t,sample_start,freq_hz,uid,event_key,recording_id,protocol_id,
+        """INSERT INTO radio.event(t,sample_start,freq_hz,uid,event_key_bytes,recording_id,protocol_id,
             decoder_id,kind,checked,encrypted,fields)
-        SELECT t+n*interval '1 second',n,200000,left(k,32)::uuid,k,recording_id,protocol_id,
+        SELECT t+n*interval '1 second',n,200000,left(k,32)::uuid,decode(k,'hex'),recording_id,protocol_id,
             decoder_id,kind,checked,n%%10=0,jsonb_build_object('n',n,'words',repeat('invented ',20))
         FROM (SELECT * FROM radio.event ORDER BY id LIMIT 1) e
         CROSS JOIN LATERAL (SELECT n,md5('a'||n)||md5('b'||n) AS k FROM generate_series(1,%s) n) x""",

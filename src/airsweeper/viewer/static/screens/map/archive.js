@@ -2,6 +2,15 @@
 const url = "/api/v1/map.pmtiles";
 const prefix = 16384;
 
+/** Keep the last 64 tile accesses in order, including hits on pending reads. */
+export function cachedTile(cache, key, load) {
+  const value = cache.has(key) ? cache.get(key) : load();
+  cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > 64) cache.delete(cache.keys().next().value);
+  return value;
+}
+
 /** Only read ranges from the viewer. Never follow a redirect or fetch an entire extract. */
 export async function localArchive(signal) {
   async function range(offset, length, etag) {
@@ -33,11 +42,7 @@ export async function localArchive(signal) {
   const reads = new Map();
   function read(z, x, y) {
     const key = `${z}/${x}/${y}`;
-    if (!reads.has(key)) {
-      reads.set(key, archive.getZxy(z, x, y, signal));
-      if (reads.size > 64) reads.delete(reads.keys().next().value);
-    }
-    return reads.get(key);
+    return cachedTile(reads, key, () => archive.getZxy(z, x, y, signal));
   }
   return {
     maxZoom: header.maxZoom,

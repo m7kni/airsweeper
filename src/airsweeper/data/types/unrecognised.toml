@@ -8,14 +8,6 @@ recognition = "none"
 description = "Aircraft data link on short wave."
 reason = "The sweep does not check for HFDL frame patterns."
 
-[navtex]
-label = "NAVTEX"
-kind = "signal"
-parent = "data"
-recognition = "none"
-description = "Safety messages for ships at 518 kHz and 490 kHz."
-reason = "The sweep does not check for NAVTEX signalling."
-
 [drm]
 label = "DRM"
 kind = "signal"
@@ -96,14 +88,6 @@ recognition = "none"
 description = "Digital voice on EDACS networks."
 reason = "The EDACS check identifies the control channel, not the voice format on a traffic channel."
 
-[tetra-dmo]
-label = "TETRA direct mode"
-kind = "signal"
-parent = "digital-voice"
-recognition = "none"
-description = "TETRA radios talking without a network."
-reason = "The sweep checks for bursts to and from a base station, not the sync pattern for direct calls."
-
 [dect]
 label = "DECT"
 kind = "signal"
@@ -119,14 +103,6 @@ parent = "analogue-voice"
 recognition = "none"
 description = "Older cordless phones near 31, 40 and 47 MHz."
 reason = "It looks the same as other narrow FM voice."
-
-[orbcomm]
-label = "Orbcomm"
-kind = "signal"
-parent = "satellite"
-recognition = "none"
-description = "Short messages from satellites at 137 MHz."
-reason = "Other satellite signals share this band. The sweep does not check Orbcomm frame timing."
 
 [inmarsat-aero]
 label = "Inmarsat Aero"

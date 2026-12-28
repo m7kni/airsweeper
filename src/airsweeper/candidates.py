@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import heapq
 import itertools
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -29,6 +30,7 @@ CLICK_HZ, CLICK_S = 15_000, 0.008
 EDGE_HZ = 5_000
 MAX_SPANS = 2000
 MAX_CANDIDATES = 6000
+MAX_RECOVERED = 64  # short two-level bursts per survey
 # The scan for weak bursts looks through boxes of many lengths and widths.
 SCAN_ROWS = (1, 2, 4, 8, 16, 32, 64)  # rows of the burst map (2 ms) and of the waterfall (100 ms)
 SCAN_CELLS = (1, 2, 4, 8, 16, 32)  # columns of the burst map, up to about 150 kHz
@@ -350,6 +352,106 @@ def _cores(cells: NDArray[np.uint8], moment: _Patch) -> list[_Patch]:
     return out
 
 
+def _short_pair(cells: NDArray[np.uint8], area: _Patch, hz: float) -> _Patch | None:
+    """Look for a short two-level transmission, not just two adjacent peaks.
+
+    The empirical 30 kbaud bursts start with alternating symbols (lines
+    15 kHz apart), then spread power around two tones about 38 kHz apart.
+    Require both stages in the same rows. Only the reader can name it.
+    """
+    power = HALF_DB[cells[area.start : area.stop, area.low : area.high]]
+    # The leading row can be all preamble. Find the two strongest lobes
+    # in the rest, relative to the pulse itself if the slice rose together.
+    level = power[1:].mean(axis=0)
+    pulse = level.size * hz > 140_000
+    floor = float(np.median(level)) if pulse else 1.0
+    first = int(level.argmax())
+    other = np.where(abs(np.arange(level.size) - first) * hz >= 26_000, level, 0)
+    second = int(other.argmax())
+    if other[second] < max(8 * floor, level[first] / 5) or abs(first - second) * hz > 46_000:
+        return None
+    middle = (first + second) / 2
+    if pulse:
+        # Keep one 75 kHz core, never a second rate for the same packet.
+        half = 37_500 / hz
+        low, high = round(middle + 0.5 - half), round(middle + 0.5 + half)
+        if low < 0 or high > level.size:
+            return None
+    else:
+        # Both lobes must explain the whole group, not just part of it.
+        low, high = 0, level.size
+        if abs(middle - (high - 1) / 2) * hz > 6_000:
+            return None
+    # A common start alone is not enough: the payload must keep both
+    # lobes up together and the preamble must also light the centre.
+    together = np.minimum(power[:, first], power[:, second]) > 4 * floor
+    if together.sum() < max(3, power.shape[0] - 2):
+        return None
+    # Three distinct lines in one leading row, with a dip on each side
+    # of the central one. A flat, wide signal can lift all three bands.
+    lines = [round(middle + offset / hz) for offset in (-15_000, 0, 15_000)]
+    if lines[0] < 0 or lines[-1] >= level.size:
+        return None
+    peaks = np.minimum.reduce([power[:2, max(0, i - 1) : i + 2].max(axis=1) for i in lines])
+    dips = np.maximum.reduce(
+        [power[:2, i + 1 : j].min(axis=1) for i, j in itertools.pairwise(lines)]
+    )
+    if not np.any(peaks > np.maximum(6 * floor, 4 * dips)):
+        return None
+    return _Patch(
+        area.low + low, area.low + high, area.start, area.stop, float(level[low:high].mean()) - 1
+    )
+
+
+def _short_bursts(survey: Survey, patches: list[_Patch], moments: list[_Patch]) -> list[_Patch]:
+    """Recover a core in a pulse or reunite synchronised pieces before clustering."""
+    assert survey.bursts is not None
+    hz = GROUP * survey.bin_hz
+    # Resolve the 15 kHz line spacing and fit the 75 kHz core.
+    if survey.rate_hz < 100_000 or hz > 6_000:
+        return patches
+    # Bound the extra search even when every pulse fails the shape tests.
+    # Unselected patches still go through the ordinary survey unchanged.
+    short = (p for p in patches if 0.008 <= (p.stop - p.start) * survey.burst_row_s <= 0.015)
+    ordered = heapq.nsmallest(1024, short, key=lambda p: (p.start, p.low))
+    if not ordered:
+        return patches
+    pulses = set(ordered).intersection(moments)
+    removed: set[_Patch] = set()
+    recovered = []
+    for index, left in enumerate(ordered):
+        # Limit extra channels per survey, even in a train of pulses.
+        if len(recovered) >= MAX_RECOVERED:
+            break
+        if left in removed:
+            continue
+        width = (left.high - left.low) * hz
+        if width > 140_000 and left in pulses:
+            if core := _short_pair(survey.bursts, left, hz):
+                recovered.append(core)
+            continue
+        if not 12_000 <= width < 50_000:
+            continue
+        group = [left]
+        for right in ordered[index + 1 : index + 3]:
+            gap = (right.low - group[-1].high) * hz
+            if (
+                right.start != left.start
+                or abs(right.stop - left.stop) > 1
+                or not 0 <= gap <= TONES_HZ
+            ):
+                break
+            group.append(right)
+            span = (right.high - left.low) * hz
+            if 50_000 <= span <= 85_000:
+                area = replace(left, high=right.high, stop=max(p.stop for p in group))
+                if core := _short_pair(survey.bursts, area, hz):
+                    recovered.append(core)
+                    removed.update(group)
+                    break
+    return [p for p in patches if p not in removed] + recovered
+
+
 def _patches(survey: Survey, skip: NDArray[np.bool_], moments: list[_Patch]) -> list[_Patch]:
     """Connected areas of the burst map that hold at least one cell noise would not reach."""
     assert survey.bursts is not None
@@ -623,7 +725,7 @@ def _bursts(survey: Survey, steady: list[Candidate], moments: list[_Patch]) -> l
             b = int((c.high_hz - survey.freqs[0]) // group_hz) + 1
             skip[max(0, a) : b] = True
     clusters: list[list[_Patch]] = []
-    patches = _patches(survey, skip, moments)
+    patches = _short_bursts(survey, _patches(survey, skip, moments), moments)
     patches += _scan(survey, steady, patches + moments)
     for patch in sorted(patches, key=lambda p: p.low + p.high):
         middle, width = (patch.low + patch.high) / 2, patch.high - patch.low
@@ -756,6 +858,21 @@ def companions(found: Sequence[Candidate], row_s: float) -> set[int]:
         for c in ordered[index + 1 :]:
             gap = max(c.low_hz - main.high_hz, main.low_hz - c.high_hz)
             if c.id in out or c.teeth or gap > reach or not c.spans:
+                continue
+            # A recovered core and its wide pulse share the very same peak
+            # bin. Repeated coincidence must not suppress the stronger core.
+            if (
+                main.origin == c.origin == "burst"
+                and main.width_hz > 140_000
+                and 50_000 <= c.width_hz <= 85_000
+                and c.peak_db == main.peak_db
+                and c.snr_db > main.snr_db + 6
+                and main.low_hz <= c.low_hz < c.high_hz <= main.high_hz
+                # A long pulse train may have hit the recovery budget.
+                and len(c.spans) <= MAX_RECOVERED
+                and c.longest_s <= 0.015
+                and set(c.spans).issubset(main.spans)
+            ):
                 continue
             wider = gap <= TOUCH_HZ and c.width_hz > 2 * main.width_hz
             if wider and c.snr_db > main.snr_db - WHOLE_DB:

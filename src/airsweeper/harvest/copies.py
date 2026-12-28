@@ -106,9 +106,15 @@ def _same(a: Reading, b: Reading) -> bool:
     shared = min(a.stop, b.stop) - second.start
     if shared > 0 and shared >= SHARE * min(a.seconds, b.seconds):
         return True
+    # A missing duration can put both starts on the cut. Either reading can
+    # then be the earlier part, regardless of the order in which they arrived.
+    return _at_cut(first, second) or (first.start == second.start and _at_cut(second, first))
+
+
+def _at_cut(first: Reading, second: Reading) -> bool:
     # The harvest can find the flag on one side of a cut only. Estimated times are laid end to end
     # in short steps, so two calls can meet at a cut by chance. They count at the rarer cuts only.
-    if a.freq_hz != b.freq_hz or abs(second.start - first.stop) >= EDGE:
+    if first.freq_hz != second.freq_hz or abs(second.start - first.stop) >= EDGE:
         return False
     if second.previous is not None and abs(second.previous - first.start) < EDGE:
         return True

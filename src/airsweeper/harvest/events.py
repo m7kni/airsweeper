@@ -1,4 +1,4 @@
-"""Private event output. Only checked, clear content can enter the message table."""
+"""Private event output. Unchecked clear content needs an explicit partial marker."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from airsweeper.channel import Channel, percentile
 from airsweeper.listen import fragments, periodicity
 from airsweeper.listen.decoder import Decoder
 from airsweeper.listen_devices import DEVICES, PACKET_LEAD_DIVISOR, PACKET_LOOKAHEAD
+from airsweeper.listen_metadata import partial_event
 from airsweeper.model import Certainty, Evidence
 from airsweeper.sigmf import Meta
 
@@ -69,6 +70,8 @@ def annotate(
         row["measurement_window_s"] = channel.seconds
         if "seconds" in row:
             row.setdefault("duration_s", row["seconds"])
+        if "partial_decode" in row:
+            continue  # Never lift suspect readings out of their marked event.
         data = row.get("decoded", row.get("facts", {}))
         for key in ("measurements", "parties"):
             if key in data:
@@ -473,6 +476,15 @@ def packet_events(meta, channel, decoder, retain, raw) -> list[Event]:
     copies: dict[tuple[int, str], int] = {}
     for index, (delay, check, decoded) in enumerate(raw):
         item = stamp(meta, channel, mode, decoder, delay)
+        if "partial_decode" in decoded:
+            # Partial packet readers supply an envelope rather than bare data.
+            # The channel owns provenance. Validate before the checkpoint.
+            if check is not None or decoded.keys() & item.keys():
+                raise ValueError("invalid partial packet")
+            marked = partial_event({**item, **decoded})
+            if retain:
+                output.append(("messages", marked))
+            continue
         if decoded.get("encrypted") or decoded.get("protected"):
             if mode != "dmr" or not check:
                 continue

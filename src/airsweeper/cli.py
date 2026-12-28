@@ -162,6 +162,10 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--format", choices=("mp3", "aac"), default="mp3")
     command.add_argument("--from", dest="after", metavar="ISO_TIME")
     command.add_argument("--to", dest="before", metavar="ISO_TIME")
+    command = commands.add_parser("listening", help="work with blind listening tests")
+    command.add_subparsers(required=True).add_parser(
+        "export", help="export verified words and local audio for benchmarking"
+    )
     command = add("analyse", "only analyse")
     command.add_argument("--once", action="store_true", help="stop when nothing is left to do")
     integrations = commands.add_parser("integrations", help="run an opt-in integration")
@@ -234,6 +238,12 @@ def _parser() -> argparse.ArgumentParser:
     command = add(
         "viewer", "serve the viewer of a search database, which needs no data folder or radio"
     )
+    command.formatter_class = argparse.RawDescriptionHelpFormatter
+    command.epilog = """Publish to the viewer (use COMMAND --help for arguments):
+  import-sweep      save a survey and its spectrum
+  import-catalogue  publish a named personal collection
+  build-clips       prepare a clip set for the viewer worker
+  bulk-clips        prepare unknown signal clips within a byte budget"""
     command.add_argument(
         "action",
         nargs="?",
@@ -258,6 +268,7 @@ def _parser() -> argparse.ArgumentParser:
     add("live", "lend radios to the viewer, until a planned recording needs them")
     command = add("demo", "try it with invented signals and no radio")
     command.add_argument("--seconds", type=float, default=6.0, help="length of each recording")
+    command.add_argument("--port", type=int, default=8080, help="demo viewer port")
     command.add_argument("--no-web", action="store_true", help="stop after the analysis")
     command.add_argument(
         "--check", action="store_true", help="fail when a signal of the demo was not named"
@@ -281,9 +292,31 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--out", type=Path, required=True)
     command.add_argument("--start", type=float, default=0.0, metavar="SECONDS")
     command.add_argument("--seconds", type=float)
-    command = add("export", "write one recording as a standard SigMF pair")
+    command = add(
+        "export",
+        "write a SigMF pair, .sigmf tar, .sigmf-collection, .analysis.json companion or bitshuffled .iqz copy",
+    )
     command.add_argument("recording")
+    command.add_argument(
+        "--clips",
+        action="store_true",
+        help="save signal windows as a collection and keep the original",
+    )
+    command.add_argument(
+        "--include",
+        action="append",
+        default=[],
+        metavar="RECORDING",
+        help="another recording for a collection",
+    )
     command.add_argument("--out", type=Path, required=True)
+    command = add("retain", "manage derived wideband copies only, never original recordings")
+    command.add_argument(
+        "--cache", metavar="RECORDING", help="make a managed IQZ copy instead of checking limits"
+    )
+    action = command.add_mutually_exclusive_group()
+    action.add_argument("--dry-run", action="store_true", help="show proposed changes only")
+    action.add_argument("--apply", action="store_true", help="apply the enabled retention policy")
     command = add("remove", "delete samples and keep their results")
     command.add_argument("--before", default="", metavar="DATE")
     command.add_argument("--yes", action="store_true", help="do it without asking")
@@ -291,7 +324,7 @@ def _parser() -> argparse.ArgumentParser:
     command = add("detectors", "list every signal type and how well it is recognised")
     command.add_argument("--markdown", action="store_true")
     command = add("bench", "measure the detectors against generated signals")
-    command.add_argument("--profile", choices=("ci", "full", "local"), default="ci")
+    command.add_argument("--profile", choices=("ci", "full", "local", "impairments"), default="ci")
     command.add_argument("--family", action="append")
     command.add_argument("--type", dest="types", action="append")
     command.add_argument("--background", type=Path)
@@ -641,7 +674,10 @@ class App:
 
                     print(f"Sent {send_export(self.config.viewer, self.args.path)} position events")
                     return OK
-                found = settings.resolve(self.config.viewer, self.config_path.parent)
+                # Local maintenance opens no HTTP listener. Validate as serve() does.
+                found = settings.resolve(
+                    self.config.viewer, self.config_path.parent, auth_supported=True
+                )
                 if self.args.action in ("satnogs", "sondehub"):
                     from airsweeper.viewer.references import mirror
 
@@ -677,6 +713,7 @@ class App:
             self.config.country if self.config.bandplan else self.args.country,
             self.args.check,
             bandplan=self.config.bandplan_file(self.folder.root),
+            port=self.args.port,
         )
 
     def fetch_register(self) -> int:
@@ -693,6 +730,7 @@ class App:
     def import_(self) -> int:
         from airsweeper.maintain import bring_in
         from airsweeper.sigmf import RecordingError
+        from airsweeper.sigmf_bundle import inputs
 
         catalogue = self.catalogue()
         failures = 0
@@ -702,8 +740,12 @@ class App:
                     with (
                         diagnostics.operation(one.name, diagnostics.token()),
                         diagnostics.phase("write"),
+                        inputs(one, self.args.move) as pairs,
                     ):
-                        print(f"imported {bring_in(self.folder, catalogue, one, self.args.move)}")
+                        for pair in pairs:
+                            print(
+                                f"imported {bring_in(self.folder, catalogue, pair, self.args.move)}"
+                            )
                 except (RecordingError, OSError) as error:
                     diagnostics.log("skip", "DamagedInput")
                     failures += 1
@@ -815,6 +857,27 @@ class App:
     def export(self) -> int:
         from airsweeper.maintain import annotations
         from airsweeper.sigmf import Reader, RecordingError, export_pair, meta_path, read_meta
+        from airsweeper.sigmf_bundle import BUNDLES, export
+
+        if (
+            self.args.clips
+            or self.args.include
+            or self.args.out.suffix in BUNDLES
+            or self.args.out.name.endswith(".analysis.json")
+        ):
+            try:
+                with closing(self.catalogue()) as catalogue:
+                    export(
+                        self.folder,
+                        catalogue,
+                        [self.args.recording, *self.args.include],
+                        self.args.out,
+                        clips=self.args.clips,
+                    )
+            except (RecordingError, OSError, ValueError) as error:
+                raise Failure(str(error)) from error
+            print(f"wrote {self.args.out.name}")
+            return OK
 
         path = meta_path(self.folder.recordings, self.args.recording)
         if path.parent != self.folder.recordings or not path.exists():
@@ -836,6 +899,22 @@ class App:
             finally:
                 catalogue.close()
         print(f"wrote {made.file}")
+        return OK
+
+    def retain(self) -> int:
+        import sqlite3
+
+        from airsweeper import retention
+        from airsweeper.sigmf import RecordingError
+
+        if not self.args.apply and not self.args.dry_run:
+            raise ConfigError("choose --dry-run or --apply for derived copies")
+        try:
+            retention.run(
+                self.folder, self.config.retention, apply=self.args.apply, cache=self.args.cache
+            )
+        except (RecordingError, OSError, ValueError, sqlite3.Error) as error:
+            raise Failure(str(error)) from error
         return OK
 
     def remove(self) -> int:
@@ -929,19 +1008,23 @@ class App:
 
     def job(self) -> int:
         from airsweeper.analyse import job
+        from airsweeper.sigmf import RecordingError
 
         args = self.args
-        job(
-            self.folder,
-            args.kind,
-            args.name,
-            args.recording,
-            self.bandplan,
-            args.limit,
-            args.off,
-            self.config,
-            serial=args.serial,
-        )
+        try:
+            job(
+                self.folder,
+                args.kind,
+                args.name,
+                args.recording,
+                self.bandplan,
+                args.limit,
+                args.off,
+                self.config,
+                serial=args.serial,
+            )
+        except RecordingError as error:
+            raise Failure(str(error)) from error
         return OK
 
 
@@ -993,6 +1076,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         from airsweeper.sondehub_command import command as sondehub
 
         return sondehub(values[2:], prog="airsweeper integrations sondehub")
+    if (
+        len(values) >= 2
+        and values[0] == "viewer"
+        and values[1] in ("import-sweep", "import-catalogue", "build-clips", "bulk-clips")
+    ):
+        try:
+            from airsweeper.viewer import build_clips, bulk_clips, import_catalogue, import_sweep
+        except ImportError as error:
+            print(f"the viewer needs the search extra: {error.name} is missing", file=sys.stderr)
+            return FAILED
+        publish = {
+            "import-sweep": import_sweep.main,
+            "import-catalogue": import_catalogue.main,
+            "build-clips": build_clips.main,
+            "bulk-clips": bulk_clips.main,
+        }
+        return publish[values[1]](values[2:])
     if values[:1] == ["cluster"]:
         from airsweeper.harvest import cluster
 
@@ -1005,6 +1105,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         from airsweeper.harvest import preflight
 
         return preflight.main(values[1:])
+    if values[:2] == ["listening", "export"]:
+        try:
+            from airsweeper.viewer.listening_export import command as export_listening
+        except ModuleNotFoundError as error:
+            print(
+                f"listening export needs the search extra: {error.name} is missing", file=sys.stderr
+            )
+            return FAILED
+        return export_listening(values[2:])
     if values[:2] == ["listen", "modes"]:
         return _listen_modes(values[2:])
     if values[:2] == ["listen", "conversations"]:

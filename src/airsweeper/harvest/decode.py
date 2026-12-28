@@ -412,6 +412,9 @@ def reader_minimum_rate(name: str, original_rate: int) -> int:
     """The rate needed by the reader in addition to its requested passband."""
     if name in {"packet-dme", "gen2-query"}:
         return 2_000_000
+    if name == "packet-ramses2":
+        # Resampling inside the reader cannot recover detail lost when cutting the clip.
+        return min(250_000, original_rate)
     if name == "dvbt-tps":
         return original_rate
     return satellite.RATES.get(name[7:], 0)
@@ -1236,7 +1239,9 @@ def _scan(
                         row.certainty = (
                             Certainty.MEASURED
                             if row.protocol in events.ANALOGUE
-                            or all(k == "observations" for k, _ in out)
+                            or all(
+                                k == "observations" or "partial_decode" in item for k, item in out
+                            )
                             else Certainty.DECODED
                         )
                     if work.retain:

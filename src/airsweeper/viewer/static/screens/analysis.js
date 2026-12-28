@@ -108,7 +108,11 @@ function search({ filters, data }, cell) {
 function chart(series, title, key, label) {
   const cells = series.data[key];
   if (!cells.length) return null;
-  const headers = [title, "Receptions", "Sent¹", "Covered", "Rec/h", "Sent/h"];
+  const head = (text) => h("th", { scope: "col" }, text);
+  const receptions = h("th", { scope: "col", "aria-label": "Receptions" },
+    h("span", { class: "receptions-full" }, "Receptions"),
+    h("abbr", { class: "receptions-short", title: "Receptions" }, "Rec."));
+  const headers = [head(title), receptions, ...["Sent¹", "Covered", "Rec/h", "Sent/h"].map(head)];
   const rows = cells.map((cell) => {
     const text = label(cell);
     const covered = cell.covered_seconds;
@@ -119,7 +123,7 @@ function chart(series, title, key, label) {
       [covered || n ? cell.transmissions : "n/a", covered ? seconds(covered) : "None", rate(cell.receptions_per_hour), rate(cell.transmissions_per_hour)].map((v) => h("td", {}, v)));
   });
   return h("table", { class: "num", "aria-label": `${series.title}: ${title}` },
-    h("thead", {}, h("tr", {}, headers.map((text) => h("th", { scope: "col" }, text)))), h("tbody", {}, rows));
+    h("thead", {}, h("tr", {}, headers)), h("tbody", {}, rows));
 }
 
 function results(series) {

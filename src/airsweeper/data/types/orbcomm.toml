@@ -1,0 +1,7 @@
+[orbcomm]
+label = "Orbcomm"
+kind = "signal"
+parent = "satellite"
+told_by = "marker"
+description = "A satellite downlink near 137 MHz. The sweep checks the timing of broadcast sync packets, not messages."
+widths_hz = [3000, 15000]

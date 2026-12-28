@@ -43,16 +43,20 @@ async def _channels(conn: AsyncConnection) -> None:
 
 # The items of the recording are read first, and then the names of each. As a plain join, PostgreSQL
 # can start from the few identities and go through every item that they ever had, or read all links.
-_HEARD: LiteralString = """heard AS MATERIALIZED (SELECT e.id,date_trunc('hour',e.t) AS hour,e.t,
-    e.kind::text AS kind,x.role,x.party_id FROM radio.event e CROSS JOIN LATERAL
+def people(what: LiteralString = "NULL::text") -> LiteralString:
+    """One row per item and public identity, even if several networks supplied the roles."""
+    return f"""heard AS MATERIALIZED (SELECT e.id,date_trunc('hour',e.t) AS hour,e.t,
+    e.kind::text AS kind,{what} AS what,x.role,x.party_id FROM radio.event e CROSS JOIN LATERAL
         (SELECT role,party_id FROM radio.event_party WHERE event_id=e.id OFFSET 0) x
-    WHERE e.recording_id=(SELECT id FROM radio.recording WHERE uid=%(recording)s))"""
-# Only resolve the names in this recording. Both hourly summaries reuse the same map.
-_KNOWN: LiteralString = """(SELECT h.party_id,i.id,p.scheme
+    WHERE e.recording_id=(SELECT id FROM radio.recording WHERE uid=%(recording)s)),
+    known AS MATERIALIZED (SELECT h.party_id,i.id,p.scheme
     FROM (SELECT DISTINCT party_id FROM heard) h
     CROSS JOIN LATERAL (SELECT scheme,value FROM radio.party WHERE id=h.party_id OFFSET 0) p
     CROSS JOIN LATERAL (SELECT id FROM viewer_derived.identity
-        WHERE scheme=p.scheme AND value=p.value OFFSET 0) i)"""
+        WHERE scheme=p.scheme AND value=p.value OFFSET 0) i),
+    people AS MATERIALIZED (SELECT h.id,h.hour,h.t,h.kind,h.what,i.id AS identity,i.scheme,
+        array_agg(DISTINCT h.role ORDER BY h.role) AS roles
+        FROM heard h JOIN known i USING(party_id) GROUP BY 1,2,3,4,5,6,7)"""
 
 
 @refresh.step(PARTIES)
@@ -66,25 +70,18 @@ async def _parties(conn: AsyncConnection, recording: UUID) -> None:
     # site. It does not say who talks to whom, so it makes no pair. A radio's network address goes
     # with the other network address, not with the group.
     await conn.execute(
-        f"""WITH {_HEARD}, known AS MATERIALIZED {_KNOWN},
-        totals AS (SELECT hour,party_id,role,kind,count(*) AS events,min(t) AS first_t,max(t) AS last_t
-            FROM heard GROUP BY 1,2,3,4),
+        f"""WITH {people()},
         used AS (INSERT INTO viewer_derived.party_hour
-            SELECT %(recording)s,hour,i.id,role,kind,events,first_t,last_t
-            FROM totals JOIN known i USING(party_id)),
-        named AS (SELECT h.id,h.hour,h.t,h.kind,
-                min(h.party_id) FILTER (WHERE h.role IN ('sender','source')) AS sender,
-                max(h.party_id) FILTER (WHERE h.role IN ('sender','source')) AS other_sender,
-                min(h.party_id) FILTER (WHERE h.role IN ('group','receiver','destination')) AS receiver,
-                max(h.party_id) FILTER (WHERE h.role IN ('group','receiver','destination')) AS other_receiver
-            FROM heard h JOIN known p USING(party_id)
-            WHERE h.role IN ('sender','source','group','receiver','destination')
-            GROUP BY h.id,h.hour,h.t,h.kind,p.scheme='ip'),
-        counted AS MATERIALIZED (SELECT hour,sender,receiver,kind,count(*) AS events,
-            min(t) AS first_t,max(t) AS last_t FROM named
-            WHERE sender=other_sender AND receiver=other_receiver AND sender<>receiver GROUP BY 1,2,3,4)
+            SELECT %(recording)s,hour,identity,role,kind,count(*),min(t),max(t)
+            FROM people CROSS JOIN LATERAL unnest(roles) x(role) GROUP BY 2,3,4,5),
+        named AS (SELECT id,hour,t,kind,
+                min(identity) FILTER (WHERE roles && ARRAY['sender','source']) AS sender,
+                max(identity) FILTER (WHERE roles && ARRAY['sender','source']) AS other_sender,
+                min(identity) FILTER (WHERE roles && ARRAY['group','receiver','destination']) AS receiver,
+                max(identity) FILTER (WHERE roles && ARRAY['group','receiver','destination']) AS other_receiver
+            FROM people GROUP BY id,hour,t,kind,scheme='ip')
         INSERT INTO viewer_derived.pair_hour
-        SELECT %(recording)s,hour,a.id,b.id,kind,events,first_t,last_t
-        FROM counted JOIN known a ON a.party_id=sender JOIN known b ON b.party_id=receiver""",
+        SELECT %(recording)s,hour,sender,receiver,kind,count(*),min(t),max(t) FROM named
+        WHERE sender=other_sender AND receiver=other_receiver AND sender<>receiver GROUP BY 2,3,4,5""",
         values,
     )

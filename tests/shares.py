@@ -17,6 +17,7 @@ SEARCH = {
     "test_harvest_move_repair",
     "test_harvest_evidence",
     "test_harvest_copies",
+    "test_copy_policy",
 }
 
 
@@ -25,9 +26,13 @@ SEARCH = {
 SECONDS = {
     "tests/live/test_tree.py": 180,
     "tests/test_harvest.py": 170,
-    "tests/detectors/test_timing.py": 140,
+    # These four ordinary files exceeded their weights in the slowest 15
+    # phases alone. Median phase sums from eight hosted runs, rounded to 5s.
+    "tests/detectors/test_timing.py": 180,
+    "tests/detectors/test_timing_fast.py": 120,
+    "tests/test_long.py": 45,
+    "tests/test_rf_health.py": 25,
     "tests/live/test_service.py": 120,
-    "tests/detectors/test_timing_fast.py": 110,
     "tests/test_quiet.py": 100,
     "tests/test_program.py": 95,
     "tests/detectors/test_gen2.py": 90,
@@ -36,25 +41,29 @@ SECONDS = {
     "tests/test_harvest_long_packets.py": 55,
     "tests/detectors/test_ofdm.py": 55,
     "tests/detectors/test_interference.py": 50,
-    # Search integration: medians of at least 9s rounded to 5s, otherwise use
-    # the 6s fallback. Pytest only prints the slowest 15 phases per shard, so
-    # these sums from four successful runs are lower bounds, not full times.
-    "tests/test_harvest_copies.py": 35,
+    # Search integration: sum reported phases per module in each of four CI
+    # runs. Round medians to 5s and keep weights above the 6s fallback. The
+    # slowest 15 phases per shard give lower bounds, not full module times.
+    "tests/test_harvest_cluster.py": 10,
+    "tests/test_harvest_copies.py": 40,
     "tests/test_harvest_move_pg.py": 15,
     "tests/test_harvest_move_repair.py": 15,
     "tests/viewer/test_alerts.py": 15,
     "tests/viewer/test_app.py": 10,
     "tests/viewer/test_audit_coverage.py": 20,
+    "tests/viewer/test_calls.py": 10,
     "tests/viewer/test_coverage_load.py": 35,
     "tests/viewer/test_export.py": 85,
-    "tests/viewer/test_items.py": 10,
+    "tests/viewer/test_items.py": 15,
     "tests/viewer/test_jobs.py": 10,
     "tests/viewer/test_live.py": 10,
     "tests/viewer/test_media_catalogue.py": 20,
     "tests/viewer/test_openapi.py": 10,
-    "tests/viewer/test_scale.py": 10,
-    "tests/viewer/test_search.py": 60,
-    "tests/viewer/test_signal.py": 30,
+    "tests/viewer/test_refresh.py": 15,
+    "tests/viewer/test_scale.py": 15,
+    "tests/viewer/test_search.py": 55,
+    "tests/viewer/test_search_paging.py": 10,
+    "tests/viewer/test_signal.py": 15,
     "tests/viewer/test_unusual.py": 30,
 }
 
@@ -91,7 +100,12 @@ def files(search: bool, part: str) -> list[str]:
     selected = [
         str(p) for p in paths if (p.stem in SEARCH or p.is_relative_to(tests / "viewer")) == search
     ]
-    return share(selected, part, SECONDS, 6)
+    chosen = share(selected, part, SECONDS, 6)
+    if search:
+        return chosen
+    # xdist takes ordinary tests in small consecutive batches. Start slow
+    # modules before workers run out of other work to overlap with them.
+    return sorted(chosen, key=lambda name: -SECONDS.get(name, 6))
 
 
 if __name__ == "__main__":

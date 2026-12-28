@@ -6,6 +6,7 @@ import asyncio
 import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,12 +20,15 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from airsweeper import diagnostics
 from airsweeper.config import Viewer
 from airsweeper.viewer import api, openapi, worker
+from airsweeper.viewer.access import Access
 from airsweeper.viewer.api.health import healthz, readyz
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import HANDLERS, Problem
 from airsweeper.viewer.files import Files
+from airsweeper.viewer.request_telemetry import RequestTelemetry, observe_problem
 from airsweeper.viewer.settings import Settings, resolve
 from airsweeper.web.app import Guard, authority
 
@@ -46,7 +50,7 @@ def _matches_host(origin: str, host: str) -> bool:
 
 
 class WriteCheck:
-    """There is no login, so a write must prove that it came from the viewer's own page."""
+    """Require the viewer's own origin for writes, even from authenticated owners."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -151,11 +155,24 @@ class StopWhenDropped:
 def create_app(settings: Settings) -> ASGIApp:
     """Handlers find the pools at request.app.state.db and the settings at .settings."""
 
+    process = diagnostics.token()
+    signals = None
+    if process:
+        from airsweeper.telemetry import request_signals
+
+        # The process owns the providers, including their shutdown and flush.
+        signals = request_signals("airsweeper.viewer")
+    api_routes = api.discover()
+    probes = [Route("/healthz", healthz), Route("/readyz", readyz)]
+
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncGenerator[None]:
         app.state.settings = settings
+        app.state.meaning_pages = {}
         app.state.meaning_scans = {}
-        app.state.db = Database(settings.read_dsn, settings.edit_dsn)
+        app.state.db = Database(
+            settings.read_dsn, settings.edit_dsn, meter=signals[1] if signals else None
+        )
         await app.state.db.open()
         app.state.files = Files(settings, app.state.db)
         try:
@@ -167,32 +184,43 @@ def create_app(settings: Settings) -> ASGIApp:
             await app.state.files.close()
             await app.state.db.close()
 
+    middleware = [Middleware(WriteCheck), Middleware(StopWhenDropped)]
+    if settings.auth or settings.rate_limits:
+        middleware.insert(0, Middleware(Access, policy=settings.auth, limits=settings.rate_limits))
     app = Starlette(
         routes=[
-            Route("/healthz", healthz),
-            Route("/readyz", readyz),
-            Mount(api.PREFIX, routes=api.discover(), middleware=[Middleware(SchemaGate)]),
+            *probes,
+            Mount(api.PREFIX, routes=api_routes, middleware=[Middleware(SchemaGate)]),
             Mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True)),
         ],
-        middleware=[Middleware(WriteCheck), Middleware(StopWhenDropped)],
-        exception_handlers=HANDLERS,
+        middleware=middleware,
+        exception_handlers={cls: observe_problem(handler) for cls, handler in HANDLERS.items()}
+        if signals
+        else HANDLERS,
         lifespan=lifespan,
     )
-    # Outermost, so that error replies carry its headers too.
-    return Guard(app, settings.hosts, refused=_FOREIGN_HOST.body, loopback_only=True)
+    # Outside Starlette so that its error replies carry the security headers too.
+    guard = Guard(app, settings.hosts, refused=_FOREIGN_HOST.body, loopback_only=True)
+    return (
+        RequestTelemetry(guard, api_routes, probes, process, signals)
+        if signals and process
+        else guard
+    )
 
 
 def serve(viewer: Viewer, base: Path) -> None:
-    settings = resolve(viewer, base)
+    settings = resolve(viewer, base, auth_supported=True)
     listen = os.environ.get("AIRSWEEPER_LISTEN") or settings.listen
     shown = "127.0.0.1" if listen in ("0.0.0.0", "::") else listen
     print(f"the viewer is at http://{shown}:{settings.port}/", flush=True)
-    with worker.beside(settings):
+    with worker.beside(replace(settings, auth=None)):
         uvicorn.run(
             create_app(settings),
             host=listen,
             port=settings.port,
             log_level="warning",
             access_log=False,
+            # Access needs the socket peer, not a forwarded address.
+            proxy_headers=not (settings.auth or settings.rate_limits),
             server_header=False,
         )

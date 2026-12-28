@@ -226,7 +226,9 @@ ACTIONS = """async () => {
 
 
 def prepare(viewer: Viewer) -> None:
-    """Make the viewer's own tables in this run's database, and fill them as the worker does."""
+    """Make the viewer's own tables and fill them once, as the worker does."""
+    if viewer.prepared:
+        return  # The runner already filled this read-only snapshot.
     with viewer.pg.transaction():
         for group in migrate.SCHEMAS:
             migrate.apply(viewer.pg, group)
@@ -1167,9 +1169,12 @@ def states_of_the_count(page: Page, viewer: Viewer) -> None:
     page.get_by_role("button", name="Check again").click()
     expect(page.get_by_role("heading", name="Nothing matched")).to_be_visible()
     viewer.pg.execute(
-        """INSERT INTO event OVERRIDING SYSTEM VALUE SELECT (jsonb_populate_record(e,jsonb_build_object(
-            'id',m.id+n,'uid',md5('copy '||n),'event_key',md5('copy '||n)||md5('more '||n),
-            't',e.t-n*interval '1 millisecond','snr_db',44))).*
+        """INSERT INTO event(id,t,sample_start,freq_hz,uid,event_key_bytes,recording_id,seconds,
+            bandwidth_hz,snr_db,level_db,protocol_id,decoder_id,kind,checked,encrypted,frame_type,fields,raw)
+        OVERRIDING SYSTEM VALUE SELECT m.id+n,e.t-n*interval '1 millisecond',e.sample_start,e.freq_hz,
+            md5('copy '||n)::uuid,decode(md5('copy '||n)||md5('more '||n),'hex'),e.recording_id,e.seconds,
+            e.bandwidth_hz,44,e.level_db,e.protocol_id,e.decoder_id,e.kind,e.checked,e.encrypted,e.frame_type,
+            e.fields,e.raw
         FROM event e, (SELECT max(id) AS id FROM event) m, generate_series(1,10001) n
         WHERE e.id=(SELECT min(id) FROM event WHERE kind='signal')"""
     )

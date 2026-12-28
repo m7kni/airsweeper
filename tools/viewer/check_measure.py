@@ -308,7 +308,7 @@ def _run_signal(page: Page, viewer: Viewer, keyboard: bool) -> None:
                 for old, new in zip(keys, moved, strict=True):
                     viewer.pg.execute(
                         """UPDATE radio.event SET t=t+interval '100 milliseconds',
-                        sample_start=sample_start+%s,uid=%s,event_key=%s WHERE event_key=%s""",
+                        sample_start=sample_start+%s,uid=%s,event_key_bytes=decode(%s,'hex') WHERE event_key=%s""",
                         (RATE // 10, new[:32], new, old),
                     )
             with ThreadPoolExecutor(1) as pool:

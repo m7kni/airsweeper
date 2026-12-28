@@ -33,7 +33,7 @@ _HEARD: LiteralString = """(SELECT string_agg(concat(d.part,d.text_hash),',' ORD
     FROM radio.document d WHERE d.event_id=e.id AND d.part<>'message')"""
 _ROWS: LiteralString = """INSERT INTO viewer_derived.search_item(recording,uid,event,t,freq_hz,kind,protocol,
         checked,encrypted,who,text,transcript,identities,names,tags,note,title,place,heard)
-    SELECT r.uid,e.uid,e.id,e.t,e.freq_hz,e.kind::text,coalesce(p.name,''),e.checked::text,e.encrypted,
+    SELECT r.uid,e.uid,e.id,e.t,e.freq_hz,e.kind::text,coalesce(p.name,''),e.checked::text,{encrypted},
         coalesce(w.ids,'{}'),(SELECT d.text FROM radio.document d
             WHERE d.event_id=e.id AND d.part='message' AND NOT {encrypted}),
         CASE WHEN NOT {encrypted} AND ({short}) IS NOT TRUE THEN {said} END,
@@ -42,7 +42,8 @@ _ROWS: LiteralString = """INSERT INTO viewer_derived.search_item(recording,uid,e
             WHERE g.key=e.event_key AND g.recording=r.uid ORDER BY 1),
         (SELECT n.text FROM viewer.note n WHERE n.key=e.event_key AND n.recording=r.uid),
         concat_ws(' ',p.title,p.name,nullif(p.family,p.name)),
-        nullif(concat_ws(' ',f.v->>'place',f.v->>'area',f.v->>'station',f.v->>'locator'),''),
+        CASE WHEN e.fields->'partial_decode' IS NULL THEN
+            nullif(concat_ws(' ',f.v->>'place',f.v->>'area',f.v->>'station',f.v->>'locator'),'') END,
         {heard}
     FROM wanted JOIN radio.event e USING(id) JOIN radio.recording r ON r.id=e.recording_id
     LEFT JOIN radio.protocol p ON p.id=e.protocol_id LEFT JOIN radio.call c ON c.event_id=e.id
@@ -51,9 +52,9 @@ _ROWS: LiteralString = """INSERT INTO viewer_derived.search_item(recording,uid,e
     LEFT JOIN LATERAL (SELECT array_agg(i.id ORDER BY i.id) AS ids,
             array_agg(i.value ORDER BY i.id) AS found,
             array_agg(i.name ORDER BY i.id) FILTER (WHERE i.name IS NOT NULL) AS names
-        FROM (SELECT DISTINCT party_id FROM radio.event_party WHERE event_id=e.id) x
-        JOIN radio.party q ON q.id=x.party_id
-        JOIN viewer_derived.identity i ON i.scheme=q.scheme AND i.value=q.value) w ON true"""
+        FROM (SELECT DISTINCT q.scheme,q.value FROM radio.event_party x
+            JOIN radio.party q ON q.id=x.party_id WHERE x.event_id=e.id) people
+        JOIN viewer_derived.identity i USING(scheme,value)) w ON true"""
 # Only what was said. The loader's joined text also has a heading and the name of each model, and a
 # word of those would match every call. A joined text without its models comes from an older load.
 _JOINED: LiteralString = r"""(SELECT string_agg(CASE WHEN d.text LIKE 'automatic, may contain mistakes'||chr(10)||'%%'
@@ -319,7 +320,7 @@ _TUNINGS = f"""SELECT array_agg(e.id ORDER BY quality),array_agg(e.uid ORDER BY 
         ROW(e.checked<>'passed',e.checked='failed',-coalesce(e.snr_db,'-Infinity'),
             -coalesce(e.level_db,'-Infinity'),e.uid) AS quality) f
     WHERE e.recording_id=(SELECT id FROM radio.recording WHERE uid=%s)
-        AND NOT coalesce({content.MARKED},false)
+        AND e.fields->'partial_decode' IS NULL AND NOT coalesce({content.MARKED},false)
         AND ((e.kind='message' AND (d.text IS NOT NULL OR v->>'address'<>''))
             OR (e.kind='frame' AND p.name IN ('pocsag','flex') AND v->>'address'<>'')
             OR (e.kind='frame' AND p.name='pocsag-512-batch')

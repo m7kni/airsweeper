@@ -35,6 +35,48 @@ def ask(client: TestClient, path: str, **params: Any) -> dict[str, Any]:
     return reply.json()
 
 
+def test_talkgroup_timeline_and_affiliation_share_snapshot(world: World) -> None:
+    made = trunked.recording("ex-incident")
+    made.heard("dmr", 1, decoded={
+        **trunked.GROUP_FIELDS, "type": "channel grant", "channel": 7, "grant_slot": 2,
+    })  # fmt: skip
+    made.add("calls", "dmr", 2, slot=2, seconds=4, status="audio", file="ex-call.mp3",
+             **trunked.GROUP_FIELDS)  # fmt: skip
+    load(world, made)
+    client = world.browser()
+    scope = {"talkgroup": trunked.GROUP, "view": "timeline"}
+    page = ask(client, "items", **scope)
+    call, grant = page["items"]
+    assert (call["seconds"], call["audio"], call["snippet"]) == (4, "stored", None)
+    assert (grant["grant_channel"], grant["grant_slot"]) == (7, 2)
+    assert grant["possible_call"] == {"key": call["key"], "freq_hz": call["freq_hz"]}
+    late = trunked.recording("ex-later")
+    late.heard("dmr", 6, decoded={**trunked.GROUP_FIELDS, "type": "channel grant"})
+    load(world, late)
+    assert ask(client, "items", **scope, marker=page["marker"], activity="grant")["items"] == [
+        grant
+    ]
+    [row] = ask(client, "summary", view="affiliations", marker=page["marker"])["rows"]
+    assert (row["unit"]["id"], row["talkgroup"]["id"], row["last"]) == (
+        trunked.RADIO,
+        trunked.GROUP,
+        call["t"],
+    )
+
+
+def test_grant_does_not_guess_between_calls_or_slots(world: World) -> None:
+    made = trunked.recording("ex-ambiguous")
+    for slot in (1, 2):
+        made.heard("dmr", slot, decoded={
+            **trunked.GROUP_FIELDS, "type": "channel grant", "grant_slot": slot,
+        })  # fmt: skip
+    for at in (2, 3):
+        made.add("calls", "dmr", at, slot=1, seconds=1, status="failed", **trunked.GROUP_FIELDS)
+    load(world, made)
+    grants = ask(world.browser(), "items", activity="grant")["items"]
+    assert [(g["grant_slot"], g["possible_call"]) for g in grants] == [(2, None), (1, None)]
+
+
 def _pages_and_arrivals(world: World, client: TestClient) -> None:
     group = """FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
         JOIN radio.event_party x ON x.event_id=e.id JOIN radio.party p ON p.id=x.party_id
@@ -79,8 +121,8 @@ def _pages_and_arrivals(world: World, client: TestClient) -> None:
     # A repeated public key and timestamp are allowed on different recordings. The third
     # element of the cursor must keep the second recording reachable with a one-item page.
     world.pg.execute("""WITH twin AS (SELECT e.* FROM radio.event e WHERE e.event_key=%s)
-        INSERT INTO radio.event(t,freq_hz,uid,event_key,recording_id,protocol_id,decoder_id,kind,checked,frame_type,fields)
-        SELECT t,freq_hz,twin.uid,event_key,(SELECT max(id) FROM radio.recording),
+        INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,protocol_id,decoder_id,kind,checked,frame_type,fields)
+        SELECT t,freq_hz,twin.uid,event_key_bytes,(SELECT max(id) FROM radio.recording),
             protocol_id,decoder_id,kind,checked,'twin test',fields FROM twin""", (seen[0][0],))  # fmt: skip
     world.pg.execute(
         "UPDATE radio.event SET frame_type='twin test' WHERE event_key=%s", (seen[0][0],)
@@ -344,9 +386,9 @@ def test_trunked_busy_history(world: World) -> None:
     made.heard("dmr", 0, decoded={"type": "early", "slot": 1, **trunked.GROUP_FIELDS})
     trunked.install(world.pg, world.folder, made, replica=True)
     world.pg.execute("""WITH original AS (SELECT * FROM radio.event), copies AS (
-        INSERT INTO radio.event(t,freq_hz,uid,event_key,recording_id,protocol_id,decoder_id,
+        INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,protocol_id,decoder_id,
             kind,checked,frame_type,fields)
-        SELECT t+(n/3)*interval '1 millisecond',freq_hz,left(k,32)::uuid,k,recording_id,
+        SELECT t+(n/3)*interval '1 millisecond',freq_hz,left(k,32)::uuid,decode(k,'hex'),recording_id,
             protocol_id,decoder_id,kind,checked,'busy',fields FROM original,
             (SELECT n,encode(sha256(int8send(n)),'hex') k FROM generate_series(1,20004) n) numbers
         RETURNING id,t)
@@ -402,9 +444,9 @@ def test_whole_period_changes_the_leader(world: World) -> None:
         })  # fmt: skip
     trunked.install(world.pg, world.folder, made, replica=True)
     world.pg.execute("""WITH copies AS (
-        INSERT INTO radio.event(t,freq_hz,uid,event_key,recording_id,protocol_id,decoder_id,
+        INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,protocol_id,decoder_id,
             kind,checked,frame_type)
-        SELECT t+n*interval '1 millisecond',freq_hz,left(k,32)::uuid,k,recording_id,
+        SELECT t+n*interval '1 millisecond',freq_hz,left(k,32)::uuid,decode(k,'hex'),recording_id,
             protocol_id,decoder_id,kind,checked,frame_type FROM radio.event,
             LATERAL (SELECT n,encode(sha256(int8send(n+freq_hz)),'hex') k
                 FROM generate_series(1,CASE WHEN freq_hz=%s THEN 12000 ELSE 10000 END) n) a
@@ -489,9 +531,9 @@ def test_copies_are_found_by_time_in_a_large_recording(world: World) -> None:
     made = trunked.recording("ex-many-frames")
     made.heard("dmr", 0, decoded={"type": "control", "frame_hex": "abcd"})
     trunked.install(world.pg, world.folder, made, replica=True)
-    world.pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key,recording_id,protocol_id,
+    world.pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,protocol_id,
             decoder_id,kind,checked,frame_type,fields)
-        SELECT t+(n/2)*interval '30 milliseconds',freq_hz+n%2*900,left(k,32)::uuid,k,recording_id,
+        SELECT t+(n/2)*interval '30 milliseconds',freq_hz+n%2*900,left(k,32)::uuid,decode(k,'hex'),recording_id,
             protocol_id,decoder_id,kind,checked,frame_type,fields FROM radio.event,
             (SELECT n,encode(sha256(int8send(n)),'hex') k FROM generate_series(2,20001) n) numbers""")
     world.pg.execute("ANALYSE radio.event")
@@ -600,9 +642,9 @@ def test_later_lower_tuning_keeps_the_frozen_frame(world: World) -> None:
     page = ask(client, "items", limit=1)
     marker = page["marker"]
     assert ask(client, "summary", view="frames", marker=marker)["events"] == 2
-    world.pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key,recording_id,protocol_id,
+    world.pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,protocol_id,
         decoder_id,kind,checked,frame_type,fields,raw)
-        SELECT t,freq_hz-700,md5('example')::uuid,repeat('a',64),recording_id,protocol_id,
+        SELECT t,freq_hz-700,md5('example')::uuid,decode(repeat('a',64),'hex'),recording_id,protocol_id,
             decoder_id,kind,checked,frame_type,fields,raw
         FROM radio.event ORDER BY t LIMIT 1""")
     catch_up(world)  # the stored counts have already seen the lower tuning

@@ -1,8 +1,20 @@
 """The sweep through Chromium and the real viewer, with invented results."""
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
 from playwright.sync_api import Page, expect
 
+from airsweeper.config import Config
+from airsweeper.storage import Folder
+from airsweeper.synth import generators
+from airsweeper.synth.scene import Placement
+from airsweeper.viewer.import_sweep import import_sweep
+from airsweeper.web.app import create_app
+from tests.helpers import record
 from tests.viewer.data.sweep import SNAPSHOT, fill
+from tests.viewer.test_app import _serving
+from tests.viewer.test_survey_faults import scene
 from tools.viewer.check_player import until
 from tools.viewer.check_search import prepare, settled, shown, stored, visit
 from tools.viewer.run import Viewer
@@ -120,6 +132,51 @@ def check(page: Page, viewer: Viewer) -> None:
     settled(page)
     assert shown(page) == stored(viewer, "e.freq_hz=450025000")
     missing_band(page, viewer)
+    detector_outcomes(page, viewer)
+
+
+def detector_outcomes(page: Page, viewer: Viewer) -> None:
+    """Check the same faults, disabled detector and skipped count on both pages."""
+    with TemporaryDirectory() as scratch:
+        folder = Folder(Path(scratch))
+        folder.make()
+        carrier = Placement(generators()["carrier"], 433_200_000, 25)
+        record(folder.recordings, [carrier], 2)[1].close()
+        scene(folder)
+        with _serving(create_app(folder, Config())) as port:
+            browser = page.context.browser
+            assert browser
+            with browser.new_page(color_scheme=viewer.theme) as old:
+                old.goto(f"http://127.0.0.1:{port}/#/recordings/1")
+                expect(old.get_by_text("Detectors that failed")).to_be_visible()
+                facts = old.locator("dl > div")
+                failures = facts.filter(has_text="Detectors that failed").locator("dd")
+                expect(failures).to_contain_text("ofdm:")
+                expect(failures).to_contain_text("pocsag: TimeoutError")
+                expect(facts.filter(has_text="Detectors turned off").locator("dd")).to_contain_text(
+                    "flex"
+                )
+                skipped = facts.filter(has_text="Not examined").locator("dd").inner_text()
+                assert skipped == "3"
+        snapshot = import_sweep(viewer.pg, folder)
+    visit(page, viewer, f"#/sweep?snapshot={snapshot}")
+    page.get_by_role("link", name="Detector outcomes").click()
+    table = page.get_by_role("table", name="Detector outcomes")
+    for detector, result in (
+        ("ofdm", "failed"),
+        ("pocsag", "timeout"),
+        ("flex", "disabled"),
+        ("carrier", "ran"),
+    ):
+        expect(table.get_by_role("row").filter(has_text=detector).first).to_contain_text(result)
+    expect(page.get_by_text(f"Candidates not examined: {skipped}", exact=False)).to_be_visible()
+    assert "private-marker" not in page.locator("body").inner_text()
+    page.get_by_role("link", name="Next slice").click()
+    expect(table.get_by_role("row").filter(has_text="pocsag")).to_contain_text("not examined")
+    page.get_by_label("Slice number").fill("1")
+    page.get_by_role("button", name="Go to slice").click()
+    expect(table).to_contain_text("timeout")
+    until(page, "() => document.body.scrollWidth <= innerWidth")
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:

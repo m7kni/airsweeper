@@ -8,7 +8,7 @@ from uuid import UUID
 from psycopg import AsyncConnection
 
 from airsweeper.viewer import refresh
-from airsweeper.viewer.refresh.summaries import _KNOWN
+from airsweeper.viewer.refresh.summaries import people
 
 STEP = "identities"
 
@@ -39,23 +39,13 @@ async def _identities(conn: AsyncConnection, recording: UUID) -> None:
         await conn.execute(
             f"DELETE FROM viewer_derived.{table} WHERE recording=%(recording)s".encode(), values
         )
-    # OFFSET 0 for the reason that summaries.py gives: the items of the recording come first.
     await conn.execute(
-        f"""WITH heard AS MATERIALIZED (SELECT e.id,date_trunc('hour',e.t) AS hour,e.t,
-                e.kind::text AS kind,{WHAT} AS what,x.party_id,x.roles
-            FROM radio.event e CROSS JOIN LATERAL (SELECT party_id,array_agg(role ORDER BY role) AS roles
-                FROM radio.event_party WHERE event_id=e.id GROUP BY party_id OFFSET 0) x
-            WHERE e.recording_id=(SELECT id FROM radio.recording WHERE uid=%(recording)s)),
-        known AS MATERIALIZED {_KNOWN},
+        f"""WITH {people(WHAT)},
         used AS (INSERT INTO viewer_derived.identity_hour
-            SELECT %(recording)s,hour,i.id,roles,kind,what,events,first_t,last_t
-            FROM (SELECT hour,party_id,roles,kind,what,count(*) AS events,min(t) AS first_t,max(t) AS last_t
-                FROM heard GROUP BY 1,2,3,4,5) n JOIN known i USING(party_id))
+            SELECT %(recording)s,hour,identity,roles,kind,what,count(*),min(t),max(t)
+            FROM people GROUP BY 2,3,4,5,6)
         INSERT INTO viewer_derived.met_hour
-        SELECT %(recording)s,hour,a.id,b.id,kind,events,first_t,last_t
-        FROM (SELECT h.hour,h.party_id AS one,o.party_id AS other,h.kind,count(*) AS events,
-                min(h.t) AS first_t,max(h.t) AS last_t
-            FROM heard h JOIN heard o ON o.id=h.id AND o.party_id<>h.party_id GROUP BY 1,2,3,4) n
-        JOIN known a ON a.party_id=one JOIN known b ON b.party_id=other""",
+        SELECT %(recording)s,h.hour,h.identity,o.identity,h.kind,count(*),min(h.t),max(h.t)
+        FROM people h JOIN people o ON o.id=h.id AND o.identity<>h.identity GROUP BY 2,3,4,5""",
         values,
     )

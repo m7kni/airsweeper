@@ -28,6 +28,15 @@ const sort = {
   strength: (a, b) => (b.strength ?? -Infinity) - (a.strength ?? -Infinity),
 };
 
+function matchesQuery(entry, query, frequency) {
+  const text = [label(entry), entry.name, entry.slug, entry.type, entry.personal.note,
+    entry.description, entry.where, entry.keywords];
+  if (text.join(" ").toLowerCase().includes(query)) return true;
+  if (!/^\d/.test(frequency)) return false;
+  return [entry.low_hz, entry.high_hz].some((hz) => Number.isFinite(hz)
+    && (`${hz} hz`.includes(frequency) || mhz(hz).toLowerCase().includes(frequency)));
+}
+
 function index(ctx, { entries, loading: pending }) {
   const summary = h("p", { role: "status", class: "quiet" });
   const list = h("div", { class: "type-grid" });
@@ -49,12 +58,14 @@ function index(ctx, { entries, loading: pending }) {
     const form = Object.fromEntries(new FormData(filters));
     const { q, source: origin, show, order, category, band, level } = form;
     rememberFilters(ctx, { ...form, order: order === "name" ? "" : order });
+    const query = q.trim().toLowerCase();
+    const frequency = query.replace(/(\d)[,\s](?=\d{3}\b)/g, "$1");
     const matches = entries.filter((e) =>
       (!origin || source(e) === origin) && (!category || e.category === category)
       && (!band || e.bands?.includes(band)) && (!level || e.certainty === level)
       && (show !== "star" || e.personal.favourite) && (show !== "heard" || e.count)
       && (show !== "audio" || e.audio) && (show !== "unlinked" || e.unlinked)
-      && [label(e), e.name, e.slug, e.type, e.personal.note, e.description, e.where, e.keywords].join(" ").toLowerCase().includes(q.trim().toLowerCase()));
+      && matchesQuery(e, query, frequency));
     matches.sort((a, b) => sort[order]?.(a, b) || label(a).localeCompare(label(b)));
     summary.textContent = matches.length ? `${count(matches.length)} entries` : "No matching entries. Try removing a filter.";
     list.replaceChildren(...matches.map((e) => h("article", { class: "card" },

@@ -9,6 +9,8 @@ import { anchor, badge, button, check, facts, field, note, tabs } from "../core/
 import { megahertz } from "../core/results.js";
 import { message } from "../core/states.js";
 import { dateOf, full, time } from "../core/time.js";
+import { quiet } from "./sweep/quiet.js";
+import { sourceLink, sources } from "./sweep/sources.js";
 
 const db = (v) => v == null ? "Unknown" : `${v.toFixed(1)} dB`;
 const percent = (v) => v == null ? "Unknown" : `${+(v * 100).toFixed(2)}%`;
@@ -34,19 +36,66 @@ function pages(offset, next, move) {
     next != null && button("Next 50", () => move(next)));
 }
 
+function detectors(signal) {
+  const status = h("p", { class: "quiet", role: "status" }, "Reading harvest progress…");
+  const list = h("div", {}, message("loading"));
+  const box = inform("Detectors", h("div", { class: "sweep-detail" }, status,
+    h("p", {}, "Availability is for this viewer host. Benchmark marks describe published tests, not this sweep."), list));
+  box.classList.add("sweep-box");
+  const stop = new AbortController();
+  box.addEventListener("close", () => stop.abort());
+  const active = AbortSignal.any([signal, stop.signal]);
+  get("/harvest", {}, active).then(({ published, waiting }) => {
+    status.textContent = published == null ? "No shared harvest counts available." :
+      `Harvest · ${count(published)} published · ${count(waiting)} waiting for import`;
+  }).catch((error) => { status.textContent = error.message; });
+  get("/detectors", {}, active).then(({ types }) => {
+    const rows = h("div", { class: "sweep-detectors" });
+    const show = (text) => {
+      const found = types.filter((r) => [r.label, r.family, ...r.detectors].join(" ").toLowerCase().includes(text.trim().toLowerCase()));
+      rows.replaceChildren(found.length ? table("Detector status", ["Signal", "Available", "Detector", "Benchmark", "Tested"],
+        found.map((r) => [r.label, r.available ? "Yes" : r.missing.length ? `Needs ${r.missing.join(", ")}` : "No",
+          r.detectors.join(", ") || r.reason || (r.recognition === "none" ? "Not implemented" : "Group of types"),
+          !r.detectors.length ? "Not applicable" : r.experimental ? "Experimental" : r.weak ? "Weak" : "Good",
+          ({ synthetic: "Invented signals", real: "Real and invented signals", untested: "Not tested" })[r.tested] || r.tested])) :
+        note("No matching detectors."));
+    };
+    list.replaceChildren(field("Find a signal or detector", { type: "search", name: "detector", on: { input: (e) => show(e.target.value) } }), rows);
+    show("");
+  }).catch((error) => list.replaceChildren(note(error.message)));
+}
+
+function register(freq, signal) {
+  const list = h("div", { role: "status" });
+  const ask = button("Check Ofcom register", async () => {
+    ask.disabled = true;
+    try {
+      const { dated, possible_users: users, attribution } = await get("/register", { hz: freq }, signal);
+      list.replaceChildren(note(dated ? `Register dated ${dated}. A licence does not identify a signal.` : "No register available."),
+        users.length ? table("Possible users", ["Organisation", "Licence", "Frequency"],
+          users.map((r) => [r.name || "Not published", r.licence, mhz(r.hz)])) : dated ? "No matching licences." : "",
+        attribution ? h("p", { class: "small quiet" }, attribution) : "");
+    } catch (error) {
+      list.textContent = error.message;
+      ask.disabled = false;
+    }
+  }, { cls: "small" });
+  return h("div", {}, ask, list);
+}
+
 function events(freq, signal) {
   const results = h("div", { role: "status" }, "Reading events…");
   get("/sweep/events", { hz: freq }, signal).then(({ events, more }) => {
     results.replaceChildren(events.length ?
       table("Individual events", ["Time", "Type", "Kind", "Check", "Radio", "Level", "Width"],
-        events.map((r) => [when(r.t), r.type || "Unknown", r.kind, r.checked, r.radio || "Unknown", db(r.level_db), width(r.bandwidth_hz)])) :
+        events.map((r) => [when(r.t), r.type || "Unknown", r.kind, r.unconfirmed ? "Unconfirmed" : r.checked, r.radio || "Unknown", db(r.level_db), width(r.bandwidth_hz)])) :
       "No events at this exact frequency in the search copy. Coverage may be incomplete.",
       more ? h("small", {}, "Showing the latest 20 events.") : "");
   }).catch((error) => { results.textContent = error.message; });
   return h("section", { class: "sweep-events" },
     h("h3", {}, `Events at ${mhz(freq)}`),
     h("p", { class: "quiet" }, "These are individual events in the search copy. A shared frequency does not prove a shared source. ",
-      h("a", { href: search(freq) }, "Open in Search")), results);
+      h("a", { href: search(freq) }, "Open in Search")), results, register(freq, signal));
 }
 
 function detail(key, root, signal) {
@@ -69,8 +118,8 @@ function detail(key, root, signal) {
           ["Visits heard", share(r)], ["Width", width(r.width_hz)],
           ...Object.entries(r.levels).map(([name, value]) => [name, db(value)])]),
         h("h3", {}, "Visits when heard"),
-        data.visits.length ? table("Visits when heard", ["Started", "Radio", "Stage", "Length", "Frequency", "Level", "On air", "Width", "Gain", "SNR", "Type", "Confidence"],
-          data.visits.map((v) => [when(v.at), v.radio, v.stage, seconds(v.seconds), mhz(v.hz), db(v.level_db),
+        data.visits.length ? table("Visits when heard", ["Source", "Started", "Radio", "Stage", "Length", "Frequency", "Level", "On air", "Width", "Gain", "SNR", "Type", "Confidence"],
+          data.visits.map((v) => [sourceLink(root.split("/").at(-1), v.recording), when(v.at), v.radio, v.stage, seconds(v.seconds), mhz(v.hz), db(v.level_db),
             percent(v.duty), width(v.width_hz), v.gain ?? "Unknown", db(v.snr_db), v.type, v.confidence])) :
           note("No individual visits were saved for this result."),
         pages(offset, data.next, (at) => load(id, at)),
@@ -238,6 +287,28 @@ function compare(rows, radios, p, url) {
       note("No shared trace for these radios."));
 }
 
+function outcomes(data, url) {
+  const { position, total, centre_hz, radio, start_t, not_examined, outcomes: rows } = data;
+  const jump = (slice) => url({ slice }, "outcomes");
+  const controls = h("form", { class: "controls", on: { submit(event) {
+    event.preventDefault();
+    location.hash = jump(event.target.elements.slice.value);
+  } } }, field("Slice number", { type: "number", name: "slice", value: position, min: 1, max: total, required: true }),
+    h("button", { class: "btn" }, "Go to slice"),
+    position > 1 && anchor("Previous slice", jump(position - 1)),
+    position < total && anchor("Next slice", jump(position + 1)));
+  return h("section", { class: "card" },
+    h("h2", {}, `Slice ${count(position)} of ${count(total)} · ${mhz(centre_hz)} · ${radio}`),
+    h("p", {}, `${start_t ? full(start_t) : "Start unknown"} · Candidates not examined: ${label(not_examined)}`), controls,
+    rows.length ? h("div", {},
+      h("div", { class: "acts sweep-info" }, ["failed", "disabled", "ran", "not examined"].map((state) =>
+        badge(`${count(rows.filter((r) => r.state === state).length)} ${state}`))),
+      h("p", { class: "quiet" }, "Count shows faults for failed detectors and findings for those that ran. A run with no findings is inferred from the saved analysis. Not examined means no evidence of a check."),
+      table("Detector outcomes", ["Detector", "Stage", "State", "Count", "Fault"], rows.map((r) =>
+        [r.detector, r.stage, r.state, count(r.count), r.fault || "None"]))) :
+      note("No detector outcomes were saved. Import the survey again to include them."));
+}
+
 function plan(rows) {
   if (!rows.length) return note("No plan rows were saved.");
   return h("section", { class: "card" }, h("h2", {}, "Visits done"),
@@ -259,7 +330,8 @@ function lookup(p, ctx) {
       ctx.go(link("sweep", { filters: { hz: value, hidden: "show", snapshot: p.snapshot } }));
     } catch (error) { problem.textContent = error.message; }
   } } }, input, h("button", { class: "btn" }, "Look up"),
-    p.hz && anchor(`Search ${mhz(Number(p.hz))}`, search(p.hz), { cls: "small" }), problem);
+    p.hz && anchor(`Search ${mhz(Number(p.hz))}`, search(p.hz), { cls: "small" }),
+    button("Detectors", () => detectors(ctx.signal)), problem);
 }
 
 async function render(view, ctx) {
@@ -284,14 +356,30 @@ async function render(view, ctx) {
     p.b ||= s.radios.find((r) => r !== p.a);
     p.order ||= "-last";
     const list = h("div", {}, message("loading"));
-    const panels = [["signals", "Signals"], ["growth", "New finds"], ["compare", "Radio comparison"], ["plan", "Plan"]];
-    body.append(tabs("Sweep views", panels.map(([name, title]) => [title, url({}, name), tab === name])),
+    const panels = [["signals", "Signals"], ["growth", "New finds"], ["compare", "Radio comparison"], ["plan", "Plan"], ["outcomes", "Detector outcomes"], ["quiet", "Quiet channels"], ["sources", "Source recordings"]];
+    body.append(tabs("Sweep views", panels.map(([name, title]) => [title, url({ recording: undefined, peak: undefined }, name), tab === name])),
       h("div", { class: "acts sweep-info" },
         badge(`${label(s.main)} main`), badge(`${label(s.sensitive)} sensitive · ${label(s.additional)} new`),
         h("span", { class: "small quiet grow" }, `${label(s.main_visits)} main and ${label(s.sensitive_visits)} sensitive visits`),
         h("span", { class: "small quiet" }, `Imported ${full(s.imported)}`)));
+    if (tab === "outcomes") {
+      body.append(list);
+      const data = await get(`${root}/outcomes`, { slice: p.slice }, ctx.signal);
+      list.replaceChildren(outcomes(data, url));
+      return;
+    }
     const offset = Number(p.offset || 0);
     const paging = { offset, a: p.a, b: p.b };
+    if (tab === "quiet") {
+      body.append(list);
+      const data = await get(`${root}/quiet`, { offset }, ctx.signal);
+      list.replaceChildren(quiet(data.quiet), pages(offset, data.next, next));
+      return;
+    }
+    if (tab === "sources") {
+      body.append(await sources(s.id, p, ctx, table, pages, (key) => detail(key, root, ctx.signal)));
+      return;
+    }
     if (["growth", "compare", "plan"].includes(tab)) {
       body.append(list);
       const data = await get(`${root}/${tab}`, paging, ctx.signal);

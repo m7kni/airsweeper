@@ -474,7 +474,7 @@ def check(page: Page, viewer: Viewer) -> None:
     other_one = _pick(viewer, "d.text='Heard twice 1' AND r.radio='EX-Receiver-2'")
     viewer.pg.execute("DROP INDEX radio.event_uid")
     viewer.pg.execute(
-        "UPDATE event SET event_key=%s,uid=%s WHERE event_key=%s",
+        "UPDATE event SET event_key_bytes=decode(%s,'hex'),uid=%s WHERE event_key=%s",
         (twice[0], twice[0][:32], other_one[0]),
     )
     page.goto("about:blank")

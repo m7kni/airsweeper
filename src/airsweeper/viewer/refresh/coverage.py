@@ -9,6 +9,9 @@ from airsweeper.viewer import content, jobs, meaning, refresh
 from airsweeper.viewer.db import Database
 
 STEP = "text-coverage"  # after search in the refresh order
+# Bump the projection name when passage eligibility changes. The worker then
+# revisits unchanged recordings without rebuilding the word or field indexes.
+PASSAGES = "meaning-passages-v2"
 MODELS = "coverage-models"
 # Join the load stamps as a set. Looking up a stamp in the materialised list
 # separately for each edit multiplies the edit count by the recording count.
@@ -65,7 +68,8 @@ async def current(conn: AsyncConnection) -> str:
         valid AS MATERIALIZED (SELECT s.recording FROM loads s
         JOIN viewer_derived.loaded w ON w.recording=s.recording AND w.step='search' AND w.stamp=s.stamp
         JOIN viewer_derived.loaded v ON v.recording=s.recording AND v.step='{STEP}' AND v.stamp=s.stamp
-        WHERE w.failed IS NULL AND v.failed IS NULL AND v.at>=w.at)"""
+        JOIN viewer_derived.loaded p ON p.recording=s.recording AND p.step='{PASSAGES}' AND p.stamp=s.stamp
+        WHERE w.failed IS NULL AND v.failed IS NULL AND p.failed IS NULL AND p.at>=v.at AND v.at>=w.at)"""
 
 
 async def status(conn: AsyncConnection) -> dict:
@@ -76,17 +80,17 @@ async def status(conn: AsyncConnection) -> dict:
         await conn.execute(
             f"""{await current(conn)}
         SELECT (SELECT count(*) FROM loads),(SELECT count(*) FROM valid),
-            (SELECT count(*) FROM viewer_derived.loaded WHERE step='{STEP}'),
+            (SELECT count(*) FROM viewer_derived.loaded WHERE step IN ('{STEP}','{PASSAGES}')),
             (SELECT min(at)::text FROM viewer_derived.loaded JOIN valid USING(recording) WHERE step='{STEP}'),
             (SELECT count(DISTINCT recording) FROM loads s JOIN viewer_derived.loaded l USING(recording)
-                WHERE l.step IN ('search','{STEP}') AND l.failed=s.stamp)""".encode()
+                WHERE l.step IN ('search','{STEP}','{PASSAGES}') AND l.failed=s.stamp)""".encode()
         )
     ).fetchone()
     assert row
     total, done, stored, oldest, failed = row
     return {
         "summary": True,
-        "loading": total != done or stored != done,
+        "loading": total != done or stored != 2 * done,
         "as_of": oldest,
         "recordings": total,
         "counted": done,
@@ -149,8 +153,22 @@ async def _recording(conn: AsyncConnection, recording: UUID) -> None:
         AND x.parties IS NOT NULL GROUP BY 2,3""",
         values,
     )
+    # A recording removed before the upgrade may have no passage step stamp.
+    # Its old coverage step still owns the removal of the last passage keys.
+    if not gaps.rowcount:
+        await meaning.collect(conn, recording, has_items=False)
+
+
+@refresh.step(PASSAGES, depends=(STEP,))
+async def _passages(conn: AsyncConnection, recording: UUID) -> None:
     # Gaps include every call and message, even those without searchable text.
-    await meaning.collect(conn, recording, has_items=gaps.rowcount > 0)
+    row = await (
+        await conn.execute(
+            "SELECT FROM viewer_derived.coverage_gap WHERE recording=%s LIMIT 1", (recording,)
+        )
+    ).fetchone()
+    if row is not None:
+        await meaning.collect(conn, recording, has_items=True)
 
 
 @refresh.whole(MODELS)

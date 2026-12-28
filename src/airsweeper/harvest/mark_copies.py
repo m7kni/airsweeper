@@ -17,29 +17,6 @@ from uuid import UUID
 from . import cluster, copies, evidence, replica
 from .leases import PlanError
 
-# Each row identifies a legacy operator decision across later loads. The trigger
-# marks the call again when its recording is loaded again, also by an older release. Its name comes
-# before "transcript_call", which must see the mark: triggers run in the order of their names.
-SCHEMA = """
-CREATE TABLE encrypted_copy (
-  recording uuid NOT NULL, event_key text NOT NULL,
-  status text NOT NULL, mp3 text, encrypted boolean NOT NULL,
-  marked timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(recording,event_key));
-CREATE FUNCTION encrypted_copy_mark(calls bigint[]) RETURNS void LANGUAGE sql SET search_path=radio,public AS $$
-  WITH kept AS (UPDATE encrypted_copy m SET status=c.status,mp3=c.mp3,encrypted=e.encrypted
-    FROM call c JOIN event e ON e.id=c.event_id JOIN recording r ON r.id=e.recording_id
-    WHERE c.event_id=ANY(calls) AND m.recording=r.uid AND m.event_key=e.event_key RETURNING e.id),
-  marked AS (UPDATE event SET encrypted=true FROM kept WHERE event.id=kept.id)
-  UPDATE call SET status='encrypted-skip',mp3=NULL FROM kept WHERE call.event_id=kept.id
-$$;
-CREATE FUNCTION encrypted_copy_call() RETURNS trigger LANGUAGE plpgsql SET search_path=radio,public AS $$
-BEGIN
-  PERFORM encrypted_copy_mark(ARRAY(SELECT event_id FROM arrived));
-  RETURN NULL;
-END $$;
-CREATE TRIGGER encrypted_copy AFTER INSERT ON call REFERENCING NEW TABLE AS arrived
-  FOR EACH STATEMENT EXECUTE FUNCTION encrypted_copy_call();
-"""
 # A call that has a mark already counts as it was loaded.
 READINGS = """SELECT e.id,e.event_key,{loaded},p.name,e.freq_hz,
   coalesce(e.sample_start::float8/r.rate,extract(epoch FROM e.t-r.start)),
@@ -53,18 +30,10 @@ READINGS = """SELECT e.id,e.event_key,{loaded},p.name,e.freq_hz,
   JOIN protocol p ON p.id=e.protocol_id {marks} WHERE r.uid=%s AND e.kind='call' ORDER BY e.id"""
 
 
-def _there(pg):
-    return pg.execute("SELECT to_regclass('radio.encrypted_copy')").fetchone()[0] is not None
-
-
 def _found(pg, recording):
     """The calls of a recording that need a mark: id, key, seconds and whether there is audio."""
     marks = "LEFT JOIN encrypted_copy m ON m.recording=r.uid AND m.event_key=e.event_key"
-    there = _there(pg)
-    query = READINGS.format(
-        loaded="coalesce(m.encrypted,e.encrypted)" if there else "e.encrypted",
-        marks=marks if there else "",
-    )
+    query = READINGS.format(loaded="coalesce(m.encrypted,e.encrypted)", marks=marks)
     rows = pg.execute(query, (recording,)).fetchall()
     places = copies.twins(copies.Reading(False if row[20] else row[2], *row[3:14]) for row in rows)
     receivers = _receiver_marks(pg, recording)
@@ -250,18 +219,15 @@ def _mark(pg, recording, calls):
 
 def correct(pg, *, apply=False, undo=False, recording=None, clear=False):
     """Return the calls to change, or that were changed, by recording. Each one commits alone."""
+    from airsweeper.viewer.migrate import require_copy_marks
+
     pg.execute("SET search_path=radio,public")
     if not pg.execute("SELECT to_regclass('radio.harvest_source')").fetchone()[0]:
         raise PlanError("this is not a search database of the shared harvest")
     if apply and not clear:
         replica.initialise(pg)
+    require_copy_marks(pg)
     done = {}
-    if apply and not undo and not clear:
-        with pg.transaction():
-            pg.execute("SELECT pg_advisory_xact_lock(119323301)")
-            if not _there(pg):
-                pg.execute("SET LOCAL lock_timeout='10s'")  # do not queue others behind us
-                pg.execute(SCHEMA, prepare=False)
     source = f"""SELECT r.uid FROM recording r WHERE EXISTS(SELECT FROM event e
           WHERE e.recording_id=r.id AND e.kind='call' AND e.encrypted)
           UNION SELECT DISTINCT r.uid FROM event flagged JOIN event e
@@ -286,6 +252,7 @@ def correct(pg, *, apply=False, undo=False, recording=None, clear=False):
         with pg.transaction():
             if apply:  # a load of this recording is either finished or not begun
                 pg.execute("SELECT pg_advisory_xact_lock(119323301)")
+                require_copy_marks(pg)
             calls = _clear(pg, uid, undo) if clear else _found(pg, uid)
             if not calls:
                 continue

@@ -13,7 +13,7 @@ export function replayTime(ctx) {
 }
 
 /** Scrub between distinct reports rather than waiting through hours with no reception. */
-export function playback(points, ctx, seek) {
+export function playback(points, ctx, signal, seek) {
   const times = [...new Set(points.map((p) => p.t))].reverse();
   const end = times.length - 1;
   const requested = replayTime(ctx);
@@ -61,7 +61,7 @@ export function playback(points, ctx, seek) {
       else schedule();
     }, 1000 / speed);
   }
-  ctx.signal.addEventListener("abort", pause, { once: true });
+  signal.addEventListener("abort", pause, { once: true });
   move(index, false);
   return { controls: h("div", { class: "map-controls" }, play, slider, readout, rate, day),
     jump(t) { pause(); move(times.indexOf(t)); } };

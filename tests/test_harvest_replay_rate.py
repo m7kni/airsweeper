@@ -92,6 +92,91 @@ def _query_result(result):
     return item["mode"], item["facts"], item["rate_hz"], item["sample_offset"]
 
 
+def test_ramses_checked_clip(tmp_path: Path) -> None:
+    from airsweeper.harvest import slices
+    from airsweeper.listen_fields import packets
+
+    meta, source = record(
+        tmp_path,
+        [Placement(generators()["ramses2"], CENTRE, 15)],
+        seconds=0.49,
+        centre_hz=CENTRE - 125_000,
+        rate_hz=1_000_000,
+    )
+    source.close()
+    reader = "packet-ramses2"
+    path = tmp_path / f"{meta.name}.sigmf-meta"
+    work, direct = _direct(tmp_path, path, reader, 100_000, cache=True)
+    (cut,) = direct.cuts
+    assert cut["rate"] == 250_000
+    assert [item["check"] for kind, item in direct.output if kind == "messages"] == [
+        "sum8 sum-zero",
+        "sum8 sum-zero",
+    ]
+    for where in ("cache", "original"):
+        replay = _replay(work, reader, 100_000, _args(reader, where))
+        assert replay.output == direct.output
+
+    # Change only the input clock, not the passband or transmitted data.
+    clip = slices.load(tmp_path, cut)
+    for rate in (200_000, 250_000, 500_000):
+        iq = resample(clip, cut["rate"], rate)
+        frames = [data["frame_hex"] for _, _, data in packets(iq, rate, "ramses2")]
+        assert frames == [item["decoded"]["frame_hex"] for _, item in direct.output]
+
+
+@pytest.mark.parametrize("rate", [2_400_000, 2_048_000, 200_000])
+def test_ramses_slice_rate(tmp_path: Path, rate: int) -> None:
+    reader, width = "packet-ramses2", 50_000
+    generator = generators()["ramses2"]
+
+    def narrow(rng, seconds):
+        # Halve the synthetic frequency deviation to fit the narrow passband.
+        iq = generator.make(rng, seconds)
+        return (np.abs(iq) * np.exp(0.5j * np.unwrap(np.angle(iq)))).astype(np.complex64)
+
+    meta, source = record(
+        tmp_path,
+        [Placement(replace(generator, make=narrow), CENTRE, 15)],
+        seconds=0.49,
+        centre_hz=CENTRE,
+        rate_hz=rate,
+    )
+    source.close()
+    path = tmp_path / f"{meta.name}.sigmf-meta"
+    work, direct = _direct(tmp_path / "direct", path, reader, width, cache=True)
+    (cut,) = direct.cuts
+    assert cut["rate"] == min(rate, 250_000)
+    assert cut["sigmf"]
+    assert any(
+        kind == "messages" and item["check"] == "sum8 sum-zero" for kind, item in direct.output
+    )
+    for where in ("cache", "original"):
+        replay = _replay(work, reader, width, _args(reader, where))
+        assert replay.output == direct.output
+
+    # A cut saved for the observer on this tuning predates the reader's rate floor.
+    old, observed = _direct(tmp_path / "old", path, "observe", width, cache=True)
+    (low,) = observed.cuts
+    assert low["sigmf"] and low["rate"] == 100_000
+    assert not backfill.locate(
+        _args(reader, "cache"), old.folder, backfill.Plan(), str(path), meta, low.copy()
+    )
+    if rate >= 250_000:
+        # A legacy clip indexed at 200 kS/s must also be rejected before it is opened.
+        assert not backfill.locate(
+            _args(reader, "cache"),
+            old.folder,
+            backfill.Plan(),
+            str(path),
+            meta,
+            dict(low, rate=200_000),
+        )
+    replay = _replay(old, reader, width, _args(reader, "auto"))
+    # The older interval keeps its observer's SNR, measured at a different rate.
+    assert replay.output == [(kind, dict(item, snr_db=low["mean"])) for kind, item in direct.output]
+
+
 def test_original_gen2_keeps_query_rate(tmp_path: Path) -> None:
     path, _, _ = _gen2(tmp_path)
     work, direct = _direct(tmp_path, path, "gen2-query", WIDTH)

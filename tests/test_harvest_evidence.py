@@ -738,6 +738,18 @@ def test_confirm_loaded_clear_copy(heard_twice, capsys):
     assert {p: p.read_bytes() for p in (folders[0] / "audio").iterdir()} == files
 
 
+def test_copy_marks_required(heard_twice):
+    pg, _, _, correct = heard_twice
+    correct("--apply")
+    before = rows(pg, COPIES)
+    pg.execute("DROP TABLE radio.encrypted_copy")
+    for args in ((), ("--undo",), ("--apply",), ("--clear", "--apply")):
+        with pytest.raises(ValueError, match="copy marks"):
+            correct(*args)
+    assert rows(pg, COPIES) == before
+    assert rows(pg, "SELECT to_regclass('radio.encrypted_copy')") == [(None,)]
+
+
 def test_loaded_copies_of_an_encrypted_call(heard_twice, capsys):
     pg, act, folders, correct = heard_twice
     loaded = [
@@ -761,7 +773,8 @@ def test_loaded_copies_of_an_encrypted_call(heard_twice, capsys):
     assert said[0].startswith(f"recording {uid} calls 2 with audio 2 seconds ")
     assert said[1].startswith("dry run: recordings 1 calls 2 with audio 2 seconds ")
     assert everything(pg) == before
-    assert rows(pg, "SELECT to_regclass('radio.encrypted_copy')") == [(None,)]
+    # The baseline now requires the ledger. A dry run must still make no mark.
+    assert rows(pg, "SELECT * FROM radio.encrypted_copy") == []
 
     correct("--apply")
     assert capsys.readouterr().out.splitlines()[1].startswith("marked recordings 1 calls 2 ")

@@ -24,7 +24,7 @@ from airsweeper.packs import BandPlan
 from airsweeper.receiver import mark
 from airsweeper.rf_health import RFHealth
 from airsweeper.sigmf import Reader, meta_path, read_meta
-from airsweeper.storage import Folder, adopt, remove_oldest
+from airsweeper.storage import Folder, adopt, finish_archive, remove_oldest
 
 STALL_S = 120.0
 MERGE_S = 30.0
@@ -98,7 +98,7 @@ class Analyser:
         self.catalogue = Catalogue(folder.catalogue)
         self.rf_health = RFHealth()
         self.catalogue.put_back_running()
-        self.damaged = adopt(folder, self.catalogue)
+        self.damaged = adopt(folder, self.catalogue, keep_raw=config.storage.keep_raw)
 
     def close(self) -> None:
         for child in self.children:
@@ -233,9 +233,11 @@ class Analyser:
                 meta = read_meta(meta_path(self.folder.recordings, child.name))
                 size = (self.folder.recordings / meta.file).stat().st_size
                 self.catalogue.add_recording(meta, size)
-                raw = self.folder.recordings / f"{child.name}.sigmf-data"
-                if raw.name != meta.file:  # only now that both records name the archive
-                    raw.unlink(missing_ok=True)
+                if problem := finish_archive(self.folder, meta, self.config.storage.keep_raw):
+                    self.damaged.append(problem)
+                    print(problem, file=sys.stderr)
+                    self.catalogue.set_state(child.recording, "failed")
+                    return
             else:
                 self.merge_pending = True  # even an empty re-analysis may remove old signals
                 self.rf_health.publish(self.catalogue, child.recording, analysed=True)
@@ -257,7 +259,14 @@ class Analyser:
             )
             return
         back = "ready" if child.kind == "prepare" else "prepared"
-        self.catalogue.failed(child.recording, back, f"{child.kind}: {step or 'start'} {why}")
+        message = f"{child.kind}: {step or 'start'} {why}"
+        if (
+            child.kind == "prepare"
+            and (self.folder.recordings / f"{child.name}.sigmf-data").exists()
+        ):
+            message += f"; kept original {child.name}.sigmf-data"
+            print(message, file=sys.stderr)
+        self.catalogue.failed(child.recording, back, message)
 
 
 def step_path(folder: Folder, name: str, kind: str) -> Path:
@@ -301,7 +310,7 @@ def job(
         meta = read_meta(meta_path(folder.recordings, name))
     if kind == "prepare":
         with diagnostics.phase("transform"):
-            prepare(folder.root, meta, config.storage.lossless)
+            prepare(folder.root, meta, config.storage.lossless, keep_raw=config.storage.keep_raw)
         return
     with Reader(folder.recordings, meta) as reader:
         analysis = Examiner(

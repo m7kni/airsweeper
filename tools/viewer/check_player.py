@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 from playwright.sync_api import Locator, Page, expect
 
@@ -110,12 +111,13 @@ def paused(page: Page) -> bool:
     return page.evaluate(f"{AUDIO}.paused")
 
 
-def until(page: Page, what: str, timeout: float = 10, arg: object = None) -> None:
+def until(page: Page, what: str, timeout: float = 10, arg: object = None) -> Any:
     """Playwright's own wait_for_function needs eval, which the content policy of the page refuses."""
     end = time.monotonic() + timeout
-    while not page.evaluate(what, arg):
+    while not (found := page.evaluate(what, arg)):
         assert time.monotonic() < end, f"this did not come true: {what}"
         page.wait_for_timeout(50)
+    return found
 
 
 def reaches(page: Page, seconds: float, timeout: float = 10) -> None:
@@ -608,7 +610,7 @@ def gone_and_moved(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     recording, new = two.split()[1], hashlib.sha256(b"moved").hexdigest()
     pg = viewer.pg
     pg.execute(
-        "UPDATE event SET event_key=%s,uid=left(%s,32)::uuid WHERE event_key=%s", (new, new, key["two"])
+        "UPDATE event SET event_key_bytes=decode(%s,'hex'),uid=left(%s,32)::uuid WHERE event_key=%s", (new, new, key["two"])
     )  # fmt: skip
     pg.execute(
         """WITH i AS (INSERT INTO viewer.item(key,recording,kind,freq_hz,t,alone,event)

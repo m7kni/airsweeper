@@ -20,12 +20,11 @@ from datetime import UTC, date, datetime
 from email.utils import parsedate_to_datetime
 from functools import cache
 from pathlib import Path
-from typing import Any
 
 from airsweeper import packs
-from airsweeper.config import Location
+from airsweeper.config import ConfigError, Location, read_table
 
-REGISTER_URL = "https://static.ofcom.org.uk/static/radiolicensing/html/register/WTR.csv"
+REGISTER_URL = packs.ofcom_manifest().register_url
 NAME = "register.csv.zst"
 COLUMNS = (
     "freq_hz",
@@ -41,43 +40,7 @@ COLUMNS = (
 )
 LOW_HZ, HIGH_HZ = 24_000_000, 6_000_000_000
 # A licence holder is named only when one of these words shows that it is an organisation and not a person.
-ORGANISATION = frozenset(
-    [
-        "ltd",
-        "limited",
-        "plc",
-        "llp",
-        "cic",
-        "council",
-        "university",
-        "college",
-        "school",
-        "academy",
-        "nhs",
-        "trust",
-        "hospital",
-        "police",
-        "fire",
-        "ambulance",
-        "constabulary",
-        "authority",
-        "airport",
-        "port",
-        "harbour",
-        "railway",
-        "network",
-        "bbc",
-        "corporation",
-        "company",
-        "association",
-        "society",
-        "club",
-        "ministry",
-        "agency",
-        "department",
-        "government",
-    ]
-)
+ORGANISATION = frozenset(packs.ofcom_manifest().organisation_tokens)
 MOST = 20
 _NARROW_SLACK_HZ = 3_000
 _WIDE_CHANNEL_HZ = 25_000
@@ -99,12 +62,13 @@ class User:
 PERSON = re.compile(r"\b(mr|mrs|ms|miss|dr|sir|t/a|trading as)\b", re.IGNORECASE)
 
 
-def is_organisation(name: str) -> bool:
+def is_organisation(name: str, tokens: frozenset[str] | None = None) -> bool:
+    """Keep an organisation name only if a pack word matches and no personal title does."""
     if PERSON.search(name):  # a person who trades under another name
         return False
-    return any(
-        word in ORGANISATION for word in re.findall(r"[a-z]+", name.lower().replace(".", ""))
-    )
+    words = r"[a-z]+" if tokens is None else r"[^\W\d_]+"
+    allowed = ORGANISATION if tokens is None else tokens
+    return any(word in allowed for word in re.findall(words, name.lower().replace(".", "")))
 
 
 def _number(text: str) -> float | None:
@@ -198,15 +162,32 @@ def fetch(folder: Path, url: str = REGISTER_URL) -> tuple[int, date]:
 
 
 class Register:
-    def __init__(self, packed: bytes) -> None:
+    def __init__(self, packed: bytes, tokens: frozenset[str] | None = None) -> None:
         lines = zstd.decompress(packed).decode().splitlines()
+        if len(lines) < 2 or lines[1] != ",".join(COLUMNS):
+            raise RegisterError("unexpected register columns")
         self.dated = lines[0].rsplit(" ", 1)[-1]
         self.lines = lines[2:]
+        if tokens is not None:
+            # A local reduced table is not an audited snapshot. Keep no positions.
+            clean = io.StringIO()
+            writer = csv.writer(clean, lineterminator="\n")
+            for line in self.lines:
+                row = next(csv.reader([line], strict=True))
+                if len(row) != len(COLUMNS):
+                    raise RegisterError("unexpected reduced register row")
+                row[7:9] = ["", ""]
+                if not is_organisation(row[9], tokens):
+                    row[9] = ""
+                writer.writerow(row)
+            self.lines = clean.getvalue().splitlines()
         self.hz: list[int] = []
         self._wide: list[tuple[int, int, int]] = []
         for index, line in enumerate(self.lines):
             centre, width, _ = line.split(",", 2)
             hz, width_hz = int(centre), int(width or 0)
+            if hz < 0 or width_hz < 0 or (self.hz and hz < self.hz[-1]):
+                raise RegisterError("expected sorted frequencies and non-negative widths")
             self.hz.append(hz)
             if width_hz >= _WIDE_CHANNEL_HZ:
                 half = width_hz // 2
@@ -267,9 +248,16 @@ def distance_km(here: Location, lat: float, lon: float) -> float:
 
 
 @cache
-def _bundled(country: str) -> Register | None:
-    entry = packs.root(country) / NAME
-    return Register(entry.read_bytes()) if entry.is_file() else None
+def _snapshot(tables: packs.ReferenceTables) -> Register | None:
+    info = tables.manifest
+    entry = tables.folder / NAME
+    if not entry.is_file():
+        return None
+    tokens = frozenset(info.organisation_tokens) if info.register == "reduced" else None
+    try:
+        return Register(entry.read_bytes(), tokens)
+    except (OSError, EOFError, ValueError, csv.Error, zstd.ZstdError, RegisterError) as error:
+        raise RegisterError(f"{entry}: invalid register") from error
 
 
 @cache
@@ -277,25 +265,42 @@ def _own(path: Path, changed_ns: int) -> Register:
     return Register(path.read_bytes())
 
 
-def register(country: str, folder: Path) -> Register | None:
-    """The user's own fetched copy if there is one, otherwise the snapshot in the pack."""
-    own = folder / NAME
-    if country == "uk" and own.is_file():
+def register(country: str, folder: Path | None = None) -> Register | None:
+    """The user's own fetched copy if requested and present, otherwise the pack snapshot."""
+    tables = packs.references(country)
+    adapter = tables.manifest.register
+    if not adapter:
+        return None
+    if adapter == "ofcom-wtr" and folder is not None and (own := folder / NAME).is_file():
         return _own(own, own.stat().st_mtime_ns)
-    return _bundled(country)
+    return _snapshot(tables)
+
+
+@dataclass(frozen=True, slots=True)
+class _Allocations:
+    bands: tuple[tuple[int, int, str, bool], ...]
 
 
 @cache
-def _allocations(country: str) -> list[list[Any]]:
-    entry = packs.root(country) / "allocations.json"
-    return json.loads(entry.read_text("utf-8"))["bands"] if entry.is_file() else []
+def _allocations(tables: packs.ReferenceTables) -> _Allocations:
+    entry = tables.folder / "allocations.json"
+    if not entry.is_file():
+        return _Allocations(())
+    try:
+        raw = json.loads(entry.read_text("utf-8"))
+        table = read_table(_Allocations, {"bands": raw["bands"]}, str(entry))
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
+        raise ConfigError(f"{entry}: invalid allocation table") from error
+    if any(not 0 <= low < high or not name.strip() for low, high, name, _ in table.bands):
+        raise ConfigError(f"{entry}: invalid allocation range or service")
+    return table
 
 
 def allocations(country: str, hz: int) -> list[str]:
     """The services a frequency is allocated to, primary ones first and in capitals as the ITU writes them."""
     rows = [
         (not primary, name)
-        for low, high, name, primary in _allocations(country)
+        for low, high, name, primary in _allocations(packs.references(country)).bands
         if low <= hz < high
     ]
     names = [name if secondary else name.upper() for secondary, name in sorted(rows)]

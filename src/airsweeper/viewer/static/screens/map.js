@@ -9,7 +9,7 @@ import { count } from "../core/format.js";
 import { roleHeading, schemeName } from "../core/names.js";
 import { anchor, button, field, tabs } from "../core/parts.js";
 import { describe, question } from "../core/results.js";
-import { openItem } from "../core/router.js";
+import { openItem, rememberFilters } from "../core/router.js";
 import { table } from "../core/rows.js";
 import { message } from "../core/states.js";
 import { full } from "../core/time.js";
@@ -123,8 +123,7 @@ function pin(p, groups) {
   return marker;
 }
 
-function grid(points, groups, selected, ctx, isolate) {
-  const { signal } = ctx;
+function grid(points, groups, selected, ctx, isolate, signal) {
   let cutoff, colour = "station", trails = true;
   const at = plot(points);
   const ys = [...at.values()].map(([, y]) => y), xs = [...at.values()].map(([x]) => x);
@@ -147,7 +146,8 @@ function grid(points, groups, selected, ctx, isolate) {
 
   // Keep the centre in world units. All layers use the same undistorted scale in pixels.
   let x, y, world, drag, current, frame, fitted = true;
-  const redraw = () => { frame ??= requestAnimationFrame(draw); };
+  const redraw = () => { if (!signal.aborted) frame ??= requestAnimationFrame(draw); };
+  signal.addEventListener("abort", () => cancelAnimationFrame(frame), { once: true });
   const status = h("small", { class: "quiet", role: "status" }, "Loading local map…");
   const tiles = background(canvas, credit, status, redraw, signal);
   const overlay = overlays(redraw);
@@ -261,7 +261,7 @@ function grid(points, groups, selected, ctx, isolate) {
   map.addEventListener("lostpointercapture", () => { drag = undefined; });
   let active, onSeek;
   const files = downloads(signal);
-  const replay = playback(points, ctx, (time) => {
+  const replay = playback(points, ctx, signal, (time) => {
     cutoff = time;
     active = points.filter((p) => p.t <= cutoff);
     files.update(active);
@@ -313,9 +313,9 @@ function grid(points, groups, selected, ctx, isolate) {
   };
 }
 
-function mapView(points, groups, selected, ctx, isolate, sync) {
+function mapView(points, groups, selected, ctx, isolate, sync, signal) {
   const { filters } = ctx;
-  const { map, zoomers, show, replay, extras, observe } = grid(points, groups, selected, ctx, isolate);
+  const { map, zoomers, show, replay, extras, observe } = grid(points, groups, selected, ctx, isolate, signal);
   const legend = h("ul", { class: "map-legend" });
   const totals = new Map();
   for (const { who } of groups.values()) {
@@ -380,9 +380,8 @@ function mapView(points, groups, selected, ctx, isolate, sync) {
 function render(view, ctx) {
   const { after, station, replay, ...search } = ctx.filters;
   const filters = positionFilters(search);
-  const selected = station?.[0] || "";
   const tab = ctx.tab === "list" ? "list" : undefined;
-  const viewLink = (tab, changes = {}, sort = ctx.sort) => link("map", { tab, sort, filters: { ...filters, after, station, replay: ctx.filters.replay, ...changes } });
+  const viewLink = (tab, changes = {}, sort = ctx.sort) => link("map", { tab, sort, filters: { ...filters, after, station: ctx.filters.station, replay: ctx.filters.replay, ...changes } });
   const openSearch = anchor("Open in Search", link("search", { filters }));
   const labels = Object.entries(filters).flatMap(([name, values]) => values.map((v) => h("span", { class: "tag" }, name === "q" ? v : describe(name, v))));
   const content = h("div");
@@ -392,7 +391,12 @@ function render(view, ctx) {
   view.append(...ctx.head("Checked location reports, not proof of who sent them.", openSearch), navigation,
     h("div", { class: "map-filters", "aria-label": "Search filters" }, labels), content);
 
+  let drawing;
   function draw(reply) {
+    drawing?.abort();
+    drawing = new AbortController();
+    const signal = AbortSignal.any([ctx.signal, drawing.signal]);
+    const selected = ctx.filters.station?.[0] || "";
     const groups = new Map();
     for (const p of reply.points) {
       if (!p.station) continue;
@@ -414,11 +418,17 @@ function render(view, ctx) {
       title: selected ? "This station has no points on this page" : "No positions on this page",
       text: "Look at earlier positions or change the filters in Search.",
     });
-    const isolate = (station) => ctx.go(viewLink(tab, { station }), { replace: true });
+    // Station is a projection of this page, like replay, not part of the positions query.
+    function isolate(station, picking = false) {
+      if (ctx.item) openItem(undefined);
+      rememberFilters(ctx, { ...ctx.filters, station: station || undefined });
+      draw(reply);
+      content.querySelector(picking ? "select[name=station]" : ".map-grid").focus({ preventScroll: true });
+    }
     const picker = field("Station on this page", {
       name: "station", value: selected, options: [["", "All stations and unknown senders"], ...ordered.map(({ who }) => [who.id, stationName(who)]),
         ...(selected && !groups.has(selected) ? [[selected, "Station not on this page"]] : [])],
-      on: { change: (e) => isolate(e.target.value) },
+      on: { change: (e) => isolate(e.target.value, true) },
     });
     const info = tab ? null : h("p", { class: "quiet small map-info" },
       "Drag to pan. Scroll to zoom at the pointer. Unknown senders never join a trail. ",
@@ -426,13 +436,14 @@ function render(view, ctx) {
       gaps ? ` ${count(gaps)} ${gaps === 1 ? "gap" : "gaps"} in these reports.` : "");
     const total = h("p", { class: "quiet small", role: "status" });
     function sync(active) {
+      navigation.firstElementChild.href = viewLink(undefined);
       navigation.lastElementChild.href = listLink();
       total.textContent = `${count(active.length)} ${active.length === 1 ? "position" : "positions"} on this page`;
     }
     sync(points);
     content.replaceChildren(h("div", { class: "map-controls" }, picker, total),
       ...reply.notes.map((note) => h("p", { class: "quiet small" }, note)),
-      ...(info ? [info] : []), points.length ? tab ? list(points, ctx) : mapView(points, groups, selected, ctx, isolate, sync) : empty, pages);
+      ...(info ? [info] : []), points.length ? tab ? list(points, ctx) : mapView(points, groups, selected, ctx, isolate, sync, signal) : empty, pages);
   }
 
   async function load() {

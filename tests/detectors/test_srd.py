@@ -120,6 +120,26 @@ def test_knx_rf_ready_sweep(bad: bool) -> None:
         assert {facts["mode"] for _, _, facts in found} == {"S"}
 
 
+@pytest.mark.parametrize("bad", [False, True])
+def test_wmbus_sparse_transitions(bad: bool) -> None:
+    # A clear mode C reading of zero leaves the clock estimator few edges.
+    header = [0x44, 0x74, 0x52, 1, 2, 3, 4, 1, 7, 0x78]
+    wire = synth_srd.mbus_format_b(header + [7, 0x13] + [0] * 8)
+    wire[-1] ^= int(bad)
+    bits = synth_srd._bits([0x55] * 4 + [0x54, 0x3D, 0x54, 0x3D] + wire)
+    rate = 500_000
+    iq = np.pad(synth_srd.gfsk(bits, 5, rate, 45_000, 0.5), 2000)
+    spans = (Span(0, len(iq) / rate),)
+    candidate = Candidate(0, -80_000, 80_000, 0, 20, 20, 1, spans)
+    channel = Channel(candidate, rate, iq, spans, 0.001)
+    found = srd.ShortRange.named(channel, srd._bursts(channel))
+    if bad:
+        assert not found or found.certainty != Certainty.DECODED
+    else:
+        assert found and found.type == "wmbus" and found.certainty == Certainty.DECODED
+        assert found.facts["mode"] == "C" and found.facts["frames"] == 1
+
+
 @pytest.mark.parametrize("mode", ["S", "T", "C"])
 def test_wireless_mbus_mode_and_encryption(mode: str) -> None:
     found = _found(wmbus((mode,)), 1.5)

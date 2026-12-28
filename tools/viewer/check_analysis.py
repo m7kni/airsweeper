@@ -98,8 +98,8 @@ def gap_targets(page: Page) -> None:
 def busy_evening(page: Page, viewer: Viewer) -> None:
     # The first evening is too busy to compare. The other still has one
     # message, and its link must open only that evening.
-    viewer.pg.execute("""INSERT INTO event(t,freq_hz,uid,event_key,recording_id,decoder_id,protocol_id,kind,checked)
-        SELECT t,freq_hz,md5(i::text)::uuid,repeat(md5(i::text),2),recording_id,decoder_id,protocol_id,kind,checked
+    viewer.pg.execute("""INSERT INTO event(t,freq_hz,uid,event_key_bytes,recording_id,decoder_id,protocol_id,kind,checked)
+        SELECT t,freq_hz,md5(i::text)::uuid,decode(repeat(md5(i::text),2),'hex'),recording_id,decoder_id,protocol_id,kind,checked
         FROM (SELECT e.* FROM event e JOIN recording r ON r.id=e.recording_id
             WHERE r.radio='EX-A' AND e.t>='2026-06-05T17:00Z' AND e.t<'2026-06-05T23:00Z'
             AND e.kind='message' LIMIT 1) seed CROSS JOIN generate_series(1,26000) i""")

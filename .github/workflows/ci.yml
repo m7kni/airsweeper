@@ -6,6 +6,8 @@ on:
     types: [checks_requested]
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: '17 */2 * * *'
 permissions: {}
 concurrency:
   # Each push must keep its place even while two other pushes are waiting.
@@ -13,7 +15,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release-please--branches--main') }}
 jobs:
   queue-proof:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions: {actions: read}
@@ -28,13 +30,16 @@ jobs:
 
           repo = os.environ['GITHUB_REPOSITORY']
           sha = os.environ['GITHUB_SHA']
-          endpoint = f'repos/{repo}/actions/workflows/ci.yml/runs?event=merge_group&head_sha={sha}'
+          scheduled = os.environ['GITHUB_EVENT_NAME'] == 'schedule'
+          event = 'schedule' if scheduled else 'merge_group'
+          endpoint = f'repos/{repo}/actions/workflows/ci.yml/runs?event={event}&head_sha={sha}'
 
           def matches(run):
-              return (run['event'] == 'merge_group'
+              return (run['event'] == event
                       and run['path'] == '.github/workflows/ci.yml'
                       and run['repository']['full_name'] == run['head_repository']['full_name'] == repo
-                      and re.fullmatch(r'gh-readonly-queue/main/pr-[0-9]+-[0-9a-f]+', run['head_branch'])
+                      and (run['head_branch'] == 'main' if scheduled else
+                           re.fullmatch(r'gh-readonly-queue/main/pr-[0-9]+-[0-9a-f]+', run['head_branch']))
                       and run['head_sha'] == sha
                       and run['status'] == 'completed' and run['conclusion'] == 'success')
 
@@ -47,9 +52,9 @@ jobs:
           if proved:
               with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
                   print(f'sha={sha}', file=output)
-              print(f'Queue passed for {sha}')
+              print(f'{event} passed for {sha}')
           else:
-              print('No confirmed queue success. Running the full gate.')
+              print(f'No confirmed {event} success. Running the full gate.')
 
   # No checkout, secrets or write token. GitHub scopes PR cache writes to the
   # PR merge ref. lookup-only still saves on a miss before the shards start.
@@ -58,7 +63,7 @@ jobs:
     if: >-
       !cancelled() && needs.changes.result == 'success' &&
       (github.event_name == 'push' || needs.changes.outputs.ordinary == 'true' ||
-      needs.changes.outputs.database == 'true' || needs.changes.outputs.browser == 'true')
+      needs.changes.outputs.database == 'true' || needs.changes.outputs.browser != 'none')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions: {}
@@ -66,8 +71,8 @@ jobs:
       packages: ${{ steps.keys.outputs.packages }}
       database: ${{ steps.keys.outputs.database }}
     env:
-      BROWSER: ${{ github.event_name == 'push' || needs.changes.outputs.browser == 'true' }}
-      DATABASE: ${{ github.event_name == 'push' || needs.changes.outputs.database == 'true' || needs.changes.outputs.browser == 'true' }}
+      BROWSER: ${{ github.event_name == 'push' || needs.changes.outputs.browser != 'none' }}
+      DATABASE: ${{ github.event_name == 'push' || needs.changes.outputs.database == 'true' || needs.changes.outputs.browser != 'none' }}
       PLAYWRIGHT: '1.66.1'
       PARADEDB: sha256:1dd713d6ea329e63ff60cff28c910162909aa59b4fc233b074bfeabd850fbf4c
     steps:
@@ -86,14 +91,23 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with: {version: '0.14.0', enable-cache: false, github-token: '', download-from-astral-mirror: false}
       - name: Collect packages from signed Ubuntu archives and the Playwright browser
+        timeout-minutes: 5
         if: steps.packages.outputs.cache-hit != 'true'
         run: |
           mkdir -p ~/ci-packages/debs
           # Capture actual .debs before apt cleans up, including the libraries
           # and fonts selected by this exact Playwright release.
-          echo "DPkg::Pre-Install-Pkgs { \"xargs -r cp -t $HOME/ci-packages/debs\"; };" | sudo tee /etc/apt/apt.conf.d/99ci
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends ffmpeg
+          sudo tee /etc/apt/apt.conf.d/99ci <<EOF
+          Acquire::Retries "2";
+          Acquire::http::Timeout "20";
+          Acquire::https::Timeout "20";
+          DPkg::Pre-Install-Pkgs { "xargs -r cp -t $HOME/ci-packages/debs"; };
+          EOF
+          if ! ffmpeg -version >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends ffmpeg
+            ffmpeg -version
+          fi
           if [ "$BROWSER" = true ]; then
             export PLAYWRIGHT_BROWSERS_PATH="$HOME/ci-packages/browsers"
             uvx --from "playwright==$PLAYWRIGHT" playwright install --with-deps --only-shell chromium
@@ -123,12 +137,42 @@ jobs:
     needs: [changes, test-tools]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.test-tools.result == 'success' && needs.changes.outputs.ordinary == 'true' }}
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix: {share: [1/3, 2/3, 3/3]}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions: {contents: read}
     steps:
+      - &queue-current
+        name: Stop obsolete queue jobs before setup
+        if: github.event_name == 'merge_group'
+        env:
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+          QUEUE_SHA: ${{ github.event.merge_group.head_sha }}
+          GIT_TERMINAL_PROMPT: '0'
+        shell: python
+        run: |
+          import os, re, subprocess
+
+          ref, sha = os.environ['QUEUE_REF'], os.environ['QUEUE_SHA']
+          remote = os.environ['GITHUB_SERVER_URL'] + '/' + os.environ['GITHUB_REPOSITORY'] + '.git'
+          main = 'refs/heads/main'
+          # A successful public read must include main. Uncertain answers
+          # leave the job running. Never turn a stale head into a green skip.
+          try:
+              data = subprocess.check_output(
+                  ['git', 'ls-remote', '--refs', remote, main, ref], timeout=8, text=True)
+              refs = {name: oid for oid, name in (line.split('\t') for line in data.splitlines())}
+          except (OSError, subprocess.SubprocessError, ValueError):
+              refs = {}
+          if (re.fullmatch(r'refs/heads/gh-readonly-queue/main/pr-[0-9]+-[0-9a-f]+', ref)
+                  and re.fullmatch(r'[0-9a-f]{40}', sha)
+                  and re.fullmatch(r'[0-9a-f]{40}', refs.get(main, ''))
+                  and (ref not in refs or re.fullmatch(r'[0-9a-f]{40}', refs[ref]))):
+              if refs.get(ref) != sha:
+                  raise SystemExit('This merge group has been removed or rebuilt.')
+          else:
+              print('Could not confirm the queue ref. Continuing with normal checks.')
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - uses: rknightion/.github/.github/actions/setup-just@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
@@ -150,6 +194,9 @@ jobs:
           cd ~/ci-packages
           sha256sum --quiet -c packages.sha256
           test "$(<runner-os)" = "$ImageOS"
+          # A runner image can already provide every package. The next step
+          # still verifies FFmpeg on every consuming runner.
+          if ! compgen -G './debs/*.deb' >/dev/null; then exit 0; fi
           mkdir empty
           touch empty/offline.list
           sudo apt-get -o Dir::Etc::sourcelist="$PWD/empty/offline.list" -o Dir::Etc::sourceparts="$PWD/empty" \
@@ -166,9 +213,10 @@ jobs:
     timeout-minutes: 20
     permissions: {contents: read}
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix: {share: [1/3, 2/3, 3/3]}
     steps:
+      - *queue-current
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - uses: rknightion/.github/.github/actions/setup-just@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
@@ -200,20 +248,32 @@ jobs:
         env: {SHARE: '${{ matrix.share }}'}
   viewer-browser:
     needs: [changes, test-tools]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.test-tools.result == 'success' && needs.changes.outputs.browser == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.test-tools.result == 'success' && needs.changes.outputs.browser == 'full' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 25
     permissions: {contents: read}
     strategy:
-      fail-fast: false
-      matrix: {share: [1/4, 2/4, 3/4, 4/4]}
+      fail-fast: ${{ github.event_name == 'merge_group' }}
+      # Search occupies the first share. Pair shorter shares on the other
+      # three runners, each with its own browser, server and database.
+      matrix:
+        include:
+          - {share: 1/7, partner: ''}
+          - {share: 2/7, partner: 7/7}
+          - {share: 3/7, partner: 6/7}
+          - {share: 4/7, partner: 5/7}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *queue-current
+      - &browser-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - uses: rknightion/.github/.github/actions/setup-just@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - &browser-just
+        uses: rknightion/.github/.github/actions/setup-just@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
+      - &browser-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
-      - uses: rknightion/.github/.github/actions/setup-uv@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
+      - &browser-uv
+        uses: rknightion/.github/.github/actions/setup-uv@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
       - *restore-packages
       - *install-packages
       - *verify-audio
@@ -228,10 +288,39 @@ jobs:
           with sync_playwright() as api, api.chromium.launch() as browser:
               print(browser.version)
           PY
-      - if: matrix.share == '3/4'
+      - if: matrix.share == '3/7'
         run: just viewer-check-pointer
-      - run: just viewer-check-share "$SHARE"
-        env: {SHARE: '${{ matrix.share }}'}
+      - name: Run the assigned browser checks
+        timeout-minutes: 20
+        env:
+          SHARE: ${{ matrix.share }}
+          PARTNER: ${{ matrix.partner }}
+        run: |
+          if [ -n "$PARTNER" ]; then
+            just viewer-check-pair "$SHARE" "$PARTNER"
+          else
+            just viewer-check-share "$SHARE"
+          fi
+  viewer-smoke:
+    needs: [changes, test-tools]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.test-tools.result == 'success' && needs.changes.outputs.browser == 'smoke' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions: {contents: read}
+    steps:
+      - *queue-current
+      - *browser-checkout
+      - *browser-just
+      - *browser-python
+      - *browser-uv
+      - *restore-packages
+      - *install-packages
+      - *verify-audio
+      - *restore-db
+      - *load-db
+      - *verify-db
+      - run: echo "PLAYWRIGHT_BROWSERS_PATH=$HOME/ci-packages/browsers" >> "$GITHUB_ENV"
+      - run: just viewer-smoke
   # Run the quick checks once, before allocating runners to any expensive work.
   changes:
     needs: queue-proof
@@ -246,6 +335,7 @@ jobs:
       image: ${{ steps.paths.outputs.image }}
       bench: ${{ steps.paths.outputs.bench }}
       release: ${{ steps.paths.outputs.release }}
+      version: ${{ steps.paths.outputs.version }}
       quick: ${{ steps.quick.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -253,57 +343,26 @@ jobs:
       - id: paths
         env:
           EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.merge_group.base_sha }}
           BEFORE: ${{ github.event.before }}
           PROOF: ${{ needs.queue-proof.result }}:${{ needs.queue-proof.outputs.sha }}
         run: |
-          # Merge groups and manual runs take the full gate, without publishing.
-          ordinary=true database=true browser=true image=true bench=true release=false
-          if [ "$EVENT" = pull_request ]; then
-            # Both sides of a rename count. Git quotes paths with line breaks.
-            files=$(git diff --name-only --no-renames HEAD^1 HEAD)
-            if [ -n "$files" ]; then
-              ordinary=false database=false browser=false image=false bench=false
-              while IFS= read -r file; do
-                case "$file" in
-                  # The export tests and image smoke test consume these guides.
-                  docs/viewer/export.md) database=true ;;
-                  docs/viewer/deploy.md|docs/viewer/compose.example.yml) image=true ;;
-                  docs/*.md|docs.toml) ;;
-                  # The benchmark is loaded only by the bench command. Keep the
-                  # ordinary, image and benchmark gates even for the root guide.
-                  src/airsweeper/bench.py|tests/test_bench.py|README.md)
-                    ordinary=true image=true bench=true ;;
-                  tools/viewer/check_*.py) browser=true ;;
-                  # test_static runs Node over screen scripts, but not their CSS.
-                  src/airsweeper/viewer/static/screens/*.css)
-                    ordinary=true browser=true image=true ;;
-                  # Browser fixtures do not use helpers from these two suites.
-                  tests/viewer/test_static.py|tests/viewer/test_export.py) database=true ;;
-                  # Browser fixtures import helpers from viewer test modules.
-                  tests/viewer/test_*.py) database=true browser=true ;;
-                  src/airsweeper/viewer/*|tests/viewer/*|tools/viewer/*|docs/*)
-                    ordinary=true database=true browser=true image=true ;;
-                  *) ordinary=true database=true browser=true image=true bench=true ;;
-                esac
-              done <<< "$files"
-            fi
-          elif [ "$EVENT" = push ]; then
-            if [ "$GITHUB_REF" = refs/heads/main ] && [ "$PROOF" = "success:$GITHUB_SHA" ]; then
-              ordinary=false database=false browser=false bench=false
-            fi
-            files=$(git diff --name-only --no-renames "$BEFORE" HEAD)
-            if [ -n "$files" ] && grep -qvE '^(\.github/|renovate\.json$)' <<< "$files"; then release=true; fi
-          fi
-          printf '%s\n' "ordinary=$ordinary" "database=$database" "browser=$browser" \
-            "image=$image" "bench=$bench" "release=$release" >> "$GITHUB_OUTPUT"
+          python3 -I tools/ci_scope.py >> "$GITHUB_OUTPUT"
       - uses: rknightion/.github/.github/actions/setup-just@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
       - uses: rknightion/.github/.github/actions/setup-uv@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
       - id: quick
         if: github.event_name != 'push' || steps.paths.outputs.ordinary != 'false'
-        run: just hooks fmt-check lint typecheck test-leak leak
-        env: {LEAK_SCAN_PUBLIC_ONLY: '1'}
+        env:
+          LEAK_SCAN_PUBLIC_ONLY: '1'
+          ORDINARY: ${{ steps.paths.outputs.ordinary }}
+        run: |
+          just hooks fmt-check lint typecheck test-leak leak
+          # Keep the import check even when its ordinary shard is out of scope.
+          if [ "$ORDINARY" = false ]; then
+            uv run --locked python -m pytest -q tests/test_ci_dependencies.py
+          fi
 
   # Build amd64 once when the benchmark and image checks need the same image.
   build:
@@ -313,6 +372,7 @@ jobs:
     timeout-minutes: 15
     permissions: {contents: read}
     steps:
+      - *queue-current
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -338,10 +398,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix: {shard: [1, 2, 3, 4, 5, 6]}
     permissions: {contents: read}
     steps:
+      - *queue-current
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: {name: image-amd64, path: '${{ runner.temp }}'}
       - run: docker load --input "$RUNNER_TEMP/image.tar"
@@ -357,13 +418,14 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         include:
           - {arch: amd64, runner: ubuntu-latest}
           - {arch: arm64, runner: ubuntu-24.04-arm}
     permissions: {contents: read}
     steps:
+      - *queue-current
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - uses: rknightion/.github/.github/actions/setup-just@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
@@ -440,7 +502,7 @@ jobs:
     uses: rknightion/.github/.github/workflows/zizmor.yml@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
   ci-success:
     if: ${{ always() }}
-    needs: [queue-proof, test-tools, check, search-integration, viewer-browser, changes, build, bench, image, history-scans, secret-scan, actionlint, privacy-sweep, dependency-review, zizmor]
+    needs: [queue-proof, test-tools, check, search-integration, viewer-browser, viewer-smoke, changes, build, bench, image, history-scans, secret-scan, actionlint, privacy-sweep, dependency-review, zizmor]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -448,11 +510,12 @@ jobs:
       - env:
           PROOF: ${{ needs.queue-proof.result }}:${{ needs.queue-proof.outputs.sha }}
           QUICK: ${{ needs.changes.outputs.quick }}
+          VERSION: ${{ needs.changes.outputs.version }}
           TOOLS: ${{ needs.test-tools.result }}
           RESULTS: ${{ needs.changes.result }} ${{ needs.history-scans.result }} ${{ needs.secret-scan.result }} ${{ needs.zizmor.result }}
           ORDINARY: ${{ needs.changes.outputs.ordinary }}:${{ needs.check.result }}
           DATABASE: ${{ needs.changes.outputs.database }}:${{ needs.search-integration.result }}
-          BROWSER: ${{ needs.changes.outputs.browser }}:${{ needs.viewer-browser.result }}
+          BROWSER: ${{ needs.changes.outputs.browser }}:${{ needs.viewer-browser.result }}:${{ needs.viewer-smoke.result }}
           IMAGE: ${{ needs.changes.outputs.image }}:${{ needs.image.result }}
           BUILD: ${{ needs.changes.outputs.bench }}:${{ needs.build.result }}
           BENCH: ${{ needs.changes.outputs.bench }}:${{ needs.bench.result }}
@@ -462,22 +525,46 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           [ "$RESULTS" = 'success success success success' ] || exit 1
-          # Read the lookup directly, not the shard selection. Only PRs can
-          # omit individual checks. Other events need the full set or exact proof.
-          expected=true:success
+          # Check the selected browser job and the unselected one separately.
+          case "$BROWSER" in
+            full:success:skipped|smoke:skipped:success|none:skipped:skipped) ;;
+            *) echo "Unexpected browser result: $BROWSER"; exit 1 ;;
+          esac
+          case "$EVENT:$PROOF" in
+            push:success:*|schedule:success:*) ;;
+            push:*|schedule:*) exit 1 ;;
+            *:skipped:) ;;
+            *) exit 1 ;;
+          esac
+          case "$VERSION" in true|false) ;; *) exit 1 ;; esac
           quick=success
-          if [ "$EVENT" = push ] && [ "$GITHUB_REF" = refs/heads/main ] && [ "$PROOF" = "success:$GITHUB_SHA" ]; then
-            expected=false:skipped
-            quick=skipped
-          fi
-          [ "$QUICK" = "$quick" ] || exit 1
-          if [ "$EVENT" != pull_request ]; then
-            [ "$TOOLS" = success ] && [ "$IMAGE" = true:success ] || exit 1
-            for result in "$ORDINARY" "$DATABASE" "$BROWSER" "$BUILD" "$BENCH"; do
+          tools=success
+          if [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ]; then
+            if [ "$ORDINARY" = false:skipped ] && [ "$DATABASE" = false:skipped ] && [ "$BROWSER" = none:skipped:skipped ]; then
+              tools=skipped
+            fi
+          else
+            expected=true:success
+            browser=full:success:skipped
+            image=true:success
+            # Validate proof independently. A release always takes the full gate.
+            if [ "$GITHUB_REF" = refs/heads/main ] && [ "$PROOF" = "success:$GITHUB_SHA" ] && [ "$VERSION" = false ]; then
+              expected=false:skipped
+              browser=none:skipped:skipped
+              if [ "$EVENT" = push ]; then
+                quick=skipped
+              else
+                image=false:skipped
+                tools=skipped
+              fi
+            fi
+            [ "$BROWSER" = "$browser" ] && [ "$IMAGE" = "$image" ] || exit 1
+            for result in "$ORDINARY" "$DATABASE" "$BUILD" "$BENCH"; do
               [ "$result" = "$expected" ] || exit 1
             done
           fi
-          for result in "$ORDINARY" "$DATABASE" "$BROWSER" "$IMAGE" "$BUILD" "$BENCH"; do
+          [ "$QUICK" = "$quick" ] && [ "$TOOLS" = "$tools" ] || exit 1
+          for result in "$ORDINARY" "$DATABASE" "$IMAGE" "$BUILD" "$BENCH"; do
             case "$result" in
               true:success|false:skipped) ;;
               *) echo "Unexpected gate result: $result"; exit 1 ;;

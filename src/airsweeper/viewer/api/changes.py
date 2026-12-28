@@ -63,7 +63,8 @@ async def make(request: Request) -> Response:
 
     "value" null removes it. "was" is the value the page showed before a note, name or correction
     was edited. Give "items" (key and recording), or "selection" for a frozen list. A tag is given
-    by "tag", its name. A name or correction has its identity or field in "subject".
+    by "tag", its name (up to 120 characters when adding). A name or correction has its identity
+    or field in "subject".
     With a selection and no "was", each item must still have the value it had in the list.
     """
     return await _write(request, None)
@@ -110,6 +111,11 @@ def _validate(asked: dict[str, Any]) -> None:
         raise Problem("bad_kind", "Use the bookmarks address to save a measurement.")
     if "value" not in asked:
         raise Problem("bad_value", "Say what the new value is. Use null to remove it.")
+    # Older clients could save longer tags. Keep those removable.
+    if kind == "tag" and asked["value"] is not None:
+        tag = asked.get("tag")
+        if isinstance(tag, str) and len(tag) > 120:
+            raise Problem("bad_subject", "Give a tag of up to 120 characters.")
 
 
 async def _make(conn: AsyncConnection, asked: dict[str, Any]) -> JSONResponse:

@@ -536,7 +536,7 @@ def test_an_item_that_has_gone_moved_or_doubled(world: World) -> None:
     world.pg.execute("DROP INDEX radio.event_uid")
     key = moved["invented 3"]
     world.pg.execute(
-        """UPDATE radio.event e SET uid=left(%s,32)::uuid,event_key=%s FROM radio.recording r
+        """UPDATE radio.event e SET uid=left(%s,32)::uuid,event_key_bytes=decode(%s,'hex') FROM radio.recording r
         WHERE r.id=e.recording_id AND r.uid=%s""",
         (key, key, other),
     )

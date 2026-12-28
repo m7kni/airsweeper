@@ -6,9 +6,38 @@ reader: integrator
 
 # Clip sets
 
-A clip set holds the useful parts of one recording: short raw clips, a spectrum of the whole recording, and the reasons why other items have no clip. This page describes the files that the viewer reads. airsweeper has no command that makes them.
+A clip set holds the useful parts of one recording: short raw clips, a spectrum of the whole recording, and the reasons why other items have no clip. This page describes the files that the viewer reads.
 
 Set [`viewer.roots.clips`](../configuration.md) to the folder that holds the plans. The viewer's worker then lists the sets every five minutes and reads the new ones, the newest first. It needs an [edit connection](edits-and-backup.md), because it keeps what it finds in its own tables.
+
+## Build a set from a prepared survey
+
+Run `airsweeper viewer build-clips DATA NAME RECORDING OUTPUT --first FIRST --samples SAMPLES` in the airsweeper environment. `NAME` is the recording basename without the SigMF suffix. `RECORDING` is its viewer recording ID. Choose one uninterrupted cut of at most one second and at most 1,048,576 samples. `OUTPUT` is the folder that holds the plans. The command publishes a sealed set without changing the original or replacing an earlier set for that recording. Run it only on recordings whose samples you are allowed to retain in this output. The worker still needs to link the recording in PostgreSQL before the viewer can use the set and apply its usual sample policy.
+
+## Prepare clips for unknown signals
+
+Let the viewer worker finish indexing the signals and any existing sets first. Use a local database and a private, writable `viewer.roots.clips` folder. Run one writer at a time. Only use recordings whose full-band samples you may keep there.
+
+```sh
+airsweeper viewer bulk-clips DATA --prefix PREFIX --config CONFIG --bytes 100000000
+```
+
+`DATA` is your local prepared survey folder, with `recordings` and `spectra`. `PREFIX` is the path to that folder as the search copy knows it, before `/recordings/`. `CONFIG` is the viewer configuration file. The command reads the database through the viewer's read connection. It does not run decoders, send samples away or change originals.
+
+The batch uses the clear, unexplained signals on the Unknown page. A cut must cover the whole signal without gaps or silence and pass the viewer's [sample policy](signal.md) across its entire band. Several signals can share one cut. A known set takes precedence over the original, even when it does not cover every signal. Publishing a set also replaces direct access to other parts of that original in the viewer.
+
+The byte limit applies to all files newly published in this run, including the spectrum, index and manifest. Allow extra working space for one recording and a temporary cut. The command checks the set before publishing it in one rename. A set that will not fit stays unpublished. Smaller sets can still fit. Repeat the command after an interruption or with a larger budget. It checks existing sets and leaves them alone. A stopped process can leave a private `.bulk-` folder, which the worker ignores.
+
+### Check coverage before a retention decision
+
+Read the JSON totals. A successful exit means the batch finished, not that every signal has a clip. Absent counters mean zero.
+
+- `recordings` counts candidate recordings. Check that the expected recordings have been indexed. `sets`, `clips` and `bytes` count new output. `duplicates` counts repeated requests for the same cut.
+- `budget`, `partial` and `unreadable_set` count recordings needing more space or inspection. A damaged final set is never overwritten. Check the mount, archive, spectrum and manifest before retrying.
+- `existing` counts verified sets in the builder's folders. Wait for the worker to catalogue them, then repeat the command. `pending` counts signals awaiting that step. `covered` counts signals with a complete clip in the catalogue.
+- `missing_original` means the original is absent, removed or outside the supplied mapping. `incomplete` means there is not enough coverage or timing information. Neither means the channel was quiet. Check the prefix and mount. Investigate `unreadable` or `stale` after a refresh. Do not bypass `encrypted` or `excluded`.
+
+Check the [health totals](#files-that-go-or-change) and open the intended signals in the viewer to verify raw coverage. Keep the originals. These short cuts do not preserve the whole recording, and a batch report is not permission to remove anything.
 
 ## Folders
 

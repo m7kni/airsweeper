@@ -463,8 +463,9 @@ def _fix(bits: Ints, checks: Ints) -> Ints:
     return np.bitwise_xor.reduce(bits * checks, axis=-1)
 
 
-def block_decode(bits: Ints) -> Ints | None:
-    """BPTC (196,96) of TS 102 361-1 B.1.1; None if errors are left."""
+def block_rows(bits: Ints) -> Ints | None:
+    """The reserved bits R(2) to R(0) and the 96 bits of a block, BPTC (196,96) of
+    TS 102 361-1 B.1.1; None if errors are left."""
     grid = bits[np.arange(1, 196) * 181 % 196].reshape(13, 15).copy()
     for _ in range(3):
         columns = grid.T.copy()
@@ -476,7 +477,13 @@ def block_decode(bits: Ints) -> Ints | None:
         return None
     if np.bitwise_xor.reduce(grid.T * HAMMING_COLUMNS, axis=1).any():
         return None
-    return grid[:9, :11].ravel()[3:]
+    return grid[:9, :11].ravel()
+
+
+def block_decode(bits: Ints) -> Ints | None:
+    """The 96 bits of a block; None if errors are left."""
+    rows = block_rows(bits)
+    return None if rows is None else rows[3:]
 
 
 @cache
@@ -489,19 +496,24 @@ def _field() -> tuple[list[int], dict[int, int]]:
     return powers, {value: index for index, value in enumerate(powers)}
 
 
-def _header_control(info: Ints) -> Ints | None:
-    """The nine bytes of link control in a voice header, if the Reed-Solomon check passes."""
-    data = number(info.reshape(12, 8))
-    data[9:] ^= 0x96
+def reed_solomon_passes(data: Ints) -> bool:
+    """Whether the last three bytes check the ones before them, TS 102 361-1 B.3.6."""
     powers, logs = _field()
     for root in (1, 2, 3):
         total = 0
         for index, value in enumerate(data.tolist()):
             if value:
-                total ^= powers[(logs[value] + root * (11 - index)) % 255]
+                total ^= powers[(logs[value] + root * (len(data) - 1 - index)) % 255]
         if total:
-            return None
-    return data[:9]
+            return False
+    return True
+
+
+def _header_control(info: Ints) -> Ints | None:
+    """The nine bytes of link control in a voice header, if the Reed-Solomon check passes."""
+    data = number(info.reshape(12, 8))
+    data[9:] ^= 0x96
+    return data[:9] if reed_solomon_passes(data) else None
 
 
 def _embedded_control(parts: list[Ints]) -> Ints | None:

@@ -203,8 +203,8 @@ def test_pager_lists_skip_unrelated_frames(world: World, group_name: str, expect
     made.heard("pocsag-512-batch", 2, decoded={"type": "batch"})
     made.heard("example", 3, decoded={"type": "state"})
     load(world, made)
-    world.pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key,recording_id,decoder_id,protocol_id,kind,checked)
-        SELECT t+i*interval '1 second',freq_hz,md5(i::text)::uuid,repeat(md5(i::text),2),recording_id,decoder_id,protocol_id,kind,checked
+    world.pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,decoder_id,protocol_id,kind,checked)
+        SELECT t+i*interval '1 second',freq_hz,md5(i::text)::uuid,decode(repeat(md5(i::text),2),'hex'),recording_id,decoder_id,protocol_id,kind,checked
         FROM (SELECT e.* FROM radio.event e JOIN radio.protocol p ON p.id=e.protocol_id WHERE p.name='example') seed
         CROSS JOIN generate_series(1,3000) i""")
     world.pg.execute("ANALYZE radio.event")

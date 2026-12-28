@@ -240,9 +240,18 @@ colour code and the time on air in `duration_s`. Every idle burst must pass its 
 code and product code and hold the exact message of the standard. The message has no
 CRC, so it does not count in the CRC totals. If one slot is busy there is no idle row.
 
-Some systems change the checksum of their signalling to keep other radios out. Every
-such message counts as a failed CRC, and the reader saves nothing of it. Clear signals
-with failures only point to this. Weak signals fail now and then and pass in between.
+Some Motorola systems change the check of their signalling to keep other radios out. It then also
+covers a secret access word. The message stays in clear, and one reserved bit marks the block. The
+reader tries this form only on a marked block that fails the standard check, and only with the
+vendor’s default word, which [DSD-FME](https://github.com/lwvmobile/dsd-fme/blob/audio_work/src/crypt-md5.c)
+publishes. It covers control blocks, data headers, privacy headers, voice headers and terminators.
+Such a row has `access_restricted`. This is not encryption, which is still read from the message
+itself. Embedded link control and multi-block headers of this form are not read. The data, privacy
+and voice headers have only been tested on made-up transmissions.
+
+On a system with a word of its own, every such message counts as a failed CRC, and the reader
+saves nothing of it. Clear signals with failures only point to this. Weak signals fail now and
+then and pass in between.
 
 An offline caller can use `listen_dmr.read(iq, rate, "dmr")` on one channel
 or cut. It returns rows with offsets in seconds and separate CRC pass and
@@ -420,7 +429,11 @@ airsweeper listen query --kind positions --format geojson --output fixes.geojson
 
 Query defaults to JSON lines from `calls/listen.db`. Use `--from` and `--to` for a time range, `--words` for an indexed phrase or `--text` for a substring. Export to a new file. An import reads the named folders and leaves the reports in place. A position needs an explicit passing check, including on import. Older reports without a check need a fresh decode.
 
-The packet modes `mpt` and `telemetry-4fsk` require both storage options. MPT checks the word after each sync and reads its category or channel assignment. When the preceding system word also passes its own check, the row includes the control system code. Aloha and acknowledgement rows include their function and parameters. Where direction is unknown, both request and ahoy interpretations are labelled separately. The telemetry reader saves unstuffed octets after checking the HDLC frame. Neither interprets proprietary applications. Tests use generated signals.
+The packet modes `mpt` and `telemetry-4fsk` require both storage options. The telemetry reader saves unstuffed octets after checking the HDLC frame. Tests use generated signals.
+
+MPT checks the word after each sync. A checked preceding system word identifies the transmitting system and resolves the direction of requests and invitations. Where direction is unknown the reader keeps both interpretations. An Aloha invitation describes access to the channel. Its `frame_slots` value is zero when no new frame starts. A traffic assignment uses a separate GTC word.
+
+A BCAST row names the setting in `broadcast`. Its `broadcast_system` may differ from the transmitting system. The reader keeps spare bits and shows their possible Band III meanings under `mpt1343`. Use those values only when that profile applies to the network. Reserved and operator-defined broadcasts keep their numeric fields.
 
 ### Read VHF aviation messages
 
@@ -441,6 +454,16 @@ The writer keeps reader fields under `decoded` and copies typed lists to the top
 With both `--database` and `--save-data`, use `--mode ax25` for packet radio, including APRS. Centre 300 baud SSB between the two tones. For 1200 baud Bell 202 and 4800 or 9600 baud scrambled direct FSK, tune to the FM carrier. The `il2p` and `fx25` modes also require the inner AX.25 frame check after Reed–Solomon correction. The private store keeps the addresses, path, control, information and frame bytes without the FCS. An IL2P frame without a valid trailer can still count as a detection.
 
 Use `--mode pocsag-512-batch` with the same storage options to recover individual words when a full page is unavailable. Each batch needs at least four uncorrected words with valid BCH and parity, or five if the sync has one error. At least two words must differ. The reader saves their indices and values without guessing missing words.
+
+### Read Mode S and UAT
+
+Use the private database and data export options together. These readers need no external decoder. The tests use invented recordings.
+
+At 1090 MHz, `ads-b` reads direct extended squitters. `mode-s` also reads all-call replies. For a reply carrying a radar code, it needs a clean DF17 or zero-code DF11 with the same aircraft address anywhere in the cut. It does not save the radar code or the raw reply carrying it.
+
+Address parity (AP) matches an address but does not independently check the message. `mode-s` counts an AP reply only after a clean DF17 or zero-code DF11 from that aircraft in the previous 60 seconds. AP replies cannot confirm an address or renew that time limit. They carry no saved identity or raw frame. The first reply gives a count only. A second reply from the same aircraft within 60 seconds can give a matching squawk or an altitude consistent with the time between replies.
+
+An airborne position needs an even and an odd report from the same source within ten seconds of each other in one cut. Neither mode guesses a surface position. At 978 MHz, `uat` reads aircraft state vectors and FIS-B product headers, not product bodies.
 
 ## Decode a channel in memory
 
@@ -676,15 +699,73 @@ Use `--mode` with one of the following names.
 
 * Packet formats include `e9ca`, `fhss-23000`, `cc-76800`, `paired-fsk`, `paired-2400`, `si443x`, `v23-kermit` and `manchester-7812`. The last keeps the time, size and check of a message but none of its contents, which look like the changing code of a key.
 * Meter formats include `mbus-2400`, `mbus-n-b`, `wmbus`, `wize-ld1200` and `zigbee-subghz`.
-* Home and sensor formats include `ramses2`, `zwave`, `x3d`, `toyota-tpms`, `telemetry-crc8`, `sensor-rtl433` and `eurochron`. The external rtl_433 program supplies X3D, Toyota, sensor-rtl433 and Eurochron. Eurochron lacks a checksum and goes into observations.
+* Home and sensor formats include `ramses2`, `zwave`, `x3d`, `toyota-tpms`, `telemetry-crc8`, `sensor-rtl433` and `eurochron`. The external rtl_433 program supplies X3D, Toyota, sensor-rtl433 and a fallback for Eurochron. The `eurochron` reader checks for Nexus-TH first because the same pulses can fit both layouts with different readings. Three matching rows support an observation, not a checked message. Earlier results change only if you read the original recordings again.
 * Radio profiles include `lora`, `meshtastic` and `meshcore`. Check the scope of the integrity result on each row. A valid header alone cannot verify a payload. With a passing PHY CRC-16, the reader returns clear LoRa APRS text or public Meshtastic and LoRaWAN data headers. The Meshtastic application port is inside the protected body. LoRaWAN exposes the low 16 bits of the counter and an optional port. Its MIC is unchecked. Other bodies stay private.
 
 For an already centred complex64 array, pass its actual sample rate as `channel_rate` to `decode_channel`. Device modes default to their rate in `listen_devices.DEVICES`. The original recording rate determines absolute sample offsets.
+
+A mode's default rate is not a measured minimum. For example, `listen` selects 500 ksample/s for `ramses2`. A 100 kHz harvest channel from a 1 MS/s recording keeps 250 ksample/s in its saved clip. The same invented RAMSES frames passed their checks at 200, 250 and 500 ksample/s. This does not establish a lower limit on real signals.
+
+For `tyre-rtl433`, keep the original recording if you might need a wider channel. The planner uses the observed width, which can cover only part of a burst. Resampling a clip cannot restore the missing frequencies. On a missed train of Renault tyre bursts, the reader can retry once at the channel's own 250 or 500 ksample/s. It requires matching readings from separate bursts. No checked result means no packet passed, not that the channel was silent. A missing or failed `rtl_433` is an error.
 
 Use `cc-50000` for coherent 50 kbaud packets with a passing CRC. The `repeated-ppm`, `fsk-30000`, `fsk-2504`, `polled-20000`, `pulse-12` and `ffsk-3b28` modes retain framing observations only. The command writes them to the SQLite observations table and excludes them from checked messages.
 
 Use `qam-10000` for bursts of 10 kbaud QAM packet radio in a 12.5 kHz channel. Each burst gives a row with its start and its measured length. A QPSK frame that passes its BCH code is a checked message. Every other burst, including all in 16QAM and 64QAM, is an observation. The rows hold the lengths from the header and the frame, never the contents. The maker and the meaning are unknown.
 
+
+#### How much does a 30 kbaud match tell you?
+
+Both the sweep and `fsk-30000` keep a size measurement when the framing fits,
+even if the empirical CRC-8/MAXIM-DOW check fails or the tail is up to six bits
+short. The first two bytes after sync are **unprotected**. The first supplies the
+length for framing only. Neither reader saves the packet or identifies the transmitter.
+
+Listening reports only `measured` observations. A sweep can report `decoded`
+for the format alone, only on channels with at least one matching check. The
+sweep must finish every channel tried for this format and have full coverage
+with no known sample loss. A cut cannot establish this.
+
+The sweep counts all `n` distinct complete packets with the required framing
+and length, including failed checks. A short tail is not a trial. The sweep
+counts `k` matches among them. Copies with identical protected bytes and
+terminal byte count once across all windows and channels in the recording,
+even if the unprotected header differs. Different terminal bytes for the same
+body count as separate trials. Assuming independent uniform terminal bytes,
+the chance of at least `k` matches in `n` trials is the binomial upper tail
+with probability `1/256` per trial. The sweep tests this once at the end and
+requires a result strictly below `0.000001`. Three matches in five qualify.
+Three in six do not. This model need not hold for other structured signals.
+
+For a noise estimate, suppose the bits **after** burst selection, clock fitting
+and slicing are independent and equally likely within each candidate. Each
+active run gets one start, one clock and one polarity. Count all nine possible
+sync starts after 60 to 68 symbols, including non-byte alignments. At most
+three of the first 59 transitions can be missing. Either initial bit works.
+Then 16 sync bits must match, one of two length bytes must follow and the
+terminal byte must agree. Adding the chances gives an upper bound per run of
+`9 × (1 + 59 + 1711 + 32509) / 2^59 × 2 / 2^32`. This does not assume that
+overlapping searches are independent.
+
+For a whole recording, add the run limits for every window of every channel
+and piece in both readers, counting overlaps again. Runs in a window are
+disjoint and longer than 270 symbols. For `N` samples at `fs` samples per
+second, count at most `floor(N × 30000 / (270 × fs))` runs. For example,
+on one continuous four-second channel at 240000 samples per second:
+
+* The sweep searches three 1.32 second windows and one second: at most `3 × 146 + 111` runs.
+* Listening searches three 1.015 second windows and one second: at most `3 × 112 + 111` runs.
+
+That gives at most 996 runs or 8964 sync starts, so the model puts the chance
+of any check agreement below `2.49 × 10^-19` per such recording. For framing
+alone multiply by 256, giving less than `6.36 × 10^-17`. Filtering and the fitted
+clock and threshold can correlate bits. This is not a guarantee for radio noise
+or interference.
+
+Neither reader reported a match in 16 synthetic noise recordings of that size
+(64 seconds in total). The two readers saw the same recordings. With zero hits
+in 16 independent trials, the one-sided 95% upper confidence limit for a hit in
+either reader is `1 - 0.05^(1/16)`, about 17%. The test does not establish a
+one-in-a-million rate.
 
 ### Times from external readers
 

@@ -12,12 +12,13 @@ import re
 import stat
 from collections import Counter, defaultdict
 from collections.abc import Iterable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 from typing import Any, LiteralString
 from urllib.parse import urlsplit
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
@@ -433,6 +434,49 @@ async def show_list(request: Request) -> JSONResponse:
     return JSONResponse({**status, "recordings": found, "after": after, "unchecked": unchecked})
 
 
+async def show_latest_night(request: Request) -> JSONResponse:
+    """Return the latest night with a recording, no later than the given local date.
+
+    A night runs from 18:00 to 08:00 the next day, rounded out to whole UTC hours for
+    the counts. A recording ending in the daytime can only belong to the preceding night
+    or an earlier one. For each recording, only its last possible night and the one before
+    can win: if it misses both, it cannot have started early enough to reach an older night.
+    """
+    _only(request, "last", "zone")
+    given = request.query_params.get("last", "")
+    try:
+        last = date.fromisoformat(given)
+        if last.isoformat() != given or not 1 < last.year < 9999:
+            raise ValueError
+    except ValueError as error:
+        raise Problem("bad_date", "Give the last night as a date, such as 2025-01-01.") from error
+    try:
+        zone = ZoneInfo(request.query_params.get("zone", "")).key
+    except (ValueError, OSError, KeyError) as error:
+        raise Problem("bad_zone", "Choose a time zone such as Europe/London.") from error
+    async with _open(request) as conn:
+        [row] = await _rows(
+            conn,
+            """WITH spans AS (
+                SELECT start,start+coalesce(seconds,0)*interval '1 second' AS finish
+                FROM radio.recording
+            )
+            SELECT max(n.day) AS night FROM spans
+            CROSS JOIN LATERAL (
+                SELECT least(%(last)s,(greatest(start,finish) AT TIME ZONE %(zone)s)::date) AS day
+            ) latest
+            CROSS JOIN LATERAL (VALUES (latest.day),(latest.day-1)) n(day)
+            CROSS JOIN LATERAL (
+                SELECT date_trunc('hour',(n.day+time '18:00') AT TIME ZONE %(zone)s,'UTC') AS lo,
+                    date_trunc('hour',((n.day+1+time '08:00') AT TIME ZONE %(zone)s)
+                        + interval '1 hour' - interval '1 microsecond','UTC') AS hi
+            ) bounds
+            WHERE start<hi AND (start>=lo OR finish>lo)""",
+            {"last": last, "zone": zone},
+        )
+    return JSONResponse({"night": row["night"].isoformat() if row["night"] else None})
+
+
 async def show_choices(request: Request) -> JSONResponse:
     """List the receivers, stages and sample rates that recordings have."""
     async with _open(request) as conn:
@@ -796,9 +840,11 @@ async def show_first(request: Request) -> JSONResponse:
     async with _open(request) as conn:
         rows = await _rows(
             conn,
-            """SELECT scheme,value,first_t AS first FROM radio.party
-            WHERE first_t>=%(start)s AND first_t<%(end)s
-            ORDER BY first_t DESC,id LIMIT %(limit)s""",
+            """SELECT p.scheme,p.value,min(p.first_t) AS first FROM radio.party p
+            WHERE p.first_t>=%(start)s AND p.first_t<%(end)s AND NOT EXISTS (
+                SELECT FROM radio.party earlier WHERE earlier.scheme=p.scheme
+                AND earlier.value=p.value AND earlier.first_t<%(start)s)
+            GROUP BY p.scheme,p.value ORDER BY first DESC,p.scheme,p.value LIMIT %(limit)s""",
             {"start": start, "end": end, "limit": limit + 1},
         )
         found = [
@@ -844,6 +890,7 @@ async def show_live(request: Request) -> JSONResponse:
 
 routes = [
     Route("/recordings", show_list),
+    Route("/recordings/latest-night", show_latest_night),
     Route("/recordings/choices", show_choices),
     Route("/recordings/timeline", show_timeline),
     Route("/recordings/jobs", show_jobs),

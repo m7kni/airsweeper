@@ -410,19 +410,47 @@ def rebuild(db, *, replica=False, overrides=(), grants=None):
     return counts
 
 
+def _create_members(db, replica):
+    target = "call(event_id)" if replica else "calls(id)"
+    copy_action = "CASCADE" if replica else "SET NULL"
+    db.execute(f"""CREATE TABLE IF NOT EXISTS conversation_members(
+      conversation TEXT REFERENCES conversations ON DELETE CASCADE,
+      ordinal INTEGER NOT NULL, call BIGINT PRIMARY KEY REFERENCES {target} ON DELETE CASCADE,
+      copy_of BIGINT REFERENCES {target} ON DELETE {copy_action}, speaker TEXT, gap_seconds DOUBLE PRECISION,
+      UNIQUE(conversation,ordinal))""")
+    if not replica:
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS conversation_member_copy ON conversation_members(copy_of)"
+        )
+
+
+def upgrade_members(db: sqlite3.Connection) -> None:
+    """Replace the local copy constraint under the writer's open lock, before any call deletion."""
+    # Dropping the old table with foreign keys on would erase the speaker rows.
+    # Keep their reference to the original name, and roll back the whole swap on error.
+    db.execute("PRAGMA foreign_keys=OFF")
+    try:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TEMP TABLE saved_members AS SELECT * FROM main.conversation_members")
+            db.execute("DROP TABLE main.conversation_members")
+            _create_members(db, False)
+            db.execute("INSERT INTO main.conversation_members SELECT * FROM temp.saved_members")
+            db.execute("DROP TABLE temp.saved_members")
+            if db.execute("PRAGMA foreign_key_check(conversation_members)").fetchone():
+                raise sqlite3.IntegrityError("invalid conversation membership")
+    finally:
+        db.execute("PRAGMA foreign_keys=ON")
+
+
 def _rebuild(db, replica, overrides, grants):
     if not replica and not db.in_transaction:
         db.execute("BEGIN IMMEDIATE")
-    target = "call(event_id)" if replica else "calls(id)"
     stamp = "timestamptz" if replica else "TEXT"
     db.execute(f"""CREATE TABLE IF NOT EXISTS conversations(
       id TEXT PRIMARY KEY, version INTEGER NOT NULL, reason TEXT NOT NULL,
       uncertain INTEGER NOT NULL, start_utc {stamp}, end_utc {stamp})""")
-    db.execute(f"""CREATE TABLE IF NOT EXISTS conversation_members(
-      conversation TEXT REFERENCES conversations ON DELETE CASCADE,
-      ordinal INTEGER NOT NULL, call BIGINT PRIMARY KEY REFERENCES {target} ON DELETE CASCADE,
-      copy_of BIGINT REFERENCES {target} ON DELETE CASCADE, speaker TEXT, gap_seconds DOUBLE PRECISION,
-      UNIQUE(conversation,ordinal))""")
+    _create_members(db, replica)
     saved_speakers = False
     if replica:
         db.execute("""CREATE OR REPLACE VIEW conversation_parts AS
@@ -434,9 +462,6 @@ def _rebuild(db, replica, overrides, grants):
         from airsweeper.listen_store import install_call_observations
 
         install_call_observations(db)
-        db.execute(
-            "CREATE INDEX IF NOT EXISTS conversation_member_copy ON conversation_members(copy_of)"
-        )
         saved_speakers = (
             db.execute("""SELECT 1 FROM main.sqlite_schema
             WHERE type='table' AND name='transcript_speakers'""").fetchone()

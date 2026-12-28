@@ -14,9 +14,9 @@ INSERT INTO decoder(name,version)
 CREATE TEMP TABLE ready ON COMMIT DROP AS
   SELECT i.*,p.id pid,d.id did,nextval(pg_get_serial_sequence('event','id')) eid
   FROM incoming i JOIN protocol p ON p.name=i.protocol JOIN decoder d ON d.name=i.reader AND d.version=i.version;
-INSERT INTO event(id,t,sample_start,freq_hz,uid,event_key,recording_id,seconds,bandwidth_hz,snr_db,level_db,
+INSERT INTO event(id,t,sample_start,freq_hz,uid,event_key_bytes,recording_id,seconds,bandwidth_hz,snr_db,level_db,
   protocol_id,decoder_id,kind,checked,encrypted,frame_type,fields,raw) OVERRIDING SYSTEM VALUE
- SELECT eid,t,(v->>'sample_offset')::bigint,hz,uid,event_key,rid,
+ SELECT eid,t,(v->>'sample_offset')::bigint,hz,uid,decode(event_key,'hex'),rid,
  coalesce(v->>'seconds',v->>'duration_s',f->>'duration_s')::real,coalesce(v->>'width_hz',f->>'width_hz')::real,
  coalesce((v->>'snr')::real,(f->>'snr_db')::real),coalesce(v->>'level_db',f->>'level_db')::real,pid,did,kind,
  (CASE v->>'passed' WHEN '1' THEN 'passed' WHEN '0' THEN 'failed' ELSE 'none' END)::check_state,
@@ -34,7 +34,7 @@ INSERT INTO event(id,t,sample_start,freq_hz,uid,event_key,recording_id,seconds,b
 INSERT INTO document(event_id,t,freq_hz,protocol_id,text,text_hash)
  SELECT eid,t,hz,pid,v->>'text',substr(encode(sha256(convert_to(v->>'text','UTF8')),'hex'),1,32)::uuid
  FROM ready WHERE nullif(trim(v->>'text'),'') IS NOT NULL AND v->>'encrypted'='0';
-INSERT INTO call SELECT eid,coalesce(v->>'status','unknown'),(v->>'slot')::smallint,
+INSERT INTO call(event_id,status,slot,colour,mp3,audio_seconds) SELECT eid,coalesce(v->>'status','unknown'),(v->>'slot')::smallint,
  CASE WHEN lower(protocol)='dmr' THEN
    coalesce(f->>'colour',substring(f->>'code' FROM '^CC (0?[0-9]|1[0-5])$'))::smallint
  END,v->>'mp3',(v->>'seconds')::real FROM ready WHERE kind='call';
@@ -54,30 +54,32 @@ INSERT INTO signal_shape(event_id,group_id,modulation,symbol_rate,deviation_hz,s
    coalesce(v->>'sync',f->>'sync') sync,coalesce(v->>'layout',f->>'layout') layout) s
  LEFT JOIN signal_group g ON g.label=coalesce(v->>'group_id',f->>'group_id') WHERE kind='signal';
 CREATE TEMP TABLE people ON COMMIT DROP AS
- SELECT DISTINCT eid,t,x->>'scheme' scheme,x->>'value' value,x->>'role' role FROM ready,
- jsonb_array_elements(f->'parties') x;
-INSERT INTO party(scheme,value,first_t,last_t)
- SELECT scheme,value,min(t),max(t) FROM people GROUP BY scheme,value
- ON CONFLICT(scheme,value) DO UPDATE SET first_t=least(party.first_t,excluded.first_t),last_t=greatest(party.last_t,excluded.last_t);
-INSERT INTO event_party SELECT eid,p.id,role,t FROM people JOIN party p USING(scheme,value);
+ SELECT DISTINCT eid,t,x->>'scheme' scheme,x->>'value' value,x->>'role' role,party_network(x,f) network
+ FROM ready, jsonb_array_elements(f->'parties') x;
+INSERT INTO party(scheme,network,value,first_t,last_t)
+ SELECT scheme,network,value,min(t),max(t) FROM people GROUP BY scheme,network,value
+ ON CONFLICT(scheme,network,value) DO UPDATE SET first_t=least(party.first_t,excluded.first_t),last_t=greatest(party.last_t,excluded.last_t);
+INSERT INTO event_party(event_id,party_id,role,t)
+ SELECT eid,p.id,role,t FROM people JOIN party p USING(scheme,network,value);
 CREATE TEMP TABLE owners ON COMMIT DROP AS
- SELECT eid,min(p.id) party_id FROM people JOIN party p USING(scheme,value)
+ SELECT eid,min(p.id) party_id FROM people JOIN party p USING(scheme,network,value)
  WHERE role IN ('sender','source','device') GROUP BY eid HAVING count(DISTINCT p.id)=1;
-INSERT INTO position SELECT eid,party_id,t,
+INSERT INTO position(event_id,party_id,t,geog,altitude_m,speed_kmh,course_deg,format) SELECT eid,party_id,t,
  ST_SetSRID(ST_MakePoint((v->>'longitude')::float8,(v->>'latitude')::float8),4326)::geography,
  coalesce(v->>'altitude',f->>'altitude_m')::real,
  coalesce(v->>'speed',f->>'speed_kmh')::real,
  coalesce(v->>'course',f->>'course_deg')::real,v->>'format'
  FROM ready LEFT JOIN owners USING(eid) WHERE v->>'latitude' IS NOT NULL AND v->>'passed'='1' AND v->>'encrypted'='0';
-INSERT INTO measurement SELECT r.eid,coalesce(p.id,o.party_id),r.t,x->>'name',(x->>'value')::float8,x->>'unit'
+INSERT INTO measurement(event_id,party_id,t,name,value,unit) SELECT r.eid,coalesce(p.id,o.party_id),r.t,x->>'name',(x->>'value')::float8,x->>'unit'
  FROM ready r LEFT JOIN owners o USING(eid)
  CROSS JOIN LATERAL jsonb_array_elements(f->'measurements') x
- LEFT JOIN party p ON p.scheme=x->'party'->>'scheme' AND p.value=x->'party'->>'value';
+ LEFT JOIN party p ON p.scheme=x->'party'->>'scheme' AND p.value=x->'party'->>'value'
+ AND p.network=party_network(x->'party',r.f);
 -- Hourly rollup
 CREATE TEMP TABLE changed_hours ON COMMIT DROP AS
  SELECT DISTINCT date_trunc('hour',t) AS hour FROM ready UNION SELECT hour FROM removed;
 DELETE FROM activity_hour USING changed_hours c WHERE activity_hour.hour=c.hour;
-INSERT INTO activity_hour SELECT c.hour,e.protocol_id,(e.freq_hz/1000000)::smallint,e.kind,count(*),coalesce(sum(e.seconds),0)
+INSERT INTO activity_hour(hour,protocol_id,freq_mhz,kind,events,seconds) SELECT c.hour,e.protocol_id,(e.freq_hz/1000000)::smallint,e.kind,count(*),coalesce(sum(e.seconds),0)
  FROM event e JOIN changed_hours c ON e.t>=c.hour AND e.t<c.hour+interval '1 hour' GROUP BY 1,2,3,4;
 CREATE TEMP TABLE touched ON COMMIT DROP AS
  SELECT rid,did FROM ready UNION SELECT recording_id,decoder_id FROM removed;
@@ -93,4 +95,4 @@ DELETE FROM signal_group g WHERE NOT EXISTS(SELECT FROM signal_shape WHERE group
 -- Queries and individual transcript readings have no document of their own.
 DELETE FROM embedding e WHERE NOT EXISTS(SELECT FROM document d WHERE d.text_hash=e.text_hash)
  AND NOT EXISTS(SELECT FROM embedding_send s WHERE s.model=e.model AND s.text_hash=e.text_hash);
-DELETE FROM recording r WHERE NOT EXISTS(SELECT FROM event WHERE recording_id=r.id);
+DELETE FROM recording r WHERE r.receiver_profile_id IS NULL AND NOT EXISTS(SELECT FROM event WHERE recording_id=r.id);

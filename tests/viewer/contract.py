@@ -11,10 +11,13 @@ import httpx
 import pytest
 from jsonschema import Draft202012Validator
 from jsonschema.protocols import Validator
+from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from airsweeper.viewer import api
+from airsweeper.viewer.request_telemetry import RequestTelemetry
+from airsweeper.web.app import Guard
 
 _ROUTES = [route for route in api.discover() if isinstance(route, Route)]
 
@@ -41,7 +44,11 @@ def _check(client: TestClient, reply: httpx.Response) -> None:
         if not route.path_regex.fullmatch(path) or request.method not in (route.methods or ()):
             continue
         key = api.PREFIX + route.path_format
-        validator = _contract(client.app.app.state.openapi)
+        app = client.app
+        while isinstance(app, (Guard, RequestTelemetry)):
+            app = app.app
+        assert isinstance(app, Starlette)
+        validator = _contract(app.state.openapi)
         document = validator.schema
         assert isinstance(document, dict)
         operation = document["paths"][key][request.method.lower()]

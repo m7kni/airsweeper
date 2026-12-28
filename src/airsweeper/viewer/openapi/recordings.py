@@ -61,6 +61,7 @@ _SETTINGS = {
     "allowed": arr(enum(*embedding.TYPES)),
     "daily": I | {"minimum": 1, "maximum": 1_000_000, "description": "Tokens per UTC day."},
 }
+_MEANING = {"read": arr(ref("SearchTerm")), "filter": ref("Filter"), "hybrid": B}
 _OPTIONS = {
     **_SETTINGS,
     "revision": I,
@@ -91,6 +92,7 @@ _LIVE = {
     "seconds": N,
     "asked": T,
     "state": enum("running", "saving", "complete", "partial", "failed"),
+    "optional": {"save_note": S},
     "reason": S,
     "began": _WHEN,
     "ended": _WHEN,
@@ -141,6 +143,7 @@ SCHEMAS = {
         centre_hz=nullable(I),
         rate_hz=nullable(I),
         gain=nullable(N),
+        optional={"gains": arr(N), "rates": arr(I), "usable_hz": nullable(I)},
         low_hz=nullable(I),
         high_hz=nullable(I),
         recording=nullable(S),
@@ -159,6 +162,17 @@ OPERATIONS = {
             "Recordings overlapping [from, to). Duration and centre frequency bounds are inclusive. "
             "Use Hz for low, high and rate. With media_missing, unchecked counts storage failures. "
             "An empty page can still have a next page."
+        ),
+    ),
+    "GET /recordings/latest-night": op(
+        obj(night=nullable(_DAY)),
+        query={
+            "last": required(_DAY | {"description": "Latest eligible local evening, inclusive."}),
+            "zone": required(S | {"description": "IANA time zone used to find local nights."}),
+        },
+        description=(
+            "A night runs from 18:00 to 08:00 the next day, rounded out to whole UTC hours. "
+            "Returns the evening date of the latest night overlapping a recording, or null."
         ),
     ),
     "GET /recordings/choices": op(
@@ -278,8 +292,9 @@ OPERATIONS = {
     ),
     "POST /meaning/query": op(
         either(
-            obj(**_OPTIONS, words=I, tokens=I, query=S),
+            obj(**_OPTIONS, **_MEANING, words=I, tokens=I, query=S),
             obj(
+                **_MEANING,
                 items=arr(
                     obj(
                         key=KEY,
@@ -306,10 +321,12 @@ OPERATIONS = {
                 "zone": S,
                 "filter": ref("Filter"),
                 "send": B | {"default": False},
+                "hybrid": B | {"default": True},
                 "after": AFTER,
             },
         ),
         description="Reuse a cached query. For new words, preview the cost unless send is true. "
+        "By default combine word and vector rankings. Set hybrid to false for vectors alone. "
         "Returns up to 50 different texts. Pass after with the same search for more.",
     ),
     "GET /live": op(

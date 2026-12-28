@@ -77,6 +77,8 @@ def test_packet_cli(tmp_path, capsys, mode):
             assert row["decoded"]["valid_words"] == 5
         else:
             assert bytes.fromhex(row["decoded"]["frame_hex"]) == raw
+        if mode == "fx25":
+            assert row["parties"] == [{"scheme": "callsign", "role": "sender", "value": "TEST2-1"}]
     assert "TEST1" not in str(capsys.readouterr())
 
 

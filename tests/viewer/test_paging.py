@@ -138,7 +138,8 @@ def test_one_short_key_in_two_recordings(postgres, tmp_path: Path) -> None:
     for number, uid in pg.execute("SELECT id,uid FROM radio.recording ORDER BY uid").fetchall():
         key = short + str(number) * 32
         pg.execute(
-            "UPDATE radio.event SET uid=%s,event_key=%s WHERE recording_id=%s", (short, key, number)
+            "UPDATE radio.event SET uid=%s,event_key_bytes=decode(%s,'hex') WHERE recording_id=%s",
+            (short, key, number),
         )
         expected.append({"key": key, "recording": uid.hex})
     assert _read(dsn, lambda c: ids.find(c, short)) == {"items": expected, "several": True}

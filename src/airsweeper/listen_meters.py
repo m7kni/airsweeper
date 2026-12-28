@@ -11,7 +11,7 @@ from airsweeper.detectors import srd, telemetry
 from airsweeper.listen_srd import bursts, frames
 
 NAME = "listen_meters"
-VERSION = 4
+VERSION = 5
 MODES = ("mbus-2400", "mbus-n-b", "wmbus", "knx-rf", "wize-ld1200", "zigbee-subghz")
 
 
@@ -71,12 +71,14 @@ def records(body):
         if pos == len(body):
             break
         marker = pos
-        vif = body[pos]
+        # Bit 7 announces a VIFE, not part of the primary unit code.
+        vif = body[pos] & 0x7F
         pos += 1
         while body[pos - 1] & 128 and pos < len(body):
             pos += 1
-        if body[pos - 1] & 128 or vif & 127 == 124:
+        if body[pos - 1] & 128 or vif == 124:
             break
+        extensions = body[marker + 1 : pos]
         n = (0, 1, 2, 3, 4, 4, 6, 8, 0, 1, 2, 3, 4, 0, 6)[code]
         if code == 13:
             if pos == len(body) or body[pos] >= 192:
@@ -94,6 +96,10 @@ def records(body):
         }
         values.append(entry)
         pos += n
+        # M-Bus appendix 8.4.5: positive and negative accumulation leave the
+        # scale and unit intact. Keep other modifiers raw, even in a chain.
+        if any(ext & 0x7F not in (0x3B, 0x3C) for ext in extensions):
+            continue
         unit = _unit(vif)
         if not unit or not data or code == 13:
             continue
@@ -102,10 +108,12 @@ def records(body):
             if not math.isfinite(value):
                 continue
         elif code > 8:
+            # EN 13757-3 signed packed BCD: only the highest nibble may be F.
             digits = data[::-1].hex()
-            if not digits.isdecimal():
+            magnitude = digits.removeprefix("f")
+            if not magnitude.isdecimal():
                 continue
-            value = int(digits)
+            value = -int(magnitude) if digits.startswith("f") else int(magnitude)
         else:
             value = int.from_bytes(data, "little", signed=True)
         name, label, exponent = unit
@@ -231,16 +239,24 @@ def read(iq, rate, mode):
         raise ValueError("unknown meter")
     if mode == "wize-ld1200":
         for delay, b in _wize(iq, rate):
-            yield (
-                delay,
-                "LDPC and CRC-8",
-                {
-                    "length": b[0],
-                    "layout": "length, joined LDPC data, CRC-8",
-                    "frame_hex": b.hex(),
-                    "body_hex": b[1:-1].hex(),
-                },
-            )
+            fields = {
+                "length": b[0],
+                "layout": "length, joined LDPC data, CRC-8",
+                "frame_hex": b.hex(),
+                "body_hex": b[1:-1].hex(),
+            }
+            # EN 13757-4 SND-NR link header: C, M and A. Do not infer a
+            # device from arbitrary checked physical data or read beyond A.
+            maker = int.from_bytes(b[2:4], "little")
+            if (
+                b[1] == 0x44
+                and maker < 0x8000
+                and all(1 <= (maker >> shift & 31) <= 26 for shift in (0, 5, 10))
+            ):
+                address = b[4:8][::-1].hex()
+                value = f"{maker}/{address}/{b[8]}/{b[9]}"
+                fields["parties"] = [{"scheme": "wize", "role": "device", "value": value}]
+            yield delay, "LDPC and CRC-8", fields
         return
     if mode == "zigbee-subghz":
         for burst in bursts(iq, rate, mode):

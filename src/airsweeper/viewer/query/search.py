@@ -13,6 +13,7 @@ from uuid import UUID
 from psycopg import AsyncConnection, errors
 from psycopg.rows import dict_row
 
+from airsweeper.listen_metadata import unconfirmed_sensor
 from airsweeper.viewer import content, files, paging, refresh
 from airsweeper.viewer.edits import bulk
 from airsweeper.viewer.errors import Problem
@@ -220,6 +221,11 @@ async def _items(conn: AsyncConnection, match: Match, events: list[int]) -> list
 
 def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[str, Any]:
     who, marks, corrected = row.pop("who") or [], iter(row.pop("marks")), row.pop("corrected")
+
+    # Keep private parties for matching, but display each public role just once.
+    def public_roles(people):
+        return {(p["scheme"], p["value"], p["role"]): p for p in people}.values()
+
     roles = match.filter.roles
     matched: list[dict[str, Any]] = []
     for term in match.terms:
@@ -233,7 +239,10 @@ def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[st
         ]
         found: dict[str, Any] = {"asked": _asked(term), "in": places}
         if here:
-            shown = [(str(Identity(one["scheme"], one["value"])), one["role"]) for one in here]
+            shown = [
+                (str(Identity(one["scheme"], one["value"])), one["role"])
+                for one in public_roles(here)
+            ]
             by_name = any(one in term.called for one, _ in shown)
             by_value = any(one not in term.called for one, _ in shown)
             found["in"] = [*["identity"] * by_value, *["name"] * by_name, *places]
@@ -251,7 +260,7 @@ def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[st
             "name": named.get(str(Identity(one["scheme"], one["value"]))),
             "role": one["role"],
         }
-        for one in who
+        for one in public_roles(who)
     ]
     text = None if row["encrypted"] else content.words(row, row["text"])
     row |= {
@@ -260,6 +269,8 @@ def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[st
         "text": text and text[:_SNIPPET],
         "sound": row["mp3"] is not None and not row["encrypted"] and row["type"] in files.AUDIBLE,
     }
+    if unconfirmed_sensor(row["type"], row["fields"]):
+        row["unconfirmed"] = True
     for name in ("path", "mp3", "fields"):
         del row[name]
     return {**row, "identities": identities, "matched": matched}
@@ -290,37 +301,56 @@ def _hours(start: datetime | None, end: datetime | None) -> tuple[str, str, dict
 
 
 async def _uses(
-    conn: AsyncConnection, people: list[Person], given: Filter, *, grouped: bool = False
-) -> dict[int, list[dict[str, Any]]]:
-    """How often each identity is named in this time, by role and kind."""
+    conn: AsyncConnection,
+    people: list[Person],
+    given: Filter,
+    *,
+    grouped: bool = False,
+    direct: bool = False,
+) -> dict[str, list[dict[str, Any]]]:
+    """Count each public identity once per role and kind, across its network parties."""
     whole, rest, values = _hours(given.start, given.end)
+    if direct:
+        # An incomplete summary cannot tell us which networks have been counted.
+        whole = "FALSE"
+        rest = """(%(_start)s::timestamptz IS NULL OR x.t>=%(_start)s)
+            AND (%(_end)s::timestamptz IS NULL OR x.t<%(_end)s)"""
     discount = ""
     if grouped:
         targets = "SELECT event_id FROM event_party WHERE party_id=ANY(%(_parties)s)"
         readings = await tunings.readings(conn, targets, None)
-        discount = f"""UNION ALL SELECT x.party_id,x.role,g.kind,1-count(*) FROM ({readings}) g
-            JOIN event_party x ON x.event_id=g.id WHERE x.party_id=ANY(%(_parties)s)
+        discount = f"""UNION ALL SELECT n.public_id,x.role,g.kind,1-count(DISTINCT g.id) FROM ({readings}) g
+            JOIN event_party x ON x.event_id=g.id JOIN selected n ON n.party_id=x.party_id
+            WHERE x.party_id=ANY(%(_parties)s)
             AND (%(_start)s::timestamptz IS NULL OR x.t>=%(_start)s)
             AND (%(_end)s::timestamptz IS NULL OR x.t<%(_end)s)
             GROUP BY 1,2,3,g.recording,g.best HAVING count(*)>1"""
     rows = await _dicts(
         conn,
-        f"""SELECT party,role,kind,sum(events)::bigint AS events FROM (
-            SELECT n.party,h.role,h.kind,h.events FROM unnest(%(_parties)s::bigint[],%(_numbers)s::bigint[])
-                n(party,number) JOIN viewer_derived.party_hour h ON h.identity=n.number WHERE {whole}
-            UNION ALL SELECT x.party_id,x.role,e.kind::text,1 FROM event_party x JOIN event e ON e.id=x.event_id
-            WHERE x.party_id=ANY(%(_parties)s) AND ({rest.replace("(t", "(x.t").replace("AND t", "AND x.t")}) {discount}) f
+        f"""WITH selected(party_id,public_id,number) AS (
+            SELECT * FROM unnest(%(_parties)s::bigint[],%(_ids)s::text[],%(_numbers)s::bigint[]))
+        SELECT public_id,role,kind,sum(events)::bigint AS events FROM (
+            SELECT n.public_id,h.role,h.kind,h.events FROM (SELECT DISTINCT public_id,number FROM selected) n
+                JOIN viewer_derived.party_hour h ON h.identity=n.number WHERE {whole}
+            UNION ALL SELECT n.public_id,x.role,e.kind::text,count(DISTINCT x.event_id)
+            FROM event_party x JOIN event e ON e.id=x.event_id JOIN selected n ON n.party_id=x.party_id
+            WHERE x.party_id=ANY(%(_parties)s) AND ({rest.replace("(t", "(x.t").replace("AND t", "AND x.t")})
+            GROUP BY 1,2,3 {discount}) f
         GROUP BY 1,2,3 ORDER BY 1,4 DESC,2,3""",
         values
-        | {"_parties": [one.party for one in people], "_numbers": [one.number for one in people]},
+        | {
+            "_parties": [one.party for one in people],
+            "_ids": [one.id for one in people],
+            "_numbers": [one.number for one in people],
+        },
     )
-    found: dict[int, list[dict[str, Any]]] = {}
+    found: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
-        found.setdefault(row.pop("party"), []).append(row)
+        found.setdefault(row.pop("public_id"), []).append(row)
     return found
 
 
-_BY_HOUR = {"kinds", "types", "checks", "frequencies", "receivers", "recordings", "encrypted"}
+_BY_HOUR = {"kinds", "types", "checks", "frequencies", "receivers", "recordings"}
 
 
 def _only(given: Filter, *names: str) -> bool:
@@ -339,7 +369,7 @@ async def _summed(conn: AsyncConnection, match: Match) -> int | None:
         return await _value(conn, "SELECT count(*) FROM call WHERE mp3 IS NOT NULL")
     if not _only(given, *_BY_HOUR) or not await refresh.existing(conn, "radio.recording_activity"):
         return None
-    # The totals have the same columns as an item, so the same condition fits both.
+    # Only filters using columns shared by the hourly totals and items can run here.
     timeless = Filter.read({k: v for k, v in given.json().items() if k not in ("from", "to")})
     plain = await matching.compile(conn, timeless)
     if match.kinds == ("frame",):
@@ -493,13 +523,16 @@ async def count(
 async def identities(conn: AsyncConnection, given: Filter, most: int = 20) -> dict[str, Any]:
     """The identities that a filter means, each with its items by role and kind in this time.
 
-    Equal numbers on two systems are two entries. Only the time of the filter counts here.
+    Schemes stay distinct. Networks share a public identity. Only the time of the filter counts here.
     """
     match = await matching.compile(conn, given)
-    people = {one.party: one for term in match.terms for one in term.people}
-    shown = list(people.values())[:most]
+    parties = {one.party: one for term in match.terms for one in term.people}
+    people = {one.id: one for one in parties.values()}
+    shown = sorted(people.values(), key=lambda one: (one.scheme, one.value))[:most]
+    selected = {one.id for one in shown}
+    included = [one for one in parties.values() if one.id in selected]
     behind, state = await _behind(conn, summaries.PARTIES)
-    uses = await _uses(conn, shown, given, grouped=not behind) if shown else {}
+    uses = await _uses(conn, included, given, grouped=not behind, direct=behind) if included else {}
     return {
         "identities": [
             {
@@ -507,7 +540,7 @@ async def identities(conn: AsyncConnection, given: Filter, most: int = 20) -> di
                 "scheme": one.scheme,
                 "value": one.value,
                 "name": one.name,
-                "uses": uses.get(one.party, []),
+                "uses": uses.get(one.id, []),
             }
             for one in shown
         ],
@@ -522,7 +555,8 @@ async def same_number(conn: AsyncConnection, numbers: list[str]) -> list[str]:
     if not numbers:
         return []
     rows = await conn.execute(
-        "SELECT scheme,value FROM party WHERE value=ANY(%s) ORDER BY 1,2 LIMIT 20", (numbers,)
+        "SELECT DISTINCT scheme,value FROM party WHERE value=ANY(%s) ORDER BY 1,2 LIMIT 20",
+        (numbers,),
     )
     return [str(Identity(scheme, value)) async for scheme, value in rows]
 

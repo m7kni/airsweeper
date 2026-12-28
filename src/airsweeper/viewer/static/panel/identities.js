@@ -4,10 +4,13 @@ import { h } from "../core/dom.js";
 import { identityUse, schemeName } from "../core/names.js";
 import { anchor } from "../core/parts.js";
 import { many } from "../core/results.js";
+import { about } from "./shared/item.js";
 
 export default {
   title: "Radios and devices",
-  async render({ key, rec }, ctx) {
+  async render(item, ctx) {
+    const { key, rec } = item;
+    if ((await about(item, ctx))?.partial_decode) return null;
     const { identities, state } = await ctx.load(`/identities/item/${encodeURIComponent(key)}`, { recording: rec });
     if (!identities.length) return null;
     const total = (one) => `${state === "stale" ? "at least " : ""}${many(one.events, ["item", "items"])}`;

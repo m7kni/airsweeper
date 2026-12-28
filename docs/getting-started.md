@@ -6,24 +6,40 @@ reader: operator
 
 # Getting started
 
-You need a computer with [Docker](https://docs.docker.com/get-started/get-docker/). USB radios need Docker on Linux: Docker Desktop on a Mac or on Windows does not pass USB devices to containers. The demo works everywhere.
+You need a computer with [Docker](https://docs.docker.com/get-started/get-docker/). USB radios need Docker on Linux: Docker Desktop on a Mac or on Windows does not pass USB devices to containers. The demo needs no radio.
 
 ## Try the demo
 
+With the search extra installed, run these commands on the Docker host:
+
 ```sh
-docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/rknightion/airsweeper:latest demo
+docker pull paradedb/paradedb:18-v0.28.0
+airsweeper demo
 ```
 
-The demo makes 19 short recordings with about 50 invented signals, analyses them as if they came from a radio, and lists what it found. It takes a few minutes. When it prints `the page is at`, open <http://localhost:8080>.
+The demo makes invented recordings in a fresh folder under `demo/` and analyses them. It takes a few minutes. Follow the printed link to [Sweep history](http://127.0.0.1:8080/#/sweep). Pick a signal to see when it was heard. Open **Recordings** to see each recording and use the Workbench to download a SigMF cut.
 
-On the page:
+The demo uses its own temporary PostgreSQL server, never your search copy. Press Ctrl+C to stop the viewer and remove the database and its volume. Your invented recordings stay on disk. Use `--port` to choose a different viewer port. Use `--no-web --check` for the analysis check alone.
 
-- Drag across the chart to look closer. Click a signal in the list to see it.
-- A signal's own page shows a waterfall, its measurements, and what each detector said.
-- **Unknown** groups the signals that nothing recognised. The demo has one made-up system, heard twice, so that there is something to see.
-- **What it knows** lists the signal types the sweep can name and those it cannot yet recognise.
+### Run both parts in Docker
 
-Press Ctrl+C to stop. `--rm` removes the container with its results.
+With a POSIX shell and OpenSSL, run this block together. The two containers share a network but only the viewer port is published. The database listens on their own loopback address. The temporary password lasts only for the demo. No container needs access to the Docker socket.
+
+```sh
+(
+  set -eu
+  export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+  export AIRSWEEPER_DEMO_SIDECAR="$POSTGRES_PASSWORD"
+  db=$(docker run -d -p 127.0.0.1:8080:8080 -e POSTGRES_PASSWORD \
+    -e POSTGRES_DB=airsweeper_demo paradedb/paradedb:18-v0.28.0 \
+    -c listen_addresses=127.0.0.1)
+  trap 'docker rm -fv "$db"' EXIT
+  docker run --rm --network "container:$db" -e AIRSWEEPER_DEMO_SIDECAR \
+    ghcr.io/rknightion/airsweeper:latest demo
+)
+```
+
+This version discards the invented recordings as well as the database when you stop it.
 
 ## Set up for a radio
 

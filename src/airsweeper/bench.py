@@ -23,6 +23,7 @@ from airsweeper.detectors import detectors, missing_programs
 from airsweeper.model import Candidate, Certainty
 from airsweeper.synth import generators
 from airsweeper.synth.base import IQ, Generator, gfsk, random_bits
+from airsweeper.synth.impairments import PROFILES, Profile
 from airsweeper.synth.scene import Placement, drift, mix, slope
 from airsweeper.taxonomy import Quality, load
 from airsweeper.trial import analyse, one, search
@@ -52,6 +53,9 @@ class Task:
     name: str
     snr_db: float
     seed: int
+    rate_hz: int = 2_400_000
+    impairment: Profile | None = None
+    negative_seconds: float = 3.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,7 +210,7 @@ def work(task: Task) -> Result:
     if task.kind == "search":
         result = _hunt(task)
     elif task.kind == "negative":
-        seconds = 3.0
+        seconds = task.negative_seconds
         centre = BUSY_HZ[task.seed % len(BUSY_HZ)]
         found = analyse(_scene(task.name, task.seed), centre, seconds, task.seed)
         wrong = tuple(
@@ -217,7 +221,9 @@ def work(task: Task) -> Result:
         count = len(found)
         result = Result(task, others=wrong, candidates=count, seconds=seconds)
     else:
-        near, found = one(task.name, task.snr_db, seed=task.seed)
+        near, found = one(
+            task.name, task.snr_db, seed=task.seed, rate_hz=task.rate_hz, impairment=task.impairment
+        )
         named = near.named if near else None
         right = bool(named and named.type and known.is_a(named.type, task.name))
         wrong = tuple(
@@ -557,6 +563,82 @@ def _speed(summary: Summary) -> str:
     )
 
 
+def _impairments(chosen: Sequence[str], trials: int, jobs: int, out: Path | None) -> int:
+    """Compare each stressed trial with a clean trial at the same rate, SNR and seed."""
+    known = load()
+    tasks = []
+    omitted = []
+    for name in chosen:
+        source = generators()[name]
+        if known[name].kind != "signal":
+            continue  # The adjacent carrier is deliberate, not a second target.
+        for profile in PROFILES:
+            rate = profile.rate_hz
+            if (
+                rate < max(source.min_rate_hz, source.width_hz + 30_000)
+                or max(1, source.min_seconds) * rate > 36_000_000
+            ):
+                omitted.append(f"{name} at {rate / 1e6:g} MS/s")
+                continue
+            for seed in range(1, trials + 1):
+                tasks.extend(Task("type", name, BAR_DB, seed, rate, p) for p in (None, profile))
+    if not tasks:
+        print("No supported signal trials for the impairment profile", file=sys.stderr)
+        return 2
+    tasks.extend(
+        Task("negative", name, 0, seed, negative_seconds=15.0)
+        for name in ("noise", "strong")
+        for seed in range(1, trials + 1)
+    )
+    results = execute(tasks, jobs or 1)
+    scores: dict[tuple[str, int, bool], Score] = defaultdict(Score)
+    for result in results:
+        task = result.task
+        if task.kind == "type":
+            score = scores[known[task.name].family, task.rate_hz, task.impairment is not None]
+            score.trials += 1
+            score.right += result.level > 0
+    lines = [
+        "# Synthetic receiver impairments",
+        "",
+        (
+            f"Correct names at {BAR_DB:g} dB, compared at matched rates and seeds. "
+            "350 Hz tuning error, 180 Hz drift and mild clipping. Delta in percentage points."
+        ),
+        "",
+        "| Family | MS/s | Fading | Neighbour | ADC | Pairs | Clean | Stressed | Delta |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for family, rate, impaired in sorted(scores):
+        if not impaired:
+            continue
+        profile = next(p for p in PROFILES if p.rate_hz == rate)
+        clean = scores[family, rate, False]
+        stress = scores[family, rate, True]
+        before, after = clean.right / clean.trials, stress.right / stress.trials
+        lines.append(
+            f"| {family} | {rate / 1e6:g} | {profile.fading} | +{profile.blocker_db} dB | "
+            f"{profile.format} | {stress.trials} | {before:.1%} | {after:.1%} | "
+            f"{100 * (after - before):+.1f} |"
+        )
+    negatives = summarise([r for r in results if r.task.kind == "negative"])
+    lines += [
+        "",
+        (
+            f"{len(negatives.results)} negative scenes of 15 s: {negatives.candidates} candidates, "
+            f"{negatives.likely_names} likely and {len(negatives.sure_names)} measured or decoded names."
+        ),
+    ]
+    if omitted:
+        lines += ["", "Outside the rate or 36 million sample limit: " + ", ".join(omitted)]
+    text = "\n".join(lines) + "\n"
+    if out:
+        out.write_text(text, encoding="utf-8")
+    else:
+        print(text, end="")
+    return 0  # Diagnostic profile, not the CI floors.
+
+
 def run(
     profile: str,
     families: Sequence[str] | None = None,
@@ -568,6 +650,9 @@ def run(
     trials: int = 0,
     shard: str = "1/1",
 ) -> int:
+    if profile == "impairments" and (update or background is not None):
+        print("Impairment trials neither update quality nor use recordings", file=sys.stderr)
+        return 2
     if missing := sorted({p for d in detectors() for p in missing_programs(d)}):
         # the detectors that need them also take names away from others, so every figure is another one
         print(f"{', '.join(missing)} not found: CI has it and gets other figures", file=sys.stderr)
@@ -583,6 +668,8 @@ def run(
     ]
     # slow types are spread evenly; each part has its own scenes with no signal
     chosen = sorted(chosen, key=lambda t: -generators()[t].min_seconds)[part - 1 :: parts]
+    if profile == "impairments":
+        return _impairments(chosen, trials or 1, jobs, out)
     if profile == "local":
         return _local(chosen, background, trials or 5)
     quick = [t for t in chosen if generators()[t].min_seconds <= CI_LONGEST_S]
