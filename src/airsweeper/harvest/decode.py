@@ -827,6 +827,7 @@ def _scan(
     timings: dict[str, float] = defaultdict(float)
     good: Counter[str] = Counter()
     bad: Counter[str] = Counter()
+    incomplete: set[str] = set()
     returned: Counter[str] = Counter()
     try:
         taxonomy = load()
@@ -1362,6 +1363,8 @@ def _scan(
             name = request.decoder
             if name.removeprefix("packet-") in events.SHORT_PACKET_RATES:
                 row.distinct_packets(work.meta.rate_hz)
+            if row.failures is None:
+                incomplete.add(name)
             if row.failures is not None:
                 good[name] += row.checked_words
                 bad[name] += row.failures
@@ -1395,7 +1398,7 @@ def _scan(
                 seconds,
                 decoder=name,
                 passed=good[name],
-                failed=bad[name],
+                failed=None if name in incomplete else bad.get(name),
                 build=build(name),
                 results=returned[name],
                 version=versions[name],

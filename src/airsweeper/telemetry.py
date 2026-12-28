@@ -271,14 +271,20 @@ class Job:
         results=None,
     ):
         """Record aggregate seconds and check counts, never individual samples."""
-        if self._owner and name in _PHASES and all(_number(v) for v in (seconds, passed, failed)):
+        if (
+            self._owner
+            and name in _PHASES
+            and _number(seconds)
+            and _number(passed)
+            and (failed is None or _number(failed))
+        ):
             self._put(
                 "stage",
                 name,
                 float(seconds),
                 _decoder(decoder, self._owner.allowed) if decoder else "",
                 int(passed),
-                int(failed),
+                None if failed is None else int(failed),
                 version if type(version) is int and 0 <= version < 2**63 else None,
                 build if isinstance(build, str) and re.fullmatch("[0-9a-f]{64}", build) else None,
                 results if type(results) is int and 0 <= results < 2**63 else None,
@@ -909,7 +915,11 @@ class _Providers:
                 ("failed", failed),
                 ("calls", 1),
             ):
-                job["stages"][key, metric] += n
+                # A missing contribution makes this outcome unknown for the whole job.
+                if n is None:
+                    job["stages"][key, metric] = None
+                elif job["stages"][key, metric] is not None:
+                    job["stages"][key, metric] += n
         elif action == "finish":
             self.finish(self.live.pop(key), stamp, *args)
 
@@ -945,7 +955,7 @@ class _Providers:
             }
             for outcome in ("passed", "failed"):
                 n = totals[key, outcome]
-                if decoder:
+                if decoder and n is not None:
                     attributes["radio.checks." + outcome] = n
                     self.checks.add(n, {**labels, "radio.outcome": outcome}, context=ctx)
             if decoder:
