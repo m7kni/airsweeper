@@ -552,17 +552,17 @@ def _item(
     data = row.get("decoded", row)
     if not isinstance(data, dict):
         raise TypeError("expected decoded fields")
-    # A partial's clear content stays inside the marked JSON, never in the
-    # unqualified text index, frame columns or derived positions.
+    # Keep raw frame bytes for replay. No partial field is independently
+    # searchable as a checked value, text, identity or position.
     marked = "partial_decode" in typed
+    raw = data.get("frame_hex")
     if marked:
         data = {}
     check = row.get("check")
     ok = row.get("passed")
     if encrypted or (kind == "positions" and (ok is not True or not check)):
         raise ValueError("expected clear data and checked positions")
-    raw = data.get("frame_hex")
-    if raw and (ok is not True or not check):
+    if raw and not marked and (ok is not True or not check):
         raise ValueError("unchecked frame")
     body = bytes.fromhex(raw) if raw else None
     if "sample_offset" in row:

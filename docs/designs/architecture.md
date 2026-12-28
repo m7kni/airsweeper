@@ -425,7 +425,9 @@ readable names in `decoded`. Without that list the whole reading is in doubt.
 Confidence is at most measured. Readers must leave missing characters missing and
 never supply protected content. Clear text, digits, addresses and positions stay in
 `decoded` with the marker, not in a text index, party, measurement or position row.
-A checked event at the same sample has a different key and cannot upgrade a partial.
+A reader may keep the original clear frame in `decoded.frame_hex` for replay. The loader
+checks those bytes against the raw column. Raw bytes alone do not turn a failed check into a
+success. A checked event at the same sample has a different key and cannot upgrade a partial.
 An absent marker preserves the original rules. This storage contract does not enable
 partial output for any reader.
 

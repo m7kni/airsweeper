@@ -1,6 +1,7 @@
 """Normalise typed reader metadata without changing the event's identity."""
 
 import math
+import re
 
 
 def _parties(data, protocol, kind):
@@ -162,7 +163,15 @@ def partial_event(row: dict, kind: str = "messages", *, columns: dict | None = N
             )
         ):
             raise ValueError("invalid partial field names")
-    _validate_content(data)
+    # Only the clear frame itself may contain raw octets. Do not let an
+    # arbitrary nested field stand in for the retained frame.
+    frame = None
+    if "frame_hex" in data:
+        raw = data["frame_hex"]
+        if not isinstance(raw, str) or not re.fullmatch(r"[0-9a-fA-F]+", raw) or len(raw) % 2:
+            raise ValueError("invalid partial frame")
+        frame = raw.lower()
+    _validate_content({key: value for key, value in data.items() if key != "frame_hex"})
     # The loader maps integer 0 to failed. A JSON boolean false would instead
     # become none. Never let inconsistent columns create unmarked projections.
     if columns is not None and (
@@ -170,10 +179,8 @@ def partial_event(row: dict, kind: str = "messages", *, columns: dict | None = N
         or columns["passed"] != row["passed"]
         or (columns["passed"] is not None and type(columns["passed"]) is not int)
         or columns.get("encrypted")
-        or any(
-            columns.get(k) is not None
-            for k in ("check_kind", "text", "raw", "latitude", "longitude")
-        )
+        or columns.get("raw") != frame
+        or any(columns.get(k) is not None for k in ("check_kind", "text", "latitude", "longitude"))
     ):
         raise ValueError("inconsistent partial columns")
     certainty = row.get("certainty", data.get("certainty", "measured"))

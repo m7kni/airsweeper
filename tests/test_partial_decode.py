@@ -92,7 +92,10 @@ def test_partial_round_trip(tmp_path):
         {"decoded": {"digits": [1], "protected": True}},
         {"decoded": {"digits": [1], "detail": [{"protected": True}]}},
         {"decoded": {"digits": [1], "passed": True}},
-        {"decoded": {"digits": [1], "frame_hex": "abcd"}},
+        {"decoded": {"digits": [1], "frame_hex": "abc"}},
+        {"decoded": {"digits": [1], "frame_hex": "qq"}},
+        {"decoded": {"digits": [1], "frame_hex": "abcd", "protected": True}},
+        {"decoded": {"digits": [1], "other": {"frame_hex": "abcd"}}},
         {"parties": [{"role": "device", "value": "invented", "scheme": "test"}]},
         {"latitude": 0, "longitude": 0},
     ],
@@ -160,7 +163,7 @@ def test_partial_harvest(tmp_path, monkeypatch):
             {
                 "partial_decode": {"reason": "repeat_only"},
                 "passed": None,
-                "decoded": {"temperature": 12},
+                "decoded": {"temperature": 12, "frame_hex": "00ab"},
             },
         )
 
@@ -176,6 +179,7 @@ def test_partial_harvest(tmp_path, monkeypatch):
         if retain:
             [row] = [v for kind, v in result.output if kind == "messages"]
             assert row["partial_decode"] == {"reason": "repeat_only"}
-            assert row["passed"] is None and row["decoded"] == {"temperature": 12}
+            assert row["passed"] is None
+            assert row["decoded"] == {"temperature": 12, "frame_hex": "00ab"}
         else:
             assert not result.output
