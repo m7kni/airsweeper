@@ -179,6 +179,27 @@ def test_trunked_scope_and_frozen_pages(world: World) -> None:
     assert bad.status_code == 400 and bad.json()["error"]["code"] == "bad_filter"
 
 
+def test_frames_timeout_continuation(world: World) -> None:
+    trunked.fill(world.pg, world.folder, replica=True)
+    client = world.browser()
+    query = {**DATES, "view": "frames"}
+    expected = ask(client, "items", **query, limit=80)
+    first = ask(client, "items", **query)
+    assert first["after"]
+    following = {**query, "after": first["after"]}
+    # Block just the matching step, not the time bounds or the connection check.
+    with world.pg.transaction():
+        world.pg.execute("LOCK TABLE radio.protocol IN ACCESS EXCLUSIVE MODE")
+        reply = client.get("/api/v1/trunked/items", params=following)
+    assert reply.status_code == 503, reply.text
+    error = reply.json()["error"]
+    assert error["retry"] and "Frames" in error["message"], error
+    second = ask(client, "items", **following)
+    assert second["marker"] == first["marker"]
+    assert first["items"] + second["items"] == expected["items"]
+    assert second["after"] == expected["after"]
+
+
 def test_trunked_busy_history(world: World) -> None:
     """Before the first refresh, each section is bounded and repeatable."""
     made = trunked.recording("ex-busy")
