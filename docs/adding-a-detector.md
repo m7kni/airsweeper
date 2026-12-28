@@ -69,6 +69,16 @@ Then check the family with the short profile. CI checks all families in four sha
 
 `bench --update-quality` refuses to write anything when a program is missing. A type that is given wrongly in more than 1% of trials is marked experimental, and its name is then shown as "likely" at most. One that is right in fewer than 90% of trials at 15 dB is listed as "misses some".
 
+To compare a family in clean and impaired synthetic scenes, run:
+
+```sh
+just bench --profile impairments --family example --trials 4
+```
+
+Each pair uses the same signal, noise, sample rate and seed at 15 dB. The stressed scene adds tuning error, drift, fading, a stronger adjacent carrier, mild clipping and eight-bit sampling. The delta is the change in the share named correctly, in percentage points. Each row combines several effects, so a drop does not isolate one cause. The report also counts false names in 15-second scenes of noise and interference.
+
+This profile uses one process and one pair per type and rate by default. It reports combinations that cannot fit the rate or the 36 million sample limit. It neither applies the CI floors nor writes quality files.
+
 To try it among your own real signals, without printing anything about them:
 
 ```sh
