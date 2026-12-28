@@ -19,15 +19,21 @@ def _ages(seen):
     ]
 
 
+def _wait(done, seconds=5):
+    """The first export can come before the values that a test waits for."""
+    deadline = time.monotonic() + seconds
+    while not (found := done()) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return found
+
+
 @pytest.mark.parametrize("role", ["main", "backfill"])
 def test_unfinished_files_age_until_last_completion(receiver, role):
     telemetry.init("radio-harvest", role)
     telemetry.update(files_waiting=3)
     time.sleep(0.15)
     telemetry.update(files_waiting=1)
-    deadline = time.monotonic() + 5
-    while not _ages(receiver) and time.monotonic() < deadline:
-        time.sleep(0.02)
+    assert _wait(lambda: any(age >= 0.15 for age in _ages(receiver)))
     telemetry.update(files_waiting=0)
     telemetry.shutdown()
     ages = _ages(receiver)
@@ -39,9 +45,7 @@ def test_queue_clock_and_failure_cleanup(receiver):
     telemetry.init("radio-sync")
     with pytest.raises(ValueError, match="private-input"), telemetry.queued():
         telemetry.oldest(time.time() - 80)
-        deadline = time.monotonic() + 5
-        while not _ages(receiver) and time.monotonic() < deadline:
-            time.sleep(0.02)
+        assert _wait(lambda: any(age >= 80 for age in _ages(receiver)))
         raise ValueError("private-input")
     telemetry.shutdown()
     assert 80 <= max(_ages(receiver)) < 90
@@ -66,15 +70,14 @@ def test_harvest_reports_queue_before_any_worker_finishes(receiver, tmp_path, mo
         future = futures.Future()
         pending.append(future)
         if len(pending) == count:
-            deadline = time.monotonic() + 5
-            while not signals(receiver)[2] and time.monotonic() < deadline:
-                time.sleep(0.02)
-            assert any(age > 0 for age in _ages(receiver))
-            assert any(
-                point.as_int == count
-                for metric in signals(receiver)[2]
-                if metric.name == "radio.job.files.waiting"
-                for point in metric.gauge.data_points
+            assert _wait(lambda: any(age > 0 for age in _ages(receiver)))
+            assert _wait(
+                lambda: any(
+                    point.as_int == count
+                    for metric in signals(receiver)[2]
+                    if metric.name == "radio.job.files.waiting"
+                    for point in metric.gauge.data_points
+                )
             )
             for item in pending:
                 item.set_result(({}, {}, 0.1, None))
