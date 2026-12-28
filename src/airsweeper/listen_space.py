@@ -31,9 +31,25 @@ def _run(args, work, data=None, *, restarted=False):
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise ReaderError("satellite decoder failed") from exc
-    if b"Error running command" in done.stdout + done.stderr:
+    output = done.stdout + done.stderr
+    # SatDump 2.0 logs exceptions despite exiting zero. The 1.x offline
+    # command also exits zero when a pipeline is missing from the build.
+    if b"Error running command" in output or (
+        args[0] == "satdump" and f"Pipeline {args[1]} does not exist!".encode() in output
+    ):
         raise ReaderError("satellite decoder rejected input")
     return done.stdout
+
+
+def _satdump_pipeline_args(pipeline, source, work, params):
+    style = os.getenv("SATDUMP_PIPELINE_STYLE", "pipeline")
+    if style == "pipeline":
+        command = ["satdump", "pipeline"]
+    elif style == "direct":
+        command = ["satdump"]
+    else:
+        raise ReaderError("set SATDUMP_PIPELINE_STYLE to pipeline or direct")
+    return [*command, pipeline, "baseband", str(source), str(work), *params]
 
 
 def _checked(packet):
@@ -235,15 +251,7 @@ def read(iq, rate, mode, *, centre=1624500000, norad=None):
                 work.mkdir()
                 try:
                     _run(
-                        [
-                            "satdump",
-                            "pipeline",
-                            "orbcomm_stx",
-                            "baseband",
-                            str(source),
-                            str(work),
-                            *params,
-                        ],
+                        _satdump_pipeline_args("orbcomm_stx", source, work, params),
                         work,
                         restarted=retry,
                     )
@@ -364,7 +372,7 @@ def pictures(work, source, mode, params, duration):
     folder = os.getenv("SATDUMP_PICTURES")
     if not folder or not Path(folder).is_dir() or Path(folder).stat().st_mode & 0o077:
         raise ReaderError("set SATDUMP_PICTURES to a private output directory")
-    _run(["satdump", "pipeline", pipeline, "baseband", str(source), str(work), *params], work)
+    _run(_satdump_pipeline_args(pipeline, source, work, params), work)
     count = max(
         (checked_run(path) for path in work.glob("*.cadu") if not path.is_symlink()), default=0
     )
