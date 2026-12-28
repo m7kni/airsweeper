@@ -49,6 +49,36 @@ def test_radio(snr_db: float) -> None:
     assert found.facts["slots"] == 1
 
 
+@pytest.mark.parametrize("snr_db", [20.0, 10.0])
+def test_direct_mode_is_measured_not_an_uplink(snr_db: float) -> None:
+    seen = assert_named("tetra-dmo", Certainty.MEASURED, snr_db, detectors=DETECTORS)
+    direct = evidence(seen, "tetra-dmo")
+    assert direct is not None and set(direct.facts) == {"bursts"}
+    assert int(direct.facts["bursts"]) >= 4 and direct.certainty == Certainty.MEASURED
+    assert evidence(seen, "tetra-up") is None
+
+
+def test_direct_sync_bursts_need_their_preamble(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A direct-mode call can start with sync bursts alone. Y and the frequency
+    # correction field are also present on trunked downlinks, so neither suffices.
+    burst = synth._direct_burst
+
+    def sync(rng, _control):
+        turns = burst(rng, True)
+        if not preamble:
+            turns[:6] *= -1
+        return turns
+
+    monkeypatch.setattr(synth, "_direct_burst", sync)
+    for preamble in (True, False):
+        iq = synth.make_direct(np.random.default_rng(8), 1)
+        whole = (Span(0.0, 1.0),)
+        candidate = Candidate(0, 0, 21_000, 10_500, 15.0, -60.0, 1.0, whole)
+        channel = Channel(candidate, synth.RATE, iq, whole, 2.0)
+        found = module.Tetra().examine(channel, Context(0, 2_400_000, 1.0))
+        assert any(item.type == "tetra-dmo" for item in found) == preamble
+
+
 def _fm(rng: np.random.Generator, seconds: float) -> IQ:
     return fm(speech(rng, round(seconds * 48_000), 48_000) * 2500, 48_000)
 

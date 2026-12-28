@@ -2,7 +2,9 @@
 
 Modulation is clause 5, channel coding clause 8, bursts and training sequences clause 9.4.4, and the place of the
 synchronisation burst in the multiframe clause 9.5.2. The synchronisation block is coded in full. The other blocks hold
-random bits, which is what scrambled traffic looks like from outside.
+random bits, which is what scrambled traffic looks like from outside. Direct mode uses the preambles,
+training, phase adjustment and burst layouts of ETSI EN 300 396-2 V1.4.1 tables 15 to 18,
+with random data in both blocks.
 """
 
 from __future__ import annotations
@@ -111,6 +113,7 @@ def make_down(
     *,
     sysinfo: bool = False,
     broadcast: Bits | None = None,
+    sequence: tuple[Bits, ...] = (),
 ) -> IQ:
     count = round(seconds * RATE)
     slots = count // (SLOT * SPS) + 3
@@ -118,6 +121,7 @@ def make_down(
     start = int(rng.integers(0, 60 * 18 * 4))
     turns = []
     normal = signalling(broadcast, colour) if broadcast is not None else None
+    series = [signalling(data, colour) for data in sequence]
     for n in range(start, start + slots):
         slot, frame, multiframe = n % 4 + 1, n // 4 % 18 + 1, n // 72 % 60 + 1
         block = None
@@ -128,7 +132,7 @@ def make_down(
                 rng,
                 block,
                 _sysinfo(colour) if sysinfo and block is not None else None,
-                normal if slot == 2 else None,
+                (series[(n // 4) % len(series)] if series else normal) if slot == 2 else None,
             )
         )
     phase = np.cumsum(np.concatenate(turns)) % 8
@@ -148,7 +152,26 @@ def _up_burst(rng: np.random.Generator, control: bool) -> NDArray[np.int64]:
     return _turns(np.concatenate([_bits(TAIL), *parts, _bits(TAIL)]))
 
 
-def make_up(rng: np.random.Generator, seconds: float) -> IQ:
+def _direct_burst(rng: np.random.Generator, sync: bool) -> NDArray[np.int64]:
+    if sync:
+        prefix, training = "000101000111", SYNC
+        first = np.concatenate([_bits(FREQUENCY), random_bits(rng, 120)])
+    else:
+        prefix, training = (
+            ("001100100011", NORMAL_1) if rng.random() < 0.8 else ("100110101001", NORMAL_2)
+        )
+        first = random_bits(rng, 216)
+    parts = [_bits(prefix + "00"), first, _bits(training), random_bits(rng, 216), _bits("00")]
+    turns = _turns(np.concatenate(parts))
+    _adjust(turns, 7, 8, 126)
+    return turns
+
+
+def make_direct(rng: np.random.Generator, seconds: float) -> IQ:
+    return make_up(rng, seconds, direct=True)
+
+
+def make_up(rng: np.random.Generator, seconds: float, *, direct: bool = False) -> IQ:
     """One radio talking in its own slot, and now and then the start of a call from another."""
     count = round(seconds * RATE)
     out = np.zeros(count + 4 * SLOT * SPS, np.complex128)
@@ -159,13 +182,15 @@ def make_up(rng: np.random.Generator, seconds: float) -> IQ:
         slot, frame = n % 4, n // 4 % 18
         if slot == mine:
             control = frame == 17
-        elif slot == (mine + 2) % 4 and rng.random() < 0.05:
+        elif not direct and slot == (mine + 2) % 4 and rng.random() < 0.05:
             control = True
         else:
             continue
         # a control burst may take either half of a slot; the second half starts on a half symbol
-        delay = 578 if control and rng.random() < 0.5 else 17 * SPS
-        phase = np.cumsum(np.concatenate([[int(rng.integers(0, 8))], _up_burst(rng, control)]))
+        delay = 578 if not direct and control and rng.random() < 0.5 else 17 * SPS
+        initial = int(rng.integers(0, 8))
+        turns = _direct_burst(rng, control) if direct else _up_burst(rng, control)
+        phase = np.cumsum(np.concatenate([[initial], turns]))
         train = np.zeros((phase.size - 1) * SPS + 1, np.complex128)
         train[::SPS] = np.exp(0.25j * np.pi * phase)
         burst = np.convolve(train, taps)
@@ -187,6 +212,7 @@ GENERATORS = (
         markers=(str(NETWORK),),
     ),
     Generator("tetra-up", RATE, 21_000, (380_000_000, 385_000_000), make_up, min_seconds=1.0),
+    Generator("tetra-dmo", RATE, 21_000, (380_000_000, 381_000_000), make_direct, min_seconds=1.0),
 )
 
 
