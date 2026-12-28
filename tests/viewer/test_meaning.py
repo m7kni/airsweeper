@@ -551,6 +551,32 @@ def test_repeated_text_across_channels(world, browser, summarised):
         catch_up(world)
 
 
+def test_repeated_hearings_do_not_fill_lexical_limit(world, browser):
+    client, received = browser
+    extra = data.Recording("repeated-code", "EX-Receiver-2", NOON, data.PAGER)
+    repeated = "Please move vehicle Falcon"
+    other = "Please move the second vehicle with the Falcon sign"
+    for second in range(1, 202):
+        extra.heard("pocsag", second, decoded={"text": repeated})
+    extra.heard("pocsag", 202, decoded={"text": other})
+    load(world, extra)
+    try:
+        catch_up(world)
+        assert client.post(BASE + "meaning/settings", json=OPTIONS).is_success
+        quote = client.get(BASE + "coverage").json()["preview"]["quote"]
+        assert client.post(BASE + "meaning/index", json={"quote": quote}).is_success
+        assert received.count(repeated) == received.count(other) == 1
+        # Both vectors are orthogonal to the query. Only lexical matches can
+        # recover the longer message after the higher scoring repeated one.
+        reply = client.post(BASE + "meaning/query", json={"q": "Falcon", "send": True})
+        assert reply.is_success, reply.json()
+        hits = [(item["passage"], item["count"]) for item in reply.json()["items"]]
+        assert hits == [(repeated, 201), (other, 1)]
+    finally:
+        remove(world, extra.name)
+        catch_up(world)
+
+
 def test_hybrid_code_beats_paraphrase(world, browser):
     client, received = browser
     extra = data.Recording("hybrid", "EX-Receiver-2", NOON, data.PAGER)
