@@ -9,7 +9,7 @@ import pytest
 from scipy.signal import resample_poly
 
 from airsweeper.cli import main
-from airsweeper.harvest.decode import build
+from airsweeper.harvest.decode import build, reader_inputs
 from airsweeper.harvest.store import fingerprint
 from airsweeper.synth import amateur, polled_fsk, pulses, srd, telemetry
 from airsweeper.synth.scene import mix, write_scene
@@ -46,6 +46,17 @@ def test_reader_input_selection(tmp_path, monkeypatch, capsys):
         outstanding("listen_pulses.py", 2)
         outstanding("listen_aprs.py", 0)
         outstanding("model.py", 2)
+        # Leave the changed build cached. No original means no replay, even
+        # when both a found interval and an empty one are now stale.
+        for stem in ("hit", "quiet"):
+            original = tmp_path / f"{stem}.sigmf-data"
+            original.rename(original.with_suffix(".offline"))
+        assert main([*replay, "--apply"]) == 1
+        assert "0 outstanding cuts" in capsys.readouterr().out
+        with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+            assert db.execute(
+                "select state from interval_work where decoder=? order by path", (reader,)
+            ).fetchall() == [("found",), ("empty",)]
     finally:
         build.cache_clear()
 
@@ -63,6 +74,55 @@ def test_reader_input_transitive_helper(monkeypatch):
         monkeypatch.setattr(Path, "read_bytes", edited)
         changed = {name for name in readers if fingerprint([], name) != before[name]}
         assert changed == {"packet-ax25", "packet-fx25"}, "wrong APRS helper consumers"
+    finally:
+        build.cache_clear()
+
+
+def test_unclassified_release_inputs_are_shared():
+    unknown = {"future/reader.py", "data/new-rule.toml", "extra.py"}
+    inventory = unknown | {"listen_pulses.py", "listen_aprs.py", "model.py"}
+    for name in ("observe", "metadata-rds", "listen-am", "packet-ax25", "vdl2", "gen2-query"):
+        selected = reader_inputs(name, inventory)
+        assert unknown | {"model.py"} <= selected
+        assert "listen_pulses.py" not in selected
+        assert ("listen_aprs.py" in selected) == (name == "packet-ax25")
+
+
+@pytest.mark.parametrize(
+    ("dependency", "affected"),
+    [
+        ("detectors/aviation.py", {"packet-acars", "packet-uat", "packet-vdl2", "vdl2"}),
+        ("detectors/reed_solomon.py", {"packet-uat", "packet-vdl2", "vdl2"}),
+        ("detectors/hdlc.py", {"packet-vdl2", "listen-aprs", "packet-ax25"}),
+        ("listen_wefax.py", {"listen-wefax"}),
+        ("gen2.py", {"gen2-query"}),
+    ],
+)
+def test_reader_input_families(monkeypatch, dependency, affected):
+    readers = {
+        "packet-acars",
+        "packet-uat",
+        "packet-vdl2",
+        "vdl2",
+        "packet-ax25",
+        "listen-aprs",
+        "listen-wefax",
+        "listen-am",
+        "observe",
+        "gen2-query",
+        "carrier-keying",
+    }
+    package = Path(__file__).resolve().parents[1] / "src" / "airsweeper"
+    read = Path.read_bytes
+
+    def edited(path):
+        return read(path) + (b"# edit" if path == package / dependency else b"")
+
+    before = {name: build(name) for name in readers}
+    build.cache_clear()
+    try:
+        monkeypatch.setattr(Path, "read_bytes", edited)
+        assert {name for name in readers if build(name) != before[name]} == affected
     finally:
         build.cache_clear()
 
