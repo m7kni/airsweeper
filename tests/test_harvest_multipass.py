@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -250,6 +251,121 @@ def test_failed_accelerator_discards_its_batches_and_restarts_on_cpu(tmp_path, m
     assert accelerator.calls == 2
     assert batches == cpu
     assert actual == expected
+
+
+def test_missing_wide_reader_keeps_narrow_result_and_replay(tmp_path, monkeypatch):
+    # A 16 MS/s output fills the first bank. No LeanDVB is installed on the test path.
+    hz = 437_000_000
+    iq = mix([], hz, 16_000_000, 0.12, np.random.default_rng(17))
+    write_scene(tmp_path, "tv", iq, hz, 16_000_000)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    dest = tmp_path / "result"
+    base = ["harvest", "--data", str(dest), "--retain", str(tmp_path / "tv.sigmf-meta")]
+    wide = ["--channel", f"{hz}:1500000:listen-datv-dvbs-125:detector"]
+    narrow = ["--channel", f"{hz + 2_000_000}:15000:observe"]
+    assert cli.main([*base, *wide, *narrow, "--cache-type", "observe", "--cache-mb", "1"]) == 1
+    with closing(sqlite3.connect(dest / "harvest.db")) as db:
+        assert db.execute("select decoder,state,reason from work order by decoder").fetchall() == [
+            ("listen-datv-dvbs-125", "error", "ReaderError"),
+            ("observe", "done", None),
+        ]
+        assert db.execute("select hz,visits from harvest").fetchall() == [(hz + 2_000_000, 1)]
+        (cut,) = db.execute("select cut from intervals").fetchone()
+        assert json.loads(cut)["sigmf"]
+    assert cli.main([*base, "--from-cache", "--channel", f"{hz + 2_000_000}:15000:pocsag"]) == 0
+    with closing(sqlite3.connect(dest / "harvest.db")) as db:
+        assert db.execute("select decoder,hz from replays").fetchall() == [
+            ("pocsag", hz + 2_000_000)
+        ]
+
+
+def test_failed_middle_reader_preserves_neighbours_on_retry(tmp_path, monkeypatch):
+    hz = 437_000_000
+    iq = mix([], hz, 1_000_000, 0.2, np.random.default_rng(18))
+    meta = write_scene(tmp_path, "middle", iq, hz, 1_000_000)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    requests = parse(
+        [
+            f"{hz - 200000}:200000:observe",
+            f"{hz}:200000:listen-datv-dvbs-125:detector",
+            f"{hz + 200000}:15000:observe",
+        ]
+    )
+    work = decode.Work(
+        tmp_path / "middle.sigmf-meta",
+        meta,
+        requests,
+        0,
+        False,
+        tmp_path,
+        True,
+        raise_scan_errors=True,
+    )
+    expected = decode.scan(work, None)
+    rows, errors, seconds, digest = expected
+    assert errors == {requests[1]: "ReaderError"}
+    assert set(rows) == {(requests[0], 0), (requests[2], 0)} and seconds == 0.2 and digest
+    monkeypatch.setattr(stream, "PASS_RATE", 500000)
+    work = replace(work, checkpoint=True)
+    assert decode.scan(work, None) == expected
+    # A worker retry must still report the failed request after restoring pass one.
+    assert decode.scan(work, None) == expected
+
+
+def test_missing_program_before_first_window_is_request_scoped(tmp_path, monkeypatch):
+    from airsweeper.detectors.paging import Pocsag
+
+    iq = mix([], CENTRE, 192000, 0.2, np.random.default_rng(19))
+    meta = write_scene(tmp_path, "tools", iq, CENTRE, 192000)
+    monkeypatch.setattr(Pocsag, "needs", ("synthetic-missing-reader",))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    requests = parse([f"{CENTRE}:40000:pocsag", f"{CENTRE + 30000}:15000:observe"])
+    work = decode.Work(
+        tmp_path / "tools.sigmf-meta",
+        meta,
+        requests,
+        0,
+        False,
+        tmp_path,
+        True,
+        raise_scan_errors=True,
+    )
+    expected = decode.scan(work, None)
+    assert expected[1] == {requests[0]: "MissingTool"} and expected[3]
+    monkeypatch.setattr(stream, "PASS_RATE", 100000)
+    assert decode.scan(work, None) == expected
+
+
+@pytest.mark.parametrize("failure", ["read", "identity"])
+def test_recording_failure_aborts_remaining_passes(tmp_path, monkeypatch, failure):
+    iq = mix([], CENTRE, 192000, 0.2, np.random.default_rng(20))
+    meta = write_scene(tmp_path, "broken", iq, CENTRE, 192000)
+    requests = parse([f"{CENTRE + i}:40000:observe" for i in (0, 10000, 20000)])
+    path = tmp_path / "broken.sigmf-meta"
+    work = decode.Work(path, meta, requests, 0, False, tmp_path, True, checkpoint=True)
+    read = stream.sequential_blocks
+    started = 0
+
+    def interrupt(*args, **kwargs):
+        nonlocal started
+        started += 1
+        if started == 2:
+            if failure == "read":
+                raise OSError("synthetic input failed")
+            stamp = path.stat().st_mtime_ns + 1_000_000_000
+            os.utime(path, ns=(stamp, stamp))
+        yield from read(*args, **kwargs)
+
+    monkeypatch.setattr(stream, "PASS_RATE", 100000)
+    monkeypatch.setattr(stream, "sequential_blocks", interrupt)
+    if failure == "read":
+        assert decode.scan(work, None) == ({}, dict.fromkeys(requests, "OSError"), 0, None)
+    else:
+        with pytest.raises(RecordingError, match="recording changed"):
+            decode.scan(work, None)
+        with pytest.raises(ValueError, match="changed since interruption"):
+            decode.scan(work, None)
+    assert started == 2
 
 
 def test_busy_recording_completes(tmp_path, capsys):
