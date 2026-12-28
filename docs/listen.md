@@ -240,9 +240,18 @@ colour code and the time on air in `duration_s`. Every idle burst must pass its 
 code and product code and hold the exact message of the standard. The message has no
 CRC, so it does not count in the CRC totals. If one slot is busy there is no idle row.
 
-Some systems change the checksum of their signalling to keep other radios out. Every
-such message counts as a failed CRC, and the reader saves nothing of it. Clear signals
-with failures only point to this. Weak signals fail now and then and pass in between.
+Some Motorola systems change the check of their signalling to keep other radios out. It then also
+covers a secret access word. The message stays in clear, and one reserved bit marks the block. The
+reader tries this form only on a marked block that fails the standard check, and only with the
+vendor’s default word, which [DSD-FME](https://github.com/lwvmobile/dsd-fme/blob/audio_work/src/crypt-md5.c)
+publishes. It covers control blocks, data headers, privacy headers, voice headers and terminators.
+Such a row has `access_restricted`. This is not encryption, which is still read from the message
+itself. Embedded link control and multi-block headers of this form are not read. The data, privacy
+and voice headers have only been tested on made-up transmissions.
+
+On a system with a word of its own, every such message counts as a failed CRC, and the reader
+saves nothing of it. Clear signals with failures only point to this. Weak signals fail now and
+then and pass in between.
 
 An offline caller can use `listen_dmr.read(iq, rate, "dmr")` on one channel
 or cut. It returns rows with offsets in seconds and separate CRC pass and

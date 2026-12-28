@@ -166,9 +166,9 @@ TALKGROUP, SOURCE = 7654321, 1234567
 COLOUR = 5
 
 
-def bptc(info: Bits) -> Bits:
-    """BPTC (196,96), interleaved."""
-    rows = np.concatenate([np.zeros(3, np.uint8), info]).reshape(9, 11)
+def bptc(info: Bits, reserved: Sequence[int] = (0, 0, 0)) -> Bits:
+    """BPTC (196,96), interleaved. The reserved bits go out as R(2), R(1), R(0)."""
+    rows = np.concatenate([np.array(reserved, np.uint8), info]).reshape(9, 11)
     coded = np.stack([by_rows(row, HAMMING_15_11, 4) for row in rows])
     whole = np.stack([by_rows(column, HAMMING_13_9, 4) for column in coded.T], axis=1)
     out = np.zeros(196, np.uint8)
@@ -176,9 +176,9 @@ def bptc(info: Bits) -> Bits:
     return out
 
 
-def dmr_data(data_type: int, info: Bits, sync: Bits) -> Bits:
+def dmr_data(data_type: int, info: Bits, sync: Bits, reserved: Sequence[int] = (0, 0, 0)) -> Bits:
     slot = bits_of(golay24(COLOUR << 4 | data_type), 20)
-    payload = bptc(info)
+    payload = bptc(info, reserved)
     return np.concatenate([payload[:98], slot[:10], sync, slot[10:], payload[98:]])
 
 
