@@ -71,6 +71,36 @@ SCHEMAS = {
     ),
 }
 OPERATIONS = {
+    "GET /detectors": op(
+        obj(
+            types=arr(
+                obj(
+                    id=S,
+                    label=S,
+                    family=S,
+                    recognition=S,
+                    reason=S,
+                    detectors=arr(S),
+                    available=B,
+                    missing=arr(S),
+                    experimental=B,
+                    weak=B,
+                    floor=N,
+                    false_limit=N,
+                    tested=S,
+                    crosscheck=S,
+                )
+            )
+        )
+    ),
+    "GET /register": op(
+        obj(
+            dated=nullable(S),
+            possible_users=arr(obj(name=S, licence=S, hz=I, km=nullable(I), fits=B)),
+        ),
+        query={"hz": required(I | {"minimum": 1, "maximum": 6_000_000_000}), "type": S},
+    ),
+    "GET /harvest": op(obj(published=nullable(I), waiting=nullable(I))),
     "GET /sweep": op(
         obj(
             snapshot=nullable(ref("SweepSnapshot")),

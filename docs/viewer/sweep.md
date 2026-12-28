@@ -38,6 +38,16 @@ airsweeper viewer import-sweep DATA --config viewer.toml
 
 The command reads `DATA/catalogue.db` without changing it. It uses the survey's own band plan and reads saved traces from `DATA/spectra`. A missing trace leaves a gap. An unreadable trace stops the import. The command uses the viewer's edit connection to publish all the rows together and prints a fresh snapshot ID. Keep the source for reimport after rebuilding the derived tables. A backup of viewer edits does not include them.
 
+## Check detectors and licences
+
+Choose **Detectors** in Sweep history to see the types the viewer host can recognise. Filter by name, family or detector. The benchmark marks describe published tests, not the current survey. A separate harvest worker may have different programs installed. The same panel shows how many finished harvest results are published and how many still need importing. The waiting total includes failed imports, not unfinished recordings. Missing permission or no shared queue gives no counts.
+
+Choose **Check Ofcom register** after a frequency lookup or in a signal's history. This checks the reduced register in the UK pack, not the network or your location. A licence near a frequency suggests a possible user, not an identification.
+
+The API serves `/api/v1/detectors`, `/api/v1/harvest` and `/api/v1/register?hz=453000000`. Give the register a `type` from the detector list to put matching emissions first.
+
+## What the import keeps
+
 One catalogue supplies one main scan. Each recording counts as one visit. Plan lists recorded visits, not a prediction of how many were due. For each signal the strongest observation in a visit supplies its level above the noise and its share of time on air. The list averages these shares. A passed check needs decoded evidence for the chosen type and a checksum or error-correcting code. The importer does not copy messages, detector fault text or register entries. Radio comparison uses the latest saved mean trace for each receiver at each tuning.
 
 The [table definitions](https://github.com/m7kni/airsweeper/blob/main/src/airsweeper/viewer/sql/derived/0069_sweep.sql) describe the snapshot. The importer accepts up to 100,000 recordings.

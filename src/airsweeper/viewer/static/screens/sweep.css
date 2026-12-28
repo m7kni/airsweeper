@@ -20,6 +20,9 @@
 .sweep-scroll thead { position: sticky; top: 0; background: var(--surface); z-index: 1; }
 .sweep-scroll td { font-size: 13px; white-space: nowrap; padding: 8px 10px; vertical-align: middle; }
 .sweep-scroll th { padding: 9px 10px; }
+.sweep-detectors .sweep-scroll td { white-space: normal; overflow-wrap: anywhere; min-width: 95px; }
+.sweep-detectors .sweep-scroll td:nth-child(3) { max-width: 260px; }
+.sweep-detectors { margin-top: 12px; }
 .sweep-scroll tbody tr:hover { background: var(--wash); }
 .sweep-scroll .btn { font-variant-numeric: tabular-nums; min-height: 30px; }
 .sweep-type { white-space: normal; min-width: 112px; max-width: 200px; overflow-wrap: anywhere; }

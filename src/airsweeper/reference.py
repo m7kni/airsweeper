@@ -258,10 +258,9 @@ def _own(path: Path, changed_ns: int) -> Register:
     return Register(path.read_bytes())
 
 
-def register(country: str, folder: Path) -> Register | None:
-    """The user's own fetched copy if there is one, otherwise the snapshot in the pack."""
-    own = folder / NAME
-    if country == "uk" and own.is_file():
+def register(country: str, folder: Path | None = None) -> Register | None:
+    """The user's own fetched copy if requested and present, otherwise the pack snapshot."""
+    if country == "uk" and folder is not None and (own := folder / NAME).is_file():
         return _own(own, own.stat().st_mtime_ns)
     return _bundled(country)
 
