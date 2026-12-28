@@ -50,7 +50,7 @@ def pie(intervals_us: Sequence[float], width_us: float, modulation: str = "DSB")
 
 
 def query_train(
-    packet: IQ, seconds: float, rng: np.random.Generator, period_s: float = 0.004
+    packet: IQ, seconds: float, rng: np.random.Generator, period_s: float = 0.004, jitter: float = 0.2
 ) -> IQ:
     """Put generated Queries among CW intervals with varying pauses between rounds."""
     count = round(seconds * RATE)
@@ -63,17 +63,17 @@ def query_train(
         while at + len(packet) <= end:
             out[at : at + len(packet)] = packet
             # Time outside the Query depends on the rest of the inventory round.
-            at += max(1, len(packet), round(period * rng.uniform(0.8, 1.2)))
+            at += max(1, len(packet), round(period * rng.uniform(1 - jitter, 1 + jitter)))
     return unit(out) if out.any() else out
 
 
-def _make(rng: np.random.Generator, seconds: float) -> IQ:
+def inventory(rng: np.random.Generator, seconds: float, *, jitter: float = 0.2) -> IQ:
     tari = float(rng.choice([6.25, 10.0, 12.5, 20.0, 25.0]))
     modulation = str(rng.choice(["DSB", "PR-ASK"]))
     # Public command fields only. There are no tag responses or identities.
     data = f"10000{rng.integers(1 << 12):012b}"
     packet = query(tari, modulation, trcal_tari=float(rng.uniform(3.5, 6.5)), data=data)
-    return query_train(packet, seconds, rng, float(rng.uniform(0.003, 0.006)))
+    return query_train(packet, seconds, rng, float(rng.uniform(0.003, 0.006)), jitter)
 
 
-GENERATORS = (Generator("rfid-uhf", RATE, 500_000, (865_000_000, 868_000_000), _make),)
+GENERATORS = (Generator("rfid-uhf", RATE, 500_000, (865_000_000, 868_000_000), inventory),)
