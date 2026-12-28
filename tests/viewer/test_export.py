@@ -367,6 +367,36 @@ def test_an_encrypted_item_of_any_kind_with_every_field(exports: Exports) -> Non
     secret.check(secret.told(text), text)
 
 
+def test_partial_decode_keeps_unverified_values(exports: Exports) -> None:
+    # A previously loaded reading can have projections that the partial
+    # panel now hides. Its source fields must remain beside the warning.
+    item = exports.items("p.name='example-sensor'")[0]
+    exports.world.pg.execute(
+        """UPDATE radio.event e SET checked='failed',fields=jsonb_build_object(
+            'partial_decode',jsonb_build_object('reason','check_failed'),
+            'decoded',jsonb_build_object(
+                'parties',(SELECT jsonb_agg(jsonb_build_object(
+                    'scheme',p.scheme,'value',p.value,'role',x.role))
+                    FROM radio.event_party x JOIN radio.party p ON p.id=x.party_id
+                    WHERE x.event_id=e.id),
+                'measurements',(SELECT jsonb_agg(jsonb_build_object(
+                    'name',m.name,'unit',m.unit,'value',m.value))
+                    FROM radio.measurement m WHERE m.event_id=e.id)))
+            WHERE event_key=%s""",
+        (item["key"],),
+    )
+    response = exports.client.get(
+        f"/api/v1/items/{item['key']}", params={"recording": item["recording"]}
+    )
+    assert response.status_code == 200
+    panel = response.json()
+    assert panel["identities"] == panel["readings"] == []
+    fields = {part["name"]: part for part in panel["fields"]}
+    for name in ("parties", "measurements"):
+        assert fields[name]["parts"]
+        assert '"find":' not in json.dumps(fields[name])
+
+
 def test_partial_decode_stays_with_its_event(exports: Exports) -> None:
     items = exports.items("e.kind='frame' AND NOT e.encrypted AND e.checked='passed'")[:6]
     cases = [
