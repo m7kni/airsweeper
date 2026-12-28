@@ -8,8 +8,11 @@ import wave
 from pathlib import Path
 
 import numpy as np
+import pytest
 
-from airsweeper.synth.base import speech
+from airsweeper.synth.base import fm
+from airsweeper.viewer import listening
+from airsweeper.viewer.api import listening as listening_api
 from airsweeper.viewer.settings import Root
 from tests.viewer.data import AUDIO, calls
 from tests.viewer.test_backup import destination, run
@@ -230,15 +233,10 @@ def test_ratings_are_separate(world: World) -> None:
     assert not any(m["comfort"] for m in result["models"])
 
 
-def test_sound_slots_play_the_versions_the_results_name(world: World, tmp_path: Path) -> None:
-    # Plant a low and a high tone alongside synthetic speech, so three players
-    # returning the original with different labels cannot pass.
-    world.settings.roots["audio"] = Root(str(AUDIO), tmp_path)
-    client, selection = pool(world)
-    time = np.arange(16000) / 16000
-    voice = speech(np.random.default_rng(42), 16000, 16000)
-    tones = np.sin(2 * np.pi * 80 * time) + np.sin(2 * np.pi * 5800 * time)
-    mp3 = subprocess.run(
+def _test_tones(high: int) -> bytes:
+    # Two unmodulated tones distinguish the filters without any voice.
+    tones = fm(np.full(16000, 80.0), 16000).real + fm(np.full(16000, float(high)), 16000).real
+    return subprocess.run(
         [
             "ffmpeg",
             "-nostdin",
@@ -258,27 +256,92 @@ def test_sound_slots_play_the_versions_the_results_name(world: World, tmp_path: 
             "mp3",
             "pipe:1",
         ],
-        input=((voice + tones) * 8000).astype("<i2").tobytes(),
+        input=(tones * 8000).astype("<i2").tobytes(),
         capture_output=True,
         check=True,
         timeout=20,
     ).stdout
-    for stem in ("one", "two", "three"):
-        (tmp_path / f"ex-lamp-{stem}.mp3").write_bytes(mp3)
+
+
+def test_sound_slots_cache_the_versions_the_results_name(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.settings.roots["audio"] = Root(str(AUDIO), tmp_path)
+    client, selection = pool(world)
+    sources = [tmp_path / f"ex-lamp-{stem}.mp3" for stem in ("one", "two", "three")]
+    original = _test_tones(5800)
+    for source in sources:
+        source.write_bytes(original)
+
+    render = listening.version
+    renders = 0
+
+    def counted(data: bytearray, name: str) -> bytes:
+        nonlocal renders
+        renders += 1
+        return render(data, name)
+
+    monkeypatch.setattr(listening, "version", counted)
+    # The test's budget fits two of the one-second WAVs, but not three.
+    monkeypatch.setattr(listening_api, "_WAV_CACHE_BYTES", 80_000, raising=False)
     path = start(client, selection, "sound", ["Less rumble", "Original", "Less hiss"], size=1)
-    amplitudes = []
+    amplitudes, tags = [], []
     for slot in range(1, 4):
         url = path + f"/1/audio/{slot}"
         part = client.get(url, headers={"Range": "bytes=0-3"})
         assert part.status_code == 206 and part.content == b"RIFF"
         reply = client.get(url)
-        assert reply.headers["content-type"] == "audio/wav"
+        assert reply.status_code == 200 and reply.headers["content-type"] == "audio/wav"
+        assert reply.headers["cache-control"] == "no-store"
+        tags.append(reply.headers["etag"])
+        seek = client.get(url, headers={"Range": "bytes=100-200", "If-Range": tags[-1]})
+        assert seek.status_code == 206 and seek.content == reply.content[100:201]
+        assert part.headers["etag"] == seek.headers["etag"] == tags[-1]
         with wave.open(io.BytesIO(reply.content)) as recording:
             assert recording.getframerate() == 16000
             data = np.frombuffer(recording.readframes(16000), "<i2").astype(float)
         spectrum = abs(np.fft.rfft(data))
         amplitudes.append((spectrum[80], spectrum[5800]))
+    assert renders == 3, "each slot should render once for seeks and replay"
+
+    # An older slot was evicted, but the most recently used slot is still warm.
+    warm = path + "/1/audio/3"
+    assert client.get(warm).headers["etag"] == tags[2]
+    assert renders == 3
+    assert client.get(path + "/1/audio/1").headers["etag"] == tags[0]
+    assert renders == 4
+
+    # Replacing a file in place cannot replay the old bytes, even for a warm slot.
+    replacement = _test_tones(5100)
+    for source in sources:
+        source.write_bytes(replacement)
+    changed = client.get(warm, headers={"Range": "bytes=0-3", "If-Range": tags[2]})
+    assert changed.status_code == 200 and changed.headers["etag"] != tags[2]
+    assert renders == 5
+
+    # The cache must not bypass protection, even while that variant is warm.
+    world.pg.execute("UPDATE radio.event SET encrypted=true")
+    assert client.get(warm).json()["error"]["code"] == "no_sound"
+    assert renders == 5
+    world.pg.execute("UPDATE radio.event SET encrypted=false")
+
+    for source in sources:
+        source.write_bytes(b"invalid")
+    for _ in range(2):
+        assert client.get(warm).json()["error"]["code"] == "sound_failed"
+    assert renders == 7
+
+    for source in sources:
+        source.write_bytes(replacement)
+    assert client.get(warm).headers["etag"] == changed.headers["etag"]
+    assert renders == 7
+    # A separate blind test must not reveal a warm slot from a previous test by timing.
+    other = start(client, selection, "sound", ["Less rumble", "Original", "Less hiss"], size=1)
+    assert client.get(other + "/1/audio/3").headers["etag"] == changed.headers["etag"]
+    assert renders == 8
+
     assert answer(client, path, client.get(path).json(), "best", choice=1).status_code == 200
+    assert client.get(warm).status_code == 404
     result = client.get(path + "/results").json()
     names = [c["models"][0] for c in result["rounds"][0]["choices"]]
     assert [m["model"] for m in result["models"] if m["best"]] == [names[1]]
@@ -286,10 +349,6 @@ def test_sound_slots_play_the_versions_the_results_name(world: World, tmp_path: 
     bass, high = by_name["Original"]
     assert by_name["Less rumble"][0] < bass / 10 and by_name["Less rumble"][1] > high / 2
     assert by_name["Less hiss"][1] < high / 10 and by_name["Less hiss"][0] > bass / 2
-    for stem in ("one", "two", "three"):
-        (tmp_path / f"ex-lamp-{stem}.mp3").write_bytes(b"invalid")
-    broken = start(client, selection, "sound", names, size=1)
-    assert client.get(broken + "/1/audio/1").json()["error"]["code"] == "sound_failed"
 
 
 def test_counts_and_evidence_use_direct_decisions(world: World) -> None:
