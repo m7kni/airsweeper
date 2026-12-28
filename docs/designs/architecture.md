@@ -1156,7 +1156,10 @@ width and edges are only as good as the slices around them.
 
 Channels are examined in a fixed order: strongest first, but every fourth place goes to a weak or short candidate, and
 candidates already measured as interference go last. If the time limit is near, the rest are stored as "not examined"
-and the page shows the count. A repeat with a larger `analysis.time_factor` reaches them.
+and the page shows the count. A repeat with a larger `analysis.time_factor` can reach those candidates.
+The examiner also counts 30 kbaud packet windows below the reader's minimum rate in `not_examined_windows`.
+It marks an unresolved candidate as not examined and logs a `SampleRateError` skip once per such candidate.
+More time cannot restore missing samples. Other formats still run on the original channel.
 
 **Re-analysis** has two forms. `reanalyse` queues selected finished or failed recordings for the analyser.
 It reuses an existing survey when the archive is indexed. `reanalyse --names` runs immediately across the
