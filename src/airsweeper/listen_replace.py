@@ -52,7 +52,16 @@ def _projection():
 def _prepare(pg):
     pg.execute("SELECT pg_advisory_xact_lock(119323301)")
     migrate.require_copy_marks(pg)
-    if pg.execute("SELECT to_regclass('pg_temp.incoming')").fetchone()[0] is None:
+    # DROP SCHEMA radio CASCADE removes the enum columns, not the session's
+    # temporary tables. Both staging rows must use the current enum before COPY.
+    incoming, typed = pg.execute("""SELECT to_regclass('pg_temp.incoming'),
+        (SELECT count(*) FROM pg_attribute
+         WHERE attrelid IN (to_regclass('pg_temp.incoming'),to_regclass('pg_temp.ready'))
+         AND attname='kind' AND NOT attisdropped AND atttypid=to_regtype('radio.event_kind'))""").fetchone()
+    if typed != 2:
+        if incoming is not None:
+            pg.execute("""DROP TABLE IF EXISTS pg_temp.incoming,pg_temp.ready,pg_temp.people,
+                pg_temp.owners,pg_temp.affected_party,pg_temp.removed""")
         pg.execute(
             """CREATE TEMP TABLE incoming(uid uuid PRIMARY KEY, rid int, protocol text NOT NULL,
             reader text, version text, kind event_kind, event_key text, t timestamptz, hz bigint,
