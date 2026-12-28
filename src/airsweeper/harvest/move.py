@@ -469,9 +469,9 @@ def command(argv=None):
         if new != inventory(cfg["release"], Path(__file__).parents[1], new["tools"]):
             raise ValueError("target inventory does not match installed package")
         plan, entries = leases.read_plan(Path(cfg["plan"]), cfg["release"])
-        with cluster.connect(cfg) as pg:
+        with cluster.connect(cfg) as pg, ExitStack() as stack:
             if args.action == "stage":
-                changeover.lock(pg)
+                stack.enter_context(changeover.locked(pg))
             with pg.transaction():
                 if args.action == "stage":
                     pg.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")

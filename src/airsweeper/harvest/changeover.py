@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from contextlib import contextmanager
 from pathlib import Path
 
 from airsweeper.sigmf import RecordingError
@@ -14,10 +15,21 @@ def _owner(previous, ordinal):
 
 
 def lock(pg):
-    """Take the operator lock before taking a snapshot. Closing the connection releases it."""
+    """Take the operator lock before taking a snapshot, without waiting for a rival."""
     # listen_embed.py holds 119323302 for embedding reservations.
     if not pg.execute("SELECT pg_try_advisory_lock(119323304)").fetchone()[0]:
         raise leases.PlanError("another release move is active")
+
+
+@contextmanager
+def locked(pg):
+    """Cover every transaction, but do not depend on the server noticing a disconnect."""
+    lock(pg)
+    try:
+        yield
+    finally:
+        if not pg.closed:
+            pg.execute("SELECT pg_advisory_unlock(119323304)")
 
 
 def history(pg, plan, *, moving=None):
@@ -358,7 +370,11 @@ def _lost(pg, plan, ordinal, entry):
 
 def switch(pg, cfg, plan, entries, legacy, *, revert):
     """Serialise operators on their dedicated connection. Resume at the first uncommitted recording."""
-    lock(pg)
+    with locked(pg):
+        _switch(pg, cfg, plan, entries, legacy, revert=revert)
+
+
+def _switch(pg, cfg, plan, entries, legacy, *, revert):
     replica.initialise(pg)
     with pg.transaction():
         row = pg.execute(
