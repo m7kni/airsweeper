@@ -261,6 +261,63 @@ def test_large_quote_and_listener_totals(world, browser):
         catch_up(world)
 
 
+def test_ranking_thousands_of_vectors(world, browser, monkeypatch):
+    """The join used to compare every passage with every vector."""
+    client, _ = browser
+    busy = data.Recording("vectors", "EX-Receiver-2", NOON, data.PAGER)
+    for i in range(5000):
+        word = "".join(chr(97 + i // 26**n % 26) for n in range(3))
+        busy.heard("flex", 100 + i / 2, decoded={"text": f"Please bring the {word}"})
+    load(world, busy)
+    pg = world.pg
+    try:
+        catch_up(world)
+        settings = OPTIONS | {"allowed": ["flex"]}
+        assert client.post(BASE + "meaning/settings", json=settings).is_success
+        # Only the new passages get a vector. One has the wrong length.
+        pg.execute(
+            """INSERT INTO radio.embedding_model(name,dimensions) VALUES(%s,1024)
+            ON CONFLICT DO NOTHING""",
+            (embedding.sender.MODEL,),
+        )
+        pg.execute(f"""INSERT INTO radio.embedding(text_hash,model,vec)
+            SELECT left(encode(digest,'hex'),32)::uuid,{embedding.MODEL_ID},
+            CASE WHEN n=1 THEN '[0,1]'::halfvec
+                ELSE array_cat(ARRAY[n::real,1],array_fill(0::real,ARRAY[1022]))::halfvec END
+            FROM (SELECT digest,row_number() OVER (ORDER BY t) n
+                FROM viewer_derived.coverage_passage JOIN radio.recording r ON r.uid=recording
+                WHERE r.radio='EX-Receiver-2' AND protocol='flex') x""")
+        # On a real copy nearly every event is a frame, so the planner expects few passages.
+        pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key,recording_id,protocol_id,
+                decoder_id,kind,checked,frame_type)
+            SELECT t,freq_hz,left(k,32)::uuid,k,recording_id,protocol_id,decoder_id,'frame',checked,'busy'
+            FROM (SELECT e.* FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
+                    WHERE r.radio='EX-Receiver-2' LIMIT 1) original,
+                (SELECT encode(sha256(int8send(n)),'hex') k FROM generate_series(1,600000) n) keys""")
+        pg.execute("ANALYZE radio.event,radio.embedding,viewer_derived.coverage_passage")
+        db = client.app.app.state.db
+        read = db.read
+
+        @asynccontextmanager
+        async def brief(*args, **kwargs):
+            async with read(*args, **kwargs) as conn:
+                await conn.execute("SET LOCAL statement_timeout='3s'")
+                # A copy of many millions looks each event up. This one is small enough to merge.
+                await conn.execute("SET LOCAL enable_mergejoin=off")
+                yield conn
+
+        monkeypatch.setattr(db, "read", brief)
+        reply = client.post(BASE + "meaning/query", json={"q": "car", "send": True})
+        assert reply.is_success, reply.json()
+        found = reply.json()
+        assert found["more"] and found["partial"] and len(found["items"]) == 50
+        # Each later passage points closer to the vector of the query.
+        assert found["items"][0]["passage"] == "Please bring the hkh"
+    finally:
+        remove(world, busy.name)
+        catch_up(world)
+
+
 def test_coverage_visits_each_edited_event_once(world, browser, monkeypatch):
     """A second event lookup used to repeat the recording stamp scan for every edit."""
     client, _ = browser
