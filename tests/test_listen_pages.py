@@ -194,6 +194,13 @@ def test_flex_frame_that_stops_after_an_empty_first_block(code, monkeypatch):
     # The sync word follows 32 reversals and 16 mode bits, 30 ms into each frame.
     assert [at for at, _, _ in rows] == pytest.approx([0.53, 2.405, 4.28], abs=0.001)
     assert all(check and row["type"] == "idle" for _, check, row in rows)
+    speed, levels = {
+        0x78F3: (1600, 2),
+        0x84E7: (3200, 2),
+        0x4F97: (3200, 4),
+        0x215F: (6400, 4),
+    }[code]
+    assert {(row["speed"], row["levels"]) for *_, row in rows} == {(speed, levels)}
     assert [row["routing"] for *_, row in rows] == ["03.060", "03.061", "03.062"]
     assert not any("address" in row or "text" in row for *_, row in rows)
     # A block information word with one wrong checksum bit proves nothing.

@@ -603,12 +603,12 @@ def _idle(iq, rate):
         for at, mode, cycle, frame in reader.empty_frames(Channel(source, rate, part, times, 0)):
             if not pos <= round(first + at * rate) < pos + size:
                 continue
-            speed, levels = reader.MODES[mode]
+            baud, levels = reader.MODES[mode]
             yield (
                 first / rate + at,
                 "BCH and checksums",
                 {
-                    "speed": speed,
+                    "speed": baud * (levels // 2),  # bits a second, as multimon-ng gives it
                     "levels": levels,
                     "routing": f"{cycle:02}.{frame:03}",
                     "type": "idle",
