@@ -128,9 +128,11 @@ def test_lookup_indexes(postgres, tmp_path, monkeypatch, monthly, upgrade):
         )
     for table in ("hot_event", "frame", "archived_fact") if monthly else ("event",):
         found = [row[2:] for row in indexes if row[0] == table and "uid" in row[4]]
-        assert found == [
-            (table in ("event", "hot_event"), 2 if monthly else 1, ("uid", "recording_id"))
-        ], table
+        expected = [(table in ("event", "hot_event"), 2 if monthly else 1, ("uid", "recording_id"))]
+        if table == "frame":
+            # Keep the original duplicate probe efficient on a fresh partition.
+            expected.append((False, 2, ("recording_id", "uid")))
+        assert sorted(found) == sorted(expected), table
         assert any(row[0] == table and row[4][:1] == ("recording_id",) for row in indexes)
     initialise(pg)
     listen_conversations.rebuild(pg, replica=True)
