@@ -2,13 +2,14 @@
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from scipy.signal import resample_poly
 
-from airsweeper.diagnostics import decoder_env, run_program
+from airsweeper.listen.decoder import capture
 from airsweeper.listen_readers import ReaderError
 
 NAME = "listen_space"
@@ -16,17 +17,30 @@ VERSION = 3
 MODES = ("orbcomm", "inmarsat-c", "iridium", "sat-telemetry", "lrpt", "hrpt")
 
 
+# The toolkit imports tables beside its parser. In isolated mode add only that
+# installed directory, never the workspace, to the interpreter's search path.
+_PARSER = """
+import runpy, sys
+from pathlib import Path
+sys.argv.pop(0)
+sys.path.insert(0, str(Path(sys.argv[0]).resolve().parent))
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+
+
+def _parse(args, work, data):
+    parser = Path(shutil.which(args[0]) or args[0]).absolute()
+    return _run(["python3", "-I", "-c", _PARSER, str(parser), *args[1:]], work, data)
+
+
 def _run(args, work, data=None, *, restarted=False):
-    env = decoder_env(HOME=str(work), GR_SATELLITES_SUBMIT_TLM="no")
     try:
-        done = run_program(
+        done = capture(
             args,
             cwd=work,
             input=data,
-            capture_output=True,
             timeout=150,
-            env=env,
-            check=True,
+            GR_SATELLITES_SUBMIT_TLM="no",
             restarted=restarted,
         )
     except (OSError, subprocess.SubprocessError) as exc:
@@ -157,9 +171,9 @@ def read(iq, rate, mode, *, centre=1624500000, norad=None):
             )
             parser = os.getenv("IRIDIUM_PARSER", "/usr/src/iridium-toolkit/iridium-parser.py")
             if simplex:
-                yield from listen_itl.frames(bursts, parser, work, _run)
+                yield from listen_itl.frames(bursts, parser, work, _parse)
                 return
-            rows = _run(
+            rows = _parse(
                 [parser, "-e", "-p", "--filter", "IridiumBCMessage", "-o", "json"], work, bursts
             )
             for line in rows.splitlines():
@@ -194,6 +208,7 @@ def read(iq, rate, mode, *, centre=1624500000, norad=None):
                 _run(
                     [
                         os.environ.get("SATELLITES_PYTHON", "/usr/bin/python3"),
+                        "-I",
                         "-c",
                         (
                             "import sys,json; from satellites.satyaml import yamlfiles; "
@@ -248,7 +263,7 @@ def read(iq, rate, mode, *, centre=1624500000, norad=None):
             # can leave a partial frame file, so never reuse its output folder.
             for retry in (False, True):
                 work = Path(tmp) / ("retry" if retry else "first")
-                work.mkdir()
+                work.mkdir(mode=0o700)
                 try:
                     _run(
                         _satdump_pipeline_args("orbcomm_stx", source, work, params),
