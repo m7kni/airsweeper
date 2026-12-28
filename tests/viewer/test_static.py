@@ -71,6 +71,10 @@ def test_shared_scripts() -> None:
     _scripts()
 
 
+def test_readable_identity_names() -> None:
+    _scripts("--test-name-pattern=item identities give readable kinds and roles")
+
+
 def test_workbench_sample_link() -> None:
     _scripts("--test-name-pattern=the workbench requests the linked sample interval")
 
