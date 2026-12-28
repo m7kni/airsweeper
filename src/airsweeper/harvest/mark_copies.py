@@ -80,12 +80,21 @@ def _receiver_marks(pg, recording):
 
     ledger = pg.execute("SELECT to_regclass('radio.encrypted_copy')").fetchone()[0]
     marks = "LEFT JOIN encrypted_copy m ON m.recording=r.uid AND m.event_key=e.event_key"
+    # Receiver groups form in UTC order. Follow earlier neighbours to the first
+    # gap, using the time index at each step. UNION visits each event only once.
     rows = pg.execute(
-        f"""WITH nearby AS (
-          SELECT DISTINCT other.id FROM recording target JOIN event own ON own.recording_id=target.id
+        f"""WITH RECURSIVE nearby AS (
+          SELECT other.id,other.t,other.protocol_id,other.freq_hz
+          FROM recording target JOIN event own ON own.recording_id=target.id
           JOIN event other ON other.protocol_id=own.protocol_id AND other.kind='call'
             AND other.t BETWEEN own.t-interval '100 ms' AND own.t+interval '100 ms'
-          WHERE target.uid=%s AND own.kind='call')
+            AND abs(other.freq_hz-own.freq_hz)<{copies.CARRIER}
+          WHERE target.uid=%s AND own.kind='call'
+          UNION
+          SELECT earlier.id,earlier.t,earlier.protocol_id,earlier.freq_hz
+          FROM nearby n JOIN event earlier ON earlier.protocol_id=n.protocol_id AND earlier.kind='call'
+            AND earlier.t BETWEEN n.t-interval '100 ms' AND n.t
+            AND abs(earlier.freq_hz-n.freq_hz)<{copies.CARRIER})
         SELECT e.id,e.event_key,e.t,e.freq_hz,p.name,c.slot,coalesce(c.audio_seconds,e.seconds),
           e.fields->>'source',e.fields->>'destination',
           {"CASE WHEN m.recording IS NULL THEN c.mp3 ELSE m.mp3 END" if ledger else "c.mp3"},
@@ -201,11 +210,12 @@ def correct(pg, *, apply=False, undo=False, recording=None, clear=False):
     source = (
         "SELECT DISTINCT recording FROM encrypted_copy"
         if undo
-        else """SELECT r.uid FROM recording r WHERE EXISTS(SELECT FROM event e
+        else f"""SELECT r.uid FROM recording r WHERE EXISTS(SELECT FROM event e
           WHERE e.recording_id=r.id AND e.kind='call' AND e.encrypted)
           UNION SELECT DISTINCT r.uid FROM event flagged JOIN event e
             ON e.t BETWEEN flagged.t-interval '100 ms' AND flagged.t+interval '100 ms'
             AND e.protocol_id=flagged.protocol_id AND e.recording_id<>flagged.recording_id
+            AND abs(e.freq_hz-flagged.freq_hz)<{copies.CARRIER}
           JOIN recording r ON r.id=e.recording_id
           WHERE flagged.kind='call' AND flagged.encrypted AND e.kind='call' AND NOT e.encrypted"""
     )
@@ -213,7 +223,12 @@ def correct(pg, *, apply=False, undo=False, recording=None, clear=False):
     if clear:
         source = """SELECT DISTINCT r.uid FROM event e JOIN recording r ON r.id=e.recording_id
           JOIN protocol p ON p.id=e.protocol_id WHERE e.kind='call' AND p.name='dmr'"""
-    for (uid,) in pg.execute(f"SELECT * FROM ({source}) s(uid) ORDER BY uid").fetchall():
+    targets = (
+        pg.execute("SELECT uid FROM recording WHERE uid=%s", (recording,))
+        if recording is not None and not undo and not clear
+        else pg.execute(f"SELECT * FROM ({source}) s(uid) ORDER BY uid")
+    )
+    for (uid,) in targets.fetchall():
         if recording not in (None, uid):
             continue
         with pg.transaction():

@@ -411,13 +411,15 @@ class Dsd:
             parallel = False
             if tx.mode == "dmr":
                 channels = {calls[i].slot for i in indices}
-                parallel = len(indices) > 1 and (len(channels) > 1 or None in channels)
+                mixed = len(indices) > 1 and (len(channels) > 1 or None in channels)
                 indices = [
                     i
                     for i in indices
                     if (not event_slot or calls[i].slot in (None, event_slot))
-                    and (not label or calls[i].code == label or (parallel and not calls[i].code))
+                    and (not label or calls[i].code == label or (mixed and not calls[i].code))
                 ]
+                candidates = {calls[i].slot for i in indices}
+                parallel = len(indices) == 2 and (len(candidates) == 2 or None in candidates)
             if (
                 indices
                 and (len(indices) == 1 or parallel)
