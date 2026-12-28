@@ -12,8 +12,9 @@ from scipy import ndimage, signal
 from airsweeper.detectors import aviation as air
 
 NAME = "listen_acars"
-VERSION = 2
+VERSION = 3
 MODES = ("acars",)
+COUNTED_MODES = frozenset(MODES)
 CHECK = "ARINC 618 odd parity and CRC-16/KERMIT"
 
 # Only recognise an explicit POS prefix and degrees and decimal minutes. Other
@@ -42,10 +43,17 @@ def _report(label: str, text: str) -> dict:
 
 def fields(frame: bytes) -> dict | None:
     """Check a block from mode through both BCS octets before exposing private fields."""
+    return _fields(frame, None)
+
+
+def _fields(frame, counts):
     block = frame[:-2]
     if not air.ACARS_SHORTEST <= len(block) <= air.ACARS_LONGEST + 1:
         return None
-    if any(not c.bit_count() % 2 for c in block) or air._reflected_crc(frame, 0):
+    failed = any(not c.bit_count() % 2 for c in block) or air._reflected_crc(frame, 0) != 0
+    if counts is not None:
+        counts[int(failed)] += 1
+    if failed:
         return None
     data = bytes(c & 127 for c in block).decode("ascii")
     if data[-1] not in "\x03\x17" or (len(data) > 13 and data[12] != "\x02"):
@@ -119,7 +127,7 @@ def _block(base, phase, known):
     raw = np.packbits(soft.real[: soft.size // 8 * 8] > 0, bitorder="little").tobytes()
     for i, byte in enumerate(raw):
         if byte in air.ACARS_ENDS:
-            return fields(raw[: i + 3]) if len(raw) >= i + 3 else None
+            return raw[: i + 3] if len(raw) >= i + 3 else None
     return None
 
 
@@ -139,19 +147,32 @@ def _window(iq, rate):
     for place in air._peaks(score, air.Acars.TRY, fs // 20, len(score)):
         first = place + (known - 2) * sps
         stop = first + (8 * (air.ACARS_LONGEST + 3) + 2) * sps
-        item = _block(base[first:stop], np.angle(match[place]), known)
-        if item is not None:
-            yield place / fs, item
+        frame = _block(base[first:stop], np.angle(match[place]), known)
+        if frame is not None:
+            yield place / fs, frame
 
 
 def read(iq, rate, mode):
     """Yield checked events at the sweep synchroniser's pre-key offset in seconds."""
+    yield from _events(iq, rate, mode, None)
+
+
+def read_counted(iq, rate, mode, **options):
+    """Count one parity and BCS verdict per complete owned block, before field checks."""
+    counts = [0, 0]
+    rows = list(_events(iq, rate, mode, counts, **options))
+    return rows, (counts[0], counts[1])
+
+
+def _events(iq, rate, mode, counts):
     if mode not in MODES or rate < 12000 or iq.ndim != 1:
         raise ValueError("expected one ACARS channel at 12 kS/s or above")
     # One second covers even the longest block. Own each pre-key once.
     for start in range(0, len(iq), 4 * rate):
         left = max(0, start - rate // 4)
-        for delay, item in _window(iq[left : start + 5 * rate], rate):
+        for delay, frame in _window(iq[left : start + 5 * rate], rate):
             offset = left / rate + delay
             if start / rate <= offset < start / rate + 4:
-                yield offset, CHECK, item
+                item = _fields(frame, counts)
+                if item is not None:
+                    yield offset, CHECK, item

@@ -14,8 +14,9 @@ from scipy.signal import resample_poly
 from airsweeper.detectors import modes
 
 NAME = "listen_modes"
-VERSION = 2
+VERSION = 3
 MODES = ("ads-b", "mode-s")
+COUNTED_MODES = MODES
 CHECK = "CRC-24"
 AP_FORMATS = (0, 4, 5, 16, 20, 21)
 PROOF_SECONDS = 60
@@ -137,7 +138,55 @@ def _windows(iq, rate):
         yield pos, start, iq[start : pos + step + margin]
 
 
-def _candidates(iq, rate, replies):
+def _interrogator(rest):
+    # Annex 10 IV 3.1.2: 17 zero bits, then II 1..15 or SI 1..63
+    # encoded as 16 + SI. SI 0 is unused.
+    return (rest > 0) & (rest != 16) & (rest <= 79)
+
+
+class _Checks:
+    """One independent CRC verdict per preamble, including across window seams."""
+
+    def __init__(self):
+        self.last = -1.0
+        self.passed = self.failed = 0
+        self.verdict = None
+
+    def observe(self, when, verdict):
+        # As in the reader, timings within 60 us belong to the same reply.
+        # A direct pass wins. A plausible PI overlay rules out a direct failure.
+        if when - self.last > 60e-6:
+            self.last = when
+        else:
+            if self.verdict is True or verdict is False:
+                return
+            if self.verdict is False:
+                self.failed -= 1
+        self.verdict = verdict
+        self.passed += verdict is True
+        self.failed += verdict is False
+
+    def window(self, fine, end, at, kinds, rest, replies, start, pos, rate):
+        length = np.where(kinds >= 16, 112, 56)
+        eligible = np.isin(kinds, (11, 17, 18) if replies else (17, 18))
+        eligible &= at + (16 + 2 * length) * modes.CHIP <= end
+        samples = np.rint((start / rate + at / modes.RATE) * rate)
+        eligible &= (samples >= pos) & (samples < pos + rate // 50)
+        indices = np.flatnonzero(eligible)
+        # The sweep detector deliberately tries loose correlations and adjacent
+        # phases. Without a good CRC, require all four preamble pulses to
+        # clear the detector's two-to-one power ratio against every quiet chip
+        # before charging a failed check.
+        preamble = fine[at[indices, None] + np.arange(16 * modes.CHIP)]
+        chips = np.sum(abs(preamble.reshape(len(indices), 16, modes.CHIP)) ** 2, axis=2)
+        framed = chips[:, modes.PULSES].min(axis=1) > 2 * chips[:, modes.QUIET].max(axis=1)
+        radar = (kinds == 11) & _interrogator(rest)
+        for i in indices[framed | (rest[indices] == 0) | radar[indices]].tolist():
+            verdict = None if radar[i] else bool(rest[i] == 0)
+            self.observe(start / rate + int(at[i]) / modes.RATE, verdict)
+
+
+def _candidates(iq, rate, replies, checks):
     """Bound detector work and keep sample times, including across chunk edges."""
     ratio = Fraction(modes.RATE, rate)
     step = rate // 50
@@ -150,14 +199,14 @@ def _candidates(iq, rate, replies):
         if start + len(part) == len(iq):
             fine = np.pad(fine, (0, 600))
         at, kinds, rest, addresses, _ = modes._frames(fine, modes.RATE, 0)
+        if checks is not None:
+            checks.window(fine, end, at, kinds, rest, replies, start, pos, rate)
         good = (rest == 0) & np.isin(kinds, (11, 17, 18))
         if replies:
             known = {a: t for a, t in known.items() if pos / rate - t <= PROOF_SECONDS}
             possible = list(known) + addresses[good & (kinds != 18)].tolist()
             good |= (rest != 0) & np.isin(rest, possible) & np.isin(kinds, AP_FORMATS)
-            # Annex 10 IV 3.1.2, parity/interrogator identifier (PI): 17 zero
-            # bits, then II 1..15 or SI 1..63 encoded as 16 + SI. SI 0 is unused.
-            good |= (kinds == 11) & (rest > 0) & (rest != 16) & (rest <= 79)
+            good |= (kinds == 11) & _interrogator(rest)
         for i in np.flatnonzero(good).tolist():
             offset = int(at[i])
             when = start / rate + offset / modes.RATE
@@ -197,8 +246,8 @@ def _candidates(iq, rate, replies):
                 yield when, df, address, raw
 
 
-def _frames(iq, rate, replies):
-    candidates = _candidates(iq, rate, replies)
+def _frames(iq, rate, replies, checks):
+    candidates = _candidates(iq, rate, replies, checks)
     if not replies:
         yield from candidates
         return
@@ -246,12 +295,28 @@ def _corroborate(history, when, address, raw, data):
 
 def read(iq, rate, mode):
     """Read a contiguous centred channel, keeping CPR state only for this cut."""
+    yield from _read(iq, rate, mode, None)
+
+
+def read_counted(iq, rate, mode):
+    """Return unchanged rows and (passed, failed) direct CRC-24 checks.
+
+    Count DF17/18 and, in Mode S, DF11 before address and content filtering.
+    AP and legal non-zero PI overlays are not independent checks. They retain
+    their existing corroboration rules and never contribute to either total.
+    """
+    checks = _Checks()
+    rows = list(_read(iq, rate, mode, checks))
+    return rows, (checks.passed, checks.failed)
+
+
+def _read(iq, rate, mode, checks):
     if mode not in MODES or rate < 2_000_000:
         raise ValueError("expected Mode S or ADS-B at 2 MS/s or above")
     prune = 10
     halves = {}
     history = {}
-    for when, df, address, raw in _frames(iq, rate, mode == "mode-s"):
+    for when, df, address, raw in _frames(iq, rate, mode == "mode-s", checks):
         data = {"type": mode, "df": df}
         if df in AP_FORMATS:
             _corroborate(history, when, address, raw, data)

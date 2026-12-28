@@ -23,8 +23,20 @@ def test_squelch_clock_and_controls(clock):
     assert fields["dcs_code"] == "023"
     assert fields["measurements"][0]["value"] == pytest.approx(134.4 * clock, abs=0.3)
     wrong = x * np.exp(2j * np.pi * 17000 * np.arange(x.size) / 48000)
-    for other in (noise, wrong + noise, squelch(3, clock, broken=True) + noise, x[:30000]):
+    for other in (noise, wrong + noise, x[:30000]):
         assert listen_squelch.read(other, 48000) == ([], (0, 0))
+
+
+@pytest.mark.parametrize("clock", [0.99, 1.0, 1.01])
+def test_dcs_run_checks(clock):
+    noise = mix([], 0, 48000, 3, np.random.default_rng(42), noise_rms=0.18)
+    broken = squelch(3, clock, broken=True) + noise
+    # Many overlapping windows, one repeated ring with bad parity.
+    assert listen_squelch.read(broken, 48000) == ([], (0, 1))
+    mixed = np.concatenate((broken, squelch(2), broken))
+    rows, counts = listen_squelch.read(mixed, 48000)
+    assert counts == (1, 2)
+    assert [fields["dcs_code"] for _, _, fields in rows] == ["023"]
 
 
 def test_squelch_without_voice(tmp_path):
@@ -52,6 +64,6 @@ def test_squelch_without_voice(tmp_path):
             "select fields from messages where passed=1 and protocol='dcs'"
         ).fetchall()
     row = json.loads(fields)
-    assert row["decoder"] == "dcs" and row["decoder_version"] == 1
+    assert row["decoder"] == "dcs" and row["decoder_version"] == 2
     assert row["sample_offset"] >= 0 and row["decoded"]["dcs_code"] == "023"
     assert not list(out.glob("*.mp3"))
