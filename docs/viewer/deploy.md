@@ -280,9 +280,10 @@ For a compatible rollback, put the earlier release in `VIEWER_IMAGE` and run `do
 
 | What | Back up? |
 | --- | --- |
-| Schema `viewer` | Yes. It is the only home of your edits |
+| Schema `viewer` | Yes. The edits ZIP includes history, listening tests and answers, collections, catalogue records, follows, alerts, name suggestions and refusals |
 | `compose.yml`, `.env` and `config/` | Yes, in a private place. The connection files hold passwords |
-| Schemas `radio` and `viewer_derived` | Keep the [meaning search budget and vectors](search-coverage.md) if enabled. The other tables can be made again |
+| Full database | Keep a dump as well. The ZIP omits `radio` and `viewer_derived`, including transcripts, the import queue, the [meaning search budget and vectors](search-coverage.md) and imported survey data |
+| Files behind the records | Keep the source results, audio, clips, pictures, spectra and catalogue files separately. A restored link needs its file |
 | The copies folder | Only the exports that you want to keep. Cleaned copies can be made again |
 
 The command below writes one dated file to the copies folder, the only folder on disk the container can write to. The viewer may keep running. Copy the file to another disk.
@@ -302,22 +303,30 @@ ALTER SCHEMA viewer RENAME TO viewer_damaged;
 CREATE SCHEMA viewer AUTHORIZATION viewer_edit;
 ```
 
-Then restore and start again:
+Then restore and start again only if the restore succeeds.
 
 ```sh
-docker compose run --rm viewer viewer restore /data/<file> --config /etc/airsweeper/viewer.toml
-docker compose start
+docker compose run --rm viewer viewer restore /data/FILE.zip --config /etc/airsweeper/viewer.toml &&
+    docker compose start
 ```
 
-On a new database server, [create the roles](#create-the-database-roles) before you restore. [Edits and backup](edits-and-backup.md) says what the file holds.
+Replace `FILE.zip` with the [edits backup](edits-and-backup.md#restore) in the copies folder. If the restore fails, leave the viewer stopped. Keep both the original schema and the ZIP. Check the version and permissions before trying again in a fresh schema. The restore marks waiting and running edit jobs as failed. Check History before repeating any part of a job.
+
+## Rehearse a database move
+
+1. Take a full dump and an edits ZIP while writers are stopped. Record the software and extension versions, table counts and the time of each copy. Keep the originals until the move has passed its checks.
+2. Use a separate PostgreSQL instance with matching extensions, empty storage and no route to the working services. Create the roles named in the dump first. A single database dump omits cluster roles and passwords. Restore into a fresh database with `pg_restore --exit-on-error` for a custom archive. Let the dump create its own schemas.
+3. Compare the restored tables with the counts taken at backup. Check recording keys, history and spending records too. A later count from a busy database can differ even after a good restore.
+4. Keep the edits from the dump unless you need a different snapshot. A ZIP replaces the whole set. To test it, use the [restore steps](#back-up) with the copy’s own connection files. Leave out the start command. Keep the old schema aside. Otherwise run the viewer migration on the copy. Check the [role grants](#create-the-database-roles) and [analyse the restored tables](#after-a-large-load-or-an-upgrade).
+5. Start a separate viewer with only the copy's reading connection. This keeps the worker off. Check `/readyz`, open a recording, compare a collection and a listening result, and check the alert inbox. Mount copies of the files read-only and play a known call before relying on the move.
 
 ## Move to another machine
 
-1. Check that the new machine reaches the database and has the file share.
+1. If you are moving the database as well, [rehearse the restore](#rehearse-a-database-move) first. Check that the new machine reaches the intended database and has the file share.
 2. On the old machine, run `docker compose down`.
 3. Copy the folder to the new machine, and keep the owner and mode of the files: `sudo rsync -a viewer/ newhost.example:viewer/`.
 4. Change the folders in `.env` to where the share is mounted there. `viewer.toml` stays the same.
 5. If the database is no longer on the same machine, remove `compose.override.yml` and change `host` in both connection files.
 6. Run `docker compose up --detach --wait` and [check it](#check-it).
 
-The edits are in the database, so they need no copying.
+When both viewers use the same database, the edits stay there. Keep the old viewer stopped while the new worker runs. To go back, stop the new viewer first. If the database moved too, reconcile any writes made after the switch before returning to the old database.
