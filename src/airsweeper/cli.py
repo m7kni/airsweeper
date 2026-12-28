@@ -7,17 +7,21 @@ import os
 import signal
 import sys
 import time
-from collections.abc import Callable, Sequence
-from contextlib import closing
+from collections.abc import Callable, Generator, Sequence
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from textwrap import fill
+from typing import TYPE_CHECKING
 
 from airsweeper import __version__, diagnostics, packs
 from airsweeper.config import ConfigError, PassPlan, load
 from airsweeper.listen_devices import DEVICES, FAMILIES
 from airsweeper.listen_readers import NARROW_MODES
 from airsweeper.storage import GB, Folder
+
+if TYPE_CHECKING:
+    from airsweeper.sources.lock import Planned
 
 OK, FAILED, USAGE = 0, 1, 2
 UNRECORDED = "no recording matches"
@@ -335,7 +339,7 @@ class App:
             raise ConfigError(f"no pass called {', '.join(missing)}; there is: {', '.join(known)}")
         return [known[name] for name in names]
 
-    def everyone(self):
+    def everyone(self, plans: dict[str, Planned] | None = None):
         """Every radio with what it can do."""
         from airsweeper.sources import SourceError, describe, radios, shared
 
@@ -343,7 +347,9 @@ class App:
             return found
         for radio in radios(self.config):
             try:
-                found.append((radio, describe(radio)))
+                plan = plans.get(radio.label) if plans else None
+                info = describe(radio, inherited=plan.guards) if plan else describe(radio)
+                found.append((radio, info))
             except SourceError as error:
                 raise Failure(f"{radio.label}: {error}") from error
         if not found:
@@ -425,9 +431,11 @@ class App:
                     f'country:     none chosen. Add --country NAME, or country = "NAME" in config.toml. There is: {others}'
                 )
 
-    def _wait(self, label: str | None = None) -> None:
+    @contextmanager
+    def _wait(self, label: str | None = None) -> Generator[dict[str, Planned]]:
         """Wait for the time given with --at. The radios are announced, so a live user gets a warning."""
         if not self.args.at:
+            yield {}
             return
         from airsweeper.listen.recordings import utc
         from airsweeper.sources import lock, radios
@@ -436,14 +444,22 @@ class App:
             at = utc(self.args.at).timestamp()
         except ValueError as error:
             raise ConfigError(f"--at: {error}") from error
-        lock.wait([r for r in radios(self.config) if label in (None, r.label)], at)
+        selected = [r for r in radios(self.config) if label in (None, r.label)]
+        try:
+            with lock.wait(selected, at) as plans:
+                yield plans
+        except lock.Refused as error:
+            raise Failure(str(error)) from error
 
     def run(self) -> int:
+        with self._wait() as plans:
+            return self._run(plans)
+
+    def _run(self, plans: dict[str, Planned]) -> int:
         from airsweeper.sources import share
         from airsweeper.supervise import Supervisor
 
-        self._wait()
-        everyone = self.everyone()
+        everyone = self.everyone(plans)
         share(everyone)
         self._say_plan(everyone)
         self.folder.make()
@@ -451,25 +467,37 @@ class App:
         for radio, _ in everyone:
             extra = [part for name in self.args.passes or () for part in ("--pass", name)]
             keeper.add(
-                f"record {radio.label}", "record", "--radio", radio.label, *extra, *self.shared()
+                f"record {radio.label}",
+                "record",
+                "--radio",
+                radio.label,
+                *extra,
+                *self.shared(),
+                plan=plans.get(radio.label),
             )
         keeper.add("analyse", "analyse", *self.shared())
         keeper.add("page", "web", *self.shared())
         return keeper.run()
 
     def record(self) -> int:
-        from airsweeper.record import Recorder
-        from airsweeper.sources import SourceError, open_source
+        with self._wait(self.args.radio) as plans:
+            return self._record(plans)
 
-        self._wait(self.args.radio)
-        everyone = self.everyone()
+    def _record(self, plans: dict[str, Planned]) -> int:
+        from airsweeper.record import Recorder
+        from airsweeper.sources import SourceError, lock, open_source
+
+        everyone = self.everyone(plans)
         labels = [radio.label for radio, _ in everyone]
         wanted = self.args.radio or (labels[0] if len(labels) == 1 else "")
         if wanted not in labels:
             raise ConfigError(f"choose a radio with --radio: {', '.join(labels)}")
         radio = next(radio for radio, _ in everyone if radio.label == wanted)
+        plan = plans.get(wanted)
+        inherited = plan.guards if plan else lock.inherited_guards()
         try:
-            with closing(open_source(radio)) as source:
+            opened = open_source(radio, inherited=inherited) if inherited else open_source(radio)
+            with closing(opened) as source:
                 Recorder(self.folder, self.config, radio, everyone, source).run(self.passes())
         except SourceError as error:
             raise Failure(f"{radio.label}: {error}") from error

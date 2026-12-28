@@ -205,6 +205,25 @@ def test_scheduled_handoff_never_releases_the_radio(
     assert not in_use()
 
 
+def test_scheduled_overlap_releases_the_other_radios(monkeypatch: pytest.MonkeyPatch) -> None:
+    other_radio = Radio("other", "synthetic", "two")
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(time, "sleep", advance)
+    with closing(lock.Planned(other_radio)):
+        with pytest.raises(lock.Refused, match="planned"), lock.wait([RADIO, other_radio], now + 3):
+            pytest.fail("a busy radio must stop the scheduled run")
+        assert not in_use()
+        lock.Planned(RADIO).close()
+        with pytest.raises(lock.Refused, match="planned"):
+            lock.Planned(other_radio)
+
+
 def test_a_plan_that_died_leaves_nothing(locks: Path) -> None:
     code = (
         "import os, time; from airsweeper.config import Radio; from airsweeper.sources import lock;"
