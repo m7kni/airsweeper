@@ -1,9 +1,14 @@
 """A clip is a separate result, with an explicit link to its original recording."""
 
+import uuid
 from datetime import timedelta
 
-from airsweeper import listen_search, listen_store
+import numpy as np
+import pytest
+
+from airsweeper import listen_dmr, listen_search, listen_store
 from airsweeper.harvest import replica, store
+from airsweeper.synth.dmr_data import packet
 from tests.viewer import data
 from tests.viewer.test_edits import digest, world
 from tests.viewer.test_explained import URL
@@ -169,6 +174,43 @@ def test_repeat_reader_counts_only_new_transmissions(shelf: Shelf):
     assert [r["recording"] for r in shelf.world.browser().get(URL).json()["items"]] == [
         shelf.recording().hex
     ]
+
+
+def data_packet(*lost):
+    """What the reader keeps of one invented packet without a text. A lost burst ends it early."""
+    iq = packet(
+        np.random.default_rng(23), confirmed=True, service=(4012, b"\x01\x02", False), lost=lost
+    )
+    [(_, _, fields)] = listen_dmr.read(iq, 48000)[0]
+    assert "text" not in fields
+    return {"decoder": "packet-dmr", "duration_s": 0.1, "decoded": {"text": None} | fields}
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "kept"),
+    [
+        ((2,), (), 1),  # the clip has the message, its original only the header
+        ((2,), (2,), 0),
+        ((), (), 0),
+        ((), (2,), 0),
+    ],
+)
+def test_a_packet_completed_by_a_clip_is_no_repeat(shelf: Shelf, before, after, kept):
+    original, again = data_packet(*before), data_packet(*after)
+    assert original["decoded"]["frame_hex"] == again["decoded"]["frame_hex"]
+    shelf.load(("", "messages", "dmr", HZ, 11, original))
+    clip = Made(10, 5, centre=HZ)
+    folder = shelf.write([clip])
+    assert shelf.read()
+    result(shelf, clip, folder, [(1, "messages", "dmr", again)], single=True)
+    assert (
+        shelf.world.pg.execute(
+            """SELECT e.fields->'decoded'->>'payload_state' FROM radio.event e
+        JOIN radio.recording r ON r.id=e.recording_id WHERE r.uid::text=%s""",
+            (str(uuid.UUID(hex=digest("clip")[:32])),),
+        ).fetchall()
+        == [("complete",)] * kept
+    )
 
 
 def test_checked_clip_vetoes_both_clocks_until_removed(shelf: Shelf):
