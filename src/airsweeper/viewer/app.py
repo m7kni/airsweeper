@@ -19,12 +19,14 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from airsweeper import diagnostics
 from airsweeper.config import Viewer
 from airsweeper.viewer import api, openapi, worker
 from airsweeper.viewer.api.health import healthz, readyz
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import HANDLERS, Problem
 from airsweeper.viewer.files import Files
+from airsweeper.viewer.request_telemetry import RequestTelemetry, observe_problem
 from airsweeper.viewer.settings import Settings, resolve
 from airsweeper.web.app import Guard, authority
 
@@ -137,11 +139,24 @@ class StopWhenDropped:
 def create_app(settings: Settings) -> ASGIApp:
     """Handlers find the pools at request.app.state.db and the settings at .settings."""
 
+    process = diagnostics.token()
+    signals = None
+    if process:
+        from airsweeper import telemetry
+
+        # The process owns the providers, including their shutdown and flush.
+        if source := getattr(telemetry, "request_signals", None):
+            signals = source("airsweeper.viewer")
+    api_routes = api.discover()
+    probes = [Route("/healthz", healthz), Route("/readyz", readyz)]
+
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncGenerator[None]:
         app.state.settings = settings
         app.state.meaning_scans = {}
-        app.state.db = Database(settings.read_dsn, settings.edit_dsn)
+        app.state.db = Database(
+            settings.read_dsn, settings.edit_dsn, meter=signals[1] if signals else None
+        )
         await app.state.db.open()
         app.state.files = Files(settings, app.state.db)
         try:
@@ -154,17 +169,23 @@ def create_app(settings: Settings) -> ASGIApp:
 
     app = Starlette(
         routes=[
-            Route("/healthz", healthz),
-            Route("/readyz", readyz),
-            Mount(api.PREFIX, routes=api.discover()),
+            *probes,
+            Mount(api.PREFIX, routes=api_routes),
             Mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True)),
         ],
         middleware=[Middleware(WriteCheck), Middleware(StopWhenDropped)],
-        exception_handlers=HANDLERS,
+        exception_handlers={cls: observe_problem(handler) for cls, handler in HANDLERS.items()}
+        if signals
+        else HANDLERS,
         lifespan=lifespan,
     )
-    # Outermost, so that error replies carry its headers too.
-    return Guard(app, settings.hosts, refused=_FOREIGN_HOST.body, loopback_only=True)
+    # Outside Starlette so that its error replies carry the security headers too.
+    guard = Guard(app, settings.hosts, refused=_FOREIGN_HOST.body, loopback_only=True)
+    return (
+        RequestTelemetry(guard, api_routes, probes, process, signals)
+        if signals and process
+        else guard
+    )
 
 
 def serve(viewer: Viewer, base: Path) -> None:
