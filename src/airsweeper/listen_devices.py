@@ -114,7 +114,12 @@ FAMILIES = {
         "paired-2400": 250000,
         "v23-kermit": 48000,
     },
-    "pulses": {"repeated-ppm": 250000, "fsk-30000": 250000, "fsk-2504": 500000},
+    "pulses": {
+        "repeated-ppm": 250000,
+        "fsk-30000": 250000,
+        "fsk-2504": 500000,
+        "polled-20000": 100000,
+    },
     "mesh": {"lora": 500000, "lorawan": 500000, "meshtastic": 500000, "meshcore": 250000},
     "enocean": {"enocean": 500000},
     "meters": {

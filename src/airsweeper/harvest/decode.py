@@ -200,6 +200,8 @@ def build(name: str) -> str:
             files.append(Path(listen_fields.__file__).parent / "detectors" / "burst_formats.py")
         elif name == "packet-fsk-2504":
             files.append(Path(listen_fields.__file__).parent / "detectors" / "srd.py")
+        elif name == "packet-polled-20000":
+            files.append(Path(listen_fields.__file__).parent / "detectors" / "polled_fsk.py")
     elif name.startswith("listen-"):
         files.extend(sorted(Path(listen.__file__).parent.glob("*.py")))
         if name[7:] in amateur.AMATEUR:
