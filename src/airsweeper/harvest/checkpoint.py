@@ -11,12 +11,16 @@ import tempfile
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+from threading import Lock
+from weakref import WeakValueDictionary
 
 from .progress import write
 
-_current: ContextVar[tuple[sqlite3.Connection, Path] | None] = ContextVar(
+_current: ContextVar[tuple[sqlite3.Connection, Path, Lock] | None] = ContextVar(
     "checkpoint", default=None
 )
+_writer_locks: WeakValueDictionary[Path, Lock] = WeakValueDictionary()
+_writer_locks_guard = Lock()
 
 
 def path(work):
@@ -31,8 +35,15 @@ def discard(work):
         shutil.rmtree(path(work))
 
 
+def _writer_lock(root: Path) -> Lock:
+    # Separate staging contexts share a lock only while their journal is in use.
+    journal = (root / "windows.db").resolve()
+    with _writer_locks_guard:
+        return _writer_locks.setdefault(journal, Lock())
+
+
 def _connect(root: Path) -> sqlite3.Connection:
-    # Each thread owns its connection, but WAL still permits only one writer.
+    # Let SQLite wait for writers outside this process's lock.
     return sqlite3.connect(root / "windows.db", timeout=60)
 
 
@@ -75,12 +86,14 @@ def staging(work):
             raise ValueError("recording, settings or readers changed since interruption")
     else:
         write(config, {"key": key})
+    writer = _writer_lock(root)
     with closing(_connect(root)) as db:
-        db.execute("pragma journal_mode=wal")
-        db.execute(
-            "create table if not exists batches(key text primary key, result text) without rowid"
-        )
-        current = _current.set((db, root))
+        with writer:
+            db.execute("pragma journal_mode=wal")
+            db.execute(
+                "create table if not exists batches(key text primary key, result text) without rowid"
+            )
+        current = _current.set((db, root, writer))
         try:
             yield root
         finally:
@@ -90,13 +103,13 @@ def staging(work):
 def submit(pool, run, *args, **kwargs):
     """Use the same journal without sharing a connection between threads."""
     current = _current.get()
-    root = current[1] if current else None
+    if current is None:
+        return pool.submit(run, *args, **kwargs)
+    _, root, writer = current
 
     def read():
-        if root is None:
-            return run(*args, **kwargs)
         with closing(_connect(root)) as db:
-            token = _current.set((db, root))
+            token = _current.set((db, root, writer))
             try:
                 return run(*args, **kwargs)
             finally:
@@ -114,7 +127,7 @@ def capture(channel, mode, run, *, extra=None):
     current = _current.get()
     if current is None:
         return run()
-    db, root = current
+    db, root, writer = current
     key = hashlib.sha256(
         repr(
             (
@@ -159,7 +172,7 @@ def capture(channel, mode, run, *, extra=None):
         # Optional readers may return values with no lossless JSON form.
         # Re-run those readers after an interruption.
         return answer
-    with db:
+    with writer, db:
         db.execute("insert or replace into batches values(?,?)", (name, value))
     return answer
 
