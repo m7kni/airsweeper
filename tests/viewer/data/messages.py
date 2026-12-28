@@ -1,7 +1,9 @@
 """Invented reader output for Messages, loaded through the real writer and importer."""
 
+import os
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import psycopg
 
@@ -28,6 +30,46 @@ def reports(made: data.Recording) -> None:
         b'{"id":"EX-S","type":"RS41","frame":52,"temp":-4.5,"humidity":68}', "rs41"
     )
     made.heard("rs41", 19, decoded=sonde)
+
+
+def report_snapshot(pg: psycopg.Connection, folder: Path) -> list[str]:
+    """Give both services the same public metadata, including a tie across the page boundary."""
+    from airsweeper.web import message_feed
+    from tests import test_web_messages
+
+    made = data.Recording("satellite-reports", "EX-T", datetime(2025, 1, 1, tzinfo=UTC), 400000000)
+    for second, channel in [*((i, 0) for i in range(58)), (5, 1), (20, -1), (21, 2)]:
+        made.add(
+            "messages",
+            "sat-telemetry",
+            second,
+            channel,
+            decoder="packet-sat-telemetry",
+            decoder_version="a" * 64,
+            check="GEOSCAN CRC16",
+            passed={55: False, 56: None}.get(second, True),
+            decoded={"type": "geoscan", "octets": 32},
+        )
+    path = folder / "reports.db"
+    with listen_store.run(path, {}, program="harvest") as (db, run):
+        listen_store.insert(db, run, data.AUDIO, made.rows, made.source)
+    listen_search.sync(pg, path)
+    feed = folder / "snapshot.db"
+    message_feed.local(path, feed)
+    bounds = {
+        "type": "sat-telemetry",
+        "from": "2025-01-01T00:00:01",
+        "to": "2025-01-01T00:00:57",
+        "low": 400000000,
+        "high": 400012500,
+    }
+    with (
+        patch.dict(os.environ, AIRSWEEPER_MESSAGES=str(feed)),
+        test_web_messages._client(folder) as client,
+    ):
+        items = client.get("/api/messages", params=bounds).json()["items"]
+    assert len(items) == 50 and all(row["fields"] == {"octets": 32} for row in items)
+    return [row["utc"] for row in items]
 
 
 def load(pg: psycopg.Connection, folder: Path) -> tuple[str, dict[int, str]]:
