@@ -36,7 +36,7 @@ def compare(settings: Settings, shots: Path | None) -> None:
         # Both readers get only the invented register, including the viewer's bundled-copy path.
         with (
             patch.object(
-                reference, "_bundled", return_value=reference.Register(reduced.read_bytes())
+                reference, "_snapshot", return_value=reference.Register(reduced.read_bytes())
             ),
             _serving(web.create_app(folder, Config(country="uk"))) as old,
             _serving(viewer.create_app(settings)) as new,
