@@ -13,6 +13,7 @@ from urllib.parse import parse_qsl, urlencode
 from playwright.sync_api import Locator, Page, expect
 
 from tests.viewer.data import servers
+from tools.viewer.check_player import until
 from tools.viewer.check_search import prepare, rows, settled, visit
 from tools.viewer.run import HEIGHT, NOTE_POINTER, WIDTH, Viewer, _watch
 
@@ -322,7 +323,7 @@ def undo_older_change(page: Page, viewer: Viewer, keys: bool) -> None:
         }""")
     press(older)
     if keys:
-        page.wait_for_function("window.historyRequests > 0")
+        until(page, "window.historyRequests > 0")
         page.keyboard.press("Enter")
         page.evaluate("releaseHistory()")
         assert page.evaluate("historyRequests") == 1, "requested the same History page twice"
