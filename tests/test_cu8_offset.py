@@ -1,0 +1,59 @@
+"""Near-centre survey names on invented unsigned samples."""
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from airsweeper.examine import Examiner
+from airsweeper.sigmf import Reader, archive, export_pair
+from airsweeper.survey import make_survey
+from airsweeper.synth import generators
+from airsweeper.synth.base import Generator
+from airsweeper.synth.fourfsk import BS_DATA, DATA_IDLE, IDLE, dmr_data, dmr_downlink, dmr_iq
+from airsweeper.synth.scene import Placement, mix, write_scene
+from airsweeper.taxonomy import load
+from tests.helpers import CENTRE, RATE
+
+
+def idle(rng: np.random.Generator, seconds: float) -> np.ndarray:
+    slots = [dmr_data(DATA_IDLE, IDLE, BS_DATA)] * int(np.ceil(seconds / 0.06))
+    return dmr_iq(dmr_downlink(rng, slots, slots))[: round(seconds * 48_000)]
+
+
+@pytest.mark.parametrize("steps", [0, 0.5, 1, 2])
+@pytest.mark.parametrize("kind", ["dmr", "carrier"])
+def test_cu8_near_centre(tmp_path: Path, steps: float, kind: str) -> None:
+    source = Generator("idle", 48_000, 7600, (0, 0), idle) if kind == "dmr" else generators()[kind]
+    iq = mix([Placement(source, CENTRE + 1000, 18)], CENTRE, RATE, 2, np.random.default_rng(1))
+    iq += steps * (1 + 1j) / 127.5
+    meta = write_scene(tmp_path, "scene", iq, CENTRE, RATE, format_="cu8")
+    with Reader(tmp_path, meta) as reader:
+        result = Examiner(reader, only=["artefacts", "fourfsk", "carrier"], taxonomy=load()).run()
+    assert [o.named.type for o in result.observations] == [kind]
+
+
+def test_cu8_centre_carrier_survives(tmp_path: Path) -> None:
+    placed = [Placement(generators()["carrier"], CENTRE, 25)]
+    iq = mix(placed, CENTRE, RATE, 1, np.random.default_rng(2))
+    meta = write_scene(tmp_path, "scene", iq, CENTRE, RATE, format_="cu8")
+    with Reader(tmp_path, meta) as reader:
+        result = Examiner(reader, only=["artefacts", "carrier"], taxonomy=load()).run()
+    assert [o.named.type for o in result.observations] == ["centre-spike"]
+
+
+def test_cu8_analysis_preserves_clipping_and_bytes(tmp_path: Path) -> None:
+    placed = [Placement(generators()["carrier"], CENTRE + 1000, 18)]
+    iq = mix(placed, CENTRE, RATE, 1, np.random.default_rng(3))
+    iq += (2 - 2j) / 127.5
+    iq[::100] = 1 - 1j
+    meta = write_scene(tmp_path, "scene", iq, CENTRE, RATE, format_="cu8")
+    original = (tmp_path / meta.file).read_bytes()
+    with Reader(tmp_path, meta) as reader:
+        survey = make_survey(reader, burst_map=False)
+    assert survey.clip == pytest.approx(0.01, abs=1e-6)
+    stored = archive(tmp_path, meta, survey.noise_rms(), lossless=False)
+    with Reader(tmp_path, stored) as reader:
+        assert reader.raw(0, meta.samples).tobytes() == original
+        exported = export_pair(reader, tmp_path / "out", "copy")
+    assert (tmp_path / "out" / exported.file).read_bytes() == original
