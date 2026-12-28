@@ -584,7 +584,7 @@ def _sensor_windows(stream, work, by_tune, protected, pool, width, errors, job):
             continue
         # Quantisation replaces IQ. The reader and any retained cut must
         # both see this version, even on a checkpoint hit.
-        encoded = slices.quantise(channel) if work.retain else None
+        encoded = slices.quantise(channel) if work.retain and work.cache_limit else None
         task = checkpoint.submit(pool, packets, channel, extra)
         pending.append((frame, extra, encoded, task))
         if len(pending) == width:
@@ -1004,6 +1004,7 @@ def _scan(
             if (
                 task is None
                 and work.retain
+                and work.cache_limit
                 and not work.saved
                 and (forced or passes or sampled(work, tune, minute))
                 and not any(r.decoder == "dvbt-tps" for r in by_tune[tune])
@@ -1334,7 +1335,7 @@ def _scan(
                                     }.intersection(work.cache_types)
                                 )
                                 if saved is None or (cache and saved.get("index_only")):
-                                    assert encoded is not None
+                                    assert encoded is not None or not work.cache_limit
                                     current = events.pack(
                                         staging,
                                         meta,

@@ -275,5 +275,7 @@ def recut(path: Path, packed: dict, replay: ReplayReads | None = None) -> Channe
     result = Channel(
         candidate, ch.rate_hz, iq, times, packed["noise"], noise_density=packed.get("noise_density")
     )
-    quantise(result)
+    # Older index-only cuts also went through the cache encoder.
+    if not packed.get("unquantised"):
+        quantise(result)
     return result
