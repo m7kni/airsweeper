@@ -648,3 +648,41 @@ def test_the_list_before_the_first_grouping(world: World, client: TestClient) ->
     assert client.get(f"{LIST}/count").json()["count"] == len(cards)
     wrong = client.get(LIST, params={"filter": '{"kinds":["message"]}'})
     assert (wrong.status_code, wrong.json()["error"]["code"]) == (400, "bad_filter")
+
+
+@pytest.mark.parametrize(
+    "seconds,short", [(0.02, True), (0.06, True), (0.061, False), (None, True)]
+)
+def test_short_transcript_in_search_and_call(
+    world: World, client: TestClient, seconds: float | None, short: bool
+) -> None:
+    from airsweeper.viewer.refresh import search_items
+    from tests.viewer.test_refresh import on
+
+    three = keys(world)["ex-lamp-three.mp3"]
+    catch_up(world)
+    assert any(row["text"] == calls.WORDS for row in in_search(client))
+    world.pg.execute(
+        """UPDATE radio.call c SET audio_seconds=%s FROM radio.event e
+           WHERE e.id=c.event_id AND e.event_key=%s""",
+        (seconds, three),
+    )
+    # The event duration decides only when the recording has no audio duration.
+    world.pg.execute("UPDATE radio.event SET seconds=0.060 WHERE event_key=%s", (three,))
+    on(world, search_items.transcripts)
+    reply = client.get("/api/v1/search", params={"q": "lantern"})
+    assert reply.status_code == 200
+    matches = [item for item in reply.json()["items"] if item["key"] == three]
+    assert bool(matches) is not short
+    [call] = [row for row in ask(client, three)["calls"] if row["key"] == three]
+    expected = "too short to trust" if short else calls.WORDS
+    assert call["transcript"]["text"] == expected
+    assert call["transcript"]["state"] == ("too_short" if short else "done")
+    assert call["audio"] == "stored"
+    [row] = [item for item in in_search(client) if item["key"] == three]
+    assert row["text"] == expected
+    detail = client.get(f"/api/v1/items/{three}").json()
+    assert detail["transcripts"][0]["text"] == expected
+    assert world.pg.execute(
+        "SELECT text FROM radio.transcript WHERE event_key=%s", (three,)
+    ).fetchone() == (calls.WORDS,)

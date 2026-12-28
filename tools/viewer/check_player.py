@@ -110,10 +110,10 @@ def paused(page: Page) -> bool:
     return page.evaluate(f"{AUDIO}.paused")
 
 
-def until(page: Page, what: str, timeout: float = 10) -> None:
+def until(page: Page, what: str, timeout: float = 10, arg: object = None) -> None:
     """Playwright's own wait_for_function needs eval, which the content policy of the page refuses."""
     end = time.monotonic() + timeout
-    while not page.evaluate(what):
+    while not page.evaluate(what, arg):
         assert time.monotonic() < end, f"this did not come true: {what}"
         page.wait_for_timeout(50)
 

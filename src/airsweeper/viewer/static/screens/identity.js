@@ -11,6 +11,7 @@ import { count, roleName } from "../core/format.js";
 import { anchor, button, facts, note } from "../core/parts.js";
 import { identityParts, kindCount, KINDS, many, resultList, schemeName } from "../core/results.js";
 import { message, region } from "../core/states.js";
+import { beside } from "../core/suggestions.js";
 import { full } from "../core/time.js";
 import { times } from "./search.js";
 
@@ -85,6 +86,7 @@ function overview(ctx, open) {
       h("p", { class: "sum" }, h("b", { id: "total" }, items(found.events)), found.events > 0 && `: ${count(ordinary)} ordinary and ${count(found.routine)} routine`, dated && " in the chosen time"),
       found.state === "stale" && note("New recordings are still being read, so these numbers are too low. ", button("Count again", () => ask(), { cls: "link" })),
       facts([["Name", identity.name || "No name given"], ["First heard", when(found.first)], ["Last heard", when(found.last)]]),
+      beside({ identities: [identity] }, ctx),
       found.same_number.length > 0 && h("p", { class: "same" }, "The same number on another system is counted apart: ",
         found.same_number.flatMap((one, i) => [i > 0 && ", ", anchor(`${called(one)} on ${schemeName(one.scheme)}`, page(one, filters), { cls: "" })]), "."),
       found.events > 0 && [h("h2", {}, "What it did"), activity(found, open), h("h2", {}, "Heard with"), company(found, filters, () => { most = MOST; ask(); })],

@@ -23,6 +23,7 @@ from tests.viewer.data import Recording
 from tests.viewer.test_edits import World
 from tests.viewer.test_signal import CENTRE, RATE, Bench, Cut, digest, message
 from tools.viewer import check_calls, check_edits, check_live, check_measure
+from tools.viewer.check_player import until
 from tools.viewer.check_search import of, prepare, rows, settled, shown, stored, visit
 from tools.viewer.run import Viewer
 
@@ -183,7 +184,7 @@ def listen(page: Page, viewer: Viewer, press: Press) -> None:
     expect(page.locator("canvas")).to_be_visible()
     press(page.get_by_role("button", name="Listen", exact=True))
     expect(page.get_by_text("Hearing A", exact=True)).to_be_visible()
-    page.wait_for_function("document.querySelector('#view audio').currentTime > 0.1")
+    until(page, "document.querySelector('#view audio').currentTime > 0.1")
     press(page.get_by_role("button", name="Record A"))
     strip = page.get_by_role("region", name="Live recordings")
     expect(strip).to_contain_text("100.125 MHz NFM")

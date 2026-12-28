@@ -193,6 +193,16 @@ def words_of_a_copy(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     expect(mine).to_contain_text("the copper kettle is on")
     expect(mine).to_contain_text("Copy: the same call, heard by EX-Receiver-2")
 
+    # A selected copy needs the same warning as the preferred reception.
+    viewer.pg.execute(
+        """UPDATE radio.call c SET audio_seconds=0.06 FROM radio.event e
+           WHERE e.id=c.event_id AND e.event_key=%s""",
+        (copy,),
+    )
+    page.reload()
+    expect(mine).to_contain_text("too short to trust")
+    expect(mine).not_to_contain_text("copper kettle")
+
 
 def room_for_words(page: Page, viewer: Viewer) -> None:
     """With the panel open, the Play button is a picture with a name, and the title has two lines."""
