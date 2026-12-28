@@ -210,8 +210,46 @@ _SCOPED_INPUTS = frozenset(
 )
 
 
+# Planning, moving and publishing sealed results do not produce reader work.
+# Exclude the same files from release comparisons and saved build digests.
+_NON_READER_INPUTS = frozenset(
+    {
+        "harvest/move.py",
+        "harvest/changeover.py",
+        "harvest/move_schema.py",
+        "harvest/overlay.py",
+        "harvest/winners.py",
+        "listen_replace.py",
+        "listen_event_keys.sql",
+        "listen_copy_marks.sql",
+        "listen_capture.py",
+        "listen_shared.py",
+        "listen_search.py",
+        "harvest/evidence.py",
+        "harvest/mark_copies.py",
+        "harvest/replica.py",
+        "harvest/transcripts.py",
+        "listen_transcripts.py",
+        "listen_transcripts.sql",
+        "listen_fill.sql",
+        "listen_harvest.sql",
+    }
+)
+
+
+def _shared_inputs(available: Iterable[str]) -> set[str]:
+    return set(available) - _NON_READER_INPUTS - _SCOPED_INPUTS
+
+
 def reader_inputs(name: str, available: Iterable[str]) -> set[str]:
     """Select package-relative inputs, including every unclassified path supplied."""
+    if name not in EXTRA and name not in registry():
+        # A retired reader has no input list in this release.
+        return set(available) - _NON_READER_INPUTS
+    return _scoped_inputs(name) | _shared_inputs(available)
+
+
+def _scoped_inputs(name: str) -> set[str]:
     from airsweeper import listen
 
     package = Path(listen_fields.__file__).parent
@@ -376,7 +414,7 @@ def reader_inputs(name: str, available: Iterable[str]) -> set[str]:
         if source not in selected:
             selected.add(source)
             pending.extend(helpers.get(source, ()))
-    return (selected & _SCOPED_INPUTS) | (set(available) - _SCOPED_INPUTS)
+    return selected & _SCOPED_INPUTS
 
 
 @cache
@@ -386,14 +424,14 @@ def _build(name: str | None) -> bytes:
     package = Path(listen_fields.__file__).parent
     digest = hashlib.sha256()
     if name is None:
-        sources = {
+        sources = _shared_inputs(
             path.relative_to(package).as_posix()
             for path in package.rglob("*")
             if path.suffix in {".py", ".toml"}
-        } - _SCOPED_INPUTS
+        )
     else:
         digest.update(_build(None))
-        sources = reader_inputs(name, ())
+        sources = _scoped_inputs(name)
     for source in sorted(sources):
         digest.update(source.encode() + b"\0")
         digest.update(hashlib.sha256((package / source).read_bytes()).digest())
