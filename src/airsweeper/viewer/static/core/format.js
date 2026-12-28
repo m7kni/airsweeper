@@ -11,11 +11,6 @@ export function hz(value) {
   return `${Math.round(value)} Hz`;
 }
 
-const PAGERS = ["pocsag", "flex"];
-
-/** What an identity was in an item. "Receiver" is our own radio everywhere, so nobody else has that name. */
-export const roleName = (role, scheme) => (role !== "receiver" ? role.replaceAll(/[-_]/g, " ") : PAGERS.includes(scheme) ? "pager" : "recipient");
-
 export function seconds(s) {
   if (s === null || s === undefined) return "length unknown";
   if (s < 0.9995) return `${Math.round(s * 1000)} ms`;

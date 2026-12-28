@@ -7,7 +7,8 @@ import { h } from "../core/dom.js";
 import { askName, edited, editEvents, historyLink, itemLink, notice, publicItem, put, turn } from "../core/editing.js";
 import { redraw } from "../core/focus.js";
 import { count, mhz } from "../core/format.js";
-import { anchor, button, chip, field } from "../core/parts.js";
+import { schemeName } from "../core/names.js";
+import { anchor, button, chip, exactIdentity, field } from "../core/parts.js";
 import { message } from "../core/states.js";
 import { full } from "../core/time.js";
 import { path as suggestions, target } from "../core/suggestions.js";
@@ -40,12 +41,14 @@ async function names(ctx, signal) {
   const saved = list.length ? table("Names", ["Name", "Identity", "Kind", ""], list.map((who) => {
     const channel = who.scheme === "channel" && who.network && /^\d+$/.test(who.value);
     const subject = channel ? target(who.id) : null;
+    const kind = schemeName(who.scheme);
     return [
       who.name,
       subject ? anchor(subject.label, subject.href, { cls: "" }) :
-        anchor(who.value, link("identity", { filters: { id: who.id } }), { cls: "", aria: `All activity of ${who.value} on ${who.scheme}` }),
-      subject ? "Channel" : [who.scheme, who.network && ` (${who.network})`],
-      suggestionsReply.writable && button("Rename", () => askName(who), { cls: "link", aria: `Rename ${subject?.label || `${who.value} on ${who.scheme}`}` }),
+        anchor(who.value, link("identity", { filters: { id: who.id } }), { cls: "", aria: `All activity of ${who.value} on ${kind}` }),
+      [kind, !subject && who.network && ` (${who.network})`,
+        h("details", { class: "small" }, h("summary", {}, "Technical detail"), exactIdentity(who.id, who.scheme))],
+      suggestionsReply.writable && button("Rename", () => askName(who), { cls: "link", aria: `Rename ${subject?.label || `${who.value} on ${kind}`}` }),
     ];
   })) : empty("No names yet", "Open an item or accept a suggestion to save a name.");
   return h("div", {}, queue, h("h2", { class: "saved-names" }, "Saved names"), saved);

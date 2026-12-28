@@ -6,7 +6,7 @@ import { h } from "../core/dom.js";
 import { redraw } from "../core/focus.js";
 import { count } from "../core/format.js";
 import { anchor, note } from "../core/parts.js";
-import { schemeName } from "../core/results.js";
+import { schemeName } from "../core/names.js";
 import { region } from "../core/states.js";
 import { ago, date, dateOf, full, moment, time } from "../core/time.js";
 import { gapState, isProblem, jobState, length, LOADING, moments, parts, recordingLink, recordings as amount, recordingState } from "./recordings.js";

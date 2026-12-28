@@ -25,7 +25,8 @@ import { edit } from "./dialog.js";
 import { h, styles } from "./dom.js";
 import { editEvents } from "./editing.js";
 import { redraw } from "./focus.js";
-import { count, hz, mhz, roleName, seconds } from "./format.js";
+import { count, hz, mhz, seconds } from "./format.js";
+import { roleName, schemeName, statusName } from "./names.js";
 import { icon } from "./icons.js";
 import { anchor, badge, button, check, CHECKS, chip, field, note } from "./parts.js";
 import { itemList, itemRow, table, tableRow } from "./rows.js";
@@ -122,15 +123,6 @@ const typeName = (type) => titles.get(type) || type;
 
 const near = (tolerance) => (tolerance ? `, ${hz(tolerance)} on both sides` : ", exactly");
 
-/** A system and the kind of identity on it, for example "DMR talkgroup". */
-export function schemeName(scheme) {
-  const radio = /^(.+)-(group|radio)$/.exec(scheme);
-  if (radio) return `${radio[1].toUpperCase()} ${radio[2] === "group" ? "talkgroup" : "radio"}`;
-  return scheme.replaceAll(/[-_/]/g, " ");
-}
-
-const STATUS = { __proto__: null, audio: "Decoded", "encrypted-skip": "Encrypted, not decoded", failed: "Decoding failed" };
-
 export function identityParts(id) {
   try {
     const parts = id.split(":").map(decodeURIComponent);
@@ -140,7 +132,7 @@ export function identityParts(id) {
   }
 }
 
-function identityLabel(id) {
+export function identityLabel(id) {
   const who = identityParts(id);
   return who ? `${schemeName(who.scheme)} ${who.value}${who.network ? ` on ${who.network}` : ""}` : id;
 }
@@ -148,7 +140,7 @@ function identityLabel(id) {
 /** A filter of an address in words, for its chip. */
 export function describe(name, value) {
   if (name === "id") return identityLabel(value);
-  if (name === "field.status" && STATUS[value]) return STATUS[value];
+  if (name === "field.status" && !/^\d+$/.test(value)) return statusName(value);
   if (name === "kind") return KINDS[value] || value;
   if (name === "message_group") return MESSAGE_GROUPS[value] || value;
   if (name === "check") return STATES[value] || value;
@@ -219,7 +211,7 @@ export function reasons(row) {
     });
     const places = one.in.filter((place) => place !== "identity").map((place) => FOUND_IN[place] || place);
     const asked = one.identities ? identityParts(one.asked)?.value || one.asked : one.asked;
-    const label = asked.startsWith("status:") && STATUS[asked.slice(7)] || asked;
+    const label = asked.startsWith("status:") && (row.kind === "call" || row.members) ? statusName(asked.slice(7)) : asked;
     return h("span", { class: "why" }, `Found ${label}: ${[...new Set([...roles, ...places])].join(", ")}`);
   });
 }

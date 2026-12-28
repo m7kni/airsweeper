@@ -238,7 +238,7 @@ def check(page: Page, viewer: Viewer) -> None:
         lines.evaluate_all("nodes => new Set(nodes.map(n => getComputedStyle(n).stroke)).size") == 2
     )
     for label in (made.A, made.B):
-        sender = page.get_by_role("link", name=f"{label} on dmr-radio")
+        sender = page.get_by_role("link", name=f"{label} on DMR radio")
         expect(sender).to_be_visible()
         _dated_identity(sender)
     expect(page.get_by_text(re.compile("Trails stop at gaps over 6 hours"))).to_contain_text(
@@ -298,7 +298,7 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     table = page.get_by_role("table", name="Position reports")
     expect(table.get_by_role("row")).to_have_count(8)
     expect(table.get_by_text("Handset location", exact=True)).to_have_count(7)
-    _dated_identity(table.get_by_role("link", name=f"{made.A} on dmr-radio").first)
+    _dated_identity(table.get_by_role("link", name=f"{made.A} on DMR radio").first)
     expect(table.get_by_text("unknown", exact=True)).to_have_count(18)
     enter(table.get_by_role("link", name="Height"))
     expect(table.get_by_role("columnheader", name="Height")).to_have_attribute(

@@ -221,7 +221,7 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     ).to_have_count(2)
     page.mouse.click(x, y)
     expect(page.get_by_role("list", name="Items here").get_by_role("button")).to_have_count(2)
-    expect(table.get_by_role("link", name=IDENTITY)).to_have_attribute(
+    expect(table.get_by_role("link", name="Example radio EX-W1")).to_have_attribute(
         "href", "#/identity?id=example-radio%3A%3AEX-W1"
     )
     page.get_by_label("Type", exact=True).select_option("example-other")
@@ -237,7 +237,7 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     page.get_by_label("Identity", exact=True).fill(IDENTITY)
     page.get_by_label("Identity", exact=True).press("Enter")
     expect(table.get_by_role("row")).to_have_count(2)
-    expect(table.get_by_role("link", name=IDENTITY)).to_be_visible()
+    expect(table.get_by_role("link", name="Example radio EX-W1")).to_be_visible()
     page.get_by_label("Identity", exact=True).fill("")
     page.get_by_label("Identity", exact=True).press("Enter")
     page.get_by_label("Control frames", exact=True).select_option("show")

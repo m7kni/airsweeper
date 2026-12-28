@@ -75,7 +75,7 @@ export function show(part, brief) {
     return h("span", { class: "length" }, h("i", { class: "start", "aria-hidden": "true" }), "length unknown");
   }
   const text = brief ?? words(part);
-  const exact = String(part.value) === text ? undefined : String(part.value);
+  const exact = part.name === "status" || String(part.value) === text ? undefined : String(part.value);
   const cut = short(text);
   if (!part.find || cut !== text) {
     const find = part.find && button("Find", () => add(part.find), { cls: "link", aria: `Find items with ${part.label} ${text}` });
@@ -90,9 +90,8 @@ export function show(part, brief) {
 export const line = (label, ...value) => h("div", {}, h("dt", {}, label), h("dd", {}, value));
 
 /** Keep the exact values behind a disclosure and in the original search filters. */
-export function lines(parts, explain) {
+export function lines(parts, explain, exact = []) {
   const made = [];
-  const exact = [];
   let list;
   for (const part of parts) {
     if (part.parts) {

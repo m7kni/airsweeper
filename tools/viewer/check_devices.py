@@ -14,7 +14,7 @@ from tests.viewer.data import devices
 from tools.viewer.check_search import prepare
 from tools.viewer.run import Viewer
 
-SPARSE = "rtl433/example · EX-Sparse"
+SPARSE = "Sensor (example) · EX-Sparse"
 
 
 def _open(page: Page, viewer: Viewer, screen: str, **filters: str) -> None:
@@ -60,7 +60,7 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(recent.get_by_role("link")).to_have_count(3)
     expect(recent).to_contain_text("0 C")
     expect(recent).to_contain_text("Encrypted")
-    dual = page.get_by_role("listitem").filter(has_text="rtl433/EX-Dual · EX-Sparse")
+    dual = page.get_by_role("listitem").filter(has_text="Sensor (EX-Dual) · EX-Sparse")
     expect(dual).to_contain_text("temperature")
     _open(page, viewer, "devices", tab="sensors", name="temperature")
     expect(dual.get_by_role("link")).to_have_count(2)
@@ -146,7 +146,7 @@ def check(page: Page, viewer: Viewer) -> None:
     _open(page, viewer, "devices", tab="meters")
     expect(page.get_by_text("12 receptions, 0 readings", exact=True)).to_be_visible()
     _shot(page, viewer, "meters")
-    page.get_by_role("link", name="wmbus · EX-States", exact=True).click()
+    page.get_by_role("link", name="Wireless M-Bus meter · EX-States", exact=True).click()
     recent = page.get_by_role("table", name="Recent receptions")
     expect(recent.get_by_role("row", name=re.compile("Not decoded.*Check failed"))).to_have_count(1)
     expect(recent.get_by_role("row", name=re.compile("Not decoded.*No check"))).to_have_count(1)

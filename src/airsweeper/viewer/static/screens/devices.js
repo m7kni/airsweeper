@@ -4,6 +4,7 @@ import { get } from "../core/api.js";
 import { line } from "../core/chart.js";
 import { h } from "../core/dom.js";
 import { count, mhz, seconds } from "../core/format.js";
+import { schemeName } from "../core/names.js";
 import { anchor, badge, CHECKS, field } from "../core/parts.js";
 import { openItem } from "../core/router.js";
 import { table } from "../core/rows.js";
@@ -25,7 +26,7 @@ const plain = (name, unit) => {
   const suffix = "_" + unit?.replace("°", "");
   return (unit && name.endsWith(suffix) ? name.slice(0, -suffix.length) : name).replaceAll("_", " ");
 };
-const who = ({ name, scheme, value }) => [name, scheme, value].filter(Boolean).join(" · ");
+const who = ({ name, scheme, value }) => [name, schemeName(scheme), value].filter(Boolean).join(" · ");
 const quantity = (n, noun) => `${count(n)} ${noun}${n === 1 ? "" : "s"}`;
 const totals = ({ receptions, readings }) => `${quantity(receptions, "reception")}, ${quantity(readings, "reading")}`;
 const use = (ctx, filters, item) => link("devices", { tab: ctx.tab, filters, item });

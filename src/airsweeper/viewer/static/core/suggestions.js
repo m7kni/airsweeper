@@ -3,6 +3,7 @@ import { link } from "./address.js";
 import { get } from "./api.js";
 import { h } from "./dom.js";
 import { mhz } from "./format.js";
+import { schemeName } from "./names.js";
 import { anchor } from "./parts.js";
 
 export const path = "/edits/suggestions";
@@ -15,7 +16,7 @@ export function target(subject) {
     href: link("search", { filters: { type: network, freq: value, routine: "yes" } }),
   };
   return {
-    label: [value, scheme, network].filter(Boolean).join(" · "),
+    label: [value, schemeName(scheme), network].filter(Boolean).join(" · "),
     href: link("identity", { filters: { id: subject } }),
   };
 }

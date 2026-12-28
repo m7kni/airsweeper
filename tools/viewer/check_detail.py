@@ -107,7 +107,7 @@ def _addressed(page: Page, viewer: Viewer, direct: list[tuple[str, str]]) -> Non
     assert pager
     for who, name, scheme in (
         ("dmr-radio::EX-190", "recipient", "DMR radio"),
-        (f"pocsag::{pager[0]}", "pager", "pocsag"),
+        (f"pocsag::{pager[0]}", "pager", "POCSAG pager"),
     ):
         page.goto("about:blank")
         page.goto(f"{viewer.url}#/search?id={who}&role=receiver")

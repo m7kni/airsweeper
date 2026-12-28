@@ -1,8 +1,8 @@
 // What the item is, who it is from and what it says.
 import { link } from "../core/address.js";
 import { h } from "../core/dom.js";
-import { roleName } from "../core/format.js";
-import { anchor, button, note } from "../core/parts.js";
+import { roleHeading, schemeName, statusName } from "../core/names.js";
+import { anchor, button, exactIdentity, note } from "../core/parts.js";
 import { openItem } from "../core/router.js";
 import { date, full, time } from "../core/time.js";
 import { about, line, lines, show, words } from "./shared/item.js";
@@ -12,7 +12,7 @@ const FROM = ["sender", "source", "device"];
 const LONG = 90;
 
 const called = (who) => who.name || who.value;
-const role = (who) => roleName(who.role, who.scheme).replace(/^./, (first) => first.toUpperCase());
+const role = (who) => roleHeading(who.role, who.scheme);
 
 function heading({ kind, type, identities, texts, heard }) {
   const text = texts.find((one) => one.text);
@@ -49,12 +49,12 @@ function choose(item, { items }) {
 
 const plain = (value) => (value === null ? h("span", { class: "quiet" }, "nothing stored") : typeof value.hidden === "string" ? h("span", { class: "quiet" }, value.hidden) : typeof value === "object" ? h("code", {}, JSON.stringify(value)) : words({ value }));
 
-const corrected = (list) => [
+const corrected = (list, call) => [
   h("h3", {}, "Your corrections"),
   h("table", { class: "corrected" },
     h("thead", {}, h("tr", {}, ["Field", "The decoder said", "Corrected to"].map((text) => h("th", { scope: "col" }, text)))),
     h("tbody", {}, list.map((one) => h("tr", {}, h("th", { scope: "row" }, one.label),
-      h("td", {}, plain(one.original)), h("td", { "data-tip": `Changed ${full(one.at)}` }, plain(one.corrected)))))),
+      h("td", {}, call && ["status", "field.status"].includes(one.field) && typeof one.original === "string" ? statusName(one.original) : plain(one.original)), h("td", { "data-tip": `Changed ${full(one.at)}` }, plain(one.corrected)))))),
 ];
 
 const said = (one) => h("div", { class: "said" },
@@ -62,7 +62,7 @@ const said = (one) => h("div", { class: "said" },
   h("p", {}, one.text ?? (one.state === "failed" ? `This model failed: ${one.failure}` : "This model heard no speech.")));
 
 const people = (list) => h("dl", {}, list.map((who) => {
-  const more = [who.name && who.value, who.scheme].filter(Boolean).join(", ");
+  const more = [who.name && who.value, schemeName(who.scheme)].filter(Boolean).join(", ");
   return line(role(who), show({ label: role(who), value: called(who), find: who.find }), h("small", { class: "quiet" }, ` ${more}`));
 }));
 
@@ -87,9 +87,11 @@ export default {
       texts.filter((one, i) => i > 0 || one.hidden || one.text.length > LONG || one.text.includes("\n")).map((one) => h("p", { class: one.hidden ? "quiet" : "text" }, one.hidden || one.text)),
       // The conversation above shows the words of a call. Here is what each of several models heard.
       transcripts.length > (kind === "call" ? 1 : 0) && [h("h3", {}, "What was said"), h("p", { class: "quiet small" }, "Automatic, and may contain mistakes."), transcripts.map(said)],
-      corrections.length > 0 && corrected(corrections),
+      corrections.length > 0 && corrected(corrections, kind === "call"),
       identities.length > 0 && people(identities),
-      lines([...found.heard, ...found.call, ...found.signal], explain),
+      lines([...found.heard, ...found.call, ...found.signal],
+        (part) => part.name === "status" && found.call.includes(part) ? statusName(part.value) : explain(part),
+        identities.map((who) => h("li", {}, role(who), " ", exactIdentity(who.id, who.scheme), " ", h("code", {}, `role:${who.role}`)))),
       found.copies?.length > 0 && [h("h3", {}, "Copies at other tunings"),
         h("ul", { class: "plain" }, found.copies.map(({ key, recording, freq_hz, snr_db, favourite, note, tags }) => {
           const label = [words({ value: freq_hz, as: "mhz" }), snr_db !== null && `${snr_db} dB`,

@@ -449,6 +449,27 @@ test("undo finds the last hand edit beyond the first history page", async (t) =>
   assert.match(notice.textContent, /There is nothing to undo/);
 });
 
+test("item identities give readable kinds and roles", async () => {
+  const panel = await load("panel/identities.js");
+  const identities = [{ id: "eui64::EX-1", value: "EX-1", scheme: "eui64", roles: ["join-server"], events: 1 }];
+  const view = await panel.default.render({ key: "item" }, { load: async () => ({ identities }) });
+  const link = view.querySelector("a");
+  assert.match(link.getAttribute("aria-label"), /EUI-64/);
+  assert.match(link.getAttribute("href"), /eui64%3A%3AEX-1/);
+  assert.match(view.textContent, /join server/);
+});
+
+test("unlabelled filters flag missing names without exposing stored values", async (t) => {
+  const { describe } = await load("core/results.js");
+  const warning = t.mock.method(console, "warn", () => {});
+  for (const [key, value] of [["id", "new-kind::EX-1"], ["role", "new-role"], ["field.status", "new-status"]]) {
+    assert.doesNotMatch(describe(key, value), /new-/);
+  }
+  assert.deepEqual(warning.mock.calls.map((call) => call.arguments[0]), [
+    "Missing readable name: identity kind", "Missing readable name: role", "Missing readable name: call status",
+  ]);
+});
+
 test("identity controls include their visible label in the accessible name", async () => {
   const item = { key: "b".repeat(64), rec: "a".repeat(32) };
   const identities = [

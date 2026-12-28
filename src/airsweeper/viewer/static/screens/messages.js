@@ -2,6 +2,7 @@
 import { link } from "../core/address.js";
 import { h } from "../core/dom.js";
 import { mhz } from "../core/format.js";
+import { roleHeading } from "../core/names.js";
 import { anchor, badge, CHECKS, field, tabs } from "../core/parts.js";
 import { MESSAGE_GROUPS, resultList } from "../core/results.js";
 import { date, full, time } from "../core/time.js";
@@ -67,8 +68,8 @@ function columns(group) {
     { label: "Time", cell: when, cls: "message-time" },
     group !== "batches" && { label: "Text", cell: preview, cls: "message-words" },
     { label: "Type", cell: (row) => [row.title, group === "batches" && signal(row)] },
-    group === "messages" && { label: "Sender", cell: (row) => people(row, ["sender", "source"]) },
-    group !== "batches" && { label: "Recipient", cell: (row) => people(row, ["receiver", "destination", "recipient", "group"]) },
+    group === "messages" && { label: roleHeading("sender"), cell: (row) => people(row, ["sender", "source"]) },
+    group !== "batches" && { label: roleHeading("receiver"), cell: (row) => people(row, ["receiver", "destination", "recipient", "group"]) },
     { label: "Check", cell: check },
   ].filter(Boolean);
 }

@@ -4,6 +4,7 @@ import { get } from "../core/api.js";
 import { bars } from "../core/chart.js";
 import { h } from "../core/dom.js";
 import { count, mhz } from "../core/format.js";
+import { systemName } from "../core/names.js";
 import { anchor, badge, button, facts, field, note, tabs } from "../core/parts.js";
 import { table } from "../core/rows.js";
 import { message, region } from "../core/states.js";
@@ -13,11 +14,8 @@ import { times } from "./search.js";
 const TABS = [["overview", "Overview"], ["channels", "Channels"], ["groups", "Talkgroups"],
   ["pairs", "Who talks to whom"], ["handsets", "Handsets"], ["frames", "Frames"]];
 const SYSTEMS = ["DMR", "NXDN", "TETRA", "MPT 1327", "P25", "EDACS", "SmartNet"];
-const RADIOS = new Map([
-  ["dmr-radio", "DMR"], ["nxdn-radio", "NXDN"], ["nxdn48-radio", "NXDN 48"], ["nxdn96-radio", "NXDN 96"],
-  ["idas-radio", "NXDN iDAS"], ["tetra-ssi", "TETRA SSI"], ["tetra-tsi", "TETRA TSI"],
-  ["mpt-radio", "MPT 1327"], ["p25-radio", "P25"], ["edacs-radio", "EDACS"], ["smartnet-radio", "SmartNet"],
-]);
+const RADIOS = new Set(["dmr-radio", "nxdn-radio", "nxdn48-radio", "nxdn96-radio", "idas-radio",
+  "tetra-ssi", "tetra-tsi", "mpt-radio", "p25-radio", "edacs-radio", "smartnet-radio"]);
 const ADVANCED = [["network", "Network"], ["site", "Site"], ["opcode", "Opcode"],
   ["service", "Service"], ["colour", "Colour code"], ["protection", "Protection"], ["freq", "Channel (Hz)"]];
 const LABELS = new Map([...ADVANCED, ["system", "System"], ["slot", "Slot"], ["group", "Talkgroup"],
@@ -39,7 +37,7 @@ const stamp = (value) => Number.isNaN(Date.parse(value)) ? value : full(value);
 function identity(id, short = false) {
   const [scheme, , value] = id.split(":");
   if (!value) return id;
-  const type = RADIOS.get(scheme) || RADIOS.get(scheme.replace(/-group$/, "-radio"));
+  const type = systemName(scheme);
   try {
     return `${short || !type ? "" : type + " "}${decodeURIComponent(value)}`;
   } catch {
@@ -76,7 +74,7 @@ function controls(filters, apply, signal) {
     try {
       const found = await get("/identities", { value: changed.radio }, mine);
       if (mine.aborted || !form.isConnected) return;
-      const radios = found.identities.filter(({ scheme }) => RADIOS.get(scheme)?.startsWith(changed.system));
+      const radios = found.identities.filter(({ scheme }) => RADIOS.has(scheme) && systemName(scheme).startsWith(changed.system));
       if (radios.length === 1 && !found.more) return use(radios[0].id);
       choices.append(radios.length ? "Choose a radio" : "No radio with this number. Try another system.",
         ...radios.map(({ id }) => button(identity(id), () => use(id), { cls: "small" })));

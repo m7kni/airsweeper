@@ -3,6 +3,7 @@ import { get } from "../core/api.js";
 import { h, svg } from "../core/dom.js";
 import { count, mhz } from "../core/format.js";
 import { anchor, button, field, note } from "../core/parts.js";
+import { identityLabel } from "../core/results.js";
 import { openItem, rememberFilters } from "../core/router.js";
 import { full } from "../core/time.js";
 import { HEIGHT, WIDTH, axes, fitView, painter, palettes, panView, rawPicture, tileReader, zoomView } from "../core/waterfall.js";
@@ -335,7 +336,7 @@ function build(view, ctx, source) {
     const rows = marks.map((one) => h("tr", {},
       h("th", { scope: "row" }, choose(one)), h("td", {}, labelOffset(one.second)), h("td", {}, mhz(one.freq_hz)),
       h("td", {}, one.total ? "Folded" : one.seconds ? labelOffset(one.seconds) : "Start only"), h("td", {}, CHECKS[one.checked]),
-      h("td", {}, one.identities.map((id) => anchor(id, link("identity", { filters: { id } }), { cls: "" })))));
+      h("td", {}, one.identities.map((id) => anchor(identityLabel(id), link("identity", { filters: { id } }), { cls: "" })))));
     list.replaceChildren(...(marks.length ? [h("table", { "aria-label": "Visible items" },
       h("thead", {}, h("tr", {}, headers.map((text) => h("th", { scope: "col" }, text)))), h("tbody", {}, rows))] : []));
   }
@@ -388,7 +389,7 @@ function build(view, ctx, source) {
       select.replaceChildren(h("option", { value: "" }, "All types"), ...[...types].sort((a, b) => a[1].localeCompare(b[1]))
         .map(([value, text]) => h("option", { value }, text)));
       select.value = layers.type || "";
-      identities.replaceChildren(...[...people].sort().map((value) => h("option", { value })));
+      identities.replaceChildren(...[...people].sort().map((value) => h("option", { value }, identityLabel(value))));
       table();
     } catch (error) {
       if (!signal.aborted) overlayState.textContent = error.message;

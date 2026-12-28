@@ -5,10 +5,10 @@ import { edit } from "../core/dialog.js";
 import { h } from "../core/dom.js";
 import { saveSearch } from "../core/editing.js";
 import { redraw } from "../core/focus.js";
-import { roleName } from "../core/format.js";
+import { roleName, schemeName } from "../core/names.js";
 import { askMeaning, gaps, meaning } from "../core/meaning.js";
 import { anchor, button, check, choice, field } from "../core/parts.js";
-import { firstPage, HAS, kindCount, KINDS, megahertz, question, resultList, schemeName, STATES } from "../core/results.js";
+import { firstPage, HAS, kindCount, KINDS, megahertz, question, resultList, STATES } from "../core/results.js";
 import { dateOf, day, moment, moments, time, zoneLabel } from "../core/time.js";
 
 const HOUR = 3600e3;
