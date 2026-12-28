@@ -16,6 +16,32 @@ STATES = "wmbus::EX-States"
 REPORTS = "rtl433%2Fexample::EX-Reports"
 
 
+def tyres() -> Recording:
+    """Two corroborated reports with typed readings and one unsupported short check."""
+    r = Recording("tyres", "EX-Receiver", datetime(2026, 2, 6, tzinfo=UTC), SENSOR)
+    for second in (10, 20):
+        r.heard(
+            "sensor-rtl433",
+            second,
+            decoded={
+                "model": "EX-Tyre",
+                "pressure_kPa": 205,
+                "parties": [{"scheme": "rtl433/EX-Tyre", "value": "EX-Wheel", "role": "device"}],
+                "measurements": [{"name": "pressure", "unit": "kPa", "value": 205}],
+            },
+        )
+    r.heard(
+        "sensor-rtl433",
+        30,
+        decoded={
+            "model": "EX-Tyre",
+            "pressure_kPa": 215,
+            "certainty": "unconfirmed",
+        },
+    )
+    return r
+
+
 def _rows() -> list[Recording]:
     shifts = [Recording(f"device-{hour}", "EX-Receiver", datetime(2026, 2, 1, hour, tzinfo=UTC), SENSOR)
               for hour in (6, 8, 10, 12, 20)]  # fmt: skip
