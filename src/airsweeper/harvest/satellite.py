@@ -19,6 +19,7 @@ RATES = {
     "sat-telemetry": 64000,
     "orbcomm": 96000,
     "lrpt": 240000,
+    "hrpt": 6000000,
     "iridium": 160000,
     "inmarsat-c": 96000,
 }
