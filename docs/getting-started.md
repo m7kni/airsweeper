@@ -8,6 +8,16 @@ reader: operator
 
 You need a computer with [Docker](https://docs.docker.com/get-started/get-docker/). USB radios need Docker on Linux: Docker Desktop on a Mac or on Windows does not pass USB devices to containers. The demo needs no radio.
 
+## Choose the image
+
+Compose and the radio and viewer examples use `ghcr.io/rknightion/airsweeper`. Pulling `latest` there does not follow a repository move. Switch to `ghcr.io/m7kni/airsweeper` only when the [release notes](https://github.com/m7kni/airsweeper/releases) confirm that address and you can pull the exact version you need.
+
+1. Back up your data. Save the current image address and digest and keep the image locally for rollback.
+2. Set `image:` in `compose.yml` to the verified address and version without the leading `v`. Run `docker compose pull` before restarting. If you build your own radio image, change its `FROM` line and rebuild it.
+3. For the viewer, use the same version in `VIEWER_IMAGE` and in maintenance commands. Follow the [viewer upgrade steps](viewer/deploy.md#upgrade).
+
+To roll back, use the saved digest rather than `latest`. Check data compatibility before restarting with `docker compose up -d`. The [viewer rollback steps](viewer/deploy.md#roll-back) explain when to rebuild the search copy.
+
 ## Try the demo
 
 With the search extra installed, run these commands on the Docker host:
@@ -23,6 +33,8 @@ The demo uses its own temporary PostgreSQL server, never your search copy. Press
 
 ### Run both parts in Docker
 
+Build the demo from the repository root with `just image`. This gives you `airsweeper:dev` with support for a separate database container. Do not assume that a published `latest` tag supports this setup.
+
 With a POSIX shell and OpenSSL, run this block together. The two containers share a network but only the viewer port is published. The database listens on their own loopback address. The temporary password lasts only for the demo. No container needs access to the Docker socket.
 
 ```sh
@@ -35,7 +47,7 @@ With a POSIX shell and OpenSSL, run this block together. The two containers shar
     -c listen_addresses=127.0.0.1)
   trap 'docker rm -fv "$db"' EXIT
   docker run --rm --network "container:$db" -e AIRSWEEPER_DEMO_SIDECAR \
-    ghcr.io/rknightion/airsweeper:latest demo
+    airsweeper:dev demo
 )
 ```
 

@@ -142,6 +142,8 @@ ENV LD_LIBRARY_PATH=/opt/airspy
 USER 10001:10001
 ```
 
+[Choose the image](getting-started.md#choose-the-image) before changing the base image for a different release.
+
 ## Aerials
 
 One aerial does not suit the whole range. A signal that is missing may just be outside what your aerial receives. If you change it, sweep again under another pass name and compare.
