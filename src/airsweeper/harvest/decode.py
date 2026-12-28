@@ -1236,7 +1236,9 @@ def _scan(
                         row.certainty = (
                             Certainty.MEASURED
                             if row.protocol in events.ANALOGUE
-                            or all(k == "observations" for k, _ in out)
+                            or all(
+                                k == "observations" or "partial_decode" in item for k, item in out
+                            )
                             else Certainty.DECODED
                         )
                     if work.retain:

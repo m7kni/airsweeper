@@ -65,11 +65,12 @@ def test_partial_round_trip(tmp_path):
         {"partial_decode": {"reason": "check_failed", "fields": [""]}},
         {"partial_decode": {"reason": "check_failed", "extra": 0}},
         {"certainty": "decoded"},
-        {"decoded": {"certainty": "decoded"}},
-        {"decoded": {"encrypted": True, "text": "ABC"}},
-        {"decoded": {"protected": True}},
-        {"decoded": {"passed": True}},
-        {"decoded": {"frame_hex": "abcd"}},
+        {"decoded": {"digits": [1], "certainty": "decoded"}},
+        {"decoded": {"digits": [1], "encrypted": True, "text": "ABC"}},
+        {"decoded": {"digits": [1], "protected": True}},
+        {"decoded": {"digits": [1], "detail": [{"protected": True}]}},
+        {"decoded": {"digits": [1], "passed": True}},
+        {"decoded": {"digits": [1], "frame_hex": "abcd"}},
         {"parties": [{"role": "device", "value": "invented", "scheme": "test"}]},
         {"latitude": 0, "longitude": 0},
     ],
@@ -91,6 +92,37 @@ def test_replica_rechecks_partial_columns(tmp_path, column, value):
             db.execute(f"UPDATE messages SET {column}=?", (value,))
         with pytest.raises(ValueError, match="partial"):
             list(listen_search._rows(db, "messages"))
+
+
+@pytest.mark.parametrize("kind", ["positions", "calls", "observations"])
+def test_partial_only_in_messages(tmp_path, kind):
+    with (
+        listen_store.run(tmp_path / "private.db", {}) as (db, run),
+        pytest.raises(ValueError, match="partial"),
+    ):
+        listen_store.write(db, run, tmp_path, [(kind, report())])
+
+
+def test_partial_replace_and_legacy(tmp_path):
+    row = report()
+    new = dict(
+        row,
+        passed=None,
+        partial_decode={"reason": "truncated"},
+        certainty="likely",
+        decoded={"text": None, "digits": [1, None]},
+    )
+    legacy = {k: v for k, v in row.items() if k != "partial_decode"}
+    with listen_store.run(tmp_path / "private.db", {}) as (db, run):
+        for item in (row, legacy, new):
+            listen_store.write(db, run, tmp_path, [("messages", item)])
+        partial, old = db.execute("SELECT passed,fields FROM messages ORDER BY id").fetchall()
+        assert partial[0] is None and json.loads(partial[1]) == new
+        assert old[0] == 0 and "partial_decode" not in json.loads(old[1])
+        with pytest.raises(ValueError, match="partial"):
+            listen_store.write(
+                db, run, tmp_path, [("messages", {k: v for k, v in new.items() if k != "passed"})]
+            )
 
 
 def test_partial_harvest(tmp_path, monkeypatch):

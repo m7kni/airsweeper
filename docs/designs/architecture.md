@@ -416,6 +416,19 @@ The import replaces affected events and their dependent rows together. Typed tab
 measurements, positions, calls and unread signals. Text search indexes the document table. Hourly
 counts are recalculated for affected hours. Indexes follow the initial load.
 
+A private message can carry `fields.partial_decode`. The writer validates this marker
+before storing the event and the loader checks it again against the SQLite columns.
+Its `reason` is `check_failed` for `passed=false`, or `repeat_only`, `no_check` or
+`truncated` for `passed=null`. These become `failed` and `none` respectively, never
+`passed`. The optional `corrected` counts corrections. The optional `fields` lists
+readable names in `decoded`. Without that list the whole reading is in doubt.
+Confidence is at most measured. Readers must leave missing characters missing and
+never supply protected content. Clear text, digits, addresses and positions stay in
+`decoded` with the marker, not in a text index, party, measurement or position row.
+A checked event at the same sample has a different key and cannot upgrade a partial.
+An absent marker preserves the original rules. This storage contract does not enable
+partial output for any reader.
+
 The independent `listen embed` process reads checked messages and, with permission, individual completed transcripts. It shares one
 embedding across identical texts per model and dimension. A dry run counts tokens locally. Sending
 text needs an explicit flag. Each request first commits its hashes, token count and cost in the search copy. The daily and lifetime limits include failed attempts. The two processes report counts and timing through the job telemetry

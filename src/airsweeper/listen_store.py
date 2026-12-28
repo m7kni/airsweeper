@@ -552,6 +552,11 @@ def _item(
     data = row.get("decoded", row)
     if not isinstance(data, dict):
         raise TypeError("expected decoded fields")
+    # A partial's clear content stays inside the marked JSON, never in the
+    # unqualified text index, frame columns or derived positions.
+    marked = "partial_decode" in typed
+    if marked:
+        data = {}
     check = row.get("check")
     ok = row.get("passed")
     if encrypted or (kind == "positions" and (ok is not True or not check)):
@@ -579,6 +584,10 @@ def _item(
             kind,
             {k: v for k, v in row.items() if k not in ("recording", "file")},
         )
+    if marked:
+        # A successful reading at the same sample is separate evidence. Never
+        # patch either payload into the other or inherit the other's check.
+        key = _key("partial_decode", key)
     # The packet slicer merges phases within 4 ms. A different FFT length can
     # move the first valid phase by a symbol. Keep the original key and sample
     # together if the same checked frame is already there.
@@ -619,9 +628,12 @@ def _item(
     saved = db.execute(
         """INSERT INTO messages(event_key,run,recording,utc,frequency_hz,protocol,variant,frame_type,check_kind,passed,snr,encrypted,text,fields,raw,decoder,version)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,coalesce(?,(SELECT version FROM runs WHERE id=?)))
-    ON CONFLICT(event_key) DO UPDATE SET run=excluded.run, fields=json_patch(fields,excluded.fields),
+    ON CONFLICT(event_key) DO UPDATE SET run=excluded.run,
+        fields=CASE WHEN ? THEN excluded.fields ELSE json_patch(fields,excluded.fields) END,
         text=coalesce(excluded.text,text),variant=coalesce(excluded.variant,variant), snr=coalesce(excluded.snr,snr),
-        decoder=excluded.decoder, version=excluded.version, passed=coalesce(excluded.passed,passed), check_kind=coalesce(excluded.check_kind,check_kind)
+        decoder=excluded.decoder, version=excluded.version,
+        passed=CASE WHEN ? THEN excluded.passed ELSE coalesce(excluded.passed,passed) END,
+        check_kind=coalesce(excluded.check_kind,check_kind)
         WHERE messages.passed IS NOT 1 OR excluded.passed=1 RETURNING id""",
         (
             key,
@@ -642,6 +654,8 @@ def _item(
             typed.get("decoder", protocol),
             typed.get("decoder_version"),
             run_id,
+            marked,
+            marked,
         ),
     ).fetchone()
     if not saved:

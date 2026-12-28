@@ -45,8 +45,152 @@ def _labels(item, *keys):
     return tuple(item[k] for k in keys)
 
 
-def normalise(row: dict, protocol: str, kind: str) -> dict:
+# Only event provenance and the envelope belong outside decoded. In particular,
+# fields promoted here would become independently searchable parties and readings.
+_PARTIAL_KEYS = {
+    "partial_decode",
+    "decoded",
+    "passed",
+    "check",
+    "certainty",
+    "encrypted",
+    "protected",
+    "mode",
+    "decoder",
+    "decoder_version",
+    "recording",
+    "recording_uid",
+    "receiver",
+    "centre_hz",
+    "sample_rate",
+    "recording_start",
+    "recording_samples",
+    "recording_seconds",
+    "recording_checksum",
+    "utc",
+    "start_utc",
+    "frequency_hz",
+    "mhz",
+    "sample_offset",
+    "event_index",
+    "window_first",
+    "window_samples",
+    "window_width_hz",
+    "measurement_window_s",
+    "length_samples",
+    "width_hz",
+    "level_db",
+    "snr_db",
+    "duration_s",
+    "seconds",
+    "timing",
+    "time_basis",
+}
+
+
+def _validate_content(value: object) -> None:
+    if isinstance(value, dict):
+        if (
+            value.keys()
+            & {
+                "partial_decode",
+                "passed",
+                "check",
+                "checked",
+                "parties",
+                "party",
+                "raw",
+                "file",
+                "image",
+                "mp3",
+            }
+            or value.get("encrypted")
+            or value.get("protected")
+            or value.get("payload_state") in ("encrypted", "protected")
+            or value.get("payload_checked")
+            or value.get("security_mode")
+            or value.get("air_interface_encryption")
+            or value.get("certainty", "measured") not in ("unknown", "likely", "measured")
+            or any(not isinstance(k, str) or k.endswith("_hex") for k in value)
+        ):
+            raise ValueError("invalid partial content")
+        for item in value.values():
+            _validate_content(item)
+    elif isinstance(value, list | tuple):
+        for item in value:
+            _validate_content(item)
+
+
+def partial_event(row: dict, kind: str = "messages", *, columns: dict | None = None) -> dict:
+    """Validate a marked message before storage or replay, without projecting its payload.
+
+    The reader supplies the actual check outcome, never a truthy description of
+    a failed check. Keep uncertain addresses, fixes and clear text inside decoded.
+    On replica import also supply the separate SQLite columns used by listen_fill.
+    """
+    marker = row.get("partial_decode")
+    data = row.get("decoded")
+    if (
+        kind != "messages"
+        or not isinstance(marker, dict)
+        or marker.keys() - {"reason", "corrected", "fields"}
+        or not isinstance(data, dict)
+        or not data
+        or row.keys() - _PARTIAL_KEYS
+        or row.get("encrypted")
+        or row.get("protected")
+        or row.get("check") is not None
+    ):
+        raise ValueError("invalid partial event")
+    reason = marker.get("reason")
+    if (
+        reason not in ("check_failed", "repeat_only", "no_check", "truncated")
+        or "passed" not in row
+        or row["passed"] is not (False if reason == "check_failed" else None)
+    ):
+        raise ValueError("inconsistent partial check")
+    corrected = marker.get("corrected", 0)
+    if type(corrected) is not int or corrected < 0:
+        raise ValueError("invalid partial correction count")
+    if "fields" in marker:
+        names = marker["fields"]
+        if (
+            not isinstance(names, list)
+            or not names
+            or any(
+                not isinstance(name, str) or not name.strip() or name not in data for name in names
+            )
+        ):
+            raise ValueError("invalid partial field names")
+    _validate_content(data)
+    # The loader maps integer 0 to failed. A JSON boolean false would instead
+    # become none. Never let inconsistent columns create unmarked projections.
+    if columns is not None and (
+        "passed" not in columns
+        or columns["passed"] != row["passed"]
+        or (columns["passed"] is not None and type(columns["passed"]) is not int)
+        or columns.get("encrypted")
+        or any(
+            columns.get(k) is not None
+            for k in ("check_kind", "text", "raw", "latitude", "longitude")
+        )
+    ):
+        raise ValueError("inconsistent partial columns")
+    certainty = row.get("certainty", data.get("certainty", "measured"))
+    if certainty not in ("unknown", "likely", "measured"):
+        raise ValueError("invalid partial certainty")
+    return {**row, "certainty": certainty}
+
+
+def normalise(row: dict, protocol: str, kind: str, *, columns: dict | None = None) -> dict:
+    if "partial_decode" in row:
+        return partial_event(row, kind, columns=columns)
     data = row.get("decoded", row)
+    facts = row.get("facts")
+    if (isinstance(data, dict) and "partial_decode" in data) or (
+        isinstance(facts, dict) and "partial_decode" in facts
+    ):
+        raise ValueError("misplaced partial marker")
     if not isinstance(data, dict):
         raise TypeError("expected decoded fields")
     result = row.copy()
