@@ -50,6 +50,15 @@ def test_modes_mixed_parity():
     assert listen_modes.read_counted(iq, RATE, "ads-b") == ([], (0, 0))
 
 
+def test_modes_all_call_overlay_is_not_a_direct_check():
+    head = modes._acquisition(modes.AIRCRAFT[0])[:32]
+    # A clean all-call, two legal non-zero PI overlays and two invalid codes.
+    iq = tx.traffic(*(modes._frame(head, code) for code in (0, 1, 17, 16, 80)))
+    rows, counts = listen_modes.read_counted(iq[::2], RATE // 2, "mode-s")
+    assert counts == (1, 2)
+    assert [check for _, check, _ in rows] == ["CRC-24", "CRC-24/PI", "CRC-24/PI"]
+
+
 def test_modes_crc_before_address_filter():
     iq = tx.traffic(tx.squitter(0, address=0), tx.squitter(0, address=0, damaged=True))
     assert listen_modes.read_counted(iq, RATE, "ads-b") == ([], (1, 1))
