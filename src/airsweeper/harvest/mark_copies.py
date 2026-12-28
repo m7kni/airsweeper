@@ -80,21 +80,32 @@ def _receiver_marks(pg, recording):
 
     ledger = pg.execute("SELECT to_regclass('radio.encrypted_copy')").fetchone()[0]
     marks = "LEFT JOIN encrypted_copy m ON m.recording=r.uid AND m.event_key=e.event_key"
-    # Receiver groups form in UTC order. Follow earlier neighbours to the first
-    # gap, using the time index at each step. UNION visits each event only once.
+    # Receiver groups form in UTC order, but the best tuning of a transmission
+    # can be later. Follow both kinds of neighbour, expanding each event once.
     rows = pg.execute(
-        f"""WITH RECURSIVE nearby AS (
-          SELECT other.id,other.t,other.protocol_id,other.freq_hz
-          FROM recording target JOIN event own ON own.recording_id=target.id
+        f"""WITH RECURSIVE target AS (SELECT id FROM recording WHERE uid=%s), nearby AS (
+          SELECT other.id
+          FROM target JOIN event own ON own.recording_id=target.id
           JOIN event other ON other.protocol_id=own.protocol_id AND other.kind='call'
             AND other.t BETWEEN own.t-interval '100 ms' AND own.t+interval '100 ms'
             AND abs(other.freq_hz-own.freq_hz)<{copies.CARRIER}
-          WHERE target.uid=%s AND own.kind='call'
+          WHERE own.kind='call'
           UNION
-          SELECT earlier.id,earlier.t,earlier.protocol_id,earlier.freq_hz
-          FROM nearby n JOIN event earlier ON earlier.protocol_id=n.protocol_id AND earlier.kind='call'
-            AND earlier.t BETWEEN n.t-interval '100 ms' AND n.t
-            AND abs(earlier.freq_hz-n.freq_hz)<{copies.CARRIER})
+          SELECT neighbour.id FROM nearby JOIN event n USING(id) JOIN call nc ON nc.event_id=n.id
+          CROSS JOIN LATERAL (
+            SELECT earlier.id FROM event earlier
+            WHERE earlier.protocol_id=n.protocol_id AND earlier.kind='call'
+              AND earlier.t BETWEEN n.t-interval '100 ms' AND n.t
+              AND abs(earlier.freq_hz-n.freq_hz)<{copies.CARRIER}
+            UNION ALL
+            SELECT sibling.id FROM event sibling JOIN call sc ON sc.event_id=sibling.id
+            WHERE n.recording_id<>(SELECT id FROM target)
+              AND sibling.recording_id=n.recording_id AND sibling.protocol_id=n.protocol_id
+              AND sibling.kind='call' AND sc.status!='failed'
+              AND abs(sibling.freq_hz-n.freq_hz)<{copies.CARRIER}
+              AND sibling.t < n.t + coalesce(nc.audio_seconds,n.seconds)*interval '1 second'
+              AND n.t < sibling.t + coalesce(sc.audio_seconds,sibling.seconds)*interval '1 second'
+          ) neighbour)
         SELECT e.id,e.event_key,e.t,e.freq_hz,p.name,c.slot,coalesce(c.audio_seconds,e.seconds),
           e.fields->>'source',e.fields->>'destination',
           {"CASE WHEN m.recording IS NULL THEN c.mp3 ELSE m.mp3 END" if ledger else "c.mp3"},
