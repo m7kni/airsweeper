@@ -11,7 +11,7 @@ from airsweeper.detectors import srd, telemetry
 from airsweeper.listen_srd import bursts, frames
 
 NAME = "listen_meters"
-VERSION = 4
+VERSION = 5
 MODES = ("mbus-2400", "mbus-n-b", "wmbus", "knx-rf", "wize-ld1200", "zigbee-subghz")
 
 
@@ -71,11 +71,12 @@ def records(body):
         if pos == len(body):
             break
         marker = pos
-        vif = body[pos]
+        # Bit 7 announces a VIFE, not part of the primary unit code.
+        vif = body[pos] & 0x7F
         pos += 1
         while body[pos - 1] & 128 and pos < len(body):
             pos += 1
-        if body[pos - 1] & 128 or vif & 127 == 124:
+        if body[pos - 1] & 128 or vif == 124:
             break
         n = (0, 1, 2, 3, 4, 4, 6, 8, 0, 1, 2, 3, 4, 0, 6)[code]
         if code == 13:
