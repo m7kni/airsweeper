@@ -1,6 +1,7 @@
 """Synthetic node spool, storage outage and lease handover. No radio or database."""
 
 import fcntl
+import hashlib
 import itertools
 import os
 import select
@@ -365,6 +366,79 @@ def inline_reader(node, pg, monkeypatch):
             node.cfg, node.plan, name, time.monotonic() + 10
         )
     )
+
+
+@pytest.fixture
+def picture_job(node, tmp_path, monkeypatch):
+    from airsweeper import harvest, listen, listen_devices
+    from airsweeper.harvest import decode
+    from tests.helpers import record
+
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    hz = 144500000
+    meta, reader = record(tmp_path, [], seconds=1, centre_hz=hz - 31000, rate_hz=1000000)
+    reader.close()
+    blob = b"P6\n1 1\n255\n" + bytes(3)
+    digest = hashlib.sha256(blob).hexdigest()
+    name = digest + ".ppm"
+
+    def picture(cut, hz, iq, mode, *, work):
+        (work / name).write_bytes(blob)
+        return listen.Batch(
+            observations=[
+                {
+                    "frequency_hz": hz,
+                    "mode": mode,
+                    "utc": cut.start.isoformat(),
+                    "sample_offset": cut.first,
+                    "decoded": {"file": name, "sha256": digest},
+                    "passed": False,
+                    "decoder": "listen_amateur",
+                    "decoder_version": "1",
+                    "check": None,
+                }
+            ]
+        )
+
+    monkeypatch.setitem(listen_devices.DEVICES, "sstv", ("amateur", 48000))
+    monkeypatch.setattr(listen, "decode_channel", picture)
+    for module in (harvest, decode):
+        monkeypatch.setattr(module, "EXTRA", module.EXTRA | {"listen-sstv"})
+    entry = {
+        "metadata": str((tmp_path / meta.file).with_suffix(".sigmf-meta")),
+        "channels": [f"{hz}:15000:listen-sstv:detector"],
+    }
+    lease = leases.Lease(2, 1, 512, 1)
+    root = cluster.setup(node.cfg, node.plan, entry, lease, 1, node.spool)
+    node.target.parents[2].mkdir()
+    recording.execute(root)
+    journal = node.spool / "marks/2/result"
+    target = node.target.parents[1] / "2/1"
+    (staged,) = (journal / ".unfinished").rglob(name)
+    assert staged.samefile(journal / "audio" / name) and staged.samefile(
+        root / "result/audio" / name
+    )
+    return SimpleNamespace(
+        root=root, lease=lease, journal=journal, target=target, name=name, staged=staged, blob=blob
+    )
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_verified_picture_checkpoint(node, picture_job, monkeypatch, retry):
+    job = picture_job
+    pg = Accepted()
+    if retry:
+        held = job.journal.rename(job.journal.with_name("held"))
+    assert cluster.reconcile(
+        pg, node.plan, node.cfg, job.root, job.lease, inline_reader(node, pg, monkeypatch)
+    )
+    if retry:
+        held.rename(job.journal)
+        cluster.clean_marks(pg, node.plan, node.spool, [], node.cfg)
+    bundles.verify(job.target, pg.digest)
+    assert (job.target / "audio" / job.name).read_bytes() == job.blob
+    assert not job.root.with_suffix(".accepted").exists()
+    assert not job.journal.exists(), "verified picture journal leaked"
 
 
 def test_many_accepted_publications(node, monkeypatch):
