@@ -421,3 +421,76 @@ def test_random_playback(tmp_path, played):
         else:
             assert cli.main(args) == 0
             assert played == [str(tmp_path / rows[early if state else 0]["file"])]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("same_recording", [False, True])
+def test_receiver_route(tmp_path, played, reverse, same_recording):
+    path = tmp_path / "listen.db"
+    group = {"destination": "team", "group": True}
+    strong = reading(0, 0, 1, snr_db=30, file="strong.mp3")
+    detail = reading(
+        0 if same_recording else 1,
+        10,
+        1,
+        snr_db=5,
+        file="detail.mp3",
+        frequency_hz=HZ + 400 if same_recording else HZ,
+        **group,
+    )
+    reply = reading(2, 0, 1, available=False, source="right", utc="2026-01-01T00:00:03Z", **group)
+    for row in strong, detail:
+        (tmp_path / row["file"]).touch()
+    with listen_store.run(path, {}) as (db, run):
+        rows = [strong, detail, reply]
+        for row in reversed(rows) if reverse else rows:
+            put(db, run, tmp_path, [row])
+            listen_conversations.rebuild(db)
+        assert membership(db) == fresh(tmp_path / "fresh", rows)
+        assert db.execute("SELECT count(*) FROM conversations").fetchone()[0] == 1
+        key, reason = db.execute("SELECT id,reason FROM conversations").fetchone()
+        assert reason == "group"
+        assert [
+            tuple(r)
+            for r in db.execute("""SELECT m.copy_of IS NULL, m.gap_seconds
+            FROM conversation_members m ORDER BY m.ordinal""")
+        ] == [(1, 0), (0, 0), (1, 1)]
+    args = ["listen", "conversations", "--database", str(path)]
+    assert cli.main(args) == 0
+    assert cli.main([*args, "--play", key, "--output", str(tmp_path / "out.mp3")]) == 0
+    assert played == [str(tmp_path / "strong.mp3")]
+    with listen_store.run(path, {}) as (db, _):
+        db.execute("DELETE FROM calls WHERE destination IS NOT NULL AND source='left'")
+        listen_conversations.rebuild(db)
+        assert membership(db) == fresh(tmp_path / "after", [strong, reply])
+        assert db.execute("SELECT count(*) FROM conversations").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize(
+    "strong,detail,reply",
+    [
+        ({"colour": 3}, {"slot": None}, {"colour": 3}),
+        ({"colour": 3}, {}, {}),
+        ({"destination": "team", "group": True}, {"destination": None, "colour": 3}, {}),
+        ({"system_id": "net"}, {"call_id": "turn"}, {"system_id": "net", "call_id": "turn"}),
+        ({}, {}, {"destination": "other"}),
+        ({}, {}, {"slot": 2}),
+        ({}, {"destination": "other", "talkgroup": "team"}, {}),
+    ],
+)
+def test_receiver_route_needs_one_reading(tmp_path, strong, detail, reply):
+    group = {"destination": "team", "group": True}
+    rows = [
+        dict(reading(0, 0, 1, snr_db=30), **strong),
+        dict(reading(1, 10, 1, snr_db=5, **group), **detail),
+        dict(reading(2, 0, 1, source="right", utc="2026-01-01T00:00:03Z", **group), **reply),
+    ]
+    with listen_store.run(tmp_path / "listen.db", {}) as (db, run):
+        put(db, run, tmp_path, rows)
+        listen_conversations.rebuild(db)
+        names = [
+            r[0]
+            for r in db.execute("""SELECT m.conversation FROM conversation_members m
+                JOIN calls c ON c.id=m.call ORDER BY c.utc""")
+        ]
+        assert names[2] not in names[:2]
