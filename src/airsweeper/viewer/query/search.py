@@ -220,6 +220,11 @@ async def _items(conn: AsyncConnection, match: Match, events: list[int]) -> list
 
 def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[str, Any]:
     who, marks, corrected = row.pop("who") or [], iter(row.pop("marks")), row.pop("corrected")
+
+    # Keep private parties for matching, but display each public role just once.
+    def public_roles(people):
+        return {(p["scheme"], p["value"], p["role"]): p for p in people}.values()
+
     roles = match.filter.roles
     matched: list[dict[str, Any]] = []
     for term in match.terms:
@@ -233,7 +238,10 @@ def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[st
         ]
         found: dict[str, Any] = {"asked": _asked(term), "in": places}
         if here:
-            shown = [(str(Identity(one["scheme"], one["value"])), one["role"]) for one in here]
+            shown = [
+                (str(Identity(one["scheme"], one["value"])), one["role"])
+                for one in public_roles(here)
+            ]
             by_name = any(one in term.called for one, _ in shown)
             by_value = any(one not in term.called for one, _ in shown)
             found["in"] = [*["identity"] * by_value, *["name"] * by_name, *places]
@@ -251,7 +259,7 @@ def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[st
             "name": named.get(str(Identity(one["scheme"], one["value"]))),
             "role": one["role"],
         }
-        for one in who
+        for one in public_roles(who)
     ]
     text = None if row["encrypted"] else content.words(row, row["text"])
     row |= {
