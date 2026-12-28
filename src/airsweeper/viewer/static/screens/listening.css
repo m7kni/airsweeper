@@ -7,9 +7,11 @@
 .lt .lt-line .grow { flex-basis: 32ch; }
 .lt .lt-line > p { font-size: 17px; line-height: 1.55; }
 .lt progress { accent-color: var(--link); width: clamp(8em, 18vw, 16em); }
-.lt-sounds { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 244px), 1fr)); gap: 16px; }
-.lt-sounds > div { display: grid; gap: 8px; }
 .lt audio { width: 100%; }
+.lt ins { color: var(--good); text-underline-offset: 3px; }
+.lt del { color: var(--bad); }
+.lt-prompt h3 { margin: 0; }
+.lt-first-pick .badge { background: var(--wash); border-radius: 6px; padding: 3px 8px; }
 .lt textarea { font-size: 17px; }
 .lt kbd { color: var(--link); background: var(--wash); font: 600 15px system-ui; border-radius: 6px; padding: 5px 10px; }
 .lt article { padding: 10px 0; border-top: 1px solid var(--grid); }

@@ -1,5 +1,8 @@
 """Compare blind sound and text choices, and control playback while typing a reference."""
 
+import json
+from zipfile import ZipFile
+
 from playwright.sync_api import Page, expect
 
 from tests.viewer.data import Recording, calls
@@ -81,6 +84,29 @@ def check(page: Page, viewer: Viewer) -> None:
     assert peer.locator("ins").all_inner_texts() == added
     assert not page.get_by_text("example-a", exact=False).count()
     assert not page.get_by_text("example-b", exact=False).count()
+    chosen = 1 if baseline.inner_text() == READINGS[0] else 2
+    page.get_by_role("button", name=f"Exact {chosen}").click()
+    page.get_by_text("Export benchmark", exact=True).click()
+    page.get_by_role("combobox", name="Radio mode").select_option("dmr")
+    with page.expect_download() as captured:
+        page.get_by_role("link", name="Download benchmark ZIP").click()
+    with ZipFile(captured.value.path()) as archive:
+        record = json.loads(archive.read("manifest.jsonl"))
+        assert record["text"] == READINGS[0]
+        assert viewer.audio
+        assert archive.read(record["audio"]) == (viewer.audio / "ex-lamp-compare.mp3").read_bytes()
+    start(page, viewer, "words")
+    box = page.get_by_role("textbox", name="What did you hear?")
+    box.fill(READINGS[0])
+    box.press("Control+Enter")
+    expect(page.get_by_role("table", name="Totals")).to_be_visible()
+    page.get_by_role("link", name="All tests").click()
+    page.get_by_role("button", name="Show model leaderboard").click()
+    board = page.get_by_role("table", name="Model leaderboard")
+    row = board.get_by_role("row").filter(has_text="example-a")
+    expect(row).to_contain_text("0.0% (0/12)")
+    expect(row).to_contain_text("100.0% (1/1)")
+    expect(board.get_by_role("row").filter(has_text="example-b")).to_contain_text("0.0% (0/1)")
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
@@ -115,3 +141,29 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     sound.evaluate("a => { a.currentTime = 6; }")
     page.keyboard.press("Enter")
     assert sound.evaluate("a => a.currentTime") == 3
+    viewer.tab_to(page, box)
+    page.keyboard.press("Control+Enter")
+    viewer.tab_to(page, page.get_by_text("Answers in test order", exact=True))
+    page.keyboard.press("Enter")
+    row = page.locator("#view article")
+    assert "red" in row.locator("ins").all_inner_texts()
+    assert "blue" in row.locator("ins").all_inner_texts()
+    key = keys(viewer)["ex-lamp-compare.mp3"]
+    assert f"item={key}" in (row.get_by_role("link", name="Open call").get_attribute("href") or "")
+    viewer.tab_to(page, row.get_by_role("button", name="Replay call"))
+    page.keyboard.press("Enter")
+    until(page, "document.querySelector('#view article audio').currentTime > 0")
+    assert key in row.locator("audio").evaluate("a => a.currentSrc")
+    viewer.tab_to(page, page.get_by_role("button", name="Promote verified references"))
+    page.keyboard.press("Enter")
+    undo = page.get_by_role("button", name="Undo corrections")
+    expect(undo).to_be_visible()
+    assert viewer.pg.execute(
+        "SELECT key,value FROM viewer.correction WHERE field='transcript'"
+    ).fetchall() == [(key, "pack the lantern")]
+    viewer.tab_to(page, undo)
+    page.keyboard.press("Enter")
+    expect(page.get_by_text("Corrections undone.", exact=True)).to_be_visible()
+    assert not viewer.pg.execute(
+        "SELECT key FROM viewer.correction WHERE field='transcript'"
+    ).fetchall()

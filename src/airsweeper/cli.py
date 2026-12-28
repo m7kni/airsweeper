@@ -162,6 +162,10 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--format", choices=("mp3", "aac"), default="mp3")
     command.add_argument("--from", dest="after", metavar="ISO_TIME")
     command.add_argument("--to", dest="before", metavar="ISO_TIME")
+    command = commands.add_parser("listening", help="work with blind listening tests")
+    command.add_subparsers(required=True).add_parser(
+        "export", help="export verified words and local audio for benchmarking"
+    )
     command = add("analyse", "only analyse")
     command.add_argument("--once", action="store_true", help="stop when nothing is left to do")
     integrations = commands.add_parser("integrations", help="run an opt-in integration")
@@ -1005,6 +1009,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         from airsweeper.harvest import preflight
 
         return preflight.main(values[1:])
+    if values[:2] == ["listening", "export"]:
+        try:
+            from airsweeper.viewer.listening_export import command as export_listening
+        except ModuleNotFoundError as error:
+            print(
+                f"listening export needs the search extra: {error.name} is missing", file=sys.stderr
+            )
+            return FAILED
+        return export_listening(values[2:])
     if values[:2] == ["listen", "modes"]:
         return _listen_modes(values[2:])
     if values[:2] == ["listen", "conversations"]:
