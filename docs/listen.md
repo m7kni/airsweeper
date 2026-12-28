@@ -251,7 +251,57 @@ and voice headers have only been tested on made-up transmissions.
 
 On a system with a word of its own, every such message counts as a failed CRC, and the reader
 saves nothing of it. Clear signals with failures only point to this. Weak signals fail now and
-then and pass in between.
+then and pass in between. If you run that system, or may test it, and you were given its word,
+put the word in a keyring.
+
+### Use your own access words
+
+The keyring is for systems you run or may test. Read [law and privacy](law-and-privacy.md) first.
+It is a private file that holds the words you were given, at most 16 of them. airsweeper does not
+make up, import, search for or suggest words. The words below are invented.
+
+```toml
+salt = "<64 hexadecimal digits of your own, from: openssl rand -hex 32>"
+
+[[access]]
+label = "lab repeater"          # shown with results
+word = "Example-word_1"         # as typed into the radio programming software
+range_mhz = [439.0, 440.0]      # optional: try it only on these frequencies
+
+[[access]]
+label = "site two"
+value = "0123456789abcd"        # or the 56-bit value, 14 hexadecimal digits
+network = 12                    # optional: use it only where this network number is named
+```
+
+A word has 6 to 24 characters from `A-Z a-z 0-9 $ # _ -`. Make the file yours alone with
+`chmod 600`. It must not be a link. Then name it in `config.toml`:
+
+```toml
+[dmr]
+keyring_file = "/home/me/dmr-keyring.toml"
+```
+
+The same setting serves `listen` and `harvest`. A shared harvest node has no `config.toml`, so
+give it the environment variable `AIRSWEEPER_DMR_KEYRING` with the path of its own copy, for
+example under `env` in the node settings. Jobs carry neither words nor paths. Nodes and the machine
+that merges their results need the same words and salt, or their reader builds differ.
+`airsweeper doctor` says how many entries it read, or what is wrong, without showing them.
+The live radio service plays analogue audio only, so it does not use the keyring.
+
+On each recording or cut, and each colour code, an entry is used once at least three different
+messages pass with it, and they make up at least a tenth of the marked blocks that the default
+word did not explain. Only that entry is then used there. A short cut with fewer than three
+different messages stays unread. An entry with a `network` needs that number in a checked
+message of the same cut.
+
+A row read this way has `access_restricted` and `access_label`, the label you gave. It does not
+keep the received check, because that could be used to test a guess at the word. The recording
+itself still holds it.
+
+The reader's fingerprint includes a keyed digest of the entries, made with your salt. After a
+change, `listen` reads its DMR input again. A harvest database made with other entries refuses a
+plain run: use `backfill --reader packet-dmr` or a fresh data folder.
 
 An offline caller can use `listen_dmr.read(iq, rate, "dmr")` on one channel
 or cut. It returns rows with offsets in seconds and separate CRC pass and

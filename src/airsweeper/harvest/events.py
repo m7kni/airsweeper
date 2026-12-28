@@ -258,6 +258,7 @@ class DmrJoin:
             raw, counts = listen_dmr.read(
                 channel.iq,
                 rate,
+                hz=channel.candidate.centre_hz,
                 data_before=before,
                 data_after=None if extra is None else extra.iq[size:],
                 data_owned=owned / rate,

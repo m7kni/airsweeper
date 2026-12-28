@@ -137,6 +137,11 @@ class Content:
 
 
 @dataclass(frozen=True, slots=True)
+class Dmr:
+    keyring_file: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class Location:
     latitude: float
     longitude: float
@@ -209,6 +214,7 @@ class Config:
     viewer: Viewer = field(default_factory=Viewer)
     live: Live = field(default_factory=Live)
     content: Content = field(default_factory=Content)
+    dmr: Dmr = field(default_factory=Dmr)
     location: Location | None = None
     radios: tuple[Radio, ...] = ()
     passes: tuple[PassPlan, ...] = DEFAULT_PASSES

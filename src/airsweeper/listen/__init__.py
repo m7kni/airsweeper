@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-from airsweeper import diagnostics, listen_dmr, listen_store, telemetry
+from airsweeper import diagnostics, dmr_keyring, listen_dmr, listen_store, telemetry
 from airsweeper.config import Content
 from airsweeper.listen import analogue
 from airsweeper.listen import frames as speech
@@ -199,6 +199,9 @@ def _checkpoint(
     elif mode == "wefax":
         # Replay windows previously marked complete after exporting just the first chart.
         settings["version"] = 2
+    if mode in ("auto", "dmr", "dmr-data") and (keyring := dmr_keyring.load().fingerprint()):
+        # A changed access word means that this window can be read again.
+        settings["dmr_keyring"] = keyring
     if out is None:
         info = cut.data.stat()
         settings.update(
@@ -241,7 +244,7 @@ def _checkpoint(
         stamp = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
         return f"window:{window}:{digest}:" + hashlib.sha256(json.dumps(stamp).encode()).hexdigest()
     key = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
-    if key in batches or not batches:
+    if key in batches or not batches or "dmr_keyring" in settings:
         return key
     if out is None:
         # Old loose reports keyed the Python spelling of the original eleven
@@ -515,7 +518,7 @@ def decode_channel(
     privacy = []
 
     def dmr_data():
-        rows = listen_dmr.read(iq, RATE, privacy=privacy)[0]
+        rows = listen_dmr.read(iq, RATE, hz=hz, privacy=privacy)[0]
         for delay, check, fields in rows:
             if previous is not None and previous.data_saved and not upgrade:
                 continue
@@ -676,7 +679,9 @@ def decode_channel(
         if data_only and not upgrade:
             continue
         if tx.mode == "dmr" and dmr_rows is None:
-            dmr_rows = dmr_data() if database else listen_dmr.read(iq, RATE, privacy=privacy)[0]
+            dmr_rows = (
+                dmr_data() if database else listen_dmr.read(iq, RATE, hz=hz, privacy=privacy)[0]
+            )
         nc, np_before = len(calls), len(positions)
         try:
             with tempfile.TemporaryDirectory(dir=work) as name:

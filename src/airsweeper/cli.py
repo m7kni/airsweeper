@@ -14,7 +14,7 @@ from pathlib import Path
 from textwrap import fill
 from typing import TYPE_CHECKING
 
-from airsweeper import __version__, diagnostics, packs
+from airsweeper import __version__, diagnostics, dmr_keyring, packs
 from airsweeper.config import ConfigError, PassPlan, load
 from airsweeper.listen_devices import DEVICES, FAMILIES
 from airsweeper.listen_readers import NARROW_MODES, OFFLINE_PICTURE_READERS
@@ -355,6 +355,9 @@ class App:
         if args.config and not args.config.exists():
             raise ConfigError(f"{args.config} does not exist")
         config = load(self.config_path)
+        if config.dmr.keyring_file:
+            # Harvest workers and child processes find the file by its path.
+            os.environ[dmr_keyring.VARIABLE] = str(Path(config.dmr.keyring_file).expanduser())
         self.config = replace(config, country=args.country) if args.country else config
         if args.bandplan is not None:
             self.config = replace(self.config, bandplan=str(args.bandplan.absolute()))
@@ -576,6 +579,7 @@ class App:
 
         args = self.args
         try:
+            dmr_keyring.load()  # say what is wrong with the file before reading a recording
             with decoder_pool(args.decoder_pool) as decoder:
                 saved, skipped, positions, failed = listen(
                     self.folder,
@@ -988,6 +992,12 @@ class App:
             print(f"radio {radio.label} ({radio.driver}): {says}")
         if not found:
             print("radios: none found")
+        try:
+            keyring = dmr_keyring.load()
+        except dmr_keyring.KeyringError as error:
+            print(f"DMR keyring: problem: {error}")
+        else:
+            print(f"DMR keyring entries: {len(keyring.entries) or 'none'}")
         missing = sorted({program for d in detectors() for program in missing_programs(d)})
         print(f"programs missing: {', '.join(missing) or 'none'}")
         self.folder.make()
