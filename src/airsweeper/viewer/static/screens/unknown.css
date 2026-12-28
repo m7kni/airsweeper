@@ -23,5 +23,7 @@
 .unknown-table th[scope=row] { font-weight: normal; text-align: left; }
 .unknown-table :is(small, b) { display: block; }
 .unknown-table .unknown-base { background: var(--wash); }
+.unknown-hidden { margin-bottom: .75rem; }
+.unknown-noise p { width: 15rem; margin-block: .35rem; }
 .unknown-delta { color: var(--link); font-weight: 650; }
 .unknown-body li { overflow-wrap: anywhere; }
