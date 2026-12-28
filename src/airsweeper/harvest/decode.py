@@ -336,11 +336,16 @@ def _scoped_inputs(name: str) -> set[str]:
     # Helpers used by individual modes, including lazy imports.
     # The PPM reader shares the detector module but never applies the length rule.
     length_fsk = ("packet_spec.py", "data/packets/fsk-length-30k.toml")
+    # Both D-Star paths use the APRS helper and HDLC frame checks.
+    aprs = ("listen_aprs.py", "detectors/hdlc.py")
     by_reader = {
+        "listen-sstv": ("detectors/amateur.py",),  # VIS codes
         "listen-wefax": ("listen_wefax.py",),
         "listen-nfm": ("detectors/tones.py", "detectors/aviation.py"),
-        "listen-aprs": ("listen_aprs.py", "detectors/hdlc.py"),
-        "listen-auto": ("listen_aprs.py", "detectors/hdlc.py"),
+        "listen-aprs": aprs,
+        "listen-auto": aprs,
+        "listen-dstar": aprs,
+        "listen-dstar-data": aprs,
         "metadata-rds": ("detectors/broadcast.py",),
         "metadata-wfm": ("detectors/broadcast.py",),
         "observe": ("detectors/broadcast.py",),
@@ -372,7 +377,6 @@ def _scoped_inputs(name: str) -> set[str]:
         "listen-edacs": ("detectors/trunking.py",),
         "listen-p25-data": ("detectors/trunking.py",),
         "listen-tetra-bsch": ("detectors/tetra.py",),
-        "listen-dstar-data": ("detectors/hdlc.py",),
         "vdl2": ("detectors/reed_solomon.py",),
         "ils": ("detectors/amateur.py",),
         "lj1200": ("listen_lj1200.py", "detectors/fourfsk.py"),
@@ -396,7 +400,7 @@ def _scoped_inputs(name: str) -> set[str]:
             "detectors/hdlc.py",
             "detectors/reed_solomon.py",
         ),
-        "listen_packet.py": ("detectors/hdlc.py", "listen_aprs.py"),
+        "listen_packet.py": aprs,
         "detectors/calling.py": ("detectors/aviation.py",),
         "detectors/homematic.py": ("detectors/srd.py",),
         "detectors/navtex.py": ("detectors/dsc.py", "detectors/hdlc.py"),
