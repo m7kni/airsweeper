@@ -10,10 +10,12 @@ from starlette.testclient import TestClient
 
 from airsweeper.viewer import refresh, rules
 from airsweeper.viewer.refresh import rules as rule_step
+from airsweeper.viewer.refresh import search_items
 from tests.viewer import data
+from tests.viewer.data import calls
 from tests.viewer.test_edit_api import pair
 from tests.viewer.test_edits import World, change, world
-from tests.viewer.test_refresh import catch_up, load
+from tests.viewer.test_refresh import catch_up, load, on
 
 pytest_plugins = ["tests.test_listen_search"]
 __all__ = ["world"]
@@ -266,6 +268,44 @@ def test_newly_indexable_frame_settles_word_rules_before_refresh_finishes(world:
     world.run(lambda conn: rule_step.apply(conn, uid))
     assert tags() == expected
     assert indexed() == [(expected,)]
+
+
+def test_late_transcript_updates_automatic_tags(world: World) -> None:
+    recording = data.Recording("speech", "EX-Receiver", calls.SIX, calls.CHANNEL)
+    recording.add("calls", "dmr", **calls.lamp(5, "three"))
+    load(world, recording)
+    catch_up(world)
+    client = world.browser()
+    reply = client.get("/api/v1/search", params={"q": "kind:call"})
+    assert reply.status_code == 200, reply.text
+    [call] = reply.json()["items"]
+    key = call["key"]
+    for word in ("Lantern", "Whistle"):
+        save(client, DRAFT | {"name": word, "tag": word, "search": {"q": f"said:{word}"}})
+
+    def tags() -> list[tuple[str, bool]]:
+        reply = client.get(f"/api/v1/edits/items/{key}", params={"recording": call["recording"]})
+        assert reply.status_code == 200, reply.text
+        return [(tag["name"], tag["automatic"]) for tag in reply.json()["tags"]]
+
+    def follow() -> None:
+        on(world, search_items.transcripts)
+        catch_up(world)
+
+    assert tags() == []
+    calls.transcripts(world.pg, {"ex-lamp-three.mp3": key})
+    follow()
+    assert tags() == [("Lantern", True)], "late transcript did not apply its automatic tag"
+
+    world.pg.execute(
+        "UPDATE radio.transcript SET text=%s WHERE event_key=%s", ("bring the whistle", key)
+    )
+    follow()
+    assert tags() == [("Whistle", True)]
+
+    world.pg.execute("DELETE FROM radio.transcript WHERE event_key=%s", (key,))
+    follow()
+    assert tags() == []
 
 
 def test_load_resolves_tag_dependencies(world: World) -> None:

@@ -33,6 +33,10 @@ For telemetry: OpenTelemetry and googleapis-common-protos (Apache-2.0) and proto
 
 Each carries its licence text in its `dist-info` folder.
 
+## Offline map
+
+The viewer ships the unmodified main and worker modules from [MapLibre GL JS 6.23.1](https://github.com/maplibre/maplibre-gl-js/releases/tag/v6.23.1) (BSD-3-Clause). The release archive `dist.zip` has SHA-256 `d53d30e7a87847a9a68e9ec5fe6cdfe23e9432bd73c6c4e4612366f905b19acd`. The [notices](src/airsweeper/viewer/static/vendor/maplibre-LICENSE) include the licence texts for code in both source maps, using the release lockfile for versions and the upstream licence files for terms. For MLT we use the MIT option. No map data ships with the viewer.
+
 ## Optional noise reduction
 
 The operator can fetch [Ceva DPDFNet2 weights](https://huggingface.co/Ceva-IP/DPDFNet)
@@ -68,7 +72,7 @@ and GPL-3.0-or-later error correction in `src/fec.c`. No combined binary is dist
 | [Codec2](https://github.com/drowe67/codec2) | M17 voice, optional FreeDV modem test | LGPL-2.1 |
 | [multimon-ng](https://github.com/EliasOenal/multimon-ng) | Optional external POCSAG and FLEX_NEXT reader | GPL-2.0 |
 | [FFmpeg](https://ffmpeg.org/legal.html) | Audio encoding | LGPL-2.1 or later, or GPL depending on the build. Check the configuration and the external libraries in the installed version. |
-| [SatDump](https://github.com/SatDump/SatDump) | Optional weather imagery, ORBCOMM STX and Inmarsat-C demodulation | GPL-3.0 |
+| [SatDump](https://github.com/SatDump/SatDump) | Optional weather imagery, ORBCOMM STX and Inmarsat-C demodulation | [GPL-3.0](https://github.com/SatDump/SatDump/blob/master/LICENSE) |
 | [gr-satellites](https://github.com/daniestevez/gr-satellites) | Optional SatYAML telemetry deframers | GPL-3.0 |
 | [gr-iridium](https://github.com/muccc/gr-iridium) and [iridium-toolkit](https://github.com/muccc/iridium-toolkit) | Optional broadcast signalling extraction | GPL-3.0 or later and BSD-2-Clause respectively |
 | [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) and [RS](https://github.com/rs1729/RS) | Separate radiosonde decoders | GPL-3.0 |
@@ -83,6 +87,11 @@ Wire formats follow the references in the four-level FSK and HDLC detectors, the
 These optional programs run as separate processes. Use private database output. Frame decoders that return no sample clock mark their time as the start of a window. An event index keeps separate reports at that time. The homing sweep is a measurement. Only a checked position goes into the position table.
 
 For telemetry set `SATELLITE_NORAD` to the orbital catalogue number. Set `SATELLITES_PYTHON` if the Python interpreter with gr-satellites differs from the system interpreter. The reader disables telemetry submission. It trusts the installed AX.25, GEOSCAN and USP frame checks only when the selected transmitter definitions agree. USP requires Reed-Solomon decoding and a valid inner AX.25 header. A USP profile with 1200 baud retries at 300 Hz deviation with automatic gain control if the default run returns no bytes. Supply a Doppler-corrected cut when the frequency changes during the pass. Other KISS frames give a length measurement only.
+
+For ORBCOMM and weather imagery, the reader uses the SatDump 2.0 `satdump pipeline` command by default.
+If your SatDump 1.x build takes the pipeline name directly after `satdump`, set `SATDUMP_PIPELINE_STYLE=direct`
+in the reader's environment. This setting does not change the Inmarsat-C module commands.
+A failed pipeline is reported as an error, not as a window with no detections.
 
 For pictures set `SATDUMP_PICTURES` to a directory accessible only to you. Choose the SatDump pipeline with `SATDUMP_WEATHER` if the default Meteor profile does not fit. The file reader expects a tuned pass. It indexes PNG products alongside consecutive transfer frames. No receiver position is needed by these readers.
 

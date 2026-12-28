@@ -49,6 +49,42 @@ def test_ssb_at_moderate_snr() -> None:
         assert all(1500 <= width <= 3500 for width in widths), widths
 
 
+@pytest.mark.parametrize("seed", [10007, 10017])
+def test_weak_single_sideband(seed: int) -> None:
+    observed, _ = one("ssb-voice", 10, seed=seed, detectors=OWN)
+    assert observed is not None
+    assert not [finding.error for finding in observed.findings if finding.error]
+    assert observed.named.type == "ssb-voice"
+    assert observed.named.certainty == Certainty.LIKELY
+
+
+@pytest.mark.parametrize("kind", ["noise", "music", "narrow-fsk"])
+def test_single_sideband_lookalikes(kind: str) -> None:
+    def make(rng: np.random.Generator, seconds: float) -> np.ndarray:
+        size = round(seconds * 48_000)
+        if kind == "narrow-fsk":
+            return gfsk(random_bits(rng, size // 40), 40, 48_000, 650, 0.4)
+        if kind == "noise":
+            bins = np.fft.fftfreq(size, 1 / 48_000)
+            spectrum = rng.normal(size=size) + 1j * rng.normal(size=size)
+            return unit(np.fft.ifft(np.where(abs(bins) < 1350, spectrum, 0)))
+        # A sustained instrumental chord with harmonics and a regular beat.
+        t = np.arange(size) / 48_000
+        chord = np.zeros(size, dtype=np.complex128)
+        for note in (330, 415, 494):
+            for harmonic in range(1, 6):
+                phase = 2 * np.pi * ((note * harmonic - 1400) * t + rng.random())
+                chord += np.exp(1j * phase) / np.sqrt(harmonic)
+        return unit(chord * (1 + 0.8 * np.cos(4 * np.pi * t)))
+
+    source = Generator(kind, 48_000, 2700, (0, 0), make)
+    for seed in (2, 9):
+        found = analyse([Placement(source, 144_350_000, 20)], 144_300_000, 3.0, seed, detectors=OWN)
+        assert found
+        assert not [f.error for o in found for f in o.findings if f.error]
+        assert not any(evidence(o, "ssb-voice") for o in found)
+
+
 @pytest.mark.parametrize("access", ["ctcss", "dcs"])
 def test_access_tones(access: str) -> None:
     voice = Generator("v", 48_000, 9000, (0, 0), lambda rng, s: nfm(rng, s, access))

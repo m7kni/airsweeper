@@ -26,8 +26,9 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from airsweeper import __version__
-from airsweeper.diagnostics import reader_job
+from airsweeper.diagnostics import child_env, reader_job
 
+_SLOW_SECONDS = 60
 _PHASES = (
     "idle",
     "queue",
@@ -387,7 +388,10 @@ def start(recording=None, parent=None, *, kind="recording"):
                     is_remote=True,
                     trace_flags=trace.TraceFlags(parent.get("traceFlags", 1)),
                 )
-                ctx = trace.set_span_in_context(trace.NonRecordingSpan(remote), ctx)
+                # A loop links its next unit of work without passing on the
+                # process trace ID or its sampling decision.
+                if kind == "worker" or parent.get("linkOnly") is not True:
+                    ctx = trace.set_span_in_context(trace.NonRecordingSpan(remote), ctx)
                 links = [trace.Link(remote)]
             name = os.path.basename(os.fspath(recording)) if recording else ""
             if not re.fullmatch(
@@ -805,6 +809,7 @@ class _Providers:
             "skipped": False,
             "start": stamp,
             "stages": Counter(),
+            "children": Counter(),
             "rows": 0,
         }
         self.live[key] = job
@@ -858,6 +863,7 @@ class _Providers:
                 job["phase_start"] = stamp
                 job["phase"] = args[0]
                 self.event(job, "phase", stamp)
+                self.progress(job, stamp, {**self.stats, **self.absolute})
         elif action == "outcomes":
             for (decoder, outcome), count in args[0].items():
                 labels = {**self.labels, "radio.decoder": decoder, "radio.outcome": outcome}
@@ -873,8 +879,18 @@ class _Providers:
                     1, {**labels, "radio.outcome": outcome}, context=job["context"]
                 )
                 self.child_time.add(fields["radio.duration"], labels, context=job["context"])
+                prefix = f"radio.child.{fields['radio.command']}."
+                job["children"][prefix + "runs"] += 1
+                job["children"][prefix + "failures"] += int(outcome == "error")
+                job["children"][prefix + "seconds"] += fields["radio.duration"]
                 if fields.get("radio.restarted"):
                     self.restarts.add(1, labels, context=job["context"])
+                elif (
+                    outcome == "ok"
+                    and "radio.stderr" not in fields
+                    and fields["radio.duration"] < _SLOW_SECONDS
+                ):
+                    return
             if args[0] == "skip":
                 job["skipped"] = True
                 job["span"].set_attribute("radio.skipped", True)
@@ -955,13 +971,14 @@ class _Providers:
                 summary.set_status(self.trace.StatusCode.ERROR)
                 summary.set_attribute("error.type", error["exception.type"])
             summary.end(end_time=end)
-            if duration >= 60:
+            if duration >= _SLOW_SECONDS:
                 self.event(job, "slow", stamp, attributes)
         fields = {
             "radio.seconds": float(seconds),
             "radio.rows": job["rows"],
             "radio.elapsed": (stamp - job["start"]) / 1e9,
         }
+        span.set_attributes(job["children"])
         span.set_attributes(fields)
         if error:
             span.set_status(self.trace.StatusCode.ERROR)
@@ -976,6 +993,15 @@ class _Providers:
             self.event(job, "file_done", stamp, fields)
         self.event(job, "finish", stamp, fields)
         span.end(end_time=stamp)
+
+    def progress(self, job, stamp, values):
+        state = (job["phase"], values["files_done"], values.get("calls_done", 0))
+        now = time.monotonic()
+        if state == job.get("last_progress") and now - job["last_progress_at"] < 300:
+            return
+        job["last_progress"] = state
+        job["last_progress_at"] = now
+        self.event(job, "progress", stamp, {"radio." + k: v for k, v in values.items()})
 
     def measure(self, lost):
         now = time.time_ns()
@@ -1021,7 +1047,7 @@ class _Providers:
         for phase in _PHASES:
             self.gauges["phase"].set(active.get(phase, 0), {**self.labels, "radio.phase": phase})
         for job in self.live.values():
-            self.event(job, "progress", now, {"radio." + k: v for k, v in values.items()})
+            self.progress(job, now, values)
         self.mp.force_flush(timeout_millis=400)
 
     def close(self, lost):
@@ -1073,7 +1099,8 @@ def main():
     begin = time.monotonic()
     try:
         # The child keeps the original stdin and stdout. Forward stderr as it arrives.
-        with subprocess.Popen(cmd, stderr=subprocess.PIPE) as child:
+        env = os.environ | child_env(task.token)
+        with subprocess.Popen(cmd, stderr=subprocess.PIPE, env=env) as child:
             previous = signal.getsignal(signal.SIGTERM)
 
             def forward(sig, _frame):

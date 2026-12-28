@@ -378,7 +378,7 @@ class AmVoice:
 
 class SsbVoice:
     name = "ssb-voice"
-    version = 1
+    version = 2
     scope = "channel"
     types = ("ssb-voice",)
     needs: tuple[str, ...] = ()
@@ -391,13 +391,13 @@ class SsbVoice:
         found = subject.measurements
         if found.carrier_fraction > 0.35 or found.envelope_cv < 0.3 or subject.snr < 3:
             return
-        if not 1200 <= found.occupied_hz <= 4500:
+        iq = subject.resampled(AUDIO_HZ)
+        if not 1200 <= self._width(iq, subject.noise_density) <= 4500:
             return
         # move the signal so that its lowest frequency sits near 300 Hz, as in the speaker's voice
-        iq = subject.resampled(AUDIO_HZ)
         audio = np.real(iq * np.exp(2j * np.pi * 1650 / AUDIO_HZ * np.arange(iq.size)))
         judged = speech(audio, "flat")
-        if judged.margin_db < 1.0 or not self._pitched(subject):
+        if judged.margin_db < 1.0 or not self._pitched(iq):
             return
         yield Evidence(
             "ssb-voice",
@@ -406,21 +406,35 @@ class SsbVoice:
             _voice_facts(judged.margin_db),
         )
 
-    def _pitched(self, subject: Channel) -> bool:
-        """Voiced speech makes the envelope beat at the pitch of the voice, 70 to 350 Hz."""
-        envelope = signal.resample_poly(subject.envelope**2, 1, subject.rate_hz // 2500)
+    @staticmethod
+    def _width(iq: NDArray[np.complex64], floor: float) -> float:
+        """Measure the central 99% of sideband power without joining active fragments."""
+        if iq.size < 256:
+            return 0.0
+        _, density = signal.welch(iq, AUDIO_HZ, nperseg=256, detrend=False, return_onesided=False)
+        net = np.where(density > 2 * floor, density - floor, 0)
+        cumulative = np.cumsum(fft.fftshift(net))
+        low, high = np.searchsorted(cumulative, cumulative[-1] * np.array([0.005, 0.995]))
+        return float(high - low) * AUDIO_HZ / density.size
+
+    @staticmethod
+    def _pitched(iq: NDArray[np.complex64]) -> bool:
+        """Look for changing periodicity at 70 to 350 Hz in loud 64 ms frames."""
         frame = 512
-        count = envelope.size // frame
-        frames = envelope[: count * frame].reshape(count, frame)
-        frames = frames - frames.mean(axis=1, keepdims=True)
-        loud = frames.std(axis=1)
-        frames = frames[loud > np.percentile(loud, 60)]
-        if len(frames) < 3:
+        rows = iq[: iq.size // frame * frame].reshape(-1, frame)
+        energy = np.sum(np.abs(rows) ** 2, axis=1)
+        loud = rows[energy > np.percentile(energy, 60)]
+        if len(loud) < 3:
             return False
-        power = np.abs(fft.rfft(frames, 2 * frame, axis=1)) ** 2
-        lag = fft.irfft(power, axis=1)
-        lag /= lag[:, :1]
-        return float(np.median(lag[:, 7:36].max(axis=1))) > 0.15
+        # Magnitude removes the phase rotation from mistuning. Zero padding
+        # prevents samples at opposite ends of a frame from wrapping around.
+        spectrum = fft.fft(loud, 2 * frame)
+        correlation = np.abs(fft.ifft(np.abs(spectrum) ** 2))
+        band = correlation[:, round(AUDIO_HZ / 350) : AUDIO_HZ // 70 + 1]
+        strength = band.max(axis=1) / correlation[:, 0]
+        low, typical, high = np.percentile(strength, [10, 50, 90])
+        # A sustained chord can pulse with a strong but unchanging pitch peak.
+        return bool(typical > 0.25 and high - low > 0.05)
 
 
 DETECTORS = (NarrowFm(), AmVoice(), SsbVoice())

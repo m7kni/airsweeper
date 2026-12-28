@@ -29,8 +29,10 @@ import os
 import re
 import shutil
 import stat
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -617,6 +619,68 @@ async def _next(conn: AsyncConnection, job: jobs.Job) -> list[dict[str, Any]]:
     return await asyncio.to_thread(lambda: [_row(row, base, named, prefixes) for row in found])
 
 
+POSITION_MEDIA = {
+    "geojson": "application/geo+json",
+    "kml": "application/vnd.google-earth.kml+xml",
+    "gpx": "application/gpx+xml",
+}
+
+
+def _decimal(n: float) -> str:
+    # GPX uses XML Schema decimal, which does not accept scientific notation.
+    return format(Decimal(str(n)), "f")
+
+
+def positions(points: list[dict[str, Any]], kind: str) -> bytes:
+    """Export fixes, not interpolated tracks, receiver locations or sender identities."""
+    if kind == "gpx":
+        root = ET.Element(
+            "gpx", xmlns="http://www.topografix.com/GPX/1/1", version="1.1", creator="airsweeper"
+        )
+    else:
+        root = ET.Element("kml", xmlns="http://www.opengis.net/kml/2.2")
+        document = ET.SubElement(root, "Document")
+    features = []
+    for point in points:
+        lon, lat, height = point["longitude"], point["latitude"], point["altitude_m"]
+        coordinates = [lon, lat]
+        if height is not None:
+            coordinates.append(height)
+        if kind == "geojson":
+            features.append(
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": coordinates},
+                    "properties": {
+                        k: point[k]
+                        for k in (
+                            "t",
+                            "speed_kmh",
+                            "course_deg",
+                            "snr_db",
+                            "accuracy_m",
+                            "cell_minutes",
+                        )
+                    },
+                }
+            )
+        elif kind == "kml":
+            place = ET.SubElement(document, "Placemark")
+            ET.SubElement(ET.SubElement(place, "TimeStamp"), "when").text = point["t"]
+            node = ET.SubElement(place, "Point")
+            if height is not None:
+                ET.SubElement(node, "altitudeMode").text = "absolute"
+            ET.SubElement(node, "coordinates").text = ",".join(map(str, coordinates))
+        else:
+            node = ET.SubElement(root, "wpt", lat=_decimal(lat), lon=_decimal(lon))
+            if height is not None:
+                ET.SubElement(node, "ele").text = _decimal(height)
+            ET.SubElement(node, "time").text = point["t"]
+    if kind == "geojson":
+        return _json({"type": "FeatureCollection", "features": features}).encode()
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
 def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
@@ -709,8 +773,8 @@ async def start(
     return await jobs.add(conn, KIND, spec, items * (2 if format_ == "csv" else 1))
 
 
-async def fix(conn: AsyncConnection, given: Any) -> UUID:
-    """Write down a list of items that were chosen one by one, the newest first."""
+def named_items(given: Any) -> list[tuple[str, UUID]]:
+    """Validate a bounded selection and remove repeated references in order."""
     if not isinstance(given, list) or not 0 < len(given) <= MOST_NAMED:
         raise Problem("bad_items", f"Give from 1 to {MOST_NAMED:,} items, or a selection.")
     wanted = []
@@ -724,7 +788,12 @@ async def fix(conn: AsyncConnection, given: Any) -> UUID:
         ):
             raise Problem("bad_items", "An item has its whole key and its recording.")
         wanted.append((key, UUID(uid)))
-    wanted = list(dict.fromkeys(wanted))
+    return list(dict.fromkeys(wanted))
+
+
+async def fix(conn: AsyncConnection, given: Any) -> UUID:
+    """Write down a list of items that were chosen one by one, the newest first."""
+    wanted = named_items(given)
     row = await (
         await conn.execute(
             """WITH made AS (INSERT INTO viewer.selection(items) VALUES(%s) RETURNING id),

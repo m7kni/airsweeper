@@ -50,3 +50,5 @@ CREATE TABLE signal_shape (                   -- the measurements a later decode
 CREATE TABLE activity_hour (                  -- for dashboards: no scan of the big table
   hour timestamptz NOT NULL, protocol_id smallint NOT NULL DEFAULT 0, freq_mhz smallint NOT NULL, kind event_kind NOT NULL,
   events int NOT NULL, seconds real NOT NULL, PRIMARY KEY(hour,protocol_id,freq_mhz,kind));
+-- The loader also accepts this template with indexes already installed, before the first import.
+COMMENT ON TABLE event IS '0081 empty search template';

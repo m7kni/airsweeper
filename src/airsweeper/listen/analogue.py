@@ -109,9 +109,64 @@ def _active(iq: IQ, mode: str) -> Iterator[int]:
         else:
             # Filtered Gaussian noise has envelope variance around 21% of power.
             on = amplitude.var(axis=1) < 0.14 * power
+            if mode == "nfm" and on.any():
+                # A limiter can make discriminator hiss look like a carrier.
+                # Reject strong modulation concentrated above the speech band.
+                active = rows[on]
+                fm = np.angle(active[:, 1:] * active[:, :-1].conj()) * (RATE / (2 * np.pi))
+                p = abs(np.fft.rfft(fm, n=size, axis=1)) ** 2
+                guard = p[:, 80:120].sum(axis=1)  # 4 to 6 kHz at 50 Hz/bin
+                useful = p[:, 1:65].sum(axis=1)
+                on[on] = (guard < (size * 300) ** 2 / 2) | (guard < useful)
         for i in np.flatnonzero(on & (power > 1e-14)):
             yield first + int(i)
         first += len(rows)
+
+
+def _release(iq, onset, end):
+    """Find a sustained CTCSS phase reversal or DCS turn-off tone at carrier end.
+
+    Use the repeated access signal to qualify the release first. A change of
+    level alone, a steady tone or an isolated click must not shorten a call.
+    """
+    start = max(onset, end - RATE * 2)
+    if end - start < RATE * 1.4:
+        return None
+    audio = np.concatenate(list(_demodulate(iq[start:end], "nfm", 8000)))
+    before = audio[:-2400]
+    before = before - before.mean()
+    tone = ctcss(before)
+    if not tone and not dcs_readings(before):
+        return None
+    # 40 ms windows, stepped by 5 ms. Compare coherent phasors on the same
+    # sample clock for 120 or 180 degree reversals. DCS ends with 134.4 Hz.
+    tail = signal.resample_poly(audio[-4000:], 1, 10)
+    tail -= np.median(tail)
+    mixed = tail * np.exp(-2j * np.pi * (tone or 134.4) * np.arange(tail.size) / 800)
+    trace = np.lib.stride_tricks.sliding_window_view(mixed, 32)[::4].mean(axis=1)
+    final = trace[-14:-3]
+    phase = final.mean()
+    if abs(phase) < 40 or final.std() > 0.25 * abs(phase):
+        return None
+    # Require a clear change from the preceding carrier. A continuously
+    # present tone is not a release, even if it happens to be near 134 Hz.
+    steady = trace[:24].mean()
+    if tone:
+        if abs(steady) < 40 or np.real(steady / phase) > -0.2:
+            return None
+    elif abs(steady) > 0.4 * abs(phase):
+        return None
+    departure = np.flatnonzero(abs(trace[:-3] - phase) > 0.4 * abs(phase))
+    if not departure.size:
+        return None
+    edge = int(departure[-1])
+    if edge < 14 or (tone and np.real(trace[edge - 14 : edge - 6].mean() / phase) > -0.2):
+        # Slow phase drift from a slightly off-frequency tone is not a reversal.
+        return None
+    remaining_ms = 500 - (edge * 5 + 20)
+    if 80 <= remaining_ms <= 270:
+        return end - remaining_ms * RATE // 1000
+    return None
 
 
 def intervals(iq: IQ, mode: str) -> Iterator[Transmission]:
@@ -119,18 +174,21 @@ def intervals(iq: IQ, mode: str) -> Iterator[Transmission]:
     size = rate(mode) // 50
     hang = 20 if mode in ("usb", "lsb") else 7
     start = last = -1
+
+    def span():
+        stop = min(iq.size, (last + 5) * size)
+        if mode == "nfm":
+            stop = _release(iq, start * size, (last + 1) * size) or stop
+        return Transmission(max(0, start - 4) * size, stop, start * size, mode)
+
     for i in _active(iq, mode):
         if start < 0 or i - last > hang:
             if last - start >= 4:
-                yield Transmission(
-                    max(0, start - 4) * size, min(iq.size, (last + 5) * size), start * size, mode
-                )
+                yield span()
             start = i
         last = i
     if last - start >= 4:
-        yield Transmission(
-            max(0, start - 4) * size, min(iq.size, (last + 5) * size), start * size, mode
-        )
+        yield span()
 
 
 def _demodulate(iq: IQ, mode: str, audio_rate: int) -> Iterator[np.ndarray]:
@@ -244,6 +302,26 @@ def _windows(blocks: Iterator[np.ndarray], size: int) -> Iterator[np.ndarray]:
         yield window[:used]
 
 
+def _levelled(scratch, rate, peak):
+    """Slide over quarter-second blocks with look-ahead and continuous gain."""
+    floor = max(peak / 16, 1e-9)  # Bound the lift of quiet gaps to 24 dB.
+    previous = floor
+    current = np.frombuffer(scratch.read(rate), dtype=np.float32)
+    level = max(floor, float(np.percentile(np.abs(current), 99.8)))
+    while current.size:
+        following = np.frombuffer(scratch.read(rate), dtype=np.float32)
+        next_level = float(np.percentile(np.abs(following), 99.8)) if following.size else level
+        # Both ends include this block's peak. The gain at a shared edge is identical.
+        yield current * np.linspace(
+            27000 / max(previous, level),
+            27000 / max(level, next_level),
+            current.size,
+            endpoint=False,
+        )
+        current = following
+        previous, level = level, max(floor, next_level)
+
+
 def render(folder: Path, tx: Transmission, iq: IQ) -> tuple[list[Call], dict]:
     mode = tx.mode
     _, tau = PROFILES[mode]
@@ -265,8 +343,7 @@ def render(folder: Path, tx: Transmission, iq: IQ) -> tuple[list[Call], dict]:
     peak = 0.0
     count = 0
     window = 4 * audio_rate
-    # One gain for the entire call. Spool filtered floats to disk and convert
-    # in chunks once the loudest window is known. ffmpeg streams the WAV.
+    # Keep measurements independent of listening gain and memory bounded.
     with tempfile.TemporaryFile(dir=folder) as scratch:
         for audio in _windows(_demodulate(data, mode, audio_rate), window):
             # A short trailing fragment must not admit a long rejected carrier.
@@ -287,8 +364,15 @@ def render(folder: Path, tx: Transmission, iq: IQ) -> tuple[list[Call], dict]:
         path = folder / "audio.wav"
         with wave.open(str(path), "wb") as stream:
             stream.setparams((1, 2, audio_rate, 0, "NONE", ""))
-            while raw := scratch.read(window * 4):
-                samples = np.frombuffer(raw, dtype=np.float32)
-                pcm = np.clip(samples * (27000 / max(peak, 1e-9)), -32767, 32767).astype("<i2")
+            blocks = (
+                (
+                    np.frombuffer(raw, dtype=np.float32) * (27000 / max(peak, 1e-9))
+                    for raw in iter(lambda: scratch.read(window * 4), b"")
+                )
+                if wide
+                else _levelled(scratch, audio_rate, peak)
+            )
+            for block in blocks:
+                pcm = np.clip(block, -32767, 32767).astype("<i2")
                 stream.writeframesraw(pcm.tobytes())
     return [Call(path, tx.first, count / audio_rate)], fields

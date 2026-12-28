@@ -59,7 +59,7 @@ def test_listen_mode_parity(capsys):
     analogue = listen.analogue.PROFILES.keys()
     voice = listen.FLAGS.keys()
     data = set(listen.DATA_MODES)
-    modes = {"auto", "aprs", *analogue, *voice, *listen.MODES.values(), *data}
+    modes = {"auto", "aprs", "wefax", *analogue, *voice, *listen.MODES.values(), *data}
 
     # Read argparse's actual choices, not the table used to print the listing.
     commands = next(a for a in cli._parser()._actions if isinstance(a, argparse._SubParsersAction))
@@ -86,7 +86,7 @@ def test_listen_mode_parity(capsys):
     assert packet_names <= decode.PACKETS
     listen_names = {f"listen-{mode}" for mode in decode.AUDIO | amateur.AMATEUR | decode.SIGNALLING}
     assert listen_names | packet_names <= decode.EXTRA
-    assert "listen-broadcast-fm" not in decode.EXTRA
+    assert {"listen-broadcast-fm", "listen-wefax", "packet-wefax"}.isdisjoint(decode.EXTRA)
 
     assert cli.main(["listen", "modes"]) == 0
     listing = capsys.readouterr().out

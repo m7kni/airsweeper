@@ -16,6 +16,7 @@ import re
 import sys
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -55,15 +56,21 @@ def _checked(text, seconds):
 
 
 class Cohere:
-    """Greedy decoding with the fixed cache layout of the Cohere Transcribe 2.0 export."""
+    """Greedy decoding for two-graph Cohere exports with stacked key/value caches."""
 
-    def __init__(self, root, core, device, options):
+    def __init__(self, root, core, device, options, *, nano=False, word_timestamps=False):
+        self.word_timestamps = word_timestamps
         torch = importlib.import_module("torch")
         torch.set_num_threads(1)
         torch.set_num_interop_threads(1)
         processor = importlib.import_module("transformers").AutoProcessor
         self.processor = processor.from_pretrained(root, local_files_only=True)
         encoder = core.read_model(root / "openvino_encoder_model.xml")
+        if word_timestamps:
+            # An old text-only export cannot supply alignment. Fail at load,
+            # rather than guessing word times or consuming the queue's retries.
+            encoder.output("word_timestamp_logits")
+            importlib.import_module("torchaudio")
         self.encoder = core.compile_model(encoder, device, options).create_infer_request()
         decoder = core.read_model(root / "openvino_decoder_model.xml")
         self.shapes = {
@@ -76,6 +83,12 @@ class Cohere:
             "self_attn_mask": [1, 1, 1, 448],
             "cross_attn_mask": [1, 1, 1, 448],
         }
+        if nano:
+            # The smaller export need not share the full model's layer/head counts.
+            for key in ("past_k", "past_v", "cross_k", "cross_v"):
+                dims = decoder.input(key).partial_shape
+                for axis in (0, 2, 4):
+                    self.shapes[key][axis] = dims[axis].get_length()
         decoder.reshape(self.shapes)
         self.decoder = core.compile_model(decoder, device, options).create_infer_request()
 
@@ -109,8 +122,10 @@ class Cohere:
         for key in ("cross_k", "cross_v"):
             inputs[key][:, :, :, :valid] = enc[key][:, :, :, :valid]
         tokens = batch["decoder_input_ids"][0].tolist()
-        if tokens[0] != 13764:
-            tokens.insert(0, 13764)
+        first = getattr(self.processor, "decoder_start_token_id", 13764)
+        eos = getattr(getattr(self.processor, "tokenizer", None), "eos_token_id", 3)
+        if tokens[0] != first:
+            tokens.insert(0, first)
         prompt = len(tokens)
         score = 1.0
         for pos in range(prompt - 1 + budget):
@@ -126,28 +141,52 @@ class Cohere:
             if not np.isfinite(logits).all():
                 raise ValueError
             token = int(logits.argmax())
-            if token == 3:
-                return self.processor.decode(tokens, skip_special_tokens=True), score
+            if token == eos:
+                text = self.processor.decode(tokens, skip_special_tokens=True)
+                words = None
+                if text.strip() and self.word_timestamps:
+                    torch = importlib.import_module("torch")
+                    alignment = SimpleNamespace(
+                        word_timestamp_logits=torch.from_numpy(enc["word_timestamp_logits"]),
+                        word_boundary_logits=None,
+                    )
+                    times = self.processor.align_word_timestamps(
+                        text, alignment, batch["attention_mask"], language="en"
+                    )
+                    if times["unaligned_words"] or not times["chunks"]:
+                        raise ValueError("incomplete word alignment")
+                    words = times["chunks"]
+                return text, score, words
             tokens.append(token)
             score = min(score, 1 / float(np.exp(logits - logits[token]).sum()))
         raise ValueError  # Reached the budget without an end token.
 
     def __call__(self, audio):
-        segments: list[dict] = []
-        step = 28 * RATE
-        for offset in range(0, len(audio), step):
-            piece = audio[offset : offset + step]
-            text, confidence = self._piece(piece)
-            if text := _checked(text, len(piece) / RATE):
-                segments.append(
-                    {
-                        "text": text,
-                        "start": offset / RATE,
-                        "end": (offset + len(piece)) / RATE,
-                        "confidence": confidence,
-                    }
-                )
-        return " ".join(s["text"] for s in segments), segments
+        # The parent plans windows before sending PCM. A direct wire user
+        # can still send a whole call without pause hints.
+        if len(audio) > 30 * RATE:
+            planner = importlib.import_module(
+                "airsweeper.listen.speech_windows" if __package__ else "speech_windows"
+            )
+            bounds = planner.windows(len(audio), ())
+            return planner.joined(bounds, (self(audio[a:b]) for a, b in bounds))
+        text, confidence, words = self._piece(audio)
+        text = _checked(text, len(audio) / RATE)
+        if not text:
+            return "", []
+        if words:
+            return text, [
+                {
+                    "text": word["text"],
+                    "start": word["timestamp"][0],
+                    "end": min(len(audio) / RATE, word["timestamp"][1]),
+                    "confidence": confidence,
+                }
+                for word in words
+            ]
+        return text, [
+            {"text": text, "start": 0, "end": len(audio) / RATE, "confidence": confidence}
+        ]
 
 
 class Airband:
@@ -183,7 +222,7 @@ class Airband:
         return text, segments
 
 
-def load(model, directory):
+def load(model, directory, *, word_timestamps=False):
     ov = importlib.import_module("openvino")
     core = ov.Core()
     # Require exactly one discrete card, even when integrated graphics are visible.
@@ -194,8 +233,16 @@ def load(model, directory):
         and core.get_property(d, "DEVICE_TYPE") == ov.properties.device.Type.DISCRETE
     ]
     options = {"NUM_STREAMS": "1", "PERFORMANCE_HINT": "LATENCY"}
-    if model == "cohere-transcribe-2":
-        return Cohere(directory / "cohere", core, gpu, options)
+    if model in ("cohere-transcribe-2", "cohere-transcribe-2-nano"):
+        nano = model.endswith("-nano")
+        return Cohere(
+            directory / ("cohere-nano" if nano else "cohere"),
+            core,
+            gpu,
+            options,
+            nano=nano,
+            word_timestamps=word_timestamps,
+        )
     if model == "atc-whisper":
         return Airband(directory / "atc", gpu, options)
     raise ValueError
@@ -226,4 +273,10 @@ if __name__ == "__main__":
     with os.fdopen(os.dup(1), "w", encoding="utf-8") as wire, open(os.devnull, "wb") as null:
         os.dup2(null.fileno(), 1)
         os.dup2(null.fileno(), 2)
-        run(load(sys.argv[1], Path(sys.argv[2])), sys.stdin.buffer, wire)
+        run(
+            load(
+                sys.argv[1], Path(sys.argv[2]), word_timestamps="--word-timestamps" in sys.argv[3:]
+            ),
+            sys.stdin.buffer,
+            wire,
+        )

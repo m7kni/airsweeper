@@ -1,15 +1,20 @@
 """Fold the new transmissions of one load into each alert's unread summary."""
 
-import asyncio
+import sys
+from datetime import timedelta
+from functools import partial
 from uuid import UUID, uuid4
 
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
-from airsweeper.viewer import alerts, jobs, refresh, unknown, webhook, work_signals
+from airsweeper.viewer import alert_delivery, alerts, jobs, refresh, unknown, webhook, work_signals
 from airsweeper.viewer.db import Database
+from airsweeper.viewer.edits import store
 from airsweeper.viewer.query import Filter
 from airsweeper.viewer.refresh import receptions, rules, search_items
+
+__all__ = ["check", "deliver", "notify", "webhook"]
 
 
 @refresh.step(
@@ -17,6 +22,7 @@ from airsweeper.viewer.refresh import receptions, rules, search_items
 )
 async def check(conn: AsyncConnection, recording: UUID) -> None:
     """Commit the matches with the load stamp. Never send a webhook in this transaction."""
+    await store.lock(conn)  # take the same locks, in order, as saving an alert
     await refresh.hold_search(conn)
     rows = await conn.execute("""SELECT id,filters,alert,unread FROM viewer.follow
         WHERE alert_on ORDER BY id FOR UPDATE""")
@@ -27,7 +33,7 @@ async def check(conn: AsyncConnection, recording: UUID) -> None:
     if not stamp:
         return
     for key, filters, rule, unread in active:
-        waiting = bool(jobs.settings and jobs.settings.alert_webhook)
+        waiting = bool(jobs.settings and jobs.settings.listeners)
         result = await alerts.evaluate(
             conn, Filter.read(filters), rule, follow=key, recording=recording, waiting=waiting
         )
@@ -99,7 +105,7 @@ async def _regroup(conn: AsyncConnection, key: UUID, unread: dict) -> None:
 
 @jobs.every(60)
 async def notify(db: Database) -> None:
-    """Claim a single digest before sending, so a restart cannot repeat it."""
+    """Move pending counts into one digest atomically, then try a delivery."""
     settings = jobs.settings
     async with db.edit(60) as conn:
         if not await refresh.existing(conn, "viewer.alert_call"):
@@ -113,7 +119,7 @@ async def notify(db: Database) -> None:
         for key, unread, tracked in current:
             if tracked:
                 await _regroup(conn, key, unread)
-        if not current or not settings or not settings.alert_webhook:
+        if not current or not settings or not settings.listeners:
             return
         rows = await conn.execute(
             """WITH due AS MATERIALIZED (
@@ -124,11 +130,61 @@ async def notify(db: Database) -> None:
             ([key for key, _, _ in current],),
         )
         count = sum(n for (n,) in await rows.fetchall())
-    if count:
-        try:
-            await asyncio.to_thread(webhook.send, settings.alert_webhook, count, "/#/alerts")
-        except Exception:  # the worker still reports the error to stderr
-            work_signals.work.count("alert.digests", outcome="failed")
-            raise
+        if not count:
+            return
+        for listener in settings.listeners:
+            await conn.execute(
+                "INSERT INTO viewer.alert_delivery(target,count) VALUES(%s,%s)",
+                (alert_delivery.target(listener.url), count),
+            )
+    await deliver(db)
+
+
+async def _claim(db: Database, target: bytes) -> alert_delivery.Claim | None:
+    async with db.edit() as conn:
+        row = await (
+            await conn.execute(
+                """UPDATE viewer.alert_delivery SET token=%s,due=now()+interval '1 minute'
+            WHERE id=(SELECT id FROM viewer.alert_delivery WHERE target=%s AND due<=now()
+                ORDER BY due,id LIMIT 1 FOR UPDATE SKIP LOCKED)
+            RETURNING token,count,failures""",
+                (uuid4(), target),
+            )
+        ).fetchone()
+        return alert_delivery.Claim(*row) if row else None
+
+
+async def _finish(db: Database, token: UUID, delay: timedelta | None) -> None:
+    # A late reply from an earlier lease must not consume a newer claim.
+    async with db.edit() as conn:
+        if delay is None:
+            await conn.execute("DELETE FROM viewer.alert_delivery WHERE token=%s", (token,))
         else:
-            work_signals.work.count("alert.digests", outcome="sent")
+            await conn.execute(
+                """UPDATE viewer.alert_delivery SET token=NULL,failures=failures+1,
+                    due=now()+%s WHERE token=%s""",
+                (delay, token),
+            )
+
+
+@jobs.every(15)
+async def deliver(db: Database) -> None:
+    """Retry independently of the inbox, even when there are no new matches."""
+
+    async def finish(token: UUID, delay: timedelta | None) -> None:
+        # Count the listener's reply even if acknowledging the lease fails.
+        try:
+            await _finish(db, token, delay)
+        finally:
+            work_signals.work.count("alert.digests", outcome="sent" if delay is None else "failed")
+        if delay is not None:
+            print(
+                "viewer worker: alert digest delivery failed, will retry",
+                file=sys.stderr,
+                flush=True,
+            )
+
+    settings = jobs.settings
+    if settings:
+        for listener in settings.listeners:
+            await alert_delivery.deliver_one(partial(_claim, db), finish, url=listener)

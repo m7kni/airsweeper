@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from airsweeper import telemetry
-from airsweeper.viewer import worker
+from airsweeper.viewer import webhook, worker
 from airsweeper.viewer.edits import bulk, store
 from tests.test_telemetry import receiver, signals
 from tests.viewer.test_edits import World, nine, world
@@ -51,8 +51,10 @@ def _prepare(world: World) -> None:
     # A step that fails, a digest already due, and a job that loses one transaction.
     # The sequence counts even rolled-back attempts; the final attempt waits for SIGTERM.
     world.pg.execute("""
-        INSERT INTO viewer.follow(id,name,filters,revision,alert_on,unread,pending)
-        VALUES(gen_random_uuid(),'Example','{}',gen_random_uuid(),true,'{"count":2,"items":[]}',2);
+        INSERT INTO viewer.follow(id,name,filters,revision,alert_on,alert,unread,pending)
+        VALUES(gen_random_uuid(),'Example','{}',gen_random_uuid(),true,
+            '{"when":"word","word":"lantern"}','{"count":2,"items":[]}',2);
+        ALTER TABLE viewer.alert_delivery ADD CONSTRAINT example_enqueue CHECK (count<>3);
         CREATE FUNCTION viewer_derived.example_bad_refresh() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN RAISE EXCEPTION 'marked-exception-fixture'; END; $$;
         CREATE TRIGGER example_bad_refresh BEFORE INSERT OR UPDATE ON viewer_derived.loaded
@@ -95,10 +97,12 @@ def test_worker_signals(world: World, work_receiver: list, monkeypatch: pytest.M
     monkeypatch.setenv("OTEL_BSP_SCHEDULE_DELAY", "600000")  # spans must arrive on shutdown
     requests = []
 
-    class Refuse(BaseHTTPRequestHandler):
+    refused, accepted = "/marked-webhook-refused", "/marked-webhook-accepted"
+
+    class Listener(BaseHTTPRequestHandler):
         def do_POST(self):
             requests.append(self.path)
-            self.send_response(403)
+            self.send_response(403 if self.path == refused else 204)
             self.end_headers()
 
         def log_message(self, format, *args):
@@ -109,11 +113,15 @@ def test_worker_signals(world: World, work_receiver: list, monkeypatch: pytest.M
         await bulk.start(conn, store.Edit("favourite", True), selection)
 
     _prepare(world)
-    with ThreadingHTTPServer(("127.0.0.1", 0), Refuse) as listener:
+    with ThreadingHTTPServer(("127.0.0.1", 0), Listener) as listener:
         thread = Thread(target=listener.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
-        address = f"http://127.0.0.1:{listener.server_port}/marked-webhook-fixture"
-        settings = replace(world.settings, alert_webhook=address)
+        address = f"http://127.0.0.1:{listener.server_port}"
+        settings = replace(
+            world.settings,
+            alert_webhook=address + refused,
+            alert_targets=(webhook.Listener(address + accepted),),
+        )
         others = set(multiprocessing.active_children())
         try:
             with worker.beside(settings):
@@ -123,6 +131,10 @@ def test_worker_signals(world: World, work_receiver: list, monkeypatch: pytest.M
                     "refused digest not exported",
                 )
                 _until(
+                    lambda: _value(receiver, "alert.digests", outcome="sent") == 1,
+                    "accepted digest not exported",
+                )
+                _until(
                     lambda: _value(receiver, "refresh.set_aside") == 1,
                     "failed recording was not counted as set aside",
                 )
@@ -130,20 +142,33 @@ def test_worker_signals(world: World, work_receiver: list, monkeypatch: pytest.M
                 assert (
                     _value(receiver, "refresh.step.duration", step="parties", outcome="failed") == 1
                 )
-                assert (
-                    _value(
-                        receiver, "tick.outcomes", tick="refresh.alerts.notify", outcome="failed"
-                    )
-                    == 1
-                )
                 assert _value(receiver, "queue.waiting", lane="quick") == 0
                 assert _value(receiver, "queue.oldest", lane="slow") == 0
                 assert not signals(list(receiver))[1], "an idle job lane exported traces"
                 assert world.pg.execute("SELECT pending FROM viewer.follow").fetchone() == (0,)
+                assert world.pg.execute("""SELECT count,failures,due>now(),token IS NULL
+                    FROM viewer.alert_delivery""").fetchall() == [(2, 1, True, True)]
+                # Fix the retry deadline for the restart check. Refusal is a handled retry,
+                # not a tick error. The next, rejected enqueue exercises a real tick failure.
+                world.pg.execute("UPDATE viewer.alert_delivery SET due=now()+interval '1 hour'")
+                world.pg.execute("UPDATE viewer.follow SET pending=3")
 
                 first.kill()
                 _until(lambda: _value(receiver, "worker.restarts") == 1, "restart not exported")
                 (second,) = set(multiprocessing.active_children()) - others - {first}
+                _until(
+                    lambda: (
+                        _value(
+                            receiver,
+                            "tick.outcomes",
+                            tick="refresh.alerts.notify",
+                            outcome="failed",
+                        )
+                        == 1
+                    ),
+                    "failed enqueue tick not exported",
+                )
+                assert world.pg.execute("SELECT pending FROM viewer.follow").fetchone() == (3,)
                 world.run(submit)
                 _until(
                     lambda: (
@@ -176,7 +201,7 @@ def test_worker_signals(world: World, work_receiver: list, monkeypatch: pytest.M
         finally:
             listener.shutdown()
             thread.join(2)
-    assert requests == ["/marked-webhook-fixture"], "the failed digest was sent again"
+    assert requests == [refused, accepted], "the failed digest was sent again before it was due"
 
     _, spans, _ = signals(list(receiver))
     assert [span.name for span in spans] == ["viewer.job", "viewer.job"]
