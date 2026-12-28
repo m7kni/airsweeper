@@ -10,6 +10,7 @@ import heapq
 import itertools
 import json
 import sqlite3
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -173,6 +174,7 @@ def _wide_piece(row: sqlite3.Row, group: _Group, general: bool) -> bool:
 def cluster(rows: list[sqlite3.Row], taxonomy: Taxonomy) -> list[_Group]:
     narrow: list[_Group] = []
     wide: list[_Group] = []
+    pending: list[sqlite3.Row] = []
     combs: list[tuple[str, float, _Group]] = []
 
     def by_frequency(
@@ -234,7 +236,38 @@ def cluster(rows: list[sqlite3.Row], taxonomy: Taxonomy) -> list[_Group]:
             group.add(row)
             group.wide_limit = min(group.wide_limit, limit)
             continue
+        pending.append(row)
+
+    # Only wide names establish channels. Match other visits against those
+    # fixed centres and widths, so weak visits cannot walk to a neighbour.
+    anchors = sorted((group.centre, i) for i, group in enumerate(wide))
+    additions: dict[int, _Group] = {}
+    for row in pending:
+        centre, width = row["centre_hz"], row["high_hz"] - row["low_hz"]
         reach = _near(width)
+        if anchors and not row["teeth"] and row["type"] not in ("comb-steady", "comb-pulsed"):
+            left = bisect_left(anchors, (centre - reach, -1))
+            right = bisect_right(anchors, (centre + reach, len(wide)))
+            nearest: tuple[float, int] | None = None
+            for frequency, index in anchors[left:right]:
+                group = wide[index]
+                if not same(centre, width, frequency, group.width):
+                    continue
+                low, high = min(group.low, row["low_hz"]), max(group.high, row["high_hz"])
+                if index in additions:
+                    low = min(low, additions[index].low)
+                    high = max(high, additions[index].high)
+                if high - low > group.wide_limit:
+                    continue
+                candidate = (abs(centre - frequency), index)
+                if nearest is None or candidate < nearest:
+                    nearest = candidate
+            if nearest is not None:
+                index = nearest[1]
+                if index not in additions:
+                    additions[index] = _Group()
+                additions[index].add(row)
+                continue
         best = None
         for group in reversed(narrow[-60:]):
             away = abs(group.centre - centre)
@@ -250,6 +283,13 @@ def cluster(rows: list[sqlite3.Row], taxonomy: Taxonomy) -> list[_Group]:
         if has_radio and row["radio"] is not None:
             group.radios.add(row["radio"])
         group.add(row)
+    # Group.add needs frequency order to maintain the centre median.
+    for index, extra in additions.items():
+        original = wide[index]
+        combined = _Group(wide_limit=original.wide_limit)
+        for row in heapq.merge(original.observations, extra.observations, key=by_frequency):
+            combined.add(row)
+        wide[index] = combined
     if has_radio:
         narrow = _join_clocks(narrow)
     return narrow + wide + [g for _, _, g in combs]
