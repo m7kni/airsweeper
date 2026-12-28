@@ -13,7 +13,7 @@ from airsweeper.viewer import migrate
 from tests.viewer import data
 from tests.viewer.data import servers
 from tests.viewer.data.embeddings import allow, gateway
-from tests.viewer.test_edits import World
+from tests.viewer.test_edits import World, change
 from tests.viewer.test_refresh import catch_up, load, remove
 from tests.viewer.test_search import NOON, made_world, transcribe
 
@@ -318,6 +318,10 @@ def test_numbered_reading_and_unknown_call(world, browser):
         pg.execute("UPDATE radio.event SET fields=%s WHERE kind='call'", (fields,))
         assert index().json() == {"indexed": 2}
         assert sorted(received) == ["Go to 3", SPEECH]
+        result = client.post(BASE + "meaning/query", json={"q": "fire", "send": True}).json()
+        numbered = next(item for item in result["items"] if item["passage"] == "Go to 3")
+        assert numbered["count"] == 1
+        assert [row["key"] for row in numbered["hearings"]] == [key]
     finally:
         pg.execute("DELETE FROM radio.transcript WHERE model IN ('short','copy','noise','link')")
         pg.execute("UPDATE radio.event SET fields=%s WHERE kind='call'", (fields,))
@@ -391,4 +395,88 @@ def test_unknown_privacy_and_numbered_message(world, browser):
     finally:
         pg.execute("UPDATE radio.event SET fields=%s WHERE id=%s", (fields, old))
         remove(world, extra.name)
+        catch_up(world)
+
+
+@pytest.mark.parametrize("summarised", [False, True])
+def test_repeated_text_across_channels(world, browser, summarised):
+    client, received = browser
+    extra = data.Recording("repeated", "EX-Receiver-2", NOON, data.PAGER)
+    if summarised:
+        for i in range(1001):
+            extra.heard("example", i + 100, decoded={"type": "state"})
+    for second, channel in [(20, 1), (30, 0), (40, 2)]:
+        extra.heard("pocsag", second, channel=channel, decoded={"text": MESSAGE})
+    load(world, extra)
+    try:
+        catch_up(world)
+        assert client.post(BASE + "meaning/settings", json=OPTIONS).is_success
+        quote = client.get(BASE + "coverage").json()["preview"]["quote"]
+        assert client.post(BASE + "meaning/index", json={"quote": quote}).is_success
+
+        def search(**filters):
+            reply = client.post(
+                BASE + "meaning/query", json={"q": "car", "send": True, "filter": filters}
+            )
+            assert reply.is_success, reply.json()
+            items = reply.json()["items"]
+            assert [item["passage"] for item in items] == [MESSAGE]
+            return items[0]
+
+        assert search()["count"] == 4
+        world.pg.execute("UPDATE radio.event SET encrypted=true WHERE freq_hz=150025000")
+        result = search(**{"from": "2025-10-27T12:00:10Z", "types": ["pocsag"]})
+        assert result["count"] == 2
+        assert result["channels"] == [150000000, 150012500]
+        assert result["first"] == "2025-10-27T12:00:20.000000Z"
+        assert result["last"] == "2025-10-27T12:00:30.000000Z"
+        assert [row["t"] for row in result["hearings"]] == [result["last"], result["first"]]
+        assert result["key"] == result["hearings"][0]["key"]
+        older = search(frequencies=[{"hz": 150012500}])
+        assert older["count"] == 1 and older["key"] == result["hearings"][1]["key"]
+        item = {"key": older["key"], "recording": older["recording"]}
+        change(client, "correction", "umbrella", subject="text", items=[item])
+        corrected = search(words=[{"place": "correction", "text": "umbrella"}])
+        assert corrected["hearings"] == older["hearings"]
+        assert search(has=["correction"])["hearings"] == older["hearings"]
+        assert received == [MESSAGE, "car"]
+    finally:
+        remove(world, extra.name)
+        catch_up(world)
+
+
+def test_more_texts_while_recordings_arrive(world, browser):
+    client, received = browser
+    busy = data.Recording("many", "EX-Receiver-2", NOON, data.PAGER)
+    late = data.Recording("late", "EX-Receiver-4", NOON, data.PAGER)
+    texts = [f"Please move the vehicle to gate {i}" for i in range(55)]
+    for i, text in enumerate(texts):
+        busy.heard("pocsag", i + 10, decoded={"text": text})
+    busy.heard("pocsag", 80, decoded={"text": texts[-1]})
+    late.heard("pocsag", 90, decoded={"text": texts[0]})
+    load(world, busy)
+    try:
+        catch_up(world)
+        assert client.post(BASE + "meaning/settings", json=OPTIONS | {"daily": 1000}).is_success
+        quote = client.get(BASE + "coverage").json()["preview"]["quote"]
+        assert client.post(BASE + "meaning/index", json={"quote": quote}).is_success
+        first = client.post(BASE + "meaning/query", json={"q": "car", "send": True}).json()
+        assert [item["passage"] for item in first["items"]] == texts[::-1][:50]
+        assert first["more"] and first["after"]
+        load(world, late)
+        catch_up(world)
+        next_page = {"q": "car", "after": first["after"]}
+        second = client.post(BASE + "meaning/query", json=next_page).json()
+        assert [item["passage"] for item in second["items"]] == [*texts[4::-1], MESSAGE]
+        assert not second["more"] and second["after"] is None
+        assert (
+            client.post(
+                BASE + "meaning/query", json=next_page | {"q": "boat", "send": True}
+            ).status_code
+            == 409
+        )
+        assert received[-1] == "car" and received.count("car") == 1
+    finally:
+        remove(world, busy.name)
+        remove(world, late.name)
         catch_up(world)

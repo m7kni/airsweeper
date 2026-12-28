@@ -3,9 +3,10 @@ import { choose } from "../actions/listening.js";
 import { link } from "./address.js";
 import { get, send } from "./api.js";
 import { h } from "./dom.js";
-import { count } from "./format.js";
+import { count, mhz } from "./format.js";
 import { anchor, button, note } from "./parts.js";
 import { question } from "./results.js";
+import { full } from "./time.js";
 
 const usd = new Intl.NumberFormat("en-GB", { style: "currency", currency: "USD", currencyDisplay: "narrowSymbol", maximumFractionDigits: 8 });
 
@@ -31,12 +32,27 @@ export async function gaps(node, { from, to }, signal) {
 }
 
 /** Only the search form submits. Links and filters may reuse an existing vector. */
-export async function askMeaning(filters, submit = false) {
-  return send("POST", "/meaning/query", { ...question(filters), send: submit });
+export async function askMeaning(filters, submit = false, after) {
+  return send("POST", "/meaning/query", { ...question(filters), send: submit, after });
+}
+
+function result(address, item) {
+  const when = item.count === 1 ? full(item.last) : `First ${full(item.first)} · Last ${full(item.last)}`;
+  const summary = h("summary", {}, h("span", {}, item.passage),
+    h("small", { class: "quiet" }, `Heard ${item.count === 1 ? "once" : count(item.count) + " times"} · ${when} · ${item.channels.map(mhz).join(", ")}`));
+  const list = h("ol");
+  const group = h("details", { class: "passage" }, summary, list);
+  group.addEventListener("toggle", () => {
+    if (!group.open || list.childElementCount) return;
+    list.append(...item.hearings.map(({ key, recording, t, freq_hz, field, type }) =>
+      h("li", {}, anchor(`${field === "Transcript" ? "Call" : "Message"} · ${full(t)} · ${mhz(freq_hz)} · ${type}`,
+        link("search", { ...address, item: { key, rec: recording } }), { cls: "" }))));
+  });
+  return group;
 }
 
 export function meaning(ctx, answered, submitted) {
-  const node = h("div", { "aria-live": "polite" });
+  const node = h("div");
   const { filters } = ctx.address;
   const controls = anchor("Coverage and settings", link("coverage", { filters }));
   async function load() {
@@ -53,15 +69,44 @@ export function meaning(ctx, answered, submitted) {
           controls));
         return;
       }
-      node.replaceChildren(h("p", {}, reply.more ? "Best 50 likely matches. Narrow the filters to see others." : `${reply.items.length} likely ${reply.items.length === 1 ? "match" : "matches"}`),
-        ...(reply.items.length ? [button("Listening test", () => choose({
-          items: reply.items.map(({ key, recording }) => ({ key, rec: recording })),
-        }))] : []),
-        ...reply.items.map((item) => h("article", { class: "card" },
-          h("h2", {}, anchor("Likely match", link("search", { ...ctx.address, item: { key: item.key, rec: item.recording } }), { cls: "" })),
-          h("small", {}, `${item.field} · ${item.date} UTC`), h("p", {}, item.passage))), controls);
-      if (reply.partial) node.prepend(note("Some of the archive has no vector yet. These results cover only the indexed text. ",
-        anchor("Check coverage", link("coverage", { filters }), { cls: "" })));
+      const list = h("div");
+      const total = h("span", { role: "status" });
+      const warning = h("div");
+      const calls = new Map();
+      const listen = button("Listening test", () => choose({ items: [...calls.values()] }));
+      const problem = h("div", { role: "alert" });
+      let after;
+      const more = button("More", async () => {
+        more.disabled = true;
+        problem.replaceChildren();
+        try {
+          const next = await askMeaning(filters, false, after);
+          const start = list.childElementCount;
+          append(next);
+          list.children[start]?.querySelector("summary").focus();
+        } catch (error) {
+          problem.append(note(error.message));
+        } finally {
+          more.disabled = false;
+        }
+      });
+      function append(page) {
+        if (page.partial && !warning.childElementCount) warning.append(note("Some of the archive has no vector yet. These results cover only the indexed text. ",
+          anchor("Check coverage", link("coverage", { filters }), { cls: "" })));
+        for (const item of page.items) {
+          const call = item.hearings.find(({ field }) => field === "Transcript");
+          if (call) calls.set(call.recording + call.key, { key: call.key, rec: call.recording });
+          list.append(result(ctx.address, item));
+        }
+        listen.hidden = !calls.size;
+        after = page.after;
+        more.hidden = !after;
+        const n = list.childElementCount;
+        total.textContent = `${count(n)} likely ${n === 1 ? "match" : "matches"} · Identical texts are grouped.`;
+      }
+      node.replaceChildren(warning, h("div", { class: "acts" }, total, listen), list, problem,
+        h("div", { class: "acts" }, more, controls));
+      append(reply);
       if (!reply.items.length) {
         const warning = h("div");
         node.prepend(warning);

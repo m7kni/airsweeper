@@ -189,6 +189,7 @@ async def query(request: Request) -> JSONResponse:
             typed,
             given,
             asked.get("send") is True,
+            asked.get("after"),
         )
     )
 

@@ -56,3 +56,10 @@
 .row.conv .words { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; margin-top: 4px; }
 .row.conv .words small { color: var(--ink-2); }
 .row.conv mark { background: var(--wash); color: inherit; font-weight: 640; text-decoration: underline 2px var(--s1); text-underline-offset: 3px; }
+
+.passage { border-top: 1px solid var(--grid); overflow-wrap: anywhere; }
+.passage summary { padding: 12px 0; cursor: pointer; }
+.passage summary > span { white-space: pre-wrap; }
+.passage summary > small { display: block; margin: 4px 0 0 1.25rem; font-weight: 400; }
+.passage ol { padding-left: 2.5rem; margin: 0 0 12px; }
+.passage li { padding-block: 3px; }
