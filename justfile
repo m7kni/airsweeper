@@ -149,6 +149,11 @@ decoder-neo directory prefix output:
 image:
     docker build --tag airsweeper:dev .
 
+# Export only selected accepted results from a read-only offline queue
+[group('infra')]
+export-acceptance plan release stems expected dsn_file output:
+    uv run --locked --extra search python -m tools.export_acceptance --plan {{ quote(plan) }} --release {{ quote(release) }} --stems {{ quote(stems) }} --expected {{ quote(expected) }} --dsn-file {{ quote(dsn_file) }} --output {{ quote(output) }}
+
 # Create a private two-node project from a local image built with the repository Dockerfile
 [group('infra')]
 cluster-setup directory image="airsweeper:dev":

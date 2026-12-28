@@ -70,7 +70,11 @@ def node_name(name):
 
 def read_plan(path: Path, release: str):
     """Bind ordinal, policy and decoder release to a single queue identity."""
-    raw = path.read_bytes()
+    return parse_plan(path.read_bytes(), release)
+
+
+def parse_plan(raw: bytes, release: str):
+    """Use the same bytes for queue identity and any independent export checks."""
     if not release:
         raise PlanError("missing release")
     plan = hashlib.sha256(release.encode() + b"\0" + raw).hexdigest()
