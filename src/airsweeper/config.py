@@ -87,6 +87,7 @@ class Viewer:
     map_file: str = ""
     alert_webhook: str = ""
     auth: ViewerAuth | None = field(default=None, repr=False)
+    rate_limits: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

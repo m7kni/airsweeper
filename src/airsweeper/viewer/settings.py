@@ -40,6 +40,7 @@ class Settings:
     map_file: Path | None = None
     embedding: dict | None = None
     auth: viewer_auth.Policy | None = field(default=None, kw_only=True, repr=False)
+    rate_limits: dict[str, int] = field(default_factory=dict, kw_only=True)
 
 
 def _dsn(name: str, value: str, base: Path) -> str:
@@ -86,6 +87,10 @@ def resolve(raw: Viewer, base: Path, *, auth_supported: bool = False) -> Setting
         policy = viewer_auth.resolve(table, listen=raw.listen, base=base)
         if not auth_supported:
             raise ConfigError("viewer.auth requires authentication middleware")
+    groups = {"audio", "pictures", "redecode", "rules", "alerts", "meaning", "live"}
+    for group, limit in raw.rate_limits.items():
+        if group not in groups or type(limit) is not int or limit < 1:
+            raise ConfigError("viewer.rate_limits needs known groups and positive integer limits")
     if not raw.read_dsn_file:
         raise ConfigError("viewer needs read_dsn_file")
     if not 0 < raw.port < 65536:
@@ -148,4 +153,5 @@ def resolve(raw: Viewer, base: Path, *, auth_supported: bool = False) -> Setting
         map_file=base / raw.map_file if raw.map_file else None,
         embedding=embedding,
         auth=policy,
+        rate_limits=raw.rate_limits.copy(),
     )

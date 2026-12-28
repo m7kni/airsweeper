@@ -579,7 +579,10 @@ class App:
             raise Failure(f"the viewer needs the search extra: {error.name} is missing") from error
 
         if self.args.action:
-            found = settings.resolve(self.config.viewer, self.config_path.parent)
+            # Local maintenance opens no HTTP listener. Validate the same settings as serve().
+            found = settings.resolve(
+                self.config.viewer, self.config_path.parent, auth_supported=True
+            )
             try:
                 print(migrate.command(found, self.args.action, self.args.path))
             except ConfigError:

@@ -16,8 +16,8 @@ This page runs the viewer in one container. The container needs a database, a fe
 
 Names such as `search`, `radio_loader` and `database.example` on this page are placeholders. Use your own.
 
-!!! warning "There is no login"
-    Anyone who can reach the port can read everything in the search copy. The example makes the viewer visible on this computer only.
+!!! warning "Access is unrestricted by default"
+    Without `[viewer.auth]`, anyone who can reach the port can use all enabled features. The example makes the viewer visible on this computer only. [Set up sharing](#share-the-viewer) before opening it to others.
 
 ## Create the database roles
 
@@ -129,6 +129,51 @@ networks:
     external: true
     name: <database-network>
 ```
+
+## Share the viewer
+
+Keep the port private and use HTTPS for remote access. Choose **one** of the following tables in `viewer.toml`, then restart the viewer. A `reader` can browse the whole search copy and play stored audio. Share only with people you trust with all of it. An `owner` can also write, use live radio and run meaning queries, subject to the features you enabled. You can keep `edit_dsn_file` for the worker even when everyone using the page is a reader.
+
+For a browser, put an authenticating proxy in front of the viewer. Allow only that proxy to connect, preserve the original `Host` and replace the identity header on every request with the authenticated name. Never pass through a visitor's value. Set `trusted_proxy` to the smallest network containing your proxy, using the address the viewer sees on the socket, not a forwarded address. The example assumes a proxy on loopback and no untrusted local users.
+
+```toml
+[viewer.auth]
+mode = "proxy"
+trusted_proxy = "127.0.0.1/32"
+identity_header = "X-Viewer-User"
+
+[viewer.auth.identities]
+operator = "owner"
+guest = "reader"
+```
+
+For apps, use static tokens instead. Create a separate private file beside the settings file for each role you need. Use a random value such as 32 random bytes encoded as hex, on one line. The viewer accepts at least 32 letters, digits or `._~-` characters. Make each file readable only by its owner, the viewer user (mode `600`). Replace a file and restart to revoke the old token. See [client authentication](api.md#authenticate-requests) for how to send it.
+
+```toml
+[viewer.auth]
+mode = "token"
+reader_token_file = "reader.key"
+owner_token_file = "owner.key"
+```
+
+The container can still check `/healthz` without signing in. For `/readyz` and all data checks below, use an authenticated client.
+
+### Limit expensive requests
+
+With or without authentication, add any of these positive integer limits. Each is a separate allowance per client, per viewer process, for 60 seconds from the first request. Unlisted groups have no limit. A client is a mapped identity in proxy mode and the socket address otherwise, so clients behind one proxy may share a limit. Restarting clears the counts.
+
+```toml
+[viewer.rate_limits]
+redecode = 5
+audio = 120
+pictures = 60
+rules = 10
+alerts = 10
+meaning = 5
+live = 120
+```
+
+`audio` includes call playback, audio state and cleaning requests, and listening test audio. Count each range request separately. `rules` and `alerts` cover previews, `meaning` covers queries, and `live` includes status checks and stream starts. A running stream does not spend another request each minute. Raise the limits if normal playback or polling returns `429`.
 
 ## Check it
 

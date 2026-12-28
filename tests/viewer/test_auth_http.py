@@ -62,6 +62,8 @@ def test_cli_grants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: None
     monkeypatch.setattr(Files, "audio", audio)
     app = _start(tmp_path, monkeypatch, table)
     with _client(app) as client:
+        assert client.get("/healthz").json() == {"status": "ok"}
+        assert client.get("/readyz").status_code == 401
         assert client.get("/").status_code == 401
         assert client.get("/api/v1/openapi.json").status_code == 401
         assert client.post("/api/v1/invented").status_code == 401
@@ -89,6 +91,14 @@ def test_cli_grants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: None
     if table == PROXY:
         with _client(app, "127.0.0.2") as other:
             assert other.get("/", headers={"X-Viewer": "operator"}).status_code == 401
+
+
+def test_local_maintenance_checks_database_settings_with_auth(tmp_path: Path, capsys):
+    path = tmp_path / "settings.toml"
+    path.write_text("[viewer]\nread_dsn_file = 'read.dsn'\n" + PROXY)
+    (tmp_path / "read.dsn").touch(mode=0o600)
+    assert cli.main(["viewer", "migrate", "--config", str(path)]) == cli.USAGE
+    assert "needs edit_dsn_file" in capsys.readouterr().err
 
 
 def test_cli_limits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
