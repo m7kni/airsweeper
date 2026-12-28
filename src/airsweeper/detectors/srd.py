@@ -1272,6 +1272,29 @@ def _ook(subject: Channel) -> Evidence | None:
     return best
 
 
+def _diffuse_pauses(subject: Channel, pulse: float, gaps: Floats) -> bool:
+    """Long, continuously varying pauses without a coherent keyed carrier."""
+    # A narrow cut of an inventory sideband lights up once per Query.
+    # Short interruptions within a Query may split that mark. Look at
+    # the main run of pauses, not those interruptions or isolated outliers.
+    pause = float(np.median(gaps))
+    if pause < 2 * pulse:
+        return False
+    lengths = np.sort(np.log(gaps[gaps > pause / 2]))
+    trim = lengths.size // 10
+    body = lengths[trim : lengths.size - trim]
+    # The middle 80% must span more than one _groups window, without
+    # a break that would separate two distinct space lengths.
+    if body[-1] - body[0] <= 0.25 or np.any(np.diff(body) > 0.2):
+        return False
+    # A keyed tone keeps the same phase advance within each mark, even
+    # off centre. Keep it if at least half the lag products add coherently.
+    lag = max(1, round(0.3 * pulse * subject.rate_hz))
+    iq = subject.iq[: round(10 * subject.rate_hz)]
+    products = iq[lag:] * iq[:-lag].conj()
+    return bool(abs(products.sum()) < 0.5 * np.abs(products).sum())
+
+
 def _keying(subject: Channel, smooth_s: float) -> Evidence | None:
     found = _pulses(subject, smooth_s)
     if found is None:
@@ -1312,6 +1335,8 @@ def _keying(subject: Channel, smooth_s: float) -> Evidence | None:
     # enough for the smoothing filter to settle.
     window_s = round(smooth_s * subject.rate_hz) / subject.rate_hz
     if sorted_share < 0.95 or max(typical_pulse, typical) < window_s:
+        return None
+    if _diffuse_pauses(subject, typical_pulse, gaps[inside]):
         return None
     # Regular bursts separated by random pauses (such as RFID inventory
     # rounds) can fill several adjacent timing groups without distinct symbols.
@@ -1483,7 +1508,7 @@ class ShortRange:
     """Known frames first. Only when there are none does it fall back on describing the pulses."""
 
     name = "srd"
-    version = 14
+    version = 15
     scope: Literal["channel"] = "channel"
     types = (
         *PACKETS,

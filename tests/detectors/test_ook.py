@@ -70,6 +70,25 @@ def test_short_words_with_jitter_still_give_likely_ook(vary: str, seed: int) -> 
     assert [(hit.type, hit.certainty) for hit in hits] == [("ook-device", Certainty.LIKELY)]
 
 
+def test_short_words_on_a_tone_survive_variable_long_pauses() -> None:
+    rate = 100_000
+    wave = train(0.0004, rate, repeats=12)
+    lengths = np.diff(np.flatnonzero(np.diff(wave))).reshape(-1, 6, 2)
+    # A real two-width mark alphabet, but spaces as diffuse as inventory
+    # pauses. Keep the carrier off centre to exercise phase advance.
+    lengths[:, :-1, 1] = np.r_[np.linspace(280, 340, 30), np.linspace(400, 480, 30)].reshape(12, 5)
+    lengths[:, -1, 1] = 3000
+    envelope = np.repeat(np.tile([1, 0], 72), lengths.ravel())
+    tone = np.exp(2j * np.pi * 1500 * np.arange(envelope.size) / rate)
+    iq = (envelope * tone).astype(np.complex64)
+    seconds = len(iq) / rate
+    spans = (Span(0, seconds),)
+    candidate = Candidate(0, -5000, 5000, 0, 20, 20, 0.5, spans)
+    channel = Channel(candidate, rate, iq, spans, 0.001)
+    hits = ShortRange().examine(channel, Context(0, rate, seconds))
+    assert [(hit.type, hit.certainty) for hit in hits] == [("ook-device", Certainty.LIKELY)]
+
+
 @pytest.mark.parametrize("seed", [2, 21, 25])
 @pytest.mark.parametrize("remote", [False, True])
 def test_inventory_sidebands_are_not_remote_words(seed: int, remote: bool) -> None:
