@@ -81,7 +81,6 @@ def harvest(folder, monkeypatch, calls, length=8, minute=0):
         return listen.Batch(calls=found)
 
     monkeypatch.setattr(listen, "decode_channel", reader)
-    monkeypatch.setattr(listen, "_encode", lambda folder, call, *_: call.wav.name)
     plan = parse([f"{HZ + n}:12500:listen-dmr" for n in sorted({c["offset"] for c in calls})])
     out = folder / "result"
     with store.connect(out, {}) as (db, ident):
