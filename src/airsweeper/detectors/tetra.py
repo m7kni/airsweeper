@@ -3,7 +3,8 @@
 Both directions are pi/4-DQPSK at 18,000 symbols a second (clause 5). They are measured by the training sequences of
 clause 9.4.4.3, which come back at the slot length of 255 symbols. A base station is decoded when the block in its
 synchronisation bursts passes its checksum (clause 8.3.1.2). That block is sent in clear and names the network. Nothing
-in it is reported.
+in it is reported. Direct mode pairs each training sequence with its own preamble
+(ETSI EN 300 396-2 V1.4.1 tables 15 to 17). Training alone is shared with trunked TETRA.
 """
 
 from __future__ import annotations
@@ -58,6 +59,29 @@ PATTERNS = {
         ("y", SYNC),
     )
 }
+
+
+# Symbols from the start of P1, P2 or P3 to the corresponding training sequence.
+DIRECT = {
+    "n": (115, _pattern("001100100011")),
+    "p": (115, _pattern("100110101001")),
+    "y": (107, _pattern("000101000111")),
+}
+
+
+def _direct(times: NDArray[np.intp]) -> Evidence | None:
+    """Require paired preambles and training on a common slot clock."""
+    if times.size < UP_HITS:
+        return None
+    counts = np.bincount(times % SLOT, minlength=SLOT)
+    centre = int(np.argmax(sum(np.roll(counts, i) for i in range(-4, 5))))
+    close = np.abs((times - centre + SLOT // 2) % SLOT - SLOT // 2) <= 4
+    bursts = len(np.unique((times[close] - centre + SLOT // 2) // SLOT))
+    if bursts < UP_HITS:
+        return None
+    return Evidence(
+        "tetra-dmo", Certainty.MEASURED, score_count(bursts, UP_HITS), {"bursts": bursts}
+    )
 
 
 def _rrc(alpha: float = 0.35, span: int = 5) -> NDArray[np.float32]:
@@ -175,9 +199,9 @@ def _good_blocks(step: Complex, match: Complex) -> int:
 
 class Tetra:
     name = "tetra"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
-    types = ("tetra-down", "tetra-up")
+    types = ("tetra-down", "tetra-up", "tetra-dmo")
     needs: tuple[str, ...] = ()
     facts = {  # noqa: RUF012 - the interface asks for a plain attribute
         "bursts": Fact("bursts", 1, 10_000),
@@ -197,7 +221,7 @@ class Tetra:
         if iq.size < 0.1 * subject.rate_hz:
             return
         step = _changes(iq, subject.rate_hz)
-        found = self._down(step) or self._up(step, subject, piece)
+        found = self._down(step) or self._radio(step, subject, piece)
         if found:
             yield found
 
@@ -218,16 +242,30 @@ class Tetra:
         sure = Certainty.DECODED if blocks >= BLOCKS_NEEDED else Certainty.MEASURED
         return Evidence("tetra-down", sure, score_count(bursts, FOLD_SLOTS), {"bursts": bursts})
 
-    def _up(self, step: Complex, subject: Channel, piece: slice) -> Evidence | None:
-        """Radios send one training sequence in the middle of each burst, on a shared slot clock."""
-        starts, angles = [], []
-        # symbols from the start of the slot to the sequence; a control burst fits in either half
-        for name, delays in (("n", (127,)), ("p", (127,)), ("x", (59, 186.5))):
+    def _radio(self, step: Complex, subject: Channel, piece: slice) -> Evidence | None:
+        """N and P occur in both modes. Test for a direct-mode preamble before naming an uplink."""
+        starts, angles, direct = [], [], []
+        for name, (offset, preamble) in DIRECT.items():
             match = _match(step, PATTERNS[name])
-            places = _peaks(match, HIT)
-            for delay in delays:
-                starts.append(places - delay * SPS)
-                angles.append(np.angle(match[places]))
+            peaks = _peaks(match, HIT)
+            if name != "y":
+                starts.append(peaks - 127 * SPS)
+                angles.append(np.angle(match[peaks]))
+            peaks = peaks[peaks >= offset * SPS]
+            places = peaks - offset * SPS
+            symbols = step[places[:, None] + SPS * np.arange(preamble.size)]
+            # A common frequency offset rotates both sequences by the same angle.
+            turn = np.exp(-1j * np.angle(match[peaks]))
+            paired = ((symbols @ preamble) * turn).real / preamble.size
+            direct.append(places[paired >= 0.8])
+        if found := _direct(np.concatenate(direct)):
+            return found
+        # An uplink control burst fits in either half of a slot.
+        match = _match(step, PATTERNS["x"])
+        places = _peaks(match, HIT)
+        for delay in (59, 186.5):
+            starts.append(places - delay * SPS)
+            angles.append(np.angle(match[places]))
         start, angle = np.concatenate(starts), np.concatenate(angles)
         if start.size < UP_HITS:
             return None

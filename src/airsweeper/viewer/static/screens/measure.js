@@ -5,6 +5,7 @@ import { h, styles } from "../core/dom.js";
 import { anchor, field, note } from "../core/parts.js";
 import { cursors } from "../core/cursors.js";
 import { rememberFilters } from "../core/router.js";
+import { palettes } from "../core/waterfall.js";
 
 const fields = ["first", "samples", "low", "high", "start", "stop", "lower", "upper", "contrast", "symbols"];
 const prefix = (i, name) => i ? `b_${name}` : name;
@@ -25,6 +26,21 @@ function linked(place, filters, i, saved) {
     throw new Error("Give a start sample and a positive whole number of samples.");
   }
   return one;
+}
+
+function pictureSettings({ palette, floor, ceiling }) {
+  function db(values, fallback, low, high) {
+    if (!values) return fallback;
+    const value = Number(values[0]);
+    if (values.length !== 1 || !Number.isInteger(value) || value < low || value > high) {
+      throw new Error("Check the linked picture settings.");
+    }
+    return value;
+  }
+  if (palette && (palette.length !== 1 || !palettes.includes(palette[0]))) {
+    throw new Error("Check the linked picture settings.");
+  }
+  return { palette: palette?.[0] ?? "Viridis", floor: db(floor, -115, -150, -80), ceiling: db(ceiling, -40, -75, 0) };
 }
 
 function endpoint({ recording, key, frequency }, saved) {
@@ -73,7 +89,7 @@ async function resolve(place, signal, saved) {
   return { one, clip, rate, low, high, path, query, initial };
 }
 
-function panel(data, side, signal, change, picture, remember) {
+function panel(data, side, signal, change, picture, appearance, remember) {
   const { one, clip, rate, low, high, path, query } = data;
   const body = h("div"), actions = h("div", { class: "acts" });
   const inputs = {};
@@ -112,7 +128,7 @@ function panel(data, side, signal, change, picture, remember) {
           throw new Error(reply.why?.[0]?.message || "This view needs uninterrupted raw samples.");
         }
       }
-      drawn = cursors(one, rate, trace, image);
+      drawn = cursors(one, rate, trace, image, appearance);
       body.replaceChildren(drawn.element);
       actions.replaceChildren(back,
         ...["data", "meta"].map((type) => h("a", { class: "btn small", download: true,
@@ -164,6 +180,7 @@ export async function render(view, ctx, places, switches) {
     const locks = { time: false, span: false, width: false, contrast: false, ...saved?.locks };
     const picture = Object.fromEntries(["average", "palette", "floor", "ceiling", "type", "id", "check", "frames"]
       .map((k) => [k, ctx.filters[k]]));
+    const appearance = pictureSettings(picture);
     // Paint whichever signal arrives first. Scale locks need both sets of bounds.
     const slots = places.map(() => note("Reading raw samples…"));
     const plots = h("div", { class: switches && "ms-pair", inert: true }, slots);
@@ -172,7 +189,7 @@ export async function render(view, ctx, places, switches) {
     const data = await Promise.all((saved?.views || places).map(async (place, i) => {
       const { initial, ...d } = await resolve(linked(place, ctx.filters, i, saved), signal, Boolean(saved));
       if (!signal.aborted) {
-        const p = panels[i] = panel(d, i ? "B" : "A", signal, change, picture, remember);
+        const p = panels[i] = panel(d, i ? "B" : "A", signal, change, picture, appearance, remember);
         slots[i].replaceWith(p.element);
         void p.draw(false, initial);
       }

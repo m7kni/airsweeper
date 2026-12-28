@@ -101,14 +101,69 @@ class Recorder:
     def _status(self, state: str, detail: str) -> None:
         self.catalogue.status(f"record:{self.radio.label}", state, detail)
 
-    def _pass(self, plan: PassPlan, on_recorded: Callable[[int, int], None] | None) -> None:
-        # Under "run" the supervisor already printed the coverage warnings.
-        everything = slices(plan, self.everyone, warn=None if shared() else self.say)
+    def _open_pass(
+        self, plan: PassPlan, everything: list[Slice]
+    ) -> tuple[int, set[tuple[str, int, int, int]]]:
         options = asdict(plan)
         if not plan.aviation:
             del options["aviation"]  # Match unfinished passes from before this option existed.
-        settings = json.dumps({"pass": options, "slices": len(everything)}, sort_keys=True)
+        # The page needs the current slice count, but it is not the identity of a pass.
+        drivers = {radio.label: radio.driver for radio, _ in self.everyone}
+        radios = {
+            item.radio: {
+                "driver": drivers[item.radio],
+                "gain": item.gain,
+                "rate_hz": item.rate_hz,
+                "usable_hz": item.usable_hz,
+            }
+            for item in everything
+        }
+        settings = json.dumps(
+            {"pass": options, "slices": len(everything), "radios": radios}, sort_keys=True
+        )
+        # JSON stores ranges as lists, not tuples.
+        wanted = json.loads(settings)["pass"]
+        with self.catalogue.transaction():
+            for row in self.catalogue.rows(
+                "SELECT id, settings FROM pass WHERE name = ? AND finished IS NULL ORDER BY id DESC",
+                (plan.name,),
+            ):
+                if row["settings"] == settings:
+                    return row["id"], self.catalogue.recorded(row["id"])
+                old = json.loads(row["settings"])
+                if old.get("pass") != wanted:
+                    continue
+                # A changed receiver with no recordings yet is harmless. Once used, the
+                # same key cannot hold a different capture (rate is not in the unique key).
+                previous = old.get("radios", {})
+                recorded = set()
+                for label, centre, visit, part, rate, width in self.catalogue.db.execute(
+                    "SELECT radio.label, centre_hz, visit, part, rate_hz, usable_hz FROM recording"
+                    " JOIN radio ON radio.id = recording.radio WHERE pass = ?",
+                    (row["id"],),
+                ):
+                    current = radios.get(label)
+                    if current and (
+                        current["rate_hz"] != rate
+                        or current["usable_hz"] != width
+                        or (label in previous and previous[label] != current)
+                    ):
+                        break
+                    recorded.add((label, centre, visit, part))
+                else:
+                    updated = old | {"slices": len(everything), "radios": previous | radios}
+                    self.catalogue.db.execute(
+                        "UPDATE pass SET settings = ? WHERE id = ?",
+                        (json.dumps(updated, sort_keys=True), row["id"]),
+                    )
+                    return row["id"], recorded
         pass_id = self.catalogue.open_pass(plan.name, settings)
+        return pass_id, self.catalogue.recorded(pass_id)
+
+    def _pass(self, plan: PassPlan, on_recorded: Callable[[int, int], None] | None) -> None:
+        # Under "run" the supervisor already printed the coverage warnings.
+        everything = slices(plan, self.everyone, warn=None if shared() else self.say)
+        pass_id, recorded = self._open_pass(plan, everything)
         mine = [item for item in everything if item.radio == self.radio.label]
         lengths = parts(plan.seconds)
         gains: dict[int, float] = {}
@@ -120,7 +175,7 @@ class Recorder:
                     at += 1
                     key = (self.radio.label, item.centre_hz, visit, part)
                     diagnostics.waiting(total - at)
-                    if key in self.catalogue.recorded(pass_id):
+                    if key in recorded:
                         diagnostics.log("skip", "AlreadyDone")
                         continue
                     self._wait_for_room(
@@ -133,10 +188,18 @@ class Recorder:
                         diagnostics.phase("capture"),
                     ):
                         self._one(plan, pass_id, item, visit, part, seconds, gains)
+                    recorded.add(key)
                     if on_recorded is not None:
                         on_recorded(at, total)
-        expected = len(everything) * plan.visits * len(lengths)
-        if len(self.catalogue.recorded(pass_id)) >= expected:
+        # Peers may have committed since we started. Old assignments still have rows,
+        # but they cannot stand in for any of the current plan's recordings.
+        recorded = self.catalogue.recorded(pass_id)
+        if all(
+            (item.radio, item.centre_hz, visit, part) in recorded
+            for item in everything
+            for visit in range(plan.visits)
+            for part in range(len(lengths))
+        ):
             self.catalogue.finish_pass(pass_id)
 
     def _gain(self, item: Slice) -> float:

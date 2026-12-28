@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from typing import Any, LiteralString
 from uuid import UUID
 
@@ -71,21 +71,19 @@ def bounds(text: str) -> tuple[float, float]:
     return low, high
 
 
-def _condition(name: str, text: str) -> Callable[[Any], bool]:
-    if name == "modulation":
-        return lambda value: value.casefold() == text.casefold()
-    low, high = bounds(text)
-    return lambda value: low <= value <= high
-
-
-def matches(params: Mapping[str, str]) -> Callable[[dict], bool]:
-    """Apply exact values or inclusive ranges to one bounded slice. Never fill in a gap."""
-    tests = {
-        name: _condition(name, text) for name, text in params.items() if name in FEATURES and text
-    }
-    return lambda row: all(
-        row[name] is not None and check(row[name]) for name, check in tests.items()
-    )
+def filters(params: Mapping[str, str], args: dict) -> str:
+    """Filter measured columns before ranking or paging. SQL nulls never match."""
+    tests = []
+    for name in FEATURES:
+        if not (text := params.get(name)):
+            continue
+        if name == "modulation":
+            args[name] = text
+            tests.append("lower(modulation)=lower(%(modulation)s)")
+        else:
+            args[name], args[name + "_max"] = bounds(text)
+            tests.append(f"{name} BETWEEN %({name})s AND %({name}_max)s")
+    return " AND ".join(tests) or "true"
 
 
 def measurements(row: dict, reference: dict | None) -> dict[str, Any]:

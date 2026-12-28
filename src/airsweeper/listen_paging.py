@@ -313,7 +313,7 @@ def _body(parts, function):
     for i in range(0, len(bits) - width + 1, width):
         value = int(bits[i : i + width][::-1], 2)
         if not function:
-            text.append("0123456789.U -]["[value])
+            text.append("0123456789.U -)("[value])
         elif value < 32:
             text.append(f"<{_CONTROLS[value]}>")
         else:

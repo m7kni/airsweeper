@@ -7,6 +7,7 @@ from functools import partial
 import numpy as np
 
 from airsweeper.synth.base import IQ, Generator, bits_of, fm, random_bits
+from airsweeper.synth.pulses import checked_bits
 
 
 def ppm(
@@ -52,7 +53,7 @@ def framed(rng: np.random.Generator, seconds: float, *, sync: int = 0x2DD4, extr
                 np.tile(bits_of(1, 2), int(rng.integers(31, 35))),
                 bits_of(sync, 16),
                 bits_of(size, 8),
-                random_bits(rng, 8 * (size + extra)),
+                checked_bits(random_bits(rng, 8 * (size + extra))),
             ]
         )
         deviation = rng.uniform(17000, 21000)

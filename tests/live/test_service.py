@@ -338,6 +338,20 @@ def test_no_recording_starts_without_room_for_the_plan(bench: Bench) -> None:
     assert not list(bench.folder.recordings.iterdir())
 
 
+def test_a_busy_catalogue_holds_up_saving_not_capture(bench: Bench) -> None:
+    bench.start()
+    bench.tune("a", VOICE_HZ)
+    with closing(Catalogue(bench.folder.catalogue)) as writer, writer.transaction():
+        name = bench.begin("a", 1)
+        # The samples and metadata are complete, but the queue needs the writer lock.
+        until((bench.folder.recordings / f"{name}.sigmf-meta").exists, what="the sidecar")
+        with pytest.raises(AssertionError, match=f"state=saving, data_bytes={4 * RATE}"):
+            bench.ended(name, seconds=0)
+    one = bench.ended(name)
+    assert one["state"] == "complete"
+    assert one["processing"] == [{"name": name, "state": "ready"}]
+
+
 def test_a_finished_recording_is_analysed_under_its_own_name(bench: Bench) -> None:
     bench.start()
     bench.tune("a", VOICE_HZ)
