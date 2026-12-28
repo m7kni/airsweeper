@@ -115,7 +115,7 @@ function strength(filters, open) {
     }), shown);
 }
 
-function band(filters, open) {
+export function band(filters, open) {
   const [, low, high] = /^(\d*)\.\.(\d*)$/.exec(filters.freq?.length === 1 ? filters.freq[0] : "") || [];
   const shown = (hertz) => (hertz ? hertz / 1e6 : "");
   const problem = h("p", { class: "problem", role: "alert", hidden: true });

@@ -48,7 +48,7 @@ export function conversations(view, el, get, current) {
     include.checked = saved.all;
     if (Object.entries(saved.fields).some(([k,v]) => k !== "words" && v)) toggle.click();
   }
-  const count = el("p", { class: "quiet", role: "status" });
+  const count = el("p", { class: "quiet", role: "status", tabIndex: -1 });
   const list = el("div", { class: "call-list" });
   const detail = el("section", { class: "panel call-detail", "aria-label": "Selected conversation" });
   const heading = el("div", { class: "call-heading" }, el("h1", {}, "Conversations"), count);
@@ -56,7 +56,10 @@ export function conversations(view, el, get, current) {
   if (signal) intro.push(el("p", { class: "quiet" }, el("a", { href: `#/signal/${signal}` }, "Back to signal"),
     " · Time and frequency matches are candidates only. They do not identify a transmitter or show that a call came from the same recording."));
   const layout = el("div", { class: "call-layout" }, list, detail);
-  view.replaceChildren(...intro);
+  const feedControls = el("div", { hidden: true }, info, update);
+  const search = el("div", { hidden: true }, feedControls, controls, layout);
+  const problem = el("div", { tabIndex: -1 });
+  view.replaceChildren(...intro, search, problem);
 
   function select(item, button, clicked, all, shared) {
     detail.querySelector("audio")?.pause();
@@ -162,15 +165,21 @@ export function conversations(view, el, get, current) {
     try {
       const { items, more, feed, shared } = await get("conversations", { ...query, offset });
       if (!current() || token !== request) return;
+      // The user may have tabbed away while waiting. Only move focus if its target is going away.
+      const active = document.activeElement;
+      const focusResults = layout.contains(active) || problem.contains(active) ||
+        active === refresh || (!feed && active === include);
       appliedFilters = filters;
       history.replaceState({ ...history.state, calls: { fields, all, offset, signal } }, "");
+      problem.replaceChildren();
+      search.hidden = false;
+      feedControls.hidden = !feed;
       if (feed) {
         showFeed(feed);
         showUpdate(false);
         words.placeholder = feed.transcripts ? "Search transcripts and messages" : "Search messages";
         watchFeed(token, feed);
       }
-      view.replaceChildren(...intro, ...(feed ? [info, update] : []), controls, layout);
       count.textContent = items.length ? `${offset + 1}–${offset + items.length} · Newest first` : "No matches";
       detail.hidden = !items.length;
       detail.querySelector("audio")?.pause();
@@ -181,6 +190,7 @@ export function conversations(view, el, get, current) {
           ? el("section", {}, el("p", {}, "No conversations match these filters."),
             el("button", { onclick: () => controls.reset() }, "Clear filters"))
           : el("p", {}, "No conversations to show yet."));
+        if (focusResults) count.focus();
         return;
       }
       const rows = items.map((item) => {
@@ -200,27 +210,33 @@ export function conversations(view, el, get, current) {
           offset > 0 && el("button", { onclick: () => load(Math.max(0, offset - 12), filters) }, "Newer"),
           more && el("button", { onclick: () => load(offset + items.length, filters) }, "Older")));
       select(items[0], rows[0], false, all, shared);
+      if (focusResults) rows[0].focus();
     } catch (error) {
       if (!current() || token !== request) return;
+      const active = document.activeElement;
+      const focusProblem = layout.contains(active) || problem.contains(active) ||
+        (error.status !== 400 && search.contains(active));
+      search.hidden = error.status !== 400;
       list.replaceChildren();
       detail.hidden = true;
       detail.querySelector("audio")?.pause();
       detail.replaceChildren();
       count.textContent = "";
       if (error.status === 404) {
-        view.replaceChildren(...intro, el("section", { class: "panel" },
+        problem.replaceChildren(el("section", { class: "panel" },
           el("h2", {}, "Conversations are not set up"),
           el("p", {}, "Connect a private call store to search and play recorded calls."),
           el("details", {}, el("summary", {}, "Set up the call store"),
             el("p", {}, "Set conversation_database or conversation_dsn_file under [web] in config.toml and restart the server.")),
           el("a", { href: "#/" }, "Back to Spectrum")));
       } else if (error.status === 400) {
-        view.replaceChildren(...intro, controls, el("p", { role: "alert" }, error.message));
+        problem.replaceChildren(el("p", { role: "alert" }, error.message));
       } else {
-        view.replaceChildren(...intro, el("section", { class: "panel", role: "alert" },
+        problem.replaceChildren(el("section", { class: "panel", role: "alert" },
           el("p", {}, "The call store is unavailable."),
           el("button", { onclick: () => load(offset) }, "Retry")));
       }
+      if (focusProblem) (problem.querySelector("button") || problem).focus();
     }
   }
   controls.addEventListener("submit", (e) => { e.preventDefault(); load(); });
