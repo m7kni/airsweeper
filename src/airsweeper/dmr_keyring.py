@@ -136,12 +136,12 @@ def read(path):
     if len(access) > LIMIT:
         raise KeyringError(f"the DMR keyring takes at most {LIMIT} entries")
     entries = tuple(_entry(number, item) for number, item in enumerate(access, 1))
-    # A label is shown with results, so it must not carry any entry's secret there.
-    secrets = {entry.value.hex() for entry in entries}
+    # A label is shown with results, so it must not carry the salt or any entry's secret there.
+    secrets = {salt.casefold()} | {entry.value.hex() for entry in entries}
     secrets |= {str(item.get("word", item.get("value"))).casefold() for item in access}
     for number, entry in enumerate(entries, 1):
         if any(secret in entry.label.casefold() for secret in secrets):
-            raise KeyringError(f"DMR keyring entry {number}: the label must not contain a word")
+            raise KeyringError(f"DMR keyring entry {number}: the label must not contain a word or the salt")
     if len({entry.label for entry in entries}) != len(entries):
         raise KeyringError("two DMR keyring entries have the same label")
     return Keyring(entries, bytes.fromhex(salt))

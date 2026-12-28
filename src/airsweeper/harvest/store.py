@@ -121,6 +121,9 @@ def compatible(path: Path, readers: set[str], history=(), *, previous_only=False
         ):
             raise ValueError("use a new harvest database for this schema")
         for name in readers:
+            # Apart from the builds: an approved earlier one says nothing about the keyring.
+            if problem := keyring_problem(db, name):
+                raise KeyringMismatch(problem)
             accepted = {item["builds"][name] for item in history if name in item["builds"]}
             if not previous_only:
                 accepted.add(build(name))
@@ -142,8 +145,6 @@ def compatible(path: Path, readers: set[str], history=(), *, previous_only=False
                     or None in accepted
                     or db.execute(query, (name, *accepted)).fetchone()
                 ):
-                    if problem := keyring_problem(db, name):
-                        raise KeyringMismatch(problem)
                     raise ValueError(
                         "different reader build in this database, use backfill or a fresh folder"
                     )

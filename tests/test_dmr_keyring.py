@@ -4,6 +4,7 @@ The check values are fixed here and were computed apart from the reader, so that
 shares a mistake with it cannot hide that mistake.
 """
 
+import json
 import logging
 import os
 import sqlite3
@@ -14,7 +15,7 @@ import numpy as np
 import pytest
 
 from airsweeper import cli, dmr_keyring, harvest, listen_dmr
-from airsweeper.harvest import bundles, decode, leases, move, planner, run
+from airsweeper.harvest import bundles, decode, leases, move, planner, run, store
 from airsweeper.synth import fourfsk
 from airsweeper.synth.scene import mix, write_scene
 from tests.test_telemetry import signals
@@ -223,6 +224,14 @@ def test_no_label_may_hold_any_entrys_word_or_value(use, label, last):
         dmr_keyring.load()
     assert str(3 if last else 1) in str(raised.value)
     assert label.casefold() not in str(raised.value).casefold()
+
+
+@pytest.mark.parametrize("label", ["0f1e" * 8, "s " + "0F1E" * 8], ids=["salt", "in, other case"])
+def test_no_label_may_hold_the_salt(use, label):
+    use(_entry(label, WORD), salt="0f1e" * 8)
+    with pytest.raises(dmr_keyring.KeyringError, match="entry 1: the label must not") as raised:
+        dmr_keyring.load()
+    assert "0f1e" not in str(raised.value).casefold()
 
 
 @pytest.mark.parametrize("salt", ["", "abc", "zz" * 32])
@@ -436,6 +445,40 @@ def test_backfill_adds_a_keyring_to_results_made_without_one(use, tmp_path, monk
     _point(use, monkeypatch, None)
     assert cli.main(_backfill(data)) != 0
     assert _labelled(data / "harvest.db") == 3
+
+
+def _approve(data, monkeypatch):
+    """Make the stored reader build an approved earlier one, as a service upgrade does."""
+    with closing(sqlite3.connect(data / "harvest.db")) as db:
+        stored = db.execute("select json_extract(settings,'$.build') from work").fetchone()[0]
+        last = db.execute("select max(id) from runs").fetchone()[0]
+    history = [{"pin": "earlier", "through": last, "builds": {"packet-dmr": stored}}]
+    (data / "launch.json").write_text(json.dumps({"sha256": "now", "history": history}))
+    monkeypatch.setenv("AIRSWEEPER_HARVEST_PIN", "now")
+    return history
+
+
+@pytest.mark.parametrize(("made", "here", "says"), CASES, ids=CASE_IDS)
+def test_an_approved_earlier_build_does_not_excuse_the_keyring(
+    use, tmp_path, monkeypatch, made, here, says
+):
+    source, data = _harvested(use, tmp_path, monkeypatch, made)
+    history = _approve(data, monkeypatch)
+    _point(use, monkeypatch, here)
+    before = _rows(data / "harvest.db")
+    # The upgrade of a service, and then the harvest it runs.
+    with pytest.raises(store.KeyringMismatch, match=says):
+        store.compatible(data / "harvest.db", {"packet-dmr"}, history, previous_only=True)
+    with pytest.raises(store.KeyringMismatch, match=says):
+        run(data, [source], [CHANNEL], 1, 0, False, False, retain=True)
+    assert _rows(data / "harvest.db") == before
+
+
+def test_an_approved_earlier_build_is_accepted_with_the_same_keyring(use, tmp_path, monkeypatch):
+    source, data = _harvested(use, tmp_path, monkeypatch, WORD)
+    history = _approve(data, monkeypatch)
+    store.compatible(data / "harvest.db", {"packet-dmr"}, history)
+    assert run(data, [source], [CHANNEL], 1, 0, False, False, retain=True)
 
 
 def test_the_harvest_tries_a_ranged_entry_on_its_channel(use, tmp_path):

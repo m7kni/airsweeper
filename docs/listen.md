@@ -274,6 +274,7 @@ value = "0123456789abcd"        # or the 56-bit value, 14 hexadecimal digits
 network = 12                    # optional: use it only where this network number is named
 ```
 
+A label is shown with results, so it may not hold the salt or any entry's word or value.
 A word has 6 to 24 characters from `A-Z a-z 0-9 $ # _ -`. Make the file yours alone with
 `chmod 600`. It must not be a link. Then name it in `config.toml`:
 
