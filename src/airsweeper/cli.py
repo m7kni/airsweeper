@@ -297,7 +297,7 @@ def _parser() -> argparse.ArgumentParser:
     command = add("detectors", "list every signal type and how well it is recognised")
     command.add_argument("--markdown", action="store_true")
     command = add("bench", "measure the detectors against generated signals")
-    command.add_argument("--profile", choices=("ci", "full", "local"), default="ci")
+    command.add_argument("--profile", choices=("ci", "full", "local", "impairments"), default="ci")
     command.add_argument("--family", action="append")
     command.add_argument("--type", dest="types", action="append")
     command.add_argument("--background", type=Path)
