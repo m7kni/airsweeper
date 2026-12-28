@@ -138,6 +138,13 @@ class Items:
         low = max(self.floor, place.t - max(_SHORTEST, self.stretch * share))
         before, values = _before(place, "e", "e.uid", "r.uid")
         conditions = " AND ".join([*self.match.received, "e.t>=%(_low)s", before])
+        recording = "JOIN recording r ON r.id=e.recording_id"
+        if self.match.lookup_recording:
+            # A merge join by recording can check every frame in a burst and sort
+            # them all before LIMIT. Keep the lookup inside the time scan instead.
+            recording = (
+                "CROSS JOIN LATERAL (SELECT * FROM recording WHERE id=e.recording_id OFFSET 0) r"
+            )
         # Each kind apart, because the loader has an index by time for each of the rare ones.
         parts = []
         for kind in self.match.kinds or ("",):
@@ -147,7 +154,7 @@ class Items:
                 # can start with every frame in the hour and check its JSON in turn.
                 source = f"(SELECT * FROM event WHERE kind='frame' AND {HEADERS} OFFSET 0)"
             parts.append(f"""(SELECT e.t,e.uid,r.uid AS recording,e.id FROM {source} e
-                JOIN recording r ON r.id=e.recording_id
+                {recording}
                 WHERE {f"e.kind='{kind}' AND " if kind else ""}{conditions}
                 ORDER BY e.t DESC,e.uid DESC,r.uid DESC LIMIT %(_want)s)""")
         query = f"SELECT * FROM ({' UNION ALL '.join(parts)}) x ORDER BY 1 DESC,2 DESC,3 DESC LIMIT %(_want)s"

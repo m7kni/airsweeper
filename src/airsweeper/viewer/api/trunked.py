@@ -186,6 +186,7 @@ async def _window(
     where: LiteralString,
     values: dict[str, Any],
     limit: int,
+    view: str,
 ) -> dict[str, Any]:
     """Use the search time and identity indexes before joining parties or decoding activity.
 
@@ -206,7 +207,7 @@ async def _window(
         number = top["id"]
     floor = max((values[key] for key in ("from", "through") if key in values), default=None)
     given = Filter(start=floor, end=values.get("to"), routine=True)
-    match = Match(given, number, {**values, "marker": number})
+    match = Match(given, number, {**values, "marker": number}, lookup_recording=view == "frames")
     match.add(_matching(f"e.id<=%(marker)s AND ({where})", values))
     # Every matching event must have this link. Prefer a handset to a potentially busy
     # group. The full predicate still checks roles, ambiguous directions and other filters.
@@ -257,7 +258,7 @@ async def items(request: Request) -> JSONResponse:
     if not 1 <= size <= 100:
         raise Problem("bad_number", "A page can hold between 1 and 100 items.")
     async with _read(request) as conn:
-        page = await _window(conn, request, where, values, size)
+        page = await _window(conn, request, where, values, size, frames)
         rows = await _rows(
             conn,
             f"""SELECT e.event_key AS key,r.uid AS recording,e.t,
@@ -423,7 +424,7 @@ async def _counts(
                 AND e.recording NOT IN (SELECT unnest(%(skipped)s::uuid[])) AND {saved})"""
             return scoped, page
 
-    page = await _window(conn, request, where, values, paging.COUNTED)
+    page = await _window(conn, request, where, values, paging.COUNTED, view)
     # Keep the more expensive classifications out of views that do not need them.
     detail = join = ""
     if view == "timeline":
