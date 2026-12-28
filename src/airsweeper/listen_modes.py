@@ -14,7 +14,7 @@ from scipy.signal import resample_poly
 from airsweeper.detectors import modes
 
 NAME = "listen_modes"
-VERSION = 1
+VERSION = 2
 MODES = ("ads-b", "mode-s")
 CHECK = "CRC-24"
 
@@ -127,7 +127,7 @@ def _extended(me, data, halves, key, when):
             data.update(latitude=fix[0], longitude=fix[1], position_format="ads-b")
 
 
-def _frames(iq, rate, replies):
+def _candidates(iq, rate, replies):
     """Bound detector work and keep sample times, including across chunk edges."""
     ratio = Fraction(modes.RATE, rate)
     step = rate // 50
@@ -145,6 +145,9 @@ def _frames(iq, rate, replies):
         at, kinds, rest, addresses, _ = modes._frames(fine, modes.RATE, 0)
         good = (rest == 0) & np.isin(kinds, (11, 17, 18))
         if replies:
+            # Annex 10 IV 3.1.2, parity/interrogator identifier (PI): 17 zero
+            # bits, then II 1..15 or SI 1..63 encoded as 16 + SI. SI 0 is unused.
+            good |= (kinds == 11) & (rest > 0) & (rest != 16) & (rest <= 79)
             known = {a: t for a, t in known.items() if pos / rate - t <= 60}
             possible = list(known) + addresses[good].tolist()
             good |= (rest != 0) & np.isin(rest, possible) & np.isin(kinds, (0, 4, 5, 16, 20, 21))
@@ -154,7 +157,8 @@ def _frames(iq, rate, replies):
             if not pos <= round(when * rate) < pos + step or when - last <= 60e-6:
                 continue
             df, overlay = int(kinds[i]), int(rest[i])
-            if overlay and when - known.get(overlay, -100) > 60:
+            radar = df == 11 and overlay != 0
+            if overlay and not radar and when - known.get(overlay, -100) > 60:
                 continue
             length = 112 if df >= 16 else 56
             stop = offset + (16 + 2 * length) * modes.CHIP
@@ -168,8 +172,13 @@ def _frames(iq, rate, replies):
             if bits @ modes.REMAINDERS[-length:] % 2 @ modes.PLACES != overlay:
                 continue
             raw = np.packbits(bits).tobytes()
-            address = overlay or int(addresses[i])
+            address = overlay if overlay and not radar else int.from_bytes(raw[1:4])
             if not address or address == 0xFFFFFF:
+                continue
+            if radar:
+                # Do not expose the code via frame_hex or let a tentative timing
+                # suppress a clean frame at the next sample.
+                yield when, df, address, None
                 continue
             control = raw[0] & 7
             if df == 18 and control not in (0, 1):
@@ -181,6 +190,27 @@ def _frames(iq, rate, replies):
                 yield when, df, address, raw
 
 
+def _frames(iq, rate, replies):
+    candidates = _candidates(iq, rate, replies)
+    if not replies:
+        yield from candidates
+        return
+
+    # Keep compact frame records, not sample windows, so a later clean frame
+    # can confirm a pending all-call without changing the original sample order.
+    frames = list(candidates)
+    confirmed = {a for _, df, a, raw in frames if raw is not None and df in (11, 17)}
+    last = -1.0
+    for i, (when, df, address, raw) in enumerate(frames):
+        if raw is None:
+            if address not in confirmed or when - last <= 60e-6:
+                continue
+            if i + 1 < len(frames) and frames[i + 1][0] - when <= 60e-6:
+                continue  # Prefer an overlapping clean frame or the last timing trial.
+        last = when
+        yield when, df, address, raw
+
+
 def read(iq, rate, mode):
     """Read a contiguous centred channel, keeping CPR state only for this cut."""
     if mode not in MODES or rate < 2_000_000:
@@ -188,7 +218,9 @@ def read(iq, rate, mode):
     prune = 10
     halves = {}
     for when, df, address, raw in _frames(iq, rate, mode == "mode-s"):
-        data = {"type": mode, "df": df, "frame_hex": raw.hex()}
+        data = {"type": mode, "df": df}
+        if raw is not None:
+            data["frame_hex"] = raw.hex()
         if df == 18 and raw[0] & 7:
             data["other_address"] = f"{address:06X}"
         else:
@@ -205,4 +237,5 @@ def read(iq, rate, mode):
             _extended(me, data, halves, key, when)
         elif df in (5, 21):
             data["squawk"] = _squawk(int.from_bytes(raw[2:4]) & 8191)
-        yield when, CHECK if df in (11, 17, 18) else "CRC-24/AP", data
+        check = CHECK if df in (11, 17, 18) else "CRC-24/AP"
+        yield when, "CRC-24/PI" if raw is None else check, data
