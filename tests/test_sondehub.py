@@ -235,7 +235,7 @@ def test_local_command_retries_known_rejections_without_resending_accepted_frame
                 self.send_header("Retry-After", "0")
             self.end_headers()
 
-        def log_message(self, *args):
+        def log_message(self, format: str, *args: object) -> None:
             pass
 
     args = ["--database", str(database), "--state", str(state)]

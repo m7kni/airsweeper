@@ -9,7 +9,7 @@ import stat
 import sys
 import time
 import tomllib
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import closing, contextmanager, nullcontext, suppress
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -45,7 +45,7 @@ class _Rejected(_Stopped):
     """Every attempt was known not to have been accepted."""
 
 
-def _rows(path: Path) -> Iterator[dict[str, object]]:
+def _rows(path: Path) -> Generator[dict[str, object]]:
     if not path.is_file():
         raise _Stopped("choose an existing private listen database")
     # Project only the values the batcher can use. Never fetch the whole report,
