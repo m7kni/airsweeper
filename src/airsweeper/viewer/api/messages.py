@@ -20,10 +20,13 @@ _DMR = ("dmr", "dmr-data")
 
 def _report(item: _Item, protocol: str) -> str:
     """Summarise recognised metadata with the item panel's visibility rules."""
+    sonde = protocol in ("rs41", "dfm", "m10", "m20")
     if protocol == "aprs":
-        fields = {"type": "Report", "symbol": "Symbol"}
-    elif protocol in ("acars", "vdl2", "vdl-2"):
-        fields = {"type": "Frame", "label": "Label", "mode": "Mode", "block_id": "Block"}
+        fields = {"type": "Report"}
+    elif protocol == "acars":
+        fields = {"label": "Label", "mode": "Mode", "block_id": "Block"}
+    elif protocol in ("vdl2", "vdl-2"):
+        fields = {"type": "Frame"}
     elif protocol in ("lora", "lorawan", "meshcore", "meshtastic"):
         fields = {
             "type": "Packet",
@@ -31,13 +34,8 @@ def _report(item: _Item, protocol: str) -> str:
             "symbol_rate": "Baud",
             "hop_limit": "Hop limit",
         }
-    elif protocol in ("rs41", "dfm", "m10", "m20"):
-        fields = {
-            "type": "Sonde",
-            "frame": "Frame",
-            "altitude_m": "Altitude (m)",
-            "temperature_C": "Temperature (C)",
-        }
+    elif sonde:
+        fields = {"type": "Sonde"}
     else:
         return ""
     parts = []
@@ -45,6 +43,14 @@ def _report(item: _Item, protocol: str) -> str:
         value = item.value(key)
         if type(value) in (str, int, float) and not item.hidden((key,), value):
             parts.append(f"{label}: {str(value)[:48]}")
+    if sonde:
+        # listen_sondes.records keeps the original fields together. Never display the object.
+        telemetry = item.value("telemetry")
+        if isinstance(telemetry, dict):
+            for key, label in (("frame", "Frame"), ("temp", "Temperature (C)")):
+                value = telemetry.get(key)
+                if type(value) in (int, float) and not item.hidden(("telemetry", key), value):
+                    parts.append(f"{label}: {str(value)[:48]}")
     return " · ".join(parts)
 
 
