@@ -10,6 +10,7 @@
 .period table { margin-top: 16px; font-size: 13px; }
 .period td, .period th { vertical-align: middle; padding: 6px 4px; text-align: right; }
 .period th:first-child { text-align: left; }
+.period .receptions-short { display: none; }
 .period .activity { display: flex; align-items: center; gap: 6px; min-height: 24px; font-weight: 600; }
 .period .track { min-width: 58px; flex: 1; background: var(--grid); border-radius: 3px; overflow: hidden; }
 .period .track span { display: block; height: 11px; background: var(--series); }
@@ -23,9 +24,12 @@
   .periods .acts > .fld { flex: 1 1 16rem; }
   .periods [name=q] { min-width: 0; }
   .periods, .period { overflow-wrap: anywhere; }
+  .period { padding-inline: 10px; }
   .period table { overflow-wrap: normal; }
   .period th, .period td { padding-inline: 2px; }
-  .period thead th:first-child { white-space: normal; }
+  .period thead th { white-space: normal; }
+  .period .receptions-full { display: none; }
+  .period .receptions-short { display: inline; }
   .period td:nth-child(3), .period td:nth-child(n+5) { white-space: nowrap; }
   .period .track { min-width: 10px; }
 }
