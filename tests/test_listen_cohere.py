@@ -133,6 +133,29 @@ lock = "{lock}"
     assert "gate" not in stdout + stderr
 
 
+def test_microbatch_limit(monkeypatch):
+    from airsweeper import diagnostics
+
+    def child(cmd, **kwargs):
+        assert 1 <= int(cmd[-1]) <= 6
+        return subprocess.CompletedProcess(cmd, 0, json.dumps([{}] * 64))
+
+    monkeypatch.setattr(diagnostics, "run_program", child)
+    Cohere("python", "local", "a", "cpu", "b").decode([np.zeros(16)] * 64)
+
+
+def test_microbatch_tail():
+    from airsweeper import cohere_batch
+
+    class Processor:
+        def apply_transcription_request(self, samples, **kwargs):
+            assert np.array_equal(samples[0], np.r_[np.ones(17), np.zeros(463)])
+            raise StopIteration
+
+    with pytest.raises(StopIteration):
+        cohere_batch.decode(None, Processor(), [np.ones(17)], None)
+
+
 def test_offline_batch_interpreter_without_gpu(tmp_path, monkeypatch):
     import sys
 

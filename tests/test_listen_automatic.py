@@ -89,6 +89,88 @@ lock="{tmp_path}/card"
     return path, file, ["listen", "transcribe", "--database", str(path), "--config", str(file)]
 
 
+@pytest.mark.parametrize("backend", ["cohere", "parakeet"])
+def test_single_decode(automatic, monkeypatch, backend):
+    from types import SimpleNamespace
+
+    from airsweeper.listen_cohere import Cohere
+    from airsweeper.listen_parakeet import Parakeet
+
+    path, file, args = automatic
+    settings = (
+        'python="python"\nparakeet="second"\nverifier_version="b"' if backend == "cohere" else ""
+    )
+    file.write_text(f'''[speech]
+backend="{backend}"
+directory="weights"
+version="a"
+{settings}
+[gpu]
+lock="{file.parent}/card"
+''')
+    rates = []
+    monkeypatch.setattr(
+        listen_transcribe, "_pcm", lambda data, rate=8000: rates.append(rate) or np.ones(2 * rate)
+    )
+    monkeypatch.setattr(listen_transcribe, "_heard", lambda audio: True)
+    monkeypatch.setattr(Parakeet, "_decode", lambda self, x: SimpleNamespace(text=""))
+    monkeypatch.setattr(
+        Cohere,
+        "decode",
+        lambda self, xs: [{"text": "", "start": 0, "end": 0, "confidence": 0}] * len(xs),
+    )
+    for _ in range(2):
+        assert cli.main([*args, "--call", "1"]) == 0
+    assert rates == [16000]
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT call,status FROM call_transcripts").fetchall() == [
+            (1, "speech_not_understood")
+        ]
+
+
+@pytest.mark.parametrize("ending", ["silent", "incomplete", "loop"])
+def test_automatic_tail(automatic, monkeypatch, ending):
+    path, _, args = automatic
+
+    def decode(python, directory, samples):
+        return [
+            {"text": "orange", "start": 0, "end": 1, "confidence": 0.9, "complete": True},
+            {
+                "text": {"silent": "", "incomplete": "unfinished", "loop": "go " * 12}[ending],
+                "start": 0,
+                "end": 1,
+                "confidence": 0,
+                "complete": ending == "loop",
+            },
+        ]
+
+    monkeypatch.setattr(listen_automatic, "decode_batch", decode)
+    code = cli.main([*args, "--call", "2"])
+    with closing(sqlite3.connect(path)) as db:
+        result = db.execute("SELECT text,quality,failure FROM automatic_transcripts").fetchone()
+    if ending == "silent":
+        assert result == ("orange", 0.9, None)
+        assert code == 0
+    else:
+        assert result == (None, None, "invalid_response")
+        assert code == 1
+
+
+def test_automatic_model_survives_verified_run(postgres, automatic):
+    pg, _ = postgres
+    path, _, args = automatic
+    listen_search.initialise(pg)
+    assert cli.main(args) == 0
+    listen_search.sync(pg, path)
+    with listen_store.run(path, {"directory": "weights", "version": "cpu"}, "transcribe"):
+        pass
+    listen_search.sync(pg, path)
+    assert pg.execute("SELECT model FROM radio.transcript_model ORDER BY model").fetchall() == [
+        ("cohere-transcribe-2",),
+        ("specialist",),
+    ]
+
+
 def test_automatic_history_search_and_replacement(automatic, tmp_path, capsys):
     path, file, args = automatic
     assert cli.main(args) == 0

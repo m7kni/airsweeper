@@ -94,6 +94,25 @@ def test_job_writes_model_readings_and_check_is_read_only(postgres, tmp_path):
     assert pg.execute("SELECT * FROM radio.transcript ORDER BY model").fetchall() == before
 
 
+def test_openvino_profile(postgres, tmp_path):
+    command = _command(postgres, tmp_path, "marine-fm", "airband-am")
+    config = tmp_path / "profile.toml"
+    config.write_text(f"""[speech]
+backend='openvino'
+dsn_file='{command[4]}'
+root=['{command[6]}']
+python='{command[8]}'
+models='{command[10]}'
+""")
+    assert _run(
+        [sys.executable, "-m", "airsweeper", "listen", "transcribe", "--config", str(config)]
+    ) == {"waiting": 0, "done": 2, "failed": 0}
+    assert (tmp_path / "invocations").read_text().splitlines() == [
+        "cohere-transcribe-2",
+        "atc-whisper",
+    ]
+
+
 def test_timeout_stops_reader_and_exhaustion_survives_restart(postgres, tmp_path):
     pg, _ = postgres
     command = _command(postgres, tmp_path, "nfm")
