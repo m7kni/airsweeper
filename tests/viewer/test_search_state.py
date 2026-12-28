@@ -3,7 +3,7 @@
 from tests.viewer import data
 from tests.viewer.test_edits import World, change, world
 from tests.viewer.test_refresh import catch_up, follow_edits, load
-from tests.viewer.test_search import NOON, everything
+from tests.viewer.test_search import NOON, everything, total
 
 pytest_plugins = ["tests.test_listen_search"]
 __all__ = ["world"]
@@ -27,10 +27,13 @@ def test_search_state(world: World) -> None:
         (nested,),
     )
     catch_up(world)
+    assert world.pg.execute("SELECT sum(events) FROM radio.recording_activity").fetchone() == (4,)
     client = world.browser()
 
     def matches(query: str) -> set[str]:
-        return {row["key"] for row in everything(client, q=query)}
+        keys = {row["key"] for row in everything(client, q=query)}
+        assert total(client, q=query) == {"count": len(keys), "state": "exact", "after": None}
+        return keys
 
     def stored() -> dict[str, bool]:
         return dict(
