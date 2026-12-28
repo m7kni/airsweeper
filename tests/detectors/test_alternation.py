@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from airsweeper.channel import Channel
-from airsweeper.detectors.alternation import Alternation
+from airsweeper.detectors.alternation import Alternation, measure_pulse
 from airsweeper.detectors.base import Context
 from airsweeper.model import Candidate, Certainty, Evidence, Span
 from airsweeper.synth.alternation import isolated, pair
@@ -27,9 +27,21 @@ def test_whole_pulse(length: int, form: str, level: float) -> None:
     for seed in np.random.SeedSequence(816).spawn(8):
         for dip in (slice(0, 0), slice(148, 160)):
             iq = isolated(np.random.default_rng(seed), length, level, dip=dip)
+            assert measure_pulse(iq) == length
             (found,) = read_channel(iq, rate=250000)
             assert found.facts["form"] == form
             assert found.certainty == Certainty.MEASURED and not found.content
+
+
+def test_template_controls() -> None:
+    for seed in np.random.SeedSequence(475).spawn(160):
+        noise_seed, pulse_seed, phase_seed = seed.spawn(3)
+        rng = np.random.default_rng(noise_seed)
+        noise = rng.normal(size=800) + 1j * rng.normal(size=800)
+        assert measure_pulse(noise) is None
+        iq = isolated(np.random.default_rng(pulse_seed), 270, 0.5)
+        phase = np.random.default_rng(phase_seed).uniform(-np.pi, np.pi, iq.size)
+        assert measure_pulse(abs(iq) * np.exp(1j * phase)) is None
 
 
 def test_missing_middle() -> None:
