@@ -245,6 +245,7 @@ def _parser() -> argparse.ArgumentParser:
     add("live", "lend radios to the viewer, until a planned recording needs them")
     command = add("demo", "try it with invented signals and no radio")
     command.add_argument("--seconds", type=float, default=6.0, help="length of each recording")
+    command.add_argument("--port", type=int, default=8080, help="demo viewer port")
     command.add_argument("--no-web", action="store_true", help="stop after the analysis")
     command.add_argument(
         "--check", action="store_true", help="fail when a signal of the demo was not named"
@@ -611,6 +612,7 @@ class App:
             self.config.country if self.config.bandplan else self.args.country,
             self.args.check,
             bandplan=self.config.bandplan_file(self.folder.root),
+            port=self.args.port,
         )
 
     def fetch_register(self) -> int:

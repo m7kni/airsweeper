@@ -460,8 +460,7 @@ and [Settings](../configuration.md). The following notes describe departures fro
 *   **Benchmark.** `--trials`, `--type`, `--jobs` and `--shard` were added. CI runs four parts side by side. Scenes for the
     search alone hold one short burst, a hopping signal, a sloping floor or a drifting gain, and are judged on what is
     found, not on its name. Scenes with nothing in them count false findings.
-*   **Demo.** It keeps to `demo/` in the data folder, with its own settings. `--check` makes it a test, which CI runs in the
-    image on both processor types.
+*   **Demo.** A fresh folder under `demo/` holds the invented survey. The viewer reads the imported sweep and recording rows from a temporary local PostgreSQL server. Its clip root points at the invented survey alone. The launcher removes the database container and volumes on exit. The image can share the temporary server's network namespace instead of using the Docker socket. The separate `--no-web --check` analysis test runs in the image on both processor types.
 *   **Register.** Only transmitters from 24 MHz to 6 GHz are kept. Licences held by a person are left out, and a name that
     is not plainly an organisation's is blanked together with its position.
 *   **Tests.** Survey, candidate and channel tests are in `test_signal_path.py` and those of the program in
