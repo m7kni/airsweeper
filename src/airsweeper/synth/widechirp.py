@@ -31,7 +31,10 @@ def packet(payload: list[int], *, fault: str = "", ordinary: bool = False) -> IQ
         return (ramp + shift / 32) % 1 - 0.5
 
     down = -up(0)
-    parts = [up(0)] * 8 + [up(8), up(16), down, down, down[: SIZE // 4], up(0), up(0)]
+    # The short-factor pair immediately before this profile's explicit header
+    # is shifted by one chip. Ordinary SF5 uses two unshifted chirps.
+    extra = up(0 if ordinary or fault == "unshifted" else 1)
+    parts = [up(0)] * 8 + [up(8), up(16), down, down, down[: SIZE // 4], extra, extra]
     if fault == "sync":
         parts[8] = up(16)
     elif fault == "wrong-down":

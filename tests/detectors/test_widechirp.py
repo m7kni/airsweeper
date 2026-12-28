@@ -52,6 +52,7 @@ def test_only_framing_facts(length: int, delay: int) -> None:
         "first-down",
         "second-down",
         "wrong-down",
+        "unshifted",
         "sync",
         "header-parity",
         "header-check",
@@ -62,6 +63,48 @@ def test_only_framing_facts(length: int, delay: int) -> None:
 )
 def test_no_repairs(fault: str) -> None:
     assert not _read(packet(list(range(16)), fault=fault))
+
+
+@pytest.mark.parametrize("offset", [-6000, 6000])
+@pytest.mark.parametrize("edge", [-0.012, 0.010])
+def test_burst_edge_is_not_the_symbol_clock(offset: int, edge: float) -> None:
+    iq = np.pad(packet(list(range(57))), (15043, 15000))
+    iq *= np.exp(2j * np.pi * offset * np.arange(iq.size) / 750_000)
+    seconds = len(iq) / 750_000
+    spans = (Span(0.02 + edge, seconds - 0.02),)
+    candidate = Candidate(1, -177_500, 177_500, 0, 15, 20, 1, spans)
+    channel = Channel(candidate, 750_000, iq, (Span(0, seconds),), 0.01)
+    (hit,) = WideChirp().examine(channel, Context(0, 750_000, seconds))
+    assert hit.facts["payload_bytes"] == 57
+
+
+def test_single_bursts_through_examiner() -> None:
+    def single(rng: np.random.Generator, seconds: float) -> IQ:
+        out = np.zeros(round(750_000 * seconds), np.complex64)
+        start = int(rng.integers(0, 45000))
+        body = rng.integers(0, 256, int(rng.choice([16, 57]))).tolist()
+        frame = packet(body)
+        out[start : start + frame.size] = frame
+        return out
+
+    wave = Generator("lora-sf5-threefold", 750_000, 375_000, (0, 0), single)
+    decoded = 0
+    for seed in range(25):
+        hz = 868_100_000 + (6000 if seed % 2 else -6000)
+        seen = harness.analyse(
+            [Placement(wave, hz, 12.0)],
+            868_400_000,
+            0.4,
+            seed=seed,
+            rate_hz=1_200_000,
+            detectors=["widechirp", "lora"],
+        )
+        assert not any(f.error for o in seen for f in o.findings)
+        decoded += any(
+            o.named.type == "lora-sf5-threefold" and o.named.certainty == Certainty.DECODED
+            for o in seen
+        )
+    assert decoded >= 20
 
 
 def test_noise_truncation_and_other_lengths() -> None:
