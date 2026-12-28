@@ -17,7 +17,7 @@ def _recording(mode):
     if mode == "acars":
         return np.concatenate([acars.burst(acars.position()), acars.burst(None, bid="A")]), 48000
     if mode == "vdl2":
-        addresses = bytes.fromhex("aaaaaaab cccccccd")
+        addresses = bytes.fromhex("aaaaaaaa cccccccd")
         xid = addresses + bytes.fromhex("bf 82 80 0004 03 02 0000")
         return vdlreader.burst(xid), vdlreader.RATE
     if mode == "uat":

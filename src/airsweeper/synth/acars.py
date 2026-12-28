@@ -23,6 +23,7 @@ def position(minutes: int = 30) -> str:
 def burst(
     text: str | None,
     *,
+    address: str = AIRCRAFT,
     label: str = "H1",
     bid: str = "1",
     ack: str = "\x15",
@@ -31,7 +32,7 @@ def burst(
     bad_crc: bool = False,
 ) -> IQ:
     """One AM burst at 48 kS/s. None omits STX and the whole text field."""
-    body = f"2{AIRCRAFT}{ack}{label}{bid}"
+    body = f"2{address}{ack}{label}{bid}"
     if text is not None:
         prefix = f"M01A{FLIGHT}" if bid.isdigit() else ""
         body += "\x02" + prefix + text

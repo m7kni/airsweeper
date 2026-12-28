@@ -35,6 +35,47 @@ def test_checked_packets():
     assert "text" not in reply and "flight_id" not in reply
 
 
+def _squitter(*, address=".......", label="SQ", bid="\0", text="02XATESTONLY", **changes):
+    return burst(text, address=address, label=label, bid=bid, **changes)
+
+
+@pytest.mark.parametrize("address", [".......", "\0" * 7], ids=["dots", "nul"])
+def test_ground_squitter(address):
+    events = list(listen_fields.packets(_squitter(address=address), 48000, "acars"))
+    assert len(events) == 1
+    _, check, item = events[0]
+    assert check == "ARINC 618 odd parity and CRC-16/KERMIT"
+    # Neither the station details nor a raw copy belong in the stored event.
+    assert item == {
+        "mode": "2",
+        "label": "SQ",
+        "direction": "uplink",
+        "ack": "NAK",
+        "more": False,
+        "parties": [],
+    }
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"bad_crc": True},
+        {"bad_parity": True},
+        {"label": "H1"},
+        {"address": "..TEST!"},
+        {"address": ".TEST1A", "bid": "B"},
+        {"text": "UNRELATED"},
+        {"bid": "?"},
+        {"ack": "1"},
+        {"more": True},
+        {"text": None},
+        {"text": ""},
+    ],
+)
+def test_invalid_ground_squitter(changes):
+    assert not list(listen_fields.packets(_squitter(**changes), 48000, "acars"))
+
+
 def test_times_and_uplink():
     first = burst("XXXX0100020003000400XXXX", label="Q1")
     second = burst("TEST ONLY TEST", bid="A")

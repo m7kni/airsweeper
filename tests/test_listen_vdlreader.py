@@ -6,7 +6,7 @@ from scipy import signal
 from airsweeper import listen_fields, listen_vdlreader
 from airsweeper.synth.vdlreader import RATE, burst
 
-_DEST = bytes.fromhex("aaaaaaab")
+_DEST = bytes.fromhex("aaaaaaaa")
 _SOURCE = bytes.fromhex("cccccccd")
 _HEADER = _DEST + _SOURCE
 _XID = _HEADER + bytes.fromhex("bf 82 80 0004 03 02 0000")
@@ -24,12 +24,20 @@ def test_listen_packet_reader():
     assert xid["groups"] == [{"group": 128, "parameters": [3]}]
     assert xid["parties"] == [
         {"role": "sender", "scheme": "avlc", "value": "cccccccd"},
-        {"role": "receiver", "scheme": "avlc", "value": "aaaaaaab"},
+        {"role": "receiver", "scheme": "avlc", "value": "aaaaaaaa"},
     ]
     assert packet["type"] == "ISO 8208"
     assert packet["packet_type"] == "data" and packet["channel"] == 7
     assert packet["more"] and packet["ps"] == packet["pr"] == 1
     assert packet["receive_sequence"] == 3 and packet["send_sequence"] == 1
+
+
+def test_address_extension():
+    # ISO 13239: the low bit ends the whole AVLC address field, not each party.
+    for index in range(8):
+        broken = bytearray(_XID)
+        broken[index] ^= 1
+        assert not list(listen_vdlreader.read(burst(bytes(broken)), RATE))
 
 
 def test_shortened_code_and_boundaries():
