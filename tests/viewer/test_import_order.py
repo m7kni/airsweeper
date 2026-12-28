@@ -165,7 +165,9 @@ def test_public_event_projections(world: World, view: str) -> None:
 def test_public_event_export(exports: Exports) -> None:
     _calls_with_roles(exports.world)
     rows = exports.rows("r.path='example'")
-    assert [len(row["identities"]) for row in rows] == [3, 3, 1]
+    assert {row["key"]: len(row["identities"]) for row in rows} == {
+        digest(f"call-{n}"): count for n, count in enumerate((3, 3, 1))
+    }
 
 
 def test_public_event_device(world: World) -> None:
