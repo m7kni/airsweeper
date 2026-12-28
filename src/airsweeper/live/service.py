@@ -153,7 +153,8 @@ class Station:
             message = f"A planned recording takes this radio at {_iso(soon)}."
             warning = {"at": _iso(soon), "message": message}
         facts = {
-            name: self.facts.get(name) for name in ("hz", "mode", "centre_hz", "rate_hz", "gain")
+            name: self.facts.get(name)
+            for name in ("hz", "mode", "centre_hz", "rate_hz", "gain", "usable_hz")
         }
         return {
             "radio": self.radio.label,
@@ -163,6 +164,8 @@ class Station:
             **facts,
             "low_hz": self.info.get("low_hz"),
             "high_hz": self.info.get("high_hz"),
+            "gains": self.info.get("gains", []),
+            "rates": self.info.get("rates", []),
             "recording": self.recording.id if self.recording else None,
             "next_planned": _iso(soon) if soon else None,
             "warning": warning,

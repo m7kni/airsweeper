@@ -50,7 +50,9 @@ With no service set up, **Live radio** links to saved items instead. The rest of
 
 Choose a radio, enter the frequency in MHz, choose the mode and press **Tune**. **Listen** pauses the saved player. Selecting another radio changes the controls, not what you hear. Leaving the screen stops live sound but not a recording.
 
-Set the duration in seconds and press **Record** on the tuned radio. The viewer offers one recording at a time. Use the strip above any screen to stop that particular recording, even if the selected radio is busy. If the link fails, wait for the service to confirm the outcome. **Processing** shows the state of each part and links to its items as they arrive in the search copy.
+After tuning, choose **RF gain** from the steps the radio offers and press **Tune** again to apply it. While recording, you can change the frequency and mode if the whole channel fits inside the band shown. You cannot change the gain or release the radio until recording ends.
+
+Set the duration in seconds and press **Record** on the tuned radio. To record on another radio at the same time, select it and repeat these steps. Use the strip above any screen to stop a particular recording, even if the selected radio is busy. If the link fails, wait for the service to confirm the outcome. **Processing** shows the state of each part and links to its items as they arrive in the search copy.
 
 ## What a planned recording does
 
