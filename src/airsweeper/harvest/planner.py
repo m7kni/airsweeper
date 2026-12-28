@@ -21,6 +21,8 @@ from .decode import EXTRA, reader_minimum_rate, registry
 from .leases import PlanError
 from .stream import Tuning
 
+_FAILED = "scan reported detector errors, check the decoders and scan again"
+
 
 def _inputs(source):
     if source.is_dir():
@@ -32,24 +34,28 @@ def _inputs(source):
     with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db:
         rows = db.execute("""
             SELECT r.name,r.state,r.centre_hz,r.rate_hz,r.start,r.seconds,
-                   o.type,o.centre_hz,o.high_hz-o.low_hz,o.inside
-            FROM recording r LEFT JOIN observation o ON o.recording=r.id
+                   a.errors,o.type,o.centre_hz,o.high_hz-o.low_hz,o.inside
+            FROM recording r LEFT JOIN analysis a ON a.recording=r.id
+            LEFT JOIN observation o ON o.recording=r.id
             ORDER BY r.name,o.id
         """)
-        for identity, group in groupby(rows, lambda row: row[:6]):
+        for identity, group in groupby(rows, lambda row: row[:7]):
             name = identity[0]
             if not name or Path(name).name != name:
                 raise ValueError("invalid recording name")
-            findings = [row[6:] for row in group if row[7] is not None]
+            findings = [row[7:] for row in group if row[8] is not None]
             yield meta_path(folder, name), (identity, findings)
 
 
 def _observations(reader, saved):
     meta = reader.meta
     if saved is not None:
-        (_, state, centre, rate, start, seconds), findings = saved
-        if state != "done":
+        (_, state, centre, rate, start, seconds, errors), findings = saved
+        if state != "done" or errors is None:
             raise PlanError("no completed scan")
+        # The catalogue keeps a scan whose detectors failed. Its gaps are not silence.
+        if json.loads(errors):
+            raise PlanError(_FAILED)
         if (centre, rate, start, seconds) != (
             meta.centre_hz,
             meta.rate_hz,
@@ -60,7 +66,7 @@ def _observations(reader, saved):
         return findings
     result = Examiner(reader, serial=True).run()
     if result.errors:
-        raise PlanError("scan reported detector errors, check the decoders and scan again")
+        raise PlanError(_FAILED)
     return [
         (o.named.type, o.candidate.centre_hz, o.candidate.width_hz, o.inside)
         for o in result.observations

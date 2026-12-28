@@ -151,6 +151,14 @@ def test_catalogue_rejects_stale_scan(scan, capsys):
     assert "no longer matches" in result.err
 
 
+def test_catalogue_with_a_failed_detector_is_not_a_complete_scan(scan, capsys):
+    with closing(Catalogue(scan.catalogue)) as db:
+        db.db.execute("""UPDATE analysis SET errors='["flex: private words"]'""")
+    assert cli.main(["cluster-plan", str(scan.catalogue)]) == 1
+    told = capsys.readouterr()
+    assert not told.out and "detector errors" in told.err and "private" not in told.err
+
+
 def test_same_choice_in_different_orders_is_one_plan(scan, capsys):
     args = ["cluster-plan", str(scan.catalogue)]
     first = ["--channel", "200001000:10000:observe"]
