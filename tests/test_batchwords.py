@@ -1,0 +1,61 @@
+"""Check totals from invented batches and tower frames, before packet retention."""
+
+import numpy as np
+import pytest
+
+from airsweeper import listen_lj1200, listen_paging_batch
+from airsweeper.synth import lj1200, paging
+
+
+def _counts(reader, iq, mode):
+    legacy = list(reader.read(iq, 48000, mode))
+    rows, counts = reader.read_counted(iq, 48000, mode)
+    assert mode in reader.COUNTED_MODES
+    assert rows == legacy
+    return rows, counts
+
+
+def test_batchwords_accepted_only():
+    rng = np.random.default_rng(11)
+    iq = np.concatenate([paging.weak_batch(rng, n) for n in (16, 2, 6)])
+    rows, counts = _counts(listen_paging_batch, iq, "pocsag-512-batch")
+    assert [(check, row["valid_words"]) for _, check, row in rows] == [
+        ("BCH and even parity", 16),
+        ("BCH and even parity", 6),
+    ]
+    assert counts == (22, 10)
+
+
+@pytest.mark.parametrize("baud", [1200, 1190.25])
+def test_batchwords_tower(baud):
+    rng = np.random.default_rng(11)
+    command = lj1200.command(rng, 4, lj1200.ADDRESS)
+    bad = command[:-1] + bytes([command[-1] ^ 1])
+    iq = lj1200.tower([command, bad, lj1200.protected(rng), command], baud)
+    rows, counts = _counts(listen_lj1200, iq, "lj1200")
+    assert [check for _, check, _ in rows] == [
+        "CRC-16/0x6F63",
+        "BCH(60,42) + odd parity",
+        "CRC-16/0x6F63",
+    ]
+    assert counts == (3, 1)
+    # Only a failed frame, close enough to the four-second seam for both windows.
+    rejected = np.pad(lj1200.tower([bad], baud), (180000, 0))
+    assert _counts(listen_lj1200, rejected, "lj1200") == ([], (0, 1))
+
+
+def test_batchwords_dual_check_is_one_frame():
+    iq = lj1200.tower([bytes.fromhex("550ff000000000000000")])
+    rows, counts = _counts(listen_lj1200, iq, "lj1200")
+    assert rows[0][1] == "BCH(60,42) + odd parity and CRC-16/0x6F63"
+    assert counts == (1, 0)
+
+
+@pytest.mark.parametrize(
+    ("reader", "mode"), [(listen_lj1200, "lj1200"), (listen_paging_batch, "pocsag-512-batch")]
+)
+def test_batchwords_silence_and_errors(reader, mode):
+    silent = np.zeros(96000, dtype="c8")
+    assert _counts(reader, silent, mode) == ([], (0, 0))
+    with pytest.raises(ValueError):
+        reader.read_counted(silent, 8000, mode)
