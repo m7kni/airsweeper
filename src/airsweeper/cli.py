@@ -159,6 +159,7 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--to", dest="before", metavar="ISO_TIME")
     command = add("analyse", "only analyse")
     command.add_argument("--once", action="store_true", help="stop when nothing is left to do")
+    commands.add_parser("cluster", help="run and control a shared harvest across machines")
     command = add(
         "harvest", "check specified channels in SigMF recordings, resuming incomplete work"
     )
@@ -915,6 +916,10 @@ def _listen_modes(argv: Sequence[str]) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     values = list(sys.argv[1:] if argv is None else argv)
+    if values[:1] == ["cluster"]:
+        from airsweeper.harvest import cluster
+
+        return cluster.main(values[1:], prog="airsweeper cluster")
     if values[:2] == ["listen", "modes"]:
         return _listen_modes(values[2:])
     if values[:2] == ["listen", "conversations"]:
