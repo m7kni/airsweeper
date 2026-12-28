@@ -103,10 +103,10 @@ def mpt_checks(information: int) -> int:
 
 
 @cache
-def mpt_system_word(system: int) -> int:
+def mpt_system_word(system: int, *, data_channel: bool = False) -> int:
     """The word that ends in the sync word because 16 bits of it are chosen to make it so."""
     base = system << 32 | 0xAAAA
-    wanted = mpt_checks(base) ^ 0xC4D7
+    wanted = mpt_checks(base) ^ (0x3B28 if data_channel else 0xC4D7)
     zero = mpt_checks(0)
     # each chosen bit turns over a fixed pattern of check bits, so solve for them one at a time
     rows: list[tuple[int, int]] = []

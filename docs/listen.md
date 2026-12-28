@@ -429,7 +429,11 @@ airsweeper listen query --kind positions --format geojson --output fixes.geojson
 
 Query defaults to JSON lines from `calls/listen.db`. Use `--from` and `--to` for a time range, `--words` for an indexed phrase or `--text` for a substring. Export to a new file. An import reads the named folders and leaves the reports in place. A position needs an explicit passing check, including on import. Older reports without a check need a fresh decode.
 
-The packet modes `mpt` and `telemetry-4fsk` require both storage options. MPT checks the word after each sync and reads its category or channel assignment. When the preceding system word also passes its own check, the row includes the control system code. Aloha and acknowledgement rows include their function and parameters. Where direction is unknown, both request and ahoy interpretations are labelled separately. The telemetry reader saves unstuffed octets after checking the HDLC frame. Neither interprets proprietary applications. Tests use generated signals.
+The packet modes `mpt` and `telemetry-4fsk` require both storage options. The telemetry reader saves unstuffed octets after checking the HDLC frame. Tests use generated signals.
+
+MPT checks the word after each sync. A checked preceding system word identifies the transmitting system and resolves the direction of requests and invitations. Where direction is unknown the reader keeps both interpretations. An Aloha invitation describes access to the channel. Its `frame_slots` value is zero when no new frame starts. A traffic assignment uses a separate GTC word.
+
+A BCAST row names the setting in `broadcast`. Its `broadcast_system` may differ from the transmitting system. The reader keeps spare bits and shows their possible Band III meanings under `mpt1343`. Use those values only when that profile applies to the network. Reserved and operator-defined broadcasts keep their numeric fields.
 
 ### Read VHF aviation messages
 
