@@ -213,21 +213,36 @@ def speech(
 
     clean = denoise(frames)
     level = clean[:, voice].sum(axis=1) + 1e-12
-    indices = None
-    if reject_signalling:
-        excluded = _signal_frames(clean[:, voice], hz[voice], level)
-        if excluded.any():
-            indices = np.flatnonzero(~excluded)
-            if indices.size < 12:
-                return Speech(0, 0, 1, 0, 0)
-            # Re-estimate the noise without the signalling. After removing a
-            # burst even the 90th percentile may be an off-air frame, so
-            # the logarithm floor must not count as activity.
-            clean = denoise(frames[indices])
-            level = clean[:, voice].sum(axis=1) + 1e-12
+    original = _judge(clean, level, hz, voice, frame)
+    if not reject_signalling:
+        return original
+    excluded = _signal_frames(clean[:, voice], hz[voice], level)
+    # A few matching frames are not enough to overturn a weak call.
+    if 10 * np.count_nonzero(excluded) < count:
+        return original
+    indices = np.flatnonzero(~excluded)
+    if indices.size < 12:
+        return Speech(0, 0, 1, 0, 0)
+    # Re-estimate the noise without the signalling. The remaining frames
+    # may veto the original verdict, never promote it or raise its score.
+    retained = denoise(frames[indices])
+    remaining = _judge(retained, retained[:, voice].sum(axis=1) + 1e-12, hz, voice, frame, indices)
+    return remaining if remaining.margin_db < 0 else original
+
+
+def _judge(
+    clean: NDArray[np.float64],
+    level: NDArray[np.float64],
+    hz: NDArray[np.float64],
+    voice: NDArray[np.bool_],
+    frame: int,
+    indices: NDArray[np.intp] | None = None,
+) -> Speech:
     loud = float(np.percentile(level, 90))
     on = level > loud * 1e-3
     if indices is not None:
+        # After removing a burst even the 90th percentile may be an off-air
+        # frame, so the logarithm floor must not count as activity.
         on &= level > 1e-12
     heard = level[on]
     if heard.size < 12:

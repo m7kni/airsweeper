@@ -27,6 +27,13 @@ def test_mask_cannot_create_a_positive() -> None:
     assert speech(cut, "rising").margin_db < 0
     assert speech(cut, "rising", reject_signalling=True).margin_db < 0, "mask created a positive"
 
+    # With a weaker tone both judgements pass. Do not discard the original
+    # verdict or increase its score on the strength of the remaining data.
+    weaker = np.r_[100 * tone, data]
+    original = speech(weaker, "rising")
+    assert original.margin_db >= 0
+    assert speech(weaker, "rising", reject_signalling=True) == original
+
 
 @pytest.mark.parametrize("removed", [6, 11, 12])
 def test_mask_fraction_boundary(removed: int) -> None:
