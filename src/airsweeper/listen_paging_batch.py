@@ -78,7 +78,7 @@ def _batches(iq, rate, mode, counts=None):
                     words = np.packbits(rows, axis=1).view(">u4").ravel()
                     candidates.append((at, int(valid.sum()), int(errors[index]), words, valid))
         claimed = []
-        events = []
+        events: list[tuple[float, str, dict]] = []
         for at, n, errors, words, valid in sorted(
             candidates, key=lambda item: (-item[1], item[2], item[0])
         ):

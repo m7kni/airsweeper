@@ -193,7 +193,7 @@ def _frames(iq, rate, mode, checked=None, rejected=None):
                 peaks.append(candidate)
             elif candidate[1] > peaks[-1][1]:
                 peaks[-1] = candidate
-        if rejected is not None:
+        if rejected is not None and failed:
             # A phase can fall on opposite sides of the seam in the two windows.
             # Include the seam in both, then resolve once on the common clock.
             lo = base // rate * _FS
