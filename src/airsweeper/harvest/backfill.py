@@ -7,8 +7,11 @@ import json
 import math
 import sqlite3
 import time
-from collections.abc import Iterator
-from contextlib import closing
+from collections import deque
+from collections.abc import Generator, Iterator
+from concurrent.futures import Future, ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
+from contextlib import ExitStack, closing
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from importlib import import_module
@@ -18,9 +21,17 @@ from typing import LiteralString
 from airsweeper import diagnostics, listen_store, telemetry
 from airsweeper.sigmf import Meta, RecordingError
 
-from . import Incomplete, parse, slices, store
+from . import Incomplete, _pool, parse, slices, store
 from .calls import MAX_SAMPLES, RATE
-from .decode import Work, build, reader_context, reader_minimum_rate, scan
+from .decode import (
+    Errors,
+    Results,
+    Work,
+    build,
+    reader_context,
+    reader_minimum_rate,
+    scan,
+)
 
 
 def where(args: argparse.Namespace) -> tuple[LiteralString, list]:
@@ -380,7 +391,76 @@ class ChangedInput(ValueError):
     """The original is no longer the input that supplied these intervals."""
 
 
+type _Output = tuple[Results, Errors, float, str | None]
+
+
+def _timed_scan(work: Work, token: dict | None) -> tuple[_Output, float]:
+    # Do not charge a fast reader for time waiting behind an earlier result.
+    start = time.monotonic()
+    output = scan(work, token)
+    return output, time.monotonic() - start
+
+
+@dataclass
+class _Replay:
+    work: Work
+    job: telemetry.Job
+    original: bool
+    future: Future[tuple[_Output, float]]
+
+
+def _submit(db: sqlite3.Connection, work: Work, pool: ProcessPoolExecutor | None) -> _Replay:
+    job = telemetry.start()
+    original = any(c.get("source_path") == str(work.path) for c in work.saved)
+    result: Future[tuple[_Output, float]] = Future()
+    try:
+        job.phase("load")
+        verify_generation(db, work)
+        work = replace(work, protected=store.restrictions(db, work.path))
+        if original:
+            verify_original(db, work)
+        if pool is None:
+            result.set_result(_timed_scan(work, job.token))
+        else:
+            result = pool.submit(_timed_scan, work, job.token)
+    except (Incomplete, OSError, ValueError, RecordingError, sqlite3.IntegrityError) as exc:
+        # Preflight and inline failures go through the same ordered writer as worker errors.
+        result.set_exception(exc)
+    except BaseException as exc:
+        job.finish(error=exc)
+        raise
+    return _Replay(work, job, original, result)
+
+
+def _replays(db: sqlite3.Connection, jobs: list[Work], limit: int) -> Generator[_Replay]:
+    # Bound submitted work AND completed results waiting for the single writer.
+    # Never prepare another tuning of a path before its previous write: that
+    # write may change the restrictions we must read under the writer lock.
+    pending: deque[_Replay] = deque()
+    with ExitStack() as stack:
+        # Closing this generator throws GeneratorExit through every harvest pool.
+        # That stops running children, including the one already yielded to the
+        # writer. Cancelling futures alone would wait for those scans to finish.
+        pools = [stack.enter_context(_pool(slot))[0] for slot in range(limit)] if limit > 1 else []
+        try:
+            for index, work in enumerate(jobs):
+                while len(pending) >= limit or any(p.work.path == work.path for p in pending):
+                    yield pending.popleft()
+                # FIFO consumption frees each slot before its next turn.
+                pool = pools[index % limit] if pools else None
+                pending.append(_submit(db, work, pool))
+            while pending:
+                yield pending.popleft()
+        finally:
+            for replay in pending:
+                replay.future.cancel()
+                replay.job.finish(error="Interrupted")
+
+
 def run(folder: Path, args: argparse.Namespace) -> bool:
+    limit = getattr(args, "jobs", 1)
+    if not 1 <= limit <= 64:
+        raise ValueError("expected 1 to 64 jobs")
     path = folder / "harvest.db"
     if not path.is_file():
         raise ValueError("no harvest database in the data folder")
@@ -424,14 +504,19 @@ def run(folder: Path, args: argparse.Namespace) -> bool:
         return not info.missing
     telemetry.init("radio-harvest", instance="backfill", source=__file__, decoders=[args.reader])
     try:
-        with store.connect(folder, {"backfill": args.reader}) as (db, ident):
+        with (
+            store.connect(folder, {"backfill": args.reader}) as (db, ident),
+            closing(_replays(db, jobs, min(limit, len(jobs)))) as replays,
+        ):
             db.execute("""create table if not exists backfill_failures(
                 path text,hz integer,width integer,decoder text,build text,first integer,
                 reason text,attempts integer,primary key(path,hz,width,decoder,build,first)
             ) without rowid""")
             failed = 0
-            telemetry.update(files_waiting=len(jobs))
-            for index, work in enumerate(jobs):
+            waiting = len(jobs)
+            telemetry.update(files_waiting=waiting)
+            for replay in replays:
+                work, job = replay.work, replay.job
                 targets = tuple(c for c in work.saved if not c.get("warm_up"))
                 keys = [
                     (
@@ -445,19 +530,9 @@ def run(folder: Path, args: argparse.Namespace) -> bool:
                     for c in targets
                 ]
                 error = None
-                start = time.monotonic()
-                job = telemetry.start()
                 try:
-                    job.phase("load")
-                    # Re-read the restrictions under the writer lock. A prior job
-                    # may have just recognised a protected service on this input.
-                    verify_generation(db, work)
-                    work = replace(work, protected=store.restrictions(db, work.path))
-                    uses_original = any(c.get("source_path") == str(work.path) for c in work.saved)
-                    if uses_original:
-                        verify_original(db, work)
-                    output = scan(work, job.token)
-                    if uses_original:
+                    output, elapsed = replay.future.result()
+                    if replay.original:
                         verify_original(db, work)
                     error = next(iter(output[1].values()), None)
                     if error:
@@ -486,7 +561,12 @@ def run(folder: Path, args: argparse.Namespace) -> bool:
                         )
                         db.execute(
                             "insert into replay_times values(?,?,?,?)",
-                            (args.reader, build(args.reader), seconds, time.monotonic() - start),
+                            (
+                                args.reader,
+                                build(args.reader),
+                                seconds,
+                                elapsed + (time.monotonic() - writing),
+                            ),
                         )
                     job.finish(seconds=seconds)
                 except (
@@ -510,11 +590,17 @@ def run(folder: Path, args: argparse.Namespace) -> bool:
                     job.finish(error=exc)
                     raise
                 finally:
-                    telemetry.update(files_waiting=len(jobs) - index - 1)
+                    # Drop both references before the generator refills the slot.
+                    output = None
+                    del replay
+                    waiting -= 1
+                    telemetry.update(files_waiting=waiting)
             if failed:
                 print(f"{failed} failed, {len(jobs) - failed} completed")
                 raise Incomplete
         return not info.missing
+    except BrokenProcessPool as exc:
+        raise OSError("backfill worker stopped") from exc
     except Incomplete:
         return False
     finally:
