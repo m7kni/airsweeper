@@ -195,35 +195,98 @@ def check_float_samples(name: str, iq: NDArray[np.complex64]) -> None:
         )
 
 
-def _cu8_dc(iq: NDArray[np.complex64], window: NDArray[np.float32], step: float) -> complex:
-    """Estimate a small, constant bias from the first waterfall row, not each FFT.
+# A constant through the periodic Hann window contributes only to bins -1, 0, +1.
+_HANN_DC = np.array([-0.5, 1.0, -0.5], np.float32)
+_NEAR_DC = np.arange(-4, 5)
+_DC_BACKGROUND = np.r_[-64:-8, 9:65]
+_MIN_BIAS = 0.25  # cu8 steps on the larger axis
+_MAX_BIAS = 2.5
+_BIAS_TOLERANCE = 0.1  # steps from the recording mean
 
-    A centre carrier and a receiver bias are indistinguishable. Only remove
-    the line when the nearby signal is clearly displaced from the centre.
-    """
-    mean = complex(iq.mean(dtype=np.complex128))
-    if not 0.25 * step <= max(abs(mean.real), abs(mean.imag)) <= 2.5 * step:
-        return 0j
-    residual = (iq - mean).reshape(-1, window.size)
-    bins = fft.fft(residual * window, axis=1)
+
+def _displaced(bins: NDArray[np.complex64], background: float) -> bool | None:
+    """Does this row favour an off-centre signal? Quiet rows have no vote."""
     power = np.mean(np.abs(bins) ** 2, axis=0)
-    # Require a peak at least 6 dB over the local background after DC removal.
-    nearby = np.r_[power[-4:], power[:5]]
-    background = np.r_[power[-64:-8], power[9:65]]
-    peak = int(nearby.argmax()) - 4
-    if power[peak] <= 4 * np.median(background):
-        return 0j
+    peak = int(power.argmax())
+    if power[peak] <= 4 * background:  # 6 dB above the local floor
+        return None
 
     # Require at least 3 dB more energy on one side of centre. Even unequal
     # sidebands can belong to the centre carrier if their phases track each
     # other. Keep the line for coherence above 0.5, regardless of phase.
-    lower, upper = power[-4:].sum(), power[1:5].sum()
+    lower, upper = power[:4].sum(), power[5:].sum()
     if max(lower, upper) <= 2 * min(lower, upper):
-        return 0j
-    paired = np.mean(bins[:, peak] * bins[:, -peak])
-    if abs(paired) > 0.5 * np.sqrt(power[peak] * power[-peak]):
-        return 0j
-    return mean
+        return False
+    mirror = 8 - peak
+    paired = np.mean(bins[:, peak] * bins[:, mirror])
+    return bool(abs(paired) <= 0.5 * np.sqrt(power[peak] * power[mirror]))
+
+
+def _levels(cells: NDArray[np.float32]) -> NDArray[np.uint8]:
+    level = (10.0 * np.log10(cells + 1e-20) - LOWEST_DB) * 2.0
+    return np.clip(np.rint(level), 0, 255).astype(np.uint8)
+
+
+class _Cu8Bias:
+    """Decide after all rows. Retain only the moments needed to adjust the centre."""
+
+    def __init__(self, rows: int, per_row: int, step: float) -> None:
+        self.step = step
+        self.means = np.empty(rows, np.complex128)
+        self.votes = 0
+        self.lines = np.empty((rows, 3), np.complex64)
+        self.overlap = np.zeros((rows, per_row, 3), np.complex64)
+        self.cells = np.empty((rows, per_row, 2), np.float32)
+
+    def possible(self, row: int, iq: NDArray[np.complex64]) -> bool:
+        """Stop collecting as soon as this row rules out a stable in-range bias."""
+        mean = iq.mean(dtype=np.complex128)
+        self.means[row] = mean
+        steps = max(abs(mean.real), abs(mean.imag)) / self.step
+        return bool(_MIN_BIAS - _BIAS_TOLERANCE <= steps <= _MAX_BIAS + _BIAS_TOLERANCE)
+
+    def observe(self, row: int, spectra: NDArray[np.complex64], gain: float, later: bool) -> None:
+        middle = spectra[:, [-1, 0, 1]] / gain
+        if self.overlap.shape[1]:
+            self.overlap[row] += 0.5 * middle.reshape(self.overlap.shape[1], -1, 3).mean(axis=1)
+        if later:
+            return
+        self.lines[row] = middle.mean(axis=0)
+        nearby = spectra[:, _NEAR_DC] / gain
+        nearby[:, 3:6] -= self.means[row] * _HANN_DC
+        outside = spectra[:, _DC_BACKGROUND] / gain
+        floor = float(np.median(np.mean(np.abs(outside) ** 2, axis=0)))
+        vote = _displaced(nearby, floor)
+        if vote is not None:
+            self.votes += 1 if vote else -1
+
+    def apply(self, waterfall: NDArray[np.float32], bursts: NDArray[np.uint8] | None) -> complex:
+        dc = complex(self.means.mean())
+        # A transmitter coming or going, or a rotating carrier, is not a fixed
+        # receiver bias. Require every row to agree within a tenth of a step.
+        if (
+            self.votes <= 0
+            or not _MIN_BIAS <= max(abs(dc.real), abs(dc.imag)) / self.step <= _MAX_BIAS
+            or np.max(np.abs(self.means - dc)) > _BIAS_TOLERANCE * self.step
+        ):
+            return 0j
+
+        # E|X - b|² = E|X|² + |b|² - 2 Re(E[X] conj(b)). No second IQ pass.
+        bias = dc * _HANN_DC
+
+        def delta(lines: NDArray[np.complex64]) -> NDArray[np.float32]:
+            return np.abs(bias) ** 2 - 2 * (lines * bias.conj()).real
+
+        centre = waterfall.shape[1] // 2
+        part = waterfall[:, centre - 1 : centre + 2]
+        part[:] = np.maximum(0, part + delta(self.lines))
+        if bursts is not None:
+            change = delta(self.overlap)
+            self.cells[:, :, 0] += change[:, :, 0] / GROUP
+            self.cells[:, :, 1] += change[:, :, 1:].sum(axis=2) / GROUP
+            cell = centre // GROUP
+            bursts[:, cell - 1 : cell + 1] = _levels(np.maximum(0, self.cells.reshape(-1, 2)))
+        return dc
 
 
 def make_survey(reader: Reader, usable_hz: int = 0, burst_map: bool = True) -> Survey:
@@ -243,12 +306,19 @@ def make_survey(reader: Reader, usable_hz: int = 0, burst_map: bool = True) -> S
     waterfall = np.empty((rows, size), np.float32)
     bursts = np.empty((rows * per_row, size // GROUP), np.uint8) if burst_map else None
     clipped = 0
-    dc = 0j
+    bias = None
+    if meta.format == "cu8" and not meta.gaps:
+        full = meta.full_scale or FULL_SCALE[meta.format]
+        bias = _Cu8Bias(rows, per_row if burst_map else 0, 1 / (meta.scale * full))
     limit = 0.985
 
-    def spectrum(iq: NDArray[np.complex64]) -> NDArray[np.float32]:
+    def spectrum(
+        iq: NDArray[np.complex64], row: int, *, later: bool = False
+    ) -> NDArray[np.float32]:
         """The mean power of each bin in each row of the burst map."""
         spectra = fft.fft(iq.reshape(-1, size) * window, axis=1, overwrite_x=True)
+        if bias is not None:
+            bias.observe(row, spectra, size / 2, later)
         power = (spectra.real**2 + spectra.imag**2) * norm
         return fft.fftshift(power, axes=1).reshape(per_row, averages, size).mean(axis=1)
 
@@ -263,13 +333,9 @@ def make_survey(reader: Reader, usable_hz: int = 0, burst_map: bool = True) -> S
             iq = iq[: block + size // 2]
         parts = iq[:block].view(np.float32)
         clipped += int(np.count_nonzero(np.abs(parts) >= limit))
-        # One estimate cannot be assumed to hold across a capture gap.
-        if row == 0 and meta.format == "cu8" and not meta.gaps:
-            full = meta.full_scale or FULL_SCALE[meta.format]
-            dc = _cu8_dc(iq[:block], window, 1 / (meta.scale * full))
-        if dc:
-            iq -= dc
-        short = spectrum(iq[:block])
+        if bias is not None and not bias.possible(row, iq[:block]):
+            bias = None
+        short = spectrum(iq[:block], row)
         waterfall[row] = short.mean(axis=0)
         if bursts is None:
             continue
@@ -277,10 +343,13 @@ def make_survey(reader: Reader, usable_hz: int = 0, burst_map: bool = True) -> S
         later = iq[size // 2 :]
         if later.size < block:  # the end of the recording: look at its last part twice
             later = np.concatenate([later, iq[later.size : block]])
-        short = 0.5 * (short + spectrum(later))
+        short = 0.5 * (short + spectrum(later, row, later=True))
         cells = short.reshape(per_row, size // GROUP, GROUP).mean(axis=2)
-        level = (10.0 * np.log10(cells + 1e-20) - LOWEST_DB) * 2.0
-        bursts[row * per_row : (row + 1) * per_row] = np.clip(np.rint(level), 0, 255)
+        if bias is not None:
+            cell = cells.shape[1] // 2
+            bias.cells[row] = cells[:, cell - 1 : cell + 1]
+        bursts[row * per_row : (row + 1) * per_row] = _levels(cells)
+    dc = bias.apply(waterfall, bursts) if bias is not None else 0j
     waterfall += 1e-20
     freqs = _freqs(meta.centre_hz, rate, size)
     survey = Survey(

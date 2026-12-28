@@ -132,6 +132,34 @@ def test_cu8_first_row_is_not_a_stable_bias(tmp_path: Path) -> None:
     assert survey.waterfall_db[-1, survey.index(CENTRE)] < -60
 
 
+def test_cu8_rotating_line_is_not_a_fixed_offset(tmp_path: Path) -> None:
+    placed = [Placement(generators()["carrier"], CENTRE - 1000, 18)]
+    iq = mix(placed, CENTRE, RATE, 1, np.random.default_rng(12))
+    iq += np.exp(1j * np.arange(iq.size) / RATE) / 127.5
+    meta = write_scene(tmp_path, "rotating", iq, CENTRE, RATE, format_="cu8")
+    with Reader(tmp_path, meta) as reader:
+        survey = make_survey(reader)
+    assert survey.waterfall_db[:, survey.index(CENTRE)].min() > -45
+
+
+def test_cu8_adjusted_spectra_match_direct_subtraction(tmp_path: Path) -> None:
+    placed = [Placement(generators()["carrier"], CENTRE - 1000, 18, start_s=0.3)]
+    iq = mix(placed, CENTRE, RATE, 1, np.random.default_rng(13))
+    iq += (2 + 2j) / 127.5
+    meta = write_scene(tmp_path, "shift", iq, CENTRE, RATE, format_="cu8")
+    with Reader(tmp_path, meta) as reader:
+        survey = make_survey(reader)
+        corrected = reader.read(0, meta.samples) - survey.dc
+    assert survey.dc * 127.5 == pytest.approx(2 + 2j, abs=0.02)
+    reference = write_scene(tmp_path, "direct", corrected, CENTRE, RATE, format_="cf32_le")
+    with Reader(tmp_path, reference) as reader:
+        direct = make_survey(reader)
+    # One storage step for rounding in half precision and the half-dB burst map.
+    np.testing.assert_allclose(survey.waterfall_db, direct.waterfall_db, atol=0.0625)
+    assert survey.bursts is not None and direct.bursts is not None
+    np.testing.assert_allclose(survey.bursts, direct.bursts, atol=1)
+
+
 def test_cu8_analysis_preserves_clipping_and_bytes(tmp_path: Path) -> None:
     placed = [Placement(generators()["carrier"], CENTRE + 1000, 18)]
     iq = mix(placed, CENTRE, RATE, 1, np.random.default_rng(3))
