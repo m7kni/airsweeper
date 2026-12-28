@@ -35,14 +35,21 @@ def test_refused_second_channel_prevents_recording_wide_claim(tmp_path, monkeypa
     meta = write_scene(tmp_path, "mixed", iq, hz, 500000)
     spans = (Span(0, 2),)
     packet = Candidate(0, hz - 40000, hz + 40000, hz, 20, 25, 1, spans)
+    # The two tones are at least 24 kHz apart. A narrower cut is not an
+    # attempted check. At 25 kHz they fit, but the sample rate is too low.
     narrow = Candidate(1, hz + 140000, hz + 160000, hz + 150000, 15, 19, 1, spans)
-    for cuts, expected in [([packet], Certainty.DECODED), ([packet, narrow], Certainty.MEASURED)]:
+    refused = Candidate(1, hz + 137500, hz + 162500, hz + 150000, 15, 19, 1, spans)
+    for cuts, expected, missed in [
+        ([packet], Certainty.DECODED, 0),
+        ([packet, narrow], Certainty.DECODED, 0),
+        ([packet, refused], Certainty.MEASURED, 1),
+    ]:
         monkeypatch.setattr(candidates, "find", lambda survey, group=cuts: group)
         with Reader(tmp_path, meta) as source:
             result = Examiner(source, only=["burst-formats"]).run()
         assert result.observations[0].named.type == "fsk-length-30k"
         assert result.observations[0].named.certainty == expected
-        assert result.not_examined == len(cuts) - 1
+        assert result.not_examined == missed
 
 
 def test_empty_supported_cut_and_disabled_reader_are_not_rate_refusals(tmp_path, monkeypatch):
