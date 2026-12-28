@@ -1,0 +1,7 @@
+[polled-fsk-20k]
+label = "Polled 20 kbaud two-way link"
+kind = "signal"
+told_by = "marker"
+description = "Repeated equal calls of 114 Manchester bits with a blank data field. The product is unknown. Format measured, no checksum."
+widths_hz = [12000, 100000]
+waveform = ["constant_envelope"]

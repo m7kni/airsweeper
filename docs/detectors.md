@@ -199,6 +199,12 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | FLEX pager | good | real and synthetic recordings | - | Pager messages in the faster FLEX system, sent in frames on a fixed clock. |
 | POCSAG pager | good | real and synthetic recordings | - | Short text and number messages sent to pagers, often in hospitals and by fire services. |
 
+## polled_fsk
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| Polled 20 kbaud two-way link | good | real and synthetic recordings | - | Repeated equal calls of 114 Manchester bits with a blank data field. The product is unknown. Format measured, no checksum. |
+
 ## qam_packet
 
 | Type | Status | Tested against | Also checked with | What it is |

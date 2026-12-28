@@ -3,7 +3,7 @@
 from importlib import import_module
 from importlib.util import find_spec
 
-_PULSES = ("repeated-ppm", "fsk-30000", "fsk-2504")
+_PULSES = ("repeated-ppm", "fsk-30000", "fsk-2504", "polled-20000")
 _FAMILIES = {
     "listen_satellite": ("beacon-406", "beacon-homing"),
     "listen_sondes": ("rs41", "dfm", "m10", "m20"),

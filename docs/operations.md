@@ -155,7 +155,7 @@ long amateur slots must be at most 25 kHz wide.
 | Metering and home devices | Prefix `packet-` to `mbus-2400`, `mbus-n-b`, `wmbus`, `wize-ld1200`, `zigbee-subghz`, `zwave`, `ramses2` or `x3d` |
 | Chirps and mesh | `packet-lora`, `packet-meshtastic`, `packet-meshcore` |
 | QAM packet radio | `packet-qam-10000` |
-| Pulse measurements | `packet-repeated-ppm`, `packet-fsk-30000`, `packet-fsk-2504` |
+| Pulse measurements | `packet-repeated-ppm`, `packet-fsk-30000`, `packet-fsk-2504`, `packet-polled-20000` |
 | Navigation measurements | `packet-dme` needs at least 2 MS/s. Use `packet-nav-ident` for identifiers. |
 
 Use the canonical names `ysf`, `p25-1`, `p25-2` and `x2-tdma` for
@@ -259,7 +259,7 @@ starting the audio encoder. Include the voice reader separately for calls.
 
 For short-range packets choose `packet-` followed by a mode from an installed
 reader's `MODES`, for example `packet-cc-50000` or `packet-wmbus`. The
-`packet-repeated-ppm`, `packet-fsk-30000` and `packet-fsk-2504` readers
+`packet-repeated-ppm`, `packet-fsk-30000`, `packet-fsk-2504` and `packet-polled-20000` readers
 supply measurements without a check. Find them under observations.
 `packet-qam-10000` gives a checked message where the code of a burst passes
 and an observation where it does not. When `observe` runs in the same pass,

@@ -9,7 +9,7 @@ import pytest
 
 from airsweeper.cli import main
 from airsweeper.harvest.decode import build
-from airsweeper.synth import amateur, pulses, srd
+from airsweeper.synth import amateur, polled_fsk, pulses, srd
 from airsweeper.synth.scene import mix, write_scene
 
 HZ = 144_144_000
@@ -28,6 +28,8 @@ def _recordings(folder, reader):
             width = 90000
         case "packet-fsk-2504":
             wave, rate, width = srd.pattern(rng), 500000, 180000
+        case "packet-polled-20000":
+            wave, rate, width = polled_fsk.polls(rng, 0.7), polled_fsk.RATE, 50000
         case _:
             raise ValueError(reader)
     lead = rate // 20 if reader.startswith("packet-") else 0
@@ -48,6 +50,7 @@ def _recordings(folder, reader):
         pytest.param("packet-repeated-ppm", "detectors/burst_formats.py", id="ppm-helper"),
         pytest.param("packet-fsk-30000", "detectors/burst_formats.py", id="fsk-helper"),
         pytest.param("packet-fsk-2504", "detectors/srd.py", id="pattern-helper"),
+        pytest.param("packet-polled-20000", "detectors/polled_fsk.py", id="polled-helper"),
     ],
 )
 def test_helper_edits_make_completed_cuts_outstanding(
