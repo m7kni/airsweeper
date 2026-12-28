@@ -6,12 +6,13 @@ import json
 import os
 import re
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from playwright.sync_api import Locator, Page, expect
 
 from tests.viewer.data import RATE as EVENING_RATE
-from tests.viewer.data.workbench import DENSE, DURATION, IDENTITY, RATE, with_spectrum
+from tests.viewer.data.workbench import CENTRE, DENSE, DURATION, IDENTITY, RATE, with_spectrum
+from tools.viewer.check_player import until
 from tools.viewer.check_search import prepare
 from tools.viewer.run import Viewer, _run
 
@@ -124,9 +125,9 @@ def _tile(url: str) -> bool:
     return bool(re.search(r"/spectrum/\d+/\w+/\d+/\d+$", urlsplit(url).path))
 
 
-def _pixels(page: Page, x: int = 160) -> list[int]:
+def _pixels(page: Page, x: int = 160, y: int = 110) -> list[int]:
     return page.locator("canvas").evaluate(
-        "(c, x) => [...c.getContext('2d').getImageData(x, 110, 1, 8).data]", x
+        "(c, [x, y]) => [...c.getContext('2d').getImageData(x, y, 1, 8).data]", [x, y]
     )
 
 
@@ -140,17 +141,29 @@ def _scroll(page: Page, viewer: Viewer, recording: str) -> None:
     """An old tile read really waits on the database, then the moving viewport drops it."""
     plot = page.get_by_role("group", name="Waterfall", exact=True)
     plot.hover()
+    before = _pixels(page, 330, 165)[:4]
     with viewer.pg.transaction():
         viewer.pg.execute("SET LOCAL lock_timeout='3s'")
         viewer.pg.execute("LOCK viewer_derived.spectrum IN ACCESS EXCLUSIVE MODE")
         with page.expect_request(lambda request: _tile(request.url)) as waiting:
             page.get_by_role("button", name="Zoom in", exact=True).click()
+        assert _pixels(page)[:4] == before, (
+            "zoom lost the previous stored spectrum at its new position"
+        )
         pending = waiting.value.url
+        before_drag = _pixels(page)
         plot.hover()
+        box = plot.bounding_box()
+        assert box
+        page.mouse.down()
         with page.expect_event(
             "requestfailed", lambda request: request.url == pending
         ) as cancelled:
-            page.mouse.wheel(0, 260)
+            page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 5, steps=3)
+        panned = _pixels(page)
+        assert panned[3] == 255, "drag blanked the overlapping stored spectrum"
+        assert panned != before_drag, "drag left the previous spectrum in place"
+        page.mouse.up()
         assert cancelled.value.failure == "net::ERR_ABORTED"
     expect(page.get_by_role("status", name="").filter(has_text="Stored spectrum")).to_be_visible()
     counts: list[list[float]] = []
@@ -187,6 +200,25 @@ def _scroll(page: Page, viewer: Viewer, recording: str) -> None:
     assert loaded, "scrolling did not fetch any uncached tiles"
 
 
+def _shift_wheel(page: Page, recording: str) -> None:
+    plot = page.get_by_role("group", name="Waterfall", exact=True)
+    plot.hover()
+    params = _params(page)
+    span = float(params["high"][0]) - float(params["low"][0])
+    for delta, expected in ((-120, span / 1.5), (120, span)):
+        with page.expect_response(
+            lambda reply: urlsplit(reply.url).path.endswith(f"/{recording}/overlay")
+        ) as seen:
+            page.keyboard.down("Shift")
+            try:
+                page.mouse.wheel(delta, 0)
+            finally:
+                page.keyboard.up("Shift")
+        asked = parse_qs(urlsplit(seen.value.url).query)
+        width = float(asked["high"][0]) - float(asked["low"][0])
+        assert abs(width - expected) < 0.01, "horizontal Shift+wheel zoomed in the wrong direction"
+
+
 def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: str) -> None:
     page.goto(f"{viewer.url}#/recordings?recording={recording}")
     with page.expect_response(lambda reply: f"/{recording}/clip-areas?" in reply.url) as coverage:
@@ -202,6 +234,7 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     assert _pixels(page)[3] == 255
     _shot(page, viewer, "stored")
     _scroll(page, viewer, recording)
+    _shift_wheel(page, recording)
 
     page.goto("about:blank")
     page.goto(f"{viewer.url}#/workbench?recording={recording}&key={key}")
@@ -267,6 +300,7 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     _shot(page, viewer, "raw")
     _pan_to_clip(page, viewer, plot, recording, offered["clips"][1]["clip"])
     _round_trip(page, plot)
+    _one_hz(page, viewer, recording)
 
     page.goto("about:blank")
     page.goto(f"{viewer.url}#/workbench?recording={recording}&key={secret}")
@@ -337,6 +371,58 @@ def _round_trip(page: Page, plot: Locator) -> None:
         expect(page.get_by_label("Check", exact=True)).to_have_value("passed")
     page.goto(page.url + "&low=1")
     expect(page.get_by_text("Give a frequency range inside this recording.")).to_be_visible()
+
+
+def _one_hz(page: Page, viewer: Viewer, recording: str) -> None:
+    # The second cut has a generated carrier 1,650 Hz above centre. Start with a
+    # fractional 1 Hz view, like the one reached when manual zoom hits its limit.
+    low = CENTRE + 1650
+    picture = {"palette": "Grey", "floor": -130, "ceiling": -50}
+    query = {
+        "recording": recording,
+        "first": 26 * RATE,
+        "samples": RATE // 2,
+        "low": low + 0.2,
+        "high": low + 1.2,
+        **picture,
+    }
+    page.goto(f"{viewer.url}#/workbench?{urlencode(query)}")
+    measure = page.get_by_role("link", name="Measure this range")
+    expect(measure).to_be_visible()
+    _shot(page, viewer, "one-hz")
+    href = measure.get_attribute("href") or ""
+    settings = parse_qs(urlsplit(href).fragment.partition("?")[2])
+    assert [int(settings[name][0]) for name in ("low", "high")] == [low, low + 1], (
+        "a fractional 1 Hz Workbench span became a zero-width Measure link"
+    )
+    measure.click()
+    panel = page.get_by_role("region", name="Signal A")
+
+    def pixel() -> list[int]:
+        expect(panel.get_by_label("Width (Hz)")).to_have_value("1")
+        until(
+            page,
+            """() => {
+          const canvas = document.querySelector('main canvas');
+          return canvas?.getContext('2d').getImageData(500, 110, 1, 1).data[3] === 255;
+        }""",
+        )
+        return _pixels(page, 500)[:3]
+
+    grey = pixel()
+    assert max(grey) - min(grey) < 8, "Measure ignored the Workbench palette"
+    _shot(page, viewer, "measure-one-hz")
+    for name, value in (("floor", -80), ("ceiling", 0)):
+        page.goto(f"{viewer.url}#/measure?{urlencode({**settings, name: value}, doseq=True)}")
+        assert sum(pixel()) < sum(grey), f"Measure ignored the Workbench {name}"
+    page.goto(viewer.url + href)
+    assert pixel() == grey
+    panel.get_by_role("link", name="Workbench").click()
+    expect(page.get_by_role("link", name="Measure this range")).to_be_visible()
+    assert [int(float(_params(page)[name][0])) for name in ("low", "high")] == [low, low + 1]
+    expect(page.get_by_label("Colours")).to_have_value("Grey")
+    for label, value in (("Darkest", "-130"), ("Brightest", "-50")):
+        expect(page.get_by_role("slider", name=label)).to_have_value(value)
 
 
 def _missing(page: Page, viewer: Viewer, recording: str) -> None:

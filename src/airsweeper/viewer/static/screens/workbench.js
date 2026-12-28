@@ -90,6 +90,17 @@ function showsItem(view, item) {
 }
 const scope = ({ t0, t1, f0, f1 }) => ({ first: t0, stop: t1, low: f0, high: f1 });
 
+function measureBand(area, clip, bounds) {
+  // Measure uses whole-Hz cursor bounds. Prefer the integers inside the view,
+  // or the nearest 1 Hz band when both edges round inward to the same integer.
+  const min = Math.ceil(Math.max(clip.f0, bounds.f0)), max = Math.floor(Math.min(clip.f1, bounds.f1));
+  if (min >= max) return null;
+  const low = Math.max(min, Math.ceil(area.f0)), high = Math.min(max, Math.floor(area.f1));
+  if (low < high) return { low, high };
+  const left = Math.max(min, Math.min(max - 1, Math.round(area.f0 + (area.f1 - area.f0 - 1) / 2)));
+  return { low: left, high: left + 1 };
+}
+
 function samples({ t0, t1, f0, f1 }, rate) {
   const first = Math.round(t0 * rate);
   return { first, samples: Math.max(1, Math.round(t1 * rate) - first), frequency: Math.round((f0 + f1) / 2) };
@@ -181,7 +192,10 @@ function build(view, ctx, source) {
   const canvas = h("canvas", { width: WIDTH, height: HEIGHT, "aria-hidden": "true" });
   const svgPlot = svg("svg", { viewBox: `0 0 ${WIDTH} ${HEIGHT}`, preserveAspectRatio: "none", "aria-hidden": "true" });
   const picture = painter(canvas);
-  let pieces = [], raw;
+  const bitmap = h("canvas", { width: WIDTH, height: HEIGHT });
+  const saved = bitmap.getContext("2d"), display = canvas.getContext("2d");
+  display.imageSmoothingEnabled = false;
+  let pieces = [], painted;
 
   const scaleF = h("div", { class: "wb-frequency", "aria-hidden": "true" });
   const scaleT = h("div", { class: "wb-time", "aria-hidden": "true" });
@@ -273,7 +287,23 @@ function build(view, ctx, source) {
 
   function colour() {
     picture(null);
-    for (const tile of raw ? [raw] : pieces) picture(tile, area, settings);
+    if (pieces.length) {
+      for (const tile of pieces) picture(tile, area, settings);
+      saved.clearRect(0, 0, WIDTH, HEIGHT);
+      saved.drawImage(canvas, 0, 0);
+      painted = area;
+    } else if (painted && overlaps(area, painted)) {
+      // Use the last finished bitmap, not a copy of the last drag frame.
+      const { x, y } = axes(area);
+      display.drawImage(bitmap, x(painted.f0), y(painted.t0),
+        x(painted.f1) - x(painted.f0), y(painted.t1) - y(painted.t0));
+    }
+  }
+
+  function showPicture(tiles = []) {
+    pieces = tiles;
+    painted = null;
+    colour();
   }
 
   function paintMarks() {
@@ -287,19 +317,23 @@ function build(view, ctx, source) {
     svgPlot.replaceChildren(...nodes);
   }
 
-  function remember(initial = false) {
+  function remember(initial = false, ready = !measure.hidden) {
     const one = settingClip;
     const { first, samples: length } = samples(area, rate);
     const filters = { recording, key: !one || one.path === itemPath || one.filters.guard ? item?.key : undefined,
       first, samples: length, clip: one?.id, frequency: one?.filters.frequency, ...settings, ...layers };
     if (!initial) rememberFilters(ctx, { ...filters, low: area.f0, high: area.f1 });
-    if (one) measure.href = link("measure", { filters: { ...filters, low: Math.ceil(area.f0), high: Math.floor(area.f1) } });
+    if (one && ready) {
+      const band = measureBand(area, one.area, bounds);
+      measure.hidden = !band;
+      if (band) measure.href = link("measure", { filters: { ...filters, ...band } });
+    }
   }
 
   function setRaw(one, reason) {
     settingClip = one;
-    measure.hidden = !one;
-    if (one) remember(area === startView && !linkedClip);
+    if (one) remember(area === startView && !linkedClip, true);
+    else measure.hidden = true;
     avg.querySelector("select").disabled = !one;
     rawReason.textContent = one ? "Averaging combines successive transforms of the raw samples." : reason || NO_RAW;
   }
@@ -489,11 +523,10 @@ function build(view, ctx, source) {
           const redrawn = await get(`${clip.path}/redraw`, params, signal);
           if (signal.aborted) return;
           if (redrawn.source === "raw" && redrawn.whole) {
-            raw = rawPicture(redrawn);
+            showPicture([rawPicture(redrawn)]);
             spectrumState.textContent = SOURCE.raw;
             message.textContent = "This view is drawn from raw samples, not the stored spectrum.";
             setRaw(clip);
-            colour();
             return;
           }
           info.why = redrawn.why?.[0]?.message || NO_RAW;
@@ -509,13 +542,21 @@ function build(view, ctx, source) {
       await metadataWork;
       if (signal.aborted) return;
       if (metadata) {
-        const found = await readTiles(at, signal, (one) => { pieces.push(one); picture(one, at, settings); });
+        const tiles = [];
+        const found = await readTiles(at, signal, (one) => tiles.push(one));
         if (signal.aborted) return;
+        showPicture(tiles);
         spectrumState.textContent = found ? SOURCE.stored : SOURCE.none;
         message.textContent = found ? "Fixed resolution from stored tiles." : "No stored tiles fit this view.";
-      } else unavailable(mediaError, signal);
+      } else {
+        showPicture();
+        spectrumState.textContent = SOURCE.none;
+        unavailable(mediaError, signal);
+      }
     } catch (error) {
       if (!signal.aborted) {
+        showPicture();
+        spectrumState.textContent = SOURCE.none;
         setRaw(null, clipInfo?.why);
         unavailable(error.message, signal);
       }
@@ -543,15 +584,15 @@ function build(view, ctx, source) {
     clipInfo = undefined;
     rawButton.hidden = true;
     measure.hidden = true;
-    raw = null;
     pieces = [];
     colour();
     // Keep the averaging control usable while redrawing the same verified clip.
     if (!settingClip || !fits(area, settingClip.area)) setRaw(null, source.storage ? NO_RAW : NO_STORE);
-    spectrumState.textContent = SOURCE.none;
-    message.textContent = source.storage ? "Loading the spectrum…" : "";
+    spectrumState.textContent = source.storage ? "Loading spectrum…" : SOURCE.none;
+    message.textContent = "";
     windowText.textContent = rangeText(area);
-    scaleF.replaceChildren(...ticks((part) => h("span", {}, (axes(area).hz(WIDTH * part) / 1e6).toFixed(5))));
+    const freqDigits = Math.max(5, Math.ceil(Math.log10(4e6 / Math.max(0.01, area.f1 - area.f0))));
+    scaleF.replaceChildren(...ticks((part) => h("span", {}, (axes(area).hz(WIDTH * part) / 1e6).toFixed(freqDigits))));
     const digits = precision(area.t1 - area.t0);
     scaleT.replaceChildren(...ticks((part) => h("span", {}, labelOffset(axes(area).second(HEIGHT * part), digits))));
     paintMarks();
@@ -616,9 +657,11 @@ function build(view, ctx, source) {
   plot.addEventListener("pointerleave", () => { previousHits = ""; hover.replaceChildren(); });
   plot.addEventListener("wheel", (event) => {
     event.preventDefault();
-    // Ordinary scrolling pans in time; modified scrolling zooms at the pointer.
-    if (event.shiftKey || event.ctrlKey) move(zoomView(area, event.deltaY > 0 ? 1.5 : 1 / 1.5, ...coordinates(event, plot)));
-    else move(panView(area, event.deltaX / 850, event.deltaY / 850));
+    // Browsers can turn Shift + vertical scroll into a horizontal wheel event.
+    if (event.shiftKey || event.ctrlKey) {
+      const delta = event.shiftKey && Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      if (delta) move(zoomView(area, delta > 0 ? 1.5 : 1 / 1.5, ...coordinates(event, plot)));
+    } else move(panView(area, event.deltaX / 850, event.deltaY / 850));
   }, { passive: false });
   plot.addEventListener("keydown", (event) => {
     const pans = { ArrowUp: [0, -0.2], ArrowDown: [0, 0.2], ArrowLeft: [-0.2, 0], ArrowRight: [0.2, 0] };
@@ -640,6 +683,7 @@ function build(view, ctx, source) {
       flight?.abort();
       layerFlight?.abort();
       clearTimeout(timer);
+      showPicture();
       if (!metadata) metadataWork = null;
       clipWork = null;
     },
