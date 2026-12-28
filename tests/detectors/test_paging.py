@@ -160,6 +160,22 @@ def test_a_partial_batch_needs_consecutive_checked_words(scattered: bool, pager:
     assert [hit.facts["checked_words"] for hit in hits] == ([] if scattered else [expected])
 
 
+@pytest.mark.parametrize("code", [0x78F3, 0x4F97, 0x84E7, 0x215F])
+def test_information_words_alone_are_not_paging(code: int) -> None:
+    from airsweeper.synth.paging import empty_flex, make_flex
+
+    detector = module.Flex()
+    for iq, carries in (
+        (empty_flex(np.random.default_rng(5), code), "idle"),
+        (make_flex(np.random.default_rng(5), 6), "paging"),
+    ):
+        spans = (Span(0, iq.size / 48_000),)
+        candidate = Candidate(0, -7500, 7500, 0, 20, -30, 0.5, spans)
+        channel = Channel(candidate, 48_000, iq, spans, 0.0001)
+        (hit,) = detector.examine(channel, Context(0, 48_000, spans[0].stop))
+        assert hit.certainty == Certainty.DECODED and hit.facts["carries"] == carries
+
+
 @pytest.mark.parametrize("pager", ["pocsag", "flex", "ermes"])
 def test_a_louder_interval_does_not_mute_continuous_paging(pager: str) -> None:
     from airsweeper.synth.scene import mix

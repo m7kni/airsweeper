@@ -135,6 +135,13 @@ def _repair(words: Bits) -> tuple[Bits, NDArray[np.bool_]]:
     return words, good & ~dull
 
 
+def _summed(words: Bits, good: NDArray[np.bool_]) -> int | None:
+    """The first word, if it passes its code and its four-bit fields add up (M.584-2 annex 2)."""
+    value = int(words[0, :21] @ (1 << np.arange(21)))
+    total = sum((value >> k) & 15 for k in range(0, 21, 4))
+    return value if good[0] and total & 15 == 15 else None
+
+
 def _has_run(good: NDArray[np.bool_], count: int) -> NDArray[np.bool_]:
     """Which batches or blocks have consecutive checked words."""
     windows = np.lib.stride_tricks.sliding_window_view(good, count, axis=1)
@@ -330,7 +337,7 @@ def _numbers(parts: list[Bits]) -> str:
 
 class Flex:
     name = "flex"
-    version = 4
+    version = 5
     scope: Literal["channel"] = "channel"
     types = ("flex",)
     needs: tuple[str, ...] = ()
@@ -361,7 +368,7 @@ class Flex:
         frequency = _Frequency(subject)
         symbol = frequency.rate_hz / self.BAUD
         frames: list[tuple[_Hit, int]] = []
-        checked = words = 0
+        checked = words = empty = 0
         short = subject.candidate.longest_s < 112 / self.BAUD
         for hit in frequency.search(self.MARKER, self.BAUD, 0.75):
             start = hit.at - 16 * symbol
@@ -373,6 +380,7 @@ class Flex:
             frames.append((hit, mode))
             if self._information(frequency, hit, start + 80 * symbol):
                 checked += 1
+                empty += self._empty(frequency, hit, start + 112 * symbol, mode)
                 words += self._words(
                     frequency, hit, start + 112 * symbol, self.MODES[mode][0], short
                 )
@@ -396,7 +404,8 @@ class Flex:
         }
         if checked:
             facts["checked_words"] = checked + words
-        if checked and not words:
+        # An idle system still sends checked words, such as the date and the time.
+        if checked and (not words or empty == len(frames)):
             facts["carries"] = "idle"
         sure = Certainty.DECODED if checked else Certainty.MEASURED
         yield Evidence("flex", sure, score_count(checked + words, 1), facts)
@@ -413,23 +422,43 @@ class Flex:
                 return code
         return None
 
-    def _information(self, frequency: _Frequency, hit: _Hit, first: float) -> bool:
+    def _information(self, frequency: _Frequency, hit: _Hit, first: float) -> int | None:
         """The frame information word: code word, checksum and a cycle number that exists."""
         if not frequency.holds(first, 32, self.BAUD):
-            return False
+            return None
         soft = frequency.after(hit, first, 32, self.BAUD)
-        word, good = _repair((soft > 0).astype(np.uint8)[None])
-        value = int(word[0, :21] @ (1 << np.arange(21)))
-        total = sum((value >> k) & 15 for k in range(0, 21, 4))
-        return bool(good[0]) and total & 15 == 15 and (value >> 4) & 15 < 15
+        value = _summed(*_repair((soft > 0).astype(np.uint8)[None]))
+        return value if value is not None and (value >> 4) & 15 < 15 else None
+
+    def _data(self, frequency: _Frequency, first: float, baud: int) -> float:
+        """The middle of the first data symbol, given the middle of the slow symbol before it."""
+        # The second sync takes 25 ms at the new speed.
+        rate = frequency.rate_hz
+        return first - 0.5 * rate / self.BAUD + 0.025 * rate + 0.5 * rate / baud
+
+    def _empty(self, frequency: _Frequency, hit: _Hit, first: float, mode: int) -> bool:
+        """Whether the block information word of every phase leaves no room for an address."""
+        baud, levels = self.MODES[mode]
+        streams = baud // self.BAUD
+        data = self._data(frequency, first, baud)
+        if not frequency.holds(data, 256 * streams, baud):
+            return False
+        soft = frequency.after(hit, data, 256 * streams, baud)
+        for bits in (soft > 0, np.abs(soft) < 2 / 3)[: levels // 2]:
+            for phase in range(streams):
+                words = bits[phase::streams].astype(np.uint8).reshape(32, 8).T
+                value = _summed(*_repair(words))
+                # Addresses start after up to four information words and end where vectors start.
+                if value is None or (value >> 8 & 3) + 1 != value >> 10 & 63:
+                    return False
+        return True
 
     def _words(
         self, frequency: _Frequency, hit: _Hit, first: float, baud: int, require_run: bool
     ) -> int:
         """Good code words in the first phase. Its bit is the sign of the symbol at every speed."""
         short = frequency.rate_hz / baud
-        # first is the middle of a slow symbol; the second sync takes 25 ms at the new speed
-        data = first - 0.5 * frequency.rate_hz / self.BAUD + 0.025 * frequency.rate_hz + short / 2
+        data = self._data(frequency, first, baud)
         streams = baud // 1600
         soft = frequency.after(hit, data, 2816 * streams, baud)[::streams]
         times = data + np.arange(2816) * streams * short
