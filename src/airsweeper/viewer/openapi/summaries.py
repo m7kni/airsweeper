@@ -143,13 +143,15 @@ _OVERLAP = obj(
     recording=nullable(REC),
     protocol=nullable(S),
     title=S,
-    reason=enum("overlap", "measured", "packet", "sideband", "steady", "receiver")
+    reason=enum("overlap", "measured", "packet", "sideband", "steady", "receiver", "together")
     | {
         "description": "overlap: same time and frequency as a checked signal. measured: a direct "
         "measurement in a clip. packet: starts and stops with a checked packet beside it. "
         "sideband: inside a measured pulse train. steady: a carrier without data that never stops "
         "and fits a common clock. receiver: the same, at a fixed place in the receiver's own "
-        "sample rate. The last two name no item, so recording, key, protocol and offset_hz are null."
+        "sample rate. together: a carrier without data that stops and starts at the same moments "
+        "as at least three others. The last three name no item, so recording, key, protocol and "
+        "offset_hz are null."
     },
     offset_hz=nullable(I)
     | {"description": "How far the unknown signal lies above the item that explains it."},

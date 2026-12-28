@@ -179,6 +179,31 @@ def test_pager_anchors_are_not_search_windows(world: World) -> None:
     ]
 
 
+def test_a_packet_radio_frame_lasts_as_long_as_its_octets(world: World) -> None:
+    made = recording()
+    cases = [  # protocol, speed, delay, length, explained. 60 octets last 0.1 s at 4800 bit/s
+        ("il2p", 4800, -0.05, 0.2, True),  # the carrier starts before the frame
+        ("ax25", 4800, 0.05, 0.2, True),
+        ("ax25", 4800, 0.051, 0.2, False),  # under half of the frame
+        ("fx25", 1200, 0.2, 0.2, True),  # the same octets take four times as long
+        ("ax25", 0, 0, 0.1, False),
+        ("dmr", 4800, 0, 0.1, False),  # a burst on a channel that is always on the air
+    ]
+    for i, (protocol, speed, delay, length, _) in enumerate(cases, 1):
+        checked(
+            made,
+            i,
+            protocol=protocol,
+            duration=None,
+            decoder=f"packet-{protocol}",
+            decoded={"speed": speed, "frame_hex": "5a" * 60},
+        )
+        unknown(made, i + delay, duration=length)
+    assert explained(world, made) == [
+        (protocol, "overlap", 0) if good else None for protocol, *_, good in cases
+    ]
+
+
 def packet(made, second, hz=HZ, *, protocol="si443x", size=28, **fields):
     """A packet with no stored length, as the harvest keeps it. 28 octets last 26.7 ms here."""
     decoded = {"symbol_rate": 9600, "frame_hex": "5a" * size}
@@ -484,6 +509,80 @@ def test_a_packet_comes_before_a_steady_line(world: World) -> None:
     packet(made, 5, 270_110_000)
     unknown(made, 5, 270_000_000, duration=0.025, modulation="carrier")
     assert lines(world, made) == {270_000_000: {("steady", "27 MHz"), ("packet", None)}}
+
+
+PAUSES = (3.1, 4.4, 9.2, 13.5, 21.7, 30.25, 36.6, 44.1, 52.9)
+
+
+def broken(made, hz, *, pauses=PAUSES, later=0.0, pause=0.06, **fields):
+    """A bare carrier that stops for a moment at each of these times."""
+    fields = {"modulation": "carrier,sidebands", "group": None} | fields
+    start = 0.0
+    for stop in (*(p + later for p in pauses), 60.0):
+        unknown(made, start, hz, duration=stop - start, **fields)
+        start = stop + pause
+
+
+TOGETHER = {("together", None)}
+
+
+def test_lines_that_break_off_together_explain_each_other(world: World) -> None:
+    made = recording(minutes=1)
+    comb = [HZ + step * 37_000 for step in range(4)]
+    for number, hz in enumerate(comb):
+        broken(made, hz, later=0.005 * (number % 2))  # one step of the clock
+    broken(made, HZ + 200_000, pauses=[p + 0.5 for p in PAUSES])  # stops at times of its own
+    broken(made, HZ + 230_000, later=0.02)
+    broken(made, HZ + 260_000, pause=0.09)  # stops with them but starts later
+    assert lines(world, made) == dict.fromkeys(comb, TOGETHER) | {
+        HZ + offset: {None} for offset in (200_000, 230_000, 260_000)
+    }
+
+
+def test_lines_together_need_three_others_far_apart(world: World) -> None:
+    few = recording("few", minutes=1)
+    for hz in (HZ, HZ + 60_000, HZ + 120_000, HZ + 129_000):  # the last two may be one line
+        broken(few, hz)
+    assert set.union(*lines(world, few).values()) == {None}
+    near = recording("near", minutes=1)
+    for step in range(5):
+        broken(near, HZ + step * 20_000)  # within one wide transmitter
+    load(world, near)
+    assert set.union(*lines(world, few).values()) == {None}
+
+
+def test_one_more_line_that_agrees_does_not_undo_an_explanation(world: World) -> None:
+    made = recording(minutes=1)
+    comb = [HZ + offset for offset in (0, 30_000, 60_000, 100_000)]
+    extra = (
+        HZ + 90_000
+    )  # too close to the highest, and without it less than 100 kHz from the lowest
+    for hz in (*comb, extra):
+        broken(made, hz)
+    assert lines(world, made) == dict.fromkeys(comb, TOGETHER) | {extra: {None}}
+
+
+def test_lines_together_need_enough_real_breaks(world: World) -> None:
+    made = recording(minutes=1)
+    for step in range(5):
+        hz = HZ + step * 60_000
+        broken(made, hz, pauses=PAUSES[:7])
+        line(made, hz + 1_000_000)  # never stops: its readings only meet
+        for second in PAUSES:  # a short packet that shows in several cuts
+            unknown(made, second, hz + 2_000_000, duration=0.02, modulation="carrier")
+        broken(made, hz + 3_000_000, symbol_rate=1200)
+    assert set.union(*lines(world, made).values()) == {None}
+
+
+def test_a_broken_line_beside_checked_frames_is_not_explained(world: World) -> None:
+    made = recording(minutes=1)
+    comb = [HZ + step * 50_000 for step in range(5)]
+    for hz in comb:
+        broken(made, hz)
+    checked(made, 50, comb[2] + 6_250)
+    found = lines(world, made)
+    assert found[comb[2]] == {None}
+    assert all(found[hz] == TOGETHER for hz in comb if hz != comb[2])
 
 
 def test_a_steady_line_is_hidden_and_comes_back_without_the_rule(world: World, monkeypatch) -> None:

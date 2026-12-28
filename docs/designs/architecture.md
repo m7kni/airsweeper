@@ -831,12 +831,20 @@ packet's own length gives its time on air, and energy on the air before or
 after the packet is not explained. The key, reason and offset stay in the
 viewer's derived tables, which it can rebuild without the rule.
 
+AX.25, FX.25 and IL2P frames have no stored length either. For the direct
+overlap their octets at their own speed give the least time they can take.
+
 A line that never stops and carries no data has no item to name. Its stored
 values are also those of a beacon or an idle transmitter, so the viewer
 asks for a second sign: the place of the line must fit a common clock or
 the receiver's own sample rate. It then says which clock fits, and never
 that the line is interference. A steady line that fits none, or lies
 beside a checked signal in the recording or one of its linked clips, stays unknown.
+
+A line that keeps breaking off gets the same treatment when at least three
+others, spread over 100 kHz, stop and start at the same moments. Separate
+transmitters do not do that. One device can, and so can a gap in the
+recording, so the viewer says only that the lines break off together.
 
 For narrow `observe` cuts, the worker can also keep evidence from the
 individual burst in `facts.fragment`. A whole DMR base data sync fits
