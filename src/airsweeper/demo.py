@@ -54,7 +54,8 @@ def run(
         try:
             import psycopg
 
-            from airsweeper.viewer.demo import IMAGE, show
+            from airsweeper.viewer.database_image import IMAGE
+            from airsweeper.viewer.demo import show
         except ImportError:
             print("The demo viewer needs the search extra.", file=sys.stderr)
             return 1

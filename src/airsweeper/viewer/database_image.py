@@ -3,6 +3,8 @@
 import subprocess
 
 INDEX = "sha256:1dd713d6ea329e63ff60cff28c910162909aa59b4fc233b074bfeabd850fbf4c"
+IMAGE = f"paradedb/paradedb@{INDEX}"
+
 # docker manifest inspect -v paradedb/paradedb@<index>: the two Linux
 # platform manifests and their config digests (classic Docker image IDs).
 LOCAL_IDS = {
@@ -26,7 +28,7 @@ def database_image() -> str:
     except subprocess.CalledProcessError:
         # A direct pull by digest need not create a tag.
         cached = ""
-    return cached if cached in LOCAL_IDS else f"paradedb/paradedb@{INDEX}"
+    return cached if cached in LOCAL_IDS else IMAGE
 
 
 if __name__ == "__main__":
