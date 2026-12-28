@@ -82,7 +82,6 @@ MANUAL = {
             "packet-slotted-fsk",
             "packet-short-sync-fsk",
             "packet-paired-mark-ook",
-            "packet-rhythmic-envelope",
             "packet-repeated-block-fsk",
             "listen-x2-tdma",
         ),

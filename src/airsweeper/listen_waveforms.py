@@ -1,7 +1,7 @@
 """Empirical burst formats. No integrity check or application meaning is known.
 
 The high tone or mark is one. Decisions are packed MSB first with the exact
-bit count. The repeating envelope has no known bit clock or frame.
+bit count.
 """
 
 from itertools import pairwise
@@ -17,7 +17,6 @@ MODES = (
     "repeated-block-fsk",
     "short-sync-fsk",
     "paired-mark-ook",
-    "rhythmic-envelope",
 )
 _SLOTS = {
     (182, 40): (380, 0),
@@ -33,11 +32,6 @@ _STATE = [34, 38, 39, 52, 56, 68, 72, 92, 110]
 
 
 def _partial(start, wave, bits, name, confidence, **fields):
-    frame = (
-        {}
-        if bits is None
-        else {"frame_hex": np.packbits(bits).tobytes().hex(), "frame_bits": len(bits)}
-    )
     return (
         start,
         None,
@@ -53,7 +47,8 @@ def _partial(start, wave, bits, name, confidence, **fields):
             "decoded": {
                 "type": name,
                 "confidence": float(confidence),
-                **frame,
+                "frame_hex": np.packbits(bits).tobytes().hex(),
+                "frame_bits": len(bits),
                 **fields,
             },
         },
@@ -369,60 +364,10 @@ def _short_bursts(iq, rate, mode, owned):
                 yield at / rate, check, row
 
 
-def _rhythm(x, rate):
-    # No symbol decisions. A power trace can repeat without a packet.
-    if rate < 250000 or len(x) < rate or rate % 1000:
-        return
-    block = rate // 1000
-    samples = x[: len(x) // block * block].reshape(-1, block)
-    power = np.mean(abs(samples) ** 2, axis=1)
-    mean = power.mean()
-    if mean <= 0 or power.std() < 0.15 * mean:
-        return
-    activity = power / mean - 1
-
-    def similarity(delay):
-        a, b = activity[:-delay], activity[delay:]
-        return float(a @ b / max(np.linalg.norm(a) * np.linalg.norm(b), 1e-20))
-
-    repeat = similarity(80)
-    if repeat < 0.6 or similarity(15) < 0.35:
-        return
-    lines = abs(np.fft.rfft(activity)) / len(activity)
-    hz = np.fft.rfftfreq(len(activity), 0.001)
-    if any(lines[abs(hz - f) < 1.6].max() < 0.014 for f in (62.5, 137.5)):
-        return
-    # Demand central and broad excess power in the same active milliseconds.
-    low, high = np.percentile(power, [25, 75])
-
-    def spectrum(mask):
-        return np.mean(abs(np.fft.fft(samples[mask], axis=1)) ** 2, axis=0)
-
-    excess = spectrum(power >= high) - spectrum(power <= low)
-    offset = abs(np.fft.fftfreq(block, 1 / block))
-    peak = ndimage.uniform_filter1d(excess, 8, mode="wrap").argmax()
-    centre = excess[offset <= 20].mean()
-    wings = excess[(offset > 45) & (offset < 100)].mean()
-    if offset[peak] > 8 or not 0.015 * centre < wings < 0.35 * centre:
-        return
-    yield _partial(
-        0.0,
-        x,
-        None,
-        "Repeating broadband envelope",
-        min(1.0, repeat),
-        repeat_ms=80,
-        correlation_16ms=similarity(16),
-    )
-
-
 def read(iq, rate, mode, *, owned=None):
     """Read a tuned harvest window. Compare onsets in the next expected interval."""
     if mode in ("short-sync-fsk", "paired-mark-ook"):
         yield from _short_bursts(iq, rate, mode, owned)
-        return
-    if mode == "rhythmic-envelope":
-        yield from _rhythm(iq, rate)
         return
     idx = MODES.index(mode)
     target = (50000, 500000, 100000)[idx]

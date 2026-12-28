@@ -256,32 +256,6 @@ def test_short_waveforms_preserve_distinct_bodies(tmp_path, mode, rate, width, g
             assert fields["unit_us"] == pytest.approx(512, abs=3)
 
 
-def _envelope(*, offset=0, single=False):
-    rate = 250000
-    t = np.arange(2 * rate) / rate
-    rng = np.random.default_rng(130)
-    wide = scene.mix([], HZ, rate, 2, rng, noise_rms=0.05, tilt_db=0)
-    level = 1 + 0.7 * np.cos(2 * np.pi * 62.5 * t)
-    if not single:
-        level += 0.28 * np.sin(2 * np.pi * 137.5 * t)
-    ridge = 0.06 * np.exp(2j * np.pi * (offset + 1234) * t)
-    return (np.sqrt(level) * (wide + ridge)).astype("c8")
-
-
-def test_recurrent_envelope_has_no_invented_frame(tmp_path):
-    [row] = _harvest(tmp_path, _envelope(), 250000, 120000, "rhythmic-envelope")
-    fields = row["decoded"]
-    assert "frame_hex" not in fields and "frame_bits" not in fields
-    assert fields["repeat_ms"] == 80 and fields["correlation_16ms"] > 0.35
-    with listen_store.run(tmp_path / "envelope.db", {}) as (db, run):
-        listen_store.write(db, run, tmp_path, [("messages", row)])
-        assert tuple(db.execute("SELECT raw, passed, check_kind FROM messages").fetchone()) == (
-            None,
-            None,
-            None,
-        )
-
-
 def test_reject_incomplete_or_similar_signals():
     for mode, rate, wave in [
         ("short-sync-fsk", 250000, _sync_burst(word=0x2DD5)[1]),
@@ -292,8 +266,6 @@ def test_reject_incomplete_or_similar_signals():
         x = _noise(rate, 0.2)
         _add(x, rate, 0.05, wave)
         assert not list(listen_fields.packets(x, rate, mode))
-    for x in (_envelope(single=True), _envelope(offset=30000), _envelope()[:100000]):
-        assert not list(listen_fields.packets(x, 250000, "rhythmic-envelope"))
 
 
 @pytest.mark.parametrize(
@@ -301,7 +273,6 @@ def test_reject_incomplete_or_similar_signals():
     [
         ("short-sync-fsk", 250000, _sync_burst()[1], 45000),
         ("paired-mark-ook", 50000, _keyed_burst()[1], 14000),
-        ("rhythmic-envelope", 250000, _envelope(), 38000),
     ],
 )
 def test_burst_controls(mode, rate, wave, shift):
@@ -310,7 +281,7 @@ def test_burst_controls(mode, rate, wave, shift):
     _add(
         x,
         rate,
-        0 if mode == "rhythmic-envelope" else 0.15,
+        0.15,
         wave * np.exp(2j * np.pi * shift * np.arange(len(wave)) / rate),
     )
     assert not list(listen_fields.packets(x, rate, mode))

@@ -20,7 +20,6 @@ _FAMILIES = {
         "repeated-block-fsk",
         "short-sync-fsk",
         "paired-mark-ook",
-        "rhythmic-envelope",
     ),
     "listen_pulse_train": ("pulse-12",),
     "listen_ffsk_sync": ("ffsk-3b28",),
