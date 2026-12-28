@@ -21,7 +21,7 @@ import numpy as np
 
 from airsweeper.config import Radio
 from airsweeper.sources.base import SETTLE_S, Capture, Pace, RadioInfo, SourceError, Writer
-from airsweeper.sources.session import IQChunk, SessionConfig, SourceSession
+from airsweeper.sources.session import IQChunk, SessionConfig
 
 # SoapySDR/Constants.h and Errors.h
 RX = 1
@@ -410,10 +410,10 @@ class Soapy:
         finally:
             _check(lib.SoapySDRDevice_closeStream(device, stream), "close the stream")
 
-    def start(self, config: SessionConfig) -> SourceSession:
+    def start(self, config: SessionConfig) -> _Session:
         """Receive until stopped, converting to normalised IQ only for session readers."""
-        self._configure(config.centre_hz, config.rate_hz, config.gain)
-        return _Session(self, config)
+        gain = self._configure(config.centre_hz, config.rate_hz, config.gain)
+        return _Session(self, replace(config, gain=gain))
 
     def capture(
         self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
@@ -523,8 +523,12 @@ class Soapy:
             self._stages()
         elif not self._agc:
             _check(lib.SoapySDRDevice_setGain(*channel, gain), "set gain")
+        return self._read_gain()
+
+    def _read_gain(self) -> float:
         # A module can round the request or apply a gain limit that changes with tuning.
-        applied = lib.SoapySDRDevice_getGain(*channel)
+        applied = self._lib.SoapySDRDevice_getGain(self._device, RX, self._channel)
+        _check(self._lib.SoapySDRDevice_lastStatus(), "read the RX gain")
         if not math.isfinite(applied):
             raise SourceError("SoapySDR could not read the RX gain")
         return applied
@@ -650,7 +654,12 @@ class _Session(Iterator[IQChunk]):
                     "overall gain is unavailable during automatic or staged gain control"
                 )
             _check(source._lib.SoapySDRDevice_setGain(*channel, config.gain), "set gain")
-        self.config = config
+        try:
+            self.config = replace(config, gain=source._read_gain())
+        except SourceError:
+            # The setter succeeded. The old tuning is no longer safe to publish.
+            self.stop()
+            raise
         self.settling = round(config.rate_hz * SETTLE_S)
 
     def retune(self, centre_hz: int) -> None:

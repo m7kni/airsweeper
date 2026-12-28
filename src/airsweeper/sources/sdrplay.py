@@ -138,8 +138,8 @@ class SDRplay:
 
     def start(self, config: SessionConfig) -> SourceSession:
         self._open()
-        self.request("start", **asdict(config))
-        return _Session(self, config)
+        reply, _ = self.request("start", **asdict(config))
+        return _Session(self, replace(config, gain=reply["gain"]))
 
     def close(self) -> None:
         if self.child is not None:
@@ -174,14 +174,14 @@ class _Session(Iterator[IQChunk]):
     def retune(self, centre_hz: int) -> None:
         if not self._active():
             raise SourceError("SDRplay session ended")
-        self.source.request("retune", centre_hz=centre_hz)
-        self.config = replace(self.config, centre_hz=centre_hz)
+        reply, _ = self.source.request("retune", centre_hz=centre_hz)
+        self.config = replace(self.config, centre_hz=centre_hz, gain=reply["gain"])
 
     def set_gain(self, gain: float) -> None:
         if not self._active():
             raise SourceError("SDRplay session ended")
-        self.source.request("set_gain", gain=gain)
-        self.config = replace(self.config, gain=gain)
+        reply, _ = self.source.request("set_gain", gain=gain)
+        self.config = replace(self.config, gain=reply["gain"])
 
     def stop(self) -> None:
         if self._active():
@@ -230,6 +230,7 @@ def _serve(link: socket.socket) -> None:
                     header = asdict(capture) | {"start": capture.start.isoformat()}
                 elif command == "start" and stream is None:
                     stream = device.start(SessionConfig(**fields))
+                    header = {"gain": stream.config.gain}
                 elif stream is None:
                     raise SourceError("no active stream")
                 elif command == "stop":
@@ -248,7 +249,11 @@ def _serve(link: socket.socket) -> None:
                         else:
                             stream.set_gain(fields["gain"])
                     except SourceError:
+                        if stream.stopped:
+                            raise  # lost readback, not a rejected control
                         header = {"error": True}
+                    else:
+                        header = {"gain": stream.config.gain}
                 else:
                     raise SourceError("unexpected command")
                 _send(link, header, data)

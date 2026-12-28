@@ -20,7 +20,7 @@ import numpy as np
 
 from airsweeper import sigmf
 from airsweeper.sources.base import SourceError
-from airsweeper.sources.session import IQChunk, SessionConfig, SourceSession
+from airsweeper.sources.session import IQChunk, SessionConfig, SourceSession, applied_config
 
 DEFAULT_PRE_TRIGGER_S = 30
 DEFAULT_MAX_BYTES = 512_000_000
@@ -53,13 +53,18 @@ class RecordingSession(Iterator[IQChunk]):
         capacity = round(min(max_bytes // 8, pre_trigger_s * config.rate_hz))
         self._ring = np.empty(capacity, dtype="<c8")
         self._stream = stream
-        self._config = config
+        self._config = applied_config(stream, config)
         self._epoch = epoch.astimezone(UTC)
         self._synthetic = synthetic
         self._end = self._held = 0
         self._settling = False
         self._out: BinaryIO | None = None
         self._stopped = False
+
+    @property
+    def config(self) -> SessionConfig:
+        """The tuning applied to the next clip, including any receiver gain limits."""
+        return self._config
 
     @property
     def buffer_bytes(self) -> int:
@@ -77,7 +82,7 @@ class RecordingSession(Iterator[IQChunk]):
         self._check_idle()
         self._stream.retune(centre_hz)
         if centre_hz != self._config.centre_hz:
-            self._config = replace(self._config, centre_hz=centre_hz)
+            self._config = applied_config(self._stream, replace(self._config, centre_hz=centre_hz))
             self._held = 0
             self._settling = True
 
@@ -86,7 +91,8 @@ class RecordingSession(Iterator[IQChunk]):
         self._check_idle()
         self._stream.set_gain(gain)
         if gain != self._config.gain:
-            self._config = replace(self._config, gain=gain)
+            # Even a request rounded back to the same step can restart settling.
+            self._config = applied_config(self._stream, replace(self._config, gain=gain))
             self._held = 0
             self._settling = True
 

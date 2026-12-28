@@ -9,8 +9,8 @@ of input is an error, not a normal end of iteration.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass, field
-from typing import Protocol
+from dataclasses import dataclass, field, replace
+from typing import Protocol, runtime_checkable
 
 import numpy as np
 from numpy.typing import NDArray
@@ -41,8 +41,25 @@ class IQChunk:
     discarded: int = 0
 
 
+@runtime_checkable
+class _Readback(Protocol):
+    @property
+    def config(self) -> SessionConfig: ...
+
+
+def applied_config(stream: SourceSession, requested: SessionConfig) -> SessionConfig:
+    """Use the receiver's gain after start or a successful control, including retune.
+
+    A stream that rounds or limits gain exposes its applied SessionConfig as
+    config. Other sources apply gain exactly. Never waive centre or rate checks.
+    """
+    if isinstance(stream, _Readback):
+        return replace(requested, gain=stream.config.gain)
+    return requested
+
+
 class SourceSession(Iterator[IQChunk], Protocol):
-    """Read until stopped. Rejected controls raise SourceError and leave tuning alone."""
+    """Rejected controls leave tuning alone. Failed readback ends the session."""
 
     def retune(self, centre_hz: int) -> None:
         """Use the new centre from the next chunk onwards."""
