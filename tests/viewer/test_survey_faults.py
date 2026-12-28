@@ -51,6 +51,18 @@ def test_slice_outcomes(world: World, data: Folder) -> None:
         answers.append(result)
         assert result["not_examined"] == one["not_examined"] == 3
         assert result["centre_hz"] == one["centre_hz"]
+        with closing(Catalogue(data.catalogue)) as catalogue:
+            expected = catalogue.db.execute(
+                """SELECT usable_hz,gain,floor_db,clip FROM recording r
+                LEFT JOIN analysis a ON a.recording=r.id ORDER BY r.centre_hz,r.start,r.id"""
+            ).fetchall()
+        measurements = world.pg.execute(
+            """SELECT usable_hz,gain,floor_db,clip FROM viewer_derived.sweep_plan
+            WHERE sweep=%s ORDER BY position""",
+            (snapshot,),
+        ).fetchall()
+        assert measurements == [tuple(row) for row in expected]
+        assert measurements[0][2] is not None and measurements[1][2:] == (None, None)
         rows = {r["detector"]: r for r in result["outcomes"]}
         assert rows["carrier"]["state"] == "ran" and rows["carrier"]["count"] >= 1
         # A steady narrow carrier qualifies for the AM check but has no voice.

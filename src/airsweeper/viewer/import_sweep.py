@@ -39,7 +39,8 @@ def _label(kind: str | None) -> str:
 
 
 _VISITS = """SELECT r.id,r.name,r.centre_hz,r.rate_hz,r.usable_hz,start_utc(r.start) AS at,
-    r.seconds,r.gain,r.dropped,q.label,p.name AS stage,a.recording IS NOT NULL AS done,a.not_examined
+    r.seconds,r.gain,r.dropped,q.label,p.name AS stage,a.recording IS NOT NULL AS done,
+    a.not_examined,a.floor_db,a.clip
     FROM recording r JOIN radio q ON q.id=r.radio LEFT JOIN pass p ON p.id=r.pass
     LEFT JOIN analysis a ON a.recording=r.id ORDER BY r.centre_hz,at,r.id"""
 
@@ -233,7 +234,8 @@ def import_sweep(pg: psycopg.Connection, folder: Folder) -> UUID:
         )
         with (
             pg.cursor().copy("""COPY viewer_derived.sweep_plan
-            (sweep,position,centre_hz,radio,stage,start_t,seconds,lost,done,not_examined) FROM STDIN""") as copy
+            (sweep,position,centre_hz,radio,stage,start_t,seconds,lost,done,not_examined,
+            usable_hz,gain,floor_db,clip) FROM STDIN""") as copy
         ):
             for pos, r in enumerate(visits.values(), 1):
                 lost = None if r["dropped"] is None else r["dropped"] / r["rate_hz"]
@@ -249,6 +251,10 @@ def import_sweep(pg: psycopg.Connection, folder: Folder) -> UUID:
                         lost,
                         r["done"],
                         r["not_examined"],
+                        r["usable_hz"],
+                        r["gain"],
+                        r["floor_db"],
+                        r["clip"],
                     )
                 )
         survey_faults.publish(pg, db, snapshot, visits)

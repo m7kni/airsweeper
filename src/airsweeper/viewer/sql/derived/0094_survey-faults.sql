@@ -1,5 +1,10 @@
 -- Skipped candidates are a slice total, not a failure of each detector.
-ALTER TABLE sweep_plan ADD COLUMN not_examined integer CHECK (not_examined >= 0);
+ALTER TABLE sweep_plan
+    ADD COLUMN not_examined integer CHECK (not_examined >= 0),
+    ADD COLUMN usable_hz bigint,
+    ADD COLUMN gain double precision,
+    ADD COLUMN floor_db double precision,
+    ADD COLUMN clip double precision;
 
 CREATE TABLE sweep_outcome (
     sweep uuid NOT NULL, position int NOT NULL, detector text NOT NULL,
