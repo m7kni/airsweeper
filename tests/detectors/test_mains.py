@@ -1,6 +1,7 @@
 """Invented mains energy device links through the normal readers."""
 
 import binascii
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -11,6 +12,7 @@ from airsweeper.detectors.base import Context
 from airsweeper.detectors.fast_pair import FastPair
 from airsweeper.detectors.mains import MainsEnergy
 from airsweeper.harvest import decode, parse
+from airsweeper.harvest.stream import Tuning, windows
 from airsweeper.model import Candidate, Certainty, Span
 from airsweeper.synth import mains
 from airsweeper.synth.base import fm
@@ -79,7 +81,7 @@ def test_unknown_length_incomplete_frame_and_noise():
     assert not _read(mains.burst(rng, 31))
     wave = mains.burst(rng, padding=0)
     assert not _read(wave[:-100])
-    assert not _read(wave[9:])  # Even a missing leading zero is not implicit.
+    assert not _read(wave[9:])  # A missing leading bit is not implicit.
     assert not _read(wave[:-9])
     assert not _read((rng.normal(size=200000) + 1j * rng.normal(size=200000)).astype("c8"))
 
@@ -98,19 +100,52 @@ def test_repeated_weak_bursts_stay_measurable(rate):
     assert hit.certainty == Certainty.MEASURED and not hit.content and not hit.facts
 
 
-def test_explicit_mains_harvest(tmp_path):
+def _short(preamble=0xAA):
     # An independent 30-byte fixture. The low voltage octet is payload byte 26.
     data = bytearray(31)
     data[0] = 30
     data[26] = 0xFD ^ 0x65
     data[27] = 0x08 ^ 0x64
     check = binascii.crc_hqx(data, 0x1D0F) ^ 0xFFFF
-    packet = bytes.fromhex("55555569817e96") + data + check.to_bytes(2, "big")
+    packet = bytes([preamble]) * 3 + bytes.fromhex("69817e96") + data + check.to_bytes(2, "big")
     bits = np.unpackbits(np.frombuffer(packet, dtype=np.uint8))
     rate = 640000
     indices = np.arange(int(len(bits) * rate * 417 / 32000000)) * 32000000 // (417 * rate)
-    wave = fm(np.where(bits[indices], 38400.0, -38400.0), rate)
-    iq = np.pad(wave, rate // 5)
+    return fm(np.where(bits[indices], 38400.0, -38400.0), rate)
+
+
+def test_corrected_preamble():
+    assert not _read(_short(0x55))
+    assert _read(_short())
+
+
+def test_noisy_offset_frame():
+    rng = np.random.default_rng(17)
+    x = np.pad(_short(), 1200)
+    noise = rng.normal(size=x.size) + 1j * rng.normal(size=x.size)
+    shifted = x * np.exp(2j * np.pi * 2000 * np.arange(x.size) / 640000)
+    hits = _read((shifted + 0.36 * noise).astype("c8"))
+    assert [hit.facts for hit in hits] == [{"frame_type": "short", "voltage_v": 230.1}]
+
+
+def test_full_recording_budget(tmp_path):
+    iq = np.pad(_short(), 128000)
+    meta = write_scene(tmp_path, "budget", iq, 868000000, 640000)
+    path = tmp_path / "budget.sigmf-meta"
+    # Feed the bank one real synthetic window, but charge every second of the
+    # enclosing recording. At 640 kS/s the 40 hypotheses cross 1e-6 between these.
+    for seconds, expected in [(90000, Certainty.DECODED), (110000, Certainty.MEASURED)]:
+        recording = replace(meta, samples=seconds * meta.rate_hz)
+        ctx = Context(recording.centre_hz, recording.rate_hz, recording.seconds)
+        bank = windows(path, recording, {Tuning(868000000, 200000)}, blocks=iter([iq]))
+        hits = [hit for _, _, ch, _ in bank for hit in MainsEnergy().examine(ch, ctx)]
+        assert [hit.certainty for hit in hits] == [expected]
+        assert bool(hits[0].facts) == (expected == Certainty.DECODED)
+
+
+def test_explicit_mains_harvest(tmp_path):
+    rate = 640000
+    iq = np.pad(_short(), rate // 5)
     meta = write_scene(tmp_path, "burst", iq, 868000000, rate)
     requests = parse(["868000000:200000:mains-energy"])
     path = tmp_path / "burst.sigmf-meta"
