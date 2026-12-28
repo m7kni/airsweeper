@@ -95,7 +95,8 @@ function spectrum({ low_hz: start, cell_hz: step }, cells, selected, choose) {
   const first = selected ?? 0;
   const size = zoomed ? 1 : cells.at(-1).cell + 1;
   const left = start + first * step;
-  const bottom = h("output", { class: "small quiet" }, "Point to a peak or select a band to zoom.");
+  const bottom = h("output", { class: "small quiet" }, visible.length ?
+    "Point to a peak or select a band to zoom." : "Choose another band or return to the whole sweep.");
   const plot = svg("svg", { viewBox: "0 0 1024 112", preserveAspectRatio: "none", "shape-rendering": "crispEdges", role: "img",
     "aria-label": "Strongest level over the noise floor in dB. Orange marks show signal bins." });
   // Never draw more columns than we have bins. Otherwise even a full trace has holes.
