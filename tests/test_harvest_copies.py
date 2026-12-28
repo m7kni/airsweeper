@@ -377,6 +377,78 @@ def test_receiver_tuning_clues(postgres, tmp_path, reverse, marked, long_slot, s
     assert local_flags == sorted(int(linked or radio == marked) for radio, *_ in inputs)
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("stored", [False, True])
+def test_receiver_rebuild_retries(postgres, tmp_path, reverse, stored):
+    import sqlite3
+    from contextlib import closing
+
+    from airsweeper import cli, listen_conversations
+
+    inputs = [
+        (0, 0, 1, 2, False),
+        (0, 180, None, 4, True),
+        (1, 90, None, 2, True),
+        (2, 95, 2, 2, False),
+    ]
+    if reverse:
+        inputs.reverse()
+    rows = [
+        (
+            "calls",
+            {
+                "mode": "dmr",
+                "frequency_hz": HZ,
+                "seconds": duration,
+                "slot": slot,
+                "recording": f"take{radio}",
+                "receiver": f"receiver{radio}",
+                "utc": f"2026-01-01T00:00:00.{ms:03d}Z",
+                "encrypted": flagged,
+                "status": "encrypted-skip" if flagged else "unknown",
+            },
+        )
+        for radio, ms, slot, duration, flagged in inputs
+    ]
+    if stored:
+        pg, _ = postgres
+        pg.execute(leases.SCHEMA, prepare=False)
+        replica.initialise(pg)
+        for name in dict.fromkeys(row["recording"] for _, row in rows):
+            path = tmp_path / f"{name}.db"
+            with listen_store.run(path, {}) as (db, run_id):
+                listen_store.write(
+                    db, run_id, tmp_path, [item for item in rows if item[1]["recording"] == name]
+                )
+            digest = hashlib.sha256(path.name.encode()).hexdigest()
+            listen_search.sync(pg, path, owner=digest, part="events", digest=digest)
+        snapshots = []
+        for _ in range(3):
+            mark_copies.correct(pg, apply=True)
+            listen_conversations.rebuild(pg, replica=True)
+            snapshots.append(
+                pg.execute("""SELECT e.encrypted,m.copy_of,m.conversation FROM event e
+                JOIN conversation_members m ON m.call=e.id ORDER BY e.t""").fetchall()
+            )
+    else:
+        path = tmp_path / "local.db"
+        with listen_store.run(path, {}) as (db, run_id):
+            listen_store.write(db, run_id, tmp_path, rows)
+        snapshots = []
+        for attempt in range(3):
+            if attempt:
+                assert cli.main(["listen", "conversations", "--database", str(path)]) == 0
+            with closing(sqlite3.connect(path)) as db:
+                snapshots.append(
+                    db.execute("""SELECT c.encrypted,m.copy_of,m.conversation FROM calls c
+                    JOIN conversation_members m ON m.call=c.id ORDER BY c.utc""").fetchall()
+                )
+    assert [[bool(row[0]) for row in snapshot] for snapshot in snapshots] == [
+        [True, True, False, True]
+    ] * 3
+    assert snapshots[0] == snapshots[1] == snapshots[2]
+
+
 def test_call_group_context_across_receivers(postgres, tmp_path):
     pg, _ = postgres
     recordings, original = _receiver_inputs(pg, tmp_path, (1, None, 2), 90)
