@@ -96,7 +96,7 @@ def test_resume_undo_and_reveal_only_answered_calls(world: World) -> None:
     assert second.get(BASE).json()["tests"][0]["done"] == 2
 
 
-def test_words_survive_a_rebuild_and_the_edit_backup(
+def test_results_survive_shifted_keys_recording_removal_and_edit_backup(
     world: World, destination: World, tmp_path: Path
 ) -> None:
     client, selection = pool(world)
@@ -115,10 +115,38 @@ def test_words_survive_a_rebuild_and_the_edit_backup(
         MODELS[1]: (1, 3),
         MODELS[2]: (2, 3),
     }
-    remove(world, "talk")
-    assert client.get(path + "/results").json()["rounds"] == []
-    load(world, calls.recordings()[0], "2")
-    assert client.get(path + "/results").json() == result
+    preference_path = start(client, selection, size=1)
+    now = client.get(preference_path).json()
+    choice = now["texts"].index("blue boat")
+    assert (
+        answer(client, preference_path, now, "best", choice=choice, exact=True).status_code == 200
+    )
+    preference = client.get(preference_path + "/results").json()
+    assert {m["model"]: m["best"] for m in preference["models"]} == {
+        MODELS[0]: 1,
+        MODELS[1]: 1,
+        MODELS[2]: 0,
+    }
+    reports = {path: result, preference_path: preference}
+
+    talk = calls.recordings()[0]
+    talk.rows = [
+        (kind, row | {"sample_offset": row["sample_offset"] + 1000}) for kind, row in talk.rows
+    ]
+    load(world, talk, "2")
+    old = {report["rounds"][0]["key"] for report in reports.values()}
+    assert old.isdisjoint(keys(world).values())
+    for test, report in reports.items():
+        assert client.get(test + "/results").json() == report, (
+            "saved results changed after keys shifted"
+        )
+
+    remove(world, talk.name)
+    for test, report in reports.items():
+        info = client.get(test).json()
+        assert info["done"] == info["total"] == 1
+        assert client.get(test + "/results").json() == report, "saved results changed after removal"
+
     folder = tmp_path / "backup"
     folder.mkdir()
     assert run(world, "backup", folder) == 0

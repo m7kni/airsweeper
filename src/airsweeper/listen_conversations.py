@@ -337,6 +337,8 @@ def rebuild(db, *, replica=False, overrides=()):
 
 
 def _rebuild(db, replica, overrides):
+    if not replica and not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
     target = "call(event_id)" if replica else "calls(id)"
     stamp = "timestamptz" if replica else "TEXT"
     db.execute(f"""CREATE TABLE IF NOT EXISTS conversations(
@@ -347,6 +349,7 @@ def _rebuild(db, replica, overrides):
       ordinal INTEGER NOT NULL, call BIGINT PRIMARY KEY REFERENCES {target} ON DELETE CASCADE,
       copy_of BIGINT REFERENCES {target} ON DELETE CASCADE, speaker TEXT, gap_seconds DOUBLE PRECISION,
       UNIQUE(conversation,ordinal))""")
+    saved_speakers = False
     if replica:
         db.execute("""CREATE OR REPLACE VIEW conversation_parts AS
           SELECT g.id,g.version,g.start_utc,g.end_utc,g.reason,g.uncertain,m.ordinal,
@@ -357,6 +360,24 @@ def _rebuild(db, replica, overrides):
         db.execute(
             "CREATE INDEX IF NOT EXISTS conversation_member_copy ON conversation_members(copy_of)"
         )
+        saved_speakers = (
+            db.execute("""SELECT 1 FROM main.sqlite_schema
+            WHERE type='table' AND name='transcript_speakers'""").fetchone()
+            is not None
+        )
+        if saved_speakers:
+            # Local labels belong to a call within its conversation. Stage all columns,
+            # including optional profile metadata, before replacing the memberships.
+            db.execute("""CREATE TEMP TABLE saved_conversation_speakers AS
+                SELECT s.* FROM main.transcript_speakers s JOIN conversation_members m
+                ON m.call=s.call AND m.conversation=s.conversation""")
+            # Compare against the last grouping, not calls already updated by the writer.
+            db.execute("""CREATE TEMP TABLE saved_speaker_evidence(
+                call INTEGER PRIMARY KEY, speaker TEXT, copy_of BIGINT)""")
+            db.execute("""INSERT INTO temp.saved_speaker_evidence
+                SELECT m.call,m.speaker,m.copy_of FROM temp.saved_conversation_speakers s
+                JOIN conversation_members m ON m.call=s.call""")
+            db.execute("DELETE FROM main.transcript_speakers")
     db.execute("DELETE FROM conversations")
     mark = "%s" if replica else "?"
     values = ",".join([mark] * 6)
@@ -424,6 +445,16 @@ def _rebuild(db, replica, overrides):
             f"INSERT INTO conversation_gaps VALUES ({','.join([mark] * 4)})",
             [(*key, n) for key, n in gaps.items()],
         )
+    if saved_speakers:
+        # Never carry a speaker number into a different conversation's namespace.
+        db.execute("""INSERT INTO main.transcript_speakers
+            SELECT s.* FROM temp.saved_conversation_speakers s JOIN conversation_members m
+                ON m.call=s.call AND m.conversation=s.conversation
+            JOIN temp.saved_speaker_evidence e ON e.call=m.call
+                AND e.speaker IS m.speaker AND e.copy_of IS m.copy_of
+            JOIN calls c ON c.id=m.call AND NOT c.encrypted""")
+        db.execute("DROP TABLE temp.saved_speaker_evidence")
+        db.execute("DROP TABLE temp.saved_conversation_speakers")
     return counts
 
 

@@ -1,0 +1,27 @@
+{
+  "node": "one",
+  "release": "IMAGE_ID",
+  "share_id": "SHARE_ID",
+  "plan": "/input/jobs.jsonl",
+  "dsn_file": "/config/writer.dsn",
+  "spool": "/data",
+  "results": "/results",
+  "workers": 1,
+  "threads": 1,
+  "copy_slots": 1,
+  "budget_mib": 2048,
+  "lease_seconds": 15,
+  "floor_bytes": 100000000,
+  "result_floor_bytes": 100000000,
+  "reserve_bytes": 50000000,
+  "nodes": {
+    "one": {
+      "threads": 1,
+      "budget_mib": 2048
+    },
+    "two": {
+      "threads": 1,
+      "budget_mib": 2048
+    }
+  }
+}
