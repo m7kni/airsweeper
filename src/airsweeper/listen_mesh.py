@@ -1,5 +1,7 @@
 """Explicit LoRa frames, including RP002 inverted downlinks without a payload CRC."""
 
+from bisect import bisect_left
+
 import numpy as np
 from scipy import ndimage
 
@@ -25,8 +27,7 @@ def read(iq, rate, mode, *, owned=None):
     floor = float(percentile(power, 10))
     mask = power > max(2 * floor, float(power.max()) * 1e-4)
     edges = np.flatnonzero(np.diff(mask, prepend=False, append=False)).reshape(-1, 2)
-    fallback = not edges.size
-    if fallback:
+    if not edges.size:
         edges = np.array([[0, len(iq)]])
     widest = next((bw for bw in lora.BANDWIDTHS if bw <= rate), None)
     if widest is None:
@@ -35,8 +36,12 @@ def read(iq, rate, mode, *, owned=None):
     edges = edges[edges[:, 1] - edges[:, 0] >= shortest]
     first, stop = owned or (0, len(iq))
     rows = []
+    burst_headers = {}
+    margin = rate // 1000
     for a, b in edges:
-        if not fallback and not first <= a < stop:
+        # Include the neighbouring burst across a cut: the power edge and
+        # the first complete chirp need not fall on the same side of it.
+        if b + margin <= first or a >= stop + margin:
             continue
         burst = iq[a:b]
         minimum = 0.4 * np.mean(abs(burst) ** 2)
@@ -69,25 +74,32 @@ def read(iq, rate, mode, *, owned=None):
                 continue
             options.extend(matches)
         if not options:
-            # A flat noise floor is not a burst. Search beyond the initial prefix too.
-            if fallback:
-                edges = edges[:0]
-            continue
-        if not first <= a < stop:
             continue
         best, inverted = max(options, key=lambda pair: pair[0].share)
+        header = None
+        if best.factor >= 10 and best.clock:
+            header = a + round(best.clock[0] * rate / best.bandwidth_hz)
+        # Only a neighbour whose preamble reaches this cut can duplicate a weak onset.
+        if not first <= a < stop and (header is None or header < first):
+            continue
         row = _frame(iq[a : b + round(rate / best.bandwidth_hz * 4)], rate, mode, best, inverted, a)
         if row:
-            rows.append(row)
+            if first <= a < stop:
+                rows.append(row)
+            # Header clocks identify the same packet even when the power
+            # rose well before its preamble. Other packets remain eligible.
+            if header is not None:
+                key = (best.bandwidth_hz, best.factor, inverted)
+                burst_headers.setdefault(key, []).append(header)
     # A cut may own just one sample. Use the same scan grid on both sides of it.
     seen = set()
     for start, a, best, inverted in _weak(iq, rate, first, stop):
         if not first <= start < stop or start in seen:
             continue
-        # Strong packets already belong to the burst path, even on a neighbouring cut.
-        margin = rate // 1000
-        pos = np.searchsorted(edges[:, 0], start + margin, side="right") - 1
-        if pos >= 0 and start < edges[pos, 1] + margin:
+        headers = burst_headers.get((best.bandwidth_hz, best.factor, inverted), [])
+        header = a + round(best.clock[0] * rate / best.bandwidth_hz)
+        pos = bisect_left(headers, header - margin)
+        if pos < len(headers) and headers[pos] <= header + margin:
             continue
         row = _frame(iq[a:], rate, mode, best, inverted, a, start=start)
         if row and row[2]["type"] == "PHY frame":
