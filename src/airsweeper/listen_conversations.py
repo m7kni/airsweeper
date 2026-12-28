@@ -279,18 +279,24 @@ def _receiver_groups(parts):
 
 
 def _compatible(first, part):
-    return (
-        first.mode == part.mode
-        and not first.conflict
-        and not part.conflict
-        and first.end > first.start
-        and part.end > part.start
-        and _copy(first, part)
-        and all(
-            a is None or b is None or a == b
-            for a, b in zip(first.clues[1:], part.clues[1:], strict=True)
-        )
-    )
+    """Compare timing on the representatives, but addressing on every tuning."""
+    if (
+        first.mode != part.mode
+        or first.end <= first.start
+        or part.end <= part.start
+        or not _copy(first, part)
+    ):
+        return False
+    # The state in column zero is settled after matching. Every other known
+    # value must agree, including clues supplied only by shorter readings.
+    known = {}
+    for reading in chain((first, part), first.tunings, part.tunings):
+        if reading.conflict:
+            return False
+        for column, value in enumerate(reading.clues[1:]):
+            if value is not None and known.setdefault(column, value) != value:
+                return False
+    return True
 
 
 def _groups(rows, limits, gaps, *, local):
@@ -315,7 +321,7 @@ def _groups(rows, limits, gaps, *, local):
         while at in active:
             members, last, channel = active[at]
             gap = (p.start - max(other.end for other in last)).total_seconds()
-            if not local and gap < 0 and all(_copy(other, p) for other in last):
+            if not local and gap < 0 and all(_compatible(other, p) for other in last):
                 last.append(p)
                 best = max(last, key=lambda c: c.quality)
                 for item in last:
