@@ -191,6 +191,24 @@ def test_pages_and_invalid_measurements(world: World) -> None:
     assert len(set(keys)) == len(keys) == 120
 
 
+def test_filters_before_paging(world: World) -> None:
+    load(world, family(size=56))
+    load(world, faint())
+    burst(world, 3300, 3, count=55)
+    catch_up(world)
+    client = world.browser()
+    clear = client.get(URL, params={"bandwidth_hz": 12000, "modulation": "FSK"}).json()
+    assert [row["snr_db"] for row in clear["items"]] == [11]
+    assert clear["after"] is None
+    for noise in (0, 1):
+        params = {"view": "faint", "noise": noise, "bandwidth_hz": "8000..9000"}
+        energy = client.get(URL, params=params).json()
+        assert [row["bandwidth_hz"] for row in energy["items"]] == [9000] * 5
+        assert energy["after"] is None
+        missing = client.get(URL, params=params | {"symbol_rate": "0..2000"}).json()
+        assert missing["items"] == [] and missing["after"] is None
+
+
 def test_faint_pages(world: World) -> None:
     load(world, faint())
     load(world, family(size=1))
@@ -221,7 +239,8 @@ def test_faint_pages(world: World) -> None:
     filtered = client.get(URL, params={"view": "faint", "modulation": "FSK"}).json()
     assert filtered["items"][0]["seconds"] is None
     blank = client.get(URL, params={"view": "faint", "bandwidth_hz": "0..9000"}).json()
-    assert blank["items"] == [] and blank["after"] == filtered["after"]
+    assert [row["bandwidth_hz"] for row in blank["items"]] == [9000] * 5
+    assert blank["after"] is None and filtered["after"]
     assert world.pg.execute("SELECT count(*) FROM viewer_derived.unknown_signal").fetchone() == (2,)
     world.pg.execute("DROP TABLE radio.burst")
     assert client.get(URL, params={"view": "faint"}).json()["items"] == []
