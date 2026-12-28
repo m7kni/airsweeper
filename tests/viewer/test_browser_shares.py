@@ -62,12 +62,24 @@ def test_browser_shares_cover_each_check_once(tmp_path: Path) -> None:
         recipe, *checks = result.stdout.splitlines()
         assert recipe == "viewer-check"
         assert len(checks) in (2, 3)
+        assert checks == sorted(checks)
         selected.extend(checks)
     assert sorted(selected) == sorted(names)
+    result = run("10/12")
+    assert result.returncode == 0
+    recipe, name = result.stdout.splitlines()
+    assert recipe == "viewer-check" and name in names
     for invalid in ("0/4", "5/4", "1/0", "12/12", "all"):
         result = run(invalid)
         assert result.returncode != 0
         assert not result.stdout
+
+    bad_name = folder / "check_bad-name.py"
+    bad_name.touch()
+    result = run("1/1")
+    assert result.returncode != 0
+    assert not result.stdout
+    bad_name.unlink()
 
     just.write_text("#!/bin/sh\nexit 7\n")
     assert run("1/4").returncode == 7
