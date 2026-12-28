@@ -2,11 +2,13 @@
 
 Speech is told from data by its rhythm: syllables and pauses move its level by several dB a few times a second. The
 level of data moves less, and at random from one moment to the next. The energy of speech stays between about 300 and 3,000 Hz and spreads over many frequencies. CTCSS tones and DCS (a 23-bit Golay word
-at 134.4 bit/s) follow ETSI TS 103 236 and TIA-603.
+at 134.4 bit/s) follow ETSI TS 103 236 and TIA-603. Bell 202 uses 1200 and 2200 Hz
+for 1200 bit/s packet radio.
 """
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
@@ -156,30 +158,103 @@ class Speech:
         return self.rhythm_db - 2.0
 
 
-def speech(audio: NDArray[np.floating], noise_shape: str) -> Speech:
+def _signal_frames(
+    band: NDArray[np.float64], hz: NDArray[np.float64], level: NDArray[np.float64]
+) -> NDArray[np.bool_]:
+    """Test steady runs separately so a loud call cannot mask quieter audio."""
+    # Split on a level step or a change to broadband audio, even if the
+    # transmitter stays keyed. Include frames spanning two adjacent tones.
+    lobes = band[:, :-2] + band[:, 1:-1] + band[:, 2:]
+    tonal = lobes.max(axis=1) / level
+    middle = band[:, (hz >= 800) & (hz <= 2600)].sum(axis=1)
+    bass = band[:, hz < 800].sum(axis=1)
+    packet = (middle > 0.75 * level) & (bass < 0.1 * level)
+    candidate = (tonal > 0.4) | packet
+    db = 10 * np.log10(level)
+    step = np.abs(np.diff(db)) > 6
+    edges = np.flatnonzero(step | np.diff(candidate)) + 1
+    bounds = np.r_[0, edges, level.size]
+    mask = np.zeros(level.size, dtype=bool)
+    for start, end in itertools.pairwise(bounds):
+        if not candidate[start] or end - start < 3:
+            continue
+        run = slice(start, end)
+        # A stepped call stays within one Hann main lobe between changes.
+        # Bell 202 fills the middle band with little bass at a steady level.
+        total = level[run].sum()
+        if np.mean(tonal[run] > 0.8) >= 0.5 or (
+            middle[run].sum() > 0.85 * total
+            and bass[run].sum() < 0.05 * total
+            and np.std(db[run]) < 2.0
+        ):
+            mask[run] = True
+    return mask
+
+
+def speech(
+    audio: NDArray[np.floating], noise_shape: str, *, reject_signalling: bool = False
+) -> Speech:
     """Judge audio at 8 kHz. noise_shape is "flat" for AM and SSB, "rising" for an FM discriminator."""
     frame = 256
     count = audio.size // frame
     if count < 12:
         return Speech(0, 0, 1, 0, 0)
     frames = audio[: count * frame].reshape(count, frame) * np.hanning(frame)
-    power = np.abs(fft.rfft(frames, axis=1)) ** 2
     hz = np.fft.rfftfreq(frame, 1 / AUDIO_HZ)
     voice = (hz >= 300) & (hz <= 3000)
     above = (hz >= 3400) & (hz <= 3900)
     # noise in the voice band, judged from just above it
     weight = hz**2 if noise_shape == "rising" else np.ones_like(hz)
-    noise = np.median(power[:, above].mean(axis=1)) / weight[above].mean() * weight
-    clean = np.maximum(power - noise, 0)
+
+    def denoise(rows: NDArray[np.float64]) -> NDArray[np.float64]:
+        power = np.abs(fft.rfft(rows, axis=1)) ** 2
+        noise = np.median(power[:, above].mean(axis=1)) / weight[above].mean() * weight
+        return np.maximum(power - noise, 0)
+
+    clean = denoise(frames)
     level = clean[:, voice].sum(axis=1) + 1e-12
+    original = _judge(clean, level, hz, voice, frame)
+    if not reject_signalling:
+        return original
+    excluded = _signal_frames(clean[:, voice], hz[voice], level)
+    # A few matching frames are not enough to overturn a weak call.
+    if 10 * np.count_nonzero(excluded) < count:
+        return original
+    indices = np.flatnonzero(~excluded)
+    if indices.size < 12:
+        return Speech(0, 0, 1, 0, 0)
+    # Re-estimate the noise without the signalling. The remaining frames
+    # may veto the original verdict, never promote it or raise its score.
+    retained = denoise(frames[indices])
+    remaining = _judge(retained, retained[:, voice].sum(axis=1) + 1e-12, hz, voice, frame, indices)
+    return remaining if remaining.margin_db < 0 else original
+
+
+def _judge(
+    clean: NDArray[np.float64],
+    level: NDArray[np.float64],
+    hz: NDArray[np.float64],
+    voice: NDArray[np.bool_],
+    frame: int,
+    indices: NDArray[np.intp] | None = None,
+) -> Speech:
     loud = float(np.percentile(level, 90))
     on = level > loud * 1e-3
+    if indices is not None:
+        # After removing a burst even the 90th percentile may be an off-air
+        # frame, so the logarithm floor must not count as activity.
+        on &= level > 1e-12
     heard = level[on]
     if heard.size < 12:
         return Speech(0, 0, 1, 0, 0)
     rhythm = float(np.std(10 * np.log10(np.maximum(heard, loud * 3e-3))))
     moves = 10 * np.log10(np.maximum(level, loud * 3e-3))
     pairs = on[1:] & on[:-1]
+    if indices is not None:
+        # Do not measure rhythm across a removed interval.
+        pairs &= np.diff(indices) == 1
+        if pairs.sum() < 2 or not np.ptp(moves[1:][pairs]) or not np.ptp(moves[:-1][pairs]):
+            return Speech(0, 0, 1, 0, 0)
     slow = float(np.corrcoef(moves[1:][pairs], moves[:-1][pairs])[0, 1]) if rhythm > 0 else 0.0
     mean = clean[on].mean(axis=0)
     total = float(mean[hz > 260].sum()) + 1e-12
@@ -283,7 +358,7 @@ RHYTHM = Fact("dB", 0, 60)
 
 class NarrowFm:
     name = "nfm-voice"
-    version = 2
+    version = 3
     scope = "channel"
     types = ("nfm-voice",)
     needs: tuple[str, ...] = ()
@@ -311,7 +386,7 @@ class NarrowFm:
         audio = np.clip(audio, -8000, 8000)
         tone = ctcss(audio)
         code = dcs(audio) if tone is None else None
-        judged = speech(audio, "rising")
+        judged = speech(audio, "rising", reject_signalling=True)
         spoken = judged.margin_db
         if spoken < 0 and tone is None and code is None:
             return
