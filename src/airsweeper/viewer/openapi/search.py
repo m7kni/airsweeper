@@ -155,7 +155,10 @@ SCHEMAS = {
             state=enum("done", "waiting", "no_speech", "failed", "none", "not_possible"),
             text=nullable(S),
             model=nullable(S),
-            optional={"segments": _SEGMENTS},
+            optional={
+                "segments": _SEGMENTS,
+                "alternative": obj(text=S, agreeing=I, tunings=I),
+            },
         ),
     ),
     "ConversationDetail": either(
