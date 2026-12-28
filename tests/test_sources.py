@@ -4,15 +4,20 @@ from __future__ import annotations
 
 import ctypes
 import os
+import signal
 import threading
 import time
 from collections.abc import Callable
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
 
+from airsweeper.sources import airspy, rtlsdr
 from airsweeper.sources.airspy import Airspy, _Transfer
 from airsweeper.sources.base import SETTLE_S, Pace, SourceError, Writer
 from airsweeper.sources.rtlsdr import RtlSdr, serials
@@ -88,9 +93,10 @@ def test_another_rate_than_asked_for_is_an_error(share: float) -> None:
 class Library:
     """Sends a rising count as samples, so that a missing or repeated one shows."""
 
-    def __init__(self, refuse: str = "", drop: int = 0) -> None:
+    def __init__(self, refuse: str = "", drop: int = 0, *, stall: bool = False) -> None:
         self.refuse = refuse
         self.drop = drop
+        self.stall = stall
         self.calls: list[tuple[str, int]] = []
         self.running = threading.Event()
         self.thread: threading.Thread | None = None
@@ -105,8 +111,22 @@ class Library:
             out[0], out[1] = 2_500_000, 10_000_000
         return 0
 
+    def airspy_open(self, out: Any) -> int:
+        self.calls.append(("airspy_open", 0))
+        if self.refuse == "airspy_open":
+            return -1
+        out._obj.value = 1  # an invented handle, never dereferenced
+        return 0
+
+    def airspy_close(self, device: Any) -> int:
+        self.calls.append(("airspy_close", device.value))
+        return 0
+
     def airspy_start_rx(self, device: Any, callback: Any, context: Any) -> int:
+        self.calls.append(("airspy_start_rx", 0))
         self.running.set()
+        if self.stall:
+            return 0
 
         def send() -> None:
             sent = 0
@@ -124,9 +144,10 @@ class Library:
         return 0
 
     def airspy_stop_rx(self, device: Any) -> int:
+        self.calls.append(("airspy_stop_rx", 0))
         self.running.clear()
-        assert self.thread
-        self.thread.join()
+        if self.thread is not None:
+            self.thread.join()
         return 0
 
     def __getattr__(self, name: str) -> Any:
@@ -198,6 +219,49 @@ def test_airspy_that_refuses_is_an_error(tmp_path: Path) -> None:
         Airspy(library=Library(refuse="airspy_open"))
 
 
+def test_capture_driver_airspy_tunes_before_receiving(tmp_path: Path) -> None:
+    library = Library()
+    path = tmp_path / "iq"
+    Airspy(library=library).capture(100_000_000, RATE, 0.01, 14.0, path)
+    assert library.calls.index(("airspy_set_freq", 100_000_000)) < library.calls.index(
+        ("airspy_start_rx", 0)
+    ), "Airspy started receiving before tuning"
+
+
+def test_capture_driver_airspy_stall_is_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(stall=True)
+    ticks = iter((0.0, 10.0))
+    monkeypatch.setattr(airspy, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    with pytest.raises(SourceError, match="no samples"):
+        Airspy(library=library).capture(100_000_000, RATE, 0.01, 14.0, tmp_path / "iq")
+    assert not library.running.is_set()
+
+
+@pytest.mark.parametrize("serial", ["not-hex", "-1", "1" + "0" * 16])
+def test_capture_driver_airspy_rejects_invalid_serial_before_open(serial: str) -> None:
+    library = Library()
+    with pytest.raises(SourceError, match="hexadecimal"):
+        Airspy(serial, library=library)
+    assert library.calls == []
+
+
+@pytest.mark.parametrize("setting", ["airspy_set_sample_type", "airspy_set_rf_bias"])
+def test_capture_driver_airspy_closes_after_initial_setting_fails(setting: str) -> None:
+    library = Library(refuse=setting)
+    with pytest.raises(SourceError, match="AIRSPY_ERROR_MADE_UP"):
+        Airspy(library=library)
+    assert [call for call in library.calls if call[0] == "airspy_close"] == [("airspy_close", 1)]
+
+
+@pytest.mark.parametrize(("gain", "expected"), [(-2.0, 0), (25.0, 21)])
+def test_capture_driver_airspy_clamps_gain(tmp_path: Path, gain: float, expected: int) -> None:
+    library = Library()
+    Airspy(library=library).capture(100_000_000, RATE, 0.01, gain, tmp_path / "iq")
+    assert ("airspy_set_linearity_gain", expected) in library.calls
+
+
 PROGRAM = """#!/usr/bin/env python3
 import sys, time
 arguments = sys.argv[1:]
@@ -216,16 +280,21 @@ sys.stdout.buffer.write((bytes(range(250)) * (count // 250 + 1))[: count if GOOD
 def _program(
     folder: Path, monkeypatch: pytest.MonkeyPatch, good: bool = True, stuck: bool = False
 ) -> Path:
-    path = folder / "rtl_sdr"
+    arguments = folder / "arguments"
     text = (
-        PROGRAM.replace("WHERE", repr(str(folder / "arguments")))
+        PROGRAM.replace("WHERE", repr(str(arguments)))
         .replace("GOOD", str(good))
         .replace("STUCK", str(stuck))
     )
+    _install_program(folder, monkeypatch, text)
+    return arguments
+
+
+def _install_program(folder: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> None:
+    path = folder / "rtl_sdr"
     path.write_text(text)
     path.chmod(0o755)
     monkeypatch.setenv("PATH", str(folder), prepend=":")
-    return folder / "arguments"
 
 
 def test_rtlsdr_lists_radios(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -261,6 +330,80 @@ def test_rtlsdr_with_no_samples_is_an_error(
     _program(tmp_path, monkeypatch, good=False)
     with pytest.raises(SourceError, match="no samples"):
         RtlSdr().capture(433_000_000, 2_048_000, 0.1, 28.0, tmp_path / "iq")
+
+
+def test_capture_driver_rtlsdr_keeps_complete_pairs_across_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class OddChunks(BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            return super().read(3 if size is None or size < 0 else min(size, 3))
+
+    child = MagicMock()
+    child.stdout = OddChunks(bytes(range(21)))
+    child.__enter__.return_value = child
+    child.poll.return_value = child.wait.return_value = 0
+    monkeypatch.setattr(rtlsdr, "which", lambda _: "rtl_sdr")
+    monkeypatch.setattr(rtlsdr.subprocess, "Popen", lambda *args, **kwargs: child)
+    monkeypatch.setattr(rtlsdr.select, "select", lambda *args: ([child.stdout], [], []))
+
+    # Five pairs settle the radio. Another five follow, with one unpaired byte at EOF.
+    path = tmp_path / "iq"
+    captured = RtlSdr().capture(433_000_000, 100, 0.1, 28.0, path)
+    assert path.read_bytes() == bytes(range(10, 20))
+    assert captured.samples == 5
+
+
+def test_capture_driver_rtlsdr_reports_stderr_on_partial_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_program(
+        tmp_path,
+        monkeypatch,
+        """#!/usr/bin/env python3
+import sys
+# More than a pipe can hold. The child must be able to report this before sending samples.
+sys.stderr.buffer.write(b"." * (128 * 1024) + b"\\ninvented device failed\\n")
+sys.stdout.buffer.write(b"\\x00" * 100_008)
+sys.exit(7)
+""",
+    )
+    monkeypatch.setattr(rtlsdr, "PATIENCE_S", 2.0)
+    with pytest.raises(SourceError, match="invented device failed"):
+        RtlSdr().capture(433_000_000, RATE, 0.01, 28.0, tmp_path / "iq")
+
+
+@pytest.mark.parametrize("graceful", [True, False], ids=["terminates", "needs-kill"])
+def test_capture_driver_rtlsdr_tries_term_before_kill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, graceful: bool
+) -> None:
+    stopped = tmp_path / "stopped"
+    _install_program(
+        tmp_path,
+        monkeypatch,
+        f"""#!/usr/bin/env python3
+import signal, sys, time
+from pathlib import Path
+
+def stop(*_):
+    Path({str(stopped)!r}).write_text("SIGTERM")
+    if {graceful!r}:
+        sys.exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+sys.stdout.buffer.write(b"\\x00" * 100_008)
+sys.stdout.buffer.flush()
+while True:
+    time.sleep(1)
+""",
+    )
+    exit_codes: list[int] = []
+    monkeypatch.setattr(rtlsdr.diagnostics, "log", lambda _, *, code: exit_codes.append(code))
+    captured = RtlSdr().capture(433_000_000, RATE, 0.000004, 28.0, tmp_path / "iq")
+    assert captured.samples == 4
+    assert stopped.exists(), "rtl_sdr did not receive SIGTERM"
+    assert stopped.read_text() == "SIGTERM"
+    assert exit_codes == [0 if graceful else -signal.SIGKILL]
 
 
 RADIO = """#!/usr/bin/env python3
