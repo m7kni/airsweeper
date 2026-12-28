@@ -495,6 +495,8 @@ airsweeper listen query --protocol mpt --format csv --output frames.csv
 airsweeper listen query --kind positions --format geojson --output fixes.geojson
 ```
 
+To take a snapshot while the store is in use, use SQLite’s `.backup` command in a private folder and close the backup before reading it. Never copy the main file alone from a store in use. The write-ahead log (`listen.db-wal`) can hold committed results that an immutable reader would miss. The reader refuses a non-empty log. Do not delete it. Alternatively, close every connection cleanly and keep the store closed while using it as a snapshot. Keep the folder private (mode `0700`) and the files private (mode `0600`).
+
 Query defaults to JSON lines from `calls/listen.db`. Use `--from` and `--to` for a time range, `--words` for an indexed phrase or `--text` for a substring. Export to a new file. An import reads the named folders and leaves the reports in place. A position needs an explicit passing check, including on import. Older reports without a check need a fresh decode.
 
 The packet modes `mpt` and `telemetry-4fsk` require both storage options. The telemetry reader saves unstuffed octets after checking the HDLC frame. Tests use generated signals.

@@ -51,22 +51,28 @@ def page_identity(fields: dict) -> str:
     )
 
 
-def check_private(path: Path) -> None:
-    """Check ownership and permissions of existing store paths without creating anything."""
-    for p in [path.parent, path, Path(str(path) + "-shm"), Path(str(path) + "-wal")]:
+def check_private(path: Path, *, immutable: bool = False) -> None:
+    """Check private paths and reject a non-empty WAL for an immutable snapshot."""
+    wal = Path(str(path) + "-wal")
+    for p in [path.parent, path, Path(str(path) + "-shm"), wal]:
         try:
             info = p.lstat()
         except FileNotFoundError:
             continue
         if stat.S_ISLNK(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError("listen needs a private database and folder")
+        # SQLite ignores the WAL in immutable mode, even for committed rows.
+        if immutable and p == wal and info.st_size:
+            raise ValueError(
+                f"{path}: non-empty WAL. Close all connections cleanly or use a SQLite backup."
+            )
 
 
 def _open(
     path: Path, *, read_only: bool = False, allow_feed: bool = False, immutable: bool = False
 ) -> sqlite3.Connection:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    check_private(path)
+    check_private(path, immutable=immutable)
     if read_only:
         return _connect(path, read_only=True, allow_feed=allow_feed, immutable=immutable)
     # Serialise the first WAL change too. SQLite cannot change journal
