@@ -12,6 +12,7 @@ from http.client import HTTPException
 
 import numpy as np
 
+from airsweeper import listen_service_metrics as service_metrics
 from airsweeper import telemetry
 from airsweeper.listen.speech_backend import MAX_ATTEMPTS, Retries, SpeechBackend
 from airsweeper.listen.speech_windows import joined, plan, validate_vad
@@ -267,6 +268,7 @@ class _AutomaticBackend:
 
 def _save(db, run, row, config, result, counts):
     if result is None:
+        service_metrics.transcript("deferred")
         counts["deferred"] += 1
         return
     failure = result if isinstance(result, str) else None
@@ -297,6 +299,7 @@ def _save(db, run, row, config, result, counts):
         )
         attempts = saved.fetchone()
     status = "failed" if failure else "transcribed" if text else "empty"
+    service_metrics.transcript(failure or status)
     counts[status if saved.rowcount else "superseded"] += 1
     return attempts[0] if attempts else None
 
@@ -346,6 +349,7 @@ def process(db, run, config, call, counts, lock, retries: Retries[tuple[str, int
                         retries.record((engine.model, row["id"]), result, attempts)
             except BlockingIOError:
                 counts["deferred"] += 1
+                service_metrics.transcript("deferred")
                 return
     if not counts["deferred"] and not counts["failed"]:
         telemetry.oldest(None)

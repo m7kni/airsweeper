@@ -4,10 +4,20 @@ import hashlib
 import json
 from datetime import datetime
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
 from airsweeper import cli, listen_embed, listen_search, listen_store
+from tests.test_listen_service_telemetry import (
+    MARKERS,
+    assert_no_payload,
+    attributes,
+    metric_points,
+)
+from tests.test_telemetry import signals
+
+pytest_plugins = ("tests.test_listen_service_telemetry",)
 
 
 def test_filter_and_permissions(tmp_path):
@@ -365,6 +375,116 @@ def test_sync_recording_replay(postgres, tmp_path, capsys):
     assert pg.execute(sequence).fetchone()[0] == allocated + 1
     assert pg.execute(recordings).fetchall() == after
     assert pg.execute(parties).fetchall() == [extended]
+
+
+def test_embedding_service_reservation_telemetry(
+    postgres, tmp_path, local_otlp, service, monkeypatch
+):
+    import tiktoken
+
+    # The real encoding loader can fetch a vocabulary. Counts for this proof
+    # come from a small local stand-in; the database and sender are real.
+    monkeypatch.setattr(
+        tiktoken, "get_encoding", lambda _: SimpleNamespace(encode_ordinary=str.split)
+    )
+    receiver = local_otlp
+    pg, dsn = postgres
+    address, replies, requests = service
+    config = tmp_path / "settings"
+    config.write_text(
+        json.dumps(
+            {
+                "address": address,
+                "model": "example",
+                "dimensions": 2,
+                "price_per_million": "0.13",
+                "tokens_per_day": 100,
+                "headers": {"Example": MARKERS[3]},
+            }
+        )
+    )
+    config.chmod(0o600)
+    args = ["listen", "embed", "--dsn-file", str(dsn), "--settings", str(config)]
+    listen_search.initialise(pg)
+    source = tmp_path / "source.db"
+    rejection_classes = {}
+    for i, (text, status) in enumerate(
+        [
+            ("Please bring the spare batteries.", 200),
+            (f"Please bring the {MARKERS[1]} box.", 429),
+            (f"Please bring the {MARKERS[1]} crate.", 503),
+        ]
+    ):
+        with listen_store.run(source, {"data": True}) as (db, run):
+            listen_store.write(
+                db,
+                run,
+                tmp_path,
+                [
+                    (
+                        "messages",
+                        {
+                            "mode": "pocsag",
+                            "mhz": 100,
+                            "utc": f"2025-01-01T00:00:0{i}Z",
+                            "recording": "generated",
+                            "passed": True,
+                            "check": "test",
+                            "text": text,
+                        },
+                    )
+                ],
+                {"path": "generated", "uid": "1" * 64},
+            )
+        listen_search.sync(pg, source)
+        body = json.dumps(
+            {"data": [{"index": 0, "embedding": [1, 0]}], "extra": MARKERS[2]}
+        ).encode()
+        replies.append((status, body))
+        old_tokens = pg.execute("SELECT coalesce(sum(tokens),0) FROM radio.budget").fetchone()[0]
+        receiver.clear()
+        assert cli.main([*args, "--execute"]) == int(status != 200)
+        tokens, dollars = pg.execute("SELECT sum(tokens),sum(dollars) FROM radio.budget").fetchone()
+        points = metric_points(receiver, "radio.embedding.tokens.sent", "sum")
+        assert [p.as_int for p in points] == [tokens - old_tokens], (
+            "expected committed reservation tokens in OTLP"
+        )
+        shares = metric_points(receiver, "radio.embedding.budget.used", "gauge")
+        assert {attributes(p)["radio.budget.period"]: p.as_double for p in shares} == {
+            # PostgreSQL sums bigint into Decimal; OTLP ratios are doubles.
+            "day": pytest.approx(float(tokens / 100)),
+            "lifetime": pytest.approx(float(dollars / 10)),
+        }
+        points = metric_points(receiver, "http.client.request.duration", "histogram")
+        (duration,) = [attributes(p) for p in points]
+        logs, spans, _ = signals(receiver)
+        (client,) = [attributes(span) for span in spans if span.kind == span.SPAN_KIND_CLIENT]
+        for fields in (duration, client):
+            assert fields["http.response.status_code"] == status
+            assert fields.get("error.type") == (str(status) if status != 200 else None)
+            assert "gen_ai.request.model" not in fields
+        failures = [attributes(log) for log in logs if log.body.string_value == "failure"]
+        if status == 200:
+            assert not failures
+        else:
+            (failure,) = failures
+            rejection_classes[status] = failure["exception.type"]
+            assert failure["exception.message"] == "Operation failed"
+            assert "listen_embed.py:" in failure["exception.stacktrace"]
+            assert all(b"embedding request failed" not in body for _, body in receiver)
+        assert requests[-1][1]["Example"] == MARKERS[3]
+        assert json.loads(requests[-1][2])["input"] == [text]
+        assert_no_payload(receiver, requests)
+    # A reserved failure never sends again or spends twice.
+    assert cli.main([*args, "--execute"]) == 0
+    assert len(requests) == 3
+    assert pg.execute("SELECT sum(tokens),sum(dollars) FROM radio.budget").fetchone() == (
+        tokens,
+        dollars,
+    )
+    assert rejection_classes == {429: "EmbeddingRejectedError", 503: "EmbeddingRejectedError"}, (
+        "expected a safe exception class for both gateway refusals"
+    )
 
 
 def test_existing_empty_schema(postgres):

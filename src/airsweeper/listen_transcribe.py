@@ -13,7 +13,7 @@ import sys
 import time
 import tomllib
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
@@ -22,7 +22,12 @@ from urllib.parse import urlsplit
 import numpy as np
 from scipy.signal import resample_poly
 
-from airsweeper import diagnostics, listen_store, telemetry
+from airsweeper import (
+    diagnostics,
+    listen_store,
+    telemetry,
+)
+from airsweeper import listen_service_metrics as service_metrics
 from airsweeper.detectors.analogue import AUDIO_HZ, speech
 from airsweeper.listen.speech_backend import MAX_ATTEMPTS, Retries, SpeechBackend, retryable
 from airsweeper.listen.speech_windows import joined, plan
@@ -94,11 +99,12 @@ def _request(endpoint: str, model: str, mp3: bytes, *, prompt: str = "") -> dict
         + f"\r\n--{boundary}--\r\n".encode()
     )
     client = HTTPConnection(url.hostname or "", url.port, timeout=60)
-    try:
+    with service_metrics.speech_post(model), closing(client):
         client.request(
             "POST", url.path, body, {"Content-Type": "multipart/form-data; boundary=" + boundary}
         )
         response = client.getresponse()
+        service_metrics.response_status(response.status)
         if response.status != 200:
             if response.status in (401, 403, 404, 405) or 300 <= response.status < 400:
                 raise RuntimeError("speech service configuration")
@@ -116,8 +122,6 @@ def _request(endpoint: str, model: str, mp3: bytes, *, prompt: str = "") -> dict
                     raise RuntimeError("speech model unavailable")
             raise RequestFailure(response.status)
         return json.loads(response.read())
-    finally:
-        client.close()
 
 
 def _pcm(mp3: bytes, rate: int = AUDIO_HZ) -> np.ndarray:
@@ -262,7 +266,8 @@ def _read(mp3: bytes, config: Settings | Parakeet) -> tuple:
     words = _words(text)
     if len(words) < 2:
         return unclear
-    second = _candidate(_request(config.endpoint, config.verifier, mp3), audio)
+    with service_metrics.verification():
+        second = _candidate(_request(config.endpoint, config.verifier, mp3), audio)
     if (
         second is None
         or language != second[0]
@@ -434,6 +439,13 @@ def _process(
         last = rows[-1]["id"]
         try:
             for row, result in backend.read(rows, lock):
+                service_metrics.transcript(
+                    "deferred"
+                    if result is None
+                    else result
+                    if isinstance(result, str)
+                    else result[0]
+                )
                 if result is None:
                     counts["deferred"] += 1
                     continue
@@ -444,6 +456,7 @@ def _process(
             if telemetry.enabled():
                 age()
             counts["deferred"] += 1
+            service_metrics.transcript("deferred")
             return
 
 
@@ -504,6 +517,7 @@ def _profile(*, backend=None, **settings) -> Automatic | Cohere | Parakeet | Set
             raise ValueError
 
 
+@service_metrics.command()
 def command(argv: list[str]) -> int:
     """Process each pending MP3 once, reporting only counts and elapsed time."""
     parser = argparse.ArgumentParser(prog="airsweeper listen transcribe")
@@ -588,4 +602,5 @@ def command(argv: list[str]) -> int:
         print(f"Transcription failed ({type(error).__name__})", file=sys.stderr)
         return 1
     finally:
+        service_metrics.flush_traces()
         telemetry.shutdown()
