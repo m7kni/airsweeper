@@ -11,7 +11,7 @@ from airsweeper.viewer.refresh import alerts
 from tests.viewer.data import Recording, calls
 from tests.viewer.test_alerts import enable, inbox, post
 from tests.viewer.test_calls import keys
-from tests.viewer.test_edits import World, world
+from tests.viewer.test_edits import World, change, world
 from tests.viewer.test_follows import GROUP, follow
 from tests.viewer.test_receptions import _choose, _read
 from tests.viewer.test_refresh import catch_up, load, on
@@ -173,3 +173,50 @@ def test_reload_keeps_an_unlisted_alert_and_its_preferred_copy(world: World) -> 
         world.pg.execute("SELECT key FROM viewer.follow_seen WHERE follow=%s", (key,)).fetchall()
         == []
     )
+
+
+@pytest.mark.parametrize("write", ["seen", "alert"])
+def test_receipt_before_refresh_keeps_reload_history(world: World, write: str) -> None:
+    client = world.browser()
+    alert = enable(client, name="Existing", search={"q": "kind:call"})
+    first = receive(world)
+    catch_up(world)
+    assert inbox(client)["Existing"]["unread"]["items"][0]["key"] == first["key"]
+    change(client, "note", "Keep this note", first["key"])
+    second = receive(world, 2)
+    catch_up(world)
+    _choose(client, _read(client, second)["items"], first)
+
+    shifted = receive(world, shift=0.05)
+    assert shifted["key"] != first["key"]
+    # The importer has published the replacement, but refresh has not seen it.
+    if write == "seen":
+        path = follow(client, GROUP)
+        report = client.get(path)
+        assert report.status_code == 200, report.text
+        assert shifted["key"] in {item["key"] for item in report.json()["items"]}
+        marked = client.post(path + "/seen", json={"marker": report.json()["marker"]})
+        assert marked.status_code == 200, marked.text
+    else:
+        enable(client, count=2, name="Baseline", search={"q": "kind:call"})
+
+    catch_up(world)
+    notes = world.pg.execute(
+        "SELECT key,text FROM viewer.note WHERE recording=%s", (shifted["recording"],)
+    ).fetchall()
+    assert notes == [(shifted["key"], "Keep this note")], "An early receipt orphaned the note"
+    copies = _read(client, second)
+    assert copies["decided"]
+    assert [item["key"] for item in copies["items"] if item["preferred"]] == [shifted["key"]]
+    keys_seen = world.pg.execute(
+        "SELECT ref FROM viewer.alert_key WHERE follow=%s", (alert,)
+    ).fetchall()
+    assert any(ref.startswith(shifted["key"]) for (ref,) in keys_seen)
+    assert not any(ref.startswith(first["key"]) for (ref,) in keys_seen)
+    unread = inbox(client)["Existing"]["unread"]
+    assert unread["count"] == 1
+    assert [item["key"] for item in unread["items"]] == [shifted["key"]]
+    if write == "seen":
+        assert client.get(path).json()["items"] == []
+    else:
+        assert inbox(client)["Baseline"]["unread"] is None
