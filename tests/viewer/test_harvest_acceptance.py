@@ -135,7 +135,8 @@ def test_import_acceptance_single_source(postgres, tmp_path, monkeypatch, legacy
     settings, store, _, records = export(tmp_path, dsn)
     monkeypatch.chdir(tmp_path)
     header = dict(records[0], expected=1, artifacts=int(not legacy), legacy=int(legacy))
-    selected = dict(records[2 if legacy else 1], loaded=None)
+    selected = records[2 if legacy else 1]
+    selected["loaded"] = None
     Path(selected["metadata"]).unlink()
     args = arguments(tmp_path / "export", [header, selected], expected=1)
     source = ["--legacy", str(store.relative_to(tmp_path))] if legacy else []
