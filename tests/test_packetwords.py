@@ -14,7 +14,7 @@ def _burst(mode, damaged=False, corrected=False):
     if mode == "ax25":
         bits = hdlc.frame(hdlc.ax25("TEST1", "TEST2", 3, 240, b"\0\0"))
         if damaged:
-            bits[128] ^= 1  # Clear information bit, leaving flags and stuffing intact.
+            bits[136] ^= 1  # Away from the four ones at the end of the PID.
         modem = hdlc.bell202
     else:
         word = bytearray(packet.fx_frame(b"\0\0", damage_fcs=damaged))
