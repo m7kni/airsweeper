@@ -14,7 +14,7 @@ from airsweeper.viewer import content, files, paging, receptions
 from airsweeper.viewer.api.changes import body, tables
 from airsweeper.viewer.api.search import _filter
 from airsweeper.viewer.api.summary import _name, _open, _public
-from airsweeper.viewer.edits import store
+from airsweeper.viewer.edits import items, store
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.query import Filter, match, search
 
@@ -159,6 +159,7 @@ async def seen(request: Request) -> JSONResponse:
     key = request.path_params["id"]
     place = paging._open(str((await body(request)).get("marker", "")))
     async with tables(request.app.state.db.edit()) as conn:
+        await store.lock(conn)
         rows = await conn.execute(
             """UPDATE viewer.follow SET marked=%s,revision=%s WHERE listed AND id=%s AND revision=%s
             RETURNING filters""",
@@ -168,12 +169,15 @@ async def seen(request: Request) -> JSONResponse:
             raise Problem("stale", _STALE, 409)
         found = await match.compile(conn, Filter.read(row[0]), place.marker)
         sql = f"""WITH fits AS MATERIALIZED ({_FITS.format(where=found.where)}),
+            {items.remembering("SELECT id FROM fits")},
             remember AS (INSERT INTO viewer.follow_seen(follow,recording,key)
                 SELECT %(follow)s,recording,key FROM fits ON CONFLICT DO NOTHING)
-            {_CHECK}"""
+            SELECT ({_CHECK}),{items.DEFERRED}"""
         rows = await conn.execute(sql.encode(), found.params | {"follow": key})
-        if await rows.fetchone() != (place.uid,):
+        [(checksum, deferred)] = await rows.fetchall()
+        if checksum != place.uid:
             raise Problem("stale", _STALE, 409)  # rollback the mark too
+        await items.finish_remembering(conn, deferred)
     return JSONResponse({"marked": paging.stamp(place.t)})
 
 

@@ -28,12 +28,12 @@ MAX_LOSS_SHARE = 0.001
 CLIPPED = 1e-4
 
 
-def judge(path: Path, format_: str) -> tuple[float, NDFloat]:
+def judge(path: Path, format_: str, full_scale: float = 0.0) -> tuple[float, NDFloat]:
     """Share of clipped values, and the averaged spectrum in dB, of a short capture."""
     raw = np.fromfile(path, DTYPES[format_]).astype(np.float32)
     if format_ == "cu8":
         raw -= 127.5
-    raw /= FULL_SCALE[format_]
+    raw /= full_scale or FULL_SCALE[format_]
     clipped = float(np.mean(np.abs(raw) >= 0.985)) if raw.size else 1.0
     size = 4096
     iq = raw[: raw.size // (2 * size) * 2 * size].view(np.complex64).reshape(-1, size)
@@ -52,7 +52,7 @@ def choose_gain(source: Source, info: RadioInfo, item: Slice, path: Path) -> flo
     results: list[tuple[float, float, NDFloat]] = []
     for gain in steps:
         source.capture(item.centre_hz, item.rate_hz, GAIN_TEST_S, gain, path)
-        clipped, spectrum = judge(path, info.format)
+        clipped, spectrum = judge(path, info.format, info.full_scale)
         path.unlink(missing_ok=True)
         if clipped > CLIPPED and results:
             break  # more gain only clips more
@@ -140,6 +140,14 @@ class Recorder:
             self.catalogue.finish_pass(pass_id)
 
     def _gain(self, item: Slice) -> float:
+        if (
+            self.radio.agc
+            or self.radio.gains
+            or self.radio.driver == "ka9q"
+            or self.radio.direct_sampling
+        ):
+            # These modes replace the overall gain. Do not run manual gain probes.
+            return 0.0
         if isinstance(item.gain, int | float):
             return float(item.gain)
         path = self.folder.recordings / f"gain_{self.radio.label}.part"
@@ -217,6 +225,9 @@ class Recorder:
         meta = Meta(
             name=name,
             format=self.info.format,
+            full_scale=self.info.full_scale,
+            rf_chain=got.rf_chain,
+            global_index=got.global_index,
             rate_hz=item.rate_hz,
             centre_hz=item.centre_hz,
             samples=got.samples,

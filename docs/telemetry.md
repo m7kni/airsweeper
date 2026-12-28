@@ -58,7 +58,9 @@ The export timeout does not extend command shutdown. After the command finishes,
 
 ## Find a slow recording
 
-Start with a command span. For analysis, each recording has a child span. Follow its worker spans to see preparation and examination. Each process owns its providers. Jobs carry the trace context to the child, so simultaneous jobs remain distinct. A stage span summarises the work at the end of the job. Read `radio.duration` for total seconds spent in the stage.
+For continuous analysis or capture under `run`, search for a `recording` root by duration. Each recording gets its own sampling decision and links to the process span. You can inspect a completed recording before the process stops. Follow its worker spans to see preparation and examination.
+
+For a bounded command such as a single analysis batch, start with the `command` span and look for its `recording` children. An airsweeper command started by the telemetry wrapper shares the wrapper's trace. A stage span summarises the work at the end of the job. Read `radio.duration` for total seconds spent in the stage.
 
 - Compare `radio.job.files.done`, `radio.job.seconds.done` and `radio.job.speed`. A speed of 2 means two seconds of recording processed per second of elapsed time in that process.
 - Group `radio.job.stage.duration` by `radio.phase` and `radio.decoder`. Timings can overlap. `capture` covers recording new samples, while `process` tracks work on a saved recording.
@@ -73,14 +75,17 @@ Keep the collector private. Recording file names can contain a frequency, a time
 
 `radio.job.lost`, shown as **Telemetry lost locally** on the job dashboard, counts events lost in the airsweeper dispatcher. It does not count drops in the OpenTelemetry batch queues or failures at the receiver.
 
-To see those separately, configure a metrics endpoint and set `OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED=true`.
+To see those separately, configure a metrics endpoint and set `OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED=true`. The OpenTelemetry SDK in each opted-in process sends these measurements.
 
-| Metric | How to read failures |
-| --- | --- |
-| `otel.sdk.exporter.operation.duration` | Count histogram observations with `error.type` or `http.response.status_code`. Group by `otel.component.type` to separate traces, logs and metrics. The count is failed batches, not items or individual retries. |
-| `otel.sdk.processor.span.processed`, `otel.sdk.processor.log.processed` | Count only points with `error.type` to see spans and log records the batch processors dropped, for example when a queue was full. Metrics have no batch processor queue. |
+| Metric | Unit | How to read failures |
+| --- | --- | --- |
+| `otel.sdk.exporter.operation.duration` | seconds | Count histogram observations with `error.type` or `http.response.status_code`. Group by `otel.component.type` to separate traces, logs and metrics. The count is failed batches, not items or individual retries. |
+| `otel.sdk.processor.span.processed` | spans | Count only points with `error.type` to see spans the trace batch processor dropped, for example when its queue was full. |
+| `otel.sdk.processor.log.processed` | log records | Count only points with `error.type` to see log records the log batch processor dropped. Metrics have no batch processor queue. |
 
-These SDK metrics do not include the receiver address. They can only report a failure if a later metrics export gets through. A shutdown deadline can cut that export short too. If metrics are missing, check standard error and check receipt at the collector.
+The job dashboard does not chart these SDK metrics. They do not carry `radio.program` or `radio.role`, so its Program selector cannot scope them. Inspect them in your metrics explorer, using the `service.namespace`, `service.name` and `service.instance.id` resource attributes where your backend exposes them.
+
+The SDK metrics exclude the receiver address and exemplars. They can only report a failure if a later metrics export gets through. A shutdown deadline can cut that export short too. If metrics are missing, check standard error and check receipt at the collector. The shutdown timeout warning is not a metric.
 
 ## Resource attributes
 
@@ -97,33 +102,58 @@ Traces, metrics and logs from a process share one OpenTelemetry resource. Set `O
 
 ## Metrics and events
 
-Metric names below are OpenTelemetry names. A Prometheus receiver can add unit and counter suffixes. Metrics have `radio.program` and `radio.role` attributes. Depending on the measurement they also have `radio.phase`, `radio.decoder`, `radio.outcome`, `radio.command` or `radio.slot`.
+Metric names below are OpenTelemetry names. A Prometheus receiver can add unit and counter suffixes. Job metrics have `radio.program` and `radio.role` attributes. Depending on the measurement they also have `radio.phase`, `radio.decoder`, `radio.outcome`, `radio.command`, `radio.slot` or `radio.node`.
 
 The wrapper makes one exception to withholding child output. A diagnostic matching one of five approved lines can appear verbatim in `radio.stderr`.
 
-| Metric | Meaning |
-| --- | --- |
-| `radio.job.paused` | Whether the job is paused. |
-| `radio.job.queue.oldest` | Age in seconds of the oldest waiting work. |
-| `radio.job.files.done`, `radio.job.files.open`, `radio.job.files.waiting` | File counts for completed, open and waiting work. Harvest includes open files in its waiting count. |
-| `radio.job.seconds.done`, `radio.job.seconds.waiting` | Normally input seconds. Shared harvest reports waiting plan cost. Search sync reports time since the SQLite database or its write-ahead log changed. |
-| `radio.job.speed` | Input seconds per elapsed second, or plan cost completed per second for shared harvest. |
-| `radio.job.input.wait` | Time waiting for input in seconds. |
-| `radio.job.finish.time` | Estimated finish time as a Unix timestamp in seconds. |
-| `radio.job.elapsed` | Elapsed seconds of the longest active job. |
-| `radio.job.active` | Active job count. |
-| `radio.job.heartbeat` | Last heartbeat as a Unix timestamp in seconds. |
-| `radio.job.memory` | Resident process memory in bytes where available. |
-| `radio.job.phase` | Active job count by phase. |
-| `radio.job.lost` | Telemetry events lost in the airsweeper dispatcher. |
-| `radio.job.stage.duration` | Histogram of stage time in seconds. |
-| `radio.job.reader.calls` | Reader outcomes: `found`, `empty` or `error`. |
-| `radio.job.reader.elapsed` | Age in seconds of an active reader. |
-| `radio.job.worker.last_progress` | Last progress as a Unix timestamp in seconds, adjusted to exclude pauses. A retired worker slot reports zero. |
-| `radio.job.child.calls`, `radio.job.child.duration`, `radio.job.child.restarts` | Child program calls, accumulated seconds and restarts. |
-| `radio.job.results`, `radio.job.checks`, `radio.job.errors`, `radio.job.rows` | Results, checks, errors and committed rows. |
+Program names match the `radio.program` label. In the table, **SDK** means any process with metrics enabled, including `airsweeper` commands and jobs run through the telemetry wrapper. **Search** means `radio-sync` and `radio-embed`. **Transcription** means `radio-transcribe`. **Shared harvest** is the coordinator for a database-backed plan and reports as `radio-harvest`, as do local and backfill harvest jobs.
 
-Structured log event names start with `radio.`. They include `start`, `phase`, `progress`, `slow`, `retry`, `skip`, `failure`, `file_done`, `finish`, `child`, `queue`, `reader` and `reader_error` when applicable. Reader summaries can carry `radio.decoder.version`, `radio.decoder.build`, `radio.results`, `radio.duration`, `radio.calls`, `radio.checks.passed` and `radio.checks.failed`. Child events include an allowlisted program name, duration and exit status. Errors omit message text and command arguments. A recording name can still appear in `radio.recording`.
+| Metric | Unit | Program | Meaning |
+| --- | --- | --- | --- |
+| `radio.job.active` | jobs | SDK | Number of live jobs. |
+| `radio.job.calls.done` | calls | Transcription (OpenVINO) | Complete calls in the transcription queue. |
+| `radio.job.calls.failed` | calls | Transcription (OpenVINO) | Calls that have exhausted their attempts. |
+| `radio.job.calls.waiting` | calls | Transcription (OpenVINO) | Calls still eligible for work. |
+| `radio.job.checks` | checks | `airsweeper`, `radio-harvest`, Search, Transcription | Counter of checks by decoder and outcome. A reader defines what it checks. |
+| `radio.job.child.calls` | calls | `airsweeper`, `radio-harvest`, telemetry wrapper | Counter of child invocations by program and outcome. A non-zero or missing exit status is an error. The dashboard shows errors. |
+| `radio.job.child.duration` | seconds | `airsweeper`, `radio-harvest`, telemetry wrapper | Counter of time spent in child invocations. Not charted: stage times show where work is slow, and child logs give individual timings. |
+| `radio.job.child.restarts` | restarts | `airsweeper`, `radio-harvest` | Counter of reported child program restarts. |
+| `radio.job.claims.expired` | claims | Shared harvest | Claims past their expiry on this node. |
+| `radio.job.crashes` | crashes | Shared harvest | Sum of recorded crashes for this node's work in the plan. This is a queue snapshot, not a counter. |
+| `radio.job.disk.free` | bytes | Shared harvest | Free space on the node's spool filesystem. |
+| `radio.job.elapsed` | seconds | SDK | Elapsed time of the longest live job. |
+| `radio.job.errors` | errors | SDK, when a job fails | Counter of reported job errors, excluding failures already reported by a child job. |
+| `radio.job.fetch.bytes` | bytes | Shared harvest | Recorded transfer from shared storage for this node's work. Not charted: this is a plan total, not a transfer rate or a measure of stalled work. |
+| `radio.job.files.done` | files | SDK; `radio-harvest` also supplies plan counts | Completed recording jobs. |
+| `radio.job.files.errors` | files | Shared harvest | Files in error or with a load error on this node. |
+| `radio.job.files.open` | files | Local and shared harvest | Files being worked on locally. |
+| `radio.job.files.waiting` | files | `airsweeper` (bench and record), `radio-harvest` | Files still to finish. Local and shared harvest include open files. Shared harvest includes errors. |
+| `radio.job.finish.time` | Unix seconds | Shared harvest | Estimated plan finish timestamp; zero if no estimate is available. |
+| `radio.job.gpu.memory` | bytes | Transcription (OpenVINO) | Reported GPU memory use; zero when the model worker exits. |
+| `radio.job.heartbeat` | Unix seconds | SDK | Timestamp of the latest metrics measurement. The dashboard shows its age. |
+| `radio.job.heartbeat.age` | seconds | Shared harvest | Time since the oldest running claim heartbeat on this node. Not charted: the dashboard uses process heartbeats and per-slot progress to show which process or worker has stalled. |
+| `radio.job.input.wait` | seconds | `radio-harvest` | Age of the longest current input read in the process. |
+| `radio.job.load.delay` | seconds | Shared harvest | Age of the oldest accepted result on this node that has not been loaded. |
+| `radio.job.lost` | events | SDK | Telemetry events lost in the airsweeper dispatcher. |
+| `radio.job.memory` | bytes | SDK on Linux | Resident memory of the process. |
+| `radio.job.paused` | flag (0 or 1) | Local and shared harvest | 1 when paused, otherwise 0. |
+| `radio.job.phase` | jobs | SDK | Number of live jobs by phase. Idle is reported as one when there are no live jobs. |
+| `radio.job.publish.bytes` | bytes | Shared harvest | Recorded transfer to shared storage for this node's work. Not charted: the plan total does not show when an accepted result is stuck waiting to load. |
+| `radio.job.queue.oldest` | seconds | `airsweeper` (bench, record and queued listen work), `radio-harvest`, Search, Transcription | Age of the oldest outstanding work, zero when none is outstanding. For a finite batch the age starts when the batch becomes available. |
+| `radio.job.reader.calls` | calls | `airsweeper` (listen and conversations), `radio-harvest`, Search, Transcription | Counter of reader outcomes: `found`, `empty` or `error`. |
+| `radio.job.reader.elapsed` | seconds | Same programs as reader calls | Age of the longest in-flight call for a reader in the process, reset to zero when it ends. |
+| `radio.job.results` | results | `airsweeper` (listen and conversations), `radio-harvest`, Search, Transcription | Counter of results reported by reader or decoder. |
+| `radio.job.rows` | rows | `airsweeper` (analyse, listen, import and conversations), `radio-harvest`, Search, Transcription | Counter of rows produced or committed, as reported by the job. |
+| `radio.job.seconds.done` | seconds | SDK | Processed input duration. Shared harvest reports duration credited to this node. |
+| `radio.job.seconds.total` | seconds | Shared harvest | Input duration across the entire plan. Not charted: remaining plan cost and estimated finish are better measures of how much work is left. |
+| `radio.job.seconds.waiting` | seconds | Shared harvest, Search | Remaining plan cost for shared harvest. Search sync reports time since its SQLite database or write-ahead log changed. |
+| `radio.job.speed` | ratio | SDK after processing input; also Shared harvest and Transcription (OpenVINO) | Input seconds per elapsed second, or plan cost completed per elapsed second for shared harvest. |
+| `radio.job.stage.duration` | seconds | SDK, for finished jobs | Histogram of time spent in each stage. |
+| `radio.job.worker.last_progress` | Unix seconds | Local and shared harvest | Timestamp of last progress, adjusted to exclude pauses. The dashboard shows age per slot and ignores zero, which marks a retired slot. |
+
+Structured log event names start with `radio.`. They include `start`, `phase`, `progress`, `slow`, `retry`, `skip`, `failure`, `file_done`, `finish`, `child`, `queue`, `reader` and `reader_error` when applicable. Reader summaries can carry `radio.decoder.version`, `radio.decoder.build`, `radio.results`, `radio.duration`, `radio.calls`, `radio.checks.passed` and `radio.checks.failed`. A phase change triggers `progress` immediately. Regular checks report changes in completed files or calls and send a heartbeat every five minutes if nothing changes. The gauges still update at every check.
+
+For timed child programs, `child` reports failures, restarts, diagnostics and runs lasting at least 60 seconds. Count all runs with the child metrics, not the log. The job span gives totals by program, for example `radio.child.python.runs`, `radio.child.python.failures` and `radio.child.python.seconds`. Unrecognised programs share the name `native`. Errors omit message text and command arguments. A recording name can still appear in `radio.recording`.
 
 The [job dashboard](job-dashboard.md) shows queues, reader outcomes and traces. Transcription, search and conversation jobs also report progress when telemetry is enabled. Transcription sends aggregate counts and timings, not transcript text.
 

@@ -10,7 +10,9 @@ from playwright.sync_api import Page, expect
 from psycopg.types.json import Jsonb
 
 from airsweeper import synth
+from airsweeper.viewer.references import entries
 from airsweeper.web import plates
+from tools.viewer.check_player import until
 from tools.viewer.check_search import prepare, settled, visit
 from tools.viewer.run import Viewer
 
@@ -53,6 +55,12 @@ def saved(viewer: Viewer) -> str:
 def check(page: Page, viewer: Viewer) -> None:
     prepare(viewer)
     entry = saved(viewer)
+    [site] = entries(
+        "sondehub", {"test": {"station_name": "Example launch site", "position": [0, 0]}}
+    )
+    viewer.pg.execute(
+        "INSERT INTO viewer.catalogue_entry(id,source,slug,detail) VALUES(%s,%s,%s,%s)", site
+    )
     visit(page, viewer, "#/catalogue")
     page.get_by_role("combobox", name="Show", exact=True).select_option("unlinked")
     page.get_by_role("link", name="Garden radio").click()
@@ -88,6 +96,10 @@ def check(page: Page, viewer: Viewer) -> None:
     page.get_by_role("combobox", name="Show", exact=True).select_option("star")
     expect(page.get_by_role("article")).to_have_count(1)
     expect(page.get_by_role("link", name="Green shed")).to_be_visible()
+    page.get_by_role("combobox", name="Show", exact=True).select_option("")
+    page.get_by_role("link", name="Example launch site").click()
+    until(page, "document.body.innerText.includes('CC BY-SA 2.0')")
+    expect(page.get_by_role("button", name="Name and note")).to_have_count(0)
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
@@ -114,3 +126,8 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     expect(page.get_by_role("link", name="DMR", exact=True)).to_be_focused()
     page.reload()
     expect(box).to_have_value("dmr")
+    viewer.tab_to(page, page.get_by_role("link", name="DMR", exact=True))
+    page.keyboard.press("Enter")
+    target = page.get_by_role("link", name="Open SigIDWiki (external)")
+    expect(target).to_have_attribute("rel", "noopener noreferrer")
+    assert (target.get_attribute("href") or "").startswith("https://www.sigidwiki.com/wiki/")

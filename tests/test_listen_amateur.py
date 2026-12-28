@@ -6,11 +6,12 @@ from datetime import UTC, datetime
 
 import numpy as np
 import pytest
+from PIL import Image
 
-from airsweeper import listen_store
+from airsweeper import listen_amateur, listen_store
 from airsweeper.listen import decode_channel
 from airsweeper.listen.recordings import Cut
-from airsweeper.synth import amateur
+from airsweeper.synth import amateur, wefax
 
 
 def _decode(folder, x, mode, rate=12000):
@@ -65,6 +66,35 @@ def test_picture(tmp_path, make, variant, rate):
     assert hashlib.sha256(blob).hexdigest() == data["sha256"]
     assert blob.startswith(b"P6\n320 256\n255\n")
     assert len(blob.split(b"\n", 3)[3]) == 320 * 256 * 3
+
+
+def test_wefax_writes_private_picture(tmp_path):
+    rate = 12000
+    expected = wefax.geometry()
+    iq = wefax.capture(expected, rate)
+    private = tmp_path / "pictures"
+    private.mkdir(mode=0o700)
+
+    [(offset, check, data)] = listen_amateur.read(iq, rate, "wefax", work=private)
+
+    assert offset == pytest.approx(35, abs=0.001)
+    assert check is None and data["certainty"] == "measured"
+    assert data["type"] == "wefax" and data["ioc"] == 576 and data["complete"]
+    assert data["duration_s"] == pytest.approx(7, abs=0.001)
+    assert (data["width_px"], data["height_px"]) == (1809, 14)
+    picture = private / data["file"]
+    assert picture.stat().st_mode & 0o777 == 0o600
+    assert data["file"] == hashlib.sha256(picture.read_bytes()).hexdigest() + ".ppm"
+    with Image.open(picture) as image:
+        assert image.size == (1809, 14) and image.mode == "RGB"
+        assert np.abs(np.asarray(image, dtype=int) - expected[:, :, None]).mean() < 2
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o755)
+    with pytest.raises(ValueError, match="expected private picture directory"):
+        list(listen_amateur.read(iq, rate, "wefax", work=shared))
+    assert not list(shared.iterdir())
 
 
 @pytest.mark.parametrize(("side", "modulation"), [(1, "usb"), (-1, "lsb")])

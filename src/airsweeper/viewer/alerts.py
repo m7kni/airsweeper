@@ -13,6 +13,7 @@ from uuid import UUID
 from psycopg import AsyncConnection
 
 from airsweeper.viewer import content, receptions, refresh, unknown
+from airsweeper.viewer.edits import items
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.query import Filter, match, tunings, walk
 from airsweeper.viewer.query.filter import Word
@@ -204,11 +205,13 @@ async def evaluate(
         else ""
     )
     write = (
-        f""", saved AS (INSERT INTO viewer.alert_key(follow,ref)
+        f""", {items.remembering("SELECT DISTINCT id FROM refs")},
+        saved AS (INSERT INTO viewer.alert_key(follow,ref)
         SELECT %(follow)s,ref FROM ({remember}) a ON CONFLICT DO NOTHING)"""
         if follow
         else ""
     )
+    deferred = items.DEFERRED if follow else "ARRAY[]::jsonb[]"
     sample = f"""jsonb_build_object('key',key,'recording',replace(recording::text,'-',''),
         'kind',kind,'t',t,'freq_hz',freq_hz,'type',protocol,'first',{labels})"""
     if local:
@@ -237,7 +240,8 @@ async def evaluate(
         fresh AS MATERIALIZED (SELECT DISTINCT ON (unit) * FROM units u {unseen}
             ORDER BY unit,(id=unit) DESC,t,key,recording) {write}
         SELECT count(*),bit_xor(hashtextextended(key||recording::text,0)),
-            ARRAY(SELECT {sample} FROM fresh ORDER BY t DESC,key,recording LIMIT %(examples)s)
+            ARRAY(SELECT {sample} FROM fresh ORDER BY t DESC,key,recording LIMIT %(examples)s),
+            {deferred}
         FROM fresh"""
     params = compiled.params | {
         "rec": recording,
@@ -245,5 +249,8 @@ async def evaluate(
         "examples": EXAMPLES,
         "waiting": waiting,
     }
-    [(count, check, items)] = await (await conn.execute(query.encode(), params)).fetchall()
-    return {"count": count, "check": check, "items": items}
+    [(count, check, examples, deferred_refs)] = await (
+        await conn.execute(query.encode(), params)
+    ).fetchall()
+    await items.finish_remembering(conn, deferred_refs)
+    return {"count": count, "check": check, "items": examples}

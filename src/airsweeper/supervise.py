@@ -74,7 +74,8 @@ class Supervisor:
         if part.plan:
             part.plan.close()
             part.plan = None
-        diagnostics.log("child", code=code)
+        if active := diagnostics.current():
+            active.job.child(sys.executable, now - part.began, code, restarted=part.failures > 0)
         part.process = None
         if code == 0:
             part.finished = True

@@ -13,6 +13,7 @@ import numpy as np
 from scipy import signal
 from scipy.io import wavfile
 
+from airsweeper import listen_wefax
 from airsweeper.channel import Channel
 from airsweeper.detectors import amateur
 from airsweeper.detectors.base import Context
@@ -574,8 +575,12 @@ def _observations(iq, rate, seconds, decode):
 
 
 def read(iq, rate, mode, *, start=None, hz=0, work=None):
-    """Read one contiguous moment. Weak-signal slots require UTC and a USB dial frequency."""
-    if mode not in MODES or rate < 12000:
+    """Read one contiguous moment.
+
+    Weak-signal slots require UTC and a USB dial frequency. WEFAX needs IQ
+    centred 1900 Hz above the USB dial.
+    """
+    if rate < 12000 or (mode != "wefax" and mode not in MODES):
         raise ValueError("expected an amateur channel at 12 kHz or more")
     if mode in _TEXT:
         yield from _observations(
@@ -600,6 +605,8 @@ def read(iq, rate, mode, *, start=None, hz=0, work=None):
             yield from _observations(iq, rate, 60, lambda x: _hell(x, rate, work))
         elif mode.startswith("atv-"):
             yield from _atv(iq, rate, mode, work)
+        elif mode == "wefax":
+            yield from _wefax(iq, rate, work)
         else:
             yield from _pictures(iq, rate, work)
 
@@ -766,6 +773,24 @@ def _pictures(iq, rate, work):
                         "sync": "VIS parity and line timing",
                     },
                 )
+
+
+def _wefax(iq, rate, work):
+    ioc = 576
+    for raster in listen_wefax.rasters(iq, rate, ioc=ioc):
+        yield (
+            raster.start_s,
+            None,
+            {
+                "type": "wefax",
+                "modulation": "usb",
+                "certainty": "measured",
+                "duration_s": raster.duration_s,
+                "ioc": ioc,
+                "complete": raster.complete,
+                **_save_picture(work, raster.pixels[:, :, None].repeat(3, axis=2)),
+            },
+        )
 
 
 def _save_picture(work, pixels):

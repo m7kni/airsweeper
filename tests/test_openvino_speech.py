@@ -131,7 +131,7 @@ def test_cohere_rejects_whole_capped_call_and_recovers(core, tmp_path, monkeypat
     )
     auto = SimpleNamespace(from_pretrained=lambda *a, **kw: processor)
     monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(AutoProcessor=auto))
-    pieces = iter([[1, 3], [1] * 450, [1, 3], [2, 3], [0, 3], [1, 3], [3]])
+    pieces = iter([[1, 3], [1] * 450, [1, 3], [2, 3], [0, 3], [1, 3], [3], [3]])
 
     def infer(inputs, **kw):
         if "audio_features" in inputs:
@@ -145,19 +145,60 @@ def test_cohere_rejects_whole_capped_call_and_recovers(core, tmp_path, monkeypat
     core.read_model = lambda _: SimpleNamespace(reshape=lambda shapes: None)
     core.compile_model = lambda *a: SimpleNamespace(create_infer_request=lambda: core)
     core.infer = infer
-    data = _frame(29) * 2 + _frame(10) + _frame(28 + 1 / 16000)
-    first, second, loop, silent_tail = _run("cohere-transcribe-2", data, tmp_path)
+    # The host now sends up to 30 seconds and shares two seconds of context.
+    data = _frame(31) * 2 + _frame(10) + _frame(30 + 1 / 16000) + _frame(1 / 16000)
+    first, second, loop, silent_tail, tiny = _run("cohere-transcribe-2", data, tmp_path)
+    assert tiny == {"text": "", "segments": [], "gpu_mib": None}
     assert first == loop == {"failure": "invalid_response"}
     assert silent_tail == {
         "text": "red",
-        "segments": [{"text": "red", "start": 0, "end": 28, "confidence": pytest.approx(0.5)}],
+        "segments": [{"text": "red", "start": 0, "end": 30, "confidence": pytest.approx(0.5)}],
         "gpu_mib": None,
     }
     assert second == {
         "text": "red green",
         "segments": [
-            {"text": "red", "start": 0, "end": 28, "confidence": pytest.approx(0.5)},
-            {"text": "green", "start": 28, "end": 29, "confidence": pytest.approx(0.5)},
+            {"text": "red", "start": 0, "end": 30, "confidence": pytest.approx(0.5)},
+            {"text": "green", "start": 28, "end": 31, "confidence": pytest.approx(0.5)},
         ],
         "gpu_mib": None,
     }
+
+    # An operator-supplied Nano graph can have different cache dimensions.
+    def reshape(shapes):
+        assert shapes["past_k"] == [2, 1, 1, 448, 64]
+
+    dims = [SimpleNamespace(get_length=lambda n=n: n) for n in (2, 1, 1, 448, 64)]
+
+    def graph(path):
+        assert path.parent.name == "cohere-nano"
+        return SimpleNamespace(
+            input=lambda name: SimpleNamespace(partial_shape=dims),
+            reshape=reshape,
+            output=lambda name: None,
+        )
+
+    core.read_model = graph
+    pieces = iter([[1, 3]])
+
+    def nano(inputs, **kwargs):
+        result = infer(inputs, **kwargs)
+        if "audio_features" in inputs:
+            result["word_timestamp_logits"] = np.array([[[1.0]]])
+        return result
+
+    core.infer = nano
+    torch.from_numpy = lambda x: x
+    monkeypatch.setitem(sys.modules, "torchaudio", SimpleNamespace())
+
+    def align(text, alignment, mask, language):
+        assert text == "red" and language == "en"
+        assert alignment.word_timestamp_logits.tolist() == [[[1.0]]]
+        return {"chunks": [{"text": "red", "timestamp": (0.25, 0.58)}], "unaligned_words": []}
+
+    processor.align_word_timestamps = align
+    model = worker.load("cohere-transcribe-2-nano", tmp_path, word_timestamps=True)
+    assert model(np.zeros(16000)) == (
+        "red",
+        [{"text": "red", "start": 0.25, "end": 0.58, "confidence": pytest.approx(0.5)}],
+    )

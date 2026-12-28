@@ -79,6 +79,9 @@ _TRUNKED = {
     "freq": I
     | {"minimum": 0, "maximum": 9_999_999_999_999, "description": "Exact frequency in Hz."},
     **dict.fromkeys(("group", "radio", "sender", "recipient"), _WHO),
+    "activity": S | {"description": "Match an exact timeline breakdown label."},
+    "talkgroup": S
+    | {"description": "Exact group value or full identity. Do not combine with group."},
     **dict.fromkeys(("slot", "network", "site", "opcode", "service", "colour", "frame"), S),
     "protection": S | {"description": "Match true or false as text."},
     "kind": enum("frame", "call", "message"),
@@ -99,6 +102,18 @@ _TRUNKED_ITEM = obj(
     encrypted=B,
     slot=nullable(S),
     activity=S,
+    optional={
+        "seconds": nullable(N),
+        "audio": nullable(enum("stored", "not_stored", "encrypted", "left_out")),
+        "snippet": nullable(S | {"maxLength": 160}),
+        "possible_call": nullable(obj(key=KEY, freq_hz=I))
+        | {
+            "description": "Unique observed call in this recording within two seconds of a grant, matching unit, group and any granted slot. Not a confirmed link."
+        },
+        "grant_channel": nullable(I) | {"description": "Granted traffic channel number, not Hz."},
+        "grant_slot": nullable(I)
+        | {"description": "Granted traffic slot, not the signalling slot."},
+    },
     **{"from": arr(_PERSON), "to": arr(_PERSON)},
 )
 _RANK = {"events": I, "first": T, "last": T}
@@ -115,7 +130,14 @@ _TRUNKED_SUMMARY = either(
     obj(**_SUMMARY, breakdown=arr(obj(label=S, events=I))),
     obj(
         **_SUMMARY,
-        rows=arr(either(ref("TrunkedChannel"), ref("TrunkedRadio"), ref("TrunkedPair"))),
+        rows=arr(
+            either(
+                ref("TrunkedChannel"),
+                ref("TrunkedRadio"),
+                ref("TrunkedPair"),
+                ref("TrunkedAffiliation"),
+            )
+        ),
         total=I,
     ),
 )
@@ -252,6 +274,10 @@ SCHEMAS = {
     ),
     "SummaryIdentity": obj(id=S, scheme=S, value=S, name=nullable(S)),
     "TrunkedPerson": obj(id=S, value=S, name=nullable(S)),
+    "TrunkedAffiliation": obj(unit=_PERSON, talkgroup=_PERSON, last=T)
+    | {
+        "description": "Latest observed unit-to-group activity in this selection, not confirmed membership."
+    },
     "TrunkedChannel": obj(**_RANK, freq_hz=I, system=_SYSTEM, frames=I, calls=I),
     "TrunkedRadio": obj(**_RANK, who=_PERSON, frames=I, calls=I, encrypted=I),
     "TrunkedPair": obj(**_RANK, **{"from": _PERSON, "to": _PERSON}, kind=S),
@@ -395,7 +421,14 @@ OPERATIONS = {
             "after": AFTER,
             "marker": MARKER,
             "view": enum(
-                "overview", "channels", "groups", "pairs", "handsets", "frames", "timeline"
+                "overview",
+                "channels",
+                "groups",
+                "pairs",
+                "handsets",
+                "frames",
+                "timeline",
+                "affiliations",
             )
             | {"default": "overview"},
             "all": S

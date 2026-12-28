@@ -15,12 +15,12 @@ import tomllib
 from collections import Counter
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
-from functools import partial
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import numpy as np
+from scipy.signal import resample_poly
 
 from airsweeper import (
     diagnostics,
@@ -29,14 +29,14 @@ from airsweeper import (
 )
 from airsweeper import listen_service_metrics as service_metrics
 from airsweeper.detectors.analogue import AUDIO_HZ, speech
-from airsweeper.listen.speech_backend import SpeechBackend, retry_delay, retryable
+from airsweeper.listen.speech_backend import MAX_ATTEMPTS, Retries, SpeechBackend, retryable
+from airsweeper.listen.speech_windows import joined, plan
 from airsweeper.listen_automatic import Airband, Automatic, process
 from airsweeper.listen_cohere import Cohere
 from airsweeper.listen_parakeet import Parakeet
 from airsweeper.listen_speakers import Speakers
 
 VERSION = "1"
-MAX_ATTEMPTS = 3
 
 
 class EmptyAudio(ValueError):
@@ -80,12 +80,15 @@ def validate_endpoint(endpoint):
         raise ValueError
 
 
-def _request(endpoint: str, model: str, mp3: bytes) -> dict:
+def _request(endpoint: str, model: str, mp3: bytes, *, prompt: str = "") -> dict:
     # A direct connection ignores environment proxies and never follows redirects.
     url = urlsplit(endpoint)
     boundary = secrets.token_hex(24)
     body = b""
-    for key, value in (("model", model), ("response_format", "verbose_json"), ("temperature", "0")):
+    fields = {"model": model, "response_format": "verbose_json", "temperature": "0"}
+    if prompt:
+        fields["prompt"] = prompt
+    for key, value in fields.items():
         body += f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
     body += (
         (
@@ -151,6 +154,12 @@ def _pcm(mp3: bytes, rate: int = AUDIO_HZ) -> np.ndarray:
     return np.frombuffer(raw, "<i2").astype(float) / 32768
 
 
+def _decoded(mp3: bytes) -> tuple[np.ndarray, np.ndarray]:
+    """Keep the model input intact. Only the speech gate needs an 8 kHz copy."""
+    samples = _pcm(mp3, 16000).astype(np.float32)
+    return samples, resample_poly(samples, AUDIO_HZ, 16000)
+
+
 def _heard(audio: np.ndarray) -> bool:
     if np.max(np.abs(audio), initial=0) <= 0.001 or not speech(audio, "flat").margin_db > 0:
         return False
@@ -169,19 +178,24 @@ def _words(text: str) -> list[str]:
     return re.findall(r"\w+", text.casefold())
 
 
+def _hallucination(text):
+    words = _words(text)
+    triples = Counter(zip(words, words[1:], words[2:], strict=False))
+    return max(triples.values(), default=0) >= max(8, len(words) / 5) or " ".join(words) in {
+        "thank you",
+        "thanks",
+        "thanks for watching",
+        "thank you for watching",
+        "goodbye",
+        "bye",
+    }
+
+
 def _plausible(text, start, end, audio):
     words = _words(text)
     return not (
         not words
-        or " ".join(words)
-        in {
-            "thank you",
-            "thanks",
-            "thanks for watching",
-            "thank you for watching",
-            "goodbye",
-            "bye",
-        }
+        or _hallucination(text)
         or len(words) > 6 * (end - start) + 1
         or len(set(words)) * 2 < len(words)
         or not _heard(audio[int(start * AUDIO_HZ) : int(end * AUDIO_HZ)])
@@ -223,18 +237,27 @@ def _candidate(result: dict, audio: np.ndarray) -> tuple[str, list[dict], float]
 
 
 def _read(mp3: bytes, config: Settings | Parakeet) -> tuple:
-    audio = _pcm(mp3)
+    samples, audio = _decoded(mp3)
     if not _heard(audio):
         return "no_speech", None, None, "[]", 0.0
     unclear = ("speech_not_understood", None, None, "[]", 0.0)
     if isinstance(config, Parakeet):
-        proposal = config.candidate(mp3)
-        if not proposal:
-            return unclear
-        segment, trust = proposal
-        if not _plausible(segment["text"], segment["start"], segment["end"], audio):
-            return unclear
-        return "transcribed", segment["text"], "en", json.dumps([segment]), trust
+        bounds = plan(samples, config.ten_vad)
+        parts = []
+        scores = []
+        for start, stop in bounds:
+            proposal = config.candidate(samples[start:stop])
+            if not proposal:
+                return unclear
+            segment, trust = proposal
+            if not _plausible(
+                segment["text"], segment["start"], segment["end"], audio[start // 2 : stop // 2]
+            ):
+                return unclear
+            parts.append((segment["text"], [segment]))
+            scores.append(trust)
+        text, segments = joined(bounds, parts)
+        return "transcribed", text, "en", json.dumps(segments), min(scores)
     first = _candidate(_request(config.endpoint, config.model, mp3), audio)
     if first is None:
         return unclear
@@ -338,26 +361,33 @@ class _Single:
 def _process(
     db: sqlite3.Connection,
     run: int,
-    config: Settings | Parakeet | Cohere,
+    config: Settings | Parakeet | Cohere | Automatic,
     call: int | None,
     counts: Counter,
     lock=None,
-    deadlines: dict[int, float] | None = None,
+    retries: Retries[tuple[str, int]] | None = None,
 ):
     db.executescript(_SCHEMA)
+    if retries is None:
+        retries = Retries[tuple[str, int]](False)
+    retries.expire()
+    db.create_function("speech_retryable", 1, retryable)
+    db.create_function("speech_ready", 2, lambda model, key: (model, key) not in retries.deadlines)
+    if isinstance(config, Automatic):
+        return process(db, run, config, call, counts, lock, retries)
     backend: SpeechBackend[sqlite3.Row] = config if isinstance(config, Cohere) else _Single(config)
     # A watcher owns one connection, run and profile. The failure join below
     # invalidates any outstanding delay when the producer replaces the audio.
-    if deadlines:
-        now = time.monotonic()
-        for key in [key for key, due in deadlines.items() if due <= now]:
-            del deadlines[key]
-    db.create_function("speech_retryable", 1, retryable)
-    db.create_function("speech_ready", 1, lambda key: not deadlines or key not in deadlines)
     # Locations can select different weights even with the same operator-supplied version.
     # Keep local paths and endpoint names out of transcript rows.
     settings = asdict(config)
     settings.pop("batch_size", None)
+    if isinstance(config, Cohere):
+        settings.pop("model")  # Already in the queue key.
+        if not config.word_timestamps:
+            settings.pop("word_timestamps")
+    if settings.get("ten_vad") is None:
+        settings.pop("ten_vad", None)
     reader = (
         VERSION
         + "-"
@@ -392,12 +422,12 @@ def _process(
         rows = db.execute(
             "SELECT c.id,c.event_key,c.run,c.mp3"
             + pending
-            + " AND (f.run IS NOT ? OR f.profile<>? OR speech_ready(c.id)) ORDER BY c.id LIMIT ?",
-            (last, *filters, run, profile, backend.batch_size),
+            + " AND (f.run IS NOT ? OR f.profile<>? OR speech_ready(?,c.id)) ORDER BY c.id LIMIT ?",
+            (last, *filters, run, profile, config.model, backend.batch_size),
         ).fetchall()
         if not rows:
             if telemetry.enabled() and (
-                deadlines or counts["failed"] or counts["superseded"] or counts["deferred"]
+                retries.deadlines or counts["failed"] or counts["superseded"] or counts["deferred"]
             ):
                 age()
             else:
@@ -420,14 +450,8 @@ def _process(
                     counts["deferred"] += 1
                     continue
                 attempts = _save(db, run, version, row, result, counts)
-                if (
-                    deadlines is not None
-                    and isinstance(result, str)
-                    and retryable(result)
-                    and attempts
-                    and attempts < MAX_ATTEMPTS
-                ):
-                    deadlines[row["id"]] = time.monotonic() + retry_delay(attempts)
+                if isinstance(result, str) and attempts:
+                    retries.record((config.model, row["id"]), result, attempts)
         except BlockingIOError:
             if telemetry.enabled():
                 age()
@@ -497,7 +521,7 @@ def _profile(*, backend=None, **settings) -> Automatic | Cohere | Parakeet | Set
 def command(argv: list[str]) -> int:
     """Process each pending MP3 once, reporting only counts and elapsed time."""
     parser = argparse.ArgumentParser(prog="airsweeper listen transcribe")
-    parser.add_argument("--database", type=Path, required=True)
+    parser.add_argument("--database", type=Path, help="SQLite store (not for OpenVINO)")
     parser.add_argument(
         "--config", type=Path, required=True, help="TOML file with a [speech] section"
     )
@@ -509,7 +533,19 @@ def command(argv: list[str]) -> int:
 
     try:
         settings = tomllib.loads(args.config.read_text())
-        config = _profile(**settings["speech"])
+        speech_settings = settings["speech"]
+        if not isinstance(speech_settings, dict):
+            raise TypeError
+        if speech_settings.get("backend") == "openvino":
+            from airsweeper.listen import openvino_job
+
+            if args.database or args.call is not None:
+                raise ValueError
+            openvino_job.profile(args.watch, **speech_settings)
+            return 0
+        if not args.database:
+            raise ValueError
+        config = _profile(**speech_settings)
         lock = settings.get("gpu", {}).get("lock")
         if not lock and (
             isinstance(config, (Cohere, Automatic)) or (args.watch and isinstance(config, Settings))
@@ -520,9 +556,7 @@ def command(argv: list[str]) -> int:
         speakers = Speakers(**settings.get("speakers", {}))
         telemetry.init("radio-transcribe", source=__file__, decoders=("transcribe",))
         with listen_store.run(args.database, asdict(config), "transcribe") as (db, run):
-            if isinstance(config, Automatic):
-                db.executescript(_SCHEMA)
-            deadlines: dict[int, float] | None = {} if args.watch else None
+            retries = Retries[tuple[str, int]](args.watch, time.monotonic)
             while True:
                 counts = Counter()
                 start = time.monotonic()
@@ -530,17 +564,7 @@ def command(argv: list[str]) -> int:
                 job.phase("decode")
                 try:
                     with job.reader("transcribe"):
-                        if isinstance(config, Automatic):
-                            process(
-                                db,
-                                run,
-                                config,
-                                args.call,
-                                counts,
-                                partial(_gpu, lock, wait=args.watch),
-                            )
-                        else:
-                            _process(db, run, config, args.call, counts, lock, deadlines)
+                        _process(db, run, config, args.call, counts, lock, retries)
                         if args.call is None:
                             counts["labels"] = speakers.update(db, run)
                     job.outcome("transcribe", counts["transcribed"], failed=bool(counts["failed"]))

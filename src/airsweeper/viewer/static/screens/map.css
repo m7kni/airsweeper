@@ -4,6 +4,14 @@
 .map-filters, .map-controls { margin: 12px 0; }
 .map-controls p { margin: 0 0 6px 6px; }
 .map-info { margin-bottom: 8px; }
+.map-layout > div, .map-options .fld { min-width: 0; }
+.map-options input[type=file] { max-width: 100%; }
+.map-options summary { cursor: pointer; }
+.map-overlays { pointer-events: none; }
+.map-error { fill: none; stroke: var(--ink); stroke-width: 1.5; stroke-dasharray: 4 3; }
+.map-horizon { fill: none; stroke: light-dark(#40681a, #a7e675); stroke-width: 2; }
+.map-snr { paint-order: stroke; stroke: var(--surface); stroke-width: 4; fill: var(--ink); font-size: 12px; }
+.map-hop { fill: none; stroke: var(--main); stroke-width: 2; stroke-dasharray: 8 3; }
 .map-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 235px); gap: 12px; }
 .map-grid {
   position: relative; height: 420px; overflow: clip; cursor: grab; touch-action: none; user-select: none;
@@ -12,12 +20,8 @@
               linear-gradient(to bottom, var(--grid) 1px, transparent 1px) center / 32px 32px, var(--surface);
 }
 .map-grid:active { cursor: grabbing; }
-.map-grid canvas, .map-layer, .map-layer svg { position: absolute; inset: 0; width: 100%; height: 100%; }
-/* Keep the water blue when reversing the brightness of the paper and ink. */
-:root[data-theme=dark] .map-grid canvas { filter: invert(1) hue-rotate(180deg); }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme=light]) .map-grid canvas { filter: invert(1) hue-rotate(180deg); }
-}
+.map-vector { pointer-events: none; }
+.map-vector, .map-grid canvas, .map-layer, .map-layer svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .map-credit, .map-north {
   position: absolute; background: var(--surface); padding: 2px 6px; border-radius: 4px;
   font-size: 12px; color: var(--ink); pointer-events: none; z-index: 2;
@@ -41,6 +45,13 @@
 .map-dot.unattributed::before, .map-legend i.unattributed {
   outline: 2px solid var(--ink-2); border: 2px solid var(--surface); background: var(--surface);
 }
+.map-bearing {
+  position: absolute; width: 12px; height: 42px; background: var(--station-colour);
+  clip-path: polygon(50% 0, 100% 24%, 50% 17%, 0 24%); pointer-events: none;
+}
+.hide-labels .map-dot span { display: none; }
+.map-controls output { padding-bottom: 6px; font-variant-numeric: tabular-nums; }
+.map-controls input[type=range] { flex: 1; min-width: 100px; max-width: 100%; margin-bottom: 8px; }
 .map-dot.current, .map-dot:focus-visible { z-index: 1; }
 .map-dot.current::before { outline: 3px solid var(--station-colour); }
 .map-dot.cluster {

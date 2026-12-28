@@ -76,4 +76,8 @@ A warning means the results are partial. Check coverage before treating an empty
 
 At the rate above, a million tokens a day allows up to $0.13 per UTC day. The total limit is $10 across all days. **Turn off meaning search** stops new requests from the viewer and the shared listener. A request already reserved can finish.
 
-Identical text shares one vector. The database commits the hash, token count and cost before each request. A failed or interrupted send keeps its charge and has no automatic retry. The displayed total includes those reservations. The viewer rebuilds its own tables without touching the allowance. Preserve `radio.budget`, `radio.embedding_control`, `radio.embedding_send`, `radio.embedding_model` and `radio.embedding` together if you rebuild the search copy.
+Identical text shares one vector. The database commits the hash, token count and cost before each request. A failed or interrupted send keeps its charge and has no automatic retry. The displayed total includes those reservations.
+
+If the gateway rejects your search words with HTTP 429 or 503, wait until it is available and choose **Search** again. Each attempt counts towards both limits. If the reply was lost, the viewer cannot tell whether the request succeeded and will not send those words again. This also applies to older reservations without a recorded rejection.
+
+The viewer rebuilds its own tables without touching the allowance. Preserve `radio.budget`, `radio.embedding_control`, `radio.embedding_send`, `radio.embedding_model` and `radio.embedding` together if you rebuild the search copy.

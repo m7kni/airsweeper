@@ -60,29 +60,12 @@ def _sql(name):
 
 
 def initialise(pg):
+    from airsweeper.viewer import migrate
+
     pg.execute("SET search_path=radio,public")
     pg.execute("SET TIME ZONE 'UTC'")
     with pg.transaction():
-        pg.execute("SELECT pg_advisory_xact_lock(119323301)")
-        if pg.execute("SELECT to_regclass('radio.search_version')").fetchone()[0] is None:
-            if pg.execute("SELECT current_schema()").fetchone()[0] != "radio":
-                raise ValueError("prepare the radio schema first")
-            if pg.execute("SELECT to_regclass('radio.event')").fetchone()[0] is None:
-                pg.execute(_sql("search"), prepare=False)
-            elif pg.execute("SELECT EXISTS(SELECT FROM radio.event)").fetchone()[0]:
-                raise ValueError("unversioned populated replica")
-            pg.execute(_sql("replica"), prepare=False)
-        if pg.execute("SELECT max(version) FROM radio.search_version").fetchone()[0] != 1:
-            raise ValueError("unsupported schema")
-        if not pg.execute("""SELECT 1 FROM pg_attribute WHERE attrelid='radio.signal_shape'::regclass
-                AND attname='evidence'""").fetchone():
-            # Why a signal has a row: a detector named it, structure was measured, or only strong energy.
-            pg.execute("""ALTER TABLE signal_shape ADD COLUMN occupied_hz real, ADD COLUMN line_hz real,
-                ADD COLUMN layout text, ADD COLUMN evidence text
-                CHECK(evidence IN ('named','structured','strong'))""")
-        if pg.execute("SELECT to_regclass('radio.embedding_send')").fetchone()[0] is None:
-            pg.execute(_sql("embedding"), prepare=False)
-        listen_transcripts.initialise(pg)
+        migrate.initialise_radio(pg)
 
 
 def _rows(db, table, query=None):

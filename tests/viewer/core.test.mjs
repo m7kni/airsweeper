@@ -497,8 +497,8 @@ test("every screen, section and action loads", async () => {
     assert.ok(files.length);
     for (const name of files) {
       const { default: part } = await load(`${folder}/${name}`);
+      assert.notEqual(part, undefined, `${folder}/${name} needs a default export`);
       if (folder === "screens") assert.ok(part.title, name);
-      else assert.notEqual(part, undefined, name);
     }
   }
 });
