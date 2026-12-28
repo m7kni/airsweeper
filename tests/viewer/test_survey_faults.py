@@ -1,0 +1,76 @@
+"""Compare detector evidence on the recording page and a published survey."""
+
+import json
+from contextlib import closing
+
+from starlette.testclient import TestClient
+
+from airsweeper.catalogue import Catalogue
+from airsweeper.config import Config
+from airsweeper.storage import Folder
+from airsweeper.viewer.import_sweep import main
+from airsweeper.web.app import create_app
+from tests.test_catalogue import recording
+from tests.test_program import data, finish
+from tests.viewer.test_edits import World, world
+
+pytest_plugins = ["tests.test_listen_search"]
+__all__ = ["data", "world"]
+
+
+def scene(folder: Folder) -> None:
+    finish(folder)
+    with closing(Catalogue(folder.catalogue)) as catalogue:
+        db = catalogue.db
+        # A slice fault with no candidate, a channel fault also in evidence, and
+        # a detector switched off. Unknown names and free text are not labels.
+        errors = ["ofdm: /private-marker/file", "pocsag: TimeoutError", "private-marker: crash"]
+        db.execute(
+            "UPDATE analysis SET errors=?,turned_off=?,not_examined=3",
+            (json.dumps(errors), '["flex", "private-marker"]'),
+        )
+        db.execute("""INSERT INTO evidence(observation,detector,version,facts,error)
+            SELECT min(id),'pocsag',1,'{}','TimeoutError' FROM observation""")
+        recording(catalogue, 2)
+
+
+def test_slice_outcomes(world: World, data: Folder) -> None:
+    scene(data)
+    with TestClient(create_app(data, Config()), "http://localhost") as old:
+        one = old.get("/api/recordings/1").raise_for_status().json()
+    assert "flex" in one["turned_off"] and "pocsag: TimeoutError" in one["errors"]
+    viewer = world.browser()
+    answers = []
+    for _ in range(2):
+        assert main([str(data.root), "--config", str(world.config)]) == 0
+        snapshot = viewer.get("/api/v1/sweep").json()["snapshot"]["id"]
+        url = f"/api/v1/sweep/{snapshot}/outcomes"
+        response = viewer.get(url)
+        assert response.status_code == 200, "missing survey detector outcomes"
+        result = response.json()
+        answers.append(result)
+        assert result["not_examined"] == one["not_examined"] == 3
+        assert result["centre_hz"] == one["centre_hz"]
+        rows = {r["detector"]: r for r in result["outcomes"]}
+        assert rows["carrier"]["state"] == "ran" and rows["carrier"]["count"] >= 1
+        assert rows["flex"]["state"] == "disabled"
+        assert rows["ofdm"]["stage"] == "slice" and rows["ofdm"]["fault"] == "other"
+        assert rows["pocsag"] == {
+            "detector": "pocsag",
+            "stage": "channel",
+            "state": "failed",
+            "count": 1,
+            "fault": "timeout",
+        }
+        pending = viewer.get(url, params={"slice": 2}).json()
+        assert pending["not_examined"] is None
+        assert {r["state"] for r in pending["outcomes"]} == {"not examined"}
+        assert {r["detector"] for r in pending["outcomes"]} == set(rows)
+        assert viewer.get(url, params={"slice": 3}).status_code == 404
+        saved = world.pg.execute(
+            "SELECT row_to_json(o) FROM viewer_derived.sweep_outcome o WHERE sweep=%s", (snapshot,)
+        ).fetchall()
+        assert len(saved) == 2 * len(rows)
+        for private in ("private-marker", "TimeoutError"):
+            assert private not in str(saved) and private not in response.text
+    assert answers[0] == answers[1]
