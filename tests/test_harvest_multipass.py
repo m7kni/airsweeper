@@ -9,10 +9,12 @@ from contextlib import closing, contextmanager
 from dataclasses import replace
 
 import numpy as np
+import pytest
 
 from airsweeper import cli
 from airsweeper.harvest import bundles, decode, parse, recording, store, stream
 from airsweeper.harvest.bursts import BurstPass
+from airsweeper.sigmf import RecordingError
 from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement, mix, write_scene
 
@@ -197,6 +199,18 @@ recording.record({'release':'synthetic'}, json.loads(sys.argv[2]), root/'first',
             ]
 
 
+@pytest.mark.parametrize("indices", [(0, 1), (0, 1, 1, 2)])
+def test_incomplete_or_repeated_pass_cannot_publish(tmp_path, monkeypatch, indices):
+    iq = mix([], CENTRE, 192000, 0.1, np.random.default_rng(11))
+    meta = write_scene(tmp_path, "coverage", iq, CENTRE, 192000)
+    requests = parse([f"{CENTRE + i}:40000:observe" for i in (0, 10000, 20000)])
+    groups = [{requests[i].tuning: 100000} for i in indices]
+    monkeypatch.setattr(decode, "channel_passes", lambda requests, rate: groups)
+    work = decode.Work(tmp_path / "coverage.sigmf-meta", meta, requests, 0, False, tmp_path, True)
+    with pytest.raises(RecordingError, match="missing or repeated tuning"):
+        decode.scan(work, None)
+
+
 def test_failed_accelerator_discards_its_batches_and_restarts_on_cpu(tmp_path, monkeypatch):
     iq = mix([], CENTRE, 192000, 2.4, np.random.default_rng(17))
     meta = write_scene(tmp_path, "observer", iq, CENTRE, 192000)
@@ -225,6 +239,10 @@ def test_failed_accelerator_discards_its_batches_and_restarts_on_cpu(tmp_path, m
     expected = decode.scan(replace(work, observer=BurstPass(collect)), None)
     cpu = batches.copy()
     assert len(cpu) > 1 and cpu[-1][1] == iq.size
+    batches.clear()
+    accelerated = BurstPass(collect, backend=lambda: np)
+    assert decode.scan(replace(work, observer=accelerated), None) == expected
+    assert batches == cpu
     batches.clear()
     accelerator = Accelerator()
     observer = BurstPass(collect, backend=lambda: accelerator)

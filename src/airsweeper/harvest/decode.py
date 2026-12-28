@@ -11,11 +11,14 @@ import time
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from functools import cache
 from importlib import import_module
 from pathlib import Path
+from tempfile import TemporaryFile
+
+import numpy as np
 
 from airsweeper import diagnostics, listen_dmr, listen_fields, telemetry
 from airsweeper.channel import Channel
@@ -39,6 +42,7 @@ from . import (
     slices,
 )
 from . import calls as assembly
+from .bursts import BurstPass
 from .stream import IQ, Tuning, passes, windows
 
 
@@ -428,10 +432,54 @@ def channel_passes(requests: tuple[Request, ...], rate: int) -> list[dict[Tuning
     return passes(set(minimum), rate, minimum)
 
 
+class _AcceleratorError(Exception):
+    """Only a failed observer backend can request a fresh CPU attempt."""
+
+
+@contextmanager
+def _accelerated(work: Work, observer: BurstPass):
+    # Keep provisional bursts off the sink and out of RAM until the backend
+    # finishes. Do not mistake an input, decoder or sink error for a GPU fault.
+    with TemporaryFile(dir=work.folder) as pending:
+        eof = None
+
+        def stage(path, meta, batch, count):
+            nonlocal eof
+            np.save(pending, batch, allow_pickle=False)
+            eof = count
+
+        in_backend = True
+        try:
+            with replace(observer, sink=stage)(work.path, work.meta) as take:
+
+                def feed(block):
+                    nonlocal in_backend
+                    in_backend = True
+                    take(block)
+                    in_backend = False
+
+                in_backend = False
+                yield feed
+                in_backend = True
+        except (RuntimeError, ImportError, MemoryError) as exc:
+            if not in_backend:
+                raise
+            raise _AcceleratorError from exc
+        end = pending.tell()
+        pending.seek(0)
+        while pending.tell() < end:
+            batch = np.load(pending, allow_pickle=False)
+            observer.sink(work.path, work.meta, batch, eof if pending.tell() == end else None)
+
+
 def source(work: Work, tunings: set[Tuning], on_bytes, on_disk, job=None):
     if not work.saved:
         minimum = _minimums(work.requests, work.meta.rate_hz)
-        with work.observer(work.path, work.meta) if work.observer else nullcontext() as observe:
+        if isinstance(work.observer, BurstPass) and work.observer.backend is not None:
+            observer = _accelerated(work, work.observer)
+        else:
+            observer = work.observer(work.path, work.meta) if work.observer else nullcontext()
+        with observer as observe:
 
             def observed(block):
                 assert observe is not None
@@ -530,6 +578,18 @@ def _sensor_windows(stream, work, by_tune, protected, pool, width, errors, job):
 
 
 def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str | None]:
+    try:
+        return _attempt(work, parent)
+    except _AcceleratorError:
+        # The observer only runs in the first pass. The failed attempt has
+        # closed its writers and has no completed passes to preserve.
+        assert isinstance(work.observer, BurstPass)
+        checkpoint.discard(work)
+        cpu = replace(work.observer, backend=None)
+    return _attempt(replace(work, observer=cpu), parent)
+
+
+def _attempt(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str | None]:
     # A narrow reader can finish before the wide classifier. Publish
     # nothing from an overlapping passband before the entire input is done.
     width = int(os.environ.get("AIRSWEEPER_SENSOR_WORKERS", "1"))
@@ -1335,6 +1395,6 @@ def _scan(
         job.finish(error=exc)
         # A local recording worker can keep the original traceback. The
         # process pool must still return only error classes across IPC.
-        if work.raise_scan_errors:
+        if work.raise_scan_errors or isinstance(exc, _AcceleratorError):
             raise
         return {}, {r: type(exc).__name__ for r in work.requests}, 0, None, None

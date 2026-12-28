@@ -762,8 +762,10 @@ The planner and worker pack tunings by the highest output rate their readers
 need. The narrow tunings share one pass because their combined rate sets
 the window length. Each pass starts a fresh bank and finishes its calls.
 Only the first feeds the full-band observer and computes the source digests.
-The worker checks coverage across passes before it decides what to publish
-and commits one recording result.
+An accelerated burst observer spools batches privately until its backend
+finishes. On a backend failure the worker discards the failed attempt and
+restarts on the CPU. The worker checks coverage across passes before it
+decides what to publish and commits one recording result.
 
 For recordings with many independent sensor channels, set
 `AIRSWEEPER_SENSOR_WORKERS` to the number of concurrent `rtl_433` readers
