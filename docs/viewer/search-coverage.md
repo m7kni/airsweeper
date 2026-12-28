@@ -64,7 +64,13 @@ airsweeper listen embed --dsn-file writer.dsn --settings embedding.json
 airsweeper listen embed --dsn-file writer.dsn --settings embedding.json --execute
 ```
 
-In **Search**, select **Meaning**, type your words and choose **Search**. This sends new search words straight away. Filters stay local. Opening a link or changing a filter can reuse a saved vector. It never sends words to the gateway. The best 50 matches show the original passage. More recent items win ties. A warning means the results are partial. Check coverage before treating an empty result as evidence.
+In **Search**, select **Meaning**, type your words and choose **Search**. This sends new search words straight away. Filters stay local. Opening a link or changing a filter can reuse a saved vector. It never sends words to the gateway.
+
+Each distinct text appears once, best match first. The most recent hearing breaks a tie. Open the text to see each message or call, newest first. The count, times and channels reflect your filters. Two identical transcripts of the same call count as one hearing.
+
+Choose **More** to see the next texts without sending your words again. Start the search again to include new recordings.
+
+A warning means the results are partial. Check coverage before treating an empty result as evidence.
 
 ## Control spending
 

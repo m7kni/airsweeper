@@ -280,17 +280,37 @@ OPERATIONS = {
         either(
             obj(**_OPTIONS, words=I, tokens=I, query=S),
             obj(
-                items=arr(obj(key=KEY, recording=REC, field=S, date=_DAY, passage=S)),
+                items=arr(
+                    obj(
+                        key=KEY,
+                        recording=REC,
+                        field=S,
+                        date=_DAY,
+                        passage=S,
+                        count=I,
+                        first=T,
+                        last=T,
+                        channels=arr(I),
+                        hearings=arr(obj(key=KEY, recording=REC, t=T, freq_hz=I, field=S, type=S)),
+                    )
+                ),
+                after=nullable(AFTER),
                 more=B,
                 partial=B,
                 period=obj(optional=_PERIOD),
             ),
         ),
         body=obj(
-            q=S, optional={"zone": S, "filter": ref("Filter"), "send": B | {"default": False}}
+            q=S,
+            optional={
+                "zone": S,
+                "filter": ref("Filter"),
+                "send": B | {"default": False},
+                "after": AFTER,
+            },
         ),
         description="Reuse a cached query. For new words, preview the cost unless send is true. "
-        "Returns at most 50 matches.",
+        "Returns up to 50 different texts. Pass after with the same search for more.",
     ),
     "GET /live": op(
         obj(

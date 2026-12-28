@@ -23,7 +23,7 @@ def viewer_settings(folder, pg):
           FROM radio.event e JOIN radio.protocol p ON p.id=e.protocol_id
           WHERE p.name='pocsag' AND e.kind='message' AND e.checked='passed' AND NOT e.encrypted
         ), texts AS (
-          SELECT id, CASE WHEN n=1 THEN %s ELSE 'Please send the equipment to gate ' || n END AS body
+          SELECT id, CASE WHEN n<=2 THEN %s ELSE 'Please send the equipment to gate ' || n END AS body
           FROM pages
         ) UPDATE radio.document SET text=body,text_hash=left(encode(sha256(convert_to(body,'UTF8')),'hex'),32)::uuid
           FROM texts WHERE event_id=texts.id""",
@@ -77,6 +77,37 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(page.get_by_text("Next batch: 0", exact=False)).to_be_visible()
     page.get_by_role("link", name="Back to search").click()
     expect(page.get_by_text(TEXT, exact=True)).to_be_visible()
+    page.get_by_text(TEXT, exact=True).click()
+    links = page.get_by_role("region", name="Results").get_by_role("link", name="Message")
+    expect(links).to_have_count(2)
+    addresses = [parse_qs(link.get_attribute("href").split("?")[1]) for link in links.all()]
+    assert all(address["rec"] and address["item"] for address in addresses)
+    assert addresses[0]["item"] != addresses[1]["item"]
+    # Give the query another page of tied matches without spending any more of the allowance.
+    viewer.pg.execute("""INSERT INTO embedding(text_hash,model,vec)
+        SELECT left(encode(digest,'hex'),32)::uuid,b.model,b.vec FROM
+          (SELECT DISTINCT digest FROM viewer_derived.coverage_passage
+           WHERE protocol='pocsag' ORDER BY digest LIMIT 52) x
+        CROSS JOIN (SELECT model,vec FROM embedding LIMIT 1) b ON CONFLICT DO NOTHING""")
+    page.reload()
+    more = page.get_by_role("button", name="More", exact=True)
+    expect(more).to_be_visible()
+    results = page.get_by_role("region", name="Results").locator("summary")
+    expect(results).to_have_count(50)
+    more.click()
+    expect(more).to_be_hidden()
+    expect(results.nth(50)).to_be_focused()
+    texts = results.locator("span").all_text_contents()
+    assert len(texts) > 50 and len(set(texts)) == len(texts) and TEXT in texts
+    for width in (1920, 1440):
+        page.set_viewport_size({"width": width, "height": 900})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.get_by_text(TEXT, exact=True).click()
+    expect(links).to_have_count(2)
+    links.first.click()
+    expect(page.locator("#panel")).to_be_visible()
+    assert parse_qs(page.url.split("?")[1]) == addresses[0]
+    page.go_back()
     page.get_by_role("link", name="Coverage and settings").click()
     page.get_by_role("button", name="Turn off meaning search").click()
     expect(page.get_by_role("heading", name="Search by meaning is off")).to_be_visible()

@@ -12,11 +12,12 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
 from airsweeper import listen_embed as sender
-from airsweeper.viewer import refresh
+from airsweeper.viewer import paging, refresh
 from airsweeper.viewer.api.changes import tables
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import Problem
-from airsweeper.viewer.query import Filter, match
+from airsweeper.viewer.query import Filter, match, search
+from airsweeper.viewer.query.walk import Place
 from airsweeper.viewer.settings import Settings
 
 BATCH = 100
@@ -166,7 +167,7 @@ async def passages(
         digests = found.value(list(candidates))
         found.add(f"(e.id,h.digest) IN (SELECT * FROM unnest({ids}::bigint[],{digests}::bytea[]))")
         distinct = "DISTINCT ON (e.id,h.digest)"
-    raw = f"""SELECT {distinct} e.event_key,e.id,p.name,r.uid,e.fields,r.path,c.mp3,e.t,e.t::date AS day,
+    raw = f"""SELECT {distinct} e.event_key,e.id,p.name,r.uid,e.fields,r.path,c.mp3,e.freq_hz,e.t,e.t::date AS day,
         a.text,a.field,h.digest {sender.source(speech, by_recording=recording is not None)} AND {found.where}"""
     # Counting a recording needs neither the sender's tables nor any tokenizer files.
     sql = (
@@ -182,66 +183,115 @@ async def passages(
                 yield row
 
 
+def _result(rows: list[dict]) -> dict:
+    """One hearing per event, even if several models made the same transcript."""
+    rows.sort(key=lambda row: (row["t"], row["id"]), reverse=True)
+    latest = rows[0]
+    hearings = [
+        {
+            "key": row["event_key"],
+            "recording": row["uid"].hex,
+            "t": paging.stamp(row["t"]),
+            "freq_hz": row["freq_hz"],
+            "field": row["field"],
+            "type": row["name"],
+        }
+        for row in rows
+    ]
+    return {
+        "key": latest["event_key"],
+        "recording": latest["uid"].hex,
+        "date": str(latest["day"]),
+        "field": latest["field"],
+        "passage": latest["text"],
+        "count": len(hearings),
+        "first": hearings[-1]["t"],
+        "last": hearings[0]["t"],
+        "channels": sorted({row["freq_hz"] for row in rows}),
+        "hearings": hearings,
+    }
+
+
 async def ranked(
-    conn: AsyncConnection, options: dict, found: match.Match, vector: str, *, live: bool = False
+    conn: AsyncConnection,
+    options: dict,
+    found: match.Match,
+    vector: str,
+    *,
+    previous: Place | None = None,
+    live: bool = False,
 ):
-    """Rank only eligible occurrences that fit the filter. Check the live text before display."""
+    """Score every vector once, then page whole texts and recheck their source events."""
     if live:
-        # As on Coverage, small copies work before the first worker pass.
-        keys = {(row["id"], row["digest"]) async for row in passages(conn, options)}
+        keys = {(row["id"], row["digest"], row["t"]) async for row in passages(conn, options)}
         if not keys:
-            return [], False
-        events, digests = zip(*keys, strict=True)
-        source = f"unnest({found.value(list(events))}::bigint[],{found.value(list(digests))}::bytea[]) x(event,digest)"
+            return [], False, None
+        events, digests, times = zip(*keys, strict=True)
+        source = f"""unnest({found.value(list(events))}::bigint[],{found.value(list(digests))}::bytea[],
+            {found.value(list(times))}::timestamptz[]) x(event,digest,t)"""
     else:
         source = "viewer_derived.coverage_passage x"
-        found.add(f"x.protocol=ANY({found.value(options['allowed'])}::text[])")
-        found.add(f"(x.field='Message' OR {found.value(options['speech'])})")
-    # Rank the smaller set of unique vectors once. Prefiltering a global nearest-neighbour
-    # shortlist would lose the best result in a narrow time range or on a single receiver.
-    # As a filter, the length check hides how many vectors there are and the join then
-    # compares every pair. A vector of another length has no distance and counts as missing.
+    # The coverage worker only records messages and calls. With no filters its
+    # keys suffice, so a broad search need not visit every frame in the archive.
+    if found.filter == Filter():
+        where = f"x.event<={found.value(found.marker)}" if found.marker is not None else "TRUE"
+    else:
+        source += (
+            " JOIN radio.event e ON e.id=x.event JOIN radio.recording r ON r.id=e.recording_id"
+        )
+        where = found.where
+    if not live:
+        where += f""" AND x.protocol=ANY({found.value(options["allowed"])}::text[])
+            AND (x.field='Message' OR {found.value(options["speech"])})"""
+    seek = ""
+    if previous:
+        # The two halves of the last full digest fit the ordinary sealed page
+        # token. Recover its distance from the same saved vector, without rounding.
+        digest = previous.uid.bytes + previous.recording.bytes
+        seek = f"""WHERE (-distance,newest,digest) < (
+            (SELECT -distance FROM scores WHERE text_hash={found.value(previous.uid)}),
+            {found.value(previous.t)}, {found.value(digest)}) OR distance IS NULL"""
     sql = f"""WITH scores AS MATERIALIZED (
         SELECT text_hash,CASE WHEN vector_dims(vec)=1024
             THEN vec <=> {found.value(vector)}::halfvec END distance
-        FROM radio.embedding WHERE model={MODEL_ID})
-        SELECT x.event,x.digest,s.distance,bool_or(s.distance IS NULL) OVER () FROM {source}
-        LEFT JOIN scores s ON s.text_hash=left(encode(x.digest,'hex'),32)::uuid
-        JOIN radio.event e ON e.id=x.event JOIN radio.recording r ON r.id=e.recording_id
-        WHERE {found.where or "TRUE"}
-        ORDER BY s.distance NULLS LAST,e.t DESC,x.event,x.digest"""
+        FROM radio.embedding WHERE model={MODEL_ID}),
+        groups AS (
+            SELECT x.digest,max(x.t) newest,array_agg(x.event) events
+            FROM {source} WHERE {where} GROUP BY x.digest)
+        SELECT digest,newest,events,distance,bool_or(distance IS NULL) OVER ()
+        FROM groups LEFT JOIN scores ON text_hash=left(encode(digest,'hex'),32)::uuid
+        {seek} ORDER BY distance NULLS LAST,newest DESC,digest DESC"""
     items = []
     partial = False
+    last = None
     async with conn.cursor("ranked") as cur:
         await cur.execute(sql.encode(), found.params)
-        while rows := await cur.fetchmany(100):
-            partial = rows[0][3]
+        while rows := await cur.fetchmany(51):
+            partial = rows[0][4]
             hits = [
-                (event, digest)
-                for event, digest, distance, _ in rows
+                (digest, t, events)
+                for digest, t, events, distance, _ in rows
                 if distance is not None and distance < 1
             ]
-            if hits:
-                available = {
-                    (row["id"], row["digest"]): row
-                    async for row in passages(conn, options, events=[e for e, _ in hits])
-                }
-                for key in hits:
-                    if row := available.get(key):
-                        items.append(
-                            {
-                                "key": row["event_key"],
-                                "recording": row["uid"].hex,
-                                "date": str(row["day"]),
-                                "field": row["field"],
-                                "passage": row["text"],
-                            }
-                        )
-                        if len(items) > 50:
-                            return items, partial
-            if rows[-1][2] is None or rows[-1][2] >= 1:
+            if not hits:
                 break
-    return items, partial
+            ids = {event for _, _, events in hits for event in events}
+            available = {
+                (row["id"], row["digest"]): row
+                async for row in passages(conn, options, events=list(ids))
+            }
+            for digest, t, events in hits:
+                current = [
+                    available[event, digest]
+                    for event in set(events)
+                    if (event, digest) in available
+                ]
+                if current:
+                    if len(items) == 50:
+                        return items, partial, last
+                    items.append(_result(current))
+                    last = Place(t, UUID(bytes=digest[:16]), UUID(bytes=digest[16:]))
+    return items, partial, None
 
 
 async def summary(conn: AsyncConnection, options: dict, position: tuple | None = None):
@@ -285,7 +335,12 @@ async def summary(conn: AsyncConnection, options: dict, position: tuple | None =
 
 
 async def find(
-    db: Database, config: Settings, typed: Filter, filters: Filter, consent: bool
+    db: Database,
+    config: Settings,
+    typed: Filter,
+    filters: Filter,
+    consent: bool,
+    after: str | None = None,
 ) -> dict[str, Any]:
     """Only unqualified words may leave the viewer. Links can reuse an existing vector."""
     from airsweeper.viewer.refresh import coverage
@@ -298,9 +353,15 @@ async def find(
     given = replace(typed, words=tuple(word for word in typed.words if word.place)).join(filters)
     async with tables(db.read()) as conn:
         options = await settings(conn, config)
+        purpose = f"meaning:{options['revision']}:{query}"
+        if after is not None and not isinstance(after, str):
+            raise Problem("bad_page", "Use the continuation from the previous page.")
+        token = search._Token.open(after, purpose, given) if after else None
         await match.compile(conn, given)
         vector = await cached(conn, query) if options["enabled"] else None
     if not vector:
+        if token:
+            raise Problem("changed", "Start this search again.", 409)
         if not consent:
             tokens = await asyncio.to_thread(sender.tokens, query) if options["enabled"] else 0
             return {**options, "words": len(query.split()), "tokens": tokens, "query": query}
@@ -309,12 +370,26 @@ async def find(
         await conn.execute("SET LOCAL jit=off")
         if (await settings(conn, config))["revision"] != options["revision"]:
             raise Problem("changed", "The settings changed. Check coverage again.", 409)
-        found = await match.compile(conn, given)
+        if token:
+            marker = token.marker
+        else:
+            row = await (await conn.execute("SELECT coalesce(max(id),0) FROM event")).fetchone()
+            assert row
+            marker = row[0]
+        found = await match.compile(conn, given, marker)
         status = await coverage.status(conn)
-        items, partial = await ranked(conn, options, found, vector, live=not status["summary"])
+        items, partial, last = await ranked(
+            conn,
+            options,
+            found,
+            vector,
+            previous=token.place if token else None,
+            live=not status["summary"],
+        )
         return {
-            "items": items[:50],
-            "more": len(items) > 50,
+            "items": items,
+            "more": last is not None,
+            "after": search._Token(marker, last).seal(purpose, given) if last else None,
             "partial": partial or status["loading"],
             "period": {key: value for key, value in given.json().items() if key in ("from", "to")},
         }
