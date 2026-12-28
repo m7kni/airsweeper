@@ -82,10 +82,11 @@ def bandplan_evidence(
         low, high = expected.widths_hz
         if not low <= width <= high:
             continue
-        if not fits_raster(candidate.centre_hz, band.raster_hz, band.offset_hz):
+        raster, offset = band.raster_for(type_id)
+        if not fits_raster(candidate.centre_hz, raster, offset):
             continue
         # without a channel spacing to fit, the width and waveform say too little
-        if band.raster_hz and measurements and expected.waveform & measurements.waveform:
+        if raster and measurements and expected.waveform & measurements.waveform:
             return Evidence(type_id, Certainty.LIKELY, 0.0), None
         hint = hint or type_id
     return None, hint

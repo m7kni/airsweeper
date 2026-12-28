@@ -4,18 +4,26 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 from airsweeper.config import Config, Radio
 from airsweeper.sources import lock
 from airsweeper.sources.base import Capture, RadioInfo, Source, SourceError
+from airsweeper.sources.session import SessionConfig, SourceSession
 
-DRIVERS = ("airspy", "rtlsdr", "soapy", "synthetic")
+DRIVERS = ("airspy", "airspyhf", "hydrasdr", "ka9q", "rtlsdr", "soapy", "sdrplay", "synthetic")
 # "run" tells its recorders what it found, because a radio that one of them holds cannot be asked again
 FOUND = "AIRSWEEPER_FOUND"
+
+
+@runtime_checkable
+class _Streaming(Protocol):
+    def start(self, config: SessionConfig) -> SourceSession: ...
 
 
 class Locked:
@@ -23,6 +31,17 @@ class Locked:
 
     def __init__(self, source: Source, held: lock.Planned | lock.Live) -> None:
         self._source, self.held = source, held
+        self._session: SourceSession | None = None
+
+    def start(self, config: SessionConfig) -> SourceSession:
+        """Start a continuous stream under this radio's existing claim."""
+        if not isinstance(self._source, _Streaming):
+            raise SourceError("this driver does not provide a streaming session")
+        if self._session is not None:
+            self._session.stop()
+        session: SourceSession = self._source.start(config)
+        self._session = session
+        return session
 
     def describe(self) -> RadioInfo:
         return self._source.describe()
@@ -30,21 +49,30 @@ class Locked:
     def capture(
         self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
     ) -> Capture:
+        if self._session is not None:
+            self._session.stop()
+            self._session = None
         return self._source.capture(centre_hz, rate_hz, seconds, gain, path)
 
     def close(self) -> None:
         try:
-            self._source.close()
+            try:
+                if self._session is not None:
+                    self._session.stop()
+            finally:
+                self._source.close()
         finally:
             self.held.close()
 
 
-def open_source(radio: Radio, *, live: lock.Live | None = None) -> Locked:
+def open_source(
+    radio: Radio, *, live: lock.Live | None = None, inherited: Sequence[int] = ()
+) -> Locked:
     """The only way to open a radio. A planned use takes it from a live one, never the other way round.
 
     A live user brings the lock, because the parent process holds it too. See airsweeper.live.guard.
     """
-    held = live or lock.Planned(radio)
+    held = live or lock.Planned(radio, inherited=inherited)
     try:
         return Locked(_driver(radio), held)
     except BaseException:
@@ -52,27 +80,81 @@ def open_source(radio: Radio, *, live: lock.Live | None = None) -> Locked:
         raise
 
 
-def describe(radio: Radio) -> RadioInfo:
-    """What a radio can do. A live user is asked, not interrupted."""
-    if info := lock.published(radio):
-        return info
-    with closing(open_source(radio)) as source:
+def describe(radio: Radio, *, inherited: Sequence[int] = (), other: bool = False) -> RadioInfo:
+    """Ask a live user, or a recorder on a radio we only need for planning."""
+    limit = time.monotonic() + 2
+    while True:
+        if info := lock.published(radio, recording=other):
+            return info
+        try:
+            opened = open_source(radio, inherited=inherited) if inherited else open_source(radio)
+            break
+        except lock.Busy:
+            # The owner may still be opening the radio or briefly inspecting it for a plan.
+            if not other or time.monotonic() >= limit:
+                raise
+            time.sleep(0.02)
+    with closing(opened) as source:
         return source.describe()
 
 
 def _driver(radio: Radio) -> Source:
+    # A requested control is never silently ignored or copied into metadata as applied.
+    controls = {
+        "antenna",
+        "antenna_port",
+        "bias_t",
+        "ppm",
+        "agc",
+        "bandwidth_hz",
+        "direct_sampling",
+        "clock_source",
+        "time_source",
+    }
+    requested = {key for key in controls if getattr(radio, key) is not None}
+    if radio.gains:
+        requested.add("gains")
+    soapy_controls = (controls - {"direct_sampling", "bias_t"}) | {"gains"}
+    supported = {
+        "airspy": {"bias_t"},
+        "rtlsdr": {"direct_sampling", "ppm"},
+        "soapy": soapy_controls,
+        "sdrplay": soapy_controls,
+    }
+    if missing := requested - supported.get(radio.driver, set()):
+        raise SourceError(f"unsupported radio settings: {', '.join(sorted(missing))}")
+    if radio.driver in {"airspyhf", "hydrasdr"}:
+        from airsweeper.sources.native import Native
+
+        return Native(radio)
+    if radio.driver == "ka9q":
+        from airsweeper.sources.ka9q import Ka9q
+
+        return Ka9q(radio)
     if radio.driver == "airspy":
         from airsweeper.sources.airspy import Airspy
 
-        return Airspy(radio.serial)
+        return Airspy(radio.serial, bias_t=radio.bias_t)
     if radio.driver == "rtlsdr":
         from airsweeper.sources.rtlsdr import RtlSdr
 
-        return RtlSdr(radio.serial)
+        return RtlSdr(radio.serial, direct_sampling=radio.direct_sampling, ppm=radio.ppm)
+    if radio.driver == "sdrplay":
+        from airsweeper.sources.sdrplay import SDRplay
+
+        return SDRplay(radio)
     if radio.driver == "soapy":
         from airsweeper.sources.soapy import Soapy
 
-        return Soapy(radio.serial)
+        return Soapy(
+            radio.serial,
+            soapy_driver=radio.soapy_driver,
+            channel=radio.channel,
+            allowed_drivers=radio.allowed_drivers,
+            device_args=radio.device_args,
+            stream_args=radio.stream_args,
+            settings=radio,
+        )
     if radio.driver == "synthetic":
         from airsweeper.sources.synthetic import Synthetic
 

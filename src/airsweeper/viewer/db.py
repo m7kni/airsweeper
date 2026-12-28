@@ -2,21 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from time import monotonic
 from typing import TYPE_CHECKING
 
-from psycopg import AsyncConnection, IsolationLevel, errors
+from psycopg import AsyncConnection, Error, IsolationLevel, errors
 from psycopg_pool import AsyncConnectionPool, PoolTimeout
 
+from airsweeper.viewer import migrate
 from airsweeper.viewer.errors import Problem
 
 if TYPE_CHECKING:
     from opentelemetry.metrics import Meter
 
-SCHEMA = 1  # the search_version this code reads
 READ_SECONDS = 10.0
 
 log = logging.getLogger(__name__)
@@ -101,8 +102,9 @@ class _PoolMetrics:
 async def _limited(
     pool: AsyncConnectionPool,
     seconds: float,
-    metrics: _PoolMetrics | None,
-    name: str,
+    *,
+    metrics: _PoolMetrics | None = None,
+    name: str = "",
 ) -> AsyncGenerator[AsyncConnection]:
     checkout = metrics.connection(pool, name) if metrics else pool.connection()
     async with checkout as conn:
@@ -126,6 +128,8 @@ class Database:
     ) -> None:
         self._read = _pool(read_dsn, 8, _read_only)
         self._edit = _pool(edit_dsn, edit_size) if edit_dsn else None
+        self._pending: set[AsyncConnectionPool] = set()
+        self.incompatible = False
         pools = {"read": self._read}
         if self._edit:
             pools["edit"] = self._edit
@@ -136,6 +140,19 @@ class Database:
         await self._read.open()
         if self._edit:
             await self._edit.open()
+
+    async def start_serving(self) -> None:
+        """Verify before serving. Keep health and offline pages available during an outage.
+
+        A pool that could not be checked stays closed to handlers until verification
+        succeeds on the connection they would use, including after a late migration.
+        """
+        self._pending.add(self._read)
+        if self._edit:
+            self._pending.add(self._edit)
+        with suppress(Problem, Error, TimeoutError):
+            async with asyncio.timeout(1):
+                await self.check()
 
     async def close(self) -> None:
         await self._read.close()
@@ -148,7 +165,13 @@ class Database:
 
         Cancelling the task that waits for a statement also stops it on the server.
         """
-        async with _limited(self._read, seconds, self._metrics, "read") as conn:
+        async with _limited(self._read, seconds, metrics=self._metrics, name="read") as conn:
+            # Let handlers report no_copy in this read-only snapshot. Keep the gate
+            # pending until the replacement itself has passed verification.
+            if self._read in self._pending and await _verify(
+                conn, editing=False, allow_detached=True
+            ):
+                self._pending.discard(self._read)
             yield conn
 
     @asynccontextmanager
@@ -156,18 +179,70 @@ class Database:
         """One transaction, committed at the end and rolled back on an error."""
         if not self._edit:
             raise Problem("read_only", "Editing is not set up on this viewer.", 403)
-        async with _limited(self._edit, seconds, self._metrics, "edit") as conn:
+        if self._edit in self._pending:
+            async with _limited(self._read, 3) as reader:
+                await _verify(reader, editing=False, scope="loader")
+        async with _limited(self._edit, seconds, metrics=self._metrics, name="edit") as conn:
+            if self._edit in self._pending:
+                await _verify(conn, editing=True, scope="editor")
+                self._pending.discard(self._edit)
             yield conn
 
     async def check(self) -> None:
-        """Raise unless the search database answers and has the schema this code reads."""
-        wrong = Problem("wrong_schema", "The search database has another schema version.", 503)
-        async with self.read(3) as conn:
-            try:
-                row = await (
-                    await conn.execute("SELECT max(version) FROM search_version")
-                ).fetchone()
-            except errors.UndefinedTable as error:
-                raise wrong from error
-        if row != (SCHEMA,):
-            raise wrong
+        """Require both configured roles to see compatible tables before serving."""
+        await self._check(worker=False)
+
+    async def check_worker(self) -> bool:
+        """Verify both roles and tell the worker whether search is attached."""
+        return await self._check(worker=True)
+
+    async def _check(self, *, worker: bool) -> bool:
+        pools = [self._read]
+        if self._edit:
+            pools.append(self._edit)
+        attached = set()
+        try:
+            for pool in pools:
+                async with _limited(pool, 3) as conn:
+                    attached.add(
+                        await _verify(
+                            conn,
+                            editing=self._edit is not None,
+                            allow_detached=worker,
+                            scope="reader" if pool is self._read else "editor",
+                        )
+                    )
+            if len(attached) != 1:
+                raise Problem("wrong_schema", "The database roles see different schemas.", 503)
+        except (Problem, Error) as error:
+            self._pending.update(pools)
+            # A completely absent edit schema still allows search-only routes.
+            if isinstance(error.__cause__, (ValueError, errors.UndefinedColumn)):
+                self.incompatible = True
+            raise
+        self._pending.clear()
+        self.incompatible = False
+        return True in attached
+
+
+async def _verify(
+    conn: AsyncConnection,
+    *,
+    editing: bool,
+    allow_detached: bool = False,
+    scope: migrate.Scope = "reader",
+) -> bool:
+    try:
+        return await migrate.verify(
+            conn, editing=editing, allow_detached=allow_detached, scope=scope
+        )
+    except (
+        ValueError,
+        errors.UndefinedTable,
+        errors.UndefinedColumn,
+        errors.InvalidSchemaName,
+        errors.InsufficientPrivilege,
+    ) as error:
+        raise Problem(
+            "wrong_schema", "Database migrations are incomplete or incompatible.", 503
+        ) from error

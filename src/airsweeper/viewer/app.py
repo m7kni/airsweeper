@@ -99,6 +99,20 @@ class WriteCheck:
         await self.app(scope, replay, send)
 
 
+class SchemaGate:
+    """Keep diagnostics reachable, but do not run API handlers against known drift."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["path"] != f"{api.PREFIX}/health":
+            db: Database = scope["app"].state.db
+            if db.incompatible:
+                await db.check()
+        await self.app(scope, receive, send)
+
+
 class StopWhenDropped:
     """Cancels a read when the browser goes away before the reply starts, and its query with it.
 
@@ -159,6 +173,7 @@ def create_app(settings: Settings) -> ASGIApp:
         await app.state.db.open()
         app.state.files = Files(settings, app.state.db)
         try:
+            await app.state.db.start_serving()
             with TemporaryDirectory() as folder:
                 app.state.openapi = openapi.write(folder, app.routes)
                 yield
@@ -169,7 +184,7 @@ def create_app(settings: Settings) -> ASGIApp:
     app = Starlette(
         routes=[
             *probes,
-            Mount(api.PREFIX, routes=api_routes),
+            Mount(api.PREFIX, routes=api_routes, middleware=[Middleware(SchemaGate)]),
             Mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True)),
         ],
         middleware=[Middleware(WriteCheck), Middleware(StopWhenDropped)],

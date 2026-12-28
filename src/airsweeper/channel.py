@@ -380,10 +380,42 @@ def _segments(candidate: Candidate, seconds: float, rate: int) -> list[tuple[int
     return [(int(s.start * rate), int(s.stop * rate)) for s in kept if s.seconds * rate >= 16]
 
 
-def passband(width_hz: int, rate: int, input_rate: int, size: int) -> NDArray[np.float32]:
+def _sideband_hz(candidate: Candidate, offset: float, input_rate: int, rate: int) -> float:
+    """Furthest sideband needed by a detector that could use this cut."""
+    # Detectors themselves import Channel. Reuse their admission rules only
+    # when planning a candidate, never for a continuous, explicitly sized tune.
+    from airsweeper.detectors.broadcast import MONO_BAND_HZ, PILOT_HZ, BroadcastFm
+    from airsweeper.detectors.radar import RadioMicrophone
+    from airsweeper.detectors.sample_clock import RIPPLE_SAMPLES, SampleClock
+
+    clock = SampleClock()
+    if clock.wants(candidate):
+        error = clock.grid_error(offset, input_rate, candidate.width_hz)
+        if error is not None:
+            reach = abs(error) + input_rate / RIPPLE_SAMPLES
+            if reach < rate / 2:
+                return reach
+    # Keep a few kHz for tuning error on quiet FM. The RDS data also
+    # occupies 2.4 kHz either side of the stereo pilot's third harmonic.
+    if rate >= 80_000 and RadioMicrophone().wants(candidate):
+        return max(RadioMicrophone.PILOTS_HZ) + 3000
+    if (
+        rate >= 120_000
+        and MONO_BAND_HZ[0] <= candidate.centre_hz <= MONO_BAND_HZ[1]
+        and BroadcastFm().wants(candidate)
+    ):
+        return 3 * PILOT_HZ + 2400 + 3000
+    return 0.0
+
+
+def passband(
+    width_hz: int, rate: int, input_rate: int, size: int, *, sideband_hz: float = 0.0
+) -> NDArray[np.float32]:
     """Raised cosine filter shared by candidate and continuous channel banks."""
     step = input_rate / size
-    width = max(1.4 * width_hz, width_hz + 4000.0)
+    # The raised cosine starts at 90% of the half-width. Keep the
+    # requested sideband in the flat part, subject to the rate limit.
+    width = max(1.4 * width_hz, width_hz + 4000.0, 2 * sideband_hz / 0.9)
     width = min(width, 0.9 * rate)
     points = size * rate // input_rate
     offsets = np.abs(np.fft.fftfreq(points, 1.0 / points) * step)
@@ -414,7 +446,13 @@ class Channeliser:
         offset = candidate.centre_hz - self.centre
         centre_bin = round(offset / (self.rate / self.size))
         tune_bin = round(offset / (self.rate / self.tune_size))
-        taps = passband(candidate.width_hz, rate, self.rate, self.size)
+        tuned = tune_bin * self.rate / self.tune_size
+        reach = _sideband_hz(candidate, tuned, self.rate, rate)
+        # Include the outer edge of the ramp when checking for wraparound
+        # into the opposite end of the recording.
+        if abs(offset) + reach * 1.1 / 0.9 > self.rate / 2:
+            reach = 0.0
+        taps = passband(candidate.width_hz, rate, self.rate, self.size, sideband_hz=reach)
         # Use the shared FFT at its own bin, then mix the fractional difference
         # at the channel rate. A common denominator avoids cancelling large offsets.
         residual = tune_bin * self.size - centre_bin * self.tune_size

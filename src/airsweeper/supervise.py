@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from airsweeper import diagnostics
+from airsweeper.sources import lock
 
 LONGEST_WAIT_S = 60.0
 
@@ -24,6 +25,7 @@ class Part:
     began: float = 0.0
     again: float = 0.0
     finished: bool = False
+    plan: lock.Planned | None = None
 
 
 @dataclass(slots=True)
@@ -31,8 +33,8 @@ class Supervisor:
     parts: list[Part] = field(default_factory=list)
     stopping: bool = False
 
-    def add(self, name: str, *arguments: str) -> None:
-        self.parts.append(Part(name, [sys.executable, "-m", "airsweeper", *arguments]))
+    def add(self, name: str, *arguments: str, plan: lock.Planned | None = None) -> None:
+        self.parts.append(Part(name, [sys.executable, "-m", "airsweeper", *arguments], plan=plan))
 
     def _stop(self, *_: object) -> None:
         self.stopping = True
@@ -56,16 +58,24 @@ class Supervisor:
         if part.process is None:
             if now >= part.again:
                 part.began = now
+                env = os.environ | diagnostics.child_env(diagnostics.token())
+                if part.plan:
+                    env[lock.INHERITED] = ",".join(map(str, part.plan.guards))
                 part.process = subprocess.Popen(
                     part.argv,
                     stdin=subprocess.DEVNULL,
-                    env=os.environ | diagnostics.child_env(diagnostics.token()),
+                    env=env,
+                    pass_fds=part.plan.pass_fds() if part.plan else (),
                 )
             return
         code = part.process.poll()
         if code is None:
             return
-        diagnostics.log("child", code=code)
+        if part.plan:
+            part.plan.close()
+            part.plan = None
+        if active := diagnostics.current():
+            active.job.child(sys.executable, now - part.began, code, restarted=part.failures > 0)
         part.process = None
         if code == 0:
             part.finished = True

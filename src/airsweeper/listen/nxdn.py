@@ -1,4 +1,9 @@
-"""NXDN TS 1-A version 2.0, clauses 4.5 and 6.4. FACCH, SACCH and Type D SCCH."""
+"""NXDN TS 1-A version 2.0, clauses 4.5 and 6.4. FACCH, SACCH and Type D SCCH.
+
+Type C: NXDN TS 1-E, clause 6.4, outbound CAC with logical channels.
+Wire fields checked against DVMProject/dvmhost (common/nxdn) and lwvmobile/dsd-fme
+(nxdn_element). No direct frequency assignments or inbound access bursts.
+"""
 
 from collections.abc import Iterator
 
@@ -25,7 +30,8 @@ def _data(soft: np.ndarray, *, idas: bool = False) -> list[bytes | None]:
     elif length == 144:
         columns, pattern, width, poly = 16, [1, 0, 1, 1], 12, 0x80F
     else:
-        columns, pattern, width, poly = 12, [1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1], 15, 0x4CC5
+        columns, pattern = 12, [1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1]
+        width, poly = (16, 0x1021) if length == 300 else (15, 0x4CC5)
     ordered = soft.reshape(count, columns, -1).transpose(0, 2, 1).reshape(count, length)
     keep = np.tile(np.array(pattern, bool), length // sum(pattern))
     full = np.zeros((count, len(keep)))
@@ -114,6 +120,82 @@ def _fields(raw: bytes) -> dict | None:
             circulate=bool(msg[9] & 2),
         )
     return fields
+
+
+def _cac(raw: bytes) -> dict | None:
+    # The first octet carries the structure and RAN. Only single messages
+    # have an unambiguous 144-bit body in this reader.
+    if raw[0] >> 6 not in (0, 2):
+        return None
+    msg = raw[1:19]
+    op = msg[0] & 63
+    row: dict = {
+        "variant": "cac",
+        "opcode": op,
+        "ran": raw[0] & 63,
+        "frame_bits": 171,
+        "frame_hex": raw.hex(),
+    }
+    if op in (4, 5):
+        kind = msg[2] >> 5
+        if kind not in (0, 1, 4):
+            return None
+        row.update(
+            type="VCALL_ASSGN" if op == 4 else "VCALL_ASSGN_DUP",
+            grant="voice-private" if kind == 4 else "voice-group",
+            group=kind != 4,
+            call_type=kind,
+            source=int.from_bytes(msg[3:5]),
+            destination=int.from_bytes(msg[5:7]),
+            channel=int.from_bytes(msg[7:9]) & 1023,
+        )
+    elif op == 0x18:
+        pair = int.from_bytes(msg[15:18])
+        row.update(
+            type="SITE_INFO",
+            location_id=int.from_bytes(msg[1:4]),
+            channels=[pair >> 10 & 1023, pair & 1023],
+        )
+    elif op == 0x1A:
+        row.update(
+            type="CCH_INFO",
+            location_id=int.from_bytes(msg[1:4]),
+            channels=[int.from_bytes(msg[i : i + 2]) & 1023 for i in (4, 6)],
+        )
+    elif op == 0x1B:
+        row.update(
+            type="ADJ_SITE_INFO",
+            adjacent=[
+                {"location_id": site, "channel": int.from_bytes(msg[i + 3 : i + 5]) & 1023}
+                for i in (1, 6, 11)
+                if (site := int.from_bytes(msg[i : i + 3]))
+            ],
+        )
+    elif op in (0x20, 0x22, 0x23, 0x24):
+        name, action = {
+            0x20: ("REG", "response"),
+            0x22: ("REG_C", "clear"),
+            0x23: ("REG_COMM", "command"),
+            0x24: ("GRP_REG", "group"),
+        }[op]
+        i = 2 if op == 0x24 else 4
+        radio_id = int.from_bytes(msg[i : i + 2])
+        row.update(
+            type=name,
+            registration=action,
+            radio=radio_id,
+            parties=[{"scheme": "nxdn-radio", "role": "receiver", "value": str(radio_id)}],
+        )
+        if op in (0x20, 0x24):
+            row["talkgroup"] = int.from_bytes(msg[i + 2 : i + 4])
+            row["parties"].append(
+                {"scheme": "nxdn-group", "role": "group", "value": str(row["talkgroup"])}
+            )
+        if op != 0x23:
+            row["cause"] = msg[8 if op == 0x20 else 6]
+    else:
+        return None
+    return row
 
 
 def _scch(raw: bytes) -> dict | None:
@@ -319,6 +401,22 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
             candidates.append((hit, link, idas, soft))
         if not candidates:
             continue
+
+        control = [row for row in candidates if row[1] in (1, 5)]
+        if control:
+            words = _data(np.stack([row[3][:300] for row in control]))
+            for (hit, link, _, _), word in zip(control, words, strict=True):
+                if word is not None and (fields := _cac(word)):
+                    fields.update(
+                        lich=link,
+                        outbound=True,
+                        rf_channel=0,
+                        measurements=[{"name": "symbol_rate", "value": wave.baud, "unit": "Bd"}],
+                    )
+                    yield (hit.at + 18 * wave.sps) / wave.rate, fields
+            candidates = [row for row in candidates if row[1] not in (1, 5)]
+            if not candidates:
+                continue
 
         # Extra carriers must not multiply the number of trellis walks per sync.
         soft = np.stack([row[3] for row in candidates])

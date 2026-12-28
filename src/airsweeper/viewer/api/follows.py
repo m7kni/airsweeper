@@ -14,7 +14,7 @@ from airsweeper.viewer import content, files, paging, receptions
 from airsweeper.viewer.api.changes import body, tables
 from airsweeper.viewer.api.search import _filter
 from airsweeper.viewer.api.summary import _name, _open, _public
-from airsweeper.viewer.edits import store
+from airsweeper.viewer.edits import items, store
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.query import Filter, match, search
 
@@ -159,6 +159,7 @@ async def seen(request: Request) -> JSONResponse:
     key = request.path_params["id"]
     place = paging._open(str((await body(request)).get("marker", "")))
     async with tables(request.app.state.db.edit()) as conn:
+        await store.lock(conn)
         rows = await conn.execute(
             """UPDATE viewer.follow SET marked=%s,revision=%s WHERE listed AND id=%s AND revision=%s
             RETURNING filters""",
@@ -168,21 +169,33 @@ async def seen(request: Request) -> JSONResponse:
             raise Problem("stale", _STALE, 409)
         found = await match.compile(conn, Filter.read(row[0]), place.marker)
         sql = f"""WITH fits AS MATERIALIZED ({_FITS.format(where=found.where)}),
+            {items.remembering("SELECT id FROM fits")},
             remember AS (INSERT INTO viewer.follow_seen(follow,recording,key)
                 SELECT %(follow)s,recording,key FROM fits ON CONFLICT DO NOTHING)
-            {_CHECK}"""
+            SELECT ({_CHECK}),{items.DEFERRED}"""
         rows = await conn.execute(sql.encode(), found.params | {"follow": key})
-        if await rows.fetchone() != (place.uid,):
+        [(checksum, deferred)] = await rows.fetchall()
+        if checksum != place.uid:
             raise Problem("stale", _STALE, 409)  # rollback the mark too
+        await items.finish_remembering(conn, deferred)
     return JSONResponse({"marked": paging.stamp(place.t)})
 
 
 async def remove(request: Request) -> JSONResponse:
-    """Stop following this choice and forget its read position."""
+    """Forget the follow's read position without removing any alert."""
+    key = request.path_params["id"]
     async with tables(request.app.state.db.edit()) as conn:
-        await conn.execute(
-            "DELETE FROM viewer.follow WHERE listed AND id=%s", (request.path_params["id"],)
+        rows = await conn.execute(
+            "SELECT alert IS NOT NULL FROM viewer.follow WHERE listed AND id=%s FOR UPDATE", (key,)
         )
+        if row := await rows.fetchone():
+            if row[0]:
+                await conn.execute(
+                    "UPDATE viewer.follow SET listed=false,marked=NULL WHERE id=%s", (key,)
+                )
+                await conn.execute("DELETE FROM viewer.follow_seen WHERE follow=%s", (key,))
+            else:
+                await conn.execute("DELETE FROM viewer.follow WHERE id=%s", (key,))
     return JSONResponse({})
 
 

@@ -26,8 +26,9 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from airsweeper import __version__
-from airsweeper.diagnostics import reader_job
+from airsweeper.diagnostics import child_env, reader_job
 
+_SLOW_SECONDS = 60
 _PHASES = (
     "idle",
     "queue",
@@ -388,7 +389,10 @@ def start(recording=None, parent=None, *, kind="recording"):
                     is_remote=True,
                     trace_flags=trace.TraceFlags(parent.get("traceFlags", 1)),
                 )
-                ctx = trace.set_span_in_context(trace.NonRecordingSpan(remote), ctx)
+                # A loop links its next unit of work without passing on the
+                # process trace ID or its sampling decision.
+                if kind == "worker" or parent.get("linkOnly") is not True:
+                    ctx = trace.set_span_in_context(trace.NonRecordingSpan(remote), ctx)
                 links = [trace.Link(remote)]
             name = os.path.basename(os.fspath(recording)) if recording else ""
             if not re.fullmatch(
@@ -648,6 +652,47 @@ class _Bridge(logging.Handler):
         )
 
 
+def _export_timeout(signal):
+    value = os.getenv(f"OTEL_EXPORTER_OTLP_{signal.upper()}_TIMEOUT") or os.getenv(
+        "OTEL_EXPORTER_OTLP_TIMEOUT"
+    )
+    if value:
+        with contextlib.suppress(ValueError):
+            seconds = float(value)
+            if 0 < seconds < math.inf:
+                return seconds
+    return 0.25
+
+
+def _delivery_views():
+    from opentelemetry.sdk.metrics import SimpleFixedSizeExemplarReservoir
+    from opentelemetry.sdk.metrics.view import DropAggregation, View
+
+    def no_exemplars(_options=None, /, **_):
+        # Exemplars can otherwise retain the discarded receiver address.
+        return SimpleFixedSizeExemplarReservoir(size=0)
+
+    def delivery_view(name, attributes):
+        return View(
+            meter_name="opentelemetry-sdk",
+            instrument_name=name,
+            attribute_keys=attributes,
+            exemplar_reservoir_factory=lambda _: no_exemplars,
+        )
+
+    # The SDK's item totals omit error.type for HTTP rejections that do not
+    # raise an exception. Its operation histogram keeps the failed HTTP status.
+    return [
+        View(meter_name="opentelemetry-sdk", aggregation=DropAggregation()),
+        delivery_view(
+            "otel.sdk.exporter.operation.duration",
+            {"otel.component.type", "error.type", "http.response.status_code"},
+        ),
+        delivery_view("otel.sdk.processor.span.processed", {"error.type"}),
+        delivery_view("otel.sdk.processor.log.processed", {"error.type"}),
+    ]
+
+
 class _Providers:
     def __init__(self, service, instance, provider, signals, node=""):
         from importlib.metadata import version
@@ -656,6 +701,7 @@ class _Providers:
         from opentelemetry.exporter.otlp.proto.http.log_exporter import OTLPLogExporter
         from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
         from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+        from opentelemetry.metrics import NoOpMeterProvider
         from opentelemetry.sdk.logs import LoggerProvider
         from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
         from opentelemetry.sdk.metrics import MeterProvider
@@ -672,42 +718,57 @@ class _Providers:
         self.labels = {"radio.program": service, "radio.role": instance}
         self.tp = provider
         resource = provider.resource
+        self.report_delivery = (
+            "metrics" in signals
+            and os.getenv("OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED", "").strip().lower() == "true"
+        )
         if node:
             self.labels["radio.node"] = node
-        self.lp = LoggerProvider(resource=resource, shutdown_on_exit=False)
+        readers = []
+        metrics_exporter = None
+        if "metrics" in signals:
+            # The reader needs its exporter before the private meter provider exists.
+            metrics_exporter = OTLPMetricExporter(
+                timeout=_export_timeout("metrics"), meter_provider=NoOpMeterProvider()
+            )
+            readers.append(
+                PeriodicExportingMetricReader(metrics_exporter, export_interval_millis=math.inf)
+            )
+        self.mp = MeterProvider(
+            resource=resource,
+            metric_readers=readers,
+            views=_delivery_views() if self.report_delivery else (),
+            shutdown_on_exit=False,
+        )
+        if self.report_delivery and metrics_exporter is not None:
+            metrics_exporter.set_meter_provider(self.mp)
+        self.lp = LoggerProvider(resource=resource, meter_provider=self.mp, shutdown_on_exit=False)
         if "traces" in signals:
             self.tp.add_span_processor(
                 BatchSpanProcessor(
-                    OTLPSpanExporter(timeout=0.25),
+                    OTLPSpanExporter(timeout=_export_timeout("traces"), meter_provider=self.mp),
                     max_queue_size=512,
                     max_export_batch_size=128,
                     schedule_delay_millis=500,
                     export_timeout_millis=500,
+                    meter_provider=self.mp,
                 )
             )
         if "logs" in signals:
             self.lp.add_log_record_processor(
                 BatchLogRecordProcessor(
-                    OTLPLogExporter(timeout=0.25),
+                    OTLPLogExporter(timeout=_export_timeout("logs"), meter_provider=self.mp),
                     max_queue_size=512,
                     max_export_batch_size=128,
                     schedule_delay_millis=500,
                     export_timeout_millis=500,
+                    meter_provider=self.mp,
                 )
             )
         self.tracer = self.tp.get_tracer("airsweeper.telemetry")
         self.log = logging.Logger("airsweeper.jobs", logging.INFO)  # noqa: LOG001 - never forward unrelated logs
         self.log.propagate = False
         self.log.addHandler(_Bridge(self.lp.get_logger("airsweeper.telemetry")))
-        readers = []
-        if "metrics" in signals:
-            readers.append(
-                PeriodicExportingMetricReader(
-                    OTLPMetricExporter(timeout=0.25),
-                    export_interval_millis=math.inf,
-                )
-            )
-        self.mp = MeterProvider(resource=resource, metric_readers=readers, shutdown_on_exit=False)
         meter = self.mp.get_meter("airsweeper.telemetry")
         self.gauges = {
             k: meter.create_gauge("radio.job." + name, unit=unit)
@@ -769,6 +830,7 @@ class _Providers:
             "skipped": False,
             "start": stamp,
             "stages": Counter(),
+            "children": Counter(),
             "rows": 0,
         }
         self.live[key] = job
@@ -822,6 +884,7 @@ class _Providers:
                 job["phase_start"] = stamp
                 job["phase"] = args[0]
                 self.event(job, "phase", stamp)
+                self.progress(job, stamp, {**self.stats, **self.absolute})
         elif action == "outcomes":
             for (decoder, outcome), count in args[0].items():
                 labels = {**self.labels, "radio.decoder": decoder, "radio.outcome": outcome}
@@ -837,8 +900,18 @@ class _Providers:
                     1, {**labels, "radio.outcome": outcome}, context=job["context"]
                 )
                 self.child_time.add(fields["radio.duration"], labels, context=job["context"])
+                prefix = f"radio.child.{fields['radio.command']}."
+                job["children"][prefix + "runs"] += 1
+                job["children"][prefix + "failures"] += int(outcome == "error")
+                job["children"][prefix + "seconds"] += fields["radio.duration"]
                 if fields.get("radio.restarted"):
                     self.restarts.add(1, labels, context=job["context"])
+                elif (
+                    outcome == "ok"
+                    and "radio.stderr" not in fields
+                    and fields["radio.duration"] < _SLOW_SECONDS
+                ):
+                    return
             if args[0] == "skip":
                 job["skipped"] = True
                 job["span"].set_attribute("radio.skipped", True)
@@ -919,13 +992,14 @@ class _Providers:
                 summary.set_status(self.trace.StatusCode.ERROR)
                 summary.set_attribute("error.type", error["exception.type"])
             summary.end(end_time=end)
-            if duration >= 60:
+            if duration >= _SLOW_SECONDS:
                 self.event(job, "slow", stamp, attributes)
         fields = {
             "radio.seconds": float(seconds),
             "radio.rows": job["rows"],
             "radio.elapsed": (stamp - job["start"]) / 1e9,
         }
+        span.set_attributes(job["children"])
         span.set_attributes(fields)
         if error:
             span.set_status(self.trace.StatusCode.ERROR)
@@ -940,6 +1014,15 @@ class _Providers:
             self.event(job, "file_done", stamp, fields)
         self.event(job, "finish", stamp, fields)
         span.end(end_time=stamp)
+
+    def progress(self, job, stamp, values):
+        state = (job["phase"], values["files_done"], values.get("calls_done", 0))
+        now = time.monotonic()
+        if state == job.get("last_progress") and now - job["last_progress_at"] < 300:
+            return
+        job["last_progress"] = state
+        job["last_progress_at"] = now
+        self.event(job, "progress", stamp, {"radio." + k: v for k, v in values.items()})
 
     def measure(self, lost):
         now = time.time_ns()
@@ -985,18 +1068,32 @@ class _Providers:
         for phase in _PHASES:
             self.gauges["phase"].set(active.get(phase, 0), {**self.labels, "radio.phase": phase})
         for job in self.live.values():
-            self.event(job, "progress", now, {"radio." + k: v for k, v in values.items()})
+            self.progress(job, now, values)
         self.mp.force_flush(timeout_millis=400)
 
     def close(self, lost):
         for job in self.live.values():
             self.finish(job, time.time_ns(), _failure("Interrupted"), 0, False)
         self.live.clear()
-        # The batch processors drain their queues on shutdown. Only the
-        # manually collected metrics reader needs an explicit final flush.
+
+        # One slow receiver must not hold up the other signals. The caller
+        # bounds its wait for this dispatcher, so both drains must be daemons.
+        def drain(provider):
+            with contextlib.suppress(*_SDK_ERRORS):
+                provider.shutdown()
+
+        drains = [
+            threading.Thread(target=drain, args=(provider,), daemon=True, name=f"radio-otel-{name}")
+            for name, provider in (("trace-close", self.tp), ("log-close", self.lp))
+        ]
+        for thread in drains:
+            thread.start()
         self.measure(lost)
-        self.tp.shutdown()
-        self.lp.shutdown()
+        for thread in drains:
+            thread.join()
+        if self.report_delivery:
+            # Pick up failures that completed after the first metrics snapshot.
+            self.mp.force_flush(timeout_millis=400)
         self.mp.shutdown(timeout_millis=300)
 
 
@@ -1023,7 +1120,8 @@ def main():
     begin = time.monotonic()
     try:
         # The child keeps the original stdin and stdout. Forward stderr as it arrives.
-        with subprocess.Popen(cmd, stderr=subprocess.PIPE) as child:
+        env = os.environ | child_env(task.token)
+        with subprocess.Popen(cmd, stderr=subprocess.PIPE, env=env) as child:
             previous = signal.getsignal(signal.SIGTERM)
 
             def forward(sig, _frame):

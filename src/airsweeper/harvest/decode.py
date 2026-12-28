@@ -11,11 +11,14 @@ import time
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass, field
+from contextlib import AbstractContextManager, contextmanager, nullcontext
+from dataclasses import dataclass, field, replace
 from functools import cache
 from importlib import import_module
 from pathlib import Path
+from tempfile import TemporaryFile
+
+import numpy as np
 
 from airsweeper import diagnostics, listen_dmr, listen_fields, telemetry
 from airsweeper.channel import Channel
@@ -39,7 +42,8 @@ from . import (
     slices,
 )
 from . import calls as assembly
-from .stream import IQ, Tuning, windows
+from .bursts import BurstPass
+from .stream import IQ, Tuning, passes, windows
 
 
 def packet_modules() -> dict[str, str]:
@@ -222,9 +226,12 @@ def build(name: str) -> str:
     if name in {"psk31", "listen-psk31"}:
         files.append(Path(listen_fields.__file__).with_name("varicode.py"))
     # Helpers used by individual modes, including lazy imports.
+    # The PPM reader shares the detector module but never applies the length rule.
+    length_fsk = ("packet_spec.py", "data/packets/fsk-length-30k.toml")
     by_reader = {
         "packet-repeated-ppm": ("detectors/burst_formats.py",),
-        "packet-fsk-30000": ("detectors/burst_formats.py",),
+        "packet-fsk-30000": ("detectors/burst_formats.py", *length_fsk),
+        "burst-formats": length_fsk,
         "packet-fsk-2504": ("detectors/srd.py",),
         "packet-polled-20000": ("detectors/polled_fsk.py",),
         "packet-cc-50000": ("detectors/cc50.py",),
@@ -410,13 +417,69 @@ def reader_minimum_rate(name: str, original_rate: int) -> int:
     return satellite.RATES.get(name[7:], 0)
 
 
+def _minimums(requests: tuple[Request, ...], rate: int) -> dict[Tuning, int]:
+    minimum: dict[Tuning, int] = {}
+    for req in requests:
+        minimum[req.tuning] = max(
+            minimum.get(req.tuning, 0), reader_minimum_rate(req.decoder, rate)
+        )
+    return minimum
+
+
+def channel_passes(requests: tuple[Request, ...], rate: int) -> list[dict[Tuning, int]]:
+    """The planner and the worker charge the same rate for a shared tuning."""
+    minimum = _minimums(requests, rate)
+    return passes(set(minimum), rate, minimum)
+
+
+class _AcceleratorError(Exception):
+    """Only a failed observer backend can request a fresh CPU attempt."""
+
+
+@contextmanager
+def _accelerated(work: Work, observer: BurstPass):
+    # Keep provisional bursts off the sink and out of RAM until the backend
+    # finishes. Do not mistake an input, decoder or sink error for a GPU fault.
+    with TemporaryFile(dir=work.folder) as pending:
+        eof = None
+
+        def stage(path, meta, batch, count):
+            nonlocal eof
+            np.save(pending, batch, allow_pickle=False)
+            eof = count
+
+        in_backend = True
+        try:
+            with replace(observer, sink=stage)(work.path, work.meta) as take:
+
+                def feed(block):
+                    nonlocal in_backend
+                    in_backend = True
+                    take(block)
+                    in_backend = False
+
+                in_backend = False
+                yield feed
+                in_backend = True
+        except (RuntimeError, ImportError, MemoryError) as exc:
+            if not in_backend:
+                raise
+            raise _AcceleratorError from exc
+        end = pending.tell()
+        pending.seek(0)
+        while pending.tell() < end:
+            batch = np.load(pending, allow_pickle=False)
+            observer.sink(work.path, work.meta, batch, eof if pending.tell() == end else None)
+
+
 def source(work: Work, tunings: set[Tuning], on_bytes, on_disk, job=None):
     if not work.saved:
-        minimum: dict[Tuning, int] = {}
-        for req in work.requests:
-            if rate := reader_minimum_rate(req.decoder, work.meta.rate_hz):
-                minimum[req.tuning] = max(minimum.get(req.tuning, 0), rate)
-        with work.observer(work.path, work.meta) if work.observer else nullcontext() as observe:
+        minimum = _minimums(work.requests, work.meta.rate_hz)
+        if isinstance(work.observer, BurstPass) and work.observer.backend is not None:
+            observer = _accelerated(work, work.observer)
+        else:
+            observer = work.observer(work.path, work.meta) if work.observer else nullcontext()
+        with observer as observe:
 
             def observed(block):
                 assert observe is not None
@@ -515,6 +578,22 @@ def _sensor_windows(stream, work, by_tune, protected, pool, width, errors, job):
 
 
 def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str | None]:
+    try:
+        return _attempt(work, parent)
+    except _AcceleratorError:
+        # The observer only runs in the first pass. The failed attempt has
+        # closed its writers and has no completed passes to preserve.
+        assert isinstance(work.observer, BurstPass)
+        checkpoint.discard(work)
+        cpu = replace(work.observer, backend=None)
+    return _attempt(replace(work, observer=cpu), parent)
+
+
+class _ScanFailure(Exception):
+    """A bank failed outside a reader. Only the exception class may cross worker IPC."""
+
+
+def _attempt(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str | None]:
     # A narrow reader can finish before the wide classifier. Publish
     # nothing from an overlapping passband before the entire input is done.
     width = int(os.environ.get("AIRSWEEPER_SENSOR_WORKERS", "1"))
@@ -526,12 +605,28 @@ def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str |
         and not work.gated
         and sum(req.decoder == SENSOR for req in work.requests) > 1
     )
+    voice_pool = nullcontext()
+    if launcher := os.environ.get("AIRSWEEPER_HARVEST_DECODER_POOL"):
+        from airsweeper.listen.pool import decoder_pool
+
+        digital = {f"listen-{mode}" for mode in amateur.CALLS - events.ANALOGUE}
+        if any(req.decoder in digital for req in work.requests):
+            voice_pool = decoder_pool(Path(launcher), forward_program=True)
+    groups = [] if work.saved else channel_passes(work.requests, work.meta.rate_hz)
     with (
-        checkpoint.staging(work) as staging,
+        voice_pool as voice_decoder,
+        checkpoint.staging(work, groups=groups) as staging,
         ThreadPoolExecutor(max_workers=width) if parallel else nullcontext() as pool,
     ):
+        if len(groups) > 1 and (joined := checkpoint.load_pass(0, work)):
+            return joined[:4]
         neighbours = association.Neighbours(work)
-        rows, errors, elapsed, digest = _scan(work, parent, staging, pool, width, neighbours)
+        try:
+            rows, errors, elapsed, digest = _passes(
+                groups, work, parent, staging, pool, width, neighbours, voice_decoder
+            )
+        except _ScanFailure as exc:
+            return {}, dict.fromkeys(work.requests, str(exc)), 0, None
         # Only now is every reading of a call known, and no audio has left the staging folder yet.
         # They are compared as the store will write them, where a run of headers is one row.
         heard = defaultdict(list)
@@ -607,6 +702,10 @@ def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str |
                 if cut.get("sigmf"):
                     publish_pair(staging, work, cut)
         neighbours.join(rows)
+        if len(groups) > 1 and not errors:
+            # The final (narrow) bank owns the join. Its frequency traces
+            # never enter the journal, only the finished result does.
+            checkpoint.save_pass(0, work, rows, elapsed, digest)
         return rows, errors, elapsed, digest
 
 
@@ -657,9 +756,66 @@ def publish(staging: Path, folder: Path, group: str, name: str) -> None:
             raise ValueError("invalid retained file") from None
 
 
+def _passes(groups, work, parent, staging, pool, width, neighbours, voice_decoder):
+    if len(groups) <= 1:
+        return _scan(work, parent, staging, pool, width, neighbours, voice_decoder)[:4]
+
+    from .store import input_stamp
+
+    stamp = input_stamp(work.path, work.meta)
+    if work.stamp and work.stamp != stamp:
+        raise RecordingError("recording changed before channel passes")
+    rows: Results = {}
+    errors: Errors = {}
+    elapsed = 0.0
+    digest = source_digest = None
+    covered: Counter[Tuning] = Counter()
+    declared = tuple(
+        (r.tuning.centre, r.tuning.width, 0, 2**63 - 1)
+        for r in work.requests
+        if r.decoder in DECLARED or r.decoder == "dvbt-tps"
+    )
+    for index, group in enumerate(groups, 1):
+        part = replace(
+            work,
+            requests=tuple(r for r in work.requests if r.tuning in group),
+            observer=work.observer if index == 1 else None,
+            protected=work.protected + declared,
+        )
+        saved = checkpoint.load_pass(index, part)
+        found, failed, seconds, checksum, source_digest = saved or _scan(
+            part, parent, staging, pool, width, neighbours, voice_decoder, source_digest
+        )
+        if stamp != input_stamp(work.path, work.meta):
+            raise RecordingError("recording changed between channel passes")
+        # A pass with only failed readers still consumed its share of the input.
+        # Keep the individual errors and continue with the other tunings.
+        covered.update({r.tuning for r, _ in found} | {r.tuning for r in failed})
+        if index == 1:
+            digest = checksum
+        if not saved and not failed and index < len(groups):
+            checkpoint.save_pass(index, part, found, seconds, digest, source_digest)
+        elapsed = max(elapsed, seconds)
+        errors.update(failed)
+        rows.update(found)
+    if covered != Counter({r.tuning for r in work.requests}):
+        raise RecordingError("missing or repeated tuning in channel passes")
+    # A later pass can cover an earlier fallback on the same centre.
+    if work.retain:
+        events.remove_covered(rows.values(), work.meta.rate_hz)
+    return rows, errors, elapsed, digest
+
+
 def _scan(
-    work: Work, parent: dict | None, staging: Path, pool, width: int, neighbours
-) -> tuple[Results, Errors, float, str | None]:
+    work: Work,
+    parent: dict | None,
+    staging: Path,
+    pool,
+    width: int,
+    neighbours,
+    voice_decoder,
+    source_digest: str | None = None,
+) -> tuple[Results, Errors, float, str | None, str | None]:
     job = telemetry.start(parent=parent, kind="worker")
     rows: Results = {}
     errors: Errors = {}
@@ -680,24 +836,25 @@ def _scan(
                 errors[request] = "MissingTool"
                 continue
             by_tune.setdefault(request.tuning, []).append(request)
-        if not by_tune:
-            raise FileNotFoundError("missing detector tool")
+        # Even if every tool is missing, the first pass owns the observer
+        # and both recording digests. Drain it without running any filters.
         job.phase("load")
         meta = work.meta
         started = time.monotonic()
         checksum = None
         if work.saved:
             checksum = work.saved[0].get("checksum")
-        elif work.retain:
+        elif work.retain and source_digest is None:
             checksum = json.loads(work.path.read_bytes())["global"].get("core:sha512")
-        digest = hashlib.sha256() if work.retain and not checksum and not work.saved else None
+        identify = work.retain and not work.saved and source_digest is None
+        digest = hashlib.sha256() if identify and not checksum else None
         protected = {(hz, width) for hz, width, _, _ in work.protected}
         protected.update(
             (r.tuning.centre, r.tuning.width)
             for r in work.requests
             if r.decoder in DECLARED or r.decoder == "dvbt-tps"
         )
-        disk = hashlib.sha256() if work.retain and not work.saved else None
+        disk = hashlib.sha256() if identify else None
         retained = {(c["hz"], c["width"], c["start"]): c for c in work.saved}
         histories = {}
         sensor_history: dict[Request, events.SensorOverlap] = defaultdict(events.SensorOverlap)
@@ -843,7 +1000,9 @@ def _scan(
             metadata_only = False
             if work.retain and not restricted and active:
                 neighbours.hear(tune, channel, first)
-            for request in sorted(by_tune[tune], key=lambda r: not recogniser(r.decoder)):
+            for request in sorted(
+                by_tune[tune], key=lambda r: (not recogniser(r.decoder), r.decoder == "observe")
+            ):
                 if request in errors:
                     continue
                 packet_history = histories.get(request)
@@ -1009,6 +1168,9 @@ def _scan(
                                         work.path,
                                         own,
                                         stop,
+                                        decoder=voice_decoder
+                                        if mode not in events.ANALOGUE
+                                        else None,
                                     )
                             else:
                                 out = list(events.voice(meta, channel, mode, staging, work.path))
@@ -1181,15 +1343,17 @@ def _scan(
                         collector.finish()
                 except Exception as exc:  # noqa: BLE001 - same request boundary as feed
                     errors[req] = type(exc).__name__
-        if not rows:
+        if not rows and (by_tune or not errors):
             raise RecordingError("no complete samples")
         rows = {k: r for k, r in rows.items() if k[0] not in errors}
         if work.retain:
             events.remove_covered(rows.values(), meta.rate_hz)
+        if disk:
+            source_digest = disk.hexdigest()
         for (request, _), row in rows.items():
-            if disk:
+            if source_digest:
                 for cut in row.cuts:
-                    cut["source_sha256"] = disk.hexdigest()
+                    cut["source_sha256"] = source_digest
             name = request.decoder
             if name.removeprefix("packet-") in events.SHORT_PACKET_RATES:
                 row.distinct_packets(work.meta.rate_hz)
@@ -1233,11 +1397,11 @@ def _scan(
             )
         job.rows(sum(len(row.output) for row in rows.values()) if work.retain else len(rows))
         job.finish(seconds=elapsed, error=next(iter(errors.values()), None))
-        return rows, errors, elapsed, digest.hexdigest() if digest else checksum
+        return rows, errors, elapsed, digest.hexdigest() if digest else checksum, source_digest
     except Exception as exc:
         job.finish(error=exc)
         # A local recording worker can keep the original traceback. The
         # process pool must still return only error classes across IPC.
-        if work.raise_scan_errors:
+        if work.raise_scan_errors or isinstance(exc, _AcceleratorError):
             raise
-        return {}, {r: type(exc).__name__ for r in work.requests}, 0, None
+        raise _ScanFailure(type(exc).__name__) from None

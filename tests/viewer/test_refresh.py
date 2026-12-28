@@ -339,6 +339,83 @@ def test_a_second_refresh_changes_nothing(world: World, evening_in: list) -> Non
     assert versions(world) == before
 
 
+def test_refresh_dependencies_wait_for_search(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.load("first", ("Example one", 1))
+    refresh.discover()
+
+    async def broken(conn: Any, recording: UUID) -> None:
+        raise ValueError
+
+    def loaded() -> dict[str, tuple]:
+        return {
+            step: (stamp, retry)
+            for step, stamp, retry in world.pg.execute(
+                "SELECT step,stamp,retry FROM viewer_derived.loaded"
+            )
+        }
+
+    readers = {"receptions", "text-coverage", "tag_rules_v3", "watch_follows"}
+    with monkeypatch.context() as patch:
+        patch.setitem(refresh._STEPS, "search", broken)
+        catch_up(world)
+        before = loaded()
+        assert before["search"][1] and before["parties"][0]
+        assert readers.isdisjoint(before), "search readers ran before search recovered"
+        catch_up(world)  # a deferred upstream must not spin or count its readers as current
+        assert loaded() == before
+        assert not world.pg.execute(
+            "SELECT step FROM viewer_derived.refreshed WHERE step=ANY(%s)", (list(readers),)
+        ).fetchall()
+    world.pg.execute("UPDATE viewer_derived.loaded SET retry=now() WHERE step='search'")
+    catch_up(world)
+    after = loaded()
+    assert all(after[name] == (after["search"][0], None) for name in readers)
+
+
+def test_refresh_dependencies_reset_chain(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    world.load("first", ("Example one", 1))
+    refresh.discover()
+    monkeypatch.setattr(refresh, "_STEPS", refresh._STEPS.copy())
+    monkeypatch.setattr(refresh, "_DEPENDS", refresh._DEPENDS.copy())
+    order = []
+
+    @refresh.step("a", depends=("b",))
+    async def leaf(conn: Any, recording: UUID) -> None:
+        order.append("a")
+
+    @refresh.step("b", depends=("search",))
+    async def middle(conn: Any, recording: UUID) -> None:
+        order.append("b")
+
+    catch_up(world)
+    assert order == ["b", "a"]
+    world.pg.execute("DELETE FROM viewer_derived.loaded WHERE step='search'")
+    catch_up(world)
+    catch_up(world)
+    assert order == ["b", "a", "b", "a"]
+    remove(world, "first")
+    catch_up(world)
+    assert order[-2:] == ["b", "a"] and len(order) == 6
+
+
+@pytest.mark.parametrize("dependency", ["missing", "cycle"])
+def test_refresh_rejects_invalid_dependencies(
+    world: World, monkeypatch: pytest.MonkeyPatch, dependency: str
+) -> None:
+    refresh.discover()
+    monkeypatch.setattr(refresh, "_STEPS", refresh._STEPS.copy())
+    monkeypatch.setattr(refresh, "_DEPENDS", refresh._DEPENDS.copy())
+
+    @refresh.step("cycle", depends=(dependency,))
+    async def invalid(conn: Any, recording: UUID) -> None:
+        pytest.fail("Invalid graph must be rejected before refresh starts")
+
+    with pytest.raises(ValueError, match=dependency):
+        catch_up(world)
+
+
 def test_idle_refresh_reads_each_load_once(world: World) -> None:
     world.load("first", ("Example one", 1))
     world.load("second", ("Example two", 2))
@@ -751,6 +828,18 @@ def test_a_transcript_without_a_new_load(world: World, evening_in: list) -> None
     )
     look()
     assert find(world, "lantern") == ["bring the paper lantern"]
+    pending = world.pg.execute(
+        """SELECT step FROM viewer_derived.loaded WHERE stamp IS NULL AND recording=(
+        SELECT r.uid FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id WHERE e.id=%s)""",
+        (call,),
+    )
+    assert {step for (step,) in pending} == {
+        "receptions",
+        "text-coverage",
+        "tag_rules_v3",
+        "watch_follows",
+    }
+    catch_up(world)
     before = versions(world)
     look()
     assert versions(world) == before

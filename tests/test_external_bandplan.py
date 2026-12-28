@@ -9,8 +9,9 @@ import pytest
 from scipy.signal import firwin, lfilter
 from starlette.testclient import TestClient
 
+from airsweeper.catalogue import Catalogue
 from airsweeper.cli import main
-from airsweeper.config import load
+from airsweeper.config import Config, load
 from airsweeper.storage import Folder
 from airsweeper.synth.base import IQ, Generator, unit
 from airsweeper.synth.scene import Placement, mix, write_scene
@@ -105,6 +106,43 @@ def test_broken_plan_explains_the_problem(
     error = capsys.readouterr().err
     assert str(plan) in error and reason in error
     assert "Traceback" not in error
+
+
+def test_signal_details_use_type_specific_raster(tmp_path: Path) -> None:
+    folder = Folder(tmp_path)
+    folder.make()
+    (tmp_path / "bands.toml").write_text(
+        FIRST.replace('types = ["nfm-voice"]', 'types = ["nfm-voice", "dpmr"]')
+        + 'raster_hz = 12500\noffset_hz = 6250\nraster_overrides = [["dpmr", 6250, 3125]]\n',
+        encoding="utf-8",
+    )
+    rows = [
+        (70_453_125, "dpmr", 6_250),
+        (70_456_250, "nfm-voice", 12_500),
+        (70_460_000, None, 12_500),
+    ]
+    catalogue = Catalogue(folder.catalogue)
+    try:
+        catalogue.db.executemany(
+            "INSERT INTO signal (centre_hz, type, width_hz, certainty, first, last, visits,"
+            " best_snr_db, disputed) VALUES (?, ?, 3000, ?, '2000-01-01', '2000-01-01', 1, 20, 0)",
+            ((hz, type_id, int(type_id is not None)) for hz, type_id, _ in rows),
+        )
+        catalogue.db.commit()
+    finally:
+        catalogue.close()
+
+    config = Config(country="generic", bandplan="bands.toml")
+    with TestClient(create_app(folder, config), base_url="http://127.0.0.1") as page:
+        bands = page.get("/api/bands")
+        assert bands.status_code == 200
+        assert bands.json()["bands"][0]["raster_hz"] == 12_500
+        for signal_id, (_, _, spacing) in enumerate(rows, 1):
+            response = page.get(f"/api/signals/{signal_id}")
+            assert response.status_code == 200
+            assert response.json()["band_detail"]["raster_hz"] == spacing, (
+                "signal details used the wrong channel spacing"
+            )
 
 
 def test_local_plan_reaches_analysis_children_and_the_page(tmp_path: Path) -> None:

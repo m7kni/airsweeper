@@ -164,6 +164,8 @@ for role in read edit; do
     printf 'host=database user=viewer_%s dbname=postgres password=%s' "$role" "$secret" |
         as_root "umask 077; cat >/work/config/$role.dsn; chown 10001:10001 /work/config/$role.dsn"
 done
+# As in the deployment guide, migrate before the first editable viewer or worker starts.
+compose run --rm viewer viewer migrate --config /etc/airsweeper/viewer.toml >/dev/null 2>&1 || fail "initial viewer migrate"
 if ! compose up --detach --wait --quiet-pull 2>"$work/up.log"; then cat "$work/up.log" >&2; fail "the viewer did not start"; fi
 
 get() { curl --silent --show-error --max-time 15 "http://$(compose port viewer 8090)$1" "${@:2}"; }
