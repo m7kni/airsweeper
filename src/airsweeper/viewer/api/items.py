@@ -789,6 +789,8 @@ async def details(conn: AsyncConnection, key: str, recording: UUID) -> dict[str,
     if item.partial:
         reply["partial_decode"] = item.partial
     rest, checks = item.fields()
+    if item.partial and "corrected" in item.partial and not checks["corrected"]:
+        checks["corrected"] = _part("corrected_bits", "Corrected bits", item.partial["corrected"])
     setup = item.tree("setup", _placeless(row["setup"]), (), False, None)
     return reply | {
         "checks": checks | {"payload": _payload(item, checks["payload"])},
