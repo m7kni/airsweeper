@@ -88,7 +88,7 @@ def _airtime(protocol: str, octets: int | None, decoded: dict) -> float | None:
     """Seconds from the first symbol read to the end of a checked packet, from its own length.
 
     The harvest stores no length for a frame. The LoRa sum is the time on air in Semtech's SX1261/2
-    data sheet, for eight preamble symbols, an explicit header and no low data rate optimisation.
+    data sheet, for eight preamble symbols and an explicit header.
     """
     try:
         rate = float(decoded["symbol_rate"])
@@ -96,8 +96,14 @@ def _airtime(protocol: str, octets: int | None, decoded: dict) -> float | None:
             factor, coding = int(decoded["factor"]), int(decoded["coding_rate"].removeprefix("4/"))
             crc = 16 * (decoded.get("payload_crc_present") is not False)
             short = factor < 7
+            slow = rate * 0.016 < 1  # low data rate optimisation, as in lora_body.payload
             bits = 8 * int(decoded["payload_bytes"]) + crc - 4 * factor + (20 if short else 28)
-            symbols = 8 + (6.25 if short else 4.25) + 8 + ceil(max(bits, 0) / (4 * factor)) * coding
+            symbols = (
+                8
+                + (6.25 if short else 4.25)
+                + 8
+                + ceil(max(bits, 0) / (4 * (factor - 2 * slow))) * coding
+            )
         elif octets and protocol in ("si443x", "paired-fsk"):
             symbols = {"si443x": 32, "paired-fsk": 64}[protocol] + 8 * octets
         else:

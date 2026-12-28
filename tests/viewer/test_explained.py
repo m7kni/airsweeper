@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 
+from airsweeper.viewer import migrate
 from tests.viewer import data
 from tests.viewer.test_edits import World, change, world
 from tests.viewer.test_refresh import catch_up, load, remove
@@ -228,6 +229,9 @@ def test_each_packet_type_has_its_own_reach_and_length(world: World) -> None:
     unknown(made, 5, HZ - 1000, width=250000, duration=0.54)
     packet(made, 6, protocol="lora", decoded={"factor": 5})  # its length cannot be worked out
     unknown(made, 6, width=250000, duration=0.02)
+    drift = slow | {"symbol_rate": 125_000 / 2**11}  # 16.4 ms symbols carry two bits fewer
+    packet(made, 7, protocol="lora", decoded=drift)  # 1.233 s
+    unknown(made, 7, HZ - 1000, width=250000, duration=1.23)
     assert explained(world, made) == [
         ("paired-fsk", "packet", 160_000),
         None,
@@ -235,7 +239,26 @@ def test_each_packet_type_has_its_own_reach_and_length(world: World) -> None:
         None,
         ("lora", "packet", -1000),
         None,
+        ("lora", "packet", -1000),
     ]
+
+
+def test_upgrade_serves_no_explanation_without_its_reason(world: World) -> None:
+    made = recording()
+    checked(made, 1)
+    unknown(made, 1, HZ + 500)
+    assert explained(world, made) == [("dmr", "overlap", 500)]
+    # Recreate the schema and the row from before the reasons.
+    world.pg.execute("""ALTER TABLE viewer_derived.unknown_signal
+        DROP COLUMN checked_reason, DROP COLUMN checked_offset_hz""")
+    world.pg.execute("DELETE FROM viewer_derived.migration WHERE name='0071_explained-reason'")
+    migrate.migrate(world.settings)
+    client = world.browser()
+    [item] = client.get(URL, params={"explained": 1}).json()["items"]
+    assert "overlap" not in item  # until the worker has explained it again
+    catch_up(world)
+    [item] = client.get(URL, params={"explained": 1}).json()["items"]
+    assert (item["overlap"]["reason"], item["overlap"]["offset_hz"]) == ("overlap", 500)
 
 
 def test_only_a_checked_packet_and_the_nearest_one_explains(world: World) -> None:
