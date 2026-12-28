@@ -527,7 +527,7 @@ Use `--mode` with one of the following names.
 
 For an already centred complex64 array, pass its actual sample rate as `channel_rate` to `decode_channel`. Device modes default to their rate in `listen_devices.DEVICES`. The original recording rate determines absolute sample offsets.
 
-Use `cc-50000` for coherent 50 kbaud packets with a passing CRC. The `repeated-ppm`, `fsk-30000`, `fsk-2504` and `polled-20000` modes retain framing observations only. The command writes them to the SQLite observations table and excludes them from checked messages.
+Use `cc-50000` for coherent 50 kbaud packets with a passing CRC. The `repeated-ppm`, `fsk-30000`, `fsk-2504`, `polled-20000` and `pulse-12` modes retain framing observations only. The command writes them to the SQLite observations table and excludes them from checked messages.
 
 
 ### Times from external readers

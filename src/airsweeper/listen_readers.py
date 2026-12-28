@@ -9,6 +9,7 @@ _FAMILIES = {
     "listen_sondes": ("rs41", "dfm", "m10", "m20"),
     "listen_space": ("lrpt", "hrpt", "orbcomm", "inmarsat-c", "iridium", "sat-telemetry"),
     "listen_pulses": _PULSES,
+    "listen_pulse_train": ("pulse-12",),
     "listen_paging": ("pocsag", "flex"),
     "listen_lj1200": ("lj1200",),
     "listen_paging_batch": ("pocsag-512-batch",),
@@ -49,7 +50,7 @@ PACKET_READERS = {
 MEASUREMENT_READERS = {
     k: v
     for k, v in PACKET_READERS.items()
-    if k in ("dme", "nav-ident", "eurochron", "beacon-homing", *_PULSES)
+    if k in ("dme", "nav-ident", "eurochron", "beacon-homing", "pulse-12", *_PULSES)
 }
 # The file bank cuts narrow channels. Only advertise modes it can carry.
 NARROW_MODES = tuple(

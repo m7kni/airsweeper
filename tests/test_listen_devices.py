@@ -19,6 +19,8 @@ def generated(mode):
         return np.pad(srd.erp1(), 6000), 500000
     if mode == "polled-20000":
         return polled_fsk.polls(np.random.default_rng(7), 1.0), polled_fsk.RATE
+    if mode == "pulse-12":
+        return telemetry.pulse_train(np.random.default_rng(7)), telemetry.RATE
     if mode == "knx-rf":
         return np.pad(srd.knx(), 6000), 16 * 32768
     if mode == "lorawan":
@@ -179,7 +181,7 @@ def test_repeated_frames_in_one_burst(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "mode", ["cc-50000", "repeated-ppm", "fsk-30000", "fsk-2504", "polled-20000"]
+    "mode", ["cc-50000", "repeated-ppm", "fsk-30000", "fsk-2504", "polled-20000", "pulse-12"]
 )
 def test_coherent_and_observations(tmp_path, mode):
     from airsweeper.synth import cc50, pulses
