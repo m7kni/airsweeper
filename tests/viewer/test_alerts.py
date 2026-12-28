@@ -1,10 +1,12 @@
 """Invented imports through the alert preview, worker and shared inbox."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
+from time import monotonic, sleep
 
 import pytest
 from starlette.testclient import TestClient
@@ -360,6 +362,38 @@ def test_removing_follow_without_alert_deletes_it(world: World) -> None:
     assert client.get(FOLLOWS).json()["follows"] == []
     # An unlisted follow can still be used to set up an alert. A deleted one cannot.
     post(client, "/preview", {"follow": key}, 404)
+
+
+def test_removing_both_roles_leaves_no_follow(world: World) -> None:
+    following, alerting = world.browser(), world.browser()
+    path = follow(following, GROUP)
+    key = path.rsplit("/", 1)[1]
+    assert enable(alerting, follow=key) == key
+
+    def waiting_for(blocker: int) -> int:
+        end = monotonic() + 4
+        while True:
+            if row := world.pg.execute(
+                "SELECT pid FROM pg_locks WHERE NOT granted AND %s=ANY(pg_blocking_pids(pid))",
+                (blocker,),
+            ).fetchone():
+                return row[0]
+            assert monotonic() < end, "the delete did not join the row lock queue"
+            sleep(0.02)
+
+    # Queue both requests while the row is still listed. Following must win the lock first.
+    with ThreadPoolExecutor(2) as pool:
+        with world.pg.transaction():
+            world.pg.execute("SELECT id FROM viewer.follow WHERE id=%s FOR UPDATE", (key,))
+            removed_follow = pool.submit(following.delete, path)
+            first = waiting_for(world.pg.info.backend_pid)
+            removed_alert = pool.submit(alerting.delete, f"{ROOT}/{key}")
+            waiting_for(first)
+        for removal in (removed_follow, removed_alert):
+            reply = removal.result(timeout=15)
+            assert reply.status_code == 200, reply.text
+    row = world.pg.execute("SELECT 1 FROM viewer.follow WHERE id=%s", (key,)).fetchone()
+    assert row is None, "Concurrent follow and alert removal left an orphan"
 
 
 def test_first_is_across_the_archive_and_one_report_per_transmission(world: World) -> None:
