@@ -17,6 +17,7 @@ It is a noise model, not a bound on structured interference.
 
 from binascii import crc_hqx
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
@@ -97,7 +98,7 @@ def _clock(grid: NDArray, turn: int) -> int | None:
     return None
 
 
-def _frame(iq: NDArray, turn: int) -> int | None:
+def _frame(iq: NDArray, turn: int) -> tuple[int, int] | None:
     """Turn is in sweep-rate samples. Retain both phases for symbol decisions."""
     width = 2 * SIZE
     start = 2 * turn + 2 * width + width // 4
@@ -140,10 +141,19 @@ def _frame(iq: NDArray, turn: int) -> int | None:
     peaks = scores[:used].max(axis=1)
     if np.any(peaks <= 0.09 * energy) or np.any((scores[:used] == peaks[:, None]).sum(axis=1) != 1):
         return None
-    return length
+    # Opposite slopes cancel the residual timing error. Use both phases
+    # here: at the sweep rate a carrier outside the cut can wrap around.
+    up, _ = lora._lines(pre.ravel(), ideal.conj())
+    down, _ = lora._lines(iq[2 * turn : 2 * turn + 2 * width], ideal)
+    coarse = (
+        np.median(lora._apart(up, 0, 2 * width)) + np.median(lora._apart(down, 0, 2 * width))
+    ) / 4
+    fraction = float(advance) / (2 * np.pi)
+    offset = (round(coarse - fraction) + fraction) * SWEEP / SIZE
+    return length, round(offset)
 
 
-def _search(iq: NDArray) -> int | None:
+def _search(iq: NDArray) -> Iterable[tuple[int, int, int]]:
     # One whole grid window lies inside the two down-chirps. Four symbols
     # earlier we are still inside the unshifted preamble. Timing shifts the
     # two tones in opposite directions, carrier error moves them together.
@@ -154,14 +164,22 @@ def _search(iq: NDArray) -> int | None:
         slip = round(int((up[i - 4] - down[i]) % 192) / 4)
         for offset in (slip, slip + SIZE // 2):
             turn = _clock(grid, int(i) * SIZE - offset)
-            if turn is not None and (length := _frame(iq, turn)):
-                return length
-    return None
+            if turn is not None and (frame := _frame(iq, turn)):
+                yield turn, *frame
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WideFrame(Evidence):
+    """Measurements relative to the first channel sample, separate from survey facts."""
+
+    delay: float
+    duration: float
+    measured_frequency_hz: int
 
 
 class WideChirp:
     name = "widechirp"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = ("lora-sf5-threefold",)
     needs: tuple[str, ...] = ()
@@ -177,6 +195,13 @@ class WideChirp:
         return 200_000 <= candidate.width_hz <= 650_000 and candidate.longest_s >= 0.004
 
     def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
+        # The survey needs one name, not the whole harvest ledger.
+        for frame in self.frames(subject):
+            yield frame
+            return
+
+    def frames(self, subject: Channel) -> Iterable[WideFrame]:
+        """Yield every checked burst, including repeats with identical facts."""
         if subject.rate_hz < SWEEP:
             return
         # Survey edges can be early or late. Search the padded continuous
@@ -184,12 +209,20 @@ class WideChirp:
         # overlap chunks by more than the longest supported frame.
         chunk = subject.rate_hz // 4
         overlap = subject.rate_hz // 25
-        for piece in subject.pieces:
+        for piece, span in zip(subject.pieces, subject.times, strict=True):
+            previous: list[float] = []
             for begin in range(piece.start, piece.stop, chunk):
                 stop = min(piece.stop, begin + chunk + overlap)
                 iq = lora._chips(subject.iq[begin:stop], subject.rate_hz, 2 * SWEEP, 2 * SWEEP)
-                if length := _search(iq):
-                    yield Evidence(
+                starts: list[float] = []
+                for turn, length, offset in _search(iq):
+                    # Eight preamble and two sync chirps precede the turn.
+                    start = (begin - piece.start) / subject.rate_hz + (turn - 10 * SIZE) / SWEEP
+                    start = max(0.0, start)
+                    if any(abs(start - old) < 4 / SWEEP for old in previous + starts):
+                        continue
+                    starts.append(start)
+                    yield WideFrame(
                         self.types[0],
                         Certainty.DECODED,
                         1.0,
@@ -200,8 +233,11 @@ class WideChirp:
                             "payload_bytes": length,
                             "checks_passed": True,
                         },
+                        delay=span.start - subject.times[0].start + start,
+                        duration=(12.25 + (50 if length == 16 else 130)) * SIZE / SWEEP,
+                        measured_frequency_hz=round(subject.centre_hz + offset),
                     )
-                    return
+                previous = starts
 
 
 DETECTORS = (WideChirp(),)
