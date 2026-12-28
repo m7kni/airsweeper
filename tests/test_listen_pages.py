@@ -211,6 +211,25 @@ def test_flex_frame_with_an_address_is_never_idle(monkeypatch):
         assert not listen_paging.read(iq, paging.RATE, "flex")[0]
 
 
+def test_single_channel_listener_keeps_idle_flex_frames(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    from airsweeper.listen import decode_channel
+    from airsweeper.listen.recordings import Cut
+
+    monkeypatch.setattr(
+        listen_paging, "run_program", lambda c, **k: subprocess.CompletedProcess(c, 0, b"")
+    )
+    iq = 0.5 * paging.empty_flex(np.random.default_rng(3))
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    rate, hz = paging.RATE, 440000000
+    cut = Cut(tmp_path / "generated", start, rate, hz, rate, "ci8", 128, 0, len(iq), ())
+    rows = decode_channel(cut, hz, iq, "flex", work=tmp_path).messages
+    assert [row["decoded"]["type"] for row in rows] == ["idle"] * 3
+    # The level comes from the frame alone, not from the silence that follows it.
+    assert [row["level_db"] for row in rows] == pytest.approx([-6.02] * 3, abs=0.1)
+
+
 def test_harvest_names_idle_flex_frames(tmp_path, monkeypatch):
     from airsweeper.harvest import decode, parse
 
