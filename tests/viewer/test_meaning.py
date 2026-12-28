@@ -38,7 +38,12 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
         pytest.skip("set TEST_PARADEDB=1 with Docker and the search extra")
     folder = tmp_path_factory.mktemp("meaning")
     folder.chmod(0o700)
-    with servers.paradedb() as (_, dsn), servers.connect(dsn) as pg:
+    # Enough slots for concurrent viewers, a sender and the refresh worker,
+    # but not for keeping every previous test's viewer pools alive.
+    with (
+        servers.paradedb(settings=("-c", "max_connections=16")) as (_, dsn),
+        servers.connect(dsn) as pg,
+    ):
         made = made_world(folder, pg, dsn)
         recording = data.Recording("example", "EX-Receiver-3", NOON, data.PAGER)
         for i, text in enumerate(
