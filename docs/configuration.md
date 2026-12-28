@@ -115,6 +115,8 @@ The following settings use the table names shown above. There is no default loca
 | `viewer.roots.pictures.prefix`, `viewer.roots.pictures.folder` | `""` | `prefix` and read-only `folder` for [satellite pictures](viewer/files.md#satellite-pictures). |
 | `viewer.copies` | `""` | Private folder for cleaned copies and exports. Keep it outside every `viewer.roots` folder. It must not contain any of them either. |
 | `viewer.export_limit_bytes` | `17179869184` | Total bytes for [finished exports](viewer/export.md#limits), including their row records. Must be positive. |
+| `viewer.cot_host`, `viewer.cot_port` | `""`, `8087` | Literal local IP and UDP port of the [Cursor on Target listener](viewer/local-exports.md#public-positions). |
+| `viewer.cot_positions` | `false` | Separate permission to send checked public positions from a selected export. |
 | `viewer.mqtt_host`, `viewer.mqtt_port` | `""`, `1883` | Literal local broker address for [manual sensor snapshots](viewer/local-exports.md). |
 | `viewer.mqtt_tags`, `viewer.mqtt_names` | `[]`, `[]` | Exact manual tags and operator names allowed to publish readings. |
 | `viewer.alert_targets` | `[]` | [Local alert destinations](viewer/edits-and-backup.md#local-webhook) with optional authentication and ntfy mode. |

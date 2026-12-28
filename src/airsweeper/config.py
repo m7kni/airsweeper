@@ -82,6 +82,9 @@ class Viewer:
     map_file: str = ""
     alert_webhook: str = ""
     alert_targets: tuple[AlertTarget, ...] = ()
+    cot_host: str = ""
+    cot_port: int = 8087
+    cot_positions: bool = False
     mqtt_host: str = ""
     mqtt_port: int = 1883
     mqtt_tags: tuple[str, ...] = ()
