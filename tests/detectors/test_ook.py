@@ -74,7 +74,8 @@ def test_short_words_with_jitter_still_give_likely_ook(vary: str, seed: int) -> 
     assert [(hit.type, hit.certainty) for hit in hits] == [("ook-device", Certainty.LIKELY)]
 
 
-def test_short_words_on_a_tone_survive_variable_long_pauses() -> None:
+@pytest.mark.parametrize("noise_power", [0.0, 0.25])
+def test_short_words_on_a_tone_survive_variable_long_pauses(noise_power: float) -> None:
     rate = 100_000
     wave = train(0.0004, rate, repeats=12)
     lengths = np.diff(np.flatnonzero(np.diff(wave))).reshape(-1, 6, 2)
@@ -84,11 +85,13 @@ def test_short_words_on_a_tone_survive_variable_long_pauses() -> None:
     lengths[:, -1, 1] = 3000
     envelope = np.repeat(np.tile([1, 0], 72), lengths.ravel())
     tone = np.exp(2j * np.pi * 1500 * np.arange(envelope.size) / rate)
-    iq = (envelope * tone).astype(np.complex64)
+    rng = np.random.default_rng(61)
+    noise = rng.normal(size=tone.size) + 1j * rng.normal(size=tone.size)
+    iq = (envelope * tone + noise * np.sqrt(noise_power / 2)).astype(np.complex64)
     seconds = len(iq) / rate
     spans = (Span(0, seconds),)
     candidate = Candidate(0, -5000, 5000, 0, 20, 20, 0.5, spans)
-    channel = Channel(candidate, rate, iq, spans, 0.001)
+    channel = Channel(candidate, rate, iq, spans, noise_power)
     hits = ShortRange().examine(channel, Context(0, rate, seconds))
     assert [(hit.type, hit.certainty) for hit in hits] == [("ook-device", Certainty.LIKELY)]
 
