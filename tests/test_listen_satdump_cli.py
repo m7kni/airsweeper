@@ -2,6 +2,7 @@
 
 import sys
 from datetime import UTC, datetime
+from subprocess import CalledProcessError
 
 import numpy as np
 import pytest
@@ -104,7 +105,9 @@ def test_satdump_pipeline_nonzero_with_output_is_an_error(satdump_job):
     install(("pipeline",), "orbcomm_stx", "Path('partial.frm').touch()\nsys.exit(7)\n")
     with pytest.raises(ReaderError, match="satellite decoder failed") as error:
         decode("orbcomm")
-    assert error.value.__cause__.returncode == 7
+    cause = error.value.__cause__
+    assert isinstance(cause, CalledProcessError)
+    assert cause.returncode == 7
 
 
 def test_satdump_pipeline_legacy_missing_pipeline_is_an_error(satdump_job, monkeypatch):
