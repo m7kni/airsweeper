@@ -35,7 +35,7 @@ Meaning search is off by default. Exact and fuzzy searches work without it. Use 
 
     Set `price_per_million` to `0`, `model` to your local model name and `dimensions` to `512`, `768` or `1024`. The name above is reserved for paid use. Give different models distinct names: the cache uses the name and dimensions together. Changing either local setting requires fresh permission. Omit `encoding`. Local requests need no tokenizer download and count one unit per UTF-8 byte towards the shared daily token limit. The dollar limit does not apply.
 
-2. Stop old embedding jobs. Upgrade the search copy as its owner. This command sends nothing.
+2. Stop old embedding jobs. Upgrade the search copy as its owner. This command sends nothing. On an existing copy it adds the missing indexes for 512 and 768 dimensions. Allow time for the database to read the stored vectors.
 
     ```sh
     airsweeper listen embed --dsn-file writer.dsn --settings embedding.json --prepare

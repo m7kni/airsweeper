@@ -257,13 +257,15 @@ async def ranked(
             AND (x.field='Message' OR {found.value(options["speech"])})"""
     # Documents are keyed by hearing, not passage: messages can have a time
     # prefix and a call can have several readings. Only count each text once.
+    dimensions = int(options["dimensions"])
+    model = f"""(SELECT id FROM radio.embedding_model
+        WHERE name={found.value(options["model"])} AND dimensions={dimensions})"""
     lexical = "SELECT NULL::bigint event_id, NULL::real relevance WHERE false"
     check_text = ""
     if query:
         terms = found.value(query)
         lexical = f"""SELECT d.event_id,pdb.score(d.id) relevance FROM radio.document d
-            WHERE d.text &&& {terms} AND d.event_id IN (SELECT event FROM eligible)
-            ORDER BY relevance DESC,d.id LIMIT 200"""
+            WHERE d.text &&& {terms} AND d.event_id IN (SELECT event FROM eligible)"""
         # The index combines transcripts with model labels. Do not award a
         # word match to a different reading or to a stripped routing prefix.
         speech = options["speech"] and bool(await refresh.existing(conn, "radio.transcript"))
@@ -277,12 +279,19 @@ async def ranked(
         SELECT digest,left(encode(digest,'hex'),32)::uuid text_hash,
             max(t) newest,array_agg(event) events FROM eligible GROUP BY digest),
         documents AS MATERIALIZED ({lexical}),
+        matches AS (
+            SELECT digest,max(relevance) best FROM documents JOIN eligible ON event=event_id
+            {check_text} GROUP BY digest),
+        -- Limit distinct eligible passages, not hearings. A frequent repeat
+        -- or a passage still waiting for a vector must not take another slot.
+        top_words AS (
+            SELECT digest,best FROM matches WHERE EXISTS (
+                SELECT FROM radio.embedding b WHERE b.model={model}
+                AND b.text_hash=left(encode(matches.digest,'hex'),32)::uuid
+                AND vector_dims(b.vec)={dimensions} OFFSET 0)
+            ORDER BY best DESC,digest DESC LIMIT 200),
         words AS MATERIALIZED (
-            SELECT digest,rank() OVER (ORDER BY max(relevance) DESC) AS position
-            FROM documents JOIN eligible ON event=event_id {check_text} GROUP BY digest)"""
-    dimensions = int(options["dimensions"])
-    model = f"""(SELECT id FROM radio.embedding_model
-        WHERE name={found.value(options["model"])} AND dimensions={dimensions})"""
+            SELECT digest,rank() OVER (ORDER BY best DESC) AS position FROM top_words)"""
     asked = f"{found.value(vector)}::halfvec({dimensions})"
     # Weighted reciprocal rank fusion. Keep the unbounded tail in cosine
     # order for More, and use the same tie breaks on both paths. Only a
@@ -304,7 +313,7 @@ async def ranked(
         SELECT digest,newest,events,missing FROM coverage
         LEFT JOIN (SELECT * FROM fused {seek}) page ON true
         ORDER BY score DESC,distance,newest DESC,digest DESC"""
-    # Match the dimension-specific partial indexes in listen_indexes.sql.
+    # Match the dimension-specific partial indexes in the search copy.
     if previous is None:
         await conn.execute("SET LOCAL hnsw.iterative_scan=strict_order")
         # Membership filters the ordered scan. IS TRUE keeps it a subplan, not a join.
