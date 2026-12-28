@@ -7,7 +7,7 @@ import json
 import os
 import struct
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from typing import Any
 
 import uvicorn
@@ -135,18 +135,29 @@ async def stop(request: Request) -> JSONResponse:
     return JSONResponse(await _with_processing(service, one.id))
 
 
+class _EventsResponse(StreamingResponse):
+    def __init__(self, lines: AsyncGenerator[bytes]) -> None:
+        super().__init__(lines, media_type="text/event-stream")
+        self._lines = lines
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # A failed or cancelled send leaves the generator suspended at its yield.
+        async with aclosing(self._lines):
+            await super().__call__(scope, receive, send)
+
+
 async def events(request: Request) -> Response:
     """Status, spectrum and warnings, for as long as somebody reads them."""
     station = _service(request).station(request.path_params["radio"])
 
-    async def lines() -> AsyncIterator[bytes]:
-        with station.hearing("status", "spectrum", "warning", "released") as queue:
+    async def lines() -> AsyncGenerator[bytes]:
+        with station.events() as feed:
             yield _event("status", station.status())
             while True:
-                if message := await queue.get():
-                    yield _event(message.kind, message.head)
+                message = await feed.get()
+                yield _event(message.kind, message.head)
 
-    return StreamingResponse(lines(), media_type="text/event-stream")
+    return _EventsResponse(lines())
 
 
 def _event(kind: str, head: dict[str, Any]) -> bytes:
