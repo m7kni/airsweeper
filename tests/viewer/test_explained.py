@@ -179,6 +179,31 @@ def test_pager_anchors_are_not_search_windows(world: World) -> None:
     ]
 
 
+def test_a_packet_radio_frame_lasts_as_long_as_its_octets(world: World) -> None:
+    made = recording()
+    cases = [  # protocol, speed, delay, length, explained. 60 octets last 0.1 s at 4800 bit/s
+        ("il2p", 4800, -0.05, 0.2, True),  # the carrier starts before the frame
+        ("ax25", 4800, 0.05, 0.2, True),
+        ("ax25", 4800, 0.051, 0.2, False),  # under half of the frame
+        ("fx25", 1200, 0.2, 0.2, True),  # the same octets take four times as long
+        ("ax25", 0, 0, 0.1, False),
+        ("dmr", 4800, 0, 0.1, False),  # a burst on a channel that is always on the air
+    ]
+    for i, (protocol, speed, delay, length, _) in enumerate(cases, 1):
+        checked(
+            made,
+            i,
+            protocol=protocol,
+            duration=None,
+            decoder=f"packet-{protocol}",
+            decoded={"speed": speed, "frame_hex": "5a" * 60},
+        )
+        unknown(made, i + delay, duration=length)
+    assert explained(world, made) == [
+        (protocol, "overlap", 0) if good else None for protocol, *_, good in cases
+    ]
+
+
 def packet(made, second, hz=HZ, *, protocol="si443x", size=28, **fields):
     """A packet with no stored length, as the harvest keeps it. 28 octets last 26.7 ms here."""
     decoded = {"symbol_rate": 9600, "frame_hex": "5a" * size}
