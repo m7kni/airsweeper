@@ -253,21 +253,41 @@ def sync(
             uid = r["uid"] or hashlib.sha256(r["path"].encode()).hexdigest()
             if len(uid) != 64 or not all(c in "0123456789abcdef" for c in uid):
                 uid = hashlib.sha256(uid.encode()).hexdigest()
-            recs[r["id"]] = pg.execute(
-                """INSERT INTO recording(uid,path,radio,start,seconds,centre_hz,rate)
-                VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(uid) DO UPDATE SET path=excluded.path,
-                radio=excluded.radio,start=excluded.start,seconds=excluded.seconds,
-                centre_hz=excluded.centre_hz,rate=excluded.rate RETURNING id""",
-                (
-                    uid[:32],
-                    r["location"] or r["path"],
-                    r["radio"],
-                    r["origin"],
-                    r["seconds"],
-                    r["centre_hz"],
-                    r["rate"],
-                ),
-            ).fetchone()[0]
+            values = (
+                uid[:32],
+                r["location"] or r["path"],
+                r["radio"],
+                r["origin"],
+                r["seconds"],
+                r["centre_hz"],
+                r["rate"],
+            )
+            existing = None
+            if not owner:
+                # Under the import lock, update metadata only if it has changed. The
+                # SELECT sees the same id whether or not the CTE updated the row.
+                existing = pg.execute(
+                    """WITH metadata(uid,path,radio,start,seconds,centre_hz,rate) AS (
+                        VALUES(%s::uuid,%s::text,%s::text,%s::timestamptz,%s::real,%s::bigint,%s::int)
+                    ), updated AS (
+                        UPDATE recording r SET (path,radio,start,seconds,centre_hz,rate) =
+                            (m.path,m.radio,m.start,m.seconds,m.centre_hz,m.rate)
+                        FROM metadata m WHERE r.uid=m.uid
+                        AND (r.path,r.radio,r.start,r.seconds,r.centre_hz,r.rate) IS DISTINCT FROM
+                            (m.path,m.radio,m.start,m.seconds,m.centre_hz,m.rate)
+                    )
+                    SELECT r.id FROM recording r JOIN metadata USING(uid)""",
+                    values,
+                ).fetchone()
+            if existing is None:
+                existing = pg.execute(
+                    """INSERT INTO recording(uid,path,radio,start,seconds,centre_hz,rate)
+                    VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(uid) DO UPDATE SET path=excluded.path,
+                    radio=excluded.radio,start=excluded.start,seconds=excluded.seconds,
+                    centre_hz=excluded.centre_hz,rate=excluded.rate RETURNING id""",
+                    values,
+                ).fetchone()
+            recs[r["id"]] = existing[0]
         tables = {"messages": None, "calls": None, "observations": None}
         if owner:
             sources = evidence.parts(db, recording, layers)
