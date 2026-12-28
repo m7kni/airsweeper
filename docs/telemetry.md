@@ -64,11 +64,24 @@ If you use the telemetry wrapper with `--phase record`, replace it with `--phase
 
 Keep the collector private. Recording file names can contain a frequency, a time or a radio label. They may appear in spans and logs. Use plain names for imported recordings. File names and frequencies never become metric labels. Leave endpoint credentials out of command arguments, file names and service settings. The [privacy rules](law-and-privacy.md) also apply to exported diagnostics.
 
+## Resource attributes
+
+Traces, metrics and logs from a process share one OpenTelemetry resource. Set `OTEL_RESOURCE_ATTRIBUTES` to a comma-separated list of `key=value` pairs, for example `deployment.environment.name=test`. Percent-encode commas in values. Only include values you want the receiver to see. airsweeper does not detect a host name when it builds the resource. If you set `host.name` yourself, the receiver gets that value.
+
+| Attribute | Value |
+| --- | --- |
+| `service.name`, `service.namespace` | The name set by the command or wrapper, and the `airsweeper` namespace. These take precedence over environment settings. |
+| `service.version` | The installed airsweeper package version, not an operator setting. |
+| `service.instance.id` | A random UUID per process, unless you set an alias of 1 to 48 ASCII letters, digits or hyphens. The role is appended to a valid alias. An invalid alias is ignored. |
+| `telemetry.sdk.language`, `telemetry.sdk.name`, `telemetry.sdk.version` | SDK defaults: `python`, `opentelemetry` and the SDK version. |
+| `radio.source.build` | A short digest of the source file that initialised telemetry, not a version of the whole checkout. |
+| `radio.node` | A validated shared harvest node, when configured. This takes precedence over any `radio.node` in `OTEL_RESOURCE_ATTRIBUTES` and also becomes a metric label. An attribute set only in `OTEL_RESOURCE_ATTRIBUTES` stays on the resource. |
+
 ## Metrics and events
 
-Metric names below are OpenTelemetry names. A Prometheus receiver can add unit and counter suffixes. Metrics have `radio.program` and `radio.role` attributes. Depending on the measurement they also have `radio.phase`, `radio.decoder`, `radio.outcome`, `radio.command` or `radio.slot`. The resource has `service.name`, `service.namespace`, `service.version` and `service.instance.id`. The instance is generated per process unless a valid `service.instance.id` is supplied in `OTEL_RESOURCE_ATTRIBUTES`, in which case the role is appended.
+Metric names below are OpenTelemetry names. A Prometheus receiver can add unit and counter suffixes. Metrics have `radio.program` and `radio.role` attributes. Depending on the measurement they also have `radio.phase`, `radio.decoder`, `radio.outcome`, `radio.command` or `radio.slot`.
 
-Shared harvest can add `radio.node` to the resource and metrics. The wrapper makes one exception to withholding child output. A diagnostic matching one of five approved lines can appear verbatim in `radio.stderr`.
+The wrapper makes one exception to withholding child output. A diagnostic matching one of five approved lines can appear verbatim in `radio.stderr`.
 
 | Metric | Meaning |
 | --- | --- |
