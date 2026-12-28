@@ -15,7 +15,7 @@ from airsweeper.viewer import migrate
 
 @dataclass(frozen=True)
 class Event:
-    """One normalised event. Body and fields are the JSON objects used by listen_fill."""
+    """Call bodies require boolean observed_encrypted and observed_available."""
 
     event_key: str
     protocol: str
@@ -127,6 +127,12 @@ def replace_reader(pg, recording_id: int, decoder_id: int, events: Iterable[Even
             for row in events:
                 if not re.fullmatch("[0-9a-f]{64}", row.event_key):
                     raise ValueError("invalid event key")
+                if row.kind == "call" and (
+                    not isinstance(row.body.get("observed_encrypted"), bool)
+                    or not isinstance(row.body.get("observed_available"), bool)
+                    or row.body.get("historical_reason") is not None
+                ):
+                    raise ValueError("reader: invalid call observations; reload results")
                 copy.write_row(
                     (
                         row.event_key[:32],
@@ -173,22 +179,27 @@ def _recording(pg, db, local, owner):
     return rid, path
 
 
-def _events(pg, db, local, rid, folder, chosen, versions, seen):
+def _selection(db, local, chosen, source):
     db.create_function("selected", 1, chosen.__contains__)
     for table in ("calls", "messages"):
         db.execute(
             f"CREATE TEMP VIEW {table} AS SELECT * FROM main.{table} WHERE recording={local} AND selected(decoder)"
         )
+    return listen_search._call_query(db, source)
+
+
+def _events(pg, db, local, rid, folder, chosen, versions, seen, calls):
     # The first selected source owns a shared fallback observation, even when
     # another decoder reports it too. Use full keys, never a SQLite row number.
     db.create_function("unseen", 1, lambda key: key not in seen)
     db.execute(f"""CREATE TEMP VIEW heard AS SELECT * FROM main.observations WHERE recording={local}
         AND selected(json_extract(fields,'$.decoder')) AND unseen(event_key)""")
     with pg.cursor().copy(f"COPY pg_temp.incoming({_INCOMING}) FROM STDIN") as copy:
-        for table in ("messages", "calls", "observations"):
-            query = (
-                f"SELECT * FROM heard WHERE {evidence.SIGNAL}" if table == "observations" else None
-            )
+        for table, query in (
+            ("messages", None),
+            ("calls", calls),
+            ("observations", f"SELECT * FROM heard WHERE {evidence.SIGNAL}"),
+        ):
             for row in listen_search._rows(db, table, query):
                 uid, _, _, protocol, reader, version, kind, key, utc, hz, body, fields, run = row
                 if reader not in chosen:
@@ -259,16 +270,9 @@ def replace_sources(pg, owner, digest, inputs, changed, sidecars):
     """Publish only the winning readers that changed. The caller commits their winner rows too."""
     with pg.transaction(), ExitStack() as stack:
         _prepare(pg)
-        if pg.execute(
-            "SELECT loader FROM harvest_source WHERE source=%s AND digest=%s", (owner, digest)
-        ).fetchone() == (evidence.LOADER,):
-            return
-        names = evidence._Names(pg)
-        setup = dict(sidecars or {})
-        seen = set()
-        readings = []
-        selected = set()
-        pg.execute("DELETE FROM import_run WHERE source=%s", (owner,))
+        prior = pg.execute(
+            "SELECT recording_id,digest,loader FROM harvest_source WHERE source=%s", (owner,)
+        ).fetchone()
         sources = [
             (
                 stack.enter_context(
@@ -280,6 +284,25 @@ def replace_sources(pg, owner, digest, inputs, changed, sidecars):
             )
             for path, local, readers, folder in inputs
         ]
+        changed = _affected_readers(pg, prior[0] if prior else None, sources, changed)
+        calls = {}
+        selected = set()
+        for index, (db, local, readers, _) in enumerate(sources):
+            chosen = changed.intersection(readers)
+            if selected.intersection(chosen):
+                raise ValueError("ambiguous reader source")
+            selected.update(chosen)
+            if chosen:
+                calls[index] = _selection(db, local, chosen, f"{owner} input {index + 1}")
+        if not inputs or selected != changed:
+            raise ValueError("missing reader source")
+        if prior and prior[1:] == (digest, evidence.LOADER):
+            return
+        names = evidence._Names(pg)
+        setup = dict(sidecars or {})
+        seen = set()
+        readings = []
+        pg.execute("DELETE FROM import_run WHERE source=%s", (owner,))
         for index, (db, local, readers, folder) in enumerate(sources):
             identity = db.execute(
                 "SELECT uid FROM recording_identity WHERE recording=?", (local,)
@@ -287,7 +310,6 @@ def replace_sources(pg, owner, digest, inputs, changed, sidecars):
             if index == 0:
                 original = identity
                 rid, location = _recording(pg, db, local, owner)
-                changed = _affected_readers(pg, rid, sources, changed)
                 old = [
                     d
                     for (d,) in pg.execute(
@@ -309,12 +331,9 @@ def replace_sources(pg, owner, digest, inputs, changed, sidecars):
                     number = -((run - 1) * (len(inputs) - 1) + index) if index else run
                     copy.write_row((owner, number, json.dumps(details)))
             chosen = changed.intersection(readers)
-            if selected.intersection(chosen):
-                raise ValueError("ambiguous reader source")
-            selected.update(chosen)
             if chosen:
                 versions = {k: v["version"] for k, v in runs.items()}
-                _events(pg, db, local, rid, folder, chosen, versions, seen)
+                _events(pg, db, local, rid, folder, chosen, versions, seen, calls[index])
                 evidence._bursts(pg, db, rid, names, versions)
                 readings.append(db)
             if index + 1 < len(inputs):
@@ -330,8 +349,6 @@ def replace_sources(pg, owner, digest, inputs, changed, sidecars):
                     )
                 )
             evidence.coverage(pg, db, ("main", local, chosen), rid, names, setup)
-        if not inputs or selected != changed:
-            raise ValueError("missing reader source")
         parent = evidence.clip_parent(pg, location)
         if parent == rid:
             raise ValueError("clip cannot be its own parent")

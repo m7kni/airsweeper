@@ -528,6 +528,10 @@ async def compile(
         match.corrected.append(corrected)
         match.add(f"({own} OR {_ITEM.format(corrected)})", plain=own)
     _call_visibility(match)
+    if given.historical:
+        match.add(
+            "EXISTS(SELECT FROM call c WHERE c.event_id=e.id AND c.historical_reason IS NOT NULL)"
+        )
     await _edits(conn, match)
     await _terms(conn, match)
     await _kinds(conn, match, hidden=hidden)

@@ -72,6 +72,8 @@ class Part:
     grant_system: str | None = None
     restricted: bool = False
     conflicting_address: bool = False
+    # Only the primary tuning of each other receiver contributes to a pause.
+    receivers: tuple[Part, ...] = ()
 
 
 def _part(row, grants=None):
@@ -296,6 +298,7 @@ def _receivers(parts):
                 best.route = route.route
                 for one in readings:
                     one.reason = route.reason
+        best.receivers = tuple(one for one in group if one.recording != best.recording)
         for one in readings:
             one.tunings = []
         best.tunings = [one for one in readings if one is not best]
@@ -331,7 +334,7 @@ def _transmissions(parts, *, local=False):
         waiting.clear()
         found.sort(key=lambda one: (one.start, one.key))
         if local:
-            return sorted(_receivers(found), key=lambda one: (one.start, one.key))
+            return sorted(_receivers(found), key=lambda one: (_first_time(one), one.key))
         return found
 
     for part in parts:
@@ -341,6 +344,11 @@ def _transmissions(parts, *, local=False):
         waiting.append(part)
         until = max(until or part.end, part.end)
     yield from settle()
+
+
+def _first_time(part):
+    """The earliest observation, independent of the recording chosen for playback."""
+    return min(one.start for one in (part, *part.receivers))
 
 
 def _copy(first, part):
@@ -374,9 +382,12 @@ def _groups(rows, limits, gaps, grants=None, *, local=False):
 
     for p in _transmissions((_part(row, grants) for row in rows), local=local):
         at = place(p)
+        # The best receiver supplies playback, not the boundaries of a transmission.
+        current = [p, *p.receivers]
+        began = _first_time(p) if local else p.start
         while at in active:
             members, last, channel = active[at]
-            gap = (p.start - max(other.end for other in last)).total_seconds()
+            gap = (began - max(other.end for other in last)).total_seconds()
             if not local and gap < 0 and all(_copy(other, p) for other in last):
                 last.append(p)
                 best = max(last, key=lambda c: c.quality)
@@ -386,20 +397,22 @@ def _groups(rows, limits, gaps, grants=None, *, local=False):
                 break
             # Measure before splitting. A recording boundary can hide activity.
             if gap > 0 and any(
-                other.recording == p.recording and _near(other, p) for other in last
+                other.recording == reading.recording and _near(other, reading)
+                for other in last
+                for reading in current
             ):
                 bucket = min(121, math.ceil(gap * 2))
                 gaps[p.mode, p.reason, bucket] += 1
             if 0 <= gap <= limits.get(p.mode, 4):
                 p.gap = gap
                 members.append(p)
-                active[at] = members, [p], channel
+                active[at] = members, current, channel
                 break
             yield _all(members)
             del active[at]
             at = place(p)  # another may be near, or the next one starts with its own tuning
         else:
-            active[at] = [p], [p], p.channel
+            active[at] = [p], current, p.channel
     for members, _, _ in active.values():
         yield _all(members)
 
@@ -425,9 +438,39 @@ _FEED = """SELECT c.id,c.event_key,c.utc,c.frequency_hz,c.protocol,c.slot,c.seco
  JOIN recordings r ON r.id=c.recording WHERE coalesce(c.status,'')!='failed'
  ORDER BY c.utc,c.event_key"""
 _POSTGRES = """SELECT e.id,e.event_key,e.t,e.freq_hz,p.name,c.slot,c.audio_seconds,
- e.fields->>'source',e.fields->>'destination',c.mp3,e.fields,r.radio,e.encrypted,e.recording_id
+ e.fields->>'source',e.fields->>'destination',c.observed_available,
+ e.fields-ARRAY['file','mp3','encrypted','status'],r.radio,c.observed_encrypted,e.recording_id
  FROM call c JOIN event e ON e.id=c.event_id JOIN recording r ON r.id=e.recording_id
- JOIN protocol p ON p.id=e.protocol_id WHERE c.status!='failed' ORDER BY e.t,e.event_key"""
+ JOIN protocol p ON p.id=e.protocol_id WHERE c.historical_reason IS NULL AND c.status!='failed'
+ AND e.kind='call' ORDER BY e.t,e.event_key"""
+
+
+class _ReplicaLayoutError(ValueError):
+    """A safe reload instruction from the schema check, not a database diagnostic."""
+
+
+def _replica_decisions(cur, members, decisions):
+    """Replace the batch's decisions. Publication can only withdraw, never restore."""
+    calls = [row[2] for row in members]
+    cur.execute(
+        """UPDATE call c SET restricted=d.restricted
+        FROM unnest(%s::bigint[],%s::boolean[]) AS d(id,restricted)
+        WHERE c.event_id=d.id AND c.historical_reason IS NULL AND c.restricted<>d.restricted""",
+        (calls, decisions),
+    )
+    withheld = [call for call, restricted in zip(calls, decisions, strict=True) if restricted]
+    if withheld:
+        cur.execute(
+            """WITH marked AS (
+                SELECT event_id FROM call WHERE event_id=ANY(%s::bigint[]) AND historical_reason IS NULL
+            ), published AS (
+                UPDATE event e SET encrypted=true,
+                    fields=(e.fields-ARRAY['file','mp3']) || '{"encrypted":true,"status":"encrypted-skip"}'::jsonb
+                FROM marked m WHERE e.id=m.event_id AND e.kind='call' AND NOT e.encrypted
+            ) UPDATE call c SET status='encrypted-skip',mp3=NULL FROM marked m
+              WHERE c.event_id=m.event_id AND (c.mp3 IS NOT NULL OR c.status<>'encrypted-skip')""",
+            (withheld,),
+        )
 
 
 def rebuild(db, *, replica=False, overrides=(), grants=None):
@@ -493,6 +536,13 @@ def _rebuild(db, replica, overrides, grants):
             "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='feed'"
         ).fetchone()
     )
+    if replica:
+        from airsweeper.viewer import migrate
+
+        try:
+            migrate.require_call_layout(db)
+        except ValueError as error:
+            raise _ReplicaLayoutError(str(error)) from error
     if local:
         listen_store.require_observations(db)
         db.execute("UPDATE call_observations SET restricted=encrypted WHERE restricted!=encrypted")
@@ -548,10 +598,13 @@ def _rebuild(db, replica, overrides, grants):
     limits = GAPS | dict(db.execute("SELECT mode,seconds FROM conversation_limits"))
     counts = Counter()
     gaps = Counter()
-    parents, members = [], []
+    parents, members, decisions = [], [], []
     with closing(db.cursor()) as cur:
 
         def flush():
+            if members:
+                _replica_decisions(cur, members, decisions)
+                decisions.clear()
             # Insert parents first for the foreign key. A long group can span batches.
             for table, rows in (("conversations", parents), ("conversation_members", members)):
                 if rows:
@@ -564,7 +617,7 @@ def _rebuild(db, replica, overrides, grants):
 
         query = _POSTGRES if replica else _SQLITE if local else _FEED
         withheld = []
-        for group in _groups(db.execute(query), limits, gaps, grants, local=local):
+        for group in _groups(db.execute(query), limits, gaps, grants, local=local or replica):
             if local:
                 withheld.extend((p.call,) for p in group if p.restricted and not p.clues[0])
             if grants:
@@ -584,8 +637,9 @@ def _rebuild(db, replica, overrides, grants):
             )
             if replica:
                 parents.append(parent)
-                for part in parts:
+                for part, reading in zip(parts, group, strict=True):
                     members.append(part)
+                    decisions.append(reading.restricted)
                     if len(members) == _REPLICA_BATCH_ROWS:
                         flush()
             else:
@@ -775,7 +829,7 @@ def command(argv):
     try:
         with diagnostics.command("conversations"):
             return _run(args, query)
-    except listen_store.MissingObservations as error:
+    except (listen_store.MissingObservations, _ReplicaLayoutError) as error:
         parser.error(str(error))
     except (OSError, ValueError, subprocess.SubprocessError, sqlite3.Error) as error:
         parser.error(f"conversation operation failed ({type(error).__name__})")

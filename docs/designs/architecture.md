@@ -2404,15 +2404,30 @@ an earlier release still do. Calls keep all their fields for grouping.
 `harvest_source.loader` holds the loader version. After any new results, `load` tops
 up each recording with an older version. It adds the missing rows in one transaction
 and leaves the call, message and transcript rows alone. A failed top-up keeps the
-recording as it was, and the next load tries again. An older release can still load
-into the same database. A trigger marks what it replaces for another top-up.
+recording as it was, and the next load tries again. A trigger marks replaced rows
+for another top-up. Use the loader that matches the call layout.
+
+Migration 0100 requires an empty call table. Build a new search copy rather
+than upgrading a populated one in place. Ordinary imports record both original
+call observations. A conversation rebuild uses those observations, not the
+outcome of the last grouping. The pause between turns runs from the latest
+end of one turn to the earliest start of the next across receiver copies.
+For alternative tunings of the same recording, only the primary counts.
+
+Only the offline import of accepted results can bring in older calls without
+these observations. It adds a nullable `offline_receipt` JSON column to
+`radio.harvest_job` and records the selected job and result together. The
+loader checks the receipt against the locked job. A historical call keeps
+both observations unset and records the reason. It keeps the original
+playback decision and takes no part in regrouping. The Calls page counts
+these calls under the same filters as the list.
 
 The source key hashes UTF-8 `recording:PLAN:ORDINAL` or `clips:PLAN:SQLITE_ID`
 with SHA-256. The job's attempt and the directory never enter that key.
 One source owns a recording. The ordinary importer may share an event among
 several source files and still needs import_source and origin_by_event. The
-dedicated importer writes neither per event. Its event_uid index is unique on
-(recording_id, uid). Event foreign keys use the bigint identity. External links
+dedicated importer writes neither per event. Its event_uid index enforces
+uniqueness of each recording and event identifier pair. Event foreign keys use the bigint identity. External links
 must use event_key because a replacement allocates new numeric ids. Preserve
 transcripts by event_key, restore matching eligible calls, keep absent transcripts
 hidden and retain embeddings by text hash. The rows in `transcript` are outside the

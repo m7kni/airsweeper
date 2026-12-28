@@ -70,7 +70,40 @@ def initialise(pg):
         migrate.initialise_radio(pg)
 
 
+def _call_query(db, source, *, historical=False):
+    """Check exactly the calls visible in this snapshot, including failed calls."""
+    if not db.execute("SELECT 1 FROM calls LIMIT 1").fetchone():
+        return "SELECT * FROM calls"
+    missing = ValueError(f"{source}: missing or invalid call observations; reload results")
+    layout = db.execute("""SELECT type FROM main.sqlite_schema
+        WHERE name='call_observations' COLLATE NOCASE""").fetchone()
+    if (
+        historical
+        and layout is None
+        and not db.execute("""SELECT 1 FROM main.sqlite_schema
+        WHERE type='trigger' AND tbl_name='calls' AND sql LIKE '%call_observations%'""").fetchone()
+    ):
+        return """SELECT NULL AS observed_encrypted, NULL AS observed_available,
+            'accepted_without_observations' AS historical_reason, c.* FROM calls c"""
+    if not layout or layout[0] != "table":
+        raise missing
+    columns = {r[1] for r in db.execute("PRAGMA main.table_info(call_observations)")}
+    if not {"call", "encrypted", "available"} <= columns:
+        raise missing
+    # Never bypass the temporary recording and reader filters on calls. A left
+    # join makes a missing input an error rather than silently dropping a call.
+    join = "FROM calls c LEFT JOIN main.call_observations o ON o.call=c.id"
+    if db.execute(f"""SELECT 1 {join} GROUP BY c.id HAVING count(*)<>1
+        OR typeof(o.encrypted)<>'integer' OR o.encrypted NOT IN (0,1)
+        OR typeof(o.available)<>'integer' OR o.available NOT IN (0,1) LIMIT 1""").fetchone():
+        raise missing
+    return f"""SELECT o.encrypted AS observed_encrypted, o.available AS observed_available,
+        NULL AS historical_reason, c.* {join}"""
+
+
 def _rows(db, table, query=None):
+    if table == "calls" and query is None:
+        query = _call_query(db, "listen")
     query = query or f"SELECT * FROM {table}"
     labels = listen_pages.conflicts(db) if table == "messages" else {}
     if table == "messages":
@@ -78,6 +111,9 @@ def _rows(db, table, query=None):
                  FROM messages m LEFT JOIN positions p ON p.message=m.id"""
     for row in db.execute(query):
         doc = dict(row)
+        if table == "calls" and doc["historical_reason"] is None:
+            doc["observed_encrypted"] = bool(doc["observed_encrypted"])
+            doc["observed_available"] = bool(doc["observed_available"])
         if doc.get("raw") is not None:
             doc["raw"] = doc["raw"].hex()
         fields = normalise(json.loads(doc.pop("fields")), doc["protocol"], table, columns=doc)
@@ -198,9 +234,10 @@ def sync(
     part: str = "all",
     digest: str | None = None,
     sidecars=None,
+    historical: bool = False,
 ):
-    """For a sealed recording, scope the source and every input table together."""
-    if (recording is not None or part != "all") and not owner:
+    """Only offline accepted results may use historical mode for old layouts."""
+    if (recording is not None or part != "all" or historical) and not owner:
         raise ValueError("scoped recording needs an independent owner")
     from airsweeper.viewer import migrate
 
@@ -218,16 +255,6 @@ def sync(
             raise ValueError("use a separate schema for single-source recordings")
         if owner and (not digest or part != "events"):
             raise ValueError("need a sealed calls and messages source")
-        topup = False
-        if owner:
-            from .harvest import evidence
-
-            loaded = pg.execute(
-                "SELECT loader FROM harvest_source WHERE source=%s AND digest=%s", (owner, digest)
-            ).fetchone()
-            if loaded and loaded[0] >= evidence.LOADER:
-                return counts
-            topup = bool(loaded)
         if recording is not None:
             # Filtering views keep message positions and call transcripts on the ordinary import path.
             for table in ("recordings", "calls", "messages", "observations"):
@@ -240,9 +267,17 @@ def sync(
         db.execute("BEGIN")
         if db.execute("pragma user_version").fetchone()[0] != 2:
             raise ValueError("upgrade SQLite with the writer first")
+        calls = _call_query(db, source, historical=historical)
         if owner:
             from airsweeper import listen_replace
+            from airsweeper.harvest import evidence
 
+            loaded = pg.execute(
+                "SELECT loader FROM harvest_source WHERE source=%s AND digest=%s", (owner, digest)
+            ).fetchone()
+            if loaded and loaded[0] >= evidence.LOADER:
+                return counts
+            topup = bool(loaded)
             listen_replace._prepare(pg)
         else:
             pg.execute("""CREATE TEMP TABLE seen(uid uuid PRIMARY KEY) ON COMMIT DROP;
@@ -307,7 +342,7 @@ def sync(
                     values,
                 ).fetchone()
             recs[r["id"]] = existing[0]
-        tables = {"messages": None, "calls": None, "observations": None}
+        tables = {"messages": None, "calls": calls, "observations": None}
         if owner:
             [(local,)] = db.execute("SELECT id FROM recordings")
             sources = [("main", local, None)]

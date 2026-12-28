@@ -323,7 +323,8 @@ def test_other_items_and_two_recordings(world: World, client: TestClient) -> Non
             e.uid,e.event_key_bytes,r.id,e.seconds,e.bandwidth_hz,e.snr_db,e.level_db,e.protocol_id,e.decoder_id,
             e.kind,e.checked,e.encrypted,e.frame_type,e.fields,e.raw
             FROM radio.event e,r WHERE e.event_key=%(key)s RETURNING id)
-        INSERT INTO radio.call(event_id,status) SELECT id,'audio' FROM e""",
+        INSERT INTO radio.call(event_id,status,observed_encrypted,observed_available,restricted)
+        SELECT id,'audio',false,false,false FROM e""",
         {"key": three},
     )
     both = ask(client, three)

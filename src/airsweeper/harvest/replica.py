@@ -15,6 +15,14 @@ from .leases import PlanError
 
 TRUST = """NOT EXISTS(SELECT FROM radio.harvest_control c WHERE c.plan=j.plan AND c.node=j.node AND c.hold_load)"""
 SOURCE = "encode(sha256(convert_to('recording:'||j.plan||':'||j.ordinal,'UTF8')),'hex')"
+RECEIPT = "jsonb_build_array(j.plan,j.ordinal,j.digest,j.artifact,j.legacy_id,j.attempt)"
+
+
+def without_observations(db):
+    """Only a completely absent relation identifies an older source layout."""
+    return not db.execute(
+        "SELECT 1 FROM sqlite_schema WHERE name='call_observations' COLLATE NOCASE"
+    ).fetchone()
 
 
 def initialise(pg):
@@ -118,6 +126,7 @@ def _check_layout(path):
                 or db.execute("SELECT version FROM harvest_format").fetchall() != [(1,)]
             ):
                 raise PlanError(f"{path.name}: unsupported harvest layout")
+            return without_observations(db)
     except sqlite3.DatabaseError as exc:
         raise PlanError(f"{path.name}: unreadable harvest layout") from exc
 
@@ -213,13 +222,19 @@ def consume(pg, cfg, plan, legacy, load, ordinal=None):
                     else bundles.private_copy(folder, digest, spool, cfg.get("floor_bytes", 0))
                 )
                 with context as local, pg.transaction():
-                    if not pg.execute(
-                        f"""SELECT 1 FROM radio.harvest_job j WHERE plan=%s AND ordinal=%s
-                       AND digest=%s AND (loaded IS NOT NULL)=%s AND {TRUST} FOR UPDATE""",
-                        (plan, i, digest, topup),
-                    ).fetchone():
+                    # Ordinary queues have no offline_receipt column. Read it only
+                    # from the locked job and recheck both file selectors too.
+                    job = pg.execute(
+                        f"""SELECT to_jsonb(j)->'offline_receipt' = {RECEIPT}
+                       FROM radio.harvest_job j WHERE plan=%s AND ordinal=%s
+                       AND state='done' AND digest=%s AND (loaded IS NOT NULL)=%s AND {TRUST}
+                       AND artifact IS NOT DISTINCT FROM %s::bigint
+                       AND legacy_id IS NOT DISTINCT FROM %s::bigint FOR UPDATE""",
+                        (plan, i, digest, topup, artifact, rid),
+                    ).fetchone()
+                    if not job:
                         continue
-                    _check_layout(local)
+                    old_layout = _check_layout(local)
                     key = hashlib.sha256(f"recording:{plan}:{i}".encode()).hexdigest()
                     listen_search.sync(
                         pg,
@@ -229,6 +244,7 @@ def consume(pg, cfg, plan, legacy, load, ordinal=None):
                         part="events",
                         digest=digest,
                         sidecars=sidecars([(folder, digest)] if rid is None else []),
+                        historical=old_layout and job[0] is True,
                     )
                     pg.execute(
                         """UPDATE radio.harvest_job SET loaded=coalesce(loaded,clock_timestamp()),
@@ -265,7 +281,10 @@ def compare(pg, cfg, plan, legacy, clips_path):
     """Read the sealed stores again and compare every kind for each independent source."""
     initialise(pg)
 
+    historical = 0
+
     def check(path, rid, key):
+        nonlocal historical
         with bundles.immutable(path) as db:
             expected = tuple(
                 db.execute(f"SELECT count(*) FROM {table} WHERE recording=?", (rid,)).fetchone()[0]
@@ -275,8 +294,10 @@ def compare(pg, cfg, plan, legacy, clips_path):
             """SELECT count(*) FILTER(WHERE e.kind='call'),count(*) FILTER(WHERE e.kind IN ('message','frame')),
             count(*) FILTER(WHERE e.kind='signal')
             +(SELECT count(*) FROM burst b WHERE b.recording_id=i.recording_id),i.loader,
-            (SELECT setup->'clip_repeats' FROM recording WHERE id=i.recording_id)
-           FROM harvest_source i LEFT JOIN event e USING(recording_id) WHERE i.source=%s
+            (SELECT setup->'clip_repeats' FROM recording WHERE id=i.recording_id),
+            count(c.historical_reason)
+           FROM harvest_source i LEFT JOIN event e USING(recording_id)
+           LEFT JOIN call c ON c.event_id=e.id AND e.kind='call' WHERE i.source=%s
            GROUP BY i.source,i.recording_id,i.loader""",
             (hashlib.sha256(key.encode()).hexdigest(),),
         ).fetchone()
@@ -286,6 +307,7 @@ def compare(pg, cfg, plan, legacy, clips_path):
             expected = tuple(n - repeated for n, repeated in zip(expected, actual[4], strict=True))
         if not actual or actual[:3] != expected:
             raise PlanError("recording totals differ")
+        historical += actual[5]
         return expected
 
     totals = [0, 0, 0]
@@ -312,3 +334,4 @@ def compare(pg, cfg, plan, legacy, clips_path):
                 values = check(clips_path, rid, f"clips:{plan}:{rid}")
                 totals = [a + b for a, b in zip(totals, values, strict=True)]
     print("calls", totals[0], "messages", totals[1], "signals", totals[2])
+    print("historical calls", historical)
