@@ -13,22 +13,24 @@ The 14 phases partition all possible start bits. With one selected tone pair,
 20 seconds at 100 baud, four timings and both polarities give at most 16,000
 starts per channel. The union bound for 6,000 survey candidates is below
 6e-10 per recording, still below 1e-6 even with a million extra channels
-from slice detectors. Starts need not be independent.
+from slice detectors. The long pass adds at most 4 * 60 * 100 * 4 * 2 starts,
+less than 2e-12 extra risk. Starts need not be independent.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from typing import Literal
 
 import numpy as np
 
-from airsweeper.channel import Channel
-from airsweeper.detectors.base import Context
+from airsweeper.channel import KEEP_S, Channel
+from airsweeper.detectors.base import Context, SliceSubject
 from airsweeper.detectors.dsc import DscMf
 from airsweeper.detectors.hdlc import Bits, slices, to_rate
-from airsweeper.model import CARRIES, Candidate, Certainty, Evidence, Fact, score_count
+from airsweeper.model import CARRIES, Candidate, Certainty, Evidence, Fact, Span, score_count
 
 # CCIR 476 words, first transmitted bit in the low position. Recognise the
 # envelope in code space rather than translating the body into message text.
@@ -102,4 +104,41 @@ class Navtex:
                 return
 
 
-DETECTORS = (Navtex(),)
+class LongNavtex:
+    """Retry sustained signals in narrow recordings without the channel time limit."""
+
+    name = "navtex-long"
+    version = 1
+    scope: Literal["slice"] = "slice"
+    types = Navtex.types
+    needs = ()
+    facts = Navtex.facts
+
+    def wants(self, candidate: Candidate) -> bool:
+        return (
+            not candidate.teeth
+            and DscMf().wants(candidate)
+            and candidate.spans[-1].stop - candidate.spans[0].start > KEEP_S
+        )
+
+    def examine(self, subject: SliceSubject, context: Context) -> Iterable[Evidence]:
+        # Bound the raw samples read per attempt. A minute at 48 kS/s is
+        # under three million samples; a wide survey could cost hundreds of millions.
+        if not 3200 <= context.rate_hz <= 48_000 or context.seconds <= KEEP_S:
+            return
+        strongest = sorted(subject.candidates, key=lambda c: -c.snr_db)
+        detector = Navtex()
+        for candidate in strongest[:4]:
+            start = max(0.0, candidate.spans[0].start - 1.0)
+            seconds = min(60.0, context.seconds - start)
+            rate = min(context.rate_hz, 6000)
+            width = min(3000, max(400, candidate.width_hz))
+            iq = subject.tune(candidate.centre_hz, width, start, seconds, rate)
+            times = (Span(start, start + iq.size / rate),)
+            noise = subject.survey.noise_density(candidate.low_hz, candidate.high_hz) * width
+            channel = Channel(candidate, rate, iq, times, noise)
+            for evidence in detector.examine(channel, context):
+                yield replace(evidence, candidate=candidate)
+
+
+DETECTORS = (Navtex(), LongNavtex())
