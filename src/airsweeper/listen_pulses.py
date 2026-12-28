@@ -39,6 +39,7 @@ def read(iq, rate, mode):
                             "symbol_rate": polled_fsk.BAUD,
                             "frame_bits": word.size,
                             "blank": not word[polled_fsk.FIELD].any(),
+                            "duration_s": polled_fsk.SECONDS,
                         },
                     )
         return

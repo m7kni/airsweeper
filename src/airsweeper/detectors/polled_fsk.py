@@ -29,6 +29,7 @@ BAUD = 20_000
 PREAMBLE = 16
 FRAME = 114
 FIELD = slice(33, 97)
+SECONDS = 2 * (PREAMBLE + FRAME) / BAUD  # of one call, two symbols to a bit
 _RATE = 200_000
 _CLOCKS = BAUD * (1 + np.arange(-3, 4) * 0.0008)
 

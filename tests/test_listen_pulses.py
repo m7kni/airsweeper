@@ -47,6 +47,8 @@ def test_polled_calls_across_reader_windows():
         [shift / polled_fsk.RATE] * len(rows), abs=0.0005
     )
     assert all(r[1] is None and r[2]["frame_bits"] == 114 for r in rows)
+    # Without a length of its own, the harvest would take a call to last until the end of its cut.
+    assert [r[2].get("duration_s") for r in rows] == pytest.approx([0.013] * len(rows))
     assert [r[2]["blank"] for r in rows][:4] == [True, True, True, False]
 
 
