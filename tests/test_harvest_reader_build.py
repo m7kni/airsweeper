@@ -37,6 +37,8 @@ def _recordings(folder, reader):
             wave, rate, width = polled_fsk.polls(rng, 0.7), polled_fsk.RATE, 50000
         case "packet-pulse-12":
             wave, rate, width = telemetry.pulse_train(rng), telemetry.RATE, 15000
+        case "packet-ffsk-3b28":
+            wave, rate, width = telemetry.ffsk(rng), telemetry.RATE, 12500
         case _:
             raise ValueError(reader)
     lead = rate // 20 if reader.startswith("packet-") else 0
@@ -60,6 +62,7 @@ def _recordings(folder, reader):
         pytest.param("packet-telemetry-crc8", "detectors/srd.py", id="telemetry-helper"),
         pytest.param("packet-polled-20000", "detectors/polled_fsk.py", id="polled-helper"),
         pytest.param("packet-pulse-12", "listen_pulse_train.py", id="train-reader"),
+        pytest.param("packet-ffsk-3b28", "listen_ffsk_sync.py", id="ffsk-reader"),
     ],
 )
 def test_helper_edits_make_completed_cuts_outstanding(

@@ -122,6 +122,7 @@ FAMILIES = {
         "polled-20000": 100000,
     },
     "pulse_train": {"pulse-12": 25000},
+    "ffsk_sync": {"ffsk-3b28": 24000},
     "mesh": {"lora": 500000, "lorawan": 500000, "meshtastic": 500000, "meshcore": 250000},
     "qam_packet": {"qam-10000": 25000},
     "enocean": {"enocean": 500000},
@@ -146,7 +147,7 @@ FAMILIES = {
 DEVICES = {
     mode: (family, rate) for family, rates in FAMILIES.items() for mode, rate in rates.items()
 }
-PACKET_LOOKAHEAD = {"mesh": 10, "sigfox": 3, "pulse_train": 6}
+PACKET_LOOKAHEAD = {"mesh": 10, "sigfox": 3, "pulse_train": 6, "ffsk_sync": 1}
 PACKET_LEAD_DIVISOR = 20
 
 
