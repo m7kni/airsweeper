@@ -1,10 +1,11 @@
 """Prepare SondeHub v2 requests from checked sonde positions without doing I/O."""
 
 import gzip
+import hashlib
 import json
 import re
-from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from itertools import batched
 
@@ -18,6 +19,7 @@ _FAMILIES = {
     "m10": ("Meteomodem checksum", "Meteomodem", {"M10"}),
     "m20": ("Meteomodem checksum", "Meteomodem", {"M20"}),
 }
+MODES = tuple(_FAMILIES)
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
 type _Telemetry = dict[str, str | int | float | list[float]]
 
@@ -35,8 +37,13 @@ class ReceiverGrid:
 class Batch:
     """One request body and its frame count. A preview need only show the count."""
 
-    body: bytes
-    frames: int
+    body: bytes = field(repr=False)
+    keys: tuple[bytes, ...] = field(repr=False)
+
+    @property
+    def frames(self) -> int:
+        """Number of telemetry frames in the request."""
+        return len(self.keys)
 
     @property
     def headers(self) -> dict[str, str]:
@@ -168,11 +175,13 @@ def batches(
     uploader_callsign: str | None = None,
     share_location: ReceiverGrid | None = None,
     batch_size: int = 100,
+    include: Callable[[bytes], bool] | None = None,
 ) -> Iterator[Batch]:
     """Yield bounded gzip JSON arrays from private listen or harvest position envelopes.
 
     Disabled does not consume rows. Supply only candidate sonde rows from a trusted store.
     Receiver location is omitted unless share_location is set. No request is sent here.
+    Use include to exclude keys acknowledged by the caller's transport.
     """
     if enabled is not True:
         return
@@ -181,10 +190,23 @@ def batches(
     if type(batch_size) is not int or not 1 <= batch_size <= 100:
         raise ValueError("batch_size must be between 1 and 100")
     position = _coarsen(share_location) if share_location is not None else None
-    frames = (frame for row in rows if (frame := _frame(row, uploader_callsign)) is not None)
-    for group in batched(frames, batch_size, strict=False):
-        if position is not None:
-            for frame in group:
+    pending: set[bytes] = set()
+
+    def frames(callsign: str):
+        for row in rows:
+            if (frame := _frame(row, callsign)) is None:
+                continue
+            identity = [frame[k] for k in ("type", "serial", "frame", "datetime")]
+            key = hashlib.sha256(json.dumps(identity).encode()).digest()
+            if key in pending or (include is not None and not include(key)):
+                continue
+            pending.add(key)
+            if position is not None:
                 frame["uploader_position"] = position
-        encoded = json.dumps(group, allow_nan=False, separators=(",", ":")).encode()
-        yield Batch(gzip.compress(encoded, mtime=0), len(group))
+            yield key, frame
+
+    for group in batched(frames(uploader_callsign), batch_size, strict=False):
+        keys, payload = zip(*group, strict=True)
+        encoded = json.dumps(payload, allow_nan=False, separators=(",", ":")).encode()
+        yield Batch(gzip.compress(encoded, mtime=0), keys)
+        pending.clear()

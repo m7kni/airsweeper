@@ -2,14 +2,17 @@
 
 import gzip
 import json
+from collections import deque
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from subprocess import CompletedProcess
+from threading import Thread
 
 import httpx
 import numpy as np
 import pytest
 
-from airsweeper import listen_sondes, sondehub
+from airsweeper import listen_sondes, listen_store, sondehub, sondehub_command
 from airsweeper.listen import decode_channel
 from airsweeper.listen.recordings import Cut
 from airsweeper.synth import sondes
@@ -194,3 +197,89 @@ def test_harvest_position_envelopes(positions, mode, subtype, check, manufacture
         manufacturer,
         7,
     )
+
+
+def test_local_command_retries_known_rejections_without_resending_accepted_frames(
+    positions, tmp_path, capsys
+):
+    database, state, config = (tmp_path / name for name in ("listen.db", "state.db", "send.toml"))
+    rows, _ = positions
+
+    def store(*frames):
+        with listen_store.run(database, {}) as (db, run):
+            listen_store.write(db, run, tmp_path, [("positions", row) for row in frames])
+
+    first, second, third = rows
+    store(
+        first,
+        dict(first, sample_offset=first["sample_offset"] + 10),
+        second,
+        dict(first, mode="aprs", format="aprs"),
+    )
+    replies = deque([200, 429, 204, None])
+    received = []
+
+    class Receiver(BaseHTTPRequestHandler):
+        def do_PUT(self):
+            frames = json.loads(
+                gzip.decompress(self.rfile.read(int(self.headers["Content-Length"])))
+            )
+            received.append((self.path, self.headers["Content-Encoding"], frames))
+            status = replies.popleft() if replies else 500
+            if status is None:
+                # Accept the request but lose the acknowledgement.
+                self.close_connection = True
+                return
+            self.send_response(status)
+            if status == 429:
+                self.send_header("Retry-After", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    args = ["--database", str(database), "--state", str(state)]
+    execute = [*args, "--config", str(config), "--execute"]
+    with HTTPServer(("127.0.0.1", 0), Receiver) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            assert sondehub_command.command(args) == 0
+            assert sondehub_command.command([*args, "--execute"]) == 1
+            assert capsys.readouterr().out == "SondeHub disabled\n"
+            settings = f"""[sondehub]
+                enabled = true
+                endpoint = "http://127.0.0.1:{server.server_port}/sondes/telemetry"
+                uploader_callsign = "TEST-STATION"
+                batch_size = 1
+                [sondehub.receiver]
+                latitude = 0.24
+                longitude = -0.66
+                degrees = 0.5
+                """
+            config.write_text(settings)
+            assert sondehub_command.command([*args, "--config", str(config)]) == 0
+            assert "preview: 3 frames in 3 batches" in capsys.readouterr().out
+            assert not state.exists() and not received
+
+            assert sondehub_command.command(execute) == 0
+            assert "sent: 2 frames in 2 batches" in capsys.readouterr().out
+            assert [frames[0]["frame"] for _, _, frames in received] == [7, 8, 8]
+            assert all("uploader_position" not in frames[0] for _, _, frames in received)
+            assert received[1] == received[2]
+
+            store(third)
+            config.write_text(settings + "enabled = true\n")
+            assert sondehub_command.command(execute) == 1
+            assert "delivery status is unknown" in capsys.readouterr().err
+            assert [frames[0]["frame"] for _, _, frames in received] == [7, 8, 8, 9]
+            assert received[-1][2][0]["uploader_position"] == [0.0, -0.5, 0.0]
+            assert sondehub_command.command(execute) == 1
+            assert "unknown delivery status" in capsys.readouterr().err
+            assert [frames[0]["frame"] for _, _, frames in received] == [7, 8, 8, 9]
+            assert all(
+                (path, encoding) == ("/sondes/telemetry", "gzip") for path, encoding, _ in received
+            )
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
