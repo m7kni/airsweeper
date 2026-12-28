@@ -95,6 +95,11 @@ def test_a_restricted_block_is_checked_and_named(kind, block, expected):
             {"type": "voice link header", "group": False, "protected": False},
         ),
         (
+            1,
+            "03100074cbb112d6874143f1",
+            {"type": "voice link header", "group": False, "protected": False},
+        ),
+        (
             2,
             "00000074cbb112d68771c6e5",
             {"type": "voice link terminator", "group": True, "protected": False},
@@ -123,7 +128,7 @@ def test_a_block_without_the_mark_is_not_tried(reserved):
 
 
 @pytest.mark.parametrize("reserved", [(0, 0, 0), MARKED])
-def test_the_standard_check_comes_first(reserved):
+def test_a_standard_block_is_read_as_before(reserved):
     message = fourfsk.csbk(61, fourfsk.bits_of(0x123456789A, 64))
     header = fourfsk.dmr_header(fourfsk.LC_HEADER, fourfsk.BS_DATA)
     [control, voice], counts = _read(
@@ -143,9 +148,14 @@ def test_a_changed_bit_fails_the_restricted_check(bit):
     assert _read(_burst(3, changed), _burst(2, voice)) == ([], (0, 1))
 
 
-def _damaged(cells):
+def test_a_multi_block_header_is_not_tried():
+    # The check is right for this form, but no source confirms that such headers use it.
+    assert _read(_burst(4, "3100123874cbb112d6874f2f")) == ([], (0, 1))
+
+
+def _damaged(block, cells):
     """Wrong bits on the air, by row and column of the product code."""
-    burst = _burst(3, ALOHA)
+    burst = _burst(3, block)
     for row, column in cells:
         at = (row * 15 + column + 1) * 181 % 196
         burst[at + 68 * (at >= 98)] ^= 1
@@ -163,6 +173,16 @@ def _damaged(cells):
     ids=["mark", "message", "parity"],
 )
 def test_either_read_of_a_damaged_block_can_pass(cells):
-    [fields], counts = _read(_damaged(cells))
+    [fields], counts = _read(_damaged(ALOHA, cells))
     assert counts == (1, 0)
     assert (fields["frame_hex"], fields["access_restricted"]) == (ALOHA, True)
+
+
+def test_the_standard_check_of_both_reads_comes_first():
+    # Two wrong bits turn this standard block into one that passes the restricted check as received.
+    # The corrected read passes the standard check, so it wins.
+    sent = "bd00800200040c12d687b375"
+    [fields], counts = _read(_damaged(sent, [(2, 9), (4, 5)]))
+    assert counts == (1, 0)
+    assert fields["frame_hex"] == sent
+    assert "access_restricted" not in fields
