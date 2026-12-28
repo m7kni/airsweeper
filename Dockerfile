@@ -1,8 +1,20 @@
 # renovate: datasource=docker depName=python versioning=docker
-FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS build
+FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS python-tools
 COPY --from=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /usr/local/bin/uv
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md LICENSE ./
+
+# Export only the locked test runner. Never ship development tools in the runtime image.
+FROM python-tools AS pytest-build
+RUN uv export --locked --offline --only-dev --no-emit-project --no-annotate > /tmp/dev && \
+    awk '/^[^ ]/ {keep = /^(pytest|iniconfig|packaging|pluggy|pygments)==/} keep' /tmp/dev > /tmp/pytest && \
+    uv pip install --require-hashes --only-binary :all: --target /test-tools -r /tmp/pytest && \
+    PYTHONPATH=/test-tools python -m pytest --version
+
+FROM scratch AS image-test-tools
+COPY --from=pytest-build /test-tools/ /
+
+FROM python-tools AS build
 COPY src/ ./src/
 RUN UV_PROJECT_ENVIRONMENT=/opt/airsweeper UV_PYTHON=/usr/local/bin/python UV_PYTHON_DOWNLOADS=never \
     uv sync --locked --no-dev --extra otel --extra search --no-editable --no-cache --compile-bytecode
@@ -34,6 +46,7 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends libairspy0 libmp3lame0 rtl-433 rtl-sdr soapysdr0.8-module-bladerf tini && \
     rm -rf /var/lib/apt/lists/* && \
     python -m pip uninstall -y --root-user-action=ignore pip && \
+    rm -rf "$(python -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')/ensurepip" && \
     install -d -o 10001 -g 10001 /data
 COPY --from=build /opt/airsweeper /opt/airsweeper
 COPY --from=ffmpeg /ffmpeg/ffmpeg /usr/local/bin/

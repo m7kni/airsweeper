@@ -348,7 +348,7 @@ jobs:
         run: docker run --rm airsweeper:ci bench --shard "$SHARD/6" --trials 4 | tee -a "$GITHUB_STEP_SUMMARY"
   image:
     name: image (${{ matrix.arch }})
-    needs: [changes, build]
+    needs: [changes, build, test-tools]
     if: >-
       !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.image == 'true' &&
       (needs.build.result == 'success' || needs.changes.outputs.bench == 'false')
@@ -358,8 +358,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {arch: amd64, runner: ubuntu-latest}
-          - {arch: arm64, runner: ubuntu-24.04-arm}
+          - {arch: amd64, runner: ubuntu-latest, cache_arch: x64}
+          - {arch: arm64, runner: ubuntu-24.04-arm, cache_arch: arm64}
+    env:
+      # Match test-tools on x64. Image-only changes can skip that job entirely.
+      PARADEDB: sha256:1dd713d6ea329e63ff60cff28c910162909aa59b4fc233b074bfeabd850fbf4c
     permissions: {contents: read}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -381,6 +384,34 @@ jobs:
           load: true
           cache-from: type=gha,scope=ci-${{ matrix.arch }}
           cache-to: ${{ github.event_name == 'push' && format('type=gha,scope=ci-{0},mode=max', matrix.arch) || '' }}
+      - id: database
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: paradedb-${{ matrix.cache_arch }}-v1-${{ env.PARADEDB }}
+          path: *database
+      - name: Prepare the local database image for offline checks
+        env: {EXACT: '${{ steps.database.outputs.cache-hit }}'}
+        run: |
+          mkdir -p ~/ci-database
+          cd ~/ci-database
+          if [ "$EXACT" = true ]; then
+            sha256sum -c database.sha256
+            docker load -i database.tar
+          else
+            docker pull "paradedb/paradedb@$PARADEDB"
+            docker tag "paradedb/paradedb@$PARADEDB" paradedb/paradedb:18-v0.28.0
+            docker save -o database.tar paradedb/paradedb:18-v0.28.0
+            sha256sum database.tar > database.sha256
+          fi
+      - *verify-db
+      - id: pytest
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: image-test-${{ matrix.arch }}-v1-${{ hashFiles('Dockerfile', 'pyproject.toml', 'uv.lock') }}
+          path: .venv/image-test
+      - name: Export the locked runner outside the runtime image
+        if: steps.pytest.outputs.cache-hit != 'true'
+        run: docker build --target image-test-tools --output type=local,dest=.venv/image-test .
       # A proved push still populates both architecture caches and scans the images.
       - if: github.event_name != 'push' || needs.changes.outputs.ordinary != 'false'
         run: just image-check airsweeper:ci

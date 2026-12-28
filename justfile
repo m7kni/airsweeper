@@ -159,24 +159,26 @@ test-cluster image="airsweeper:dev":
 [script("bash")]
 image-demo tag="airsweeper:dev":
     set -euo pipefail
-    docker run --rm {{ tag }} demo --no-web --check
+    docker run --rm --network none --pull never {{ quote(tag) }} demo --no-web --check
 
 # Run the tests that need rtl_433 inside the image, then the viewer from the image beside a database
 [group('build')]
 [script("bash")]
 image-test tag="airsweeper:dev":
     set -euo pipefail
-    docker run --rm --user root --volume "$PWD/tests:/work/tests:ro" --workdir /work --entrypoint bash {{ tag }} -ec '
+    # Prepare once: docker build --target image-test-tools --output type=local,dest=.venv/image-test .
+    # Also pre-load the ParadeDB image named in tools/viewer/image_smoke.sh.
+    docker run --rm --user root --network none --pull never --volume "$PWD/tests:/work/tests:ro" \
+        --mount "type=bind,src=$PWD/.venv/image-test,dst=/tmp/dev,readonly" \
+        --workdir /work --entrypoint bash {{ quote(tag) }} -ec '
         if ! command -v rtl_433 >/dev/null; then
             echo "image-test: rtl_433 is not on PATH in the image" >&2
             exit 1
         fi
-        /usr/local/bin/python -m ensurepip >/dev/null
-        /usr/local/bin/python -m pip install --quiet --root-user-action=ignore --target /tmp/dev pytest==9.2.0
-        PYTHONPATH=/tmp/dev:/opt/airsweeper/lib/python3.15/site-packages:/work python -m pytest -q -p no:cacheprovider \
+        PYTHONPATH=/tmp/dev:/work python -m pytest -q -p no:cacheprovider \
             tests/detectors/test_sensors.py tests/test_listen_home.py tests/test_listen_sensors.py tests/test_listen_devices.py
     '
-    tools/viewer/image_smoke.sh {{ tag }}
+    tools/viewer/image_smoke.sh {{ quote(tag) }}
 
 # Prove the demo and the installed tools in separate containers on the same image
 [group('build')]
