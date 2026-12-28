@@ -6,6 +6,7 @@ does not depend on the order in which recordings were analysed. A signal keeps i
 
 from __future__ import annotations
 
+import heapq
 import itertools
 import json
 import sqlite3
@@ -21,6 +22,7 @@ from airsweeper.taxonomy import Taxonomy, load
 
 NEAR_HZ = 1500
 NEAR_SHARE = 0.25
+CLOCK_PPM = 15
 WIDTH_RATIO = 2.0
 WIDE_GAP_HZ = 200_000
 
@@ -34,21 +36,71 @@ class _Group:
     high: int = 0
     wide_limit: float = float("inf")
 
+    first_by_radio: dict[int, int] = field(default_factory=dict)
+    narrower: list[int] = field(default_factory=list)
+    wider: list[int] = field(default_factory=list)
+
     def add(self, row: sqlite3.Row) -> None:
         self.observations.append(row)
-        sample = self.observations[-25:]
-        self.centre = median(r["centre_hz"] for r in sample)
-        self.width = median(r["high_hz"] - r["low_hz"] for r in sample)
+        # Input is sorted by centre, not width. Index the middle pair directly
+        # and maintain the width median in two heaps in O(log n) per visit.
+        n = len(self.observations)
+        self.centre = (
+            self.observations[(n - 1) // 2]["centre_hz"] + self.observations[n // 2]["centre_hz"]
+        ) / 2
+        width = row["high_hz"] - row["low_hz"]
+        if n % 2:
+            heapq.heappush_max(self.narrower, heapq.heappushpop(self.wider, width))
+            self.width = self.narrower[0]
+        else:
+            heapq.heappush(self.wider, heapq.heappushpop_max(self.narrower, width))
+            self.width = (self.narrower[0] + self.wider[0]) / 2
         self.low = min(self.low or row["low_hz"], row["low_hz"])
         self.high = max(self.high, row["high_hz"])
 
 
+def _near(width: float) -> float:
+    return max(NEAR_HZ, NEAR_SHARE * max(width, 1.0))
+
+
+def _similar_width(width: float, other_width: float) -> bool:
+    small, large = sorted((max(width, 1.0), max(other_width, 1.0)))
+    # The measured width of a very narrow signal depends mostly on how strong it was.
+    return large <= WIDTH_RATIO * small or large <= 6000
+
+
 def same(centre: float, width: float, other_centre: float, other_width: float) -> bool:
     """The rule for "the same signal heard again"."""
-    small, large = sorted((max(width, 1.0), max(other_width, 1.0)))
-    near = max(NEAR_HZ, NEAR_SHARE * small)
-    # the measured width of a very narrow signal depends mostly on how strong it was
-    return abs(centre - other_centre) <= near and (large <= WIDTH_RATIO * small or large <= 6000)
+    return abs(centre - other_centre) <= _near(min(width, other_width)) and _similar_width(
+        width, other_width
+    )
+
+
+def _narrow_match(group: _Group, row: sqlite3.Row, radio: int | None, clock: int) -> bool:
+    first = group.observations[0]
+    # One or two lines cannot be matched by comb spacing. Keep their
+    # aggregate separate from a radio on the same channel.
+    if bool(row["teeth"]) != bool(first["teeth"]):
+        return False
+    centre, width = row["centre_hz"], row["high_hz"] - row["low_hz"]
+    # Repeats near one end can move even the full median. Bound the spread
+    # from the lowest centre, independently of the visit count.
+    near = _near(min(width, group.width))
+    span = centre - first["centre_hz"]
+    anchor = group.first_by_radio.get(radio) if radio is not None else None
+    if anchor is not None and centre - anchor > 2 * near:
+        return False
+    if span > max(2 * near, clock):
+        return False
+    if same(centre, width, group.centre, group.width):
+        return True
+    # Only independent clocks can explain a larger shift. Keep width checks,
+    # and never widen matching for different names or aggregate lines.
+    if row["teeth"] or row["type"] != first["type"] or span > clock:
+        return False
+    if anchor is not None and (len(group.first_by_radio) == 1 or centre - anchor > near):
+        return False
+    return _similar_width(width, group.width)
 
 
 def _spacing(row: sqlite3.Row) -> float:
@@ -108,6 +160,9 @@ def cluster(rows: list[sqlite3.Row], taxonomy: Taxonomy) -> list[_Group]:
         )
         return row["centre_hz"], row["start"], shape, row["id"]
 
+    # A sqlite3.Row iterates over values. Older projections omit the receiver.
+    columns = rows[0].keys() if rows else []
+    has_radio = "radio" in columns
     for row in sorted(rows, key=by_frequency):
         kind = row["type"]
         if row["teeth"] and len(json.loads(row["teeth"])) > 2:
@@ -146,25 +201,24 @@ def cluster(rows: list[sqlite3.Row], taxonomy: Taxonomy) -> list[_Group]:
             group.add(row)
             group.wide_limit = min(group.wide_limit, limit)
             continue
-        # same() uses the smaller width, so this observation alone bounds its reach.
-        reach = max(NEAR_HZ, NEAR_SHARE * max(width, 1.0))
-        teeth = bool(row["teeth"])
+        radio = row["radio"] if has_radio else None
+        clock = round(centre * CLOCK_PPM / 1_000_000) if radio is not None else 0
+        reach = max(_near(width), clock)
         best = None
         for group in reversed(narrow[-60:]):
             away = abs(group.centre - centre)
-            if away > reach:
+            if away > reach or (best is not None and away >= best[0]):
                 continue
-            # One or two lines cannot be matched by comb spacing. Keep
-            # their aggregate separate from a radio on the same channel.
-            if teeth != bool(group.observations[0]["teeth"]):
-                continue
-            if same(centre, width, group.centre, group.width) and (best is None or away < best[0]):
+            if _narrow_match(group, row, radio, clock):
                 best = (away, group)
         if best:
-            best[1].add(row)
+            group = best[1]
         else:
-            narrow.append(_Group())
-            narrow[-1].add(row)
+            group = _Group()
+            narrow.append(group)
+        if radio is not None:
+            group.first_by_radio.setdefault(radio, centre)
+        group.add(row)
     return narrow + wide + [g for _, _, g in combs]
 
 
@@ -264,7 +318,7 @@ def recompute(db: sqlite3.Connection) -> None:
     taxonomy = load()
     rows = db.execute(
         "SELECT o.id, o.recording, o.signal, o.low_hz, o.high_hz, o.centre_hz, o.snr_db, o.type,"
-        " o.certainty, o.disputed, o.teeth, r.start,"
+        " o.certainty, o.disputed, o.teeth, r.start, r.radio,"
         " r.centre_hz - r.usable_hz / 2.0 AS slice_low, r.centre_hz + r.usable_hz / 2.0 AS slice_high"
         " FROM observation o JOIN recording r ON r.id = o.recording WHERE o.inside = 0"
     ).fetchall()
