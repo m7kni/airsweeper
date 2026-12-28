@@ -205,3 +205,112 @@ def test_neighbour_does_not_report_on_the_tuned_channel(mode, rate, offset):
         _add(x, rate, 0.25, _count(5)[1] if mode == "countdown-fsk" else _block()[1])
     shifted = x * np.exp(2j * np.pi * offset * np.arange(len(x)) / rate)
     assert not list(listen_fields.packets(shifted.astype("c8"), rate, mode))
+
+
+def _sync_burst(word=0x2DD4, *, trailing=9, seed=31):
+    bits = np.r_[
+        np.tile([1, 0], 40), bits_of(word, 16), random_bits(np.random.default_rng(seed), trailing)
+    ]
+    tones = np.r_[np.zeros(6), np.where(bits, 24000, -24000), 0]
+    idx = np.arange(round(len(tones) * 250000 / 9600)) * 9600 / 250000
+    return bits, fm(tones[idx.astype(int)] + 470, 250000)
+
+
+def _keyed_burst(*, broken=False, seed=6):
+    data = random_bits(np.random.default_rng(seed), 27)
+    pairs = np.column_stack([data, 1 - data]).ravel()
+    chips = np.r_[np.tile([1, 0], 6), 1, 1, 0, 0, pairs, 1]
+    if broken:
+        chips[39] = chips[38]
+    idx = np.arange(round(len(chips) * 25.6)) / 25.6
+    return chips, (
+        chips[idx.astype(int)] * np.exp(2j * np.pi * 210 * np.arange(len(idx)) / 50000)
+    ).astype("c8")
+
+
+@pytest.mark.parametrize(
+    ("mode", "rate", "width", "generate"),
+    [
+        ("short-sync-fsk", 250000, 100000, _sync_burst),
+        ("paired-mark-ook", 50000, 20000, _keyed_burst),
+    ],
+)
+def test_short_waveforms_preserve_distinct_bodies(tmp_path, mode, rate, width, generate):
+    x = _noise(rate, 4.3)
+    expected = []
+    for seed, at in enumerate((0.2, 3.995), 1):
+        bits, wave = generate(seed=seed)
+        _add(x, rate, at, wave)
+        expected.append(np.packbits(bits).tobytes().hex())
+    rows = _harvest(tmp_path, x, rate, width, mode)
+    assert [row["sample_offset"] / rate for row in rows] == pytest.approx([0.2, 3.995], abs=0.0008)
+    assert [row["decoded"]["frame_hex"] for row in rows] == expected
+    assert expected[0] != expected[1]
+    for row in rows:
+        fields = row["decoded"]
+        if mode == "short-sync-fsk":
+            assert fields["frame_bits"] == 105 and fields["tail_chips"] == 9
+            assert fields["symbol_rate"] == 9600 and fields["alternating_chips"] == 80
+        else:
+            assert fields["frame_bits"] == 71 and fields["complete_pairs"] == 27
+            assert fields["unit_us"] == pytest.approx(512, abs=3)
+
+
+def _envelope(*, offset=0, single=False):
+    rate = 250000
+    t = np.arange(2 * rate) / rate
+    rng = np.random.default_rng(130)
+    wide = scene.mix([], HZ, rate, 2, rng, noise_rms=0.05, tilt_db=0)
+    level = 1 + 0.7 * np.cos(2 * np.pi * 62.5 * t)
+    if not single:
+        level += 0.28 * np.sin(2 * np.pi * 137.5 * t)
+    ridge = 0.06 * np.exp(2j * np.pi * (offset + 1234) * t)
+    return (np.sqrt(level) * (wide + ridge)).astype("c8")
+
+
+def test_recurrent_envelope_has_no_invented_frame(tmp_path):
+    [row] = _harvest(tmp_path, _envelope(), 250000, 120000, "rhythmic-envelope")
+    fields = row["decoded"]
+    assert "frame_hex" not in fields and "frame_bits" not in fields
+    assert fields["repeat_ms"] == 80 and fields["correlation_16ms"] > 0.35
+    with listen_store.run(tmp_path / "envelope.db", {}) as (db, run):
+        listen_store.write(db, run, tmp_path, [("messages", row)])
+        assert tuple(db.execute("SELECT raw, passed, check_kind FROM messages").fetchone()) == (
+            None,
+            None,
+            None,
+        )
+
+
+def test_reject_incomplete_or_similar_signals():
+    for mode, rate, wave in [
+        ("short-sync-fsk", 250000, _sync_burst(word=0x2DD5)[1]),
+        ("short-sync-fsk", 250000, _sync_burst(trailing=19)[1]),
+        ("paired-mark-ook", 50000, _keyed_burst(broken=True)[1]),
+        ("paired-mark-ook", 50000, _keyed_burst()[1][:-70]),
+    ]:
+        x = _noise(rate, 0.2)
+        _add(x, rate, 0.05, wave)
+        assert not list(listen_fields.packets(x, rate, mode))
+    for x in (_envelope(single=True), _envelope(offset=30000), _envelope()[:100000]):
+        assert not list(listen_fields.packets(x, 250000, "rhythmic-envelope"))
+
+
+@pytest.mark.parametrize(
+    ("mode", "rate", "wave", "shift"),
+    [
+        ("short-sync-fsk", 250000, _sync_burst()[1], 45000),
+        ("paired-mark-ook", 50000, _keyed_burst()[1], 14000),
+        ("rhythmic-envelope", 250000, _envelope(), 38000),
+    ],
+)
+def test_burst_controls(mode, rate, wave, shift):
+    x = _noise(rate, 2)
+    assert not list(listen_fields.packets(x, rate, mode))
+    _add(
+        x,
+        rate,
+        0 if mode == "rhythmic-envelope" else 0.15,
+        wave * np.exp(2j * np.pi * shift * np.arange(len(wave)) / rate),
+    )
+    assert not list(listen_fields.packets(x, rate, mode))
