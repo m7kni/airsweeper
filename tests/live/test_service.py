@@ -117,6 +117,18 @@ def test_without_a_lock_a_plan_starts_and_live_does_not(bench: Bench) -> None:
     assert "lock" in found["error"]["message"]
 
 
+def test_live_gain_choices(bench: Bench) -> None:
+    bench.start()
+    bench.tune("a", VOICE_HZ)
+    radio = bench.radio("a")
+    assert radio["gains"] == [0, 10]
+    assert radio["rates"] == [RATE]
+    assert radio["usable_hz"] == 204_800
+    code, tuned = bench.post("/radios/a/tune", {"hz": VOICE_HZ, "mode": "nfm", "gain": 10})
+    assert (code, tuned["gain"]) == (200, 10)
+    assert bench.radio("a")["gain"] == 10
+
+
 def test_tuning_that_would_spoil_a_recording_is_refused(bench: Bench) -> None:
     bench.start()
     before = bench.tune("a", VOICE_HZ)

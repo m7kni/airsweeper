@@ -32,7 +32,7 @@ class Radios(ThreadingHTTPServer):
         self.closed = Event()
         self.off = False
         self.a: dict[str, Any] = {"radio": "A", "state": "free", "hz": None, "mode": None}
-        self.b = {"radio": "B", "state": "planned", "owner": "plan", "reason": ""}
+        self.b: dict[str, Any] = {"radio": "B", "state": "planned", "owner": "plan", "reason": ""}
         self.recordings: list[dict[str, Any]] = []
         self.stops: list[str] = []
         self.stage = "queued"
@@ -74,7 +74,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(_wav(8000))  # the service's WAV header has no final length
                 while not peer.closed.wait(0.05) and not peer.off:
                     self.wfile.write(bytes(3200))
-        elif self.path == "/v1/radios/A/events":
+        elif self.path in ("/v1/radios/A/events", "/v1/radios/B/events"):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
@@ -92,16 +92,23 @@ class Handler(BaseHTTPRequestHandler):
         peer = self.server
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/v1/radios/A/tune":
-            peer.a.update(body, state="listening")
+            if peer.a.get("recording") and "gain" in body:
+                self.send_error(409)
+                return
+            peer.a.setdefault("gain", 0)
+            peer.a.update(body, gains=[0, 7.5], centre_hz=100000000, usable_hz=1600000)
+            if not peer.a.get("recording"):
+                peer.a.update(state="listening")
             self.reply(peer.a)
-        elif self.path == "/v1/radios/A/record":
-            name = PASS if not peer.recordings else f"{PASS}-next"
-            peer.a.update(state="recording", recording=name)
+        elif self.path in ("/v1/radios/A/record", "/v1/radios/B/record"):
+            radio = peer.a if self.path == "/v1/radios/A/record" else peer.b
+            name = PASS if not peer.recordings else f"EX-live-{radio['radio']}-next"
+            radio.update(state="recording", recording=name)
             now = datetime.now(UTC).isoformat()
             peer.recordings.insert(
                 0,
                 dict(
-                    peer.a,
+                    radio,
                     id=name,
                     began=now,
                     asked=now,
@@ -209,12 +216,17 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         viewer.tab_to(page, freq)
         page.keyboard.press("ControlOrMeta+a")
         page.keyboard.type("100.25")
+        gain = page.get_by_role("combobox", name="RF gain", exact=True)
+        expect(gain).to_be_enabled()
+        viewer.tab_to(page, gain)
+        page.keyboard.press("ArrowDown")
         viewer.tab_to(page, mode)
         page.keyboard.press("ArrowDown")
         expect(mode).to_have_value("am")
         peer.b["state"] = "opening"
         opening = re.compile("^B .*opening")
         expect(page.get_by_role("button", name=opening)).to_be_visible()
+        expect(gain).to_have_value("7.5")
         expect(mode).to_be_focused()
         expect(freq).to_have_value("100.25")
         expect(mode).to_have_value("am")
@@ -228,6 +240,8 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         expect(duration).to_have_value("120")
         press("Tune")
         expect(page.get_by_role("button", name=re.compile("^A 100.250 MHz AM"))).to_be_visible()
+
+        assert peer.a["gain"] == 7.5
 
         # After Tune the service owns the channel again. The duration is still a draft.
         peer.a.update(hz=100125000, mode="nfm")
@@ -246,7 +260,18 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         assert peer.recordings[0]["seconds"] == 120
         expect(duration).to_have_value("60")
         expect(strip.get_by_role("timer")).to_have_text(re.compile(r"\d+:\d\d"))
-        expect(freq).to_be_disabled()
+        expect(freq).to_be_enabled()
+        expect(gain).to_be_disabled()
+        expect(page.get_by_role("button", name="Record A")).to_be_disabled()
+        viewer.tab_to(page, freq)
+        page.keyboard.press("ControlOrMeta+a")
+        page.keyboard.type("100.375")
+        viewer.tab_to(page, mode)
+        page.keyboard.press("ArrowDown")
+        press("Tune")
+        expect(page.get_by_role("button", name=re.compile("^A 100.375 MHz AM"))).to_be_visible()
+        assert peer.a["gain"] == 7.5
+        expect(strip).to_contain_text("100.125 MHz NFM")
         expect(page.get_by_role("button", name="Release")).to_be_disabled()
         press(re.compile("^B .*planned"))
         expect(page.get_by_text("Selected: B")).to_be_visible()
@@ -294,13 +319,23 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         press(re.compile("^B .*planned"))
         expect(page.get_by_text("Hearing A", exact=True)).to_be_visible()
         expect(page.get_by_text("Selected: B")).to_be_visible()
+        peer.b.update(state="listening", owner="live", hz=100500000, mode="nfm")
+        press("Record B")
+        expect(strip.get_by_role("button", name="Stop B")).to_be_enabled()
+        expect(strip.get_by_role("button", name="Stop A")).to_be_enabled()
+        assert [(r["radio"], r["state"]) for r in peer.recordings[:2]] == [
+            ("B", "running"),
+            ("A", "running"),
+        ]
+        press(re.compile("^A .*recording"))
+        expect(gain).to_have_value("7.5")
         if keyboard:
             # No stop request this time: the recording ends while the link is down.
             peer.off = True
             expect(strip).to_contain_text("Checking recording status")
             final = "complete" if viewer.theme == "light" else "failed"
             peer.a.update(state="listening", recording=None)
-            peer.recordings[0].update(state=final, recorded_s=60 if final == "complete" else 0)
+            peer.recordings[1].update(state=final, recorded_s=60 if final == "complete" else 0)
             peer.off = False
             expect(strip).to_contain_text(final)
             expect(strip.get_by_role("button", name="Stop A")).to_have_count(0)
