@@ -220,6 +220,35 @@ def test_sub_noise_preamble_extent(preamble):
     assert not list(listen_mesh.read(iq, rate, "meshtastic", owned=(cut, len(iq))))
 
 
+@pytest.mark.parametrize("leading_packet", [False, True])
+def test_sub_noise_inside_power_edge(leading_packet):
+    # The noise jumps once and stays high across both packet positions. The
+    # second preamble lies beyond the burst reader's initial search window.
+    rate = 250000
+    edge = 120000
+    start = edge + 350000
+    weak = packet(list(range(19)), 10, 125000, 18)
+    rng = np.random.default_rng(37)
+    size = start + len(weak) + 10000
+    iq = (rng.normal(size=size) + 1j * rng.normal(size=size)).astype("c8")
+    iq[:edge] *= 0.01
+    if leading_packet:
+        strong = packet(list(range(23)), 10, 125000, 18)
+        iq[edge : edge + len(strong)] += 8 * strong
+    iq[start : start + len(weak)] += weak
+    rows = list(listen_mesh.read(iq, rate, "lora"))
+    assert [row[2]["payload_bytes"] for row in rows] == ([23, 19] if leading_packet else [19]), (
+        "missing late frame inside power edge"
+    )
+    assert all(row[2]["payload_checked"] for row in rows)
+    assert rows[-1][0] == pytest.approx(start / rate, abs=0.0002)
+    # Cut between the strong burst's power edge and its first full chirp.
+    cut = edge - 5
+    left = list(listen_mesh.read(iq, rate, "lora", owned=(0, cut)))
+    right = list(listen_mesh.read(iq, rate, "lora", owned=(cut, size)))
+    assert left == rows[:-1] and right == rows[-1:]
+
+
 def test_sub_noise_scan_budget(monkeypatch):
     from scipy import fft
 
