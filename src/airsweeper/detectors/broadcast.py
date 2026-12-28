@@ -268,7 +268,10 @@ class BroadcastFm:
     def wants(self, candidate: Candidate) -> bool:
         return 55_000 <= candidate.width_hz <= 400_000 and candidate.longest_s >= MIN_RDS_S
 
-    def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
+    def examine(
+        self, subject: Channel, context: Context, *, service: Service | None = None
+    ) -> Iterable[Evidence]:
+        """Supply an empty service for metadata-only reads, without assembling any text."""
         rate = subject.rate_hz
         iq = _start(subject, QUICK_S)
         if rate < 120_000 or iq.size < MIN_RDS_S * rate:
@@ -291,12 +294,12 @@ class BroadcastFm:
         if iq.size < 0.2 * rate:
             # A short pilot alone can leak in from a neighbouring programme.
             if stereo:
-                yield from self._rds(subject, stereo)
+                yield from self._rds(subject, stereo, service)
             return
         if stereo and deviation > 100:
             # Wide digital signals can mimic the pilot. Above the mono deviation
             # ceiling, require independent evidence from checked RDS blocks.
-            yield from self._rds(subject, stereo)
+            yield from self._rds(subject, stereo, service)
             return
         if stereo:
             yield Evidence(
@@ -314,7 +317,7 @@ class BroadcastFm:
                 0.0,
                 {"stereo": False, "deviation": round(deviation, 1)},
             )
-        yield from self._rds(subject, stereo)
+        yield from self._rds(subject, stereo, service)
 
     def _programme(
         self,
@@ -334,17 +337,21 @@ class BroadcastFm:
         above = float(power[(freqs > 17_000) & (freqs < 27_000)].sum())
         return wobble < 0.06 and 15 <= deviation_khz <= 100 and low > high > 0 and low > 30 * above
 
-    def _rds(self, channel: Channel, stereo: bool) -> Iterable[Evidence]:
+    def _rds(self, channel: Channel, stereo: bool, service: Service | None) -> Iterable[Evidence]:
         found = checked_blocks(_start(channel, RDS_S), channel.rate_hz, stereo=stereo)
         if not found:
             return
         good = len(found)
-        name = _station(found)
-        # Only the sweep's gated content field carries text. It never goes in facts.
-        info = metadata(found, include_text=True)
-        # The metadata reader uses slot zero as the station name, even on short cuts.
-        content = [name or ""] if name or info else []
-        if info:
+        content = []
+        info = metadata(found, include_text=service is None)
+        if service is not None:
+            service.update(info)
+        else:
+            # Only the sweep's gated content field carries text. Keep slot zero for the name.
+            name = _station(found)
+            if name or info:
+                content.append(name or "")
+        if info and service is None:
             content.extend((f"PI {info['pi']}", f"PTY {info['pty']}"))
             if "af_khz" in info:
                 content.append("AF kHz " + ", ".join(map(str, info["af_khz"])))

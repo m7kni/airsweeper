@@ -92,7 +92,7 @@ DATA_MODES = (
     "nxdn-data",
 )
 # DATA_MODES also describes the data readers shared with harvest.
-_LISTEN_DATA_MODES = (*DATA_MODES, *OFFLINE_PICTURE_READERS)
+_LISTEN_DATA_MODES = (*DATA_MODES, *OFFLINE_PICTURE_READERS, "rds")
 
 
 def _csv_text(text: str) -> str:
@@ -181,8 +181,18 @@ class Batch:
     data_saved: bool = False
 
 
+def _rds_text(content: Content | None) -> bool:
+    return content is not None and any(kind in ("rds", "wfm") for kind in content.store_for)
+
+
 def _checkpoint(
-    cut: Cut, hz: int, mode: str, codec: str, batches: dict[str, Batch], out: Path | None
+    cut: Cut,
+    hz: int,
+    mode: str,
+    codec: str,
+    batches: dict[str, Batch],
+    out: Path | None,
+    content: Content | None = None,
 ) -> str:
     """Version the explicit settings. Dataclass additions must not invalidate a run."""
     settings = {
@@ -193,6 +203,8 @@ def _checkpoint(
         "mode": mode,
         "codec": codec,
     }
+    if mode == "rds":
+        settings["include_text"] = _rds_text(content)
     if mode == "tetra-bsch":
         # Recut completed inputs that used the narrow voice filter.
         settings["passband_hz"] = TETRA_PASSBAND_HZ
@@ -283,16 +295,20 @@ def _worker(
     previous: Batch | None,
     upgrade: bool,
     database: bool,
+    content: Content | None = None,
 ) -> Batch:
+    def read() -> Batch:
+        return _channel(cut, hz, path, mode, codec, decoder, previous, upgrade, database, content)
+
     if not parent:
-        return _channel(cut, hz, path, mode, codec, decoder, previous, upgrade, database)
+        return read()
     with diagnostics.operation(None, parent, "worker") as active:
         if not active:
-            return _channel(cut, hz, path, mode, codec, decoder, previous, upgrade, database)
+            return read()
         active.job.phase("decode")
         began = time.monotonic()
         with active.job.reader(mode):
-            batch = _channel(cut, hz, path, mode, codec, decoder, previous, upgrade, database)
+            batch = read()
         count = sum(map(len, (batch.calls, batch.positions, batch.messages, batch.observations)))
         active.job.rows(count)
         active.job.stage("decode", time.monotonic() - began, decoder=mode, results=count)
@@ -313,6 +329,7 @@ def _channel(
     previous: Batch | None,
     upgrade: bool = False,
     database: bool = False,
+    content: Content | None = None,
 ) -> Batch:
     if not path.stat().st_size:
         return Batch()
@@ -330,6 +347,7 @@ def _channel(
             upgrade=upgrade,
             database=database,
             aprs_reports=database,
+            content=content,
         )
     except ReaderError as error:
         # No partial packets or artificial voice calls. A fresh pass reads the channel again.
@@ -353,7 +371,7 @@ def rds_with_checks(
 
     if rate < 120000:
         return [], None
-    include_text = content is not None and any(kind in ("rds", "wfm") for kind in content.store_for)
+    include_text = _rds_text(content)
     size = round(rate * broadcast.RDS_S)
     rows = []
     passed = failed = 0
@@ -406,7 +424,7 @@ def decode_channel(
     if (
         mode not in analogue.PROFILES
         and mode not in FLAGS
-        and mode not in ("auto", "aprs", "rds", *_LISTEN_DATA_MODES)
+        and mode not in ("auto", "aprs", *_LISTEN_DATA_MODES)
     ):
         raise ValueError("unknown channel mode")
     if codec not in ("mp3", "aac", "wav") or hz <= 0 or cut.start.utcoffset() is None:
@@ -961,6 +979,7 @@ def listen(
     *,
     database: Path | None = None,
     save_data: bool = False,
+    content: Content | None = None,
 ) -> tuple[int, int, int, int]:
     if mode in _LISTEN_DATA_MODES and not save_data:
         kind = "picture" if mode in OFFLINE_PICTURE_READERS else "packet"
@@ -1061,7 +1080,9 @@ def listen(
             before,
             report=header,
             unreadable=unreadable,
-            required_width=analogue.PROFILES[mode][0] if mode == "broadcast-fm" else 0,
+            required_width=analogue.PROFILES["broadcast-fm"][0]
+            if mode in ("broadcast-fm", "rds")
+            else 0,
             **selection,
         ):
             with diagnostics.operation(None, diagnostics.token()) as active, telemetry.queued():
@@ -1077,7 +1098,9 @@ def listen(
                 }
                 try:
                     keys = {
-                        hz: _checkpoint(cut, hz, mode, codec, batches, out if store else None)
+                        hz: _checkpoint(
+                            cut, hz, mode, codec, batches, out if store else None, content
+                        )
                         for hz in wanted
                     }
                     if store:
@@ -1130,7 +1153,7 @@ def listen(
                         inputs = []
                         for hz, path in zip(pending, files, strict=True):
                             stamp = stamps[hz]
-                            if stamp != _checkpoint(cut, hz, mode, codec, batches, out):
+                            if stamp != _checkpoint(cut, hz, mode, codec, batches, out, content):
                                 raise ValueError("recording changed during extraction")
                             with path.open("rb") as channel:
                                 digest = hashlib.file_digest(channel, "sha256").hexdigest()
@@ -1213,6 +1236,7 @@ def listen(
                         batches.get(keys[hz]),
                         save_data and keys[hz] in batches and not batches[keys[hz]].data_saved,
                         store is not None,
+                        content,
                     )
                     for hz, path in zip(pending, files, strict=True)
                 ]

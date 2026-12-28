@@ -22,7 +22,7 @@ def test_rds_details(tmp_path, monkeypatch, mode):
         assert cli.main(export(tmp_path, source)) == 0
         path = tmp_path / "listen.db"
     else:
-        path = harvest(tmp_path, source)
+        path = harvest(tmp_path, source, "metadata-rds", "observe")
     with servers.paradedb() as (_, dsn), servers.connect(dsn) as pg:
         listen_search.initialise(pg)
         listen_search.sync(pg, path)
@@ -40,8 +40,12 @@ def test_rds_details(tmp_path, monkeypatch, mode):
                     return json.load(reply)
 
             criteria = json.dumps({"types": ["rds"], "routine": True})
-            (item,) = get("search", filter=criteria)["items"]
-            assert item["checked"] == "passed" and item.get("text") is None
+            results = get("search", filter=criteria)["items"]
+            # The declared passband is not a second checked reception.
+            expected = ["none", "passed"] if mode == "harvest" else ["passed"]
+            assert sorted(row["checked"] for row in results) == expected
+            (item,) = [row for row in results if row["checked"] == "passed"]
+            assert item.get("text") is None
             detail = get("items/" + item["key"], recording=item["recording"])
             names = {part["name"] for part in detail["fields"]}
             assert {"pi", "pty", "af_khz", "blocks"} <= names
