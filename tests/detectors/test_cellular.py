@@ -78,6 +78,14 @@ def test_nr_reports_the_observed_interval_not_the_search_period(period_ms: int) 
     assert 220 // period_ms <= int(sync.facts["sync_bursts"]) <= 225 // period_ms + 1
 
 
+def test_one_nr_gap_is_not_a_measured_period() -> None:
+    signal = Generator("nr", NR_HZ, 4_500_000, (0, 0), lambda rng, s: nr(rng, s, period_ms=80))
+    found = analyse([Placement(signal, CENTRE, 20)], CENTRE, 0.35, 1, 6_000_000, OWN)
+    (sync,) = [e for o in found if (e := evidence(o, "nr"))]
+    assert sync.facts["sync_bursts"] == 2
+    assert "sync_ms" not in sync.facts
+
+
 def test_every_tone_is_followed_by_a_synchronisation_burst() -> None:
     found = evidence(assert_named("gsm", Certainty.MEASURED, detectors=OWN), "gsm")
     assert found is not None
