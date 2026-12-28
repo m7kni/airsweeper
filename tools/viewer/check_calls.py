@@ -516,13 +516,17 @@ def left_and_back(page: Page, viewer: Viewer) -> None:
         page.evaluate(check_search.QUIET)
 
     def same(case: str, wanted: dict[str, Any]) -> None:
-        found: dict[str, Any] = {}
-        for _ in range(40):
-            page.evaluate(check_search.QUIET)
+        page.evaluate(check_search.QUIET)
+        try:
+            until(
+                page,
+                f"wanted => JSON.stringify(({STATE})()) === JSON.stringify(wanted)",
+                timeout=20,
+                arg=wanted,
+            )
+            return
+        except AssertionError:
             found = page.evaluate(STATE)
-            if found == wanted:
-                return
-            page.wait_for_timeout(50)
         other = []
         for name in (name for name in wanted if found[name] != wanted[name]):
             old, new = (
@@ -534,6 +538,17 @@ def left_and_back(page: Page, viewer: Viewer) -> None:
             )
         problems.append(f"{case}: {'; '.join(other)}")
 
+    # Receptions reports progress across all recordings. Wait before opening any panel:
+    # each visit keeps the status it read, even after the worker has finished.
+    until(
+        page,
+        """async key => {
+            const reply = await fetch(`/api/v1/items/${key}/receptions`);
+            return (await reply.json()).loading === false;
+        }""",
+        timeout=30,
+        arg=every[225],
+    )
     for name, (address, act, held) in cases.items():
         start(address, ())
         ready(address)
@@ -543,17 +558,14 @@ def left_and_back(page: Page, viewer: Viewer) -> None:
             wait_for(
                 page, lambda old=before: page.evaluate(STATE) != old, f"{name}: nothing changed"
             )
-            page.evaluate(check_search.QUIET)
-            if act is earlier:
-                until(
-                    page,
-                    """key => document.querySelector(`#panel [data-call='${key}']`)
-                        && document.querySelector('#panel [aria-label="Compare receptions"]') !== null""",
-                    timeout=20,
-                    arg=every[0],
-                )
-            else:
-                page.wait_for_timeout(300)
+        if address == long or "panel" in held:
+            until(
+                page,
+                """key => !!document.querySelector('#panel [aria-label="Compare receptions"]')
+                    && !!document.querySelector(key ? `#panel [data-call='${key}']` : '#panel [data-call]')""",
+                timeout=20,
+                arg=every[0] if act is earlier else None,
+            )
         page.evaluate(check_search.QUIET)
         never_left = page.evaluate(STATE)
         for times, answered in ((1, "away"), (1, "back"), (2, "back")):
