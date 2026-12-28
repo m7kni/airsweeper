@@ -128,6 +128,18 @@ def test_noisy_offset_frame():
     assert [hit.facts for hit in hits] == [{"frame_type": "short", "voltage_v": 230.1}]
 
 
+@pytest.mark.parametrize("shift", range(4))
+def test_weak_frame_sample_shift(shift):
+    # Shift the noise with the signal so only the sampling phase changes.
+    rng = np.random.default_rng(6)
+    x = np.pad(_short(), 1200)
+    noise = rng.normal(size=x.size) + 1j * rng.normal(size=x.size)
+    weak = (x + 0.45 * noise).astype("c8")
+    hits = _read(np.pad(weak, (shift, 3 - shift)))
+    assert [hit.certainty for hit in hits] == [Certainty.DECODED]
+    assert hits[0].facts == {"frame_type": "short", "voltage_v": 230.1}
+
+
 def test_full_recording_budget(tmp_path):
     iq = np.pad(_short(), 128000)
     meta = write_scene(tmp_path, "budget", iq, 868000000, 640000)
