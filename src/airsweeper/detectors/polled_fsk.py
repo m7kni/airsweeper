@@ -31,6 +31,7 @@ FRAME = 114
 FIELD = slice(33, 97)
 SECONDS = 2 * (PREAMBLE + FRAME) / BAUD  # of one call, two symbols to a bit
 _RATE = 200_000
+_MINIMUM_RATE_HZ = 50_000
 _CLOCKS = BAUD * (1 + np.arange(-3, 4) * 0.0008)
 
 type IQ = NDArray[np.complex64]
@@ -78,7 +79,7 @@ def _call(x: IQ) -> Bits | None:
 
 def calls(x: IQ, rate: int) -> Iterator[tuple[float, Bits]]:
     """The start in seconds and the frame bits of every call."""
-    if rate < 50_000 or x.size < 0.014 * rate:
+    if rate < _MINIMUM_RATE_HZ or x.size < 0.014 * rate:
         return
     power = ndimage.uniform_filter1d(abs(x) ** 2, max(4, round(rate * 0.0004)))
     # A louder neighbour must not hide the next call, so take the peak near each sample only.
@@ -101,6 +102,7 @@ def calls(x: IQ, rate: int) -> Iterator[tuple[float, Bits]]:
 
 class PolledFsk:
     name = "polled-fsk"
+    minimum_rate_hz = _MINIMUM_RATE_HZ
     version = 1
     types = ("polled-fsk-20k",)
     scope: Literal["channel"] = "channel"

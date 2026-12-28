@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property, lru_cache
 from typing import Literal
@@ -39,9 +39,10 @@ def percentile(values: NDArray, level: int) -> np.floating:
     return np.quantile(pair, rank - lower)
 
 
-def channel_rate(width_hz: float, recording_rate: int) -> int:
+def channel_rate(width_hz: float, recording_rate: int, minimum: int = 0) -> int:
+    """Choose a bank rate without manufacturing samples above the input rate."""
     for rate in RATES:
-        if rate >= 2 * width_hz and rate < recording_rate:
+        if rate >= max(2 * width_hz, minimum) and rate < recording_rate:
             return rate
     return recording_rate
 
@@ -64,6 +65,8 @@ class Channel:
         noise_density: float | None = None,
     ) -> None:
         self.candidate = candidate
+        # Optional second view of the original FFT for rate-limited readers.
+        self.faster: Channel | None = None
         self.rate_hz = rate_hz
         self.iq = iq
         self.times = times
@@ -353,6 +356,14 @@ class _Job:
     rotation: NDArray[np.complex64] | None
     taps: NDArray[np.float32]
     out: NDArray[np.complex64] | None = None
+    supplemental: bool = False
+
+    @property
+    def bytes(self) -> int:
+        samples = sum(stop - start for start, stop in self.segments)
+        return (
+            8 * samples + self.taps.nbytes + (0 if self.rotation is None else self.rotation.nbytes)
+        )
 
 
 SLOW_HZ = 6000
@@ -409,8 +420,8 @@ class Channeliser:
         self.guard = self.count // 20  # quanta dropped at each end
         self.centre = reader.meta.centre_hz
 
-    def job(self, candidate: Candidate) -> _Job:
-        rate = channel_rate(candidate.width_hz, self.rate)
+    def job(self, candidate: Candidate, minimum: int = 0) -> _Job:
+        rate = channel_rate(candidate.width_hz, self.rate, minimum)
         offset = candidate.centre_hz - self.centre
         centre_bin = round(offset / (self.rate / self.size))
         tune_bin = round(offset / (self.rate / self.tune_size))
@@ -432,19 +443,36 @@ class Channeliser:
             taps=taps,
         )
 
-    def run(self, candidates: Sequence[Candidate]) -> Iterator[Channel]:
-        """Channels in the order asked for, a batch at a time, so that memory stays bounded."""
+    def run(
+        self,
+        candidates: Sequence[Candidate],
+        *,
+        requirements: Mapping[int, tuple[int, int]] | None = None,
+    ) -> Iterator[Channel]:
+        """Keep extra (minimum rate, width) views in the same FFT and memory budget."""
         batch: list[_Job] = []
         used = 0
         for candidate in candidates:
-            job = self.job(candidate)
-            size = 8 * sum(stop - start for start, stop in job.segments) + job.taps.nbytes
-            if job.rotation is not None:
-                size += job.rotation.nbytes
+            normal = self.job(candidate)
+            jobs = [normal]
+            if requirements and candidate.id in requirements:
+                minimum, width = requirements[candidate.id]
+                extra = self.job(candidate, minimum)
+                extra.supplemental = True
+                # Include the outer edge of the raised cosine when checking
+                # for wraparound into the other end of the recording.
+                reach = 1.1 * max(1.4 * width, width + 4000) / 2
+                if (
+                    width > candidate.width_hz
+                    and abs(candidate.centre_hz - self.centre) + reach <= self.rate / 2
+                ):
+                    extra.taps = passband(width, extra.rate, self.rate, self.size)
+                jobs.insert(0, extra)
+            size = sum(job.bytes for job in jobs)
             if batch and used + size > MEMORY:
                 yield from self._batch(batch)
                 batch, used = [], 0
-            batch.append(job)
+            batch.extend(jobs)
             used += size
         if batch:
             yield from self._batch(batch)
@@ -471,10 +499,16 @@ class Channeliser:
             if wanted:
                 self._block(wanted, first, hop)
             block += 1
+        faster = None
         for job in jobs:
             assert job.out is not None
             iq, job.out = job.out, None
-            yield self._finish(job, iq)
+            channel = self._finish(job, iq)
+            if job.supplemental:
+                faster = channel
+            else:
+                channel.faster, faster = faster, None
+                yield channel
 
     def _block(self, jobs: list[_Job], first: int, hop: int) -> None:
         begin = (first - self.guard) * self.quantum

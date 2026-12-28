@@ -1610,6 +1610,17 @@ twice the candidate's width, or the recording's own rate if that is lower. Candi
 only slice detectors see them, and the core makes their `Measurements` from 0.5 seconds of full-rate samples. At rates
 up to 50 kHz at most 20 seconds are kept, otherwise at most 4 million samples.
 
+A detector can declare `minimum_rate_hz` when its input gate needs more samples than the width suggests.
+The examiner plans only for enabled readers that want the candidate. Where a higher rate is needed,
+the bank cuts a second view from the same recording FFT, not from the already filtered channel. Both
+views count against the batch memory limit and follow the same time and sample budgets. Measurements
+and other readers keep the original view. The short 30 kbaud burst can look like separate narrow tones,
+so the second view also retains both tones. The length check counts trials on only one view.
+
+If the recording rate cannot meet a requested minimum, the examiner records a `SampleRateError` skip
+and counts the candidate as not examined. Findings from readers that could run are still available.
+Slice readers tune directly from the recording and do not use the channel rate grid.
+
 **The band-plan step** is a function in `naming.py`, not a detector: `bandplan_evidence(candidate, measurements, plan,
 types) -> Evidence | Hint | None`. No detector is given the band plan.
 

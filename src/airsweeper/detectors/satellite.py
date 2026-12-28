@@ -52,6 +52,7 @@ class Lrpt:
     """Offset QPSK, squared, has two lines exactly two symbol rates apart. Plain QPSK has none."""
 
     name = "lrpt"
+    minimum_rate_hz = 200_000
     version = 1
     scope: Literal["channel"] = "channel"
     types = ("lrpt",)
@@ -75,7 +76,7 @@ class Lrpt:
         size = round(self.PART_S * rate)
         iq = _longest(subject, self.PART_S * self.PARTS)
         count = iq.size // size
-        if count < 4 or rate < 200_000:
+        if count < 4 or rate < self.minimum_rate_hz:
             return
         parts = iq[: count * size].reshape(count, size)
         # MSK at twice the rate has the same two lines, but a constant level. The fourth moment,

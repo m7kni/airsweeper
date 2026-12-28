@@ -86,6 +86,7 @@ def _ranges(x, fs):
 
 class Cc50:
     name = "cc50"
+    minimum_rate_hz = 125_000
     version = 2
     types = ("cc-50000",)
     scope: Literal["channel"] = "channel"
@@ -98,7 +99,7 @@ class Cc50:
 
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
         fs = subject.rate_hz
-        if fs < 125000:
+        if fs < self.minimum_rate_hz:
             return
         checked = tried = 0
         for piece in subject.pieces:

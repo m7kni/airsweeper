@@ -198,7 +198,7 @@ def _pairs(bursts: list[tuple[int, int]]) -> Iterator[str]:
 
 class BurstFormats:
     name = "burst-formats"
-    version = 4
+    version = 5
     types = ("ppm-24", "ppm-36", "fsk-pairs", "fsk-length-30k")
     scope: Literal["channel"] = "channel"
     needs = ()
@@ -207,26 +207,48 @@ class BurstFormats:
     def wants(self, candidate: Candidate) -> bool:
         return candidate.width_hz <= 140_000 and candidate.on_air_s >= 0.008
 
+    @staticmethod
+    def length_rate(candidate: Candidate) -> int:
+        """Allow a split tone when its time span could contain the short burst."""
+        # A burst lasts 9 to 12 ms. Allow two coarse survey rows on each
+        # edge, but do not widen long narrow carriers or slow pulse trains.
+        if candidate.width_hz >= 50_000 or any(
+            0.005 <= s.seconds <= 0.020 for s in candidate.spans
+        ):
+            return LENGTH_FSK.minimum_rate_hz
+        return 0
+
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
         rate = subject.rate_hz
         taps = _ppm_taps(rate) if rate >= 20_000 and subject.candidate.width_hz <= 50_000 else None
         found: set[str] = set()
-        trials = (
-            PacketTrials()
-            if LENGTH_FSK == _SHIPPED_LENGTH_FSK and _whole_channel(subject, context)
-            else None
-        )
         bursts: list[tuple[int, int]] = []
         for piece, span in zip(subject.pieces, subject.times, strict=True):
             x = subject.iq[piece]
             if rate <= 100_000:
                 origin = round(span.start * 1000)
                 bursts.extend((origin + t, duration) for t, duration in _bursts(x, rate))
-            for start in range(0, len(x), rate):
-                window = x[start : start + round(rate * 1.32)]
-                if taps is not None:
+            if taps is not None:
+                for start in range(0, len(x), rate):
+                    window = x[start : start + round(rate * 1.32)]
                     for _, bits, _ in _ppm_bursts(window, rate, taps, first_per_format=True):
                         found.add(f"ppm-{bits}")
+
+        # The slow formats keep the original samples. Use only one view for
+        # the length rule, including when counting failures across windows.
+        fast = subject
+        if subject.faster is not None and rate < self.length_rate(subject.candidate):
+            fast = subject.faster
+        trials = (
+            PacketTrials()
+            if LENGTH_FSK == _SHIPPED_LENGTH_FSK and _whole_channel(fast, context)
+            else None
+        )
+        rate = fast.rate_hz
+        for piece in fast.pieces if rate >= LENGTH_FSK.minimum_rate_hz else ():
+            x = fast.iq[piece]
+            for start in range(0, len(x), rate):
+                window = x[start : start + round(rate * 1.32)]
                 for _ in LENGTH_FSK.bursts(window, rate, trials=trials):
                     found.add("fsk-length-30k")
                     if trials is None:

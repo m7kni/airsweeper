@@ -19,6 +19,7 @@ from airsweeper.model import Candidate, Certainty, Evidence, Fact
 
 class Alternation:
     name = "alternation"
+    minimum_rate_hz = 200_000
     version = 1
     scope: Literal["channel"] = "channel"
     types = ("alternating-pulse",)
@@ -34,7 +35,7 @@ class Alternation:
 
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
         rate = subject.rate_hz
-        if rate < 200000:
+        if rate < self.minimum_rate_hz:
             return
         # Exclude the ramp and the end of the shorter pulse. Both forms
         # have at least twelve complete cycles in this interval.

@@ -113,13 +113,18 @@ class PacketSpec:
             return measured if agrees else None
         return size
 
+    @property
+    def minimum_rate_hz(self) -> int:
+        """The filter and clock need at least ten samples per three symbols."""
+        return (10 * self.baud + 2) // 3
+
     def bursts(
         self, x: NDArray[np.complex64], fs: int, *, trials: PacketTrials | None = None
     ) -> Iterator[tuple[int, float, int]]:
         """Yield start, offset and size. Exhaust the iterator to count every trial."""
         step = fs / self.baud
         shortest, longest = self.burst_symbols
-        if step < 10 / 3 or len(x) < shortest * step:
+        if fs < self.minimum_rate_hz or len(x) < shortest * step:
             return
         # Empirical filter, power and clock choices for this family, in symbol units.
         taps = signal.firwin(round(4 * step) | 1, 1.5 * self.baud, fs=fs).astype("f4")

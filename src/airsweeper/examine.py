@@ -11,7 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from threading import Lock
 
-from airsweeper import __version__, candidates, diagnostics, packs, survey
+from airsweeper import __version__, candidates, diagnostics, packs, survey, sweep_rates
 from airsweeper.catalogue import Analysis, Observed
 from airsweeper.channel import WIDEST_HZ, Channel, Channeliser, measure
 from airsweeper.detectors import detectors, missing_programs
@@ -99,6 +99,11 @@ class Examiner:
         """Run one detector. Whatever goes wrong is recorded as an error, without its text."""
         if not parallel:
             self.step(f"detector:{detector.name}")
+        if isinstance(subject, Channel):
+            cut = sweep_rates.for_reader(detector, subject)
+            if cut is None:
+                return []
+            subject = cut
         found: list[Finding] = []
         active = diagnostics.current()
         began = time.monotonic() if active else 0.0
@@ -288,14 +293,18 @@ class Examiner:
             measured[c.id] = self._measure_wide(made, c)
             examined.add(c.id)
         bank = Channeliser(self.reader, made)
+        requirements, refused = sweep_rates.plan(narrow, self.detectors, bank.rate)
         self.step("channels")
         with ThreadPoolExecutor(max_workers=1) as pool:
-            for channel in bank.run(narrow):
+            for channel in bank.run(narrow, requirements=requirements):
                 c = channel.candidate
                 findings.setdefault(c.id, []).extend(self._channel(channel, bank.batch_bytes, pool))
                 self.step("measure")
                 measured[c.id] = channel.measurements
-                examined.add(c.id)
+                if c.id in refused:
+                    diagnostics.log("skip", "SampleRateError")
+                else:
+                    examined.add(c.id)
                 if time.monotonic() > self.deadline:
                     diagnostics.log("skip", "TimeLimit")
                     break
