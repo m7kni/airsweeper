@@ -89,7 +89,8 @@ def _filtered(iq: IQ, mode: str, *, opposite: bool = False) -> Iterator[IQ]:
         yield y.astype(np.complex64)
 
 
-def _active(iq: IQ, mode: str) -> Iterator[int]:
+def _active(iq: IQ, mode: str) -> Iterator[tuple[int, bool]]:
+    """Yield carrier frame numbers and whether each passes the NFM hiss test."""
     size = rate(mode) // 50
     other = _filtered(iq, mode, opposite=True)
     first = 0
@@ -99,6 +100,7 @@ def _active(iq: IQ, mode: str) -> Iterator[int]:
         rows = x[: x.size // size * size].reshape(-1, size)
         amplitude = np.abs(rows)
         power = np.mean(amplitude**2, axis=1)
+        clear = None
         if mode in ("usb", "lsb"):
             quiet = np.mean(np.abs(next(other)[: rows.size].reshape(rows.shape)) ** 2, axis=1)
             on = power > 4 * quiet
@@ -117,9 +119,10 @@ def _active(iq: IQ, mode: str) -> Iterator[int]:
                 p = abs(np.fft.rfft(fm, n=size, axis=1)) ** 2
                 guard = p[:, 80:120].sum(axis=1)  # 4 to 6 kHz at 50 Hz/bin
                 useful = p[:, 1:65].sum(axis=1)
-                on[on] = (guard < (size * 300) ** 2 / 2) | (guard < useful)
+                clear = np.zeros_like(on)
+                clear[on] = (guard < (size * 300) ** 2 / 2) | (guard < useful)
         for i in np.flatnonzero(on & (power > 1e-14)):
-            yield first + int(i)
+            yield first + int(i), clear is None or bool(clear[i])
         first += len(rows)
 
 
@@ -174,6 +177,13 @@ def intervals(iq: IQ, mode: str) -> Iterator[Transmission]:
     size = rate(mode) // 50
     hang = 20 if mode in ("usb", "lsb") else 7
     start = last = -1
+    passed = frames = 0
+
+    def accepted():
+        # Quiet modulation on a weak carrier can lose to hiss for longer than
+        # the hang time. Require a clear frame per hang period on average,
+        # not in every period. A lone click cannot open the squelch.
+        return last - start >= 4 and (mode != "nfm" or (passed >= 2 and passed * hang >= frames))
 
     def span():
         stop = min(iq.size, (last + 5) * size)
@@ -181,13 +191,16 @@ def intervals(iq: IQ, mode: str) -> Iterator[Transmission]:
             stop = _release(iq, start * size, (last + 1) * size) or stop
         return Transmission(max(0, start - 4) * size, stop, start * size, mode)
 
-    for i in _active(iq, mode):
+    for i, clear in _active(iq, mode):
         if start < 0 or i - last > hang:
-            if last - start >= 4:
+            if accepted():
                 yield span()
             start = i
+            passed = frames = 0
+        frames += 1
+        passed += clear
         last = i
-    if last - start >= 4:
+    if accepted():
         yield span()
 
 
