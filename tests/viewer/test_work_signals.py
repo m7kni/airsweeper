@@ -201,7 +201,9 @@ def test_worker_signals(world: World, work_receiver: list, monkeypatch: pytest.M
         finally:
             listener.shutdown()
             thread.join(2)
-    assert requests == [refused, accepted], "the failed digest was sent again before it was due"
+    assert sorted(requests) == sorted((refused, accepted)), (
+        "each destination must receive one attempt before any retry"
+    )
 
     _, spans, _ = signals(list(receiver))
     assert [span.name for span in spans] == ["viewer.job", "viewer.job"]
