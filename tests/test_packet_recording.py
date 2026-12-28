@@ -3,10 +3,11 @@
 import numpy as np
 import pytest
 
-from airsweeper import candidates
+from airsweeper import candidates, diagnostics
 from airsweeper.model import Candidate, Certainty, Span
 from airsweeper.synth.base import bits_of, crc, gfsk
 from airsweeper.synth.scene import mix, resample
+from airsweeper.telemetry import Job
 from airsweeper.trial import examine_iq
 
 
@@ -61,6 +62,17 @@ def test_recording_counts_distinct_trials_across_channels(monkeypatch, failures)
 def test_split_agreements_count_once_and_cannot_promote_an_unchecked_channel(monkeypatch):
     groups = [[packet(1), packet(2)], [packet(1), packet(3)], [packet(4, short=True)]]
     assert sweep(monkeypatch, groups) == [Certainty.DECODED, Certainty.DECODED, Certainty.MEASURED]
+
+
+def test_recording_can_finish_after_reporting_checks(monkeypatch):
+    active = diagnostics.Activity(Job())
+    before = diagnostics._current.set(active)
+    try:
+        assert sweep(monkeypatch, [[packet(i) for i in range(3)]]) == [Certainty.DECODED]
+        active.finish()
+        assert active.checks["fsk-length-30k"] == 1
+    finally:
+        diagnostics._current.reset(before)
 
 
 def test_split_repeats_do_not_make_three_distinct_matches(monkeypatch):
