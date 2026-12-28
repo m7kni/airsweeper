@@ -23,6 +23,7 @@ from tests.viewer.data import servers
 from tests.viewer.data.servers import _ready, docker
 from tools.viewer.check_player import until
 from tools.viewer.dev_smoke import removed, volumes
+from tools.viewer.register_parity import compare
 from tools.viewer.run import launch
 
 
@@ -99,6 +100,7 @@ def live_processing(dsn: str, shots: Path | None) -> None:
             Viewer(read_dsn_file="demo_read", edit_dsn_file="demo_edit"), folder
         )
         migrate.migrate(viewer)
+        compare(viewer, shots)
         loader = folder / "loader.dsn"
         loader.touch(mode=0o600)
         loader.write_text(dsn)

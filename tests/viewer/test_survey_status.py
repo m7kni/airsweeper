@@ -25,6 +25,10 @@ def test_viewer_reference(
     url = "/api/v1/register"
     reply = client.get(url, params={"hz": 453_001_000, "type": "nfm-voice"})
     assert reply.json()["dated"] == small.dated
+    assert reply.json()["attribution"] == (
+        "Contains information from the Ofcom Wireless Telegraphy Register, © Ofcom, "
+        "licensed under the Open Government Licence v3.0."
+    )
     users = reply.json()["possible_users"]
     assert users[0]["name"] == "Example Taxis Ltd" and users[0]["fits"]
     assert users[1]["name"] == "Example Council" and not users[1]["fits"]
