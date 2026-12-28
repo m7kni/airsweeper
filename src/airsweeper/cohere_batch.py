@@ -18,9 +18,11 @@ def budget(seconds):
     return 8 + math.ceil(12 * seconds)
 
 
-def decode(model, processor, samples, torch):
+def decode(model, processor, samples, torch, *, word_timestamps=False):
     batch = processor.apply_transcription_request(
-        samples, language="en", transcript_mode="verbatim"
+        [np.pad(x, (0, 480 - len(x))) if len(x) < 480 else x for x in samples],
+        language="en",
+        transcript_mode="verbatim",
     ).to("cuda", dtype=model.dtype)
     limits = [budget(len(x) / 16000) for x in samples]
     output = model.generate(
@@ -37,7 +39,15 @@ def decode(model, processor, samples, torch):
         ],
         dim=1,
     ).tolist()
-    # This is a speech span, not forced alignment. Keep one segment per short transmission.
+    # The timestamp head runs in the same encoder pass. Only ask for forced
+    # alignment when the operator has installed a compatible torchaudio.
+    times = (
+        processor.align_word_timestamps(
+            texts, output.alignment_logits, batch["attention_mask"], language="en"
+        )
+        if word_timestamps
+        else None
+    )
     blank = processor.alignment_tokenizer.convert_tokens_to_ids(processor.word_start_token)
     frames = output.alignment_logits.word_timestamp_logits.argmax(-1).tolist()
     lengths = batch["attention_mask"].sum(-1).tolist()
@@ -52,11 +62,23 @@ def decode(model, processor, samples, torch):
         results.append(
             {
                 "text": texts[i].strip(),
+                "complete": complete,
                 "start": max(0, (active[0] - 2) * 0.08) if active else 0,
                 "end": min(len(samples[i]) / 16000, (active[-1] + 3) * 0.08) if active else 0,
                 "confidence": min(scores[i][:count]) if complete else 0.0,
             }
         )
+        if times is not None:
+            if times[i]["unaligned_words"] or (texts[i].strip() and not times[i]["chunks"]):
+                raise ValueError("incomplete word alignment")
+            results[-1]["words"] = [
+                {
+                    "text": w["text"],
+                    "start": w["timestamp"][0],
+                    "end": min(len(samples[i]) / 16000, w["timestamp"][1]),
+                }
+                for w in times[i]["chunks"]
+            ]
     return results
 
 
@@ -78,7 +100,15 @@ def main(torch):
             size = int(sys.argv[2]) if len(sys.argv) > 2 else len(samples)
             results = []
             for first in range(0, len(samples), size):
-                results.extend(decode(model, processor, samples[first : first + size], torch))
+                results.extend(
+                    decode(
+                        model,
+                        processor,
+                        samples[first : first + size],
+                        torch,
+                        word_timestamps="--word-timestamps" in sys.argv[3:],
+                    )
+                )
             print(json.dumps(results, allow_nan=False))
         except (ValueError, IndexError, OverflowError) as error:
             # The parent can split bad inputs. Loading failures still stop the job.
