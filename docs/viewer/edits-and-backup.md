@@ -186,7 +186,7 @@ The webhook is off by default. To enable it, set [`viewer.alert_webhook`](../con
 The worker combines new matches across rules in one JSON POST per minute at most. A transmission matching two rules counts once for each. The listener resolves the link against the viewer's address. No rule name, search, identifier or received text is sent.
 
 ```json
-{"title":"airwaves alerts","count":3,"link":"/#/alerts"}
+{"title":"airsweeper alerts","count":3,"link":"/#/alerts"}
 ```
 
 Marking a summary seen or turning it off before the next delivery clears its pending count. The worker tries a delivery once. If the listener is down, the unread summary stays in the viewer.

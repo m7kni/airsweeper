@@ -262,6 +262,21 @@ def test_each_packet_type_has_its_own_reach_and_length(world: World) -> None:
     ]
 
 
+def test_a_packet_without_kept_octets_explains_by_their_number(world: World) -> None:
+    made = recording()
+    long = {"symbol_rate": 15625, "payload_bytes": 17}  # 23.1 ms
+    cases = [
+        (long, 300_000, 0.032),
+        (long | {"payload_bytes": 14}, 300_000, 0.032),  # 20.0 ms, so on the air for longer
+        ({"symbol_rate": 15625}, 300_000, 0.02),  # its length cannot be worked out
+        (long, 300_001, 0.02),
+    ]
+    for i, (kept, offset, length) in enumerate(cases, 1):
+        packet(made, i, protocol="manchester-7812", decoded=kept)
+        unknown(made, i, HZ + offset, width=125000, duration=length)
+    assert explained(world, made) == [("manchester-7812", "packet", 300_000), None, None, None]
+
+
 def test_upgrade_serves_no_explanation_without_its_reason(world: World) -> None:
     made = recording()
     checked(made, 1)

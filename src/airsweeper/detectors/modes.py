@@ -47,7 +47,7 @@ PLACES = 1 << np.arange(23, -1, -1)
 
 class ModeS:
     name = "modes"
-    version = 1
+    version = 2
     scope: Literal["slice"] = "slice"
     types = ("mode-s", "ads-b")
     needs: tuple[str, ...] = ()
@@ -135,6 +135,9 @@ class ModeS:
         """Samples around 1090 MHz, joined, of the times with more than noise, and their width."""
         rate = subject.survey.rate_hz
         iq = subject.read(start, self.CHUNK)
+        # Remove receiver DC before tuning or measuring power, without filtering the short pulses.
+        if iq.size:
+            iq -= iq.mean()
         width = float(rate)
         if rate > 3_200_000:
             offset = (CENTRE_HZ - subject.survey.centre_hz) / rate

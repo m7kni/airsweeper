@@ -691,7 +691,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "sum(increase(radio_job_checks_total{radio_program=~\"$program\", radio_outcome=\"failed\"}[$__range])) / sum(increase(radio_job_checks_total{radio_program=~\"$program\"}[$__range]))",
+                        "expr": "sum(last_over_time(radio_job_checks_total{radio_program=~\"$program\", radio_outcome=\"failed\"}[$__range]) - (radio_job_checks_total{radio_program=~\"$program\", radio_outcome=\"failed\"} offset $__range or last_over_time(radio_job_checks_total{radio_program=~\"$program\", radio_outcome=\"failed\"}[$__range]) * 0)) / (sum(last_over_time(radio_job_checks_total{radio_program=~\"$program\"}[$__range]) - (radio_job_checks_total{radio_program=~\"$program\"} offset $__range or last_over_time(radio_job_checks_total{radio_program=~\"$program\"}[$__range]) * 0)) > 0)",
                         "instant": true,
                         "legendFormat": "Failed",
                         "range": false
@@ -1929,7 +1929,7 @@
                       "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
-                        "expr": "sum by (radio_program,radio_phase,radio_decoder) (increase(radio_job_stage_duration_seconds_sum{radio_program=~\"$program\"}[10m]))",
+                        "expr": "sum by (radio_program,radio_phase,radio_decoder) (last_over_time(radio_job_stage_duration_seconds_sum{radio_program=~\"$program\"}[10m]) - (radio_job_stage_duration_seconds_sum{radio_program=~\"$program\"} offset 10m or last_over_time(radio_job_stage_duration_seconds_sum{radio_program=~\"$program\"}[10m]) * 0))",
                         "instant": false,
                         "legendFormat": "{{radio_program}} / {{radio_phase}} {{radio_decoder}}",
                         "range": true
@@ -2103,7 +2103,7 @@
                       "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
-                        "expr": "increase(radio_job_rows_total{radio_program=~\"$program\"}[10m])",
+                        "expr": "last_over_time(radio_job_rows_total{radio_program=~\"$program\"}[10m]) - (radio_job_rows_total{radio_program=~\"$program\"} offset 10m or last_over_time(radio_job_rows_total{radio_program=~\"$program\"}[10m]) * 0)",
                         "instant": false,
                         "legendFormat": "{{radio_program}} / {{radio_role}} / {{service_instance_id}}",
                         "range": true
@@ -2949,7 +2949,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "sum by (radio_outcome) (rate(radio_job_checks_total{radio_program=~\"$program\"}[$__rate_interval]))",
+                        "expr": "sum by (radio_outcome) (last_over_time(radio_job_checks_total{radio_program=~\"$program\"}[$__rate_interval]) - (radio_job_checks_total{radio_program=~\"$program\"} offset $__rate_interval or last_over_time(radio_job_checks_total{radio_program=~\"$program\"}[$__rate_interval]) * 0)) / ($__rate_interval)",
                         "legendFormat": "{{radio_outcome}}"
                       },
                       "version": "v0"
@@ -3058,7 +3058,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "sort_desc(topk(15, sum by (radio_decoder) (increase(radio_job_checks_total{radio_program=~\"$program\", radio_outcome=\"failed\"}[$__range])) / (sum by (radio_decoder) (increase(radio_job_checks_total{radio_program=~\"$program\"}[$__range])) > 0)))",
+                        "expr": "sort_desc(topk(15, sum by (radio_decoder) (last_over_time(radio_job_checks_total{radio_program=~\"$program\", radio_outcome=\"failed\"}[$__range]) - (radio_job_checks_total{radio_program=~\"$program\", radio_outcome=\"failed\"} offset $__range or last_over_time(radio_job_checks_total{radio_program=~\"$program\", radio_outcome=\"failed\"}[$__range]) * 0)) / (sum by (radio_decoder) (last_over_time(radio_job_checks_total{radio_program=~\"$program\"}[$__range]) - (radio_job_checks_total{radio_program=~\"$program\"} offset $__range or last_over_time(radio_job_checks_total{radio_program=~\"$program\"}[$__range]) * 0)) > 0)))",
                         "format": "table",
                         "instant": true,
                         "range": false
@@ -3144,7 +3144,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "round(sum by (radio_decoder) (increase(radio_job_checks_total{radio_program=~\"$program\"}[$__range])))",
+                        "expr": "round(sum by (radio_decoder) (last_over_time(radio_job_checks_total{radio_program=~\"$program\"}[$__range]) - (radio_job_checks_total{radio_program=~\"$program\"} offset $__range or last_over_time(radio_job_checks_total{radio_program=~\"$program\"}[$__range]) * 0)))",
                         "format": "table",
                         "instant": true,
                         "range": false
@@ -3165,7 +3165,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "round(sum by (radio_decoder) (increase(radio_job_checks_total{radio_program=~\"$program\", radio_outcome=\"passed\"}[$__range])))",
+                        "expr": "round(sum by (radio_decoder) (last_over_time(radio_job_checks_total{radio_program=~\"$program\", radio_outcome=\"passed\"}[$__range]) - (radio_job_checks_total{radio_program=~\"$program\", radio_outcome=\"passed\"} offset $__range or last_over_time(radio_job_checks_total{radio_program=~\"$program\", radio_outcome=\"passed\"}[$__range]) * 0)))",
                         "format": "table",
                         "instant": true,
                         "range": false
@@ -3186,7 +3186,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "round(sum by (radio_decoder) (increase(radio_job_checks_total{radio_program=~\"$program\", radio_outcome=\"failed\"}[$__range])))",
+                        "expr": "round(sum by (radio_decoder) (last_over_time(radio_job_checks_total{radio_program=~\"$program\", radio_outcome=\"failed\"}[$__range]) - (radio_job_checks_total{radio_program=~\"$program\", radio_outcome=\"failed\"} offset $__range or last_over_time(radio_job_checks_total{radio_program=~\"$program\", radio_outcome=\"failed\"}[$__range]) * 0)))",
                         "format": "table",
                         "instant": true,
                         "range": false
@@ -3207,7 +3207,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "sum by (radio_decoder) (increase(radio_job_checks_total{radio_program=~\"$program\", radio_outcome=\"failed\"}[$__range])) / (sum by (radio_decoder) (increase(radio_job_checks_total{radio_program=~\"$program\"}[$__range])) > 0)",
+                        "expr": "sum by (radio_decoder) (last_over_time(radio_job_checks_total{radio_program=~\"$program\", radio_outcome=\"failed\"}[$__range]) - (radio_job_checks_total{radio_program=~\"$program\", radio_outcome=\"failed\"} offset $__range or last_over_time(radio_job_checks_total{radio_program=~\"$program\", radio_outcome=\"failed\"}[$__range]) * 0)) / (sum by (radio_decoder) (last_over_time(radio_job_checks_total{radio_program=~\"$program\"}[$__range]) - (radio_job_checks_total{radio_program=~\"$program\"} offset $__range or last_over_time(radio_job_checks_total{radio_program=~\"$program\"}[$__range]) * 0)) > 0)",
                         "format": "table",
                         "instant": true,
                         "range": false
@@ -3228,7 +3228,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "sum by (radio_decoder) (increase(radio_job_stage_duration_seconds_sum{radio_program=~\"$program\"}[$__range])) / (sum by (radio_decoder) (increase(radio_job_stage_duration_seconds_count{radio_program=~\"$program\"}[$__range])) > 0)",
+                        "expr": "sum by (radio_decoder) (last_over_time(radio_job_stage_duration_seconds_sum{radio_program=~\"$program\"}[$__range]) - (radio_job_stage_duration_seconds_sum{radio_program=~\"$program\"} offset $__range or last_over_time(radio_job_stage_duration_seconds_sum{radio_program=~\"$program\"}[$__range]) * 0)) / (sum by (radio_decoder) (last_over_time(radio_job_stage_duration_seconds_count{radio_program=~\"$program\"}[$__range]) - (radio_job_stage_duration_seconds_count{radio_program=~\"$program\"} offset $__range or last_over_time(radio_job_stage_duration_seconds_count{radio_program=~\"$program\"}[$__range]) * 0)) > 0)",
                         "format": "table",
                         "instant": true,
                         "range": false
@@ -3249,7 +3249,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "round(sum by (radio_decoder) (increase(radio_job_results_total{radio_program=~\"$program\"}[$__range])))",
+                        "expr": "round(sum by (radio_decoder) (last_over_time(radio_job_results_total{radio_program=~\"$program\"}[$__range]) - (radio_job_results_total{radio_program=~\"$program\"} offset $__range or last_over_time(radio_job_results_total{radio_program=~\"$program\"}[$__range]) * 0)))",
                         "format": "table",
                         "instant": true,
                         "range": false
@@ -3395,7 +3395,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "sum by (le) (increase(radio_job_stage_duration_seconds_bucket{radio_program=~\"$program\"}[$__rate_interval]))",
+                        "expr": "sum by (le) (last_over_time(radio_job_stage_duration_seconds_bucket{radio_program=~\"$program\"}[$__rate_interval]) - (radio_job_stage_duration_seconds_bucket{radio_program=~\"$program\"} offset $__rate_interval or last_over_time(radio_job_stage_duration_seconds_bucket{radio_program=~\"$program\"}[$__rate_interval]) * 0))",
                         "format": "heatmap",
                         "legendFormat": "{{le}}"
                       },
@@ -3476,7 +3476,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "histogram_quantile(0.95, sum by (le, radio_phase) (rate(radio_job_stage_duration_seconds_bucket{radio_program=~\"$program\"}[10m])))",
+                        "expr": "histogram_quantile(0.95, sum by (le, radio_phase) (last_over_time(radio_job_stage_duration_seconds_bucket{radio_program=~\"$program\"}[10m]) - (radio_job_stage_duration_seconds_bucket{radio_program=~\"$program\"} offset 10m or last_over_time(radio_job_stage_duration_seconds_bucket{radio_program=~\"$program\"}[10m]) * 0)))",
                         "legendFormat": "{{radio_phase}}"
                       },
                       "version": "v0"
@@ -3551,7 +3551,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "sort_desc(sum by (radio_phase) (increase(radio_job_stage_duration_seconds_sum{radio_program=~\"$program\"}[$__range])) > 0)",
+                        "expr": "sort_desc(sum by (radio_phase) (last_over_time(radio_job_stage_duration_seconds_sum{radio_program=~\"$program\"}[$__range]) - (radio_job_stage_duration_seconds_sum{radio_program=~\"$program\"} offset $__range or last_over_time(radio_job_stage_duration_seconds_sum{radio_program=~\"$program\"}[$__range]) * 0)) > 0)",
                         "format": "table",
                         "instant": true,
                         "range": false
@@ -3636,7 +3636,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "sum by (radio_program, radio_role, service_instance_id) (rate(radio_job_rows_total{radio_program=~\"$program\"}[$__rate_interval]))",
+                        "expr": "sum by (radio_program, radio_role, service_instance_id) (last_over_time(radio_job_rows_total{radio_program=~\"$program\"}[$__rate_interval]) - (radio_job_rows_total{radio_program=~\"$program\"} offset $__rate_interval or last_over_time(radio_job_rows_total{radio_program=~\"$program\"}[$__rate_interval]) * 0)) / ($__rate_interval)",
                         "legendFormat": "{{radio_program}} / {{radio_role}} / {{service_instance_id}}"
                       },
                       "version": "v0"

@@ -447,5 +447,5 @@ def test_local_digest_contains_no_user_or_message_text(
         finally:
             server.shutdown()
             listener.join(5)
-    assert sent == [("/digest", {"title": "airwaves alerts", "count": 3, "link": "/#/alerts"})]
+    assert sent == [("/digest", {"title": "airsweeper alerts", "count": 3, "link": "/#/alerts"})]
     assert inbox(client)["Unshared name"]["unread"]["count"] == 4

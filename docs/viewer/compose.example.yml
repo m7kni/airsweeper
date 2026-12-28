@@ -1,5 +1,5 @@
 # One viewer container. Copy this file to a new folder as compose.yml, then follow
-# https://github.com/rknightion/airsweeper/blob/main/docs/viewer/deploy.md
+# https://github.com/m7kni/airsweeper/blob/main/docs/viewer/deploy.md
 services:
   viewer:
     image: ${VIEWER_IMAGE:?set VIEWER_IMAGE in .env}

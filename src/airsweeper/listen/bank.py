@@ -18,6 +18,8 @@ from airsweeper.listen.recordings import Cut
 from airsweeper.sigmf import DTYPES
 
 RATE = 48000
+# Leave room around the 24.3 kHz occupied by 18 kBd TETRA with 0.35 roll-off.
+TETRA_PASSBAND_HZ = 30_000
 type IQ = NDArray[np.complex64]
 
 
@@ -75,9 +77,14 @@ def _blocks(cut: Cut, count: int) -> Iterator[IQ]:
 
 
 def channels(
-    cut: Cut, wanted: Sequence[int], workers: int, output_rate: int = RATE
+    cut: Cut,
+    wanted: Sequence[int],
+    workers: int,
+    output_rate: int = RATE,
+    *,
+    passband_hz: int | None = None,
 ) -> Iterator[IQ]:
-    """Like Channeliser._block, with overlap retained across sequential zstd reads."""
+    """Filter across sequential zstd reads; passband_hz sets the full flat width."""
     rate = cut.rate
     quantum = rate // math.gcd(rate, output_rate)
     guard = max(1, round(rate / 1000 / quantum)) * quantum
@@ -89,12 +96,15 @@ def channels(
     bins = np.fft.fftfreq(points, 1 / points).astype(np.int64)
     hz = bins * rate / size
     # Keep a shoulder outside the voice band to distinguish noise from a weak call.
-    if output_rate in (RATE, 240000):
+    if passband_hz is None and output_rate in (RATE, 240000):
         edge, shoulder = (105000, 10000) if output_rate == 240000 else (10500, 2000)
         taper = np.clip((min(edge, rate / 2) - np.abs(hz)) / shoulder, 0, 1)
     else:
-        edge = np.minimum(output_rate / 2, rate / 2 - abs(np.asarray(wanted) - cut.centre))
-        taper = np.clip((edge[:, None] - np.abs(hz)) / (0.05 * output_rate), 0, 1)
+        edges = np.minimum(output_rate / 2, rate / 2 - abs(np.asarray(wanted) - cut.centre))
+        ramp = 0.05 * output_rate
+        if passband_hz is not None:
+            edges = np.minimum(edges, passband_hz / 2 + ramp)
+        taper = np.clip((edges[:, None] - np.abs(hz)) / ramp, 0, 1)
     taps = ((0.5 - 0.5 * np.cos(np.pi * taper)) * points / size).astype(np.float32)
     centres = np.rint((np.array(wanted) - cut.centre) * size / rate).astype(np.int64)
     indices = (centres[:, None] + bins) % size
@@ -125,12 +135,18 @@ def channels(
 
 
 def extract(
-    cut: Cut, wanted: Sequence[int], folder: Path, workers: int, output_rate: int = RATE
+    cut: Cut,
+    wanted: Sequence[int],
+    folder: Path,
+    workers: int,
+    output_rate: int = RATE,
+    *,
+    passband_hz: int | None = None,
 ) -> list[Path]:
     paths = [folder / f"{hz}.iq" for hz in wanted]
     with ExitStack() as stack:
         files = [stack.enter_context(path.open("wb")) for path in paths]
-        for block in channels(cut, wanted, workers, output_rate):
+        for block in channels(cut, wanted, workers, output_rate, passband_hz=passband_hz):
             for file, iq in zip(files, block, strict=True):
                 file.write(iq.tobytes())
     return paths

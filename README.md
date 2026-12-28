@@ -46,7 +46,7 @@ This takes a few minutes. When it says so, open <http://localhost:8080>. Press C
 On a fresh data volume, save `country = "uk"` so `plan` and `up` use the same country pack. The `printf` command replaces any existing `/data/config.toml` in the volume. To keep other settings, edit your config file and follow [Choose the settings](docs/getting-started.md#choose-the-settings) instead.
 
 ```sh
-curl -O https://raw.githubusercontent.com/rknightion/airsweeper/main/compose.yml
+curl -O https://raw.githubusercontent.com/m7kni/airsweeper/main/compose.yml
 docker compose run --rm airsweeper doctor
 printf '%s\n' 'country = "uk"' | docker compose run --rm --no-deps -T --entrypoint sh airsweeper -c 'cat > /data/config.toml'
 docker compose run --rm airsweeper plan

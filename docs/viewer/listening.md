@@ -1,7 +1,7 @@
 ---
 kind: guide
 reader: user
-description: Set up blind listening tests in airwaves, save a transcript by ear and compare the results with readings from speech models.
+description: Set up blind listening tests in airsweeper, save a transcript by ear and compare the results with readings from speech models.
 ---
 
 # Listening tests
@@ -34,4 +34,4 @@ The comparison counts calls where one option beat the other. A tie, a third choi
 
 The word error rate divides the total words added, lost or replaced by the total reference words. It can exceed 100%. The calculation folds case and ignores most punctuation. Only typed references contribute words. A preferred transcript can still contain errors.
 
-**Export JSON** saves counts and ordered answers with the choices and model names. Keep the file private. It can contain transcripts and your own words. [Edit backups](edits-and-backup.md) keep the tests and their original choices. They do not contain the audio. During a rebuild, missing or protected calls stay out of the results. Their answers stay in the edit store.
+**Export JSON** saves counts and ordered answers with the choices and model names. Keep the file private. It can contain transcripts and your own words. [Edit backups](edits-and-backup.md) keep the tests and their original choices. They do not contain the audio. Saved answers still count if a call's key changes on reload or the recording is removed. If the saved key still points to a call marked as protected or encrypted, that round stays out of the results.
