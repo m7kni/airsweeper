@@ -21,6 +21,7 @@ from airsweeper.viewer.openapi import (
     search,
     signals,
     summaries,
+    sweep,
 )
 from airsweeper.viewer.openapi.schema import (
     KEY,
@@ -36,7 +37,7 @@ from airsweeper.viewer.openapi.schema import (
     response,
 )
 
-_SECTIONS = (common, edits, follows, items, recordings, search, signals, summaries)
+_SECTIONS = (common, edits, follows, items, recordings, search, signals, summaries, sweep)
 OPERATIONS = {name: spec for section in _SECTIONS for name, spec in section.OPERATIONS.items()}
 SCHEMAS = {name: spec for section in _SECTIONS for name, spec in section.SCHEMAS.items()}
 _ERROR = ref("Error")

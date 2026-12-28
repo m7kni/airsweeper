@@ -25,6 +25,7 @@ const AUDIO = {
 const SAID = {
   __proto__: null,
   waiting: ["clock", "Transcript is waiting"],
+  too_short: ["warn", "too short to trust"],
   failed: ["warn", "Transcript failed"],
   no_speech: ["call", "No speech was heard"],
   not_possible: ["gap", "No transcript is possible"],
@@ -225,7 +226,8 @@ export default {
       const { transcript: said } = call;
       const problem = broken.get(call.key) || playing.problem;
       const words = [called(call.speaker) || "Speaker not known", time(call.t), seconds(call.seconds)].join(", ");
-      const spoken = said.state === "done" && h("span", { class: "said", "data-tip": said.model && `Automatic text by ${said.model}` }, said.text);
+      const spoken = said.state === "too_short" ? state(SAID.too_short)
+        : said.state === "done" && h("span", { class: "said", "data-tip": said.model && `Automatic text by ${said.model}` }, said.text);
       const alt = said.alternative;
       const text = call.copy_of ? [call.key === mine && spoken, badge(`Copy: the same call, ${other(call)}`)]
         : [spoken || !call.encrypted && state(SAID[said.state] || SAID.none),

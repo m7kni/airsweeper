@@ -42,6 +42,82 @@ Run `migrate` again after each upgrade. It adds only what is missing.
 !!! note "After a rebuild of the search copy"
     Dropping the `radio` schema also drops the rights on it. Grant `USAGE` and `SELECT` again to both users.
 
+## Review possible names
+
+Open **Tags and rules**, then **Names**. A link marked **Possibly** in an item's edits or on an identity page opens that suggestion. The list starts with the most calls and messages at import time. Frame counts break ties. These numbers come from the file. Repeated receptions can raise them.
+
+Select a row to see the source, its version and the evidence for and against. Select another candidate to compare. **Accept** saves the displayed proposal. **Edit** lets you change it before saving. Check the scope first. A channel name applies to its protocol and frequency. A radio or talkgroup name follows that identity across channels. Different networks can share a number when the network is unknown.
+
+- In the list, press Up or Down to move, Home or End to jump, and Left or Right to compare candidates. Enter opens the name for editing. Enter again saves. Escape cancels.
+- **Refuse** hides that candidate for the same evidence in every browser. Press R then Enter to refuse from the list. A refusal is permanent for that evidence. A change to the reasons on either side can bring a candidate back. A new version, source label, rank, capitalisation, spacing or order of the same reasons cannot.
+- Saved names appear in History. While a name exists, its other suggestions stay hidden. Undo or remove the name to see the open suggestions again. Refusals stay in place.
+
+### Import a private review
+
+Keep the file on the owner's machine, outside the project and outside any served folder. Use only sources you may keep and display. Anyone with access to this viewer can read suggestions. Backups include the evidence and refusals. Leave sensitive data out of every field, including the reasons. Use `null` for a withheld name and omit all identifying details. The importer cannot detect private text.
+
+After [setting up edits](#set-it-up), give the command a UTF-8 JSON file. These examples are invented.
+
+```json
+{
+  "version": 1,
+  "suggestions": [
+    {
+      "channel": {"protocol": "dmr", "hz": 451000000},
+      "tunings": [{"protocol": "dmr", "hz": 451000400}],
+      "uses": 12,
+      "frames": 62,
+      "candidates": [
+        {
+          "name": "EX Lantern",
+          "source": "Example notebook",
+          "version": "1",
+          "for": ["Same shift", "Same channel"],
+          "against": ["A shared channel"]
+        },
+        {
+          "name": null,
+          "source": "Example comparison",
+          "version": "2",
+          "for": ["Same signalling"],
+          "against": ["Another site also uses this code"]
+        }
+      ]
+    },
+    {
+      "identity": "dmr-group::EX-TG7",
+      "uses": 4,
+      "candidates": [
+        {
+          "name": "EX Lamps",
+          "source": "Example log",
+          "version": "3",
+          "for": ["The same group checked in twice"],
+          "against": ["The network is unknown"]
+        }
+      ]
+    }
+  ]
+}
+```
+
+```sh
+chmod 600 /private/suggestions.json
+airsweeper viewer import-suggestions /private/suggestions.json --config viewer.toml
+```
+
+The file must belong to you and fit in 32 MiB. The command validates the whole file before it replaces each listed target's candidates in order. An empty candidate list clears that target. Targets left out, refusals and saved names stay as they were. Importing never saves a name.
+
+- Give each target once. Use either a channel with a lower-case protocol and a positive whole number of Hz, or an [identity](identities.md) copied from the viewer, such as `dmr-radio::EX-101`. Only a channel may list extra exact protocol and frequency pairs in `tunings`. The item panel checks those pairs too. It never rounds to a nearby frequency.
+- `uses` counts calls and messages. Optional `frames` counts signalling frames. Both are non-negative whole numbers.
+- Give each candidate a name of up to 120 characters or null, source text of up to 200 characters and version text of up to 80. Each side needs 1 to 32 reasons of up to 500 characters each. Use non-empty single lines. Set `context_only` to true for background that cannot be accepted or edited. A withheld name always has this restriction.
+
+### Read and decide from an app
+
+`GET /api/v1/edits/suggestions` returns `writable` and an ordered `suggestions` list. `possible` is a proposal, never a saved name. Repeat the `match` parameter to look up exact identities and tunings together. A match can include a saved `name`. A channel subject looks like `channel:dmr:451000000`. Use `subject` alone for one open target with its candidates and their current IDs.
+
+Send `{"action":"accept"}` or `{"action":"refuse"}` to `POST /api/v1/edits/suggestions/{id}` as JSON from the viewer's origin. An optional `value` on acceptance supplies the edited name. Acceptance returns the normal change with its undo ID. Refusal returns `{"refused":true}`. Refresh after a 409. Another browser may have decided first or an import may have replaced the list.
+
 ## Back up
 
 ```sh
@@ -80,6 +156,40 @@ Choose **Follow** on a filtered list in Calls, Search or an identity, or beside 
 Only **Mark all as seen** advances the read position. It covers the whole result, not just the newest items shown. All browsers share it. A recording loaded afterwards but heard before the snapshot appears as imported late. The chart counts matches by day heard, including late imports. New participants are senders not seen in previous matches.
 
 The queue takes the latest hundred unseen calls with sound, including late ones. It uses the preferred reception. Calls without sound still count but never take up queue places. It does not mark anything as seen. Stopping a follow forgets its read position. The backup includes both follows and their read positions.
+
+## Alerts
+
+To check new results automatically, choose **Create alert** in Search or **Create alert from item** in the details panel. You can also start beside a saved search or automatic rule. In **Following**, **Set up alerts** adds a condition to that follow. Its queue and read position stay separate.
+
+1. Name the alert and choose what should trigger it. To start without a search, go to **Alerts** and choose **New alert**.
+2. Check the search conditions. Remove an end date or a recording filter if you want future recordings too. Exact and fuzzy searches keep their filters. A meaning search opens as an exact search because sending words needs separate permission.
+3. Choose **Preview**. Check how many transmissions would have matched and open any of the five examples. If indexing is still running, more matches can appear later.
+4. Choose **Save alert**. If the matches changed, preview again. Saving remembers existing matches quietly. A broad preview or save can time out. Narrow the search and try again.
+
+| Condition | What counts |
+| --- | --- |
+| Every matching transmission | A result that matches the search, including automatic tags after the worker has applied them |
+| New talkgroup, identifier or protocol | The first item in the archive with that group, identity or named protocol. The first item must match the search. With no search, this includes control frames. An older import cannot make a known identity new again. |
+| Rare signal type | A named protocol heard on at most two of the preceding 30 UTC days. Missing recordings can make a type look rare. |
+| Word | A whole word or phrase, ignoring case, in a message or transcript. The worker checks new speech even if the recording has already loaded. Encrypted calls can match public details such as the channel or identities. Their content never counts. |
+| Activity after a pause | With one full identity such as `id:dmr-radio::EX-101`, the gap since its previous appearance on any channel. Otherwise the gap is between starts on the same frequency. The first sighting does not count. A gap can include time without a recording. |
+| Similar unknown signal | Start from a burst or choose **Alert on similar signals** in [Unknown signals](signal.md). Membership follows the viewer's group, including hand moves. |
+
+The number beside **Alerts** counts rules with unread matches. The viewer checks about once a minute. Open **Unread** for one summary per rule, even after a large load. Its total counts transmissions and it keeps up to five examples. The viewer uses [reception choices](receptions.md) and groups other tunings. A reload with the same item keys cannot repeat an alert. A new decode can change an item key.
+
+**Mark seen** moves the displayed summary to **Seen** on all browsers. Each rule keeps the last summary marked seen. If another match has arrived, refresh and check it first. **Turn off** pauses the rule. Open **Off** and preview again to resume without a backlog. **Remove alert** under **Rule details** forgets the alert and its matches. It keeps the original follow. Stopping that follow removes its alert too. Alerts and follows share a limit of 50 and the same backup.
+
+### Local webhook
+
+The webhook is off by default. To enable it, set [`viewer.alert_webhook`](../configuration.md) and restart the viewer with editing enabled. Use an HTTP or HTTPS URL with a literal loopback, private IPv4 or unique local IPv6 address and a path. Names, credentials, query strings, fragments and redirects are refused.
+
+The worker combines new matches across rules in one JSON POST per minute at most. A transmission matching two rules counts once for each. The listener resolves the link against the viewer's address. No rule name, search, identifier or received text is sent.
+
+```json
+{"title":"airwaves alerts","count":3,"link":"/#/alerts"}
+```
+
+Marking a summary seen or turning it off before the next delivery clears its pending count. The worker tries a delivery once. If the listener is down, the unread summary stays in the viewer.
 
 ## Automatic rules
 

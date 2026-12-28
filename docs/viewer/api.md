@@ -17,10 +17,30 @@ Check `GET /readyz` for database access. Download `/api/v1/openapi.json` for the
 3. Repeat the query with the returned `after`, even after a short or empty page. Stop at null. Keep tokens opaque. Counts have their own continuation. Start afresh on `410 list_expired` or `409 other_search`.
 4. Keep the first page's `marker`. While the list is visible, poll `/search/arrivals` with the same filters and that marker. A positive count means more items were loaded, possibly from older recordings. Refresh from page one for a new marker. For conversation lists use `/calls/conversations/arrivals`. Live radio events describe a radio, so they cannot tell you about new search results.
 
+To check saved links together, `POST /items/resolve` with `Content-Type: application/json`
+and an `Origin` matching the viewer, including the port. Send a JSON object with
+`items`, a list of 1 to 200 objects each containing `key` and `recording`.
+The reply's `items` follow the same order, including repeats. Read each `status`:
+
+* `current`: the item still matches in that recording.
+* `moved`: save the returned `key` and `recording`. The viewer follows a known
+  move before looking for the same key in other recordings.
+* `ambiguous`: ask the listener to choose from `candidates`. Each gives a key
+  and recording. If `more` is true, only the first 20 are shown.
+* `gone`: nothing matches in the current search copy. Keep the link if a reload
+  might bring the recording back.
+
 To share progress across devices, `POST /follows` with a name and a search.
 Read `/follows/{id}` to get unseen calls and late imports. Its queue calls the
 recording field `rec`. Only when the listener chooses to mark the results as seen,
 post the report's `marker` to `/follows/{id}/seen`. Refresh on `409 stale`.
+
+## Alert on new matches
+
+[Preview an alert rule](search.md#alert-rules) and show the count before saving. Poll
+`GET /alerts/count` for unread summaries. Read `GET /alerts` for the matching examples.
+Mark a summary seen with its own marker. This leaves the follow's listening queue alone.
+Read [Alerts](edits-and-backup.md#alerts) for the effect of turning a rule off and on.
 
 ## Play a stored call
 
@@ -29,6 +49,8 @@ Check `/items/{key}/audio/state?recording={recording}` before offering playback.
 The MP3 supports one byte range. To resume a download, send `Range` and the saved `ETag` in `If-Range`. Append only a matching `206` range. Replace your copy on `200`. Check the size again on `416`. Use `copy=cleaned` only when that copy is available.
 
 ## Save and undo
+
+Keep [possible names](edits-and-backup.md#read-and-decide-from-an-app) separate from saved names. The owner can accept, edit or refuse one proposal at a time. A saved suggestion returns the same change as a manual name edit.
 
 Check `/edits/items/{key}?recording={recording}` for `available` and `writable`. Every write needs `Content-Type: application/json` and an `Origin` with the viewer's scheme and authority, including any port. For a note, `POST /changes` with `kind` set to `note`, `items` containing the key and recording, `was` set to the displayed note and `value` set to the new text. Null removes it. On `409 changed_meanwhile`, show `error.current` and `error.yours` before saving again.
 

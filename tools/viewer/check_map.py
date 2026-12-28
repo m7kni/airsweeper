@@ -14,6 +14,7 @@ from playwright.sync_api import Locator, Page, expect
 from airsweeper import listen_search, listen_store
 from tests.viewer import data
 from tests.viewer.data import positions as made
+from tools.viewer.check_player import until
 from tools.viewer.check_search import prepare, rows
 from tools.viewer.run import Viewer
 
@@ -131,7 +132,8 @@ def _move(page: Page, grid: Locator, unknown: Locator) -> None:
     aligned()
     page.mouse.move(*fixed)
     page.mouse.wheel(0, -120)
-    page.wait_for_function(
+    until(
+        page,
         "([node, x]) => node.getBoundingClientRect().right < x",
         arg=[coast.element_handle(), before[0]],
     )
@@ -144,14 +146,16 @@ def _move(page: Page, grid: Locator, unknown: Locator) -> None:
     page.mouse.down()
     page.mouse.move(left - 90, top - 30, steps=4)
     page.mouse.up()
-    page.wait_for_function(
+    until(
+        page,
         "([node, x]) => node.getBoundingClientRect().left > x + 40",
         arg=[anchor.element_handle(), fixed[0]],
     )
     assert math.dist(_centre(anchor), (fixed[0] + 60, fixed[1] - 30)) < 1
     aligned()
     page.get_by_role("button", name="Fit points").click()
-    page.wait_for_function(
+    until(
+        page,
         "([node, x]) => node.getBoundingClientRect().left < x",
         arg=[coast.element_handle(), before[0]],
     )

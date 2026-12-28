@@ -288,9 +288,24 @@ async def items(request: Request) -> JSONResponse:
     return JSONResponse({**page, "items": rows, "arrivals": later})
 
 
+def _totals(view: str) -> LiteralString:
+    """Choose the compact projection for a read with no filters."""
+    table = "trunked_channel"
+    if view in ("groups", "handsets"):
+        table = "trunked_party"
+    elif view == "pairs":
+        table = "trunked_pair"
+    elif view in ("frames", "timeline"):
+        table = "trunked_activity"
+    frames = "AND kind='frame'" if view == "frames" else ""
+    return f"""WITH scoped AS (SELECT * FROM viewer_derived.{table}
+        WHERE recording NOT IN (SELECT unnest(%(skipped)s::uuid[])) {frames})"""
+
+
 async def _rank(
-    conn: AsyncConnection, scoped: LiteralString, values: dict[str, Any], view: str
+    conn: AsyncConnection, scope: LiteralString | None, values: dict[str, Any], view: str
 ) -> dict[str, Any]:
+    scoped = scope or _totals(view)
     count: LiteralString = "sum(n)::bigint AS events,min(e.first_t) AS first,max(e.last_t) AS last"
     activity: LiteralString = f"""{count},
         coalesce(sum(n) FILTER (WHERE kind='frame'),0)::bigint AS frames,
@@ -305,13 +320,13 @@ async def _rank(
         )
     elif view in ("groups", "handsets"):
         schemes = hours.GROUP if view == "groups" else hours.RADIO
+        people = "CROSS JOIN LATERAL unnest(e.who) x(party_id)" if scope else ""
         rows = await _rows(
             conn,
             f"""{scoped}
             SELECT p.scheme,p.value,{activity},coalesce(sum(n) FILTER (WHERE encrypted),0)::bigint AS encrypted,
                 count(*) OVER () AS total FROM scoped e
-            CROSS JOIN LATERAL unnest(e.who) x(party_id)
-            JOIN party p ON p.id=x.party_id WHERE {schemes}
+            {people} JOIN party p ON p.id=party_id WHERE {schemes}
             GROUP BY 1,2 ORDER BY events DESC,1,2 LIMIT %(most)s""",
             values,
         )
@@ -344,8 +359,8 @@ async def _rank(
 
 async def _counts(
     conn: AsyncConnection, request: Request, values: dict[str, Any], view: str, where: LiteralString
-) -> tuple[LiteralString, dict[str, Any]]:
-    """Never use a previous load's counts. Only open time arrays cut by the chosen range."""
+) -> tuple[LiteralString | None, dict[str, Any]]:
+    """Exclude previous loads. A null scope lets each view read its own recording totals."""
     asked = request.query_params
     extra = _META.keys() - {"slot", "kind", "frame"}
     if (
@@ -353,17 +368,27 @@ async def _counts(
         and not extra.intersection(values)
         and await refresh.existing(conn, "viewer_derived.trunked_hour")
     ):
+        whole = (
+            not asked.get("system")
+            and values.keys() <= {"protocols", "most", "systems"}
+            and await refresh.existing(conn, "viewer_derived.trunked_channel")
+        )
+        copies = (
+            "false"
+            if whole
+            else """EXISTS(SELECT FROM viewer_derived.trunked_hour h
+            JOIN protocol p ON p.id=h.protocol_id WHERE h.has_copies AND p.name=ANY(%(protocols)s))"""
+        )
         [state] = await _rows(
             conn,
             f"""SELECT coalesce((SELECT max(id) FROM event),0) AS top,
-                EXISTS(SELECT FROM viewer_derived.trunked_hour h JOIN protocol p ON p.id=h.protocol_id
-                    WHERE h.has_copies AND p.name=ANY(%(protocols)s)) AS copies,
+                {copies} AS copies,
                 count(*) FILTER (WHERE l.stamp=s.stamp) AS ready,
                 array_agg(recording) FILTER (WHERE l.stamp IS DISTINCT FROM s.stamp) AS skipped
                 FROM ({await refresh._stamps(conn)}) s FULL JOIN
                     (SELECT recording,stamp FROM viewer_derived.loaded WHERE step=%(step)s) l
                     USING(recording)""",
-            {"step": hours.STEP, "protocols": values["protocols"]},
+            {"step": hours.TOTALS if whole else hours.STEP, "protocols": values["protocols"]},
         )
         top = state["top"]
         marker = asked.get("marker")
@@ -374,10 +399,17 @@ async def _counts(
         )
         current = not marker or paging._open(marker).marker == top
         if state["ready"] and current and not competing:
+            values["skipped"] = state["skipped"] or []
+            page = {
+                "marker": paging._seal(paging._Place(top)),
+                "after": None,
+                "searched_back_to": None,
+                "pending": len(values["skipped"]),
+            }
+            if whole:
+                return None, page
             saved, _ = _scope(request, frames=view == "frames", hourly=True)
-            values.update(
-                lo=values.get("from"), hi=values.get("to"), skipped=state["skipped"] or []
-            )
+            values.update(lo=values.get("from"), hi=values.get("to"))
             scoped = f"""WITH span AS (SELECT coalesce(%(lo)s::timestamptz,'-infinity') lo,
                 coalesce(%(hi)s::timestamptz,'infinity') hi), scoped AS (
                 SELECT e.freq_hz,e.kind,e.encrypted,e.frame_type,e.activity,e.who,e.sender,e.recipient,
@@ -389,12 +421,7 @@ async def _counts(
                     WHERE (e.first_t<lo OR e.last_t>=hi) AND t>=lo AND t<hi HAVING count(*)>0
                 ) b WHERE e.hour<hi AND e.hour+interval '1 hour'>lo
                 AND e.recording NOT IN (SELECT unnest(%(skipped)s::uuid[])) AND {saved})"""
-            return scoped, {
-                "marker": paging._seal(paging._Place(top)),
-                "after": None,
-                "searched_back_to": None,
-                "pending": len(values["skipped"]),
-            }
+            return scoped, page
 
     page = await _window(conn, request, where, values, paging.COUNTED)
     # Keep the more expensive classifications out of views that do not need them.
@@ -422,7 +449,9 @@ async def summary(request: Request) -> JSONResponse:
     values["most"] = 7 if view == "overview" else (None if asked.get("all") == "yes" else 40)
     values["systems"] = Jsonb(hours.PROTOCOLS)
     async with _read(request) as conn:
-        scoped, page = await _counts(conn, request, values, view, where)
+        scope, page = await _counts(conn, request, values, view, where)
+        # Only channels count every event exactly once, including those without identities.
+        scoped = scope or _totals(view if view in ("frames", "timeline") else "channels")
         found: dict[str, Any]
         if view in ("frames", "timeline"):
             label = _FRAME if view == "frames" else "activity"
@@ -441,9 +470,9 @@ async def summary(request: Request) -> JSONResponse:
                 values,
             )
             for part in ("channels", "groups", "handsets"):
-                found[part] = await _rank(conn, scoped, values, part)
+                found[part] = await _rank(conn, scope, values, part)
         else:
-            found = await _rank(conn, scoped, values, view)
+            found = await _rank(conn, scope, values, view)
             if "ids" in values:
                 found["events"] = len(values["ids"])
             else:

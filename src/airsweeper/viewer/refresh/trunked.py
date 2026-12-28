@@ -4,12 +4,14 @@ from typing import LiteralString
 from uuid import UUID
 
 from psycopg import AsyncConnection
+from psycopg.types.json import Jsonb
 
 from airsweeper.harvest.copies import CARRIER
 from airsweeper.viewer import refresh
 from airsweeper.viewer.refresh.identities import WHAT
 
 STEP = "trunked"
+TOTALS = "trunked-totals"
 # The voice and packet readers can give the same system different protocol names.
 SYSTEMS = {
     "DMR": ("dmr", "dmr-lrrp", "dmr-tier3"),
@@ -93,4 +95,49 @@ async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
         FROM ranked e CROSS JOIN LATERAL ({PEOPLE}) p WHERE e.kept
         GROUP BY 1,2,3,4,5,6,7,8,9,10,11,12,e.has_copies""".encode(),
         {"recording": recording, "protocols": list(PROTOCOLS)},
+    )
+
+
+@refresh.step(TOTALS)
+async def totals(conn: AsyncConnection, recording: UUID) -> None:
+    """Fold the same winning copies into whole-recording totals, including on upgrade."""
+    for table in ("trunked_channel", "trunked_party", "trunked_pair", "trunked_activity"):
+        await conn.execute(f"DELETE FROM viewer_derived.{table} WHERE recording=%s", (recording,))
+    stamp = await refresh._stamp(conn, recording)
+    if stamp is None:
+        return
+    # Steps run in name order. If the hourly step failed, retry after it catches up.
+    if not await refresh._value(
+        conn,
+        "SELECT 1 FROM viewer_derived.loaded WHERE step=%s AND recording=%s AND stamp=%s",
+        (STEP, recording, stamp),
+    ):
+        raise RuntimeError("Waiting for this recording's trunked activity")
+    await conn.execute(
+        """INSERT INTO viewer_derived.trunked_channel
+        SELECT recording,freq_hz,%s::jsonb->>p.name,kind,sum(n),min(first_t),max(last_t)
+        FROM viewer_derived.trunked_hour h JOIN protocol p ON p.id=h.protocol_id
+        WHERE recording=%s GROUP BY 1,2,3,4""",
+        (Jsonb(PROTOCOLS), recording),
+    )
+    # Each identity occurs once in who even when it has several roles.
+    await conn.execute(
+        """INSERT INTO viewer_derived.trunked_party
+        SELECT recording,party_id,kind,encrypted,sum(n),min(first_t),max(last_t)
+        FROM viewer_derived.trunked_hour CROSS JOIN LATERAL unnest(who) x(party_id)
+        WHERE recording=%s GROUP BY 1,2,3,4""",
+        (recording,),
+    )
+    await conn.execute(
+        """INSERT INTO viewer_derived.trunked_pair
+        SELECT recording,sender,recipient,kind,sum(n),min(first_t),max(last_t)
+        FROM viewer_derived.trunked_hour
+        WHERE recording=%s AND sender<>recipient GROUP BY 1,2,3,4""",
+        (recording,),
+    )
+    await conn.execute(
+        """INSERT INTO viewer_derived.trunked_activity
+        SELECT recording,frame_type,activity,kind,sum(n) FROM viewer_derived.trunked_hour
+        WHERE recording=%s GROUP BY 1,2,3,4""",
+        (recording,),
     )

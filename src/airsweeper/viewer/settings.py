@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import time
 from contextlib import suppress
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from decimal import InvalidOperation
 from pathlib import Path
 from threading import Thread
@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from airsweeper import listen_embed
 from airsweeper.config import EXPORT_LIMIT_BYTES, ConfigError, Viewer
 from airsweeper.listen_search import private
+from airsweeper.viewer import webhook
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +34,7 @@ class Settings:
     copies: Path | None
     cleaner: tuple[Path, ...]  # the Python and the model for cleaned copies, or empty
     live: str
+    alert_webhook: str = field(default="", kw_only=True)
     export_limit_bytes: int = EXPORT_LIMIT_BYTES
     map_file: Path | None = None
     embedding: dict | None = None
@@ -83,17 +85,19 @@ def resolve(raw: Viewer, base: Path) -> Settings:
     if raw.export_limit_bytes < 1:
         raise ConfigError("viewer.export_limit_bytes must be positive")
     roots = {}
-    for field in fields(raw.roots):
-        root = getattr(raw.roots, field.name)
+    for spec in fields(raw.roots):
+        root = getattr(raw.roots, spec.name)
         if bool(root.prefix) != bool(root.folder):
-            raise ConfigError(f"viewer.roots.{field.name} needs both prefix and folder")
+            raise ConfigError(f"viewer.roots.{spec.name} needs both prefix and folder")
         if root.folder:
-            roots[field.name] = Root(root.prefix, base / root.folder)
+            roots[spec.name] = Root(root.prefix, base / root.folder)
     copies = base / raw.copies if raw.copies else None
     if copies and (inside := _overlapping(copies, roots)):
         raise ConfigError(f"viewer.copies and viewer.roots.{inside} must be separate folders")
     if len(raw.cleaner) not in (0, 2):
         raise ConfigError("viewer.cleaner needs a Python program and a model file")
+    if raw.alert_webhook:
+        webhook.destination(raw.alert_webhook)
     if raw.live:
         address = urlsplit(raw.live)
         if address.scheme not in ("http", "https") or not address.hostname:
@@ -127,6 +131,7 @@ def resolve(raw: Viewer, base: Path) -> Settings:
         hosts=raw.hosts,
         read_dsn=_dsn("read_dsn_file", raw.read_dsn_file, base),
         edit_dsn=_dsn("edit_dsn_file", raw.edit_dsn_file, base) if raw.edit_dsn_file else "",
+        alert_webhook=raw.alert_webhook,
         roots=roots,
         copies=copies,
         cleaner=tuple(base / part for part in raw.cleaner),

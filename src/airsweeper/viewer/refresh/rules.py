@@ -42,7 +42,10 @@ async def _resolve(
     return found
 
 
-@refresh.step("tag_rules_v3")
+STEP = "tag_rules_v3"
+
+
+@refresh.step(STEP)
 async def apply(conn: AsyncConnection, recording: UUID) -> None:
     """Each changed rule writes one history entry. The refresh stamp commits with the tags."""
     if not await rules.saved(conn):

@@ -231,7 +231,12 @@ async function overview(mine, _id, prepared) {
     el("label", {}, "Found by", choice("found", [["", "Any method"], ...methods(status.methods.found)])),
     el("label", {}, "Named by", choice("basis", [["", "Any method"], ...methods(status.methods.named)])),
     radios.length > 1 ? el("label", {}, "Radio", choice("radio", [["", "All radios"], ...radios.map((r) => [r, r])])) : null,
-    back, el("button", { onclick: () => { clearOverviewFilters(); route(); } }, "Show everything"));
+    back, el("button", { onclick: () => {
+      clearOverviewFilters();
+      for (const select of controls.querySelectorAll("select")) select.value = "";
+      filter.querySelector("input").value = "";
+      fill();
+    } }, "Show everything"));
   view.replaceChildren(
     tiles(status),
     el("section", { class: "panel" }, heading, el("p", { class: "quiet" }, "Highest level heard, in dB over the noise. Drag across the chart to look closer. Frequencies that were not recorded are left out."), controls, refreshError, chart,

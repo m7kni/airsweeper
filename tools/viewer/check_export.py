@@ -9,6 +9,7 @@ from typing import Any
 
 from playwright.sync_api import Download, Locator, Page, expect
 
+from tools.viewer.check_player import until
 from tools.viewer.check_search import arrive, catch_up, prepare, rows, settled, stored, visit
 from tools.viewer.run import Viewer
 
@@ -169,8 +170,10 @@ def interrupted(page: Page, viewer: Viewer) -> None:
     page.reload()
     expect(one.get_by_role("progressbar")).to_be_visible()
     before = float(one.get_by_role("progressbar").get_attribute("value") or 0)
-    page.wait_for_function(
-        "(before) => document.querySelector('#exports progress').value > before", arg=before
+    until(
+        page,
+        "(before) => document.querySelector('#exports progress').value > before",
+        arg=before,
     )
     one.get_by_role("button", name="Cancel").click()
     said = one.get_by_text(

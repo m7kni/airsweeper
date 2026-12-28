@@ -152,7 +152,9 @@ SCHEMAS = {
         joined=nullable(obj(gap=nullable(N), uncertain=B)),
         audio=enum("encrypted", "left_out", "not_stored", "stored"),
         transcript=obj(
-            state=enum("done", "waiting", "no_speech", "failed", "none", "not_possible"),
+            state=enum(
+                "done", "waiting", "no_speech", "failed", "none", "not_possible", "too_short"
+            ),
             text=nullable(S),
             model=nullable(S),
             optional={

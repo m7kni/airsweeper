@@ -194,7 +194,9 @@ async def _items(conn: AsyncConnection, match: Match, events: list[int]) -> list
         f"""SELECT e.event_key AS key,r.uid AS recording,e.t,e.kind::text AS kind,
             coalesce(p.name,'') AS type,p.title,e.freq_hz,e.seconds,e.snr_db,e.checked::text AS checked,
             {content.ENCRYPTED} AS encrypted,e.frame_type,r.radio AS receiver,
-            coalesce(s.text,s.transcript) AS text,r.path,c.mp3,e.fields,
+            CASE WHEN e.kind='call' AND {content.SHORT_CALL} AND s.heard IS NOT NULL
+                THEN %(_short_warning)s ELSE coalesce(s.text,s.transcript) END AS text,
+            r.path,c.mp3,e.fields,
             ARRAY(SELECT DISTINCT g.name FROM viewer.item_tag g
                 WHERE g.key=e.event_key AND g.recording=r.uid ORDER BY 1) AS tags,
             ARRAY[{",".join(marks) or "NULL"}]::text[] AS marks,
@@ -208,7 +210,9 @@ async def _items(conn: AsyncConnection, match: Match, events: list[int]) -> list
         LEFT JOIN viewer_derived.search_item s ON s.recording=r.uid AND s.uid=e.uid
             AND s.event=e.id AND s.t=e.t
         WHERE e.id=ANY(%(_events)s) ORDER BY e.t DESC,e.uid DESC,r.uid DESC""",
-        match.params | {"_events": events},
+        match.params
+        | content.SHORT_PARAMS
+        | {"_events": events, "_short_warning": content.SHORT_WARNING},
     )
     named = await matching.names(conn)
     return [_public(match, row, named) for row in rows]

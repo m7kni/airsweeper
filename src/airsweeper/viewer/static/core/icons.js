@@ -1,6 +1,7 @@
 import { svg } from "./dom.js";
 
 const PATHS = {
+  bell: "M5 10a7 7 0 0114 0v4l2 3H3l2-3zM10 20a2.5 2.5 0 004 0",
   home: "M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10",
   search: "M10.5 4a6.5 6.5 0 100 13 6.5 6.5 0 000-13zM15.5 15.5L21 21",
   wave: "M2 12h3l2-7 4 14 4-11 2 4h5",

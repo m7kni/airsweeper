@@ -5,6 +5,7 @@ import { $, h } from "../core/dom.js";
 import { apply, askName, edited, publicItem, put, turn } from "../core/editing.js";
 import { anchor, button, chip, field } from "../core/parts.js";
 import { command } from "../core/shortcuts.js";
+import { beside } from "../core/suggestions.js";
 import { toast } from "../core/toast.js";
 import { about } from "./shared/item.js";
 
@@ -88,6 +89,7 @@ export default {
           })),
         })),
       ])),
+      beside(found, ctx),
       found.identities.length > 0 && h("ul", { class: "plain" }, found.identities.map((who) => {
         const action = who.name ? "Rename" : "Name";
         const target = `${who.value} on ${who.scheme}`;

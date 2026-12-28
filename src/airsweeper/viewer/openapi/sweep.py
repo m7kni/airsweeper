@@ -1,0 +1,162 @@
+"""Saved survey snapshots and a separate frequency lookup in the search copy."""
+
+from airsweeper.viewer.openapi.schema import (
+    UUID,
+    B,
+    I,
+    N,
+    S,
+    T,
+    arr,
+    enum,
+    nullable,
+    obj,
+    op,
+    ref,
+    required,
+)
+
+_RADIOS = {"a": S, "b": S}
+_PAGE = {"offset": I | {"minimum": 0, "maximum": 100000}}
+_LEVEL = nullable(N)
+_HZ = I | {"minimum": 0}
+_SCAN = enum("main", "sensitive")
+_BIN = {"minItems": 128, "maxItems": 128}
+SCHEMAS = {
+    "SweepSnapshot": obj(
+        id=UUID,
+        imported=T,
+        low_hz=_HZ,
+        cell_hz=I,
+        radios=arr(S) | {"maxItems": 16},
+        main_visits=nullable(I),
+        sensitive_visits=nullable(I),
+        main=nullable(I),
+        sensitive=nullable(I),
+        additional=nullable(I),
+    ),
+    "SweepSignal": obj(
+        key=UUID,
+        scan=_SCAN,
+        additional=B,
+        hz=_HZ,
+        width_hz=nullable(I),
+        type=S,
+        band=nullable(S),
+        confidence=nullable(S),
+        method=nullable(S),
+        checked=nullable(enum("passed", "failed", "none")),
+        first_t=nullable(T),
+        last_t=nullable(T),
+        heard=nullable(I),
+        covered=nullable(I),
+        duty=_LEVEL,
+        levels={"type": "object", "additionalProperties": _LEVEL},
+    ),
+    "SweepVisit": obj(
+        at=T,
+        radio=S,
+        stage=nullable(S),
+        seconds=_LEVEL,
+        hz=_HZ,
+        level_db=_LEVEL,
+        duty=_LEVEL,
+        width_hz=nullable(I),
+        gain=_LEVEL,
+        snr_db=_LEVEL,
+        type=nullable(S),
+        confidence=nullable(S),
+    ),
+}
+OPERATIONS = {
+    "GET /sweep": op(
+        obj(
+            snapshot=nullable(ref("SweepSnapshot")),
+            cells=arr(obj(cell=I, trace=arr(_LEVEL) | _BIN, markers=arr(I) | _BIN))
+            | {"maxItems": 512},
+        ),
+        query={"snapshot": UUID},
+        description="Defaults to the latest saved snapshot. Null means no import.",
+    ),
+    "GET /sweep/events": op(
+        obj(
+            events=arr(
+                obj(
+                    t=T,
+                    kind=S,
+                    checked=S,
+                    type=nullable(S),
+                    radio=nullable(S),
+                    level_db=_LEVEL,
+                    bandwidth_hz=_LEVEL,
+                )
+            )
+            | {"maxItems": 20},
+            more=B,
+        ),
+        query={"hz": required(_HZ)},
+        description="Exact frequency only. These events have no survey identity.",
+    ),
+    "GET /sweep/{snapshot}/signals": op(
+        obj(signals=arr(ref("SweepSignal")) | {"maxItems": 50}, next=nullable(I)),
+        query=_PAGE
+        | _RADIOS
+        | {
+            "scan": enum("both", "main", "sensitive", "new", "compare"),
+            "kind": enum("mesh", "digital", "data", "home", "analogue", "carrier"),
+            "confidence": S,
+            "checked": enum("passed", "failed", "none", "missing"),
+            "hidden": enum("show"),
+            "type": S,
+            "radio": S | {"description": "several or only: followed by a receiver name."},
+            "q": S | {"maxLength": 100},
+            "low": _HZ,
+            "high": _HZ,
+            "hz": _HZ,
+            "sort": S
+            | {
+                "pattern": "^-?(frequency|type|confidence|method|check|band|a|b|difference|share|duty|width|first|last)$"
+            },
+        },
+        description="Use next as offset with the same filters. Both omits sensitive repeats. The high edge is exclusive.",
+    ),
+    "GET /sweep/{snapshot}/signals/{key}": op(
+        obj(
+            signal=ref("SweepSignal"),
+            neighbours=arr(obj(key=UUID, scan=_SCAN, hz=_HZ, type=S, confidence=nullable(S)))
+            | {"maxItems": 12},
+            visits=arr(ref("SweepVisit")) | {"maxItems": 50},
+            next=nullable(I),
+        ),
+        query=_PAGE,
+    ),
+    "GET /sweep/{snapshot}/plan": op(
+        obj(
+            plan=arr(
+                obj(
+                    centre_hz=I,
+                    radio=S,
+                    stage=nullable(S),
+                    start_t=nullable(T),
+                    seconds=_LEVEL,
+                    lost=_LEVEL,
+                    planned=nullable(I),
+                    done=nullable(I),
+                )
+            )
+            | {"maxItems": 50},
+            next=nullable(I),
+        ),
+        query=_PAGE,
+    ),
+    "GET /sweep/{snapshot}/compare": op(
+        obj(
+            comparison=arr(obj(centre_hz=I, bins=I, difference_db=_LEVEL)) | {"maxItems": 50},
+            next=nullable(I),
+        ),
+        query=_PAGE | _RADIOS,
+    ),
+    "GET /sweep/{snapshot}/growth": op(
+        obj(growth=arr(obj(at=T, finds=I)) | {"maxItems": 200}),
+    ),
+}

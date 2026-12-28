@@ -72,6 +72,7 @@ class Viewer:
     live: str = ""
     export_limit_bytes: int = EXPORT_LIMIT_BYTES
     map_file: str = ""
+    alert_webhook: str = ""
 
 
 @dataclass(frozen=True, slots=True)
