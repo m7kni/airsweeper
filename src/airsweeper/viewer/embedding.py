@@ -199,9 +199,12 @@ async def ranked(
         found.add(f"(x.field='Message' OR {found.value(options['speech'])})")
     # Rank the smaller set of unique vectors once. Prefiltering a global nearest-neighbour
     # shortlist would lose the best result in a narrow time range or on a single receiver.
+    # As a filter, the length check hides how many vectors there are and the join then
+    # compares every pair. A vector of another length has no distance and counts as missing.
     sql = f"""WITH scores AS MATERIALIZED (
-        SELECT text_hash,vec <=> {found.value(vector)}::halfvec distance
-        FROM radio.embedding WHERE model={MODEL_ID} AND vector_dims(vec)=1024)
+        SELECT text_hash,CASE WHEN vector_dims(vec)=1024
+            THEN vec <=> {found.value(vector)}::halfvec END distance
+        FROM radio.embedding WHERE model={MODEL_ID})
         SELECT x.event,x.digest,s.distance,bool_or(s.distance IS NULL) OVER () FROM {source}
         LEFT JOIN scores s ON s.text_hash=left(encode(x.digest,'hex'),32)::uuid
         JOIN radio.event e ON e.id=x.event JOIN radio.recording r ON r.id=e.recording_id

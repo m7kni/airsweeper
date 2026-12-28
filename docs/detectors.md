@@ -154,6 +154,12 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | Mains-rate pulses | good | synthetic recordings | - | Short pulses repeat at 50 or 60 Hz. The receiver checks their timing and harmonics to distinguish them from smooth hum. |
 | Interference: broadband pulses | experimental | synthetic recordings | - | Very short bursts that fill the whole slice, from sparks, switches, motors or electric fences. |
 
+## lj1200
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| LJ1200 tracking tower | good | real and synthetic recordings | - | A radio tower of a stolen vehicle tracking system. It sends short trains of two audio tones with checked commands for the units in vehicles. |
+
 ## lora
 
 | Type | Status | Tested against | Also checked with | What it is |
@@ -198,6 +204,12 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
 | Polled 20 kbaud two-way link | good | real and synthetic recordings | - | Repeated equal calls of 114 Manchester bits with a blank data field. The product is unknown. Format measured, no checksum. |
+
+## qam_packet
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| QAM packet radio at 10 kbaud | good | real and synthetic recordings | - | Short data bursts that switch between QPSK, 16QAM and 64QAM at 10,000 symbols per second. Coded QPSK frames are checked with an error-correcting code. The format is measured, the maker is unknown and the contents are discarded. |
 
 ## radar
 
