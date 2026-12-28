@@ -10,6 +10,7 @@ pages are listed but not measured. Naming an unavailable page explicitly is an e
 Each needs a warm p95 below 1 s and no timeouts, including the cold reading. No plans for GETs.
 Add --concurrent to measure during recording imports and refreshes, then again at rest.
 That proof fails on a missing screen, missing overlap or a miss in either pass.
+With --frame-night, check every Frames page in eight hours under load and at rest.
 """
 
 from __future__ import annotations
@@ -70,7 +71,10 @@ INSERT INTO party(scheme,value)
 # one picture, 24 pager messages, three DMR calls and two signals.
 FILL = f"""
 CREATE TEMP TABLE part AS SELECT i,
-  '2025-01-01Z'::timestamptz+interval '1 second'*({DAYS * 86400}.0*(i-1)/%(rows)s) t,
+  '2025-01-01Z'::timestamptz+interval '1 second'*(CASE
+    WHEN %(night)s=0 THEN {DAYS * 86400}.0*(i-1)/%(rows)s
+    WHEN i<=%(night)s THEN 28800.0*(i-1)/%(night)s
+    ELSE 28800+{DAYS * 86400 - 28800}.0*(i-1-%(night)s)/(%(rows)s-%(night)s) END) t,
   (CASE WHEN a<990 AND (NOT %(screens)s OR a<971) THEN 'frame'
     WHEN a<995 THEN 'message' WHEN a<998 THEN 'call'
     ELSE 'signal' END)::event_kind kind,
@@ -333,14 +337,14 @@ def prepare(pg: psycopg.Connection) -> list[tuple[str, bytes]]:
     return [(name, definition.encode()) for name, definition in indexes]
 
 
-def fill(dsn: str, rows: int, first: int, *, mixed: bool = False) -> None:
+def fill(dsn: str, rows: int, first: int, *, mixed: bool = False, night: int = 0) -> None:
     """Add one chunk of a database that will have this many rows."""
     with servers.connect(dsn) as pg:
         pg.execute("SET search_path=radio,public")
         pg.execute("SET session_replication_role=replica")  # skips the foreign key checks
         cursor = psycopg.ClientCursor(pg)  # many statements with values in one go
         last = min(first + CHUNK - 1, rows)
-        params = {"rows": rows, "first": first, "last": last, "screens": mixed}
+        params = {"rows": rows, "first": first, "last": last, "screens": mixed, "night": night}
         cursor.execute(FILL + (screens.DETAIL if mixed else "") + "DROP TABLE part;", params)
 
 
@@ -361,7 +365,7 @@ def verify(pg: psycopg.Connection) -> None:
         assert not count, f"{count:,} {text}"
 
 
-def build(dsn: str, rows: int, workers: int, *, mixed: bool = False) -> int:
+def build(dsn: str, rows: int, workers: int, *, mixed: bool = False, night: int = 0) -> int:
     """Build the search copy. Return the number of trunked frames for the screen checks."""
     begun = time.monotonic()
 
@@ -375,7 +379,10 @@ def build(dsn: str, rows: int, workers: int, *, mixed: bool = False) -> int:
         # Each writer materialises half a million rows and their side tables at once.
         with ThreadPoolExecutor(min(4, workers) if mixed else workers) as pool:
             for done, _ in enumerate(
-                pool.map(partial(fill, dsn, rows, mixed=mixed), range(1, rows + 1, CHUNK)), 1
+                pool.map(
+                    partial(fill, dsn, rows, mixed=mixed, night=night), range(1, rows + 1, CHUNK)
+                ),
+                1,
             ):
                 if done % 20 == 0:
                     note(f"{min(done * CHUNK, rows):,} rows")
@@ -646,11 +653,17 @@ def main() -> None:
     parser.add_argument(
         "--concurrent", action="store_true", help="prove screens during and after loads"
     )
+    parser.add_argument("--frame-night", action="store_true", help="walk every Frames page twice")
     parser.add_argument("--rows", type=int, default=ROWS)
     parser.add_argument("--cpus", type=int, default=2, help="for the database and for filling it")
     parser.add_argument("--memory", type=int, default=16, metavar="GB", help="for the database")
     parser.add_argument("--repeat", type=int, default=20, help="warm runs of each query")
     options = parser.parse_args()
+    if options.frame_night:
+        if options.query or options.concurrent or options.screens or options.rows < CHUNK:
+            parser.error("use --frame-night alone with at least 500000 rows")
+        options.screens = True
+        options.query = ["frame-list"]
     if options.concurrent and not options.screens:
         parser.error("--concurrent requires --screens")
     available = screens.PAGES if options.screens else QUERIES
@@ -679,13 +692,20 @@ def main() -> None:
     flags = [text for name, value in settings.items() for text in ("-c", f"{name}={value}")]
     print(f"{options.rows:,} rows, {options.cpus} processors, {options.memory} GB of memory")
     with servers.paradedb(*limits, settings=("postgres", *flags)) as (container, dsn):
-        frames = build(dsn, options.rows, options.cpus, mixed=options.screens)
+        # Keep the small run dense too, with some history outside the night.
+        night = min(options.rows * 9 // 10, ROWS // (DAYS * 3)) if options.frame_night else 0
+        frames = build(dsn, options.rows, options.cpus, mixed=options.screens, night=night)
         with servers.connect(dsn) as pg, pg.transaction():
             for group in migrate.SCHEMAS:
                 migrate.apply(pg, group)
             pg.execute(EDITED, prepare=False)
             if options.screens:
                 pg.execute(screens.HISTORY, prepare=False)
+        if options.frame_night:
+            # The items route reads the source rows, not the worker's hourly counts.
+            with TemporaryDirectory() as folder:
+                screens.frame_night(dsn, screens.Load(Path(folder)), night)
+            return
         asyncio.run(summarise(dsn, mixed=options.screens))
         during: list[str] = []
         if options.concurrent:

@@ -49,6 +49,11 @@ async def audio(request: Request) -> Response:
     if copy not in ("original", "cleaned"):
         raise Problem("bad_copy", "The copy is original or cleaned.")
     found = await request.app.state.files.audio(*_which(request), cleaned=copy == "cleaned")
+    return stream(request, found)
+
+
+def stream(request: Request, found: Audio, media_type: str = "audio/mpeg") -> Response:
+    """Keep checked audio in the memory budget while serving the requested byte range."""
     headers = {"accept-ranges": "bytes", "etag": found.etag}
     size = found.size
     try:
@@ -63,7 +68,7 @@ async def audio(request: Request) -> Response:
     headers["content-length"] = str(stop + 1 - start)
     end = start if request.method == "HEAD" else stop + 1
     body = _pieces(found, start, end)
-    return StreamingResponse(body, 206 if part else 200, headers, "audio/mpeg")
+    return StreamingResponse(body, 206 if part else 200, headers, media_type)
 
 
 async def state(request: Request) -> JSONResponse:

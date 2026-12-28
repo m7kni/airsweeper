@@ -3,6 +3,7 @@
 from airsweeper.viewer.openapi.schema import (
     ANY,
     KEY,
+    PICKED,
     REC,
     SEARCH,
     UUID,
@@ -80,7 +81,6 @@ _ON_ITEMS = {
     ]
 }
 _FLAG = nullable({"const": True})
-_PICKED = arr(obj(key=KEY | {"minLength": 64}, recording=REC)) | {"minItems": 1, "maxItems": 10000}
 _TAG = obj(
     id=UUID,
     name=S,
@@ -384,7 +384,7 @@ OPERATIONS = {
     "GET /edits/corrections": op(
         obj(items=arr(obj(key=KEY, recording=REC, kind=S, freq_hz=I, t=T, count=I)))
     ),
-    "POST /edits/selection": op(obj(selection=UUID, items=I), body=obj(items=_PICKED)),
+    "POST /edits/selection": op(obj(selection=UUID, items=I), body=obj(items=PICKED)),
     "GET /edits/review": op(
         obj(
             items=arr(
@@ -439,7 +439,7 @@ OPERATIONS = {
     "POST /exports": op(
         ref("Export"),
         status=202,
-        body=either(obj(format=_FORMAT, selection=UUID), obj(format=_FORMAT, items=_PICKED)),
+        body=either(obj(format=_FORMAT, selection=UUID), obj(format=_FORMAT, items=PICKED)),
     ),
     "GET /exports/{id}": op(ref("Export")),
     "GET /exports/{id}/check": op(ref("Export")),

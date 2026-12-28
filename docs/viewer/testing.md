@@ -127,6 +127,17 @@ The names that start with "search:" or "count:" go through the search service. I
 
 To time another query, add it to `QUERIES` in `tools/viewer/scale.py` with its target.
 
+## Walk a busy night of Frames
+
+```sh
+just viewer-scale --frame-night --rows 500000 --cpus 8 --memory 24
+just viewer-scale --frame-night --rows 70000000 --cpus 8 --memory 24
+```
+
+This uses the screen mix and puts a busy eight hours at the start of the month, even in the small run. It follows the desktop Frames list to the end, first while the importer replaces a recording and again after it stops. Each request in the first pass must overlap a real import. The list reads source rows, so this check does not build or time the separate hourly counts.
+
+Every page must take less than one second. The run checks the keys and recordings in order against the database so that a repeated row cannot hide a missing one.
+
 ## Time first pages instead of queries
 
 ```sh

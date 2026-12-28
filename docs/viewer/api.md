@@ -58,6 +58,12 @@ Check `/items/{key}/audio/state?recording={recording}` before offering playback.
 
 Each available copy reports `bytes` and `etag`. The latter includes the quotes and matches the `ETag` header for that copy. The MP3 supports one byte range. To resume a download, send `Range` and the saved `ETag` in `If-Range`. Append only a matching `206` range. Replace your copy on `200`. Check the size again on `416`. Use `copy=cleaned` only when that copy is available.
 
+## Run a listening test
+
+[Choose calls and a comparison](listening.md#choose-calls). Post a search or selected items to `/listening/pool`, read the available models and versions at `/listening/pool/{selection}`, then post the selection and options to `/listening`.
+
+Read `/listening/{id}` for the current question. Use its place and a slot starting at one for audio. Send the revision with each answer or undo. Choices and ratings start at zero. On a conflict, reload the question. Only show `/listening/{id}/results` when the listener asks to reveal the answers.
+
 ## Save and undo
 
 Keep [possible names](edits-and-backup.md#read-and-decide-from-an-app) separate from saved names. The owner can accept, edit or refuse one proposal at a time. A saved suggestion returns the same change as a manual name edit.

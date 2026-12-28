@@ -4,15 +4,20 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
+from psycopg.errors import QueryCanceled
+from psycopg_pool import AsyncConnectionPool
 from starlette.testclient import TestClient
 
-from airsweeper.viewer import paging, refresh
+from airsweeper.viewer import create_app, paging, refresh
 from airsweeper.viewer.refresh import trunked as hours
 from tests.viewer import data
 from tests.viewer.data import trunked
+from tests.viewer.test_app import settings
 from tests.viewer.test_devices import ask as devices
 from tests.viewer.test_edits import World, world
 from tests.viewer.test_refresh import catch_up, load, remove
@@ -179,6 +184,40 @@ def test_trunked_scope_and_frozen_pages(world: World) -> None:
     _pages_and_arrivals(world, client)
     bad = client.get("/api/v1/trunked/summary", params={"raw": "something"})
     assert bad.status_code == 400 and bad.json()["error"]["code"] == "bad_filter"
+
+
+def test_frames_statement_timeout(tmp_path: Path) -> None:
+    """A cancellation outside the bounded walk must still identify the failed section."""
+    with (
+        TestClient(create_app(settings(tmp_path)), "http://localhost") as client,
+        patch.object(AsyncConnectionPool, "connection", side_effect=QueryCanceled),
+    ):
+        for route, section in (("items", "list"), ("summary", "count")):
+            reply = client.get(f"/api/v1/trunked/{route}?view=frames")
+            assert reply.status_code == 504
+            error = reply.json()["error"]
+            assert error["retry"] and f"Frames {section}" in error["message"], error
+
+
+def test_frames_timeout_continuation(world: World) -> None:
+    trunked.fill(world.pg, world.folder, replica=True)
+    client = world.browser()
+    query = {**DATES, "view": "frames"}
+    expected = ask(client, "items", **query, limit=80)
+    first = ask(client, "items", **query)
+    assert first["after"]
+    following = {**query, "after": first["after"]}
+    # Block just the matching step, not the time bounds or the connection check.
+    with world.pg.transaction():
+        world.pg.execute("LOCK TABLE radio.protocol IN ACCESS EXCLUSIVE MODE")
+        reply = client.get("/api/v1/trunked/items", params=following)
+    assert reply.status_code == 503, reply.text
+    error = reply.json()["error"]
+    assert error["retry"] and "Frames" in error["message"], error
+    second = ask(client, "items", **following)
+    assert second["marker"] == first["marker"]
+    assert first["items"] + second["items"] == expected["items"]
+    assert second["after"] == expected["after"]
 
 
 def test_whole_archive_rankings_survive_replacement_and_removal(

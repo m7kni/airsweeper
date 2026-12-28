@@ -24,7 +24,7 @@ const MENU = [
   ["Listen and read", [["calls", "Calls", "call"], ["messages", "Messages and data", "msg"], ["trunked", "Trunked radio", "tree"], ["map", "Map", "map"], ["recordings", "Recordings", "recording"], ["pictures", "Pictures", "pic"]]],
   ["Examine", [["sweep", "Sweep history", "chart"], ["workbench", "Workbench", "wave"], ["unknown", "Unknown signals", "q"], ["analysis", "Analysis", "chart"]]],
   ["Now", [["live", "Live radio", "live"]]],
-  ["Manage", [["tags", "Tags and rules", "tag"]]],
+  ["Manage", [["tags", "Tags and rules", "tag"], ["listening", "Listening tests", "call"]]],
 ];
 const QUICK = [["home", "Home", "home"], ["search", "Search", "search"], ["calls", "Calls", "call"], ["live", "Live", "live"]];
 // Screens that are reached from another one, and the menu entry they belong to.
@@ -41,7 +41,7 @@ const TABS = {
   tags: ["What to manage", [["Tags", "tags"], ["Names", "tags", "names"], ["Corrections", "tags", "corrections"], ["Automatic rules", "rules"], ["History", "tags", "history"], ["Saved searches", "tags", "saved"], ["Needs a look", "tags", "review"]]],
 };
 const SECTIONS = ["conversation", "summary", "checks", "edits", "identities", "copies", "fields", "raw", "source", "redecode"];
-const ACTIONS = ["tag", "queue", "map", "export", "rule", "follow", "alert", "compare", "bookmark"];
+const ACTIONS = ["tag", "queue", "map", "export", "rule", "follow", "alert", "compare", "bookmark", "listening"];
 const BARS = { "recording-strip": "#strip", player: "#player", meaning: null };
 
 const screens = [...MENU.flatMap(([, list]) => list.map(([name]) => name)), ...Object.keys(UNDER)];

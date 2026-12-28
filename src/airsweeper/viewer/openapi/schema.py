@@ -56,6 +56,7 @@ def required(schema: Schema) -> Schema:
     return schema | {"x-required": True}
 
 
+PICKED = arr(obj(key=KEY | {"minLength": 64}, recording=REC)) | {"minItems": 1, "maxItems": 10000}
 SEARCH = {
     "q": S | {"maxLength": 2000, "description": "Search text, combined with filter."},
     "zone": S | {"default": "Europe/London", "description": "Time zone for days in q."},

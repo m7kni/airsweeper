@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 from playwright.sync_api import Locator, Page, expect
 
 from tests.viewer.data import trunked
+from tools.viewer.check_player import until
 from tools.viewer.check_search import catch_up, prepare
 from tools.viewer.run import Viewer
 
@@ -190,14 +191,21 @@ def _filters(page: Page, viewer: Viewer) -> None:
     expect(page.get_by_label("Site", exact=True)).to_have_value("6")
 
 
-def _busy(page: Page, viewer: Viewer) -> None:
-    viewer.pg.execute("""INSERT INTO event(t,freq_hz,uid,event_key,recording_id,protocol_id,
+def _busy_rows(viewer: Viewer, rows: int) -> None:
+    viewer.pg.execute(
+        """INSERT INTO event(t,freq_hz,uid,event_key,recording_id,protocol_id,
         decoder_id,kind,checked,frame_type)
         SELECT t+n*interval '1 millisecond',freq_hz,left(k,32)::uuid,k,recording_id,
             protocol_id,decoder_id,kind,checked,'busy'
         FROM (SELECT * FROM event WHERE frame_type='channel grant' LIMIT 1) original,
-            (SELECT n,encode(sha256(int8send(n)),'hex') k FROM generate_series(1,10001) n) numbers""")
+            (SELECT n,encode(sha256(int8send(n)),'hex') k FROM generate_series(1,%s) n) numbers""",
+        (rows,),
+    )
     viewer.pg.execute("UPDATE batch SET copied=clock_timestamp()")
+
+
+def _busy(page: Page, viewer: Viewer) -> None:
+    _busy_rows(viewer, 10001)
     catch_up(viewer)
     page.goto(viewer.url + address(tab="channels", frame="busy"))
     channels = page.get_by_role("table", name="Trunked channels")
@@ -230,6 +238,45 @@ def check(page: Page, viewer: Viewer) -> None:
     _busy(page, viewer)
 
 
+def _busy_keyboard(page: Page, viewer: Viewer) -> None:
+    _busy_rows(viewer, 20001)
+    page.goto(viewer.url + address(tab="frames", frame="busy", protection="false"))
+    total = page.locator("#trunk-total")
+    further = page.get_by_role("button", name="Count further")
+    expect(further).to_be_visible()
+    viewer.tab_to(page, further)
+    page.keyboard.press("Enter")
+    expect(total).to_contain_text("At least 20,000 frames")
+    expect(further).to_be_focused()
+    shot(page, viewer, "count-focus")
+    page.keyboard.press("Enter")
+    expect(total).to_have_text("20,001 frames")
+    expect(total).to_be_focused()
+    more = page.get_by_role("button", name="Show more")
+    viewer.tab_to(page, more, most=150)
+    fault = "503 for /api/v1/trunked/items"
+    viewer.expected.add(fault)
+    with viewer.pg.transaction():
+        viewer.pg.execute("LOCK TABLE protocol IN ACCESS EXCLUSIVE MODE")
+        page.keyboard.press("Enter")
+        expect(page.get_by_role("button", name="Continue Frames")).to_be_focused()
+    viewer.expected.remove(fault)
+    shot(page, viewer, "continue")
+    rows = page.get_by_role("table", name="Frames", exact=True).locator("tbody tr")
+    for n in (40, 80):
+        page.keyboard.press("Enter")
+        expect(rows.nth(n).locator("button[data-open]")).to_be_focused()
+        until(page, "document.activeElement.matches(':focus-visible')")
+        expect(rows).to_have_count(n + 40)
+        if n == 40:
+            viewer.tab_to(page, more, most=150)
+    shot(page, viewer, "row-focus")
+    wanted = viewer.pg.execute(
+        "SELECT event_key FROM event WHERE frame_type='busy' ORDER BY t DESC LIMIT 120"
+    )
+    assert rows.evaluate_all("rows => rows.map(row => row.dataset.key)") == [k for (k,) in wanted]
+
+
 def keyboard(page: Page, viewer: Viewer) -> None:
     initialise(viewer)
     page.goto(viewer.url + address())
@@ -250,3 +297,4 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     panel = page.get_by_role("complementary", name="Details")
     expect(panel).to_be_visible()
     expect(panel.get_by_role("heading", name="EX-Handset to EX-Group", exact=True)).to_be_visible()
+    _busy_keyboard(page, viewer)

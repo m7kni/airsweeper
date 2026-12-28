@@ -314,8 +314,14 @@ function activity(view, ctx, selected, href, filters) {
           finished.textContent = after ? `${count(length)} shown · Searched back to ${full(found.searched_back_to)}` : `End of list · ${count(length)} shown`;
           if (document.activeElement === more) (first || finished).focus();
           more.hidden = !after;
+          more.textContent = "Show more";
         } catch (error) {
-          if (!ctx.signal.aborted) failure.replaceChildren(note(error.message, " ", button("Refresh list", ctx.reload, { cls: "small" })));
+          if (ctx.signal.aborted) return;
+          if (frames && error.retry) {
+            // Reuse the focused button and the same frozen cursor, not a fresh list.
+            more.textContent = "Continue Frames";
+            failure.replaceChildren(note(error.message));
+          } else failure.replaceChildren(note(error.message, " ", button("Refresh list", ctx.reload, { cls: "small" })));
         } finally {
           running = false;
           more.removeAttribute("aria-busy");
