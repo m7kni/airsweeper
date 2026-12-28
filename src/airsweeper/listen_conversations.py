@@ -641,10 +641,23 @@ def _vote(db, key, output):
 
 
 def _render(db, key, output):
+    # Test the whole transmission before filtering playable rows. A primary
+    # chosen from original observations can now have no published file.
     rows = db.execute(
-        """SELECT c.mp3,c.utc,c.seconds FROM conversation_members m
-        JOIN calls c ON c.id=m.call WHERE m.conversation=? AND m.copy_of IS NULL
-        AND c.mp3 IS NOT NULL AND c.encrypted=0 ORDER BY m.ordinal""",
+        """WITH parts AS (
+            SELECT m.call,m.copy_of,m.ordinal,coalesce(m.copy_of,m.call) AS root,
+                   min(o.encrypted IS 0 AND o.restricted IS 0) OVER transmission AS clear,
+                   max(m.copy_of IS NULL) OVER transmission AS has_primary
+            FROM conversation_members m LEFT JOIN call_observations o ON o.call=m.call
+            WHERE m.conversation=?
+            WINDOW transmission AS (PARTITION BY coalesce(m.copy_of,m.call))
+        ), playable AS (
+            SELECT c.mp3,c.utc,c.seconds,p.ordinal,
+                   row_number() OVER (PARTITION BY p.root ORDER BY p.copy_of IS NOT NULL,p.ordinal) AS choice
+            FROM parts p JOIN calls c ON c.id=p.call
+            WHERE p.clear AND p.has_primary AND c.encrypted=0 AND c.mp3 IS NOT NULL
+              AND (p.copy_of IS NULL OR (c.status='audio' AND json_extract(c.fields,'$.encrypted')=0))
+        ) SELECT mp3,utc,seconds FROM playable WHERE choice=1 ORDER BY ordinal""",
         (key,),
     )
     render_parts(rows, output)
