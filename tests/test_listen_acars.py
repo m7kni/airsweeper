@@ -35,9 +35,8 @@ def test_checked_packets():
     assert "text" not in reply and "flight_id" not in reply
 
 
-def _squitter(**changes):
-    fields = {"address": ".......", "label": "SQ", "bid": "\0", "text": "02XATESTONLY"}
-    return burst(**(fields | changes))
+def _squitter(*, address=".......", label="SQ", bid="\0", text="02XATESTONLY", **changes):
+    return burst(text, address=address, label=label, bid=bid, **changes)
 
 
 @pytest.mark.parametrize("address", [".......", "\0" * 7], ids=["dots", "nul"])
