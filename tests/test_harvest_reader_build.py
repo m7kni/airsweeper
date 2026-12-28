@@ -141,7 +141,11 @@ def test_reader_input_families(monkeypatch, dependency, affected):
         old = {"files": {dependency: "a" * 64}, "tools": tools}
         new = {"files": {dependency: "b" * 64}, "tools": tools}
         planned = {name for name in readers if dependency in differences(old, new, name)}
-        assert (saved, planned) == (affected, affected), "wrong saved or planned helper consumers"
+        # WEFAX belongs to LISTEN_DEVICES only. The move planner falls back
+        # to all files for names outside the harvest registry.
+        assert (saved, planned) == (affected, affected | {"listen-wefax"}), (
+            "wrong saved or planned helper consumers"
+        )
     finally:
         build.cache_clear()
 
