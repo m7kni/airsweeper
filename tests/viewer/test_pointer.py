@@ -1,4 +1,4 @@
-"""A keyboard run that used the pointer fails, whatever became of the page it was used on."""
+"""Browser runner isolation and pointer checks, including after navigation."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import threading
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -68,6 +69,19 @@ def test_browser_ignores_host_address_changes(keyboard_run: Callable) -> None:
                 assert not int(groups, 16) & 0x110, "Chromium watches host address changes"
 
     keyboard_run(inspect)
+
+
+@pytest.mark.parametrize("setting", ["EDITS", "SOUND", "COPIES", "viewer_settings"])
+def test_private_resources_override_a_shared_path(setting: str) -> None:
+    from tools.viewer import run
+
+    module = SimpleNamespace(EDITS=False)
+    assert run._share("matches", "check", module)
+    # The same check's keyboard path loads another recording, even with edits off.
+    assert not run._share("matches", "keyboard", module)
+    assert not run._share("new_check", "check", module)
+    setattr(module, setting, True)
+    assert not run._share("matches", "check", module)
 
 
 def _follow(page: Any) -> None:

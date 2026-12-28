@@ -93,6 +93,14 @@ Once there are enough short exchanges and long pauses to distinguish them, use
 Repeat the option for more modes. The search copy keeps its own settings, so repeat with
 `--dsn-file FILE` in place of `--database PATH` there.
 
+### Prepared survey media
+
+For recordings already in the search copy, the viewer can also read [prepared survey media](../viewer/signal.md) from a mapped clips root. A clip set takes precedence. Without one, bounded cuts of the original archive pass the same whole-band sample policy before the viewer reads any samples. The viewer never opens the survey catalogue on this path.
+
+### Live recordings in the search copy
+
+A live service with a loader connection keeps a publication mark per part in the recording's state file. It runs the channel detector and observation reader in a child process, then passes the sealed result to `listen_search.sync` with a stable source key. Only a committed part gets a mark. The viewer finds the public recording IDs by capture pass, without knowing a file path. The separate survey analyser still owns the catalogue queue. See [automatic publication](../viewer/live.md#publish-saved-items-automatically).
+
 ### Browser snapshots
 
 The optional [page feed](../web-page.md#browse-a-growing-call-store) takes separate ID high
@@ -500,8 +508,7 @@ and [Settings](../configuration.md). The following notes describe departures fro
 *   **Benchmark.** `--trials`, `--type`, `--jobs` and `--shard` were added. CI runs four parts side by side. Scenes for the
     search alone hold one short burst, a hopping signal, a sloping floor or a drifting gain, and are judged on what is
     found, not on its name. Scenes with nothing in them count false findings.
-*   **Demo.** It keeps to `demo/` in the data folder, with its own settings. `--check` makes it a test, which CI runs in the
-    image on both processor types.
+*   **Demo.** A fresh folder under `demo/` holds the invented survey. The viewer reads the imported sweep and recording rows from a temporary local PostgreSQL server. Its clip root points at the invented survey alone. The launcher removes the database container and volumes on exit. The image can share the temporary server's network namespace instead of using the Docker socket. The separate `--no-web --check` analysis test runs in the image on both processor types.
 *   **Register.** Only transmitters from 24 MHz to 6 GHz are kept. Licences held by a person are left out, and a name that
     is not plainly an organisation's is blanked together with its position.
 *   **Tests.** Survey, candidate and channel tests are in `test_signal_path.py` and those of the program in
@@ -1156,7 +1163,10 @@ width and edges are only as good as the slices around them.
 
 Channels are examined in a fixed order: strongest first, but every fourth place goes to a weak or short candidate, and
 candidates already measured as interference go last. If the time limit is near, the rest are stored as "not examined"
-and the page shows the count. A repeat with a larger `analysis.time_factor` reaches them.
+and the page shows the count. A repeat with a larger `analysis.time_factor` can reach those candidates.
+The examiner also counts 30 kbaud packet windows below the reader's minimum rate in `not_examined_windows`.
+It marks an unresolved candidate as not examined and logs a `SampleRateError` skip once per such candidate.
+More time cannot restore missing samples. Other formats still run on the original channel.
 
 **Re-analysis** has two forms. `reanalyse` queues selected finished or failed recordings for the analyser.
 It reuses an existing survey when the archive is indexed. `reanalyse --names` runs immediately across the
@@ -1192,6 +1202,9 @@ class Evidence:
 *   `context` gives the recording's centre, rate and length, and `run_tool` for external programs. It never holds the
     band plan.
 *   A detector that raises an exception is recorded as an error for that candidate. The others still run.
+*   The 30 kbaud length format reports framing measurements on each channel. The offline examiner collects distinct
+    complete checks across all channels and windows, including failures. It applies the [recording-wide test](../listen.md#how-much-does-a-30-kbaud-match-tell-you)
+    once before naming. It discards the temporary packet set even if the run fails.
 *   A detector whose `needs` are not installed is skipped, and the page lists it as unavailable.
 *   Detectors and generators are found by scanning the modules in `detectors/` and `synth/`. A module lists its objects
     in a tuple named `DETECTORS` or `GENERATORS`; no registry in the code changes. A new type also needs an entry in a
@@ -1331,6 +1344,28 @@ MHz is therefore about 160 GB, against 360 GB without scaling. That difference i
 Metadata follows SigMF 1.2, with an `airsweeper` extension for gain, scale, dropped samples and pass name. It holds no
 radio serial number, no location, and no host name. Radios have a user-chosen label. The compressed file ends
 `.sigmf-data.zst`, which is not part of the SigMF standard, so `airsweeper export` writes a standard pair.
+The archive hashes the compressed dataset. An export hashes the plain dataset instead. Gap markers index
+the original clock without adding samples to either dataset. A collection hashes each exported metadata file,
+not the source sidecar. See [Exchange recordings](../operations.md#exchange-recordings).
+
+The [SigMF project extensions](https://github.com/sigmf/SigMF/tree/v1.2.6/extensions)
+(CC BY-SA 4.0) define `antenna`, `capture_details` and `signal` version 1.0.0.
+Only generic antenna types and known calibrations cross the recording boundary.
+The analysis companion uses the catalogue's SNR, chronological reference numbers and
+recognised standards. It never infers channel bandwidth from occupied bandwidth.
+No upstream text, schema or implementation is bundled.
+
+An optional `.iqz` copy keeps bit planes out of ordinary IQ readers. Each second of `ci16_le`
+uses an independent bit shuffle and Zstd frame. A JSON footer holds the byte offsets including
+the end and the metadata of the restored pair. A four-byte little-endian footer length and `IQZ1`
+end the file. Import restores the ordinary pair before handing it to the usual readers.
+
+[Retention](../operations.md#manage-wideband-copies) applies only to derived wideband copies.
+The command reads finished catalogue rows, takes the analyser lock for changes and uses
+`maintain.cut` to carve each analysed observation. Before removing a managed copy it checks
+the original and copy against the receipt, checks both levels of the clip collection hashes,
+then publishes the closed clip directory. The original recording and analysis remain the source
+of truth. No change to an analysis or to its existing removal settings is implied.
 
 ### Catalogue
 
@@ -1645,6 +1680,7 @@ class SliceSubject:
     def tune(self, centre_hz: float, width_hz: float, start_s: float, seconds: float, rate_hz: float) -> NDArray[complex64]
 class Context:
     centre_hz: int; rate_hz: int; seconds: float
+    packet_trials: PacketTrials | None = None
     def run_tool(self, argv: Sequence[str], data: bytes, suffix: str, timeout: float) -> bytes
         # writes data to input<suffix> in a new folder, puts its path where argv has "{input}", returns at most 4 MB of stdout
 
@@ -2122,8 +2158,10 @@ supervisor's exclusive node lock. A second lock protects
 `clock` holds two native doubles for progress time and completed windows.
 The parent monitors progress with a monotonic clock and excludes time paused.
 Pause sends SIGSTOP to the whole child process group, resume sends SIGCONT and
-stop or timeout sends SIGKILL and waits. Publication can wait for storage after
-sealing. A child reports an exception class in `error.json`. This means error
+stop or timeout sends SIGKILL and waits. Both deadlines still apply after
+sealing. A publication error gets at most five tries with waits of one, two,
+four and eight seconds. The worker holds the ordinal lock throughout.
+A child reports an exception class in `error.json`. This means error
 immediately. A SIGKILL with an increased cgroup v2 oom_kill counter also means
 error unless stopped deliberately. Use an isolated cgroup and disable group
 kills. The counter alone cannot distinguish simultaneous independent kills.
@@ -2155,10 +2193,17 @@ that supports those operations. A directory alone never establishes acceptance.
 
 A child writes `receipt.json` with digest, fetched and published bytes after
 publication. On restart the supervisor reconciles receipts, republishes sealed
-attempts and requeues unfinished work. It removes accepted local copies only
-after acknowledgement. A losing sealed copy is checked and kept in
-`results/PLAN/ORDINAL/holding/ATTEMPT` after a winner exists and the node is
-idle. Keep the spool and immutable directories through outages. An interrupted
+attempts and requeues unfinished work. A committed acknowledgement retires
+the local attempt from recovery. Before removing it the supervisor locks the
+completed job again and checks its producer, ordinal, attempt and digest.
+It reads back the published manifest and every named file and compares them
+with the local result. If a check fails, the local copy stays in the spool
+with the suffix `.accepted`. Neither an expired lease nor a manifest alone
+allows removal. The node and ordinal locks exclude late local writers.
+
+Losing attempts stay local as `.stale` or `.interrupted`. They are not
+removed automatically. See [Check local harvest space](../operations.md#check-local-harvest-space)
+for the size list and the checks on an operator's selection. An interrupted
 transfer may leave a hidden directory. Never select results by directory order.
 
 `bundles.audit_hash` compares table name and row values for indexed_input,

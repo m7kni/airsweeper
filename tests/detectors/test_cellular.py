@@ -9,7 +9,7 @@ from airsweeper.detectors.cellular import find_tones
 from airsweeper.model import Certainty
 from airsweeper.synth import generators
 from airsweeper.synth.base import IQ, Generator, fm, speech, unit
-from airsweeper.synth.cellular import GSM_HZ, gsm, nr
+from airsweeper.synth.cellular import GSM_HZ, NR_HZ, gsm, nr
 from airsweeper.synth.scene import Placement
 from tests.harness import analyse, assert_named, evidence
 
@@ -45,6 +45,47 @@ def test_named_at_20_db(type_id: str, seed: int) -> None:
     assert observed.named.type == type_id
 
 
+@pytest.mark.parametrize(("type_id", "period_ms"), [("lte", 5), ("nr", 20)])
+def test_public_sync_timing(type_id: str, period_ms: int) -> None:
+    found = evidence(assert_named(type_id, Certainty.MEASURED, detectors=OWN), type_id)
+    assert found is not None
+    assert found.certainty == Certainty.MEASURED
+    assert set(found.facts) == {"spacing_hz", "prefix_ratio", "sync_ms", "sync_bursts"}
+    assert found.facts["sync_ms"] == period_ms
+    # Just under 224 ms of complete symbols, with an arbitrary starting phase.
+    assert 220 // period_ms <= int(found.facts["sync_bursts"]) <= 225 // period_ms + 1
+
+
+@pytest.mark.parametrize("type_id", ["gsm", "gsm-r"])
+def test_public_sync_multiframe(type_id: str) -> None:
+    found = evidence(assert_named(type_id, Certainty.MEASURED, detectors=OWN), type_id)
+    assert found is not None
+    # Four or five long gaps (frame 40 to the next frame 0) in a second.
+    assert 4 <= int(found.facts["multiframe_boundaries"]) <= 5
+    assert found.facts["sync_ms"] == 46.15
+    assert found.facts["long_sync_ms"] == 50.77
+
+
+@pytest.mark.parametrize("period_ms", [5, 10, 40])
+def test_nr_reports_the_observed_interval_not_the_search_period(period_ms: int) -> None:
+    signal = Generator(
+        "nr", NR_HZ, 4_500_000, (0, 0), lambda rng, s: nr(rng, s, period_ms=period_ms)
+    )
+    found = analyse([Placement(signal, CENTRE, 20)], CENTRE, 0.35, 1, 6_000_000, OWN)
+    assert [o.named.type for o in found if o.named.type] == ["nr"]
+    (sync,) = [e for o in found if (e := evidence(o, "nr"))]
+    assert sync.facts["sync_ms"] == period_ms
+    assert 220 // period_ms <= int(sync.facts["sync_bursts"]) <= 225 // period_ms + 1
+
+
+def test_one_nr_gap_is_not_a_measured_period() -> None:
+    signal = Generator("nr", NR_HZ, 4_500_000, (0, 0), lambda rng, s: nr(rng, s, period_ms=80))
+    found = analyse([Placement(signal, CENTRE, 20)], CENTRE, 0.35, 1, 6_000_000, OWN)
+    (sync,) = [e for o in found if (e := evidence(o, "nr"))]
+    assert sync.facts["sync_bursts"] == 2
+    assert "sync_ms" not in sync.facts
+
+
 def test_every_tone_is_followed_by_a_synchronisation_burst() -> None:
     found = evidence(assert_named("gsm", Certainty.MEASURED, detectors=OWN), "gsm")
     assert found is not None
@@ -73,6 +114,8 @@ def test_traffic_carrier_without_tones(offset: int) -> None:
     assert len(kept) == 1
     assert "slots" in kept[0].facts
     assert "tones" not in kept[0].facts
+    assert "multiframe_boundaries" not in kept[0].facts
+    assert "long_sync_ms" not in kept[0].facts
 
 
 def test_railway_band_ends_at_925_mhz() -> None:
@@ -97,6 +140,7 @@ def test_neighbours_in_a_wide_slice_keep_their_names_and_edges() -> None:
     kept_nr = [e for o in found if (e := evidence(o, "nr"))]
     assert len(kept_nr) == 1
     assert kept_nr[0].facts["spacing_hz"] == 30_000
+    assert kept_nr[0].facts["sync_ms"] == 20
 
 
 def test_without_a_synchronisation_signal_it_stays_ofdm() -> None:

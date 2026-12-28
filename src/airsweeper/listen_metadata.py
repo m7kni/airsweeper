@@ -24,7 +24,7 @@ def _parties(data, protocol, kind):
             yield from party("destination", family + "-radio", "receiver")
     elif mode in ("pocsag", "flex"):
         yield from party("address", mode, "receiver")
-    elif mode in ("aprs", "ax25", "il2p", "d-star", "ysf", "m17"):
+    elif mode in ("aprs", "ax25", "fx25", "il2p", "d-star", "ysf", "m17"):
         yield from party("source", "callsign", "sender")
     elif mode == "ais":
         yield from party("mmsi", "mmsi", "sender")
@@ -43,6 +43,16 @@ def _labels(item, *keys):
     ):
         raise ValueError("invalid reader label")
     return tuple(item[k] for k in keys)
+
+
+def unconfirmed_sensor(protocol: str, fields: dict | None) -> bool:
+    """A short check without the independent reports needed to identify a sensor."""
+    if protocol not in ("sensor-rtl433", "tyre-rtl433") or not fields:
+        return False
+    decoded = fields.get("decoded")
+    return fields.get("certainty") == "unconfirmed" or (
+        isinstance(decoded, dict) and decoded.get("certainty") == "unconfirmed"
+    )
 
 
 def normalise(row: dict, protocol: str, kind: str) -> dict:

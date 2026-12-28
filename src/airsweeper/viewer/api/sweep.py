@@ -8,6 +8,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from airsweeper.listen_metadata import unconfirmed_sensor
 from airsweeper.viewer import refresh
 from airsweeper.viewer.api.changes import _number
 from airsweeper.viewer.api.summary import _hertz, _open, _rows
@@ -261,13 +262,18 @@ async def events(request: Request) -> JSONResponse:
         rows = await _rows(
             conn,
             """WITH hits AS MATERIALIZED (
-            SELECT t,kind,checked,protocol_id,recording_id,level_db,bandwidth_hz
+            SELECT t,kind,checked,protocol_id,recording_id,level_db,bandwidth_hz,
+                coalesce(fields#>>'{decoded,certainty}',fields->>'certainty') AS certainty
             FROM radio.event WHERE freq_hz=%(hz)s ORDER BY t DESC LIMIT 21)
-            SELECT h.t,h.kind,h.checked,p.name AS type,r.radio,h.level_db,h.bandwidth_hz
+            SELECT h.t,h.kind,h.checked,p.name AS type,r.radio,h.level_db,h.bandwidth_hz,h.certainty
             FROM hits h JOIN radio.recording r ON r.id=h.recording_id
             LEFT JOIN radio.protocol p ON p.id=h.protocol_id ORDER BY h.t DESC""",
             {"hz": hz},
         )
+    for row in rows:
+        if unconfirmed_sensor(row["type"], row):
+            row["unconfirmed"] = True
+        del row["certainty"]
     return JSONResponse({"events": rows[:20], "more": len(rows) > 20})
 
 

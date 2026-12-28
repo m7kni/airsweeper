@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 from scipy.signal import butter, resample_poly, sosfilt
 
-from airsweeper.diagnostics import decoder_env
+from airsweeper.listen.decoder import capture
 from airsweeper.listen_readers import ReaderError
 
 NAME = "listen_sondes"
@@ -165,13 +165,8 @@ def read(iq, rate, mode):
         wav.setparams((1, 2, target, 0, "NONE", ""))
         wav.writeframes((np.clip(pcm, -1, 1) * 30000).astype("<i2").tobytes())
     try:
-        output = subprocess.run(
-            [executable, *flags, "--json"],
-            env=decoder_env(),
-            input=data.getvalue(),
-            capture_output=True,
-            timeout=90,
-            check=True,
+        output = capture(
+            [str(Path(executable).absolute()), *flags, "--json"], input=data.getvalue(), timeout=90
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise ReaderError("radiosonde decoder failed") from exc

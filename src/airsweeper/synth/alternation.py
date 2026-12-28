@@ -1,10 +1,28 @@
-"""Invented FM pulses with alternating tones and an optional random tail."""
+"""Invented 64 kbaud FM pulses. The extension uses unrelated random tones."""
 
 from __future__ import annotations
 
 import numpy as np
 
 from airsweeper.synth.base import IQ, Generator, fm
+
+
+def _burst(
+    rng: np.random.Generator,
+    extended: bool,
+    sample_rate: int,
+    rate: int = 32000,
+    interrupted: bool = False,
+) -> IQ:
+    tones = np.array([1] * 4 + [-1, 1] * 13 + [-1, -1, 1 if extended else -1])
+    if interrupted:
+        tones[12:20] = 0
+    if extended:
+        tones = np.r_[tones, rng.choice([-1, 1], 36)]
+    samples = sample_rate / (2 * rate)
+    indices = ((np.arange(round(samples * tones.size)) + 0.5) / samples).astype(int)
+    drift = np.linspace(*rng.uniform(-4000, 4000, 2), indices.size)
+    return fm(tones[indices] * 24000 + drift, sample_rate)
 
 
 def pair(
@@ -15,21 +33,12 @@ def pair(
     rate: int = 32000,
     interrupted: bool = False,
 ) -> IQ:
-    """Two noisy pulses at 512 ksample/s, with starts 3 ms apart.
-
-    The interruption holds the offset for four cycles without cutting power.
-    The extra section has arbitrary tones, not a message.
-    """
+    """Two noisy pulses at 512 ksample/s, with starts 3 ms apart."""
     noise = rng.normal(size=4096) + 1j * rng.normal(size=4096)
     out = (0.03 * noise).astype(np.complex64)
     for start, extended in ((512, extended_first), (2048, not extended_first)):
-        time = np.arange(256) / 512000
-        hz = 34000 * np.sin(2 * np.pi * rate * time + rng.uniform(0, 2 * np.pi))
-        if interrupted:
-            hz[96:160] = 0
-        if extended:
-            hz = np.r_[hz, np.repeat(rng.choice([-26000, 26000], 36), 8)]
-        out[start : start + hz.size] += level * fm(hz + rng.uniform(-4000, 4000), 512000)
+        burst = _burst(rng, extended, 512000, rate, interrupted)
+        out[start : start + burst.size] += level * burst
     return out
 
 
@@ -41,25 +50,19 @@ def isolated(
     dip: slice = slice(0, 0),
 ) -> IQ:
     """One invented 250 ksample/s pulse with a controllable power dip."""
-    t = np.arange(130) / 250000
-    lead = 34000 * np.sin(2 * np.pi * 32000 * t + rng.uniform(0, 2 * np.pi))
-    hz = np.r_[lead, np.full(length - lead.size, 16000)]
-    burst = level * fm(hz, 250000)
+    burst = level * _burst(rng, length == 270, 250000)
     burst[dip] = 0
     noise = rng.normal(size=800) + 1j * rng.normal(size=800)
     out = (0.03 * noise).astype(np.complex64)
-    out[200 : 200 + length] += burst
+    out[200 : 200 + burst.size] += burst
     return out
 
 
 def pulses(rng: np.random.Generator, seconds: float) -> IQ:
     out = np.zeros(round(512000 * seconds), np.complex64)
     for at in range(8000, len(out) - 600, 6000):
-        levels = np.tile([-1, 1], 16)
-        if rng.integers(2):
-            levels = np.r_[levels, rng.choice([-1, 1], 36)]
-        hz = np.repeat(levels, 8) * 26000 + rng.uniform(-4000, 4000)
-        out[at : at + len(hz)] = fm(hz, 512000)
+        burst = _burst(rng, bool(rng.integers(2)), 512000)
+        out[at : at + burst.size] = burst
     return out
 
 

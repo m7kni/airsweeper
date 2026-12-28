@@ -56,13 +56,16 @@ class _Spectrum:
 
 def _transform(
     values: NDArray, rate_hz: float, seconds: float, pieces: list[slice] | None = None
-) -> _Spectrum:
+) -> _Spectrum | None:
     """Of the longest stretch that is continuous in time, in whole tenths of a second."""
     if pieces:
         values = values[max(pieces, key=lambda s: s.stop - s.start)]
     tenths = min(int(values.size / rate_hz * 10), round(seconds * 10))
+    # The first and last bursts can be seconds apart with no continuous tenth.
+    if not tenths:
+        return None
     size = round(tenths * rate_hz / 10)
-    return _Spectrum(fft.fft(values[:size]), 10 / max(1, tenths), tenths / 10)
+    return _Spectrum(fft.fft(values[:size]), 10 / tenths, tenths / 10)
 
 
 def _reach(candidate: Candidate) -> float:
@@ -118,7 +121,7 @@ class Cw:
 
     def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
         spectrum = _transform(subject.iq, subject.rate_hz, 20.0, subject.pieces)
-        if spectrum.seconds < 2.0:
+        if spectrum is None or spectrum.seconds < 2.0:
             return
         freqs, power = spectrum.smooth(4.0, _reach(subject.candidate))
         rate = 1000.0
@@ -222,7 +225,7 @@ class Rtty:
 
     def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
         spectrum = _transform(subject.iq, subject.rate_hz, 12.0, subject.pieces)
-        if spectrum.seconds < 1.5:
+        if spectrum is None or spectrum.seconds < 1.5:
             return
         freqs, power = spectrum.smooth(50.0, _reach(subject.candidate) + 450)
         best = (0.0, 0.0, 0.0)
@@ -322,7 +325,7 @@ class Psk31:
 
     def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
         spectrum = _transform(subject.iq, subject.rate_hz, 12.0, subject.pieces)
-        if spectrum.seconds < 2.0:
+        if spectrum is None or spectrum.seconds < 2.0:
             return
         freqs, power = spectrum.smooth(60.0, _reach(subject.candidate))
         centre = float(freqs[np.argmax(power)])
@@ -416,7 +419,7 @@ class Ft8:
 
     def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
         spectrum = _transform(subject.iq, subject.rate_hz, 20.0, subject.pieces)
-        if spectrum.seconds < 7.0:
+        if spectrum is None or spectrum.seconds < 7.0:
             return
         reach = _reach(subject.candidate)
         rate = 3_200.0 if reach < 1_300 else 6_400.0
@@ -500,6 +503,8 @@ class Sstv:
         tracks: list[tuple[str, NDArray[np.floating]]] = []
         if subject.candidate.width_hz <= 7_000:
             spectrum = _transform(subject.iq, subject.rate_hz, 12.0, subject.pieces)
+            if spectrum is None:
+                return
             freqs, power = spectrum.smooth(1_300.0, _reach(subject.candidate))
             track = self._track(spectrum, float(freqs[np.argmax(power)]), 1_700.0)
             # on the lower sideband the tones are upside down
@@ -509,7 +514,8 @@ class Sstv:
             limit = 2.5 * float(np.percentile(np.abs(step), 90))  # clicks
             pieces = [slice(p.start, min(p.stop, step.size)) for p in subject.pieces]
             sound = _transform(np.clip(step, -limit, limit), subject.rate_hz, 12.0, pieces)
-            tracks.append(("fm", self._track(sound, 1_700.0, 1_500.0) + 1_700))
+            if sound is not None:
+                tracks.append(("fm", self._track(sound, 1_700.0, 1_500.0) + 1_700))
         for through, track in tracks:
             if track.size < 0.9 * self.RATE:
                 continue

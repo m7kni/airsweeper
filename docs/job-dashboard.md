@@ -23,7 +23,11 @@ Job totals include workers that export only once, when they exit. The panels sub
 
 Do not reuse a fixed `service.instance.id` across process runs, including through a static alias in `OTEL_RESOURCE_ATTRIBUTES`. If a process restarts with the same ID, its counters can reset within the same series. The dashboard's subtraction does not correct for resets and can undercount work or report negative values. It also cannot count work that was never exported.
 
-Choose a program, then check its heartbeat and queue in **Overview**. The two help boxes explain each phase and column. Use **Stages and decoders** to find slow work and **Logs and traces** to investigate failures. Shared harvest measures completed plan cost per second. See [queue units](telemetry.md#metrics-and-events).
+Choose a program in **Overview**. If its queue stops moving:
+
+1. Check **Health and telemetry** for a pause before treating old worker progress as a stall. A retired slot disappears when it reports zero. Compare crashes and expired claims with free spool space and the delay before results load.
+2. In **Jobs and queue**, compare the age of the oldest work with the number of files open. For OpenVINO transcription, check waiting and failed calls alongside GPU memory. Shared harvest measures completed plan cost per second. See [queue units](telemetry.md#metrics-and-events).
+3. In **Stages and decoders**, compare the longest running reader calls with their outcomes. A short call can finish between samples without ever showing a positive age. Check child failures and restarts in **Health and telemetry**, then use **Logs and traces** to investigate.
 
 ## Import job alerts
 

@@ -13,6 +13,7 @@ from uuid import UUID
 from psycopg import AsyncConnection, errors
 from psycopg.rows import dict_row
 
+from airsweeper.listen_metadata import unconfirmed_sensor
 from airsweeper.viewer import content, files, paging, refresh
 from airsweeper.viewer.edits import bulk
 from airsweeper.viewer.errors import Problem
@@ -260,6 +261,8 @@ def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[st
         "text": text and text[:_SNIPPET],
         "sound": row["mp3"] is not None and not row["encrypted"] and row["type"] in files.AUDIBLE,
     }
+    if unconfirmed_sensor(row["type"], row["fields"]):
+        row["unconfirmed"] = True
     for name in ("path", "mp3", "fields"):
         del row[name]
     return {**row, "identities": identities, "matched": matched}

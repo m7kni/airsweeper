@@ -1,4 +1,4 @@
-"""All signals are generated. None of these formats has a frame check."""
+"""All signals are generated. Only distinct checked packets can raise certainty."""
 
 from __future__ import annotations
 
@@ -16,11 +16,13 @@ from airsweeper.synth.burst_formats import framed, pairs, ppm
 from tests.harness import assert_named, evidence
 
 
-@pytest.mark.parametrize("key", BurstFormats.types)
-def test_measured_only(key: str) -> None:
-    observed = assert_named(key, Certainty.MEASURED, detectors=["burst-formats"])
-    found = evidence(observed, key)
-    assert found and found.certainty == Certainty.MEASURED
+@pytest.mark.parametrize("format_id", BurstFormats.types)
+def test_format_certainty(format_id: str) -> None:
+    # The complete synthetic recording contains several distinct checked packets.
+    expected = Certainty.DECODED if format_id == "fsk-length-30k" else Certainty.MEASURED
+    observed = assert_named(format_id, expected, detectors=["burst-formats"])
+    found = evidence(observed, format_id)
+    assert found and found.certainty == expected
     assert not found.facts and not found.content
 
 

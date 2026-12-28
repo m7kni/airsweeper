@@ -44,7 +44,7 @@ def positions(tmp_path, monkeypatch):
             args, 0, stdout=b"\n".join(json.dumps(r).encode() for r in telemetry)
         )
 
-    monkeypatch.setattr(listen_sondes.subprocess, "run", decoder)
+    monkeypatch.setattr(listen_sondes, "capture", decoder)
     cut = Cut(
         tmp_path / "absent",
         datetime(2001, 1, 1, tzinfo=UTC),

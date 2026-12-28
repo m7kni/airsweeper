@@ -92,6 +92,39 @@ def _query_result(result):
     return item["mode"], item["facts"], item["rate_hz"], item["sample_offset"]
 
 
+def test_ramses_checked_clip(tmp_path: Path) -> None:
+    from airsweeper.harvest import slices
+    from airsweeper.listen_fields import packets
+
+    meta, source = record(
+        tmp_path,
+        [Placement(generators()["ramses2"], CENTRE, 15)],
+        seconds=0.49,
+        centre_hz=CENTRE - 125_000,
+        rate_hz=1_000_000,
+    )
+    source.close()
+    reader = "packet-ramses2"
+    path = tmp_path / f"{meta.name}.sigmf-meta"
+    work, direct = _direct(tmp_path, path, reader, 100_000, cache=True)
+    (cut,) = direct.cuts
+    assert cut["rate"] == 250_000
+    assert [item["check"] for kind, item in direct.output if kind == "messages"] == [
+        "sum8 sum-zero",
+        "sum8 sum-zero",
+    ]
+    for where in ("cache", "original"):
+        replay = _replay(work, reader, 100_000, _args(reader, where))
+        assert replay.output == direct.output
+
+    # Change only the input clock, not the passband or transmitted data.
+    clip = slices.load(tmp_path, cut)
+    for rate in (200_000, 250_000, 500_000):
+        iq = resample(clip, cut["rate"], rate)
+        frames = [data["frame_hex"] for _, _, data in packets(iq, rate, "ramses2")]
+        assert frames == [item["decoded"]["frame_hex"] for _, item in direct.output]
+
+
 def test_original_gen2_keeps_query_rate(tmp_path: Path) -> None:
     path, _, _ = _gen2(tmp_path)
     work, direct = _direct(tmp_path, path, "gen2-query", WIDTH)

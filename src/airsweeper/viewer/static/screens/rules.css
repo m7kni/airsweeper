@@ -11,3 +11,11 @@
 .rule-items { max-height: 19rem; overflow: auto; }
 .rule-items li { padding: .55rem 0; }
 .rule-body li + li { border-top: 1px solid var(--grid); }
+
+@media (max-width: 760px) {
+  .rule-layout, .rule-fields { grid-template-columns: minmax(0, 1fr); }
+  .rule-list li { flex-wrap: wrap; gap: 6px 10px; }
+  .rule-list b { flex-basis: 100%; }
+  .rule-list li > :nth-child(2) { margin-left: 0; }
+  .rule-body .tag { max-width: 100%; overflow-wrap: anywhere; }
+}

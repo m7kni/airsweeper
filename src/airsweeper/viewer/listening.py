@@ -14,6 +14,7 @@ from airsweeper.viewer.errors import Problem
 
 Row = dict[str, Any]
 VERSIONS = ("Original", "Less rumble", "Less hiss", "Voice band")
+CLEANED = "DPDFNet2"
 
 
 def normal(text: str) -> str:
@@ -72,6 +73,15 @@ def answer(asked: Row, kind: str, choices: list[Row]) -> Row:
     ):
         return {"verdict": verdict, "comfort": asked["comfort"], "clarity": asked["clarity"]}
     raise Problem("bad_answer", "Give an answer for this question.")
+
+
+def reference(vote: Row, choices: list[Row]) -> str:
+    """Only a typed reference or a reading explicitly marked exact verifies words."""
+    if vote["verdict"] == "words":
+        return vote["text"]
+    if vote["verdict"] == "best" and vote.get("exact"):
+        return choices[vote["choice"]].get("text", "")
+    return ""
 
 
 def strength(value: float | None) -> str:
@@ -156,6 +166,29 @@ def scores(rounds: list[Row]) -> Row:
         "verdicts": outcomes,
         "confidence": _assess(pairs),
     }
+
+
+def leaderboard(rows: list[tuple[Row, list[Row]]]) -> list[Row]:
+    """Pool typed word counts and decisive transcript votes by the version heard."""
+    counts: dict[tuple[str, str], Counter] = defaultdict(Counter)
+    for vote, choices in rows:
+        if vote["verdict"] != "words" and not (vote["verdict"] == "best" and len(choices) > 1):
+            continue
+        for index, choice in enumerate(choices):
+            for model in choice["models"]:
+                tally = counts[model, choice["versions"][model]]
+                if vote["verdict"] == "words":
+                    tally.update(words=vote["words"], errors=vote["errors"][index])
+                else:
+                    tally.update(decisions=1, wins=int(vote["choice"] == index))
+    return [
+        {
+            "model": model,
+            "version": version,
+            **{name: tally[name] for name in ("words", "errors", "decisions", "wins")},
+        }
+        for (model, version), tally in sorted(counts.items())
+    ]
 
 
 def version(data: bytearray, name: str) -> bytes:

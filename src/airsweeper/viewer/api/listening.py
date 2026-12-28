@@ -8,30 +8,37 @@ import math
 import random
 import secrets
 from collections import OrderedDict
+from contextlib import ExitStack
 from dataclasses import replace
+from tempfile import TemporaryFile
 from typing import Any
 from uuid import UUID
+from zipfile import ZipFile, ZipInfo
 
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
+from starlette.background import BackgroundTask
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from airsweeper.viewer import content, export, files, listening, paging, refresh
 from airsweeper.viewer.api import media
 from airsweeper.viewer.api.changes import _uuid, body, tables
 from airsweeper.viewer.api.search import _filter, _there
+from airsweeper.viewer.edits import items, store
 from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.listening_benchmark import ALLOWED as _ALLOWED
+from airsweeper.viewer.listening_benchmark import (
+    ANSWERED,
+    dataset,
+)
+from airsweeper.viewer.listening_benchmark import CALL as _CALL
+from airsweeper.viewer.listening_benchmark import EVENT as _EVENT
 from airsweeper.viewer.query import conversations, search
 
 Row = dict[str, Any]
 _SOUND = ("sound", "ratings")
-# Check the whole key and recording, not just the short key.
-_EVENT = "e.recording_id=r.id AND e.uid=left(s.key,32)::uuid AND e.event_key=s.key"
-_ALLOWED = f"p.name=ANY(%(audible)s) AND e.kind='call' AND NOT {content.ENCRYPTED}"
-_CALL = f"""JOIN recording r ON r.uid=s.recording JOIN event e ON {_EVENT}
-    JOIN call c ON c.event_id=e.id JOIN protocol p ON p.id=e.protocol_id AND {_ALLOWED}"""
 _POOL = f"""FROM viewer.selection_item s {_CALL}
     WHERE s.selection=%(selection)s AND c.mp3<>''"""
 _READING = "t.state IN ('done','no speech')"
@@ -131,7 +138,11 @@ async def options(request: Request) -> JSONResponse:
                 params,
             )
             models = [model async for (model,) in rows]
-    return JSONResponse({"calls": size, "models": models, "versions": listening.VERSIONS})
+    settings = request.app.state.settings
+    versions = list(listening.VERSIONS)
+    if settings.cleaner and settings.copies:
+        versions.append(listening.CLEANED)
+    return JSONResponse({"calls": size, "models": models, "versions": versions})
 
 
 def _settings(asked: Row) -> tuple[str, str, int, int, list[str]]:
@@ -151,7 +162,9 @@ def _settings(asked: Row) -> tuple[str, str, int, int, list[str]]:
         or len(options) > 9
     ):
         raise Problem("bad_options", "Choose up to nine different options.")
-    if kind in _SOUND and (len(options) != 3 or set(options) - set(listening.VERSIONS)):
+    if kind in _SOUND and (
+        len(options) != 3 or set(options) - {*listening.VERSIONS, listening.CLEANED}
+    ):
         raise Problem("bad_versions", "Choose three different sound versions.")
     if kind == "transcript" and len(options) < 2:
         raise Problem("bad_models", "Choose at least two models.")
@@ -188,7 +201,9 @@ async def _sample(
             "needed": len(models),
             "seed": seed,
             "size": size,
-            "audible": _AUDIBLE,
+            "audible": sorted(files.ANALOGUE)
+            if kind in _SOUND and listening.CLEANED in options
+            else _AUDIBLE,
         },
     )
     rng = random.Random(seed)
@@ -226,6 +241,13 @@ async def start(request: Request) -> JSONResponse:
     """Draw and save the blind order. A seed can repeat a draw from the same pool."""
     asked = await body(request)
     name, kind, size, seed, options = _settings(asked)
+    settings = request.app.state.settings
+    if (
+        kind in _SOUND
+        and listening.CLEANED in options
+        and not (settings.cleaner and settings.copies)
+    ):
+        raise Problem("cleaning_off", "Cleaning is not set up on this viewer.")
     async with tables(request.app.state.db.edit(25)) as conn:
         await _there(conn)
         sample = await _sample(conn, _uuid(asked.get("selection")), kind, options, seed, size)
@@ -295,12 +317,20 @@ async def show(request: Request) -> JSONResponse:
     key = request.path_params["id"]
     async with tables(request.app.state.db.read()) as conn:
         info = _info(await _test(conn, key))
+        row = None
         if info["done"] < info["total"]:
             place = info["place"] = info["done"] + 1
             row = await _round(conn, key, place)
             info["available"] = row is not None
             if row and info["kind"] == "transcript":
                 info["texts"] = [one["text"] for one in row[2]]
+    if (
+        row
+        and info["kind"] in _SOUND
+        and any(choice["models"] == [listening.CLEANED] for choice in row[2])
+    ):
+        state = await request.app.state.files.audio_state(row[0], row[1].hex)
+        info["available"] = state["cleaned"]["state"] == "available"
     return JSONResponse(info)
 
 
@@ -354,14 +384,17 @@ async def sound(request: Request) -> Response:
     if not row or not 1 <= slot <= (3 if kind in _SOUND else 1):
         raise Problem("no_sound", "This sound is no longer available.", 404)
     item, recording, choices = row
-    audio = await request.app.state.files.audio(item, recording.hex)
     if kind not in _SOUND:
-        return media.stream(request, audio)
+        return media.stream(request, await request.app.state.files.audio(item, recording.hex))
+    recipe = choices[slot - 1]["models"][0]
+    if recipe == listening.CLEANED:
+        audio = await request.app.state.files.audio(item, recording.hex, cleaned=True)
+    else:
+        audio = await request.app.state.files.audio(item, recording.hex)
     # All requests still check the current round, audio permission and source bytes above.
     cache = getattr(request.app.state, "listening_wavs", None)
     if cache is None:
         cache = request.app.state.listening_wavs = _Wavs()
-    recipe = choices[slot - 1]["models"][0]
     lookup = (key, place, slot, audio.digest, recipe)
     made = cache.get(lookup)
     if made is None:
@@ -404,19 +437,113 @@ async def results(request: Request) -> JSONResponse:
                 "source_number": number,
                 "choices": choices,
                 "answer": vote,
+                "reference": listening.normal(listening.reference(vote, choices)),
                 "answered": paging.stamp(when),
             }
             async for i, mode, snr, item, rec, number, choices, vote, when in rows
         ]
-    report = {**info, "seed": row[5], "rounds": rounds, **listening.scores(rounds)}
+    report = {
+        **info,
+        "editable": bool(request.app.state.settings.edit_dsn),
+        "seed": row[5],
+        "rounds": rounds,
+        **listening.scores(rounds),
+    }
     headers = {}
     if "export" in request.query_params:
         headers["content-disposition"] = f'attachment; filename="listening-{key}.json"'
     return JSONResponse(report, headers=headers)
 
 
+async def promote(request: Request) -> JSONResponse:
+    """Promote the references shown, leaving prior corrections and missing calls alone."""
+    key = request.path_params["id"]
+    revision = _uuid((await body(request)).get("revision"))
+    async with tables(request.app.state.db.edit(25)) as conn:
+        await _there(conn)
+        await store.lock(conn)
+        test = await conn.execute(
+            """SELECT id FROM viewer.listening_test WHERE id=%s AND revision=%s
+                AND seed IS NOT NULL AND kind IN ('words','transcript') FOR UPDATE""",
+            (key, revision),
+        )
+        if not await test.fetchone():
+            raise Problem("stale", "Reload the test before promoting references.", 409)
+        rows = await conn.execute(
+            f"""SELECT s.key,s.recording,s.answer,s.choices FROM viewer.listening_round s {_CALL}
+                WHERE s.test=%(test)s AND s.answer IS NOT NULL AND NOT EXISTS (
+                    SELECT FROM viewer.correction d WHERE d.key=s.key AND d.recording=s.recording
+                    AND d.field='transcript') ORDER BY s.place""",
+            {"test": key, "audible": _AUDIBLE},
+        )
+        references = {
+            (item, rec): text
+            async for item, rec, vote, choices in rows
+            if (text := listening.reference(vote, choices)) and listening.normal(text)
+        }
+        if not references:
+            return JSONResponse({"count": 0, "change": None})
+        located = await items.locate(conn, list(references))
+        seq, change_id = await store.new_set(
+            conn,
+            {"kind": "correction", "subject": "transcript", "value": {"listening": str(key)}},
+            "hand",
+        )
+        for place, text in references.items():
+            edit = store.Edit("correction", text, "transcript")
+            if place not in located or await store.write(conn, seq, edit, {located[place]: None}):
+                raise Problem("stale", "A call changed. Reload the test and try again.", 409)
+    return JSONResponse({"count": len(references), "change": str(change_id)})
+
+
+async def leaderboard(request: Request) -> JSONResponse:
+    """Reveal only answered transcript comparisons and typed references."""
+    async with tables(request.app.state.db.read()) as conn:
+        await _there(conn)
+        rows = await conn.execute(f"SELECT s.answer,s.choices {ANSWERED}", {"audible": _AUDIBLE})
+        scores = listening.leaderboard(await rows.fetchall())
+    return JSONResponse({"models": scores})
+
+
+async def benchmark(request: Request) -> Response:
+    """Download this test's verified references and original audio in a private ZIP."""
+    query = request.query_params
+    try:
+        minimum = float(query["min_snr"]) if query.get("min_snr") else None
+        maximum = float(query["max_snr"]) if query.get("max_snr") else None
+    except ValueError as error:
+        raise Problem("bad_snr", "Enter signal to noise ratios in dB.") from error
+    state = request.app.state
+    with ExitStack() as stack:
+        output = stack.enter_context(TemporaryFile())
+        with ZipFile(output, "w") as archive:
+            await dataset(
+                state.db,
+                state.files,
+                lambda name, data: archive.writestr(ZipInfo(name), data),
+                test=request.path_params["id"],
+                mode=query.get("mode", ""),
+                minimum=minimum,
+                maximum=maximum,
+                limit=state.settings.export_limit_bytes,
+            )
+        output.seek(0)
+        cleanup = stack.pop_all()
+    return StreamingResponse(
+        iter(lambda: output.read(65536), b""),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="benchmark.zip"',
+            "Cache-Control": "no-store",
+        },
+        background=BackgroundTask(cleanup.close),
+    )
+
+
 routes = [
     Route("/listening", index),
+    Route("/listening/leaderboard", leaderboard),
+    Route("/listening/{id:uuid}/benchmark", benchmark),
     Route("/listening/pool", pool, methods=["POST"]),
     Route("/listening/pool/{selection:uuid}", options),
     Route("/listening", start, methods=["POST"]),
@@ -425,4 +552,5 @@ routes = [
     Route("/listening/{id:uuid}/undo", change, methods=["POST"]),
     Route("/listening/{id:uuid}/{place:int}/audio/{slot:int}", sound),
     Route("/listening/{id:uuid}/results", results),
+    Route("/listening/{id:uuid}/promote", promote, methods=["POST"]),
 ]

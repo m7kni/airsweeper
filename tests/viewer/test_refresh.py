@@ -356,7 +356,13 @@ def test_refresh_dependencies_wait_for_search(
             )
         }
 
-    readers = {"receptions", "text-coverage", "tag_rules_v3", "watch_follows"}
+    readers = {
+        "receptions",
+        "text-coverage",
+        "meaning-passages-v2",
+        "tag_rules_v3",
+        "watch_follows",
+    }
     with monkeypatch.context() as patch:
         patch.setitem(refresh._STEPS, "search", broken)
         catch_up(world)
@@ -836,6 +842,7 @@ def test_a_transcript_without_a_new_load(world: World, evening_in: list) -> None
     assert {step for (step,) in pending} == {
         "receptions",
         "text-coverage",
+        "meaning-passages-v2",
         "tag_rules_v3",
         "watch_follows",
     }

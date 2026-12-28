@@ -64,7 +64,61 @@ The command also lists signals that were perhaps made in the receiver or by elec
 airsweeper import /path/to/folder
 ```
 
-Use a single SigMF channel and capture, with at least 0.1 seconds of samples beside the metadata. Rates from 1 kS/s to 1 GS/s and formats `ci8`, `cu8`, `ci16_le` and `cf32_le` are accepted. Import keeps recognised fields such as gain, scale and gaps. It omits the author and position.
+Use one SigMF channel and tuning, with at least 0.1 seconds of samples beside the metadata. Rates from 1 kS/s to 1 GS/s and formats `ci8`, `cu8`, `ci16_le`, `ci16_be`, `ci32_le`, `cf32_le` and `cf32_be` are accepted. For plain pairs, import can also centre `cu16_le` on zero and supply a zero Q component for real `ri16_le` or `rf32_le` samples. These conversions keep the original pair. Import keeps recognised fields such as gain, scale and gaps. It omits the author and position.
+
+## Exchange recordings
+
+```sh
+airsweeper export first --out /out/first.sigmf
+airsweeper export first --include second --out /other/both.sigmf-collection
+airsweeper import /other/both.sigmf-collection
+```
+
+Use the recording name without its suffix. A `.sigmf` file is an uncompressed tar of one pair. A collection needs the plain pairs beside it. Send the whole folder if sharing is permitted. Raw samples can contain private data. Use fresh names on a filesystem that supports hard links. Export includes the current analysis annotations. Import checks the collection's metadata hashes and each supplied dataset hash. It copies the samples, not the analysis results. Imports of bundles, archives, checksummed pairs and recordings with hardware readbacks are copy only. The move option remains available for ordinary unmarked plain pairs. These paths have been tested with synthetic recordings.
+
+Use `airsweeper export first --out /out/first.analysis.json` to save just the current SigMF metadata and analysis annotations. Choose a fresh output name to refresh them. Keep this companion with the exact dataset it describes. It is not another recording. Where the analysis identifies a standard or modulation, the annotation gives those details, not the emitter. A recording without a supplied calibration omits the capture details rather than guessing them. Synthetic captures use unit scale, zero attenuation and no antenna.
+
+For a smaller private copy of `ci16_le` samples, use `airsweeper export first --out /out/first.iqz`.
+This groups equal bit positions before compressing each second separately. Synthetic 12 and 14 bit samples took less space than plain Zstd. Other inputs may not. The original stays in place. This is an airsweeper format, not a SigMF archive. Run `airsweeper import /out/first.iqz` to recover the plain pair and check its sample hash. Allow space for the temporary uncompressed copy as well as the imported recording.
+
+To copy only observed signals after analysis, run `airsweeper export first --clips --out /out/clips/signals.sigmf-collection`. Each clip includes extra bandwidth and up to 125 ms before and after the observation. Overlapping windows for the same observation share a clip. An observation with no times keeps the whole duration. Unknown signals are included. Point `listen` at the clip folder, not at the manifest. The command keeps the original and does not change automatic removal settings. The clips may take more space than the original on a busy band. Replay was checked with synthetic AX.25 packets.
+
+## Manage wideband copies
+
+`retain` is an offline command for a separate cache of wideband IQZ copies. It never removes an original recording, an ordinary export, a spectrum, a clip or catalogue results. Stop recording and analysis before running it. It needs a finished analysis and `ci16_le` samples. The original must remain available. Keep the older `storage.delete_oldest` setting off. That setting and the separate `remove` command do not consult these pins.
+
+```toml
+[retention]
+enabled = true
+budget_mb = 5000
+ttl_hours = 72
+pass_hours = [["quick", 24]]
+pin = ["first"]
+auto_pin = ["unknown", "decoded", "rare"]
+```
+
+```sh
+airsweeper retain --cache first --dry-run
+airsweeper retain --cache first --apply
+airsweeper retain --dry-run
+airsweeper retain --apply
+```
+
+The first two commands preview and then add a managed copy. The next two check all managed copies, then replace eligible ones with clip collections. The example pins `first`, so it stays wide. Expiry runs before the oldest remaining unpinned copies give way to meet the budget. Pins win over both limits. A recording without observations stays wide. The budget excludes originals and permanent clips. Allow room for the clips alongside the copy. They can be larger than the copy.
+
+Each managed folder under `derived-iq/` belongs to one UTC date and catalogue row. Leave the receipt and original in place. If an interruption leaves both clips and the wide copy, the command refuses to replace them. Check the files before making further changes. Synthetic tests replayed a checked packet from a clip without the parent.
+
+For `cf32_le`, full scale defaults to 1. Import and the sweep check the complex
+sample magnitude after applying `airsweeper:scale` and `airsweeper:full_scale`.
+A different scale can make one burst look like several carriers. To allow short
+peaks, airsweeper refuses a recording if at least 32 samples in a block of 256
+exceed four times full scale. Blocks start at the first sample and include any
+short final block. It also refuses non-finite samples.
+
+Import checks before copying or moving the recording. The sweep stops on a bad
+recording rather than reporting silence. Neither changes the samples to make
+them fit. Check the exporting program's scale and correct the metadata on a copy
+before trying again. Integer recordings keep their declared scales.
 
 ## Check known channels
 
@@ -567,6 +621,35 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5433:127.0.0.1:5433 FIRST
 
 Run the [second worker commands](shared-harvest.md#add-the-second-worker)
 on the second host. Run the controls, loader and viewer on the first.
+
+## Check local harvest space
+
+A storage outage no longer holds a worker indefinitely. After the last
+publication retry, fix the storage problem before retrying the failed job.
+A sealed result without a receipt is not a completed job.
+
+When a node reports retained bytes, stop that node and list its local
+attempts. Use its own settings and the same plan and results mount.
+
+```sh
+airsweeper cluster NODE.json clean-preview
+```
+
+The list shows sizes, not permission to delete. Check the reason for a
+missing or damaged published copy first. Restore the share if necessary.
+To check one entry again and remove it only if safe, substitute the exact
+attempt name from the list:
+
+```sh
+airsweeper cluster NODE.json clean-attempt --attempt 1-2.accepted
+```
+
+The command checks the completed job and reads the published result again.
+It refuses a busy node, an uncertain copy or a sealed losing attempt.
+Stale and interrupted attempts are never removed automatically. Only known
+unsealed working files for a completed ordinal can be cleared from those
+attempts. A refusal leaves the attempt for investigation. Never clear a
+spool by deleting its contents or move files out of the results mount.
 
 ## Move a shared harvest to another release
 

@@ -130,6 +130,13 @@ def _connect(
             ).fetchone()
         ):
             _install_links(db)
+        if not read_only and any(
+            row["from"] == "copy_of" and row["on_delete"] == "CASCADE"
+            for row in db.execute("PRAGMA foreign_key_list(conversation_members)")
+        ):
+            from airsweeper.listen_conversations import upgrade_members
+
+            upgrade_members(db)
         if read_only:
             listen_pages.register(db)
         return db
@@ -855,6 +862,9 @@ POSITION_CHECKS = {
     "m20": "Meteomodem checksum",
     "beacon-406": "BCH-1 and BCH-2",
     "beacon-406-sgb": "BCH(250,202)",
+    "ads-b": "CRC-24",
+    "mode-s": "CRC-24",
+    "uat": "Reed-Solomon",
     "aprs": "AX.25 FCS",
     "dmr-lrrp": "DMR CRC32",
     "ysf": "YSF GPS sum",

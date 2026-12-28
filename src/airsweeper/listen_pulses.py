@@ -6,7 +6,7 @@ from scipy import ndimage, signal
 from airsweeper.detectors import burst_formats, polled_fsk, srd
 
 NAME = "listen_pulses"
-VERSION = 1
+VERSION = 2
 MODES = ("repeated-ppm", "fsk-30000", "fsk-2504", "polled-20000")
 
 
