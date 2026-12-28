@@ -67,7 +67,10 @@ CHANGE_FIELDS = {
 _LIMIT = I | {"minimum": 0, "default": 100, "description": "Capped at 500."}
 _SKIP = I | {"minimum": 0, "default": 0, "maximum": 999999999}
 _QUEUED = obj(id=UUID, job=UUID)
-_TURN = {"202": response(_QUEUED, description="Poll the job, then read the change.")}
+_TURN = {
+    "202": response(_QUEUED, description="Poll the job, then read the change."),
+    "409": response(ref("Error"), description="Cannot undo or redo now, or idempotency_conflict."),
+}
 _ITEMS = arr(obj(key=KEY, optional={"recording": REC})) | {"maxItems": 200}
 _TARGET = {"items": _ITEMS, "selection": UUID, "was": ANY}
 _ON_ITEMS = {
@@ -331,7 +334,7 @@ OPERATIONS = {
             "202": response(obj(id=UUID, job=UUID, replaces=I)),
             "409": response(
                 ref("Error"),
-                description="Ambiguous key or conflicting edit. Compare yours and current.",
+                description="Ambiguous key, conflicting edit (compare yours and current), or idempotency_conflict.",
             ),
         },
     ),
@@ -440,3 +443,16 @@ OPERATIONS = {
     "GET /exports/{id}/check": op(ref("Export")),
     "GET /exports/{id}/file": file_ranges(_DOWNLOAD),
 }
+
+for _path in ("/changes", "/changes/undo", "/changes/{id}/undo", "/changes/{id}/redo"):
+    OPERATIONS[f"POST {_path}"]["parameters"].append(
+        {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": False,
+            "schema": S | {"pattern": "^[A-Za-z0-9._~-]{1,128}$"},
+            "description": "Choose a fresh key per write. For 24 hours the same path and JSON "
+            "return the original successful status and reply, including any job. Reusing this "
+            "key elsewhere in the edit store or with different content gives 409 idempotency_conflict.",
+        }
+    )

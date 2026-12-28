@@ -29,6 +29,40 @@ async def lock(conn: AsyncConnection) -> None:
     await conn.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK,))
 
 
+@dataclass(frozen=True, slots=True)
+class Receipt:
+    """A client's key bound to one request in this edit store."""
+
+    key: str
+    fingerprint: bytes
+
+    async def previous(self, conn: AsyncConnection) -> tuple[int, bytes] | None:
+        """Keep the edit lock from lookup through saving the reply in this transaction."""
+        await lock(conn)
+        await conn.execute("DELETE FROM viewer.idempotency WHERE expires <= statement_timestamp()")
+        row = await (
+            await conn.execute(
+                "SELECT fingerprint,status,reply FROM viewer.idempotency WHERE key=%s", (self.key,)
+            )
+        ).fetchone()
+        if not row:
+            return None
+        if row[0] != self.fingerprint:
+            raise Problem(
+                "idempotency_conflict",
+                "This Idempotency-Key was used for a different request. Use a new key.",
+                409,
+            )
+        return row[1], row[2]
+
+    async def save(self, conn: AsyncConnection, status: int, reply: bytes) -> None:
+        """Remember the original answer, not a reference to mutable history."""
+        await conn.execute(
+            "INSERT INTO viewer.idempotency(key,fingerprint,status,reply) VALUES(%s,%s,%s,%s)",
+            (self.key, self.fingerprint, status, reply),
+        )
+
+
 def _flag(value: Any) -> Any:
     if value is not True:
         raise Problem("bad_value", "This can only be on or off.")

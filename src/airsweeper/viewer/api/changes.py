@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -10,7 +12,7 @@ from uuid import UUID
 
 from psycopg import AsyncConnection, errors
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from airsweeper.viewer.edits import bulk, items, store
@@ -56,7 +58,7 @@ def _number(request: Request, name: str, default: int, most: int) -> int:
     return min(int(text), most)
 
 
-async def make(request: Request) -> JSONResponse:
+async def make(request: Request) -> Response:
     """Change a tag, favourite, note, name or correction.
 
     "value" null removes it. "was" is the value the page showed before a note, name or correction
@@ -64,7 +66,39 @@ async def make(request: Request) -> JSONResponse:
     by "tag", its name. A name or correction has its identity or field in "subject".
     With a selection and no "was", each item must still have the value it had in the list.
     """
-    asked = await body(request)
+    return await _write(request, None)
+
+
+async def _write(request: Request, action: store.Action | None) -> Response:
+    keys = request.headers.getlist("Idempotency-Key")
+    public = request.path_params.get("id")
+    asked = await body(request) if action is None or (keys and await request.body()) else {}
+    receipt = None
+    if keys:
+        if len(keys) != 1 or not re.fullmatch(r"[A-Za-z0-9._~-]{1,128}", keys[0]):
+            raise Problem(
+                "bad_idempotency_key", "Send one Idempotency-Key of 1 to 128 URL-safe characters."
+            )
+        # Bind undo-latest to the operation, not the change it would pick on a retry.
+        content = json.dumps([action, str(public), asked], sort_keys=True, separators=(",", ":"))
+        receipt = store.Receipt(keys[0], hashlib.sha256(content.encode()).digest())
+    elif action is None:
+        _validate(asked)
+    async with tables(request.app.state.db.edit()) as conn:
+        if receipt:
+            previous = await receipt.previous(conn)
+            if previous:
+                status, reply = previous
+                return Response(reply, status, media_type="application/json")
+            if action is None:
+                _validate(asked)
+        result = await _make(conn, asked) if action is None else await _turn(conn, public, action)
+        if receipt:
+            await receipt.save(conn, result.status_code, bytes(result.body))
+        return result
+
+
+def _validate(asked: dict[str, Any]) -> None:
     kind = asked.get("kind")
     if kind in ("rule", "veto"):
         raise Problem("bad_kind", "Change automatic tags through Automatic rules.")
@@ -74,20 +108,23 @@ async def make(request: Request) -> JSONResponse:
         raise Problem("bad_kind", "Use the bookmarks address to save a measurement.")
     if "value" not in asked:
         raise Problem("bad_value", "Say what the new value is. Use null to remove it.")
-    async with tables(request.app.state.db.edit()) as conn:
-        # Before the tag is made, so that two writers cannot block each other.
-        await store.lock(conn)
-        subject = await store.tag(conn, asked.get("tag")) if kind == "tag" else asked.get("subject")
-        if not isinstance(kind, str) or not isinstance(subject, str | None):
-            raise Problem("bad_kind", "There is no such kind of change.")
-        edit = store.Edit(kind, asked["value"], subject or "")
-        if "selection" in asked:
-            was = {"was": asked["was"]} if "was" in asked else None
-            change, job, replaces = await bulk.start(conn, edit, _uuid(asked["selection"]), was)
-            reply = {"id": str(change), "job": str(job), "replaces": replaces}
-            return JSONResponse(reply, 202)
-        change = await store.save(conn, edit, await _items(conn, edit, asked), asked.get("was"))
-        return JSONResponse(await store.details(conn, change))
+
+
+async def _make(conn: AsyncConnection, asked: dict[str, Any]) -> JSONResponse:
+    # Before the tag is made, so that two writers cannot block each other.
+    await store.lock(conn)
+    kind = asked.get("kind")
+    subject = await store.tag(conn, asked.get("tag")) if kind == "tag" else asked.get("subject")
+    if not isinstance(kind, str) or not isinstance(subject, str | None):
+        raise Problem("bad_kind", "There is no such kind of change.")
+    edit = store.Edit(kind, asked["value"], subject or "")
+    if "selection" in asked:
+        was = {"was": asked["was"]} if "was" in asked else None
+        change, job, replaces = await bulk.start(conn, edit, _uuid(asked["selection"]), was)
+        reply = {"id": str(change), "job": str(job), "replaces": replaces}
+        return JSONResponse(reply, 202)
+    change = await store.save(conn, edit, await _items(conn, edit, asked), asked.get("was"))
+    return JSONResponse(await store.details(conn, change))
 
 
 async def _items(conn: AsyncConnection, edit: store.Edit, asked: dict[str, Any]) -> list[Any]:
@@ -132,34 +169,32 @@ async def details(request: Request) -> JSONResponse:
         )
 
 
-async def _turn(request: Request, action: store.Action) -> JSONResponse:
-    public = request.path_params.get("id")
-    async with tables(request.app.state.db.edit()) as conn:
+async def _turn(conn: AsyncConnection, public: UUID | None, action: store.Action) -> JSONResponse:
+    if public is None:
+        public = await store.latest_undoable(conn)
         if public is None:
-            public = await store.latest_undoable(conn)
-            if public is None:
-                return JSONResponse({"id": None})
-        job = await bulk.turn(conn, public, action)
-        if job:
-            return JSONResponse({"id": str(public), "job": str(job)}, 202)
-        # "changes" holds only the items that could not be turned. The same request tries them again.
-        shown = await store.details(conn, public, held=True)
-        return JSONResponse(shown | {"retry": shown["counts"]["held"] > 0})
+            return JSONResponse({"id": None})
+    job = await bulk.turn(conn, public, action)
+    if job:
+        return JSONResponse({"id": str(public), "job": str(job)}, 202)
+    # "changes" holds only the items that could not be turned. A fresh request retries them.
+    shown = await store.details(conn, public, held=True)
+    return JSONResponse(shown | {"retry": shown["counts"]["held"] > 0})
 
 
-async def undo(request: Request) -> JSONResponse:
+async def undo(request: Request) -> Response:
     """Undo a change where nothing later stands in the way. Ask again to retry the rest."""
-    return await _turn(request, "undo")
+    return await _write(request, "undo")
 
 
-async def undo_latest(request: Request) -> JSONResponse:
+async def undo_latest(request: Request) -> Response:
     """Undo the latest hand change in force, or return no identifier when there is none."""
-    return await _turn(request, "undo")
+    return await _write(request, "undo")
 
 
-async def redo(request: Request) -> JSONResponse:
+async def redo(request: Request) -> Response:
     """Make a change again on the items where it was undone."""
-    return await _turn(request, "redo")
+    return await _write(request, "redo")
 
 
 async def retry(request: Request) -> JSONResponse:
