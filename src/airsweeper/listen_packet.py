@@ -8,6 +8,7 @@ from airsweeper.detectors import hdlc
 NAME = "ax25"
 VERSION = 2
 MODES = ("ax25",)
+COUNTED_MODES = frozenset(MODES)
 
 
 def fields(raw: bytes, speed: int) -> dict | None:
@@ -73,6 +74,51 @@ def distinct(hits, rate):
             yield sample / rate, decoded
 
 
+def check_totals(attempts, rate):
+    """One verdict per opening at a given baud. A passing phase wins."""
+    passed = failed = 0
+    previous = {}
+    for sample, speed, ok in sorted(attempts):
+        first, accepted = previous.get(speed, (-rate, False))
+        if sample - first >= rate * 0.004:
+            first, accepted = sample, False
+            failed += 1
+        if ok and not accepted:
+            passed += 1
+            failed -= 1
+            accepted = True
+        previous[speed] = first, accepted
+    return passed, failed
+
+
+_FLAG = bytes([0, 1, 1, 1, 1, 1, 1, 0])
+_FIVE = bytes([1]) * 5
+
+
+def _frames(levels):
+    """Like hdlc.frames, but expose the FCS verdict for addressable AX.25 frames.
+
+    The detector drops failures. Keep the same ISO/IEC 13239 flag, stuffing
+    and whole-octet rules here, without mistaking arbitrary HDLC for AX.25.
+    """
+    stream = b"\0" + (1 - (levels[1:] ^ levels[:-1])).tobytes()
+    opening = stream.find(_FLAG)
+    while opening >= 0:
+        start = opening + 8
+        opening = stream.find(_FLAG, opening + 1)
+        if not 17 * 8 <= opening - start <= 400 * 8 * 6 // 5:
+            continue
+        stuffed = stream[start:opening]
+        if _FIVE + b"\1" in stuffed or stuffed.endswith(_FIVE):
+            continue
+        bits = stuffed.replace(_FIVE + b"\0", _FIVE)
+        if len(bits) % 8 or not 17 * 8 <= len(bits) <= 400 * 8:
+            continue
+        data = np.packbits(np.frombuffer(bits, np.uint8), bitorder="little").tobytes()
+        if hdlc.parse_ax25(data[:-2]) is not None:
+            yield start, data
+
+
 def _hf(iq, rate):
     """SSB centred between the 1600 and 1800 Hz tones. Allow 13 s for a stuffed frame."""
     if iq.size < rate * 0.45:
@@ -88,16 +134,13 @@ def _hf(iq, rate):
         base = signal.resample_poly(part, 6000 // common, down, window=taps)
         audio = (base * np.exp(2j * np.pi * 1700 / 6000 * np.arange(base.size))).real.astype("f4")
         for bits in hdlc.afsk(audio, 6000, 300, [(0, audio.size)]):
-            for at, _, raw in hdlc.frames(bits, 17, 400):
+            for at, data in _frames(bits):
                 sample = left + round(at * rate / 300)
                 if start <= sample < start + 30 * rate:
-                    yield sample, 300, raw
+                    yield sample, 300, data
 
 
-def read(iq, rate, mode="ax25"):
-    if mode not in MODES:
-        raise ValueError("expected ax25")
-    hits = []
+def _candidates(iq, rate):
     for left, start, hz in blocks(iq, rate):
         for baud in (1200, 4800, 9600):
             step = rate / baud
@@ -112,10 +155,28 @@ def read(iq, rate, mode="ax25"):
                     hdlc.Packet9600.unscramble, hdlc.slices(values, [(0, values.size)], step)
                 )
             for bits in streams:
-                for at, _, raw in hdlc.frames(bits, 17, 400):
+                for at, data in _frames(bits):
                     sample = left + round(at * step)
                     if start <= sample < start + 4 * rate:
-                        hits.append((sample, baud, raw))
-    hits.extend(_hf(iq, rate))
-    for delay, item in distinct(hits, rate):
-        yield delay, "AX.25 FCS and addresses", item
+                        yield sample, baud, data
+    yield from _hf(iq, rate)
+
+
+def read_counted(iq, rate, mode="ax25"):
+    """Return rows and FCS totals for complete frames with valid AX.25 addressing."""
+    if mode not in COUNTED_MODES:
+        raise ValueError("expected ax25")
+    hits = []
+    attempts = []
+    for sample, speed, data in _candidates(iq, rate):
+        ok = hdlc.check_passes(data)
+        attempts.append((sample, speed, ok))
+        if ok:
+            hits.append((sample, speed, data[:-2]))
+    rows = [(delay, "AX.25 FCS and addresses", item) for delay, item in distinct(hits, rate)]
+    return rows, check_totals(attempts, rate)
+
+
+def read(iq, rate, mode="ax25"):
+    rows, _ = read_counted(iq, rate, mode)
+    yield from rows
