@@ -15,7 +15,7 @@ def test_unset_auth_is_local_only(tmp_path: Path):
         assert policy.role(address) is Role.OWNER
         assert policy.role("192.0.2.1") is None
         assert policy.role(None) is None
-    with pytest.raises(ConfigError, match="viewer.auth"):
+    with pytest.raises(ConfigError, match=r"viewer\.auth"):
         resolve(None, listen="0.0.0.0", base=tmp_path)
 
 
@@ -45,10 +45,10 @@ def test_token_files_select_roles(tmp_path: Path):
     assert policy.role("127.0.0.1") is None
     assert policy.role(None, token="other") is None
     assert "first" * 8 not in repr(policy)
-    with pytest.raises(ConfigError, match="viewer.auth"):
+    with pytest.raises(ConfigError, match=r"viewer\.auth"):
         resolve(settings | {"reader_token_file": "first"}, listen="::1", base=tmp_path)
     (tmp_path / "first").chmod(0o644)
-    with pytest.raises(ConfigError, match="viewer.auth"):
+    with pytest.raises(ConfigError, match=r"viewer\.auth"):
         resolve(settings, listen="::1", base=tmp_path)
 
 
@@ -76,13 +76,23 @@ def test_proxy_requires_direct_peer_and_mapped_identity(tmp_path: Path):
         {"identities": {"one": "admin"}},
         {"identities": {}},
     ):
-        with pytest.raises(ConfigError, match="viewer.auth"):
+        with pytest.raises(ConfigError, match=r"viewer\.auth"):
             resolve(settings | invalid, listen="::1", base=tmp_path)
 
 
-@pytest.mark.parametrize("raw", [{}, {"mode": "unknown"}, {"mode": "proxy"}, {"mode": "token"}, {"mode": "token", "owner_token_file": "missing"}, {"mode": "token", "extra": True}])
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {},
+        {"mode": "unknown"},
+        {"mode": "proxy"},
+        {"mode": "token"},
+        {"mode": "token", "owner_token_file": "missing"},
+        {"mode": "token", "extra": True},
+    ],
+)
 def test_invalid_settings_never_fall_back_to_local_owner(raw, tmp_path: Path):
     from airsweeper.viewer.auth import resolve
 
-    with pytest.raises(ConfigError, match="viewer.auth"):
+    with pytest.raises(ConfigError, match=r"viewer\.auth"):
         resolve(raw, listen="127.0.0.1", base=tmp_path)
