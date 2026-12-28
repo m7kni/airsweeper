@@ -166,8 +166,12 @@ def test_sensor_stop_ownership(tmp_path, monkeypatch, failed_left):
             assert scan([], None) == []
         # Older rows without a cut of origin cannot be assigned by time alone.
         assert scan([(4, 6)], []) == [(edge, 6)]
-        db.execute("update messages set fields=json_remove(fields,'$.window_first','$.window_samples')")
+        db.execute(
+            "update messages set fields=json_remove(fields,'$.window_first','$.window_samples')"
+        )
         assert scan(None, [(0.5, 7)]) == [(edge, 6), (edge, 7)]
+        assert scan([(4, 8)], None) == [(edge, 6), (edge, 7), (edge, 8)]
+        assert scan([], None) == [(edge, 6), (edge, 7)]
         assert scan([(4, 4)], [(0.5, 5)]) == [(edge, 4), (edge, 5)]
         assert store.claim(db, path, requests, 0, False, False, tmp_path, True, False) is None
 

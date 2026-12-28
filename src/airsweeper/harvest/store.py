@@ -414,6 +414,48 @@ def _merged(bounds: list[tuple[int, int]]) -> list[tuple[int, int]]:
     return spans
 
 
+def _sensor_bounds(
+    db: sqlite3.Connection,
+    prior: sqlite3.Row | None,
+    request: Request,
+    completed: set[tuple[int, int]],
+) -> tuple[list[tuple[int, int]], dict[int, set[str]]]:
+    """Return ordinary ranges and samples with event indices to preserve."""
+    bounds = []
+    separate: dict[int, set[str]] = {}
+    for first, stop in _merged(list(completed)):
+        # The last timestamp can belong to this cut even at EOF. In overlaps
+        # the same timestamp may also belong to a neighbour that failed. Never
+        # infer ownership of an older report without its original window.
+        shared: dict[int, set[str]] = {stop: set()}
+        owned = []
+        if prior:
+            for mid, at, start, length, index in db.execute(
+                """select id, sample_offset, json_extract(fields,'$.window_first'),
+                          json_extract(fields,'$.window_samples'), json_extract(fields,'$.event_index')
+                   from messages
+                   where recording=? and frequency_hz=? and decoder=? and sample_offset between ? and ?""",
+                (prior[0], request.tuning.centre, request.decoder, first, stop),
+            ):
+                if (
+                    isinstance(start, int)
+                    and isinstance(length, int)
+                    and (start, start + length) in completed
+                ):
+                    owned.append((mid, at))
+                else:
+                    shared.setdefault(at, set()).add(str(index))
+            db.executemany(
+                "delete from messages where id=?", [(mid,) for mid, at in owned if at in shared]
+            )
+        for at in sorted(shared):
+            if first < at:
+                bounds.append((first, at))
+            first = at + 1
+        separate.update(shared)
+    return bounds, separate
+
+
 def _mark_keyring(db: sqlite3.Connection, work: Work, request: Request, identity: tuple) -> None:
     """Note that a keyring made stored results, by its keyed digest and nothing else of it."""
     made = keyring_input(request.decoder).decode()
@@ -579,17 +621,37 @@ def finish(
                     )
                 cuts = [c for c in work.saved if (c["hz"], c["width"]) == identity[1:3]]
                 bounds = ranges(cuts, m.rate_hz) if work.saved else [(0, 2**63 - 1)]
+                separate: dict[int, set[str]] = {}
+                completed: set[tuple[int, int]] = set()
                 if request.reason or incomplete:
                     # A policy refusal says nothing about a previous accepted read.
-                    bounds = _merged(
-                        [
-                            (a, b)
-                            for (r, _), v in rows.items()
-                            if r == request
-                            for a, b, _, state in v.attempts
-                            if state in {"found", "empty"}
-                        ]
-                    )
+                    completed = {
+                        (a, b)
+                        for (r, _), v in rows.items()
+                        if r == request
+                        for a, b, _, state in v.attempts
+                        if state in {"found", "empty"}
+                    }
+                    if incomplete:
+                        bounds, separate = _sensor_bounds(db, prior, request, completed)
+                    else:
+                        bounds = _merged(list(completed))
+                if request.decoder == SENSOR or incomplete:
+                    # Give simultaneous reports distinct keys on full passes as
+                    # well as retries. Keep the original timestamp and provenance.
+                    counts: dict[tuple[int, int], int] = {}
+                    for index, (kind, item) in enumerate(events):
+                        at = item["sample_offset"]
+                        if kind not in {"messages", "positions"} or "window_first" not in item:
+                            continue
+                        origin = item["window_first"]
+                        if at in separate or origin + item["window_samples"] == at:
+                            ordinal = counts.get((origin, at), 0)
+                            while f"cut:{origin}:{ordinal}" in separate.get(at, ()):
+                                ordinal += 1
+                            counts[origin, at] = ordinal + 1
+                            event_index = f"cut:{origin}:{ordinal}"
+                            events[index] = (kind, dict(item, event_index=event_index))
                 written = 0
                 for start, stop in bounds:
                     selected = [
@@ -613,24 +675,18 @@ def finish(
                         first=start,
                         stop=stop,
                     )
-                if incomplete and written != len(events):
-                    # A sensor can timestamp a report exactly at its cut's stop,
-                    # even at EOF. Insert it without extending replacement into
-                    # the failed cut. Give it a stable key distinct from reports
-                    # from the next cut at the same sample.
-                    ends = {stop for _, stop in bounds}
-                    counts: dict[int, int] = {}
-                    boundary = []
-                    for kind, item in events:
-                        at = item["sample_offset"]
-                        if (
-                            at in ends
-                            and item["frequency_hz"] == identity[1]
-                            and item["window_first"] + item["window_samples"] == at
-                        ):
-                            ordinal = counts.get(at, 0)
-                            counts[at] = ordinal + 1
-                            boundary.append((kind, dict(item, event_index=f"stop:{ordinal}")))
+                if separate:
+                    boundary = [
+                        (kind, item)
+                        for kind, item in events
+                        if item["sample_offset"] in separate
+                        and item["frequency_hz"] == identity[1]
+                        and (item["window_first"], item["window_first"] + item["window_samples"])
+                        in completed
+                        and item["window_first"]
+                        <= item["sample_offset"]
+                        <= item["window_first"] + item["window_samples"]
+                    ]
                     written += listen_store.insert(
                         db, run_id, work.folder / "audio", boundary, recording
                     )
