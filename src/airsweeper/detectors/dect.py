@@ -78,7 +78,7 @@ def _train(x: IQ) -> tuple[list[int], float]:
 
 class Dect:
     name = "dect"
-    version = 1
+    version = 2
     scope: Literal["slice"] = "slice"
     types = ("dect",)
     needs: tuple[str, ...] = ()
@@ -97,10 +97,9 @@ class Dect:
             if 2 * abs(hz - survey.centre_hz) + SPACING > survey.usable_hz:
                 continue
             # Probe one tenth of a second. Follow a confirmed beacon in
-            # bounded blocks, keeping each observed train and its duty apart.
+            # bounded blocks. Only packets cover other signals, not the gaps.
             spans: list[Span] = []
             levels: list[float] = []
-            count = 0
             for block in range(10):
                 at = block / 10
                 length = min(0.1, seconds - at)
@@ -111,11 +110,11 @@ class Dect:
                     if not spans:
                         break
                     continue
-                spans.append(Span(at + train[0] / RATE, at + (train[-1] + PACKET) / RATE))
+                spans.extend(Span(at + t / RATE, at + (t + PACKET) / RATE) for t in train)
                 levels.append(snr)
-                count += len(train)
             if not spans:
                 continue
+            count = len(spans)
             low, high = hz - SPACING // 2, hz + SPACING // 2
             peak = survey.max_db[survey.index(low) : survey.index(high) + 1].max()
             target = Candidate(
