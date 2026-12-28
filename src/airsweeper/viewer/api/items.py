@@ -279,6 +279,9 @@ class _Item:
         return {"hidden": why} if why else value
 
     def _covered(self, name: str, value: Any) -> bool:
+        # A partial never displays attributed sections, even on a legacy import.
+        if self.partial and name in ("parties", "measurements"):
+            return False
         if name == "parties" and isinstance(value, list):
             known = {(p["scheme"], p["value"], p["role"]) for p in self.more["parties"]}
             return all(
