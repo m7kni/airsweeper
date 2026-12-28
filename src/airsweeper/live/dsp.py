@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import signal
+from scipy import fft, signal
 
 from airsweeper.sigmf import DTYPES, FULL_SCALE
 
@@ -13,7 +13,9 @@ type IQ = NDArray[np.complex64]
 # Width in Hz. Broadcast FM is left out on purpose. The widths follow listen/analogue.py, which works on whole files.
 WIDTHS = {"am": 10_000, "nfm": 12_500, "usb": 3_000, "lsb": 3_000}
 BINS = 2048
-AVERAGED = 8
+_FFT_BATCH = 32
+_WINDOW = np.hanning(BINS + 2)[1:-1].astype(np.float32)  # no zero-weight samples at the joins
+_WINDOW_POWER = _WINDOW.sum(dtype=np.float64) ** 2
 MIDDLE_HZ = 32_000  # rate at which a channel is demodulated, about
 SOUND_HZ = 16_000
 DEEMPHASIS_S = 300e-6
@@ -28,11 +30,38 @@ def samples(data: bytes, format_: str) -> IQ:
 
 
 def spectrum(iq: IQ) -> list[int]:
-    """Power in dB below full scale, from the lowest frequency to the highest. Needs BINS samples."""
-    rows = iq[: min(len(iq) // BINS, AVERAGED) * BINS].reshape(-1, BINS)
-    window = np.hanning(BINS).astype(np.float32)
-    power = np.mean(np.abs(np.fft.fft(rows * window)) ** 2, axis=0) / window.sum() ** 2
-    return [int(v) for v in np.rint(10 * np.log10(np.fft.fftshift(power) + 1e-16))]
+    """Peak-hold power in dB below full scale, lowest frequency first. Needs BINS samples."""
+    peak, _ = spectrum_levels(iq)
+    return peak
+
+
+def spectrum_levels(iq: IQ) -> tuple[list[int], list[int]]:
+    """Return peak and mean FFT power in dBFS, lowest frequency first. Needs BINS samples."""
+    if len(iq) < BINS:
+        raise ValueError("spectrum needs at least one FFT block")
+    peak = np.zeros(BINS, dtype=np.float32)
+    total = np.zeros(BINS, dtype=np.float64)
+    frames = 0
+    stride = BINS * _FFT_BATCH
+    for start in range(0, len(iq), stride):
+        block = iq[start : start + stride]
+        if tail := len(block) % BINS:
+            # Centre the last samples under the taper instead of dropping them or repeating earlier samples.
+            left = (BINS - tail) // 2
+            block = np.concatenate(
+                (block[:-tail], np.pad(block[-tail:], (left, BINS - tail - left)))
+            )
+        power = np.abs(fft.fft(block.reshape(-1, BINS) * _WINDOW, overwrite_x=True, workers=1))
+        np.square(power, out=power)
+        np.maximum(peak, power.max(axis=0), out=peak)
+        total += power.sum(axis=0, dtype=np.float64)
+        frames += len(power)
+    return _db(peak), _db(total / frames)
+
+
+def _db(power: NDArray[np.floating]) -> list[int]:
+    shifted = np.fft.fftshift(power) / _WINDOW_POWER
+    return np.rint(10 * np.log10(shifted + 1e-16)).astype(int).tolist()
 
 
 class Sound:

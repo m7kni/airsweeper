@@ -38,6 +38,17 @@ def test_tail_burst_is_visible() -> None:
     _assert_burst(dsp.spectrum(iq), start)
 
 
+def test_mean_spectrum_counts_quiet_time() -> None:
+    rate = 2_400_000
+    iq = np.zeros(rate // 5, dtype=np.complex64)
+    burst = _carrier(rate // 200, rate)
+    iq[-len(burst) :] = burst
+    peak, mean = dsp.spectrum_levels(iq)
+    carrier = len(peak) * 13 // 32
+    assert -13 <= peak[carrier] <= -11  # 0.25 of full-scale amplitude is about -12 dBFS
+    assert -30 <= mean[carrier] <= -26  # a 1/40 duty cycle reduces mean power by about 16 dB
+
+
 @pytest.mark.parametrize("rate", [250_000, 2_400_000, 10_000_000])
 @pytest.mark.parametrize("mode", ["am", "nfm", "usb", "lsb"])
 def test_a_tone_comes_back_in_any_blocks(mode: str, rate: int) -> None:
