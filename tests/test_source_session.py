@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Event
 
 import numpy as np
 import pytest
@@ -231,6 +233,99 @@ def test_record_after_idle_settling(tmp_path: Path, control: str, immediate: boo
         )
         with sigmf.Reader(tmp_path, meta) as reader:
             np.testing.assert_array_equal(reader.read(0, meta.samples), expected)
+
+
+@pytest.mark.parametrize("control", ["retune", "gain"])
+def test_callback_transition_accounts_for_inflight_iq(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, control: str
+) -> None:
+    epoch = datetime(2026, 1, 1, tzinfo=UTC)
+    config = SessionConfig(CARRIER - 137, 1000, 0)
+    radio = _CallbackRadio()
+    raw = radio.start(config)
+    stream = RecordingSession(raw, config, epoch=epoch, synthetic=True, max_bytes=11 * 8)
+    entered, release, tuning, changed = Event(), Event(), Event(), Event()
+    put = raw.blocks.put_nowait
+
+    def paused(data: bytes) -> None:
+        # The callback has already selected the queue, but not inserted the block.
+        entered.set()
+        assert release.wait(5)
+        put(data)
+
+    def change() -> None:
+        tuning.set()
+        if control == "retune":
+            stream.retune(CARRIER)
+        else:
+            stream.set_gain(10)
+        changed.set()
+
+    try:
+        radio.emit()
+        assert next(stream).first == 0
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            monkeypatch.setattr(raw.blocks, "put_nowait", paused)
+            callback = pool.submit(radio.emit)
+            try:
+                assert entered.wait(5)
+                transition = pool.submit(change)
+                assert tuning.wait(5)
+                # Allow an unsynchronised switch to finish before releasing the
+                # old insertion. A synchronised switch waits for that insertion.
+                changed.wait(0.25)
+            finally:
+                release.set()
+            callback.result(timeout=5)
+            transition.result(timeout=5)
+        radio.emit()  # queued between the two controls
+        if control == "retune":
+            stream.set_gain(10)
+        else:
+            stream.retune(CARRIER)
+        stream.start_recording(tmp_path)
+        expected = radio.emit()[50:]
+        chunk = next(stream)
+        assert chunk.first == 171  # 7 retained, two blocks of 57 flushed, 50 settling
+        assert chunk.discarded == 164
+        assert chunk.config == SessionConfig(CARRIER, 1000, 10)
+        following = radio.emit()
+        second = next(stream)
+        assert (second.first, second.discarded) == (178, 0)
+        saved = stream.stop_recording()
+        assert saved is not None
+        meta = sigmf.read_meta(sigmf.meta_path(tmp_path, saved.name))
+        assert datetime.fromisoformat(meta.start) == epoch + timedelta(milliseconds=171)
+        assert meta.samples == 64
+        with sigmf.Reader(tmp_path, meta) as reader:
+            np.testing.assert_array_equal(reader.read(0, 64), np.concatenate([expected, following]))
+    finally:
+        stream.stop()
+
+
+@pytest.mark.parametrize("fault", ["overflow", "invalid"])
+def test_callback_transition_preserves_reported_loss(tmp_path: Path, fault: str) -> None:
+    config = SessionConfig(CARRIER, 1000, 0)
+    radio = _CallbackRadio()
+    raw = radio.start(config)
+    stream = RecordingSession(raw, config, epoch=datetime(2026, 1, 1, tzinfo=UTC), synthetic=True)
+    try:
+        radio.emit()
+        next(stream)
+        if fault == "overflow":
+            for _ in range(raw.blocks.maxsize + 1):
+                radio.emit()
+        else:
+            radio.deliver(b"")
+        stream.retune(CARRIER - 100)
+        stream.set_gain(10)
+        stream.start_recording(tmp_path)
+        radio.emit()
+        with pytest.raises(SourceError, match="lost"):
+            next(stream)
+    finally:
+        stream.stop()
+    assert not list(tmp_path.glob("*.sigmf-*"))
 
 
 @pytest.mark.parametrize("fault", ["loss", "backwards", "recording"])
