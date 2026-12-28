@@ -244,7 +244,11 @@ def _visible(mode, rows):
     for delay, check, item in rows:
         if item.get("encrypted") or item.get("protected"):
             continue
-        if mode in MEASUREMENT_READERS:
+        if "partial_decode" in item:
+            if check is not None:
+                raise ValueError("partial packet cannot pass a check")
+            yield delay, None, item
+        elif mode in MEASUREMENT_READERS:
             if check is None and item.get("certainty") == "measured":
                 yield delay, None, item
         elif check or (mode == "pocsag" and item.get("certainty") == "uncertain"):

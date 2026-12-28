@@ -1,8 +1,7 @@
 """Private sensor readings and unchecked thermometer observations.
 
-No published standard: see the protocol notes in rtl_433 src/devices/nexus.c
-and eurochron.c for 36-bit pulse spacing, flags and field order. The weather
-range, filter widths and timing tolerances are local acceptance choices.
+The pulse layouts follow rtl_433 src/devices/nexus.c, infactory.c and
+eurochron.c. Timing tolerances and receiver bandwidths are local choices.
 """
 
 import json
@@ -12,6 +11,7 @@ from bisect import bisect_right
 import numpy as np
 from scipy import ndimage, signal
 
+from airsweeper import listen_tones
 from airsweeper.channel import percentile
 from airsweeper.detectors import sensors
 from airsweeper.diagnostics import decoder_env, run_program
@@ -20,7 +20,7 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.listen_srd import frames
 
 NAME = "listen_sensors"
-VERSION = 9
+VERSION = 10
 MODES = ("toyota-tpms", "sensor-rtl433", "tyre-rtl433", "telemetry-crc8", "eurochron")
 UNITS = {
     "C": "°C",
@@ -73,9 +73,19 @@ def typed(event):
 
 def external(iq, rate, model=None):
     if model in ("Toyota", "DeltaDore-X3D"):
+        found = []
+        empty = []
         for a, b in spans(iq, rate):
-            for at, check, data in _external(iq[a:b], rate, model):
-                yield a / rate + at, check, data
+            rows = list(_external(iq[a:b], rate, model))
+            if rows:
+                found.extend((a / rate + at, check, data) for at, check, data in rows)
+            else:
+                empty.append((a, b))
+        if empty:
+            retry = listen_tones.toyota if model == "Toyota" else listen_tones.x3d
+            windows = None if empty == [(0, len(iq))] else empty
+            found.extend(retry(iq, rate, windows))
+        yield from sorted(found, key=lambda item: item[0])
         return
     if model is not None or rate >= 1_000_000 or len(iq) * 10 >= rate:
         yield from _external(iq, rate, model)
@@ -209,6 +219,9 @@ def _external(iq, rate, model, *, native=False):
             check=True,
             timeout=120,
         )
+    except subprocess.CalledProcessError as exc:
+        # Leave retry and window ownership to the caller. Never copy decoder output.
+        raise ReaderError(f"rtl_433 exited with status {exc.returncode}") from None
     except OSError, subprocess.SubprocessError:
         raise ReaderError("rtl_433 failed to read the channel") from None
     accepted = []
@@ -263,7 +276,10 @@ def read(iq, rate, mode):
         raise ValueError("unknown sensor")
     if mode == "eurochron":
         for delay, row in observations(iq, rate):
-            yield delay, None, {**row["decoded"], "certainty": "measured", "modulation": "OOK"}
+            if "partial_decode" in row:
+                yield delay, None, row
+            else:
+                yield delay, None, {**row["decoded"], "certainty": "measured", "modulation": "OOK"}
         return
     if mode == "telemetry-crc8":
         for delay, frame, baud in frames(iq, rate, mode):
@@ -339,40 +355,75 @@ def tyres(iq, rate):
 
 
 def _thermometer_rows(iq, rate, sample_rate):
-    # The two views admit about +/-24 and +/-8 kHz respectively. Keep
-    # independent counts: a row seen through both filters is still one row.
+    # Each view must establish its own repeats. Pulse centres vary less
+    # than either edge alone when the receiver changes the mark width.
     wave = signal.resample_poly(iq, sample_rate, rate)
-    power = ndimage.uniform_filter1d(abs(wave) ** 2, max(1, sample_rate // 10000))
-    span = sample_rate // 100  # every 10 ms of a train includes pulses and gaps
+    unit = sample_rate / 1000
+    power = ndimage.uniform_filter1d(abs(wave) ** 2, max(1, round(unit * 0.25)))
+    span = sample_rate // 100
     high = ndimage.maximum_filter1d(power, span)
     low = ndimage.minimum_filter1d(power, span)
-    active = (power > low + 0.35 * (high - low)) & (high > 4 * low)
+    active = (power > low + 0.30 * (high - low)) & (high > 4 * low)
     edges = np.flatnonzero(np.diff(np.r_[False, active, False])).reshape(-1, 2)
-    edges = edges[edges[:, 1] - edges[:, 0] >= sample_rate * 0.0002]
-    starts, stops = edges.T
+    starts, stops = edges[edges[:, 1] - edges[:, 0] >= unit * 0.2].T
     if len(starts) < 3 * 37:
         return
-    # A row consists of 36 gaps between 37 marks. A sync gap separates
-    # rows; a longer silence ends the train and resets the vote.
-    unit = sample_rate / 1000
-    gaps = (starts[1:] - stops[:-1]) / unit
-    boundaries = np.flatnonzero(gaps > 2.8) + 1
-    votes = {}
-    begin = 0
-    for end in np.append(boundaries, len(starts)):
-        if end - begin == 37:
-            marks = (stops[begin:end] - starts[begin:end]) / unit
-            spaces = gaps[begin : end - 1]
-            bits = spaces > 1.5
-            if np.all(abs(marks - 0.5) <= 0.2) and np.all(abs(spaces - 1 - bits) <= 0.3):
-                word = int.from_bytes(np.packbits(bits), "big") >> 4
-                votes.setdefault(word, []).append((starts[begin], stops[end - 1]))
-        if end == len(starts) or not 3 <= gaps[end - 1] <= 5:
-            for word, rows in votes.items():
-                if len(rows) >= 3:
-                    yield float(rows[0][0] / sample_rate), float(rows[-1][1] / sample_rate), word
-            votes.clear()
-        begin = end
+    periods = np.diff((starts + stops) / (2 * unit))
+    # Milliseconds between pulse centres and the gap ending a train.
+    for lengths, limit, short, long, silence in (
+        ((36, 37), 3.4, 1.5, 2.5, 5.5),
+        ((40,), 5.6, 2.5, 4.65, 20),
+    ):
+        trains = []
+        votes = {}
+        begin = 0
+        for end in np.r_[np.flatnonzero(periods > limit) + 1, len(starts)]:
+            count = int(end - begin - 1)
+            if count in lengths:
+                widths = (stops[begin:end] - starts[begin:end]) / unit
+                gaps = periods[begin : end - 1]
+                if np.all(abs(widths - 0.52) <= 0.29) and np.all(
+                    np.minimum(abs(gaps - short), abs(gaps - long)) <= 0.3
+                ):
+                    bits = gaps > (short + long) / 2
+                    word = int.from_bytes(np.packbits(bits), "big") >> (-count % 8)
+                    votes.setdefault((word, count), []).append((starts[begin], stops[end - 1]))
+            if end == len(starts) or periods[end - 1] > silence:
+                for key, rows in votes.items():
+                    if len(rows) < 3:
+                        continue
+                    # A damaged row can look like the end of a train. Bridge
+                    # up to two lost rows only if the same word stays on its
+                    # clock. Each side must qualify independently.
+                    if trains and trains[-1][0] == key:
+                        previous = trains[-1][1]
+                        period = np.diff([a for a, _ in rows]).min()
+                        cycles = (rows[0][0] - previous[-1][0]) / period
+                        if any(abs(cycles - n) <= 0.1 for n in (1, 2, 3)):
+                            previous.extend(rows)
+                            continue
+                    trains.append((key, rows))
+                votes.clear()
+            begin = end
+        for (word, n), rows in trains:
+            yield float(rows[0][0] / sample_rate), float(rows[-1][1] / sample_rate), word, n
+
+
+def _infactory(word):
+    # rtl_433 src/devices/infactory.c. Its four-bit check is insufficient
+    # for an independent identification, even when the rows match.
+    _, b, c, d, e = word.to_bytes(5, "big")
+    temp = ((c << 4) + (d >> 4) - 900) / 10
+    humidity = 10 * (d & 15) + (e >> 4)
+    if not e & 3 or e >> 4 > 9 or not 10 <= humidity <= 100 or not -40 <= temp <= 158:
+        return
+    return {
+        "model": "inFactory-TH",
+        "battery_ok": 1 - ((b >> 2) & 1),
+        "channel": e & 3,
+        "temperature_F": temp,
+        "humidity": humidity,
+    }
 
 
 def _temperature(raw):
@@ -385,17 +436,14 @@ def _thermometer(word):
     temperature = _temperature((word >> 12) & 4095)
     humidity = word & 255
     if word & 0xF00 == 0xF00 and flags & 3 != 3 and -60 <= temperature <= 80 and humidity <= 100:
-        return typed(
-            {
-                "model": "Nexus-TH",
-                "id": device,
-                "battery_ok": flags >> 3,
-                "channel": (flags & 3) + 1,
-                "test": (flags >> 2) & 1,
-                "temperature_C": temperature,
-                "humidity": humidity,
-            }
-        )
+        return {
+            "model": "Nexus-TH",
+            "battery_ok": flags >> 3,
+            "channel": (flags & 3) + 1,
+            "test": (flags >> 2) & 1,
+            "temperature_C": temperature,
+            "humidity": humidity,
+        }
     # A negative Eurochron temperature can also start with four ones.
     temperature = _temperature(word & 4095)
     humidity = (word >> 12) & 255
@@ -413,32 +461,43 @@ def _thermometer(word):
     return None
 
 
-def _same_train(delay, fields, start, stop, word):
+def _same_train(delay, fields, start, stop, word, count):
     if start - 0.01 <= delay <= stop:
         return True
-    # rtl_433 can time the train from a damaged leading row. Compare the
-    # same bits under its layout before discarding an earlier observation.
+    # Allow two damaged leading rows (36 long gaps plus sync fit in
+    # 100 ms per row). Compare the bits in rtl_433's Eurochron order.
     return (
-        start - 0.1 <= delay < start
+        count == 36
+        and start - 0.2 <= delay < start
         and fields.get("id") == word >> 28
+        and fields.get("battery_ok") in (None, 1 - (word >> 27 & 1))
+        and fields.get("button") in (None, word >> 24 & 1)
         and fields.get("humidity") == (word >> 12) & 255
         and fields.get("temperature_C") == _temperature(word & 4095)
     )
 
 
 def observations(iq, rate):
-    """An unverified model hint. No integrity check exists for these pulse trains."""
-    if len(iq) < 0.12 * rate:
-        trains = []
-    else:
-        trains = list(_thermometer_rows(iq, rate, 48000))
-        for start, stop, word in _thermometer_rows(iq, rate, 16000):
-            if not any(a < stop and start < b and w == word for a, b, w in trains):
-                trains.append((start, stop, word))
+    """Keep repeated pulse readings separate from checked messages."""
+    trains = []
+    if len(iq) >= 0.12 * rate:
+        for view in (48000, 16000):
+            for start, stop, word, count in _thermometer_rows(iq, rate, view):
+                if not any(a < stop and start < b for a, b, _, _ in trains):
+                    trains.append((start, stop, word, count))
     readings = []
-    for start, _, word in trains:
-        if fields := _thermometer(word):
+    for start, _, word, count in trains:
+        fields = _infactory(word) if count == 40 else _thermometer(word >> (count - 36))
+        if not fields or (count == 37 and fields["model"] != "Nexus-TH"):
+            continue
+        if fields["model"] == "Eurochron-TH":
             readings.append((start, fields))
+            continue
+        names = ["nor-tec", "FreeTec"] if count == 40 else ["Eurochron-TH"]
+        bits = np.unpackbits(np.frombuffer(word.to_bytes(5, "big"), dtype="u1"))[-count:]
+        readings.append(
+            (start, listen_tones.partial(bits, fields, "repeat_only", alternatives=names))
+        )
     # Keep outside reports for other trains, including pulses whose timing
     # drifted beyond the local slicer. Never reinterpret a rejected row.
     for delay, _, fields in external(iq, rate, "Eurochron-TH"):
@@ -447,6 +506,9 @@ def observations(iq, rate):
         if -60 <= fields.get("temperature_C", 0) <= 80 and 0 <= fields.get("humidity", 0) <= 100:
             readings.append((delay, fields))
     for delay, fields in sorted(readings, key=lambda pair: pair[0]):
+        if "partial_decode" in fields:
+            yield delay, fields
+            continue
         yield (
             delay,
             {
