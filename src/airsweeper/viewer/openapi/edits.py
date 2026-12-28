@@ -239,6 +239,24 @@ _ROW = obj(
 )
 
 SCHEMAS = {
+    "NameCandidate": obj(
+        id=UUID,
+        name=nullable(_NAME),
+        source=S,
+        version=S,
+        context_only=B,
+        against=arr(S),
+        **{"for": arr(S)},
+    ),
+    "NameSuggestion": obj(
+        subject=S,
+        uses=I,
+        frames=I,
+        name=nullable(S),
+        possible=nullable(S),
+        count=I,
+        optional={"candidates": arr(ref("NameCandidate"))},
+    ),
     "Job": obj(**JOB_FIELDS),
     "HistoryEntry": obj(**_HISTORY),
     "Change": obj(**CHANGE_FIELDS),
@@ -332,6 +350,23 @@ OPERATIONS = {
     "POST /changes/{id}/retry": op(_QUEUED, status=202),
     "GET /edits/tags": op(obj(tags=arr(obj(id=UUID, name=S, items=I)))),
     "GET /edits/names": op(obj(names=arr(obj(id=S, scheme=S, network=S, value=S, name=S)))),
+    "GET /edits/suggestions": op(
+        obj(writable=B, suggestions=arr(ref("NameSuggestion"))),
+        query={"subject": S, "match": arr(S)},
+        description=(
+            "Open targets in order of usage. Give subject for the evidence on one target "
+            "or repeat match for identities and channel:protocol:hz tunings. Matches can "
+            "include a saved name. A possible name alone is never a fact."
+        ),
+    ),
+    "POST /edits/suggestions/{id}": op(
+        either(ref("Change"), obj(refused={"const": True})),
+        body=either(
+            obj(action=enum("accept"), optional={"value": _NAME}), obj(action=enum("refuse"))
+        ),
+        description="Accept a candidate, optionally edited, or refuse its evidence. Refresh on 409.",
+        responses={"409": response(ref("Error"), description="Already decided or replaced.")},
+    ),
     "GET /edits/items/{key}": op(
         either(
             obj(available={"const": False}),

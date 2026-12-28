@@ -93,6 +93,10 @@ def _run(settings: Settings, action: str, path: Path | None) -> str:
         raise ConfigError(f"viewer {action} needs a {'folder' if action == 'backup' else 'file'}")
     if action == "backup":
         return f"wrote {backup.write(settings.edit_dsn, path)}"
+    if action == "import-suggestions":
+        from airsweeper.viewer.edits import suggestions
+
+        return suggestions.load(settings.edit_dsn, path)
     rows = backup.restore(settings.edit_dsn, path)
     migrate(settings)
     return f"restored {rows} rows"

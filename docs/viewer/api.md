@@ -50,6 +50,8 @@ The MP3 supports one byte range. To resume a download, send `Range` and the save
 
 ## Save and undo
 
+Keep [possible names](edits-and-backup.md#read-and-decide-from-an-app) separate from saved names. The owner can accept, edit or refuse one proposal at a time. A saved suggestion returns the same change as a manual name edit.
+
 Check `/edits/items/{key}?recording={recording}` for `available` and `writable`. Every write needs `Content-Type: application/json` and an `Origin` with the viewer's scheme and authority, including any port. For a note, `POST /changes` with `kind` set to `note`, `items` containing the key and recording, `was` set to the displayed note and `value` set to the new text. Null removes it. On `409 changed_meanwhile`, show `error.current` and `error.yours` before saving again.
 
 Keep the change `id`. Send `{}` to `POST /changes/{id}/undo` or `POST /changes/{id}/redo`. For a `202`, poll `/jobs/{job}` then read `/changes/{id}`. Check `counts.held` for items [undo left alone](edits-and-backup.md#what-undo-does). If the connection drops, check history before repeating a write. It can still finish.
