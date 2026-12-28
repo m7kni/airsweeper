@@ -189,6 +189,25 @@ def test_writes(client: TestClient, headers: dict, status: int, code: str | None
     assert reply.json() == {"a": 1} if code is None else reply.json()["error"]["code"] == code
 
 
+@pytest.mark.parametrize(
+    ("host", "origin", "status"),
+    [
+        ("Viewer.EXAMPLE:80", "http://viewer.example", 200),
+        ("viewer.example", "https://VIEWER.example:443", 200),
+        ("[::1]:8090", "http://[::1]:8090", 200),
+        ("viewer.example:80", "https://viewer.example", 403),
+        ("viewer.example", "http://viewer.example:8090", 403),
+        ("viewer.example", "http://viewer.example/path", 403),
+        ("viewer.example", "http://[", 403),
+    ],
+)
+def test_write_authority(client: TestClient, host: str, origin: str, status: int) -> None:
+    reply = client.post("/api/v1/invented", json={}, headers={"host": host, "origin": origin})
+    assert reply.status_code == status
+    if status == 403:
+        assert reply.json()["error"]["code"] == "foreign_origin"
+
+
 def test_write_limit(client: TestClient) -> None:
     headers = {"origin": "http://localhost", "content-type": "application/json"}
     limit = 2 * 1024 * 1024
@@ -226,6 +245,7 @@ def test_write_limit(client: TestClient) -> None:
         ("/api/v1/invented-edit", "localhost", 403, "read_only"),
         ("/api/v1/invented-fail", "localhost", 500, "internal"),
         ("/healthz", "other.example", 403, "host_not_allowed"),
+        ("/healthz", "192.0.2.10:8090", 403, "host_not_allowed"),
     ],
 )
 def test_errors(client: TestClient, path: str, host: str, status: int, code: str) -> None:
