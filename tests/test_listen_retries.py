@@ -83,6 +83,47 @@ def test_bad_call_does_not_block_queue(queue, monkeypatch, capsys, failure):
     assert "private diagnostic" not in out + err
 
 
+def test_verified_watch_backoff(queue, monkeypatch):
+    from types import SimpleNamespace
+
+    dbpath, config, args = queue
+    config.write_text(config.read_text() + f'\n[gpu]\nlock = "{dbpath.parent / "lock"}"\n')
+    monkeypatch.setattr(reader.subprocess, "check_output", lambda *a, **kw: b"16000")
+    elapsed = 0
+
+    class StopWatch(Exception):
+        pass
+
+    def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+        if elapsed > 240:
+            raise StopWatch
+
+    def request(endpoint, model, mp3):
+        if mp3 == bytes([1]):
+            raise reader.RequestFailure(422)
+        if elapsed < 45:
+            raise reader.RequestFailure(503)
+        return {"segments": []}
+
+    monkeypatch.setattr(reader, "_request", request)
+    monkeypatch.setattr(reader, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=advance))
+    with pytest.raises(StopWatch):
+        cli.main([*args, "--watch"])
+    with closing(sqlite3.connect(dbpath)) as db:
+        assert db.execute("select call,status from call_transcripts").fetchall() == [
+            (1, "speech_not_understood")
+        ], "watcher exhausted retries before service recovery"
+        assert db.execute("select call,attempts,reason from transcript_failures").fetchall() == [
+            (2, 1, "http_422")
+        ]
+    monkeypatch.setattr(reader, "_request", lambda *a: {"segments": []})
+    assert cli.main([*args, "--call", "2"]) == 0
+    with closing(sqlite3.connect(dbpath)) as db:
+        assert db.execute("select count(*) from transcript_failures").fetchone() == (0,)
+
+
 def test_superseded_watcher_does_not_decode(queue, monkeypatch):
     dbpath, _, _ = queue
     old = reader.Settings("http://127.0.0.1:9000/transcribe", "one", "a", "two", "b")
