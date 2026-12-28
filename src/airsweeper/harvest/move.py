@@ -10,6 +10,7 @@ from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 
+from airsweeper import dmr_keyring
 from airsweeper.listen_devices import FLDIGI
 from airsweeper.listen_sondes import PROGRAMS
 from airsweeper.sigmf import RecordingError
@@ -498,7 +499,7 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         command()
-    except leases.PlanError as error:
+    except (leases.PlanError, dmr_keyring.KeyringError) as error:
         sys.exit(str(error))
     except Exception as error:  # noqa: BLE001 - keep paths and database rows off the terminal
         sys.exit("Release move failed: " + type(error).__name__)

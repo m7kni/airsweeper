@@ -638,7 +638,7 @@ class App:
 
         try:
             return OK if run(self.folder.root, self.args) else FAILED
-        except KeyringMismatch as exc:
+        except (KeyringMismatch, dmr_keyring.KeyringError) as exc:
             raise Failure(str(exc)) from exc
         except (OSError, ValueError, sqlite3.Error) as exc:
             raise Failure(f"backfill failed ({type(exc).__name__})") from exc
