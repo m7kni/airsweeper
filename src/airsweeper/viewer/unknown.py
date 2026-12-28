@@ -100,6 +100,9 @@ def measurements(row: dict, reference: dict | None) -> dict[str, Any]:
         protocol = row["checked_protocol"]
         values["overlap"] = {
             "key": row["checked_key"],
+            "recording": (row["checked_recording"] or row["recording"]).hex
+            if row["checked_key"]
+            else None,
             "protocol": protocol,
             "title": LINES.get(reason) or title(protocol),
             "reason": reason,

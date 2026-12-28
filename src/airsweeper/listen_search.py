@@ -333,9 +333,15 @@ def sync(
             if len(recs) != 1:
                 raise ValueError("recording lacks a start time")
             [rid] = recs.values()
+            parent = evidence.clip_parent(pg, r["location"] or r["path"])
+            if parent == rid:
+                raise ValueError("clip cannot be its own parent")
+            repeated = evidence.repeats(pg, parent) if parent is not None else None
             _replace_recording(pg, owner, rid, digest, topup)
             versions = {i: run["version"] for i, run in runs.items()}
-            counts[1] += evidence.load(pg, db, sources, rid, versions, sidecars)
+            counts[1] += evidence.load(
+                pg, db, sources, rid, versions, sidecars, parent=parent, repeated=repeated
+            )
             listen_transcripts.load(pg, db, source, schemas=[schema for schema, *_ in sources])
             pg.execute(
                 "UPDATE harvest_source SET loader=%s WHERE source=%s", (evidence.LOADER, owner)

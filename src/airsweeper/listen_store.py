@@ -520,9 +520,11 @@ def _item(
                 db.execute("UPDATE calls SET event_key=? WHERE event_key=?", (key, old[0]))
         db.execute(
             """INSERT INTO calls(event_key,run,recording,utc,frequency_hz,protocol,status,slot,seconds,source,destination,encrypted,mp3,fields)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_key) DO UPDATE SET fields=excluded.fields,mp3=excluded.mp3,run=excluded.run,
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_key) DO UPDATE SET fields=excluded.fields,
+        mp3=CASE WHEN excluded.encrypted=0 THEN excluded.mp3 END,run=excluded.run,
         status=excluded.status,seconds=excluded.seconds,source=excluded.source,destination=excluded.destination,encrypted=excluded.encrypted
-        WHERE (calls.mp3 IS NULL AND (excluded.mp3 IS NOT NULL OR coalesce(excluded.seconds,0)>=coalesce(calls.seconds,0)))
+        WHERE (excluded.encrypted=1 AND calls.encrypted=0)
+        OR (calls.mp3 IS NULL AND (excluded.mp3 IS NOT NULL OR coalesce(excluded.seconds,0)>=coalesce(calls.seconds,0)))
         OR (excluded.mp3 IS NOT NULL AND coalesce(excluded.seconds,0)>=coalesce(calls.seconds,0))""",
             (
                 key,

@@ -128,8 +128,10 @@ def _documents(reader, db):
             rows = reader.read(
                 """SELECT call,'automatic, may contain mistakes'||char(10)||
                 group_concat(model||' ('||version||') '||text,char(10)) FROM
-                (SELECT * FROM automatic_transcripts WHERE call BETWEEN ? AND ?
-                AND failure IS NULL AND text IS NOT NULL ORDER BY call,priority,run DESC,model,version)
+                (SELECT a.* FROM automatic_transcripts a JOIN calls c ON c.id=a.call
+                WHERE a.call BETWEEN ? AND ? AND c.encrypted=0
+                AND a.failure IS NULL AND a.text IS NOT NULL
+                ORDER BY a.call,a.priority,a.run DESC,a.model,a.version)
                 GROUP BY call""",
                 (low, high),
             )

@@ -23,7 +23,9 @@ import time
 import uuid
 from collections import Counter
 from pathlib import Path
+from urllib.parse import unquote
 
+from airsweeper import __version__
 from airsweeper.diagnostics import reader_job
 
 _PHASES = (
@@ -154,9 +156,9 @@ _INIT_ERRORS = (OSError, RuntimeError, ValueError, TypeError)
 _SDK_ERRORS = (ImportError, AttributeError, *_INIT_ERRORS)
 
 
-def _instance(role):
+def _instance(role, pairs):
     # Accept a stable operator-selected alias. Never infer one from the host name.
-    for pair in os.getenv("OTEL_RESOURCE_ATTRIBUTES", "").split(","):
+    for pair in pairs:
         key, _, value = pair.partition("=")
         if key.strip() == "service.instance.id" and re.fullmatch("[a-zA-Z0-9-]{1,48}", value):
             return value + "-" + role
@@ -513,22 +515,33 @@ class _Run:
     def __init__(self, service, instance, source, signals):
         from opentelemetry.sdk.resources import Resource
         from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.version import __version__ as sdk_version
 
         with (Path(source) if Path(source).is_file() else Path(__file__)).open("rb") as f:
             digest = hashlib.file_digest(f, "sha256").hexdigest()[:12]
         node = os.getenv("AIRSWEEPER_HARVEST_NODE", "")
-        extra = (
-            {"radio.node": node}
-            if service == "radio-harvest" and re.fullmatch("[a-z][a-z0-9_-]{0,23}", node)
-            else {}
-        )
+        if service != "radio-harvest" or not re.fullmatch("[a-z][a-z0-9_-]{0,23}", node):
+            node = ""
+        # Resource.create() can run configured detectors that read host data.
+        # Parse only explicit attributes, without logging malformed entries.
+        pairs = os.getenv("OTEL_RESOURCE_ATTRIBUTES", "").split(",")
+        attributes = {}
+        for pair in pairs:
+            key, sep, value = pair.partition("=")
+            if sep and (key := key.strip()):
+                attributes[key] = unquote(value.strip())
         resource = Resource(
             {
-                **extra,
+                "telemetry.sdk.language": "python",
+                "telemetry.sdk.name": "opentelemetry",
+                "telemetry.sdk.version": sdk_version,
+                **attributes,
+                **({"radio.node": node} if node else {}),
                 "service.name": service,
                 "service.namespace": "airsweeper",
-                "service.version": digest,
-                "service.instance.id": _instance(instance),
+                "service.version": __version__,
+                "service.instance.id": _instance(instance, pairs),
+                "radio.source.build": digest,
             }
         )
         # Create spans before returning their tokens. No exporter runs here.
@@ -543,7 +556,7 @@ class _Run:
         self.q = queue.Queue(512)
         self.thread = threading.Thread(
             target=self.dispatch,
-            args=(service, instance, self.tp, signals),
+            args=(service, instance, self.tp, signals, node),
             daemon=True,
             name="radio-otel",
         )
@@ -615,7 +628,7 @@ class _Bridge(logging.Handler):
 
 
 class _Providers:
-    def __init__(self, service, instance, provider, signals):
+    def __init__(self, service, instance, provider, signals, node=""):
         from importlib.metadata import version
 
         from opentelemetry import trace
@@ -638,8 +651,8 @@ class _Providers:
         self.labels = {"radio.program": service, "radio.role": instance}
         self.tp = provider
         resource = provider.resource
-        if "radio.node" in resource.attributes:
-            self.labels["radio.node"] = resource.attributes["radio.node"]
+        if node:
+            self.labels["radio.node"] = node
         self.lp = LoggerProvider(resource=resource, shutdown_on_exit=False)
         if "traces" in signals:
             self.tp.add_span_processor(

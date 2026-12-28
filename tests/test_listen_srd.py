@@ -25,11 +25,35 @@ def exercise(module, mode):
     return rows
 
 
-@pytest.mark.parametrize("mode", listen_srd.MODES)
+@pytest.mark.parametrize("mode", [m for m in listen_srd.MODES if m != "manchester-7812"])
 def test_checked(mode):
     for delay, check, row in exercise(listen_srd, mode):
         assert delay >= 0 and check
         assert row["frame_hex"].endswith(row["body_hex"] + row["check_hex"])
+
+
+def test_manchester_keeps_no_contents():
+    rows = exercise(listen_srd, "manchester-7812")
+    assert len(rows) > 1
+    for delay, check, row in rows:
+        assert delay >= 0 and check == "CRC-8"
+        assert set(row) == {"layout", "variant", "symbol_rate", "payload_bytes"}
+        assert row["payload_bytes"] == 17
+
+
+def test_manchester_repeats_at_different_strengths():
+    from airsweeper.synth import scene, srd
+
+    rate = 250000
+    rng = np.random.default_rng(7)
+    iq = np.zeros(rate, dtype="c8")
+    for start, level in ((0.1, 1), (0.4, 0.2), (0.8, 0.6)):
+        frame = scene.resample(srd.manchester(rng), 500000, rate)
+        at = round(rate * start)
+        iq[at : at + len(frame)] = level * frame
+    iq += 0.001 * (rng.normal(size=rate) + 1j * rng.normal(size=rate))
+    rows = list(listen_srd.read(iq, rate, "manchester-7812"))
+    assert [r[0] for r in rows] == pytest.approx([0.1, 0.4, 0.8], abs=0.002)
 
 
 def test_coherent_repeats():

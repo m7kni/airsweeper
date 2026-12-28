@@ -33,6 +33,17 @@ def test_control_across_chunks_and_rejection():
     assert listen_dmr.read(noise[:90], 48000) == ([], (0, 0))
 
 
+def test_a_weak_signal_is_read_through_the_filter_of_the_standard():
+    rng = np.random.default_rng(1)
+    iq = trunking.make_dmr_tier3(rng, 6)
+    weak = iq + mix([], 0, 48000, 6, rng, noise_rms=0.6)
+    rows, (passed, failed) = listen_dmr.read(weak, 48000)
+    # A plain average over the symbol reads 65 of these 99 messages.
+    assert passed >= 95 and not failed
+    sent = {(f["opcode"], f["frame_hex"]) for _, _, f in listen_dmr.read(iq, 48000)[0]}
+    assert {(f["opcode"], f["frame_hex"]) for _, _, f in rows} <= sent
+
+
 def test_cli_control_saved_once(tmp_path):
     x = trunking.make_dmr_tier3(np.random.default_rng(1), 1)
     write_scene(tmp_path / "recordings", "dmr", x, 440000000, 48000)

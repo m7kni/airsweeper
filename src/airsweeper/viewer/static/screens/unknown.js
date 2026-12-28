@@ -24,6 +24,7 @@ const identity = (row) => row.recording + row.key;
 
 const reasons = {
   overlap: (title) => `At the same time and place as a checked ${title} signal`,
+  measured: (title) => `At the same time and place as a measured ${title} signal`,
   packet: (title, away) => `Starts and stops with a checked packet (${title}), ${away}`,
   sideband: (title, away) => `Sideband of a measured pulse train (${title}), ${away}`,
   steady: (title, away, clock) => `${title}. It fits a ${clock} clock`,
@@ -35,7 +36,7 @@ function overlap({ recording, overlap: match }) {
   const offset = match.offset_hz;
   const away = offset ? `${hz(Math.abs(offset))} ${offset > 0 ? "below" : "above"} this one` : "on the same frequency";
   const text = reasons[match.reason](match.title, away, match.clock);
-  return h("small", {}, match.key ? anchor(text, work({ recording, key: match.key }), { cls: "" }) : text);
+  return h("small", {}, match.key ? anchor(text, work({ recording: match.recording ?? recording, key: match.key }), { cls: "" }) : text);
 }
 
 function likelyNoise({ seconds, snr_db: window, noise }) {

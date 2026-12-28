@@ -1,0 +1,14 @@
+[Unit]
+Description=Shared harvest node %i
+After=network-online.target
+
+[Service]
+Type=exec
+WorkingDirectory=%h/cluster-setup
+ExecStartPre=/usr/bin/docker compose run --rm --no-deps -T %i cluster-check /config/node.json
+ExecStart=/usr/bin/docker compose run --rm --no-deps -T %i
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target

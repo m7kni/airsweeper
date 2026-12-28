@@ -509,6 +509,9 @@ These checks run in process and have synthetic tests. None needs another program
     blocks. A louder short transmission can otherwise hide the sensor. Only spans long enough
     for the carrier, preamble and Manchester data reach clock recovery. The reader checks the
     tone spacing and centre to reject shifted copies that wrap around the sampling band.
+*   The 7812.5 bit/s Manchester reader needs an alternating lead, a mark that breaks the pair rule and
+    thirteen fixed bits. The end of the pairs gives the length, so the CRC-8 gets one trial. The
+    octets look like the changing code of a key: the private reader keeps their number only.
 *   The 19,200 baud paired-tone reader measures background power so a nearby short burst does not
     hide the packet. It compares energy at the two tones, checks an alternating lead and fixed size,
     then verifies CRC-16/IBM-3740. It discards the prefix and body.
@@ -833,7 +836,7 @@ values are also those of a beacon or an idle transmitter, so the viewer
 asks for a second sign: the place of the line must fit a common clock or
 the receiver's own sample rate. It then says which clock fits, and never
 that the line is interference. A steady line that fits none, or lies
-beside a checked signal in the same recording, stays unknown.
+beside a checked signal in the recording or one of its linked clips, stays unknown.
 
 For narrow `observe` cuts, the worker can also keep evidence from the
 individual burst in `facts.fragment`. A whole DMR base data sync fits
@@ -1947,6 +1950,13 @@ job to ready. A later claim always gets a higher attempt.
 
 ### Inputs and settings
 
+[`airsweeper cluster-plan`](../operations.md#plan-a-shared-harvest) feeds
+observations from the serial examiner or the read-only scan catalogue through
+the detector declarations and the harvest's channel registry. The type
+mapping in `harvest/readers.py` also selects content and measurement readers.
+Installed programs affect the preview notes only. The planner writes
+the same input that a hand-written plan supplies. Only `seed` installs it.
+
 Use UTF-8 JSON lines in plan order, one distinct original metadata path per
 recording. Ordinals start at one. This example is synthetic.
 
@@ -1988,6 +1998,10 @@ node. Optional wall and idle limits above show the defaults in seconds.
 An optional `env` maps strings to child environment values. Arithmetic settings
 must be exported before Python starts. The distributed worker hides CUDA.
 Set `reference_plan` and `reference_results` together to gate joining.
+An optional `share_id` lets the [pre-flight check](../operations.md#check-a-shared-harvest-node)
+compare a marker on the result share before seeding. The supervisor needs
+no new settings. Pre-flight reads the database in a read-only transaction
+and never calls the queue or replica initialisers.
 
 `input` and `processor` are optional trusted module:callable strings.
 `input(entry, cfg)` returns a context manager making the original paths available.
@@ -2117,6 +2131,14 @@ transcripts by event_key, restore matching eligible calls, keep absent transcrip
 hidden and retain embeddings by text hash. The rows in `transcript` are outside the
 recording, so a replacement does not touch them. `harvest_transcript` keeps only joined text
 from an earlier release, until the models' rows for that call arrive. Rebuild conversations after replacement.
+A clip loaded after its parent adds only new transmissions to the search copy.
+The data file path names the parent plan and ordinal. The importer checks the
+reader, type, frequency, time and event details against the loaded parent.
+Unknown energy can repeat across readers. The sealed store keeps every row.
+The recording setup counts repeats by kind so finalisation can reconcile both copies.
+The viewer checks the full clip key and attempt against its catalogue before using
+a clip result to explain a signal in its parent.
+
 The typed inserts in `listen_fill.sql` are shared. Count batches from
 the recording's events, and skip global cleanup. Each load recounts only its own recording, then rebuilds the
 hours it touches in `activity_hour` from `recording_activity`. Until every recording

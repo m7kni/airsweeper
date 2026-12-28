@@ -212,6 +212,10 @@ colour code and the time on air in `duration_s`. Every idle burst must pass its 
 code and product code and hold the exact message of the standard. The message has no
 CRC, so it does not count in the CRC totals. If one slot is busy there is no idle row.
 
+Some systems change the checksum of their signalling to keep other radios out. Every
+such message counts as a failed CRC, and the reader saves nothing of it. Clear signals
+with failures only point to this. Weak signals fail now and then and pass in between.
+
 An offline caller can use `listen_dmr.read(iq, rate, "dmr")` on one channel
 or cut. It returns rows with offsets in seconds and separate CRC pass and
 failure totals. The decoder name and version travel with each row.
@@ -532,7 +536,7 @@ Use `airsweeper listen 868.300 --mode e9ca --save-data --database private/listen
 The mode selects a channel rate. A narrow voice cut cannot replace a wider packet recording.
 Use `--mode` with one of the following names.
 
-* Packet formats include `e9ca`, `fhss-23000`, `cc-76800`, `paired-fsk`, `paired-2400`, `si443x` and `v23-kermit`.
+* Packet formats include `e9ca`, `fhss-23000`, `cc-76800`, `paired-fsk`, `paired-2400`, `si443x`, `v23-kermit` and `manchester-7812`. The last keeps the time, size and check of a message but none of its contents, which look like the changing code of a key.
 * Meter formats include `mbus-2400`, `mbus-n-b`, `wmbus`, `wize-ld1200` and `zigbee-subghz`.
 * Home and sensor formats include `ramses2`, `zwave`, `x3d`, `toyota-tpms`, `telemetry-crc8`, `sensor-rtl433` and `eurochron`. The external rtl_433 program supplies X3D, Toyota, sensor-rtl433 and Eurochron. Eurochron lacks a checksum and goes into observations.
 * Radio profiles include `lora`, `meshtastic` and `meshcore`. Check the scope of the integrity result on each row. A valid header alone cannot verify a payload. With a passing PHY CRC-16, the reader returns clear LoRa APRS text or public Meshtastic and LoRaWAN data headers. The Meshtastic application port is inside the protected body. LoRaWAN exposes the low 16 bits of the counter and an optional port. Its MIC is unchecked. Other bodies stay private.

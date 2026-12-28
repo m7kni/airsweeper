@@ -4,7 +4,7 @@ Sync and the slot code locate a burst. Neither validates its content.
 """
 
 import binascii
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from functools import cache, lru_cache
 
@@ -15,7 +15,7 @@ from airsweeper import listen_dmr_data as applications
 from airsweeper.detectors import fourfsk as radio
 
 NAME = "dmr-data"
-VERSION = 9
+VERSION = 10
 RATE = 48_000
 SPS = 10  # 4800 symbols/s
 DATA_LOOKAHEAD = 8.25  # At most 127 blocks, each up to 64 ms from the last, plus the burst tail.
@@ -44,7 +44,14 @@ def _symbols(word):
 
 @cache
 def _receive_filter():
-    return signal.firwin(201, 6000, fs=RATE).astype(np.float32)
+    # Noise outside the signal breaks the phase steps of a weak one before any later filter helps.
+    return signal.firwin(201, 5000, fs=RATE).astype(np.float32)
+
+
+@cache
+def _symbol_filter():
+    # Part 1, clause 10.2.2: the receiver holds the other half of the Nyquist filter.
+    return radio._taps(replace(radio.DMR, sps=SPS))
 
 
 @lru_cache(maxsize=4)
@@ -73,7 +80,7 @@ def _discriminator(iq, fs):
         x = resample_iq(x, r.numerator, r.denominator)
     x = signal.oaconvolve(x, _receive_filter(), mode="same")
     fm = np.angle(x[1:] * np.conj(x[:-1])) * (RATE / (2 * np.pi))
-    return signal.oaconvolve(fm, np.ones(8) / 8, mode="same")
+    return signal.oaconvolve(fm, _symbol_filter(), mode="same")
 
 
 @cache

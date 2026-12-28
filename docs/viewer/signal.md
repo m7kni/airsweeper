@@ -18,19 +18,22 @@ For an existing harvest, run `python -m airsweeper.harvest.cluster NODE.json ind
 
 Clear signals and faint energy run newest first. Filters apply to a bounded page. Follow `after` even for an empty page until it is null.
 
-The list leaves out readings that a known signal or a clock explains. Add `explained=1`, or select **Show explained**, to see them. Each has an `overlap` with a `reason`, the key of the signal that explains it and `offset_hz`, which is how far the reading lies above that signal. The last two reasons name no signal, so their `key`, `protocol` and `offset_hz` are `null`.
+The list leaves out readings that a known signal or a clock explains. Add `explained=1`, or select **Show explained**, to see them. Each has an `overlap` with a `reason`. When a signal explains the reading, `recording` and `key` identify it, `protocol` gives its type and `offset_hz` says how far the reading lies above it. The last two reasons name no signal, so these four fields are `null`.
 
 | Reason | What it means |
 | --- | --- |
 | `overlap` | A checked signal at the same time and frequency |
+| `measured` | A QAM burst or polled call measured in a clip at the same time and frequency. It has no passing check |
 | `packet` | The reading starts and stops with a checked Si443x, paired-tone or LoRa packet beside it. The limit is 300, 160 or 400 kHz on either side. The reading must last at least 40% of the packet and stay within 10 ms of both its ends |
 | `sideband` | The reading lies 3 to 6.5 kHz above a measured 12-cell pulse train, while the train is on the air. The harvest does not store these trains yet |
 | `steady` | A line without data that never stops and fits a harmonic of a 25, 27 or 148.5 MHz clock. `clock` says which |
 | `receiver` | The same, but one or three tenths of the sample rate from the centre. The receiver's own clock leaves lines there |
 
-A direct overlap comes first, then the nearest packet or train, then a steady line. The reading stays unknown and the harvest's own rows do not change. The worker rebuilds the reasons from those rows, so removing a rule brings the readings back.
+A checked overlap comes first, then a direct measurement in a clip, then the nearest packet or train, then a steady line. The reading stays unknown and the harvest's own rows do not change. The worker rebuilds the reasons from those rows, so removing a rule brings the readings back.
 
-A steady line is a carrier with no measured symbols or repeats that fills at least 90% of a recording of 20 seconds or more. A beacon, a broadcast or an idle base station can look exactly like that. The clock is what sets the line apart, so a steady line that fits none stays in the list. So does a line within 9.375 kHz of any checked signal in the same recording. A fit does not prove the source: a transmitter on the same frequency would fit too.
+Load the original before its clips. Keep the folder names in the [clip format](clip-format.md) and let the worker catalogue the set. The link uses the full plan, ordinal, attempt and clip key. The worker checks the times and tunings of both recordings. It compares each result on its own clock and opens the result in its own recording. Loading, replacing or removing a clip result changes the explanations on the next refresh.
+
+A steady line is a carrier with no measured symbols or repeats that fills at least 90% of a recording of 20 seconds or more. A beacon, a broadcast or an idle base station can look exactly like that. The clock is what sets the line apart, so a steady line that fits none stays in the list. So does a line within 9.375 kHz of any checked signal in the recording or any of its linked clips. A transmitter on the same frequency would fit the clock too.
 
 Faint energy leaves out likely noise. `hidden` counts the matching rows that this page passed over, and `noise=1` includes them, each with `noise.above_window_db`. **Show likely noise** does the same on the screen and stays in the address. Nothing stored changes.
 
