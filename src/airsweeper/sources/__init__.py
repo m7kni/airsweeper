@@ -99,10 +99,28 @@ def describe(radio: Radio, *, inherited: Sequence[int] = (), other: bool = False
 
 
 def _driver(radio: Radio) -> Source:
+    # A requested control is never silently ignored or copied into metadata as applied.
+    controls = {
+        "antenna",
+        "antenna_port",
+        "bias_t",
+        "ppm",
+        "agc",
+        "bandwidth_hz",
+        "direct_sampling",
+        "clock_source",
+        "time_source",
+    }
+    requested = {key for key in controls if getattr(radio, key) is not None}
+    if radio.gains:
+        requested.add("gains")
+    supported = {"airspy": {"bias_t"}, "soapy": {"agc"}}
+    if missing := requested - supported.get(radio.driver, set()):
+        raise SourceError(f"unsupported radio settings: {', '.join(sorted(missing))}")
     if radio.driver == "airspy":
         from airsweeper.sources.airspy import Airspy
 
-        return Airspy(radio.serial)
+        return Airspy(radio.serial, bias_t=radio.bias_t)
     if radio.driver == "rtlsdr":
         from airsweeper.sources.rtlsdr import RtlSdr
 
@@ -117,6 +135,7 @@ def _driver(radio: Radio) -> Source:
             allowed_drivers=radio.allowed_drivers,
             device_args=radio.device_args,
             stream_args=radio.stream_args,
+            agc=radio.agc,
         )
     if radio.driver == "synthetic":
         from airsweeper.sources.synthetic import Synthetic

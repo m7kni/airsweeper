@@ -140,6 +140,9 @@ class Recorder:
             self.catalogue.finish_pass(pass_id)
 
     def _gain(self, item: Slice) -> float:
+        if self.radio.agc or self.radio.gains:
+            # These modes replace the overall gain. Do not run manual gain probes.
+            return 0.0
         if isinstance(item.gain, int | float):
             return float(item.gain)
         path = self.folder.recordings / f"gain_{self.radio.label}.part"
@@ -218,6 +221,8 @@ class Recorder:
             name=name,
             format=self.info.format,
             full_scale=self.info.full_scale,
+            rf_chain=got.rf_chain,
+            global_index=got.global_index,
             rate_hz=item.rate_hz,
             centre_hz=item.centre_hz,
             samples=got.samples,

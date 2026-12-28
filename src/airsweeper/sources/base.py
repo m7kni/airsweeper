@@ -51,6 +51,8 @@ class Capture:
     elapsed: float  # seconds that passed while the samples arrived
     gaps: Gaps = ()  # the places that are known; together they can be less than dropped
     gain: float | None = None  # applied gain, when the driver can read it back
+    rf_chain: dict[str, object] | None = None  # accepted controls, never device arguments
+    global_index: int | None = None  # hardware clock in samples, not UTC
 
 
 class Source(Protocol):

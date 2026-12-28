@@ -58,7 +58,10 @@ def serials() -> list[str]:
 
 
 class Airspy:
-    def __init__(self, serial: str = "", library: Any = None) -> None:
+    def __init__(
+        self, serial: str = "", library: Any = None, *, bias_t: bool | None = None
+    ) -> None:
+        self._bias_t = bias_t
         if serial and re.fullmatch(r"(?:0[xX])?[0-9a-fA-F]{1,16}", serial) is None:
             raise SourceError("an Airspy serial needs 1 to 16 hexadecimal digits")
         self._library = library or _library()
@@ -138,12 +141,19 @@ class Airspy:
 
             callback = _Callback(receive)
             limit = time.monotonic() + 1.2 * seconds + 5
-            self._check(library.airspy_start_rx(device, callback, None))
+            # A capability probe must never power the aerial socket.
+            if self._bias_t:
+                self._check(library.airspy_set_rf_bias(device, c_uint8(1)))
             try:
-                while left > 0 and not writer.problem and time.monotonic() < limit:
-                    time.sleep(0.02)
+                self._check(library.airspy_start_rx(device, callback, None))
+                try:
+                    while left > 0 and not writer.problem and time.monotonic() < limit:
+                        time.sleep(0.02)
+                finally:
+                    library.airspy_stop_rx(device)
             finally:
-                library.airspy_stop_rx(device)
+                if self._bias_t:
+                    self._check(library.airspy_set_rf_bias(device, c_uint8(0)))
             elapsed = time.time() - first if first else 0.0
         if writer.problem:
             raise writer.problem
@@ -151,7 +161,14 @@ class Airspy:
             raise SourceError("the Airspy gave no samples before the capture deadline")
         dropped, gaps = pace.finish()
         start = datetime.fromtimestamp(first, UTC)
-        return Capture(wanted - left, dropped, start, elapsed, gaps)
+        return Capture(
+            wanted - left,
+            dropped,
+            start,
+            elapsed,
+            gaps,
+            rf_chain={"bias_t": self._bias_t} if self._bias_t is not None else None,
+        )
 
     def close(self) -> None:
         self._library.airspy_close(self._device)

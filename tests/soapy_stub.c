@@ -135,6 +135,10 @@ bool SoapySDRDevice_hasGainMode(void *d, int dir, size_t ch) {
     return rx(dir, ch) && !is_local && !is_remote;
 }
 int SoapySDRDevice_setGainMode(void *d, int dir, size_t ch, bool automatic) {
+    if (automatic && fault("timed-agc")) {
+        gain = 17.5;
+        return 0;
+    }
     return automatic || !SoapySDRDevice_hasGainMode(d, dir, ch);
 }
 int SoapySDRDevice_setGain(void *d, int dir, size_t ch, double db) {
@@ -167,6 +171,10 @@ int SoapySDRDevice_readStream(void *d, void *s, void **buffers, size_t n, int *f
     if (!active || s != &stream || timeout <= 0 || fault("timeout")) return -1;
     if (offset == samples - 1 && (fault("overflow") || (fault("retry") && attempts == 1))) return -4;
     if (fault("abrupt")) *flags = 8;
+    if (fault("timed-agc")) {
+        *flags = 4;
+        *ns = 1000000000LL + 500LL * offset;
+    }
     if (n > 4093) n = 4093;
     if (offset + n > samples) return -2;
     if (integer_stream) {

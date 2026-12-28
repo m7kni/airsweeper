@@ -24,6 +24,7 @@ from airsweeper.sources.session import IQChunk, SessionConfig, SourceSession
 
 # SoapySDR/Constants.h and Errors.h
 RX = 1
+HAS_TIME = 1 << 2
 END_ABRUPT = 1 << 3
 TIMEOUT = -1
 OVERFLOW = -4
@@ -229,7 +230,9 @@ class Soapy:
         allowed_drivers: Collection[str] = DEFAULT_DRIVERS,
         device_args: Mapping[str, str] | None = None,
         stream_args: Mapping[str, int] | None = None,
+        agc: bool | None = None,
     ) -> None:
+        self._agc = agc
         legacy = soapy_driver is None
         driver = BLADE if soapy_driver is None else soapy_driver
         filters = _filters(driver, allowed_drivers, device_args)
@@ -403,8 +406,11 @@ class Soapy:
             raise SourceError("SoapySDR did not accept the requested sample rate")
         _check(lib.SoapySDRDevice_setFrequency(*channel, centre_hz, None), "tune")
         if self._driver == BLADE or lib.SoapySDRDevice_hasGainMode(*channel):
-            _check(lib.SoapySDRDevice_setGainMode(*channel, False), "select manual gain")
-        _check(lib.SoapySDRDevice_setGain(*channel, gain), "set gain")
+            _check(lib.SoapySDRDevice_setGainMode(*channel, bool(self._agc)), "select gain mode")
+        elif self._agc is not None:
+            raise SourceError("SoapySDR RX channel has no adjustable gain mode")
+        if not self._agc:
+            _check(lib.SoapySDRDevice_setGain(*channel, gain), "set gain")
         # A module can round the request or apply a gain limit that changes with tuning.
         applied = lib.SoapySDRDevice_getGain(*channel)
         if not math.isfinite(applied):
@@ -429,7 +435,7 @@ class Soapy:
             raise SourceError("SoapySDR reception timeout")
         if not 0 < count <= size:
             raise SourceError("SoapySDR stream failed")
-        return count, stamp.value if flags.value & (1 << 2) else None
+        return count, stamp.value if flags.value & HAS_TIME else None
 
     def _receive(
         self, stream: int, rate: int, seconds: float, gain: float, out: BinaryIO
@@ -440,22 +446,26 @@ class Soapy:
         # Bound the whole attempt too, in case each read returns only a few samples.
         deadline = time.monotonic() + 1.5 * seconds + 2.0
 
-        def read(wanted: int) -> int:
+        def read(wanted: int) -> tuple[int, int | None]:
             if time.monotonic() >= deadline:
                 raise SourceError("SoapySDR reception timeout")
-            return self._read(stream, iq, wanted)[0]
+            return self._read(stream, iq, wanted)
 
         pace = Pace(rate)
         wanted = round(rate * seconds)
         with closing(Writer(out)) as writer:
             settling = round(rate * SETTLE_S)
             while settling:
-                settling -= read(settling)
+                settling -= read(settling)[0]
             start = datetime.now(UTC)
             began = time.monotonic()
             kept = 0
+            global_index = None
             while kept < wanted:
-                count = read(wanted - kept)
+                count, stamp = read(wanted - kept)
+                if not kept and stamp is not None and stamp >= 0:
+                    # Device time need not be UTC. Keep integer precision at large epochs.
+                    global_index = (stamp * rate + 500_000_000) // 1_000_000_000
                 pace.add(count)
                 if writer.full():
                     raise SourceError("disk cannot keep up with SoapySDR")
@@ -469,7 +479,19 @@ class Soapy:
         if writer.problem:
             raise writer.problem
         dropped, gaps = pace.finish()
-        return Capture(kept, dropped, start, elapsed, gaps, gain=gain)
+        chain: dict[str, object] = {"channel": self._channel, "gain": gain}
+        if self._agc is not None:
+            chain["agc"] = self._agc
+        return Capture(
+            kept,
+            dropped,
+            start,
+            elapsed,
+            gaps,
+            gain=gain,
+            rf_chain=chain,
+            global_index=global_index,
+        )
 
 
 class _Session(Iterator[IQChunk]):
@@ -512,6 +534,8 @@ class _Session(Iterator[IQChunk]):
                 source._lib.SoapySDRDevice_setFrequency(*channel, config.centre_hz, None), "tune"
             )
         else:
+            if source._agc:
+                raise SourceError("manual gain is unavailable during automatic gain control")
             _check(source._lib.SoapySDRDevice_setGain(*channel, config.gain), "set gain")
         self.config = config
         self.settling = round(config.rate_hz * SETTLE_S)

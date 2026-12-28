@@ -172,6 +172,24 @@ def test_airspy_keeps_every_sample_after_settling(tmp_path: Path) -> None:
     assert ("airspy_set_rf_bias", 0) in library.calls  # power on the aerial socket stays off
 
 
+def test_airspy_powers_socket_only_during_requested_capture(tmp_path: Path) -> None:
+    library = Library()
+    radio = Airspy(library=library, bias_t=True)
+    try:
+        radio.describe()
+        assert ("airspy_set_rf_bias", 1) not in library.calls
+        captured = radio.capture(100_000_000, RATE, 0.5, 14.0, tmp_path / "iq")
+        assert captured.rf_chain == {"bias_t": True}
+        assert library.calls[-4:] == [
+            ("airspy_set_rf_bias", 1),
+            ("airspy_start_rx", 0),
+            ("airspy_stop_rx", 0),
+            ("airspy_set_rf_bias", 0),
+        ]
+    finally:
+        radio.close()
+
+
 def test_airspy_reports_what_the_driver_dropped(tmp_path: Path) -> None:
     captured = Airspy(library=Library(drop=1234)).capture(
         100_000_000, RATE, 0.5, 14.0, tmp_path / "iq"

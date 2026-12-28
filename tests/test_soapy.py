@@ -15,7 +15,7 @@ from airsweeper.cli import main
 from airsweeper.config import PassPlan, Radio
 from airsweeper.live import dsp
 from airsweeper.plan import slices
-from airsweeper.sigmf import Reader, read_meta
+from airsweeper.sigmf import Reader, export_pair, read_meta
 from airsweeper.sources import SourceError, airspy, base, rtlsdr, soapy
 from airsweeper.sources.session import SessionConfig
 from airsweeper.storage import Folder
@@ -284,6 +284,40 @@ def test_configured_module_records_native_cs16(
     assert (capture.samples, capture.gain) == (kept, 13.0)
     assert (capture.dropped, capture.gaps) == (None, ())
     assert path.read_bytes() == native[settle:-1].astype("<i2").tobytes()
+
+
+def test_applied_agc_and_first_kept_hardware_time(
+    library: c.CDLL, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = Folder(tmp_path)
+    folder.config.write_text("""[storage]
+reserve_gb = 0.0
+[[radio]]
+label = "test"
+driver = "soapy"
+agc = true
+[[pass]]
+name = "sample"
+ranges_mhz = [[50.0, 50.1]]
+seconds = 0.1
+""")
+    monkeypatch.setenv("TEST_SOAPY_FAULT", "timed-agc")
+    assert main(["record", "--data", str(tmp_path)]) == 0
+    assert c.c_int.in_dll(library, "attempts").value == 1
+    (path,) = folder.recordings.glob("*.sigmf-meta")
+    meta = read_meta(path)
+    assert meta.gain == 17.5
+    assert meta.rf_chain == {"channel": 0, "agc": True, "gain": 17.5}
+    assert meta.global_index == 2_100_000  # 1 second plus 50 ms settling at 2 MS/s
+    with Reader(folder.recordings, meta) as reader:
+        export_pair(reader, tmp_path / "export", "copy")
+    copied = (tmp_path / "export" / "copy.sigmf-meta").read_text()
+    assert "rf_chain" not in copied and "global_index" not in copied
+
+
+def test_requested_control_cannot_be_silently_ignored(library: c.CDLL) -> None:
+    with pytest.raises(SourceError, match="clock_source"):
+        sources.open_source(Radio("test", "soapy", clock_source="gpsdo"))
 
 
 def test_remote_config_to_record_and_stream(library: c.CDLL, tmp_path: Path) -> None:
