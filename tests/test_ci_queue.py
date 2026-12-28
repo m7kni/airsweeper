@@ -9,6 +9,8 @@ from textwrap import dedent
 
 import pytest
 
+from tests.test_ci_paths import classify
+
 SHA = "a" * 40
 REPO = "example/project"
 MAIN = "refs/heads/main"
@@ -117,40 +119,25 @@ def gate(**changes: str) -> bool:
 
 
 @pytest.mark.parametrize(
-    ("event", "proof", "file", "run", "release"),
+    ("event", "proof", "file", "run", "image", "release"),
     [
-        ("push", f"success:{SHA}", "src/example.py", False, True),
-        ("push", f"success:{SHA}", ".github/workflows/ci.yml", False, False),
-        ("push", "success:", "src/example.py", True, True),
-        ("push", f"failure:{SHA}", "src/example.py", True, True),
-        ("merge_group", f"success:{SHA}", "docs/example.md", True, False),
-        ("workflow_dispatch", "skipped:", "docs/example.md", True, False),
-        ("pull_request", "skipped:", "src/example.py", True, False),
+        ("push", f"success:{SHA}", "src/example.py", False, True, True),
+        ("push", f"success:{SHA}", ".github/workflows/ci.yml", False, True, False),
+        ("push", "success:", "src/example.py", True, True, True),
+        ("push", f"failure:{SHA}", "src/example.py", True, True, True),
+        ("merge_group", f"success:{SHA}", "docs/example.md", False, False, False),
+        ("workflow_dispatch", "skipped:", "docs/example.md", True, True, False),
+        ("pull_request", "skipped:", "src/example.py", True, True, False),
     ],
 )
 def test_queue_selection(
-    tmp_path: Path, event: str, proof: str, file: str, run: bool, release: bool
+    tmp_path: Path, event: str, proof: str, file: str, run: bool, image: bool, release: bool
 ) -> None:
-    output = tmp_path / "output"
-    subprocess.run(
-        ["bash", "-e", "-c", 'git() { echo "$FILE"; }\n' + script("changes")],
-        env={
-            "PATH": os.defpath,
-            "EVENT": event,
-            "PROOF": proof,
-            "FILE": file,
-            "GITHUB_REF": MAIN,
-            "GITHUB_SHA": SHA,
-            "GITHUB_OUTPUT": str(output),
-        },
-        check=True,
-        timeout=5,
-    )
-    selected = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    selected = classify(tmp_path, (file,), event, proof=proof)
     for shard in ("ordinary", "database", "browser", "bench"):
-        assert selected[shard] == str(run).lower()
-    assert selected["image"] == "true"
-    assert selected["release"] == str(release).lower()
+        assert (shard in selected) == run
+    assert ("image" in selected) == image
+    assert ("release" in selected) == release
 
 
 def test_queue_gate() -> None:
@@ -171,7 +158,35 @@ def test_full_gate() -> None:
     full = dict.fromkeys(["ORDINARY", "DATABASE", "BROWSER", "BUILD", "BENCH"], "true:success")
     full.update(PROOF="success:", QUICK="success")
     assert gate(**full)
+    for result in ("failure:", "cancelled:", "skipped:"):
+        assert not gate(**(full | {"PROOF": result}))
     assert gate(**(full | {"EVENT": "merge_group", "PROOF": "skipped:"}))
     for key in ("ORDINARY", "DATABASE", "BROWSER", "IMAGE", "BUILD", "BENCH"):
         assert not gate(**(full | {key: "false:skipped"}))
     assert not gate(**(full | {"QUICK": "skipped"}))
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+def test_scoped_gate(event: str) -> None:
+    extra = "success" if event == "pull_request" else "skipped"
+    env = {
+        "EVENT": event,
+        "PROOF": "skipped:",
+        "QUICK": "success",
+        "TOOLS": "skipped",
+        "IMAGE": "false:skipped",
+        "ACTIONLINT": extra,
+        "PRIVACY_SWEEP": extra,
+        "DEPENDENCY_REVIEW": extra,
+    }
+    assert gate(**env)
+    assert not gate(**(env | {"TOOLS": "failure"}))
+    assert not gate(**(env | {"QUICK": "skipped"}))
+    assert not gate(**(env | {"IMAGE": "false:success"}))
+    assert not gate(**(env | {"DATABASE": ""}))
+    selected = env | {"BROWSER": "true:success", "TOOLS": "success"}
+    assert gate(**selected)
+    assert not gate(**(selected | {"TOOLS": "skipped"}))
+    for result in ("cancelled", "failure", "skipped"):
+        for job in ("ORDINARY", "DATABASE", "BROWSER", "IMAGE", "BENCH", "BUILD"):
+            assert not gate(**(selected | {job: "true:" + result}))

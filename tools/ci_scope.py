@@ -1,0 +1,192 @@
+"""Select CI jobs from the tested Git tree. Unknown inputs take the full gate."""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+
+FULL = {"ordinary", "database", "browser", "image", "bench"}
+
+# Harvest's database tests and bench discover every detector. The browser loads
+# synth and taxonomy too, but only imports specific detectors via listen, harvest
+# and viewer.redecode. List the independent leaves, never the whole package.
+DETECTORS = {
+    f"src/airsweeper/detectors/{name}.py"
+    for name in [
+        "alternation",
+        "artefact",
+        "aviation",
+        "broadcast",
+        "burst_formats",
+        "cc50",
+        "cellular",
+        "dmr_short_lc",
+        "fast_pair",
+        "gen2",
+        "interference",
+        "lora",
+        "modes",
+        "ofdm",
+        "packet",
+        "polled_fsk",
+        "qam_packet",
+        "radar",
+        "satellite",
+        "sensors",
+        "sondes",
+        "srd",
+        "telemetry",
+        "timing",
+        "tones",
+    ]
+}
+# listen_readers checks for these modules at startup. Only the selected packet
+# modes import them. Changes in membership must still exercise discovery.
+READERS = {
+    f"src/airsweeper/listen_{name}.py"
+    for name in [
+        "acars",
+        "dme",
+        "enocean",
+        "ffsk_sync",
+        "home",
+        "mesh",
+        "meters",
+        "nav_ident",
+        "packet_fec",
+        "paging_batch",
+        "pulse_train",
+        "pulses",
+        "satellite",
+        "sgb",
+        "vdlreader",
+    ]
+} | {"src/airsweeper/lora_body.py", "src/airsweeper/lorawan.py"}
+
+# Includes indirect fixture imports from tools.viewer and tests.viewer.data.
+SHARED = {
+    "tests/viewer/test_app.py",
+    "tests/viewer/test_edits.py",
+    "tests/viewer/test_jobs.py",
+    "tests/viewer/test_media_catalogue.py",
+    "tests/viewer/test_redecode.py",
+    "tests/viewer/test_refresh.py",
+    "tests/viewer/test_search.py",
+    "tests/viewer/test_signal.py",
+    "tests/viewer/test_unknown.py",
+    "tests/test_listen_trunked_readers.py",
+    "tests/test_listen_search.py",
+    "tests/test_listen_sgb.py",
+    "tests/detectors/test_fourfsk.py",
+}
+IMAGE_TESTS = {
+    "tests/detectors/test_sensors.py",
+    "tests/test_listen_home.py",
+    "tests/test_listen_sensors.py",
+    "tests/test_listen_devices.py",
+}
+
+
+def jobs(path: str, change: str) -> set[str]:
+    """Return all consumers, including test fixtures and files opened outside Python."""
+    if not path.isprintable() or path in SHARED:
+        return FULL
+    if path == "docs/telemetry.md":
+        return {"ordinary"}
+    if path in {
+        "docs/viewer/export.md",
+        "tests/viewer/core.test.mjs",
+        "tests/test_listen_automatic.py",
+    }:
+        return {"database"}
+    if path in {"docs/viewer/deploy.md", "docs/viewer/compose.example.yml"}:
+        return {"image"}
+    if path == "docs.toml" or re.fullmatch(r"docs/(?:viewer/|designs/)?[^/]+\.md", path):
+        return set()
+    if path in {"src/airsweeper/bench.py", "tests/test_bench.py", "README.md"}:
+        return {"ordinary", "image", "bench"}
+    if re.fullmatch(r"tools/viewer/check_\w+\.py", path):
+        return {"browser"}
+    if path == "tests/viewer/test_pointer.py":
+        return {"database", "browser"}
+    if re.fullmatch(r"tests/viewer/test_\w+\.py", path):
+        return {"database"}
+    if path in IMAGE_TESTS:
+        return {"ordinary", "image"}
+    if re.fullmatch(r"tests/(?:detectors/test_\w+|test_listen_\w+)\.py", path):
+        return {"ordinary"}
+
+    if path in DETECTORS:
+        return FULL - {"browser"}
+    if change == "M" and path in READERS:
+        return {"ordinary", "image"}
+
+    if not path.startswith("src/airsweeper/viewer/"):
+        return FULL
+    relative = path.removeprefix("src/airsweeper/")
+    # test_static runs Node over screen scripts, but does not read the screen CSS.
+    if re.fullmatch(r"viewer/static/screens/[^/]+\.css", relative):
+        return {"ordinary", "browser", "image"}
+    if re.fullmatch(
+        r"viewer/(?:(?:api/|edits/|media/|openapi/|query/|refresh/)?\w+\.py"
+        r"|sql/(?:derived/|edit/|radio/)?[\w-]+\.sql"
+        r"|static/(?:actions/|core/|panel/(?:shared/)?|screens/(?:map/|tags/)?|trunked/|vendor/)?"
+        r"[\w.-]+\.(?:css|html|js|mjs))",
+        relative,
+    ):
+        return FULL - {"bench"}
+    return FULL
+
+
+def git(*args: str) -> bytes:
+    return subprocess.check_output(["git", *args], timeout=60)
+
+
+def scope() -> set[str]:
+    """Use the event base for a queue entry and the PR merge's first parent for a PR."""
+    event = os.environ["EVENT"]
+    if event == "push":
+        files = git("diff", "--name-only", "-z", "--no-renames", os.environ["BEFORE"], "HEAD", "--")
+        proved = (
+            os.environ["GITHUB_REF"] == "refs/heads/main"
+            and os.environ["PROOF"] == "success:" + os.environ["GITHUB_SHA"]
+        )
+        selected = {"image"} if proved else FULL.copy()
+        if any(
+            p and not p.startswith(b".github/") and p != b"renovate.json"
+            for p in files.split(b"\0")
+        ):
+            selected.add("release")
+        return selected
+    if event == "pull_request":
+        base = "HEAD^1"
+    elif event == "merge_group":
+        # ALLGREEN requires ci-success on every earlier head. With squash the
+        # event base is the preceding head (or main). GitHub rebuilds descendants
+        # after an eviction. Never infer a base from a branch name or moving main.
+        base = os.environ.get("BASE", "")
+        if not base or git("log", "-1", "--format=%P").decode().strip() != base:
+            return FULL
+    else:
+        return FULL
+
+    # Keep both ends of a rename. Type changes, symlinks and submodules can
+    # change what other jobs read even when the path itself looks harmless.
+    diff = git("diff", "--raw", "-z", "--no-renames", base, "HEAD", "--")
+    if not diff:
+        return FULL
+    records = iter(diff.removesuffix(b"\0").split(b"\0"))
+    selected = set()
+    for header, name in zip(records, records, strict=True):
+        old, new, _, _, kind = header[1:].split()
+        if {old, new} - {b"100644", b"100755", b"000000"}:
+            return FULL
+        selected.update(jobs(os.fsdecode(name), kind.decode()))
+    return selected
+
+
+if __name__ == "__main__":
+    chosen = scope()
+    for job in sorted(FULL | {"release"}):
+        print(f"{job}={str(job in chosen).lower()}")

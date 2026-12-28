@@ -1,6 +1,7 @@
 """Run CI's paths step on invented Git trees, including the first-parent PR diff."""
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from textwrap import dedent
@@ -13,7 +14,17 @@ SCREEN = "src/airsweeper/viewer/static/screens/calls.css"
 BENCH = "src/airsweeper/bench.py"
 
 
-def classify(root: Path, paths: tuple[str, ...], event: str = "pull_request") -> set[str]:
+def classify(
+    root: Path,
+    paths: tuple[str, ...],
+    event: str = "pull_request",
+    *,
+    modify: bool = False,
+    base: str | None = None,
+    proof: str = "skipped:",
+    previous: str | None = None,
+    symlink: bool = False,
+) -> set[str]:
     """Compare a deletion and additions, reading exactly the outputs consumed by CI."""
     step = WORKFLOW.read_text().split("- id: paths\n", 1)[1].split("run: |\n", 1)[1]
     script = dedent(step.split("\n      - ", 1)[0])
@@ -35,25 +46,52 @@ def classify(root: Path, paths: tuple[str, ...], event: str = "pull_request") ->
         )
 
     git("init", "-q")
-    removed = root / paths[0] if paths else None
+    if previous:
+        commit()
+        (root / previous).parent.mkdir(parents=True, exist_ok=True)
+        (root / previous).write_text("previous entry")
+        git("add", "--", previous)
+    removed = root / paths[0] if paths and not modify else None
     if removed:
         removed.parent.mkdir(parents=True, exist_ok=True)
         removed.write_text("same content")
         git("add", "--", paths[0])
-    commit()
-    if removed:
-        git("rm", "-q", "--", paths[0])
-    for path in paths[1:]:
-        added = root / path
-        added.parent.mkdir(parents=True, exist_ok=True)
-        added.write_text("same content")
+    for path in paths if modify else ():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text("old")
         git("add", "--", path)
     commit()
+    if base is None:
+        base = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=root, env=env, text=True, timeout=10
+        ).strip()
+    if removed:
+        git("rm", "-q", "--", paths[0])
+    for path in paths if modify else paths[1:]:
+        added = root / path
+        added.parent.mkdir(parents=True, exist_ok=True)
+        if symlink:
+            added.symlink_to("other")
+        else:
+            added.write_text("same content")
+        git("add", "--", path)
+    commit()
+    (root / "tools").mkdir(exist_ok=True)
+    shutil.copy(WORKFLOW.parents[2] / "tools/ci_scope.py", root / "tools")
     output = root / "output"
     subprocess.run(
         ["bash", "-e", "-c", script],
         cwd=root,
-        env={**env, "EVENT": event, "BEFORE": "HEAD^1", "GITHUB_OUTPUT": str(output)},
+        env={
+            **env,
+            "EVENT": event,
+            "BASE": base,
+            "BEFORE": "HEAD^1",
+            "PROOF": proof,
+            "GITHUB_REF": "refs/heads/main",
+            "GITHUB_SHA": "a" * 40,
+            "GITHUB_OUTPUT": str(output),
+        },
         check=True,
         timeout=10,
     )
@@ -73,7 +111,7 @@ def classify(root: Path, paths: tuple[str, ...], event: str = "pull_request") ->
         (("tests/test_bench.py",), FULL - {"database", "browser"}),
         (("tests/viewer/test_export.py",), {"database"}),
         (("tests/viewer/test_static.py",), {"database"}),
-        (("tests/viewer/test_signal.py",), {"database", "browser"}),
+        (("tests/viewer/test_signal.py",), FULL),
         (("tools/viewer/check_calls.py",), {"browser"}),
         (("docs/viewer/export.md",), {"database"}),
         (("docs/viewer/deploy.md",), {"image"}),
@@ -84,8 +122,18 @@ def classify(root: Path, paths: tuple[str, ...], event: str = "pull_request") ->
         ((SCREEN, "uv.lock"), FULL),
         (("tests/shares.py",), FULL),
         (("src/airsweeper/viewer/static/app.js",), FULL - {"bench"}),
-        (("src/airsweeper/viewer/static/screens/new.py",), FULL - {"bench"}),
+        (("src/airsweeper/viewer/static/screens/new.py",), FULL),
         (("docs/line\nbreak.md",), FULL),
+        (("docs/telemetry.md",), {"ordinary"}),
+        (("src/airsweeper/listen_meters.py", "docs/guide.md"), FULL),
+        (("src/airsweeper/viewer/new/file.py",), FULL),
+        (("tests/viewer/data/servers.py",), FULL),
+        (("tests/conftest.py",), FULL),
+        (("tests/test_listen_sensors.py",), {"ordinary", "image"}),
+        (("src/airsweeper/detectors/paging.py",), FULL),
+        (("src/airsweeper/synth/alternation.py",), FULL),
+        ((".github/workflows/ci.yml",), FULL),
+        (("Dockerfile",), FULL),
         ((), FULL),
     ],
 )
@@ -93,6 +141,65 @@ def test_ci_paths(tmp_path: Path, paths: tuple[str, ...], expected: set[str]) ->
     assert classify(tmp_path, paths) == expected
 
 
-@pytest.mark.parametrize("event", ["push", "workflow_dispatch", "merge_group", "unknown"])
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch", "schedule", "unknown"])
 def test_ci_paths_full_gate(tmp_path: Path, event: str) -> None:
     assert classify(tmp_path, (BENCH,), event) == (FULL | {"release"} if event == "push" else FULL)
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+@pytest.mark.parametrize(
+    ("paths", "expected"),
+    [
+        # Meter reader, viewer search state, browser visits and mesh reader.
+        (("src/airsweeper/listen_meters.py", "tests/test_listen_meters.py"), {"ordinary", "image"}),
+        (
+            (
+                "src/airsweeper/viewer/query/match.py",
+                "src/airsweeper/viewer/query/search.py",
+                "src/airsweeper/viewer/refresh/search_items.py",
+                "tests/viewer/test_search_state.py",
+            ),
+            FULL - {"bench"},
+        ),
+        (("tools/viewer/check_calls.py",), {"browser"}),
+        (
+            (
+                "src/airsweeper/listen_mesh.py",
+                "src/airsweeper/lora_body.py",
+                "src/airsweeper/lorawan.py",
+                "tests/test_listen_mesh.py",
+            ),
+            {"ordinary", "image"},
+        ),
+        (("src/airsweeper/detectors/ofdm.py", "tests/detectors/test_ofdm.py"), FULL - {"browser"}),
+    ],
+)
+def test_scope_of_changes(
+    tmp_path: Path, event: str, paths: tuple[str, ...], expected: set[str]
+) -> None:
+    assert classify(tmp_path, paths, event, modify=True) == expected
+
+
+@pytest.mark.parametrize("base", ["", "b" * 40])
+def test_missing_or_wrong_queue_parent(tmp_path: Path, base: str) -> None:
+    assert classify(tmp_path, (SCREEN,), "merge_group", base=base) == FULL
+
+
+def test_queue_entry_only_owns_its_delta(tmp_path: Path) -> None:
+    first = tmp_path / "first"
+    next_entry = tmp_path / "next"
+    rebuilt = tmp_path / "rebuilt"
+    for tree in (first, next_entry, rebuilt):
+        tree.mkdir()
+    assert classify(first, (SCREEN,), "merge_group", modify=True) == {
+        "ordinary",
+        "browser",
+        "image",
+    }
+    docs = ("docs/guide.md",)
+    assert classify(next_entry, docs, "merge_group", previous=SCREEN, modify=True) == set()
+    assert classify(rebuilt, docs, "merge_group", modify=True) == set()
+
+
+def test_symlink_in_package(tmp_path: Path) -> None:
+    assert classify(tmp_path, ("docs/guide.md", SCREEN), symlink=True) == FULL

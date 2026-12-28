@@ -253,49 +253,11 @@ jobs:
       - id: paths
         env:
           EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.merge_group.base_sha }}
           BEFORE: ${{ github.event.before }}
           PROOF: ${{ needs.queue-proof.result }}:${{ needs.queue-proof.outputs.sha }}
         run: |
-          # Merge groups and manual runs take the full gate, without publishing.
-          ordinary=true database=true browser=true image=true bench=true release=false
-          if [ "$EVENT" = pull_request ]; then
-            # Both sides of a rename count. Git quotes paths with line breaks.
-            files=$(git diff --name-only --no-renames HEAD^1 HEAD)
-            if [ -n "$files" ]; then
-              ordinary=false database=false browser=false image=false bench=false
-              while IFS= read -r file; do
-                case "$file" in
-                  # The export tests and image smoke test consume these guides.
-                  docs/viewer/export.md) database=true ;;
-                  docs/viewer/deploy.md|docs/viewer/compose.example.yml) image=true ;;
-                  docs/*.md|docs.toml) ;;
-                  # The benchmark is loaded only by the bench command. Keep the
-                  # ordinary, image and benchmark gates even for the root guide.
-                  src/airsweeper/bench.py|tests/test_bench.py|README.md)
-                    ordinary=true image=true bench=true ;;
-                  tools/viewer/check_*.py) browser=true ;;
-                  # test_static runs Node over screen scripts, but not their CSS.
-                  src/airsweeper/viewer/static/screens/*.css)
-                    ordinary=true browser=true image=true ;;
-                  # Browser fixtures do not use helpers from these two suites.
-                  tests/viewer/test_static.py|tests/viewer/test_export.py) database=true ;;
-                  # Browser fixtures import helpers from viewer test modules.
-                  tests/viewer/test_*.py) database=true browser=true ;;
-                  src/airsweeper/viewer/*|tests/viewer/*|tools/viewer/*|docs/*)
-                    ordinary=true database=true browser=true image=true ;;
-                  *) ordinary=true database=true browser=true image=true bench=true ;;
-                esac
-              done <<< "$files"
-            fi
-          elif [ "$EVENT" = push ]; then
-            if [ "$GITHUB_REF" = refs/heads/main ] && [ "$PROOF" = "success:$GITHUB_SHA" ]; then
-              ordinary=false database=false browser=false bench=false
-            fi
-            files=$(git diff --name-only --no-renames "$BEFORE" HEAD)
-            if [ -n "$files" ] && grep -qvE '^(\.github/|renovate\.json$)' <<< "$files"; then release=true; fi
-          fi
-          printf '%s\n' "ordinary=$ordinary" "database=$database" "browser=$browser" \
-            "image=$image" "bench=$bench" "release=$release" >> "$GITHUB_OUTPUT"
+          python3 -I tools/ci_scope.py >> "$GITHUB_OUTPUT"
       - uses: rknightion/.github/.github/actions/setup-just@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
@@ -462,8 +424,14 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           [ "$RESULTS" = 'success success success success' ] || exit 1
-          # Read the lookup directly, not the shard selection. Only PRs can
-          # omit individual checks. Other events need the full set or exact proof.
+          # Only PRs and queue entries can omit individual checks. For pushes
+          # verify exact queue proof independently of the paths step.
+          case "$EVENT:$PROOF" in
+            push:success:*) ;;
+            push:*) exit 1 ;;
+            *:skipped:) ;;
+            *) exit 1 ;;
+          esac
           expected=true:success
           quick=success
           if [ "$EVENT" = push ] && [ "$GITHUB_REF" = refs/heads/main ] && [ "$PROOF" = "success:$GITHUB_SHA" ]; then
@@ -471,7 +439,13 @@ jobs:
             quick=skipped
           fi
           [ "$QUICK" = "$quick" ] || exit 1
-          if [ "$EVENT" != pull_request ]; then
+          if [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ]; then
+            tools=skipped
+            if [ "$ORDINARY" = true:success ] || [ "$DATABASE" = true:success ] || [ "$BROWSER" = true:success ]; then
+              tools=success
+            fi
+            [ "$TOOLS" = "$tools" ] || exit 1
+          else
             [ "$TOOLS" = success ] && [ "$IMAGE" = true:success ] || exit 1
             for result in "$ORDINARY" "$DATABASE" "$BROWSER" "$BUILD" "$BENCH"; do
               [ "$result" = "$expected" ] || exit 1
