@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from airsweeper import harvest, listen_feed, listen_shared, listen_store
-from airsweeper.harvest import bundles, changeover, cluster, leases, move
+from airsweeper.harvest import bundles, cluster, leases, move
 from tests.test_harvest_move_pg import half_finished, run_queue, successor
 
 pytest_plugins = ["tests.test_listen_search"]
@@ -62,8 +62,7 @@ def test_rejected_source_refuses_stage(postgres, tmp_path):
 
 
 def test_later_failure_and_direct_revert(postgres, tmp_path, monkeypatch):
-    # Force a commit boundary between the two generated recordings.
-    monkeypatch.setattr(changeover, "PUBLISH_BATCH", 1, raising=False)
+    # Each recording commits independently even without a batch-size override.
     monkeypatch.setattr(listen_feed, "_quiet", lambda name, root: False)
     pg, dsn = postgres
     args, old, settings, _, key = published(pg, dsn, tmp_path)
@@ -113,7 +112,6 @@ def test_later_failure_and_direct_revert(postgres, tmp_path, monkeypatch):
 
 
 def test_second_move(postgres, tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr(changeover, "PUBLISH_BATCH", 1)
     monkeypatch.setattr(listen_feed, "_quiet", lambda name, root: False)
     pg, dsn = postgres
     first, original, settings, prior, _ = published(pg, dsn, tmp_path)

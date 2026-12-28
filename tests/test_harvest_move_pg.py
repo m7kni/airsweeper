@@ -143,10 +143,14 @@ def test_switch_and_revert(postgres, tmp_path, capsys, monkeypatch):
     prior = tmp_path / "prior"
     prior.write_text(json.dumps({**settings, "release": "old"}))
     cluster.command([str(prior), "load"])
+    kept = """SELECT e.id,e.xmin,c.xmin,b.xmin FROM radio.event e
+        JOIN radio.call c ON c.event_id=e.id JOIN radio.batch b USING(recording_id,decoder_id)
+        WHERE e.event_key=%s"""
     [(old_key, audio)] = pg.execute(
         "SELECT event_key,mp3 FROM radio.event JOIN radio.call ON event.id=call.event_id"
     )
     root = Path(settings["results"])
+    before = pg.execute(kept, (old_key,)).fetchone()
     original = root / old / "1/1"
     digest = bundles.sha(original / "manifest.json")
     move.command(["stage", *args, "--rerun", "observe"])
@@ -166,6 +170,7 @@ def test_switch_and_revert(postgres, tmp_path, capsys, monkeypatch):
         "SELECT count(*) FROM radio.event WHERE event_key=%s", (old_key,)
     ).fetchone() == (1,)
     assert pg.execute("SELECT count(*) FROM radio.call").fetchone() == (2,)
+    assert pg.execute(kept, (old_key,)).fetchone() == before
     # The kept reader and the replacement both show where they searched.
     assert pg.execute(
         """SELECT array_agg(name ORDER BY name) FROM radio.reading
