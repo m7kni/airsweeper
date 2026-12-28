@@ -65,12 +65,13 @@ class _Beside:
 
 
 # The harvest cuts several channels at once, and a strong packet shows in all of them. That energy
-# starts and stops with the packet.
+# starts and stops with the packet. A pulse train instead leaves short pieces of its upper sideband.
 # Offsets belong to the type of signal, never to a place in the spectrum.
 _RULES = {
     "si443x": _Beside("packet", -300_000, 300_000, 0.4),
     "paired-fsk": _Beside("packet", -160_000, 160_000, 0.4),
     "lora": _Beside("packet", -400_000, 400_000, 0.4),
+    "pulse-12": _Beside("sideband", 3_000, 6_500, 0),
 }
 # Energy is timed in steps of 5 ms, and a preamble may start before the symbols that a reader needs.
 _SLACK = 10_000
@@ -79,7 +80,8 @@ _BESIDE = f"""SELECT {ONSET},e.freq_hz,e.event_key,p.name,
 FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
 JOIN radio.protocol p ON p.id=e.protocol_id
 WHERE r.uid=%s AND p.name=ANY(%s) AND e.freq_hz>0 AND {_field("metadata_only")} NOT IN ('true','1')
-  AND e.checked='passed' AND e.kind IN ('message','frame')"""
+  AND (e.checked='passed' AND e.kind IN ('message','frame')
+    OR p.name='pulse-12' AND e.kind='signal' AND {_TIMING}='measurement')"""
 
 
 def _airtime(protocol: str, octets: int | None, decoded: dict) -> float | None:

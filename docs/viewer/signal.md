@@ -24,6 +24,7 @@ The list leaves out readings that a known signal explains. Add `explained=1`, or
 | --- | --- |
 | `overlap` | A checked signal at the same time and frequency |
 | `packet` | The reading starts and stops with a checked Si443x, paired-tone or LoRa packet beside it. The limit is 300, 160 or 400 kHz on either side. The reading must last at least 40% of the packet and stay within 10 ms of both its ends |
+| `sideband` | The reading lies 3 to 6.5 kHz above a measured 12-cell pulse train, while the train is on the air. The harvest does not store these trains yet |
 
 A direct overlap comes before the other two, and then the nearest packet or train. The reading stays unknown and the harvest's own rows do not change. The worker rebuilds the reasons from those rows, so removing a rule brings the readings back.
 

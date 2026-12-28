@@ -268,3 +268,47 @@ def test_only_a_checked_packet_and_the_nearest_one_explains(world: World) -> Non
         None,
         None,
     ]
+
+
+def test_a_pulse_train_explains_its_upper_sideband(world: World) -> None:
+    made = recording()
+
+    def train(second, **fields):
+        made.add(
+            "observations",
+            "pulse-12",
+            second,
+            **{
+                "frequency_hz": HZ,
+                "width_hz": 15000,
+                "duration_s": 4.3,
+                "timing": "measurement",
+            }
+            | fields,
+        )
+
+    train(10)
+    for second, offset in (
+        (9.9, 4900),  # before the train
+        (10.05, 3000),
+        (12, 4900),
+        (14.27, 6500),
+        (14.29, 4900),  # runs on after it
+        (13, -4900),  # the lower sideband
+        (13.1, 2999),
+        (13.2, 6501),
+    ):
+        unknown(made, second, HZ + offset, width=9800, duration=0.03)
+    train(20, timing="window")
+    unknown(made, 21, HZ + 4900, width=9800, duration=0.03)
+    assert explained(world, made) == [
+        None,
+        ("pulse-12", "sideband", 3000),
+        ("pulse-12", "sideband", 4900),
+        None,
+        None,
+        None,
+        ("pulse-12", "sideband", 6500),
+        None,
+        None,
+    ]
