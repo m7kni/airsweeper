@@ -137,7 +137,8 @@ For recordings you may decode, run
 `airsweeper listen 440 --mode dmr-data --database calls/listen.db --save-data`.
 This mode needs neither a vocoder nor FFmpeg. It timestamps each checked burst
 at sync. The reader checks the slot type and CRC before saving control, data
-headers and status. A clear frame in an unknown manufacturer or service format keeps
+headers and status. One or two wrong bits in the slot code are repaired if the message
+then passes its CRC, and `slot_check` says `corrected`. A clear frame in an unknown manufacturer or service format keeps
 its raw bytes in `frame_hex` and says why in `undecoded`. A checked packet header
 alone gives no assurance about the following data blocks.
 

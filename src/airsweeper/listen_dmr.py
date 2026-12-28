@@ -15,7 +15,7 @@ from airsweeper import listen_dmr_data as applications
 from airsweeper.detectors import fourfsk as radio
 
 NAME = "dmr-data"
-VERSION = 10
+VERSION = 11
 RATE = 48_000
 SPS = 10  # 4800 symbols/s
 DATA_LOOKAHEAD = 8.25  # At most 127 blocks, each up to 64 ms from the last, plus the burst tail.
@@ -418,9 +418,9 @@ def _bursts(x, fs):
             for v in np.r_[dibits(-5, 5), dibits(24, 5)]:
                 code = code * 4 + int(v)
             word, distance = radio.golay_20_8().nearest(code)
-            # Golay(20,8,8) corrects three bits. Only use a repair for PI
-            # and full LC, which still have to pass their own CRC or RS check.
-            if not distance or (distance <= 3 and word & 15 in (0, 1, 2)):
+            # Golay(20,8,8) corrects three bits. Only use a repair where the burst
+            # still has to pass its own CRC or RS check. Never for an idle burst.
+            if not distance or distance <= _REPAIR.get(word & 15, 0):
                 attrs["colour"] = word >> 4
                 attrs["slot_check"] = "corrected" if distance else "pass"
                 attrs["slot_type"] = word & 15
@@ -442,6 +442,7 @@ def _idle(dibits):
 
 
 _MASKS = {0: 0x6969, 3: 0xA5A5, 4: 0xAAAA, 6: 0xCCCC, 11: 0x3333}
+_REPAIR = {0: 3, 1: 3, 2: 3, 3: 2, 4: 2, 6: 2, 11: 2}  # wrong slot code bits by slot type
 
 
 def _checked(dibits, kind):
@@ -1233,7 +1234,7 @@ def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=Non
                     continue
                 raw = _checked(dibits, kind)
                 if raw is None:
-                    bad += 1
+                    bad += not repaired
                     continue
                 good += 1
                 check = "DMR slot Golay and CRC-16"
