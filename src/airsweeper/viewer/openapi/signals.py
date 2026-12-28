@@ -2,6 +2,7 @@
 
 from airsweeper.viewer import redecode
 from airsweeper.viewer.media import signal
+from airsweeper.viewer.openapi.common import stream
 from airsweeper.viewer.openapi.edits import JOB_FIELDS
 from airsweeper.viewer.openapi.schema import (
     BINARY,
@@ -387,12 +388,15 @@ for _place, _query, _where in (
         },
         description=_where + " Without raw samples this can return a stored spectrum or no source.",
     )
-    OPERATIONS[f"{_place}/clip.sigmf-data"] = op(
-        BINARY,
-        query=_query,
-        media="application/octet-stream",
-        headers=_ATTACHMENT,
-        description=_where + " Downloads the whole clip as little-endian signed 16-bit IQ pairs.",
+    OPERATIONS.update(
+        stream(
+            f"{_place.removeprefix('GET ')}/clip.sigmf-data",
+            "application/octet-stream",
+            query=_query,
+            headers=_ATTACHMENT,
+            description=_where
+            + " Downloads little-endian signed 16-bit IQ pairs. Ranges count uncompressed bytes.",
+        )
     )
     OPERATIONS[f"{_place}/clip.sigmf-meta"] = op(
         ref("SigMF"), query=_query, headers=_ATTACHMENT, description=_where

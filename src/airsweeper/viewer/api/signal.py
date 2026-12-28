@@ -15,6 +15,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from airsweeper.viewer import ids
+from airsweeper.viewer.api.media import _selection, _Stream
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.files import CHUNK
 from airsweeper.viewer.media.signal import MOST_POINTS, Signals, View, Where, held
@@ -162,11 +163,17 @@ def _named(name: str) -> dict[str, str]:
 async def data(request: Request) -> Response:
     """Download the samples of a clip as a SigMF data file."""
     _only(request, *_PLACE)
-    found = await _signals(request).data(_where(request))
-    headers = {**_named(found.name), "content-length": str(found.size)}
-    if request.method == "HEAD":
-        return Response(None, 200, headers, "application/octet-stream")
-    return StreamingResponse(found.body, 200, headers, "application/octet-stream")
+    signals = _signals(request)
+    one = await signals.describe(_where(request))
+    kind = "application/octet-stream"
+    selected = _selection(request, 4 * one.clip.stored, f'"{one.id}"', kind)
+    if isinstance(selected, Response):
+        if request.method == "HEAD":
+            selected.headers.update(_named(f"airsweeper-{one.id}.sigmf-data"))
+        return selected
+    start, end, status, headers = selected
+    found = await signals.stream(one, start, end)
+    return _Stream(found.body, found.space, status, {**headers, **_named(found.name)}, kind)
 
 
 async def meta(request: Request) -> Response:

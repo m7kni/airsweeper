@@ -134,6 +134,8 @@ Rows and columns count tiles from 0. A tile is compared with its own digest, so 
 
 ## SigMF files
 
+Use `HEAD` on `clip.sigmf-data` to get the size and ETag without downloading samples. To resume a transfer, send one `Range` in bytes of the uncompressed file and the ETag in `If-Range`. A different clip gives a fresh whole file rather than a piece of the wrong one.
+
 Save both files under the names that the viewer gives them. The samples are not compressed.
 
 The metadata holds the facts of the clip and what the decoders read when it was made. What you wrote about its items is only in `airsweeper:owner_notes`: notes, tags, favourites and corrections, each with the key of its item and its place in the clip. A stored path is never included.

@@ -19,13 +19,12 @@ def _which(request: Request) -> tuple[str, str]:
     return request.path_params["key"], request.query_params.get("recording", "")
 
 
-def _range(request: Request, audio: files.Audio | files.StoredAudio) -> tuple[int, int] | None:
+def _range(request: Request, size: int, etag: str | None) -> tuple[int, int] | None:
     """The first and last byte asked for. None means the whole file, as for several ranges."""
-    size = audio.size
     asked = re.fullmatch(r"bytes=([0-9]{0,18})-([0-9]{0,18})", request.headers.get("range", ""))
     if not asked or asked[0] == "bytes=-" or request.method != "GET":
         return None
-    if request.headers.get("if-range", audio.etag) != audio.etag:
+    if request.headers.get("if-range", etag) != etag:
         return None  # the player holds a part of other audio
     first, last = asked[1], asked[2]
     if not first:
@@ -80,14 +79,13 @@ async def _stored_pieces(
 
 
 def _selection(
-    request: Request, found: files.Audio | files.StoredAudio, media_type: str
+    request: Request, size: int, etag: str | None, media_type: str
 ) -> Response | tuple[int, int, int, dict[str, str]]:
     headers = {"accept-ranges": "bytes"}
-    if found.etag is not None:
-        headers["etag"] = found.etag
-    size = found.size
+    if etag is not None:
+        headers["etag"] = etag
     try:
-        part = _range(request, found)
+        part = _range(request, size, etag)
     except Problem as problem:
         reply = problem.reply()
         reply.headers["content-range"] = f"bytes */{size}"
@@ -110,7 +108,7 @@ async def audio(request: Request) -> Response:
         *_which(request), cleaned=copy == "cleaned", head=request.method == "HEAD"
     )
     media_type = "audio/mpeg"
-    selection = _selection(request, found, media_type)
+    selection = _selection(request, found.size, found.etag, media_type)
     if isinstance(selection, Response):
         return selection
     start, end, status, headers = selection
@@ -126,7 +124,7 @@ async def audio(request: Request) -> Response:
 
 def stream(request: Request, found: files.Audio, media_type: str = "audio/mpeg") -> Response:
     """Serve already rendered audio, keeping it in the memory budget until the reply ends."""
-    selection = _selection(request, found, media_type)
+    selection = _selection(request, found.size, found.etag, media_type)
     if isinstance(selection, Response):
         found.space.free()
         return selection
