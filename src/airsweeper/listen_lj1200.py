@@ -10,7 +10,7 @@ import numpy as np
 from scipy import ndimage, signal
 
 NAME = "lj1200"
-VERSION = 2
+VERSION = 3
 MODES = (NAME,)
 COUNTED_MODES = frozenset(MODES)
 _PEAK_RADIUS = 60

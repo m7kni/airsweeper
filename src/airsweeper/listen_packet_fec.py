@@ -6,7 +6,7 @@ from airsweeper.detectors import hdlc, packet
 from airsweeper.listen_packet import blocks, check_totals, distinct
 
 NAME = "packet-fec"
-VERSION = 2
+VERSION = 3
 MODES = ("il2p", "fx25")
 # IL2P's variable length and four-level parser expose only successful frames.
 COUNTED_MODES = frozenset({"fx25"})

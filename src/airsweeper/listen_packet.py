@@ -6,7 +6,7 @@ from scipy import signal
 from airsweeper.detectors import hdlc
 
 NAME = "ax25"
-VERSION = 2
+VERSION = 3
 MODES = ("ax25",)
 COUNTED_MODES = frozenset(MODES)
 

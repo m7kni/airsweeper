@@ -4,7 +4,7 @@ import numpy as np
 from scipy import ndimage, signal
 
 NAME = "pocsag-512-batch"
-VERSION = 1
+VERSION = 2
 MODES = (NAME,)
 COUNTED_MODES = frozenset(MODES)
 

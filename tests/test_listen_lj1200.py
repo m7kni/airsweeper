@@ -81,7 +81,7 @@ def test_tower_store(tmp_path):
         assert "42 information bits" in stored["decoded"]["layout"]
         assert raw == SITE[4:]
         row = json.loads(fields)
-        assert (row["decoder"], row["decoder_version"], row["passed"]) == ("lj1200", 2, True)
+        assert (row["decoder"], row["decoder_version"], row["passed"]) == ("lj1200", 3, True)
 
 
 def test_isolated_row_at_block_boundary():

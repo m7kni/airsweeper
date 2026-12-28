@@ -72,7 +72,7 @@ def test_packet_cli(tmp_path, capsys, mode):
     assert outputs[0] and outputs[0] == outputs[1]
     for fields, raw in outputs[0]:
         row = json.loads(fields)
-        assert row["decoder_version"] == (1 if mode == "pocsag-512-batch" else 2)
+        assert row["decoder_version"] == (2 if mode == "pocsag-512-batch" else 3)
         if mode == "pocsag-512-batch":
             assert row["decoded"]["valid_words"] == 5
         else:

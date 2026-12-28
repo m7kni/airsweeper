@@ -35,9 +35,8 @@ def test_batchwords_in_result(tmp_path, retain, silent):
         result = scan(work, None)
         assert not result[1]
         store.finish(db, run, work, *result)
-        assert db.execute("SELECT passed,failed FROM packet_checks").fetchall() == [
-            (0, 0) if silent else (6, 10)
-        ]
+        rows = db.execute("SELECT passed,failed FROM packet_checks")
+        assert [tuple(row) for row in rows] == [(0, 0) if silent else (6, 10)]
 
 
 def test_batchwords_accepted_only():
