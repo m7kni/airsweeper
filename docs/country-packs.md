@@ -22,9 +22,10 @@ Each `[[band]]` table has these settings. Bands can touch but must not overlap. 
 | `types` | `[]` | Expected type IDs from `airsweeper detectors`. |
 | `raster_hz` | `0` | Channel step in Hz; zero means no fixed step. |
 | `offset_hz` | `0` | Shift of the channel grid in Hz. A non-zero value requires a positive `raster_hz`. |
+| `raster_overrides` | `[]` | For bands with different grids by signal type, a list of `[type, spacing_hz, offset_hz]` entries. Use each type at most once, list it in `types` and give it positive spacing. |
 | `source` | `""` | Source of the band information. |
 
-With no fixed channel step, the plan can give a hint, but not a likely name on its own. A positive `raster_hz` lets it suggest a likely name when the measured waveform also fits. A plan never gives a measured or decoded name.
+With no fixed channel step for a type, the plan can give a hint, but not a likely name. A fixed step lets it suggest a likely name when the measured waveform also fits. A plan never gives a measured or decoded name.
 
 ## Check and use it
 
