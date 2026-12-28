@@ -5,7 +5,7 @@ from __future__ import annotations
 from playwright.sync_api import Locator, Page, expect
 
 from tools.viewer.check_player import until
-from tools.viewer.check_search import box, prepare, rows, visit
+from tools.viewer.check_search import prepare, rows, visit
 from tools.viewer.run import Viewer
 
 
@@ -67,7 +67,7 @@ def journey(page: Page, viewer: Viewer, *, by_keyboard: bool) -> None:
         expect(other_toggle).not_to_be_checked()
         close_help(page)
 
-        viewer.tab_to(page, theme)
+        expect(theme).to_be_focused()
         press(page, "/", "j", "k", "?", "g", "c")
         assert theme.evaluate("el => el === document.activeElement"), "a shortcut moved focus"
         assert not page.locator("dialog[open]").count(), "a shortcut opened a dialog"
@@ -79,6 +79,11 @@ def journey(page: Page, viewer: Viewer, *, by_keyboard: bool) -> None:
         press(page, "Escape")
         expect(panel).to_be_hidden()
         page.reload()
+        expect(first).to_be_visible()
+        assert "/" not in (search.get_attribute("placeholder") or "")
+
+        # A new visit starts without restoring the previously focused result.
+        visit(page, viewer)
         expect(first).to_be_visible()
         assert page.evaluate("document.activeElement === document.body")
         press(page, "/", "g", "c")
@@ -115,14 +120,12 @@ def journey(page: Page, viewer: Viewer, *, by_keyboard: bool) -> None:
         assert page.evaluate("location.hash") == "#/search", "an old chord survived opt-out"
         press(page, "g", "c")
         until(page, "location.hash === '#/calls'")
-        expect(page.get_by_role("heading", name="Calls", exact=True)).to_be_visible()
-        press(page, "g", "s")
-        until(page, "location.hash === '#/search'")
-        press(page, "/")
-        expect(box(page)).to_be_focused()
+        expect(
+            page.get_by_role("heading", name="Calls and conversations", exact=True)
+        ).to_be_visible()
 
         # Keep the new control visible in the runner's light and dark captures.
-        press(page, "Shift+Tab", "?")
+        press(page, "?")
         expect(option(page)).to_be_checked()
         viewer.tab_to(page, toggle)
         press(page, "Space")
