@@ -23,16 +23,10 @@ import time
 import uuid
 from collections import Counter
 from pathlib import Path
-from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
 from airsweeper import __version__
 from airsweeper.diagnostics import reader_job
-
-if TYPE_CHECKING:
-    from opentelemetry.logs import Logger
-    from opentelemetry.metrics import Meter
-    from opentelemetry.trace import Tracer
 
 _PHASES = (
     "idle",
@@ -439,8 +433,8 @@ def enabled() -> bool:
     return _run is not None and _run.pid == os.getpid() and not _run.closed
 
 
-def request_signals(scope: str) -> tuple[Tracer, Meter, Logger] | None:
-    """At server startup, borrow the process's instruments without using the job queue."""
+def request_signals(scope: str):
+    """Borrow a tracer, meter and logger at server startup, or return None if disabled."""
     run = _run
     if run is None or run.pid != os.getpid() or run.closed:
         return None
