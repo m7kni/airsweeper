@@ -21,10 +21,10 @@ from airsweeper import config, listen_automatic, listen_transcribe, telemetry
 from airsweeper.listen import transcript_queue as queue
 from airsweeper.listen.speech_backend import Retries, SpeechBackend
 from airsweeper.listen.speech_windows import joined, plan, validate_vad
+from airsweeper.listen_cohere import MODELS
 from airsweeper.viewer import db, files, settings
 from airsweeper.viewer.errors import Problem
 
-MODELS = ("cohere-transcribe-2", "atc-whisper")
 VERSION = "openvino-int8-1"
 
 
@@ -41,6 +41,8 @@ def _options(argv):
     parser.add_argument("--root", type=_root, action="append", default=[])
     parser.add_argument("--models", type=Path)
     parser.add_argument("--ten-vad")
+    parser.add_argument("--model", choices=MODELS, default=MODELS[0])
+    parser.add_argument("--word-timestamps", action="store_true")
     parser.add_argument("--python", type=Path)
     parser.add_argument("--timeout", type=int, default=180, help="maximum seconds per call")
     mode = parser.add_mutually_exclusive_group()
@@ -74,6 +76,7 @@ async def _worker(args, model):
         Path(__file__).with_name("openvino_speech.py"),
         model,
         args.models,
+        *(["--word-timestamps"] if args.word_timestamps and model in MODELS else []),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -99,16 +102,16 @@ async def _worker(args, model):
         telemetry.update(gpu_memory=0)
 
 
-async def _read(child, store, job, ten_vad):
+async def _read(child, store, job, args):
     audio = await store.audio(job.key, job.recording)
     try:
         samples = await asyncio.to_thread(listen_transcribe._pcm, bytes(audio.data), 16000)
     finally:
         audio.space.free()
     samples = samples.astype("<f4")
-    bounds = await asyncio.to_thread(plan, samples, ten_vad)
+    bounds = await asyncio.to_thread(plan, samples, args.ten_vad)
     readings = [await _piece(child, samples[a:b]) for a, b in bounds]
-    text, segments = joined(bounds, readings)
+    text, segments = joined(bounds, readings, words=args.word_timestamps and job.model in MODELS)
     listen_automatic._result(text, segments, "en")
     return text or None, segments, len(samples) / 16000
 
@@ -146,8 +149,8 @@ def _compare(report, reference, text):
     report.update(compared=1, words=len(original), edits=prev[-1], identical=int(prev[-1] == 0))
 
 
-def _counts(pg):
-    done, waiting, failed = queue.count(pg)
+def _counts(pg, general):
+    done, waiting, failed = queue.count(pg, general)
     telemetry.update(calls_done=done, calls_waiting=waiting, calls_failed=failed)
     print(json.dumps({"done": done, "waiting": waiting, "failed": failed}), flush=True)
     return waiting
@@ -181,7 +184,7 @@ async def _read_batch(args, store, model, jobs):
                 text, segments = None, []
                 try:
                     async with asyncio.timeout(args.timeout):
-                        text, segments, seconds = await _read(child, store, job, args.ten_vad)
+                        text, segments, seconds = await _read(child, store, job, args)
                     telemetry.update(speed=seconds / max(time.monotonic() - started, 0.001))
                 except TimeoutError, subprocess.TimeoutExpired:
                     failure = "timeout"
@@ -204,7 +207,9 @@ def _key(job):
     return job.model, job.event, job.mp3
 
 
-async def _batch(pg, backend: SpeechBackend[queue.Job, _Responses], jobs, report, check, retries):
+async def _batch(
+    pg, backend: SpeechBackend[queue.Job, _Responses], jobs, report, check, retries, general
+):
     for job in jobs:
         if job.reuse:
             queue.save(pg, job, "", None, [], None)
@@ -219,7 +224,7 @@ async def _batch(pg, backend: SpeechBackend[queue.Job, _Responses], jobs, report
             elif not failure:
                 _compare(report, job.reference, text)
             if time.monotonic() >= refresh:
-                _counts(pg)
+                _counts(pg, general)
                 refresh = time.monotonic() + 60
 
 
@@ -227,11 +232,12 @@ async def _run(pg, store, args):
     if not pg.execute("SELECT pg_try_advisory_lock(119323303)").fetchone()[0]:
         raise RuntimeError("another local transcription job is active")
     if not args.check:
-        queue.register(pg, VERSION)
+        queue.register(pg, VERSION, args.model)
     retries = Retries[tuple[str, int, str]](bool(args.watch))
-    backends = [_OpenVINO(args, store, model) for model in MODELS]
+    models = (args.model, "atc-whisper")
+    backends = [_OpenVINO(args, store, model) for model in models]
     while True:
-        waiting = _counts(pg)
+        waiting = _counts(pg, args.model)
         if not waiting and not args.check:
             if not args.watch:
                 return
@@ -254,12 +260,14 @@ async def _run(pg, store, args):
         if args.check:
             # Alternate models while choosing the sample. Run them serially on the card.
             chosen = [job for pair in zip_longest(*batches) for job in pair if job][: args.check]
-            batches = [[j for j in chosen if j.model == m] for m in MODELS]
+            batches = [[j for j in chosen if j.model == m] for m in models]
         reports = {}
         for backend, jobs in zip(backends, batches, strict=True):
             if jobs:
                 reports[backend.model] = Counter()
-                await _batch(pg, backend, jobs, reports[backend.model], args.check, retries)
+                await _batch(
+                    pg, backend, jobs, reports[backend.model], args.check, retries, args.model
+                )
         if args.check:
             print(json.dumps(reports), flush=True)
             if sum(r["compared"] for r in reports.values()) != args.check:
@@ -287,7 +295,7 @@ async def _command(args):
         pg.execute("SET statement_timeout='15s'")
         pg.execute("SET lock_timeout='1s'")
         if args.status:
-            _counts(pg)
+            _counts(pg, args.model)
             return
         pool = db.Database(cfg.read_dsn)
         store = files.Files(cfg, pool)
@@ -299,10 +307,24 @@ async def _command(args):
             await pool.close()
 
 
-def profile(watch, *, backend, dsn_file, root, python, models, timeout=180, ten_vad=None):
+def profile(
+    watch,
+    *,
+    backend,
+    dsn_file,
+    root,
+    python,
+    models,
+    timeout=180,
+    ten_vad=None,
+    model=MODELS[0],
+    word_timestamps=False,
+):
     """Use the same validated replica options from listen transcribe."""
     if (
         backend != "openvino"
+        or model not in MODELS
+        or type(word_timestamps) is not bool
         or not isinstance(root, list)
         or not 1 <= len(root) <= 2
         or not all(isinstance(v, str) and v.strip() for v in (dsn_file, python, models, *root))
@@ -314,6 +336,8 @@ def profile(watch, *, backend, dsn_file, root, python, models, timeout=180, ten_
         f"--dsn-file={dsn_file}",
         f"--python={python}",
         f"--models={models}",
+        f"--model={model}",
+        *(["--word-timestamps"] if word_timestamps else []),
         f"--timeout={timeout}",
         *[f"--root={item}" for item in root],
     ]

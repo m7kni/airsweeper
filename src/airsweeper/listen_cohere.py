@@ -13,6 +13,15 @@ from airsweeper import diagnostics
 from airsweeper.listen.speech_windows import LIMIT, joined, plan, validate_vad
 from airsweeper.listen_parakeet import Parakeet
 
+MODELS = ("cohere-transcribe-2", "cohere-transcribe-2-nano")
+
+
+def segments(part):
+    """Use native CTC word times where requested. Never infer individual word scores."""
+    if "words" not in part:
+        return [part]
+    return [{**word, "confidence": part["confidence"]} for word in part["words"]]
+
 
 @dataclass(frozen=True)
 class Cohere:
@@ -24,11 +33,14 @@ class Cohere:
     minimum: float | None = None
     batch_size: int = 16
     ten_vad: str | None = None
-    model = "cohere-transcribe-2"
+    model: str = MODELS[0]
+    word_timestamps: bool = False
     verifier = "parakeet-tdt"
 
     def __post_init__(self):
         validate_vad(self.ten_vad)
+        if self.model not in MODELS or type(self.word_timestamps) is not bool:
+            raise ValueError
         if not all(
             isinstance(x, str) and x.strip()
             for x in (
@@ -52,10 +64,12 @@ class Cohere:
         return Parakeet(self.parakeet, self.verifier_version)
 
     def decode(self, samples):
-        return decode_batch(self.python, self.directory, samples)
+        return decode_batch(
+            self.python, self.directory, samples, word_timestamps=self.word_timestamps
+        )
 
     def decide(self, audio, first, repeat, verifier):
-        from airsweeper.listen_transcribe import _plausible, _words
+        from airsweeper.listen_transcribe import _hallucination, _plausible, _words
 
         segment = dict(first)
         text = segment["text"]
@@ -69,7 +83,10 @@ class Cohere:
             raise ValueError
         trust = min(scores)
         segment["confidence"] = trust
-        if any(part.get("complete", True) is not True for part in (first, repeat)):
+        if any(
+            part.get("complete", True) is not True or _hallucination(part["text"])
+            for part in (first, repeat)
+        ):
             return "speech_not_understood", None, None, "[]", 0.0
         if words != _words(verifier):
             segment["verifier_text"] = verifier
@@ -83,7 +100,7 @@ class Cohere:
             or not _plausible(text, start, end, audio)
         ):
             return "speech_not_understood", None, None, "[]", 0.0
-        return "transcribed", text, "en", json.dumps([segment]), trust
+        return "transcribed", text, "en", json.dumps(segments(segment)), trust
 
     def read(self, rows, lock):
         from airsweeper.listen_transcribe import _decoded, _heard, _read_mp3
@@ -128,8 +145,10 @@ class Cohere:
                     return "speech_not_understood", None, None, "[]", 0.0
                 readings.append((result[1], json.loads(result[3])))
                 scores.append(result[4])
-        text, segments = joined(bounds, readings)
-        return "transcribed", text, "en", json.dumps(segments), min(scores)
+        text, parts = joined(bounds, readings, words=self.word_timestamps)
+        if not text:
+            return "speech_not_understood", None, None, "[]", 0.0
+        return "transcribed", text, "en", json.dumps(parts), min(scores)
 
     def _batch(self, pending, lock):
         from airsweeper.listen_transcribe import _gpu
@@ -165,7 +184,7 @@ class Cohere:
                 yield row, "invalid_response"
 
 
-def decode_batch(python, directory, samples, microbatch=6):
+def decode_batch(python, directory, samples, microbatch=6, *, word_timestamps=False):
     """Run a single offline worker for an ordered list of mono 16 kHz clips."""
     payload = (json.dumps(list(map(len, samples))) + "\n").encode() + np.concatenate(
         samples
@@ -177,6 +196,7 @@ def decode_batch(python, directory, samples, microbatch=6):
             str(Path(__file__).with_name("cohere_batch.py")),
             directory,
             str(microbatch),
+            *(["--word-timestamps"] if word_timestamps else []),
         ],
         input=payload,
         stdout=subprocess.PIPE,

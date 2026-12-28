@@ -110,7 +110,7 @@ def plan(samples, model: str | None):
     return windows(len(samples), timings)
 
 
-def joined(bounds, readings):
+def joined(bounds, readings, *, words=False):
     """Shift local timings to the recording and remove duplicated context words."""
     parts = []
     texts = []
@@ -123,8 +123,16 @@ def joined(bounds, readings):
             moved.append(
                 {**segment, "start": offset + segment["start"], "end": offset + segment["end"]}
             )
+        if words:
+            if text.strip() and not moved:
+                raise ValueError("missing word times")
+            left = offset + (1 if start else 0)
+            right = stop / RATE - (1 if stop < bounds[-1][1] else 0)
+            moved = [p for p in moved if left <= (p["start"] + p["end"]) / 2 < right]
+            if len(bounds) > 1:
+                text = " ".join(p["text"] for p in moved)
         # Without word timings only remove an exact prefix in overlapping spans.
-        if parts and moved and parts[-1]["end"] > moved[0]["start"] and text.strip():
+        if not words and parts and moved and parts[-1]["end"] > moved[0]["start"] and text.strip():
             before = parts[-1]["text"].split()
             after = moved[0]["text"].split()
             for count in range(min(len(before), len(after), 24), 0, -1):

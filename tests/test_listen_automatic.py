@@ -290,6 +290,25 @@ def test_nano_word_times(automatic, monkeypatch):
     ]
 
 
+def test_protocol_hint(automatic, monkeypatch):
+    _, file, args = automatic
+    file.write_text(
+        file.read_text().replace(
+            "[speech.airband]",
+            '[speech.airband]\nprotocols=["military-am"]\nprompt="test vocabulary"',
+        )
+    )
+    sent = []
+
+    def request(endpoint, model, mp3, *, prompt):
+        sent.append((mp3, prompt))
+        return {"text": "", "segments": []}
+
+    monkeypatch.setattr(listen_transcribe, "_request", request)
+    assert cli.main(args) == 0
+    assert sent == [(bytes([2]), "test vocabulary")]
+
+
 def test_automatic_history_search_and_replacement(automatic, tmp_path, capsys):
     path, file, args = automatic
     assert cli.main(args) == 0

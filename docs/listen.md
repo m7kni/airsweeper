@@ -474,21 +474,24 @@ The transcription settings file is separate from the sweep configuration. Choose
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `speech.backend` | inferred from the other settings | Choose `parakeet` (CPU), `http` (local server), `cohere` (verified GPU), `automatic` (unverified search) or `openvino` (grouped replica). Existing files need no change. Naming the same profile does not reprocess completed calls. |
-| `speech.directory` | required | Local model directory for Parakeet or Cohere. |
-| `speech.version` | required | Operator-supplied model version. |
+| `speech.directory` | required for CUDA and Parakeet | Local model directory for Parakeet or Cohere. |
+| `speech.ten_vad` | unset | Local TEN VAD model for pause detection on long calls. |
+| `speech.word_timestamps` | `false` | Request native Cohere word times from a compatible local model. |
+| `speech.version` | required for SQLite | Operator-supplied model version. |
 | `speech.python` | required for Cohere | Python executable for the GPU worker. |
 | `speech.parakeet` | required for verified Cohere | Local Parakeet verifier directory. |
 | `speech.verifier_version` | required for verified Cohere or HTTP | Verifier model version. |
 | `speech.minimum` | unset | Verified Cohere confidence threshold; unset withholds text. |
 | `speech.batch_size` | `16` verified, `24` automatic | Cohere batch size, from 1 to 32. |
 | `speech.endpoint` | required for HTTP | Local transcription endpoint. |
-| `speech.model` | required for HTTP | First model name. |
+| `speech.model` | required for HTTP, `cohere-transcribe-2` for Cohere | First HTTP model name or the Cohere variant, including `cohere-transcribe-2-nano`. |
 | `speech.verifier` | required for HTTP | Independent verifier model name. |
 | `speech.airband.endpoint` | required for automatic | Local airband transcription endpoint. |
 | `speech.airband.model` | required for automatic | Airband model name. |
+| `speech.airband.prompt` | unset | Optional vocabulary hint for the local server, only for `speech.airband.protocols`. Change the specialist version if you change the hint. |
 | `speech.airband.version` | required for automatic | Airband model version. |
 | `speech.airband.protocols` | `["airband-am", "military-am"]` | Protocols sent to the airband model. |
-| `gpu.lock` | unset | Shared lock path; required for Cohere and the HTTP watcher. |
+| `gpu.lock` | unset | Shared lock path; required for CUDA and the HTTP watcher. |
 | `speakers.model` | `""` | Optional local speaker model path. |
 | `speakers.version` | `"1"` | Speaker model version. |
 | `speakers.threshold` | `0.55` | Minimum anonymous speaker match score. |
@@ -503,6 +506,18 @@ Expose one discrete Intel GPU. Under the model directory put the
 in `cohere` and the OpenVINO GenAI INT8 export of the
 [ATC fine-tune](https://huggingface.co/jacktol/whisper-large-v3-finetuned-for-ATC/tree/d82c726fc7021239f28988126005285ee91c338e)
 in `atc`. The worker runs offline.
+
+For CUDA or OpenVINO, `speech.model` selects `cohere-transcribe-2` (default)
+or `cohere-transcribe-2-nano`. Keep the matching CUDA weights in the configured
+directory. OpenVINO reads Nano from `cohere-nano` instead of `cohere`. The
+reader expects an encoder and decoder with stacked caches and static layer,
+head and head-width dimensions. The two models keep separate readings.
+
+For word times set `speech.word_timestamps = true` and install torchaudio
+matching the worker's Torch build. This needs the alignment tokenizer and,
+for OpenVINO, an encoder with the `word_timestamp_logits` output. Text-only
+exports cannot produce word times. Use new versions for changed CUDA settings.
+The replica resumes existing readings rather than replacing them.
 
 Stop the previous writer. Use `airsweeper listen transcribe --config speech.toml`
 without a SQLite database. The root list takes one or two audio mounts.

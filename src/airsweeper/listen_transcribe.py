@@ -75,12 +75,15 @@ def validate_endpoint(endpoint):
         raise ValueError
 
 
-def _request(endpoint: str, model: str, mp3: bytes) -> dict:
+def _request(endpoint: str, model: str, mp3: bytes, *, prompt: str = "") -> dict:
     # A direct connection ignores environment proxies and never follows redirects.
     url = urlsplit(endpoint)
     boundary = secrets.token_hex(24)
     body = b""
-    for key, value in (("model", model), ("response_format", "verbose_json"), ("temperature", "0")):
+    fields = {"model": model, "response_format": "verbose_json", "temperature": "0"}
+    if prompt:
+        fields["prompt"] = prompt
+    for key, value in fields.items():
         body += f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
     body += (
         (
@@ -374,6 +377,10 @@ def _process(
     # Keep local paths and endpoint names out of transcript rows.
     settings = asdict(config)
     settings.pop("batch_size", None)
+    if isinstance(config, Cohere):
+        settings.pop("model")  # Already in the queue key.
+        if not config.word_timestamps:
+            settings.pop("word_timestamps")
     if settings.get("ten_vad") is None:
         settings.pop("ten_vad", None)
     reader = (

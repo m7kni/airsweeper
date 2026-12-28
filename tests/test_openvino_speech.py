@@ -163,3 +163,42 @@ def test_cohere_rejects_whole_capped_call_and_recovers(core, tmp_path, monkeypat
         ],
         "gpu_mib": None,
     }
+
+    # An operator-supplied Nano graph can have different cache dimensions.
+    def reshape(shapes):
+        assert shapes["past_k"] == [2, 1, 1, 448, 64]
+
+    dims = [SimpleNamespace(get_length=lambda n=n: n) for n in (2, 1, 1, 448, 64)]
+
+    def graph(path):
+        assert path.parent.name == "cohere-nano"
+        return SimpleNamespace(
+            input=lambda name: SimpleNamespace(partial_shape=dims),
+            reshape=reshape,
+            output=lambda name: None,
+        )
+
+    core.read_model = graph
+    pieces = iter([[1, 3]])
+
+    def nano(inputs, **kwargs):
+        result = infer(inputs, **kwargs)
+        if "audio_features" in inputs:
+            result["word_timestamp_logits"] = np.array([[[1.0]]])
+        return result
+
+    core.infer = nano
+    torch.from_numpy = lambda x: x
+    monkeypatch.setitem(sys.modules, "torchaudio", SimpleNamespace())
+
+    def align(text, alignment, mask, language):
+        assert text == "red" and language == "en"
+        assert alignment.word_timestamp_logits.tolist() == [[[1.0]]]
+        return {"chunks": [{"text": "red", "timestamp": (0.25, 0.58)}], "unaligned_words": []}
+
+    processor.align_word_timestamps = align
+    model = worker.load("cohere-transcribe-2-nano", tmp_path, word_timestamps=True)
+    assert model(np.zeros(16000)) == (
+        "red",
+        [{"text": "red", "start": 0.25, "end": 0.58, "confidence": pytest.approx(0.5)}],
+    )

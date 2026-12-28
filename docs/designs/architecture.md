@@ -358,9 +358,12 @@ lock = "/opt/speech/batch.lock"
 The GPU process reads local weights offline and exits before releasing the shared lock
 after each batch of up to 32 calls. It limits the Torch allocator to 48% of the device.
 CUDA context memory is additional. The decoder allows 12 new tokens per second plus eight
-for overhead. It withholds incomplete results. It bounds one segment per call using the
-first and last non-blank frames of the timestamp head, padded by two frames on each side.
-This gives approximate speech bounds in seconds. Every window must agree for a verified reading.
+for overhead. It withholds incomplete results. Without word alignment it bounds each window using the first and last non-blank
+frames of the timestamp head, padded by two frames on each side. This gives approximate
+speech bounds in seconds. With alignment enabled, the processor uses the same
+encoder output to time each word. The window containing the word's midpoint owns
+it at an overlap. Word segments retain the window confidence, not an invented
+word probability. Every window must agree for a verified reading.
 
 The listener compares normal and slightly faster speech and checks the words against
 Parakeet. The confidence is the lowest token probability across both GPU passes. Set

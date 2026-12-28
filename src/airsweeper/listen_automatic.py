@@ -15,7 +15,8 @@ import numpy as np
 from airsweeper import telemetry
 from airsweeper.listen.speech_backend import MAX_ATTEMPTS, Retries, SpeechBackend
 from airsweeper.listen.speech_windows import joined, plan, validate_vad
-from airsweeper.listen_cohere import decode_batch
+from airsweeper.listen_cohere import MODELS, decode_batch
+from airsweeper.listen_cohere import segments as timed_segments
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS automatic_transcripts(
@@ -53,13 +54,16 @@ class Airband:
     model: str
     version: str
     protocols: tuple[str, ...] = ("airband-am", "military-am")
+    prompt: str = ""
 
     def __post_init__(self):
         from airsweeper.listen_transcribe import validate_endpoint
 
         validate_endpoint(self.endpoint)
         if (
-            not isinstance(self.protocols, (tuple, list))
+            not isinstance(self.prompt, str)
+            or len(self.prompt) > 1024
+            or not isinstance(self.protocols, (tuple, list))
             or not self.protocols
             or not all(
                 isinstance(v, str) and v.strip()
@@ -77,10 +81,13 @@ class Automatic:
     airband: Airband
     batch_size: int = 24
     ten_vad: str | None = None
-    model = "cohere-transcribe-2"
+    model: str = MODELS[0]
+    word_timestamps: bool = False
 
     def __post_init__(self):
         validate_vad(self.ten_vad)
+        if self.model not in MODELS or type(self.word_timestamps) is not bool:
+            raise ValueError
         if type(self.batch_size) is not int or not 1 <= self.batch_size <= 32:
             raise ValueError
         if self.model == self.airband.model or not all(
@@ -92,7 +99,11 @@ class Automatic:
 def _atc(config, mp3):
     from airsweeper.listen_transcribe import _request
 
-    response = _request(config.endpoint, config.model, mp3)
+    response = (
+        _request(config.endpoint, config.model, mp3, prompt=config.prompt)
+        if config.prompt
+        else _request(config.endpoint, config.model, mp3)
+    )
     text = response["text"].strip()
     segments = []
     for s in response["segments"]:
@@ -122,9 +133,7 @@ def _result(text, segments, language):
     for part in segments:
         if not isinstance(part["text"], str):
             raise TypeError
-        if part["text"].strip() and (
-            part.get("complete", True) is not True or _hallucination(part["text"])
-        ):
+        if part["text"].strip() and part.get("complete", True) is not True:
             raise ValueError
         start, end, quality = part["start"], part["end"], part["confidence"]
         if not 0 <= start <= end < math.inf or (quality is not None and not 0 <= quality <= 1):
@@ -138,6 +147,8 @@ def _result(text, segments, language):
 def _decode(config, samples, gpu):
     with gpu():
         try:
+            if config.word_timestamps:
+                return decode_batch(config.python, config.directory, samples, word_timestamps=True)
             return decode_batch(config.python, config.directory, samples)
         except (BlockingIOError, subprocess.TimeoutExpired, ValueError) as error:
             if len(samples) == 1:
@@ -189,6 +200,8 @@ def _batch(config, rows, gpu):
 
 
 def _cohere(config, pending, gpu):
+    from airsweeper.listen_transcribe import _hallucination
+
     plans = [plan(audio, config.ten_vad) for _, audio in pending]
     chunks = [
         audio[a:b] for (_, audio), bounds in zip(pending, plans, strict=True) for a, b in bounds
@@ -208,9 +221,17 @@ def _cohere(config, pending, gpu):
             yield row, failure
             continue
         try:
-            if any(p["text"].strip() and p.get("complete", True) is not True for p in pieces):
+            if any(
+                p["text"].strip()
+                and (p.get("complete", True) is not True or _hallucination(p["text"]))
+                for p in pieces
+            ):
                 raise ValueError
-            text, segments = joined(bounds, ((p["text"], [p]) for p in pieces))
+            text, segments = joined(
+                bounds,
+                ((p["text"], timed_segments(p)) for p in pieces),
+                words=config.word_timestamps,
+            )
             yield row, _result(text, segments, "en")
         except ValueError, TypeError, KeyError, AttributeError, OverflowError:
             yield row, "invalid_response"
