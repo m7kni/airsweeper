@@ -140,11 +140,13 @@ _MEMBER = ref("UnknownMember")
 _FULL = KEY | {"minLength": 64}
 _OVERLAP = obj(
     key=KEY,
+    recording=REC,
     protocol=S,
     title=S,
-    reason=enum("overlap", "packet", "sideband")
+    reason=enum("overlap", "measured", "packet", "sideband")
     | {
-        "description": "overlap: same time and frequency as a checked signal. packet: starts and "
+        "description": "overlap: same time and frequency as a checked signal. measured: same time and "
+        "frequency as a measurement. packet: starts and "
         "stops with a checked packet beside it. sideband: inside a measured pulse train."
     },
     offset_hz=I

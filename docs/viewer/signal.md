@@ -18,15 +18,18 @@ For an existing harvest, run `python -m airsweeper.harvest.cluster NODE.json ind
 
 Clear signals and faint energy run newest first. Filters apply to a bounded page. Follow `after` even for an empty page until it is null.
 
-The list leaves out readings that a known signal explains. Add `explained=1`, or select **Show explained**, to see them. Each has an `overlap` with the key of the signal that explains it, a `reason` and `offset_hz`, which is how far the reading lies above that signal.
+The list leaves out readings that a known signal explains. Add `explained=1`, or select **Show explained**, to see them. Each has an `overlap` with the recording and key of the signal that explains it, a `reason` and `offset_hz`, which is how far the reading lies above that signal.
 
 | Reason | What it means |
 | --- | --- |
 | `overlap` | A checked signal at the same time and frequency |
+| `measured` | A QAM burst or polled call measured in a clip at the same time and frequency. It has no passing check |
 | `packet` | The reading starts and stops with a checked Si443x, paired-tone or LoRa packet beside it. The limit is 300, 160 or 400 kHz on either side. The reading must last at least 40% of the packet and stay within 10 ms of both its ends |
 | `sideband` | The reading lies 3 to 6.5 kHz above a measured 12-cell pulse train, while the train is on the air. The harvest does not store these trains yet |
 
-A direct overlap comes before the other two, and then the nearest packet or train. The reading stays unknown and the harvest's own rows do not change. The worker rebuilds the reasons from those rows, so removing a rule brings the readings back.
+A direct overlap comes first, then a direct measurement, then the nearest packet or train. The reading stays unknown and the harvest's own rows do not change. The worker rebuilds the reasons from those rows, so removing a rule brings the readings back.
+
+Load the original before its clips. Keep the folder names in the [clip format](clip-format.md) and let the worker catalogue the set. The link uses the full plan, ordinal, attempt and clip key. The worker checks the times and tunings of both recordings. It compares each result on its own clock and opens the result in its own recording. Loading, replacing or removing a clip result changes the explanations on the next refresh.
 
 Faint energy leaves out likely noise. `hidden` counts the matching rows that this page passed over, and `noise=1` includes them, each with `noise.above_window_db`. **Show likely noise** does the same on the screen and stays in the address. Nothing stored changes.
 

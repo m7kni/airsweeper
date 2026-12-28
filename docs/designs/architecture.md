@@ -2101,6 +2101,14 @@ transcripts by event_key, restore matching eligible calls, keep absent transcrip
 hidden and retain embeddings by text hash. The rows in `transcript` are outside the
 recording, so a replacement does not touch them. `harvest_transcript` keeps only joined text
 from an earlier release, until the models' rows for that call arrive. Rebuild conversations after replacement.
+A clip loaded after its parent adds only new transmissions to the search copy.
+The data file path names the parent plan and ordinal. The importer checks the
+reader, type, frequency, time and event details against the loaded parent.
+Unknown energy can repeat across readers. The sealed store keeps every row.
+The recording setup counts repeats by kind so finalisation can reconcile both copies.
+The viewer checks the full clip key and attempt against its catalogue before using
+a clip result to explain a signal in its parent.
+
 The typed inserts in `listen_fill.sql` are shared. Count batches from
 the recording's events, and skip global cleanup. Each load recounts only its own recording, then rebuilds the
 hours it touches in `activity_hour` from `recording_activity`. Until every recording
