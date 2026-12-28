@@ -6,8 +6,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from airsweeper import listen_automatic, listen_transcripts
+from airsweeper.listen.speech_backend import MAX_ATTEMPTS, PERMANENT
 from airsweeper.listen_automatic import Automatic
-from airsweeper.listen_transcribe import MAX_ATTEMPTS
 from airsweeper.viewer import content
 from airsweeper.viewer.files import AUDIBLE
 
@@ -17,6 +17,7 @@ _PARAMS = {
     "audible": sorted(AUDIBLE),
     "general": Automatic.model,
     "attempts": MAX_ATTEMPTS,
+    "permanent": list(PERMANENT),
 }
 
 
@@ -102,7 +103,8 @@ def _queue(pg, *, single=False):
     held AS (
         SELECT a.id,a.key,a.model,a.unit,a.preferred,t.digest,t.settings->>'copy_of' AS parent,
             t.settings->>'source_digest' AS source_digest,coalesce(t.state<>'failed',false) AS success,
-            CASE WHEN t.state='failed' THEN t.attempts ELSE 0 END AS attempts
+            CASE WHEN t.state='failed' THEN t.attempts ELSE 0 END AS attempts,
+            coalesce(t.state='failed' AND t.failure=ANY(%(permanent)s),false) AS rejected
         FROM eligible a LEFT JOIN transcript t ON t.event_key=a.key AND t.model=a.model
             AND (t.settings->>'audio' IS NULL OR
                  t.settings->>'audio'=encode(sha256(convert_to(a.mp3,'UTF8')),'hex'))),
@@ -114,6 +116,8 @@ def _queue(pg, *, single=False):
         SELECT model,unit,
             (array_agg(id ORDER BY (done AND parent IS NULL) DESC,preferred DESC,id))[1] AS leader,
             bool_or(done) AS reuse,max(attempts) AS attempts,
+            (array_agg(rejected ORDER BY preferred DESC,id))[1]
+                OR max(attempts)>=%(attempts)s AS exhausted,
             array_agg(id) FILTER (WHERE NOT done) AS missing
         FROM readings GROUP BY model,unit)"""
 
@@ -123,14 +127,14 @@ def count(pg) -> tuple[int, int, int]:
     return pg.execute(
         _queue(pg)
         + """SELECT count(*) FILTER (WHERE missing IS NULL),
-        count(*) FILTER (WHERE missing IS NOT NULL AND (reuse OR attempts<%(attempts)s)),
-        count(*) FILTER (WHERE NOT reuse AND attempts>=%(attempts)s) FROM work""",
+        count(*) FILTER (WHERE missing IS NOT NULL AND (reuse OR NOT exhausted)),
+        count(*) FILTER (WHERE NOT reuse AND exhausted) FROM work""",
         {**_PARAMS, "model": None},
     ).fetchone()
 
 
 def _jobs(pg, model, limit, check, event=None):
-    where = "reuse" if check else "missing IS NOT NULL AND (reuse OR attempts<%(attempts)s)"
+    where = "reuse" if check else "missing IS NOT NULL AND (reuse OR NOT exhausted)"
     if event is not None:
         where += " AND leader=%(event)s"
     sql = (

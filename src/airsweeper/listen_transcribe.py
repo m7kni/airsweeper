@@ -15,7 +15,6 @@ import tomllib
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
-from functools import partial
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -24,14 +23,13 @@ import numpy as np
 
 from airsweeper import diagnostics, listen_store, telemetry
 from airsweeper.detectors.analogue import AUDIO_HZ, speech
-from airsweeper.listen.speech_backend import SpeechBackend, retry_delay, retryable
+from airsweeper.listen.speech_backend import MAX_ATTEMPTS, Retries, SpeechBackend, retryable
 from airsweeper.listen_automatic import Airband, Automatic, process
 from airsweeper.listen_cohere import Cohere
 from airsweeper.listen_parakeet import Parakeet
 from airsweeper.listen_speakers import Speakers
 
 VERSION = "1"
-MAX_ATTEMPTS = 3
 
 
 class EmptyAudio(ValueError):
@@ -333,22 +331,23 @@ class _Single:
 def _process(
     db: sqlite3.Connection,
     run: int,
-    config: Settings | Parakeet | Cohere,
+    config: Settings | Parakeet | Cohere | Automatic,
     call: int | None,
     counts: Counter,
     lock=None,
-    deadlines: dict[int, float] | None = None,
+    retries: Retries[tuple[str, int]] | None = None,
 ):
     db.executescript(_SCHEMA)
+    if retries is None:
+        retries = Retries[tuple[str, int]](False)
+    retries.expire()
+    db.create_function("speech_retryable", 1, retryable)
+    db.create_function("speech_ready", 2, lambda model, key: (model, key) not in retries.deadlines)
+    if isinstance(config, Automatic):
+        return process(db, run, config, call, counts, lock, retries)
     backend: SpeechBackend[sqlite3.Row] = config if isinstance(config, Cohere) else _Single(config)
     # A watcher owns one connection, run and profile. The failure join below
     # invalidates any outstanding delay when the producer replaces the audio.
-    if deadlines:
-        now = time.monotonic()
-        for key in [key for key, due in deadlines.items() if due <= now]:
-            del deadlines[key]
-    db.create_function("speech_retryable", 1, retryable)
-    db.create_function("speech_ready", 1, lambda key: not deadlines or key not in deadlines)
     # Locations can select different weights even with the same operator-supplied version.
     # Keep local paths and endpoint names out of transcript rows.
     settings = asdict(config)
@@ -387,12 +386,12 @@ def _process(
         rows = db.execute(
             "SELECT c.id,c.event_key,c.run,c.mp3"
             + pending
-            + " AND (f.run IS NOT ? OR f.profile<>? OR speech_ready(c.id)) ORDER BY c.id LIMIT ?",
-            (last, *filters, run, profile, backend.batch_size),
+            + " AND (f.run IS NOT ? OR f.profile<>? OR speech_ready(?,c.id)) ORDER BY c.id LIMIT ?",
+            (last, *filters, run, profile, config.model, backend.batch_size),
         ).fetchall()
         if not rows:
             if telemetry.enabled() and (
-                deadlines or counts["failed"] or counts["superseded"] or counts["deferred"]
+                retries.deadlines or counts["failed"] or counts["superseded"] or counts["deferred"]
             ):
                 age()
             else:
@@ -408,14 +407,8 @@ def _process(
                     counts["deferred"] += 1
                     continue
                 attempts = _save(db, run, version, row, result, counts)
-                if (
-                    deadlines is not None
-                    and isinstance(result, str)
-                    and retryable(result)
-                    and attempts
-                    and attempts < MAX_ATTEMPTS
-                ):
-                    deadlines[row["id"]] = time.monotonic() + retry_delay(attempts)
+                if isinstance(result, str) and attempts:
+                    retries.record((config.model, row["id"]), result, attempts)
         except BlockingIOError:
             if telemetry.enabled():
                 age()
@@ -506,9 +499,7 @@ def command(argv: list[str]) -> int:
         speakers = Speakers(**settings.get("speakers", {}))
         telemetry.init("radio-transcribe", source=__file__, decoders=("transcribe",))
         with listen_store.run(args.database, asdict(config), "transcribe") as (db, run):
-            if isinstance(config, Automatic):
-                db.executescript(_SCHEMA)
-            deadlines: dict[int, float] | None = {} if args.watch else None
+            retries = Retries[tuple[str, int]](args.watch, time.monotonic)
             while True:
                 counts = Counter()
                 start = time.monotonic()
@@ -516,17 +507,7 @@ def command(argv: list[str]) -> int:
                 job.phase("decode")
                 try:
                     with job.reader("transcribe"):
-                        if isinstance(config, Automatic):
-                            process(
-                                db,
-                                run,
-                                config,
-                                args.call,
-                                counts,
-                                partial(_gpu, lock, wait=args.watch),
-                            )
-                        else:
-                            _process(db, run, config, args.call, counts, lock, deadlines)
+                        _process(db, run, config, args.call, counts, lock, retries)
                         if args.call is None:
                             counts["labels"] = speakers.update(db, run)
                     job.outcome("transcribe", counts["transcribed"], failed=bool(counts["failed"]))

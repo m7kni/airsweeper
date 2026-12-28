@@ -9,7 +9,9 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from contextlib import asynccontextmanager, suppress
+from collections.abc import AsyncGenerator
+from contextlib import aclosing, asynccontextmanager, suppress
+from dataclasses import dataclass
 from itertools import zip_longest
 from pathlib import Path
 
@@ -17,6 +19,7 @@ import psycopg
 
 from airsweeper import config, listen_automatic, listen_transcribe, telemetry
 from airsweeper.listen import transcript_queue as queue
+from airsweeper.listen.speech_backend import Retries, SpeechBackend
 from airsweeper.viewer import db, files, settings
 from airsweeper.viewer.errors import Problem
 
@@ -141,12 +144,22 @@ def _counts(pg):
     return waiting
 
 
-async def _batch(pg, store, args, model, jobs, report):
-    for job in jobs:
-        if job.reuse:
-            queue.save(pg, job, "", None, [], None)
-    jobs = [job for job in reversed(jobs) if not job.reuse]
-    refresh = time.monotonic() + 60
+type _Responses = AsyncGenerator[tuple[queue.Job, tuple[str | None, list, str | None]]]
+
+
+@dataclass(frozen=True)
+class _OpenVINO:
+    args: argparse.Namespace
+    store: files.Files
+    model: str
+    batch_size = 200
+
+    def read(self, rows, lock):
+        # The advisory lock covers the whole command, not one device turn.
+        return _read_batch(self.args, self.store, self.model, list(reversed(rows)))
+
+
+async def _read_batch(args, store, model, jobs):
     # A timed-out response must never be consumed for the next call.
     while jobs:
         async with _worker(args, model) as child:
@@ -166,24 +179,39 @@ async def _batch(pg, store, args, model, jobs, report):
                 except Problem as error:
                     if error.status >= 500:
                         raise
-                    failure = "invalid_audio"
+                    failure = "missing_audio" if error.status == 404 else "invalid_audio"
                 except subprocess.CalledProcessError, listen_transcribe.EmptyAudio:
                     failure = "invalid_audio"
                 except ValueError, KeyError, TypeError, OverflowError, ConnectionError:
                     failure = "invalid_response"
                 finally:
                     trace.finish(error=RuntimeError() if failure else None)
-                if failure:
-                    report["failures"] += 1
-                if not args.check:
-                    queue.save(pg, job, VERSION, text, segments, failure)
-                elif not failure:
-                    _compare(report, job.reference, text)
-                if time.monotonic() >= refresh:
-                    _counts(pg)
-                    refresh = time.monotonic() + 60
-                if failure and failure != "invalid_audio":
+                yield job, (text, segments, failure)
+                if failure in ("timeout", "invalid_response"):
                     break
+
+
+def _key(job):
+    return job.model, job.event, job.mp3
+
+
+async def _batch(pg, backend: SpeechBackend[queue.Job, _Responses], jobs, report, check, retries):
+    for job in jobs:
+        if job.reuse:
+            queue.save(pg, job, "", None, [], None)
+    refresh = time.monotonic() + 60
+    async with aclosing(backend.read([job for job in jobs if not job.reuse], None)) as results:
+        async for job, (text, segments, failure) in results:
+            if failure:
+                report["failures"] += 1
+            if not check:
+                if queue.save(pg, job, VERSION, text, segments, failure) and failure:
+                    retries.record(_key(job), failure, job.attempts + 1)
+            elif not failure:
+                _compare(report, job.reference, text)
+            if time.monotonic() >= refresh:
+                _counts(pg)
+                refresh = time.monotonic() + 60
 
 
 async def _run(pg, store, args):
@@ -191,6 +219,8 @@ async def _run(pg, store, args):
         raise RuntimeError("another local transcription job is active")
     if not args.check:
         queue.register(pg, VERSION)
+    retries = Retries[tuple[str, int, str]](bool(args.watch))
+    backends = [_OpenVINO(args, store, model) for model in MODELS]
     while True:
         waiting = _counts(pg)
         if not waiting and not args.check:
@@ -199,16 +229,28 @@ async def _run(pg, store, args):
             telemetry.update(speed=0)
             await asyncio.sleep(args.watch)
             continue
-        batches = [queue.pending(pg, m, args.check or 200, check=bool(args.check)) for m in MODELS]
+        retries.expire()
+        batches = []
+        for backend in backends:
+            # Look past every delayed job so a full batch of failures cannot starve new calls.
+            limit = args.check or backend.batch_size
+            jobs = queue.pending(
+                pg, backend.model, limit + len(retries.deadlines), check=bool(args.check)
+            )
+            batches.append(
+                [j for j in jobs if j.reuse or not j.attempts or _key(j) not in retries.deadlines][
+                    :limit
+                ]
+            )
         if args.check:
             # Alternate models while choosing the sample. Run them serially on the card.
             chosen = [job for pair in zip_longest(*batches) for job in pair if job][: args.check]
             batches = [[j for j in chosen if j.model == m] for m in MODELS]
         reports = {}
-        for model, jobs in zip(MODELS, batches, strict=True):
+        for backend, jobs in zip(backends, batches, strict=True):
             if jobs:
-                reports[model] = Counter()
-                await _batch(pg, store, args, model, jobs, reports[model])
+                reports[backend.model] = Counter()
+                await _batch(pg, backend, jobs, reports[backend.model], args.check, retries)
         if args.check:
             print(json.dumps(reports), flush=True)
             if sum(r["compared"] for r in reports.values()) != args.check:
@@ -217,7 +259,10 @@ async def _run(pg, store, args):
         if not reports:
             if not args.watch:
                 return
-            await asyncio.sleep(args.watch)
+            delay = args.watch
+            if retries.deadlines:
+                delay = min(delay, max(0, min(retries.deadlines.values()) - time.monotonic()))
+            await asyncio.sleep(delay)
 
 
 async def _command(args):

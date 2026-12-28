@@ -457,7 +457,7 @@ airsweeper listen transcribe --database calls/listen.db --config speech.toml --w
 
 The first command processes pending calls and exits. The watcher checks every 15 seconds. `--call ID` retries one call and cannot be combined with `--watch`. The CPU profile compares two readings at different speeds and withholds uncertain text and calls over 30 seconds. It records the result, model version and timed segments in `call_transcripts`.
 
-For verified profiles, the watcher waits at least 60 seconds after the first temporary failure and 120 seconds after the second. It adds up to 14 seconds to each delay and retries on the next poll. Restarting clears the delay but not the limit of three attempts. Invalid audio and HTTP responses 400, 413, 415 and 422 stop automatic retries immediately. After a repair, retry the individual call. Replacing the audio or changing the model version permits fresh attempts.
+For all SQLite profiles, the watcher waits at least 60 seconds after the first temporary failure and 120 seconds after the second. Automatic search readings have a separate retry budget for each model. It adds up to 14 seconds to each delay and retries on the next poll. Restarting clears the delay but not the limit of three attempts. Invalid audio and HTTP responses 400, 413, 415 and 422 stop automatic retries immediately. After a repair, retry the individual call. Replacing the audio or changing the model version permits fresh attempts.
 
 An alternative uses a local OpenAI-compatible transcription server. Set `endpoint`, `model`, `version`, `verifier` and `verifier_version` under `[speech]`. The two model names must differ. The endpoint must be numeric loopback HTTP with a port and path. Both readings must agree before text is accepted. Watching this profile also requires `[gpu]` with a shared `lock` path and `nvidia-smi`; the worker defers when the card has less than 6144 MiB free.
 
@@ -513,7 +513,9 @@ to catch up. Add `--watch` to poll every five minutes when idle. Use
 `--status` with the private login file alone for counts. Keep grouping the
 calls as results arrive. The job processes one reception per group and links
 its text to the other copies. Airband and military AM use ATC, the other
-eligible calls use Cohere. A call has 180 seconds by default and three attempts.
+eligible calls use Cohere. A call has 180 seconds by default and up to three attempts.
+The watcher uses the same delays as the SQLite watcher. A single run retries
+without waiting. Invalid audio stops retries until the stored MP3 path changes.
 Restarting resumes unfinished work. Automatic words can be wrong.
 
 ## Search a private copy

@@ -2,14 +2,18 @@
 
 import json
 import math
+import sqlite3
 import subprocess
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import partial
 from http.client import HTTPException
 
 import numpy as np
 
 from airsweeper import telemetry
+from airsweeper.listen.speech_backend import MAX_ATTEMPTS, Retries, SpeechBackend
 from airsweeper.listen_cohere import decode_batch
 
 _SCHEMA = """
@@ -203,6 +207,34 @@ def _cohere(config, pending, gpu):
             yield row, "invalid_response"
 
 
+type _AutomaticResult = tuple[str | None, str | None, str, float | None] | str | None
+
+
+@dataclass(frozen=True)
+class _AutomaticBackend:
+    engine: Automatic | Airband
+    batch_size: int
+    wait: bool
+
+    def read(self, rows, lock):
+        from airsweeper.listen_transcribe import _gpu
+
+        gpu = partial(_gpu, lock, wait=self.wait)
+        results = _batch(self.engine, rows, gpu)
+        if isinstance(self.engine, Automatic):
+            yield from results
+            return
+        # Share one turn across short requests. Release the card before writing.
+        ready = []
+        with gpu():
+            deadline = time.monotonic() + 15
+            for item in results:
+                ready.append(item)
+                if time.monotonic() >= deadline:
+                    break
+        yield from ready
+
+
 def _save(db, run, row, config, result, counts):
     if result is None:
         counts["deferred"] += 1
@@ -218,7 +250,8 @@ def _save(db, run, row, config, result, counts):
             ON CONFLICT(call,model,version) DO UPDATE SET
             run=excluded.run,text=excluded.text,language=excluded.language,segments=excluded.segments,
             quality=excluded.quality,failure=excluded.failure,attempts=attempts+1
-            WHERE automatic_transcripts.failure IS NOT NULL AND excluded.run>=automatic_transcripts.run""",
+            WHERE automatic_transcripts.failure IS NOT NULL AND excluded.run>=automatic_transcripts.run
+            RETURNING attempts""",
             (
                 config.model,
                 config.version,
@@ -232,34 +265,38 @@ def _save(db, run, row, config, result, counts):
                 *row,
             ),
         )
+        attempts = saved.fetchone()
     status = "failed" if failure else "transcribed" if text else "empty"
     counts[status if saved.rowcount else "superseded"] += 1
+    return attempts[0] if attempts else None
 
 
-def process(db, run, config, call, counts, gpu):
+def process(db, run, config, call, counts, lock, retries: Retries[tuple[str, int]]):
     """Consume the harvest writer's committed MP3s, independently for each model."""
-    from airsweeper.listen_transcribe import MAX_ATTEMPTS
 
     db.executescript(_SCHEMA)
     # A continuous harvest must not starve the second model.
     stop = db.execute("SELECT coalesce(max(id),0) FROM calls").fetchone()[0]
     for engine in (config, config.airband):
         last = 0
-        air = isinstance(engine, Airband)
+        backend: SpeechBackend[sqlite3.Row, Iterable[tuple[sqlite3.Row, _AutomaticResult]]] = (
+            _AutomaticBackend(engine, config.batch_size, retries.watch)
+        )
         sql = """ FROM calls c LEFT JOIN automatic_transcripts a
             ON a.call=c.id AND a.model=? AND a.version=?
             WHERE c.id>? AND c.id<=? AND (? IS NULL OR c.id=?) AND c.mp3 IS NOT NULL
             AND c.status IS NOT 'failed' AND c.encrypted=0
             AND (a.call IS NULL OR (a.failure IS NOT NULL AND a.run<=?
-              AND (a.attempts<? OR ? IS NOT NULL)))"""
-        params = (stop, call, call, run, MAX_ATTEMPTS, call)
-        if air:
+              AND (? IS NOT NULL OR (a.attempts<? AND speech_retryable(a.failure)
+                AND (a.run<>? OR speech_ready(a.model,c.id))))))"""
+        params = (stop, call, call, run, call, MAX_ATTEMPTS, run)
+        if isinstance(engine, Airband):
             sql += " AND c.protocol IN (SELECT value FROM json_each(?))"
             params += (json.dumps(engine.protocols),)
         while True:
             rows = db.execute(
                 "SELECT c.id,c.event_key,c.run,c.mp3,c.protocol" + sql + " ORDER BY c.id LIMIT ?",
-                (engine.model, engine.version, last, *params, config.batch_size),
+                (engine.model, engine.version, last, *params, backend.batch_size),
             ).fetchall()
             if not rows:
                 break
@@ -271,22 +308,12 @@ def process(db, run, config, call, counts, gpu):
                     ).fetchone()[0]
                 )
             try:
-                results = _batch(engine, rows, gpu)
-                if air:
-                    # Share one turn across short requests. Release the card before writing.
-                    ready = []
-                    with gpu():
-                        deadline = time.monotonic() + 15
-                        for item in results:
-                            ready.append(item)
-                            if time.monotonic() >= deadline:
-                                break
-                    results = iter(ready)
-                for row, result in results:
-                    last = row["id"]
-                    _save(db, run, row, engine, result, counts)
-                if not air:
-                    last = rows[-1]["id"]
+                for row, result in backend.read(rows, lock):
+                    # GPU results may arrive out of order. ATC can end a turn early.
+                    last = max(last, row["id"])
+                    attempts = _save(db, run, row, engine, result, counts)
+                    if isinstance(result, str) and attempts:
+                        retries.record((engine.model, row["id"]), result, attempts)
             except BlockingIOError:
                 counts["deferred"] += 1
                 return
