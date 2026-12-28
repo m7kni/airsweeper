@@ -33,6 +33,10 @@ For telemetry: OpenTelemetry and googleapis-common-protos (Apache-2.0) and proto
 
 Each carries its licence text in its `dist-info` folder.
 
+## Offline map
+
+The viewer ships the unmodified main and worker modules from [MapLibre GL JS 6.23.1](https://github.com/maplibre/maplibre-gl-js/releases/tag/v6.23.1) (BSD-3-Clause). The release archive `dist.zip` has SHA-256 `d53d30e7a87847a9a68e9ec5fe6cdfe23e9432bd73c6c4e4612366f905b19acd`. The [notices](src/airsweeper/viewer/static/vendor/maplibre-LICENSE) include the licence texts for code in both source maps, using the release lockfile for versions and the upstream licence files for terms. For MLT we use the MIT option. No map data ships with the viewer.
+
 ## Optional noise reduction
 
 The operator can fetch [Ceva DPDFNet2 weights](https://huggingface.co/Ceva-IP/DPDFNet)

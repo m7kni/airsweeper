@@ -70,9 +70,10 @@ class Part:
     copy_of: int | None = None
     gap: float = 0
     tunings: list[Part] = field(default_factory=list)  # other readings of the same transmission
+    grant_system: str | None = None
 
 
-def _part(row):
+def _part(row, grants=None):
     (
         call,
         key,
@@ -122,7 +123,20 @@ def _part(row):
         audience = ("private", *sorted((src, dst)))
     else:
         audience = ("unknown", dst, f.get("group"), src if not reference else None)
-    if reference and system and not conflict:
+    grant_system = None
+    if (
+        grants
+        and not (system or reference or conflict or encrypted)
+        and end > start
+        and (hint := grants.match(start, mode, hz, slot, src, dst, f))
+    ):
+        grant_system = system = hint[0]
+        # A tuple cannot collide with a decoder's native string reference.
+        reference = ("grant", hint[1])
+        if mode in ("dmr", "p25"):
+            audience = ("group", dst)
+        reason = "channel grant"
+    elif reference and system and not conflict:
         reason = "call identifier"
     elif audience[0] != "unknown":
         reason = audience[0]
@@ -163,6 +177,7 @@ def _part(row):
             *(system, reference, f.get("group")),
         ),
         bool(conflict),
+        grant_system=grant_system,
     )
 
 
@@ -299,7 +314,7 @@ def _compatible(first, part):
     return True
 
 
-def _groups(rows, limits, gaps, *, local):
+def _groups(rows, limits, gaps, grants=None, *, local):
     """Consume calls in UTC order. An ambiguous overlap breaks the chain."""
     active = {}
 
@@ -315,7 +330,7 @@ def _groups(rows, limits, gaps, *, local):
         ]
         return min(near)[1] if near else (p.route, step)
 
-    for readings in _transmissions(map(_part, rows), local=local):
+    for readings in _transmissions((_part(row, grants) for row in rows), local=local):
         p = readings[0]
         at = place(p)
         while at in active:
@@ -369,14 +384,14 @@ _POSTGRES = """SELECT e.id,e.event_key,e.t,e.freq_hz,p.name,c.slot,c.audio_secon
  JOIN protocol p ON p.id=e.protocol_id WHERE c.status!='failed' ORDER BY e.t,e.event_key"""
 
 
-def rebuild(db, *, replica=False, overrides=()):
+def rebuild(db, *, replica=False, overrides=(), grants=None):
     """Replace derived rows within the writer transaction after a completed run."""
     job = telemetry.start(parent=diagnostics.token(), kind="worker")
     began = time.monotonic()
     job.phase("write")
     try:
         with job.reader("conversations"):
-            counts = _rebuild(db, replica, overrides)
+            counts = _rebuild(db, replica, overrides, grants)
     except BaseException as exc:
         job.finish(error=exc)
         raise
@@ -390,7 +405,7 @@ def rebuild(db, *, replica=False, overrides=()):
     return counts
 
 
-def _rebuild(db, replica, overrides):
+def _rebuild(db, replica, overrides, grants):
     if not replica and not db.in_transaction:
         db.execute("BEGIN IMMEDIATE")
     target = "call(event_id)" if replica else "calls(id)"
@@ -468,7 +483,9 @@ def _rebuild(db, replica, overrides):
                     rows.clear()
 
         rows = db.execute(_POSTGRES if replica else _SQLITE)
-        for group in _groups(rows, limits, gaps, local=not replica):
+        for group in _groups(rows, limits, gaps, grants, local=not replica):
+            if grants:
+                grants.emit(group)
             first = group[0]
             end = max(p.end for p in group)
             parent = (
@@ -547,12 +564,43 @@ def _search(db, words):
           AND instr(lower(d.text),lower(?))>0)"""
     return db.execute(
         f"""SELECT g.id,g.version,g.start_utc,g.end_utc,g.reason,g.uncertain,m.ordinal,
-      m.call,{speaker} AS speaker,m.copy_of,m.gap_seconds,c.utc,c.seconds,c.frequency_hz,c.protocol,{text} AS text
+      m.call,c.event_key,{speaker} AS speaker,m.copy_of,m.gap_seconds,c.utc,c.seconds,c.frequency_hz,c.protocol,{text} AS text
       FROM conversations g JOIN conversation_members m ON m.conversation=g.id
       JOIN calls c ON c.id=m.call {join} {where}
       ORDER BY g.start_utc,g.id,m.ordinal""",
         () if words is None else (SHORT_SECONDS, SHORT_WARNING, SHORT_SECONDS, words),
     )
+
+
+def _vote(db, key, output):
+    from airsweeper.listen import frames
+
+    rows = db.execute(
+        """SELECT c.mp3,c.utc,r.radio,m.copy_of FROM calls parent
+        JOIN conversation_members m ON m.copy_of=parent.id OR m.call=parent.id
+        JOIN calls c ON c.id=m.call JOIN recordings r ON r.id=c.recording
+        WHERE parent.event_key=? AND c.protocol=parent.protocol AND c.slot IS parent.slot
+        AND c.encrypted=0 AND json_extract(c.fields,'$.encrypted')=0 AND c.mp3 IS NOT NULL
+        AND r.radio IS NOT NULL AND r.radio!='' AND (m.copy_of IS NULL OR m.copy_of=parent.id)
+        ORDER BY m.copy_of IS NOT NULL,m.ordinal""",
+        (key,),
+    )
+    primary = rows.fetchone()
+    if not primary or primary[3] is not None:
+        raise ValueError("expected a clear primary call")
+    path, stamp, receiver, _ = primary
+    start = datetime.fromisoformat(stamp)
+    copies = (
+        (
+            round((datetime.fromisoformat(utc) - start).total_seconds() * 8000),
+            frames.read(Path(file)),
+        )
+        for file, utc, radio, _ in rows
+        if radio != receiver
+    )
+    data = frames.vote(frames.read(Path(path)), copies)
+    with os.fdopen(os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+        stream.write(data)
 
 
 def _render(db, key, output):
@@ -614,14 +662,23 @@ def command(argv):
         help="save a pause limit and regroup this store (repeatable)",
     )
     action.add_argument("--gaps", action="store_true", help="show measured pause counts")
+    action.add_argument(
+        "--trunk-map",
+        type=Path,
+        help="regroup local calls using a JSON channel map and write the inferred links",
+    )
     action.add_argument("--list", action="store_true", help="list all members in order")
     action.add_argument("--words", help="find a phrase in local transcripts")
     action.add_argument("--play", metavar="ID", help="render one conversation")
+    action.add_argument(
+        "--vote", metavar="EVENT_KEY", help="write voted clear voice records for a primary call"
+    )
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
-    query = args.list or args.words is not None or args.play is not None
-    if query != bool(args.output) or (query and args.dsn_file):
-        parser.error("search and playback require a local database and output path")
+    query = args.list or args.words is not None or args.play is not None or args.vote is not None
+    export = query or args.trunk_map is not None
+    if export != bool(args.output) or (export and args.dsn_file):
+        parser.error("exports require a local database and output path")
     try:
         with diagnostics.command("conversations"):
             return _run(args, query)
@@ -670,6 +727,9 @@ def _run(args, query):
             db.execute("BEGIN" if query else "BEGIN IMMEDIATE")
             if args.gaps:
                 return _histogram(db)
+            if args.vote is not None:
+                _vote(db, args.vote, args.output)
+                return 0
             if args.play is not None:
                 _render(db, args.play, args.output)
                 return 0
@@ -681,6 +741,15 @@ def _run(args, query):
                     for row in rows:
                         print(json.dumps(dict(row)), file=stream)
                 return 0
-            counts = rebuild(db, overrides=args.gap or ())
+            if args.trunk_map:
+                from airsweeper.listen_trunk import Grants, read_plans
+
+                plans = read_plans(args.trunk_map)
+                with os.fdopen(
+                    os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
+                ) as stream:
+                    counts = rebuild(db, grants=Grants(db, plans, stream))
+            else:
+                counts = rebuild(db, overrides=args.gap or ())
     print(json.dumps(counts, sort_keys=True))
     return 0

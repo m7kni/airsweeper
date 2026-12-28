@@ -63,6 +63,7 @@ high_hz = 27995000
 name = "CB radio, UK channels"
 types = ["nfm-voice"]
 raster_hz = 10000
+offset_hz = 1250
 source = "Ofcom IR 2027 and ECC/DEC/(11)03"
 
 [[band]]
@@ -550,8 +551,10 @@ low_hz = 446000000
 high_hz = 446200000
 name = "PMR446 walkie-talkies"
 types = ["nfm-voice", "dmr", "dpmr"]
-raster_hz = 6250
-source = "Ofcom IR 2009"
+raster_hz = 12500
+offset_hz = 6250
+raster_overrides = [["dpmr", 6250, 3125]]
+source = "Ofcom IR 2009 and ETSI EN 303 405"
 
 [[band]]
 low_hz = 446200000

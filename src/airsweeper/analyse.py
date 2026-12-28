@@ -217,10 +217,9 @@ class Analyser:
         if child.kind == "examine":
             path.with_suffix(".parallel").unlink(missing_ok=True)
         if active := self.jobs.get(child.recording):
-            active.job.log("child", exit_code=code)
-            active.job.stage(
-                "transform" if child.kind == "prepare" else "decode", time.monotonic() - child.began
-            )
+            duration = time.monotonic() - child.began
+            active.job.child(sys.executable, duration, code)
+            active.job.stage("transform" if child.kind == "prepare" else "decode", duration)
             if code or child.kind == "examine":
                 if code:
                     active.error = "Signal" if code < 0 else "ExitCode"

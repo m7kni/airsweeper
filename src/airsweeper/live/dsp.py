@@ -21,11 +21,11 @@ SOUND_HZ = 16_000
 DEEMPHASIS_S = 300e-6
 
 
-def samples(data: bytes, format_: str) -> IQ:
+def samples(data: bytes, format_: str, full_scale: float = 0.0) -> IQ:
     raw = np.frombuffer(data, DTYPES[format_]).astype(np.float32)
     if format_ == "cu8":
         raw -= 127.5
-    raw /= FULL_SCALE[format_]
+    raw /= full_scale or FULL_SCALE[format_]
     return raw.view(np.complex64)
 
 

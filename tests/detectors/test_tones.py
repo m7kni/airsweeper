@@ -30,6 +30,32 @@ def test_named_and_only_counted(type_id: str, snr_db: float) -> None:
     assert found.content == ()
 
 
+@pytest.mark.parametrize(
+    ("twist_db", "emphasis_us", "am", "expected"),
+    [
+        (5, 0, False, True),
+        (5, 300, False, True),
+        (13, 300, False, False),
+        (-7, 0, False, True),
+        (5, 300, True, False),
+    ],
+)
+def test_dtmf_twist(twist_db: int, emphasis_us: int, am: bool, expected: bool) -> None:
+    # Q.23's widest pair. Transmitter pre-emphasis adds nearly 6 dB to the high tone.
+    rate = 48_000
+    t = np.arange(rate // 10) / rate
+    pair = np.sin(2 * np.pi * 697 * t) + 10 ** (twist_db / 20) * np.sin(2 * np.pi * 1633 * t)
+    audio = np.tile(np.r_[pair, np.zeros_like(pair)], 4)
+    audio += emphasis_us * 1e-6 * rate * np.diff(audio, prepend=0)
+    audio /= np.max(np.abs(audio))
+    iq = unit((1 + 0.8 * audio).astype(np.complex64)) if am else fm(2500 * audio, rate)
+    whole = (Span(0.0, iq.size / rate),)
+    candidate = Candidate(0, 0, 12_500, 6250, 20.0, -60.0, 1.0, whole)
+    channel = Channel(candidate, rate, iq, whole, 0.001)
+    found = list(module.Dtmf().examine(channel, Context(0, rate, iq.size / rate)))
+    assert [item.facts for item in found] == ([{"tones": 4}] if expected else [])
+
+
 def test_tones_on_am() -> None:
     call = generators()["zvei"]
 

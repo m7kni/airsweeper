@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import xml.etree.ElementTree as ET
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -178,6 +179,50 @@ def test_one_report_at_several_tunings_is_one_point(world: World) -> None:
     assert len(_get(client, "positions", filter=json.dumps(given))["points"]) == 1
 
 
+def test_position_downloads(world: World) -> None:
+    for rec in made.recordings():
+        load(world, rec)
+    made.mark_ineligible(world.pg)
+    world.pg.execute("""UPDATE radio.event SET fields=fields||'{"accuracy_m":23}',snr_db=17
+        WHERE id IN (SELECT event_id FROM radio.position WHERE course_deg=0)""")
+    client = world.browser()
+    page = _get(client, "positions", filter=json.dumps({"to": made.END}), q=f"type:{made.MODE}")
+    last, first = page["points"][0], page["points"][-1]
+    assert first["accuracy_m"] == 23 and first["snr_db"] == 17
+    assert first["receiver"] == made.RECEIVER and last["accuracy_m"] is None
+    selected = {"items": [_pair(last), _pair(first)]}
+    for kind in ("geojson", "kml", "gpx"):
+        response = client.post(f"/api/v1/positions.{kind}", json=selected)
+        assert response.status_code == 200, response.text
+        assert made.RECEIVER not in response.text and made.A not in response.text
+        assert response.headers["content-disposition"].endswith(f'"positions.{kind}"')
+        if kind == "geojson":
+            collection = response.json()
+            assert collection["type"] == "FeatureCollection"
+            a, b = collection["features"]
+            assert a["geometry"] == {"type": "Point", "coordinates": [7 / 1000, 3 / 1000]}
+            assert b["geometry"]["coordinates"] == [2 / 1000, 2 / 1000, 0]
+            assert b["properties"]["t"] == first["t"]
+        elif kind == "kml":
+            root = ET.fromstring(response.content)
+            assert root.tag == "{http://www.opengis.net/kml/2.2}kml"
+            nodes = root.findall(".//{*}Point/{*}coordinates")
+            assert [list(map(float, (n.text or "").split(","))) for n in nodes] == [
+                [7 / 1000, 3 / 1000],
+                [2 / 1000, 2 / 1000, 0],
+            ]
+        else:
+            root = ET.fromstring(response.content)
+            assert root.tag == "{http://www.topografix.com/GPX/1/1}gpx"
+            one, two = root.findall("{*}wpt")
+            assert (float(one.attrib["lat"]), float(one.attrib["lon"])) == (3 / 1000, 7 / 1000)
+            assert one.find("{*}ele") is None and float(two.findtext("{*}ele") or "nan") == 0
+            assert two.findtext("{*}time") == first["t"]
+    world.pg.execute("UPDATE radio.event SET encrypted=true WHERE event_key=%s", (first["key"],))
+    assert client.post("/api/v1/positions.gpx", json=selected).status_code == 409
+    assert client.post("/api/v1/positions.gpx", json={"items": []}).status_code == 400
+
+
 def test_position_filter_and_trails(world: World) -> None:
     for rec in made.recordings():
         load(world, rec)
@@ -217,6 +262,10 @@ def test_position_filter_and_trails(world: World) -> None:
         "altitude_m",
         "speed_kmh",
         "course_deg",
+        "receiver",
+        "snr_db",
+        "accuracy_m",
+        "cell_minutes",
         "station",
         "report",
         "previous",
@@ -228,6 +277,14 @@ def test_position_filter_and_trails(world: World) -> None:
     other = _get(client, "positions", filter=json.dumps(filt))["points"]
     [text] = [p for p in other if p["report"] == "Text with position"]
     assert "text" not in text and len(other) == len(points) + 1
+    assert text["cell_minutes"] == 0.01
+    world.pg.execute(
+        """UPDATE radio.event SET fields=fields||'{"decoded":{"ambiguity":2}}'
+        WHERE event_key=%s""",
+        (text["key"],),
+    )
+    [coarse] = _get(client, "positions", q="type:aprs", filter=json.dumps(filt))["points"]
+    assert coarse["cell_minutes"] == 1
     # A page boundary never manufactures a link to a point that is not on this page.
     first = _get(client, "positions", **query, limit=5)
     rest = _get(client, "positions", **query, after=first["after"], limit=5)

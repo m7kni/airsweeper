@@ -142,7 +142,7 @@ def _hits(fm):
         last[k] = j
         off = float(means[best] - gain * p.mean())
         sliced = np.clip(np.rint(((m[best] - off) / gain + 3) / 2) * 2 - 3, -3, 3)
-        found.append((j, list(SYNCS)[k], int((sliced != p).sum()), off))
+        found.append((j, list(SYNCS)[k], int((sliced != p).sum()), off, float(gain)))
     return sorted(found)
 
 
@@ -338,8 +338,8 @@ def _short_fields(value):
     return data
 
 
-def _short_link(dibits, first_slot):
-    """Four consecutive CACH fragments. No repair or state across missing bursts."""
+def _short_word(dibits, first_slot):
+    """Check four consecutive CACH fragments. Zero is a valid Null Message."""
     parts = []
     for k, expected in enumerate((1, 3, 3, 2)):
         piece = dibits(k * 144 - 66, 12)
@@ -367,7 +367,12 @@ def _short_link(dibits, first_slot):
     for shift in range(27, -1, -1):
         if remainder & (256 << shift):
             remainder ^= 0x107 << shift
-    if remainder:
+    return None if remainder else word
+
+
+def _short_link(dibits, first_slot):
+    word = _short_word(dibits, first_slot)
+    if word is None:
         return None
     fields = _short_fields(word >> 8)
     if fields is not None:
@@ -384,7 +389,7 @@ def _bursts(x, fs):
     hits = _hits(fm)
     # Use exact sample positions for the two halves of slot type around data sync.
     times = np.array([v[0] for v in hits])
-    for j, name, errors, offset in hits:
+    for j, name, errors, offset, gain in hits:
         if errors:
             d = abs(times - j)
             if errors > 3 or not np.any(
@@ -396,9 +401,10 @@ def _bursts(x, fs):
             attrs["slot"] = int(name.split()[2])
 
         # BS CACH TACT. Accept only an exact Hamming(7,4) word.
-        def dibits(i, n, j=j, offset=offset):
+        def dibits(i, n, j=j, offset=offset, threshold=2 * gain):
+            # Halfway between the inner and outer levels measured from this burst's sync.
             a = fm[j + i * 10 : j + (i + n) * 10 : 10] - offset
-            return (a < 0).astype("u1") * 2 + (abs(a) > 1296)
+            return (a < 0).astype("u1") * 2 + (abs(a) > threshold)
 
         short = None
         if name.startswith("base") and j >= 660:

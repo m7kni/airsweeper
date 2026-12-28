@@ -50,7 +50,25 @@ def _frame(msg: bytes, large: bool, damage: bool) -> np.ndarray:
     else:
         part = np.delete(encoded.reshape(48, 4), 1, axis=1).reshape(9, 16).T.ravel()
         body = np.concatenate([np.zeros(60, np.uint8), part, part])
-    link = tx.bits_of(0x49 if large else 0x41, 7)
+    return _link(0x49 if large else 0x41, body)
+
+
+def cac(messages: list[bytes], baud: int, *, damage=False) -> np.ndarray:
+    """Invent outbound Type-C access frames with a single 144-bit RCCH message."""
+    frames = []
+    for msg in messages:
+        bits = np.unpackbits(np.frombuffer(b"\x07" + msg.ljust(18, b"\0"), np.uint8))
+        bits = np.pad(bits, (0, 3))
+        check = tx.crc(bits, 0x1021, 16, 65535) ^ int(damage)
+        word = np.concatenate([bits, tx.bits_of(check, 16), np.zeros(4, np.uint8)])
+        coded = tx.convolve(word, tx.K5).reshape(25, 14)
+        body = np.delete(coded, [3, 11], axis=1).T.ravel()
+        frames.append(_link(1, np.pad(body, (0, 48))))
+    return _iq(np.concatenate(frames), baud)
+
+
+def _link(value, body):
+    link = tx.bits_of(value, 7)
     data = np.concatenate([np.ones(16, np.uint8), body])
     data[:14:2] = link
     data[14] = int(link[:4].sum()) % 2

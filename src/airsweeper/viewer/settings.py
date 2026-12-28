@@ -36,10 +36,18 @@ class Settings:
     cleaner: tuple[Path, ...]  # the Python and the model for cleaned copies, or empty
     live: str
     alert_webhook: str = field(default="", kw_only=True)
+    alert_targets: tuple[webhook.Listener, ...] = field(default=(), kw_only=True)
     allow_redecode: bool | None = field(default=None, kw_only=True)  # None: loopback only
     export_limit_bytes: int = EXPORT_LIMIT_BYTES
     map_file: Path | None = None
     embedding: dict | None = None
+
+    @property
+    def listeners(self) -> tuple[webhook.Listener, ...]:
+        """The complete operator allow-list, including the original JSON setting."""
+        if self.alert_webhook:
+            return (webhook.Listener(self.alert_webhook), *self.alert_targets)
+        return self.alert_targets
 
 
 def _dsn(name: str, value: str, base: Path) -> str:
@@ -103,6 +111,18 @@ def resolve(raw: Viewer, base: Path) -> Settings:
         raise ConfigError("viewer.cleaner needs a Python program and a model file")
     if raw.alert_webhook:
         webhook.destination(raw.alert_webhook)
+    targets = []
+    urls = {raw.alert_webhook} if raw.alert_webhook else set()
+    for target in raw.alert_targets:
+        if target.url in urls or len(urls) >= 8:
+            raise ConfigError("Choose at most eight distinct local alert targets.")
+        urls.add(target.url)
+        auth = ""
+        if target.authorization_file:
+            auth = _dsn("alert_targets.authorization_file", target.authorization_file, base)
+            if not auth:
+                raise ConfigError("The alert authorization file is empty.")
+        targets.append(webhook.Listener(target.url, target.ntfy_viewer, auth))
     if raw.live:
         address = urlsplit(raw.live)
         if address.scheme not in ("http", "https") or not address.hostname:
@@ -137,6 +157,7 @@ def resolve(raw: Viewer, base: Path) -> Settings:
         read_dsn=_dsn("read_dsn_file", raw.read_dsn_file, base),
         edit_dsn=_dsn("edit_dsn_file", raw.edit_dsn_file, base) if raw.edit_dsn_file else "",
         alert_webhook=raw.alert_webhook,
+        alert_targets=tuple(targets),
         allow_redecode=None if allow_redecode is None else allow_redecode == "true",
         roots=roots,
         copies=copies,

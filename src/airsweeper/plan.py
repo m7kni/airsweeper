@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from airsweeper.config import ConfigError, PassPlan, Radio
 from airsweeper.sigmf import DTYPES
@@ -102,6 +102,17 @@ def slices(
     warn: Callable[[str], None] | None = None,
 ) -> list[Slice]:
     """Cover the ranges of a pass from the bottom up, dealing slices in turn to the radios that reach them."""
+    # HF+ has two disjoint bands. Split coverage, not the receiver's identity.
+    radios = [
+        (radio, band)
+        for radio, info in radios
+        for band in (
+            (replace(info, high_hz=31_000_000), replace(info, low_hz=60_000_000))
+            if radio.driver == "airspyhf"
+            else (info,)
+        )
+        if reach(radio, band)[0] < reach(radio, band)[1]
+    ]
     if not radios:
         return []
     ranges: list[tuple[int, int]] = []
@@ -134,6 +145,10 @@ def slices(
             rate = planned_rate(radio, info)
             usable = round(rate * info.usable)
             bottom, limit = reach(radio, info)
+            if radio.driver == "ka9q":
+                out.append(Slice(radio.label, radio.ka9q_centre_hz, rate, usable, 0.0))
+                place = limit
+                continue
             if usable <= 2 * OVERLAP_HZ:  # the next slice would not start above this one
                 missed = len(_requested_dme(ranges, bottom, limit))
                 noun = "channel" if missed == 1 else "channels"
@@ -180,7 +195,8 @@ def _fill_aviation_gaps(
         low, high = reach(radio, info)
         rate = planned_rate(radio, info)
         usable = round(rate * info.usable)
-        tunings.append((radio, low, high, rate, usable))
+        if radio.driver != "ka9q":
+            tunings.append((radio, low, high, rate, usable))
         if plan.aviation or warn:
             dme.update(_requested_dme(ranges, low, high))
     for item in out:

@@ -1,0 +1,205 @@
+"""Migration and readiness through separate loader, editor and reader roles."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import shutil
+
+import pytest
+
+from airsweeper import cli, listen_search
+from airsweeper.viewer import jobs, migrate, worker
+from airsweeper.viewer.db import Database
+from tests.viewer.test_edits import World, world
+
+pytest_plugins = ["tests.test_listen_search"]
+__all__ = ["world"]
+
+
+def test_startup_gate_requests(world: World) -> None:
+    pg = world.pg
+    saved = pg.execute(
+        "SELECT checksum FROM viewer_derived.migration WHERE name='0006_summaries'"
+    ).fetchone()
+    pg.execute(
+        "UPDATE viewer_derived.migration SET checksum=repeat('0',64) WHERE name='0006_summaries'"
+    )
+    client = world.browser()
+    assert client.get("/healthz").status_code == 200
+    body = {"kind": "name", "subject": "sensor::EX-101", "value": "Example"}
+    write = client.post("/api/v1/changes", json=body, headers={"Idempotency-Key": "probe"})
+    history = client.get("/api/v1/changes")
+    assert (write.status_code, history.status_code) == (503, 503)
+    assert write.json()["error"]["code"] == "wrong_schema"
+    assert pg.execute("SELECT count(*) FROM viewer.change_set").fetchone() == (0,)
+    assert pg.execute("SELECT count(*) FROM viewer.idempotency").fetchone() == (0,)
+    assert client.get("/readyz").status_code == 503
+    assert client.get("/api/v1/health").json()["database"]["state"] == "unavailable"
+    pg.execute("UPDATE viewer_derived.migration SET checksum=%s WHERE name='0006_summaries'", saved)
+    assert (
+        client.post("/api/v1/changes", json=body, headers={"Idempotency-Key": "probe"}).status_code
+        == 200
+    )
+    assert pg.execute("SELECT count(*) FROM viewer.change_set").fetchone() == (1,)
+
+
+def test_startup_gate_worker(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    pg = world.pg
+    pg.execute("INSERT INTO viewer.job(kind,spec) VALUES('probe','{}')")
+    pg.execute("DELETE FROM viewer.migration WHERE name='0004_edits'")
+    ticks = []
+
+    async def exercise() -> None:
+        lanes = worker._Lanes(world.settings)
+        ran = asyncio.Event()
+
+        async def tick(db: Database) -> None:
+            ticks.append("started")
+            await ran.wait()
+            lanes.stop.set()
+
+        async def step(conn, job: jobs.Job) -> bool:
+            ran.set()
+            return True
+
+        monkeypatch.setattr(jobs, "TICKS", [(60, tick)])
+        monkeypatch.setattr(jobs, "HANDLERS", {"probe": ("quick", step)})
+        await asyncio.wait_for(lanes.all(), 8)
+
+    asyncio.run(exercise())
+    assert pg.execute("SELECT state,tries FROM viewer.job").fetchone() == ("waiting", 0)
+    assert not ticks
+
+
+def test_detached_start_rechecks_the_replacement(world: World) -> None:
+    world.pg.execute("DROP SCHEMA radio CASCADE")
+    client = world.browser()
+    assert client.get("/readyz").status_code == 503
+    reply = client.get("/api/v1/summary/channels")
+    assert reply.status_code == 503
+    assert reply.json()["error"]["code"] == "no_copy"
+    assert reply.json()["error"]["retry"] is True
+
+    world.pg.execute("CREATE SCHEMA radio")
+    world.build()
+    world.pg.execute("UPDATE radio.migration SET checksum=repeat('0',64)")
+    # No readiness probe between requests: the detached read must not have opened the gate.
+    assert client.get("/api/v1/changes").json()["error"]["code"] == "wrong_schema"
+    body = {"kind": "name", "subject": "sensor::EX-101", "value": "Example"}
+    assert client.post("/api/v1/changes", json=body).status_code == 503
+    assert world.pg.execute("SELECT count(*) FROM viewer.change_set").fetchone() == (0,)
+
+
+def test_missing_migration_blocks_readiness(world: World) -> None:
+    client = world.browser()
+    assert client.get("/readyz").status_code == 200
+    world.pg.execute("DELETE FROM viewer_derived.migration WHERE name='0006_summaries'")
+    reply = client.get("/readyz")
+    assert reply.status_code == 503
+    assert reply.json()["error"]["code"] == "wrong_schema"
+
+
+def test_later_release(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = shutil.copytree(migrate._FOLDER, world.folder / "sql")
+    monkeypatch.setattr(migrate, "_FOLDER", folder)
+    client = world.browser()
+    upgrade = folder / "edit" / "9999_example.sql"
+    statement = b"CREATE TABLE example(word text); INSERT INTO example(word) VALUES ('kept');"
+    upgrade.write_bytes(statement)
+    assert client.get("/readyz").status_code == 503
+    args = ["viewer", "migrate", "--config", str(world.config)]
+    assert cli.main(args) == cli.OK
+    assert cli.main(args) == cli.OK
+    assert world.pg.execute("SELECT word FROM viewer.example").fetchall() == [("kept",)]
+    assert world.pg.execute(
+        "SELECT checksum FROM viewer.migration WHERE name='9999_example'"
+    ).fetchone() == (hashlib.sha256(statement).hexdigest(),)
+    assert client.get("/readyz").status_code == 200
+
+    upgrade.write_bytes(statement + b"\n")
+    assert client.get("/readyz").status_code == 503
+    assert cli.main(args) == cli.FAILED
+    upgrade.unlink()
+    assert cli.main(args) == cli.FAILED
+    assert client.get("/readyz").status_code == 503
+    assert world.pg.execute("SELECT word FROM viewer.example").fetchall() == [("kept",)]
+
+
+def test_refuse_untracked_radio(postgres) -> None:
+    pg, _ = postgres
+    pg.execute(
+        "CREATE TABLE radio.search_version(version int); INSERT INTO radio.search_version(version) VALUES (1)"
+    )
+    with pytest.raises(ValueError, match="radio"):
+        listen_search.initialise(pg)
+    assert pg.execute(
+        "SELECT to_regclass('radio.event'),to_regclass('radio.migration')"
+    ).fetchone() == (None, None)
+
+
+def test_radio_drift(world: World) -> None:
+    world.pg.execute("UPDATE radio.migration SET checksum=repeat('0',64)")
+    with pytest.raises(ValueError, match="checksum"):
+        listen_search.initialise(world.pg)
+    with pytest.raises(ValueError, match="checksum"):
+        migrate.migrate(world.settings)
+    assert world.browser().get("/readyz").status_code == 503
+
+
+def test_loader_upgrade_and_control(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    pg = world.pg
+    pg.execute("CREATE SCHEMA control; GRANT USAGE ON SCHEMA control TO example_read")
+    listen_search.initialise(pg)
+    pg.execute("GRANT SELECT ON control.migration TO example_read")
+    client = world.browser()
+    assert client.get("/readyz").status_code == 200
+    folder = shutil.copytree(migrate._FOLDER, world.folder / "sql")
+    monkeypatch.setattr(migrate, "_FOLDER", folder)
+    (folder / "control").mkdir(exist_ok=True)
+    (folder / "control" / "9999_example.sql").write_text("CREATE TABLE example(id int)")
+    script = folder / "radio" / "9999_example.sql"
+    script.write_text("CREATE TABLE example(id int)")
+    assert client.get("/readyz").status_code == 503
+    listen_search.initialise(pg)
+    assert pg.execute("SELECT count(*) FROM radio.example,control.example").fetchone() == (0,)
+    assert client.get("/readyz").status_code == 200
+    script.unlink()
+    (folder / "control" / "9999_extra.sql").write_text("CREATE TABLE extra(id int)")
+    with pytest.raises(ValueError, match="missing migration"):
+        listen_search.initialise(pg)
+    assert pg.execute("SELECT to_regclass('control.extra')").fetchone() == (None,)
+
+
+def test_refuse_old_viewer_without_partial_upgrade(world: World) -> None:
+    pg = world.pg
+    pg.execute(
+        "DROP SCHEMA viewer CASCADE; ALTER TABLE viewer_derived.migration DROP COLUMN checksum"
+    )
+    with pytest.raises(ValueError, match="unsupported viewer_derived"):
+        migrate.migrate(world.settings)
+    assert pg.execute("SELECT to_regnamespace('viewer')").fetchone() == (None,)
+    assert world.browser().get("/readyz").status_code == 503
+
+
+def test_schema_owner_without_database_create(postgres) -> None:
+    pg, _ = postgres
+    pg.execute("CREATE ROLE example_edit; ALTER SCHEMA radio OWNER TO example_edit")
+    with pg.transaction():
+        pg.execute("SET LOCAL ROLE example_edit")
+        listen_search.initialise(pg)
+        assert pg.execute("SHOW lock_timeout").fetchone() == ("10s",)
+        assert pg.execute("SELECT count(*) FROM radio.event").fetchone() == (0,)
+        assert pg.execute("SELECT to_regnamespace('control')").fetchone() == (None,)
+
+
+def test_refuse_partial_signal_layout(world: World) -> None:
+    world.pg.execute("ALTER TABLE radio.signal_shape DROP COLUMN evidence")
+    with pytest.raises(ValueError, match="unsupported radio signal layout"):
+        listen_search.initialise(world.pg)
+    assert world.browser().get("/readyz").status_code == 503
+
+
+def test_incomplete_restore(world: World) -> None:
+    world.pg.execute("ALTER TABLE viewer_derived.loaded DROP COLUMN recording CASCADE")
+    assert world.browser().get("/readyz").status_code == 503

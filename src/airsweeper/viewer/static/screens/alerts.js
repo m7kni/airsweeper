@@ -59,7 +59,7 @@ function conditions(filter) {
 }
 
 function inbox(ctx, data, reload) {
-  const { alerts, loading, writable } = data;
+  const { alerts, loading, writable, delivery } = data;
   const enabled = alerts.filter((a) => a.enabled);
   const lists = {
     unread: enabled.filter((a) => a.unread), seen: enabled.filter((a) => a.seen),
@@ -102,6 +102,9 @@ function inbox(ctx, data, reload) {
   const empty = { unread: "No unread alerts", seen: "Nothing marked seen", on: "No active rules", off: "No alerts turned off" };
   return h("div", { class: "alerts" },
     tabs("Alerts", Object.entries(views).map(([key, label]) => [`${label} (${lists[key].length})`, here(key), tab === key])),
+    delivery && h("div", { class: "acts" },
+      h("span", {}, `Local delivery: ${delivery.targets} configured · ${delivery.queued} queued · ${delivery.retrying} retrying`),
+      button("Test delivery", () => update("/alerts/test", {}), { cls: "small" })),
     !writable && note("Editing is not set up on this viewer."),
     loading && note("Recordings are still being checked. Refresh to see later matches."),
     lists[tab].length ? lists[tab].map(entry) : message("empty", { title: empty[tab],

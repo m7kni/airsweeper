@@ -1,0 +1,8 @@
+# These receiver effects are tested with synthetic recordings, not the signal benchmark.
+[centre-spike]
+experimental = false
+tested = "synthetic"
+
+[overload]
+experimental = false
+tested = "synthetic"

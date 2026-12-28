@@ -188,6 +188,8 @@ def cut(
             scale=1.0,
             scale_reason="",
             full_scale=1.0,
+            rf_chain=None,
+            global_index=None,
             # with a loss whose place is not known, nobody can say whether this part is whole
             dropped=sum(n for _, n in inside) // mixer.step if placed else None,
             gaps=tuple((at // mixer.step, count // mixer.step) for at, count in inside),
