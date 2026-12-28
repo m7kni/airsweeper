@@ -154,6 +154,7 @@ long amateur slots must be at most 25 kHz wide.
 | Short-range and telemetry | Prefix `packet-` to `fhss-23000`, `e9ca`, `si443x`, `paired-fsk`, `paired-2400`, `cc-50000`, `cc-76800`, `telemetry-crc8`, `toyota-tpms`, `sensor-rtl433` or `eurochron` |
 | Metering and home devices | Prefix `packet-` to `mbus-2400`, `mbus-n-b`, `wmbus`, `wize-ld1200`, `zigbee-subghz`, `zwave`, `ramses2` or `x3d` |
 | Chirps and mesh | `packet-lora`, `packet-meshtastic`, `packet-meshcore` |
+| QAM packet radio | `packet-qam-10000` |
 | Pulse measurements | `packet-repeated-ppm`, `packet-fsk-30000`, `packet-fsk-2504`, `packet-polled-20000` |
 | Navigation measurements | `packet-dme` needs at least 2 MS/s. Use `packet-nav-ident` for identifiers. |
 
@@ -259,7 +260,11 @@ starting the audio encoder. Include the voice reader separately for calls.
 For short-range packets choose `packet-` followed by a mode from an installed
 reader's `MODES`, for example `packet-cc-50000` or `packet-wmbus`. The
 `packet-repeated-ppm`, `packet-fsk-30000`, `packet-fsk-2504` and `packet-polled-20000` readers
-supply measurements without a check. Find them under observations. A
+supply measurements without a check. Find them under observations.
+`packet-qam-10000` gives a checked message where the code of a burst passes
+and an observation where it does not. When `observe` runs in the same pass,
+both take the place of the unknown burst on that channel. Run the reader
+on its own to keep the unknown rows beside the measurements. A
 LoRa header check covers the physical header alone.
 
 Use `observe` where the reader is unknown. For offline access without
