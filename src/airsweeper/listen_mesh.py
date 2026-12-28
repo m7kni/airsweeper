@@ -12,8 +12,7 @@ VERSION = 5
 MODES = ("lora", "lorawan", "meshtastic", "meshcore")
 MIN_SYMBOLS = 20
 MIN_CHIPS = MIN_SYMBOLS << min(lora.FACTORS)
-# RP002 uses eight preamble chirps, two sync symbols and a 2.25-symbol delimiter.
-PREAMBLE = 12.25
+MIN_LINE_SHARE = 0.025
 
 
 def read(iq, rate, mode, *, owned=None):
@@ -97,6 +96,22 @@ def read(iq, rate, mode, *, owned=None):
     yield from sorted(rows, key=lambda row: row[0])
 
 
+def _onset(chips, header, ref):
+    """Count matching chirps back from the sync word, at most one search window."""
+    size = ref.size
+    # Two sync symbols and a 2.25-symbol delimiter separate the repeated
+    # chirps from the explicit header (Semtech SX1276 data sheet).
+    end = header - 4 * size - size // 4
+    count = min(lora.LOOK_SYMBOLS, end // size)
+    if count < lora.CHIRPS:
+        return None
+    lines, power = lora._lines(chips[end - count * size : end], ref)
+    same = abs(lora._apart(lines, int(lines[-1]), 2 * size)) <= 2
+    gaps = np.flatnonzero(~same | (power <= MIN_LINE_SHARE))
+    run = count - int(gaps[-1]) - 1 if gaps.size else count
+    return end - run * size if run >= lora.CHIRPS else None
+
+
 def _weak(iq, rate, first, stop):
     """Screen every third symbol for repeated lines before checking a full preamble."""
     for bw in lora.BANDWIDTHS:
@@ -104,7 +119,7 @@ def _weak(iq, rate, first, stop):
             continue
         # Only filter through the last owned onset plus the preamble and header.
         limit = (stop * bw + rate - 1) // rate
-        chips = lora._chips(iq, rate, bw, limit + (30 << 12))
+        chips = lora._chips(iq, rate, bw, limit + lora.LOOK_CHIPS)
         for sf in (10, 11, 12):
             size = 1 << sf
             stride = lora.CHIRPS // 2
@@ -119,15 +134,15 @@ def _weak(iq, rate, first, stop):
                 for inverted, ref in enumerate(reversed(lora._chirps(size))):
                     lines, power = lora._lines(part, ref, stride)
                     close = abs(lora._apart(lines[1:], lines[:-1], 2 * size)) <= 2 * stride
-                    strong = power > 0.025
+                    strong = power > MIN_LINE_SHARE
                     pairs = np.flatnonzero(close & strong[1:] & strong[:-1])
                     for i in pairs[np.diff(pairs, prepend=-2) > 1][:4]:
                         begin = max(0, base + (int(i) - 2) * step)
-                        window = chips[begin : begin + 30 * size]
+                        window = chips[begin : begin + chunk]
                         hit = lora._preamble(window.conj() if inverted else window, bw, sf)
                         if hit and hit.header and hit.clock:
-                            onset = max(0, begin + hit.clock[0] - PREAMBLE * size)
-                            if base <= onset < base + chunk:
+                            onset = _onset(chips, begin + hit.clock[0], ref)
+                            if onset is not None and base <= onset < base + chunk:
                                 yield (
                                     round(onset * rate / bw),
                                     round(begin * rate / bw),
