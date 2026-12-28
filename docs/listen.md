@@ -322,6 +322,18 @@ before building. Each of up to four busy channel threads keeps one parent alive.
 handles each stretch. Requests that still fail after any automatic retry appear in the normal retry list.
 Omit `--decoder-pool` to retry with the standalone decoder. Use separate output folders to compare both runs from scratch.
 
+For `harvest`, rebuild the launcher with this checkout and set
+`AIRSWEEPER_HARVEST_DECODER_POOL` to its absolute path in the worker environment.
+Leave it unset for standalone decoding. Each recording shares one parent across
+its digital voice windows. The first job starts it and the scan closes it even on failure.
+
+Match the build to your installed reader. Harvest passes `dsd-fme` or `dsd-fme-neo`
+as the program name. This does not change the linked vocoder. Older launchers reject
+`dsd-fme-neo` and cannot distinguish a signal from a launch failure. The new launcher
+reports a signal as 128 plus its number and a launch failure as 125. `listen` still
+sends the original name for compatibility. Neither command falls back to standalone
+execution after a pool error.
+
 ## What it reads
 
 Use one-channel SigMF at 12 kS/s to 1 GS/s with a frequency and start time. Keep the data beside its metadata. The reader follows links and accepts plain or zstd-compressed `ci8`, `cu8`, `ci16_le` and `cf32_le`. The `listen.sqlite` index in the data folder caches folder listings and recording headers. You can remove it between runs.

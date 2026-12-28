@@ -51,6 +51,16 @@ def test_pool_signal_status(launcher, tmp_path):
             decoder.decode(reader, tmp_path, Transmission(0, iq.size, 0, "dmr"), iq)
 
 
+def test_listen_keeps_legacy_wire_name(launcher, tmp_path, monkeypatch):
+    (tmp_path / "dsd-fme-neo").symlink_to(launcher)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    iq = fourfsk.make_dmr_base(np.random.default_rng(2), 2)
+    with decoder_pool(launcher) as reader:
+        assert reader is not None
+        decoder.decode(reader, tmp_path, Transmission(0, iq.size, 0, "dmr"), iq)
+    assert (tmp_path / "jobs").read_text().split()[1:] == ["dsd-fme"]
+
+
 @pytest.mark.parametrize("fail", [False, True])
 def test_harvest_pool(launcher, tmp_path, monkeypatch, fail):
     program = tmp_path / "dsd-fme-neo"

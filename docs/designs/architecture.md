@@ -754,6 +754,9 @@ one sequential reader to each worker. The overlap-save bank shares each forward
 transform and reuses the candidate channel filter. Every requested detector on the
 same centre and width receives the same cut. The detector registry, evidence rules
 and optional process telemetry are shared with the rest of the application.
+The [optional Linux voice pool](../listen.md#reuse-the-decoder-on-linux) belongs to
+one scan, not the worker process. It can reuse the loaded reader across tunings
+without sharing a socket between recording jobs.
 
 For recordings with many independent sensor channels, set
 `AIRSWEEPER_SENSOR_WORKERS` to the number of concurrent `rtl_433` readers
