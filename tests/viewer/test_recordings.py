@@ -10,6 +10,7 @@ from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, available_timezones
 
 import pytest
 from starlette.testclient import TestClient
@@ -164,6 +165,37 @@ class Night:
 @pytest.fixture
 def night(world: World) -> Iterator[Night]:
     yield Night(world)
+
+
+def test_latest_night_reply(night: Night) -> None:
+    path = "/recordings/latest-night"
+    document = night.client.get("/api/v1/openapi.json").json()
+    operation = document["paths"]["/api/v1" + path]["get"]
+    required = {p["name"] for p in operation["parameters"] if p["in"] == "query" and p["required"]}
+    assert required == {"last", "zone"}, "The latest-night contract must describe last and zone"
+
+    # Pick a zone by offset rather than tying the recordings to a place. These nights run
+    # from 12:00 to 03:00 UTC after rounding out a local 18:00 to 08:00 night.
+    offset = timedelta(hours=5, minutes=45)
+    zone = next(
+        key
+        for key in sorted(available_timezones())
+        if EVENING.astimezone(ZoneInfo(key)).utcoffset() == offset
+    )
+    query = {"last": "2025-10-25", "zone": zone}
+    route = "/latest-night"
+    assert night.get(route, **query) == {"night": None}
+    assert night.get(route, 400, zone=zone)["error"]["code"] == "bad_date"
+    assert night.get(route, 400, **(query | {"zone": "not-a-zone"}))["error"]["code"] == "bad_zone"
+
+    night.record("ends-at-start", -490)  # 11:50 to 12:00 UTC
+    night.record("starts-at-end", 420)  # next day at 03:00 UTC
+    assert night.get(route, **query) == {"night": None}
+    night.record("rounded-evening", -475)  # 12:05 UTC, before 18:00 locally
+    assert night.get(route, **query) == {"night": "2025-10-25"}
+    night.record("rounded-morning", 1840)  # two days later at 02:40 UTC, after 08:00 locally
+    assert night.get(route, **(query | {"last": "2025-10-26"})) == {"night": "2025-10-26"}
+    assert night.get(route, **query) == {"night": "2025-10-25"}
 
 
 def test_each_state(night: Night) -> None:
