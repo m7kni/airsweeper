@@ -9,7 +9,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import fft, ndimage
 
-from airsweeper.sigmf import Reader
+from airsweeper.sigmf import Reader, RecordingError
 
 VERSION = 1
 BIN_HZ = 1220.0
@@ -174,6 +174,26 @@ def _floor(median_db: NDArray[np.float32], usable: slice, spread: float) -> NDAr
     return out
 
 
+def check_float_samples(name: str, iq: NDArray[np.complex64]) -> None:
+    """Check normalised float IQ in blocks starting on a 256-sample boundary.
+
+    A burst can saturate the map even when the whole recording is quiet. Allow
+    isolated peaks and ample headroom for both components at full scale.
+    """
+    amplitude = np.abs(iq)
+    peak = amplitude.max()
+    if peak <= 4:
+        return
+    if not np.isfinite(peak):
+        raise RecordingError(f"{name}: non-finite floating-point samples")
+    counts = np.add.reduceat(amplitude > 4, np.arange(0, iq.size, 256))
+    if np.any(counts >= 32):
+        raise RecordingError(
+            f"{name}: floating-point samples repeatedly exceed four times full scale. "
+            "Check airsweeper:full_scale and airsweeper:scale before trying again."
+        )
+
+
 def make_survey(reader: Reader, usable_hz: int = 0, burst_map: bool = True) -> Survey:
     """Survey a recording. Without the burst map, which is never stored, it takes half as long."""
     meta = reader.meta
@@ -200,7 +220,14 @@ def make_survey(reader: Reader, usable_hz: int = 0, burst_map: bool = True) -> S
         return fft.fftshift(power, axes=1).reshape(per_row, averages, size).mean(axis=1)
 
     for row in range(rows):
-        iq = reader.read(row * block, block + size // 2)
+        count = block + size // 2
+        if meta.format == "cf32_le" and row == rows - 1:
+            # Check even the partial last row, without changing the transform input.
+            count = meta.samples - row * block
+        iq = reader.read(row * block, count)
+        if meta.format == "cf32_le":
+            check_float_samples(meta.name, iq)
+            iq = iq[: block + size // 2]
         parts = iq[:block].view(np.float32)
         clipped += int(np.count_nonzero(np.abs(parts) >= limit))
         short = spectrum(iq[:block])

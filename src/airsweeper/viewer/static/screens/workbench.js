@@ -12,7 +12,7 @@ const title = "Signal workbench";
 const kept = new WeakMap();
 const CHECKS = { passed: "Passed", failed: "Failed", none: "No check" };
 const NO_RAW = "Raw settings need a view wholly inside a clip with retained samples.";
-const NO_STORE = "No clip storage is set up. Decoded items can still be explored.";
+const NO_STORE = "No clip storage is set up. Recorded items can still be explored.";
 const SOURCE = { raw: "Raw samples", stored: "Stored spectrum", none: "No spectrum" };
 const blank = () => ({ mode: "items", items: [] });
 const labelOffset = (t, digits = t < 60 ? 3 : 1) => `${Number(t.toFixed(digits))} s`;
@@ -107,6 +107,7 @@ function samples({ t0, t1, f0, f1 }, rate) {
 }
 
 function label(item) {
+  if (item.unconfirmed) return item.total ? `${item.total} unconfirmed sensor reports` : "Unconfirmed sensor report";
   const kind = item.kind === "frame" ? "control" : item.kind;
   if (kind === "signal" && /\bsignal$/i.test(item.title)) return item.title;
   return item.total ? `${item.total} ${item.title} control frames` : `${item.title} ${kind}`;
@@ -123,7 +124,7 @@ function marksFor(items, view, fold) {
     if (!fold || item.kind !== "frame") marks.push(mark);
     else {
       // This is a display group, not a claim that the decoder read identical payloads.
-      const bin = JSON.stringify([Math.floor(top / 20), item.freq_hz, item.type, item.checked, item.identities]);
+      const bin = JSON.stringify([Math.floor(top / 20), item.freq_hz, item.type, item.checked, item.unconfirmed, item.identities]);
       if (!groups.has(bin)) groups.set(bin, []);
       groups.get(bin).push(mark);
     }
@@ -279,7 +280,7 @@ function build(view, ctx, source) {
     h("div", { class: "wb-legend small" }, h("span", {}, "Frequency (MHz) · time from recording start (s)"),
       h("span", { class: "wb-raw-key" }, "Raw clip outline"), h("span", { class: "wb-density-key" }, "Item density")),
     message, help, picked),
-  h("section", { class: "card wb-items", "aria-label": "Decoded items" }, h("h2", {}, "Decoded items"),
+  h("section", { class: "card wb-items", "aria-label": "Recorded items" }, h("h2", {}, "Recorded items"),
     h("div", { class: "wb-controls" }, type,
       control("Check", [["", "All checks"], ...Object.entries(CHECKS)], layers.check, (check) => filter({ check })),
       who, identities, control("Control frames", [["fold", "Fold repeats"], ["show", "Show all"], ["hide", "Hide"]], layers.frames, (frames) => filter({ frames }))),
@@ -369,7 +370,7 @@ function build(view, ctx, source) {
     const headers = ["Item", "Time from start", "Frequency", "Length", "Check", "Identities"];
     const rows = marks.map((one) => h("tr", {},
       h("th", { scope: "row" }, choose(one)), h("td", {}, labelOffset(one.second)), h("td", {}, mhz(one.freq_hz)),
-      h("td", {}, one.total ? "Folded" : one.seconds ? labelOffset(one.seconds) : "Start only"), h("td", {}, CHECKS[one.checked]),
+      h("td", {}, one.total ? "Folded" : one.seconds ? labelOffset(one.seconds) : "Start only"), h("td", {}, one.unconfirmed ? "Unconfirmed" : CHECKS[one.checked]),
       h("td", {}, one.identities.map((id) => anchor(identityLabel(id), link("identity", { filters: { id } }), { cls: "" })))));
     list.replaceChildren(...(marks.length ? [h("table", { "aria-label": "Visible items" },
       h("thead", {}, h("tr", {}, headers.map((text) => h("th", { scope: "col" }, text)))), h("tbody", {}, rows))] : []));

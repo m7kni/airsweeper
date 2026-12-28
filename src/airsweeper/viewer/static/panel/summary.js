@@ -73,9 +73,10 @@ export default {
     const { kind, encrypted, texts, transcripts, corrections, identities } = found;
     ctx.head({
       icon: encrypted ? "lock" : KINDS[kind]?.[1] || "q", dashed: kind === "signal",
-      type: found.type, title: heading(found),
+      type: found.type, title: found.unconfirmed ? "Unconfirmed sensor report" : heading(found),
     });
     return h("div", {},
+      found.unconfirmed && note("A short check alone cannot confirm this reading. It does not count as a checked result."),
       kind === "call" && h("h3", {}, "This call"),
       found.moved && note("A newer decoder gave this item a new key. This is where it is now."),
       encrypted && note(found.reason),

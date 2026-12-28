@@ -10,8 +10,9 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from playwright.sync_api import Locator, Page, expect
 
-from tests.viewer.data import devices
-from tools.viewer.check_search import prepare
+from tests.viewer.data import devices, sweep
+from tools.viewer.check_player import until
+from tools.viewer.check_search import count, prepare, rows
 from tools.viewer.run import Viewer
 
 SPARSE = "Sensor (example) · EX-Sparse"
@@ -23,7 +24,7 @@ def _open(page: Page, viewer: Viewer, screen: str, **filters: str) -> None:
 
 def _prepare(viewer: Viewer) -> None:
     with TemporaryDirectory() as folder:
-        devices.fill(viewer.pg, Path(folder))
+        devices.fill(viewer.pg, Path(folder), devices.tyres())
     prepare(viewer)  # the item panel also reads the migrated identity tables
 
 
@@ -47,8 +48,38 @@ def _opened(page: Page, href: str, device: str) -> None:
     assert got["rec"] == expected["rec"] and len(got["rec"][0]) == 32
 
 
+def _tyres(page: Page, viewer: Viewer) -> None:
+    query = "type:sensor-rtl433 routine:yes from:2026-02-06T00:00Z"
+    _open(page, viewer, "search", q=query)
+    expect(count(page)).to_have_text("3 items")
+    lone = rows(page).filter(has_text="Unconfirmed sensor report")
+    expect(lone).to_be_visible()
+    lone.click()
+    panel = page.locator("#panel")
+    expect(panel.get_by_role("heading", name="Unconfirmed sensor report")).to_be_visible()
+    _shot(page, viewer, "tyres-all")
+    panel.get_by_role("link", name="See the signal").click()
+    until(page, "() => document.querySelector('.wb-items')?.innerText.includes('Unconfirmed')")
+    page.locator(".wb-items").scroll_into_view_if_needed()
+    _shot(page, viewer, "tyres-workbench")
+    _open(page, viewer, "search", q=query + " check:passed")
+    expect(count(page)).to_have_text("2 items")
+    expect(rows(page).filter(has_text="EX-Wheel")).to_have_count(2)
+    expect(lone).to_have_count(0)
+    _shot(page, viewer, "tyres-passed")
+    sweep.fill(viewer.pg)
+    _open(page, viewer, "sweep")
+    page.get_by_label("Exact frequency in MHz").fill("433")
+    page.get_by_role("button", name="Look up").click()
+    events = page.get_by_role("table", name="Individual events")
+    expect(events.get_by_text("Unconfirmed", exact=True)).to_be_visible()
+    events.scroll_into_view_if_needed()
+    _shot(page, viewer, "tyres-events")
+
+
 def check(page: Page, viewer: Viewer) -> None:
     _prepare(viewer)
+    _tyres(page, viewer)
     _open(page, viewer, "devices", tab="sensors")
     sensor = page.get_by_role("link", name=SPARSE, exact=True)
     card = page.get_by_role("listitem").filter(has=sensor)

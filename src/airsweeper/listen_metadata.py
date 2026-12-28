@@ -46,6 +46,16 @@ def _labels(item, *keys):
     return tuple(item[k] for k in keys)
 
 
+def unconfirmed_sensor(protocol: str, fields: dict | None) -> bool:
+    """A short check without the independent reports needed to identify a sensor."""
+    if protocol not in ("sensor-rtl433", "tyre-rtl433") or not fields:
+        return False
+    decoded = fields.get("decoded")
+    return fields.get("certainty") == "unconfirmed" or (
+        isinstance(decoded, dict) and decoded.get("certainty") == "unconfirmed"
+    )
+
+
 # Only event provenance and the envelope belong outside decoded. In particular,
 # fields promoted here would become independently searchable parties and readings.
 _PARTIAL_KEYS = {

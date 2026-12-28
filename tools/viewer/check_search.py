@@ -226,7 +226,9 @@ ACTIONS = """async () => {
 
 
 def prepare(viewer: Viewer) -> None:
-    """Make the viewer's own tables in this run's database, and fill them as the worker does."""
+    """Make the viewer's own tables and fill them once, as the worker does."""
+    if viewer.prepared:
+        return  # The runner already filled this read-only snapshot.
     with viewer.pg.transaction():
         for group in migrate.SCHEMAS:
             migrate.apply(viewer.pg, group)
