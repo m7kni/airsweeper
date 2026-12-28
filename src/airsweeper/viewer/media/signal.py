@@ -1477,17 +1477,34 @@ class Signals:
 
     # The stored spectrum
 
+    async def _picture_in(
+        self, conn: AsyncConnection, recording: UUID
+    ) -> Spectrum | _Source | Problem:
+        if found := await catalogue.spectrum(conn, recording):
+            return found
+        known = await catalogue._set(conn, recording)
+        if (
+            self._root
+            and known == "waiting"
+            and (source := await _source(conn, self._root, recording))
+        ):
+            return source
+        code = known if isinstance(known, str) else "unreadable"
+        return Problem(code, WHY[code], 404)
+
     async def _picture(self, recording: UUID, lane: files.Lane) -> tuple[Spectrum, _Index]:
-        root = self._root
         async with self._db.read() as conn:
-            found = await catalogue.spectrum(conn, recording)
-            known = None if found else await catalogue._set(conn, recording)
-            source = await _source(conn, root, recording) if root and known == "waiting" else None
-        if found:
-            _state(found.state)
-            return found, await self._index(lane, found)
-        if source and root:
-            index = await self._survey_index(root.folder, source, lane)
+            stored = await self._picture_in(conn, recording)
+        return await self._read_picture(stored, lane)
+
+    async def _read_picture(
+        self, stored: Spectrum | _Source | Problem, lane: files.Lane
+    ) -> tuple[Spectrum, _Index]:
+        if isinstance(stored, Problem):
+            raise stored
+        if isinstance(stored, _Source):
+            source = stored
+            index = await self._survey_index(self._folder, source, lane)
             [level] = index.levels
             half = source.rate / 2
             seconds = level["rows"] * level["row_seconds"]
@@ -1509,8 +1526,8 @@ class Signals:
                 "",
                 "available",
             ), index
-        code = known if isinstance(known, str) else "unreadable"
-        raise Problem(code, WHY[code], 404)
+        _state(stored.state)
+        return stored, await self._index(lane, stored)
 
     async def _survey_index(self, root: Path, source: _Source, lane: files.Lane) -> _Index:
         signature = await lane.run(lambda step: Waterfall.signature(root, source.name, step))
@@ -1723,7 +1740,9 @@ class Signals:
         async with _one_of(self._turns):
             async with self._db.read() as conn:
                 place = await _find(conn, where, root=self._root, lane=self._heavy)
-            why, one, asked = place.why, _pick(place, where), place.asked
+                why, one, asked = place.why, _pick(place, where), place.asked
+                # Select the fallback in the same snapshot, but read its files only if needed.
+                stored = await self._picture_in(conn, asked.recording)
             if one:
                 first, stop = one.inside(asked.first, asked.stop)
                 if place.all:
@@ -1756,7 +1775,9 @@ class Signals:
             assert why
             known = place.known
             try:
-                found, index = await self._picture(asked.recording, self._heavy)
+                if known is None and isinstance(stored, Spectrum):
+                    return _text({"source": None, "why": why})
+                found, index = await self._read_picture(stored, self._heavy)
                 rate = index.rate_hz if known is None else known.rate_hz
                 text = await self._heavy.run(
                     lambda step: _text(
