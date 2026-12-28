@@ -87,3 +87,15 @@ The original is always the default. A cleaned copy has less noise, and can also 
     ```
 
 Each copy is made once, when someone asks for it. One call is cleaned at a time and three more can wait. Beyond that the answer is `cleaning_busy`, and you can ask again later. It belongs to the sound and not to its place, so it stays valid if the audio folder moves.
+
+## Published examples
+
+For an imported [catalogue or collection](collections.md), mount only the examples cleared for its readers. Configure the prefix recorded by the importer and the read-only folder that holds them.
+
+```toml
+[viewer.roots.examples]
+prefix = "examples"
+folder = "/mnt/examples"
+```
+
+Each file needs an entry in the viewer's file list. The browser requests it by identifier. A new name, note or link cannot make a file available. The viewer checks the path beneath the mount and refuses symbolic links. Files share the audio size limit. Keep the originals unchanged and back them up separately. The viewer backup includes the file list and evidence only.

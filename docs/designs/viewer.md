@@ -68,3 +68,9 @@ Loading a recording again replaces its rows. Its items then leave an open list a
 [Alerts](../viewer/edits-and-backup.md#alerts) extend follows with a condition and two shared summaries. A rule preview and save read the same search predicate as the worker. Saving records existing matches in the edit schema, so rebuilding the search copy keeps the baseline. The worker rechecks only the recording being refreshed, after the tag rules, search rows and copy decisions are ready. A later transcript also makes that recording due.
 
 A preferred reception may change. Remember every linked public reference, including those outside the filter, and the subject for a first sighting. A match involving any remembered copy is already accounted for. Commit the keys, summary and refresh stamp together. Claim a pending webhook count in a separate transaction before sending it. A lost delivery leaves the inbox intact and a restart cannot resend a claimed count.
+
+## Catalogue and collections
+
+The type guide reads the taxonomy and the existing channel summary. The latter counts receptions. An imported catalogue has its own counting method, so the viewer keeps its totals separate. A source and entry name in the source's index identify one immutable entry. Only a trusted importer can register its published examples under the separate read-only examples root. The file table maps opaque identifiers to stored locations. Sample data and metadata share a download name.
+
+A personal catalogue edit and an ordered collection each use a guarded edit slot. A collection member refers to an imported entry or to the full item key and recording pair. A link from an example to a search item needs the owner's decision. Removing a link, replacing a recording or rebuilding the search copy leaves the original evidence in place. See [Catalogue and collections](../viewer/collections.md).

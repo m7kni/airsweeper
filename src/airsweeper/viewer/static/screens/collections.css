@@ -1,0 +1,9 @@
+.collection { overflow-wrap: anywhere; max-width: 1040px; }
+.collection .head { align-items: center; }
+.collection .head h2 { font-size: 21px; }
+.collection h3 { margin: 0; font-size: 16px; }
+.collection li { display: grid; gap: 10px; }
+.collection li > .acts:last-child { padding-top: 8px; border-top: 1px solid var(--grid); }
+.collection .original, .collection .note-box { white-space: pre-wrap; }
+.collection audio { width: min(100%, 420px); }
+.collection h3 a { display: inline-block; min-height: 24px; }

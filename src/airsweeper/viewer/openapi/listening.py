@@ -1,6 +1,6 @@
 """Blind questions omit the model names. Only the report identifies answers and sources."""
 
-from airsweeper.viewer.openapi.common import audio
+from airsweeper.viewer.openapi.common import stream
 from airsweeper.viewer.openapi.schema import (
     KEY,
     PICKED,
@@ -119,7 +119,7 @@ OPERATIONS = {
         responses=_CONFLICT,
     ),
     "POST /listening/{id}/undo": op(obj(saved=B), body=obj(revision=UUID), responses=_CONFLICT),
-    **audio("/listening/{id}/{place}/audio/{slot}", wav=True),
+    **stream("/listening/{id}/{place}/audio/{slot}", "audio/mpeg", "audio/wav"),
     "GET /listening/{id}/results": op(
         obj(
             **_TEST,

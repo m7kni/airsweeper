@@ -43,7 +43,7 @@ copies = ""                # private folder for cleaned copies and exports, sepa
 cleaner = []               # Python and model for cleaned copies, see "Give the viewer its files"
 live = ""                  # address of a live radio service, such as "http://192.0.2.10:8091"
 
-[viewer.roots.audio]       # also older_audio, clips, spectrums and pictures
+[viewer.roots.audio]       # also older_audio, clips, spectrums, pictures and examples
 prefix = "/old/audio"      # how these paths start in the database
 folder = "/mnt/audio"      # where the same files are on this machine
 

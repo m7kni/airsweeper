@@ -143,15 +143,15 @@ _RANGE_HEADERS = [
 ]
 
 
-def audio(path: str, *, query: Schema | None = None, wav: bool = False) -> Schema:
-    """The same byte ranges apply to stored calls and the current listening question."""
+def stream(path: str, media: str, *other: str, query: Schema | None = None) -> Schema:
+    """Stored calls, listening questions and catalogue files use the same byte ranges."""
     get = op(
         BINARY,
         query=query,
         headers=_HEADERS,
-        media="audio/mpeg",
+        media=media,
         responses={
-            "206": response(BINARY, "audio/mpeg", _HEADERS | _PART, "One byte range"),
+            "206": response(BINARY, media, _HEADERS | _PART, "One byte range"),
             "416": response(
                 ref("Error"),
                 description="Range starts beyond the end or asks for the last zero bytes.",
@@ -164,12 +164,12 @@ def audio(path: str, *, query: Schema | None = None, wav: bool = False) -> Schem
         BINARY,
         query=query,
         headers=_HEADERS,
-        media="audio/mpeg",
+        media=media,
         description="Headers for the whole file. Ignores Range.",
     )
-    if wav:
+    for extra in other:
         for reply in (get["responses"]["200"], get["responses"]["206"], head["responses"]["200"]):
-            reply["content"]["audio/wav"] = {"schema": BINARY}
+            reply["content"][extra] = {"schema": BINARY}
     return {f"GET {path}": get, f"HEAD {path}": head}
 
 
@@ -205,7 +205,7 @@ OPERATIONS = {
             )
         )
     ),
-    **audio(_AUDIO, query=_COPY),
+    **stream(_AUDIO, "audio/mpeg", query=_COPY),
     f"GET {_AUDIO}/state": op(ref("AudioState"), query={"recording": REC}),
     f"POST {_AUDIO}/cleaned": op(ref("AudioState"), query={"recording": REC}),
 }

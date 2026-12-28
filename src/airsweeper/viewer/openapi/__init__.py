@@ -13,6 +13,7 @@ from starlette.routing import BaseRoute, Mount, Route
 from airsweeper import __version__
 from airsweeper.viewer.api import PREFIX
 from airsweeper.viewer.openapi import (
+    collections,
     common,
     edits,
     follows,
@@ -39,6 +40,7 @@ from airsweeper.viewer.openapi.schema import (
 )
 
 _SECTIONS = (
+    collections,
     common,
     edits,
     follows,

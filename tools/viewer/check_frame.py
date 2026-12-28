@@ -13,6 +13,8 @@ MENU = [
     "Home",
     "Search",
     "Alerts",
+    "Catalogue",
+    "Collections",
     "Calls",
     "Messages and data",
     "Trunked radio",

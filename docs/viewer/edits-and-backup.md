@@ -6,7 +6,7 @@ reader: operator
 
 # Edits and backup
 
-The viewer keeps tags, favourites, notes, names, corrections, saved searches and automatic rules in its own PostgreSQL schema, `viewer`. You can drop and rebuild the search copy without losing them. They exist nowhere else, so back them up.
+The viewer keeps tags, favourites, notes, names, corrections, saved searches, automatic rules, catalogue entries and collections in its own PostgreSQL schema, `viewer`. You can drop and rebuild the search copy without losing them. They exist nowhere else, so back them up.
 
 Edit an item in its detail panel or tag a result list. Tags and rules has the History, Names, Corrections, Automatic rules, Saved searches and Needs a look tabs. History, the Undo notice and the `u` shortcut use the same history. The addresses for clients are described in `/api/v1/openapi.json`.
 

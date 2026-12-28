@@ -104,6 +104,8 @@ KINDS = {
     "name": Kind(False, True, lambda subject: str(Identity.parse(subject)), _text),
     "saved_search": Kind(False, True, _needed, lambda value: value),
     "bookmark": Kind(False, True, _needed, lambda value: value),
+    "catalogue": Kind(False, True, _needed, lambda value: value),
+    "collection": Kind(False, True, _needed, lambda value: value),
 }
 
 

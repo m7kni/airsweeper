@@ -1,5 +1,6 @@
 // Edits sit beside the decoded item; the original and any correction use the item reply.
 import { link } from "../core/address.js";
+import { addToBook } from "../core/collections.js";
 import { edit } from "../core/dialog.js";
 import { $, h } from "../core/dom.js";
 import { apply, askName, edited, publicItem, put, turn } from "../core/editing.js";
@@ -76,7 +77,8 @@ export default {
     });
     return h("div", {},
       current.writable && h("div", { class: "acts" }, star, button(current.note ? "Edit note" : "Add note", note, { cls: "small", name: "edit note" }),
-        button("Correct", () => correct(found, save), { cls: "small" })),
+        button("Correct", () => correct(found, save), { cls: "small" }),
+        button("Add to collection", () => addToBook(selected), { cls: "small" })),
       current.note && h("p", { class: "note-box" }, current.note),
       current.tags.length > 0 && h("div", { class: "acts", "aria-label": "Tags" }, current.tags.map((tag) => [
         tag.manual && chip(tag.name, { href: tagLink(tag.name), remove: current.writable && (() => securely(() => save("tag", null, { tag: tag.name }))) }),
