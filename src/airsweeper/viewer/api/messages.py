@@ -18,6 +18,36 @@ _PREVIEW = 300
 _DMR = ("dmr", "dmr-data")
 
 
+def _report(item: _Item, protocol: str) -> str:
+    """Summarise recognised metadata with the item panel's visibility rules."""
+    if protocol == "aprs":
+        fields = {"type": "Report", "symbol": "Symbol"}
+    elif protocol in ("acars", "vdl2", "vdl-2"):
+        fields = {"type": "Frame", "label": "Label", "mode": "Mode", "block_id": "Block"}
+    elif protocol in ("lora", "lorawan", "meshcore", "meshtastic"):
+        fields = {
+            "type": "Packet",
+            "factor": "Spreading factor",
+            "symbol_rate": "Baud",
+            "hop_limit": "Hop limit",
+        }
+    elif protocol in ("rs41", "dfm", "m10", "m20"):
+        fields = {
+            "type": "Sonde",
+            "frame": "Frame",
+            "altitude_m": "Altitude (m)",
+            "temperature_C": "Temperature (C)",
+        }
+    else:
+        return ""
+    parts = []
+    for key, label in fields.items():
+        value = item.value(key)
+        if type(value) in (str, int, float) and not item.hidden((key,), value):
+            parts.append(f"{label}: {str(value)[:48]}")
+    return " · ".join(parts)
+
+
 async def _previews(conn: AsyncConnection, rows: list[dict[str, Any]], group: str) -> None:
     """Add only the parts this list shows, using the item panel's disclosure policy for text."""
     for row in rows:
@@ -25,7 +55,7 @@ async def _previews(conn: AsyncConnection, rows: list[dict[str, Any]], group: st
         row["text"] = None  # the Search snippet is not the item panel's content decision
     if not rows:
         return
-    preview = group != "batches"
+    preview = group not in ("batches", "reports")
     values = {
         "keys": [r["key"] for r in rows], "recordings": [r["recording"] for r in rows],
         "preview": preview,
@@ -55,6 +85,9 @@ async def _previews(conn: AsyncConnection, rows: list[dict[str, Any]], group: st
             )  # fmt: skip
         elif payload == "incomplete":
             row.update(text_state="absent", payload_state=payload)
+        elif group == "reports":
+            if report := _report(item, row["type"]):
+                row["report"] = report
         elif preview:
             text = next(_texts(item), {})
             visible = (text.get("text") or "").strip()
@@ -66,7 +99,7 @@ async def _previews(conn: AsyncConnection, rows: list[dict[str, Any]], group: st
 
 
 async def show(request: Request) -> JSONResponse:
-    """List message previews, address-only pages or batch checks with the Search filter and cursor.
+    """List previews, pages, batch checks or protocol reports with the Search filter and cursor.
 
     Use the returned filter and marker with /search/count. Payload state describes what the
     handset reader assembled, separately from the event's check (which can be for a header).

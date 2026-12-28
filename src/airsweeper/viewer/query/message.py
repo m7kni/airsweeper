@@ -2,7 +2,7 @@
 
 from typing import LiteralString
 
-GROUPS = ("messages", "pages", "batches")
+GROUPS = ("messages", "pages", "batches", "reports")
 
 # The loader calls every row without a document a frame. A page with an address is still
 # a page, while the batch reader only checks words and does not infer a page.
@@ -41,6 +41,24 @@ CONDITIONS: dict[str, tuple[tuple[str, ...], tuple[str, ...], LiteralString]] = 
         ("message", "frame"),
         (),
         f"""(({_TEXT} AND ({_PAGER} IS NOT TRUE OR {_DOCUMENT})) OR (e.kind='frame' AND {_DMR}))""",
+    ),
+    "reports": (
+        ("message", "frame", "signal"),
+        (
+            "aprs",
+            "acars",
+            "vdl2",
+            "vdl-2",
+            "lora",
+            "lorawan",
+            "meshcore",
+            "meshtastic",
+            "rs41",
+            "dfm",
+            "m10",
+            "m20",
+        ),
+        "e.kind IN ('message','frame','signal')",
     ),
     "pages": (
         ("frame", "message"),
