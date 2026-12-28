@@ -40,6 +40,7 @@ A place is an item, or a frequency and a range of a recording. The same addresse
 | `clips` | The raw clips of the place, the best first, or `why` there is none |
 | `redraw` | A spectrum |
 | `trace` | Strength, frequency and phase over time |
+| `measure` | A waterfall and frequency trace from one uninterrupted raw clip |
 | `clip.sigmf-data`, `clip.sigmf-meta` | The clip as a pair of SigMF files |
 
 `clip=ID` picks one of the clips in the list. The ID comes from the content. If a newer clip has taken its place, the answer is `clip_changed`, so two requests with one ID never mix two clips.
@@ -128,6 +129,8 @@ The raw outlines are a bounded sample of the clips in the view, not an inventory
 ## Measure and compare
 
 Open a complete raw clip in the workbench and choose **Measure this range**. You can also start from one result or pin two results as A and B. Time runs down the picture. Drag the lines or type the recording sample numbers and frequencies. The stop sample is the first one outside the interval.
+
+The `measure` request takes the same `low` and `high` limits as `redraw`. It returns the selected clip as `retained`, a waterfall as `image` and the frequency part of the full 4096-point `trace`. The waterfall averages more transforms on long spans. Its rows do not set the cursor positions or change the trace resolution. Shorten the span to see finer timing detail. If the range cannot be measured, check `why`. The viewer never substitutes a stored spectrum here.
 
 Count the symbols yourself. Entering the count divides the selected interval equally. The estimate divides that count by elapsed time. The displayed margin allows one trace resolution interval at each end. It cannot account for a wrong count. If those intervals overlap, shorten the view to see whether the trace can show finer detail.
 

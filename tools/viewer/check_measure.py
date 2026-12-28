@@ -46,14 +46,32 @@ def _input(page: Page, viewer: Viewer, name: str, value: int | str) -> None:
 
 
 def _keys(page: Page, viewer: Viewer, rec: str, key: str) -> None:
-    with page.expect_response(lambda r: "/trace?" in r.url) as seen:
-        page.goto(f"{viewer.url}#/workbench?key={key}&recording={rec}&first={FIRST}&samples=1920")
-        target = page.get_by_role("link", name="Measure this range")
-        expect(target).to_be_visible()
-        viewer.tab_to(page, target)
-        page.keyboard.press("Enter")
-    trace = seen.value.json()
+    page.goto(f"{viewer.url}#/workbench?key={key}&recording={rec}&first={FIRST}&samples=1920")
+    target = page.get_by_role("link", name="Measure this range")
+    expect(target).to_be_visible()
+    viewer.tab_to(page, target)
+    reads = []
+
+    def record(response):
+        if urlsplit(response.url).path.endswith(("/measure", "/redraw", "/trace")):
+            reads.append(response)
+
+    page.on("response", record)
+    page.keyboard.press("Enter")
+    expect(page.get_by_label("Start sample")).to_have_value(str(FIRST))
+    page.remove_listener("response", record)
+    assert len(reads) == 1, [urlsplit(r.url).path for r in reads]
+    trace = reads[0].json()["trace"]
     assert (trace["first"], trace["samples"]) == (FIRST, 1920)
+    for label, low, high in (
+        ("Start sample", FIRST, FIRST + 1919),
+        ("Stop sample", FIRST + 1, FIRST + 1920),
+        ("Lower Hz", CENTRE - 5000, CENTRE + 4999),
+        ("Upper Hz", CENTRE - 4999, CENTRE + 5000),
+    ):
+        control = page.get_by_label(label, exact=True)
+        expect(control).to_have_attribute("min", str(low))
+        expect(control).to_have_attribute("max", str(high))
     # Read the edges from the returned frequency trace, not a hard-coded elapsed time.
     high = [f is not None and f > CENTRE for f in trace["frequency_hz"]]
     edges = [i for i in range(1, len(high)) if high[i] != high[i - 1]]
@@ -240,12 +258,11 @@ def _run_signal(page: Page, viewer: Viewer, keyboard: bool) -> None:
                     for label in ("SigMF samples", "SigMF metadata"):
                         href = side.get_by_role("link", name=label).get_attribute("href")
                         assert href and parse_qs(urlsplit(href).query)["guard"] == [moved[i]]
-                    for name in ("clips", "redraw", "trace"):
-                        assert any(
-                            r.path == f"/api/v1/recordings/{rec}/{name}"
-                            and parse_qs(r.query).get("guard") == [moved[i]]
-                            for r in reads
-                        )
+                    assert any(
+                        r.path == f"/api/v1/recordings/{rec}/measure"
+                        and parse_qs(r.query).get("guard") == [moved[i]]
+                        for r in reads
+                    )
                 if keyboard:
                     env.tab_to(other, a.get_by_role("link", name="Workbench"))
                     with other.expect_response(lambda r: "/redraw?" in r.url) as raw:
