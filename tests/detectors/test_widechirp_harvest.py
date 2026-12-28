@@ -81,5 +81,12 @@ def test_overlapping_windows(tmp_path):
     _check(_harvest(tmp_path, frames, [hz]), frames, [hz] * 3)
 
 
+def test_partial_preamble_at_overlap(tmp_path):
+    # The second cut can still check the frame when its first chirp is clipped.
+    hz = GRID[2]
+    frames = [(1.4998, hz, 16), (2.01, hz, 16)]
+    _check(_harvest(tmp_path, frames, [hz]), frames, [hz] * 2)
+
+
 def test_noise(tmp_path):
     assert _harvest(tmp_path, [], GRID) == []
