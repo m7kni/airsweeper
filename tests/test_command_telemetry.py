@@ -114,6 +114,46 @@ def test_loop_traces_link_each_recording_to_process(receiver):
         assert worker.parent_span_id == root.span_id
 
 
+def test_scheduled_recorder_releases_plan_and_exports_linked_work(receiver, tmp_path, monkeypatch):
+    from airsweeper import sources
+    from airsweeper.supervise import Supervisor
+    from tests.live.test_lock import SETTINGS, in_use
+
+    monkeypatch.setenv("AIRSWEEPER_LOCKS", str(tmp_path / "locks"))
+    monkeypatch.setenv(sources.FOUND, "[]")
+    monkeypatch.setenv("OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED", "true")
+    (tmp_path / "config.toml").write_text(SETTINGS)
+
+    def record_only(keeper):
+        recorder = keeper.parts[0]
+        assert in_use()
+        try:
+            keeper._look(recorder)
+            assert recorder.process and recorder.process.wait(60) == 0
+            keeper._look(recorder)
+            assert not in_use()
+        finally:
+            keeper._end()
+        return 0
+
+    monkeypatch.setattr(Supervisor, "run", record_only)
+    assert cli.main(["run", "--data", str(tmp_path), "--at", "2000-01-01T00:00:00Z"]) == 0
+    _, spans, metrics = signals(receiver)
+    (supervisor,) = [s for s in spans if s.name == "command" and not s.links]
+    (recorder,) = [s for s in spans if s.name == "command" and s.links]
+    recordings = [s for s in spans if s.name == "recording"]
+    assert (
+        recordings
+        and len({s.trace_id for s in [supervisor, recorder, *recordings]}) == len(recordings) + 2
+    )
+    assert recorder.links[0].span_id == supervisor.span_id
+    assert all(s.links[0].span_id == recorder.span_id and not s.parent_span_id for s in recordings)
+    totals = {a.key: a.value for a in supervisor.attributes}
+    assert totals["radio.child.python.runs"].int_value == 1
+    assert totals["radio.child.python.failures"].int_value == 0
+    assert any(m.name == "otel.sdk.exporter.operation.duration" for m in metrics)
+
+
 def test_continuous_analysis_samples_independently(receiver, monkeypatch):
     from opentelemetry.sdk.trace.id_generator import RandomIdGenerator
 
