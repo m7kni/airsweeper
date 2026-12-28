@@ -80,6 +80,8 @@ MANUAL = {
             "packet-enocean",
             "packet-eurochron",
             "packet-slotted-fsk",
+            "packet-short-sync-fsk",
+            "packet-paired-mark-ook",
             "packet-repeated-block-fsk",
             "listen-x2-tdma",
         ),

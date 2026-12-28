@@ -38,7 +38,13 @@ events.LONG_PACKET_LOOKAHEAD["packet-ffsk-3b28"] = PACKET_LOOKAHEAD["ffsk_sync"]
 
 # Keep the interval with its first packet. Only inspect the far end after a hit.
 events.LONG_PACKET_LOOKAHEAD.update(
-    {"packet-slotted-fsk": 2, "packet-countdown-fsk": 16, "packet-repeated-block-fsk": 13}
+    {
+        "packet-slotted-fsk": 2,
+        "packet-countdown-fsk": 16,
+        "packet-repeated-block-fsk": 13,
+        "packet-short-sync-fsk": 1,
+        "packet-paired-mark-ook": 1,
+    }
 )
 
 
