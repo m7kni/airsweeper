@@ -74,7 +74,7 @@ def test_shared_identity_alert(world: World, order: tuple[int, int], when: str) 
     rule = {"name": "Example", "when": when, "search": {"q": f"id:{scheme}::EX-A routine:yes"}}
     if when == "pause":
         rule["minutes"] = 30
-    follow = enable(client, **rule)
+    follow = enable(client, 0, **rule)
     for index in order:
         replace_reader(world.pg, recording, readers[index], [frames[index]])
     catch_up(world)
