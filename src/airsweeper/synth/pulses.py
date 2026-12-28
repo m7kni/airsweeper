@@ -2,6 +2,8 @@
 
 import numpy as np
 
+from airsweeper.synth.base import bits_of, crc
+
 
 def ppm(rng, bits, copies):
     high, short, long, separator = (490, 980, 1950, 3900) if bits == 36 else (240, 278, 636, 1820)
@@ -12,9 +14,17 @@ def ppm(rng, bits, copies):
     return np.pad(np.tile(np.concatenate(row), copies)[::4], 5000), 250000
 
 
-def fsk(rng, length):
-    bits = np.unpackbits(
-        np.array([85] * 8 + [45, 212, length] + list(rng.integers(256, size=25)), dtype=np.uint8)
-    )
+def checked_bits(bits):
+    """Fill the terminal octet after reflecting the covered octets for MAXIM-DOW."""
+    reflected = bits[8:-8].reshape(-1, 8)[:, ::-1].ravel()
+    return np.concatenate([bits[:-8], bits_of(crc(reflected, 0x31, 8), 8)[::-1]])
+
+
+def fsk(rng, length, *, size=25, flip=None, truncate=0):
+    header = np.unpackbits(np.array([85] * 8 + [45, 212, length], dtype=np.uint8))
+    body = checked_bits(np.unpackbits(rng.integers(256, size=size, dtype=np.uint8)))
+    if flip is not None:
+        body[flip] ^= 1
+    bits = np.concatenate([header, body[: len(body) - truncate]])
     tones = np.repeat(np.where(bits, 18000.0, -18000.0), 8)
     return np.pad(np.exp(2j * np.pi * np.cumsum(tones) / 240000), 5000), 240000

@@ -10,3 +10,5 @@ missed_transitions = 3
 sync = "2DD4"
 lengths = [25, 28]
 tail_tolerance_bits = 6
+# Empirical: octet L checks [2, L), counting the length as octet zero.
+crc = "CRC-8/MAXIM-DOW"
