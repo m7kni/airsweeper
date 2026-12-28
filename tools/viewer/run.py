@@ -5,8 +5,9 @@ Each file tools/viewer/check_NAME.py is one check. It needs two functions, and n
     def check(page, viewer):      the ordinary path. Any input is allowed
     def keyboard(page, viewer):   the same job with page.keyboard only. Any pointer use fails it
 
-Both run at 1440 px in light and in dark, each time with a new database copy, server and browser
-profile. A page error, a failed request or a request to another site fails the check.
+Both run at 1440 px in light and in dark, each time with a new browser profile. Only paths in
+READ_ONLY share a prepared database and server. A page error, a failed request or a request to
+another site fails the check.
 
 The viewer can only read, unless the file has the line EDITS = True. Then it can also edit, and it
 runs its worker and has a private folder for copies and exports.
@@ -48,6 +49,20 @@ from tools.viewer.audit import axe_source
 WIDTH, HEIGHT = 1440, 900
 THEMES: tuple[Literal["light", "dark"], ...] = ("light", "dark")
 PATHS = ("check", "keyboard")
+# EDITS controls the server, not the check. Even a read-only viewer may have a check that
+# loads recordings, holds locks or changes the schema. Only these paths just read after prepare().
+READ_ONLY = {
+    ("frame", "check"),
+    ("frame", "keyboard"),
+    ("identity", "keyboard"),
+    ("matches", "check"),
+    ("messages", "keyboard"),
+    ("results", "keyboard"),
+    ("search", "keyboard"),
+    ("shell", "keyboard"),
+    ("shortcuts", "check"),
+    ("shortcuts", "keyboard"),
+}
 # Playwright's own click and hover send trusted pointer events. Enter on a button does not.
 # The note is kept here and not in the page, because a navigation throws the page's state away.
 NOTE_POINTER = """for (const type of ['pointerdown', 'pointermove', 'wheel'])
@@ -58,10 +73,11 @@ NOTE_POINTER = """for (const type of ['pointerdown', 'pointermove', 'wheel'])
 class Viewer:
     url: str  # ends in a slash
     theme: Literal["light", "dark"]
-    pg: psycopg.Connection  # this run's own database, to compare with what the page shows
+    pg: psycopg.Connection  # a fresh connection, read-only for a shared snapshot
     expected: set[str] = field(default_factory=set)  # errors a check asks for: "504 for /api/v1/x"
     audio: Path | None = None  # the folder of stored sound, for a check that sets SOUND = True
     copies: Path | None = None  # the folder of cleaned sound, for a check that sets COPIES = True
+    prepared: bool = False
 
     def tab_to(self, page: Page, target: Locator, most: int = 100) -> None:
         """Press Tab until the target has the focus, as someone without a mouse would."""
@@ -223,6 +239,56 @@ def _run(
         context.close()
 
 
+def _share(name: str, path: str, module: Any) -> bool:
+    return (name, path) in READ_ONLY and not any(
+        getattr(module, key, False) for key in ("EDITS", "COPIES", "SOUND", "viewer_settings")
+    )
+
+
+@contextmanager
+def _snapshot(dsn: str) -> Generator[tuple[str, str]]:
+    from tools.viewer.check_search import prepare
+
+    # Never serve the template: copying it for an isolated run disconnects its clients.
+    with TemporaryDirectory() as scratch, servers.copy(dsn, "snapshot") as own:
+        reader = servers.as_reader(own)
+        with servers.viewer(Path(scratch), reader) as url:
+            with servers.connect(own) as pg:
+                pg.execute("SET search_path=radio,public")
+                prepare(Viewer(url, "light", pg))
+            yield url, reader
+
+
+@contextmanager
+def _isolated(dsn: str, module: Any, theme: Literal["light", "dark"]) -> Generator[Viewer]:
+    with (
+        TemporaryDirectory() as scratch,
+        servers.copy(dsn, "one_run") as own,
+        servers.connect(own) as pg,
+        ExitStack() as resources,
+    ):
+        folder = Path(scratch)
+        private = folder / "copies"
+        private.mkdir(mode=0o700)
+        audio = folder / "audio" if getattr(module, "SOUND", False) else None
+        sound = ""
+        if audio:
+            audio.mkdir()
+            sound = f"[viewer.roots.audio]\nprefix = '{data.AUDIO}'\nfolder = '{audio}'\n"
+        edits, cleans = (getattr(module, key, False) for key in ("EDITS", "COPIES"))
+        # There is no model, so a new copy cannot be made.
+        cleaner = f"cleaner = ['{sys.executable}', 'no-model']\n" if cleans else ""
+        pg.execute("SET search_path=radio,public")
+        with servers.viewer(
+            folder,
+            servers.as_reader(own),
+            cleaner + _settings(module, folder, pg, resources) + sound,  # keys before tables
+            edit=own if edits else None,
+            copies=private if edits or cleans else None,
+        ) as url:
+            yield Viewer(url, theme, pg, audio=audio, copies=private)
+
+
 def main(arguments: list[str] | None = None) -> int:
     known = names()
     parser = argparse.ArgumentParser(prog="just viewer-check", description="Run browser checks.")
@@ -250,6 +316,7 @@ def main(arguments: list[str] | None = None) -> int:
         servers.paradedb() as (_, dsn),
         sync_playwright() as playwright,
         launch(getattr(playwright, options.browser)) as browser,
+        ExitStack() as shard,
     ):
         print(
             f"{options.browser} {browser.version}" + (", axe-core 4.14.1" if options.axe else ""),
@@ -259,44 +326,26 @@ def main(arguments: list[str] | None = None) -> int:
         with servers.connect(dsn) as pg:
             data.fill(pg, folder)
             servers.reader(pg, dsn)
-        (folder / "audio").mkdir()
+        snapshot = None
         for name, module in modules.items():
-            audio = folder / "audio" if getattr(module, "SOUND", False) else None
-            edits, cleans = (getattr(module, name, False) for name in ("EDITS", "COPIES"))
-            # There is no model, so a new copy cannot be made.
-            cleaner = f"cleaner = ['{sys.executable}', 'no-model']\n" if cleans else ""
-            place = f"[viewer.roots.audio]\nprefix = '{data.AUDIO}'\nfolder = '{audio}'\n"
-            sound = place if audio else ""
             for theme in THEMES:
                 for path in PATHS:
                     title = f"{name} {theme} {path}"
                     shot = options.shots and options.shots / f"{title.replace(' ', '-')}.png"
                     try:
-                        with (
-                            TemporaryDirectory(dir=folder) as private,  # has mode 700
-                            servers.copy(dsn, "one_run") as own,
-                            servers.connect(own) as pg,
-                            ExitStack() as resources,
-                        ):
-                            pg.execute("SET search_path=radio,public")
-                            with servers.viewer(
-                                folder,
-                                servers.as_reader(own),
-                                cleaner
-                                + _settings(module, folder, pg, resources)
-                                + sound,  # keys come before tables
-                                edit=own if edits else None,
-                                copies=Path(private) if edits or cleans else None,
-                            ) as url:
-                                viewer = Viewer(url, theme, pg, audio=audio, copies=Path(private))
-                                _run(
-                                    getattr(module, path),
-                                    path,
-                                    browser,
-                                    viewer,
-                                    shot,
-                                    axe=options.axe,
-                                )
+                        with ExitStack() as resources:
+                            if _share(name, path, module):
+                                if snapshot is None:
+                                    snapshot = shard.enter_context(_snapshot(dsn))
+                                url, reader = snapshot
+                                pg = resources.enter_context(servers.connect(reader))
+                                pg.execute("SET search_path=radio,public")
+                                viewer = Viewer(url, theme, pg, prepared=True)
+                            else:
+                                viewer = resources.enter_context(_isolated(dsn, module, theme))
+                            _run(
+                                getattr(module, path), path, browser, viewer, shot, axe=options.axe
+                            )
                         print("passed ", title, flush=True)
                     except Exception:  # noqa: BLE001 - report every check, then fail at the end
                         failed += 1

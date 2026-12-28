@@ -114,7 +114,9 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     ...
 ```
 
-Both run at 1440 px in light and in dark. Each of the four runs has its own copy of the database, its own server and a new browser profile, so a check may change data.
+Both run at 1440 px in light and in dark. Each run gets a new browser profile and database connection. By default it also gets its own server and database copy, so a check may change data.
+
+Only the paths listed in `READ_ONLY` in `tools/viewer/run.py` can share a server and a prepared snapshot within a share. `EDITS` controls the viewer, not the check. Leave a path off the list if it changes data, needs a lock or uses a different fixture. Settings hooks, edits, audio and cleaned copies always get private runs.
 
 A run fails if the page raises an error, a request fails unexpectedly, or the page asks another site for something. `page.route` is refused, so that no check can fake the API. In `keyboard`, a click, a hover or any other pointer use fails the run, also when the page has changed since. `just viewer-check-pointer` tests that rule. New tabs that a check opens are watched in the same way.
 
