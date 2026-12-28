@@ -116,6 +116,43 @@ def gate(**changes: str) -> bool:
     ).returncode
 
 
+@pytest.mark.parametrize(
+    ("event", "proof", "file", "run", "release"),
+    [
+        ("push", f"success:{SHA}", "src/example.py", False, True),
+        ("push", f"success:{SHA}", ".github/workflows/ci.yml", False, False),
+        ("push", "success:", "src/example.py", True, True),
+        ("push", f"failure:{SHA}", "src/example.py", True, True),
+        ("merge_group", f"success:{SHA}", "docs/example.md", True, False),
+        ("workflow_dispatch", "skipped:", "docs/example.md", True, False),
+        ("pull_request", "skipped:", "src/example.py", True, False),
+    ],
+)
+def test_queue_selection(
+    tmp_path: Path, event: str, proof: str, file: str, run: bool, release: bool
+) -> None:
+    output = tmp_path / "output"
+    subprocess.run(
+        ["bash", "-e", "-c", 'git() { echo "$FILE"; }\n' + script("changes")],
+        env={
+            "PATH": os.defpath,
+            "EVENT": event,
+            "PROOF": proof,
+            "FILE": file,
+            "GITHUB_REF": MAIN,
+            "GITHUB_SHA": SHA,
+            "GITHUB_OUTPUT": str(output),
+        },
+        check=True,
+        timeout=5,
+    )
+    selected = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    for shard in ("ordinary", "database", "browser", "bench"):
+        assert selected[shard] == str(run).lower()
+    assert selected["image"] == "true"
+    assert selected["release"] == str(release).lower()
+
+
 def test_queue_gate() -> None:
     assert gate()
     assert not gate(PROOF="success:")
