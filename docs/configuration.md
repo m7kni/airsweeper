@@ -18,6 +18,7 @@ bandplan = ""              # optional band plan file
 reserve_gb = 20            # always left free on the disk
 limit_gb = 0               # most that recordings may take; 0 is no limit
 lossless = false           # true keeps 16-bit samples where 8 bits would do
+keep_raw = false           # true also keeps the uncompressed staging file
 delete_oldest = false      # true deletes the oldest analysed samples when room runs out
 collection = ""            # optional private collection folder
 
@@ -90,7 +91,8 @@ The following settings use the table names shown above. There is no default loca
 | `bandplan` | `""` | Local band plan file, relative to the data folder unless absolute. See [band plans](country-packs.md). |
 | `storage.reserve_gb` | `20` | Disk space kept free. |
 | `storage.limit_gb` | `0` | Recording limit in GB; zero means no limit. |
-| `storage.lossless` | `false` | Keep 16-bit samples. |
+| `storage.lossless` | `false` | Keep 16-bit samples in the archive. |
+| `storage.keep_raw` | `false` | Keep the raw sample file beside the checked archive. Both count towards the recording limit. |
 | `retention.enabled` | `false` | Allow explicit changes to [managed IQZ copies](operations.md#manage-wideband-copies). Requires `storage.delete_oldest = false`. |
 | `retention.budget_mb` | `0` | Wide copy budget in decimal MB. Zero means unlimited. |
 | `retention.ttl_hours` | `0` | Lifetime from capture time in hours. Zero means no expiry. |
@@ -186,6 +188,8 @@ When the disk reaches its limit, recording pauses. Nothing is deleted unless `de
 **Downloads from the page.** By default only a browser on the same computer can download a piece of a recording. In a container, airsweeper cannot tell your browser from another computer, so it refuses every download there. Set `share_samples = true` if only you can reach the port, as with the `compose.yml` that comes with airsweeper, or use `airsweeper cut`.
 
 **8-bit samples.** Only 16-bit integer recordings that pass the noise and clipping checks can be scaled to 8 bits. The archive stores the scale. Compression savings vary. Set `lossless = true` to keep all 16 bits.
+
+**Keeping raw samples.** Normally the checked archive becomes the recording. Verification reads the raw samples and the archive again, so allow time and space for both. At 10 million complex samples per second, keeping 16-bit I and Q adds 2.4 GB per minute on top of the archive. Add this to the plan estimate. A held file stays held if you later turn the option off. `remove` and `delete_oldest` act on the file named by the sidecar, not a separately held raw file. Such files still count towards the limit and can keep recording paused. Recovery reports samples found beside a removal marker and leaves them alone.
 
 **Location.** It stays in this file. It is used on your own computer to sort the licence register, and is never sent anywhere or written into a recording.
 

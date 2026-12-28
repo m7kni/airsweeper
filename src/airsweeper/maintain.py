@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import re
 import shutil
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 import numpy as np
@@ -107,19 +109,27 @@ def bring_in(folder: Folder, catalogue: Catalogue, path: Path, move: bool = Fals
         name = f"{base}-{number}"
     ending = ".sigmf-data.zst" if meta.frames else ".sigmf-data"
     target = folder.recordings / f"{name}{ending}"
-    temporary = folder.recordings / f"{name}.part"
-    if move:
-        shutil.move(source.parent / meta.file, temporary)
-    else:
-        shutil.copyfile(source.parent / meta.file, temporary)
-    temporary.replace(target)
+    original = source.parent / meta.file
+    if move and original.stat().st_size != meta.samples * meta.sample_bytes:
+        raise RecordingError(f"{source.name}: sample count does not match metadata")
+    # A cross-device move must not discard the source before the copy is durable.
+    with original.open("rb") as inp, NamedTemporaryFile(dir=folder.recordings) as out:
+        shutil.copyfileobj(inp, out)
+        out.flush()
+        os.fsync(out.fileno())
+        os.link(out.name, target)
     # only the fields that airsweeper knows are kept, so an author's name or a location is not copied
     radio = re.sub(r"[^A-Za-z0-9-]+", "-", meta.radio)[:40] or "import"
     kept = replace(meta, name=name, file=target.name, radio=radio, visit=0, part=0, pass_name="")
-    write_meta(folder.recordings, kept, dataset_sha512=expected)
     if move:
-        source.unlink()
+        expected = file_sha512(original)
+        if file_sha512(target) != expected:
+            raise RecordingError(f"{source.name}: copy mismatch; kept original")
+    write_meta(folder.recordings, kept, dataset_sha512=expected, moved=move)
     catalogue.add_recording(kept, target.stat().st_size, surveyed=False)
+    if move:
+        original.unlink()
+        source.unlink()
     return name
 
 

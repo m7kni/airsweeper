@@ -1060,12 +1060,16 @@ is the moment a change takes effect:
 
 1.  `record` writes samples to `<name>.part`, flushes, renames it to `.sigmf-data`, writes `.sigmf-meta` through a
     temporary name, and then adds the row in state `ready`.
-2.  `prepare` writes and checks `.sigmf-data.zst`, replaces `.sigmf-meta` with one that names it, updates the row, and
-    deletes `.sigmf-data`.
+2.  `prepare` writes and checks `.sigmf-data.zst` without overwriting an existing archive. It updates the local
+    sidecar, keeping annotations and extension fields. `airsweeper:staging` records the raw format, SHA-512 and
+    whether the operator chose to keep the raw file. The parent updates the catalogue before releasing staging.
 
-At start, `analyse` trusts the metadata files. A recording without a row gets one, a row is corrected to match its
-metadata, and a sample file that no metadata names is deleted if the recording has another. `record` deletes its own
-radio's `.part` files, which are captures that never finished. Tests kill the process between each pair of steps.
+At start, `analyse` reconciles the catalogue with the sidecars. Normal completion and recovery use the same
+check before releasing staging. They verify the raw and compressed file hashes, sample count and frame index.
+Every frame must read back with the SHA-512 of the original samples or their expected scaled values. The archive,
+sidecar and directory must be synced to disk. A missing receipt, failed check or failed sync leaves both files in
+place and reports the original by name. A removal marker is not permission to delete a restored file. `record`
+cleans up its own radio's unfinished `.part` files.
 
 **A detector that crashes** must not cost the rest of the results. Python errors are caught per detector, and external
 programs already run apart. What is left is a native crash, a hang or a memory kill in our own code, which should be
@@ -1159,7 +1163,8 @@ it stopped. When all slices are done the pass is marked finished and `record` en
     floor per bin, a waterfall with one row per 100 ms, and a **burst map** with one row per 2 ms and bins of about 5
     kHz. The noise floor and waterfall are kept in `spectra/` (about 5 MB a recording at 10 MS/s). The burst map is
     about 60 MB, so it is not kept: examine makes it again from the samples.
-2.  **Archive.** Samples are packed and compressed, read back and compared, and only then replace the raw file.
+2.  **Archive.** Samples are packed and compressed, read back and compared. Unless `storage.keep_raw` is on,
+    the checked archive replaces the staging file.
 3.  **Candidates.** Three searches feed one list. The steady search looks at averages against the floor. The burst search
     looks for connected patches in the burst map that are above a threshold set for one false patch or fewer per
     recording in pure noise. The scan looks for weak bursts by averaging over many lengths and widths. Each candidate has
@@ -1765,6 +1770,7 @@ country = "generic"
 reserve_gb = 20          # free space always left
 limit_gb = 0             # 0 means no limit
 lossless = false
+keep_raw = false
 delete_oldest = false
 [analysis]
 memory_mb = 2048

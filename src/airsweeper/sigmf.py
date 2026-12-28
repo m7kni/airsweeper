@@ -17,6 +17,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from hashlib import file_digest, sha512
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, Self
 
 import numpy as np
@@ -188,6 +189,8 @@ def write_meta(
     dataset_sha512: str | None = None,
     source_name: str | None = None,
     public: bool = False,
+    previous: dict[str, Any] | None = None,
+    moved: bool = False,
 ) -> None:
     """Replace the sidecar atomically. A supplied digest covers the exact dataset file."""
     if public:
@@ -213,6 +216,8 @@ def write_meta(
         "airsweeper:frames": list(meta.frames),
         "airsweeper:samples": meta.samples,
     }
+    if moved:
+        extra["airsweeper:moved"] = True
     core: dict[str, Any] = {"core:version": "1.2.0"}
     if meta.driver in DRIVERS:
         core["core:hw"] = meta.driver
@@ -255,7 +260,7 @@ def write_meta(
         _details(meta, captures, f"{source_name or meta.name}.sigmf-data")
     if any("signal:detail" in note for note in annotations):
         namespaces.append("signal")
-    document = {
+    document: dict[str, Any] = {
         "global": {
             "core:datatype": meta.format,
             "core:sample_rate": meta.rate_hz,
@@ -271,14 +276,59 @@ def write_meta(
         "captures": captures,
         "annotations": list(annotations),
     }
-    target = meta_path(folder, meta.name)
-    temporary = target.with_suffix(".tmp")
-    with temporary.open("w", encoding="utf-8") as handle:
-        json.dump(document, handle, indent=1)
-        handle.flush()
-        os.fsync(handle.fileno())
-    temporary.replace(target)
+    if previous is not None:
+        document = _inherit(previous, document)
+    _publish_meta(folder, meta.name, document)
+
+
+def _inherit(previous: dict[str, Any], document: dict[str, Any]) -> dict[str, Any]:
+    """Only local handovers inherit fields. Import and public export start afresh."""
+    old, new = previous["global"], document["global"]
+    extensions = {item["name"]: item for item in new["core:extensions"]}
+    extensions.update({item["name"]: item for item in old.get("core:extensions", [])})
+    new["core:extensions"] = list(extensions.values())
+    for key in ("core:recorder", "core:hw", "antenna:model"):
+        if key in old:
+            new[key] = old[key]
+    document["global"] = old | new
+    by_start = {item["core:sample_start"]: item for item in previous["captures"]}
+    for capture in document["captures"]:
+        for key, value in by_start.pop(capture["core:sample_start"], {}).items():
+            capture.setdefault(key, value)
+    if by_start:
+        raise RecordingError("archive would lose capture information")
+    return previous | document
+
+
+def _publish_meta(folder: Path, name: str, document: dict[str, Any]) -> None:
+    with NamedTemporaryFile(dir=folder, mode="w", encoding="utf-8", delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            json.dump(document, handle, indent=1)
+            handle.flush()
+            os.fsync(handle.fileno())
+            temporary.replace(meta_path(folder, name))
+        except OSError, TypeError, ValueError:
+            temporary.unlink(missing_ok=True)
+            raise
     sync_folder(folder)
+
+
+def mark_removed(folder: Path, meta: Meta) -> None:
+    """Preserve local history, including the format of any separately kept raw file."""
+    document = json.loads(meta_path(folder, meta.name).read_text("utf-8"))
+    info = document["global"]
+    info.update(
+        {
+            "airsweeper:removed": True,
+            "airsweeper:samples": meta.samples,
+            "core:version": "1.2.6",
+            "core:metadata_only": True,
+        }
+    )
+    info.pop("core:dataset", None)
+    info.pop("core:sha512", None)
+    _publish_meta(folder, meta.name, document)
 
 
 def sync_folder(folder: Path) -> None:
@@ -377,7 +427,16 @@ def read_meta(path: Path, *, sequential: bool = False, allow_missing_data: bool 
     if (len(captures) != 1 or reference == "relative") and (
         not all(isinstance(cap, dict) for cap in captures)
         or [
-            {key: value for key, value in cap.items() if key.startswith("core:")}
+            {
+                key: value
+                for key, value in cap.items()
+                if key.startswith("core:")
+                and (
+                    "airsweeper:staging" not in info
+                    or key
+                    in ("core:sample_start", "core:frequency", "core:datetime", "core:global_index")
+                )
+            }
             for cap in captures
         ]
         != _captures(meta, index_gaps=True)
@@ -535,51 +594,163 @@ def choose_scale(reader: Reader, noise_rms: float) -> tuple[float, str]:
     return 0.0, "strong signals would clip in 8 bits"
 
 
-def archive(folder: Path, meta: Meta, noise_rms: float, lossless: bool) -> Meta:
+def _scaled(values: NDArray[Any], scale: float) -> NDArray[Any]:
+    scaled = np.rint(values.astype(np.float32) * np.float32(scale))
+    return np.clip(scaled, -127, 127).astype(np.int8)
+
+
+def archive(
+    folder: Path,
+    meta: Meta,
+    noise_rms: float,
+    lossless: bool,
+    *,
+    keep_raw: bool = False,
+) -> Meta:
     """Compress a plain recording, check it, and switch the metadata over to it."""
     if meta.frames:
         return meta
-    digest = sha512()
+    sidecar = meta_path(folder, meta.name)
+    snapshot = sidecar.read_bytes()
+    previous = json.loads(snapshot)
+    info = previous["global"]
+    source = folder / meta.file
+    if (
+        meta.removed
+        or meta.samples <= 0
+        or source.stat().st_size != meta.samples * meta.sample_bytes
+    ):
+        raise RecordingError(f"{meta.file}: sample count does not match metadata; raw file kept")
+    digest, original = sha512(), sha512()
     scale, reason = 0.0, "lossless storage is on"
-    with Reader(folder, meta) as reader:
+    lossless = lossless or info.get("airsweeper:moved", False)
+    target = f"{meta.name}.sigmf-data.zst"
+    with NamedTemporaryFile(dir=folder, suffix=".zst.tmp") as out, Reader(folder, meta) as reader:
         if meta.format == "ci16_le" and not lossless:
             scale, reason = choose_scale(reader, noise_rms)
         elif meta.format != "ci16_le":
             reason = "stored as recorded"
-        target = f"{meta.name}.sigmf-data.zst"
-        temporary = folder / f"{target}.tmp"
         frames: list[int] = []
         sums: list[bytes] = []
-        with temporary.open("wb") as out:
-            for start in range(0, meta.samples, meta.rate_hz):
-                values = reader.raw(start, meta.rate_hz)
-                if scale:
-                    scaled = np.rint(values.astype(np.float32) * np.float32(scale))
-                    values = np.clip(scaled, -127, 127).astype(np.int8)
-                raw = values.tobytes()
-                frames.append(out.tell())
-                sums.append(sha512(raw).digest())
-                frame = zstd.compress(raw, LEVEL)
-                out.write(frame)
-                digest.update(frame)
-            out.flush()
-            os.fsync(out.fileno())
-    packed = replace(
-        meta,
-        file=target,
-        format="ci8" if scale else meta.format,
-        full_scale=meta.full_scale or FULL_SCALE[meta.format],
-        scale=scale or 1.0,
-        scale_reason=reason,
-        frames=tuple(frames),
+        for start in range(0, meta.samples, meta.rate_hz):
+            values = reader.raw(start, meta.rate_hz)
+            original.update(values.tobytes())
+            raw = (_scaled(values, scale) if scale else values).tobytes()
+            frames.append(out.tell())
+            sums.append(sha512(raw).digest())
+            frame = zstd.compress(raw, LEVEL)
+            out.write(frame)
+            digest.update(frame)
+        out.flush()
+        os.fsync(out.fileno())
+        if info.get("core:sha512", original.hexdigest()) != original.hexdigest():
+            raise RecordingError(f"{meta.file}: dataset hash mismatch; raw file kept")
+        packed = replace(
+            meta,
+            file=target,
+            format="ci8" if scale else meta.format,
+            full_scale=meta.full_scale or FULL_SCALE[meta.format],
+            scale=scale or meta.scale,
+            scale_reason=reason if scale or not meta.scale_reason else meta.scale_reason,
+            frames=tuple(frames),
+        )
+        with Reader(folder, replace(packed, file=Path(out.name).name)) as check:
+            for index, expected in enumerate(sums):
+                if (
+                    sha512(check.raw(index * meta.rate_hz, meta.rate_hz).tobytes()).digest()
+                    != expected
+                ):
+                    raise RecordingError(
+                        f"{target}: second {index} did not read back as written; raw file kept"
+                    )
+        # Publish without replacing an earlier recording, even after a crash.
+        os.link(out.name, folder / target)
+    sync_folder(folder)
+    if sidecar.read_bytes() != snapshot:
+        raise RecordingError(f"{sidecar.name} changed while archiving; raw file kept")
+    if meta.file == f"{meta.name}.sigmf-data":
+        info["airsweeper:staging"] = {
+            "format": meta.format,
+            "sha512": original.hexdigest(),
+            "keep": keep_raw,
+        }
+    write_meta(
+        folder,
+        packed,
+        previous.get("annotations", []),
+        dataset_sha512=digest.hexdigest(),
+        previous=previous,
     )
-    with Reader(folder, replace(packed, file=temporary.name)) as check:
-        for index, expected in enumerate(sums):
-            if sha512(check.raw(index * meta.rate_hz, meta.rate_hz).tobytes()).digest() != expected:
-                raise RecordingError(f"{target}: second {index} did not read back as written")
-    temporary.replace(folder / target)
-    write_meta(folder, packed, dataset_sha512=digest.hexdigest())
     return packed
+
+
+def finish_staging(folder: Path, meta: Meta, *, keep_raw: bool) -> None:
+    """Release only this preparation's checked staging file."""
+    raw = folder / f"{meta.name}.sigmf-data"
+    if not meta.frames or not raw.exists():
+        return
+    sidecar = meta_path(folder, meta.name)
+    data = folder / meta.file
+    paths = (raw, data, sidecar)
+
+    def identities() -> list[tuple[int, int, int, int]]:
+        return [(s.st_dev, s.st_ino, s.st_size, s.st_ctime_ns) for s in (p.stat() for p in paths)]
+
+    before = identities()
+    document = json.loads(sidecar.read_text("utf-8"))
+    info = document["global"]
+    receipt = info.get("airsweeper:staging")
+    if (
+        not isinstance(receipt, dict)
+        or receipt.get("format") not in DTYPES
+        or data.name != raw.name + ".zst"
+        or any(p.is_symlink() for p in paths)
+        or meta.removed
+        or read_meta(sidecar) != meta
+    ):
+        raise RecordingError("no matching staging record")
+    source = replace(meta, file=raw.name, frames=(), format=receipt["format"])
+    scaled = source.format == "ci16_le" and meta.format == "ci8"
+    if (
+        (not scaled and source.format != meta.format)
+        or meta.samples <= 0
+        or (
+            raw.stat().st_size != source.sample_bytes * meta.samples
+            or len(meta.frames) != (meta.samples + meta.rate_hz - 1) // meta.rate_hz
+            or meta.frames[0] != 0
+            or any(b <= a for a, b in zip(meta.frames, meta.frames[1:], strict=False))
+        )
+    ):
+        raise RecordingError("sample count or frame index mismatch")
+    if file_sha512(data) != info.get("core:sha512"):
+        raise RecordingError("archive hash mismatch")
+    original = sha512()
+    with Reader(folder, source) as plain, Reader(folder, meta) as packed:
+        for start in range(0, meta.samples, meta.rate_hz):
+            values = plain.raw(start, meta.rate_hz)
+            original.update(values.tobytes())
+            expected = _scaled(values, meta.scale) if scaled else values
+            actual = packed.raw(start, meta.rate_hz)
+            if sha512(actual.tobytes()).digest() != sha512(expected.tobytes()).digest():
+                raise RecordingError("archive samples do not match raw file")
+    if original.hexdigest() != receipt.get("sha512"):
+        raise RecordingError("raw file changed")
+    if receipt.get("keep") is not False:
+        return
+    if keep_raw:
+        if before != identities():
+            raise RecordingError("files changed during verification")
+        receipt["keep"] = True
+        _publish_meta(folder, meta.name, document)
+        return
+    # A previous run may have stopped at any sync, even the last directory sync.
+    for path in (data, sidecar):
+        with path.open("rb") as handle:
+            os.fsync(handle.fileno())
+    sync_folder(folder)
+    if before != identities():
+        raise RecordingError("files changed during verification")
+    raw.unlink()
 
 
 def export_pair(
