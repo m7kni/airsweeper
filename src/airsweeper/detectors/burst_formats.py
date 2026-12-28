@@ -7,14 +7,16 @@ both FSK formats have no confirmed public match.
 
 The measured fast FSK layout has about 64 alternating symbols at 30 kbaud, roughly
 19 kHz deviation, a 2DD4 marker and a length of 25 or 28 octets. Its terminal
-CRC-8/MAXIM-DOW agreement is empirical (see packet_spec). The measured slow
-layout has a 5 kbaud clock, roughly 4.6 kHz tone separation, bursts near 32 and
-14 ms starting 39 ms apart and a half-second repeat. All tolerances, repeat minima,
-clock search bounds, confidence scores, filter settings, sampling rates, analysis
-windows and power gates are detector choices. None is a protocol requirement.
+CRC-8/MAXIM-DOW agreement is empirical (see packet_spec). For a complete channel
+only, test all distinct trials once against independent uniform terminal bytes.
+A tail probability below one in a million supports the format, not an identity.
+The measured slow layout has a 5 kbaud clock, roughly 4.6 kHz tone separation,
+bursts near 32 and 14 ms starting 39 ms apart and a half-second repeat.
+All tolerances, repeat minima, clock search bounds, confidence scores, filter
+settings, sampling rates, analysis windows and power gates are detector choices.
+None is a protocol requirement.
 
-Only the relative pulse lengths, symbol timing and frame structure are tested. No fixed
-radio channel, device identity, transmitted row or payload enters the result.
+No fixed radio channel, device identity, transmitted row or payload enters the result.
 """
 
 from __future__ import annotations
@@ -28,12 +30,12 @@ from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import ndimage, signal
+from scipy import ndimage, signal, stats
 
 from airsweeper.channel import Channel, percentile
 from airsweeper.detectors.base import Context
 from airsweeper.model import Candidate, Certainty, Evidence, Fact
-from airsweeper.packet_spec import parse_packet_spec
+from airsweeper.packet_spec import PacketTrials, parse_packet_spec
 
 type IQ = NDArray[np.complex64]
 
@@ -118,9 +120,22 @@ def _ppm_bursts(
                 break
 
 
-LENGTH_FSK = parse_packet_spec(
+_SHIPPED_LENGTH_FSK = parse_packet_spec(
     files("airsweeper").joinpath("data/packets/fsk-length-30k.toml").read_text(encoding="utf-8")
 )
+LENGTH_FSK = _SHIPPED_LENGTH_FSK
+
+
+def _whole_channel(subject: Channel, context: Context) -> bool:
+    # The channeliser may keep only a time budget from a long recording.
+    # Neither a missing interval nor a prefix is a complete set of trials.
+    return (
+        context.whole_recording
+        and len(subject.times) == 1
+        and subject.times[0].start == 0
+        and subject.times[0].stop == context.seconds
+        and subject.iq.size == round(context.seconds * subject.rate_hz)
+    )
 
 
 RATE = 25000
@@ -183,7 +198,7 @@ def _pairs(bursts: list[tuple[int, int]]) -> Iterator[str]:
 
 class BurstFormats:
     name = "burst-formats"
-    version = 3
+    version = 4
     types = ("ppm-24", "ppm-36", "fsk-pairs", "fsk-length-30k")
     scope: Literal["channel"] = "channel"
     needs = ()
@@ -196,6 +211,11 @@ class BurstFormats:
         rate = subject.rate_hz
         taps = _ppm_taps(rate) if rate >= 20_000 and subject.candidate.width_hz <= 50_000 else None
         found: set[str] = set()
+        trials = (
+            PacketTrials()
+            if LENGTH_FSK == _SHIPPED_LENGTH_FSK and _whole_channel(subject, context)
+            else None
+        )
         bursts: list[tuple[int, int]] = []
         for piece, span in zip(subject.pieces, subject.times, strict=True):
             x = subject.iq[piece]
@@ -207,11 +227,22 @@ class BurstFormats:
                 if taps is not None:
                     for _, bits, _ in _ppm_bursts(window, rate, taps, first_per_format=True):
                         found.add(f"ppm-{bits}")
-                if next(LENGTH_FSK.bursts(window, rate), None) is not None:
+                for _ in LENGTH_FSK.bursts(window, rate, trials=trials):
                     found.add("fsk-length-30k")
+                    if trials is None:
+                        break
         found.update(_pairs(bursts))
         for key in sorted(found):
-            yield Evidence(key, Certainty.MEASURED, 0.8, {})
+            certainty = Certainty.MEASURED
+            # Test once, after the last window. Later failed checks can undo
+            # what would have been a convincing result on a prefix alone.
+            if (
+                key == "fsk-length-30k"
+                and trials is not None
+                and stats.binom.sf(trials.matches - 1, trials.total, 1 / 256) < 1e-6
+            ):
+                certainty = Certainty.DECODED
+            yield Evidence(key, certainty, 0.8, {})
 
 
 DETECTORS = (BurstFormats(),)

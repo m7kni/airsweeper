@@ -66,7 +66,7 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
-| Length-prefixed 30 kbaud bursts | good | synthetic recordings | - | An alternating preamble, sync and matching burst length with an empirical CRC-8/MAXIM-DOW check. Format measured, not decoded. |
+| Length-prefixed 30 kbaud bursts | good | synthetic recordings | - | An empirical CRC-8/MAXIM-DOW match measures the format. Only enough distinct matches across a complete channel can establish a decode. The first two bytes are unprotected. |
 | Paired 5 kbaud bursts | good | synthetic recordings | - | Long and short bursts with separate clock fits, repeated on a half-second grid. Format measured, no checksum. |
 | Repeated 24-bit pulse positions | misses some | synthetic recordings | - | Three matching rows with short pulses and a longer separator. Format measured, no checksum. |
 | Repeated 36-bit pulse positions | misses some | synthetic recordings | - | Three matching rows with half-millisecond pulses. Format measured, no checksum. |

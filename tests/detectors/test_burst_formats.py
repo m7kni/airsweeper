@@ -1,4 +1,4 @@
-"""All signals are generated. Even a matching empirical check is only a measurement."""
+"""All signals are generated. Only distinct checked frames can raise certainty."""
 
 from __future__ import annotations
 
@@ -17,10 +17,13 @@ from tests.harness import assert_named, evidence
 
 
 @pytest.mark.parametrize("key", BurstFormats.types)
-def test_measured_only(key: str) -> None:
-    observed = assert_named(key, Certainty.MEASURED, detectors=["burst-formats"])
+def test_format_certainty(key: str) -> None:
+    # The full synthetic channel has several distinct checked frames. Timing
+    # alone still cannot raise any of the other three formats above measured.
+    expected = Certainty.DECODED if key == "fsk-length-30k" else Certainty.MEASURED
+    observed = assert_named(key, expected, detectors=["burst-formats"])
     found = evidence(observed, key)
-    assert found and found.certainty == Certainty.MEASURED
+    assert found and found.certainty == expected
     assert not found.facts and not found.content
 
 

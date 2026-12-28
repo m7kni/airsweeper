@@ -1129,7 +1129,9 @@ class Evidence:
 *   `wants` is a cheap filter on width, duration and signal strength. It may use frequency to save time only where the
     signal is defined by frequency (for example ADS-B at 1090 MHz). It is not given the band plan.
 *   `context` gives the recording's centre, rate and length, and `run_tool` for external programs. It never holds the
-    band plan.
+    band plan. Only the offline examiner sets `whole_recording`, and only without known sample loss. A detector that
+    needs every trial must also check that the channel covers the full duration. A live cut can fill the elapsed time
+    without containing the end of the recording.
 *   A detector that raises an exception is recorded as an error for that candidate. The others still run.
 *   A detector whose `needs` are not installed is skipped, and the page lists it as unavailable.
 *   Detectors and generators are found by scanning the modules in `detectors/` and `synth/`. A module lists its objects
@@ -1580,6 +1582,7 @@ class SliceSubject:
     def tune(self, centre_hz: float, width_hz: float, start_s: float, seconds: float, rate_hz: float) -> NDArray[complex64]
 class Context:
     centre_hz: int; rate_hz: int; seconds: float
+    whole_recording: bool = False
     def run_tool(self, argv: Sequence[str], data: bytes, suffix: str, timeout: float) -> bytes
         # writes data to input<suffix> in a new folder, puts its path where argv has "{input}", returns at most 4 MB of stdout
 

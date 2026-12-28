@@ -39,6 +39,9 @@ class Context:
     centre_hz: int
     rate_hz: int
     seconds: float
+    # Only the offline examiner can vouch for a final duration. A detector
+    # must still check that the channel covers the entire recording.
+    whole_recording: bool = False
 
     def run_tool(self, argv: Sequence[str], data: bytes, suffix: str, timeout: float) -> bytes:
         return run_tool(argv, data, suffix, timeout)

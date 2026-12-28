@@ -8,7 +8,7 @@ from airsweeper.channel import Channel
 from airsweeper.detectors import burst_formats
 from airsweeper.detectors.base import Context
 from airsweeper.model import Candidate, Certainty, Span
-from airsweeper.packet_spec import parse_packet_spec
+from airsweeper.packet_spec import PacketTrials, parse_packet_spec
 from airsweeper.synth.burst_formats import framed
 from airsweeper.synth.pulses import fsk
 from airsweeper.synth.scene import mix
@@ -96,17 +96,18 @@ def test_readers_use_same_local_spec(tmp_path, monkeypatch) -> None:
             assert abs(row["offset_hz"]) < 8000
 
 
-def _read_both(iq, expected):
+def _read_both(iq, expected, certainty=Certainty.MEASURED, *, recording_seconds=None):
     rate = 240000
     duration = len(iq) / rate
     spans = (Span(0, duration),)
     candidate = Candidate(0, -37500, 37500, 0, 20, -30, duration, spans)
     channel = Channel(candidate, rate, iq.astype(np.complex64), spans, 0.0001)
-    hits = list(burst_formats.BurstFormats().examine(channel, Context(0, rate, duration)))
+    context = Context(0, rate, recording_seconds or duration, whole_recording=True)
+    hits = list(burst_formats.BurstFormats().examine(channel, context))
     rows = list(listen_pulses.read(iq, rate, "fsk-30000"))
     assert [hit.type for hit in hits] == (["fsk-length-30k"] if expected else [])
     for hit in hits:
-        assert hit.certainty == Certainty.MEASURED and not hit.facts and not hit.content
+        assert hit.certainty == certainty and not hit.facts and not hit.content
     assert [row["length"] for _, _, row in rows] == expected
     for _, check, row in rows:
         assert check is None and row["certainty"] == "measured"
@@ -135,6 +136,100 @@ def test_checked_readers_measure_repeats_and_distinct_packets_separately():
     second, _ = fsk(rng, 28, size=28)
     _read_both(np.tile(first, 3), [25, 25, 25])
     _read_both(np.concatenate([first, second]), [25, 28])
+
+
+def test_count_distinct_complete_trials_before_filtering_matches():
+    trials = PacketTrials()
+    good, _ = fsk(np.random.default_rng(8), 25)
+    changed_header, _ = fsk(np.random.default_rng(8), 25, flip=1)
+    bad, _ = fsk(np.random.default_rng(8), 25, flip=-1)
+    short, _ = fsk(np.random.default_rng(9), 25, truncate=5)
+    other, _ = fsk(np.random.default_rng(10), 28, size=28)
+    for window in ([good, bad, short], [changed_header, bad, other]):
+        iq = np.concatenate(window).astype(np.complex64)
+        list(burst_formats.LENGTH_FSK.bursts(iq, 240000, trials=trials))
+    assert (trials.matches, trials.total) == (2, 3)
+
+
+@pytest.mark.parametrize(
+    ("failures", "certainty"),
+    [(2, Certainty.DECODED), (3, Certainty.MEASURED), (48, Certainty.MEASURED)],
+)
+def test_whole_channel_counts_foreign_packets_after_good_prefix(failures, certainty):
+    # Three matches: P(X >= 3) is 5.93e-7 for five trials but 1.18e-6 for six.
+    rng = np.random.default_rng(501)
+    good = [fsk(rng, 25)[0] for _ in range(3)]
+    bad = [fsk(rng, 25, flip=-1)[0] for _ in range(failures)]
+    # Spread the two groups across windows. A repeat of a failure counts once.
+    iq = np.concatenate([*good, np.zeros(240000), *bad, bad[0]])
+    _read_both(iq, [25] * 3, certainty)
+    _read_both(iq, [25] * 3, recording_seconds=10)
+
+
+def test_live_first_cut_is_not_a_whole_recording_even_when_elapsed_matches():
+    from airsweeper.harvest.decode import registry
+
+    rng = np.random.default_rng(651)
+    iq = np.concatenate([fsk(rng, 25)[0] for _ in range(3)]).astype(np.complex64)
+    rate = 240000
+    elapsed = len(iq) / rate
+    spans = (Span(0, elapsed),)
+    candidate = Candidate(0, -37500, 37500, 0, 20, -30, elapsed, spans)
+    channel = Channel(candidate, rate, iq, spans, 0.0001)
+    # The live reader gets three context arguments. Elapsed time can look
+    # exactly like a final duration, even with complete coverage so far.
+    detector = registry()["burst-formats"]
+    hits = list(detector.examine(channel, Context(0, rate, elapsed)))
+    assert [(hit.type, hit.certainty) for hit in hits] == [("fsk-length-30k", Certainty.MEASURED)]
+    _read_both(iq, [25] * 3, Certainty.DECODED)
+
+
+@pytest.mark.parametrize("loss", [{"gaps": ((18000, 50),)}, {"dropped": 50}])
+def test_offline_known_sample_loss_prevents_promotion(tmp_path, loss):
+    from dataclasses import replace
+
+    from airsweeper.examine import Examiner
+    from airsweeper.sigmf import Reader
+    from airsweeper.synth.scene import write_scene
+
+    rng = np.random.default_rng(651)
+    iq = np.concatenate([fsk(rng, 25)[0] for _ in range(3)]).astype(np.complex64)
+    meta = write_scene(tmp_path, "scene", iq, 440000000, 240000)
+    spans = (Span(0, meta.seconds),)
+    candidate = Candidate(0, -37500, 37500, 0, 20, -30, meta.seconds, spans)
+    channel = Channel(candidate, meta.rate_hz, iq, spans, 0.0001)
+    with Reader(tmp_path, replace(meta, **loss)) as reader:
+        examiner = Examiner(reader, only=["burst-formats"])
+        (detector,) = examiner.detectors
+        (finding,) = examiner.ask(detector, channel)
+    assert finding.evidence and finding.evidence.certainty == Certainty.MEASURED
+
+
+def test_unprotected_changes_and_window_copies_do_not_add_matches():
+    copies = [fsk(np.random.default_rng(40), 25, flip=i)[0] for i in range(8)]
+    other, _ = fsk(np.random.default_rng(41), 25)
+    iq = np.concatenate([*copies, other])
+    _read_both(np.concatenate([iq, np.zeros(240000), iq]), [25] * 18)
+
+
+def test_only_complete_permitted_packets_count_across_the_whole_channel():
+    rng = np.random.default_rng(611)
+    groups = []
+    for size in (25, 28, 25):
+        good, _ = fsk(rng, size, size=size)
+        incomplete, _ = fsk(rng, 25, truncate=5)
+        forbidden, _ = fsk(rng, 26, size=26)
+        groups.extend([good, incomplete, forbidden, np.zeros(240000)])
+    # No single window has enough good packets. Counting the incomplete or
+    # unsupported frames as trials would also put this above the threshold.
+    _read_both(np.concatenate(groups), [25, 28, 25], Certainty.DECODED)
+
+
+def test_distinct_wrong_terminal_bytes_are_trials():
+    # Vary only the check on one body. Three distinct misses must all count.
+    good = [fsk(np.random.default_rng(i), 25)[0] for i in range(3)]
+    bad = [fsk(np.random.default_rng(0), 25, flip=-i)[0] for i in (1, 2, 3)]
+    _read_both(np.concatenate([*good, *bad]), [25] * 3)
 
 
 @pytest.mark.parametrize("seed", range(16))

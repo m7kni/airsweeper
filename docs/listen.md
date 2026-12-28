@@ -556,9 +556,24 @@ Use `qam-10000` for bursts of 10 kbaud QAM packet radio in a 12.5 kHz channel. E
 #### How much does a 30 kbaud match tell you?
 
 Both the sweep and `fsk-30000` require a complete packet with a matching empirical
-CRC-8/MAXIM-DOW check. The check alone would accept one in 256 random terminal
-bytes. It does not identify the transmitter or verify the meaning of the data.
-Repeated copies are not independent evidence.
+CRC-8/MAXIM-DOW check before reporting a match. The first two bytes after sync
+are **unprotected**. The first gives the length for framing only. The listening
+row reports the size measured from complete octets, not a checked header field.
+Neither reader saves the packet or identifies the transmitter.
+
+Listening reports only `measured` observations. A sweep can report `decoded`
+for the format alone if it has the entire channel from start to finish with no
+known sample loss. A cut, even one starting at zero, cannot establish this.
+
+The sweep counts all `n` distinct complete packets with the required framing
+and length, including failed checks. It counts `k` matches among them. Copies
+with identical protected bytes and terminal byte count once across all windows,
+even if the unprotected header differs. Different terminal bytes for the same
+body count as separate trials. Assuming independent uniform terminal bytes,
+the chance of at least `k` matches in `n` trials is the binomial upper tail
+with probability `1/256` per trial. The sweep tests this once at the end and
+requires a result strictly below `0.000001`. Three matches in five qualify.
+Three in six do not. This model need not hold for other structured signals.
 
 For a noise estimate, suppose the bits **after** burst selection, clock fitting
 and slicing are independent and equally likely within each candidate. Each

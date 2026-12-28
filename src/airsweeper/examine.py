@@ -85,7 +85,13 @@ class Examiner:
         )
         self._lock = Lock()
         self.errors: set[str] = set()
-        self.context = Context(reader.meta.centre_hz, reader.meta.rate_hz, reader.meta.seconds)
+        meta = reader.meta
+        self.context = Context(
+            meta.centre_hz,
+            meta.rate_hz,
+            meta.seconds,
+            whole_recording=not (meta.gaps or meta.dropped),
+        )
 
     def ask(
         self, detector: Detector, subject: Channel | SliceSubject, *, parallel: bool = False
