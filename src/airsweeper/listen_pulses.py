@@ -3,11 +3,11 @@
 import numpy as np
 from scipy import ndimage, signal
 
-from airsweeper.detectors import burst_formats, srd
+from airsweeper.detectors import burst_formats, polled_fsk, srd
 
 NAME = "listen_pulses"
 VERSION = 1
-MODES = ("repeated-ppm", "fsk-30000", "fsk-2504")
+MODES = ("repeated-ppm", "fsk-30000", "fsk-2504", "polled-20000")
 
 
 def read(iq, rate, mode):
@@ -24,6 +24,23 @@ def read(iq, rate, mode):
                 for t, check, row in _pattern(part, rate):
                     if t < 1:
                         yield (i / rate) + t, check, row
+        return
+    if mode == "polled-20000":
+        step = round(rate)
+        for i in range(0, len(x), step):
+            for t, word in polled_fsk.calls(x[i : i + step + round(0.02 * rate)], rate):
+                if t < 1:
+                    yield (
+                        i / rate + t,
+                        None,
+                        {
+                            "certainty": "measured",
+                            "modulation": "2-FSK",
+                            "symbol_rate": polled_fsk.BAUD,
+                            "frame_bits": word.size,
+                            "blank": not word[polled_fsk.FIELD].any(),
+                        },
+                    )
         return
     ppm = mode == "repeated-ppm"
     if rate < (80000 if ppm else 125000):

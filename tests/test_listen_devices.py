@@ -10,13 +10,15 @@ from scipy import signal
 
 from airsweeper import cli
 from airsweeper.listen_devices import DEVICES, packets
-from airsweeper.synth import lora, srd, telemetry
+from airsweeper.synth import lora, polled_fsk, srd, telemetry
 from airsweeper.synth.scene import write_scene
 
 
 def generated(mode):
     if mode == "enocean":
         return np.pad(srd.erp1(), 6000), 500000
+    if mode == "polled-20000":
+        return polled_fsk.polls(np.random.default_rng(7), 1.0), polled_fsk.RATE
     if mode == "knx-rf":
         return np.pad(srd.knx(), 6000), 16 * 32768
     if mode == "lorawan":
@@ -176,7 +178,9 @@ def test_repeated_frames_in_one_burst(tmp_path):
     assert elapsed == pytest.approx(len(frame) / rate, abs=0.0002)
 
 
-@pytest.mark.parametrize("mode", ["cc-50000", "repeated-ppm", "fsk-30000", "fsk-2504"])
+@pytest.mark.parametrize(
+    "mode", ["cc-50000", "repeated-ppm", "fsk-30000", "fsk-2504", "polled-20000"]
+)
 def test_coherent_and_observations(tmp_path, mode):
     from airsweeper.synth import cc50, pulses
 
