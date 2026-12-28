@@ -11,6 +11,40 @@ from airsweeper.synth.scene import Placement
 from tests.harness import analyse, evidence, one
 
 
+def _binary_data(frames: int) -> np.ndarray:
+    bits = random_bits(np.random.default_rng(8), frames * 256)
+    return 100 * (2 * bits.astype(float) - 1)
+
+
+def test_mask_cannot_create_a_positive() -> None:
+    # A single gain change in a binary test stream can pass the rhythm test.
+    # Removing a dominant fixed tone must not promote the whole cut.
+    data = _binary_data(392)
+    data[: data.size // 2] *= 4
+    tone = tones._five_tone("0", (1500,), 233 * 0.032)[::6]
+    cut = np.r_[2000 * tone, data]
+    assert speech(data, "rising").margin_db >= 0
+    assert speech(cut, "rising").margin_db < 0
+    assert speech(cut, "rising", reject_signalling=True).margin_db < 0, "mask created a positive"
+
+
+@pytest.mark.parametrize("removed", [6, 11, 12])
+def test_mask_fraction_boundary(removed: int) -> None:
+    # A stepped test signal followed by fixed-level binary data. At exactly
+    # one tenth, the remaining frames must independently support a positive.
+    start = tones._five_tone("012", (1000, 1500, 2000), 0.128)[::6][: removed * 256]
+    data = _binary_data(120 - removed)
+    cut = np.r_[600 * start, data]
+    original = speech(cut, "rising")
+    assert original.margin_db >= 0
+    assert speech(data, "rising").margin_db < 0
+    result = speech(cut, "rising", reject_signalling=True)
+    if removed < 12:
+        assert result == original, "small mask changed the original verdict"
+    else:
+        assert result.margin_db < 0
+
+
 @pytest.mark.parametrize("prefix", ["steps", "packet"])
 def test_signalling_prefix_keeps_quieter_data(prefix: str) -> None:
     rng = np.random.default_rng(4)
