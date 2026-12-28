@@ -232,6 +232,9 @@ def test_each_packet_type_has_its_own_reach_and_length(world: World) -> None:
     drift = slow | {"symbol_rate": 125_000 / 2**11}  # 16.4 ms symbols carry two bits fewer
     packet(made, 7, protocol="lora", decoded=drift)  # 1.233 s
     unknown(made, 7, HZ - 1000, width=250000, duration=1.23)
+    long = {"factor": 9, "symbol_rate": 125_000 / 2**9, "coding_rate": "4/5", "payload_bytes": 19}
+    packet(made, 9, protocol="lora", decoded=long, duration_s=0.2017)  # twelve preamble symbols
+    unknown(made, 9, HZ - 1000, width=250000, duration=0.2)
     assert explained(world, made) == [
         ("paired-fsk", "packet", 160_000),
         None,
@@ -239,6 +242,7 @@ def test_each_packet_type_has_its_own_reach_and_length(world: World) -> None:
         None,
         ("lora", "packet", -1000),
         None,
+        ("lora", "packet", -1000),
         ("lora", "packet", -1000),
     ]
 

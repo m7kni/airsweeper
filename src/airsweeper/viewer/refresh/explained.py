@@ -87,8 +87,9 @@ WHERE r.uid=%s AND p.name=ANY(%s) AND e.freq_hz>0 AND {_field("metadata_only")} 
 def _airtime(protocol: str, octets: int | None, decoded: dict) -> float | None:
     """Seconds from the first symbol read to the end of a checked packet, from its own length.
 
-    The harvest stores no length for a frame. The LoRa sum is the time on air in Semtech's SX1261/2
-    data sheet, for eight preamble symbols and an explicit header.
+    The harvest stores no length for most frames. The LoRa sum is the time on air in Semtech's
+    SX1261/2 data sheet, for an explicit header and the shortest usual preamble, eight symbols. It is
+    for results from before the reader measured the length, preamble included.
     """
     try:
         rate = float(decoded["symbol_rate"])
