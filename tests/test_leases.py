@@ -2,9 +2,12 @@
 
 import importlib
 
+import numpy as np
 import pytest
 
+from airsweeper import cli
 from airsweeper.harvest import leases
+from airsweeper.synth.scene import mix, write_scene
 
 pytest_plugins = ["tests.test_listen_search"]
 
@@ -140,6 +143,83 @@ def test_remaining_capacity_and_reset(postgres):
         FROM radio.harvest_job JOIN radio.harvest_plan USING(plan) WHERE ordinal IN (1,4) ORDER BY ordinal""").fetchall()
         == [("p", n, "ready", 1, None, None, None, 0, 0) for n in (1, 4)]
     )
+
+
+def test_cost_order_from_planner_with_concurrent_claims(postgres, tmp_path):
+    pg, dsn = postgres
+    rng = np.random.default_rng(11)
+    for name, seconds in [("a", 1), ("b", 4), ("c", 4), ("d", 2)]:
+        iq = mix([], 200000000, 192000, seconds, rng)
+        write_scene(tmp_path, name, iq, 200000000, 192000)
+    path = tmp_path / "plan.jsonl"
+    args = [
+        "cluster-plan",
+        str(tmp_path),
+        "--reader",
+        "observe",
+        "--channel",
+        "200010000:10000:observe",
+    ]
+    assert cli.main([*args, "--output", str(path)]) == 0
+    plan, entries = leases.read_plan(path, "synthetic")
+    assert [row["cost"] for row in entries] == [1, 4, 4, 2]
+    cfg = {"node": "a", "workers": 2, "threads": 2, "budget_mib": 4096, "lease_seconds": 60}
+    other = dict(cfg, node="b")
+    leases.seed(pg, plan, entries, {}, nodes={"a": cfg, "b": other})
+    leases.control(pg, plan, "", "resume")
+    with importlib.import_module("psycopg").connect(dsn.read_text(), autocommit=True) as second:
+        with pg.transaction():
+            first = leases.claim(pg, plan, cfg, [])
+            assert first.ordinal == 2
+            # The other supervisor must not wait for the highest-ranked row to unlock.
+            second.execute("SET lock_timeout = '2s'")
+            parallel = leases.claim(second, plan, other, [])
+            assert parallel.ordinal == 3
+        assert leases.claim(pg, plan, cfg, [first]).ordinal == 4
+        assert leases.claim(second, plan, other, [parallel]).ordinal == 1
+    assert leases.counts(pg, plan) == {"running": 4, "loaded": 0}
+
+
+def test_cost_order_after_resume_pin_and_free_capacity(postgres):
+    pg, _ = postgres
+    cfg = {"node": "a", "workers": 3, "threads": 4, "budget_mib": 4096, "lease_seconds": 60}
+    entries = [
+        {"memory_mib": 1024, "cost": 30},
+        {"memory_mib": 4096, "cost": 900},
+        {"memory_mib": 2048, "sensor_workers": 4, "cost": 800},
+        {"memory_mib": 3072, "sensor_workers": 3, "cost": 600},
+        {"memory_mib": 1024, "only_node": "a", "cost": 20},
+        {"memory_mib": 512, "cost": 10},
+    ]
+    leases.seed(pg, "p", entries, {}, nodes={"a": cfg})
+    leases.control(pg, "p", "", "resume")
+    # Restart with a larger budget after stopping a cheap recording.
+    assert leases.claim(pg, "p", dict(cfg, budget_mib=512), []).ordinal == 6
+    assert leases.finish(pg, "p", "a", 6, 1, stopped=True)
+    resumed = leases.claim(pg, "p", cfg, [])
+    assert resumed == leases.Lease(6, 2, 512, 1)
+    pinned = leases.claim(pg, "p", cfg, [resumed])
+    assert pinned.ordinal == 5
+    assert leases.finish(pg, "p", "a", 6, 2, digest="sealed")
+    assert leases.claim(pg, "p", cfg, [pinned]) == leases.Lease(4, 1, 3072, 3)
+
+
+def test_cost_order_impossible_job_reports_requirements(postgres):
+    pg, _ = postgres
+    nodes = {"a": {"budget_mib": 4096, "threads": 2}, "b": {"budget_mib": 2048, "threads": 4}}
+    entries = [{"memory_mib": 512}, {"memory_mib": 3072, "sensor_workers": 3, "cost": 600}]
+    with pytest.raises(leases.PlanError, match=r"ordinal 2.*3072 MiB.*3 threads"):
+        leases.seed(pg, "p", entries, {}, nodes=nodes)
+    # A corrected plan can be seeded with the same key: no partial queue survived.
+    nodes["a"]["threads"] = 4
+    leases.seed(pg, "p", entries, {}, nodes=nodes)
+    leases.control(pg, "p", "", "resume")
+    cfg = dict(nodes["a"], node="a", workers=1, lease_seconds=60)
+    assert leases.claim(pg, "p", cfg, []).ordinal == 2
+    assert leases.finish(pg, "p", "a", 2, 1, error="MemoryKill")
+    with pytest.raises(leases.PlanError, match=r"ordinal 2.*5120 MiB.*3 threads"):
+        leases.retry(pg, "p", 2, nodes, memory=5120)
+    assert leases.counts(pg, "p") == {"ready": 1, "error": 1, "loaded": 0}
 
 
 def test_memory_and_deadline(postgres, tmp_path, monkeypatch):
