@@ -24,6 +24,34 @@ def test_dect_examiner(snr: int) -> None:
     assert observed.candidate.width_hz == 1_728_000
 
 
+def test_narrow_signal_between_beacons_remains_visible() -> None:
+    rng = np.random.default_rng(2)
+    hz = 1_881_792_000
+    iq = 0.35 * beacons(rng, 0.35)
+    first = np.flatnonzero(iq)[0] / RATE
+    iq += 0.04 * (rng.standard_normal(iq.size) + 1j * rng.standard_normal(iq.size))
+    # A 2 ms tone halfway between two beacons in the second 100 ms block.
+    t = np.arange(iq.size) / RATE
+    gap = abs(t - first - 0.145) < 0.001
+    iq[gap] += 0.12 * np.exp(2j * np.pi * 450_000 * t[gap])
+
+    observations = examine_iq(iq, hz, RATE, ["dect"])
+    (base,) = (o for o in observations if o.named.type == "dect")
+    assert base.named.certainty == Certainty.MEASURED
+    (tone,) = (o for o in observations if abs(o.candidate.centre_hz - hz - 450_000) < 1000)
+    assert tone.candidate.width_hz < 10_000
+    assert not tone.inside
+    assert tone.examined
+
+    spans = base.candidate.spans
+    hit = evidence(base, "dect")
+    assert hit and hit.facts == {"beacons": len(spans)}
+    assert spans[-1].start > 0.29
+    for index, span in enumerate(spans):
+        assert span.start == pytest.approx(first + index * 0.01, abs=2e-6)
+        assert span.seconds == pytest.approx(96 / 1_152_000)
+
+
 def test_strong_off_centre_train_survives_channel_filtering() -> None:
     rate = 2_400_000
     x = resample(beacons(np.random.default_rng(32), 0.36), RATE, rate)
