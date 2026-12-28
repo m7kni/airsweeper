@@ -141,6 +141,7 @@ SCHEMAS = {
         centre_hz=nullable(I),
         rate_hz=nullable(I),
         gain=nullable(N),
+        optional={"gains": arr(N), "rates": arr(I), "usable_hz": nullable(I)},
         low_hz=nullable(I),
         high_hz=nullable(I),
         recording=nullable(S),
