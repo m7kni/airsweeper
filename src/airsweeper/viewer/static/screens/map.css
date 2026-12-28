@@ -4,6 +4,14 @@
 .map-filters, .map-controls { margin: 12px 0; }
 .map-controls p { margin: 0 0 6px 6px; }
 .map-info { margin-bottom: 8px; }
+.map-layout > div, .map-options .fld { min-width: 0; }
+.map-options input[type=file] { max-width: 100%; }
+.map-options summary { cursor: pointer; }
+.map-overlays { pointer-events: none; }
+.map-error { fill: none; stroke: var(--ink); stroke-width: 1.5; stroke-dasharray: 4 3; }
+.map-horizon { fill: none; stroke: light-dark(#40681a, #a7e675); stroke-width: 2; }
+.map-snr { paint-order: stroke; stroke: var(--surface); stroke-width: 4; fill: var(--ink); font-size: 12px; }
+.map-hop { fill: none; stroke: var(--main); stroke-width: 2; stroke-dasharray: 8 3; }
 .map-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 235px); gap: 12px; }
 .map-grid {
   position: relative; height: 420px; overflow: clip; cursor: grab; touch-action: none; user-select: none;

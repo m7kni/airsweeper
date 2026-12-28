@@ -19,4 +19,14 @@ A number on the map counts nearby reports. Choose it to see the reports, newest 
 
 A report does not prove who sent it. Reports without one recorded sender never join a trail. Choose a station to fit its points on this page and step through them from oldest to newest. The viewer reads up to five batches of 200 reports. A trail joins reports only in the same batch and does not bridge a gap longer than six hours. Use **Earlier positions** to reach reports beyond the current page.
 
+## Reception and terrain
+
+Dashed boxes show the reported accuracy or the size of an APRS position cell where it is large enough to see. No box does not mean an exact position. **Reception density** darkens overlapping fixes. It shows where reports came from, not a prediction of coverage.
+
+Under **Reception and terrain**, open a local GeoJSON file of up to 1 MiB. Use a line or polygon for a terrain horizon, or a feature collection with several outlines. A point with a `receiver` property matching the receiver name supplies its location. The file stays in this view, not on the server. Enable **Receiver links** and hover over or focus a single report to see the link and the signal to noise ratio (SNR) where recorded. The line connects the two ends. It does not establish a direct radio path. The viewer rounds the receiver to a tenth of a degree by default. Turn off receiver links before sharing a screenshot if that is still too close.
+
+## Downloads
+
+Choose **GeoJSON**, **KML** or **GPX** below the map. The file includes all reports on this page up to the replay time for the selected stations, including those outside the visible area. It contains the reported positions and times, not the receiver, terrain, message text or station names. Keep the file private. If a report is no longer available, reload the page before downloading.
+
 Open a point to see its packet. In **List**, choose a column heading to sort the page and open the packet from its time. A handset location is a position report, not a registration, status frame or text without a position. Missing height, speed and course are shown as **unknown**.

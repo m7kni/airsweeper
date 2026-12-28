@@ -1,9 +1,11 @@
 """Map and List against the real API. The runner fails on any request to another site."""
 
 import gzip
+import json
 import math
 import re
 import struct
+import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -63,6 +65,8 @@ def _start(page: Page, viewer: Viewer) -> Locator:
         viewer.pg.execute(
             "UPDATE radio.position SET course_deg=90, speed_kmh=300 WHERE course_deg=0"
         )
+        viewer.pg.execute("""UPDATE radio.event SET fields=fields||'{"accuracy_m":23}',snr_db=17
+            WHERE id IN (SELECT event_id FROM radio.position WHERE course_deg=90)""")
         # Two pairs at opposite ends of a diagonal, plus one close neighbour.
         near = data.Recording("near", made.RECEIVER, datetime(2025, 2, 1, tzinfo=UTC), data.TRUNKED)
         for second, offset in enumerate((0, 0, 5, 100, 100), 1):
@@ -259,6 +263,73 @@ def _crowded(page: Page, viewer: Viewer, activate, keyboard: bool) -> None:
     expect(three).to_be_focused()
 
 
+def _layers(page: Page, grid: Locator) -> None:
+    page.get_by_text("Reception and terrain", exact=True).click()
+    file = page.get_by_label("Local horizon or receivers")
+    file.set_input_files({"name": "bad.geojson", "mimeType": "application/json", "buffer": b"{}"})
+    expect(page.get_by_text(re.compile("Choose GeoJSON lines"))).to_be_visible()
+    data = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {"receiver": made.RECEIVER},
+                "geometry": {"type": "Point", "coordinates": [5 / 1000, 6 / 1000]},
+            },
+            {
+                "type": "Feature",
+                "properties": {},
+                "geometry": {
+                    "type": "LineString",
+                    "coordinates": [[3 / 1000, 4 / 1000], [4 / 1000, 5 / 1000]],
+                },
+            },
+        ],
+    }
+    file.set_input_files(
+        {
+            "name": "made.geojson",
+            "mimeType": "application/json",
+            "buffer": json.dumps(data).encode(),
+        }
+    )
+    expect(grid.locator("rect")).to_have_count(1)
+    expect(grid.locator("polyline")).to_have_count(1)
+    page.get_by_label("Horizon", exact=True).uncheck()
+    expect(grid.locator("polyline")).to_have_count(0)
+    page.get_by_label("Reception density").check()
+    expect(grid.locator("circle")).to_have_count(7)
+    page.get_by_label("Reception density").uncheck()
+    expect(grid.locator("circle")).to_have_count(0)
+    page.get_by_label("Receiver links").check()
+    point = grid.get_by_role("button", name=re.compile(f"^Open point: {made.A}")).last
+    expect(point).to_have_attribute("data-tip", re.compile("SNR 17 dB"))
+    point.hover()
+    hop = grid.locator("polyline")
+    expect(hop).to_have_count(1)
+    expect(grid.locator("svg text")).to_have_text("17 dB")
+    coarse = hop.get_attribute("points")
+    page.get_by_label("Round receiver").uncheck()
+    expect(hop).to_have_count(0)
+    point.hover()
+    expect(hop).to_have_count(1)
+    assert hop.get_attribute("points") != coarse
+    page.get_by_role("slider", name="Replay time").press("Home")
+    expect(grid.get_by_role("button")).to_have_count(1)
+    for kind in ("GeoJSON", "KML", "GPX"):
+        with page.expect_download() as saved:
+            page.get_by_role("button", name=kind, exact=True).click()
+        content = saved.value.path().read_bytes()
+        if kind == "GeoJSON":
+            [fix] = json.loads(content)["features"]
+            assert fix["properties"]["accuracy_m"] == 23
+        else:
+            node = "Placemark" if kind == "KML" else "wpt"
+            assert len(ET.fromstring(content).findall(".//{*}" + node)) == 1
+    page.get_by_role("slider", name="Replay time").press("End")
+    page.get_by_text("Reception and terrain", exact=True).click()
+
+
 def _playback(page: Page, grid: Locator) -> None:
     east = grid.get_by_role("button", name=re.compile(f"^Open point: {made.A}")).last
     expect(east).to_have_attribute("data-tip", re.compile("0 m.*300 km/h.*90 °"))
@@ -287,6 +358,12 @@ def _playback(page: Page, grid: Locator) -> None:
     page.keyboard.press("i")
     station = page.get_by_label("Station on this page")
     expect(station).to_have_value(f"dmr-radio::{made.A}")
+    expect(page.get_by_role("slider", name=re.compile("^SNR"))).to_have_attribute(
+        "aria-valuetext", re.compile("17 dB")
+    )
+    expect(page.get_by_role("slider", name=re.compile("^Height"))).to_have_attribute(
+        "aria-valuetext", re.compile("0 m")
+    )
     grid.focus()
     page.keyboard.press("i")
     expect(station).to_have_value("")
@@ -344,6 +421,7 @@ def check(page: Page, viewer: Viewer) -> None:
     page.get_by_role("button", name="Close details").click()
 
     _playback(page, grid)
+    _layers(page, grid)
     station = page.get_by_label("Station on this page")
     station.select_option(f"dmr-radio::{made.B}")
     expect(dots).to_have_count(2)

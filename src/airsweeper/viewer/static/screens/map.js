@@ -1,6 +1,7 @@
 import { positionFilters } from "../actions/map.js";
 import { link } from "../core/address.js";
 import { get } from "../core/api.js";
+import { line } from "../core/chart.js";
 import { inform } from "../core/dialog.js";
 import { h, svg } from "../core/dom.js";
 import { keepSortFocus, redraw } from "../core/focus.js";
@@ -14,6 +15,7 @@ import { message } from "../core/states.js";
 import { full } from "../core/time.js";
 import { background } from "./map/tiles.js";
 import { playback, segments } from "./map/playback.js";
+import { downloads, overlays } from "./map/layers.js";
 
 const SIZE = 200;
 const item = ({ key, recording: rec }) => ({ key, rec });
@@ -25,7 +27,11 @@ const hue = (i) => (i * 137.508 + 220) % 360;
 const ink = (groups, who) => who ? { "--station-hue": hue(groups.get(who.id).colour) } : {};
 const number = (n, unit) => n === null ? "unknown" : `${n} ${unit}`;
 
-const motion = (p) => `Height ${number(p.altitude_m, "m")} · Speed ${number(p.speed_kmh, "km/h")} · Course ${number(p.course_deg, "°")}`;
+const motion = (p) => [
+  `Height ${number(p.altitude_m, "m")}`, `Speed ${number(p.speed_kmh, "km/h")}`,
+  `Course ${number(p.course_deg, "°")}`, `SNR ${number(p.snr_db, "dB")}`,
+  p.accuracy_m && `Accuracy ${p.accuracy_m} m`, p.cell_minutes && `Grid ${p.cell_minutes}′`,
+].filter(Boolean).join(" · ");
 
 const COLUMNS = [
   ["t", "Time", (p) => full(p.t)],
@@ -67,10 +73,14 @@ function plot(points) {
   const at = new Map();
   for (const p of points) {
     const x = longitude(p);
-    const y = (1 - Math.asinh(Math.tan(p.latitude * Math.PI / 180)) / Math.PI) / 2;
+    const y = mercatorY(p.latitude);
     at.set(addressOf(p), [x < start ? x + 1 : x, y]);
   }
   return at;
+}
+
+function mercatorY(latitude) {
+  return (1 - Math.asinh(Math.tan(latitude * Math.PI / 180)) / Math.PI) / 2;
 }
 
 function nearby(points) {
@@ -140,6 +150,12 @@ function grid(points, groups, selected, ctx, isolate) {
   const redraw = () => { frame ??= requestAnimationFrame(draw); };
   const status = h("small", { class: "quiet", role: "status" }, "Loading local map…");
   const tiles = background(canvas, credit, status, redraw, signal);
+  const overlay = overlays(redraw);
+  layer.prepend(overlay.layer);
+  for (const marker of markers) {
+    for (const name of ["pointerenter", "focus"]) marker.node.addEventListener(name, () => overlay.hover(marker));
+    for (const name of ["pointerleave", "blur"]) marker.node.addEventListener(name, () => overlay.hover(null));
+  }
   function draw() {
     frame = undefined;
     const width = map.clientWidth, height = map.clientHeight;
@@ -182,7 +198,12 @@ function grid(points, groups, selected, ctx, isolate) {
     }
     let outline = "";
     const active = points.filter((p) => p.t <= cutoff);
-    const lines = trails ? segments(active, addressOf, selected, (p) => screen(at.get(addressOf(p)))) : [];
+    const position = (p) => screen(at.get(addressOf(p)));
+    overlay.draw(active, position, ([lon, lat]) => {
+      const u = (lon + 180) / 360;
+      return screen([u + Math.round((west + east) / 2 - u), mercatorY(lat)]);
+    }, world);
+    const lines = trails ? segments(active, addressOf, selected, position) : [];
     routes.replaceChildren(halo, ...lines.map(({ from: [x1, y1], to: [x2, y2], point }) => {
       outline += `M${x1} ${y1}L${x2} ${y2}`;
       return svg("line", { x1, y1, x2, y2, style: paint(point) });
@@ -272,9 +293,10 @@ function grid(points, groups, selected, ctx, isolate) {
   const zoomers = h("div", { class: "map-zoom", role: "group", "aria-label": "Map view" },
     button("+", () => zoom(1.5), { cls: "small", aria: "Zoom in" }),
     button("−", () => zoom(1 / 1.5), { cls: "small", aria: "Zoom out" }),
-    button("Fit points", reset, { cls: "small" }), status);
-  replay.controls.append(colourBy, tracks, labels);
-  return { zoomers, map, replay, show(p) {
+    button("Fit points", reset, { cls: "small" }), tracks, labels, status);
+  replay.controls.append(colourBy);
+  const extras = [overlay.controls, downloads(overlay.shown, signal)];
+  return { zoomers, map, replay, extras, show(p) {
     if (p.t > cutoff) replay.jump(p.t);
     current = p;
     if (!fitted && !visible.some((m) => m.members.includes(p))) [x, y] = at.get(addressOf(p));
@@ -284,7 +306,7 @@ function grid(points, groups, selected, ctx, isolate) {
 
 function mapView(points, groups, selected, ctx, isolate) {
   const { filters } = ctx;
-  const { map, zoomers, show, replay } = grid(points, groups, selected, ctx, isolate);
+  const { map, zoomers, show, replay, extras } = grid(points, groups, selected, ctx, isolate);
   const legend = h("ul", { class: "map-legend" },
     [...groups.values()].filter(({ who }) => !selected || selected === who.id).map(({ who, points }) =>
       h("li", { style: ink(groups, who) }, h("i", { "aria-hidden": "true" }),
@@ -309,8 +331,16 @@ function mapView(points, groups, selected, ctx, isolate) {
     }
     step(0);
     side.append(h("div", { class: "map-step" }, readout, h("div", { class: "acts" }, previous, next, open)));
+    for (const [key, label, unit] of [["altitude_m", "Height", "m"], ["snr_db", "SNR", "dB"]]) {
+      const samples = ordered.flatMap((p, i) => Number.isFinite(p[key]) ? [{
+        x: Date.parse(p.t), y: p[key], breakBefore: !p.previous || !Number.isFinite(ordered[i - 1]?.[key]),
+        open: () => step(i - index),
+      }] : []);
+      if (samples.length) side.append(h("h3", {}, label), line({ label, points: samples, small: true,
+        showX: (t) => full(new Date(t).toISOString()), showY: (v) => number(v, unit), y: label }));
+    }
   }
-  return h("div", { class: "map-layout" }, h("div", {}, map, zoomers, replay.controls), side);
+  return h("div", { class: "map-layout" }, h("div", {}, map, zoomers, replay.controls, extras), side);
 }
 
 function render(view, ctx) {
@@ -355,7 +385,7 @@ function render(view, ctx) {
     });
     const info = tab ? null : h("p", { class: "quiet small map-info" },
       "Drag to pan. Scroll to zoom at the pointer. Unknown senders never join a trail. ",
-      `Trails stop at gaps over ${reply.gap_seconds / 3600} hours and at page boundaries.`,
+      `Trails stop at gaps over ${reply.gap_seconds / 3600} hours and at batch boundaries.`,
       gaps ? ` ${count(gaps)} ${gaps === 1 ? "gap" : "gaps"} in these reports.` : "");
     content.replaceChildren(h("div", { class: "map-controls" }, picker,
       h("p", { class: "quiet small", role: "status" }, `${count(points.length)} ${points.length === 1 ? "position" : "positions"} on this page`)),
