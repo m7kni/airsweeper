@@ -50,6 +50,16 @@ def check(page: Page, viewer: Viewer) -> None:
     trigger.hover()
     shown(page)
 
+    # An already hovered hint must not take Escape from a modal that opens over it.
+    page.keyboard.press("?")
+    help_dialog = page.get_by_role("dialog", name="Keyboard shortcuts", exact=True)
+    expect(help_dialog).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(help_dialog, "Escape did not close the keyboard shortcuts dialog").to_be_hidden()
+    away.hover()
+    trigger.hover()
+    shown(page)
+
 
 def keyboard(page: Page, viewer: Viewer) -> None:
     prepare(viewer)
