@@ -76,6 +76,34 @@ STORED = "It names a stored file."  # instead of a text that does
 STORED_FIELDS = frozenset(("file", "recording", "image"))
 _PARTY = frozenset(("scheme", "value", "role"))
 _AROUND = ("decoded", "facts")  # a decoder's fields can lie in one of these
+PARTIAL_REASONS = ("check_failed", "repeat_only", "no_check", "truncated")
+
+
+def partial_decode(fields: Any, places: Sequence[str]) -> dict[str, Any] | None:
+    """Return only the marker metadata, never arbitrary content from a protected row."""
+    marker = fields.get("partial_decode") if isinstance(fields, dict) else None
+    if not isinstance(marker, dict) or marker.get("reason") not in PARTIAL_REASONS:
+        return None
+    kept = {"reason": marker["reason"]}
+    count = marker.get("corrected")
+    if type(count) is int and count >= 0:
+        kept["corrected"] = count
+    names = marker.get("fields")
+    decoded = fields.get("decoded")
+    if (
+        isinstance(decoded, dict)
+        and isinstance(names, list)
+        and names
+        and all(
+            isinstance(name, str)
+            and name.strip()
+            and name in decoded
+            and not any(place in name for place in places)
+            for name in names
+        )
+    ):
+        kept["fields"] = names
+    return kept
 
 
 def stored_names(fields: Any) -> Iterator[str]:

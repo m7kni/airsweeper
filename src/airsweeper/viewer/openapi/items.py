@@ -1,5 +1,6 @@
 """Item details, media, reception choices, identities and satellite pictures."""
 
+from airsweeper.viewer.content import PARTIAL_REASONS
 from airsweeper.viewer.openapi.schema import (
     ANY,
     BINARY,
@@ -77,7 +78,22 @@ SCHEMAS = {
     )
     | {"oneOf": [{"required": [key]} for key in ("value", "parts", "hidden")]},
     "ItemChoices": obj(several=B | {"const": True}, items=arr(obj(**_PLACE))),
+    "PartialDecode": obj(
+        reason=enum(*PARTIAL_REASONS),
+        optional={
+            "corrected": I | {"minimum": 0},
+            "fields": arr(S | {"minLength": 1})
+            | {
+                "minItems": 1,
+                "description": "Readable field names. If absent, all fields are equally uncertain.",
+            },
+        },
+    )
+    | {
+        "description": "Unverified. The payload check failed for check_failed and was absent otherwise."
+    },
     "ItemDetail": obj(
+        optional={"partial_decode": ref("PartialDecode"), "unconfirmed": B},
         several=B | {"const": False},
         moved=B,
         key=KEY,
@@ -120,7 +136,6 @@ SCHEMAS = {
         checks=obj(payload=_PARTS, corrected=_PARTS, certainty=_PARTS, other=_PARTS),
         fields=_PARTS,
         setup=_PARTS,
-        optional={"unconfirmed": B},
     ),
     "ItemMedia": obj(
         audio=either(obj(state=_AVAILABLE, bytes=I, checked=B), _MISSING),
