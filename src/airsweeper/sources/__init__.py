@@ -16,7 +16,7 @@ from airsweeper.sources import lock
 from airsweeper.sources.base import Capture, RadioInfo, Source, SourceError
 from airsweeper.sources.session import SessionConfig, SourceSession
 
-DRIVERS = ("airspy", "rtlsdr", "soapy", "synthetic")
+DRIVERS = ("airspy", "rtlsdr", "soapy", "sdrplay", "synthetic")
 # "run" tells its recorders what it found, because a radio that one of them holds cannot be asked again
 FOUND = "AIRSWEEPER_FOUND"
 
@@ -114,7 +114,7 @@ def _driver(radio: Radio) -> Source:
     requested = {key for key in controls if getattr(radio, key) is not None}
     if radio.gains:
         requested.add("gains")
-    supported = {"airspy": {"bias_t"}, "soapy": {"agc"}}
+    supported = {"airspy": {"bias_t"}, "soapy": {"agc"}, "sdrplay": {"agc"}}
     if missing := requested - supported.get(radio.driver, set()):
         raise SourceError(f"unsupported radio settings: {', '.join(sorted(missing))}")
     if radio.driver == "airspy":
@@ -125,6 +125,10 @@ def _driver(radio: Radio) -> Source:
         from airsweeper.sources.rtlsdr import RtlSdr
 
         return RtlSdr(radio.serial)
+    if radio.driver == "sdrplay":
+        from airsweeper.sources.sdrplay import SDRplay
+
+        return SDRplay(radio)
     if radio.driver == "soapy":
         from airsweeper.sources.soapy import Soapy
 

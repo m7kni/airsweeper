@@ -1,0 +1,255 @@
+"""Run the entire SDRplay module, including enumeration, in one disposable child.
+
+A private Unix socket carries a length-prefixed JSON header and optional IQ bytes.
+Keep the child in the live guard's process group. No module output is forwarded.
+A failed operation ends that connection; only a fresh session or capture may retry.
+"""
+
+from __future__ import annotations
+
+import json
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from contextlib import closing
+from dataclasses import asdict, replace
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from airsweeper.config import Radio
+from airsweeper.sources.base import Capture, RadioInfo, SourceError
+from airsweeper.sources.session import IQChunk, SessionConfig, SourceSession
+
+TIMEOUT = 8.0
+MAX_HEADER = 65536
+MAX_CHUNK = 65536 * 8
+
+
+def _send(link: socket.socket, header: dict[str, Any], data: bytes = b"") -> None:
+    encoded = json.dumps(header | {"bytes": len(data)}).encode()
+    if len(encoded) > MAX_HEADER:
+        raise SourceError("SDRplay request too large")
+    link.sendall(len(encoded).to_bytes(4) + encoded + data)
+
+
+def _receive(link: socket.socket, deadline: float | None = None) -> tuple[dict[str, Any], bytes]:
+    def read(size: int, maximum: int) -> bytes:
+        if not 0 <= size <= maximum:
+            raise OSError("invalid SDRplay frame")
+        buf = bytearray()
+        while len(buf) < size:
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                link.settimeout(remaining)
+            part = link.recv(size - len(buf))
+            if not part:
+                raise ConnectionError
+            buf.extend(part)
+        return bytes(buf)
+
+    header = json.loads(read(int.from_bytes(read(4, 4)), MAX_HEADER))
+    return header, read(header.pop("bytes"), MAX_CHUNK)
+
+
+class SDRplay:
+    """Only the child touches the SDR. The parent owns the lock and the deadline."""
+
+    def __init__(self, radio: Radio) -> None:
+        self.radio = radio
+        self.child: subprocess.Popen[bytes] | None = None
+        self._open()
+
+    def _open(self) -> None:
+        if self.child is not None:
+            return
+        self.link, peer = socket.socketpair()
+        try:
+            with peer:
+                self.child = subprocess.Popen(
+                    [sys.executable, "-m", "airsweeper.sources.sdrplay"],
+                    stdin=peer.fileno(),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+        except OSError:
+            self.link.close()
+            raise SourceError("cannot start SDRplay worker") from None
+        self.request("open", radio=asdict(self.radio))
+
+    def _abort(self) -> None:
+        self.link.close()
+        child, self.child = self.child, None
+        if child is not None:
+            child.kill()
+            try:
+                child.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                raise SourceError("SDRplay worker did not exit") from None
+
+    def request(
+        self, command: str, *, duration: float = 0, **fields: Any
+    ) -> tuple[dict[str, Any], bytes]:
+        if not self.child:
+            raise SourceError("SDRplay session ended")
+        try:
+            deadline = time.monotonic() + TIMEOUT + 1.5 * duration
+            self.link.settimeout(TIMEOUT)
+            _send(self.link, {"command": command, **fields})
+            header, data = _receive(self.link, deadline)
+        except (OSError, ValueError, SourceError) as error:
+            self._abort()
+            why = "timed out" if isinstance(error, TimeoutError) else "disconnected"
+            raise SourceError(f"SDRplay worker {why} during {command}") from None
+        if "error" in header:
+            if command not in {"retune", "set_gain"}:
+                self._abort()
+            raise SourceError(f"SDRplay worker refused {command}")
+        return header, data
+
+    def describe(self) -> RadioInfo:
+        self._open()
+        info, _ = self.request("describe")
+        info.update(driver="sdrplay", gains=tuple(info["gains"]), rates=tuple(info["rates"]))
+        return RadioInfo(**info)
+
+    def capture(
+        self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
+    ) -> Capture:
+        self._open()
+        result, _ = self.request(
+            "capture",
+            duration=seconds,
+            centre_hz=centre_hz,
+            rate_hz=rate_hz,
+            seconds=seconds,
+            gain=gain,
+            path=str(path),
+        )
+        result["start"] = datetime.fromisoformat(result["start"])
+        result["gaps"] = tuple(tuple(gap) for gap in result["gaps"])
+        return Capture(**result)
+
+    def start(self, config: SessionConfig) -> SourceSession:
+        self._open()
+        self.request("start", **asdict(config))
+        return _Session(self, config)
+
+    def close(self) -> None:
+        if self.child is not None:
+            try:
+                self.request("close")
+                if self.child.wait(timeout=1):
+                    raise SourceError("SDRplay worker exited with an error")
+            except subprocess.TimeoutExpired:
+                raise SourceError("SDRplay worker timed out closing") from None
+            finally:
+                self._abort()
+
+
+class _Session(Iterator[IQChunk]):
+    def __init__(self, source: SDRplay, config: SessionConfig) -> None:
+        self.source, self.config, self.child = source, config, source.child
+
+    def _active(self) -> bool:
+        return self.child is not None and self.source.child is self.child
+
+    def __next__(self) -> IQChunk:
+        if not self._active():
+            raise StopIteration
+        header, data = self.source.request("next")
+        return IQChunk(header["first"], self.config, np.frombuffer(data, dtype=np.complex64))
+
+    def retune(self, centre_hz: int) -> None:
+        if not self._active():
+            raise SourceError("SDRplay session ended")
+        self.source.request("retune", centre_hz=centre_hz)
+        self.config = replace(self.config, centre_hz=centre_hz)
+
+    def set_gain(self, gain: float) -> None:
+        if not self._active():
+            raise SourceError("SDRplay session ended")
+        self.source.request("set_gain", gain=gain)
+        self.config = replace(self.config, gain=gain)
+
+    def stop(self) -> None:
+        if self._active():
+            self.child = None
+            self.source.request("stop")
+
+
+def _serve(link: socket.socket) -> None:
+    from airsweeper.sources.soapy import Soapy
+
+    class WorkerDevice(Soapy):
+        _isolated = True
+
+    request, _ = _receive(link)
+    radio = Radio(**request["radio"])
+    if radio.soapy_driver not in {"sdrplay", "remote"} or (
+        radio.soapy_driver == "remote" and radio.device_args.get("remote:driver") != "sdrplay"
+    ):
+        raise SourceError("expected an SDRplay device")
+    with closing(
+        WorkerDevice(
+            radio.serial,
+            soapy_driver=radio.soapy_driver,
+            channel=radio.channel,
+            allowed_drivers=radio.allowed_drivers,
+            device_args=radio.device_args,
+            stream_args=radio.stream_args,
+            agc=radio.agc,
+        )
+    ) as device:
+        _send(link, {})
+        stream = None
+        try:
+            while True:
+                fields, _ = _receive(link)
+                header: dict[str, Any] = {}
+                data = b""
+                command = fields.pop("command")
+                if command == "close":
+                    break
+                if command == "describe":
+                    header = asdict(device.describe())
+                elif command == "capture":
+                    fields["path"] = Path(fields["path"])
+                    capture = device.capture(**fields)
+                    header = asdict(capture) | {"start": capture.start.isoformat()}
+                elif command == "start" and stream is None:
+                    stream = device.start(SessionConfig(**fields))
+                elif stream is None:
+                    raise SourceError("no active stream")
+                elif command == "stop":
+                    stream.stop()
+                    stream = None
+                elif command == "next":
+                    chunk = next(stream)
+                    header, data = {"first": chunk.first}, chunk.iq.tobytes()
+                elif command in {"retune", "set_gain"}:
+                    try:
+                        if command == "retune":
+                            stream.retune(fields["centre_hz"])
+                        else:
+                            stream.set_gain(fields["gain"])
+                    except SourceError:
+                        header = {"error": True}
+                else:
+                    raise SourceError("unexpected command")
+                _send(link, header, data)
+        finally:
+            if stream is not None:
+                stream.stop()
+    _send(link, {})
+
+
+if __name__ == "__main__":
+    with socket.socket(fileno=0) as link:
+        _serve(link)

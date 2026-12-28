@@ -282,7 +282,7 @@ def _radio_text(value: str) -> bool:
 def _check_soapy(radio: Radio) -> None:
     where = f"radio {radio.label}"
     driver = radio.soapy_driver
-    if radio.driver != "soapy":
+    if radio.driver not in {"soapy", "sdrplay"}:
         if (
             driver is not None
             or radio.channel != 0
@@ -300,7 +300,13 @@ def _check_soapy(radio: Radio) -> None:
         raise ConfigError(f"{where}: channel and arguments need an explicit soapy_driver")
     if ("bladerf" if driver is None else driver) not in radio.allowed_drivers:
         raise ConfigError(f"{where}: soapy_driver is not in allowed_drivers")
-    if driver == "sdrplay":
+    remote_play = driver == "remote" and radio.device_args.get("remote:driver") == "sdrplay"
+    if radio.driver == "sdrplay":
+        if driver != "sdrplay" and not remote_play:
+            raise ConfigError(
+                f"{where}: sdrplay requires an explicit local or remote sdrplay module"
+            )
+    elif driver == "sdrplay" or remote_play:
         raise ConfigError(f"{where}: soapy_driver sdrplay needs a separate process")
     if radio.device_args.keys() & {"driver", "serial", "label"} or any(
         not _radio_text(key) or not _radio_text(value) for key, value in radio.device_args.items()

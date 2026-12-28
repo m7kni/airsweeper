@@ -135,7 +135,11 @@ def _bind(lib: CDLL) -> None:
 
 
 def _filters(
-    driver: str, allowed_drivers: Collection[str], device_args: Mapping[str, str] | None
+    driver: str,
+    allowed_drivers: Collection[str],
+    device_args: Mapping[str, str] | None,
+    *,
+    isolated: bool = False,
 ) -> dict[bytes, bytes]:
     if (
         not driver
@@ -144,9 +148,9 @@ def _filters(
         or "\0" in driver
     ):
         raise SourceError("SoapySDR driver is not allowed")
-    if driver == "sdrplay":
-        raise SourceError("SoapySDR SDRplay needs a separate process")
     options = dict(device_args or {})
+    if not isolated and (driver == "sdrplay" or options.get("remote:driver") == "sdrplay"):
+        raise SourceError("SoapySDR SDRplay needs a separate process")
     if "driver" in options or "serial" in options or "label" in options:
         raise SourceError("SoapySDR driver, serial and label are not device arguments")
     if any(not key or not val or "\0" in key or "\0" in val for key, val in options.items()):
@@ -221,6 +225,8 @@ class Soapy:
     carry that scale through gain measurement, live DSP and SigMF metadata.
     """
 
+    _isolated = False
+
     def __init__(
         self,
         serial: str = "",
@@ -235,7 +241,7 @@ class Soapy:
         self._agc = agc
         legacy = soapy_driver is None
         driver = BLADE if soapy_driver is None else soapy_driver
-        filters = _filters(driver, allowed_drivers, device_args)
+        filters = _filters(driver, allowed_drivers, device_args, isolated=self._isolated)
         if type(channel) is not int or channel < 0:
             raise SourceError("SoapySDR RX channel must be a non-negative integer")
         if legacy and device_args:
@@ -265,6 +271,8 @@ class Soapy:
                 "select one available SoapySDR device by its exact selection arguments"
             )
         selected = choices[0]
+        if not self._isolated and selected.get(b"remote:driver") == b"sdrplay":
+            raise SourceError("SoapySDR SDRplay needs a separate process")
         self._device = lib.SoapySDRDevice_make(byref(_Args.from_pairs(selected)))
         if not self._device:
             raise SourceError("SoapySDR cannot open the device; check access and module readiness")

@@ -2,6 +2,8 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -17,6 +19,9 @@ static Args local = {3, local_keys, local_vals};
 static char *remote_keys[] = {"driver", "remote", "remote:driver", "serial"};
 static char *remote_vals[] = {"remote", "tcp://receiver.invalid:55132", "fixture", "remote-choice"};
 static Args remote = {4, remote_keys, remote_vals};
+static char *play_values[] = {"sdrplay", "isolated"};
+static Args play = {2, keys, play_values};
+static bool is_play;
 static char *modules[] = {"/modules/libbladeRFSupport.so"};
 static int device, stream, quiet;
 static bool is_local, is_remote, integer_stream;
@@ -52,7 +57,20 @@ Args *SoapySDRDevice_enumerate(const Args *filter, size_t *n) {
     *n = 0;
     if (!quiet) return NULL;
     const char *driver = arg(filter, "driver");
+    if (!strcmp(driver, "sdrplay")) {
+        if (fault("stall-open")) pause();
+        *n = 1;
+        allocated++;
+        return &play;
+    }
     if (!strcmp(driver, "remote")) {
+        if (!strcmp(arg(filter, "remote:driver"), "sdrplay") && !strcmp(arg(filter, "remote"), "receiver.invalid")) {
+            remote_vals[2] = "sdrplay";
+            remote_vals[3] = "isolated";
+            *n = 1;
+            allocated++;
+            return &remote;
+        }
         if (strcmp(arg(filter, "remote"), "receiver.invalid") ||
             strcmp(arg(filter, "remote:driver"), "fixture")) return NULL;
         *n = 1;
@@ -77,7 +95,16 @@ void *SoapySDRDevice_make(const Args *args) {
     const char *driver = arg(args, "driver");
     is_local = !strcmp(driver, "fixture");
     is_remote = !strcmp(driver, "remote");
-    if (is_local) {
+    is_play = !strcmp(driver, "sdrplay") || (is_remote && !strcmp(arg(args, "remote:driver"), "sdrplay"));
+    if (is_play) {
+        const char *path = getenv("TEST_PLAY_IQ");
+        FILE *file = path ? fopen(path, "rb") : NULL;
+        if (!file || strcmp(arg(args, "serial"), "isolated")) return NULL;
+        samples = 300001;
+        native_iq = malloc(samples * 4);
+        if (!native_iq || fread(native_iq, 4, samples, file) != samples) return NULL;
+        fclose(file);
+    } else if (is_local) {
         if (args->size != 2 || strcmp(arg(args, "path"), "receiver-slot")) return NULL;
     } else if (is_remote) {
         if (args->size != 4 || strcmp(arg(args, "remote"), "receiver.invalid") ||
@@ -90,7 +117,7 @@ void *SoapySDRDevice_make(const Args *args) {
 }
 Args SoapySDRDevice_getHardwareInfo(void *d) {
     allocated++;
-    return is_remote ? remote : found[fault("two") || fault("swapped")];
+    return is_play ? play : is_remote ? remote : found[fault("two") || fault("swapped")];
 }
 size_t SoapySDRDevice_getNumChannels(void *d, int dir) {
     return d == &device && dir == 1 ? (is_local || is_remote ? 2 : 1) : 0;
@@ -102,7 +129,11 @@ char *SoapySDRDevice_getNativeStreamFormat(void *d, int dir, size_t ch, double *
     return fault("native-format") ? "CF32" : "CS16";
 }
 void SoapySDRKwargs_clear(Args *p) { allocated--; }
-int SoapySDRDevice_unmake(void *d) { if (d == &device && !streams) opened--; return 0; }
+int SoapySDRDevice_unmake(void *d) {
+    if (d == &device && !streams) opened--;
+    if (is_play) free(native_iq);
+    return 0;
+}
 Range *SoapySDRDevice_getFrequencyRange(void *d, int dir, size_t ch, size_t *n) {
     static Range band = {40000000, 0, 1};
     band.maximum = fault("wide") ? 3000000000.0 : 300000000;
@@ -169,6 +200,8 @@ int SoapySDRDevice_activateStream(void *d, void *s, int flags, long long ns, siz
 }
 int SoapySDRDevice_readStream(void *d, void *s, void **buffers, size_t n, int *flags, long long *ns, long timeout) {
     if (!active || s != &stream || timeout <= 0 || fault("timeout")) return -1;
+    if (is_play && fault("crash-read")) _exit(23);
+    if (is_play && fault("stall-read")) pause();
     if (offset == samples - 1 && (fault("overflow") || (fault("retry") && attempts == 1))) return -4;
     if (fault("abrupt")) *flags = 8;
     if (fault("timed-agc")) {

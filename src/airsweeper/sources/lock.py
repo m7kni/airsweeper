@@ -110,6 +110,10 @@ def keys(radio: Radio) -> list[str]:
         with suppress(ValueError):
             serial = f"{int(serial, 16):016x}"
         names = [serial]
+    elif radio.driver == "sdrplay":
+        # The proprietary service belongs to the child alone. Even enumerating
+        # it here would let a blocked service stall the parent.
+        names = ["service"]
     elif radio.driver == "soapy" and radio.soapy_driver not in (None, "bladerf"):
         # A module may identify a device by a path rather than a serial. Do not
         # probe another module or use a different lock for another RX channel.
