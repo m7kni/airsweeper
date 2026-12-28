@@ -3,24 +3,34 @@ import { button, field } from "../../core/parts.js";
 import { rememberFilters } from "../../core/router.js";
 import { full } from "../../core/time.js";
 
+/** Match the API's UTC microsecond stamps without rounding a cutoff up to a report. */
+export function replayTime(ctx) {
+  const value = ctx.filters.replay?.[0];
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return;
+  const fraction = value.match(/\.(\d+)/)?.[1] || "";
+  return new Date(ms).toISOString().slice(0, -1) + fraction.padEnd(6, "0").slice(3, 6) + "Z";
+}
+
 /** Scrub between distinct reports rather than waiting through hours with no reception. */
 export function playback(points, ctx, seek) {
   const times = [...new Set(points.map((p) => p.t))].reverse();
   const end = times.length - 1;
-  const requested = Date.parse(ctx.filters.replay?.[0]);
-  const exact = times.indexOf(ctx.filters.replay?.[0]);
-  let index = exact >= 0 ? exact : Number.isFinite(requested)
-    ? Math.max(0, times.findLastIndex((t) => Date.parse(t) <= requested)) : end;
+  const requested = replayTime(ctx);
+  // A cutoff inherited from another station may precede every fix on this page.
+  // Keep it as a scrub stop, not as a report or an extra day of reception.
+  const start = requested && requested < times[0] ? -1 : 0;
+  let index = requested ? times.findLastIndex((t) => t <= requested) : end;
   let timer, speed = 1;
-  const slider = h("input", { type: "range", min: 0, max: end, value: index, "aria-label": "Replay time",
+  const slider = h("input", { type: "range", min: start, max: end, value: index, "aria-label": "Replay time",
     on: { input: () => { pause(); move(slider.valueAsNumber); } } });
   const readout = h("output");
   const play = button("Play", () => {
     if (timer) return pause();
-    if (index === end) move(0);
+    if (index === end) move(start);
     play.textContent = "Pause";
     schedule();
-  }, { cls: "small", disabled: !end });
+  }, { cls: "small", disabled: start === end });
   const rate = field("Replay speed", { name: "rate", value: 1, options: [1, 2, 4, 8].map((n) => [n, `${n}×`]),
     on: { change: (e) => { speed = Number(e.target.value); if (timer) schedule(); } } });
   const days = new Map();
@@ -30,11 +40,12 @@ export function playback(points, ctx, seek) {
   function move(i, save = true) {
     index = i;
     slider.value = i;
-    readout.textContent = full(times[i]);
+    const time = i < 0 ? requested : times[i];
+    readout.textContent = full(time);
     slider.setAttribute("aria-valuetext", readout.textContent);
-    day.querySelector("select").value = days.get(times[i].slice(0, 10));
-    seek(times[i]);
-    if (save) rememberFilters(ctx, { ...ctx.filters, replay: i === end ? undefined : times[i] });
+    day.querySelector("select").value = i < 0 ? "" : days.get(time.slice(0, 10));
+    if (save) rememberFilters(ctx, { ...ctx.filters, replay: i === end ? undefined : time });
+    seek(time);
   }
   function pause() {
     clearTimeout(timer);

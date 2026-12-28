@@ -39,7 +39,7 @@ export function overlays(redraw) {
   const density = svg("radialGradient", { id: "map-density" },
     svg("stop", { offset: "0%", "stop-color": "#ff6900", "stop-opacity": 0.55 }),
     svg("stop", { offset: "100%", "stop-color": "#ff9700", "stop-opacity": 0 }));
-  let geometry, hovered, shown = [], revision = 0;
+  let geometry, hovered, revision = 0;
   const toggle = (label, name, checked = false) => check(label, { name, checked, on: { change: redraw } });
   const heat = toggle("Reception density", "density");
   const horizon = toggle("Horizon", "horizon");
@@ -69,7 +69,6 @@ export function overlays(redraw) {
     h("div", { class: "map-controls" }, heat, horizon, hops, mask, upload, status));
 
   function draw(points, position, project, world) {
-    shown = points;
     const nodes = [svg("defs", {}, density)];
     const showHeat = enabled(heat);
     for (const p of points) {
@@ -97,14 +96,16 @@ export function overlays(redraw) {
     }
     layer.replaceChildren(...nodes);
   }
-  return { layer, controls, draw, shown: () => shown, hover(marker) { hovered = marker; redraw(); } };
+  return { layer, controls, draw, hover(marker) { hovered = marker; redraw(); } };
 }
 
 /** Send only the item references on this page, respecting isolation and replay. */
-export function downloads(shown, signal) {
+export function downloads(signal) {
+  let shown = [];
   const status = h("small", { role: "status" });
   async function save(kind) {
-    const items = shown().map(({ key, recording }) => ({ key, recording }));
+    if (!shown.length) return;
+    const items = shown.map(({ key, recording }) => ({ key, recording }));
     status.textContent = "Preparing positions…";
     try {
       const response = await fetch(`/api/v1/positions.${kind}`, { method: "POST", signal,
@@ -119,6 +120,11 @@ export function downloads(shown, signal) {
       if (!signal.aborted) status.textContent = "Cannot export these reports. Reload the map and try again.";
     }
   }
-  return h("div", { class: "map-controls" }, "Download reports:",
-    ["GeoJSON", "KML", "GPX"].map((kind) => button(kind, () => save(kind.toLowerCase()), { cls: "small" })), status);
+  const buttons = ["GeoJSON", "KML", "GPX"].map((kind) => button(kind, () => save(kind.toLowerCase()), { cls: "small" }));
+  return { controls: h("div", { class: "map-controls" }, "Download reports:", buttons, status),
+    update(points) {
+      shown = points;
+      for (const control of buttons) control.disabled = !points.length;
+      status.textContent = "";
+    } };
 }

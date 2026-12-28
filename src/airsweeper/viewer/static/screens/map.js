@@ -14,7 +14,7 @@ import { table } from "../core/rows.js";
 import { message } from "../core/states.js";
 import { full } from "../core/time.js";
 import { background } from "./map/tiles.js";
-import { playback, segments } from "./map/playback.js";
+import { playback, replayTime, segments } from "./map/playback.js";
 import { downloads, overlays } from "./map/layers.js";
 
 const SIZE = 200;
@@ -197,7 +197,6 @@ function grid(points, groups, selected, ctx, isolate) {
       marker.node.classList.toggle("current", marker.members.includes(current));
     }
     let outline = "";
-    const active = points.filter((p) => p.t <= cutoff);
     const position = (p) => screen(at.get(addressOf(p)));
     overlay.draw(active, position, ([lon, lat]) => {
       const u = (lon + 180) / 360;
@@ -260,7 +259,15 @@ function grid(points, groups, selected, ctx, isolate) {
     drag = e;
   });
   map.addEventListener("lostpointercapture", () => { drag = undefined; });
-  const replay = playback(points, ctx, (time) => { cutoff = time; redraw(); });
+  let active, onSeek;
+  const files = downloads(signal);
+  const replay = playback(points, ctx, (time) => {
+    cutoff = time;
+    active = points.filter((p) => p.t <= cutoff);
+    files.update(active);
+    onSeek?.(active);
+    redraw();
+  });
   const tracks = button("Tracks (T)", () => {
     trails = !trails;
     tracks.setAttribute("aria-pressed", trails);
@@ -295,50 +302,77 @@ function grid(points, groups, selected, ctx, isolate) {
     button("−", () => zoom(1 / 1.5), { cls: "small", aria: "Zoom out" }),
     button("Fit points", reset, { cls: "small" }), tracks, labels, status);
   replay.controls.append(colourBy);
-  const extras = [overlay.controls, downloads(overlay.shown, signal)];
-  return { zoomers, map, replay, extras, show(p) {
-    if (p.t > cutoff) replay.jump(p.t);
-    current = p;
-    if (!fitted && !visible.some((m) => m.members.includes(p))) [x, y] = at.get(addressOf(p));
-    redraw();
-  } };
+  const extras = [overlay.controls, files.controls];
+  return { zoomers, map, replay, extras,
+    observe(run) { onSeek = run; run(active); },
+    show(p) {
+      current = p;
+      if (p && !fitted && !visible.some((m) => m.members.includes(p))) [x, y] = at.get(addressOf(p));
+      redraw();
+    },
+  };
 }
 
-function mapView(points, groups, selected, ctx, isolate) {
+function mapView(points, groups, selected, ctx, isolate, sync) {
   const { filters } = ctx;
-  const { map, zoomers, show, replay, extras } = grid(points, groups, selected, ctx, isolate);
-  const legend = h("ul", { class: "map-legend" },
-    [...groups.values()].filter(({ who }) => !selected || selected === who.id).map(({ who, points }) =>
-      h("li", { style: ink(groups, who) }, h("i", { "aria-hidden": "true" }),
-        senderLink(who, filters),
-        h("small", { class: "quiet" }, `${count(points.length)} ${points.length === 1 ? "point" : "points"}`))),
-    !selected && points.some((p) => !p.station) && h("li", {}, h("i", { class: "unattributed", "aria-hidden": "true" }), "Unknown sender"));
+  const { map, zoomers, show, replay, extras, observe } = grid(points, groups, selected, ctx, isolate);
+  const legend = h("ul", { class: "map-legend" });
+  const totals = new Map();
+  for (const { who } of groups.values()) {
+    if (selected && selected !== who.id) continue;
+    const total = h("small", { class: "quiet" });
+    totals.set(who.id, total);
+    legend.append(h("li", { style: ink(groups, who) }, h("i", { "aria-hidden": "true" }), senderLink(who, filters), total));
+  }
+  const unknown = h("li", {}, h("i", { class: "unattributed", "aria-hidden": "true" }), "Unknown sender");
+  legend.append(unknown);
+  function update(active) {
+    sync(active);
+    const counts = new Map();
+    for (const { station } of active) counts.set(station?.id, (counts.get(station?.id) || 0) + 1);
+    unknown.hidden = !counts.has(undefined);
+    for (const [id, total] of totals) {
+      const n = counts.get(id) || 0;
+      total.textContent = `${count(n)} ${n === 1 ? "point" : "points"}`;
+    }
+  }
   const side = h("aside", { class: "card map-stations", "aria-label": "Stations on this page" }, h("h2", {}, "Stations"), legend);
-  if (selected) {
+  if (!selected) observe(update);
+  else {
     const ordered = [...points].reverse(); // the API presents newest first
     let index = 0;
     const readout = h("p", { class: "small", role: "status" });
     const previous = button("Previous point", () => step(-1), { cls: "small" });
     const next = button("Next point", () => step(1), { cls: "small" });
     const open = button("Open packet", () => openItem(item(ordered[index])), { cls: "small" });
+    let available;
     function step(by) {
       index += by;
       const p = ordered[index];
+      if (index >= available) return replay.jump(p.t);
       show(p);
-      readout.textContent = `Point ${index + 1} of ${ordered.length}: ${full(p.t)}`;
-      previous.disabled = index === 0;
+      readout.textContent = p ? `Point ${index + 1} of ${ordered.length}: ${full(p.t)}` : "No reports yet at this time.";
+      open.disabled = !p;
+      previous.disabled = index <= 0;
       next.disabled = index === ordered.length - 1;
     }
-    step(0);
-    side.append(h("div", { class: "map-step" }, readout, h("div", { class: "acts" }, previous, next, open)));
-    for (const [key, label, unit] of [["altitude_m", "Height", "m"], ["snr_db", "SNR", "dB"]]) {
-      const samples = ordered.flatMap((p, i) => Number.isFinite(p[key]) ? [{
-        x: Date.parse(p.t), y: p[key], breakBefore: !p.previous || !Number.isFinite(ordered[i - 1]?.[key]),
-        open: () => step(i - index),
-      }] : []);
-      if (samples.length) side.append(h("h3", {}, label), line({ label, points: samples, small: true,
-        showX: (t) => full(new Date(t).toISOString()), showY: (v) => number(v, unit), y: label }));
-    }
+    const charts = h("div");
+    side.append(h("div", { class: "map-step" }, readout, h("div", { class: "acts" }, previous, next, open)), charts);
+    observe((active) => {
+      update(active);
+      available = active.length;
+      index = Math.min(Math.max(0, index), available - 1);
+      step(0);
+      charts.replaceChildren();
+      for (const [key, label, unit] of [["altitude_m", "Height", "m"], ["snr_db", "SNR", "dB"]]) {
+        const samples = ordered.slice(0, available).flatMap((p, i) => Number.isFinite(p[key]) ? [{
+          x: Date.parse(p.t), y: p[key], breakBefore: !p.previous || !Number.isFinite(ordered[i - 1]?.[key]),
+          open: () => step(i - index),
+        }] : []);
+        if (samples.length) charts.append(h("h3", {}, label), line({ label, points: samples, small: true,
+          showX: (t) => full(new Date(t).toISOString()), showY: (v) => number(v, unit), y: label }));
+      }
+    });
   }
   return h("div", { class: "map-layout" }, h("div", {}, map, zoomers, replay.controls, extras), side);
 }
@@ -353,8 +387,9 @@ function render(view, ctx) {
   const labels = Object.entries(filters).flatMap(([name, values]) => values.map((v) => h("span", { class: "tag" }, name === "q" ? v : describe(name, v))));
   const content = h("div");
   if (tab) keepSortFocus(content, ctx.go);
-  view.append(...ctx.head("Checked location reports, not proof of who sent them.", openSearch),
-    tabs("Position view", [["Map", viewLink(undefined), !tab], ["List", viewLink("list", {}, ctx.sort || "-t"), !!tab]]),
+  const listLink = () => viewLink("list", {}, ctx.sort || "-t");
+  const navigation = tabs("Position view", [["Map", viewLink(undefined), !tab], ["List", listLink(), !!tab]]);
+  view.append(...ctx.head("Checked location reports, not proof of who sent them.", openSearch), navigation,
     h("div", { class: "map-filters", "aria-label": "Search filters" }, labels), content);
 
   function draw(reply) {
@@ -366,7 +401,9 @@ function render(view, ctx) {
     }
     const ordered = [...groups.values()].sort((a, b) => a.who.id.localeCompare(b.who.id));
     ordered.forEach((group, colour) => { group.colour = colour; });
-    const points = selected ? groups.get(selected)?.points || [] : reply.points;
+    const reports = selected ? groups.get(selected)?.points || [] : reply.points;
+    const limit = tab && replayTime(ctx);
+    const points = limit ? reports.filter((p) => p.t <= limit) : reports;
     const gaps = points.filter((p) => p.gap).length;
     const where = reply.searched_back_to && full(reply.searched_back_to);
     const pages = h("div", { class: "acts map-pages" },
@@ -387,10 +424,15 @@ function render(view, ctx) {
       "Drag to pan. Scroll to zoom at the pointer. Unknown senders never join a trail. ",
       `Trails stop at gaps over ${reply.gap_seconds / 3600} hours and at batch boundaries.`,
       gaps ? ` ${count(gaps)} ${gaps === 1 ? "gap" : "gaps"} in these reports.` : "");
-    content.replaceChildren(h("div", { class: "map-controls" }, picker,
-      h("p", { class: "quiet small", role: "status" }, `${count(points.length)} ${points.length === 1 ? "position" : "positions"} on this page`)),
+    const total = h("p", { class: "quiet small", role: "status" });
+    function sync(active) {
+      navigation.lastElementChild.href = listLink();
+      total.textContent = `${count(active.length)} ${active.length === 1 ? "position" : "positions"} on this page`;
+    }
+    sync(points);
+    content.replaceChildren(h("div", { class: "map-controls" }, picker, total),
       ...reply.notes.map((note) => h("p", { class: "quiet small" }, note)),
-      ...(info ? [info] : []), points.length ? tab ? list(points, ctx) : mapView(points, groups, selected, ctx, isolate) : empty, pages);
+      ...(info ? [info] : []), points.length ? tab ? list(points, ctx) : mapView(points, groups, selected, ctx, isolate, sync) : empty, pages);
   }
 
   async function load() {
