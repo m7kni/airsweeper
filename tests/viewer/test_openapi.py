@@ -189,7 +189,11 @@ def test_registered_routes_and_fields(tmp_path: Path) -> None:
         if isinstance(route, Route)
         for method in route.methods or ()
     }
+    # The shell reads its public options at the root, outside the versioned API.
+    assert set(document["paths"]["/client.json"]) == {"get", "head"}
     assert registered == described - {
+        "GET /client.json",
+        "HEAD /client.json",
         "GET /healthz",
         "HEAD /healthz",
         "GET /readyz",

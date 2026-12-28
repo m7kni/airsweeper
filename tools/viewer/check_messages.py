@@ -192,6 +192,22 @@ def check(page: Page, viewer: Viewer) -> None:
     words(page, viewer, recording, keys)
     other_lists(page, viewer, recording, keys)
     detail_and_links(page, viewer, recording, keys)
+    visit(page, viewer, f"#/messages?recording={recording}&field.speed=1200")
+    viewer.tab_to(page, page.get_by_role("link", name="Protocol reports"))
+    page.keyboard.press("Enter")
+    assert listed(page, 6) == [(keys[i], recording) for i in (19, 18, 17, 16, 15, 13)]
+    reports = page.get_by_role("table", name="Protocol reports")
+    for part in (
+        "Report: UI",
+        "Frame: AVLC",
+        "Label: EX",
+        "Block: 3",
+        "Spreading factor: 8",
+        "Hop limit: 2",
+        "Frame: 52 · Temperature (C): -4.5",
+    ):
+        expect(reports).to_contain_text(part)
+    expect(page.get_by_role("group", name="Pager filters")).to_be_hidden()
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:

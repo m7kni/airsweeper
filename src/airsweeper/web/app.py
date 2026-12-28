@@ -96,8 +96,12 @@ class Guard:
         refused: Any = None,
         *,
         loopback_only: bool = False,
+        collector_origin: str = "",
     ) -> None:
         self.app = app
+        self.headers = HEADERS.copy()
+        if collector_origin:
+            self.headers["content-security-policy"] += f"; connect-src 'self' {collector_origin}"
         self.hosts = {_name(host) for host in hosts} | LOCAL
         self.loopback_only = loopback_only
         self.refused = refused or {
@@ -118,7 +122,7 @@ class Guard:
 
         async def with_headers(message: Any) -> None:
             if message["type"] == "http.response.start":
-                extra = [(k.encode(), v.encode()) for k, v in HEADERS.items()]
+                extra = [(k.encode(), v.encode()) for k, v in self.headers.items()]
                 message["headers"] = [*message.get("headers", []), *extra]
             await send(message)
 

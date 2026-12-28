@@ -5,7 +5,7 @@ from pathlib import Path
 
 import psycopg
 
-from airsweeper import listen_search, listen_store
+from airsweeper import listen_search, listen_sondes, listen_store
 from tests.viewer import data
 
 ORIGINAL = "Bring the reed basket"
@@ -16,6 +16,18 @@ PAGER = {
 VARIANTS = {
     "address": "EX-P02", "function": 3, "speed": 2400, "certainty": "uncertain", "corrected_bits": 0,
 }  # fmt: skip
+
+
+def reports(made: data.Recording) -> None:
+    """Add invented public frame metadata without message documents."""
+    made.heard("acars", 15, decoded={"mode": "2", "label": "EX", "block_id": "3"})
+    made.heard("vdl2", 16, decoded={"type": "AVLC"})
+    made.heard("lora", 17, decoded={"type": "PHY frame", "factor": 8, "symbol_rate": 488.28125})
+    made.heard("meshtastic", 18, decoded={"type": "PHY frame", "hop_limit": 2})
+    [sonde] = listen_sondes.records(
+        b'{"id":"EX-S","type":"RS41","frame":52,"temp":-4.5,"humidity":68}', "rs41"
+    )
+    made.heard("rs41", 19, decoded=sonde)
 
 
 def load(pg: psycopg.Connection, folder: Path) -> tuple[str, dict[int, str]]:
@@ -50,8 +62,9 @@ def load(pg: psycopg.Connection, folder: Path) -> tuple[str, dict[int, str]]:
         "dmr-data", 12,
         decoded={**dmr, "type": "packet header", "packet_format": 3, "payload_state": "incomplete"},
     )  # fmt: skip
-    made.heard("aprs", 13, decoded={"type": "comment", "text": "Invented packet comment"})
+    made.heard("aprs", 13, decoded={"type": "UI", "text": "Invented packet comment"})
     made.heard("pocsag", 14, decoded={**PAGER, "text": "   "})
+    reports(made)
     path = folder / "messages.db"
     with listen_store.run(path, {}) as (db, run):
         listen_store.insert(db, run, data.AUDIO, made.rows, made.source)

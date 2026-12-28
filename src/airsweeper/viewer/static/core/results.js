@@ -14,7 +14,7 @@
 //   from to     a moment with its zone      encrypted routine    yes or no
 //   text said note name place correction    a word in that place
 //   field.NAME  a decoder's own field, such as field.opcode=4
-//   message_group    messages, pages (address only), or batches
+//   message_group    messages, pages (address only), batches or reports
 // A name that is not here is an error on the page, because leaving it out would show too much.
 //
 // A row opens its item through core/rows.js, as {key, rec}. The detail panel follows the address.
@@ -49,7 +49,7 @@ const PLACES = ["text", "said", "note", "name", "place", "correction"];
 // Words for the values. The maps have no prototype, because a value may be called "constructor".
 export const KINDS = { __proto__: null, call: "Calls", message: "Messages", signal: "Unknown signals", frame: "Routine frames" };
 export const STATES = { __proto__: null, passed: "Check passed", failed: "Check failed", none: "No check" };
-export const MESSAGE_GROUPS = { __proto__: null, messages: "Messages", pages: "Pages without text", batches: "Batch checks" };
+export const MESSAGE_GROUPS = { __proto__: null, messages: "Messages", pages: "Pages without text", batches: "Batch checks", reports: "Protocol reports" };
 export const HAS = { __proto__: null, audio: "Sound", note: "Note", tag: "Tag", favourite: "Favourite", correction: "Correction", position: "Position" };
 const NAMES = {
   __proto__: null, type: "Type", receiver: "Receiver", recording: "Recording", decoder: "Decoder", frame: "Frame type",

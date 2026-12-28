@@ -2,6 +2,18 @@
 
 airsweeper itself is under the MIT licence (`LICENSE`). The container image also holds other people's work, which keeps its own licence. The image as a whole is therefore not "MIT".
 
+## Viewer browser bundles
+
+The viewer serves these optional [Grafana Faro](https://github.com/grafana/faro-web-sdk) scripts locally. Each file is the unmodified `dist/bundle` IIFE from the named npm package. Check upstream licences before replacing all three together, verify the SHA-256 values and run `just viewer-check faro faro_delivery`.
+
+| Package | Version | SHA-256 |
+| --- | --- | --- |
+| `@grafana/faro-web-sdk` | 2.18.0 | `d061461da352f997c4a4c3b035abb19d41e03dc1cad346c9b7a35f89250488c5` |
+| `@grafana/faro-web-tracing` | 2.18.0 | `a151e99ace775347d006d53533bfd15d63de8a95ba33962d9d1065469a895498` |
+| `@grafana/faro-instrumentation-replay` | 2.18.0 | `d5e05a14196e5184a939da8583a8673b0a3a28329af868b0228eba93a4160b00` |
+
+Faro, OpenTelemetry and web-vitals use Apache-2.0. The SDK uses ua-parser-js 1.0.42 (MIT), not its later major release. Replay includes the Grafana fork of rrweb (MIT) and Microsoft helpers with their notice in the script. See the [licence texts](src/airsweeper/viewer/static/vendor/faro-LICENSE).
+
 ## Programs in the image
 
 airsweeper runs these as separate programs, or loads them as separate libraries. Apart from FFmpeg, they are unmodified Debian packages. Their licence texts are in the image under `/usr/share/doc/<package>/copyright`.

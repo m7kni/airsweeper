@@ -444,6 +444,43 @@ async def walk(
     return Found(rows, at, items.stretch if items else stretch)
 
 
+async def _term_ids(conn: AsyncConnection, match: Match, *, live: bool) -> list[str]:
+    parts = []
+    if live:
+        # Reports include live party links and edits before the worker catches up.
+        # Either all terms match the search text, or at least one matches a link
+        # or edit. The full predicate rejects stale search rows.
+        if all(term.columns for term in match.terms):
+            words = " AND ".join(term.words for term in match.terms)
+            parts.append(f"SELECT s.event FROM viewer_derived.search_item s WHERE {words}")
+        parties = sorted({one.party for term in match.terms for one in term.people})
+    else:
+        by_row, parties = await _ways(conn, match)
+        if by_row:
+            parts.append(f"""SELECT c.id FROM viewer_derived.search_item s JOIN recording o ON o.uid=s.recording
+                JOIN event c ON c.recording_id=o.id AND c.uid=s.uid AND c.id=s.event
+                WHERE {" AND ".join(match.hints)}""")
+    if parties:
+        numbers = ",".join(map(str, parties))
+        parts.append(f"SELECT event_id FROM event_party WHERE party_id IN ({numbers})")
+    if match.touched:
+        parts.append(f"SELECT e.id FROM {_OWNED} WHERE {' OR '.join(match.touched)}")
+    return parts
+
+
+async def follow_source(conn: AsyncConnection, match: Match, *, live: bool) -> str:
+    """Seek each possible word or identity hit once, even on the monthly event view."""
+    if not match.terms or match.nothing:
+        return "event"
+    parts = await _term_ids(conn, match, live=live)
+    if not parts:
+        return "(SELECT * FROM event WHERE false)"
+    # Even a single source can return an event more than once. OFFSET 0
+    # keeps the id lookup inside each arm of the monthly UNION ALL.
+    return f"""(SELECT DISTINCT id FROM ({" UNION ALL ".join(parts)}) hits(id)) wanted
+        CROSS JOIN LATERAL (SELECT * FROM event WHERE id=wanted.id OFFSET 0)"""
+
+
 async def candidates(conn: AsyncConnection, match: Match) -> str:
     """SQL that is true for every match and that PostgreSQL can answer from a small table.
 
@@ -455,20 +492,10 @@ async def candidates(conn: AsyncConnection, match: Match) -> str:
         """(r.uid,e.uid) IN (SELECT v.recording,left(v.key,32)::uuid FROM viewer.item v WHERE {})"""
     )
     by_number = "e.id IN ({})"
-    row = """SELECT c.id FROM viewer_derived.search_item s JOIN recording o ON o.uid=s.recording
-        JOIN event c ON c.recording_id=o.id AND c.uid=s.uid AND c.id=s.event WHERE {}"""
     if match.edits:
         return by_edit.format(" AND ".join(match.edits))
     if match.terms:
-        parts = []
-        by_row, parties = await _ways(conn, match)
-        if by_row:
-            parts.append(row.format(" AND ".join(match.hints)))
-        if parties:
-            numbers = ",".join(map(str, parties))
-            parts.append(f"SELECT event_id FROM event_party WHERE party_id IN ({numbers})")
-        if match.touched:
-            parts.append(f"SELECT e.id FROM {_OWNED} WHERE {' OR '.join(match.touched)}")
+        parts = await _term_ids(conn, match, live=False)
         if not parts:
             return "FALSE"
         return by_number.format(" UNION ".join(parts))

@@ -93,6 +93,7 @@ SCHEMAS = {
         sound=nullable(B),  # Redacted on encrypted messages.
         optional={
             "unconfirmed": B,
+            "report": S,
             "text_state": enum("available", "hidden", "absent"),
             "payload_state": nullable(enum("complete", "incomplete", "encrypted")),
         },
@@ -268,7 +269,7 @@ OPERATIONS = {
     "GET /messages": op(
         obj(**_RESULT, items=arr(ref("MessagePreview"))),
         query=_LIST,
-        description="The filter defaults to message_group messages. Batches can omit preview states. "
+        description="The filter defaults to message_group messages. Batches and reports can omit preview states. "
         "Use the returned filter and marker with /search/count.",
     ),
     **{

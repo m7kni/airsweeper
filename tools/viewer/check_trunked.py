@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
 
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import Locator, Page, Response, expect
 
 from tests.viewer.data import trunked
 from tools.viewer.check_calls import keys, load
@@ -158,6 +158,36 @@ def _paging(page: Page, viewer: Viewer) -> None:
     expect(page.get_by_role("table", name="Frames", exact=True)).to_contain_text("NXDN")
 
 
+def _signalling_count(page: Page, response: Response) -> None:
+    """A bounded identity scan may need several requests, even for this one minute."""
+    total = page.locator("#trunk-total")
+    further = page.get_by_role("button", name="Count further")
+    marker = None
+    counted = 0
+    before = None
+    # This fixture has at most one distinct timestamp per second, including ties.
+    for _ in range(61):
+        assert response.ok, response.text()
+        data = response.json()
+        if marker is None:
+            marker = data["marker"]
+        assert marker and data["marker"] == marker
+        counted += data["events"]
+        if not data["after"]:
+            assert data["count_state"] == "exact" and counted == 66
+            expect(total).to_have_text("66 frames")
+            expect(further).to_have_count(0)
+            return
+        edge = datetime.fromisoformat(data["searched_back_to"])
+        assert before is None or edge < before
+        before = edge
+        expect(total).to_contain_text(f"At least {counted} frame")
+        with page.expect_response("**/api/v1/trunked/summary?*") as reply:
+            further.press("Enter")
+        response = reply.value
+    raise AssertionError("Signalling count never reached the start of the minute")
+
+
 def _filters(page: Page, viewer: Viewer) -> None:
     page.clock.set_fixed_time(trunked.START + timedelta(days=1))
     page.goto(viewer.url + address(tab="frames", group=trunked.GROUP))
@@ -187,9 +217,10 @@ def _filters(page: Page, viewer: Viewer) -> None:
     ):
         page.get_by_label(label, exact=True).fill(value)
     page.get_by_label("Protection", exact=True).select_option("false")
-    page.get_by_role("button", name="Apply filters").click()
+    with page.expect_response("**/api/v1/trunked/summary?*") as reply:
+        page.get_by_role("button", name="Apply filters").click()
     expect(page.get_by_role("button", name="Remove the filter Network: 72")).to_be_visible()
-    expect(total).to_have_text("66 frames")
+    _signalling_count(page, reply.value)
     page.get_by_label("Site", exact=True).fill("99")
     page.get_by_role("button", name="Apply filters").click()
     expect(page.get_by_text("No frames matched", exact=True)).to_be_visible()

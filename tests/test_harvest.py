@@ -1012,7 +1012,83 @@ def test_two_workers_resume_cannot_publish_protected_audio(tmp_path: Path) -> No
     assert not (tmp_path / "intervals").exists()
 
 
-def test_backfill_continues_past_corrupt_recording(tmp_path: Path) -> None:
+def test_parallel_backfill(tmp_path: Path, capsys) -> None:
+    """Replay the same indexed recordings and compare event order and resume state."""
+    import shutil
+
+    paths = []
+    for seed in (31, 32, 33):
+        meta, reader = record(
+            tmp_path,
+            [Placement(generators()["pocsag"], ACTIVE, 24)],
+            seconds=4,
+            centre_hz=CENTRE,
+            rate_hz=200_000,
+            seed=seed,
+            name=f"case{seed}",
+        )
+        reader.close()
+        paths.append(str((tmp_path / meta.file).with_suffix(".sigmf-meta")))
+    serial = tmp_path / "serial"
+    parallel = tmp_path / "parallel"
+    assert (
+        main(
+            [
+                "harvest",
+                "--retain",
+                "--data",
+                str(serial),
+                "--channel",
+                f"{ACTIVE}:15000:observe",
+                *paths,
+            ]
+        )
+        == 0
+    )
+    shutil.copytree(serial, parallel)
+
+    def replay(folder, jobs):
+        args = [
+            "backfill",
+            "--data",
+            str(folder),
+            "--reader",
+            "pocsag",
+            "--kind",
+            "signal",
+            "--jobs",
+            str(jobs),
+            "--apply",
+        ]
+        capsys.readouterr()
+        assert main(args) == 0
+        report = capsys.readouterr().out
+        assert "3 outstanding cuts" in report
+        with closing(sqlite3.connect(folder / "harvest.db")) as db:
+            messages = db.execute(
+                "select event_key,fields from messages where passed order by rowid"
+            ).fetchall()
+            assert messages
+            state = db.execute(
+                "select * from interval_work where decoder='pocsag' order by path"
+            ).fetchall()
+            assert [(row[0], row[-1]) for row in state] == [(path, "found") for path in paths]
+        assert main(args) == 0
+        assert "0 outstanding cuts" in capsys.readouterr().out
+        return report, messages, state
+
+    assert replay(serial, 1) == replay(parallel, 2)
+
+
+@pytest.mark.parametrize("jobs", ["-1", "0", "65", "1.5"])
+def test_parallel_backfill_invalid_jobs(jobs: str) -> None:
+    with pytest.raises(SystemExit) as error:
+        main(["backfill", "--reader", "pocsag", "--jobs", jobs])
+    assert error.value.code == 2
+
+
+@pytest.mark.parametrize("options", [[], ["--jobs", "2"]])
+def test_backfill_continues_past_corrupt_recording(tmp_path: Path, options) -> None:
     import json
 
     paths = []
@@ -1060,6 +1136,7 @@ def test_backfill_continues_past_corrupt_recording(tmp_path: Path) -> None:
             "--reader",
             "pocsag",
             "--apply",
+            *options,
         ]
         for attempt in (1, 2):
             assert main(args) == 1

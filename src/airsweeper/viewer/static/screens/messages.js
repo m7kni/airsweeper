@@ -1,4 +1,4 @@
-// Messages, address-only pages and batch checks are three views of the shared Search list.
+// The message lists share Search filters, counts and cursors.
 import { link } from "../core/address.js";
 import { h } from "../core/dom.js";
 import { mhz } from "../core/format.js";
@@ -37,7 +37,7 @@ function controls(ctx, group) {
     group === "messages" && field("Words", { name: "q", type: "search", value: names("q") }),
     group === "messages" && field("Match", { name: "mode", "aria-label": "Match", value: names("mode"), options: [["exact", "Exact"], ["fuzzy", "Fuzzy"]] }),
     field("Check", { name: "check", "aria-label": "Check", value: names("check"), options: CHECK }),
-    group !== "batches" && h("fieldset", {}, h("legend", {}, "Pager filters"),
+    (group === "messages" || group === "pages") && h("fieldset", {}, h("legend", {}, "Pager filters"),
       PAGER.map(([label, key]) => field(label, { name: `field.${key}`, value: names(`field.${key}`), ...FORM[key] }))),
     h("button", { class: "btn main", type: "submit" }, "Apply filters"));
 }
@@ -66,10 +66,12 @@ function preview(row) {
 function columns(group) {
   return [
     { label: "Time", cell: when, cls: "message-time" },
-    group !== "batches" && { label: "Text", cell: preview, cls: "message-words" },
+    group === "reports" && { label: "Report", cls: "message-words",
+      cell: (row) => [STATE[row.payload_state] || row.report || "No summary available", signal(row)] },
+    (group === "messages" || group === "pages") && { label: "Text", cell: preview, cls: "message-words" },
     { label: "Type", cell: (row) => [row.title, group === "batches" && signal(row)] },
     group === "messages" && { label: roleHeading("sender"), cell: (row) => people(row, ["sender", "source"]) },
-    group !== "batches" && { label: roleHeading("receiver"), cell: (row) => people(row, ["receiver", "destination", "recipient", "group"]) },
+    (group === "messages" || group === "pages") && { label: roleHeading("receiver"), cell: (row) => people(row, ["receiver", "destination", "recipient", "group"]) },
     { label: "Check", cell: check },
   ].filter(Boolean);
 }
@@ -81,6 +83,7 @@ function render(view, ctx) {
   });
   const words = {
     messages: "Choose Fuzzy to allow small spelling differences. A passed header check does not mean the handset text was assembled.",
+    reports: "APRS, ACARS, VDL2, LoRa, mesh and radiosonde reports. Select a row for details.",
     pages: "These pages have an address, but no message text was read.",
     batches: "These checks cover words in a batch. They do not establish a page or a message.",
   };
@@ -90,7 +93,10 @@ function render(view, ctx) {
       delete filters.q;
       delete filters.mode;
     }
-    if (tab === "batches") for (const [, key] of PAGER) delete filters[`field.${key}`];
+    if (tab === "batches" || tab === "reports") {
+      for (const [, key] of PAGER) delete filters[`field.${key}`];
+    }
+    if (tab === "reports" && filters.type?.every((type) => ["pocsag", "flex"].includes(type))) delete filters.type;
     return link("messages", { tab: tab === "messages" ? undefined : tab, filters });
   }
   view.append(...ctx.head(), h("section", { class: "message-list", "aria-label": MESSAGE_GROUPS[group] },
