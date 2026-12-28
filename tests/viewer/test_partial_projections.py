@@ -2,6 +2,7 @@
 
 import pytest
 
+from airsweeper import cli
 from airsweeper.synth import paging
 from tests.viewer.data import Recording, calls
 from tests.viewer.test_alerts import enable, inbox, preview
@@ -73,3 +74,45 @@ def test_partial_never_affects_alerts(world: World, when: str) -> None:
     else:
         [(key,)] = world.pg.execute("SELECT event_key FROM radio.event WHERE checked='passed'")
         assert [item["key"] for item in unread["items"]] == [key]
+
+
+def test_partial_projection_upgrade(world: World) -> None:
+    made = Recording("upgrade", "EX-T", calls.SIX, calls.CHANNEL)
+    page = {"address": paging.DIGITS, "locator": "EX-Place"}
+    grant = {"grant": True, "channel": 7}
+    for mode, second, data in (("pocsag", 1, page), ("dmr", 2, grant)):
+        made.add(
+            "messages",
+            mode,
+            second,
+            passed=False,
+            decoded=data,
+            partial_decode={"reason": "check_failed"},
+        )
+        made.heard(mode, second, frequency_hz=made.centre + 200, decoded=data)
+    load(world, made)
+    pg = world.pg
+    # Recreate the old projections by hiding the marker during refresh only.
+    # The load stamp must not change when the worker sees the marker again.
+    pg.execute("UPDATE radio.event SET fields=fields-'partial_decode' WHERE checked='failed'")
+    keys = [key for (key,) in pg.execute("SELECT event_key FROM radio.event")]
+    client = world.browser()
+    change(client, "tag", True, *keys, tag="Keep")
+    catch_up(world)
+    pg.execute("""UPDATE radio.event SET fields=fields ||
+        '{"partial_decode":{"reason":"check_failed"}}'::jsonb WHERE checked='failed'""")
+    pg.execute("DELETE FROM viewer_derived.migration WHERE name='0101_partial-projections'")
+
+    def cached():
+        return pg.execute("""SELECT
+            (SELECT count(*) FROM viewer_derived.search_item WHERE place='EX-Place'),
+            (SELECT count(*) FROM viewer_derived.tuning),
+            (SELECT sum(n) FROM viewer_derived.trunked_hour WHERE activity='grant'),
+            (SELECT sum(n) FROM viewer_derived.trunked_channel)""").fetchone()
+
+    assert cached() == (2, 2, 2, 2)
+    for _ in range(2):
+        assert cli.main(["viewer", "migrate", "--config", str(world.config)]) == cli.OK
+        catch_up(world)
+        assert cached() == (1, 0, 1, 1)
+        assert ask(client, "summary", view="overview")["frames"] == 1
