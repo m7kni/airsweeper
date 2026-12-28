@@ -405,19 +405,29 @@ class Dsd:
                 )
             )
         for pair, event_slot, label in sorted(encrypted):
-            # DSD events have no recording time. A repeated pair
-            # cannot tell us which WAV the event belongs to.
             indices = wave_indices[pair]
+            # DSD events have no time. Distinguish parallel slots from
+            # successive calls on one known slot, which need timed evidence.
+            parallel = False
             if tx.mode == "dmr":
+                channels = {calls[i].slot for i in indices}
+                parallel = len(indices) > 1 and (len(channels) > 1 or None in channels)
                 indices = [
                     i
                     for i in indices
-                    if (not event_slot or calls[i].slot == event_slot)
-                    and (not label or calls[i].code == label)
+                    if (not event_slot or calls[i].slot in (None, event_slot))
+                    and (not label or calls[i].code == label or (parallel and not calls[i].code))
                 ]
-            if len(indices) == 1 and all(v not in ("", "0") for v in pair):
-                i = indices[0]
-                calls[i] = replace(calls[i], wav=None, encrypted=True)
+            if (
+                indices
+                and (len(indices) == 1 or parallel)
+                and all(v not in ("", "0") for v in pair)
+            ):
+                for i in indices:
+                    wav = calls[i].wav
+                    if tx.mode == "dmr" and wav is not None:
+                        wav.unlink()
+                    calls[i] = replace(calls[i], wav=None, encrypted=True)
                 continue
             calls.append(
                 Call(
