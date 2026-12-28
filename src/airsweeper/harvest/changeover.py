@@ -20,7 +20,8 @@ def _owner(previous, ordinal):
 
 def lock(pg):
     """Take the operator lock before taking a snapshot. Closing the connection releases it."""
-    if not pg.execute("SELECT pg_try_advisory_lock(119323302)").fetchone()[0]:
+    # listen_embed.py holds 119323302 for embedding reservations.
+    if not pg.execute("SELECT pg_try_advisory_lock(119323304)").fetchone()[0]:
         raise leases.PlanError("another release move is active")
 
 
