@@ -508,6 +508,42 @@ def test_tunings_and_a_large_load_have_one_summary(world: World) -> None:
     preview(client, {"name": "Page check", "search": {"q": "type:pocsag"}}, 1000)
 
 
+def test_digest_survives_listener_outage(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    received = []
+
+    class Listener(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(503 if len(received) == 1 else 204)
+            self.end_headers()
+
+    client = world.browser()
+    key = enable(client, name="Pages", when="word", word="lantern")
+    with HTTPServer(("127.0.0.1", 0), Listener) as server:
+        listener = Thread(target=server.serve_forever, daemon=True)
+        listener.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/digest"
+            monkeypatch.setattr(jobs, "settings", replace(world.settings, alert_webhook=url))
+            world.load("batch", ("paper lantern", 2), ("blue lantern", 3))
+            catch_up(world)
+            on(world, alerts.notify)
+            row = world.pg.execute("""SELECT count,failures,due>now(),token IS NULL
+                FROM viewer.alert_delivery""").fetchall()
+            assert row == [(2, 1, True, True)]
+            post(client, f"/{key}/off", {})
+            on(world, alerts.deliver)
+            assert len(received) == 1
+            world.pg.execute("UPDATE viewer.alert_delivery SET due=now()")
+            on(world, alerts.deliver)
+            on(world, alerts.deliver)
+        finally:
+            server.shutdown()
+            listener.join(5)
+    assert received == [{"title": "airsweeper alerts", "count": 2, "link": "/#/alerts"}] * 2
+    assert not world.pg.execute("SELECT FROM viewer.alert_delivery").fetchall()
+
+
 def test_local_digest_contains_no_user_or_message_text(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
