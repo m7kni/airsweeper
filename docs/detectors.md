@@ -39,9 +39,9 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
-| Receiver artefact: centre spike | not measured | nothing | - | A line at the exact centre of the recording, made by the receiver itself. |
+| Receiver artefact: centre spike | good | synthetic recordings | - | A line at the exact centre of the recording, made by the receiver itself. |
 | Receiver artefact: mirror image | not measured | nothing | - | A weak copy of a strong signal on the other side of the centre, made by the receiver itself. |
-| Receiver artefact: overload | not measured | nothing | - | The receiver was driven too hard, so parts of this slice may not be real. |
+| Receiver artefact: overload | good | synthetic recordings | - | The receiver was driven too hard, so parts of this slice may not be real. |
 | Edge of a strong neighbour | not measured | nothing | - | Weak power beside a signal at least 30 dB stronger that is on air at the same time. It comes from that transmitter or from the receiver, and is not a signal of its own. |
 
 ## aviation
@@ -70,6 +70,13 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | Paired 5 kbaud bursts | good | synthetic recordings | - | Long and short bursts with separate clock fits, repeated on a half-second grid. Format measured, no checksum. |
 | Repeated 24-bit pulse positions | misses some | synthetic recordings | - | Three matching rows with short pulses and a longer separator. Format measured, no checksum. |
 | Repeated 36-bit pulse positions | misses some | synthetic recordings | - | Three matching rows with half-millisecond pulses. Format measured, no checksum. |
+
+## calling
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| FleetSync | good | synthetic recordings | - | Short fleet calling messages on narrow FM, sent as two audio tones with a cyclic check and even parity. |
+| MDC1200 | good | synthetic recordings | - | Short unit signalling bursts on a narrow FM voice channel, with a 40-bit sync word and checked interleaved data. |
 
 ## cc50
 
@@ -140,6 +147,12 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | APRS | good | synthetic recordings | - | Radio amateurs' short reports of position, weather, status and messages. |
 | Packet radio, 1200 baud | good | synthetic recordings | - | Radio amateurs' data packets, sent as two audio tones over an FM radio. |
 | Packet radio, 9600 baud | good | synthetic recordings | - | Radio amateurs' data packets at a higher speed, also used by small satellites. |
+
+## homematic
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| Homematic-style wake-up burst | good | synthetic recordings | - | About 360 ms of alternating tones at 10 kbaud followed by repeated E9CA sync. This measures wake-up timing, not the product or the message. Ordinary short packets keep their generic name. |
 
 ## interference
 
@@ -265,6 +278,7 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | Hopping packet at 23000 baud | good | synthetic recordings | - | A 64-byte packet with Si443x sync and CRC-16/ARC. A packet on one channel identifies the format. It cannot establish the hop sequence. |
 | FSK telemetry with 2504 prefix | good | synthetic recordings | - | A 128-bit frame at 100000 baud with alternating training symbols and a relationship between three fields. No checksum is known. |
 | FSK device | good | synthetic recordings | - | A sensor, alarm or remote control that sends short bursts of data by shifting between two frequencies. |
+| KNX RF Ready | good | synthetic recordings | - | Building controls such as switches, blinds and lighting. These telegrams share the wireless M-Bus S-mode waveform but carry a KNX link header. |
 | 433.92 MHz packet at 7812.5 bit/s | good | synthetic recordings | - | Two tones carry Manchester pairs behind a mark that breaks the pair rule. A CRC-8 checks 14 or 17 octets. The product and the meaning of the octets are unknown. |
 | EN 13757 format A at 2400 baud | good | synthetic recordings | - | Mode N sync and a separate CRC-16 for each block. The counts show how many blocks passed, including the first. |
 | EN 13757 mode N format B | good | synthetic recordings | - | The format B marker and a checksum over a complete frame at 2400 or 4800 baud. No readings are kept. |
@@ -347,7 +361,6 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | GSM at 1,800 MHz | The sweep reports GSM on this band without a separate name for the band. | The same system as GSM, on a higher band. |
 | HD Radio | The FM broadcast check does not identify the digital sidebands. | Digital radio alongside an analogue broadcast. |
 | HFDL | The sweep does not check for HFDL frame patterns. | Aircraft data link on short wave. |
-| Homematic, EnOcean and similar | You can select EnOcean when listening. The sweep groups devices that rtl_433 recognises by function, not by home automation protocol. | Home automation at 868 MHz. |
 | HRIT | Reception usually needs a dish aimed at the satellite. | Pictures from weather satellites that stay in one place. |
 | HRPT | Reception usually needs a directional aerial that follows the satellite. | Full-quality weather satellite pictures near 1.7 GHz. |
 | iDEN | The mobile network checks do not cover iDEN signalling. | An older trunked phone and radio system. |
