@@ -292,6 +292,7 @@ def process(db, run, config, call, counts, gpu):
                     last = rows[-1]["id"]
             except BlockingIOError:
                 counts["deferred"] += 1
+                service_metrics.transcript("deferred")
                 return
     if not counts["deferred"] and not counts["failed"]:
         telemetry.oldest(None)

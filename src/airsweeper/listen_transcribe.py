@@ -432,6 +432,7 @@ def _process(
             if telemetry.enabled():
                 age()
             counts["deferred"] += 1
+            service_metrics.transcript("deferred")
             return
 
 
