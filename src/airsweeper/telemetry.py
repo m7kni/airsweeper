@@ -26,7 +26,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from airsweeper import __version__
-from airsweeper.diagnostics import reader_job
+from airsweeper.diagnostics import child_env, reader_job
 
 _PHASES = (
     "idle",
@@ -387,7 +387,10 @@ def start(recording=None, parent=None, *, kind="recording"):
                     is_remote=True,
                     trace_flags=trace.TraceFlags(parent.get("traceFlags", 1)),
                 )
-                ctx = trace.set_span_in_context(trace.NonRecordingSpan(remote), ctx)
+                # A loop links its next unit of work without passing on the
+                # process trace ID or its sampling decision.
+                if kind == "worker" or parent.get("linkOnly") is not True:
+                    ctx = trace.set_span_in_context(trace.NonRecordingSpan(remote), ctx)
                 links = [trace.Link(remote)]
             name = os.path.basename(os.fspath(recording)) if recording else ""
             if not re.fullmatch(
@@ -1002,7 +1005,8 @@ def main():
     begin = time.monotonic()
     try:
         # The child keeps the original stdin and stdout. Forward stderr as it arrives.
-        with subprocess.Popen(cmd, stderr=subprocess.PIPE) as child:
+        env = os.environ | child_env(task.token)
+        with subprocess.Popen(cmd, stderr=subprocess.PIPE, env=env) as child:
             previous = signal.getsignal(signal.SIGTERM)
 
             def forward(sig, _frame):

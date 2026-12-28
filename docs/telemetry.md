@@ -52,7 +52,9 @@ The collector should print counts for traces, logs and metrics. Stop it with Ctr
 
 ## Find a slow recording
 
-Start with a command span. For analysis, each recording has a child span. Follow its worker spans to see preparation and examination. Each process owns its providers. Jobs carry the trace context to the child, so simultaneous jobs remain distinct. A stage span summarises the work at the end of the job. Read `radio.duration` for total seconds spent in the stage.
+For continuous analysis or capture under `run`, search for a `recording` root by duration. Each recording gets its own sampling decision and links to the process span. You can inspect a completed recording before the process stops. Follow its worker spans to see preparation and examination.
+
+For a bounded command such as a single analysis batch, start with the `command` span and look for its `recording` children. An airsweeper command started by the telemetry wrapper shares the wrapper's trace. A stage span summarises the work at the end of the job. Read `radio.duration` for total seconds spent in the stage.
 
 - Compare `radio.job.files.done`, `radio.job.seconds.done` and `radio.job.speed`. A speed of 2 means two seconds of recording processed per second of elapsed time in that process.
 - Group `radio.job.stage.duration` by `radio.phase` and `radio.decoder`. Timings can overlap. `capture` covers recording new samples, while `process` tracks work on a saved recording.

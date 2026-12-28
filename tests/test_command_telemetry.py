@@ -112,6 +112,24 @@ def test_loop_traces_link_each_recording_to_process(receiver):
         assert worker.parent_span_id == root.span_id
 
 
+def test_continuous_analysis_samples_independently(receiver, monkeypatch):
+    from opentelemetry.sdk.trace.id_generator import RandomIdGenerator
+
+    monkeypatch.setenv("OTEL_TRACES_SAMPLER", "parentbased_traceidratio")
+    monkeypatch.setenv("OTEL_TRACES_SAMPLER_ARG", "0.5")
+    ids = iter([2**128 - 1, 1, 2**128 - 2])
+    monkeypatch.setattr(RandomIdGenerator, "generate_trace_id", lambda self: next(ids))
+    with diagnostics.command("analyse"):
+        for _ in range(2):
+            with diagnostics.operation(None, diagnostics.token()):
+                pass
+    _, spans, _ = signals(receiver)
+    (root,) = [s for s in spans if s.name == "recording"]
+    assert int.from_bytes(root.trace_id) == 1
+    assert int.from_bytes(root.links[0].trace_id) == 2**128 - 1
+    assert not any(s.name == "command" for s in spans)
+
+
 def test_wrapper_trace_includes_command(receiver, tmp_path):
     command = [sys.executable, "-m", "airsweeper", "detectors", "--data", str(tmp_path)]
     direct = subprocess.run(

@@ -98,7 +98,7 @@ def init(role: str) -> bool:
 
 
 @contextmanager
-def command(role: str, *, worker: bool = False) -> Generator[Activity | None]:
+def command(role: str, *, worker: bool = False, once: bool = False) -> Generator[Activity | None]:
     if not init(role):
         yield None
         return
@@ -110,6 +110,19 @@ def command(role: str, *, worker: bool = False) -> Generator[Activity | None]:
         except ValueError:
             parent = None
         with operation(None, parent, "worker" if worker else "command") as run:
+            # A standalone recorder has a finite plan. Under run it belongs to
+            # the supervisor's loop, even across recorder restarts.
+            supervised = isinstance(parent, dict) and parent.get("linkOnly") is True
+            if (
+                run
+                and not worker
+                and (
+                    role in ("run", "watch", "viewer", "serve", "web", "live")
+                    or (role == "analyse" and not once)
+                    or (role == "record" and supervised)
+                )
+            ):
+                run.job.token["linkOnly"] = True
             yield run
     finally:
         telemetry.shutdown()
