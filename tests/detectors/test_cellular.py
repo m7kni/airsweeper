@@ -45,6 +45,27 @@ def test_named_at_20_db(type_id: str, seed: int) -> None:
     assert observed.named.type == type_id
 
 
+@pytest.mark.parametrize(("type_id", "period_ms"), [("lte", 5), ("nr", 20)])
+def test_public_sync_timing(type_id: str, period_ms: int) -> None:
+    found = evidence(assert_named(type_id, Certainty.MEASURED, detectors=OWN), type_id)
+    assert found is not None
+    assert found.certainty == Certainty.MEASURED
+    assert set(found.facts) == {"spacing_hz", "prefix_ratio", "sync_ms", "sync_bursts"}
+    assert found.facts["sync_ms"] == period_ms
+    # Just under 224 ms of complete symbols, with an arbitrary starting phase.
+    assert 220 // period_ms <= int(found.facts["sync_bursts"]) <= 225 // period_ms + 1
+
+
+@pytest.mark.parametrize("type_id", ["gsm", "gsm-r"])
+def test_public_sync_multiframe(type_id: str) -> None:
+    found = evidence(assert_named(type_id, Certainty.MEASURED, detectors=OWN), type_id)
+    assert found is not None
+    # Four or five long gaps (frame 40 to the next frame 0) in a second.
+    assert 4 <= int(found.facts["multiframe_boundaries"]) <= 5
+    assert found.facts["sync_ms"] == 46.15
+    assert found.facts["long_sync_ms"] == 50.77
+
+
 def test_every_tone_is_followed_by_a_synchronisation_burst() -> None:
     found = evidence(assert_named("gsm", Certainty.MEASURED, detectors=OWN), "gsm")
     assert found is not None
