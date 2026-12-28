@@ -19,7 +19,7 @@
 
 /* Counts have their own lines. Actions wrap when the detail narrows the list. */
 .rbar { position: sticky; top: 56px; z-index: 5; background: var(--page); border-bottom: 1px solid var(--grid); padding: 2px 0 4px; }
-.rbar .rline { display: flex; align-items: center; gap: 4px 14px; height: 34px; white-space: nowrap; overflow: hidden; }
+.rbar .rline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; min-height: 34px; overflow-wrap: anywhere; }
 .rbar .rline > .btn, .rbar .news { margin-left: auto; }
 .rbar .ck { padding-left: 8px; }
 .rbar .with { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-height: 40px; padding: 3px 0 3px 8px; }
@@ -39,6 +39,10 @@
 .looking { font-variant-numeric: tabular-nums; }
 .foot > .center { padding: 14px 0; }
 
+/* Keep all three columns, but give some filter space back to the results when docked. */
+@media (1180px < width <= 1400px) {
+  body:has(#panel:not([hidden])) .split { grid-template-columns: 184px minmax(0, 1fr); gap: 16px; }
+}
 @media (max-width: 900px) {
   .split { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .filters > summary { display: list-item; }

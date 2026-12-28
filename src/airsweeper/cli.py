@@ -291,9 +291,31 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--out", type=Path, required=True)
     command.add_argument("--start", type=float, default=0.0, metavar="SECONDS")
     command.add_argument("--seconds", type=float)
-    command = add("export", "write one recording as a standard SigMF pair")
+    command = add(
+        "export",
+        "write a SigMF pair, .sigmf tar, .sigmf-collection, .analysis.json companion or bitshuffled .iqz copy",
+    )
     command.add_argument("recording")
+    command.add_argument(
+        "--clips",
+        action="store_true",
+        help="save signal windows as a collection and keep the original",
+    )
+    command.add_argument(
+        "--include",
+        action="append",
+        default=[],
+        metavar="RECORDING",
+        help="another recording for a collection",
+    )
     command.add_argument("--out", type=Path, required=True)
+    command = add("retain", "manage derived wideband copies only, never original recordings")
+    command.add_argument(
+        "--cache", metavar="RECORDING", help="make a managed IQZ copy instead of checking limits"
+    )
+    action = command.add_mutually_exclusive_group()
+    action.add_argument("--dry-run", action="store_true", help="show proposed changes only")
+    action.add_argument("--apply", action="store_true", help="apply the enabled retention policy")
     command = add("remove", "delete samples and keep their results")
     command.add_argument("--before", default="", metavar="DATE")
     command.add_argument("--yes", action="store_true", help="do it without asking")
@@ -704,6 +726,7 @@ class App:
     def import_(self) -> int:
         from airsweeper.maintain import bring_in
         from airsweeper.sigmf import RecordingError
+        from airsweeper.sigmf_bundle import inputs
 
         catalogue = self.catalogue()
         failures = 0
@@ -713,8 +736,12 @@ class App:
                     with (
                         diagnostics.operation(one.name, diagnostics.token()),
                         diagnostics.phase("write"),
+                        inputs(one, self.args.move) as pairs,
                     ):
-                        print(f"imported {bring_in(self.folder, catalogue, one, self.args.move)}")
+                        for pair in pairs:
+                            print(
+                                f"imported {bring_in(self.folder, catalogue, pair, self.args.move)}"
+                            )
                 except (RecordingError, OSError) as error:
                     diagnostics.log("skip", "DamagedInput")
                     failures += 1
@@ -826,6 +853,27 @@ class App:
     def export(self) -> int:
         from airsweeper.maintain import annotations
         from airsweeper.sigmf import Reader, RecordingError, export_pair, meta_path, read_meta
+        from airsweeper.sigmf_bundle import BUNDLES, export
+
+        if (
+            self.args.clips
+            or self.args.include
+            or self.args.out.suffix in BUNDLES
+            or self.args.out.name.endswith(".analysis.json")
+        ):
+            try:
+                with closing(self.catalogue()) as catalogue:
+                    export(
+                        self.folder,
+                        catalogue,
+                        [self.args.recording, *self.args.include],
+                        self.args.out,
+                        clips=self.args.clips,
+                    )
+            except (RecordingError, OSError, ValueError) as error:
+                raise Failure(str(error)) from error
+            print(f"wrote {self.args.out.name}")
+            return OK
 
         path = meta_path(self.folder.recordings, self.args.recording)
         if path.parent != self.folder.recordings or not path.exists():
@@ -847,6 +895,22 @@ class App:
             finally:
                 catalogue.close()
         print(f"wrote {made.file}")
+        return OK
+
+    def retain(self) -> int:
+        import sqlite3
+
+        from airsweeper import retention
+        from airsweeper.sigmf import RecordingError
+
+        if not self.args.apply and not self.args.dry_run:
+            raise ConfigError("choose --dry-run or --apply for derived copies")
+        try:
+            retention.run(
+                self.folder, self.config.retention, apply=self.args.apply, cache=self.args.cache
+            )
+        except (RecordingError, OSError, ValueError, sqlite3.Error) as error:
+            raise Failure(str(error)) from error
         return OK
 
     def remove(self) -> int:

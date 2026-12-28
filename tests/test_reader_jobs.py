@@ -5,6 +5,7 @@ import fcntl
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -207,7 +208,17 @@ with Path(__file__).with_name('busy').open('w') as lock:
         else:
             with pytest.raises(subprocess.TimeoutExpired):
                 decoder.capture([str(tmp_path / "model")], timeout=2, input=b"test")
+        # SIGKILL is asynchronous, so the grandchild may hold the lock for a moment
+        # after the group is killed. Left alone, it would keep it for ten seconds.
+        deadline = time.monotonic() + 2
         with lock.open() as file:
-            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            while True:
+                try:
+                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() > deadline:
+                        raise
+                    time.sleep(0.02)
     finally:
         (tmp_path / "stop").touch()

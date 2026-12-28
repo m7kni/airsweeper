@@ -18,6 +18,12 @@ def eligible(text, *, field="Transcript", protocol="dmr", **fields):
     )
 
 
+@pytest.mark.parametrize("code", ["CH16", "FL35", "BA12", "10/4", "5/9"])
+def test_radio_code_in_clear_speech(code):
+    assert eligible(f"Please confirm {code}")
+    assert not eligible(f"Please confirm {code} at grid AA00aa")
+
+
 def test_short_numbered_speech_is_not_message_prose():
     assert eligible("Go to 3")
     assert eligible("Turn 90° left at 11:20")

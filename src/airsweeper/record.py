@@ -305,6 +305,10 @@ class Recorder:
             visit=visit,
             part=part,
             synthetic=self.radio.driver == "synthetic",
+            driver="" if self.radio.driver == "synthetic" else self.radio.driver,
+            antenna_type=self.radio.antenna_type,
+            acq_scale_factor=self.radio.acq_scale_factor,
+            attenuation_db=self.radio.attenuation_db,
         )
         write_meta(base, meta)
         size = (base / meta.file).stat().st_size

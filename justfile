@@ -91,6 +91,11 @@ viewer-check *ARGS:
 viewer-check-share share:
     python3 tools/viewer/share.py {{ quote(share) }}
 
+# Open every viewer page once on the invented evening in Chromium
+[group('check')]
+viewer-smoke:
+    uv run --locked --with playwright==1.66.1 python -m tools.viewer.smoke
+
 # Prove that a keyboard check fails when it used the pointer
 [group('check')]
 viewer-check-pointer:

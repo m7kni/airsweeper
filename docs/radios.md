@@ -73,7 +73,7 @@ stream_args = { "remote:mtu" = 1400, "remote:window" = 65536 }
 
 For SDRplay use `driver = "sdrplay"`. For local reception set `soapy_driver = "sdrplay"` and `allowed_drivers = ["sdrplay"]`. For remote reception use the remote example with `driver = "sdrplay"` and `"remote:driver" = "sdrplay"`. Install the module and vendor service separately on the radio host. Neither ships in the image. Only one SDRplay worker can hold the service lock at a time. If that worker stops responding, reception fails and the next attempt starts another worker. This does not restart the vendor service itself.
 
-[Radio settings](configuration.md) lists the available controls. Scheduled SoapySDR recordings keep the applied settings in `airsweeper:rf_chain` and, when available, the first retained hardware sample index in `core:global_index`. That index is not a UTC timestamp. Cuts and exports omit both fields. Keep the original metadata private.
+[Radio settings](configuration.md) lists the available controls. Scheduled SoapySDR recordings keep the applied settings in `airsweeper:rf_chain` and, when available, the first retained hardware sample index in `core:global_index`. That index is not a UTC timestamp. Cuts and exports omit the receiver settings and hardware index. Gap markers in exports use only relative sample counts, labelled `airsweeper:index_reference = relative`. Keep the original metadata private.
 
 ## Driver references
 

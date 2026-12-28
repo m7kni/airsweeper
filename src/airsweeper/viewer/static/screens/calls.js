@@ -203,7 +203,13 @@ function render(view, ctx) {
     open((now) => now);
   };
   const secret = { true: "yes", false: "no" }[one(filters, "encrypted")];
-  const side = h("div", { class: "filters call-filters", role: "group", "aria-label": "Filters" });
+  const narrow = matchMedia("(max-width: 900px)"); // the filter summary is visible at the same breakpoint
+  const summary = h("summary", {}, "Filters");
+  const side = h("details", { class: "filters call-filters", "aria-label": "Filters", open: !narrow.matches });
+  narrow.addEventListener("change", () => {
+    const active = document.activeElement;
+    side.open = !narrow.matches || (active !== summary && side.contains(active));
+  }, { signal: ctx.signal });
   // Keep a single page scrollbar. A taller filter list must scroll past the header
   // normally so its last controls can be reached even with the player open.
   const bars = ["top", "strip", "player"].map((id) => document.getElementById(id));
@@ -224,6 +230,7 @@ function render(view, ctx) {
     types = h("div");
     people = [person("Talkgroup", "talkgroup", filters, open, ctx.signal), person("Radio", "radio", filters, open, ctx.signal)];
     side.replaceChildren(
+      summary,
       times(filters, open),
       band(filters, open),
       ...people.map((one_) => one_.node),

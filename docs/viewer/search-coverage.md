@@ -10,7 +10,7 @@ Choose **Search coverage** on the search page. The table groups items by UTC dat
 
 A gap is not always a queue. **Waiting** means the index or speech model still has work to do. **Failed** counts attempts that did not work. The last update is the most recent one in that group. Word counts cover items eligible for the word index. Edit counts cover items with that edit. Speech rows separate the automatic readings by model.
 
-On a large copy the viewer worker counts each recording alongside the word index. After an upgrade, run `airsweeper viewer migrate` with your viewer configuration and start the worker as in the [deployment guide](deploy.md). The first pass reads the existing recordings. Later passes replace counts for new or changed recordings. The page shows the age of the oldest count. While the worker catches up, the table is partial and estimates and gap totals wait. Choose **Refresh coverage** to check again.
+On a large copy the viewer worker counts each recording alongside the word index. After an upgrade, run `airsweeper viewer migrate` with your viewer configuration and start the worker as in the [deployment guide](deploy.md). The first pass reads the existing recordings. When the rules for eligible text change, the worker checks the stored messages and transcripts once more, even for recordings already counted. This check does not send text or replace saved vectors. Later passes replace counts for new or changed recordings. The page shows the age of the oldest count. While the worker catches up, the table is partial and estimates and gap totals wait. Choose **Refresh coverage** to check again.
 
 Edits and names are read when you open the page. A new speech reading can take two worker passes to appear as searchable: one to find the reading and another to see the word index catch up. The shared vector index has its own count time. Neither count sends text. The viewer checks the original passages again before using an estimate.
 
@@ -18,7 +18,7 @@ Edits and names are read when you open the page. A new speech reading can take t
 
 Meaning search is off by default. Exact and fuzzy searches work without it. Use a private viewer. Anyone who can open an editable viewer can change these settings and spend the allowance.
 
-1. Install the `search` extra. Preload the `cl100k_base` tokenizer for both processes. Give the viewer and the listener the same private JSON settings file, readable only by their account. Replace the example address with the base URL of your OpenAI-compatible gateway. The sender appends `/embeddings`. The gateway supplies the key.
+1. Install the `search` extra. Give the viewer and the listener the same private JSON settings file, readable only by their account. Replace the example address with the base URL of your OpenAI-compatible gateway. The sender appends `/embeddings`. For the paid model below, preload the `cl100k_base` tokenizer for both processes. The gateway supplies the key.
 
     ```json
     {
@@ -31,7 +31,11 @@ Meaning search is off by default. Exact and fuzzy searches work without it. Use 
     }
     ```
 
-2. Stop old embedding jobs. Upgrade the search copy as its owner. This command sends nothing.
+    To keep text on this computer, use a model server that runs offline and set `address` to its numeric loopback URL, for example `http://127.0.0.1:8080/v1`. A private IPv4 or unique local IPv6 address also works but sends text across the network. Check that the server does not forward requests.
+
+    Set `price_per_million` to `0`, `model` to your local model name and `dimensions` to `512`, `768` or `1024`. The name above is reserved for paid use. Give different models distinct names: the cache uses the name and dimensions together. Changing either local setting requires fresh permission. Omit `encoding`. Local requests need no tokenizer download and count one unit per UTF-8 byte towards the shared daily token limit. The dollar limit does not apply.
+
+2. Stop old embedding jobs. Upgrade the search copy as its owner. This command sends nothing. On an existing copy it adds the missing indexes for 512 and 768 dimensions. Allow time for the database to read the stored vectors.
 
     ```sh
     airsweeper listen embed --dsn-file writer.dsn --settings embedding.json --prepare
@@ -53,7 +57,7 @@ Meaning search is off by default. Exact and fuzzy searches work without it. Use 
 On **Search coverage**, choose the allowed radio types and whether to include automatic transcripts. Set a daily token limit, tick **Enable meaning search and sending typed words** and choose **Save and estimate**. Saving sends nothing. A change of gateway needs a new opt-in.
 
 * Checked, clear messages need four words of at least two letters, including a common English word or request. Numbers and codes may occur in the sentence. The sender skips test pages and heartbeats.
-* Completed call transcripts need three words. Numbers, times and call signs count. If a digital call's privacy is unknown, each sentence needs three distinct words from a small English vocabulary, including a verb. Those words must cover at least half the sentence. The limit is 24 words per sentence. Recognition loops fail the check.
+* You can choose any voice type that the viewer can play. Calls lasting 60 milliseconds or less are excluded. Completed call transcripts need three words. Numbers, times and call signs count. If a digital call's privacy is unknown, each sentence needs three distinct words from a small English vocabulary, including a verb. Those words must cover at least half the sentence. The limit is 24 words per sentence. Recognition loops fail the check.
 
 The sender excludes encrypted or protected items and position reports. It checks for coordinates, grids, links and email addresses. It sends no recordings or item metadata. The checks can miss private details. **Names, addresses, phone numbers and health information can appear in the text.** Use a gateway approved for that content.
 
@@ -64,11 +68,13 @@ airsweeper listen embed --dsn-file writer.dsn --settings embedding.json
 airsweeper listen embed --dsn-file writer.dsn --settings embedding.json --execute
 ```
 
-In **Search**, select **Meaning**, type your words and choose **Search**. This sends new search words straight away. Filters stay local. Opening a link or changing a filter can reuse a saved vector. It never sends words to the gateway.
+In **Search**, select **Meaning**, type your words and choose **Search**. This sends new search words straight away. Letters, digits, hyphens and apostrophes are allowed, including codes such as `FL350` and `10-4`. Filters stay local. Opening a link or changing a filter can reuse a saved vector. It never sends words to the gateway.
+
+Meaning combines word matches with similar meanings. A matching code can come before a paraphrase even if the model missed the code. Only texts with a vector qualify. API clients can set `hybrid` to `false` to use vectors alone.
 
 Each distinct text appears once, best match first among the texts found. The first page can use an approximate index, so it can miss some close matches. The most recent hearing breaks a tie. Open the text to see each message or call, newest first. The count, times and channels reflect your filters. Two identical transcripts of the same call count as one hearing.
 
-Choose **More** to see the next texts without sending your words again. Start the search again to include new recordings.
+Choose **More** to see the next texts without sending your words again. The viewer remembers which texts it has shown, so losing a hearing does not hide the next page or repeat an earlier result. Start again to include new recordings. If the viewer restarts or forgets an old list, it asks you to start again. Narrow searches that exceed 100,000 distinct results.
 
 A warning means the results are partial. Check coverage before treating an empty result as evidence.
 
