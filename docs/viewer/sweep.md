@@ -6,7 +6,7 @@ reader: user
 
 # Read a sweep
 
-Open **Sweep history** under **Examine** in airwaves. Enter a frequency in MHz and choose **Look up**. This opens the exact frequency, including normally hidden results. You can do this before anyone imports a sweep.
+Open **Sweep history** under **Examine** in airsweeper. Enter a frequency in MHz and choose **Look up**. This opens the exact frequency, including normally hidden results. You can do this before anyone imports a sweep.
 
 You may see two kinds of evidence.
 
