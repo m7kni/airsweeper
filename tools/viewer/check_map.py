@@ -384,6 +384,54 @@ def _playback(page: Page, grid: Locator) -> None:
     _kept(page)
 
 
+def _before_first(page: Page, viewer: Viewer, grid: Locator) -> None:
+    slider = page.get_by_role("slider", name="Replay time")
+    slider.press("Home")
+    cutoff = parse_qs(urlsplit(page.url).fragment.partition("?")[2])["replay"][0]
+    station = f"dmr-radio::{made.B}"
+    page.get_by_label("Station on this page").select_option(station)
+    points = grid.get_by_role("button")
+    export = page.get_by_role("button", name="GeoJSON")
+    packet = page.get_by_role("button", name="Open packet")
+
+    def empty() -> None:
+        expect(packet).to_be_visible()
+        until(page, "node => node.clientWidth > 0", arg=grid.element_handle())
+        expect(points).to_have_count(0)
+        expect(packet).to_be_disabled()
+        expect(export).to_be_disabled()
+        assert parse_qs(urlsplit(page.url).fragment.partition("?")[2])["replay"] == [cutoff]
+
+    empty()
+    page.reload()
+    empty()
+    slider.press("ArrowRight")
+    expect(points).to_have_count(1)
+    with page.expect_download() as saved:
+        export.click()
+    [fix] = json.loads(saved.value.path().read_bytes())["features"]
+    assert fix["properties"]["t"].startswith("2025-01-03T00:00:20")
+
+    # Narrow to just the first report. Scrubbing back must restore the empty state.
+    query = {**_FILTERS, "to": "2025-01-03T00:00:25Z", "station": station, "replay": cutoff}
+    page.goto(viewer.url + "#/map?" + urlencode(query))
+    empty()
+    page.get_by_role("button", name="Play", exact=True).click()
+    expect(points).to_have_count(1)
+    expect(packet).to_be_enabled()
+    slider.press("Home")
+    empty()
+    page.get_by_role("button", name="Next point").click()
+    expect(points).to_have_count(1)
+    expect(export).to_be_enabled()
+    slider.press("Home")
+    empty()
+    page.get_by_label("Days with reports (UTC)").select_option(label="2025-01-03")
+    expect(points).to_have_count(1)
+    page.goto(viewer.url + "#/map?" + urlencode(_FILTERS))
+    expect(points).to_have_count(7)
+
+
 def check(page: Page, viewer: Viewer) -> None:
     opener = _start(page, viewer)
     with page.expect_response(
@@ -422,6 +470,7 @@ def check(page: Page, viewer: Viewer) -> None:
 
     _playback(page, grid)
     _layers(page, grid)
+    _before_first(page, viewer, grid)
     station = page.get_by_label("Station on this page")
     station.select_option(f"dmr-radio::{made.B}")
     expect(dots).to_have_count(2)
