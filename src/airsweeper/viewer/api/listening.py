@@ -44,6 +44,21 @@ _WAV_CACHE_ENTRIES = 64
 type _WavKey = tuple[UUID, int, int, str, str]
 
 
+class _WavReplySpace(files.Space):
+    """A reply holds the WAV's reservation without charging for the bytes again."""
+
+    def __init__(self, shared: files.Space) -> None:
+        super().__init__(0)
+        self._shared: files.Space | None = shared
+
+    def free(self) -> None:
+        # media.stream closes this reply, not the reservation still owned by the
+        # cache or by another reply. Space frees the charge at its last reference.
+        self._shared = None
+
+    __del__ = free
+
+
 class _Wavs:
     """A viewer-only LRU, with nothing written to disk or sent to the browser as cacheable."""
 
@@ -64,7 +79,7 @@ class _Wavs:
         if fits:
             while self._bytes + size > _WAV_CACHE_BYTES or len(self._saved) >= _WAV_CACHE_ENTRIES:
                 self._bytes -= self._saved.popitem(last=False)[1].size
-        # The cache and any active replies share this reservation, even after eviction.
+        # Each active reply holds a reference to this reservation, even after eviction.
         space = files.Space(size)
         found = files.Audio(size, hashlib.sha256(data).hexdigest(), False, bytearray(data), space)
         if fits:
@@ -353,7 +368,8 @@ async def sound(request: Request) -> Response:
         data = await asyncio.to_thread(listening.version, audio.data, recipe)
         del audio  # stop charging for the source before reserving the rendered WAV
         made = cache.keep(lookup, data)
-    return media.stream(request, made, "audio/wav")
+    reply = replace(made, space=_WavReplySpace(made.space))
+    return media.stream(request, reply, "audio/wav")
 
 
 async def results(request: Request) -> JSONResponse:
