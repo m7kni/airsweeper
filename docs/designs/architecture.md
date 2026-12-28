@@ -2280,27 +2280,34 @@ keep writing, and a reading can arrive before its recording. The store is known 
 so it can be moved. A repeat with nothing new writes nothing. A call that has left the store keeps
 its readings. Run `indexes` once after an upgrade to add the index on call keys.
 
-Results from before the rule in `harvest/copies.py` can hold a reading of an encrypted call as clear.
-They are sealed, so `python -m airsweeper.harvest.mark_copies NODE.json` corrects the database only.
+The loader checks matching receiver copies before it publishes a batch. If any receiver marks
+the call encrypted, the database withholds every matching copy and keeps no audio reference
+for it. Changing or deleting a different receiver's reading cannot release a copy. Only a fresh,
+independent reading that replaces that copy itself can be considered again, and only when no
+current reading restricts the call. A retry of the same batch leaves the decision in place.
+
+For sealed results loaded by earlier versions, `python -m airsweeper.harvest.mark_copies NODE.json`
+corrects the database only. Keep a protected backup before applying corrections.
 
 | Option | Effect |
 | --- | --- |
 | none | List by recording what would change. Write nothing. |
 | `--apply` | Mark the calls encrypted, take away the path of their audio, then recount their hours and regroup the calls. |
-| `--undo` | List what an undo would change. With `--apply`, put the calls back as the last load had them. |
+| `--clear --undo` | List clear confirmations to remove. Add `--apply` to remove them. |
 | `--recording UID` | Only this recording. |
 
-- No row and no MP3 is deleted. Encryption marks leave the reader's `fields` intact.
+- Original recordings and sealed results stay in place. The database removes the audio reference, not the original file.
 - Use `--clear` separately to check unknown DMR readings against a directly overlapping clear
   copy at another tuning. Both parties, slot and colour must match. An encryption mark wins.
   With `--apply` this changes only the call's JSON verdict from null to false and records
   `privacy_evidence` as `stored clear copy`. Use `--clear --undo --apply` to reverse it.
   Rerun after replacing a recording. A copied verdict cannot confirm another reading.
-- `encrypted_copy` holds the marked calls by recording and call key, with the state that the last
-  load gave them. A trigger on `call` marks them again after each load, also one by an older release.
+- The `encrypted_copy` ledger identifies manual marks by recording and call key. A trigger on
+  `call` reapplies those marks on later loads. The loader discards the audio reference before commit.
 - Readers hide the transcripts of a marked call at once. The next load of that recording removes them,
-  as for each encrypted call. After an undo, run `airsweeper.harvest.transcripts` to bring them back.
-- An undo removes the mark, so a later `--apply` marks the call again. A repeat changes nothing.
+  as for each encrypted call.
+- A repeat changes nothing. There is no undo for a withholding decision. Rollback requires a
+  protected backup taken before the change.
 - Run it again after loading results that an earlier release made.
 - The viewer's corrections do not fit here. They change what the viewer shows, not the row that the
   audio check, counts, call groups and transcripts read.

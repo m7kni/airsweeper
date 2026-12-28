@@ -271,6 +271,14 @@ def corrected(pg, tmp_path, monkeypatch, recordings, split=66):
     return {name: {key: int(now[key]) for key in found} for name, found in keys.items()}
 
 
+@pytest.fixture(params=[False, True], ids=["legacy", "publication"])
+def publication(request, monkeypatch):
+    """Exercise both the legacy correction path and current, automatic publication."""
+    if not request.param:
+        monkeypatch.setattr(mark_copies, "publish", lambda pg, rid: set())
+    return request.param
+
+
 def _receiver_inputs(pg, tmp_path, slots, spacing_ms, *, sibling=None):
     pg.execute(leases.SCHEMA, prepare=False)
     replica.initialise(pg)
@@ -304,7 +312,7 @@ def _receiver_inputs(pg, tmp_path, slots, spacing_ms, *, sibling=None):
 
 
 @pytest.mark.parametrize("later_ms,linked", [(180, False), (450, False), (95, True)])
-def test_receiver_tuning_context(postgres, tmp_path, later_ms, linked):
+def test_receiver_tuning_context(postgres, tmp_path, later_ms, linked, publication):
     from airsweeper import listen_conversations as conversations
 
     pg, _ = postgres
@@ -315,7 +323,10 @@ def test_receiver_tuning_context(postgres, tmp_path, later_ms, linked):
     assert [[p.channel for p in group] for group in groups] == (
         [[HZ, HZ + 400]] if linked else [[HZ], [HZ + 400]]
     )
-    expected = {recordings[0]} if linked else set()
+    assert pg.execute("SELECT encrypted FROM event ORDER BY t LIMIT 1").fetchone() == (
+        publication and linked,
+    )
+    expected = {recordings[0]} if linked and not publication else set()
     assert set(mark_copies.correct(pg, recording=recordings[0])) == expected
     assert set(mark_copies.correct(pg)) == expected
     assert original.exists()
@@ -327,7 +338,9 @@ def test_receiver_tuning_context(postgres, tmp_path, later_ms, linked):
     "long_slot,short_slot,linked",
     [(None, 2, False), (2, None, False), (None, 1, True), (None, None, True)],
 )
-def test_receiver_tuning_clues(postgres, tmp_path, reverse, marked, long_slot, short_slot, linked):
+def test_receiver_tuning_clues(
+    postgres, tmp_path, reverse, marked, long_slot, short_slot, linked, publication
+):
     from airsweeper import listen_conversations as conversations
 
     pg, _ = postgres
@@ -368,7 +381,15 @@ def test_receiver_tuning_clues(postgres, tmp_path, reverse, marked, long_slot, s
     ).fetchone()[0]
     parts = map(conversations._part, pg.execute(conversations._POSTGRES))
     groups = list(conversations._transmissions(parts, local=True))
-    expected = {target} if linked else set()
+    assert (
+        pg.execute(
+            """SELECT bool_and(e.encrypted),bool_or(e.encrypted) FROM event e
+        JOIN recording r ON r.id=e.recording_id WHERE r.uid=%s""",
+            (target,),
+        ).fetchone()
+        == (publication and linked,) * 2
+    )
+    expected = {target} if linked and not publication else set()
     scoped = set(mark_copies.correct(pg, recording=target))
     full = set(mark_copies.correct(pg))
     assert scoped == full == expected
@@ -379,7 +400,7 @@ def test_receiver_tuning_clues(postgres, tmp_path, reverse, marked, long_slot, s
 
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("stored", [False, True])
-def test_receiver_rebuild_retries(postgres, tmp_path, reverse, stored):
+def test_receiver_rebuild_retries(postgres, tmp_path, reverse, stored, publication):
     import sqlite3
     from contextlib import closing
 
@@ -444,7 +465,9 @@ def test_receiver_rebuild_retries(postgres, tmp_path, reverse, stored):
                     JOIN conversation_members m ON m.call=c.id ORDER BY c.utc""").fetchall()
                 )
     assert [[bool(row[0]) for row in snapshot] for snapshot in snapshots] == [
-        [True, True, False, True]
+        # When the last receiver arrives first, its match was already published
+        # before the earlier slot became known. A different receiver cannot undo it.
+        [True, True, bool(stored and publication and reverse), True]
     ] * 3
     assert snapshots[0] == snapshots[1] == snapshots[2]
     if not stored:
@@ -482,6 +505,7 @@ def test_receiver_bundle_order(postgres, tmp_path, reverse, stored):
     def load(name, batch):
         folder = tmp_path / name
         flagged = name == "two" and batch == 1
+        available = name == "one" and batch < 3
         row = {
             "mode": "dmr",
             "frequency_hz": HZ,
@@ -492,18 +516,24 @@ def test_receiver_bundle_order(postgres, tmp_path, reverse, stored):
             "event_index": 0,
             "utc": "2026-01-01T00:00:00Z",
             "encrypted": flagged,
-            "status": "encrypted-skip" if flagged else "audio" if name == "one" else "unknown",
-            "file": original.name if name == "one" else "",
+            "status": "encrypted-skip" if flagged else "audio" if available else "unknown",
+            "file": original.name if available else "",
             "snr_db": batch,
         }
         (folder / "calls.jsonl").write_text(json.dumps(row) + "\n")
-        path = folder / "receiver.db" if stored else local
+        # Each independently read batch is sealed in its own worker bundle.
+        path = folder / f"receiver-{batch}.db" if stored else local
         assert cli.main(["listen", "import", str(folder), "--database", str(path)]) == 0
         if stored:
             owner = hashlib.sha256(name.encode()).hexdigest()
             digest = hashlib.sha256(f"{name}:{batch}".encode()).hexdigest()
             listen_search.sync(pg, path, owner=owner, part="events", digest=digest)
+            # A reader can see the committed batch before a separate refresh.
+            published = snapshot()
+            assert not pg.execute("""SELECT FROM event e JOIN call c ON c.event_id=e.id
+                WHERE e.encrypted AND (c.mp3 IS NOT NULL OR e.fields ?| ARRAY['file','mp3'])""").fetchall()
             replica.refresh(pg, None)
+            assert snapshot() == published
 
     def snapshot():
         if stored:
@@ -527,14 +557,21 @@ def test_receiver_bundle_order(postgres, tmp_path, reverse, stored):
     assert original.exists()
     both = [("one", True, True), ("two", True, True)]
     assert results == [both, both, both, [("one", True, True), ("two", False, True)]]
+    # Replay the same published batch, then replace that observation itself.
+    if stored:
+        load("one", 2)
+        assert snapshot() == results[-1]
+    load("one", 3)
+    assert snapshot() == [("one", False, True), ("two", False, True)]
 
 
-def test_call_group_context_across_receivers(postgres, tmp_path):
+def test_call_group_context_across_receivers(postgres, tmp_path, publication):
     pg, _ = postgres
     recordings, original = _receiver_inputs(pg, tmp_path, (1, None, 2), 90)
     assert mark_copies.correct(pg, recording=recordings[2]) == {}
-    assert set(mark_copies.correct(pg)) == {recordings[0]}
-    assert set(mark_copies.correct(pg, apply=True)) == {recordings[0]}
+    expected = set() if publication else {recordings[0]}
+    assert set(mark_copies.correct(pg)) == expected
+    assert set(mark_copies.correct(pg, apply=True)) == expected
     assert pg.execute("""SELECT encrypted,mp3 IS NULL FROM event
         JOIN call ON call.event_id=event.id ORDER BY event.t""").fetchall() == [
         (True, True),
@@ -566,7 +603,7 @@ def test_call_group_context_across_slots(tmp_path):
     assert calls[-1].encrypted and calls[-1].basis == "range"
 
 
-def test_stored_receiver_copies(postgres, tmp_path):
+def test_stored_receiver_copies(postgres, tmp_path, publication):
     """The same four generated receptions as the local conversation rebuild."""
     pg, _ = postgres
     recordings, original = _receiver_inputs(pg, tmp_path, (None, 1, 1, 2), 10)
@@ -576,15 +613,24 @@ def test_stored_receiver_copies(postgres, tmp_path):
             JOIN call c ON c.event_id=e.id ORDER BY e.id""").fetchall()
 
     before = state()
-    assert set(mark_copies.correct(pg)) == {recordings[0], recordings[2]}
+    if publication:
+        assert before[:3] == [(True, "encrypted-skip", None)] * 3
+        assert before[3][0] is False and before[3][2]
+    assert set(mark_copies.correct(pg)) == (
+        set() if publication else {recordings[0], recordings[2]}
+    )
     assert state() == before
     mark_copies.correct(pg, apply=True, recording=recordings[0])
     assert state() == [before[1], *before[1:]]
     mark_copies.correct(pg, apply=True)
     assert state() == [before[1]] * 3 + [before[3]]
     assert not mark_copies.correct(pg, apply=True)
-    mark_copies.correct(pg, apply=True, undo=True)
-    assert state() == before
+    with pytest.raises(leases.PlanError, match="only a clear confirmation"):
+        mark_copies.correct(pg, apply=True, undo=True)
+    assert state() == [before[1]] * 3 + [before[3]]
+    assert pg.execute("SELECT count(*) FROM encrypted_copy WHERE mp3 IS NOT NULL").fetchone() == (
+        0,
+    )
     assert original.exists()
 
 

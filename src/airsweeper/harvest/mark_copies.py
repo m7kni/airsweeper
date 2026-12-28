@@ -2,7 +2,7 @@
 
 Results from before that rule hold such a call as clear, with its audio. They are sealed, so the
 correction is made in the search database only. It says what it would change unless --apply is
-given, and --undo takes it back. No row and no audio file is deleted.
+given. Only a clear confirmation can be undone. Original recordings stay in place.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from uuid import UUID
 from . import cluster, copies, evidence, replica
 from .leases import PlanError
 
-# Each row holds what the last load said of a marked call, so that it can be put back. The trigger
+# Each row identifies a legacy operator decision across later loads. The trigger
 # marks the call again when its recording is loaded again, also by an older release. Its name comes
 # before "transcript_call", which must see the mark: triggers run in the order of their names.
 SCHEMA = """
@@ -47,7 +47,8 @@ READINGS = """SELECT e.id,e.event_key,{loaded},p.name,e.freq_hz,
   coalesce(e.fields->>'source',''),coalesce(e.fields->>'destination',''),e.fields->>'time_basis',
   (e.fields->>'headers')::int,(e.fields->>'burst')::boolean,(e.fields->>'previous_part_sample')::float8/r.rate,
   c.mp3 IS NOT NULL,e.encrypted,c.colour,e.fields->'group',e.fields->>'privacy_evidence',
-  e.fields->'encrypted'='null'::jsonb AND NOT e.fields ? 'privacy_evidence'
+  e.fields->'encrypted'='null'::jsonb AND NOT e.fields ? 'privacy_evidence',
+  e.fields ? '_receiver_available'
   FROM event e JOIN call c ON c.event_id=e.id JOIN recording r ON r.id=e.recording_id
   JOIN protocol p ON p.id=e.protocol_id {marks} WHERE r.uid=%s AND e.kind='call' ORDER BY e.id"""
 
@@ -65,7 +66,7 @@ def _found(pg, recording):
         marks=marks if there else "",
     )
     rows = pg.execute(query, (recording,)).fetchall()
-    places = copies.twins(copies.Reading(*row[2:14]) for row in rows)
+    places = copies.twins(copies.Reading(False if row[20] else row[2], *row[3:14]) for row in rows)
     receivers = _receiver_marks(pg, recording)
     return [
         (row[0], row[1], row[6], row[14])
@@ -80,6 +81,13 @@ def _receiver_marks(pg, recording):
 
     ledger = pg.execute("SELECT to_regclass('radio.encrypted_copy')").fetchone()[0]
     marks = "LEFT JOIN encrypted_copy m ON m.recording=r.uid AND m.event_key=e.event_key"
+    # Only a reading originally stored as unmarked can be projected. Retain
+    # its original availability bit so later batches choose the same tuning.
+    available = "coalesce(e.fields->'_receiver_available'='true'::jsonb,c.mp3 IS NOT NULL)"
+    observed = "CASE WHEN e.fields ? '_receiver_available' THEN false ELSE e.encrypted END"
+    if ledger:
+        available = f"CASE WHEN m.recording IS NULL THEN {available} ELSE m.mp3 IS NOT NULL END"
+        observed = f"coalesce(m.encrypted,{observed})"
     # Receiver groups form in UTC order, but the best tuning of a transmission
     # can be later. Follow both kinds of neighbour, expanding each event once.
     rows = pg.execute(
@@ -93,10 +101,10 @@ def _receiver_marks(pg, recording):
           UNION
           SELECT neighbour.id FROM nearby JOIN event n USING(id) JOIN call nc ON nc.event_id=n.id
           CROSS JOIN LATERAL (
-            SELECT earlier.id FROM event earlier
-            WHERE earlier.protocol_id=n.protocol_id AND earlier.kind='call'
-              AND earlier.t BETWEEN n.t-interval '100 ms' AND n.t
-              AND abs(earlier.freq_hz-n.freq_hz)<{copies.CARRIER}
+            SELECT peer.id FROM event peer
+            WHERE peer.protocol_id=n.protocol_id AND peer.kind='call'
+              AND peer.t BETWEEN n.t-interval '100 ms' AND n.t+interval '100 ms'
+              AND abs(peer.freq_hz-n.freq_hz)<{copies.CARRIER}
             UNION ALL
             SELECT sibling.id FROM event sibling JOIN call sc ON sc.event_id=sibling.id
             WHERE n.recording_id<>(SELECT id FROM target)
@@ -108,8 +116,7 @@ def _receiver_marks(pg, recording):
           ) neighbour)
         SELECT e.id,e.event_key,e.t,e.freq_hz,p.name,c.slot,coalesce(c.audio_seconds,e.seconds),
           e.fields->>'source',e.fields->>'destination',
-          {"CASE WHEN m.recording IS NULL THEN c.mp3 ELSE m.mp3 END" if ledger else "c.mp3"},
-          e.fields,r.radio,{"coalesce(m.encrypted,e.encrypted)" if ledger else "e.encrypted"},e.recording_id
+          {available},e.fields,r.radio,{observed},e.recording_id
         FROM nearby JOIN event e USING(id) JOIN call c ON c.event_id=e.id
           JOIN recording r ON r.id=e.recording_id JOIN protocol p ON p.id=e.protocol_id
           {marks if ledger else ""} WHERE c.status!='failed' ORDER BY e.t,e.event_key""",
@@ -124,15 +131,60 @@ def _receiver_marks(pg, recording):
     return found
 
 
-def _marked(pg, recording):
-    """The calls that an undo gives back. One that is not loaded now has no id."""
-    return pg.execute(
-        """SELECT e.id,m.event_key,coalesce(e.seconds,0),m.mp3 IS NOT NULL FROM encrypted_copy m
-        LEFT JOIN recording r ON r.uid=m.recording
-        LEFT JOIN event e ON e.recording_id=r.id AND e.event_key=m.event_key
-        WHERE m.recording=%s ORDER BY 2""",
-        (recording,),
+def publish(pg, rid):
+    """Settle both sides of a receiver match in the incoming batch transaction.
+
+    Replacing a different receiver cannot reverse this decision. A new observation
+    of the affected copy itself starts afresh and must pass the same checks.
+    """
+    if not pg.execute("SELECT EXISTS(SELECT FROM pg_temp.ready WHERE kind='call')").fetchone()[0]:
+        return set()
+    # Only the writer supplies the availability bit. Read the effective flag
+    # after any legacy operator decision has been reapplied by the database.
+    pg.execute("""UPDATE call c SET mp3=NULL,status='encrypted-skip'
+        FROM pg_temp.ready a JOIN event e ON e.id=a.eid
+        WHERE c.event_id=e.id AND a.kind='call' AND e.encrypted AND c.mp3 IS NOT NULL""")
+    pg.execute("""UPDATE event e SET fields=CASE WHEN e.encrypted
+        THEN e.fields-'file'-'mp3'-'_receiver_available' ELSE e.fields-'_receiver_available' END
+        FROM pg_temp.ready a WHERE e.id=a.eid AND a.kind='call'
+          AND (e.fields ? '_receiver_available' OR (e.encrypted AND e.fields ?| ARRAY['file','mp3']))""")
+    if pg.execute("SELECT to_regclass('radio.encrypted_copy')").fetchone()[0]:
+        pg.execute(
+            """UPDATE encrypted_copy m SET mp3=NULL FROM recording r
+            WHERE r.id=%s AND m.recording=r.uid AND m.mp3 IS NOT NULL""",
+            (rid,),
+        )
+    target = pg.execute(
+        f"""SELECT r.uid FROM recording r WHERE r.id=%s AND EXISTS(
+        SELECT FROM event own JOIN event other ON other.protocol_id=own.protocol_id
+          AND other.t BETWEEN own.t-interval '100 ms' AND own.t+interval '100 ms'
+          AND abs(other.freq_hz-own.freq_hz)<{copies.CARRIER}
+        WHERE own.recording_id=r.id AND other.recording_id<>r.id
+          AND own.kind='call' AND other.kind='call')""",
+        (rid,),
+    ).fetchone()
+    if not target:
+        return set()
+    ids = _receiver_marks(pg, target[0])
+    if not ids:
+        return set()
+    changed = pg.execute(
+        """WITH marked AS (
+        UPDATE event e SET encrypted=true,fields=(coalesce(e.fields,'{}')-'file'-'mp3') ||
+          jsonb_build_object('_receiver_available',c.mp3 IS NOT NULL,'encrypted',true,'status','encrypted-skip')
+        FROM call c WHERE c.event_id=e.id AND e.id=ANY(%s::bigint[]) AND NOT e.encrypted
+        RETURNING e.id,e.recording_id)
+        UPDATE call c SET status='encrypted-skip',mp3=NULL FROM marked m
+        WHERE c.event_id=m.id RETURNING m.recording_id""",
+        (sorted(ids),),
     ).fetchall()
+    affected = {recording for (recording,) in changed}
+    if affected:
+        pg.execute(
+            "UPDATE batch SET copied=clock_timestamp() WHERE recording_id=ANY(%s::int[])",
+            (sorted(affected),),
+        )
+    return affected
 
 
 def _clear(pg, recording, undo):
@@ -178,7 +230,7 @@ def _changed(pg, recording, clear):
     """The counts by hour, and what tells the viewer that a recording has new contents."""
     for (rid,) in pg.execute("SELECT id FROM recording WHERE uid=%s", (recording,)).fetchall():
         if not clear:
-            evidence._summarise(pg, rid)
+            evidence._counts(pg, rid)
         pg.execute("UPDATE batch SET copied=clock_timestamp() WHERE recording_id=%s", (rid,))
 
 
@@ -189,16 +241,10 @@ def _mark(pg, recording, calls):
         (recording, [key for _, key, *_ in calls]),
     )
     pg.execute("SELECT encrypted_copy_mark(%s::bigint[])", ([call for call, *_ in calls],))
-
-
-def _unmark(pg, recording, calls):
+    pg.execute("UPDATE encrypted_copy SET mp3=NULL WHERE recording=%s", (recording,))
     pg.execute(
-        """WITH gone AS (DELETE FROM encrypted_copy WHERE recording=%s RETURNING *),
-        back AS (UPDATE event e SET encrypted=g.encrypted FROM gone g,recording r
-          WHERE r.uid=g.recording AND e.recording_id=r.id AND e.event_key=g.event_key
-          RETURNING e.id,g.status,g.mp3)
-        UPDATE call c SET status=b.status,mp3=b.mp3 FROM back b WHERE c.event_id=b.id""",
-        (recording,),
+        """UPDATE event SET fields=fields-'file'-'mp3' WHERE id=ANY(%s::bigint[])""",
+        ([call for call, *_ in calls],),
     )
 
 
@@ -210,18 +256,13 @@ def correct(pg, *, apply=False, undo=False, recording=None, clear=False):
     if apply and not clear:
         replica.initialise(pg)
     done = {}
-    if undo and not clear and not _there(pg):
-        return done
     if apply and not undo and not clear:
         with pg.transaction():
             pg.execute("SELECT pg_advisory_xact_lock(119323301)")
             if not _there(pg):
                 pg.execute("SET LOCAL lock_timeout='10s'")  # do not queue others behind us
                 pg.execute(SCHEMA, prepare=False)
-    source = (
-        "SELECT DISTINCT recording FROM encrypted_copy"
-        if undo
-        else f"""SELECT r.uid FROM recording r WHERE EXISTS(SELECT FROM event e
+    source = f"""SELECT r.uid FROM recording r WHERE EXISTS(SELECT FROM event e
           WHERE e.recording_id=r.id AND e.kind='call' AND e.encrypted)
           UNION SELECT DISTINCT r.uid FROM event flagged JOIN event e
             ON e.t BETWEEN flagged.t-interval '100 ms' AND flagged.t+interval '100 ms'
@@ -229,8 +270,8 @@ def correct(pg, *, apply=False, undo=False, recording=None, clear=False):
             AND abs(e.freq_hz-flagged.freq_hz)<{copies.CARRIER}
           JOIN recording r ON r.id=e.recording_id
           WHERE flagged.kind='call' AND flagged.encrypted AND e.kind='call' AND NOT e.encrypted"""
-    )
-    look, change = (_marked, _unmark) if undo else (_found, _mark)
+    if undo and not clear:
+        raise PlanError("only a clear confirmation can be undone")
     if clear:
         source = """SELECT DISTINCT r.uid FROM event e JOIN recording r ON r.id=e.recording_id
           JOIN protocol p ON p.id=e.protocol_id WHERE e.kind='call' AND p.name='dmr'"""
@@ -245,7 +286,7 @@ def correct(pg, *, apply=False, undo=False, recording=None, clear=False):
         with pg.transaction():
             if apply:  # a load of this recording is either finished or not begun
                 pg.execute("SELECT pg_advisory_xact_lock(119323301)")
-            calls = _clear(pg, uid, undo) if clear else look(pg, uid)
+            calls = _clear(pg, uid, undo) if clear else _found(pg, uid)
             if not calls:
                 continue
             done[uid] = calls
@@ -253,7 +294,7 @@ def correct(pg, *, apply=False, undo=False, recording=None, clear=False):
                 if clear:
                     _set_clear(pg, calls, undo)
                 else:
-                    change(pg, uid, calls)
+                    _mark(pg, uid, calls)
                 _changed(pg, uid, clear)
     return done
 
@@ -264,7 +305,9 @@ def command(argv=None):
     )
     parser.add_argument("settings", type=Path, help="Path to the node settings JSON file.")
     parser.add_argument("--apply", action="store_true", help="Make the change. Otherwise list it.")
-    parser.add_argument("--undo", action="store_true", help="Put marked calls back as loaded.")
+    parser.add_argument(
+        "--undo", action="store_true", help="Remove confirmations made with --clear only."
+    )
     parser.add_argument(
         "--clear", action="store_true", help="Only confirm unknown DMR copies as clear."
     )

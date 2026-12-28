@@ -425,6 +425,15 @@ def load(pg, db, sources, rid, versions, sidecars=None, *, parent=None, repeated
 
 
 def _summarise(pg, rid):
+    """Finish a publication under the writer lock, before the batch can be read."""
+    from . import mark_copies
+
+    changed = mark_copies.publish(pg, rid)
+    for recording in sorted(changed | {rid}):
+        _counts(pg, recording)
+
+
+def _counts(pg, rid):
     """Refresh only the hours this recording touches, before and after the change."""
     hours = {
         h

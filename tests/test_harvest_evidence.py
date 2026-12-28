@@ -792,32 +792,33 @@ def test_loaded_copies_of_an_encrypted_call(heard_twice, capsys):
     assert rows(pg, COPIES) == marked
     assert rows(pg, counts) == [(False, 5), (True, 3)]
     assert rows(pg, "SELECT DISTINCT status,mp3 IS NOT NULL FROM radio.encrypted_copy") == [
-        ("audio", True)
+        ("audio", False)
     ]
 
-    capsys.readouterr()
-    correct("--undo")
-    assert "dry run: recordings 1 calls 2" in capsys.readouterr().out
-    assert rows(pg, COPIES) == marked
-    correct("--undo", "--apply")
-    assert rows(pg, COPIES) == loaded
-    assert rows(pg, counts) == [(False, 7), (True, 1)]
+    for args in [("--undo",), ("--undo", "--apply")]:
+        with pytest.raises(leases.PlanError, match="only a clear confirmation"):
+            correct(*args)
+        assert rows(pg, COPIES) == marked
+    assert rows(pg, counts) == [(False, 5), (True, 3)]
     reload(pg, act, folders[0])
-    assert rows(pg, COPIES) == loaded
+    assert rows(pg, COPIES) == marked
     assert {path: path.read_bytes() for path in (folders[0] / "audio").iterdir()} == files
 
 
-def test_undo_puts_everything_back(heard_twice):
+def test_call_marks_are_final(heard_twice):
     pg, _, _, correct = heard_twice
     before = everything(pg)
     correct("--apply")
-    assert everything(pg) != before
-    correct("--undo", "--apply")
-    assert everything(pg) == before
+    after = everything(pg)
+    assert after != before
+    with pytest.raises(leases.PlanError, match="only a clear confirmation"):
+        correct("--undo", "--apply")
+    assert everything(pg) == after
+    assert rows(pg, "SELECT count(*) FROM radio.encrypted_copy WHERE mp3 IS NOT NULL") == [(0,)]
 
 
 def test_later_result_that_says_encrypted_itself(heard_twice):
-    """An undo then gives back what that result said, and not the audio of the earlier one."""
+    """A later reading keeps its own decision as well as the original mark."""
     pg, act, folders, correct = heard_twice
     correct("--apply")
     with closing(sqlite3.connect(folders[0] / "harvest.db")) as db, db:
@@ -827,6 +828,7 @@ def test_later_result_that_says_encrypted_itself(heard_twice):
         )
     reload(pg, act, folders[0])
     now = rows(pg, COPIES)
-    correct("--undo", "--apply")
+    with pytest.raises(leases.PlanError, match="only a clear confirmation"):
+        correct("--undo", "--apply")
     assert rows(pg, COPIES) == now
     assert [row[1] for row in now] == [True, True, True, False, False, False]
