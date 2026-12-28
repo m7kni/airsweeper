@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import itertools
+import os
+import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from functools import cache
 from importlib.resources import files
 from importlib.resources.abc import Traversable
 from pathlib import Path
+from typing import Any
 
 from airsweeper.config import ConfigError, read_table
 from airsweeper.taxonomy import load as load_types
@@ -51,63 +54,210 @@ class BandPlan:
         return None
 
 
-@cache
-def _channels(country: str) -> list[tuple[int, int, str]]:
-    entry = root(country) / "channels.toml"
-    if not entry.is_file():
-        return []
-    groups = tomllib.loads(entry.read_text("utf-8"))["group"]
-    return sorted((hz, g["slack_hz"], name) for g in groups for hz, name in g["channels"])
+@dataclass(frozen=True, slots=True)
+class Manifest:
+    """Provenance and reference adapter for one folder of regional tables."""
+
+    version: int
+    id: str
+    source: str
+    licence: str
+    extends: str = ""
+    register: str = ""
+    register_url: str = ""
+    organisation_tokens: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class _Group:
+    source: str
+    slack_hz: int
+    channels: tuple[tuple[int, str], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _Channels:
+    group: tuple[_Group, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceTables:
+    """The source folder and its rules, shared by a pack and its overlays."""
+
+    folder: Traversable = field(hash=False)
+    manifest: Manifest
+
+
+@dataclass(frozen=True, slots=True)
+class _Pack:
+    plan: BandPlan
+    channels: dict[int, tuple[int, str]]
+    references: ReferenceTables
+
+
+def _read_channels(path: Traversable) -> dict[int, tuple[int, str]]:
+    rows: dict[int, tuple[int, str]] = {}
+    if not path.is_file():
+        return rows
+    groups = read_table(_Channels, _toml(path), str(path)).group
+    if not groups:
+        raise ConfigError(f"{path}: add at least one [[group]]")
+    for index, group in enumerate(groups, 1):
+        where = f"{path}: group #{index}"
+        if not group.source.strip() or not group.channels or group.slack_hz < 0:
+            raise ConfigError(f"{where}: need source, channels and non-negative slack_hz")
+        for hz, name in group.channels:
+            if hz < 0 or not name.strip():
+                raise ConfigError(f"{where}: need non-negative Hz and a channel name")
+            if hz in rows:
+                raise ConfigError(f"{where}: duplicate channel at {hz} Hz")
+            rows[hz] = group.slack_hz, name
+    return rows
 
 
 def channel(country: str, hz: int) -> str | None:
     """The name of the closest listed channel, if the frequency is on one."""
-    near = [(abs(hz - at), name) for at, slack, name in _channels(country) if abs(hz - at) <= slack]
+    near = [
+        (abs(hz - at), name)
+        for at, (slack, name) in _pack(country).channels.items()
+        if abs(hz - at) <= slack
+    ]
     return min(near)[1] if near else None
 
 
+_ID = re.compile(r"[a-z0-9][a-z0-9_-]*")
+_BUNDLED = files("airsweeper") / "data" / "packs"
+
+
+def _directories(local: str | None) -> list[Traversable]:
+    folders: list[Traversable] = [_BUNDLED]
+    if local:
+        folder = Path(local)
+        if not folder.is_absolute() or not folder.is_dir():
+            raise ConfigError("AIRSWEEPER_PACKS must be an absolute path to a directory")
+        folders.append(folder)
+    return folders
+
+
 def root(country: str) -> Traversable:
-    return files("airsweeper") / "data" / "packs" / country
+    """Find a named pack, never replacing an installed one with local files."""
+    return _root(country, os.environ.get("AIRSWEEPER_PACKS"))
+
+
+def _root(country: str, local: str | None) -> Traversable:
+    if _ID.fullmatch(country):
+        for directory in _directories(local):
+            folder = directory / country
+            if folder.is_dir():
+                return folder
+    raise ConfigError(f"no country pack {country!r}; there is: {', '.join(available())}")
 
 
 def available() -> list[str]:
-    packs = files("airsweeper") / "data" / "packs"
-    return sorted(entry.name for entry in packs.iterdir() if entry.is_dir())
+    """List selectable pack IDs without opening unrelated data tables."""
+    return sorted(
+        {
+            entry.name
+            for directory in _directories(os.environ.get("AIRSWEEPER_PACKS"))
+            for entry in directory.iterdir()
+            if _ID.fullmatch(entry.name) and (entry / "pack.toml").is_file()
+        }
+    )
+
+
+def _manifest(folder: Traversable) -> Manifest:
+    path = folder / "pack.toml"
+    info = read_table(Manifest, _toml(path), str(path))
+    if info.version != 1 or info.id != folder.name:
+        raise ConfigError(f"{path}: need version 1 and id {folder.name!r}")
+    if not info.source.strip() or not info.licence.strip():
+        raise ConfigError(f"{path}: source and licence must not be blank")
+    if info.extends and (
+        not _ID.fullmatch(info.extends) or info.extends == info.id or info.register
+    ):
+        raise ConfigError(f"{path}: extends needs another pack and inherits its register")
+    if info.register not in ("", "reduced", "ofcom-wtr"):
+        raise ConfigError(f"{path}: unknown register adapter")
+    if info.register == "ofcom-wtr":
+        if folder != _BUNDLED / info.id or not info.register_url.startswith("https://"):
+            raise ConfigError(f"{path}: ofcom-wtr needs a bundled register_url")
+    elif info.register_url:
+        raise ConfigError(f"{path}: only ofcom-wtr accepts register_url")
+    if (not info.register and info.organisation_tokens) or any(
+        not token.isalpha() or token.lower() != token for token in info.organisation_tokens
+    ):
+        raise ConfigError(f"{path}: organisation_tokens need a register and lower-case words")
+    return info
+
+
+@cache
+def ofcom_manifest() -> Manifest:
+    """Only the installed WTR adapter supplies the explicit fetch command's settings."""
+    return _manifest(_BUNDLED / "uk")
+
+
+def references(country: str) -> ReferenceTables:
+    """An overlay uses its base pack's reference tables and licence rules."""
+    return _pack(country).references
 
 
 def bandplan(country: str, path: Path | None = None) -> BandPlan:
     """Load the selected band plan. A local file replaces only the pack's bands."""
-    if path is None:
-        return _bundled_bandplan(country)
-    _check_country(country)
-    return _read_bandplan(path, "custom")
+    pack = _pack(country)
+    return pack.plan if path is None else _read_bandplan(path, "custom")
 
 
-def _check_country(country: str) -> None:
-    countries = available()
-    if country not in countries:
-        raise ConfigError(f"no country pack {country!r}; there is: {', '.join(countries)}")
+def _pack(country: str) -> _Pack:
+    return _load(country, os.environ.get("AIRSWEEPER_PACKS"), overlay=True)
 
 
 @cache
-def _bundled_bandplan(country: str) -> BandPlan:
-    _check_country(country)
-    return _read_bandplan(root(country) / "bandplan.toml", country)
+def _load(country: str, local: str | None, *, overlay: bool) -> _Pack:
+    folder = _root(country, local)
+    info = _manifest(folder)
+    path = folder / "bandplan.toml"
+    channels = _read_channels(folder / "channels.toml")
+    if not info.extends:
+        return _Pack(_read_bandplan(path, info.id), channels, ReferenceTables(folder, info))
+    if not overlay:
+        raise ConfigError(f"{folder}/pack.toml: extends must name a standalone pack")
+    parent = _load(info.extends, local, overlay=False)
+    bands = parent.plan.bands
+    if path.is_file():
+        extra = _read_bandplan(path, info.id)
+        # Split at every edge, then coalesce adjacent pieces from the same original band.
+        edges = sorted({hz for band in bands + extra.bands for hz in (band.low_hz, band.high_hz)})
+        merged: list[Band] = []
+        previous = None
+        for low, high in itertools.pairwise(edges):
+            chosen = extra.at(low) or parent.plan.at(low)
+            if chosen is not None:
+                if previous is chosen:
+                    merged[-1] = replace(merged[-1], high_hz=high)
+                else:
+                    merged.append(replace(chosen, low_hz=low, high_hz=high))
+            previous = chosen
+        bands = tuple(merged)
+    return _Pack(BandPlan(info.id, bands), parent.channels | channels, parent.references)
 
 
-def _read_bandplan(path: Traversable, country: str) -> BandPlan:
+def _toml(path: Traversable) -> dict[str, Any]:
     try:
         if not path.is_file():
-            raise ConfigError(f"{path}: band plan file not found or not a regular file")
+            raise ConfigError(f"{path}: file not found or not a regular file")
         text = path.read_text("utf-8")
     except OSError as error:
         raise ConfigError(f"{path}: {error.strerror or error}") from error
     except UnicodeError as error:
         raise ConfigError(f"{path}: {error}") from error
     try:
-        raw = tomllib.loads(text)
+        return tomllib.loads(text)
     except (ValueError, RecursionError) as error:
         raise ConfigError(f"{path}: {error}") from error
+
+
+def _read_bandplan(path: Traversable, country: str) -> BandPlan:
+    raw = _toml(path)
     if unknown := sorted(raw.keys() - {"band"}):
         raise ConfigError(f"{path}: unknown setting {', '.join(unknown)}")
     entries = raw.get("band")

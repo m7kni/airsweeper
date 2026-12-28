@@ -1,5 +1,6 @@
 """Invented country packs through the command and the page's lookup functions."""
 
+import urllib.request
 from compression import zstd
 from pathlib import Path
 
@@ -62,6 +63,14 @@ def test_country_pack_overlay(trial: Path) -> None:
     assert packs.bandplan("local", trial / "bandplan.toml").bands == packs.bandplan("trial").bands
 
 
+def test_bookmarks_keep_the_installed_plan(trial: Path) -> None:
+    (trial / "pack.toml").write_text(MANIFEST + 'extends = "generic"\n')
+    (trial / "bandplan.toml").unlink()
+    assert packs.bandplan("trial").bands == packs.bandplan("generic").bands
+    assert packs.channel("trial", 1100) == "One"
+    assert packs.channel("generic", 1100) is None
+
+
 def test_country_pack_register(trial: Path) -> None:
     (trial / "pack.toml").write_text(
         MANIFEST + 'register = "reduced"\norganisation_tokens = ["example"]\n'
@@ -71,10 +80,56 @@ def test_country_pack_register(trial: Path) -> None:
         "1100,10,,Trial,,,,,,Example\n1100,10,,Trial,,,,,,Unlisted\n"
     )
     (trial / reference.NAME).write_bytes(zstd.compress(table.encode()))
+    (trial.parent.parent / reference.NAME).write_bytes(b"not for this pack")
     register = reference.register("trial", trial.parent.parent)
     assert register is not None
     assert [u.name for u in register.possible_users(1100)] == ["Example", ""]
-    assert reference.register("generic", trial.parent) is None
+    assert reference.register("generic", trial.parent.parent) is None
+    assert reference.register("generic") is None
+    snapshot = reference.register("trial")
+    assert snapshot is not None
+    assert [u.name for u in snapshot.possible_users(1100)] == ["Example", ""]
+
+
+def test_overlay_uses_fetched_register_only_for_its_adapter(
+    trial: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def offline(*args: object, **kwargs: object) -> None:
+        pytest.fail("selecting a pack must not download a register")
+
+    monkeypatch.setattr(urllib.request, "urlopen", offline)
+    installed = trial.parent.parent / "installed" / "uk"
+    installed.mkdir(parents=True)
+    monkeypatch.setattr(packs, "_BUNDLED", installed.parent)
+    (installed / "pack.toml").write_text(
+        MANIFEST.replace("trial", "uk")
+        + 'register = "ofcom-wtr"\nregister_url = "https://example.invalid/"\n'
+    )
+    (installed / "bandplan.toml").write_text(PLAN)
+    (trial / "pack.toml").write_text(MANIFEST + 'extends = "uk"\n')
+    table = "# Invented 2000-01-01\n" + ",".join(reference.COLUMNS) + "\n1100,10,,Trial,,,,,,\n"
+    (installed / reference.NAME).write_bytes(zstd.compress(table.replace("Trial", "Base").encode()))
+    (trial.parent / reference.NAME).write_bytes(zstd.compress(table.encode()))
+    for snapshot in (
+        reference.register("uk"),
+        reference.register("trial"),
+        reference.register("trial", trial),
+    ):
+        assert snapshot is not None
+        assert [u.licence for u in snapshot.possible_users(1100)] == ["Base"]
+    register = reference.register("trial", trial.parent)
+    assert register is not None
+    assert [u.licence for u in register.possible_users(1100)] == ["Trial"]
+
+
+def test_invalid_reference_tables_are_errors(trial: Path) -> None:
+    (trial / "pack.toml").write_text(MANIFEST + 'register = "reduced"\n')
+    (trial / reference.NAME).write_bytes(zstd.compress(b"missing header"))
+    (trial / "allocations.json").write_text('{"bands":[[2000,1000,"Example",true]]}')
+    with pytest.raises(reference.RegisterError, match=r"register\.csv\.zst"):
+        reference.register("trial", trial.parent)
+    with pytest.raises(ConfigError, match=r"allocations\.json"):
+        reference.allocations("trial", 1100)
 
 
 @pytest.mark.parametrize(
@@ -83,6 +138,9 @@ def test_country_pack_register(trial: Path) -> None:
         ("pack.toml", MANIFEST.replace("trial", "other"), "id"),
         ("pack.toml", MANIFEST.replace("1", "2"), "version"),
         ("pack.toml", MANIFEST + 'register="unknown"', "register"),
+        ("pack.toml", MANIFEST + 'register="ofcom-wtr"', "bundled"),
+        ("pack.toml", MANIFEST + 'register_url="other"', "register_url"),
+        ("pack.toml", MANIFEST + 'organisation_tokens=["example"]', "organisation_tokens"),
         ("pack.toml", MANIFEST + 'extends="../other"', "extends"),
         ("pack.toml", MANIFEST + 'extends="trial"', "extends"),
         ("pack.toml", MANIFEST + "extra=true", "extra"),
