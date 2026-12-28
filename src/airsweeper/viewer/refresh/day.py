@@ -219,7 +219,54 @@ async def _first(conn: AsyncConnection, args: Row) -> dict[str, Row]:
     return first
 
 
-async def conversations(conn: AsyncConnection, day: date, words: str = "") -> list[Row]:
+# A rebuild replaces every member, even when no call changes group. The version
+# identifies the algorithm. Compare the actual assignments, in a stable order,
+# including speakers and copies but ignoring ordinals and gaps unused by the picks.
+_STAMP = """md5(string_agg(md5(jsonb_build_array(call,conversation,speaker,copy_of)::text),
+    '' ORDER BY call))"""
+
+
+async def available(conn: AsyncConnection) -> bool:
+    """Older viewer tables have day pages but no record of their grouping."""
+    rows = await conn.execute("""SELECT 1 FROM pg_attribute
+        WHERE attrelid=to_regclass('viewer_derived.day_page') AND attname='member_stamp'
+            AND NOT attisdropped""")
+    return await rows.fetchone() is not None
+
+
+async def _assignments(conn: AsyncConnection) -> str:
+    """The grouping used by calls starting in one day, including calls across midnight."""
+    return f"""SELECT m.call,m.conversation,m.speaker,m.copy_of FROM {await _members(conn)} m
+        JOIN event e ON e.id=m.call WHERE e.kind='call' AND e.t>=%(start)s AND e.t<%(end)s"""
+
+
+async def regroup(db: Database) -> None:
+    """Check grouped calls independently of loads. Losing the last member counts too."""
+    async with refresh.writing(db) as conn:
+        if not await available(conn) or not await refresh.ready(conn):
+            return
+        # Start with the members and look up only their times, not the whole event table.
+        await conn.execute(
+            f"""WITH current AS (
+                SELECT (e.t AT TIME ZONE 'Europe/London')::date AS day,{_STAMP} AS stamp
+                FROM {await _members(conn)} m CROSS JOIN LATERAL (
+                    SELECT t FROM event WHERE id=m.call AND kind='call' OFFSET 0) e GROUP BY 1),
+            changed AS (
+                SELECT p.day FROM viewer_derived.day_page p LEFT JOIN current c USING(day)
+                WHERE p.due IS NULL AND p.member_stamp IS DISTINCT FROM c.stamp)
+            UPDATE viewer_derived.day_page p SET due=now() FROM changed c
+            WHERE p.day=c.day AND p.due IS NULL""".encode()
+        )
+
+
+@jobs.every(60)
+async def _follow_groups(db: Database) -> None:
+    refresh.beside("day-groups", regroup, db)
+
+
+async def conversations(
+    conn: AsyncConnection, day: date, words: str = ""
+) -> tuple[list[Row], str | None]:
     """Rank by speakers and time with sound. A word search links to the matching call."""
     start, end = bounds(day)
     index = ""
@@ -230,13 +277,16 @@ async def conversations(conn: AsyncConnection, day: date, words: str = "") -> li
         index = """LEFT JOIN viewer_derived.search_item s ON s.recording=r.uid AND s.uid=e.uid
             AND s.event=e.id AND s.t=e.t"""
         hit = """coalesce(to_tsvector('simple',s.transcript) @@ plainto_tsquery('simple',%(words)s),false)"""
-    query = f"""WITH audible AS (
+    # The stamp and the ranking must see the same snapshot. If the replica
+    # commits while the page is being made, the next comparison sees the change.
+    query = f"""WITH members AS MATERIALIZED ({await _assignments(conn)}),
+    audible AS (
         SELECT coalesce(m.conversation,'single:'||e.id) AS id,m.speaker,
             e.event_key AS key,r.uid AS recording,e.t,e.freq_hz AS hz,
             CASE WHEN e.seconds>0 AND e.seconds<'Infinity' THEN e.seconds ELSE 0 END AS duration,
             {hit} AS hit
         FROM event e JOIN recording r ON r.id=e.recording_id JOIN call c ON c.event_id=e.id
-        JOIN protocol p ON p.id=e.protocol_id LEFT JOIN {await _members(conn)} m ON m.call=e.id
+        JOIN protocol p ON p.id=e.protocol_id LEFT JOIN members m ON m.call=e.id
         {index}
         WHERE e.kind='call' AND e.t>=%(start)s AND e.t<%(end)s AND m.copy_of IS NULL
             AND c.mp3<>'' AND p.name=ANY(%(audible)s) AND NOT {content.ENCRYPTED}),
@@ -252,19 +302,24 @@ async def conversations(conn: AsyncConnection, day: date, words: str = "") -> li
         SELECT *,row_number() OVER (ORDER BY speakers DESC,seconds DESC,id) AS talk,
             row_number() OVER (ORDER BY seconds DESC,speakers DESC,id) AS length
         FROM groups)
-    SELECT key,recording,t,hz,calls,speakers,seconds,talk=1 AND speakers>1 AS most,
-        length=1 AND seconds>0 AS longest FROM ranked
+    SELECT stamp,key,recording,t,hz,calls,speakers,seconds,talk=1 AND speakers>1 AS most,
+        length=1 AND seconds>0 AS longest
+    FROM (SELECT {_STAMP} AS stamp FROM members) s LEFT JOIN ranked ON true
     ORDER BY least(talk,length),length LIMIT 5"""
     found = await _rows(
         conn, query, {"start": start, "end": end, "audible": sorted(files.AUDIBLE), "words": words}
     )
+    member_stamp = found[0]["stamp"]
+    if found[0]["key"] is None:
+        return [], member_stamp
     for row in found:
+        del row["stamp"]
         row["rec"] = row.pop("recording").hex
         row["t"] = stamp(row["t"])
-    return found
+    return found, member_stamp
 
 
-async def _make(conn: AsyncConnection, day: date) -> Row | None:
+async def _make(conn: AsyncConnection, day: date) -> tuple[Row, str | None] | None:
     start, end = bounds(day)
     args = {"day": day, "since": day - timedelta(days=HISTORY), "start": start, "end": end}
     [page] = await _rows(conn, _TOTAL, args)
@@ -282,7 +337,7 @@ async def _make(conn: AsyncConnection, day: date) -> Row | None:
     page["absent"] = await _rows(conn, _ABSENT, args)
     page["channels"] = await _rows(conn, _CHANNELS, args)
     page["first"] = await _first(conn, args)
-    page["conversations"] = await conversations(conn, day)
+    page["conversations"], member_stamp = await conversations(conn, day)
     page["pictures"] = await _rows(
         conn,
         """SELECT key,replace(recording::text,'-','') AS rec,
@@ -300,15 +355,13 @@ async def _make(conn: AsyncConnection, day: date) -> Row | None:
     )
     for device in page["devices"]:
         device["id"] = str(Identity(device["scheme"], device["value"]))
-    return page
+    return page, member_stamp
 
 
 async def publish(db: Database) -> bool:
     """Take one pending date. A refresh touching it meanwhile must queue it again."""
     async with refresh.writing(db) as conn:
-        if not await refresh.existing(conn, "viewer_derived.day_page") or not await refresh.ready(
-            conn
-        ):
+        if not await available(conn) or not await refresh.ready(conn):
             return False
         row = await (
             await conn.execute("""SELECT day FROM viewer_derived.day_page
@@ -319,11 +372,24 @@ async def publish(db: Database) -> bool:
         (day,) = row
         try:
             async with conn.transaction():
-                page = await _make(conn, day)
-                if page:
+                result = await _make(conn, day)
+                if result:
+                    page, member_stamp = result
+                    start, end = bounds(day)
+                    # Leave the date pending if regrouping overtook the ranking.
+                    # A later commit is picked up by the independent comparison.
                     await conn.execute(
-                        """UPDATE viewer_derived.day_page SET body=%s,built=now(),due=NULL WHERE day=%s""",
-                        (Jsonb(page), day),
+                        f"""UPDATE viewer_derived.day_page SET body=%(body)s,
+                            member_stamp=%(stamp)s,built=now(),due=NULL
+                        WHERE day=%(day)s AND %(stamp)s::text IS NOT DISTINCT FROM
+                            (SELECT {_STAMP} FROM ({await _assignments(conn)}) members)""".encode(),
+                        {
+                            "day": day,
+                            "body": Jsonb(page),
+                            "stamp": member_stamp,
+                            "start": start,
+                            "end": end,
+                        },
                     )
                 else:
                     await conn.execute("DELETE FROM viewer_derived.day_page WHERE day=%s", (day,))

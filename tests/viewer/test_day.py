@@ -7,6 +7,8 @@ import pytest
 from psycopg.errors import InsufficientPrivilege
 from starlette.testclient import TestClient
 
+from airsweeper.harvest import replica
+from airsweeper.viewer import migrate
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.refresh import day as daily
 from tests.viewer import data
@@ -23,6 +25,7 @@ __all__ = ["world"]
 
 def publish(world: World) -> None:
     catch_up(world)
+    on(world, daily.regroup)
 
     async def run(db: Database) -> None:
         for _ in range(20):
@@ -200,6 +203,124 @@ def test_short_lists_keep_totals_and_hide_message_text(world: World) -> None:
         f"EX-{i}" for i in range(6)
     ]
     assert "private example" not in str(page)
+
+
+def regroup(world: World) -> None:
+    """The hourly grouping after the individual recordings have already committed."""
+    replica.refresh(world.pg, "example")
+    world.pg.execute("GRANT SELECT ON ALL TABLES IN SCHEMA radio TO example_read,example_edit")
+
+
+def test_upgrade_revisits_old_call_pages_only(world: World) -> None:
+    load(world, calls.recordings()[0])
+    load(world, weeks()[0])
+    publish(world)
+    client = world.browser()
+    untouched = read(client)["built"]
+    # Recreate the previous derived schema and its stale, standalone call picks.
+    world.pg.execute("ALTER TABLE viewer_derived.day_page DROP COLUMN member_stamp")
+    world.pg.execute("DELETE FROM viewer_derived.migration WHERE name='0065_day-groups'")
+    regroup(world)
+    assert client.get("/api/v1/day").json()["error"]["code"] == "not_migrated"
+    migrate.migrate(world.settings)
+    assert read(client, "2025-07-10")["state"] == "pending"
+    assert read(client)["built"] == untouched
+    publish(world)
+    [talk] = read(client, "2025-07-10")["page"]["conversations"]
+    assert talk["calls"] == 3
+
+
+def test_regroup_after_publication(world: World) -> None:
+    # The other day already has its grouping. Both dates are rewritten by the replica.
+    talk, copy, night = calls.recordings()
+    load(world, night)
+    regroup(world)
+    for rec in talk, copy:
+        load(world, rec)
+    calls.transcripts(world.pg, keys(world))
+    publish(world)
+    client = world.browser()
+    date = "2025-07-10"
+    before = read(client, date)
+    untouched = read(client, "2025-07-11")["built"]
+    assert before["page"]["conversations"][0]["seconds"] == 8
+
+    regroup(world)
+    # The word lookup reads the new grouping even before the background check.
+    waiting = read(client, date, words="lantern")
+    assert waiting["state"] == "pending" and waiting["page"] is None
+    publish(world)
+    after = read(client, date, words="lantern")
+    best = after["page"]["conversations"][0]
+    assert (best["calls"], best["speakers"], best["seconds"]) == (3, 2, 12)
+    assert best["longest"] and best["most"]
+    assert after["page"]["matches"][0]["calls"] == best["calls"]
+    assert after["built"] != before["built"]
+    assert read(client, "2025-07-11")["built"] == untouched
+
+    regroup(world)
+    publish(world)
+    assert read(client, date)["built"] == after["built"]
+    assert read(client, "2025-07-11")["built"] == untouched
+
+    # Same calls, same grouping algorithm, different pause limit.
+    world.pg.execute("INSERT INTO radio.conversation_limits VALUES('dmr',1.5)")
+    regroup(world)
+    publish(world)
+    split = read(client, date)["page"]["conversations"]
+    assert sorted(row["calls"] for row in split) == [1, 1, 2]
+    assert read(client, "2025-07-11")["built"] == untouched
+
+
+def test_losing_the_last_members_without_a_load(world: World) -> None:
+    for rec in calls.recordings()[:2]:
+        load(world, rec)
+    regroup(world)
+    publish(world)
+    client = world.browser()
+    date = "2025-07-10"
+    [talk] = read(client, date)["page"]["conversations"]
+    assert talk["calls"] == 3
+    # The calls remain, but the last membership and the copy link both disappear.
+    world.pg.execute("DELETE FROM radio.conversations")
+    publish(world)
+    alone = read(client, date)
+    assert [row["calls"] for row in alone["page"]["conversations"]] == [1, 1, 1, 1]
+    publish(world)
+    assert read(client, date)["built"] == alone["built"]
+    regroup(world)
+    publish(world)
+    assert read(client, date)["page"]["conversations"] == [talk]
+    remove(world, "talk")
+    remove(world, "talk-copy")
+    regroup(world)
+    publish(world)
+    assert read(client, date)["state"] == "absent"
+
+
+def test_regroup_after_reading_the_calls_while_publishing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Make the empty tables and grant access before the separate writer starts.
+    regroup(world)
+    load(world, calls.recordings()[0])
+    catch_up(world)
+    original = daily.conversations
+
+    async def during(conn, date):
+        result = await original(conn, date)
+        world.pg.execute("SET lock_timeout='2s'")
+        replica.refresh(world.pg, "example")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(daily, "conversations", during)
+        assert on(world, daily.publish)
+    client = world.browser()
+    assert read(client, "2025-07-10")["state"] == "pending"
+    publish(world)
+    [talk] = read(client, "2025-07-10")["page"]["conversations"]
+    assert (talk["calls"], talk["speakers"], talk["seconds"]) == (3, 2, 12)
 
 
 def test_sound_words_and_protected_calls(world: World) -> None:

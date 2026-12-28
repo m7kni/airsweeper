@@ -29,7 +29,7 @@ async def show(request: Request) -> JSONResponse:
         except ValueError as error:
             raise Problem("bad_date", "Choose a date such as 2025-10-26.") from error
     async with _open(request) as conn:
-        if not await refresh.existing(conn, "viewer_derived.day_page"):
+        if not await day.available(conn):
             raise Problem("not_migrated", "Set up the viewer tables for daily summaries.", 503)
         if chosen is None:
             [(latest,)] = await (
@@ -40,19 +40,27 @@ async def show(request: Request) -> JSONResponse:
         start, end = day.bounds(chosen)
         month = chosen.replace(day=1)
         rows = await conn.execute(
-            """SELECT day,due,built,CASE WHEN day=%s THEN body END
+            """SELECT day,due,built,member_stamp,CASE WHEN day=%s THEN body END
             FROM viewer_derived.day_page WHERE day>=%s AND day<%s::date+interval '1 month'
             ORDER BY day""",
             (chosen, month, month),
         )
         calendar = []
-        state, page, built = "absent", None, None
-        async for date, due, made, body in rows:
+        state, page, built, saved = "absent", None, None, None
+        async for date, due, made, member_stamp, body in rows:
             calendar.append(date.isoformat())
             if date == chosen:
                 state = "pending" if due else "ready"
                 if not due:
-                    page, built = body, stamp(made)
+                    page, built, saved = body, stamp(made), member_stamp
+        if page and words:
+            matches, current = await day.conversations(conn, chosen, words)
+            if saved == current:
+                page["matches"] = matches
+            else:
+                # A regroup may have committed before the next worker check.
+                # Never mix live word matches with picks from the old groups.
+                state, page, built = "pending", None, None
         # Ask about the harvest queue, without recomputing the stamp of every
         # recording to serve a prepared page. The worker marks affected dates due.
         age = await refresh.status(conn)
@@ -75,8 +83,6 @@ async def show(request: Request) -> JSONResponse:
             # The first recording step has not reached this date yet.
             state = "pending"
         age["loading"] |= state == "pending" or (last is None and bool(calendar))
-        if page and words:
-            page["matches"] = await day.conversations(conn, chosen, words)
         return JSONResponse(
             {
                 **age,
