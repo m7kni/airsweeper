@@ -17,6 +17,19 @@ Check `GET /readyz` for database access. Download `/api/v1/openapi.json` for the
 3. Repeat the query with the returned `after`, even after a short or empty page. Stop at null. Keep tokens opaque. Counts have their own continuation. Start afresh on `410 list_expired` or `409 other_search`.
 4. Keep the first page's `marker`. While the list is visible, poll `/search/arrivals` with the same filters and that marker. A positive count means more items were loaded, possibly from older recordings. Refresh from page one for a new marker. For conversation lists use `/calls/conversations/arrivals`. Live radio events describe a radio, so they cannot tell you about new search results.
 
+To check saved links together, `POST /items/resolve` with `Content-Type: application/json`
+and an `Origin` matching the viewer, including the port. Send a JSON object with
+`items`, a list of 1 to 200 objects each containing `key` and `recording`.
+The reply's `items` follow the same order, including repeats. Read each `status`:
+
+* `current`: the item still matches in that recording.
+* `moved`: save the returned `key` and `recording`. The viewer follows a known
+  move before looking for the same key in other recordings.
+* `ambiguous`: ask the listener to choose from `candidates`. Each gives a key
+  and recording. If `more` is true, only the first 20 are shown.
+* `gone`: nothing matches in the current search copy. Keep the link if a reload
+  might bring the recording back.
+
 To share progress across devices, `POST /follows` with a name and a search.
 Read `/follows/{id}` to get unseen calls and late imports. Its queue calls the
 recording field `rec`. Only when the listener chooses to mark the results as seen,
