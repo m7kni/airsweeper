@@ -30,10 +30,13 @@ def traffic(*frames):
     return samples
 
 
-def replies():
+def replies(*, repeat=False):
     address = modes.AIRCRAFT[0]
     identity = (1 << 11) | (1 << 3) | (1 << 12) | (1 << 10) | 1
     response = modes._frame(bits_of((5 << 27) | identity, 32), address)
+    if repeat:
+        radar = modes._frame(modes._acquisition(address)[:32], 17)
+        return traffic(response, radar, modes._acquisition(address), response, response)
     return traffic(response, modes._acquisition(address), response)
 
 

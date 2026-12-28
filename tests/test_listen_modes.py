@@ -149,11 +149,25 @@ def test_ap_values_do_not_cross_aircraft_or_accept_df18_as_proof():
     assert all("altitude_ft" not in data for data in rows)
 
 
+def test_ap_proof_expires_even_with_replies(monkeypatch):
+    # Supply just the occupied windows instead of allocating a minute of silence.
+    first = tx.traffic(_all_call(0), _ap(4, 0x98))
+    second = tx.traffic(_ap(4, 0x98), _all_call(7))
+    third = tx.traffic(_ap(4, 0x98), _ap(4, 0x98))
+    windows = [(t * RATE, t * RATE, part) for t, part in ((0, first), (59, second), (61, third))]
+    monkeypatch.setattr(listen_modes, "_windows", lambda iq, rate: windows)
+    rows = list(listen_modes.read(first, RATE, "mode-s"))
+    assert [data["df"] for _, _, data in rows] == [11, 4, 4, 11]
+    assert rows[2][2]["altitude_ft"] == 0
+
+
 def test_address_parity_needs_prior_proof():
     iq = tx.replies()
     assert not list(listen_modes.read(iq, RATE, "ads-b"))
     call, reply = list(listen_modes.read(iq, RATE, "mode-s"))
     assert call[2]["df"] == 11
     assert reply[1] == "CRC-24/AP"
-    assert reply[2]["squawk"] == "1234"
-    assert reply[2]["icao"] == call[2]["icao"] == f"{modes.AIRCRAFT[0]:06X}"
+    assert reply[2] == {"type": "mode-s", "df": 5}
+    assert call[2]["icao"] == f"{modes.AIRCRAFT[0]:06X}"
+    repeated = list(listen_modes.read(tx.replies(repeat=True), RATE, "mode-s"))
+    assert repeated[-1][2] == {"type": "mode-s", "df": 5, "squawk": "1234"}

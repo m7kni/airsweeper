@@ -23,7 +23,9 @@ def _recording(mode):
     if mode == "uat":
         return np.concatenate([uat.aircraft(), uat.ground()]), uat.RATE
     if mode == "mode-s":
-        return np.concatenate([listen_modes.replies(), listen_modes.flight(18)]), 4_000_000
+        return np.concatenate(
+            [listen_modes.replies(repeat=True), listen_modes.flight(18)]
+        ), 4_000_000
     return listen_modes.flight(17), 4_000_000
 
 
@@ -31,7 +33,7 @@ def _recording(mode):
     ("mode", "mhz", "count", "scheme"),
     [
         ("ads-b", 1090, 5, "icao24"),
-        ("mode-s", 1090, 7, "icao24"),
+        ("mode-s", 1090, 9, "icao24"),
         ("uat", 978, 2, "icao24"),
         ("acars", 131, 2, "registration"),
         ("vdl2", 136, 1, "avlc"),
@@ -91,4 +93,6 @@ def test_private_aviation_command(tmp_path, capsys, mode, mhz, count, scheme):
         ]
         assert data[-5]["callsign"] == "TEST1"
         if mode == "mode-s":
-            assert data[1]["squawk"] == "1234"
+            assert rows[0][2] == "CRC-24/PI" and "frame_hex" not in data[0]
+            assert data[2] == {"df": 5, "type": "mode-s"}
+            assert data[3] == {"df": 5, "type": "mode-s", "squawk": "1234"}

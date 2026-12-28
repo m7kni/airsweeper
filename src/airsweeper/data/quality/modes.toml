@@ -14,4 +14,4 @@ weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "synthetic"
-crosscheck = ""
+crosscheck = "Synthetic listen tests: address parity matches a recent address, not independent proof. Altitude and squawk need a second reply."

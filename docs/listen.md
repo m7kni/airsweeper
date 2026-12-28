@@ -377,7 +377,11 @@ The packet modes `mpt` and `telemetry-4fsk` require both storage options. MPT ch
 
 Use the private database and data export options together, as in the `mpt` example above. These readers need no external decoder. They have been tested on invented recordings only.
 
-At 1090 MHz, `ads-b` reads direct extended squitters. `mode-s` also reads checked all-call replies and replies whose address matches a recent checked transmission. An airborne position needs an even and an odd report from the same source within ten seconds of each other in one cut. Neither mode guesses a surface position. At 978 MHz, `uat` reads aircraft state vectors and FIS-B product headers, not product bodies.
+At 1090 MHz, `ads-b` reads direct extended squitters. `mode-s` also reads all-call replies. For a reply carrying a radar code, it needs a clean DF17 or zero-code DF11 with the same aircraft address anywhere in the cut. It does not save the radar code or the raw reply carrying it.
+
+Address parity (AP) matches an address but does not independently check the message. `mode-s` counts an AP reply only after a clean DF17 or zero-code DF11 from that aircraft in the previous 60 seconds. AP replies cannot confirm an address or renew that time limit. They carry no saved identity or raw frame. The first reply gives a count only. A second reply from the same aircraft within 60 seconds can give a matching squawk or an altitude consistent with the time between replies.
+
+An airborne position needs an even and an odd report from the same source within ten seconds of each other in one cut. Neither mode guesses a surface position. At 978 MHz, `uat` reads aircraft state vectors and FIS-B product headers, not product bodies.
 
 On the recorded VHF channel, `acars` keeps checked blocks including text. It recognises some Q1 times and explicit POS reports. `vdl2` keeps checked link addresses and frame details, including XID groups, ISO 8208 headers and ACARS envelope lengths. These addresses are not verified aircraft identities. It does not read application messages or positions.
 
