@@ -91,6 +91,17 @@ def test_wmbus_vife_units(monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("extension", ["7d", "22", "bb22", "fd3b", "7f"])
+def test_wmbus_vife_modifiers_stay_raw(monkeypatch, extension):
+    # M-Bus §8.4.5: a factor of 1000, per hour, chains and manufacturer data.
+    body = [0x78, 2, 0x93, *bytes.fromhex(extension), 3, 0, 2, 0x93, 0x3C, 5, 0]
+    [(_, _, item, *_)] = listen_fields.packets(_wmbus_iq(monkeypatch, body), 500000, "wmbus")
+    first, following = item["records"]
+    assert first["vif"] == "93" + extension and first["data_hex"] == "0300"
+    assert following["vif"] == "933c"
+    assert item["measurements"] == [{"name": "volume_2", "unit": "m³", "value": 0.005}]
+
+
 @pytest.mark.parametrize("ci", [0x8C, 0x8D, 0x8E, 0x8F, 0x90, 0x7A])
 def test_wmbus_header_formats(monkeypatch, ci):
     iq = _wmbus_iq(monkeypatch, [ci, 0, 0, 0, 0, 2, 0x13, 3, 0])
