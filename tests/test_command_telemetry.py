@@ -80,7 +80,9 @@ def test_workers_share_recording_and_leave_results_unchanged(receiver, tmp_path,
     assert all(s.parent_span_id == recording.span_id for s in workers)
     assert {root.trace_id} == {s.trace_id for s in spans} == {r.trace_id for r in logs}
     assert {s.name for s in spans} >= {"transform", "decode", "verify", "write"}
-    assert any(log.body.string_value == "child" for log in logs)
+    totals = {a.key: a.value for a in recording.attributes}
+    assert totals["radio.child.python.runs"].int_value == 2
+    assert totals["radio.child.python.failures"].int_value == 0
     assert any(
         point.as_int > 0
         and any(
