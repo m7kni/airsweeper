@@ -22,6 +22,7 @@ from airsweeper.config import Config
 from airsweeper.examine import Examiner, prepare
 from airsweeper.packs import BandPlan
 from airsweeper.receiver import mark
+from airsweeper.rf_health import RFHealth
 from airsweeper.sigmf import Reader, meta_path, read_meta
 from airsweeper.storage import Folder, adopt, remove_oldest
 
@@ -95,6 +96,7 @@ class Analyser:
         except BlockingIOError as error:
             raise Busy("another airsweeper is already analysing this folder") from error
         self.catalogue = Catalogue(folder.catalogue)
+        self.rf_health = RFHealth()
         self.catalogue.put_back_running()
         self.damaged = adopt(folder, self.catalogue)
 
@@ -237,6 +239,7 @@ class Analyser:
                     raw.unlink(missing_ok=True)
             else:
                 self.merge_pending = True  # even an empty re-analysis may remove old signals
+                self.rf_health.publish(self.catalogue, child.recording, analysed=True)
                 if on_analysed is not None:
                     on_analysed()
             remove_oldest(self.folder, self.config, self.catalogue)

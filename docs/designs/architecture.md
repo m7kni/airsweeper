@@ -894,6 +894,28 @@ as a full pass. A failed detector remains
 retryable alongside the completed requests. No recording moves or changes state
 in the catalogue. See [operations](../operations.md#check-known-channels).
 
+### Optional RF health metrics
+
+Set `AIRSWEEPER_RF_HEALTH_DIR` for `record` and `analyse` to an existing Prometheus node exporter
+textfile directory. Use a separate directory for each catalogue. The commands write local files only,
+independently of OTLP job telemetry. The directory must be writable by the commands and readable by
+the exporter.
+
+`record` publishes the last saved capture's dropped sample count, omitting it if the source could
+not measure it. `analyse` publishes the noise floor in dB per survey bin, the fraction of clipped I
+and Q values, and an overload flag using the same clipping threshold as the artefact detector. All
+are gauges for the latest recording in the slice, not running totals. The files contain acquisition
+times and catalogue-local slot numbers, not radio names, tuned frequencies, recording names or decoded
+data. The radio slot is the local catalogue row number. Slice slots follow first insertion order for
+that radio. A change in gain, sample rate or usable width starts a different series. An older recording
+analysed later does not replace a newer reading.
+
+Load the [RF rules](https://github.com/m7kni/airsweeper/blob/main/deploy/airsweeper-rf-health.rules.yml)
+in Prometheus to compare a fresh floor against its rolling history. Match the freshness window to the
+sweep revisit time and the analysis delay. Check the radio and its gain before treating a shift as an
+antenna fault. To disable the metrics, unset the setting and remove the `airsweeper-rf-*.prom` files.
+Clear those files before using the directory with a replacement catalogue.
+
 ### Optional job telemetry
 
 Readers can pass `version`, `build` and `results` to `Job.stage` with a registered decoder.

@@ -1,0 +1,16 @@
+groups:
+  - name: airsweeper-rf-health
+    interval: 1m
+    rules:
+      - record: airsweeper_rf_floor_fresh_db
+        expr: |
+          airsweeper_rf_floor_db
+          and (time() - airsweeper_rf_floor_timestamp_seconds < 3600)
+          and (time() - airsweeper_rf_floor_timestamp_seconds >= 0)
+      - alert: AirsweeperRFFloorDrift
+        expr: |
+          abs(airsweeper_rf_floor_fresh_db - avg_over_time(airsweeper_rf_floor_fresh_db[6h] offset 1h)) >= 8
+          and changes(airsweeper_rf_floor_timestamp_seconds[6h] offset 1h) >= 2
+        for: 10m
+        annotations:
+          summary: The RF noise floor has shifted by at least 8 dB
