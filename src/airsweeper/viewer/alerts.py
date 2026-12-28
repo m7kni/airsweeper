@@ -51,7 +51,8 @@ def _first(when: str, local: bool) -> str:
     if when == "protocol":
         scope = "AND p.id IN (SELECT protocol_id FROM here)" if local else ""
         return f"""SELECT hit.id,'type:'||p.name AS subject,p.name AS label FROM protocol p CROSS JOIN LATERAL (
-            SELECT e.id FROM event e WHERE e.protocol_id=p.id ORDER BY e.t,e.id LIMIT 1
+            SELECT e.id FROM event e WHERE e.protocol_id=p.id AND e.fields->'partial_decode' IS NULL
+            ORDER BY e.t,e.id LIMIT 1
             ) hit WHERE p.name<>'unknown' {scope}"""
     role = "AND x.role='group'" if when == "group" else ""
     scope = (
@@ -70,7 +71,8 @@ def _rare() -> str:
     edge = "date_trunc('day',e.t)"
     for _ in range(3):
         edge = f"""(SELECT date_trunc('day',v.t) FROM event v
-            WHERE v.protocol_id=e.protocol_id AND v.t<{edge} ORDER BY v.t DESC LIMIT 1)"""
+            WHERE v.protocol_id=e.protocol_id AND v.t<{edge} AND v.fields->'partial_decode' IS NULL
+            ORDER BY v.t DESC LIMIT 1)"""
     return f"""coalesce({edge}<date_trunc('day',e.t)-interval '30 days',true)"""
 
 
@@ -88,7 +90,7 @@ def _extra(rule: Rule, compiled: match.Match) -> str:
         # One precise identity means its activity on any channel. Otherwise
         # each matched frequency has its own clock. The first sighting is not a return.
         who = compiled.filter.identities
-        source = "event v WHERE v.freq_hz=e.freq_hz"
+        source = "event v WHERE v.freq_hz=e.freq_hz AND v.fields->'partial_decode' IS NULL"
         if len(who) == 1 and who[0].id:
             if not compiled.terms[0].people:
                 return "FALSE"
@@ -145,7 +147,9 @@ async def evaluate(
     """Count and sample in SQL. Save seeds the receipts without raising historical alerts."""
     compiled = await match.compile(conn, given)
     local = recording is not None
-    where = [compiled.where or "TRUE", _extra(rule, compiled)]
+    # A partial frame must neither fire a follow nor change its history. Party
+    # probes already exclude these frames because the writer creates no party.
+    where = [compiled.where or "TRUE", "e.fields->'partial_decode' IS NULL", _extra(rule, compiled)]
     if not local:
         where.append(await walk.candidates(conn, compiled))
     # Never let stale index text or a place in a protected body trigger an alert.

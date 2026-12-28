@@ -42,7 +42,8 @@ _ROWS: LiteralString = """INSERT INTO viewer_derived.search_item(recording,uid,e
             WHERE g.key=e.event_key AND g.recording=r.uid ORDER BY 1),
         (SELECT n.text FROM viewer.note n WHERE n.key=e.event_key AND n.recording=r.uid),
         concat_ws(' ',p.title,p.name,nullif(p.family,p.name)),
-        nullif(concat_ws(' ',f.v->>'place',f.v->>'area',f.v->>'station',f.v->>'locator'),''),
+        CASE WHEN e.fields->'partial_decode' IS NULL THEN
+            nullif(concat_ws(' ',f.v->>'place',f.v->>'area',f.v->>'station',f.v->>'locator'),'') END,
         {heard}
     FROM wanted JOIN radio.event e USING(id) JOIN radio.recording r ON r.id=e.recording_id
     LEFT JOIN radio.protocol p ON p.id=e.protocol_id LEFT JOIN radio.call c ON c.event_id=e.id
@@ -319,7 +320,7 @@ _TUNINGS = f"""SELECT array_agg(e.id ORDER BY quality),array_agg(e.uid ORDER BY 
         ROW(e.checked<>'passed',e.checked='failed',-coalesce(e.snr_db,'-Infinity'),
             -coalesce(e.level_db,'-Infinity'),e.uid) AS quality) f
     WHERE e.recording_id=(SELECT id FROM radio.recording WHERE uid=%s)
-        AND NOT coalesce({content.MARKED},false)
+        AND e.fields->'partial_decode' IS NULL AND NOT coalesce({content.MARKED},false)
         AND ((e.kind='message' AND (d.text IS NOT NULL OR v->>'address'<>''))
             OR (e.kind='frame' AND p.name IN ('pocsag','flex') AND v->>'address'<>'')
             OR (e.kind='frame' AND p.name='pocsag-512-batch')
