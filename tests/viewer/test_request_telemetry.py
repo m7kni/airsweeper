@@ -17,6 +17,7 @@ import pytest
 from psycopg.errors import QueryCanceled
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
+from starlette.testclient import TestClient
 
 from airsweeper import diagnostics
 from airsweeper.viewer import api, create_app
@@ -220,6 +221,15 @@ def test_viewer_requests_export_only_safe_signals(receiver, monkeypatch, tmp_pat
         "db.client.connection.timeouts",
     ):
         assert [metric for metric in metrics if metric.name == name], name
+
+
+def test_viewer_contract_with_telemetry_enabled(receiver, tmp_path):
+    with (
+        diagnostics.command("viewer"),
+        TestClient(create_app(settings(tmp_path)), "http://localhost") as client,
+    ):
+        assert client.get("/api/v1/openapi.json").status_code == 200
+    assert any(span.name == "GET /api/v1/openapi.json" for span in signals(receiver)[1])
 
 
 def _listening(port):
