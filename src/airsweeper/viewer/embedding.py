@@ -251,20 +251,30 @@ async def ranked(
     if previous is None:
         await conn.execute("SET LOCAL hnsw.iterative_scan=strict_order")
         # Membership filters the ordered scan. IS TRUE keeps it a subplan, not a join.
-        # HNSW orders the neighbours it finds but can miss the best of a cluster
-        # of nearly parallel vectors. Include a neighbour beyond the page and
-        # its lookahead. Rank exactly if any gap is below float32 epsilon at 1.
+        # HNSW can miss neighbours even when the returned distances are well
+        # separated. For up to 1024 eligible texts (2 MiB of half vectors),
+        # fill every gap by primary key before sorting. For broader searches
+        # keep the indexed page and its lookahead unless distances nearly tie.
         sql = f"""WITH {groups}, nearest AS MATERIALIZED (
             SELECT b.text_hash,(b.vec::halfvec(1024)) <=> {asked} AS distance
             FROM radio.embedding b WHERE b.model={MODEL_ID} AND vector_dims(b.vec)=1024
             AND (b.text_hash IN (SELECT text_hash FROM groups)) IS TRUE
-            ORDER BY distance LIMIT 52)
+            ORDER BY distance LIMIT 52),
+        bounded AS (SELECT NOT EXISTS (SELECT FROM groups OFFSET 1024)),
+        candidates AS (
+            SELECT text_hash,distance FROM nearest
+            UNION ALL
+            SELECT g.text_hash,(
+                SELECT b.vec <=> {asked} FROM radio.embedding b WHERE b.text_hash=g.text_hash
+                    AND b.model={MODEL_ID} AND vector_dims(b.vec)=1024)
+            FROM groups g WHERE (SELECT * FROM bounded)
+                AND g.text_hash NOT IN (SELECT text_hash FROM nearest))
             SELECT digest,newest,events,distance,
                 EXISTS(SELECT FROM groups g WHERE NOT EXISTS(
                     SELECT FROM radio.embedding b WHERE b.text_hash=g.text_hash
                     AND b.model={MODEL_ID} AND vector_dims(b.vec)=1024 OFFSET 0))
-            FROM nearest JOIN groups USING(text_hash)
-            WHERE NOT EXISTS (
+            FROM candidates JOIN groups USING(text_hash)
+            WHERE (SELECT * FROM bounded) OR NOT EXISTS (
                 SELECT FROM (SELECT distance,lag(distance) OVER (ORDER BY distance) AS prior
                     FROM nearest) pairs WHERE distance - prior < 1.2e-7)
             ORDER BY distance,newest DESC,digest DESC"""
