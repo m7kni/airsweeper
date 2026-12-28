@@ -11,6 +11,7 @@ import { anchor, button, field, tabs } from "../core/parts.js";
 import { describe, question } from "../core/results.js";
 import { openItem, rememberFilters } from "../core/router.js";
 import { table } from "../core/rows.js";
+import { singleKeysEnabled } from "../core/shortcuts.js";
 import { message } from "../core/states.js";
 import { full } from "../core/time.js";
 import { background } from "./map/tiles.js";
@@ -277,7 +278,8 @@ function grid(points, groups, selected, ctx, isolate, signal) {
     labels.setAttribute("aria-pressed", !layer.classList.toggle("hide-labels"));
   }, { cls: "small", pressed: true });
   function shortcut(e) {
-    if (!map.isConnected || ctx.item || e.isComposing || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.repeat ||
+    if (!map.isConnected || ctx.item || !singleKeysEnabled() || e.isComposing || e.defaultPrevented ||
+        e.ctrlKey || e.metaKey || e.altKey || e.repeat ||
         e.target.closest("input,select,textarea,[contenteditable],dialog,aside[aria-label='Details']")) return;
     const key = e.key.toLowerCase();
     if (key === "t") tracks.click();
