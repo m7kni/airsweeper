@@ -95,6 +95,33 @@ def test_independent_clock() -> None:
     )
 
 
+@pytest.mark.parametrize("jitter", [-2, -1, 1, 2])
+@pytest.mark.parametrize(("length", "form"), [(130, "short"), (270, "extended")])
+def test_edge_jitter(jitter: int, length: int, form: str) -> None:
+    for seed in range(8):
+        rng = np.random.default_rng(seed)
+        iq = isolated(rng, length, 1.0)
+        # Move the half-power crossing without changing the symbol clock.
+        if jitter < 0:
+            iq[200 + jitter : 200] = 0.85 * iq[200]
+        else:
+            iq[200 : 200 + jitter] *= 0.4
+        (found,) = read_channel(iq, rate=250000)
+        assert found.facts["form"] == form
+        assert found.facts["duration"] == pytest.approx(length / 250000, abs=0.00001)
+
+
+@pytest.mark.parametrize("length", [130, 270])
+def test_noisy_tail(length: int) -> None:
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        iq = isolated(rng, length, 1.0)
+        end = 200 + (129 if length == 130 else 270)
+        # At 5 dB some noise peaks cross half power well after the burst.
+        iq[end : end + 40] += 0.4 * (rng.normal(size=40) + 1j * rng.normal(size=40))
+        assert measure_pulse(iq) == length
+
+
 def test_template_controls() -> None:
     for seed in np.random.SeedSequence(475).spawn(160):
         noise_seed, pulse_seed, phase_seed = seed.spawn(3)
