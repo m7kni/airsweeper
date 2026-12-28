@@ -16,7 +16,7 @@ x-node: &node
 
 services:
   db:
-    image: paradedb/paradedb:18-v0.28.0
+    image: paradedb/paradedb:19-v0.28.0
     user: ${NODE_USER}
     environment:
       POSTGRES_DB: harvest
