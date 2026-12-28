@@ -11,7 +11,7 @@ from urllib.parse import urlencode
 from playwright.sync_api import Locator, Page, expect
 
 from tests.viewer.data import trunked
-from tools.viewer.check_search import prepare
+from tools.viewer.check_search import catch_up, prepare
 from tools.viewer.run import Viewer
 
 DATE = {"from": trunked.START.isoformat(), "to": trunked.END.isoformat()}
@@ -41,6 +41,7 @@ def initialise(viewer: Viewer) -> None:
 
 def _tabs(page: Page, viewer: Viewer) -> None:
     expect(page.get_by_role("link", name="Channels 71")).to_be_visible()
+    expect(page.get_by_role("link", name="Systems 4")).to_have_count(0)
     shot(page, viewer, "overview")
     tabs(page, "Channels").click()
     channels = page.get_by_role("table", name="Trunked channels").locator("tbody tr")
@@ -54,8 +55,12 @@ def _tabs(page: Page, viewer: Viewer) -> None:
     timeline = page.get_by_role("link", name="Timeline for EX-Group")
     expect(timeline).to_be_visible()
     shot(page, viewer, "talkgroups")
-    timeline.click()
     activity = page.get_by_role("table", name="Activity timeline")
+    page.get_by_role("link", name="2 calls for EX-Group").click()
+    expect(activity.locator("tbody tr")).to_have_count(2)
+    expect(activity.get_by_role("row").filter(has_text="Call")).to_have_count(2)
+    page.go_back()
+    timeline.click()
     for title in ("Call", "Encrypted", "Grant", "Registration"):
         expect(activity.get_by_text(title, exact=False).first).to_be_visible()
     shot(page, viewer, "talkgroup-timeline")
@@ -79,14 +84,9 @@ def _tabs(page: Page, viewer: Viewer) -> None:
 
 
 def _paging(page: Page, viewer: Viewer) -> None:
-    page.goto(viewer.url + address(tab="frames", group=trunked.GROUP))
-    total = page.locator("#trunk-total")
-    expect(total).to_have_text("133 frames")
-    counts = page.get_by_role("group", name="Frame type counts")
-    expect(counts.get_by_role("link", name="channel grant (45)")).to_be_visible()
-    expect(counts.get_by_role("link", name="other control", exact=False)).to_have_count(0)
-    shot(page, viewer, "frames")
-
+    page.goto(viewer.url + address(tab="groups"))
+    frames = page.get_by_role("link", name="Frames for EX-Group")
+    expect(frames).to_be_visible()
     wanted = [key for (key,) in viewer.pg.execute("""SELECT e.event_key FROM event e
         JOIN recording r ON r.id=e.recording_id
         WHERE e.kind='frame' AND e.t>=%s AND e.t<%s AND e.fields#>>'{decoded,talkgroup}'='EX-Group'
@@ -94,7 +94,19 @@ def _paging(page: Page, viewer: Viewer) -> None:
     with TemporaryDirectory() as scratch:
         late = trunked.recording("ex-browser-late")
         late.heard("dmr", 7, decoded={"type": "late control", **trunked.GROUP_FIELDS})
+        for second, mode in enumerate(("dmr", "nxdn"), 10):
+            late.heard(mode, second, decoded={"type": "control"}, parties=[
+                {"scheme": f"{mode}-radio", "value": "710", "role": "source"},
+            ])  # fmt: skip
         trunked.install(viewer.pg, Path(scratch), late)
+    frames.click()
+    total = page.locator("#trunk-total")
+    expect(total).to_have_text("133 frames")
+    counts = page.get_by_role("group", name="Frame type counts")
+    expect(counts.get_by_role("link", name="channel grant (45)")).to_be_visible()
+    expect(counts.get_by_role("link", name="other control", exact=False)).to_have_count(0)
+    shot(page, viewer, "frames")
+
     frame_rows = page.get_by_role("table", name="Frames", exact=True).locator("tbody tr")
     more = page.get_by_role("button", name="Show more")
     for n in (80, 120, 133):
@@ -117,7 +129,24 @@ def _paging(page: Page, viewer: Viewer) -> None:
     page.go_back()
     expect(frame_rows).to_have_count(133)
     page.get_by_role("button", name="Refresh list").click()
+    expect(total).to_have_text("At least 133 frames")
+    catch_up(viewer)
+    page.get_by_role("button", name="Refresh counts").click()
     expect(total).to_have_text("134 frames")
+
+    page.goto(viewer.url + address(tab="frames"))
+    radio = page.get_by_label("Radio identity")
+    radio.fill("710")
+    page.get_by_role("button", name="Apply filters").click()
+    expect(page.get_by_role("button", name="NXDN 710")).to_be_visible()
+    page.get_by_role("button", name="DMR 710").click()
+    expect(total).to_have_text("1 frame")
+    expect(radio).to_have_value("710")
+    expect(page.get_by_role("button", name="Remove the filter Radio: DMR 710")).to_be_visible()
+    page.get_by_label("System", exact=True).select_option("NXDN")
+    page.get_by_role("button", name="Apply filters").click()
+    expect(page.get_by_role("button", name="Remove the filter Radio: NXDN 710")).to_be_visible()
+    expect(page.get_by_role("table", name="Frames", exact=True)).to_contain_text("NXDN")
 
 
 def _filters(page: Page, viewer: Viewer) -> None:
@@ -156,6 +185,9 @@ def _filters(page: Page, viewer: Viewer) -> None:
     page.get_by_role("button", name="Apply filters").click()
     expect(page.get_by_text("No frames matched", exact=True)).to_be_visible()
     expect(total).to_have_text("0 frames")
+    page.go_back()
+    expect(total).to_have_text("66 frames")
+    expect(page.get_by_label("Site", exact=True)).to_have_value("6")
 
 
 def _busy(page: Page, viewer: Viewer) -> None:
@@ -165,18 +197,28 @@ def _busy(page: Page, viewer: Viewer) -> None:
             protocol_id,decoder_id,kind,checked,'busy'
         FROM (SELECT * FROM event WHERE frame_type='channel grant' LIMIT 1) original,
             (SELECT n,encode(sha256(int8send(n)),'hex') k FROM generate_series(1,10001) n) numbers""")
+    viewer.pg.execute("UPDATE batch SET copied=clock_timestamp()")
+    catch_up(viewer)
     page.goto(viewer.url + address(tab="channels", frame="busy"))
     channels = page.get_by_role("table", name="Trunked channels")
+    expect(channels).to_contain_text("10,001")
+    tabs(page, "Frames").click()
+    total = page.locator("#trunk-total")
+    expect(total).to_have_text("10,001 frames")
+    # A signalling filter still needs the bounded walk over decoder fields.
+    page.goto(viewer.url + address(tab="channels", frame="busy", protection="false"))
     expect(channels).to_contain_text("10,000")
     shot(page, viewer, "busy-channels")
     page.get_by_role("button", name="Older activity").click()
     expect(channels.get_by_role("row").nth(1).get_by_role("cell").nth(4)).to_have_text("1")
     tabs(page, "Frames").click()
-    total = page.locator("#trunk-total")
+    expect(total).to_have_text("1 frame")
+    page.get_by_role("button", name="Search the whole period").click()
     expect(total).to_contain_text("At least 10,000 frames")
     shot(page, viewer, "busy-frames")
-    page.get_by_role("button", name="Count further").click()
+    page.get_by_role("button", name="Count further").press("Enter")
     expect(total).to_have_text("10,001 frames")
+    expect(total).to_be_focused()
 
 
 def check(page: Page, viewer: Viewer) -> None:

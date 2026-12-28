@@ -8,6 +8,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from io import BytesIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -20,7 +21,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from airsweeper.config import Viewer
-from airsweeper.viewer import api, worker
+from airsweeper.viewer import api, openapi, worker
 from airsweeper.viewer.api.health import healthz, readyz
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import HANDLERS, Problem
@@ -135,7 +136,9 @@ def create_app(settings: Settings) -> ASGIApp:
         await app.state.db.open()
         app.state.files = Files(settings, app.state.db)
         try:
-            yield
+            with TemporaryDirectory() as folder:
+                app.state.openapi = openapi.write(folder, app.routes)
+                yield
         finally:
             await app.state.files.close()
             await app.state.db.close()

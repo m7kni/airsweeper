@@ -1,8 +1,47 @@
-"""Which readings of trunked frames to count on the page and during refresh."""
+"""Count trunked activity by recording, keeping the times for cuts through an hour."""
 
 from typing import LiteralString
+from uuid import UUID
+
+from psycopg import AsyncConnection
 
 from airsweeper.harvest.copies import CARRIER
+from airsweeper.viewer import refresh
+from airsweeper.viewer.refresh.identities import WHAT
+
+STEP = "trunked"
+# The voice and packet readers can give the same system different protocol names.
+SYSTEMS = {
+    "DMR": ("dmr", "dmr-lrrp", "dmr-tier3"),
+    "NXDN": ("nxdn", "nxdn-data", "nxdn48", "nxdn96"),
+    "TETRA": ("tetra", "tetra-data"),
+    "MPT 1327": ("mpt", "mpt1327"),
+    "P25": ("p25", "p25p1", "p25p2", "p25-data", "p25-control"),
+    "EDACS": ("edacs", "provoice"),
+    "SmartNet": ("smartnet",),
+}
+PROTOCOLS = {protocol: system for system, protocols in SYSTEMS.items() for protocol in protocols}
+# Voice calls keep the stored mode in their identity schemes too.
+GROUP: LiteralString = """p.scheme IN ('dmr-group','nxdn-group','nxdn48-group','nxdn96-group',
+    'p25-group','tetra-group','mpt-group','idas-group','edacs-group','smartnet-group')"""
+RADIO: LiteralString = """p.scheme IN ('dmr-radio','nxdn-radio','nxdn48-radio','nxdn96-radio',
+    'p25-radio','tetra-ssi','tetra-tsi','mpt-radio','idas-radio','edacs-radio','smartnet-radio')"""
+WHO: LiteralString = f"({GROUP} OR {RADIO})"
+SEND: LiteralString = f"x.role IN ('sender','source') AND {RADIO}"
+RECEIVE: LiteralString = "x.role IN ('receiver','destination','group')"
+
+
+def field(name: LiteralString) -> LiteralString:
+    return f"coalesce(e.fields#>>'{{decoded,{name}}}',e.fields->>'{name}')"
+
+
+SLOT: LiteralString = f"coalesce((SELECT slot::text FROM call WHERE event_id=e.id),{field('slot')})"
+# Registration, status and position follow the identity reader. A grant is its own sort of frame.
+ACTIVITY: LiteralString = f"""CASE WHEN e.kind='frame' AND (e.frame_type='GTC' OR
+    {field("grant")} IS NOT NULL OR {field("grants")} IS NOT NULL OR
+    (e.frame_type='tsbk' AND {field("manufacturer")}='0' AND {field("opcode")} IN ('0','2','3','4')) OR
+    concat_ws(' ',e.frame_type,{field("service")},{field("message")}) ~* '\\mgrant\\M')
+    THEN 'grant' ELSE {WHAT} END"""
 
 
 def one(where: LiteralString) -> LiteralString:
@@ -21,3 +60,37 @@ def one(where: LiteralString) -> LiteralString:
         coalesce(e.fields#>>'{{decoded,slot}}',e.fields->>'slot')
     AND (length(e.raw)>0 AND o.raw=e.raw OR e.raw IS NULL AND o.raw IS NULL
          AND o.t=e.t AND o.fields->'decoded'=e.fields->'decoded') OFFSET 0))"""
+
+
+# Several roles for one identity still make one item. An ambiguous direction makes no pair.
+PEOPLE: LiteralString = f"""SELECT array_agg(DISTINCT x.party_id) AS who,
+    CASE WHEN count(DISTINCT x.party_id) FILTER (WHERE {SEND})=1
+        THEN min(x.party_id) FILTER (WHERE {SEND}) END AS sender,
+    CASE WHEN count(DISTINCT x.party_id) FILTER (WHERE {RECEIVE})=1
+        THEN min(x.party_id) FILTER (WHERE {RECEIVE}) END AS recipient
+    FROM event_party x JOIN party p ON p.id=x.party_id WHERE x.event_id=e.id AND {WHO}"""
+
+
+@refresh.step(STEP)
+async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
+    """Replace the counts with the same load that supplied the identity links."""
+    await conn.execute("DELETE FROM viewer_derived.trunked_hour WHERE recording=%s", (recording,))
+    # Mark the whole protocol in this recording when any tuning was left out.
+    # Even a time cut can favour another copy just across the hour boundary.
+    await conn.execute(
+        f"""INSERT INTO viewer_derived.trunked_hour
+        WITH candidates AS (
+            SELECT e.*, {one("true")} AS kept FROM event e
+            WHERE e.recording_id=(SELECT id FROM recording WHERE uid=%(recording)s)
+            AND e.kind IN ('frame','call','message') AND e.protocol_id IN
+                (SELECT id FROM protocol WHERE name=ANY(%(protocols)s)) OFFSET 0
+        ), ranked AS (
+            SELECT *,bool_or(NOT kept) OVER (PARTITION BY protocol_id) AS has_copies FROM candidates
+        )
+        SELECT %(recording)s::uuid,date_trunc('hour',e.t),e.protocol_id,e.freq_hz,e.kind::text,
+            e.encrypted,e.frame_type,{ACTIVITY},{SLOT},p.who,p.sender,p.recipient,
+            count(*),min(e.t),max(e.t),array_agg(e.t),e.has_copies
+        FROM ranked e CROSS JOIN LATERAL ({PEOPLE}) p WHERE e.kept
+        GROUP BY 1,2,3,4,5,6,7,8,9,10,11,12,e.has_copies""".encode(),
+        {"recording": recording, "protocols": list(PROTOCOLS)},
+    )

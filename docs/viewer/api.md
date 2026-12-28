@@ -1,0 +1,39 @@
+---
+description: Connect an app to the viewer, page through a search, play stored calls in the background, follow arrivals and undo edits.
+kind: guide
+reader: integrator
+---
+
+# Connect an app to the viewer
+
+Use the same server address as the viewer page. Ask the operator for an address your device can reach. The viewer prints its address at startup, but a loopback address on a phone points to the phone itself. There is no login. Use a trusted connection and follow the [setup guidance](setup.md).
+
+Check `GET /readyz` for database access. Download `/api/v1/openapi.json` for the OpenAPI 3.1 description of that server. Its paths start at the server root. The examples below are relative to `/api/v1`.
+
+## Find and follow items
+
+1. Start with `GET /search?q=kind%3Acall&limit=20`. For structured [search filters](search.md), encode the object once as JSON, then URL encode it as the `filter` parameter. Use times with offsets. `from` includes its instant and `to` excludes it. Read UTC timestamps with fractional seconds.
+2. Keep the full `key` and `recording` together. Supply both when opening `/items/{key}?recording={recording}`. A key can occur in several recordings. A new decode can move an item.
+3. Repeat the query with the returned `after`, even after a short or empty page. Stop at null. Keep tokens opaque. Counts have their own continuation. Start afresh on `410 list_expired` or `409 other_search`.
+4. Keep the first page's `marker`. While the list is visible, poll `/search/arrivals` with the same filters and that marker. A positive count means more items were loaded, possibly from older recordings. Refresh from page one for a new marker. For conversation lists use `/calls/conversations/arrivals`. Live radio events describe a radio, so they cannot tell you about new search results.
+
+To share progress across devices, `POST /follows` with a name and a search.
+Read `/follows/{id}` to get unseen calls and late imports. Its queue calls the
+recording field `rec`. Only when the listener chooses to mark the results as seen,
+post the report's `marker` to `/follows/{id}/seen`. Refresh on `409 stale`.
+
+## Play a stored call
+
+Check `/items/{key}/audio/state?recording={recording}` before offering playback. When `original.state` is `available`, give the full `/items/{key}/audio?recording={recording}` URL to `AVPlayer`. On iOS enable the audio background mode, set `AVAudioSession` to `.playback` and activate it when playback begins. See [Apple's playback guide](https://developer.apple.com/documentation/avfoundation/configuring-your-app-for-media-playback).
+
+The MP3 supports one byte range. To resume a download, send `Range` and the saved `ETag` in `If-Range`. Append only a matching `206` range. Replace your copy on `200`. Check the size again on `416`. Use `copy=cleaned` only when that copy is available.
+
+## Save and undo
+
+Check `/edits/items/{key}?recording={recording}` for `available` and `writable`. Every write needs `Content-Type: application/json` and an `Origin` with the viewer's scheme and authority, including any port. For a note, `POST /changes` with `kind` set to `note`, `items` containing the key and recording, `was` set to the displayed note and `value` set to the new text. Null removes it. On `409 changed_meanwhile`, show `error.current` and `error.yours` before saving again.
+
+Keep the change `id`. Send `{}` to `POST /changes/{id}/undo` or `POST /changes/{id}/redo`. For a `202`, poll `/jobs/{job}` then read `/changes/{id}`. Check `counts.held` for items [undo left alone](edits-and-backup.md#what-undo-does). If the connection drops, check history before repeating a write. It can still finish.
+
+## Handle changes
+
+Use `error.code` for decisions and `error.message` for display. Back off before repeating a read when `error.retry` is true. Ignore unfamiliar response fields. Version 1 can gain fields. Changing or removing an existing field needs a new API version.

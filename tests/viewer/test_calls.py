@@ -15,6 +15,7 @@ from starlette.testclient import TestClient
 from airsweeper import cli, listen_conversations
 from airsweeper.config import load as load_config
 from airsweeper.viewer.edits import items, store
+from airsweeper.viewer.openapi.search import SCHEMAS
 from airsweeper.viewer.settings import resolve
 from tests.viewer.data import Recording, calls, servers
 from tests.viewer.test_edits import World, change
@@ -595,6 +596,10 @@ def test_other_tunings_can_support_different_words(world: World, client: TestCli
     alternative = said[lead]["alternative"]
     assert alternative["text"].casefold().rstrip(".") == "polish the bowl"
     assert (alternative["agreeing"], alternative["tunings"]) == (2, 3)
+    fields: Any = SCHEMAS["ConversationCall"]["properties"]
+    described = fields["transcript"]["properties"]
+    assert set(said[lead]) <= set(described)
+    assert set(alternative) == set(described["alternative"]["properties"])
     assert all("alternative" not in v for k, v in said.items() if k != lead)
 
     # Another model version is not another tuning of the same reading.

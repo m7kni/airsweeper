@@ -1,0 +1,271 @@
+"""Search pages, conversation playback, message previews and position reports."""
+
+from airsweeper.viewer.openapi.schema import (
+    AFTER,
+    KEY,
+    LIMIT,
+    MARKER,
+    REC,
+    SEARCH,
+    UUID,
+    B,
+    I,
+    N,
+    S,
+    T,
+    arr,
+    either,
+    enum,
+    nullable,
+    obj,
+    op,
+    ref,
+    required,
+)
+
+_OFFSETS = arr(I) | {
+    "minItems": 2,
+    "maxItems": 2,
+    "description": "Start and exclusive end in Unicode code points, counting from zero.",
+}
+_AGE = {"loading": B, "refreshed": nullable(T)}
+_PAGE = {
+    **_AGE,
+    "after": nullable(AFTER),
+    "marker": MARKER,
+    "complete": B,
+    "searched_back_to": nullable(T),
+    "empty": nullable(enum("indexing", "no_capture", "no_matches")),
+    "captured": B,
+    "last_recorded": nullable(T),
+    "notes": arr(S),
+    "indexing": B,
+}
+_RESULT = {
+    **_PAGE,
+    "read": arr(ref("SearchTerm")),
+    "filter": ref("Filter"),
+    "titles": {"type": "object", "additionalProperties": S},
+}
+_PERSON = {"id": S, "value": S, "name": nullable(S)}
+_IDENTITY = {**_PERSON, "scheme": S}
+_CALLER = obj(**_PERSON)
+_CHOICES = arr(obj(**_IDENTITY, calls=I))
+_ITEM = {
+    "key": KEY,
+    "recording": REC,
+    "t": T,
+    "kind": enum("frame", "message", "call", "signal"),
+    "type": S,
+    "title": S,
+    "freq_hz": I,
+    "seconds": nullable(N),
+    "snr_db": nullable(N),
+    "checked": enum("passed", "failed", "none"),
+    "encrypted": B,
+    "frame_type": nullable(S),
+    "receiver": nullable(S),
+    "text": nullable(S | {"maxLength": 300}),
+    "tags": arr(S),
+    "identities": arr(obj(**_IDENTITY, role=S)),
+    "matched": arr(ref("SearchMatch")),
+}
+_PLACE = {
+    "several": {"const": False},
+    "key": KEY,
+    "recording": REC,
+    "from": nullable(T),
+    "to": nullable(T),
+}
+_SEGMENTS = arr(obj(start=N, end=N, text=S, confidence=nullable(N))) | {
+    "description": "Start and end in seconds from the start of this call's audio."
+}
+
+SCHEMAS = {
+    # A role is a separate term from the identity it qualifies.
+    "SearchTerm": obj(text=S, at=_OFFSETS, says=S, filter=either(ref("Filter"), obj(roles=arr(S)))),
+    "SearchMatch": obj(asked=S, **{"in": arr(S)}, optional={"identities": arr(obj(id=S, role=S))}),
+    "SearchItem": obj(**_ITEM, sound=B),
+    "MessagePreview": obj(
+        **_ITEM,
+        sound=nullable(B),  # Redacted on encrypted messages.
+        optional={
+            "text_state": enum("available", "hidden", "absent"),
+            "payload_state": nullable(enum("complete", "incomplete", "encrypted")),
+        },
+    ),
+    "SearchPage": obj(**_RESULT, items=arr(ref("SearchItem")), also_identities=arr(S)),
+    "SearchCount": obj(
+        count=I, state=enum("exact", "at least", "working", "stale"), after=nullable(AFTER)
+    )
+    | {"description": "A working count is cumulative. Resume with its own after token."},
+    "SearchArrivals": obj(count=I, state=enum("exact", "at least")),
+    "Freeze": obj(
+        optional={
+            **SEARCH,
+            "filter": either(ref("Filter"), S | {"description": "Filter encoded as JSON."}),
+            "marker": nullable(MARKER),
+        },
+    ),
+    "Frozen": obj(selection=UUID, items=I, filter=ref("Filter")),
+    "ConversationCard": obj(
+        key=KEY,
+        recording=REC,
+        start=T,
+        seconds=N,
+        calls=I,
+        matching=I,
+        matched=arr(ref("SearchMatch")),
+        tags=arr(S),
+        speakers=arr(_CALLER),
+        more_speakers=I,
+        to=nullable(_CALLER),
+        freq_hz=I,
+        type=S,
+        title=S,
+        encrypted=B,
+        some_encrypted=B,
+        sound=B,
+        first_words=nullable(S),
+        found=nullable(obj(text=S, at=nullable(_OFFSETS))),
+        members=arr(obj(key=KEY, recording=REC, sound=B)),
+    )
+    | {"description": "Opens at the first matching call. Members exclude duplicate receptions."},
+    "ConversationCall": obj(
+        key=KEY,
+        recording=REC,
+        copy_of=nullable(KEY),
+        t=T,
+        seconds=nullable(N),
+        freq_hz=I,
+        type=nullable(S),
+        title=S,
+        status=S,
+        slot=nullable(I),
+        colour=nullable(I),
+        receiver=nullable(S),
+        encrypted=B,
+        speaker=nullable(
+            either(obj(**_IDENTITY), obj(id={"type": "null"}, value=S, name=nullable(S)))
+        ),
+        to=nullable(obj(**_IDENTITY)),
+        joined=nullable(obj(gap=nullable(N), uncertain=B)),
+        audio=enum("encrypted", "left_out", "not_stored", "stored"),
+        transcript=obj(
+            state=enum("done", "waiting", "no_speech", "failed", "none", "not_possible"),
+            text=nullable(S),
+            model=nullable(S),
+            optional={
+                "segments": _SEGMENTS,
+                "alternative": obj(text=S, agreeing=I, tunings=I),
+            },
+        ),
+    ),
+    "ConversationDetail": either(
+        obj(several={"const": True}, items=arr(ref("ItemRef"))),
+        obj(
+            **_PLACE,
+            kind=enum("message", "frame", "signal"),
+            calls=arr(ref("ConversationCall")) | {"maxItems": 0},
+        ),
+        obj(
+            **_PLACE,
+            kind=enum("call"),
+            grouping=nullable(obj(reason=S, uncertain=B, version=I, limit_seconds=nullable(N))),
+            start=nullable(T),
+            end=nullable(T),
+            total=I,
+            copies=I,
+            earlier=I,
+            later=I,
+            calls=arr(ref("ConversationCall")),
+        ),
+    ),
+    "PositionPoint": obj(
+        key=KEY,
+        recording=REC,
+        t=T,
+        latitude=N,
+        longitude=N,
+        altitude_m=nullable(N),
+        speed_kmh=nullable(N),
+        course_deg=nullable(N),
+        report=enum("Handset location", "Text with position", "Position report"),
+        station=nullable(obj(**_IDENTITY)),
+        previous=nullable(ref("ItemRef")),
+        gap=B,
+    ),
+}
+
+_LIST = SEARCH | {"limit": LIMIT, "after": AFTER}
+_COUNT = SEARCH | {"marker": MARKER, "after": AFTER}
+_ARRIVALS = SEARCH | {"marker": required(MARKER)}
+_CHOICE = S | {"maxLength": 500, "description": "Exact number or part of a name."}
+
+OPERATIONS = {
+    "GET /search": op(
+        ref("SearchPage"),
+        query=_LIST,
+        description="Continue until after is null, even on a short or empty page. "
+        "Keep the filter unchanged. Start again on 409 (other search) or 410 (expired list).",
+    ),
+    "GET /search/count": op(
+        ref("SearchCount"),
+        query=_COUNT | {"routine": S | {"description": "Presence counts excluded routine frames."}},
+    ),
+    "GET /search/identities": op(
+        obj(
+            **_AGE,
+            state=enum("exact", "stale"),
+            more=B,
+            identities=arr(obj(**_IDENTITY, uses=arr(obj(role=S, kind=S, events=I)))),
+        ),
+        query=SEARCH,
+        description="Up to 20 identities. The totals use only the time limits of the filter.",
+    ),
+    "GET /search/arrivals": op(ref("SearchArrivals"), query=_ARRIVALS),
+    "GET /search/fields": op(
+        obj(names=arr(S), types={"type": "object", "additionalProperties": arr(S)}, exact=arr(S))
+    ),
+    "POST /search/freeze": op(ref("Frozen"), body=ref("Freeze")),
+    "GET /calls/conversations": op(
+        obj(**_RESULT, items=arr(ref("ConversationCard"))),
+        query=_LIST,
+        description="Omit kinds or specify only call. A conversation may regroup as calls arrive.",
+    ),
+    "GET /calls/conversations/count": op(ref("SearchCount"), query=_COUNT),
+    "GET /calls/conversations/arrivals": op(ref("SearchArrivals"), query=_ARRIVALS),
+    "POST /calls/conversations/freeze": op(ref("Frozen"), body=ref("Freeze")),
+    "GET /calls/choices": op(
+        obj(
+            **_AGE,
+            optional={
+                "radios": _CHOICES,
+                "talkgroups": _CHOICES,
+                "types": arr(obj(type=S, title=S, calls=I)),
+            },
+        ),
+        query={"talkgroup": _CHOICE, "radio": _CHOICE},
+        description="Ask without filters for types and up to 50 of each identity. "
+        "A non-empty filter returns only the requested lists.",
+    ),
+    "GET /items/{key}/conversation": op(
+        ref("ConversationDetail"),
+        query=SEARCH
+        | {"recording": REC, "side": enum("around", "before", "after") | {"default": "around"}},
+        description="Select a recording if several match. Around includes up to 100 calls each side. "
+        "For more, ask before the first or after the last call. Search sets only from and to.",
+    ),
+    "GET /messages": op(
+        obj(**_RESULT, items=arr(ref("MessagePreview"))),
+        query=_LIST,
+        description="The filter defaults to message_group messages. Batches can omit preview states. "
+        "Use the returned filter and marker with /search/count.",
+    ),
+    "GET /positions": op(
+        obj(**_PAGE, points=arr(ref("PositionPoint")), gap_seconds=I),
+        query=_LIST,
+        description="Includes only items with a position. Previous links stay within this page and "
+        "station. A gap breaks the trail after gap_seconds.",
+    ),
+}

@@ -3,7 +3,6 @@ import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { bars } from "../core/chart.js";
 import { h } from "../core/dom.js";
-import { redraw } from "../core/focus.js";
 import { count, mhz } from "../core/format.js";
 import { anchor, badge, button, facts, field, note, tabs } from "../core/parts.js";
 import { table } from "../core/rows.js";
@@ -14,6 +13,11 @@ import { times } from "./search.js";
 const TABS = [["overview", "Overview"], ["channels", "Channels"], ["groups", "Talkgroups"],
   ["pairs", "Who talks to whom"], ["handsets", "Handsets"], ["frames", "Frames"]];
 const SYSTEMS = ["DMR", "NXDN", "TETRA", "MPT 1327", "P25", "EDACS", "SmartNet"];
+const RADIOS = new Map([
+  ["dmr-radio", "DMR"], ["nxdn-radio", "NXDN"], ["nxdn48-radio", "NXDN 48"], ["nxdn96-radio", "NXDN 96"],
+  ["idas-radio", "NXDN iDAS"], ["tetra-ssi", "TETRA SSI"], ["tetra-tsi", "TETRA TSI"],
+  ["mpt-radio", "MPT 1327"], ["p25-radio", "P25"], ["edacs-radio", "EDACS"], ["smartnet-radio", "SmartNet"],
+]);
 const ADVANCED = [["network", "Network"], ["site", "Site"], ["opcode", "Opcode"],
   ["service", "Service"], ["colour", "Colour code"], ["protection", "Protection"], ["freq", "Channel (Hz)"]];
 const LABELS = new Map([...ADVANCED, ["system", "System"], ["slot", "Slot"], ["group", "Talkgroup"],
@@ -29,27 +33,69 @@ const who = (person) => anchor(called(person), link("identity", { filters: { id:
 const names = (people) => people.flatMap((person, i) => [i > 0 && ", ", who(person)]);
 const activityName = (label) => ACTIVITIES.get(label) || label;
 const quantity = (n, label) => `${count(n)} ${label}${n === 1 ? "" : "s"}`;
+const waiting = (n, reload) => note(`Counts are incomplete while the viewer checks ${quantity(n, "recording")}. `,
+  button("Refresh counts", reload, { cls: "small" }));
 const col = (label, cell, num = false) => ({ label, cell, num });
 const heard = [col("First heard", (x) => full(x.first)), col("Last heard", (x) => full(x.last))];
 const stamp = (value) => Number.isNaN(Date.parse(value)) ? value : full(value);
+function identity(id, short = false) {
+  const [scheme, , value] = id.split(":");
+  if (!value) return id;
+  const type = RADIOS.get(scheme) || RADIOS.get(scheme.replace(/-group$/, "-radio"));
+  try {
+    return `${short || !type ? "" : type + " "}${decodeURIComponent(value)}`;
+  } catch {
+    return id;
+  }
+}
 const label = (name, value) => `${LABELS.get(name) || name}: ${["from", "to"].includes(name) ? stamp(value)
+  : ["radio", "group", "sender", "recipient"].includes(name) ? identity(value)
   : name === "freq" && /^\d+$/.test(value) ? mhz(Number(value)) : name === "protection" ? (value === "true" ? "Protected" : "Not marked protected") : value}`;
 
-function controls(filters, apply) {
+function controls(filters, apply, signal) {
   const input = (name, title, options) => field(title, { id: `trunk-${name}`, name, value: one(filters, name), options, "aria-label": title });
-  const submit = (event) => {
+  const current = one(filters, "radio");
+  const choices = h("div", { class: "acts", role: "status" });
+  let lookup;
+  const cancel = () => {
+    lookup?.abort();
+    choices.replaceChildren();
+  };
+  const submit = async (event) => {
     event.preventDefault();
-    const changed = Object.fromEntries([...new FormData(event.currentTarget)].map(([name, value]) => [name, value.trim()]));
-    apply({ ...filters, ...changed });
+    cancel();
+    const form = event.currentTarget;
+    const changed = Object.fromEntries([...new FormData(form)].map(([name, value]) => [name, value.trim()]));
+    const use = (radio) => {
+      form.reset();
+      cancel();
+      apply({ ...filters, ...changed, radio });
+    };
+    if (!changed.radio || changed.radio.includes(":")) return use(changed.radio);
+    if (changed.radio === identity(current, true) && changed.system === one(filters, "system")) return use(current);
+    lookup = new AbortController();
+    const mine = AbortSignal.any([lookup.signal, signal]);
+    try {
+      const found = await get("/identities", { value: changed.radio }, mine);
+      if (mine.aborted || !form.isConnected) return;
+      const radios = found.identities.filter(({ scheme }) => RADIOS.get(scheme)?.startsWith(changed.system));
+      if (radios.length === 1 && !found.more) return use(radios[0].id);
+      choices.append(radios.length ? "Choose a radio" : "No radio with this number. Try another system.",
+        ...radios.map(({ id }) => button(identity(id), () => use(id), { cls: "small" })));
+      choices.querySelector("button")?.focus();
+    } catch (error) {
+      if (!mine.aborted) choices.textContent = error.message;
+    }
   };
   const advanced = ADVANCED.some(([name]) => one(filters, name));
   return h("section", { class: "card trunk-filters", "aria-label": "Trunked radio filters" },
     h("div", { class: "trunk-time" }, times(filters, (update) => apply(update(filters))),
       (one(filters, "from") || one(filters, "to")) && button("All dates", () => apply({ ...filters, from: "", to: "" }), { cls: "small" })),
-    h("form", { on: { submit } },
+    h("form", { on: { submit, input: cancel } },
       h("div", { class: "controls" }, input("system", "System", [["", "Any system"], ...SYSTEMS.map((s) => [s, s])]),
-        field("Radio identity", { id: "trunk-radio", name: "radio", value: one(filters, "radio"), placeholder: "scheme::value" }),
+        field("Radio identity", { id: "trunk-radio", name: "radio", value: identity(current, true), placeholder: "Radio number" }),
         input("slot", "Slot"), h("button", { class: "btn main", type: "submit", id: "trunk-apply" }, "Apply filters")),
+      choices,
       h("details", { open: advanced }, h("summary", {}, "Signalling filters"),
         h("div", { class: "controls" }, ADVANCED.map(([name, title]) => input(name, title,
           name === "protection" ? [["", "Any"], ["true", "Protected"], ["false", "Not marked protected"]] : undefined))))));
@@ -57,8 +103,8 @@ function controls(filters, apply) {
 
 function overview(data, href) {
   const chart = (label, rows) => h("section", { class: "card" }, h("h2", {}, label), bars({ label, rows }));
-  const tile = (label, number, url) => h("a", { class: "tile", href: url }, h("span", {}, label), h("b", {}, count(number)));
-  return [h("div", { class: "tiles" }, tile("Systems", data.systems, href("channels")),
+  const tile = (label, number, url) => h(url ? "a" : "div", { class: "tile", href: url }, h("span", {}, label), h("b", {}, count(number)));
+  return [h("div", { class: "tiles" }, tile("Systems", data.systems),
     tile("Channels", data.channels.total, href("channels")), tile("Talkgroups", data.groups.total, href("groups")),
     tile("Radios", data.handsets.total, href("handsets")), tile("Frames", data.frames, href("frames"))),
   h("div", { class: "two" }, chart("Busiest talkgroups", data.groups.rows.map(({ who: person, events }) => ({ label: called(person),
@@ -79,7 +125,8 @@ function groups(rows, href) {
   return h("ul", { class: "cards trunk-groups" }, rows.map(({ who: person, calls, frames, encrypted, events }) =>
     h("li", { class: "card" }, h("h2", {}, who(person)),
       h("p", { class: "quiet small" }, quantity(events, "item")),
-      h("div", { class: "trunk-stats" }, facts([["Calls", count(calls)], ["Frames", count(frames)], ["Encrypted", count(encrypted)]])),
+      h("div", { class: "trunk-stats" }, facts([["Calls", calls ? anchor(count(calls), href("groups", { group: person.id, kind: "call" }),
+        { cls: "", aria: `${quantity(calls, "call")} for ${called(person)}` }) : "0"], ["Frames", count(frames)], ["Encrypted", count(encrypted)]])),
       h("div", { class: "acts" }, anchor("Timeline", href("groups", { group: person.id }), { cls: "btn small", aria: `Timeline for ${called(person)}` }),
         anchor("Frames", href("frames", { group: person.id }), { cls: "btn small", aria: `Frames for ${called(person)}` })))));
 }
@@ -101,7 +148,7 @@ const RANKINGS = { channels, groups, pairs, handsets };
 
 function ranking(ctx, selected, href, filters) {
   let after;
-  let marker;
+  let marker = ctx.range.marker;
   let all = ctx.sort === "all";
   const move = (cursor, snapshot, expand = false) => {
     after = cursor;
@@ -113,22 +160,26 @@ function ranking(ctx, selected, href, filters) {
     label,
     async load(signal) {
       try {
-        const data = await get("/trunked/summary", { ...filters, view: selected, all: all ? "yes" : undefined, after, marker }, signal);
-        return data.rows?.length || data.events || data.after || after ? data : { state: "empty", title: "No matching trunked activity", text: "Widen the date range or remove a filter." };
+        const data = await get("/trunked/summary", { ...filters, ...ctx.range, view: selected, all: all ? "yes" : undefined, after, marker }, signal);
+        return data.pending || data.rows?.length || data.events || data.after || after || ctx.section ? data : { state: "empty", title: "No matching trunked activity", text: "Widen the date range or remove a filter." };
       } catch (error) {
         if (!marker) throw error;
         return { failure: error.message };
       }
     },
     show(data) {
-      const restart = () => button("Start again", () => move(), { cls: "small" });
+      const restart = () => button("Start again", ctx.reload, { cls: "small" });
       if (data.failure) return note(data.failure, " ", restart());
-      const partial = data.after || after;
-      const scope = partial && note(
+      ctx.freeze(data.marker, after, data.after);
+      const partial = data.after || after || ctx.section;
+      if (data.after && !data.events) return note("No matches yet. Searched back to ", full(data.searched_back_to),
+        ". ", button("Search further", () => move(data.after, data.marker), { cls: "small" }), restart());
+      const scope = data.pending ? waiting(data.pending, part.reload) : partial ? note(
         `Counts and ranks cover ${quantity(data.events, "matching item")} in this section only. `,
-        data.after ? `Searched back to ${full(data.searched_back_to)}. ` : "End of history. ",
+        data.after ? `Searched back to ${full(data.searched_back_to)}. ` : "",
         data.after && button("Older activity", () => move(data.after, data.marker), { cls: "small" }),
-        after && restart());
+        (after || ctx.section) && restart()) : h("p", { class: "quiet" }, `Whole period · ${quantity(data.events, "matching item")}`);
+      if (data.pending && !data.events) return scope;
       if (selected === "overview") return [scope, overview(data, href)];
       if (!data.rows.length) return [scope, message("empty", { title: "No matching entries", text: partial ? "None in this section." : "Widen the date range or remove a filter." })];
       const short = data.rows.length < data.total;
@@ -158,13 +209,21 @@ function itemTable(rows, frames) {
 
 function activity(view, ctx, selected, href, filters) {
   const frames = selected === "frames";
-  const query = { ...filters, view: frames ? "frames" : "timeline" };
+  const query = { ...filters, ...ctx.range, view: frames ? "frames" : "timeline" };
   let run;
   const part = region(ctx, {
     label,
-    load: (signal) => get("/trunked/items", query, signal),
+    async load(signal) {
+      try {
+        return await get("/trunked/items", query, signal);
+      } catch (error) {
+        if (error.code !== "list_expired") throw error;
+        return { state: "error", text: error.message, actions: [button("Refresh list", ctx.reload)] };
+      }
+    },
     show(page) {
       const { marker } = page;
+      ctx.freeze(marker);
       const summary = h("div", { class: "trunk-breakdown", "aria-live": "polite" });
       const news = h("div", { class: "trunk-news", "aria-live": "polite" });
       const arrivalText = h("span");
@@ -179,8 +238,16 @@ function activity(view, ctx, selected, href, filters) {
       const counts = new Map();
       let counted = 0;
       let cursor;
-      const countRows = async () => {
-        summary.replaceChildren(h("p", { class: "quiet" }, "Counting…"));
+      const countRows = async (event) => {
+        const source = event?.currentTarget;
+        if (source?.getAttribute("aria-busy") === "true") return;
+        if (source) source.setAttribute("aria-busy", "true");
+        else summary.replaceChildren(h("p", { class: "quiet" }, "Counting…"));
+        const show = (...nodes) => {
+          const restore = source === document.activeElement;
+          summary.replaceChildren(...nodes);
+          if (restore) (summary.querySelector("button") || summary.querySelector("#trunk-total")).focus();
+        };
         try {
           const data = await get("/trunked/summary", { ...query, marker, after: cursor }, ctx.signal);
           if (ctx.signal.aborted) return;
@@ -188,17 +255,19 @@ function activity(view, ctx, selected, href, filters) {
           counted += data.events;
           for (const { label, events } of data.breakdown) counts.set(label, (counts.get(label) || 0) + events);
           const sorted = [...counts].sort(([a, n], [b, m]) => m - n || a.localeCompare(b));
-          redraw(() => summary.replaceChildren(
-            h("p", { id: "trunk-total" }, h("b", {}, cursor && "At least ", quantity(counted, frames ? "frame" : "item")),
+          show(
+            h("p", { id: "trunk-total", tabindex: "-1" }, h("b", {}, (cursor || Boolean(data.pending)) && "At least ", quantity(counted, frames ? "frame" : "item")),
               cursor && ` · Counts through ${full(data.searched_back_to)} only. `,
               cursor && button("Count further", countRows, { cls: "small" })),
+            data.pending ? waiting(data.pending, ctx.reload) : h("span", { hidden: true }),
             sorted.length ? h("div", { class: "acts", "aria-label": frames ? "Frame type counts" : "Activity counts", role: "group" },
               sorted.map(([type, events]) => {
                 const text = `${frames ? type : activityName(type)} (${count(events)})`;
                 return frames && !one(filters, "frame") ? anchor(text, href("frames", { frame: type }), { cls: "btn small" }) : badge(text);
-              })) : h("span", { hidden: true })));
+              })) : h("span", { hidden: true }));
         } catch (error) {
-          if (!ctx.signal.aborted) redraw(() => summary.replaceChildren(note(error.message, " ", button("Count again", countRows, { cls: "small" }))));
+          if (!ctx.signal.aborted) show(note(error.message, " ", error.code === "list_expired" ? button("Refresh list", ctx.reload)
+            : button("Count again", countRows, { cls: "small" })));
         }
       };
       function arrivals(found) {
@@ -255,27 +324,39 @@ function activity(view, ctx, selected, href, filters) {
       more.hidden = !after;
       if (after && !length) finished.textContent = `No matches yet. Searched back to ${full(page.searched_back_to)}.`;
       countRows();
-      return [summary, news, length || after ? list : message("empty", { title: frames ? "No frames matched" : "No activity matched", text: "Widen the date range or remove a filter." }),
+      return [ctx.section && note("Showing the selected section only. ", button("Search the whole period", ctx.reload, { cls: "small" })),
+        summary, news, length || after ? list : message("empty", { title: frames ? "No frames matched" : "No activity matched", text: "Widen the date range or remove a filter." }),
         h("div", { class: "trunk-page" }, more, finished), failure];
     },
   });
   return { ...part, leave: () => run?.stop(), resume: () => run?.start() };
 }
 
-function render(view, ctx) {
-  const selected = TABS.find(([tab]) => tab === ctx.tab)?.[0] || "overview";
-  const filters = ctx.address.filters;
-  const href = (tab, extra = {}, sort) => link("trunked", { tab, filters: { ...filters, ...extra }, sort });
+function render(view, source) {
+  const selected = TABS.find(([tab]) => tab === source.tab)?.[0] || "overview";
+  // The marker and cursor pair belong to links into these results, never to editable
+  // filters. Keep the incoming bounds separate from any narrower section opened here.
+  const { marker, before, through, ...filters } = source.address.filters;
+  const range = { marker: marker?.[0], before: before?.[0], through: through?.[0] };
+  const shown = { ...range };
+  const href = (tab, extra = {}, sort) => link("trunked", { tab, filters: { ...filters, ...shown, ...extra }, sort });
+  const nav = tabs("Trunked radio views", TABS.map(([tab, name]) => [name, href(tab), selected === tab]));
+  const ctx = { ...source, address: { ...source.address, filters }, range, section: Boolean(before || through),
+    freeze(snapshot, start, end) {
+      Object.assign(shown, { marker: snapshot, before: start || range.before, through: end || range.through });
+      TABS.forEach(([tab], i) => { nav.children[i].href = href(tab); });
+    },
+    reload: marker ? () => source.go(link("trunked", { tab: selected, filters }), { replace: true }) : source.reload,
+  };
   const apply = (changed) => {
     const url = link("trunked", { tab: selected, filters: changed });
-    if (url !== location.hash) ctx.go(url, { replace: true });
+    if (url !== location.hash) ctx.go(url);
   };
   const timeline = (selected === "groups" && one(filters, "group")) || (selected === "handsets" && one(filters, "radio"));
   const chosen = selected === "frames" || timeline ? activity(view, ctx, selected, href, filters) : ranking(ctx, selected, href, filters);
   const title = selected === "groups" ? "Talkgroup timeline" : "Handset timeline";
   view.append(...ctx.head("Follow a system, channel, talkgroup or radio down to the individual frames."),
-    tabs("Trunked radio views", TABS.map(([tab, name]) => [name, href(tab), selected === tab])),
-    h("div", { class: "trunked" }, controls(filters, apply), timeline && h("h2", {}, title), chosen.node));
+    nav, h("div", { class: "trunked" }, controls(filters, apply, ctx.signal), timeline && h("h2", {}, title), chosen.node));
   views.set(view, chosen);
   chosen.reload();
 }

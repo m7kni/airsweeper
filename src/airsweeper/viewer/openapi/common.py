@@ -1,0 +1,189 @@
+"""Shared search filters and errors, health checks and byte ranges for stored calls."""
+
+from airsweeper.viewer.openapi.schema import (
+    ANY,
+    BINARY,
+    KEY,
+    REC,
+    B,
+    I,
+    N,
+    S,
+    T,
+    arr,
+    either,
+    enum,
+    obj,
+    op,
+    ref,
+    response,
+)
+from airsweeper.viewer.query import filter as filters
+from airsweeper.viewer.query.message import GROUPS
+
+_TEXT = S | {"minLength": 1, "maxLength": 500}
+_HZ = I | {"minimum": 0, "maximum": 10**13 - 1}
+_RANGE = ref("Range")
+_LISTS = {
+    "words": obj(text=_TEXT, optional={"place": enum(*filters.PLACES)}),
+    "identities": either(obj(id=_TEXT), obj(value=_TEXT)),
+    "frequencies": either(obj(hz=_HZ, optional={"tolerance": _HZ}), _RANGE),
+    "kinds": enum(*filters.KINDS),
+    "checks": enum(*filters.CHECKS),
+    "recordings": REC,
+    "fields": obj(name=S, value=either(_TEXT, N, B)),
+    "has": enum(*filters.HAS),
+    **dict.fromkeys(
+        (
+            "roles",
+            "types",
+            "receivers",
+            "decoders",
+            "frame_types",
+            "modulations",
+            "signal_groups",
+            "tags",
+        ),
+        _TEXT,
+    ),
+}
+_FILTER = {
+    name: arr(schema) | {"maxItems": 10 if name in ("words", "identities") else 100}
+    for name, schema in _LISTS.items()
+} | {
+    "mode": enum(*filters.MODES),
+    "from": T,
+    "to": T,
+    "snr_db": _RANGE,
+    "level_db": _RANGE,
+    "width_hz": _RANGE,
+    "seconds": _RANGE,
+    "encrypted": B,
+    "message_group": enum(*GROUPS),
+    "routine": B | {"description": "Include routine frames. Off by default."},
+}
+_CHECKED = obj(state=S, checked=T)
+_FAILED = obj(state=S, message=S, retry=B)
+SCHEMAS = {
+    "ItemRef": obj(key=KEY, recording=REC),
+    "Range": obj(optional={"low": N, "above": N, "high": N, "upto": N})
+    | {
+        "minProperties": 1,
+        "not": {"anyOf": [{"required": ["low", "above"]}, {"required": ["high", "upto"]}]},
+        "description": "Low and upto include their edges. Above and high exclude them.",
+    },
+    "Filter": obj(optional=_FILTER)
+    | {
+        "description": "From is inclusive, to exclusive. Use Hz and seconds. All words, identities, "
+        "fields, tags and has conditions must match. Other lists allow alternatives. Roles need "
+        "an identity. Give an id as scheme::value, or a value across all schemes.",
+        "dependentRequired": {"roles": ["identities"]},
+    },
+    "Error": obj(
+        error=obj(
+            code=S,
+            message=S,
+            retry=B,
+            optional={
+                "at": arr(I)
+                | {
+                    "minItems": 2,
+                    "maxItems": 2,
+                    "description": "Bad query start and exclusive end.",
+                },
+                "suggest": obj(**{"from": T, "to": T}),
+                "current": ANY,
+                "yours": ANY,
+            },
+        )
+    ),
+    "AudioState": obj(
+        original=either(obj(state=enum("available"), checked=B, bytes=I), _FAILED),
+        cleaned=either(obj(state=enum("available"), bytes=I), obj(state=enum("not_made")), _FAILED),
+    ),
+}
+_CLIPS = obj(
+    state=enum("available"),
+    spectrums=I,
+    clips=I,
+    sets_missing=I,
+    sets_changed=I,
+    sets_refused=I,
+    clips_missing=I,
+    clips_changed=I,
+    spectrums_damaged=I,
+)
+_HEADERS = {
+    "Accept-Ranges": {"schema": enum("bytes")},
+    "ETag": {"schema": S, "description": "Quoted digest of this copy."},
+    "Content-Length": {"schema": I},
+}
+_PART = {
+    "Content-Range": {"schema": S, "description": "bytes first-last/size, both ends included."}
+}
+_COPY = {"recording": REC, "copy": enum("original", "cleaned") | {"default": "original"}}
+_AUDIO = "/items/{key}/audio"
+_GET = op(
+    BINARY,
+    query=_COPY,
+    headers=_HEADERS,
+    media="audio/mpeg",
+    responses={
+        "206": response(BINARY, "audio/mpeg", _HEADERS | _PART, "One byte range"),
+        "416": response(
+            ref("Error"),
+            description="Range starts beyond the end or asks for the last zero bytes.",
+            headers={"Content-Range": {"schema": S, "description": "bytes */size"}},
+        ),
+    },
+)
+_GET["parameters"].extend(
+    [
+        {
+            "in": "header",
+            "name": "Range",
+            "schema": S,
+            "description": "One of bytes=a-b, bytes=a- or bytes=-n. Invalid or multiple ranges give the whole file.",
+        },
+        {
+            "in": "header",
+            "name": "If-Range",
+            "schema": S,
+            "description": "Send the exact ETag. A mismatch gives the whole file.",
+        },
+    ]
+)
+OPERATIONS = {
+    "GET /healthz": op(obj(status=enum("ok"))),
+    "GET /readyz": op(
+        obj(status=enum("ready")),
+        responses={
+            "503": response(ref("Error"), description="Cannot use the search database."),
+        },
+    ),
+    "GET /health": op(
+        obj(
+            database=_CHECKED,
+            files={"type": "object", "additionalProperties": _CHECKED},
+            clips=either(_CLIPS, obj(state=enum("not_set_up", "unavailable"))),
+        )
+    ),
+    "GET /openapi.json": op(
+        obj(
+            openapi=enum("3.1.0"),
+            info={"type": "object"},
+            paths={"type": "object"},
+            components={"type": "object"},
+        )
+    ),
+    f"GET {_AUDIO}": _GET,
+    f"HEAD {_AUDIO}": op(
+        BINARY,
+        query=_COPY,
+        headers=_HEADERS,
+        media="audio/mpeg",
+        description="Headers for the whole file. Ignores Range.",
+    ),
+    f"GET {_AUDIO}/state": op(ref("AudioState"), query={"recording": REC}),
+    f"POST {_AUDIO}/cleaned": op(ref("AudioState"), query={"recording": REC}),
+}
