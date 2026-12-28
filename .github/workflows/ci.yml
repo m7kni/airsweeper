@@ -264,8 +264,15 @@ jobs:
       - uses: rknightion/.github/.github/actions/setup-uv@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
       - id: quick
         if: github.event_name != 'push' || steps.paths.outputs.ordinary != 'false'
-        run: just hooks fmt-check lint typecheck test-leak leak
-        env: {LEAK_SCAN_PUBLIC_ONLY: '1'}
+        env:
+          LEAK_SCAN_PUBLIC_ONLY: '1'
+          ORDINARY: ${{ steps.paths.outputs.ordinary }}
+        run: |
+          just hooks fmt-check lint typecheck test-leak leak
+          # Keep the import check even when its ordinary shard is out of scope.
+          if [ "$ORDINARY" = false ]; then
+            uv run --locked python -m pytest -q tests/test_ci_dependencies.py
+          fi
 
   # Build amd64 once when the benchmark and image checks need the same image.
   build:

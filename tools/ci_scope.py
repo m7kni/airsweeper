@@ -15,9 +15,6 @@ DETECTORS = {
     f"src/airsweeper/detectors/{name}.py"
     for name in [
         "alternation",
-        "artefact",
-        "aviation",
-        "broadcast",
         "burst_formats",
         "cc50",
         "cellular",
@@ -31,14 +28,10 @@ DETECTORS = {
         "packet",
         "polled_fsk",
         "qam_packet",
-        "radar",
         "satellite",
         "sensors",
         "sondes",
-        "srd",
-        "telemetry",
         "timing",
-        "tones",
     ]
 }
 # listen_readers checks for these modules at startup. Only the selected packet
@@ -76,9 +69,14 @@ SHARED = {
     "tests/viewer/test_signal.py",
     "tests/viewer/test_unknown.py",
     "tests/test_listen_trunked_readers.py",
-    "tests/test_listen_search.py",
+    "tests/test_harvest_cluster.py",
+    "tests/test_harvest_move_pg.py",
+    "tests/test_web_conversations.py",
+    "tests/test_web_conversation_message_match.py",
     "tests/test_listen_sgb.py",
-    "tests/detectors/test_fourfsk.py",
+    "tests/test_ci_paths.py",
+    "tests/test_ci_queue.py",
+    "tests/test_ci_dependencies.py",
 }
 IMAGE_TESTS = {
     "tests/detectors/test_sensors.py",
@@ -92,19 +90,28 @@ def jobs(path: str, change: str) -> set[str]:
     """Return all consumers, including test fixtures and files opened outside Python."""
     if not path.isprintable() or path in SHARED:
         return FULL
-    if path == "docs/telemetry.md":
+    if path in {
+        "docs/telemetry.md",
+        "deploy/airsweeper-jobs.json",
+        "deploy/airsweeper-alerts.json",
+    }:
         return {"ordinary"}
     if path in {
         "docs/viewer/export.md",
         "tests/viewer/core.test.mjs",
         "tests/test_listen_automatic.py",
+        "tests/test_listen_search.py",
+        "tests/test_leases.py",
+        "tests/test_harvest_move_repair.py",
+        "tests/test_harvest_evidence.py",
+        "tests/test_harvest_copies.py",
     }:
         return {"database"}
     if path in {"docs/viewer/deploy.md", "docs/viewer/compose.example.yml"}:
         return {"image"}
     if path == "docs.toml" or re.fullmatch(r"docs/(?:viewer/|designs/)?[^/]+\.md", path):
         return set()
-    if path in {"src/airsweeper/bench.py", "tests/test_bench.py", "README.md"}:
+    if path in {"src/airsweeper/bench.py", "README.md"}:
         return {"ordinary", "image", "bench"}
     if re.fullmatch(r"tools/viewer/check_\w+\.py", path):
         return {"browser"}
@@ -114,7 +121,7 @@ def jobs(path: str, change: str) -> set[str]:
         return {"database"}
     if path in IMAGE_TESTS:
         return {"ordinary", "image"}
-    if re.fullmatch(r"tests/(?:detectors/test_\w+|test_listen_\w+)\.py", path):
+    if re.fullmatch(r"tests/(?:detectors/|live/)?(?:test_\w+|\w+_test)\.py", path):
         return {"ordinary"}
 
     if path in DETECTORS:
@@ -122,12 +129,39 @@ def jobs(path: str, change: str) -> set[str]:
     if change == "M" and path in READERS:
         return {"ordinary", "image"}
 
+    # The mock live radios use live.app._wav. Only the database suite starts
+    # the radio service. The speech backend is launched by the offline CLI.
+    if path in {
+        "src/airsweeper/live/dsp.py",
+        "src/airsweeper/live/radio.py",
+        "src/airsweeper/listen/openvino_speech.py",
+    }:
+        return {"ordinary", "database", "image"}
+    # Only the command parser, two detector adapters and the short-control
+    # detector bring listen modules into bench. New modules take the full gate.
+    if (
+        change == "M"
+        and re.fullmatch(
+            r"src/airsweeper/(?:(?:harvest|live|listen|web)/\w+\.py|listen_\w+\.(?:py|sql))", path
+        )
+        and path
+        not in {
+            "src/airsweeper/listen_devices.py",
+            "src/airsweeper/listen_readers.py",
+            "src/airsweeper/listen_dmr.py",
+            "src/airsweeper/listen_dmr_data.py",
+            "src/airsweeper/listen_lj1200.py",
+            "src/airsweeper/listen_qam_packet.py",
+        }
+    ):
+        return FULL - {"bench"}
+
     if not path.startswith("src/airsweeper/viewer/"):
         return FULL
     relative = path.removeprefix("src/airsweeper/")
     # test_static runs Node over screen scripts, but does not read the screen CSS.
     if re.fullmatch(r"viewer/static/screens/[^/]+\.css", relative):
-        return {"ordinary", "browser", "image"}
+        return {"browser", "image"}
     if re.fullmatch(
         r"viewer/(?:(?:api/|edits/|media/|openapi/|query/|refresh/)?\w+\.py"
         r"|sql/(?:derived/|edit/|radio/)?[\w-]+\.sql"
@@ -135,6 +169,10 @@ def jobs(path: str, change: str) -> set[str]:
         r"[\w.-]+\.(?:css|html|js|mjs))",
         relative,
     ):
+        # Ordinary Node tests read web/static. Only test_static and Chromium
+        # exercise the separate viewer bundle.
+        if relative.startswith("viewer/static/"):
+            return {"database", "browser", "image"}
         return FULL - {"bench"}
     return FULL
 

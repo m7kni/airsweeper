@@ -106,9 +106,9 @@ def classify(
     [
         ((BENCH,), FULL - {"database", "browser"}),
         (("README.md", "docs/guide.md"), FULL - {"database", "browser"}),
-        ((SCREEN,), {"ordinary", "browser", "image"}),
-        (("src/airsweeper/viewer/static/screens/calls.js",), FULL - {"bench"}),
-        (("tests/test_bench.py",), FULL - {"database", "browser"}),
+        ((SCREEN,), {"browser", "image"}),
+        (("src/airsweeper/viewer/static/screens/calls.js",), {"browser", "database", "image"}),
+        (("tests/test_bench.py",), {"ordinary"}),
         (("tests/viewer/test_export.py",), {"database"}),
         (("tests/viewer/test_static.py",), {"database"}),
         (("tests/viewer/test_signal.py",), FULL),
@@ -117,11 +117,11 @@ def classify(
         (("docs/viewer/deploy.md",), {"image"}),
         (("docs/guide.md",), set()),
         ((BENCH, SCREEN), FULL - {"database"}),
-        ((SCREEN, "tests/viewer/test_static.py"), FULL - {"bench"}),
+        ((SCREEN, "tests/viewer/test_static.py"), {"browser", "database", "image"}),
         (("unknown", SCREEN), FULL),
         ((SCREEN, "uv.lock"), FULL),
         (("tests/shares.py",), FULL),
-        (("src/airsweeper/viewer/static/app.js",), FULL - {"bench"}),
+        (("src/airsweeper/viewer/static/app.js",), {"browser", "database", "image"}),
         (("src/airsweeper/viewer/static/screens/new.py",), FULL),
         (("docs/line\nbreak.md",), FULL),
         (("docs/telemetry.md",), {"ordinary"}),
@@ -171,6 +171,28 @@ def test_ci_paths_full_gate(tmp_path: Path, event: str) -> None:
             ),
             {"ordinary", "image"},
         ),
+        (
+            ("src/airsweeper/live/dsp.py", "tests/live/test_dsp.py"),
+            {"ordinary", "database", "image"},
+        ),
+        (
+            ("src/airsweeper/listen/openvino_speech.py", "tests/test_openvino_speech.py"),
+            {"ordinary", "database", "image"},
+        ),
+        (
+            ("src/airsweeper/harvest/checkpoint.py", "tests/test_harvest_checkpoint.py"),
+            FULL - {"bench"},
+        ),
+        (
+            (
+                "docs/telemetry.md",
+                "docs/job-dashboard.md",
+                "deploy/airsweeper-jobs.json",
+                "tests/test_job_dashboard.py",
+                "tests/test_telemetry.py",
+            ),
+            {"ordinary"},
+        ),
         (("src/airsweeper/detectors/ofdm.py", "tests/detectors/test_ofdm.py"), FULL - {"browser"}),
     ],
 )
@@ -192,7 +214,6 @@ def test_queue_entry_only_owns_its_delta(tmp_path: Path) -> None:
     for tree in (first, next_entry, rebuilt):
         tree.mkdir()
     assert classify(first, (SCREEN,), "merge_group", modify=True) == {
-        "ordinary",
         "browser",
         "image",
     }
