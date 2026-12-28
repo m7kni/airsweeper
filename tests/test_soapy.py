@@ -316,8 +316,54 @@ seconds = 0.1
 
 
 def test_requested_control_cannot_be_silently_ignored(library: c.CDLL) -> None:
-    with pytest.raises(SourceError, match="clock_source"):
-        sources.open_source(Radio("test", "soapy", clock_source="gpsdo"))
+    with (
+        closing(sources.open_source(Radio("test", "soapy", clock_source="external"))) as source,
+        pytest.raises(SourceError, match="ClockSource"),
+    ):
+        source.start(SessionConfig(50_050_000, 2_000_000, 12))
+
+
+def test_configured_rf_chain_records_readbacks(library: c.CDLL, tmp_path: Path) -> None:
+    folder = Folder(tmp_path)
+    folder.config.write_text("""[storage]
+reserve_gb = 0.0
+[[radio]]
+label = "test"
+driver = "soapy"
+clock_source = "gpsdo"
+time_source = "external"
+antenna = "RX2"
+antenna_port = 1
+ppm = -1.25
+bandwidth_hz = 1200044
+gains = { lna = 3.2, mixer = 4, vga = 5 }
+agc = false
+[[pass]]
+name = "sample"
+ranges_mhz = [[50.0, 50.1]]
+seconds = 0.1
+""")
+    assert main(["record", "--data", str(tmp_path)]) == 0
+    (path,) = folder.recordings.glob("*.sigmf-meta")
+    assert read_meta(path).rf_chain == {
+        "clock_source": "gpsdo",
+        "time_source": "external",
+        "antenna": "RX2",
+        "antenna_port": 1,
+        "channel": 0,
+        "gain": 12,
+        "agc": False,
+        "gains": {"lna": 3, "mixer": 4, "vga": 5},
+        "ppm": -1.25,
+        "bandwidth_hz": 1200000,
+    }
+    with (
+        closing(
+            sources.open_source(Radio("test", "soapy", antenna="RX", antenna_port=1))
+        ) as source,
+        pytest.raises(SourceError, match="antenna_port"),
+    ):
+        source.start(SessionConfig(50_050_000, 2_000_000, 12))
 
 
 def test_remote_config_to_record_and_stream(library: c.CDLL, tmp_path: Path) -> None:

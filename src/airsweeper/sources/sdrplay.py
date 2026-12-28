@@ -204,7 +204,7 @@ def _serve(link: socket.socket) -> None:
             allowed_drivers=radio.allowed_drivers,
             device_args=radio.device_args,
             stream_args=radio.stream_args,
-            agc=radio.agc,
+            settings=radio,
         )
     ) as device:
         _send(link, {})

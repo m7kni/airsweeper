@@ -172,6 +172,44 @@ int SoapySDRDevice_setGainMode(void *d, int dir, size_t ch, bool automatic) {
     }
     return automatic || !SoapySDRDevice_hasGainMode(d, dir, ch);
 }
+static char *ports[] = {"RX", "RX2"};
+static char *stages[] = {"LNA", "Mixer", "VGA"};
+static double stage_gains[3], correction, bandwidth;
+static char *antenna, *clock_source, *time_source;
+char **SoapySDRDevice_listAntennas(void *d, int dir, size_t ch, size_t *n) {
+    allocated++; *n = rx(dir, ch) ? 2 : 0; return ports;
+}
+char **SoapySDRDevice_listGains(void *d, int dir, size_t ch, size_t *n) {
+    allocated++; *n = rx(dir, ch) ? 3 : 0; return stages;
+}
+int SoapySDRDevice_setAntenna(void *d, int dir, size_t ch, const char *name) {
+    if (!rx(dir, ch)) return -2;
+    antenna = strcmp(name, "RX2") ? ports[0] : ports[1]; return 0;
+}
+char *SoapySDRDevice_getAntenna(void *d, int dir, size_t ch) { allocated++; return antenna; }
+int SoapySDRDevice_setClockSource(void *d, const char *source) {
+    clock_source = !strcmp(source, "gpsdo") ? "gpsdo" : "internal"; return 0;
+}
+char *SoapySDRDevice_getClockSource(void *d) { allocated++; return clock_source; }
+int SoapySDRDevice_setTimeSource(void *d, const char *source) {
+    time_source = !strcmp(source, "external") ? "external" : "internal"; return 0;
+}
+char *SoapySDRDevice_getTimeSource(void *d) { allocated++; return time_source; }
+bool SoapySDRDevice_hasFrequencyCorrection(void *d, int dir, size_t ch) { return rx(dir, ch); }
+int SoapySDRDevice_setFrequencyCorrection(void *d, int dir, size_t ch, double ppm) { correction = ppm; return 0; }
+double SoapySDRDevice_getFrequencyCorrection(void *d, int dir, size_t ch) { return correction; }
+int SoapySDRDevice_setBandwidth(void *d, int dir, size_t ch, double hz) { bandwidth = round(hz / 1000) * 1000; return 0; }
+double SoapySDRDevice_getBandwidth(void *d, int dir, size_t ch) { return bandwidth; }
+int SoapySDRDevice_setGainElement(void *d, int dir, size_t ch, const char *name, double db) {
+    for (int i=0; i<3; i++) if (!strcmp(stages[i], name)) {
+        stage_gains[i] = round(db); gain = stage_gains[0] + stage_gains[1] + stage_gains[2]; return 0;
+    }
+    return -2;
+}
+double SoapySDRDevice_getGainElement(void *d, int dir, size_t ch, const char *name) {
+    for (int i=0; i<3; i++) if (!strcmp(stages[i], name)) return stage_gains[i];
+    return NAN;
+}
 int SoapySDRDevice_setGain(void *d, int dir, size_t ch, double db) {
     if (!rx(dir, ch) || db < 0 || db > 25) return -2;
     gain = round(db);

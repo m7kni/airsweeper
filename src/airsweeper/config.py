@@ -260,6 +260,14 @@ def _check_front_end(radio: Radio) -> None:
         raise ConfigError(f"{where}: antenna_port cannot be less than 0")
     if radio.ppm is not None and not math.isfinite(radio.ppm):
         raise ConfigError(f"{where}: ppm must be finite")
+    if radio.gains and radio.agc:
+        raise ConfigError(f"{where}: gains cannot be combined with agc")
+    if (
+        radio.driver == "rtlsdr"
+        and radio.ppm is not None
+        and (not float(radio.ppm).is_integer() or not -(2**31) <= radio.ppm < 2**31)
+    ):
+        raise ConfigError(f"{where}: rtl_sdr needs whole ppm in the signed integer range")
     if radio.gains.keys() - {"lna", "mixer", "vga"}:
         raise ConfigError(f"{where}: gains only accepts lna, mixer and vga")
     if any(not math.isfinite(gain) for gain in radio.gains.values()):

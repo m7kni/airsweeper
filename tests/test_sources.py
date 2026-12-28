@@ -333,6 +333,38 @@ def test_rtlsdr_keeps_every_sample_after_settling(
     assert "-d made-up-2" in arguments.read_text()
 
 
+@pytest.mark.parametrize("mode", [1, 2])
+def test_rtlsdr_direct_input_and_ppm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: int
+) -> None:
+    from contextlib import closing
+
+    from airsweeper.config import Radio
+    from airsweeper.sources import open_source
+
+    usage = "-D direct_sampling_mode" if mode == 1 else "-D enable direct sampling"
+    args = ["-D", "1"] if mode == 1 else ["-D"]
+    text = f"""#!/usr/bin/env python3
+import sys
+if '-h' in sys.argv:
+    print('{usage}',file=sys.stderr)
+    sys.exit(1)
+if '99' in sys.argv:
+    sys.exit(1)
+assert sys.argv[7:sys.argv.index('-n')] == {[*args, "-p", "-4"]!r}
+print('Enabled direct sampling mode, input {mode}/{"I" if mode == 1 else "Q"}.',file=sys.stderr)
+print('Tuner error set to -4 ppm.',file=sys.stderr)
+sys.stdout.buffer.write(bytes(300000))
+"""
+    _install_program(tmp_path, monkeypatch, text)
+    with closing(open_source(Radio("fixture", "rtlsdr", direct_sampling=mode, ppm=-4))) as source:
+        capture = source.capture(10_000_000, 1_000_000, 0.1, 0, tmp_path / "iq")
+        assert capture.rf_chain == {"direct_sampling": mode, "ppm": -4}
+    if mode == 2:
+        with pytest.raises(SourceError, match="does not advertise"):
+            RtlSdr(direct_sampling=1)
+
+
 def test_rtlsdr_that_hangs_is_given_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _program(tmp_path, monkeypatch, stuck=True)
     monkeypatch.setattr("airsweeper.sources.rtlsdr.PATIENCE_S", 0.5)

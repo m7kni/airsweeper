@@ -114,7 +114,13 @@ def _driver(radio: Radio) -> Source:
     requested = {key for key in controls if getattr(radio, key) is not None}
     if radio.gains:
         requested.add("gains")
-    supported = {"airspy": {"bias_t"}, "soapy": {"agc"}, "sdrplay": {"agc"}}
+    soapy_controls = (controls - {"direct_sampling", "bias_t"}) | {"gains"}
+    supported = {
+        "airspy": {"bias_t"},
+        "rtlsdr": {"direct_sampling", "ppm"},
+        "soapy": soapy_controls,
+        "sdrplay": soapy_controls,
+    }
     if missing := requested - supported.get(radio.driver, set()):
         raise SourceError(f"unsupported radio settings: {', '.join(sorted(missing))}")
     if radio.driver == "airspy":
@@ -124,7 +130,7 @@ def _driver(radio: Radio) -> Source:
     if radio.driver == "rtlsdr":
         from airsweeper.sources.rtlsdr import RtlSdr
 
-        return RtlSdr(radio.serial)
+        return RtlSdr(radio.serial, direct_sampling=radio.direct_sampling, ppm=radio.ppm)
     if radio.driver == "sdrplay":
         from airsweeper.sources.sdrplay import SDRplay
 
@@ -139,7 +145,7 @@ def _driver(radio: Radio) -> Source:
             allowed_drivers=radio.allowed_drivers,
             device_args=radio.device_args,
             stream_args=radio.stream_args,
-            agc=radio.agc,
+            settings=radio,
         )
     if radio.driver == "synthetic":
         from airsweeper.sources.synthetic import Synthetic
