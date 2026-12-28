@@ -118,7 +118,7 @@ def _centre(node: Locator) -> tuple[float, float]:
 def _theme(page: Page, grid: Locator, coast: Locator, viewer: Viewer) -> None:
     # The land itself changes colour, not a filter over the finished canvas.
     before = _centre(coast)
-    canvas = grid.locator("canvas").element_handle()
+    canvas = grid.locator(".maplibregl-canvas").element_handle(timeout=5000)
     opposite = "light" if viewer.theme == "dark" else "dark"
     for step, theme in enumerate((viewer.theme, opposite, viewer.theme)):
         if step:
@@ -127,7 +127,9 @@ def _theme(page: Page, grid: Locator, coast: Locator, viewer: Viewer) -> None:
             page,
             """([canvas, point, dark]) => {
                 const x = Math.round(point - canvas.getBoundingClientRect().left) - 4;
-                const [r,g,b,a] = canvas.getContext('2d').getImageData(x, canvas.height/2, 1, 1).data;
+                const ctx = document.createElement('canvas').getContext('2d');
+                ctx.drawImage(canvas, -x, -canvas.height/2);
+                const [r,g,b,a] = ctx.getImageData(0, 0, 1, 1).data;
                 return a === 255 && (r + g + b < 3 * 128) === dark;
             }""",
             arg=[canvas, before[0], theme == "dark"],
@@ -143,16 +145,20 @@ def _move(page: Page, grid: Locator, unknown: Locator) -> None:
 
     def aligned() -> None:
         # Sample the land and sea either side of the point, independently of the drawn markers.
-        pixels = grid.locator("canvas").evaluate(
-            """(canvas, point) => {
-            const x = Math.round(point - canvas.getBoundingClientRect().left);
-            const sample = dx => [...canvas.getContext("2d").getImageData(x + dx, canvas.height / 2, 1, 1).data];
-            return [sample(-4), sample(4)];
-        }""",
-            _centre(coast)[0],
+        until(
+            page,
+            """([grid, point]) => {
+                const ctx = document.createElement('canvas').getContext('2d');
+                for (const canvas of grid.querySelectorAll('canvas')) {
+                    const x = Math.round(point - canvas.getBoundingClientRect().left);
+                    ctx.drawImage(canvas, 4 - x, -canvas.height / 2);
+                }
+                const sample = x => ctx.getImageData(x, 0, 1, 1).data;
+                const land = sample(0), sea = sample(8);
+                return land[3] === 255 && sea[3] === 255 && land.slice(0,3).some((v,i) => v !== sea[i]);
+            }""",
+            arg=[grid.element_handle(), _centre(coast)[0]],
         )
-        land, sea = pixels
-        assert land[3] == sea[3] == 255 and land[:3] != sea[:3], pixels
 
     aligned()
     page.mouse.move(*fixed)

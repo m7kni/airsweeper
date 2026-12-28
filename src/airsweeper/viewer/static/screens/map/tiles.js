@@ -1,5 +1,6 @@
 // Local Protomaps vector tiles. Never use links, markup or fonts from the archive.
 import { localArchive } from "./archive.js";
+import { renderer } from "./gl.js";
 
 const light = {
   fills: { earth: "#f5f3ed", urban: "#e5e2dc", green: "#d2e5cc", water: "#bfdde9", buildings: "#d5d3cd" },
@@ -13,9 +14,10 @@ const strokes = { river: 2, roads: 1, main: 2 };
 const green = new Set(["park", "forest", "wood", "grass", "meadow", "recreation_ground"]);
 
 // Decode once. Keep geometry in a unit square so it scales with the points between zoom levels.
-function decode(layers) {
+function decode(layers, vector) {
   const paths = {}, names = [];
   for (const name of ["earth", "landuse", "water", "buildings", "roads", "places"]) {
+    if (vector && name !== "places") continue;
     const layer = layers[name];
     if (!layer) continue;
     const unit = 1 / layer.extent;
@@ -93,14 +95,23 @@ function places(ctx, labels, zoom, { fills, text }) {
 /** Read only the visible tiles. A missing archive or tile leaves the grid underneath visible. */
 export function background(canvas, credit, status, redraw, signal) {
   const cache = new Map();
-  let archive, previous = [];
+  let archive, vector, previous = [];
+  const text = canvas.cloneNode();
   const system = matchMedia("(prefers-color-scheme: dark)");
-  localArchive(signal).then((found) => {
+  localArchive(signal).then(async (found) => {
     if (signal.aborted) return;
     if (!found) {
       status.textContent = "Grid only. No local map installed.";
       return;
     }
+    vector = await renderer(canvas, found, green, signal, redraw, () => {
+      vector = undefined;
+      cache.clear();
+      previous = [];
+      redraw();
+    });
+    if (signal.aborted) return;
+    canvas.nextElementSibling.after(text);
     archive = found;
     status.hidden = true;
     system.addEventListener("change", redraw, { signal });
@@ -118,7 +129,7 @@ export function background(canvas, credit, status, redraw, signal) {
       cache.set(key, undefined);
       archive.layers(z, x, y).then((result) => {
         if (signal.aborted || !cache.has(key)) return;
-        cache.set(key, result ? decode(result) : null);
+        cache.set(key, result ? decode(result, vector) : null);
         redraw();
       }).catch(() => {
         if (signal.aborted) return;
@@ -155,7 +166,12 @@ export function background(canvas, credit, status, redraw, signal) {
       const step = world / tile.n;
       paint(ctx, tile.found, tile.x * step + left, tile.y * step + top, step, labels, palette);
     }
-    places(ctx, labels, zoom, palette);
+    vector?.(left, top, world, width, height, palette);
+    text.width = canvas.width;
+    text.height = canvas.height;
+    const overlay = text.getContext("2d");
+    overlay.scale(text.width / width, text.height / height);
+    places(overlay, labels, zoom, palette);
     credit.hidden = !previous.length;
     while (cache.size > 64) cache.delete(cache.keys().next().value);
   };

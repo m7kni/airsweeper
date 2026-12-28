@@ -29,10 +29,21 @@ export async function localArchive(signal) {
   });
   const header = await archive.getHeader();
   if (header.tileType !== 1) throw new Error("Expected local vector tiles");
+  // The GL worker and the local label layer share the same tile read.
+  const reads = new Map();
+  function read(z, x, y) {
+    const key = `${z}/${x}/${y}`;
+    if (!reads.has(key)) {
+      reads.set(key, archive.getZxy(z, x, y, signal));
+      if (reads.size > 64) reads.delete(reads.keys().next().value);
+    }
+    return reads.get(key);
+  }
   return {
     maxZoom: header.maxZoom,
+    read,
     async layers(z, x, y) {
-      const tile = await archive.getZxy(z, x, y, signal);
+      const tile = await read(z, x, y);
       return tile && new VectorTile(new PbfReader(tile.data)).layers;
     },
   };
