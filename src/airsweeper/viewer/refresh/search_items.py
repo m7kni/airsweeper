@@ -312,7 +312,9 @@ _TUNINGS = f"""SELECT array_agg(e.id ORDER BY quality),array_agg(e.uid ORDER BY 
             OR (e.kind='frame' AND p.name='pocsag-512-batch')
             OR (e.kind='frame' AND p.name IN ('dmr','dmr-data') AND v->>'payload_state'='incomplete')
             OR (e.kind='signal' AND p.name<>'unknown'))
-    GROUP BY e.kind,e.protocol_id,e.t,e.frame_type,d.text,e.raw,e.fields->'parties',
+    GROUP BY e.kind,e.protocol_id,e.t,e.frame_type,d.text,e.raw,
+        -- Failed or disputed pages keep the address but have no confirmed party.
+        CASE WHEN p.name='pocsag' AND v->>'address'<>'' THEN v->'text' ELSE e.fields->'parties' END,
         e.fields->'event_index',v->'address',v->'function',v->'speed',v->'service',v->'slot',
         CASE WHEN e.kind='frame' AND p.name NOT IN ('pocsag','flex') THEN v WHEN e.kind='signal' THEN e.fields->'facts' END
     HAVING count(*)>1"""

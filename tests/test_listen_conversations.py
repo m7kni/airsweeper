@@ -424,3 +424,33 @@ def test_a_call_between_two_channels(tmp_path):
         folder = tmp_path / name
         folder.mkdir(0o700)
         assert _heard(folder, (0, 0), (second, 4000), (30, 1900)) == groups
+
+
+@pytest.mark.parametrize("document", ["automatic_document", "transcript_document"])
+def test_short_transcripts_do_not_match_but_the_call_stays(tmp_path, document):
+    args = _calls(
+        tmp_path,
+        (0, {"mode": "nfm", "seconds": 0.02}),
+        (1, {"mode": "nfm", "seconds": 0.060}),
+        (2, {"mode": "nfm", "seconds": 0.061}),
+    )
+    assert cli.main(args) == 0
+    with closing(sqlite3.connect(tmp_path / "listen.db")) as db:
+        db.execute(f"""CREATE VIEW {document} AS SELECT 1 AS call,'fleeting' AS text
+            UNION ALL SELECT 2,'fleeting' UNION ALL SELECT 3,'longer'""")
+
+    def search(word):
+        out = tmp_path / word
+        assert cli.main([*args, "--words", word, "--output", str(out)]) == 0
+        return [json.loads(line) for line in out.read_text().splitlines()]
+
+    assert search("fleeting") == []
+    assert [r["text"] for r in search("longer")] == [
+        "too short to trust",
+        "too short to trust",
+        "longer",
+    ]
+    with closing(sqlite3.connect(tmp_path / "listen.db")) as db:
+        assert db.execute(f"SELECT count(*) FROM {document} WHERE text='fleeting'").fetchone() == (
+            2,
+        )

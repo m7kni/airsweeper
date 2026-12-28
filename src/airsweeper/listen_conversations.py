@@ -20,6 +20,10 @@ from airsweeper import diagnostics, telemetry
 from airsweeper.harvest.copies import CARRIER, SHARE
 
 VERSION = 4
+# Keep the call and its original reading. A fragment up to 60 ms is
+# too short to identify speech reliably, even with a high model score.
+SHORT_SECONDS = 0.060
+SHORT_WARNING = "too short to trust"
 _REPLICA_BATCH_ROWS = 500
 # Starting estimates, in seconds. No receiver setting is implied.
 GAPS = {
@@ -431,7 +435,8 @@ def _search(db, words):
         join = "LEFT JOIN transcript_speakers s ON s.conversation=g.id AND s.call=m.call"
         speaker = "coalesce(s.label,m.speaker)"
     if words is not None:
-        text = "t.text"
+        text = """CASE WHEN c.encrypted THEN NULL
+            WHEN t.text IS NOT NULL AND c.seconds<=? THEN ? ELSE t.text END"""
         docs = (
             "automatic_document"
             if db.execute("SELECT 1 FROM sqlite_schema WHERE name='automatic_document'").fetchone()
@@ -439,14 +444,16 @@ def _search(db, words):
         )
         join += f" LEFT JOIN {docs} t ON t.call=c.id"
         where = f"""WHERE g.id IN (SELECT x.conversation FROM conversation_members x
-          JOIN {docs} d ON d.call=x.call WHERE instr(lower(d.text),lower(?))>0)"""
+          JOIN {docs} d ON d.call=x.call JOIN calls part ON part.id=x.call
+          WHERE NOT part.encrypted AND (part.seconds IS NULL OR part.seconds>?)
+          AND instr(lower(d.text),lower(?))>0)"""
     return db.execute(
         f"""SELECT g.id,g.version,g.start_utc,g.end_utc,g.reason,g.uncertain,m.ordinal,
       m.call,{speaker} AS speaker,m.copy_of,m.gap_seconds,c.utc,c.seconds,c.frequency_hz,c.protocol,{text} AS text
       FROM conversations g JOIN conversation_members m ON m.conversation=g.id
       JOIN calls c ON c.id=m.call {join} {where}
       ORDER BY g.start_utc,g.id,m.ordinal""",
-        () if words is None else (words,),
+        () if words is None else (SHORT_SECONDS, SHORT_WARNING, SHORT_SECONDS, words),
     )
 
 

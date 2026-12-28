@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TextIO
 
+from airsweeper import listen_pages
 from airsweeper.listen_metadata import names_radio, normalise, same_dmr_report
 
 
@@ -95,6 +96,7 @@ def _connect(
                 "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='feed'"
             ).fetchone()
         ):
+            listen_pages.register(db, feed=True)
             return db
         if v == 0 and not read_only:
             if db.execute("select 1 from sqlite_schema where type='table'").fetchone():
@@ -123,6 +125,8 @@ def _connect(
             ).fetchone()
         ):
             _install_links(db)
+        if read_only:
+            listen_pages.register(db)
         return db
     except BaseException:
         db.close()
@@ -708,13 +712,22 @@ def reports(folder: Path, *, data: bool) -> Iterator[tuple[str, dict]]:
 
 
 def _query(db: sqlite3.Connection, args: argparse.Namespace, stream: TextIO) -> None:
-    query = "SELECT m.utc,m.frequency_hz,m.protocol,m.fields,m.text,p.latitude,p.longitude FROM messages m LEFT JOIN positions p ON p.message=m.id"
+    columns = "m.fields,m.text"
+    conditions = []
+    values = []
+    if args.kind == "messages" and args.protocol in (None, "pocsag"):
+        columns = """CASE WHEN m.protocol='pocsag'
+            THEN page_fields(m.id,m.passed,m.fields) ELSE m.fields END AS fields,
+            CASE WHEN m.protocol='pocsag' AND alternative(m.id,m.passed,m.fields)
+            THEN NULL ELSE m.text END AS text"""
+        if args.words or args.text:
+            conditions.append("(m.protocol<>'pocsag' OR NOT alternative(m.id,m.passed,m.fields))")
+    query = f"""SELECT m.utc,m.frequency_hz,m.protocol,{columns},p.latitude,p.longitude
+        FROM messages m LEFT JOIN positions p ON p.message=m.id"""
     if args.kind == "observations":
         query = "SELECT utc,frequency_hz,protocol,fields,NULL AS text,NULL AS latitude,NULL AS longitude FROM observations"
     if args.kind == "calls":
         query = "SELECT utc,frequency_hz,protocol,fields,NULL AS text,NULL AS latitude,NULL AS longitude FROM calls"
-    conditions = []
-    values = []
     if args.kind == "positions" or args.format == "geojson":
         conditions.append("latitude IS NOT NULL")
     if args.protocol:
@@ -810,6 +823,8 @@ def command(argv: list[str], default: Path = Path("calls/listen.db")) -> int:
                 print(count, "rows read")
         else:
             with closing(_open(args.database, read_only=True)) as db:
+                # Keep the conflict scan and the filtered rows on one snapshot.
+                db.execute("BEGIN")
                 if args.output:
                     with os.fdopen(
                         os.open(args.output, os.O_EXCL | os.O_CREAT | os.O_WRONLY, 0o600),

@@ -188,3 +188,104 @@ def test_short_clip_native_retry_keeps_each_checked_packet_once(monkeypatch):
     assert [data["model"] for _, _, data in rows] == ["Toyota", "Toyota", "Abarth-124Spider"]
     assert [t for t, _, _ in rows] == pytest.approx([0.01, 0.021, 0.029])
     assert len(list(listen_sensors.read(np.tile(samples, 4), 500000, "sensor-rtl433"))) == 1
+
+
+@pytest.mark.parametrize("model", ["Renault-0435R", "TFA-Marbella", "Schrader-Motorcycle"])
+def test_weak_sensor_needs_two_bursts_in_the_same_pass(monkeypatch, model):
+    import json
+    from types import SimpleNamespace
+
+    rate = sensors.RATE
+    rng = np.random.default_rng(23)
+    iq = (rng.normal(size=rate) + 1j * rng.normal(size=rate)) * 0.003
+    wave = sensors.tyre(rng)
+    for start in (rate // 5, rate * 3 // 5):
+        iq[start : start + len(wave)] += wave
+
+    def read(*reports):
+        lines = b"\n".join(json.dumps(report).encode() for report in reports)
+        monkeypatch.setattr(
+            listen_sensors, "run_program", lambda *a, **kw: SimpleNamespace(stdout=lines)
+        )
+        return list(listen_sensors.read(iq, rate, "sensor-rtl433"))
+
+    first = {"model": model, "id": 7, "temperature_C": 25, "mic": "CRC", "time": 0.8}
+    second = {**first, "time": 1.2}
+    for other in (
+        {**first, "time": 0.804},  # another clock on the same burst
+        {**first, "time": 0.4},  # leading padding
+        {**second, "time": 1.05},  # no burst there
+        {**second, "id": 8},
+        {**second, "temperature_C": 26},
+    ):
+        reports = read(first, other)
+        if other["id"] == first["id"]:
+            assert reports
+        for _, check, fields in reports:
+            assert check == "rtl_433 CRC (8 bits)"
+            assert fields["certainty"] == "unconfirmed"
+            assert "parties" not in fields and not fields.get("measurements")
+            assert "temperature_C" in fields
+    copies = read(first, second)
+    assert len(copies) == 2
+    assert all(f["parties"] and f["measurements"] for _, _, f in copies)
+
+
+@pytest.mark.skipif(not shutil.which("rtl_433"), reason="external rtl_433 needed")
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_tyre_with_strong_neighbour(direction):
+    """One of the neighbour's FSK tones falls within the centre tolerance."""
+    rng = np.random.default_rng(81)
+    rate = sensors.RATE
+    target = sensors.tyre(rng)
+    loud = sensors.tyre(rng)
+    offset = direction * 160000
+    loud *= np.exp(2j * np.pi * offset * np.arange(len(loud)) / rate)
+    noise = 0.003 * (rng.normal(size=rate) + 1j * rng.normal(size=rate))
+    noise[rate // 2 : rate // 2 + len(loud)] += 4 * loud
+
+    def read(iq):
+        return [
+            data
+            for _, check, data in listen_sensors.read(iq, rate, "sensor-rtl433")
+            if check and data.get("parties")
+        ]
+
+    assert not read(noise)
+    # The generator sends the same frame three times. A solitary
+    # CRC match beside the louder neighbour is still reviewable.
+    one = target[: len(target) // 3]
+    single = noise.copy()
+    single[rate // 10 : rate // 10 + len(one)] += one
+    assert not read(single)
+    frames = list(listen_sensors.read(single, rate, "sensor-rtl433"))
+    assert any(f["model"] == "Renault" and f["certainty"] == "unconfirmed" for _, _, f in frames)
+    noise[rate // 10 : rate // 10 + len(target)] += target
+    seen = read(noise)
+    assert seen and all(data["model"] == "Renault" for data in seen)
+
+
+def test_conflicting_tyre_models_do_not_confirm_each_other(monkeypatch):
+    """The same pulse train can satisfy even the longer of two different checks."""
+    import json
+    from types import SimpleNamespace
+
+    rng = np.random.default_rng(3)
+    iq = np.zeros(sensors.RATE, np.complex64)
+    wave = sensors.tyre(rng)
+    start = sensors.RATE // 10
+    iq[start : start + len(wave)] = wave
+    rows = [
+        {"model": model, "mic": "CRC", "id": 8, "temperature_C": value, "time": t}
+        for t in (0.700, 0.75936, 0.81872)
+        for model, value in (("Renault", 24), ("Abarth-124Spider", 125))
+    ]
+    output = b"\n".join(json.dumps(r).encode() for r in rows)
+    monkeypatch.setattr(
+        listen_sensors, "run_program", lambda *a, **kw: SimpleNamespace(stdout=output)
+    )
+    seen = list(listen_sensors.read(iq, sensors.RATE, "sensor-rtl433"))
+    assert len(seen) == 6
+    for _, check, fields in seen:
+        assert check and fields["certainty"] == "disputed"
+        assert not fields.get("parties") and not fields.get("measurements")

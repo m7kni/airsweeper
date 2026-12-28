@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from bisect import bisect_right
 
 import numpy as np
 from scipy import ndimage, signal
@@ -14,7 +15,7 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.listen_srd import frames
 
 NAME = "listen_sensors"
-VERSION = 5
+VERSION = 7
 MODES = ("toyota-tpms", "sensor-rtl433", "tyre-rtl433", "telemetry-crc8", "eurochron")
 UNITS = {
     "C": "°C",
@@ -91,6 +92,58 @@ def external(iq, rate, model=None):
                 break
         else:
             yield at, check, data
+
+
+# A short checksum can match many times on one strong burst. For
+# these models keep the checked reading, but promote a device and its
+# measurements only on matching reports from separate bursts.
+_NEED_BURSTS = {
+    "Renault",
+    "Renault-0435R",
+    "TFA-Marbella",
+    "Schrader",
+    "Schrader-Motorcycle",
+    "Audi-PressureAlert",
+}
+
+
+def _disputed_tyres(events):
+    # A single train can fit several tyre layouts, even with unequal
+    # checksum lengths. A repeat of that train cannot resolve the model.
+    readings = {}
+    for n, event in enumerate(events):
+        model = event["model"]
+        if "time" in event and sensors.table().get(model, ("", 0))[0] == "tyre":
+            readings.setdefault(sensors._start(event), {})[n] = model
+    return {n for group in readings.values() if len(set(group.values())) > 1 for n in group}
+
+
+def _corroborated(events, iq, rate, pad, disputed):
+    candidates = [
+        (n, e) for n, e in enumerate(events) if n not in disputed and e["model"] in _NEED_BURSTS
+    ]
+    if not candidates:
+        return set()
+    cuts = list(spans(iq, rate))
+    starts = [a for a, _ in cuts]
+    reports = {}
+    for n, event in candidates:
+        if event.get("id") in (None, "") or "time" not in event:
+            continue
+        at = round(sensors._start(event) * rate) - pad
+        i = bisect_right(starts, at) - 1
+        if i < 0 or at >= cuts[i][1]:
+            continue
+        device = (event["model"], str(event["id"]), event["mic"])
+        values = tuple(sorted((v["name"], v["value"]) for v in typed(event)["measurements"]))
+        reports.setdefault((device, values), {}).setdefault(i, []).append(n)
+    return {
+        key
+        for bursts in reports.values()
+        if len(bursts) > 1
+        for group in bursts.values()
+        for key in group
+    }
 
 
 def _external(iq, rate, model, *, native=False):
@@ -174,16 +227,25 @@ def _external(iq, rate, model, *, native=False):
         if short and len(tones) == 2 and abs(sum(tones) / 2 - 100000000) > original_rate * 0.2:
             continue
         accepted.append(event)
-    for event in sensors.confirmed(accepted):
+    confirmed = sensors.confirmed(accepted)
+    disputed = _disputed_tyres(confirmed)
+    supported = _corroborated(confirmed, iq, rate, pad, disputed)
+    for n, event in enumerate(confirmed):
         bits = sensors.table().get(event["model"], ("", 0))[1]
         mic = event.get("mic")
         delay = max(0.0, sensors._start(event) - pad / rate)
         # Receiver frequency is a synthetic reference, never a device field.
-        event = {k: v for k, v in event.items() if k not in sensors.RECEPTION}
+        fields = {k: v for k, v in event.items() if k not in sensors.RECEPTION}
+        if n in disputed:
+            fields["certainty"] = "disputed"
+        elif event["model"] in _NEED_BURSTS and n not in supported:
+            fields["certainty"] = "unconfirmed"
+        else:
+            fields = typed(fields)
         yield (
             delay,
             "repetition only" if repeated else f"rtl_433 {mic} ({bits} bits)",
-            typed(event),
+            fields,
         )
 
 

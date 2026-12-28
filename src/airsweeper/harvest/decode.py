@@ -192,6 +192,8 @@ def build(name: str) -> str:
             )
             if module.is_file():
                 files.append(module)
+        if name == "packet-pocsag":
+            files.append(Path(listen_fields.__file__).with_name("listen_pages.py"))
         if name == "packet-dmr":
             files.append(Path(listen_fields.__file__).with_name("listen_dmr_data.py"))
         if name in {"packet-repeated-ppm", "packet-fsk-30000"}:

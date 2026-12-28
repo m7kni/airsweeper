@@ -12,7 +12,7 @@ from contextlib import closing, contextmanager
 from itertools import batched
 from pathlib import Path
 
-from airsweeper import listen_store, listen_transcripts, telemetry
+from airsweeper import listen_pages, listen_store, listen_transcripts, telemetry
 from airsweeper.listen_metadata import normalise
 
 
@@ -83,6 +83,7 @@ def initialise(pg):
 
 def _rows(db, table, query=None):
     query = query or f"SELECT * FROM {table}"
+    labels = listen_pages.conflicts(db) if table == "messages" else {}
     if table == "messages":
         query = """SELECT m.*,p.latitude,p.longitude,p.altitude,p.speed,p.course,p.format,p.call
                  FROM messages m LEFT JOIN positions p ON p.message=m.id"""
@@ -91,6 +92,12 @@ def _rows(db, table, query=None):
         if doc.get("raw") is not None:
             doc["raw"] = doc["raw"].hex()
         fields = normalise(json.loads(doc.pop("fields")), doc["protocol"], table)
+        if (
+            table == "messages"
+            and doc["protocol"] == "pocsag"
+            and listen_pages.project(fields, doc["passed"], labels.get(doc["id"]))
+        ):
+            doc["text"] = None
         key = doc["event_key"]
         body = json.dumps(doc, sort_keys=True, allow_nan=False)
         detail = json.dumps(fields, sort_keys=True, allow_nan=False)

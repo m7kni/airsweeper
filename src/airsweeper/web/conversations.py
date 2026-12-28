@@ -53,7 +53,8 @@ _REPLICA = """SELECT e.id AS cid,e.t AS at_utc,e.freq_hz AS hz,p.name AS mode,
     LEFT JOIN document t ON t.event_id=e.id AND t.part='transcript'"""
 _LOCAL_MESSAGES = """SELECT id AS mid,recording AS rec,utc AS sent,frequency_hz AS hz,
     protocol AS mode,text,coalesce(fields->>'slot',fields->'decoded'->>'slot') AS slot
-    FROM messages WHERE passed=1 AND NOT encrypted AND text IS NOT NULL"""
+    FROM messages WHERE passed=1 AND NOT encrypted AND text IS NOT NULL
+    AND (protocol<>'pocsag' OR NOT alternative(id,passed,fields))"""
 _PG_MESSAGES = """SELECT e.id AS mid,e.recording_id AS rec,e.t AS sent,e.freq_hz AS hz,
     p.name AS mode,d.text,coalesce(e.fields->>'slot',e.fields->'decoded'->>'slot') AS slot
     FROM event e JOIN document d ON d.event_id=e.id AND d.part='message'
