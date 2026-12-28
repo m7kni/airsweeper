@@ -395,7 +395,8 @@ stay in their own group. Older viewer summaries still group by scheme and value.
 
 The `listen sync` command reads one SQLite snapshot per source and transaction. It compares digests
 in batches, copies changed rows to staging tables and removes missing events after a complete scan.
-The original event key stays in the search copy. Its first 128 bits identify the event in PostgreSQL.
+PostgreSQL stores each full key in `event_key_bytes` and computes `event_key` in hex on read.
+Its first 128 bits identify the event within a recording. Links and exports keep their original keys.
 The import replaces affected events and their dependent rows together. Typed tables link parties,
 measurements, positions, calls and unread signals. Text search indexes the document table. Hourly
 counts are recalculated for affected hours. Indexes follow the initial load.
@@ -1899,12 +1900,13 @@ commit together. One plan owns the replica. A [release move](../operations.md#mo
 keeps the original plan and ordinal as the source key even for a replacement.
 The additional tables in `harvest/move_schema.py` separate the proposed reader
 selection from the published winners. The supervisor filters requests before
-starting a child. Each new attempt still seals a separate directory. Temporary
-SQLite views select each reader from exactly one authenticated source and
-keep its audio path. The replica importer and browser rebuild use those same
-views. A recording replacement can change local event ids but not the source
-key. The browser index records reader ownership even when a reader found
-nothing. Reverting selects the original sources without decoding.
+starting a child. Each new attempt still seals a separate directory. Both the
+replica and the optional browser snapshot use `harvest/winners.py` to authenticate
+the selected files. The replica reads each file separately, without attaching
+SQLite databases. Its writer reuses temporary tables across recording commits.
+Only changed readers lose their old rows. The winner index records ownership
+even if a reader found nothing. Reverting selects the original sources without
+decoding. The browser snapshot builds its own SQLite views of those sources.
 
 A move limited to named ordinals can leave unfinished recordings out of the
 new queue. The plan keeps its original numbering. The move stores these gaps
@@ -1920,14 +1922,16 @@ by the queue and the additional source table created by `harvest/replica.py`
 after the ordinary search tables.
 
 ```sql
+CREATE TABLE IF NOT EXISTS radio.harvest_plan(
+ plan text PRIMARY KEY, created timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS radio.harvest_control(
- plan text, node text, mode text NOT NULL CHECK(mode IN ('resume','pause','drain','stop')),
+ plan text REFERENCES radio.harvest_plan, node text, mode text NOT NULL CHECK(mode IN ('resume','pause','drain','stop')),
  hold_load boolean NOT NULL DEFAULT false,
  PRIMARY KEY(plan,node));
 CREATE TABLE IF NOT EXISTS radio.harvest_transcript(
  event_key text PRIMARY KEY, body text NOT NULL, body_hash uuid NOT NULL);
 CREATE TABLE IF NOT EXISTS radio.harvest_job(
- plan text, ordinal int CHECK(ordinal>0), cost double precision NOT NULL,
+ plan text REFERENCES radio.harvest_plan, ordinal int CHECK(ordinal>0), cost double precision NOT NULL,
  memory_mib int NOT NULL CHECK(memory_mib>0), threads int NOT NULL CHECK(threads>0),
  only_node text, resume_node text, seconds double precision NOT NULL DEFAULT 0,
  fetched bigint DEFAULT 0, published bigint DEFAULT 0, accepted timestamptz,
@@ -1954,8 +1958,8 @@ Each autocommit supervisor uses short transactions. `claim(pg, plan, cfg, active
 takeover=False)` locks the controls for share and picks one eligible job with
 `FOR UPDATE SKIP LOCKED`. A claim increments the attempt, sets running and returns
 a `Lease(ordinal, attempt, memory, threads)`. Work stopped here takes priority,
-then work tied to this node, then plan order. Skip jobs that can never fit this
-node. Wait for the next eligible large job if it will fit once other jobs end.
+then work tied to this node, then plan order. A claim considers only jobs
+that fit both the threads and memory still available after active leases.
 Charge the entire local budget for a job that must run alone here.
 
 `heartbeat(pg, plan, cfg, active)` renews all matching running attempts in one

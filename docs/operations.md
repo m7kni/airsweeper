@@ -660,10 +660,10 @@ accepted move and its winners. No old job or seal is rewritten.
 
 Run a supervisor on each new worker. Check for errors before accepting.
 Pass the same `--legacy PATH` to `accept` and `revert` when needed.
-Acceptance and reversion commit bounded batches of whole recordings.
+Acceptance and reversion commit one recording at a time.
 Calls, messages, the reader index, loaded marks and conversation membership
 switch together. A new reader with no rows still replaces the old reader.
-A failed batch keeps its old view. Earlier batches can already have committed.
+A failed recording keeps its old view. Earlier recordings can already have committed.
 Fix the cause and repeat `accept`, or revert directly. Do not export until
 the switch completes.
 
@@ -674,9 +674,9 @@ make a fresh inventory for C. Repeat the preview and stage steps with C's
 settings. Keep B drained. The preview compares each reader with the release
 that produced it, which can still be A. Supply the frozen database whenever
 a reader still uses it or a rollback would restore it. A missing original
-keeps the previous set of readers. If a recording would need more than
-eleven result databases at once, rerun more of its readers together to fit
-the SQLite attachment limit.
+keeps the previous set of readers. PostgreSQL loads one result at a time, so
+there is no attachment limit on a move. Only the optional SQLite browser
+snapshot still needs all the selected results to fit its attachment limit.
 
 Only one move can be in progress. Finish or revert it before starting another.
 A load hold belongs to a particular plan and node. Check the producing queues
