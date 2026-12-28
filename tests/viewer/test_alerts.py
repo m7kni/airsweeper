@@ -18,6 +18,7 @@ from tests.viewer.data import Recording, calls
 from tests.viewer.test_calls import group, keys
 from tests.viewer.test_edits import World, change, world
 from tests.viewer.test_follows import GROUP, follow
+from tests.viewer.test_follows import PATH as FOLLOWS
 from tests.viewer.test_receptions import _choose, _read
 from tests.viewer.test_refresh import catch_up, load, on
 from tests.viewer.test_rules import DRAFT, save
@@ -298,6 +299,67 @@ def test_follow_copies_and_late_speech(world: World) -> None:
     assert client.get(path).json()["calls"] == 4
     assert client.delete(ROOT + "/" + path.split("/")[-1]).status_code == 200
     assert "Lamp" not in inbox(client) and client.get(path).status_code == 200
+
+
+def test_removing_follow_keeps_alert_history(world: World) -> None:
+    client = world.browser()
+    path = follow(client, GROUP)
+    key = path.rsplit("/", 1)[1]
+    assert enable(client, follow=key) == key
+    load(world, calls.recordings()[0])
+    catch_up(world)
+    first = inbox(client)["Lamp"]["unread"]
+    post(client, f"/{key}/seen", {"marker": first["marker"]})
+    later = Recording("later", "EX-Receiver-1", calls.SIX + timedelta(hours=1), calls.CHANNEL)
+    later.add("calls", "dmr", **calls.lamp(10, "later", source="EX-301"))
+    load(world, later)
+    catch_up(world)
+    before = inbox(client)["Lamp"]
+    assert before["id"] == key and before["listed"] and before["enabled"]
+    assert before["seen"] == first and before["unread"]["count"] == 1
+
+    report = client.get(path)
+    assert report.status_code == 200, report.text
+    mark = client.post(path + "/seen", json={"marker": report.json()["marker"]})
+    assert mark.status_code == 200, mark.text
+    seen = "SELECT 1 FROM viewer.follow_seen WHERE follow=%s"
+    assert world.pg.execute(seen, (key,)).fetchone() is not None
+
+    def alert_rows() -> tuple[list[tuple], list[tuple]]:
+        receipts = world.pg.execute(
+            "SELECT ref FROM viewer.alert_key WHERE follow=%s ORDER BY ref", (key,)
+        ).fetchall()
+        unread = world.pg.execute(
+            "SELECT * FROM viewer.alert_call WHERE follow=%s ORDER BY recording,key", (key,)
+        ).fetchall()
+        return receipts, unread
+
+    history = alert_rows()
+    assert all(history)
+    removed = client.delete(path)
+    assert removed.status_code == 200, removed.text
+    assert client.get(FOLLOWS).json()["follows"] == []
+    assert client.get(path).status_code == 404
+    after = inbox(client)
+    assert "Lamp" in after, "Stopping a follow deleted its alert"
+    assert after["Lamp"] == before | {"listed": False}
+    assert alert_rows() == history
+    assert world.pg.execute(seen, (key,)).fetchone() is None
+    assert world.pg.execute("SELECT marked FROM viewer.follow WHERE id=%s", (key,)).fetchone() == (
+        None,
+    )
+
+
+def test_removing_follow_without_alert_deletes_it(world: World) -> None:
+    client = world.browser()
+    path = follow(client, GROUP)
+    key = path.rsplit("/", 1)[1]
+    assert client.get(FOLLOWS).json()["follows"] == [{"id": key, "name": "Lamp"}]
+    removed = client.delete(path)
+    assert removed.status_code == 200, removed.text
+    assert client.get(FOLLOWS).json()["follows"] == []
+    # An unlisted follow can still be used to set up an alert. A deleted one cannot.
+    post(client, "/preview", {"follow": key}, 404)
 
 
 def test_first_is_across_the_archive_and_one_report_per_transmission(world: World) -> None:
