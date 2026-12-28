@@ -9,6 +9,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
+from math import ceil
 from uuid import UUID
 
 from psycopg import AsyncConnection
@@ -69,6 +70,7 @@ class _Beside:
 _RULES = {
     "si443x": _Beside("packet", -300_000, 300_000, 0.4),
     "paired-fsk": _Beside("packet", -160_000, 160_000, 0.4),
+    "lora": _Beside("packet", -400_000, 400_000, 0.4),
 }
 # Energy is timed in steps of 5 ms, and a preamble may start before the symbols that a reader needs.
 _SLACK = 10_000
@@ -81,13 +83,25 @@ WHERE r.uid=%s AND p.name=ANY(%s) AND e.freq_hz>0 AND {_field("metadata_only")} 
 
 
 def _airtime(protocol: str, octets: int | None, decoded: dict) -> float | None:
-    """Seconds from the first symbol read to the end of a checked packet, from its own length."""
+    """Seconds from the first symbol read to the end of a checked packet, from its own length.
+
+    The harvest stores no length for a frame. The LoRa sum is the time on air in Semtech's SX1261/2
+    data sheet, for eight preamble symbols, an explicit header and no low data rate optimisation.
+    """
     try:
-        if not octets or protocol not in ("si443x", "paired-fsk"):
+        rate = float(decoded["symbol_rate"])
+        if protocol == "lora":
+            factor, coding = int(decoded["factor"]), int(decoded["coding_rate"].removeprefix("4/"))
+            crc = 16 * (decoded.get("payload_crc_present") is not False)
+            short = factor < 7
+            bits = 8 * int(decoded["payload_bytes"]) + crc - 4 * factor + (20 if short else 28)
+            symbols = 8 + (6.25 if short else 4.25) + 8 + ceil(max(bits, 0) / (4 * factor)) * coding
+        elif octets and protocol in ("si443x", "paired-fsk"):
+            symbols = {"si443x": 32, "paired-fsk": 64}[protocol] + 8 * octets
+        else:
             return None
-        symbols = {"si443x": 32, "paired-fsk": 64}[protocol] + 8 * octets
-        return symbols / float(decoded["symbol_rate"])
-    except KeyError, TypeError, ValueError, ZeroDivisionError:
+        return symbols / rate
+    except AttributeError, KeyError, TypeError, ValueError, ZeroDivisionError:
         return None  # without a length there is nothing to compare
 
 

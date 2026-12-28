@@ -218,15 +218,30 @@ def test_each_packet_type_has_its_own_reach_and_length(world: World) -> None:
     unknown(made, 1, HZ + 160_000, width=125000, duration=0.01)
     packet(made, 2, protocol="paired-fsk", size=43)
     unknown(made, 2, HZ + 160_001, width=125000, duration=0.01)
+    lora = {"factor": 5, "symbol_rate": 3906.25, "coding_rate": "4/5", "payload_bytes": 52}
+    packet(made, 3, protocol="lora", decoded=lora)  # 33.9 ms
+    unknown(made, 3, HZ - 400_000, width=250000, duration=0.04)
+    packet(made, 4, protocol="lora", decoded=lora | {"payload_bytes": 16})  # 15.9 ms
+    unknown(made, 4, HZ - 400_000, width=250000, duration=0.04)
+    slow = {"factor": 11, "symbol_rate": 122.0703125, "coding_rate": "4/5", "payload_bytes": 49}
+    packet(made, 5, protocol="lora", decoded=slow)  # 534.5 ms
+    unknown(made, 5, HZ - 1000, width=250000, duration=0.54)
+    packet(made, 6, protocol="lora", decoded={"factor": 5})  # its length cannot be worked out
+    unknown(made, 6, width=250000, duration=0.02)
     assert explained(world, made) == [
         ("paired-fsk", "packet", 160_000),
+        None,
+        ("lora", "packet", -400_000),
+        None,
+        ("lora", "packet", -1000),
         None,
     ]
 
 
 def test_only_a_checked_packet_and_the_nearest_one_explains(world: World) -> None:
     made = recording()
-    packet(made, 1, passed=False, decoded={"symbol_rate": 9600})  # only a passed one keeps bytes
+    lora = {"factor": 5, "symbol_rate": 3906.25, "coding_rate": "4/5", "payload_bytes": 52}
+    packet(made, 1, protocol="lora", decoded=lora, passed=False)  # only a passed one keeps bytes
     unknown(made, 1, HZ + 50_000, duration=0.025)
     packet(made, 2, protocol="toyota-tpms")  # no rule for this type
     unknown(made, 2, HZ + 50_000, duration=0.025)

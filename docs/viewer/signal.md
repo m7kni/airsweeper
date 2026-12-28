@@ -23,7 +23,7 @@ The list leaves out readings that a known signal explains. Add `explained=1`, or
 | Reason | What it means |
 | --- | --- |
 | `overlap` | A checked signal at the same time and frequency |
-| `packet` | The reading starts and stops with a checked Si443x or paired-tone packet beside it. The limit is 300 or 160 kHz on either side. The reading must last at least 40% of the packet and stay within 10 ms of both its ends |
+| `packet` | The reading starts and stops with a checked Si443x, paired-tone or LoRa packet beside it. The limit is 300, 160 or 400 kHz on either side. The reading must last at least 40% of the packet and stay within 10 ms of both its ends |
 
 A direct overlap comes before the other two, and then the nearest packet or train. The reading stays unknown and the harvest's own rows do not change. The worker rebuilds the reasons from those rows, so removing a rule brings the readings back.
 
