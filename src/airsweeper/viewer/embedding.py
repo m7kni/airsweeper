@@ -250,19 +250,23 @@ async def ranked(
     asked = f"{found.value(vector)}::halfvec(1024)"
     if previous is None:
         await conn.execute("SET LOCAL hnsw.iterative_scan=strict_order")
-        # Membership is a filter on the ordered scan, not a filter applied to a
-        # global shortlist. Include all ties at its edge before ordering by time.
-        # IS TRUE keeps the membership check a subplan instead of a join.
+        # Membership filters the ordered scan. IS TRUE keeps it a subplan, not a join.
+        # HNSW orders the neighbours it finds but can miss the best of a cluster
+        # of nearly parallel vectors. Include a neighbour beyond the page and
+        # its lookahead. Rank exactly if any gap is below float32 epsilon at 1.
         sql = f"""WITH {groups}, nearest AS MATERIALIZED (
             SELECT b.text_hash,(b.vec::halfvec(1024)) <=> {asked} AS distance
             FROM radio.embedding b WHERE b.model={MODEL_ID} AND vector_dims(b.vec)=1024
             AND (b.text_hash IN (SELECT text_hash FROM groups)) IS TRUE
-            ORDER BY distance FETCH FIRST 51 ROWS WITH TIES)
+            ORDER BY distance LIMIT 52)
             SELECT digest,newest,events,distance,
                 EXISTS(SELECT FROM groups g WHERE NOT EXISTS(
                     SELECT FROM radio.embedding b WHERE b.text_hash=g.text_hash
                     AND b.model={MODEL_ID} AND vector_dims(b.vec)=1024 OFFSET 0))
             FROM nearest JOIN groups USING(text_hash)
+            WHERE NOT EXISTS (
+                SELECT FROM (SELECT distance,lag(distance) OVER (ORDER BY distance) AS prior
+                    FROM nearest) pairs WHERE distance - prior < 1.2e-7)
             ORDER BY distance,newest DESC,digest DESC"""
         page = await _ranked_page(conn, options, found, sql)
         if page[2] is not None:
