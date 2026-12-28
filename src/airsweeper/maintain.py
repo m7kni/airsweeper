@@ -139,6 +139,8 @@ def bring_in(folder: Folder, catalogue: Catalogue, path: Path, move: bool = Fals
 class _MixDown:
     """Moves a range to zero frequency and lowers the rate, block by block with no joins."""
 
+    MAX_PAD = 2000
+
     def __init__(self, rate_hz: int, offset_hz: int, width_hz: int) -> None:
         self.step = max(1, int(rate_hz / (1.25 * width_hz)))
         while rate_hz % self.step:
@@ -147,7 +149,7 @@ class _MixDown:
         self.offset = offset_hz / rate_hz
         half = min(width_hz / 2, 0.49 * rate_hz)
         edge = max(self.rate_hz - width_hz, 0.05 * width_hz) / 2
-        count = min(4001, max(31, round(3.3 * rate_hz / edge) | 1))
+        count = min(2 * self.MAX_PAD + 1, max(31, round(3.3 * rate_hz / edge) | 1))
         corner = min(half + edge / 2, 0.499 * rate_hz)
         self.taps = signal.firwin(count, corner, fs=rate_hz).astype(np.float32)
         self.pad = count // 2
@@ -159,6 +161,12 @@ class _MixDown:
     def take(self, reader: Reader, at: int, count: int) -> NDArray[np.complex64]:
         begin = max(0, at - self.pad)
         iq = reader.read(begin, count + 2 * self.pad - (begin - at + self.pad))
+        return self.mix(iq, begin, at, count)
+
+    def mix(
+        self, iq: NDArray[np.complex64], begin: int, at: int, count: int
+    ) -> NDArray[np.complex64]:
+        """Filter a checked buffer starting at begin, keeping only the requested samples."""
         n = np.arange(begin, begin + iq.size, dtype=np.float64)
         iq = iq * np.exp(-2j * np.pi * ((self.offset * n) % 1.0)).astype(np.complex64)
         if not self.whole:

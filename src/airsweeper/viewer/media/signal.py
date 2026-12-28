@@ -10,17 +10,20 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import io
 import json
 import math
 import os
 import re
+import sqlite3
 import stat
+import tarfile
 import time
 import zlib
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, Callable, Generator, Iterable, Iterator
 from compression import zstd
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -33,6 +36,12 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from scipy import fft
 
+from airsweeper import taxonomy
+from airsweeper.catalogue import Catalogue, start_utc
+from airsweeper.maintain import BLOCK_S, _MixDown
+from airsweeper.maintain import annotations as survey_annotations
+from airsweeper.sigmf import Meta
+from airsweeper.storage import Folder
 from airsweeper.viewer import content, files, ids, refresh
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import Problem
@@ -326,6 +335,7 @@ async def _find(
     where: Where,
     *,
     first_complete: bool = False,
+    cutting: bool = False,
     root: Root | None = None,
     lane: files.Lane | None = None,
 ) -> _Place:
@@ -366,7 +376,9 @@ async def _find(
             and lane
             and (source := await _source(conn, root, asked.recording))
         ):
-            return await _direct(conn, root, lane, source, asked, where, guard=guard)
+            return await _direct(
+                conn, root, lane, source, asked, where, guard=guard, cutting=cutting
+            )
         return _Place(asked, None, [], [_why(code) for code in found.why])
     clips, why = [], list(found.why)
     try:
@@ -429,6 +441,7 @@ async def _direct(
     where: Where,
     *,
     guard: catalogue._Asked | None = None,
+    cutting: bool = False,
     viewport: tuple[float, float] | None = None,
 ) -> _Place:
     """Offer short overlapping cuts of an original, with no set to supply additional skips."""
@@ -470,6 +483,12 @@ async def _direct(
             hop = span // 2
             at = first // hop * hop
             starts = range(max(0, at - hop), stop if viewport else at + hop, hop)
+            if cutting and not where.clip:
+                # A download may span several preview windows. Clear the whole band and
+                # all filter context together, never stitch separately authorised replies.
+                begin = max(0, min(at, first - _MixDown.MAX_PAD))
+                starts = range(begin, begin + 1)
+                span = max(at + span, stop + _MixDown.MAX_PAD) - begin
             clips, why = [], []
             for begin in starts[:_COVER_CLIPS]:
                 end = min(begin + span, archive.samples)
@@ -1867,6 +1886,36 @@ class Signals:
             ),
         )
 
+    async def cut(self, where: Where, low: int, high: int) -> bytes:
+        """Check the entire source clip before preparing a channel download."""
+        try:
+            # A very narrow channel can still take hours of input to filter.
+            async with _one_of(self._turns), asyncio.timeout(25):
+                async with self._db.read() as conn:
+                    place = await _find(
+                        conn, where, root=self._root, lane=self._heavy, cutting=True
+                    )
+                one = _pick(place, where)
+                if not one:
+                    [first, *_] = place.why
+                    status = 403 if first["code"] in ("encrypted", "excluded") else 404
+                    raise Problem(first["code"], first["message"], status)
+                for candidate in [one] if where.clip else place.clips:
+                    left, right = candidate.flat()
+                    if candidate.complete and candidate.clip.whole and left <= low < high <= right:
+                        raw = await self._raw(candidate, self._heavy)
+                        break
+                else:
+                    raise Problem(
+                        "bad_range",
+                        "Choose a time and channel inside one complete raw recording or clip.",
+                    )
+                return await self._heavy.run(
+                    lambda step: _cut(self._folder, raw, where, low, high, step)
+                )
+        except TimeoutError:
+            raise Problem("too_much", "This cut took too long. Choose less time.") from None
+
     async def _download(
         self, where: Where, notes: bool = False
     ) -> tuple[Cleared, list[dict[str, Any]]]:
@@ -1998,6 +2047,147 @@ class Signals:
             return _text(meta)
 
         return f"airsweeper-{one.id}.sigmf-meta", await self._heavy.run(work)
+
+
+def _survey_notes(archive: Archive, made: Meta, first: int) -> list[dict[str, Any]]:
+    """Use the survey's own observations only when the original and visit agree."""
+    path = Folder(archive.root).catalogue
+    if not path.is_file() or path.is_symlink():
+        return []
+    try:
+        with closing(Catalogue(path, readonly=True)) as source:
+            source.db.execute("PRAGMA busy_timeout=1000")
+            source.db.execute("BEGIN")
+            visit = source.rows(
+                "SELECT rate_hz,centre_hz,seconds,start_utc(start) FROM recording WHERE name=?",
+                (archive.name,),
+            )
+            if not visit or tuple(visit[0]) != (
+                archive.rate,
+                archive.centre,
+                archive.samples / archive.rate,
+                start_utc(archive.start.isoformat()),
+            ):
+                return []
+            # The catalogue exporter materialises the observations and their spans.
+            # Bound both before asking it to do so, within the same read transaction.
+            half = made.usable_hz // 2
+            [(rows, lengths)] = source.rows(
+                """SELECT count(*),sum(length(spans)+coalesce(length(teeth),0)
+                    +coalesce(length(measurements),0)) FROM observation
+                    WHERE recording=(SELECT id FROM recording WHERE name=?) AND inside=0
+                    AND high_hz>? AND low_hz<?""",
+                (archive.name, made.centre_hz - half, made.centre_hz + half),
+            )
+            if rows > 10_000 or (lengths or 0) > 1_000_000:
+                raise Problem("too_much", "Too many observations. Choose a narrower channel.")
+            return survey_annotations(source, archive.name, made, first / archive.rate)
+    except sqlite3.Error, ValueError, TypeError, OverflowError, IndexError:
+        raise _bad_format() from None
+
+
+def _cut_notes(
+    root: Path, one: Cleared, made: Meta, first: int, stop: int, step: Step
+) -> list[dict[str, Any]]:
+    """Only output sample bounds, channel edges and labels from the installed taxonomy."""
+    if one.archive:
+        notes = _survey_notes(one.archive, made, one.clip.first + first)
+        first, stop, rate = 0, made.samples, made.rate_hz
+    else:
+        notes = _annotations(_side(root, one, step), one.clip.stored)
+        rate = one.clip.rate_hz
+    labels = {kind.label for kind in taxonomy.load().values()}
+    half = made.usable_hz // 2
+    out = []
+    for note in notes:
+        step()
+        label = note.get("core:label")
+        lower, upper = note.get("core:freq_lower_edge"), note.get("core:freq_upper_edge")
+        if label not in labels or not _is_number(lower) or not _is_number(upper):
+            continue
+        low = max(made.centre_hz - half, note["core:freq_lower_edge"])
+        high = min(made.centre_hz + half, note["core:freq_upper_edge"])
+        begin = note["core:sample_start"]
+        end = begin + note.get("core:sample_count", 1)
+        if low >= high or max(first, begin) >= min(stop, end):
+            continue
+        at = min(made.samples - 1, round((max(first, begin) - first) * made.rate_hz / rate))
+        last = min(made.samples, round((min(stop, end) - first) * made.rate_hz / rate))
+        out.append(
+            {
+                "core:sample_start": at,
+                "core:sample_count": max(1, last - at),
+                "core:freq_lower_edge": low,
+                "core:freq_upper_edge": high,
+                "core:label": label,
+            }
+        )
+    return out
+
+
+def _cut(root: Path, raw: _Raw, where: Where, low: int, high: int, step: Step) -> bytes:
+    one = raw.one
+    clip = one.clip
+    assert where.first is not None
+    end = where.first + where.samples
+    first, stop = one.inside(where.first, end)
+    centre = (low + high) // 2
+    mixer = _MixDown(clip.rate_hz, centre - clip.centre_hz, high - low)
+    size = 8 * -((first - stop) // mixer.step)
+    # Two USTAR headers, one metadata block and two end blocks, then record padding.
+    record = tarfile.RECORDSIZE
+    maximum = 100_000_000
+    refusal = "This cut would exceed 100 MB. Choose less time or a narrower channel."
+    if size + 5 * tarfile.BLOCKSIZE > maximum // record * record:
+        raise Problem("too_much", refusal)
+    data = io.BytesIO()
+    # Match the catalogue's convolution boundaries where a second fits in memory.
+    block = min(mixer.block(BLOCK_S), max(1, _BATCH // mixer.step) * mixer.step)
+    for at in range(first, stop, block):
+        step()
+        # A step larger than the batch yields just one output sample.
+        count = min(block if block <= _BATCH else 1, stop - at)
+        begin = max(0, at - mixer.pad)
+        limit = min(clip.stored, at + count + mixer.pad)
+        iq = np.concatenate(list(raw.samples(root, begin, limit, step)))
+        if len(iq) != limit - begin:
+            raise _bad_format()
+        origin = clip.first if one.archive else 0
+        values = mixer.mix(iq, origin + begin, origin + at, count)
+        data.write(values.astype("<c8", copy=False).tobytes())
+    if data.tell() != size:
+        raise _bad_format()
+    # Use the same millisecond precision as the catalogue, on the recording clock.
+    began = one.source_start + timedelta(seconds=one.second(first))
+    start = began.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    made = Meta("cut", "cf32_le", mixer.rate_hz, centre, size // 8, start, "", usable_hz=high - low)
+    # Build from scratch. Neither member names nor headers carry source identifiers.
+    meta = _text(
+        {
+            "global": {
+                "core:datatype": "cf32_le",
+                "core:sample_rate": mixer.rate_hz,
+                "core:extensions": [{"name": "airsweeper", "version": "1.0.0", "optional": True}],
+                "airsweeper:usable_hz": high - low,
+                "core:version": "1.2.0",
+                "core:sha512": hashlib.sha512(data.getbuffer()).hexdigest(),
+            },
+            "captures": [
+                {"core:sample_start": 0, "core:frequency": centre, "core:datetime": start}
+            ],
+            "annotations": _cut_notes(root, one, made, first, stop, step),
+        }
+    )
+    data.seek(0)
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        for name, body in [("cut.sigmf-data", data), ("cut.sigmf-meta", io.BytesIO(meta))]:
+            entry = tarfile.TarInfo(name)
+            entry.size = body.getbuffer().nbytes
+            tar.addfile(entry, body)
+    if packed.tell() > maximum:
+        raise Problem("too_much", refusal)
+    return packed.getvalue()
 
 
 def _keep[T](

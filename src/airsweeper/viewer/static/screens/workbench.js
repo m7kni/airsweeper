@@ -1,3 +1,4 @@
+import { cut } from "../actions/cut.js";
 import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { h, svg } from "../core/dom.js";
@@ -279,7 +280,11 @@ function build(view, ctx, source) {
     h("div", { class: "wb-chart" }, scaleT, plot, scaleF, hover),
     h("div", { class: "wb-legend small" }, h("span", {}, "Frequency (MHz) · time from recording start (s)"),
       h("span", { class: "wb-raw-key" }, "Raw clip outline"), h("span", { class: "wb-density-key" }, "Item density")),
-    message, help, picked),
+    message, help,
+    source.storage && rate && cut("Download visible range (SigMF tar)", recording, item?.key, () => ({
+      ...samples(area, rate), low: Math.ceil(area.f0), high: Math.floor(area.f1),
+      clip: area === startView && linkedClip ? linkedClip : settingClip?.id,
+    }), ctx.signal), picked),
   h("section", { class: "card wb-items", "aria-label": "Recorded items" }, h("h2", {}, "Recorded items"),
     h("div", { class: "wb-controls" }, type,
       control("Check", [["", "All checks"], ...Object.entries(CHECKS)], layers.check, (check) => filter({ check })),
