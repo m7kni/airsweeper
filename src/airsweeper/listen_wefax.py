@@ -5,6 +5,7 @@ pulse is centred on the line boundary. USB carries black and white at
 1500 and 2300 Hz respectively, relative to the dial frequency.
 """
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import pairwise
 from math import ceil, pi
@@ -30,7 +31,7 @@ def _frequency(iq: NDArray[np.complexfloating], rate: int) -> NDArray[np.floatin
     return np.angle(iq[1:] * iq[:-1].conj()) * (rate / (2 * pi))
 
 
-def _phasing(iq, rate):
+def _phasings(iq, rate):
     # Search in ~1 ms bins, with bounded scratch space even for a long chart.
     step = round(rate / 1000)
     count = (len(iq) - 1) // step
@@ -40,6 +41,13 @@ def _phasing(iq, rate):
         part = _frequency(iq[left * step : right * step + 1], rate)
         track[left:right] = part.reshape(-1, step).mean(axis=1)
 
+    for train in _phase_trains(track, step, rate):
+        timing = _fit_phasing(iq, rate, track, step, train)
+        if timing is not None:
+            yield timing
+
+
+def _phase_trains(track, step, rate):
     edges = np.flatnonzero(np.diff(track > 0, prepend=False, append=False))
     starts, stops = edges[::2], edges[1::2]
     pulses = (stops - starts) * step / rate
@@ -60,12 +68,14 @@ def _phasing(iq, rate):
                 or np.mean(abs(gap - (white - 800)) < 120) < 0.95
             ):
                 if len(train) >= 6:
-                    break
-                train.clear()
+                    yield train
+                train = []
         train.append((left, right, white))
-    if len(train) < 6:
-        return None
+    if len(train) >= 6:
+        yield train
 
+
+def _fit_phasing(iq, rate, track, step, train):
     white = float(np.median([level for _, _, level in train]))
     black = float(
         np.median([np.median(track[first[1] : second[0]]) for first, second in pairwise(train)])
@@ -88,24 +98,37 @@ def _phasing(iq, rate):
 
 
 def read(iq: NDArray[np.complexfloating], rate: int, *, ioc: int = 576) -> Raster | None:
-    """Read one contiguous, channel-filtered USB capture, centred 1900 Hz above the dial.
+    """Read the first raster from a contiguous USB capture, or return None."""
+    return next(rasters(iq, rate, ioc=ioc), None)
 
-    Supply complex IQ at 8 kHz or more and select IOC 576 or 288. The capture
-    must include phasing, but may start after APT start. If APT stop is absent,
-    return only the complete scan lines that fit, with ``complete=False``.
-    The reader neither persists the pixels nor verifies their contents.
+
+def rasters(iq: NDArray[np.complexfloating], rate: int, *, ioc: int = 576) -> Iterator[Raster]:
+    """Read successive charts from filtered USB IQ centred 1900 Hz above the dial.
+
+    Supply complex IQ at 8 kHz or more and select IOC 576 or 288. Each chart
+    needs phasing but can be missing APT start. Without a confirmed APT stop
+    only the complete scan lines that fit are returned, with ``complete=False``.
     """
     if rate < 8000 or iq.ndim != 1 or not np.iscomplexobj(iq):
         raise ValueError("weather fax needs one complex IQ channel at 8 kHz or more")
     if ioc not in (288, 576):
         raise ValueError("weather fax supports IOC 288 and 576 at 120 lines/minute")
     if len(iq) < 3 * rate:
-        return None
-    timing = _phasing(iq, rate)
-    if timing is None:
-        return None
-    start, period, black, white = timing
+        return
     width = int(pi * ioc)
+    cursor = 0
+    for timing in _phasings(iq, rate):
+        if timing[0] < cursor:
+            continue
+        raster, resume = _raster(iq, rate, width, *timing)
+        if raster is not None:
+            yield raster
+        if resume is None:
+            return
+        cursor = resume
+
+
+def _raster(iq, rate, width, start, period, black, white):
     columns = np.linspace(0, period, width + 1)
     size = round(period) - 1
     # 225 cycles per nominal scan line, on the fitted clock. A single row
@@ -113,6 +136,7 @@ def read(iq: NDArray[np.complexfloating], rate: int, *, ioc: int = 576) -> Raste
     tone = np.exp(-2j * pi * (_STOP_HZ * _LINE_S) * np.arange(size) / period)
     rows = []
     stop_lines = 0
+    resume = None
     for line in range(int((len(iq) + 1 - start) // period)):
         origin = start + line * period
         left = int(origin) - 1
@@ -122,6 +146,8 @@ def read(iq: NDArray[np.complexfloating], rate: int, *, ioc: int = 576) -> Raste
         stop_lines = stop_lines + 1 if strength > 0.23 * (white - black) else 0
         if stop_lines == 3:
             del rows[-2:]
+            # Advance over the stop evidence, not just the exported pixels.
+            resume = ceil(origin + period)
             break
         # Mean frequency over each pixel, including fractional sample edges.
         integral = np.concatenate(([0.0], np.cumsum(level, dtype=np.float64)))
@@ -129,5 +155,6 @@ def read(iq: NDArray[np.complexfloating], rate: int, *, ioc: int = 576) -> Raste
         grey = (np.diff(area) * (width / period) - black) * (255 / (white - black))
         rows.append(np.rint(grey).clip(0, 255).astype(np.uint8))
     if not rows:
-        return None
-    return Raster(np.stack(rows), start / rate, len(rows) * period / rate, stop_lines == 3)
+        return None, resume
+    raster = Raster(np.stack(rows), start / rate, len(rows) * period / rate, resume is not None)
+    return raster, resume

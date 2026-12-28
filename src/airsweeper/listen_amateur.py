@@ -777,22 +777,20 @@ def _pictures(iq, rate, work):
 
 def _wefax(iq, rate, work):
     ioc = 576
-    raster = listen_wefax.read(iq, rate, ioc=ioc)
-    if raster is None:
-        return
-    yield (
-        raster.start_s,
-        None,
-        {
-            "type": "wefax",
-            "modulation": "usb",
-            "certainty": "measured",
-            "duration_s": raster.duration_s,
-            "ioc": ioc,
-            "complete": raster.complete,
-            **_save_picture(work, raster.pixels[:, :, None].repeat(3, axis=2)),
-        },
-    )
+    for raster in listen_wefax.rasters(iq, rate, ioc=ioc):
+        yield (
+            raster.start_s,
+            None,
+            {
+                "type": "wefax",
+                "modulation": "usb",
+                "certainty": "measured",
+                "duration_s": raster.duration_s,
+                "ioc": ioc,
+                "complete": raster.complete,
+                **_save_picture(work, raster.pixels[:, :, None].repeat(3, axis=2)),
+            },
+        )
 
 
 def _save_picture(work, pixels):

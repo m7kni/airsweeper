@@ -195,6 +195,9 @@ def _checkpoint(
     if mode == "tetra-bsch":
         # Recut completed inputs that used the narrow voice filter.
         settings["passband_hz"] = TETRA_PASSBAND_HZ
+    elif mode == "wefax":
+        # Replay windows previously marked complete after exporting just the first chart.
+        settings["version"] = 2
     if out is None:
         info = cut.data.stat()
         settings.update(
