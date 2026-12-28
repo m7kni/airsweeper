@@ -229,6 +229,7 @@ async def ranked(
     found: match.Match,
     vector: str,
     *,
+    query: str | None = None,
     previous: Place | None = None,
     live: bool = False,
 ):
@@ -254,14 +255,55 @@ async def ranked(
     if not live:
         where += f""" AND x.protocol=ANY({found.value(options["allowed"])}::text[])
             AND (x.field='Message' OR {found.value(options["speech"])})"""
-    groups = f"""groups AS MATERIALIZED (
-        SELECT x.digest,left(encode(x.digest,'hex'),32)::uuid text_hash,
-            max(x.t) newest,array_agg(x.event) events
-        FROM {source} WHERE {where} GROUP BY x.digest)"""
+    # Documents are keyed by hearing, not passage: messages can have a time
+    # prefix and a call can have several readings. Only count each text once.
+    lexical = "SELECT NULL::bigint event_id, NULL::real relevance WHERE false"
+    check_text = ""
+    if query:
+        terms = found.value(query)
+        lexical = f"""SELECT d.event_id,pdb.score(d.id) relevance FROM radio.document d
+            WHERE d.text &&& {terms} AND d.event_id IN (SELECT event FROM eligible)
+            ORDER BY relevance DESC,d.id LIMIT 200"""
+        # The index combines transcripts with model labels. Do not award a
+        # word match to a different reading or to a stripped routing prefix.
+        speech = options["speech"] and bool(await refresh.existing(conn, "radio.transcript"))
+        check_text = f"""WHERE EXISTS (SELECT {sender.source(speech)}
+            AND e.id=eligible.event AND h.digest=eligible.digest
+            AND regexp_split_to_array(lower(a.text),'[^[:alnum:]]+') @>
+                array_remove(regexp_split_to_array(lower({terms}),'[^[:alnum:]]+'),''))"""
+    groups = f"""eligible AS MATERIALIZED (
+        SELECT x.digest,x.t,x.event FROM {source} WHERE {where}),
+        groups AS MATERIALIZED (
+        SELECT digest,left(encode(digest,'hex'),32)::uuid text_hash,
+            max(t) newest,array_agg(event) events FROM eligible GROUP BY digest),
+        documents AS MATERIALIZED ({lexical}),
+        words AS MATERIALIZED (
+            SELECT digest,rank() OVER (ORDER BY max(relevance) DESC) AS position
+            FROM documents JOIN eligible ON event=event_id {check_text} GROUP BY digest)"""
     dimensions = int(options["dimensions"])
     model = f"""(SELECT id FROM radio.embedding_model
         WHERE name={found.value(options["model"])} AND dimensions={dimensions})"""
     asked = f"{found.value(vector)}::halfvec({dimensions})"
+    # Weighted reciprocal rank fusion. Keep the unbounded tail in cosine
+    # order for More, and use the same tie breaks on both paths. Only a
+    # passage with a vector may surface, even when the words match.
+    seek = ""
+    if previous:
+        digest = previous.uid.bytes + previous.recording.bytes
+        seek = f"""WHERE (score,-distance,newest,digest) < (
+            SELECT score,-distance,{found.value(previous.t)},digest FROM fused
+            WHERE digest={found.value(digest)})"""
+    fusion = f"""semantic AS MATERIALIZED (
+            SELECT digest,row_number() OVER (ORDER BY distance,newest DESC,digest DESC) AS position
+            FROM scores WHERE distance<1 ORDER BY distance,newest DESC,digest DESC LIMIT 52),
+        fused AS (
+            SELECT digest,newest,events,distance,
+                coalesce(0.68/(60+words.position),0)+coalesce(0.32/(60+semantic.position),0) score
+            FROM scores LEFT JOIN words USING(digest) LEFT JOIN semantic USING(digest)
+            WHERE distance<1 OR (distance IS NOT NULL AND words.position IS NOT NULL))
+        SELECT digest,newest,events,missing FROM coverage
+        LEFT JOIN (SELECT * FROM fused {seek}) page ON true
+        ORDER BY score DESC,distance,newest DESC,digest DESC"""
     # Match the dimension-specific partial indexes in listen_indexes.sql.
     if previous is None:
         await conn.execute("SET LOCAL hnsw.iterative_scan=strict_order")
@@ -284,17 +326,16 @@ async def ranked(
             SELECT g.text_hash,(
                 SELECT b.vec <=> {asked} FROM radio.embedding b WHERE b.text_hash=g.text_hash
                     AND b.model={model} AND vector_dims(b.vec)={dimensions})
-            FROM groups g WHERE (SELECT * FROM bounded)
-                AND g.text_hash NOT IN (SELECT text_hash FROM nearest))
-            SELECT digest,newest,events,distance,
-                EXISTS(SELECT FROM groups g WHERE NOT EXISTS(
+            FROM groups g WHERE ((SELECT * FROM bounded) OR g.digest IN (SELECT digest FROM words))
+                AND g.text_hash NOT IN (SELECT text_hash FROM nearest)),
+        coverage AS (SELECT EXISTS(SELECT FROM groups g WHERE NOT EXISTS(
                     SELECT FROM radio.embedding b WHERE b.text_hash=g.text_hash
-                    AND b.model={model} AND vector_dims(b.vec)={dimensions} OFFSET 0))
-            FROM candidates JOIN groups USING(text_hash)
+                    AND b.model={model} AND vector_dims(b.vec)={dimensions} OFFSET 0)) missing),
+        scores AS MATERIALIZED (
+            SELECT digest,newest,events,distance FROM candidates JOIN groups USING(text_hash)
             WHERE (SELECT * FROM bounded) OR NOT EXISTS (
                 SELECT FROM (SELECT distance,lag(distance) OVER (ORDER BY distance) AS prior
-                    FROM nearest) pairs WHERE distance - prior < 1.2e-7)
-            ORDER BY distance,newest DESC,digest DESC"""
+                    FROM nearest) pairs WHERE distance - prior < 1.2e-7)), {fusion}"""
         page = await _ranked_page(conn, options, found, sql)
         if page[2] is not None:
             return page
@@ -302,19 +343,11 @@ async def ranked(
     # An approximate scan can run short, including after a source went private.
     # Rank the filtered set exactly before returning a short page. Continuations
     # also use the exact path so a new approximate scan cannot exhaust the tail.
-    seek = ""
-    if previous:
-        digest = previous.uid.bytes + previous.recording.bytes
-        seek = f"""WHERE (-distance,newest,digest) < (
-            (SELECT -(vec <=> {asked}) FROM radio.embedding WHERE model={model}
-                AND text_hash={found.value(previous.uid)} AND vector_dims(vec)={dimensions}),
-            {found.value(previous.t)}, {found.value(digest)}) OR distance IS NULL"""
-    sql = f"""WITH {groups}, scores AS (
+    sql = f"""WITH {groups}, scores AS MATERIALIZED (
         SELECT digest,newest,events,CASE WHEN vector_dims(b.vec)={dimensions}
             THEN b.vec <=> {asked} END AS distance
-        FROM groups LEFT JOIN radio.embedding b ON b.text_hash=groups.text_hash AND b.model={model})
-        SELECT digest,newest,events,distance,bool_or(distance IS NULL) OVER ()
-        FROM scores {seek} ORDER BY distance NULLS LAST,newest DESC,digest DESC"""
+        FROM groups LEFT JOIN radio.embedding b ON b.text_hash=groups.text_hash AND b.model={model}),
+        coverage AS (SELECT EXISTS(SELECT FROM scores WHERE distance IS NULL) missing), {fusion}"""
     return await _ranked_page(conn, options, found, sql)
 
 
@@ -325,14 +358,10 @@ async def _ranked_page(conn: AsyncConnection, options: dict, found: match.Match,
     async with conn.cursor("ranked") as cur:
         await cur.execute(sql.encode(), found.params)
         while rows := await cur.fetchmany(51):
-            partial = rows[0][4]
-            hits = [
-                (digest, t, events)
-                for digest, t, events, distance, _ in rows
-                if distance is not None and distance < 1
-            ]
-            if not hits:
+            partial = rows[0][3]
+            if rows[0][0] is None:  # Coverage without a single matching passage.
                 break
+            hits = [(digest, t, events) for digest, t, events, _ in rows]
             ids = {event for _, _, events in hits for event in events}
             available = {
                 (row["id"], row["digest"]): row
@@ -399,6 +428,8 @@ async def find(
     filters: Filter,
     consent: bool,
     after: str | None = None,
+    *,
+    hybrid: bool = True,
 ) -> dict[str, Any]:
     """Only unqualified words may leave the viewer. Links can reuse an existing vector."""
     from airsweeper.viewer.refresh import coverage
@@ -411,7 +442,7 @@ async def find(
     given = replace(typed, words=tuple(word for word in typed.words if word.place)).join(filters)
     async with tables(db.read()) as conn:
         options = await settings(conn, config)
-        purpose = f"meaning:{options['revision']}:{query}"
+        purpose = f"meaning:{options['revision']}:{hybrid}:{query}"
         if after is not None and not isinstance(after, str):
             raise Problem("bad_page", "Use the continuation from the previous page.")
         token = search._Token.open(after, purpose, given) if after else None
@@ -449,6 +480,7 @@ async def find(
             options,
             found,
             vector,
+            query=query if hybrid else None,
             previous=token.place if token else None,
             live=not status["summary"],
         )

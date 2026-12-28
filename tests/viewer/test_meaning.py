@@ -491,6 +491,39 @@ def test_repeated_text_across_channels(world, browser, summarised):
         catch_up(world)
 
 
+def test_hybrid_code_beats_paraphrase(world, browser):
+    client, received = browser
+    extra = data.Recording("hybrid", "EX-Receiver-2", NOON, data.PAGER)
+    exact = "Please move the vehicle Falcon"
+    similar = "Please move the bird"
+    extra.heard("pocsag", 1, decoded={"text": exact})
+    extra.heard("pocsag", 2, decoded={"text": similar})
+    load(world, extra)
+    try:
+        catch_up(world)
+        assert client.post(BASE + "meaning/settings", json=OPTIONS).is_success
+        quote = client.get(BASE + "coverage").json()["preview"]["quote"]
+        assert client.post(BASE + "meaning/index", json={"quote": quote}).is_success
+        # The gateway puts the named vehicle at right angles to the query.
+        # Only the document index can recover it, ahead of the nearer bird.
+        path = BASE + "meaning/query"
+        asked = {"q": "Falcon kind:message", "filter": {"types": ["pocsag"]}}
+        preview = client.post(path, json=asked).json()
+        assert preview["query"] == "Falcon" and preview["hybrid"]
+        assert preview["read"][1]["filter"]["kinds"] == ["message"]
+        assert preview["filter"]["types"] == ["pocsag"]
+        reply = client.post(path, json=asked | {"send": True})
+        assert reply.is_success, reply.json()
+        assert reply.json()["read"] == preview["read"]
+        assert [item["passage"] for item in reply.json()["items"]] == [exact, similar]
+        plain = client.post(path, json=asked | {"hybrid": False}).json()
+        assert not plain["hybrid"] and [item["passage"] for item in plain["items"]] == [similar]
+        assert received[-1] == "Falcon" and received.count("Falcon") == 1
+    finally:
+        remove(world, extra.name)
+        catch_up(world)
+
+
 def test_ranked_uses_nearest_index_with_filters(world, browser, monkeypatch):
     client, received = browser
     pg = world.pg

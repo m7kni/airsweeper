@@ -61,6 +61,7 @@ _SETTINGS = {
     "allowed": arr(enum(*embedding.TYPES)),
     "daily": I | {"minimum": 1, "maximum": 1_000_000, "description": "Tokens per UTC day."},
 }
+_MEANING = {"read": arr(ref("SearchTerm")), "filter": ref("Filter"), "hybrid": B}
 _OPTIONS = {
     **_SETTINGS,
     "revision": I,
@@ -278,8 +279,9 @@ OPERATIONS = {
     ),
     "POST /meaning/query": op(
         either(
-            obj(**_OPTIONS, words=I, tokens=I, query=S),
+            obj(**_OPTIONS, **_MEANING, words=I, tokens=I, query=S),
             obj(
+                **_MEANING,
                 items=arr(
                     obj(
                         key=KEY,
@@ -306,10 +308,12 @@ OPERATIONS = {
                 "zone": S,
                 "filter": ref("Filter"),
                 "send": B | {"default": False},
+                "hybrid": B | {"default": True},
                 "after": AFTER,
             },
         ),
         description="Reuse a cached query. For new words, preview the cost unless send is true. "
+        "By default combine word and vector rankings. Set hybrid to false for vectors alone. "
         "Returns up to 50 different texts. Pass after with the same search for more.",
     ),
     "GET /live": op(

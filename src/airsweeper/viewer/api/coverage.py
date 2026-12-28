@@ -180,18 +180,22 @@ async def index(request: Request) -> JSONResponse:
 async def query(request: Request) -> JSONResponse:
     """Reuse a cached query, or send new words when Search is pressed."""
     asked = await body(request)
-    typed, _ = _filter({"q": asked.get("q", ""), "zone": asked.get("zone", "")})
+    typed, read = _filter({"q": asked.get("q", ""), "zone": asked.get("zone", "")})
     given = Filter.read(asked.get("filter", {}))
-    return JSONResponse(
-        await embedding.find(
-            request.app.state.db,
-            request.app.state.settings,
-            typed,
-            given,
-            asked.get("send") is True,
-            asked.get("after"),
-        )
+    hybrid = asked.get("hybrid", True)
+    if not isinstance(hybrid, bool):
+        raise Problem("bad_mode", "Choose whether to include word matches.")
+    combined = typed.join(given)
+    result = await embedding.find(
+        request.app.state.db,
+        request.app.state.settings,
+        typed,
+        given,
+        asked.get("send") is True,
+        asked.get("after"),
+        hybrid=hybrid,
     )
+    return JSONResponse({**result, "read": read, "filter": combined.json(), "hybrid": hybrid})
 
 
 routes = [
