@@ -17,6 +17,17 @@ from tools.viewer.run import Viewer
 
 EDITS = True
 SOUND = True
+STACK = """() => {
+  const height = name => parseFloat(document.documentElement.style.getPropertyValue(name));
+  const [toast, exports, player, bottom, panel] =
+    ["#toast", "#exports", "#player", "#bottom", "#panel"].map(one => document.querySelector(one));
+  if (height("--player-height") !== player.offsetHeight) return null;
+  if (height("--export-height") !== exports.offsetHeight) return null;
+  return [toast, exports, player, bottom, panel].map(one => {
+    const {left, top, right, bottom: end} = one.getBoundingClientRect();
+    return [left, top, right, end];
+  });
+}"""
 
 
 def exercise(page: Page, viewer: Viewer, keys_only: bool) -> None:
@@ -134,27 +145,13 @@ def exercise(page: Page, viewer: Viewer, keys_only: bool) -> None:
     expect(exports.get_by_role("button", name="Download")).to_be_visible(timeout=20_000)
     page.goto(viewer.url + f"#/calls?item={call}")
     press(panel.get_by_role("button", name="Add to queue", exact=True))
-    toast = page.locator("#toast")
-    expect(toast).to_contain_text("Added 1 call to the queue")
-    player = page.get_by_role("region", name="Player")
-    bottom = page.get_by_role("navigation", name="Quick links")
+    expect(page.locator("#toast")).to_contain_text("Added 1 call to the queue")
     for width in (375, 640):
         size(width, 750)
-        # The ResizeObserver that publishes the player's height can take another frame.
-        until(
-            page,
-            "() => +parseFloat(document.documentElement.style.getPropertyValue('--player-height'))"
-            " === document.querySelector('#player').offsetHeight",
-        )
-        bars = [
-            (name, box(one))
-            for name, one in (
-                ("toast", toast),
-                ("exports", exports),
-                ("player", player),
-                ("bottom links", bottom),
-            )
-        ]
+        # The player can grow at any moment, and a ResizeObserver publishes each height a frame
+        # later. Read every box at once, when both heights are current.
+        *stack, details = until(page, STACK)
+        bars = list(zip(("toast", "exports", "player", "bottom links"), stack, strict=True))
         for name, (left, top, right, end) in bars:
             fit(
                 0 <= left < right <= width and 0 <= top < end <= 750,
@@ -163,7 +160,7 @@ def exercise(page: Page, viewer: Viewer, keys_only: bool) -> None:
         for (upper, a), (lower, b) in pairwise(bars):
             fit(a[3] <= b[1], f"Mobile at {width} px: {upper} overlaps {lower}")
         fit(
-            box(panel)[3] <= box(player)[1],
+            details[3] <= bars[2][1][1],
             f"Mobile at {width} px: the details extend behind the player",
         )
         shot(f"stack-{width}")
