@@ -65,6 +65,165 @@ class _Group:
     rotation: IQ | None
 
 
+def _frames(
+    chunks: Iterable[IQ], size: int, guard: int, *, batch: int = 1, single_tail: bool = False
+) -> Iterator[tuple[int, IQ, int, bool]]:
+    """Yield input start, overlapping frames, useful samples and final-hop flag.
+
+    Frames borrow the buffer until the next iteration. A single padded tail
+    can include a little of the right guard, as required by listen exports.
+    """
+    hop = size - 2 * guard
+    buf = np.empty(batch * hop + 2 * guard, np.complex64)
+    buf[:guard] = 0
+    used = guard
+    first = 0
+    # The first read includes the right guard. Keep the same frame count
+    # per FFT: vector and scalar transforms need not round identically.
+    limit = buf.size - hop if batch > 1 else buf.size
+    for chunk in chunks:
+        while chunk.size:
+            n = min(limit - used, chunk.size)
+            buf[used : used + n] = chunk[:n]
+            used += n
+            chunk = chunk[n:]
+            if used == limit:
+                frames = (
+                    buf[None, :]
+                    if batch == 1
+                    else np.lib.stride_tricks.sliding_window_view(buf[:used], size)[::hop]
+                )
+                length = used - 2 * guard
+                yield first, frames, length, False
+                first += length
+                used = 2 * guard
+                buf[:used] = buf[length : length + used]
+                limit = buf.size
+    if used >= size:
+        frames = np.lib.stride_tricks.sliding_window_view(buf[:used], size)[::hop]
+        length = len(frames) * hop
+        yield first, frames, length, False
+        first += length
+        used -= length
+        buf[:used] = buf[length : length + used]
+    while used > guard:
+        buf[used:size] = 0
+        length = used - guard
+        final = single_tail or length <= hop
+        yield first, buf[None, :size], length if final else hop, final
+        if final:
+            break
+        used -= hop
+        first += hop
+        buf[:used] = buf[hop : hop + used]
+
+
+def _inverse(
+    spectrum: IQ,
+    indices: NDArray[np.int64],
+    taps: NDArray[np.float32],
+    workers: int,
+    *,
+    single_rows: bool = False,
+) -> IQ:
+    part = spectrum[..., indices]
+    part *= taps
+    if single_rows:
+        # A vectorised multi-row inverse can round differently from a
+        # single transform and change even the reported channel SNR.
+        for row in range(len(part)):
+            part[row] = fft.ifft(part[row], overwrite_x=True)
+        return part
+    return fft.ifft(part, axis=-1, workers=workers, overwrite_x=True)
+
+
+def _tiles(
+    spectrum: IQ, indices: NDArray[np.int64], taps: NDArray[np.float32], workers: int
+) -> Iterator[tuple[int, IQ]]:
+    """Bound the gather without changing the rounding of a full inverse.
+
+    PocketFFT visits the gathered array in channel then frame order, sharing
+    the rows evenly with the first workers getting the remainder. Only the
+    end of each worker's share can take the scalar path. Compute those ends
+    separately, then use complete vector groups in every tile. Sixteen is a
+    multiple of the complex64 vector widths on both supported architectures.
+    """
+    frames = len(spectrum)
+    channels, points = indices.shape
+    step = max(1, (1 << 20) // indices.size)
+    if frames <= step:
+        yield 0, _inverse(spectrum, indices, taps, workers)
+        return
+
+    gains = np.broadcast_to(taps, indices.shape)
+    width, extra = divmod(channels * frames, workers)
+    ends = []
+    stop = 0
+    for worker in range(workers):
+        rows = width + (worker < extra)
+        stop += rows
+        if rows % 16:
+            channel, frame = np.divmod(np.arange(stop - rows % 16, stop), frames)
+            data = spectrum[frame[:, None], indices[channel]] * gains[channel]
+            ends.append((frame, channel, fft.ifft(data, overwrite_x=True, workers=1)))
+
+    for start in range(0, frames, step):
+        block = spectrum[start : start + step]
+        rows = len(block) * channels
+        padded = rows + (-rows % (workers * 16))
+        data = np.empty((padded, points), np.complex64)
+        data[rows:] = 0
+        part = data[:rows].reshape(len(block), channels, points)
+        np.take(block, indices, axis=1, out=part, mode="clip")
+        part *= taps
+        part = fft.ifft(data, workers=workers, overwrite_x=True)[:rows].reshape(part.shape)
+        for frame, channel, tail in ends:
+            inside = (frame >= start) & (frame < start + len(block))
+            part[frame[inside] - start, channel[inside]] = tail[inside]
+        yield start, part
+        del part, data
+
+
+def batched(
+    chunks: Iterable[IQ],
+    size: int,
+    guard: int,
+    centres: NDArray[np.int64],
+    bins: NDArray[np.int64],
+    taps: NDArray[np.float32],
+    workers: int,
+) -> Iterator[IQ]:
+    """Stream a single integer-bin grid without per-hop noise measurements.
+
+    Supply taps scaled before conversion to float32. Listen hashes the output,
+    so this path preserves its phase arithmetic and single padded final frame.
+    The gather targets 8 MiB plus vector padding, or one indivisible frame
+    across the requested channels if larger. No whole-kS/s restriction.
+    """
+    points = len(bins)
+    trim = guard * points // size
+    hop = size - 2 * guard
+    batch = max(1, 2_000_000 // hop)
+    if workers < 1:
+        # Resolve SciPy's relative counts before dividing the inverse work.
+        with fft.set_workers(workers):
+            workers = fft.get_workers()
+    indices = (centres[:, None] + bins) % size
+    for first, frames, length, _ in _frames(chunks, size, guard, batch=batch, single_tail=True):
+        count = round(length * points / size)
+        if not count:
+            continue
+        spectrum = fft.fft(frames, axis=-1, workers=workers)
+        for start, part in _tiles(spectrum, indices, taps, workers):
+            starts = first - guard + (start + np.arange(len(part))) * hop
+            phase = (starts[:, None] * centres) % size
+            part = part[:, :, trim : trim + count // len(frames)]
+            part *= np.exp((-2j * np.pi / size) * phase).astype(np.complex64)[:, :, None]
+            yield part.transpose(1, 0, 2).reshape(len(centres), -1)
+            del part
+        del spectrum
+
+
 class Bank:
     """Plan once for whole kS/s rates. Each input FFT feeds every output rate.
 
@@ -164,29 +323,8 @@ class Bank:
         samples are returned. Consume every batch before advancing a decoder
         window: one input stop can serve several batches and rates.
         """
-        frame = np.zeros(self.size, np.complex64)
-        used = self.guard
-        first = 0
-        for chunk in chunks:
-            while chunk.size:
-                n = min(self.size - used, chunk.size)
-                frame[used : used + n] = chunk[:n]
-                used += n
-                chunk = chunk[n:]
-                if used == self.size:
-                    yield from self._transform(frame, first, self.hop)
-                    first += self.hop
-                    used -= self.hop
-                    frame[:used] = frame[self.hop :]
-        while used > self.guard:
-            frame[used:] = 0
-            yield from self._transform(
-                frame, first, min(self.hop, used - self.guard), final=used <= self.hop + self.guard
-            )
-            used -= self.hop
-            first += self.hop
-            if used > self.guard:
-                frame[:used] = frame[self.hop : self.hop + used]
+        for first, frames, length, final in _frames(chunks, self.size, self.guard):
+            yield from self._transform(frames[0], first, length, final=final)
 
     def _transform(
         self, frame: IQ, first: int, length: int, *, final: bool = False
@@ -203,15 +341,9 @@ class Bank:
                 stop = start + round(group.rate * (length / self.rate))
             elif stop == start:
                 continue
-            part = spectrum[group.indices]
-            part *= group.taps
-            if self._bin_grid:
-                # A vectorised multi-row inverse can round differently from a
-                # single transform and change even the reported channel SNR.
-                for row in range(len(group.rows)):
-                    part[row] = fft.ifft(part[row], overwrite_x=True)
-            else:
-                part = fft.ifft(part, axis=-1, workers=self.workers, overwrite_x=True)
+            part = _inverse(
+                spectrum, group.indices, group.taps, self.workers, single_rows=self._bin_grid
+            )
             # At the left guard mix by the exact offset. The residual rotation
             # then removes the fraction of a bin left by the shared FFT.
             phase = ((first - self.guard) % period * group.offsets) % period / period
