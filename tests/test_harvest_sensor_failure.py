@@ -85,9 +85,9 @@ def test_crash_at_sensor_boundary(tmp_path, monkeypatch):
     scene.write_scene(tmp_path, "boundary", iq, centre, rate)
     path = tmp_path / "boundary.sigmf-meta"
     requests = parse([f"{centre}:60000:packet-sensor-rtl433"])
-    # Windows span [0, 4), [3.5, 7.5) and [7, 10). The first report on
+    # Windows span [0, 4), [3.5, 8) and [7.5, 10). The first report on
     # retry shares its timestamp with a different report in the failed cut.
-    reports = iter([[(1, 1)], [(0.5, 2), (1.5, 3)], [(1, 4)], [(4, 5)], None, [(3, 6)]])
+    reports = iter([[(1, 1)], [(0.5, 2), (1.5, 3)], [(1, 4)], [(4, 5)], None, [(2.5, 6)]])
 
     def external(*args, **kwargs):
         readings = next(reports)
@@ -103,6 +103,12 @@ def test_crash_at_sensor_boundary(tmp_path, monkeypatch):
             assert work is not None
             result = decode.scan(work, None)
             assert result[1] == ({requests[0]: "ReaderError"} if repeat else {})
+            if repeat:
+                assert [
+                    (item["sample_offset"], item["window_first"] + item["window_samples"])
+                    for kind, item in result[0][requests[0], 0].output
+                    if kind == "messages"
+                ] == [(4 * rate, 4 * rate), (10 * rate, 10 * rate)]
             store.finish(db, run, work, *result)
         assert [
             tuple(row)
