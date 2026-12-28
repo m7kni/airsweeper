@@ -3,11 +3,31 @@
 import numpy as np
 import pytest
 
-from airsweeper.synth import tones
+from airsweeper.detectors.analogue import speech
+from airsweeper.synth import hdlc, tones
 from airsweeper.synth.analogue import access_tone
-from airsweeper.synth.base import Generator, fm
+from airsweeper.synth.base import Generator, fm, random_bits
 from airsweeper.synth.scene import Placement
 from tests.harness import analyse, evidence, one
+
+
+@pytest.mark.parametrize("prefix", ["steps", "packet"])
+def test_signalling_prefix_keeps_quieter_data(prefix: str) -> None:
+    rng = np.random.default_rng(4)
+    # Broadband binary data at a constant level, not a voice fixture. Align the
+    # boundary with a 32 ms frame so no frame contains both transmissions.
+    data = 100 * (2 * random_bits(rng, 8000).astype(float) - 1)
+    if prefix == "steps":
+        start = 2000 * tones._five_tone(tones.CALLED, tones.CCIR, 0.096)[::6]
+    else:
+        iq = hdlc.bell202(rng, random_bits(rng, 576))
+        start = np.angle(iq[1::6] * iq[::6].conj()) * hdlc.RATE / (2 * np.pi)
+    expected = speech(data, "rising")
+    assert expected.active_s > 0.9
+    assert speech(data, "rising", reject_signalling=True) == expected
+    measured = speech(np.r_[start, data], "rising", reject_signalling=True)
+    assert measured.active_s == expected.active_s, "signalling masked quieter data"
+    assert measured == expected
 
 
 @pytest.mark.parametrize("mode", ["aprs", "ax25-1200"])
