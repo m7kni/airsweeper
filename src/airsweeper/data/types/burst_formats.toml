@@ -26,6 +26,6 @@ waveform = ["constant_envelope"]
 label = "Length-prefixed 30 kbaud bursts"
 kind = "signal"
 told_by = "marker"
-description = "An alternating preamble and sync followed by a length that agrees with the burst duration. Format measured, no checksum."
+description = "An alternating preamble, sync and matching burst length with an empirical CRC-8/MAXIM-DOW check. Format measured, not decoded."
 widths_hz = [50000, 140000]
 waveform = ["constant_envelope"]

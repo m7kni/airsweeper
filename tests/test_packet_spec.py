@@ -137,8 +137,19 @@ def test_checked_readers_measure_repeats_and_distinct_packets_separately():
     _read_both(np.concatenate([first, second]), [25, 28])
 
 
-def test_checked_readers_noise():
-    # 960000 samples per recording. With overlap the readers process 4.96
-    # and 4.045 seconds, so at most 1001 candidate runs per recording.
-    for seed in range(4):
-        _read_both(mix([], 0, 240000, 4, np.random.default_rng(seed)), [])
+@pytest.mark.parametrize("seed", range(16))
+def test_checked_readers_noise(seed):
+    # Keep the whole four-second channel, including both readers' window overlaps.
+    _read_both(mix([], 0, 240000, 4, np.random.default_rng(seed)), [])
+
+
+def test_checked_readers_across_windows():
+    rng = np.random.default_rng(40)
+    iq = mix([], 0, 240000, 4, rng)
+    # Centre one burst on a window boundary and put the other in the last window.
+    # Listening should not report the overlapping burst twice.
+    for centre, size in [(240000, 25), (840000, 28)]:
+        packet, _ = fsk(rng, size, size=size)
+        start = centre - len(packet) // 2
+        iq[start : start + len(packet)] += packet
+    _read_both(iq, [25, 28])

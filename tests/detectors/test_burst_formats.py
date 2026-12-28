@@ -1,4 +1,4 @@
-"""All signals are generated. None of these formats has a frame check."""
+"""All signals are generated. Even a matching empirical check is only a measurement."""
 
 from __future__ import annotations
 
