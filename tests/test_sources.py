@@ -354,23 +354,71 @@ def test_capture_driver_rtlsdr_keeps_complete_pairs_across_reads(
     assert captured.samples == 5
 
 
-def test_capture_driver_rtlsdr_reports_stderr_on_partial_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+INVENTED_INVENTORY = (
+    b"\nFound 1 device(s):\n  0: Invented Vendor, Invented Device, SN: fixture-token\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("stderr", "hint"),
+    [
+        pytest.param(
+            INVENTED_INVENTORY + b"unexpected error: No matching devices found. (not a match)\n",
+            "",
+            id="unknown",
+        ),
+        pytest.param(
+            INVENTED_INVENTORY + b"No supported devices found.\n",
+            ": no supported RTL-SDR device was found",
+            id="no-devices",
+        ),
+        pytest.param(
+            INVENTED_INVENTORY + b"No matching devices found.\n",
+            ": the requested RTL-SDR device was not found",
+            id="no-match",
+        ),
+        pytest.param(
+            INVENTED_INVENTORY + b"usb_open error -3\nFailed to open rtlsdr device #0.\n",
+            ": check USB permissions for the RTL-SDR device",
+            id="permissions",
+        ),
+        pytest.param(
+            INVENTED_INVENTORY + b"usb_claim_interface error -6\n",
+            ": the RTL-SDR USB interface is busy; check for another program or a kernel driver",
+            id="busy",
+        ),
+        pytest.param(
+            b"not a diagnostic: "
+            + b"No matching devices found.\n".ljust(4096 - len(INVENTED_INVENTORY), b".")
+            + INVENTED_INVENTORY,
+            "",
+            id="cut-at-start",
+        ),
+        pytest.param(INVENTED_INVENTORY + b"No matching devices found.", "", id="no-final-newline"),
+    ],
+)
+def test_capture_driver_rtlsdr_reports_safe_diagnostics_on_partial_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stderr: bytes, hint: str
 ) -> None:
     _install_program(
         tmp_path,
         monkeypatch,
-        """#!/usr/bin/env python3
+        f"""#!/usr/bin/env python3
 import sys
 # More than a pipe can hold. The child must be able to report this before sending samples.
-sys.stderr.buffer.write(b"." * (128 * 1024) + b"\\ninvented device failed\\n")
+sys.stderr.buffer.write(b"." * (128 * 1024) + b"\\n" + {stderr!r})
 sys.stdout.buffer.write(b"\\x00" * 100_008)
 sys.exit(7)
 """,
     )
     monkeypatch.setattr(rtlsdr, "PATIENCE_S", 2.0)
-    with pytest.raises(SourceError, match="invented device failed"):
-        RtlSdr().capture(433_000_000, RATE, 0.01, 28.0, tmp_path / "iq")
+    path = tmp_path / "iq"
+    with pytest.raises(SourceError) as caught:
+        RtlSdr().capture(433_000_000, RATE, 0.01, 28.0, path)
+    assert path.stat().st_size == 8  # Four complete pairs arrived before the child failed.
+    message = str(caught.value)
+    assert "fixture-token" not in message, "RTL-SDR status included raw child text"
+    assert message == f"rtl_sdr exited with code 7{hint}"
 
 
 @pytest.mark.parametrize("graceful", [True, False], ids=["terminates", "needs-kill"])
