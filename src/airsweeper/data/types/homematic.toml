@@ -1,0 +1,7 @@
+[homematic]
+label = "Homematic-style wake-up burst"
+kind = "signal"
+parent = "e9ca"
+settings = true
+told_by = "marker"
+description = "About 360 ms of alternating tones at 10 kbaud followed by repeated E9CA sync. This measures wake-up timing, not the product or the message. Ordinary short packets keep their generic name."

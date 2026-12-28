@@ -312,14 +312,6 @@ recognition = "none"
 description = "Smart home networks at 2.4 GHz. Smart meters near 868 MHz are a type of their own."
 reason = "The smart meter check does not cover Zigbee or Thread at 2.4 GHz."
 
-[homematic]
-label = "Homematic, EnOcean and similar"
-kind = "signal"
-parent = "short-range-device"
-recognition = "none"
-description = "Home automation at 868 MHz."
-reason = "You can select EnOcean when listening. The sweep groups devices that rtl_433 recognises by function, not by home automation protocol."
-
 [wisun]
 label = "Wi-SUN"
 kind = "signal"
