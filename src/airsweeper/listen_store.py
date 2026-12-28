@@ -5,9 +5,11 @@ import csv
 import fcntl
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import stat
+import subprocess
 import sys
 from collections.abc import Generator, Iterable, Iterator
 from contextlib import closing, contextmanager
@@ -264,6 +266,74 @@ def _recording(db: sqlite3.Connection, r: dict) -> int:
     return rec
 
 
+def _with_peak(row: dict, folder: Path) -> dict:
+    """Measure only the final, explicitly clear sound in a completed pass.
+
+    Earlier fragments can be joined or withdrawn when the other readings arrive.
+    Do not follow audio references in imported reports or older database rows.
+    """
+    name = row.get("file")
+    if (
+        row.get("encrypted") is not False
+        or row.get("status") != "audio"
+        or row.get("metadata_only")
+        or row.get("protected")
+        or (row.get("decoded") or {}).get("protected")
+        or not name
+        or Path(name).name != name
+        or not name.endswith(".mp3")
+    ):
+        return row
+    import numpy as np
+
+    from airsweeper import diagnostics
+
+    # Use the same mono PCM format as the encoder's input, without resampling.
+    # Limit returned bytes above the longest joined call (30 minutes at 8 kHz).
+    limit = 32 * 1024 * 1024
+    try:
+        root = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
+        finally:
+            os.close(root)
+    except FileNotFoundError:
+        return row
+    with os.fdopen(fd, "rb") as source:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return row
+        pcm = diagnostics.run_program(
+            [
+                "ffmpeg",
+                "-nostdin",
+                "-threads",
+                "1",
+                "-f",
+                "mp3",
+                "-i",
+                "pipe:0",
+                "-ac",
+                "1",
+                "-fs",
+                str(limit),
+                "-f",
+                "s16le",
+                "pipe:1",
+            ],
+            stdin=source,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=True,
+            timeout=60,
+        ).stdout
+    if not pcm or len(pcm) >= limit:
+        return row  # A missing or partial measurement cannot establish silence.
+    samples = np.frombuffer(pcm, "<i2")
+    peak = max(int(samples.max()), -int(samples.min()))
+    # A digital zero is below the smallest non-zero sample. Keep JSON finite.
+    return {**row, "audio_peak_dbfs": 20 * math.log10(max(peak, 0.5) / 32768)}
+
+
 def replace(
     db: sqlite3.Connection,
     run_id: int,
@@ -331,6 +401,8 @@ def replace(
                 raise ValueError("row outside replacement interval")
             if row.get("status") == "failed":
                 raise ValueError("failed pass cannot replace content")
+            if kind == "calls":
+                row = _with_peak(row, folder)
             _item(
                 db, run_id, recording, {**row, "decoder": decoder}, kind, folder, resolved=resolved
             )
