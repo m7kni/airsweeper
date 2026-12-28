@@ -495,7 +495,7 @@ def test_dmr_encryption_belongs_to_one_call(
             )
         )
 
-    def read(iq, rate, *, privacy):
+    def read(iq, rate, *, hz, privacy):
         if signal == "embedded":
             privacy.append(
                 (at, {"type": "privacy header", "protected": True, "slot": 1, "colour": 5})

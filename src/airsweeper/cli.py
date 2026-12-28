@@ -234,6 +234,11 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument(
         "--apply", action="store_true", help="save private results, otherwise estimate only"
     )
+    command.add_argument(
+        "--replace-keyring-results",
+        action="store_true",
+        help="replay although the DMR keyring here is not the one that made stored results",
+    )
     add("web", "only serve the page")
     command = add(
         "viewer", "serve the viewer of a search database, which needs no data folder or radio"
@@ -626,9 +631,12 @@ class App:
         import sqlite3
 
         from airsweeper.harvest.backfill import run
+        from airsweeper.harvest.store import KeyringMismatch
 
         try:
             return OK if run(self.folder.root, self.args) else FAILED
+        except KeyringMismatch as exc:
+            raise Failure(str(exc)) from exc
         except (OSError, ValueError, sqlite3.Error) as exc:
             raise Failure(f"backfill failed ({type(exc).__name__})") from exc
 

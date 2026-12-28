@@ -286,6 +286,19 @@ The same setting serves `listen` and `harvest`. A shared harvest node has no `co
 give it the environment variable `AIRSWEEPER_DMR_KEYRING` with the path of its own copy, for
 example under `env` in the node settings. Jobs carry neither words nor paths. Nodes and the machine
 that merges their results need the same words and salt, or their reader builds differ.
+
+A result read with a keyring is marked with a keyed digest of it, never with a word or a label. A
+machine whose keyring is missing or different will not judge such a result:
+
+- `harvest`, also when it resumes, stops and says so. So does a machine with a keyring over results
+  made without one.
+- [`harvest.move`](operations.md#publish-or-go-back) does the same before it queues anything. It
+  reads `AIRSWEEPER_DMR_KEYRING` from its own environment, not from the node settings. Naming the
+  reader with `--rerun` or `--keep` makes the decision yours.
+- `backfill --apply` will not replace marked results. `--replace-keyring-results` replays anyway,
+  and rows that only the other keyring could open then lose their label. It adds a keyring to results
+  made without one without that flag.
+
 `airsweeper doctor` says how many entries it read, or what is wrong, without showing them.
 The live radio service plays analogue audio only, so it does not use the keyring.
 
@@ -301,7 +314,8 @@ itself still holds it.
 
 The reader's fingerprint includes a keyed digest of the entries, made with your salt. After a
 change, `listen` reads its DMR input again. A harvest database made with other entries refuses a
-plain run: use `backfill --reader packet-dmr` or a fresh data folder.
+plain run: use `backfill --reader packet-dmr --apply`, with `--replace-keyring-results` if a keyring
+made the old results, or a fresh data folder.
 
 An offline caller can use `listen_dmr.read(iq, rate, "dmr")` on one channel
 or cut. It returns rows with offsets in seconds and separate CRC pass and

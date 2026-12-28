@@ -8,12 +8,13 @@ import logging
 import os
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 import numpy as np
 import pytest
 
-from airsweeper import cli, dmr_keyring, listen_dmr
-from airsweeper.harvest import decode, planner, run
+from airsweeper import cli, dmr_keyring, harvest, listen_dmr
+from airsweeper.harvest import bundles, decode, leases, move, planner, run
 from airsweeper.synth import fourfsk
 from airsweeper.synth.scene import mix, write_scene
 from tests.test_telemetry import signals
@@ -25,6 +26,7 @@ VALUE = "f8a810e87cb8e6"  # what WORD stands for
 OTHER = "0123456789abcd"
 SALT = "5a" * 32
 CENTRE = 440_000_000
+CHANNEL = f"{CENTRE}:15000:packet-dmr"
 # Three different CSBKs with a check under WORD.
 WORD_BLOCKS = [
     (3, "99100c071655550000007df3"),
@@ -208,6 +210,21 @@ def test_a_faulty_file_is_refused_without_showing_it(use, entry, says):
     assert raised.value.__cause__ is None
 
 
+@pytest.mark.parametrize(
+    "label",
+    [WORD, f"site {WORD}", VALUE.upper(), "Not-the-word-7"],
+    ids=["word", "in", "value", "other"],
+)
+@pytest.mark.parametrize("last", [False, True], ids=["labelled first", "labelled last"])
+def test_no_label_may_hold_any_entrys_word_or_value(use, label, last):
+    entries = [_entry(label, OTHER), _entry("b", WORD), _entry("c", "Not-the-word-7")]
+    use(*(entries[::-1] if last else entries))
+    with pytest.raises(dmr_keyring.KeyringError, match="must not contain") as raised:
+        dmr_keyring.load()
+    assert str(3 if last else 1) in str(raised.value)
+    assert label.casefold() not in str(raised.value).casefold()
+
+
 @pytest.mark.parametrize("salt", ["", "abc", "zz" * 32])
 def test_the_salt_is_needed(use, salt):
     use(_entry("lab", WORD), salt=salt)
@@ -295,15 +312,130 @@ def test_the_harvest_reads_again_with_the_word_and_never_stores_it(use, tmp_path
     use(_entry("lab repeater", WORD))
     assert decode.build("packet-dmr") != before
     # The database holds another reader's results, so a plain run refuses as for any new reader.
-    with pytest.raises(ValueError, match="use backfill"):
+    with pytest.raises(ValueError, match="different from the one"):
         run(data, [source], [channel], 1, 0, False, False, retain=True)
-    assert cli.main(["backfill", "--data", str(data), "--reader", "packet-dmr", "--apply"]) == 0
+    assert cli.main(_backfill(data)) != 0
+    assert cli.main([*_backfill(data), "--replace-keyring-results"]) == 0
     stored = _rows(data / "harvest.db")
     assert "lab repeater" in stored
     written = b"".join(p.read_bytes() for p in data.rglob("*") if p.is_file())
     out, err = capfd.readouterr()
     for text in (stored, written.decode("latin1"), out, err, caplog.text):
         _holds_no_secret(text)
+
+
+def _backfill(data):
+    return ["backfill", "--data", str(data), "--reader", "packet-dmr", "--apply"]
+
+
+def _harvested(use, tmp_path, monkeypatch, word):
+    """A sealed result of one recording, read with the word, or with no keyring."""
+    _point(use, monkeypatch, word)
+    source = _recording(tmp_path)
+    data = tmp_path / "data"
+    assert run(data, [source], [CHANNEL], 1, 0, False, False, retain=True)
+    return source, data
+
+
+def _point(use, monkeypatch, word):
+    if word:
+        use(_entry("lab", word))
+    else:
+        monkeypatch.delenv(dmr_keyring.VARIABLE, raising=False)
+        _clear()
+
+
+def _labelled(database):
+    return _rows(database).count('"access_label"')
+
+
+def _decide(source, data, *, rerun=(), keep=()):
+    tools = {"runtime": {"python": "synthetic"}, "readers": {"packet-dmr": {}}}
+    release = move.inventory("one", Path(harvest.__file__).parents[1], tools)
+    entry = {"metadata": str(source), "channels": [CHANNEL]}
+    with bundles.immutable(data / "harvest.db") as db:
+        return move.decide(
+            entry, db, release, release, rerun=set(rerun), keep=dict.fromkeys(keep, "checked")
+        )["readers"]["packet-dmr"]["action"]
+
+
+CASES = [
+    (WORD, None, "missing here"),
+    (WORD, OTHER, "different"),
+    (None, WORD, "made without"),
+]
+CASE_IDS = ["no local file", "another keyring", "made without one"]
+
+
+@pytest.mark.parametrize(("made", "here", "says"), CASES, ids=CASE_IDS)
+def test_move_stops_before_it_judges_results_of_another_keyring(
+    use, tmp_path, monkeypatch, made, here, says
+):
+    source, data = _harvested(use, tmp_path, monkeypatch, made)
+    assert _decide(source, data) == "adopt"
+    _point(use, monkeypatch, here)
+    with pytest.raises(leases.PlanError, match=says) as raised:
+        _decide(source, data)
+    message = str(raised.value)
+    assert "lab" not in message and str(tmp_path) not in message
+    _holds_no_secret(message)
+    # The operator can still decide, by naming the reader.
+    assert _decide(source, data, rerun=["packet-dmr"]) == "rerun"
+    assert _decide(source, data, keep=["packet-dmr"]) == "kept, not proved"
+
+
+@pytest.mark.parametrize(("made", "here", "says"), CASES, ids=CASE_IDS)
+def test_a_resumed_harvest_says_that_the_keyring_is_the_trouble(
+    use, tmp_path, monkeypatch, made, here, says
+):
+    source, data = _harvested(use, tmp_path, monkeypatch, made)
+    _point(use, monkeypatch, here)
+    before = _rows(data / "harvest.db")
+    with pytest.raises(ValueError, match=says):
+        run(data, [source], [CHANNEL], 1, 0, False, False, retain=True)
+    assert _rows(data / "harvest.db") == before
+
+
+@pytest.mark.parametrize(("made", "here", "says"), CASES[:2], ids=CASE_IDS[:2])
+def test_backfill_does_not_drop_rows_read_with_a_word_that_is_not_here(
+    use, tmp_path, monkeypatch, capfd, made, here, says
+):
+    _, data = _harvested(use, tmp_path, monkeypatch, made)
+    _point(use, monkeypatch, here)
+    before = _rows(data / "harvest.db")
+    assert _labelled(data / "harvest.db") == 3
+    assert cli.main(_backfill(data)) != 0
+    out, err = capfd.readouterr()
+    assert says in err and "--replace-keyring-results" in err
+    _holds_no_secret(out + err)
+    assert _rows(data / "harvest.db") == before
+    assert cli.main([*_backfill(data), "--replace-keyring-results"]) == 0
+    assert _labelled(data / "harvest.db") == 0
+    # Everything was replayed, so the old mark has gone with the rows.
+    assert cli.main(_backfill(data)) == 0
+
+
+def test_a_part_replay_keeps_the_mark_for_the_rows_it_left(use, tmp_path, monkeypatch):
+    _, data = _harvested(use, tmp_path, monkeypatch, WORD)
+    with closing(sqlite3.connect(data / "harvest.db")) as db, db:
+        db.execute(
+            "insert into intervals select path,hz,width,sample_offset+1000000000,meta,cut"
+            " from intervals"
+        )
+    _point(use, monkeypatch, None)
+    assert cli.main([*_backfill(data), "--replace-keyring-results"]) == 0
+    assert cli.main(_backfill(data)) != 0
+
+
+def test_backfill_adds_a_keyring_to_results_made_without_one(use, tmp_path, monkeypatch):
+    _, data = _harvested(use, tmp_path, monkeypatch, None)
+    _point(use, monkeypatch, WORD)
+    assert cli.main(_backfill(data)) == 0
+    assert _labelled(data / "harvest.db") == 3
+    # The mark follows the replay, so a machine without the file now stops.
+    _point(use, monkeypatch, None)
+    assert cli.main(_backfill(data)) != 0
+    assert _labelled(data / "harvest.db") == 3
 
 
 def test_the_harvest_tries_a_ranged_entry_on_its_channel(use, tmp_path):
