@@ -199,6 +199,7 @@ def _verify(selected, root, legacy):
                 path = legacy.absolute()
                 first = snapshot is None
                 if first:
+                    replica.check_legacy_privacy(path)
                     snapshot = bundles.sha(path)
                 if row["digest"] != snapshot:
                     raise PlanError("wrong closed store digest")

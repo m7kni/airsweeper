@@ -7,7 +7,7 @@ import time
 from contextlib import nullcontext
 from pathlib import Path
 
-from airsweeper import listen_search
+from airsweeper import listen_search, listen_store
 from airsweeper.listen_conversations import rebuild
 
 from . import bundles, evidence
@@ -73,6 +73,16 @@ def refresh(pg, plan, *, final=False, rollup=False):
             else:
                 evidence.rollup(pg)
         rebuild(pg, replica=True)
+
+
+def check_legacy_privacy(path):
+    """Check the loader's private store rules before reading a closed store."""
+    try:
+        listen_store.check_private(path)
+    except (OSError, ValueError) as exc:
+        raise PlanError(
+            "run as the store owner or use a private copy you own (folder 0700, file 0600)"
+        ) from exc
 
 
 def _check_layout(path):
@@ -182,6 +192,7 @@ def consume(pg, cfg, plan, legacy, load, ordinal=None):
                 if not legacy:
                     raise PlanError("provide the frozen legacy store with --legacy")
                 source = legacy.absolute()
+                check_legacy_privacy(source)
                 label = f"--legacy {source.name!r}"
                 if snapshot is None:
                     snapshot = bundles.sha(source)
