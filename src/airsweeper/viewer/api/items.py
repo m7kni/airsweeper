@@ -213,6 +213,9 @@ class _Item:
             *((() if name == "decoded" else (name,), level) for name, level in inner.items()),
         ]
         self.places = content.stored_places(row["path"], row["mp3"], fields)
+        self.partial = content.partial_decode(fields, self.places)
+        if self.partial:
+            self.levels[0][1].pop("partial_decode")
 
     def claim(self, names: str, value: Any) -> None:
         """Note that this value is shown, under any of these names that a decoder may use."""
@@ -318,7 +321,11 @@ class _Item:
         elif isinstance(value, list):
             # The search finds a value that a list holds, but not one inside an object of a list.
             inside = [
-                self.tree(str(i), one, path, find and not isinstance(one, dict | list), allowed)
+                [{"name": str(i), "label": str(i), "value": None, "says": "Missing"}]
+                if self.partial and one is None and not self.row["encrypted"]
+                else self.tree(
+                    str(i), one, path, find and not isinstance(one, dict | list), allowed
+                )
                 for i, one in enumerate(value, 1)
             ]
         else:
@@ -350,7 +357,7 @@ class _Item:
                     continue
                 seen.append(twin)
                 into = checks[_GROUP[name]] if name in _GROUP else rest
-                into += self.tree(name, value, (*path, name))
+                into += self.tree(name, value, (*path, name), find=not self.partial)
         return rest, checks
 
 
@@ -764,21 +771,23 @@ async def details(conn: AsyncConnection, key: str, recording: UUID) -> dict[str,
         "type": row["title"] or title(row["protocol"]),
         "encrypted": encrypted,
         "reason": _ENCRYPTED.format(item.kind) if encrypted else None,
-        "identities": await _parties(conn, item),
+        "identities": [] if item.partial else await _parties(conn, item),
         "texts": list(_texts(item)),
         "transcripts": _transcripts(item),
         "corrections": [_correction(item, one) for one in item.more["corrections"]],
         "heard": _heard(item),
         "call": _call(item),
         "signal": _signal(item),
-        "position": _position(item),
-        "readings": _readings(item),
+        "position": [] if item.partial else _position(item),
+        "readings": [] if item.partial else _readings(item),
         "source": _source(item),
         "runs": await _runs(conn, {"key": key, "recording": recording}),
         "raw": row["raw"],
     }  # fmt: skip
     if encrypted:
         reply = content.without(reply)
+    if item.partial:
+        reply["partial_decode"] = item.partial
     rest, checks = item.fields()
     setup = item.tree("setup", _placeless(row["setup"]), (), False, None)
     return reply | {

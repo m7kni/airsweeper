@@ -413,6 +413,11 @@ def _row(
     }
     if hidden:
         found = content.without(found)
+    if partial := content.partial_decode(row["fields"], ()):
+        # Keep the warning beside the original fields, including for a protected body.
+        # Never turn an unverified sender or reading into an attributed export column.
+        found["fields"]["partial_decode"] = partial
+        found.update(identities=[], position=None, measurements={})
     found["corrections"] = _corrections(found, row["corrections"] or {})
     return _clean(found, _stored(row, prefixes)) | {"links": _links(row, base)}
 

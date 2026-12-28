@@ -55,7 +55,7 @@ const baud = ({ name, value, unit }) => name === "symbol_rate" && Number.isFinit
 
 export function words(part) {
   const { value, says, unit, as } = part;
-  if (says) return says.toLowerCase().startsWith(String(value)) ? says : `${says} (${value})`;
+  if (says) return value === null || says.toLowerCase().startsWith(String(value)) ? says : `${says} (${value})`;
   if (WRITE[as]) return WRITE[as](value);
   if (baud(part)) return `${value} Bd`;
   if (typeof value === "boolean") return value ? "yes" : "no";
