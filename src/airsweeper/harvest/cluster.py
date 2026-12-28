@@ -2,6 +2,7 @@
 
 import argparse
 import fcntl
+import hashlib
 import importlib
 import json
 import os
@@ -146,9 +147,16 @@ def setup(cfg, plan, entry, lease, slot, spool):
 
 
 def reconcile(pg, plan, cfg, root, lease):
-    receipt = progress.read(root / "receipt.json")
-    if not receipt:
+    if not cfg.get("spool"):
         return False
+    spool = Path(cfg["spool"]) / plan
+    if root != spool / f"{lease.ordinal}-{lease.attempt}":
+        raise leases.PlanError("attempt outside configured spool")
+    with _spool_fd(spool) as base, _directory(base, root.name) as fd:
+        try:
+            receipt = _json_file(fd, "receipt.json")
+        except FileNotFoundError:
+            return False
     if leases.recover(
         pg,
         plan,
@@ -159,10 +167,13 @@ def reconcile(pg, plan, cfg, root, lease):
         fetched=receipt.get("fetched", 0),
         published=receipt.get("published", 0),
     ):
-        # Retire the attempt from recovery without deleting its sealed copy.
-        root.rename(root.with_suffix(".accepted"))
+        suffix = ".accepted"
     else:
-        root.rename(root.with_suffix(".stale"))
+        suffix = ".stale"
+    name = root.with_suffix(suffix).name
+    with _spool_fd(spool) as base:
+        os.rename(root.name, name, src_dir_fd=base, dst_dir_fd=base)
+        _clean_attempt(pg, plan, cfg, base, name, retain=suffix == ".stale")
     return True
 
 
@@ -260,7 +271,13 @@ _WORK = re.compile(
 _DIR = re.compile(r"result(?:/(?:marks|checks|audio|\.unfinished(?:/[a-f0-9]{64}){0,2}))?")
 
 
-def _inventory(fd, prefix, device):
+_STORE_LOCKS = {"harvest.lock", ".harvest.db.open"}
+_STAGED_AUDIO = re.compile(
+    r"result/\.unfinished/(?:[a-f0-9]{64}/){1,2}audio(?:/[a-f0-9]{64}\.(?:wav|mp3))?"
+)
+
+
+def _inventory(fd, prefix, device, *, sealed=False, verified=None):
     if os.fstat(fd).st_dev != device:
         raise ValueError
     inventory = {}
@@ -269,10 +286,32 @@ def _inventory(fd, prefix, device):
         path = prefix + name
         if info.st_dev != device:
             raise ValueError
-        if stat.S_ISDIR(info.st_mode) and _DIR.fullmatch(path):
+        media = sealed and path.startswith(("result/audio/", "result/marks/", "result/checks/"))
+        staged = verified is not None and _STAGED_AUDIO.fullmatch(path)
+        if verified is not None and (
+            path.startswith("result/audio/") or (staged and name.endswith(".mp3"))
+        ):
+            # The journal and the finished attempt share hard links, not copies.
+            other = verified.get("audio", {}).get(name)
+            if not other or not os.path.samestat(info, other):
+                raise ValueError
+            media = True
+        if stat.S_ISDIR(info.st_mode) and (_DIR.fullmatch(path) or media or staged):
             with _directory(fd, name) as child:
-                inventory[name] = _inventory(child, path + "/", device)
-        elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and _WORK.fullmatch(path):
+                inventory[name] = _inventory(
+                    child, path + "/", device, sealed=sealed, verified=verified
+                )
+        elif (
+            stat.S_ISREG(info.st_mode)
+            and (info.st_nlink == 1 or media)
+            and (
+                _WORK.fullmatch(path)
+                or (prefix == "result/" and name in _STORE_LOCKS and not info.st_size)
+                or staged
+                or media
+                or (sealed and path in {"receipt.json", "result/manifest.json"})
+            )
+        ):
             inventory[name] = info
         else:
             raise ValueError
@@ -289,7 +328,13 @@ def _discard(fd, inventory, preview):
             if not preview:
                 os.rmdir(name, dir_fd=fd)
         else:
-            if os.stat(name, dir_fd=fd, follow_symlinks=False) != item:
+            current = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            # Another name in this inventory may already have been unlinked.
+            if (
+                not os.path.samestat(current, item)
+                or current.st_mtime_ns != item.st_mtime_ns
+                or current.st_size != item.st_size
+            ):
                 raise ValueError
             size += item.st_size
             if not preview:
@@ -297,40 +342,129 @@ def _discard(fd, inventory, preview):
     return size
 
 
-def _clean_tree(pg, plan, ordinal, parent, name, attempt, preview):
-    with _directory(parent, name) as fd:
+def _json_file(fd, name):
+    with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)) as src:
+        info = os.fstat(src.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError
+        data = json.load(src)
+        if not isinstance(data, dict):
+            raise leases.PlanError("invalid attempt data")
+        return data
+
+
+def _snapshot(inventory):
+    # Reading back a file may advance atime even when the bytes did not change.
+    return {
+        name: _snapshot(item)
+        if isinstance(item, dict)
+        else (
+            item.st_dev,
+            item.st_ino,
+            item.st_ctime_ns,
+            item.st_mtime_ns,
+            item.st_size,
+        )
+        for name, item in inventory.items()
+    }
+
+
+def _hashes(fd, inventory, prefix=""):
+    # Verify via directory descriptors: a link in either tree must never redirect readback.
+    for name, item in inventory.items():
+        if isinstance(item, dict):
+            with _directory(fd, name) as child:
+                yield from _hashes(child, item, prefix + name + "/")
+        else:
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open(name, flags, dir_fd=fd), "rb") as source:
+                if not os.path.samestat(os.fstat(source.fileno()), item):
+                    raise ValueError
+                digest = hashlib.file_digest(source, "sha256").hexdigest()
+                if os.fstat(source.fileno()).st_ctime_ns != item.st_ctime_ns:
+                    raise ValueError
+                yield prefix + name, digest
+
+
+def _readback(cfg, plan, ordinal, attempt, row, fd, inventory, sealed):
+    artifact, digest, node = row
+    if not isinstance(artifact, int) or artifact < 1 or not digest:
+        raise ValueError
+    if sealed:
+        if (
+            artifact != attempt
+            or node != cfg["node"]
+            or _json_file(fd, "receipt.json")["digest"] != digest
+        ):
+            raise ValueError
+    elif artifact == attempt:
+        raise ValueError
+    target = Path(cfg["results"]) / plan / str(ordinal) / str(artifact)
+    with _spool_fd(target) as published:
+        expected = _json_file(published, "manifest.json")["files"]
+        if (
+            not isinstance(expected, dict)
+            or "harvest.db" not in expected
+            or "manifest.json" in expected
+        ):
+            raise ValueError
+        expected["manifest.json"] = digest
+        if sealed:
+            with _directory(fd, "result") as local:
+                if os.path.samestat(os.fstat(local), os.fstat(published)):
+                    raise ValueError
+                files = {k: v for k, v in inventory["result"].items() if k not in _STORE_LOCKS}
+                if dict(_hashes(local, files)) != expected:
+                    raise ValueError
+        remote = _inventory(published, "result/", os.fstat(published).st_dev, sealed=True)
+        if dict(_hashes(published, remote)) != expected:
+            raise ValueError
+        with _spool_fd(target) as current:
+            if not os.path.samestat(os.fstat(current), os.fstat(published)):
+                raise ValueError
+            if _snapshot(
+                _inventory(current, "result/", os.fstat(current).st_dev, sealed=True)
+            ) != _snapshot(remote):
+                raise ValueError
+
+
+def _clean_tree(pg, plan, ordinal, parent, name, attempt, preview, cfg=None, journal=None):
+    with _directory(parent, name) as fd, ExitStack() as locks:
         prefix = "result/" if attempt is None else ""
         device = os.fstat(parent).st_dev
+        sealed = name.endswith(".accepted")
         if attempt is not None:
-            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-            with os.fdopen(os.open("attempt.json", flags, dir_fd=fd)) as src:
-                info = os.fstat(src.fileno())
-                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_dev != device:
-                    raise ValueError
-                spec = json.load(src)
-            if not isinstance(spec, dict) or not isinstance(spec.get("lease"), dict):
-                raise ValueError
+            spec = _json_file(fd, "attempt.json")
             lease = spec["lease"]
-            if (lease.get("ordinal"), lease.get("attempt")) != (ordinal, attempt):
+            if not isinstance(lease, dict) or (lease.get("ordinal"), lease.get("attempt")) != (
+                ordinal,
+                attempt,
+            ):
                 raise ValueError
-        inventory = _inventory(fd, prefix, device)
+            if not pg.autocommit or pg.info.transaction_status != 0:
+                raise ValueError
+        inventory = _inventory(fd, prefix, device, sealed=sealed)
+        if attempt is not None and "result" in inventory:
+            result = locks.enter_context(_directory(fd, "result"))
+            for lock in _STORE_LOCKS.intersection(inventory["result"]):
+                locks.enter_context(_existing_lock(result, lock))
         # The node lock excludes another supervisor, the journal lock excludes a
         # late writer and the row lock fences a concurrent reject or reclaim.
         with pg.transaction():
             row = pg.execute(
-                """SELECT artifact FROM radio.harvest_job WHERE plan=%s AND ordinal=%s
+                """SELECT artifact,digest,node FROM radio.harvest_job WHERE plan=%s AND ordinal=%s
                    AND state='done' AND expires IS NULL FOR UPDATE SKIP LOCKED""",
                 (plan, ordinal),
             ).fetchone()
             if not row:
-                return
-            if attempt is not None and row[0] == attempt:
-                raise ValueError
+                return False
+            if attempt is not None:
+                _readback(cfg, plan, ordinal, attempt, row, fd, inventory, sealed)
             if not os.path.samestat(
                 os.fstat(fd), os.stat(name, dir_fd=parent, follow_symlinks=False)
             ):
                 raise ValueError
-            if _inventory(fd, prefix, device) != inventory:
+            if _snapshot(_inventory(fd, prefix, device, sealed=sealed)) != _snapshot(inventory):
                 raise ValueError
             size = _discard(fd, inventory, preview)
             if not preview:
@@ -340,6 +474,57 @@ def _clean_tree(pg, plan, ordinal, parent, name, attempt, preview):
                 f"{action} ordinal={ordinal} bytes={size}",
                 file=sys.stdout if preview else sys.stderr,
             )
+            if sealed and not preview and "result" in os.listdir(journal):
+                try:
+                    with _directory(journal, "result") as work:
+                        staged = _inventory(work, "result/", device, verified=inventory["result"])
+                        removed = _discard(work, staged, False)
+                        os.rmdir("result", dir_fd=journal)
+                        print(f"removed journal ordinal={ordinal} bytes={removed}", file=sys.stderr)
+                except ValueError, OSError:
+                    print(f"retained protected journal ordinal={ordinal}", file=sys.stderr)
+            return True
+
+
+_ATTEMPT = re.compile(r"([1-9][0-9]{0,9})-([1-9][0-9]{0,18})\.(?:accepted|stale|interrupted)")
+
+
+def _size(fd):
+    total = 0
+    for name in os.listdir(fd):
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if stat.S_ISDIR(info.st_mode) and info.st_dev == os.fstat(fd).st_dev:
+            with _directory(fd, name) as child:
+                total += _size(child)
+        else:
+            total += info.st_size
+    return total
+
+
+def _clean_attempt(pg, plan, cfg, base, name, *, preview=False, retain=False):
+    match = _ATTEMPT.fullmatch(name)
+    if not match:
+        raise leases.PlanError("select one attempt from clean-preview")
+    ordinal, attempt = map(int, match.groups())
+    size = "unknown"
+    try:
+        with _directory(base, name) as fd:
+            size = _size(fd)
+        if not preview and not retain:
+            with (
+                _directory(base, "marks") as marks,
+                _directory(marks, str(ordinal)) as journal,
+                _existing_lock(journal, "lock"),
+            ):
+                if _clean_tree(pg, plan, ordinal, base, name, attempt, False, cfg, journal):
+                    return True
+    except OSError, ValueError, KeyError, RecursionError:
+        pass
+    print(
+        f"retained ordinal={ordinal} attempt={name} bytes={size}",
+        file=sys.stdout if preview else sys.stderr,
+    )
+    return False
 
 
 def clean_marks(pg, plan, spool, active, cfg, *, preview=False):
@@ -355,40 +540,21 @@ def clean_marks(pg, plan, spool, active, cfg, *, preview=False):
 
 
 def _clean_pending(pg, plan, base, busy, preview):
-    pending = {}
-    names = os.listdir(base)
-    for name in names:
-        if match := re.fullmatch(
-            r"([1-9][0-9]{0,9})-([1-9][0-9]{0,18})\.(?:stale|interrupted)", name
-        ):
-            ordinal, attempt = map(int, match.groups())
-            pending.setdefault(ordinal, []).append((name, attempt))
-    if "marks" not in names:
-        if pending:
-            print("retained work without journal locks", file=sys.stderr)
+    if "marks" not in os.listdir(base):
         return
     with _directory(base, "marks") as marks:
         for name in os.listdir(marks):
-            if re.fullmatch(r"[1-9][0-9]{0,9}", name):
-                pending.setdefault(int(name), [])
-        for ordinal in pending.keys() - busy:
+            if not re.fullmatch(r"[1-9][0-9]{0,9}", name) or int(name) in busy:
+                continue
             try:
-                with _directory(marks, str(ordinal)) as journal:
-                    work = [(base, path, attempt) for path, attempt in pending[ordinal]]
+                with _directory(marks, name) as journal:
                     if "result" in os.listdir(journal):
-                        work.append((journal, "result", None))
-                    if not work:
-                        continue
-                    with _existing_lock(journal, "lock"):
-                        for parent, path, attempt in work:
-                            try:
-                                _clean_tree(pg, plan, ordinal, parent, path, attempt, preview)
-                            except ValueError, OSError:
-                                print(f"retained protected work ordinal={ordinal}", file=sys.stderr)
+                        with _existing_lock(journal, "lock"):
+                            _clean_tree(pg, plan, int(name), journal, "result", None, preview)
             except BlockingIOError:
                 continue
-            except OSError:
-                print(f"retained unlocked work ordinal={ordinal}", file=sys.stderr)
+            except OSError, ValueError:
+                print(f"retained protected work ordinal={name}", file=sys.stderr)
 
 
 def _public_slot(worker):
@@ -665,7 +831,8 @@ def command(argv=None, *, prog=None):
         "adopt": "Adopt completed work from a closed store and release kept rows.",
         "status": "Print JSON totals, controls, errors and node counts.",
         "run": "Recover and supervise work until stopped, drained or complete.",
-        "clean-preview": "Show removable unsealed work on an idle node without deleting it.",
+        "clean-preview": "List retained attempts and sizes on an idle node without deleting anything.",
+        "clean-attempt": "Check and remove one selected local attempt on an idle node.",
         "pause": "Freeze children while renewing leases.",
         "resume": "Clear the control at the selected scope.",
         "drain": "Finish open jobs without claiming more, then exit.",
@@ -695,6 +862,7 @@ def command(argv=None, *, prog=None):
     parser.add_argument("--legacy", type=Path, help="Path to a frozen legacy harvest database.")
     parser.add_argument("--ordinal", type=int, help="Select a recording by its one-based ordinal.")
     parser.add_argument("--node", type=node_argument, help="Select a node by its operator label.")
+    parser.add_argument("--attempt", help="Exact attempt name from clean-preview.")
     parser.add_argument("--memory-mib", type=int, help="Set a new memory estimate for retry.")
     parser.add_argument("--clips", type=Path, help="Path to a closed single-machine clip store.")
     args = parser.parse_args(argv)
@@ -713,6 +881,7 @@ def command(argv=None, *, prog=None):
         "clips": ("load", "finalise"),
         "ordinal": ("load", "verify", "audit", "retry", "reject"),
         "memory_mib": ("retry",),
+        "attempt": ("clean-attempt",),
     }
     for name, actions in allowed.items():
         if (
@@ -721,6 +890,8 @@ def command(argv=None, *, prog=None):
             and args.action not in actions
         ):
             parser.error(f"--{name.replace('_', '-')} is not supported for {args.action}")
+    if args.action == "clean-attempt" and not _ATTEMPT.fullmatch(args.attempt or ""):
+        parser.error("select one --attempt from clean-preview")
     if args.ordinal is not None:
         if args.ordinal < 1:
             parser.error("--ordinal must be at least 1")
@@ -755,10 +926,15 @@ def command(argv=None, *, prog=None):
         from .changeover import guard
 
         guard(pg, plan, args.action)
-        if args.action == "clean-preview":
+        if args.action in ("clean-preview", "clean-attempt"):
             spool = Path(cfg["spool"]) / plan
             with _spool_fd(spool) as base, _existing_lock(base, "node.lock"):
-                _clean_pending(pg, plan, base, set(), True)
+                if args.action == "clean-preview":
+                    for name in sorted(os.listdir(base)):
+                        if _ATTEMPT.fullmatch(name):
+                            _clean_attempt(pg, plan, cfg, base, name, preview=True)
+                elif not _clean_attempt(pg, plan, cfg, base, args.attempt):
+                    raise leases.PlanError("cannot safely remove this attempt")
             return
         if args.action == "seed":
             prior = bundles.carry_over(args.legacy.absolute(), entries) if args.legacy else {}

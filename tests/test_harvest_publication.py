@@ -137,9 +137,12 @@ def test_crash_after_atomic_publish(node, monkeypatch):
 class Queue:
     """A completed second attempt, or a running first attempt already out of retries."""
 
+    autocommit = True
+    info = SimpleNamespace(transaction_status=0)
     done = True
     failed = False
     artifact = 2
+    digest = None
 
     def transaction(self):
         return nullcontext()
@@ -163,7 +166,9 @@ class Queue:
             return [(1,)] if self.done else []
         if "FOR UPDATE" in sql:
             assert "state='done'" in sql and "expires IS NULL" in sql
-            return SimpleNamespace(fetchone=lambda: (self.artifact,) if self.done else None)
+            return SimpleNamespace(
+                fetchone=lambda: (self.artifact, self.digest, "other") if self.done else None
+            )
         raise AssertionError(sql)
 
 
@@ -187,8 +192,6 @@ def test_sealed_timeout(node, monkeypatch, elapsed):
 
 
 class Accepted(Queue):
-    autocommit = True
-
     def execute(self, sql, params: tuple = ()):
         if "state=CASE" in sql:
             self.digest = params[7]
@@ -198,6 +201,27 @@ class Accepted(Queue):
             assert "state='done'" in sql and "expires IS NULL" in sql
             return SimpleNamespace(fetchone=lambda: (self.artifact, self.digest, "worker"))
         return super().execute(sql, params)
+
+
+def test_accepted_scene(node, tmp_path, monkeypatch):
+    from tests.test_harvest_cluster import example
+
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    row = example(tmp_path, 2)
+    source = Path(row["metadata"])
+    original = bundles.sha(source)
+    lease = leases.Lease(2, 1, 512, 1)
+    root = cluster.setup(node.cfg, node.plan, row, lease, 2, node.spool)
+    node.target.parents[2].mkdir()
+    recording.execute(root)
+    digest = progress.read(root / "receipt.json")["digest"]
+    pg = Accepted()
+    assert cluster.reconcile(pg, node.plan, node.cfg, root, lease)
+    cluster.clean_marks(pg, node.plan, node.spool, [], node.cfg)
+    bundles.verify(node.target.parents[1] / "2/1", digest)
+    assert bundles.sha(source) == original
+    assert not root.with_suffix(".accepted").exists()
+    assert not (node.spool / "marks/2/result").exists()
 
 
 def test_many_accepted_publications(node):
@@ -217,7 +241,10 @@ def test_many_accepted_publications(node):
     assert not list(node.spool.rglob("harvest.db")), "verified publications leaked private copies"
 
 
-@pytest.mark.parametrize("fault", ["damage", "missing", "digest", "attempt", "busy", "alias"])
+@pytest.mark.parametrize(
+    "fault",
+    ["damage", "missing", "digest", "attempt", "busy", "alias", "transaction", "store-lock"],
+)
 def test_retain_unconfirmed_publication(node, fault, capsys):
     class Uncertain(Accepted):
         def execute(self, sql, params: tuple = ()):
@@ -239,35 +266,62 @@ def test_retain_unconfirmed_publication(node, fault, capsys):
     elif fault == "alias":
         node.target.rename(node.target.with_name("other"))
         node.target.symlink_to(node.folder, target_is_directory=True)
-    with (node.marks / "lock").open("rb") as lock:
-        if fault == "busy":
+    pg = Uncertain()
+    if fault == "transaction":
+        pg.info = SimpleNamespace(transaction_status=2)
+    path = node.folder / "harvest.lock" if fault == "store-lock" else node.marks / "lock"
+    with path.open("a") as lock:
+        if fault in ("busy", "store-lock"):
             fcntl.flock(lock, fcntl.LOCK_EX)
-        assert cluster.reconcile(Uncertain(), node.plan, node.cfg, node.root, node.lease)
+        assert cluster.reconcile(pg, node.plan, node.cfg, node.root, node.lease)
     [manifest] = node.spool.rglob("manifest.json")
     bundles.verify(manifest.parent, digest)
     log = capsys.readouterr().err
     assert "ordinal=1" in log and "bytes=" in log and str(node.root) not in log
+    if fault == "damage":
+        (node.target / "harvest.db").write_bytes(b"synthetic")
+        assert manual(node, pg, node.root.with_suffix(".accepted"))
+        bundles.verify(node.target, digest)
+        assert not list(node.spool.rglob("manifest.json"))
+
+
+def winner(node, pg):
+    target = node.target.with_name("2")
+    target.mkdir(parents=True)
+    (target / "harvest.db").write_bytes(b"winner")
+    pg.digest = seal(SimpleNamespace(folder=target))
+    return target
+
+
+def manual(node, pg, attempt):
+    with cluster._spool_fd(node.spool) as base:
+        return cluster._clean_attempt(pg, node.plan, node.cfg, base, attempt.name)
 
 
 def test_expired_writer_and_unrelated_worker(node, capsys):
     stale = node.root.rename(node.root.with_suffix(".stale"))
     other = leases.Lease(2, 1, 1, 1)
     pg = Queue()
+    winner(node, pg)
     pg.done = False
 
     def clean(active):
         cluster.clean_marks(pg, node.plan, node.spool, active, node.cfg)
 
     clean([])
+    assert not manual(node, pg, stale)
     with (node.marks / "lock").open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         pg.done = True
         clean([other])
+        assert not manual(node, pg, stale)
         # A worker that slept through expiry can still finish writing its private spool.
         (stale / "result/harvest.db").write_bytes(b"awake")
     clean([node.lease, leases.Lease(1, 2, 1, 1)])
     assert (stale / "result/harvest.db").read_bytes() == b"awake"
     clean([other])
+    assert stale.exists(), "stale attempts require explicit selection"
+    assert manual(node, pg, stale)
     assert not stale.exists()
     log = capsys.readouterr().err
     assert "ordinal=1" in log and "bytes=" in log and str(node.root) not in log
@@ -276,6 +330,7 @@ def test_expired_writer_and_unrelated_worker(node, capsys):
 @pytest.mark.parametrize("protected", ["sealed", "accepted", "symlink", "hardlink", "unknown"])
 def test_retain_uncertain_or_protected_work(node, protected):
     pg = Queue()
+    winner(node, pg)
     original = node.spool.parent / "original"
     original.write_bytes(b"keep")
     if protected == "sealed":
@@ -291,6 +346,7 @@ def test_retain_uncertain_or_protected_work(node, protected):
         (node.folder / "unknown").write_bytes(b"keep")
     stale = node.root.rename(node.root.with_suffix(".interrupted"))
     cluster.clean_marks(pg, node.plan, node.spool, [], node.cfg)
+    assert not manual(node, pg, stale)
     assert (stale / "result/harvest.db").exists()
     assert original.read_bytes() == b"keep"
 
@@ -319,7 +375,9 @@ def test_seal_arriving_during_lease_recheck(node):
                 seal(node)
             return super().execute(sql, params)
 
-    cluster.clean_marks(LateSeal(), node.plan, node.spool, [], node.cfg)
+    pg = LateSeal()
+    winner(node, pg)
+    assert not manual(node, pg, stale)
     bundles.verify(node.folder, bundles.sha(node.folder / "manifest.json"))
 
 
@@ -333,7 +391,20 @@ def test_retain_linked_spool(node):
 
 def test_cleanup_preview(node, tmp_path, monkeypatch, capsys):
     stale = node.root.rename(node.root.with_suffix(".stale"))
-    monkeypatch.setattr(cluster, "connect", lambda cfg: nullcontext(Queue()))
+    pg = Queue()
+    target = winner(node, pg)
+    monkeypatch.setattr(cluster, "connect", lambda cfg: nullcontext(pg))
     assert cli.main(["cluster", str(tmp_path / "settings"), "clean-preview"]) == 0
     assert (stale / "result/harvest.db").read_bytes() == b"synthetic"
-    assert "ordinal=1" in capsys.readouterr().out
+    listing = capsys.readouterr().out
+    assert "ordinal=1" in listing and "attempt=1-1.stale" in listing and "bytes=" in listing
+    args = ["cluster", str(tmp_path / "settings"), "clean-attempt", "--attempt"]
+    with pytest.raises(SystemExit):
+        cli.main([*args, "../1-1.stale"])
+    (target / "harvest.db").write_bytes(b"damaged")
+    with pytest.raises(SystemExit):
+        cli.main([*args, stale.name])
+    assert stale.exists()
+    (target / "harvest.db").write_bytes(b"winner")
+    assert cli.main([*args, stale.name]) == 0
+    assert not stale.exists()

@@ -558,6 +558,35 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5433:127.0.0.1:5433 FIRST
 Run the [second worker commands](shared-harvest.md#add-the-second-worker)
 on the second host. Run the controls, loader and viewer on the first.
 
+## Check local harvest space
+
+A storage outage no longer holds a worker indefinitely. After the last
+publication retry, fix the storage problem before retrying the failed job.
+A sealed result without a receipt is not a completed job.
+
+When a node reports retained bytes, stop that node and list its local
+attempts. Use its own settings and the same plan and results mount.
+
+```sh
+airsweeper cluster NODE.json clean-preview
+```
+
+The list shows sizes, not permission to delete. Check the reason for a
+missing or damaged published copy first. Restore the share if necessary.
+To check one entry again and remove it only if safe, substitute the exact
+attempt name from the list:
+
+```sh
+airsweeper cluster NODE.json clean-attempt --attempt 1-2.accepted
+```
+
+The command checks the completed job and reads the published result again.
+It refuses a busy node, an uncertain copy or a sealed losing attempt.
+Stale and interrupted attempts are never removed automatically. Only known
+unsealed working files for a completed ordinal can be cleared from those
+attempts. A refusal leaves the attempt for investigation. Never clear a
+spool by deleting its contents or move files out of the results mount.
+
 ## Move a shared harvest to another release
 
 Use the new installation for all the commands below. Keep the exact same plan
