@@ -183,13 +183,19 @@ The number beside **Alerts** counts rules with unread matches. The viewer checks
 
 The webhook is off by default. To enable it, set [`viewer.alert_webhook`](../configuration.md) and restart the viewer with editing enabled. Use an HTTP or HTTPS URL with a literal loopback, private IPv4 or unique local IPv6 address and a path. Names, credentials, query strings, fragments and redirects are refused.
 
-The worker combines new matches across rules in one JSON POST per minute at most. A transmission matching two rules counts once for each. The listener resolves the link against the viewer's address. No rule name, search, identifier or received text is sent.
+For more listeners, add a `[[viewer.alert_targets]]` table per destination. Set `url` to the exact local endpoint. To authenticate, put the whole Authorization header value on one line in an owner-only file (mode 600) and set `authorization_file` to its path. Use HTTPS for credentials. The browser never sees these settings. Choose at most eight distinct URLs in total.
+
+For a private ntfy topic, set `url` to the topic URL and `ntfy_viewer` to the viewer's local base URL. This sends a plain count with a fixed title, normal priority and a Click link to Alerts instead of JSON. Keep the ntfy server and its notifications local. In Alerts choose **Test delivery** to queue a zero count for each configured listener. Refresh to see how many deliveries are pending and how many of those are retrying.
+
+About once a minute the worker combines new matches across rules into a single JSON POST per ordinary listener. Retries can arrive separately. A transmission matching two rules counts once for each. The listener resolves the link against the viewer's address. No rule name, search, identifier or received text is sent.
 
 ```json
 {"title":"airsweeper alerts","count":3,"link":"/#/alerts"}
 ```
 
-Marking a summary seen or turning it off before the next delivery clears its pending count. The worker tries a delivery once. If the listener is down, the unread summary stays in the viewer.
+Marking a summary seen or turning it off clears matches that the worker has not yet queued. Once queued, a count survives changes to the inbox and restarts. If the listener fails, the worker retries after one to two minutes. The delay doubles up to an hour. Clearing the setting pauses delivery. Queued counts wait for the same URL, including the path, to be enabled again.
+
+A listener can receive the same count twice if its reply is lost, the worker stops before recording success or you restore a backup with queued counts. Treat the notification as a prompt to check the inbox, not a running total.
 
 ## Automatic rules
 

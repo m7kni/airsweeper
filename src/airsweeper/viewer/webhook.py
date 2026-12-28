@@ -2,10 +2,29 @@
 
 import http.client
 import json
+from dataclasses import dataclass, field
 from ipaddress import IPv4Address, ip_address
 from urllib.parse import SplitResult, urlsplit
 
 from airsweeper.config import ConfigError
+
+
+@dataclass(frozen=True, slots=True)
+class Listener:
+    url: str
+    ntfy_viewer: str = ""
+    authorization: str = field(default="", repr=False)
+
+    def __post_init__(self) -> None:
+        url = destination(self.url)
+        if self.ntfy_viewer:
+            destination(self.ntfy_viewer)
+            if not url.path.strip("/"):
+                raise ConfigError("An ntfy target needs a topic path.")
+        if self.authorization and not (
+            self.authorization.isascii() and self.authorization.isprintable()
+        ):
+            raise ConfigError("Authorization must be a single printable ASCII line.")
 
 
 def destination(value: str) -> SplitResult:
@@ -40,15 +59,29 @@ def destination(value: str) -> SplitResult:
     )
 
 
-def send(value: str, count: int, link: str) -> None:
+def send(value: str | Listener, count: int, link: str) -> None:
     """One attempt. Avoid redirect handling, environment proxies and response bodies."""
-    url = destination(value)
+    listener = Listener(value) if isinstance(value, str) else value
+    url = destination(listener.url)
     assert url.hostname
     connect = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
     connection = connect(url.hostname, url.port, timeout=3)
     try:
-        payload = json.dumps({"title": "airsweeper alerts", "count": count, "link": link})
-        connection.request("POST", url.path or "/", payload, {"Content-Type": "application/json"})
+        title = "airsweeper alerts"
+        if listener.ntfy_viewer:
+            headers = {
+                "Title": title,
+                "Priority": "3",
+                "Click": listener.ntfy_viewer.rstrip("/") + link,
+                "Content-Type": "text/plain",
+            }
+            payload = f"Alert matches: {count}"
+        else:
+            headers = {"Content-Type": "application/json"}
+            payload = json.dumps({"title": title, "count": count, "link": link})
+        if listener.authorization:
+            headers["Authorization"] = listener.authorization
+        connection.request("POST", url.path or "/", payload, headers)
         with connection.getresponse() as reply:
             if not 200 <= reply.status < 300:
                 raise OSError("The local alert listener did not accept the summary.")

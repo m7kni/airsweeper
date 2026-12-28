@@ -1,5 +1,6 @@
 """Invented imports through the alert preview, worker and shared inbox."""
 
+import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -9,11 +10,13 @@ from threading import Thread
 from time import monotonic, sleep
 
 import pytest
+from psycopg.errors import CheckViolation
 from starlette.testclient import TestClient
 
 from airsweeper.config import load as config
 from airsweeper.harvest import replica
-from airsweeper.viewer import jobs
+from airsweeper.viewer import alert_delivery, jobs, worker
+from airsweeper.viewer.db import Database
 from airsweeper.viewer.refresh import alerts, search_items
 from airsweeper.viewer.settings import resolve
 from tests.viewer.data import Recording, calls
@@ -541,6 +544,131 @@ def test_digest_survives_listener_outage(world: World, monkeypatch: pytest.Monke
             server.shutdown()
             listener.join(5)
     assert received == [{"title": "airsweeper alerts", "count": 2, "link": "/#/alerts"}] * 2
+    assert not world.pg.execute("SELECT FROM viewer.alert_delivery").fetchall()
+
+
+def test_ntfy_and_json_targets_share_counts_not_content(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    received = []
+
+    class Listener(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            received.append((self.path, self.headers, body))
+            self.send_response(204)
+            self.end_headers()
+
+    auth = world.folder / "header"
+    auth.write_text("Example invented")
+    auth.chmod(0o600)
+    with HTTPServer(("127.0.0.1", 0), Listener) as server:
+        url = f"http://127.0.0.1:{server.server_port}"
+        with world.config.open("a") as file:
+            file.write(f"""alert_webhook='{url}/digest'
+[[viewer.alert_targets]]
+url='{url}/topic'
+ntfy_viewer='http://127.0.0.1:8090/'
+authorization_file='header'
+""")
+        world.settings = resolve(config(world.config).viewer, world.folder)
+        monkeypatch.setattr(jobs, "settings", world.settings)
+        client = world.browser()
+        enable(client, name="Private", when="word", word="lantern")
+        world.load("batch", ("paper lantern", 1), ("blue lantern", 2))
+        catch_up(world)
+        listener = Thread(target=server.serve_forever, daemon=True)
+        listener.start()
+        try:
+            on(world, alerts.notify)
+            post(client, "/test", {})
+            assert client.get(ROOT).json()["delivery"] == {"targets": 2, "queued": 2, "retrying": 0}
+            on(world, alerts.deliver)
+            assert client.get(ROOT).json()["delivery"]["queued"] == 0
+        finally:
+            server.shutdown()
+            listener.join(5)
+    assert [path for path, _, _ in received] == ["/digest", "/topic"] * 2
+    for offset, count in [(0, 2), (2, 0)]:
+        _, headers, payload = received[offset]
+        assert "Authorization" not in headers and json.loads(payload)["count"] == count
+        _, headers, payload = received[offset + 1]
+        assert headers["Authorization"] == "Example invented"
+        assert headers["Title"] == "airsweeper alerts" and headers["Priority"] == "3"
+        assert headers["Click"] == "http://127.0.0.1:8090/#/alerts"
+        assert payload == f"Alert matches: {count}".encode()
+
+
+def test_enqueue_failure_preserves_pending_matches(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = []
+    url = "http://127.0.0.1/digest"
+    monkeypatch.setattr(jobs, "settings", replace(world.settings, alert_webhook=url))
+    monkeypatch.setattr(alerts.webhook, "send", lambda url, count, path: sent.append(count))
+    enable(world.browser(), name="Pages", when="word", word="lantern")
+    world.load("batch", ("red lantern", 1), ("green lantern", 2))
+    catch_up(world)
+    world.pg.execute("ALTER TABLE viewer.alert_delivery ADD CONSTRAINT refuse CHECK (false)")
+    with pytest.raises(CheckViolation):
+        on(world, alerts.notify)
+    assert not sent
+    assert world.pg.execute("SELECT pending FROM viewer.follow").fetchall() == [(2,)]
+    world.pg.execute("ALTER TABLE viewer.alert_delivery DROP CONSTRAINT refuse")
+    on(world, alerts.notify)
+    on(world, alerts.notify)
+    assert sent == [2]
+    assert world.pg.execute("SELECT pending FROM viewer.follow").fetchall() == [(0,)]
+    assert not world.pg.execute("SELECT FROM viewer.alert_delivery").fetchall()
+
+
+def test_worker_recovers_a_digest_without_new_matches(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url = "http://127.0.0.1/digest"
+    settings = replace(world.settings, alert_webhook=url)
+    monkeypatch.setattr(jobs, "settings", settings)
+    # Run the registered delivery check alone, without the inbox or other refresh work.
+    monkeypatch.setattr(jobs, "TICKS", [pair for pair in jobs.TICKS if pair[1] is alerts.deliver])
+    world.pg.execute(
+        "INSERT INTO viewer.alert_delivery(target,count) VALUES(%s,5)",
+        (alert_delivery.target(url),),
+    )
+    sent = []
+
+    async def run(db: Database) -> None:
+        loop = asyncio.get_running_loop()
+        lanes = worker._Lanes(settings)
+
+        def accept(destination: str, count: int, path: str) -> None:
+            sent.append((destination, count, path))
+            loop.call_soon_threadsafe(lanes.stop.set)
+
+        monkeypatch.setattr(alerts.webhook, "send", accept)
+        await asyncio.wait_for(lanes.ticks(db), 5)
+
+    on(world, run)
+    assert sent == [(url, 5, "/#/alerts")]
+    assert not world.pg.execute("SELECT FROM viewer.alert_delivery").fetchall()
+
+
+def test_expired_delivery_cannot_clear_another_lease(world: World) -> None:
+    target = alert_delivery.target("http://127.0.0.1/digest")
+    other = alert_delivery.target("http://127.0.0.1/other")
+    world.pg.execute("INSERT INTO viewer.alert_delivery(target,count) VALUES(%s,3)", (target,))
+    assert on(world, lambda db: alerts._claim(db, other)) is None
+    first = on(world, lambda db: alerts._claim(db, target))
+    assert first.count == 3
+    assert on(world, lambda db: alerts._claim(db, target)) is None
+    world.pg.execute("UPDATE viewer.alert_delivery SET due=now()")
+    second = on(world, lambda db: alerts._claim(db, target))
+    assert second.count == 3 and second.token != first.token
+    on(world, lambda db: alerts._finish(db, first.token, timedelta(seconds=100)))
+    on(world, lambda db: alerts._finish(db, first.token, None))
+    assert world.pg.execute("SELECT token,failures FROM viewer.alert_delivery").fetchall() == [
+        (second.token, 0)
+    ]
+    on(world, lambda db: alerts._finish(db, second.token, None))
     assert not world.pg.execute("SELECT FROM viewer.alert_delivery").fetchall()
 
 

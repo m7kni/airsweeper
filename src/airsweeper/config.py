@@ -60,6 +60,13 @@ EXPORT_LIMIT_BYTES = 16 << 30
 
 
 @dataclass(frozen=True, slots=True)
+class AlertTarget:
+    url: str
+    ntfy_viewer: str = ""
+    authorization_file: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class Viewer:
     listen: str = "127.0.0.1"
     port: int = 8090
@@ -74,6 +81,7 @@ class Viewer:
     export_limit_bytes: int = EXPORT_LIMIT_BYTES
     map_file: str = ""
     alert_webhook: str = ""
+    alert_targets: tuple[AlertTarget, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
