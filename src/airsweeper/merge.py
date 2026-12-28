@@ -36,12 +36,15 @@ class _Group:
     high: int = 0
     wide_limit: float = float("inf")
 
+    mixed_names: bool = False
     first_by_radio: dict[int, int] = field(default_factory=dict)
     narrower: list[int] = field(default_factory=list)
     wider: list[int] = field(default_factory=list)
 
     def add(self, row: sqlite3.Row) -> None:
         self.observations.append(row)
+        if row["type"] != self.observations[0]["type"]:
+            self.mixed_names = True
         # Input is sorted by centre, not width. Index the middle pair directly
         # and maintain the width median in two heaps in O(log n) per visit.
         n = len(self.observations)
@@ -76,7 +79,9 @@ def same(centre: float, width: float, other_centre: float, other_width: float) -
     )
 
 
-def _narrow_match(group: _Group, row: sqlite3.Row, radio: int | None, clock: int) -> bool:
+def _narrow_match(
+    group: _Group, row: sqlite3.Row, radio: int | None, clock: int, mixed: bool
+) -> bool:
     first = group.observations[0]
     # One or two lines cannot be matched by comb spacing. Keep their
     # aggregate separate from a radio on the same channel.
@@ -96,7 +101,7 @@ def _narrow_match(group: _Group, row: sqlite3.Row, radio: int | None, clock: int
         return True
     # Only independent clocks can explain a larger shift. Keep width checks,
     # and never widen matching for different names or aggregate lines.
-    if row["teeth"] or row["type"] != first["type"] or span > clock:
+    if mixed or group.mixed_names or row["teeth"] or row["type"] != first["type"] or span > clock:
         return False
     if anchor is not None and (len(group.first_by_radio) == 1 or centre - anchor > near):
         return False
@@ -163,7 +168,22 @@ def cluster(rows: list[sqlite3.Row], taxonomy: Taxonomy) -> list[_Group]:
     # A sqlite3.Row iterates over values. Older projections omit the receiver.
     columns = rows[0].keys() if rows else []
     has_radio = "radio" in columns
-    for row in sorted(rows, key=by_frequency):
+    ordered = sorted(rows, key=by_frequency)
+    # A tied visit may be the first to reach a group at a lower frequency.
+    # Look ahead once so its storage id cannot decide which name gets clock slack.
+    mixed_centres: set[int] = set()
+    if has_radio:
+        singles = (
+            visit
+            for visit in ordered
+            if not visit["teeth"] and not (visit["type"] and taxonomy[visit["type"]].wide)
+        )
+        mixed_centres = {
+            a["centre_hz"]
+            for a, b in itertools.pairwise(singles)
+            if a["centre_hz"] == b["centre_hz"] and a["type"] != b["type"]
+        }
+    for row in ordered:
         kind = row["type"]
         if row["teeth"] and len(json.loads(row["teeth"])) > 2:
             spacing = _spacing(row)
@@ -203,13 +223,14 @@ def cluster(rows: list[sqlite3.Row], taxonomy: Taxonomy) -> list[_Group]:
             continue
         radio = row["radio"] if has_radio else None
         clock = round(centre * CLOCK_PPM / 1_000_000) if radio is not None else 0
+        mixed = centre in mixed_centres
         reach = max(_near(width), clock)
         best = None
         for group in reversed(narrow[-60:]):
             away = abs(group.centre - centre)
             if away > reach or (best is not None and away >= best[0]):
                 continue
-            if _narrow_match(group, row, radio, clock):
+            if _narrow_match(group, row, radio, clock, mixed):
                 best = (away, group)
         if best:
             group = best[1]
