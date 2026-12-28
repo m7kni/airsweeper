@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import numpy as np
 import pytest
 
@@ -29,6 +31,23 @@ from tests import harness
 MINE = ["srd", "srd-split", "sigfox"]
 AUDIO = 48_000
 RATE = 1_200_000  # of a scene with one signal; less than usual, to save time
+
+
+def test_box_avoids_grid_searches() -> None:
+    """Even fractional symbol windows have known neighbours on the sample grid."""
+    track = np.angle(synth_srd.zwave_burst(np.random.default_rng(5), "R2"))
+    total = np.r_[0.0, track.cumsum(dtype=np.float64)]
+    grid = np.arange(total.size)
+    centres = grid[:-1] + 0.5
+    for width in (1.0, 2.0, 5.0, 0.75, 500_000 / 19_200, 2 * track.size + 1):
+        expected = (
+            np.interp(centres + width / 2, grid, total)
+            - np.interp(centres - width / 2, grid, total)
+        ) / width
+        with patch.object(np, "interp", wraps=np.interp) as search:
+            actual = srd._box(track, width)
+        np.testing.assert_array_equal(actual, expected)
+        assert search.call_count == 0, "box smoothing searched a uniform grid"
 
 
 def test_bursts_stop_at_the_join_even_when_both_pieces_are_active() -> None:
