@@ -24,7 +24,7 @@ from airsweeper import diagnostics, dmr_keyring, listen_dmr, listen_fields, tele
 from airsweeper.channel import Channel
 from airsweeper.detectors import detectors, missing_programs
 from airsweeper.detectors.base import ChannelDetector, Context
-from airsweeper.detectors.broadcast import BroadcastFm, Service
+from airsweeper.detectors.broadcast import BroadcastFm, RdsChecks, Service
 from airsweeper.detectors.mains import MainsBurst
 from airsweeper.model import Certainty, Evidence
 from airsweeper.naming import check
@@ -1194,11 +1194,14 @@ def _scan(
                             detector = readers[name]
                             onsets: list[int] = []
                             service: Service = {}
-                            evidence_rows = (
-                                detector.examine(channel, context, service=service)
-                                if isinstance(detector, BroadcastFm)
-                                else detector.examine(channel, context)
-                            )
+                            rds_checks = None
+                            if isinstance(detector, BroadcastFm):
+                                rds_checks = RdsChecks()
+                                evidence_rows = detector.examine(
+                                    channel, context, service=service, checks=rds_checks
+                                )
+                            else:
+                                evidence_rows = detector.examine(channel, context)
                             for item in evidence_rows:
                                 keep = detector.types if work.retain else ()
                                 evidence = check(
@@ -1251,6 +1254,11 @@ def _scan(
                                                 event_index=len(out),
                                             )
                                         out.append((kind, message))
+                            # Count the examination once, not once per FM and RDS observation.
+                            if rds_checks is not None and rds_checks.counts is not None:
+                                passed, failed = rds_checks.counts
+                                row.checked_words += passed
+                                row.failures = (row.failures or 0) + failed
                             if onsets:
                                 mains_onsets[request] = onsets
                     # A stateful reader may require earlier input to verify a

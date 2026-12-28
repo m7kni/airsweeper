@@ -11,6 +11,7 @@ has a chance of 2^-50 at each place it is tried, and it is tried at fewer than 1
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from typing import Literal, TypedDict
 
 import numpy as np
@@ -26,6 +27,7 @@ PILOT_DB = 12.0
 PILOT_DEVIATION_HZ = (4_000.0, 11_000.0)  # 6 to 7.5 kHz by the standard
 QUICK_S = 0.5
 RDS_S = 4.0
+MIN_RDS_RATE = 120_000
 RDS_SPS = 16
 CYCLES_A_BIT = 48  # the bit clock is the subcarrier divided by 48
 BLOCK = 26
@@ -234,7 +236,7 @@ def blocks_with_checks(
     iq: NDArray[np.complex64], rate: int, *, stereo: bool = False
 ) -> tuple[list[tuple[int, int]], tuple[int, int]]:
     """Count one offset check per whole block only when the five-word lock holds."""
-    if rate < 120_000 or iq.size < MIN_RDS_S * rate:
+    if rate < MIN_RDS_RATE or iq.size < MIN_RDS_S * rate:
         return [], (0, 0)
     multiplex = _frequency(iq, rate)
     if iq.size < 0.2 * rate and abs(np.mean(multiplex)) > 10000:
@@ -253,6 +255,13 @@ def blocks_with_checks(
     return found, (len(found), slots - len(found))
 
 
+@dataclass
+class RdsChecks:
+    """One examination's block totals, unavailable below the RDS sample rate."""
+
+    counts: tuple[int, int] | None = None
+
+
 class BroadcastFm:
     name = "broadcast-fm"
     version = 4
@@ -269,12 +278,19 @@ class BroadcastFm:
         return 55_000 <= candidate.width_hz <= 400_000 and candidate.longest_s >= MIN_RDS_S
 
     def examine(
-        self, subject: Channel, context: Context, *, service: Service | None = None
+        self,
+        subject: Channel,
+        context: Context,
+        *,
+        service: Service | None = None,
+        checks: RdsChecks | None = None,
     ) -> Iterable[Evidence]:
         """Supply an empty service for metadata-only reads, without assembling any text."""
         rate = subject.rate_hz
+        if checks is not None:
+            checks.counts = (0, 0) if rate >= MIN_RDS_RATE else None
         iq = _start(subject, QUICK_S)
-        if rate < 120_000 or iq.size < MIN_RDS_S * rate:
+        if rate < MIN_RDS_RATE or iq.size < MIN_RDS_S * rate:
             return
         multiplex = _frequency(iq, rate)
         # A short, off-centre cut can still contain a valid adjacent programme.
@@ -294,12 +310,12 @@ class BroadcastFm:
         if iq.size < 0.2 * rate:
             # A short pilot alone can leak in from a neighbouring programme.
             if stereo:
-                yield from self._rds(subject, stereo, service)
+                yield from self._rds(subject, stereo, service, checks)
             return
         if stereo and deviation > 100:
             # Wide digital signals can mimic the pilot. Above the mono deviation
             # ceiling, require independent evidence from checked RDS blocks.
-            yield from self._rds(subject, stereo, service)
+            yield from self._rds(subject, stereo, service, checks)
             return
         if stereo:
             yield Evidence(
@@ -317,7 +333,7 @@ class BroadcastFm:
                 0.0,
                 {"stereo": False, "deviation": round(deviation, 1)},
             )
-        yield from self._rds(subject, stereo, service)
+        yield from self._rds(subject, stereo, service, checks)
 
     def _programme(
         self,
@@ -337,8 +353,12 @@ class BroadcastFm:
         above = float(power[(freqs > 17_000) & (freqs < 27_000)].sum())
         return wobble < 0.06 and 15 <= deviation_khz <= 100 and low > high > 0 and low > 30 * above
 
-    def _rds(self, channel: Channel, stereo: bool, service: Service | None) -> Iterable[Evidence]:
-        found = checked_blocks(_start(channel, RDS_S), channel.rate_hz, stereo=stereo)
+    def _rds(
+        self, channel: Channel, stereo: bool, service: Service | None, checks: RdsChecks | None
+    ) -> Iterable[Evidence]:
+        found, counts = blocks_with_checks(_start(channel, RDS_S), channel.rate_hz, stereo=stereo)
+        if checks is not None:
+            checks.counts = counts
         if not found:
             return
         good = len(found)
