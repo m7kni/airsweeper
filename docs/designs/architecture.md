@@ -1872,6 +1872,12 @@ views. A recording replacement can change local event ids but not the source
 key. The browser index records reader ownership even when a reader found
 nothing. Reverting selects the original sources without decoding.
 
+A move limited to named ordinals can leave unfinished recordings out of the
+new queue. The plan keeps its original numbering. The move stores these gaps
+and the reason after its two release inventories. The next preview accepts
+only these gaps and treats them as unfinished work. Finished recordings
+kept by choice retain their full reader index and existing replica rows.
+
 ### Queue and replica
 
 `harvest/leases.py` installs the queue at seed time. All times come from the

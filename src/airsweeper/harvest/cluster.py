@@ -367,7 +367,7 @@ def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover):
     telemetry.update(
         files_done=stats.get("done", 0),
         files_open=len(active),
-        files_waiting=len(entries) - stats.get("done", 0),
+        files_waiting=sum(stats.get(state, 0) for state in ("ready", "kept", "running", "error")),
         paused=int(mode == "pause"),
         worker_idle={worker["slot"]: worker["idle_seconds"] for worker in workers},
     )
@@ -653,7 +653,13 @@ def command(argv=None):
         elif args.action != "status":
             leases.control(pg, plan, "" if args.all else args.node or cfg["node"], args.action)
         stats = leases.counts(pg, plan)
-        stats.update(mode=leases.mode_of(pg, plan, cfg["node"]), plan=plan, total=len(entries))
+        stats.update(
+            mode=leases.mode_of(pg, plan, cfg["node"]),
+            plan=plan,
+            total=sum(
+                stats.get(state, 0) for state in ("ready", "kept", "running", "error", "done")
+            ),
+        )
         if args.action == "status":
             stats["errors"] = list(
                 pg.execute(

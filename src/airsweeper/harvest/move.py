@@ -267,20 +267,26 @@ def _decide(entry, sources, new, *, rerun, keep):
 
 def summary(entries, decisions):
     counts = Counter()
+    recordings = {"kept": 0, "rerun": 0, "left_out": 0}
     totals = {"fetch_bytes": 0, "cost": 0, "unknown_fetch_bytes": 0, "unknown_cost": 0}
     for entry, decision in zip(entries, decisions, strict=True):
         actions = [r["action"] for r in decision["readers"].values()]
         counts.update(actions)
         if "rerun" in actions:
+            recordings["rerun"] += 1
             for key in ("fetch_bytes", "cost"):
                 if key in entry:
                     totals[key] += entry[key]
                 else:
                     totals["unknown_" + key] += 1
-    return {"counts": dict(counts), **totals}
+        elif decision["prior"] == "done":
+            recordings["kept"] += 1
+        else:
+            recordings["left_out"] += 1
+    return {"counts": dict(counts), "recording_counts": recordings, **totals}
 
 
-def _inspect(entry, layers, inputs, releases, new, options):
+def _inspect(entry, layers, inputs, releases, new, options, keep_others):
     """Check the release, stamp and work that actually supplied each reader."""
     sources = {}
     with ExitStack() as stack:
@@ -303,6 +309,16 @@ def _inspect(entry, layers, inputs, releases, new, options):
                 arithmetic = json.loads((folder / "manifest.json").read_bytes())["arithmetic"]
             for name in names:
                 sources[name] = db, releases[layer["plan"]], legacy, arithmetic
+        if keep_others:
+            # Authenticate the whole accepted result even when its original is offline.
+            return {
+                "keep_others": True,
+                "dependencies": [],
+                "readers": {
+                    name: {"action": "kept, not proved", "reason": keep_others}
+                    for name in sorted(sources)
+                },
+            }
         return _decide(entry, sources, new, **options)
 
 
@@ -315,8 +331,8 @@ def inspect_plan(pg, cfg, entries, old, new, args):
            FROM radio.harvest_job WHERE plan=%s ORDER BY ordinal""",
         (plan,),
     ).fetchall()
-    if [r[0] for r in rows] != list(range(1, len(entries) + 1)):
-        raise ValueError("incomplete source queue")
+    if args.keep_others is not None and (not args.ordinal or not args.keep_others.strip()):
+        raise ValueError("--keep-others needs --ordinal and a reason")
     selected = set(args.ordinal or range(1, len(entries) + 1))
     if selected - set(range(1, len(entries) + 1)):
         raise ValueError("unknown ordinal")
@@ -340,9 +356,32 @@ def inspect_plan(pg, cfg, entries, old, new, args):
         base = {job["ordinal"]: job for job in changeover.recordings(pg, chain)}
         if set(base) != {r[0] for r in rows}:
             raise leases.PlanError("incomplete accepted index")
+        # Previously omitted ordinals still belong to the input plan. Only
+        # explicit omissions may fill gaps in the accepted queue.
+        if len(evidence[plan]) > 2:
+            rows.extend(
+                (i, "left out", None, None, None, False) for i in evidence[plan][2]["left_out"]
+            )
+            rows.sort(key=lambda row: row[0])
+    if [r[0] for r in rows] != list(range(1, len(entries) + 1)):
+        raise ValueError("incomplete source queue")
     decisions = []
     snapshots = {}
     for (i, state, digest, artifact, legacy, loaded), entry in zip(rows, entries, strict=True):
+        other = args.keep_others if i not in selected else None
+        if other and state != "done":
+            decisions.append(
+                {
+                    "ordinal": i,
+                    "prior": state,
+                    "loaded": loaded,
+                    "legacy": False,
+                    "readers": {},
+                    "dependencies": [],
+                    "left_out": other,
+                }
+            )
+            continue
         options = {
             "rerun": set(args.rerun) if i in selected else set(),
             "keep": keep if i in selected else {},
@@ -357,7 +396,7 @@ def inspect_plan(pg, cfg, entries, old, new, args):
             with overlay.sources(
                 Path(cfg["results"]), i, layers, args.legacy, snapshots=snapshots
             ) as inputs:
-                decision = _inspect(entry, layers, inputs, releases, new, options)
+                decision = _inspect(entry, layers, inputs, releases, new, options, other)
             kept, rerun = changeover.select(layers, decision["readers"])
             if len(kept) + bool(rerun) > overlay.MAX_SOURCES:
                 raise leases.PlanError(f"rerun more readers together at ordinal {i}")
@@ -394,6 +433,11 @@ def command(argv=None):
     preview.add_argument("--ordinal", type=int, action="append")
     preview.add_argument("--rerun", action="append", default=[])
     preview.add_argument("--keep", nargs=2, action="append", metavar=("READER", "REASON"))
+    preview.add_argument(
+        "--keep-others",
+        metavar="REASON",
+        help="Keep finished recordings outside --ordinal and leave other unfinished recordings out.",
+    )
     preview.add_argument("--legacy", type=Path)
     actions.add_parser("dry-run", parents=[preview])
     stage = actions.add_parser("stage", parents=[preview])

@@ -109,9 +109,15 @@ def stage(pg, cfg, entries, report, evidence, expand, base):
         published = dict(pg.execute("SELECT source,digest FROM radio.harvest_source"))
     completed = {}
     selections = []
-    for (i, state, digest, artifact, legacy, loaded), decision in zip(
-        rows, report["recordings"], strict=True
-    ):
+    prior_jobs = {i: values for i, *values in rows}
+    left_out = []
+    for decision in report["recordings"]:
+        i = decision["ordinal"]
+        state, digest, artifact, legacy, loaded = prior_jobs.get(
+            i, ("left out", None, None, None, False)
+        )
+        if state != decision["prior"]:
+            raise leases.PlanError(f"source changed at ordinal {i}")
         if state in {"running", "kept"}:
             raise leases.PlanError("finish open leases and reservations first")
         # An accepted job can have no attempt of its own, or only a subset
@@ -119,7 +125,7 @@ def stage(pg, cfg, entries, report, evidence, expand, base):
         prior = (digest, artifact, legacy)
         frozen = decision
         expected = digest if loaded else None
-        if base:
+        if i in base:
             if state != "done" or not loaded:
                 raise leases.PlanError(f"incomplete accepted job at ordinal {i}")
             frozen = {**decision, "base": base[i], "prior_job": prior}
@@ -132,13 +138,23 @@ def stage(pg, cfg, entries, report, evidence, expand, base):
             raise leases.PlanError(
                 f"finish and load the previous queue replacement at ordinal {i}, then drain and stage again"
             )
+        if decision.get("left_out"):
+            left_out.append(i)
+            continue
         if not any(d["action"] == "rerun" for d in decision["readers"].values()):
             if digest is None:
                 raise leases.PlanError(f"unfinished recording unavailable at ordinal {i}")
             completed[i] = digest, legacy
         selections.append((plan, i, *prior, loaded, json.dumps(frozen)))
     pg.execute(move_schema.SCHEMA, prepare=False)
-    leases.seed(pg, plan, entries, completed, nodes=cfg.get("nodes", {cfg["node"]: cfg}))
+    leases.seed(
+        pg, plan, entries, completed, nodes=cfg.get("nodes", {cfg["node"]: cfg}), omit=set(left_out)
+    )
+    if left_out:
+        # Keep the two release inventories in their original positions. A later
+        # move must distinguish a deliberate gap from a damaged source queue.
+        reason = report["recordings"][left_out[0] - 1]["left_out"]
+        evidence = [*evidence, {"left_out": left_out, "reason": reason}]
     pg.execute(
         "INSERT INTO radio.harvest_move(plan,previous,evidence) VALUES(%s,%s,%s)",
         (plan, previous, json.dumps(evidence)),
@@ -186,10 +202,11 @@ def _publish(pg, cfg, plan, previous, original, i, legacy, revert, snapshots):
         row = pg.execute(
             f"""SELECT s.prior_digest,s.prior_artifact,s.prior_legacy,s.prior_loaded,s.decision,
                 j.state,j.artifact,j.digest,j.loaded IS NOT NULL,({replica.TRUST}),
-                p.digest,p.artifact,p.legacy_id
+                p.ordinal,p.digest,p.artifact,p.legacy_id
             FROM radio.harvest_selection s JOIN radio.harvest_job j USING(plan,ordinal)
-            JOIN radio.harvest_job p ON p.plan=%s AND p.ordinal=s.ordinal
-            WHERE s.plan=%s AND s.ordinal=%s FOR UPDATE OF j,p""",
+            LEFT JOIN LATERAL (SELECT ordinal,digest,artifact,legacy_id FROM radio.harvest_job
+                WHERE plan=%s AND ordinal=s.ordinal FOR UPDATE) p ON true
+            WHERE s.plan=%s AND s.ordinal=%s FOR UPDATE OF j""",
             (previous, plan, i),
         ).fetchone()
         (
@@ -203,9 +220,12 @@ def _publish(pg, cfg, plan, previous, original, i, legacy, revert, snapshots):
             fresh,
             loaded,
             trusted,
+            previous_ordinal,
             *prior,
         ) = row
-        if prior != decision.get("prior_job", [digest, artifact, rid]):
+        if (previous_ordinal is None) != (decision["prior"] == "left out") or prior != decision.get(
+            "prior_job", [digest, artifact, rid]
+        ):
             raise leases.PlanError(f"source changed at ordinal {i}")
         if loaded != revert:
             return False
@@ -224,7 +244,9 @@ def _publish(pg, cfg, plan, previous, original, i, legacy, revert, snapshots):
         if changed:
             layers.append(source_layer(plan, attempt, None, fresh, changed))
         owner = _owner(original, i)
-        if not revert:
+        # A kept recording already in the replica needs only its winner index.
+        unchanged = was_loaded and decision.get("keep_others")
+        if not revert or unchanged:
             source = pg.execute(
                 "SELECT digest FROM harvest_source WHERE source=%s", (owner,)
             ).fetchone()
@@ -236,7 +258,7 @@ def _publish(pg, cfg, plan, previous, original, i, legacy, revert, snapshots):
                 (owner,),
             )
             pg.execute("DELETE FROM import_run WHERE source=%s", (owner,))
-        else:
+        elif not unchanged:
             spool = Path(cfg["spool"])
             spool.mkdir(mode=0o700, parents=True, exist_ok=True)
             with overlay.sources(
