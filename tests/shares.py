@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
+from collections import Counter, defaultdict
 from pathlib import Path
+from time import perf_counter
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 # These files and the viewer suite run in full with the search extra and a database.
 SEARCH = {
@@ -108,6 +115,35 @@ def files(search: bool, part: str) -> list[str]:
     return sorted(chosen, key=lambda name: -SECONDS.get(name, 6))
 
 
+def report_cost(**values: object) -> None:
+    """Write machine-readable timings alongside the usual CI diagnostics."""
+    # Keep each line in one write when two browser processes share stdout.
+    sys.stdout.write("share-cost-v1 " + json.dumps(values, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
+
+class _SearchCosts:
+    """Collect all phases once on the controller, including reports forwarded by xdist."""
+
+    def __init__(self, selected: list[str]) -> None:
+        self.seconds = {path: defaultdict[str, float](float) for path in selected}
+        self.counts = {path: Counter[str]() for path in selected}
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        path = report.nodeid.partition("::")[0]
+        if path in self.seconds:
+            phase = report.when or "unassigned"
+            self.seconds[path][phase] += report.duration
+            self.counts[path][phase] += 1
+
+    def report(self) -> None:
+        # Empty phase counts distinguish an unreported module from a fast one.
+        for path, phases in self.seconds.items():
+            report_cost(
+                module=path, phase_n=self.counts[path], phase_s=phases, total_s=sum(phases.values())
+            )
+
+
 if __name__ == "__main__":
     import pytest
 
@@ -117,4 +153,14 @@ if __name__ == "__main__":
     except ValueError as error:
         sys.exit(str(error))
     print(*selected, sep="\n", flush=True)
-    sys.exit(pytest.main(["-q", "-rs", "--durations=15", *sys.argv[2:], *selected]))
+    args = ["-q", "-rs", "--durations=15", *sys.argv[2:], *selected]
+    if not database:
+        sys.exit(pytest.main(args))
+    costs = _SearchCosts(selected)
+    started = perf_counter()
+    status = pytest.main(args, plugins=[costs])
+    elapsed = perf_counter() - started
+    costs.report()
+    # Worker times overlap, so the sum of module times is not the wall time.
+    report_cost(elapsed_s=elapsed)
+    sys.exit(status)
