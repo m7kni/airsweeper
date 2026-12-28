@@ -94,16 +94,43 @@ def test_checked_data_to_store(tmp_path, cut, mode):
     else:
         iq = (trunking.make_mpt1327 if mode == "mpt" else telemetry.four_level)(rng, 3)
     batch = decode_channel(cut, HZ, iq, mode, work=tmp_path)
-    rows = batch.positions if mode == "aprs" else batch.messages
+    rows = batch.positions + batch.messages
     assert rows and not batch.calls and not list(tmp_path.iterdir())
     if mode == "aprs":
         assert len(batch.positions) == 7
+        assert any(
+            row["decoded"].get("report", {}).get("kind") == "telemetry" for row in batch.messages
+        )
     with listen_store.run(tmp_path / "listen.db", {}) as store:
         for _ in range(2):
             listen_store.save_batch(store, tmp_path, {"path": str(cut.data)}, "one", vars(batch))
         db, _ = store
         assert db.execute("SELECT count(*) FROM messages WHERE passed=1").fetchone()[0] == len(rows)
         assert db.execute("SELECT count(*) FROM positions").fetchone()[0] == len(batch.positions)
+
+
+@pytest.mark.parametrize("mode", ["il2p", "fx25"])
+def test_aprs_inner_frame(tmp_path, cut, mode):
+    from airsweeper.synth import hdlc, packet
+    from airsweeper.synth.base import bits_of, gfsk
+
+    info = b"!/NN!!NN!!-  !"
+    if mode == "il2p":
+        payload = np.unpackbits(np.frombuffer(packet.il_frame(info), np.uint8))
+        bits = np.concatenate(
+            [np.tile(bits_of(2, 2), 40), bits_of(0xF15E48, 24), payload, hdlc.FLAG]
+        )
+        burst = gfsk(bits, 10, RATE, 2000, 0.5)
+    else:
+        frame = (0xC7DC0508F3D9B09E).to_bytes(8, "little") + packet.fx_frame(info)
+        payload = np.unpackbits(np.frombuffer(frame, np.uint8), bitorder="little")
+        bits = np.concatenate([np.tile(hdlc.FLAG, 16), payload, hdlc.FLAG])
+        burst = hdlc.g3ruh(np.random.default_rng(6), bits)
+    batch = decode_channel(cut, HZ, np.pad(burst, 2400).astype("c8"), mode, work=tmp_path)
+    (fix,) = batch.positions
+    assert fix["latitude"] == fix["longitude"] == 0
+    assert fix["decoded"]["parties"][0]["role"] == "sender"
+    assert not batch.messages
 
 
 def test_empty_or_wrong_channel(tmp_path, cut):

@@ -583,11 +583,11 @@ def _item(
     # move the first valid phase by a symbol. Keep the original key and sample
     # together if the same checked frame is already there.
     if (
-        kind == "messages"
+        kind in ("messages", "positions")
         and ok
         and "sample_offset" in row
         and (
-            (body and protocol in ("ax25", "il2p", "fx25"))
+            (body and protocol in ("ax25", "il2p", "fx25", "aprs"))
             or (protocol in ("pocsag", "flex") and "event_index" in row)
         )
     ):

@@ -498,17 +498,18 @@ def decode_channel(
     if mode == "dmr" and database:
         dmr_rows = dmr_data()
 
-    if mode in DATA_MODES:
+    if mode in DATA_MODES or (mode == "aprs" and database):
         from airsweeper.listen_fields import PACKET_MODES, narrow, packets
 
         levels = {}
-        module = reader(mode) if mode in PACKET_MODES else None
+        packet_mode = "ax25" if mode == "aprs" else mode
+        module = reader(packet_mode) if packet_mode in PACKET_MODES else None
         if mode == "dcs":
             from airsweeper import listen_squelch
 
             events = listen_squelch.read(iq, RATE)[0]
         else:
-            events = (packets if module else narrow)(iq, RATE, mode)
+            events = (packets if module else narrow)(iq, RATE, packet_mode)
         copies: dict[tuple[int, str], int] = {}
         for delay, check, fields in events:
             metadata = {}
@@ -557,6 +558,22 @@ def decode_channel(
                 "passed": bool(check),
                 "decoded": fields,
             }
+            if mode == "aprs" and not fields["aprs"]:
+                continue
+            if (
+                check
+                and packet_mode in ("ax25", "il2p", "fx25")
+                and "latitude" in (report := fields.get("report", {}))
+            ):
+                positions.append(
+                    dict(
+                        row,
+                        format="aprs",
+                        latitude=report["latitude"],
+                        longitude=report["longitude"],
+                    )
+                )
+                continue
             if mode == "acars" and check and fields.get("position_format") == mode:
                 # A position also writes its parent message. Keep the full block once.
                 positions.append(

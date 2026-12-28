@@ -44,7 +44,15 @@ def test_database_opt_in(tmp_path):
         assert db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
         assert db.execute("PRAGMA user_version").fetchone() == (2,)
         n = db.execute("SELECT count(*) FROM positions").fetchone()[0]
-        assert n and db.execute("SELECT count(*) FROM messages WHERE passed=1").fetchone() == (n,)
+        assert n and db.execute(
+            "SELECT count(*) FROM messages JOIN positions ON message=messages.id WHERE passed=1"
+        ).fetchone() == (n,)
+        assert (
+            db.execute(
+                "SELECT count(*) FROM messages WHERE passed=1 AND json_extract(fields, '$.decoded.report.kind')='message'"
+            ).fetchone()[0]
+            > 0
+        )
     out = tmp_path / "fixes"
     assert (
         cli.main(
