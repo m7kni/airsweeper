@@ -194,6 +194,28 @@ curl http://127.0.0.1:8090/api/v1/health
 
 The viewer starts without its media, and an absent share does not affect `/readyz`. If you mount a share after the container started, run `docker compose restart` so that the container sees it.
 
+## Browser reports
+
+Grafana Faro is off by default. To turn it on, add a table to the viewer's settings, set `url` to your collector's HTTP or HTTPS endpoint and restart the viewer. Use HTTPS on an HTTPS site. Do not put credentials or a fragment in the URL. **Everyone who can open the viewer can read the complete URL, including any collector key.** Use a public ingestion endpoint, not a private token. Allow the viewer origin in the collector's CORS settings.
+
+```toml
+[viewer.faro]
+url = ""
+name = "airsweeper"
+environment = "production"
+sampling_rate = 1.0
+tracing = false
+replay = false
+replay_sampling_rate = 1.0
+full_text = false
+```
+
+These are the defaults. An empty URL or a session sampling rate of zero loads no Faro code and leaves the browser security policy unchanged. Rates range from zero to one. Replay samples only sessions already selected for reporting. For example, two rates of `0.5` replay about a quarter of sessions. The scripts come from this viewer, not a CDN. If you also set a content security policy on a proxy, allow the collector origin in `connect-src` there too.
+
+Reports identify the application by the installed package version. They include browser errors without their messages, console errors, screen changes, web vitals and request timings and statuses. `tracing` adds request spans and sends `traceparent` only to the viewer's own origin. `replay` adds masked recordings of the controls, not the radio results or audio. `full_text` only affects replay: it reveals control text and typed search text, not passwords. Read [what leaves the browser](../law-and-privacy.md#browser-reports) before turning either on.
+
+To check delivery, open the browser's Network panel and switch screens. Look for a successful POST to the configured collector. A blocked or unavailable collector does not stop navigation. Remove the URL and restart to stop reports from newly loaded pages. Reload already open tabs too.
+
 ## Offline map
 
 The [position map](map.md) can use one local PMTiles v3 file with [Protomaps vector tiles](https://docs.protomaps.com/basemaps/downloads). Only the machine that makes the file needs internet access. Install [pmtiles](https://docs.protomaps.com/pmtiles/cli), `curl` and `jq` there. In an empty folder, extract Great Britain up to zoom 12 for towns and roads. Allow about 300 MB for the file. The size varies with the daily build.

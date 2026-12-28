@@ -94,6 +94,20 @@ class AlertTarget:
 
 
 @dataclass(frozen=True, slots=True)
+class Faro:
+    """Optional browser reporting. An empty URL keeps every bundle unloaded."""
+
+    url: str = ""
+    name: str = "airsweeper"
+    environment: str = "production"
+    sampling_rate: float = 1.0
+    tracing: bool = False
+    replay: bool = False
+    replay_sampling_rate: float = 1.0
+    full_text: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class Viewer:
     listen: str = "127.0.0.1"
     port: int = 8090
@@ -118,6 +132,7 @@ class Viewer:
     mqtt_names: tuple[str, ...] = ()
     auth: ViewerAuth | None = field(default=None, repr=False)
     rate_limits: dict = field(default_factory=dict)
+    faro: Faro = field(default_factory=Faro)
 
 
 @dataclass(frozen=True, slots=True)

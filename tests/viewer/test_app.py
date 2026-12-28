@@ -121,6 +121,43 @@ def test_wrong_settings(tmp_path: Path, text: str, says: str) -> None:
         settings(tmp_path, text)
 
 
+@pytest.mark.parametrize(
+    "field",
+    [
+        "url = 'file:///collect'",
+        "url = 'https://user@collector.example/path'",
+        "url = 'https://collector.example;connect-src'",
+        "url = 'https://collector.example:90000'",
+        "url = 'https://collector.example/#fragment'",
+        "url = 'https://['",
+        "sampling_rate = nan",
+        "replay_sampling_rate = -0.1",
+    ],
+)
+def test_invalid_faro(tmp_path: Path, field: str) -> None:
+    with pytest.raises(ConfigError, match=r"viewer\.faro"):
+        settings(tmp_path, f"[viewer.faro]\n{field}")
+
+
+def test_faro_origin(tmp_path: Path, client: TestClient) -> None:
+    baseline = client.get("/").headers["content-security-policy"]
+    assert client.get("/client.json").status_code == 200
+    assert client.get("/client.json").json() is None
+    options = "[viewer.faro]\nurl = 'https://collector.example:8443/path?key=public'\n"
+    for rate in (0.0, 0.25):
+        app = create_app(settings(tmp_path, options + f"sampling_rate = {rate}"))
+        with TestClient(app, "http://localhost") as enabled:
+            reply = enabled.get("/client.json")
+            extra = "; connect-src 'self' https://collector.example:8443" if rate else ""
+            assert reply.headers["content-security-policy"] == baseline + extra
+            if rate:
+                assert reply.json()["samplingRate"] == rate
+                assert reply.json()["tracing"] is reply.json()["replay"] is False
+            else:
+                assert reply.json() is None
+    assert client.get("/").headers["content-security-policy"] == baseline
+
+
 def test_a_connection_file_must_be_private(tmp_path: Path) -> None:
     settings(tmp_path)
     (tmp_path / "read.dsn").chmod(0o644)

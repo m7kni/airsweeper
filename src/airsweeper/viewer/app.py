@@ -16,11 +16,12 @@ import uvicorn
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
+from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from airsweeper import diagnostics
+from airsweeper import __version__, diagnostics
 from airsweeper.config import Viewer
 from airsweeper.viewer import api, openapi, worker
 from airsweeper.viewer.access import Access
@@ -29,7 +30,7 @@ from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import HANDLERS, Problem
 from airsweeper.viewer.files import Files
 from airsweeper.viewer.request_telemetry import RequestTelemetry, observe_problem
-from airsweeper.viewer.settings import Settings, resolve
+from airsweeper.viewer.settings import Settings, collector_origin, resolve
 from airsweeper.web.app import Guard, authority
 
 _READS = ("GET", "HEAD")
@@ -184,12 +185,34 @@ def create_app(settings: Settings) -> ASGIApp:
             await app.state.files.close()
             await app.state.db.close()
 
+    faro = settings.faro
+    origin = collector_origin(faro)
+
+    async def client(request: Request) -> JSONResponse:
+        # Explicit public fields only. Never serialise the viewer settings.
+        if not origin:
+            return JSONResponse(None)
+        return JSONResponse(
+            {
+                "version": __version__,
+                "url": faro.url,
+                "name": faro.name,
+                "environment": faro.environment,
+                "samplingRate": faro.sampling_rate,
+                "tracing": faro.tracing,
+                "replay": faro.replay,
+                "replaySamplingRate": faro.replay_sampling_rate,
+                "fullText": faro.full_text,
+            }
+        )
+
     middleware = [Middleware(WriteCheck), Middleware(StopWhenDropped)]
     if settings.auth or settings.rate_limits:
         middleware.insert(0, Middleware(Access, policy=settings.auth, limits=settings.rate_limits))
     app = Starlette(
         routes=[
             *probes,
+            Route("/client.json", client),
             Mount(api.PREFIX, routes=api_routes, middleware=[Middleware(SchemaGate)]),
             Mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True)),
         ],
@@ -200,7 +223,9 @@ def create_app(settings: Settings) -> ASGIApp:
         lifespan=lifespan,
     )
     # Outside Starlette so that its error replies carry the security headers too.
-    guard = Guard(app, settings.hosts, refused=_FOREIGN_HOST.body, loopback_only=True)
+    guard = Guard(
+        app, settings.hosts, refused=_FOREIGN_HOST.body, loopback_only=True, collector_origin=origin
+    )
     return (
         RequestTelemetry(guard, api_routes, probes, process, signals)
         if signals and process
