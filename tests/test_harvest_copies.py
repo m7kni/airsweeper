@@ -271,14 +271,12 @@ def corrected(pg, tmp_path, monkeypatch, recordings, split=66):
     return {name: {key: int(now[key]) for key in found} for name, found in keys.items()}
 
 
-def test_stored_receiver_copies(postgres, tmp_path):
-    """The same four generated receptions as the local conversation rebuild."""
-    pg, _ = postgres
+def _receiver_inputs(pg, tmp_path, slots, spacing_ms):
     pg.execute(leases.SCHEMA, prepare=False)
     replica.initialise(pg)
     original = tmp_path / "placeholder.mp3"
     original.touch()
-    for n, slot in enumerate((None, 1, 1, 2)):
+    for n, slot in enumerate(slots):
         path = tmp_path / f"take{n}.db"
         row = {
             "mode": "dmr",
@@ -287,7 +285,7 @@ def test_stored_receiver_copies(postgres, tmp_path):
             "source": "left",
             "recording": f"take{n}",
             "receiver": f"receiver{n}",
-            "utc": f"2026-01-01T00:00:00.0{n}0Z",
+            "utc": f"2026-01-01T00:00:00.{n * spacing_ms:03d}Z",
             "slot": slot,
             "encrypted": n == 1,
             "status": "encrypted-skip" if n == 1 else "audio",
@@ -299,7 +297,50 @@ def test_stored_receiver_copies(postgres, tmp_path):
             listen_store.write(db, run_id, tmp_path, [("calls", row)])
         digest = hashlib.sha256(path.name.encode()).hexdigest()
         listen_search.sync(pg, path, owner=digest, part="events", digest=digest)
-    recordings = [uid for (uid,) in pg.execute("SELECT uid FROM recording ORDER BY id")]
+    return [uid for (uid,) in pg.execute("SELECT uid FROM recording ORDER BY id")], original
+
+
+def test_call_group_context_across_receivers(postgres, tmp_path):
+    pg, _ = postgres
+    recordings, original = _receiver_inputs(pg, tmp_path, (1, None, 2), 90)
+    assert mark_copies.correct(pg, recording=recordings[2]) == {}
+    assert set(mark_copies.correct(pg)) == {recordings[0]}
+    assert set(mark_copies.correct(pg, apply=True)) == {recordings[0]}
+    assert pg.execute("""SELECT encrypted,mp3 IS NULL FROM event
+        JOIN call ON call.event_id=event.id ORDER BY event.t""").fetchall() == [
+        (True, True),
+        (True, True),
+        (False, False),
+    ]
+    assert original.exists()
+
+
+def test_call_group_context_across_slots(tmp_path):
+    from airsweeper.listen.decoder import Dsd
+    from airsweeper.listen.sync import Transmission
+
+    folder = tmp_path / "calls"
+    folder.mkdir()
+    files = [folder / f"{n}_TGT_1_SRC_2.wav" for n in range(3)]
+    for path in files:
+        with wave.open(str(path), "wb") as wav:
+            wav.setparams((1, 2, 8000, 0, "NONE", ""))
+            wav.writeframes(bytes(16000))
+    (tmp_path / "diagnostics").write_text(
+        "SLOT 1 TGT=1 SRC=2\nSLOT 2 TGT=1 SRC=2\nSLOT 2 TGT=1 SRC=2"
+    )
+    (tmp_path / "events").write_text("TGT: 1; SRC: 2; ENC; Slot 2;")
+    calls, _ = Dsd().read(tmp_path, Transmission(0, 8 * RATE, 0, "dmr"))
+    assert [path.exists() for path in files] == [True, True, True]
+    assert [c.wav for c in calls] == [*files, None]
+    assert [c.slot for c in calls] == [1, 2, 2, 2]
+    assert calls[-1].encrypted and calls[-1].basis == "range"
+
+
+def test_stored_receiver_copies(postgres, tmp_path):
+    """The same four generated receptions as the local conversation rebuild."""
+    pg, _ = postgres
+    recordings, original = _receiver_inputs(pg, tmp_path, (None, 1, 1, 2), 10)
 
     def state():
         return pg.execute("""SELECT e.encrypted,c.status,c.mp3 FROM event e
