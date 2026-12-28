@@ -156,7 +156,8 @@ def test_lorawan_downlink_without_crc(monkeypatch):
         assert row["direction"] == "downlink" and row["frame_pending"]
         assert row["counter_low16"] == 7 and row["confirmed"] == (kind == 0xA0)
         assert not row["payload_checked"] and not row["payload_crc_present"]
-        assert not row["mic_checked"] and "header" in check and "body_hex" not in row
+        assert not row["mic_checked"] and "header" in check
+        assert {"body_hex", "device_address", "header_hex", "parties"}.isdisjoint(row)
         assert not list(listen_mesh.read(wave.conj()[:-20000], 250000, "lorawan"))
 
 
@@ -193,6 +194,46 @@ def test_sub_noise_chirps(factor):
         assert check == "LoRa PHY CRC-16" and row["factor"] == factor
         assert row["bandwidth_hz"] == 125000 and row["payload_bytes"] == 19
         assert not list(listen_mesh.read(signal + noise, rate, "lora", owned=(0, start - 100)))
+        onset = round(delay * rate)
+        assert not list(listen_mesh.read(signal + noise, rate, "lora", owned=(0, onset)))
+        assert (
+            list(listen_mesh.read(signal + noise, rate, "lora", owned=(onset, onset + 1))) == rows
+        )
+
+
+def test_sub_noise_scan_budget(monkeypatch):
+    from scipy import fft
+
+    # Bound FFT work, not wall time. A full preamble search per symbol exceeds
+    # this budget even at one bandwidth and one spreading factor.
+    transform = fft.fft
+    samples = 0
+
+    def counted(x, *args, **kwargs):
+        nonlocal samples
+        samples += x.size
+        return transform(x, *args, **kwargs)
+
+    monkeypatch.setattr(fft, "fft", counted)
+    rng = np.random.default_rng(9)
+    noise = (rng.normal(size=1000000) + 1j * rng.normal(size=1000000)).astype("c8")
+    assert not list(listen_mesh.read(noise, 500000, "lora"))
+    assert samples < 12 * noise.size
+
+
+def test_sub_noise_after_strong_packet():
+    from scipy.signal import resample_poly
+
+    strong = packet(list(range(20)), 11, 250000, 43, preamble=16)
+    weak = resample_poly(packet(list(range(19)), 12, 125000, 18), 2, 1)
+    wave = np.concatenate([np.pad(strong * 10, 10000), weak, np.zeros(5000)])
+    rng = np.random.default_rng(7)
+    noise = (rng.normal(size=len(wave)) + 1j * rng.normal(size=len(wave))) / np.sqrt(2)
+    rows = list(listen_mesh.read(wave + noise, 500000, "lora"))
+    assert [(row["factor"], row["payload_checked"]) for _, _, row in rows] == [
+        (11, True),
+        (12, True),
+    ]
 
 
 def test_lorawan_data_boundaries():

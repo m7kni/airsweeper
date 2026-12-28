@@ -1,17 +1,19 @@
-"""Explicit LoRa headers and CRC-checked frames. A radio preset does not identify an application."""
+"""Explicit LoRa frames, including RP002 inverted downlinks without a payload CRC."""
 
 import numpy as np
 from scipy import ndimage
 
-from airsweeper import lora_body
+from airsweeper import lora_body, lorawan
 from airsweeper.channel import percentile
 from airsweeper.detectors import lora
 
 NAME = "listen_mesh"
-VERSION = 4
+VERSION = 5
 MODES = ("lora", "lorawan", "meshtastic", "meshcore")
 MIN_SYMBOLS = 20
 MIN_CHIPS = MIN_SYMBOLS << min(lora.FACTORS)
+# RP002 uses eight preamble chirps, two sync symbols and a 2.25-symbol delimiter.
+PREAMBLE = 12.25
 
 
 def read(iq, rate, mode, *, owned=None):
@@ -24,16 +26,19 @@ def read(iq, rate, mode, *, owned=None):
     floor = float(percentile(power, 10))
     mask = power > max(2 * floor, float(power.max()) * 1e-4)
     edges = np.flatnonzero(np.diff(mask, prepend=False, append=False)).reshape(-1, 2)
-    if not edges.size:
+    fallback = not edges.size
+    if fallback:
         edges = np.array([[0, len(iq)]])
-    if owned is not None:
-        first, stop = owned
-        edges = edges[(edges[:, 0] >= first) & (edges[:, 0] < stop)]
     widest = next((bw for bw in lora.BANDWIDTHS if bw <= rate), None)
     if widest is None:
         return
     shortest = (MIN_CHIPS - 1) * rate // widest + 1
-    for a, b in edges[edges[:, 1] - edges[:, 0] >= shortest]:
+    edges = edges[edges[:, 1] - edges[:, 0] >= shortest]
+    first, stop = owned or (0, len(iq))
+    rows = []
+    for a, b in edges:
+        if not fallback and not first <= a < stop:
+            continue
         burst = iq[a:b]
         minimum = 0.4 * np.mean(abs(burst) ** 2)
         options = []
@@ -65,41 +70,113 @@ def read(iq, rate, mode, *, owned=None):
                 continue
             options.extend(matches)
         if not options:
+            # A flat noise floor is not a burst. Search beyond the initial prefix too.
+            if fallback:
+                edges = edges[:0]
+            continue
+        if not first <= a < stop:
             continue
         best, inverted = max(options, key=lambda pair: pair[0].share)
-        bw, sf = best.bandwidth_hz, best.factor
-        profile = "lora"
-        if best.sync == lora.MESHTASTIC_SYNC and (bw, sf) in lora.MESHTASTIC_PRESETS:
-            profile = "meshtastic"
-        elif (bw, sf, best.sync) == lora.MESHCORE[1:]:
-            profile = "meshcore"
-        elif best.sync == lora.LORAWAN_SYNC:
-            profile = "lorawan"
-        if mode not in ("lora", profile):
+        row = _frame(iq[a : b + round(rate / best.bandwidth_hz * 4)], rate, mode, best, inverted, a)
+        if row:
+            rows.append(row)
+    # A cut may own just one sample. Use the same scan grid on both sides of it.
+    seen = set()
+    for start, a, best, inverted in _weak(iq, rate, first, stop):
+        if not first <= start < stop or start in seen:
             continue
-        assert best.header is not None
-        length, code, flag = best.header
-        body = lora_body.payload(
-            iq[a : b + round(rate / bw * 4)], best, rate=rate, inverted=inverted
-        )
-        info = lora_body.public(body, best.sync) if body is not None else {}
-        if mode == "lorawan" and info.get("network") != "lorawan":
+        # Strong packets already belong to the burst path, even on a neighbouring cut.
+        margin = rate // 1000
+        pos = np.searchsorted(edges[:, 0], start + margin, side="right") - 1
+        if pos >= 0 and start < edges[pos, 1] + margin:
             continue
-        yield (
-            float(a / rate),
-            "LoRa PHY CRC-16" if body is not None else "LoRa explicit header parity only",
-            {
-                "type": "PHY frame" if body is not None else "PHY header",
-                **info,
-                "profile_hint": profile,
-                "bandwidth_hz": bw,
-                "factor": sf,
-                "sync": best.sync,
-                "coding_rate": f"4/{4 + code}",
-                "payload_bytes": length,
-                "payload_crc_present": flag,
-                "payload_checked": body is not None,
-                "symbol_rate": bw / (1 << sf),
-                "duration_s": lora_body.seconds(best),
-            },
-        )
+        row = _frame(iq[a:], rate, mode, best, inverted, a, start=start)
+        if row and row[2]["type"] == "PHY frame":
+            seen.add(start)
+            rows.append(row)
+    yield from sorted(rows, key=lambda row: row[0])
+
+
+def _weak(iq, rate, first, stop):
+    """Screen every third symbol for repeated lines before checking a full preamble."""
+    for bw in lora.BANDWIDTHS:
+        if bw > rate or len(iq) * bw < rate * (MIN_SYMBOLS << 10):
+            continue
+        # Only filter through the last owned onset plus the preamble and header.
+        limit = (stop * bw + rate - 1) // rate
+        chips = lora._chips(iq, rate, bw, limit + (30 << 12))
+        for sf in (10, 11, 12):
+            size = 1 << sf
+            stride = lora.CHIRPS // 2
+            step = stride * size
+            # Keep FFT arrays and full preamble probes bounded per chunk.
+            chunk = lora.LOOK_SYMBOLS * size
+            begin_chunk = first * bw // rate // chunk * chunk
+            for base in range(begin_chunk, min(len(chips), limit), chunk):
+                part = chips[base : base + chunk + 5 * step]
+                if len(part) < MIN_SYMBOLS * size:
+                    break
+                for inverted, ref in enumerate(reversed(lora._chirps(size))):
+                    lines, power = lora._lines(part, ref, stride)
+                    close = abs(lora._apart(lines[1:], lines[:-1], 2 * size)) <= 2 * stride
+                    strong = power > 0.025
+                    pairs = np.flatnonzero(close & strong[1:] & strong[:-1])
+                    for i in pairs[np.diff(pairs, prepend=-2) > 1][:4]:
+                        begin = max(0, base + (int(i) - 2) * step)
+                        window = chips[begin : begin + 30 * size]
+                        hit = lora._preamble(window.conj() if inverted else window, bw, sf)
+                        if hit and hit.header and hit.clock:
+                            onset = max(0, begin + hit.clock[0] - PREAMBLE * size)
+                            if base <= onset < base + chunk:
+                                yield (
+                                    round(onset * rate / bw),
+                                    round(begin * rate / bw),
+                                    hit,
+                                    bool(inverted),
+                                )
+
+
+def _frame(samples, rate, mode, best, inverted, a, *, start=None):
+    if start is None:
+        start = a
+    bw, sf = best.bandwidth_hz, best.factor
+    profile = "lora"
+    if best.sync == lora.MESHTASTIC_SYNC and (bw, sf) in lora.MESHTASTIC_PRESETS:
+        profile = "meshtastic"
+    elif (bw, sf, best.sync) == lora.MESHCORE[1:]:
+        profile = "meshcore"
+    elif best.sync == lora.LORAWAN_SYNC:
+        profile = "lorawan"
+    if mode not in ("lora", profile):
+        return None
+    assert best.header is not None
+    length, code, flag = best.header
+    body = lora_body.payload(samples, best, rate=rate, inverted=inverted)
+    retry = False
+    if body is None and flag and sf >= 7:
+        body = lora_body.payload(samples, best, rate=rate, inverted=inverted, retry=True)
+        retry = body is not None
+    checked = flag and body is not None
+    info = {}
+    if body is not None:
+        info = lora_body.public(body, best.sync) if flag else lorawan.public(body, checked=False)
+    if mode == "lorawan" and info.get("network") != "lorawan":
+        return None
+    return (
+        float(start / rate),
+        "LoRa PHY CRC-16" if checked else "LoRa explicit header parity only",
+        {
+            "type": "PHY frame" if checked or info else "PHY header",
+            **info,
+            "profile_hint": profile,
+            "bandwidth_hz": bw,
+            "factor": sf,
+            "sync": best.sync,
+            "coding_rate": f"4/{4 + code}",
+            "payload_bytes": length,
+            "payload_crc_present": flag,
+            "payload_checked": checked,
+            "symbol_rate": bw / (1 << sf),
+            "duration_s": lora_body.seconds(best, retry=retry) - (start - a) / rate,
+        },
+    )
