@@ -35,6 +35,32 @@ def survey(folder: Folder) -> None:
         (folder.recordings / broken.file).unlink()
 
 
+def test_republish_sweep(world: World, data: Folder) -> None:
+    finish(data)
+    client = world.browser()
+    root = "/api/v1/sweep"
+
+    def publish():
+        args = ["viewer", "import-sweep", str(data.root), "--config", str(world.config)]
+        assert cli.main(args) == 0
+        return client.get(root).json()["snapshot"]
+
+    first = publish()
+    with closing(Catalogue(data.catalogue)) as db:
+        with db.transaction():
+            db.db.execute(
+                """INSERT INTO evidence(observation,detector,version,facts,error)
+                SELECT min(id),'pocsag',1,'{}','TimeoutError' FROM observation"""
+            )
+        changed = publish()
+        assert changed["id"] != first["id"]
+        with db.transaction():
+            db.db.execute("DELETE FROM evidence WHERE detector='pocsag' AND error='TimeoutError'")
+    assert publish() == first, "default sweep still shows the withdrawn fault"
+    assert client.get(root, params={"snapshot": changed["id"]}).json()["snapshot"] == changed
+    assert world.pg.execute("SELECT count(*) FROM viewer_derived.sweep").fetchone() == (2,)
+
+
 def test_sweep_sources(world: World, data: Folder) -> None:
     survey(data)
     with TestClient(
