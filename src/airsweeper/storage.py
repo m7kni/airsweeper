@@ -6,7 +6,7 @@ import shutil
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from airsweeper.catalogue import Catalogue
+from airsweeper.catalogue import Catalogue, start_utc
 from airsweeper.config import Config
 from airsweeper.sigmf import RecordingError, meta_path, read_meta, write_meta
 
@@ -73,15 +73,26 @@ def lacks_room(
 
 def remove(folder: Folder, catalogue: Catalogue, recording: int) -> int:
     """Delete the samples of a recording and keep its results. Returns the bytes freed."""
-    row = catalogue.rows("SELECT name, bytes FROM recording WHERE id = ?", (recording,))[0]
+    with catalogue.transaction():
+        return _remove(folder, catalogue, recording)
+
+
+def _remove(folder: Folder, catalogue: Catalogue, recording: int) -> int:
+    """Remove under the caller's write transaction, which stays open through unlink."""
+    row = catalogue.rows("SELECT name, state, bytes FROM recording WHERE id = ?", (recording,))[0]
+    if row["state"] == "removed" and not row["bytes"]:
+        return 0
     path = meta_path(folder.recordings, row["name"])
-    if path.exists():
-        meta = read_meta(path)
+    meta = read_meta(path) if path.exists() else None
+    if meta and not meta.removed:
+        # The sidecar is the recovery record if the unlink or database commit fails.
         write_meta(folder.recordings, replace(meta, removed=True))
-        catalogue.set_state(recording, "removed")
+    catalogue.db.execute(
+        "UPDATE recording SET state = 'removed', bytes = 0, attempts = 0, error = NULL WHERE id = ?",
+        (recording,),
+    )
+    if meta:
         (folder.recordings / meta.file).unlink(missing_ok=True)
-    else:
-        catalogue.set_state(recording, "removed")
     return row["bytes"]
 
 
@@ -89,12 +100,17 @@ def remove_oldest(folder: Folder, config: Config, catalogue: Catalogue, wanted: 
     """Only when the user asked for it: make room for wanted bytes by deleting the oldest analysed samples."""
     count = 0
     while config.storage.delete_oldest and lacks_room(folder, config, wanted, paused=True):
-        rows = catalogue.rows(
-            "SELECT id FROM recording WHERE state = 'done' ORDER BY start LIMIT 1"
-        )
-        if not rows:
-            break
-        remove(folder, catalogue, rows[0]["id"])
+        with catalogue.transaction():
+            # Another recorder may already have made room while we waited for the write lock.
+            if not lacks_room(folder, config, wanted, paused=True):
+                break
+            rows = catalogue.rows(
+                "SELECT id, start_utc(start) AS at FROM recording WHERE state = 'done'"
+                " ORDER BY at NULLS LAST, id LIMIT 1"
+            )
+            if not rows or rows[0]["at"] is None:
+                break
+            _remove(folder, catalogue, rows[0]["id"])
         count += 1
     return count
 
@@ -107,6 +123,9 @@ def adopt(folder: Folder, catalogue: Catalogue) -> list[str]:
         try:
             meta = read_meta(path)
         except RecordingError:
+            damaged.append(path.name)
+            continue
+        if start_utc(meta.start) is None:
             damaged.append(path.name)
             continue
         present.add(meta.name)

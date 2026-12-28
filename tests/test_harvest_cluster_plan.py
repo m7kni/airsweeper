@@ -2,6 +2,7 @@
 
 import json
 from contextlib import closing
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -10,7 +11,7 @@ from airsweeper import cli
 from airsweeper.catalogue import Catalogue
 from airsweeper.examine import Examiner
 from airsweeper.harvest import bundles, decode, leases, recording
-from airsweeper.sigmf import Reader
+from airsweeper.sigmf import Reader, meta_path, read_meta, write_meta
 from airsweeper.storage import Folder
 from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement, mix, write_scene
@@ -149,6 +150,39 @@ def test_catalogue_rejects_stale_scan(scan, capsys):
     result = capsys.readouterr()
     assert not result.out
     assert "no longer matches" in result.err
+
+
+@pytest.mark.parametrize(
+    ("catalogue_start", "sidecar_start", "matches"),
+    [
+        pytest.param(
+            "2026-01-01T00:00:00.000000Z",
+            "2025-12-31T23:00:00-01:00",
+            True,
+            id="same-instant",
+        ),
+        pytest.param(
+            "2026-01-01T00:00:00.000000Z",
+            "2025-12-31T23:00:00.000001-01:00",
+            False,
+            id="one-microsecond-later",
+        ),
+        pytest.param("not a time", "not a time", False, id="matching-invalid-text"),
+    ],
+)
+def test_catalogue_checks_scan_start(scan, capsys, catalogue_start, sidecar_start, matches):
+    path = meta_path(scan.recordings, "page")
+    write_meta(scan.recordings, replace(read_meta(path), start=sidecar_start))
+    with closing(Catalogue(scan.catalogue)) as db:
+        db.db.execute("UPDATE recording SET start=?", (catalogue_start,))
+    status = cli.main(["cluster-plan", str(scan.catalogue)])
+    result = capsys.readouterr()
+    if matches:
+        assert status == 0, "equivalent capture times must produce a plan"
+        assert json.loads(result.out)["metadata"] == str(path)
+    else:
+        assert status == 1 and not result.out
+        assert "scan no longer matches recording" in result.err
 
 
 def test_catalogue_with_a_failed_detector_is_not_a_complete_scan(scan, capsys):
