@@ -12,6 +12,37 @@ from airsweeper.harvest import leases, replica
 pytest_plugins = ["tests.test_listen_search"]
 
 
+def test_writer_rebuild(postgres):
+    """The same session can outlive the replica and its event_kind type."""
+    from airsweeper.listen_replace import Event, replace_reader
+
+    pg, _ = postgres
+    for generation in (1, 2):
+        if generation == 2:
+            pg.execute("DROP SCHEMA radio CASCADE; CREATE SCHEMA radio")
+        pg.execute(leases.SCHEMA, prepare=False)
+        replica.initialise(pg)
+        (rid,) = pg.execute("""INSERT INTO recording(uid,path,start)
+            VALUES(gen_random_uuid(),'example','2025-01-01') RETURNING id""").fetchone()
+        (did,) = pg.execute(
+            "INSERT INTO decoder(name,version) VALUES('example','a') RETURNING id"
+        ).fetchone()
+        for kind in ("frame", "message"):
+            key = listen_store._key("example", generation, kind)
+            row = Event(key, "example", kind, "2025-01-01T01:00:00Z", 100000, {}, {})
+            replace_reader(pg, rid, did, [row])
+            assert pg.execute("SELECT event_key,kind::text FROM radio.event").fetchall() == [
+                (key, kind)
+            ]
+            tables = pg.execute(
+                "SELECT 'pg_temp.incoming'::regclass::oid,'pg_temp.ready'::regclass::oid"
+            ).fetchone()
+            if kind == "frame":
+                warm = tables
+            else:
+                assert tables == warm
+
+
 def test_multiple_winners(postgres, tmp_path):
     """Fourteen distinct sources, then one changed reader, without attaching databases."""
     from airsweeper.listen_replace import replace_sources
