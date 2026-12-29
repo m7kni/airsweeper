@@ -912,7 +912,7 @@ def test_privacy_among_repeated_dmr_headers_withholds_the_audio(monkeypatch, tmp
     from airsweeper.listen.decoder import Call, _locate
     from airsweeper.listen.sync import Transmission
 
-    header = {"type": "voice link header", "kind": "data", "slot": 1, "colour": 5}
+    header: dict = {"type": "voice link header", "kind": "data", "slot": 1, "colour": 5}
     header |= {"source": 1, "destination": 2, "group": True, "parties": [], "protected": False}
     if kind == "privacy header":
         private = {"type": kind, "slot": 1, "colour": 5, "protected": True}
