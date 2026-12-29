@@ -99,6 +99,27 @@ def test_grouped_calls(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     ] == [12, 12]
 
 
+def test_checked_clear_reports(world: World) -> None:
+    made = Recording("report-checks", "EX-T", calls.SIX, calls.CHANNEL)
+    for second, passed in ((19, True), (20, False), (21, None)):
+        made.heard(
+            "rs41", second, passed, decoded={"type": "rs41", "telemetry": {"frame": second + 33}}
+        )
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    scope = {"recordings": [made.source["uid"][:32]], "message_group": "reports", "types": ["rs41"]}
+    for enabled, frames in ((True, [52]), (False, [54, 53, 52])):
+        wanted = scope | {"checked_clear": enabled}
+        reply = client.get("/api/v1/messages", params={"filter": json.dumps(wanted)})
+        assert reply.status_code == 200, reply.text
+        page = reply.json()
+        assert [row["report"] for row in page["items"]] == [
+            f"Sonde: rs41 · Frame: {frame}" for frame in frames
+        ]
+        assert total(client, filter=page["filter"], marker=page["marker"])["count"] == len(frames)
+
+
 def test_protocol_reports(world: World) -> None:
     made = Recording("reports", "EX-T", calls.SIX, calls.CHANNEL)
     messages.reports(made)

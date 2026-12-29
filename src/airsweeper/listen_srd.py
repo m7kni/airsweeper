@@ -99,7 +99,7 @@ def bursts(iq, rate, mode):
         yield burst
 
 
-def frames(iq, rate, mode, *, ramses_counts=None):
+def frames(iq, rate, mode, *, ramses_counts=None, ramses_owned=None):
     if mode == "cc-50000":
         from airsweeper.detectors import cc50
 
@@ -113,16 +113,18 @@ def frames(iq, rate, mode, *, ramses_counts=None):
             for t, frame, baud in _fixed_frames(iq[a:b], rate, mode):
                 yield a / rate + t, frame, baud
         return
-    yield from _fixed_frames(iq, rate, mode, ramses_counts=ramses_counts)
+    yield from _fixed_frames(iq, rate, mode, ramses_counts=ramses_counts, ramses_owned=ramses_owned)
 
 
-def _fixed_frames(iq, rate, mode, *, ramses_counts=None):
+def _fixed_frames(iq, rate, mode, *, ramses_counts=None, ramses_owned=None):
     for burst in bursts(iq, rate, mode):
         seen = set()
         for spec in srd.MODES:
             if spec.type != mode or burst.track.size < 70 * rate / spec.baud:
                 continue
-            for frame, baud in srd._fixed(burst, rate, spec, ramses_counts=ramses_counts):
+            for frame, baud in srd._fixed(
+                burst, rate, spec, ramses_counts=ramses_counts, ramses_owned=ramses_owned
+            ):
                 if not frame.checked or not frame.wire:
                     continue
                 lead = burst.lead_s if spec.name in {"Paired", "Sum8", "NB", "CC"} else 0

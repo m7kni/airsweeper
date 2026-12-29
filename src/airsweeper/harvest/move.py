@@ -114,34 +114,9 @@ def differences(old, new, name):
             for path in ("data/rtl_433.toml", "listen_sensors.py", "detectors/sensors.py"):
                 if path not in item["files"]:
                     reasons.add("missing " + path)
-    for key in old["files"].keys() | new["files"].keys():
-        # The sensor policy is not used by the observation or analogue AM path.
-        # Unclassified module changes deliberately invalidate every reader.
-        if key in {
-            "harvest/move.py",
-            "harvest/changeover.py",
-            "harvest/move_schema.py",
-            "harvest/overlay.py",
-            "harvest/winners.py",
-            "listen_replace.py",
-            "listen_event_keys.sql",
-            "listen_copy_marks.sql",
-            "listen_capture.py",
-            "listen_shared.py",
-            "listen_search.py",
-            # These only write sealed results to PostgreSQL.
-            "harvest/evidence.py",
-            "harvest/mark_copies.py",
-            "harvest/replica.py",
-            "harvest/transcripts.py",
-            "listen_transcripts.py",
-            "listen_transcripts.sql",
-            "listen_fill.sql",
-            "listen_harvest.sql",
-        }:
-            continue
-        if key == "data/rtl_433.toml" and name in {"observe", "listen-am"}:
-            continue
+    # Compare the union so both additions and removals count.
+    files = old["files"].keys() | new["files"].keys()
+    for key in decode.reader_inputs(name, files):
         if old["files"].get(key) != new["files"].get(key):
             reasons.add(key)
     for prefix, a, b in (

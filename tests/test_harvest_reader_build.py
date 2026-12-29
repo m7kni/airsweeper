@@ -9,12 +9,256 @@ import pytest
 from scipy.signal import resample_poly
 
 from airsweeper.cli import main
-from airsweeper.harvest.decode import build
+from airsweeper.harvest import decode
+from airsweeper.harvest.decode import build, reader_inputs
+from airsweeper.harvest.move import differences
 from airsweeper.harvest.store import fingerprint
 from airsweeper.synth import amateur, polled_fsk, pulses, srd, telemetry
 from airsweeper.synth.scene import mix, write_scene
+from tests.test_ci_dependencies import imports
 
 HZ = 144_144_000
+
+
+def test_reader_input_selection(tmp_path, monkeypatch, capsys):
+    reader = "packet-repeated-ppm"
+    width = _recordings(tmp_path, reader)
+    data = ["--data", str(tmp_path)]
+    channel = f"{HZ}:{width}:observe"
+    assert (
+        main(["harvest", *data, "--jobs", "1", "--retain", "--channel", channel, str(tmp_path)])
+        == 0
+    )
+    replay = ["backfill", *data, "--kind", "signal", "--reader", reader, "--read-from", "original"]
+    assert main([*replay, "--apply"]) == 0
+    capsys.readouterr()
+    package = Path(__file__).resolve().parents[1] / "src" / "airsweeper"
+    read = Path.read_bytes
+
+    def outstanding(dependency, expected):
+        def edited(path):
+            return read(path) + (b"# edit" if path == package / dependency else b"")
+
+        build.cache_clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "read_bytes", edited)
+            assert main(replay) == 0
+            assert f"{expected} outstanding cuts" in capsys.readouterr().out, dependency
+
+    try:
+        outstanding("listen_pulses.py", 2)
+        outstanding("listen_aprs.py", 0)
+        outstanding("model.py", 2)
+        # Leave the changed build cached. No original means no replay, even
+        # when both a found interval and an empty one are now stale.
+        for stem in ("hit", "quiet"):
+            original = tmp_path / f"{stem}.sigmf-data"
+            original.rename(original.with_suffix(".offline"))
+        assert main([*replay, "--apply"]) == 1
+        assert "0 outstanding cuts" in capsys.readouterr().out
+        with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+            assert db.execute(
+                "select state from interval_work where decoder=? order by path", (reader,)
+            ).fetchall() == [("found",), ("empty",)]
+    finally:
+        build.cache_clear()
+
+
+def test_reader_input_transitive_helper(monkeypatch):
+    readers = {"packet-ax25", "packet-fx25", "observe", "packet-repeated-ppm"}
+    read = Path.read_bytes
+
+    def edited(path):
+        return read(path) + (b"# edit" if path.name == "listen_aprs.py" else b"")
+
+    before = {name: fingerprint([], name) for name in readers}
+    build.cache_clear()
+    try:
+        monkeypatch.setattr(Path, "read_bytes", edited)
+        changed = {name for name in readers if fingerprint([], name) != before[name]}
+        assert changed == {"packet-ax25", "packet-fx25"}, "wrong APRS helper consumers"
+    finally:
+        build.cache_clear()
+
+
+def test_reader_input_imports():
+    """Walk static imports from registered clear readers, including lazy imports."""
+    package = Path(decode.__file__).parents[1]
+    sources = {
+        path.relative_to(package).with_suffix("").as_posix().replace("/", "."): path
+        for path in package.rglob("*.py")
+    }
+    roots = {
+        name: detector.examine.__module__.removeprefix("airsweeper.")
+        for name, detector in decode.registry().items()
+    }
+    roots.update({f"packet-{mode}": module for mode, module in decode.MODULES.items()})
+    roots.update(
+        {
+            name: module.__name__.removeprefix("airsweeper.")
+            for name, module in decode.signalling.MODULES.items()
+        }
+    )
+    roots.update({f"listen-{mode}": "listen.analogue" for mode in decode.events.ANALOGUE})
+    roots.update({"listen-dstar": "listen.dstar", "listen-dstar-data": "listen.dstar"})
+
+    # Stop at shared infrastructure and opaque implementations. Check the
+    # dependency on the module itself, without opening it or invoking readers.
+    leaves = {
+        "channel",
+        "model",
+        "candidates",
+        "survey",
+        "slicing",
+        "detectors.base",
+        "listen.bank",
+        "listen.decoder",
+        "listen.recordings",
+        "listen.sync",
+        "listen.positions",
+        "listen_store",
+        "detectors.alternation",
+        "detectors.cellular",
+        "detectors.dmr_short_lc",
+        "detectors.fourfsk",
+        "detectors.mains",
+        "detectors.qam_packet",
+        "detectors.srd",
+        "detectors.telemetry",
+        "detectors.tetra",
+        "detectors.trunking",
+        "listen_dmr",
+        "listen_ffsk_sync",
+        "listen_home",
+        "listen_mesh",
+        "listen_meters",
+        "listen_paging",
+        "listen_pulse_train",
+        "listen_pulses",
+        "listen_qam_packet",
+        "listen_sensors",
+        "listen_sigfox",
+        "listen_sondes",
+        "listen_space",
+        "listen_srd",
+        "listen_waveforms",
+    }
+    # Shared modules implement multiple independent modes. Only follow a
+    # conditional import for the modes which actually use that helper.
+    modes = {
+        ("detectors.amateur", "varicode"): {"psk31"},
+        ("detectors.aviation", "detectors.amateur"): {"ils", "packet-dme", "packet-nav-ident"},
+        ("detectors.aviation", "detectors.reed_solomon"): {"vdl2", "packet-vdl2", "packet-uat"},
+        ("detectors.satellite", "listen_sgb"): {"beacon-406-sgb"},
+    }
+    missing = {}
+    for reader, root in roots.items():
+        pending = [root]
+        if reader == "listen-nfm":
+            pending.extend(("listen.calling", "listen.tones"))
+        seen = set()
+        while pending:
+            module = pending.pop()
+            if module in seen:
+                continue
+            seen.add(module)
+            if module in leaves:
+                continue
+            for imported in imports(f"airsweeper.{module}", sources[module], False):
+                if not imported.startswith("airsweeper."):
+                    continue
+                child = imported.removeprefix("airsweeper.")
+                active = modes.get((module, child))
+                if child in sources and (active is None or reader in active):
+                    pending.append(child)
+        expected = {sources[module].relative_to(package).as_posix() for module in seen}
+        if absent := expected - reader_inputs(reader, expected):
+            missing[reader] = sorted(absent)
+    assert not missing, f"reader imports missing from fingerprints: {missing}"
+
+
+def test_unclassified_release_inputs_are_shared():
+    unknown = {"future/reader.py", "data/new-rule.toml", "extra.py"}
+    inventory = unknown | {"listen_pulses.py", "listen_aprs.py", "model.py"}
+    for name in ("observe", "metadata-rds", "listen-am", "packet-ax25", "vdl2", "gen2-query"):
+        selected = reader_inputs(name, inventory)
+        assert unknown | {"model.py"} <= selected
+        assert "listen_pulses.py" not in selected
+        assert ("listen_aprs.py" in selected) == (name == "packet-ax25")
+
+
+@pytest.mark.parametrize(
+    ("dependency", "affected"),
+    [
+        pytest.param("detectors/lora.py", {"lora", "widechirp"}, id="widechirp"),
+        pytest.param(
+            "listen_sgb.py", {"beacon-406-sgb", "packet-beacon-406-sgb"}, id="beacon-helper"
+        ),
+        pytest.param(
+            "detectors/reed_solomon.py",
+            {"packet-uat", "packet-vdl2", "vdl2", "beacon-406-sgb", "packet-beacon-406-sgb"},
+            id="beacon-fec",
+        ),
+        ("detectors/aviation.py", {"packet-acars", "packet-uat", "packet-vdl2", "vdl2"}),
+        pytest.param(
+            "detectors/hdlc.py",
+            {"packet-vdl2", "listen-aprs", "packet-ax25", "listen-dstar", "listen-dstar-data"},
+            id="clear-hdlc",
+        ),
+        pytest.param(
+            "listen_aprs.py",
+            {"listen-aprs", "packet-ax25", "listen-dstar", "listen-dstar-data"},
+            id="clear-aprs",
+        ),
+        pytest.param("detectors/amateur.py", {"listen-sstv"}, id="clear-sstv"),
+        ("listen_wefax.py", {"listen-wefax"}),
+        ("gen2.py", {"gen2-query"}),
+    ],
+)
+def test_reader_input_families(monkeypatch, dependency, affected):
+    readers = {
+        "lora",
+        "widechirp",
+        "beacon-406-sgb",
+        "packet-beacon-406-sgb",
+        "beacon-406",
+        "packet-acars",
+        "packet-uat",
+        "packet-vdl2",
+        "vdl2",
+        "packet-ax25",
+        "listen-aprs",
+        "listen-dstar",
+        "listen-dstar-data",
+        "listen-sstv",
+        "listen-wefax",
+        "listen-am",
+        "observe",
+        "gen2-query",
+        "carrier-keying",
+    }
+    package = Path(__file__).resolve().parents[1] / "src" / "airsweeper"
+    read = Path.read_bytes
+
+    def edited(path):
+        return read(path) + (b"# edit" if path == package / dependency else b"")
+
+    before = {name: build(name) for name in readers}
+    build.cache_clear()
+    try:
+        monkeypatch.setattr(Path, "read_bytes", edited)
+        saved = {name for name in readers if build(name) != before[name]}
+        tools = {"runtime": {"python": "synthetic"}, "readers": {name: {} for name in readers}}
+        old = {"files": {dependency: "a" * 64}, "tools": tools}
+        new = {"files": {dependency: "b" * 64}, "tools": tools}
+        planned = {name for name in readers if dependency in differences(old, new, name)}
+        # WEFAX belongs to LISTEN_DEVICES only. The move planner falls back
+        # to all files for names outside the harvest registry.
+        assert (saved, planned) == (affected, affected | {"listen-wefax"}), (
+            "wrong saved or planned helper consumers"
+        )
+    finally:
+        build.cache_clear()
 
 
 def _recordings(folder, reader):

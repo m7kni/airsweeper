@@ -266,6 +266,7 @@ def _parser() -> argparse.ArgumentParser:
         nargs="?",
         choices=(
             "migrate",
+            "maintain",
             "backup",
             "restore",
             "import-suggestions",
@@ -280,7 +281,7 @@ def _parser() -> argparse.ArgumentParser:
         "path",
         nargs="?",
         type=Path,
-        help="backup folder, private suggestions, CoT input export or offline reference JSON",
+        help="maintenance DSN file, backup folder, private suggestions, CoT input export or offline reference JSON",
     )
     add("live", "lend radios to the viewer, until a planned recording needs them")
     command = add("demo", "try it with invented signals and no radio")
@@ -690,12 +691,15 @@ class App:
         from airsweeper import listen_service_metrics
 
         try:
-            from airsweeper.viewer import migrate, serve, settings
+            from airsweeper.viewer import maintain, migrate, serve, settings
         except ModuleNotFoundError as error:
             raise Failure(f"the viewer needs the search extra: {error.name} is missing") from error
 
         if self.args.action:
             try:
+                if self.args.action == "maintain":
+                    print(maintain.command(self.args.path))
+                    return OK
                 if self.args.action == "cot":
                     from airsweeper.viewer.cot import send_export
 

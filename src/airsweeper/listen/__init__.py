@@ -33,10 +33,9 @@ from airsweeper.listen.positions import Fix, aprs, embedded
 from airsweeper.listen.recordings import Cut, find
 from airsweeper.listen.sync import receive, transmissions
 from airsweeper.listen_air_cli import OFFLINE_AVIATION
-from airsweeper.listen_devices import DEVICES
+from airsweeper.listen_devices import DEVICES, packets_with_checks
 from airsweeper.listen_devices import LISTEN_DEVICES as DEVICE_MODES
-from airsweeper.listen_devices import packets as device_packets
-from airsweeper.listen_metadata import same_dmr_report
+from airsweeper.listen_metadata import partial_event, same_dmr_report
 from airsweeper.listen_readers import NARROW_MODES, OFFLINE_PICTURE_READERS, ReaderError, reader
 from airsweeper.storage import Folder
 
@@ -182,7 +181,7 @@ class Batch:
     messages: list[dict] = field(default_factory=list)
     observations: list[dict] = field(default_factory=list)
     data_saved: bool = False
-    checks: tuple[int, int] | None = None  # Passed and failed RDS blocks, not service rows.
+    checks: tuple[int, int] | None = None  # Passed and failed checks, not retained rows.
 
 
 def _rds_text(content: Content | None) -> bool:
@@ -319,7 +318,7 @@ def _worker(
         count = sum(map(len, (batch.calls, batch.positions, batch.messages, batch.observations)))
         active.job.rows(count)
         passed, failed = 0, 0
-        if mode == "rds":
+        if mode in ("rds", "ramses2"):
             passed, failed = batch.checks if batch.checks is not None else (0, None)
         active.job.stage(
             "decode",
@@ -484,13 +483,16 @@ def decode_channel(
         if rate <= 0 or not database:
             raise ValueError("device modes need a positive rate and database output")
         if mode in OFFLINE_AVIATION:
-            packets_out = (
+            reports = (
                 (delay, check, fields, mode, listen_air_cli.VERSION)
                 for delay, check, fields in listen_air_cli.read(iq, rate, mode, hz=hz)
             )
         else:
-            packets_out = device_packets(iq, rate, mode, start=start_utc, hz=hz, work=work)
-        for index, (delay, check, fields, name, version) in enumerate(packets_out):
+            reports, batch.checks = packets_with_checks(
+                iq, rate, mode, start=start_utc, hz=hz, work=work
+            )
+        partials: dict[int, int] = {}
+        for index, (delay, check, fields, name, version) in enumerate(reports):
             row = {
                 "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
                 "frequency_hz": hz,
@@ -498,10 +500,17 @@ def decode_channel(
                 "sample_offset": cut.first + round(delay * cut.rate),
                 "decoder": name,
                 "decoder_version": str(version),
-                "passed": bool(check),
-                "check": check,
-                "decoded": fields,
             }
+            if mode == "ramses2" and "partial_decode" in fields:
+                # Keep the channel's provenance and separate same-sample reports.
+                sample = row["sample_offset"]
+                row["event_index"] = partials.get(sample, 0)
+                if check is not None or fields.keys() & row.keys():
+                    raise ValueError("invalid partial packet")
+                batch.messages.append(partial_event({**row, **fields}))
+                partials[sample] = row["event_index"] + 1
+                continue
+            row.update(passed=bool(check), check=check, decoded=fields)
             if mode == "sigfox":
                 # Different carriers can start on the same input sample.
                 row["event_index"] = fields["offset_hz"]
