@@ -160,6 +160,20 @@ def test_bounded_summary_requires_a_cursor() -> None:
             scale.screens.read(viewer, "frames", "", 100, [])
 
 
+def test_timeline_first_rows_include_continuation_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    viewer = MagicMock()
+    empty = {"items": [], "after": "next", "marker": "held", "searched_back_to": "earlier"}
+    viewer.get.return_value.json.side_effect = [empty, {"items": [1], "marker": "held"}]
+    ticks = iter([0.0, 0.6, 0.7, 1.5])
+    monkeypatch.setattr(scale.screens, "time", MagicMock(perf_counter=lambda: next(ticks)))
+    gets = []
+    assert scale.screens.read(viewer, "timeline-list", "", 100, gets) == 1500
+    assert gets == [(0.0, 0.6), (0.7, 1.5)]
+    assert "view=timeline" in viewer.get.call_args.args[0]
+    assert "after=next" in viewer.get.call_args.args[0]
+    assert "marker=held" in viewer.get.call_args.args[0]
+
+
 def test_screen_defaults_exclude_missing_routes(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
