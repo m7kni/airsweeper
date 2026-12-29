@@ -1,10 +1,9 @@
 import { $, h } from "./dom.js";
 import { mark, restore } from "./focus.js";
 
-const box = globalThis.document && $("#toast");
-let from;
+let box, from, queue, ordinary;
 
-function slot(id, label) {
+function slot(id, label, dismiss) {
   const live = h("div", { id, class: "sr", role: "status", "aria-atomic": "true" });
   box.after(live); // Only the visual banner collapses; its status is always in the tree.
   const banner = h("div", { class: "toast-notice", role: "group", "aria-label": label, hidden: true });
@@ -49,7 +48,7 @@ function slot(id, label) {
       type: "button", class: "btn", on: { click: () => close(run) },
     }, label);
     banner.replaceChildren(h("span", {}, message), ...actions.map(({ label, run }) => control(label, run)),
-      ...(actions.length ? [control("Dismiss")] : []));
+      ...(actions.length ? [control(dismiss)] : []));
     box.hidden = banner.hidden = false;
     const words = actions.length ? `${message} Available: ${actions.map(({ label }) => label).join(", ")}.` : message;
     if (words !== live.textContent) live.textContent = words;
@@ -69,7 +68,9 @@ function slot(id, label) {
   return show;
 }
 
-if (box) {
+function mount() {
+  box = globalThis.document && $("#toast");
+  if (!box) return;
   box.removeAttribute("role");
   box.addEventListener("focusin", ({ relatedTarget }) => {
     if (!box.contains(relatedTarget)) from = mark(relatedTarget);
@@ -77,13 +78,16 @@ if (box) {
   box.addEventListener("focusout", () => queueMicrotask(() => {
     if (!box.contains(document.activeElement)) from = null;
   }));
+  // Queue Undo has its own slot. Routine notices cannot replace that snapshot.
+  queue = slot("queue-status", "Queue change", "Dismiss queue notice");
+  ordinary = slot("toast-status", "Notice", "Dismiss notice");
 }
 
-// Queue Undo has its own slot in the same banner. Routine notices cannot replace that snapshot.
-const queue = box && slot("queue-status", "Queue change");
-const ordinary = box && slot("toast-status", "Notice");
+// Mount the live regions before the first message in the viewer's existing shell.
+mount();
 
 /** A short notice, or an untimed notice with one or more {label, run} actions. */
 export function toast(message, action, { queueUndo = false } = {}) {
-  (queueUndo ? queue : ordinary)(message, [action].flat().filter(Boolean));
+  if (!box) mount();
+  if (box) (queueUndo ? queue : ordinary)(message, [action].flat().filter(Boolean));
 }
