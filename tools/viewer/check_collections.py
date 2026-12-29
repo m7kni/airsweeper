@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import zipfile
 
 from playwright.sync_api import Page, expect
 
 from tools.viewer.check_catalogue import saved, viewer_settings
+from tools.viewer.check_edits import shot
 from tools.viewer.check_search import prepare, stored, visit
 from tools.viewer.run import Viewer
 
@@ -23,7 +25,10 @@ def check(page: Page, viewer: Viewer) -> None:
     page.get_by_role("button", name="Create", exact=True).click()
     expect(page.get_by_role("heading", name="Evening checks")).to_be_visible()
     address = page.url
-    key = stored(viewer, "e.kind='message'")[0]
+    key = stored(
+        viewer,
+        "e.kind='message' AND e.protocol_id NOT IN (SELECT id FROM protocol WHERE name='pocsag')",
+    )[0]
     for url, evidence, verdict in [
         (f"#/search?item={key}", "Checked the bits", "true"),
         (f"#/catalogue?entry={entry}", "Only a pattern", "false"),
@@ -56,6 +61,47 @@ def check(page: Page, viewer: Viewer) -> None:
     assert [one["evidence"] for one in result["items"]] == ["Only a pattern", "Checked the bits"]
     assert result["items"][1]["key"] == key
     assert result["records"][0]["examples"][0]["files"]["audio"]
+
+    visit(page, viewer, f"#/catalogue?entry={entry}")
+    page.get_by_role("button", name="Match to item").first.click()
+    dialog = page.get_by_role("dialog", name="Match this example")
+    dialog.get_by_label("Search items").fill("type:pocsag")
+    dialog.get_by_role("button", name="Find items").click()
+    dialog.get_by_role("radio").first.check()
+    shot(page, viewer, "picker", False)
+    chosen = dialog.get_by_role("link", name="Inspect item").first.get_attribute("href")
+    assert chosen
+    dialog.get_by_role("button", name="Confirm match").click()
+    expect(page.get_by_role("link", name="Open matched item")).to_have_attribute("href", chosen)
+
+    visit(page, viewer, "#/catalogue?entry=type:dmr")
+    page.get_by_role("button", name="Add to collection").click()
+    page.get_by_role("combobox", name="Collection", exact=True).select_option(index=1)
+    page.get_by_role("dialog").get_by_role("button", name="Save").click()
+    expect(rows).to_have_count(3)
+    expect(rows.last.get_by_role("link").first).to_have_attribute(
+        "href", "#/catalogue?entry=type%3Admr"
+    )
+    rows.last.get_by_role("button", name="Set position").click()
+    page.get_by_label("Position", exact=True).fill("1")
+    page.get_by_role("dialog").get_by_role("button", name="Save").click()
+    expect(rows.nth(1)).to_contain_text("Only a pattern")
+    shot(page, viewer, "collection", False)
+    with page.expect_download() as markdown:
+        page.get_by_role("link", name="Export Markdown").click()
+    text = markdown.value.path().read_text()
+    assert text.index("type:dmr") < text.index("Only a pattern") < text.index("Checked the bits")
+    with page.expect_download() as archive:
+        page.get_by_role("link", name="Export ZIP").click()
+    with zipfile.ZipFile(archive.value.path()) as bundle:
+        assert set(bundle.namelist()) == {"collection.md", "collection.json"}
+        assert bundle.read("collection.md").decode() == text
+        assert len(json.loads(bundle.read("collection.json"))["items"]) == 3
+    rows.first.drag_to(rows.last)
+    expect(rows.first).to_contain_text("Only a pattern")
+    expect(rows.last.get_by_role("link").first).to_have_attribute(
+        "href", "#/catalogue?entry=type%3Admr"
+    )
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
