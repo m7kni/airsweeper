@@ -33,6 +33,33 @@ def test_browser_shares_balance_slow_checks(
     assert max(totals) <= 1.25 * min(totals), "browser share weights differ by more than 25%"
 
 
+def test_browser_shares_use_spare_capacity_on_the_unpaired_runner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    folder = Path("tools/viewer")
+    folder.mkdir(parents=True)
+    weights = {f"screen_{i}": 10 for i in range(70)}
+    for name in weights:
+        (folder / f"check_{name}.py").touch()
+    monkeypatch.setattr(share, "SECONDS", weights)
+    selected: list[list[str]] = []
+
+    def record_checks(_command: str, args: list[str]) -> None:
+        selected.append(args[2:])
+
+    monkeypatch.setattr(os, "execvp", record_checks)
+    for part in range(1, 8):
+        monkeypatch.setattr(sys, "argv", ["share.py", f"{part}/7"])
+        share.main()
+    assert sorted(name for bucket in selected for name in bucket) == sorted(weights)
+    # Model paired runners taking 30% longer for the same work. Their two
+    # processes run concurrently, so only the slower one sets the finish.
+    totals = [sum(weights[name] for name in bucket) for bucket in selected]
+    wall = [totals[0], *(1.3 * max(totals[i], totals[-i]) for i in (1, 2, 3))]
+    assert max(wall) <= 1.25 * min(wall)
+
+
 def test_browser_shares_cover_each_check_once(tmp_path: Path) -> None:
     folder = tmp_path / "tools/viewer"
     folder.mkdir(parents=True)
