@@ -1,4 +1,4 @@
-"""Empirical burst formats. No integrity check or application meaning is known.
+"""Empirical burst formats. Slotted FSK also carries checked light replies.
 
 The high tone or mark is one. Decisions are packed MSB first with the exact
 bit count.
@@ -375,7 +375,9 @@ def read(iq, rate, mode, *, owned=None):
         return
     if idx == 0:
         x = signal.resample_poly(iq, target, rate) if rate != target else iq
-        yield from _slotted(x)
+        from airsweeper import listen_fx919
+
+        yield from listen_fx919.read(x, _slotted(x))
         return
     find = _countdown if idx == 1 else _blocks
 

@@ -331,14 +331,21 @@ to check signalling on the same channel as voice. The signalling reader
 uses the shared 48 kS/s input and can return messages and positions without
 starting the audio encoder. Include the voice reader separately for calls.
 
-Three FSK readers keep private partial messages with no check. Use
+Use `packet-slotted-fsk` on a 22 kHz channel for portable traffic lights.
+A checked reply gives the light's position from 1 to 8 within its set,
+its mode and, when known, its colour and elapsed seconds in that colour.
+Checked replies keep no unit number or raw bytes. The reader checks
+each burst separately. A weak burst may yield only a slot measurement.
+
+Three FSK readers can keep private partial messages with no check. Use
 `packet-slotted-fsk` for repeated slots, `packet-countdown-fsk` for a descending
 four-bit count and `packet-repeated-block-fsk` for repeated six-byte blocks.
 Choose a channel width of 22, 180 and 49 kHz respectively. They report no
 identity or physical reading. A missing interval means the reader could not
 confirm the next packet in the expected window.
 
-The slotted reader learns forms within a cut. Slots start at zero. Only the
+For partial messages the slotted reader learns forms within a cut. Slots
+start at zero and do not identify light positions. Only the
 first slot of the short schedule has two states. They are labels for a bit
 pattern. Confidence is the fraction of bits matching the nearest form, the
 fraction of alternating training bits in the countdown packet, or the
