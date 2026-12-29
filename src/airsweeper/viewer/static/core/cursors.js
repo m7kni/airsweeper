@@ -1,6 +1,6 @@
 // Both plots have the same time axis. Cursor times are sample boundaries on the recording clock.
 import { h, svg } from "./dom.js";
-import { field } from "./parts.js";
+import { field, fieldErrors } from "./parts.js";
 import { HEIGHT, WIDTH, axes, painter, rawPicture } from "./waterfall.js";
 
 const concise = (number) => Number(number.toPrecision(6));
@@ -31,11 +31,20 @@ export function cursors(one, rate, trace, image, appearance) {
   const lines = layer(), wave = layer();
   const output = h("output", { "aria-label": "Rate estimate" });
   const selection = h("p", { class: "small", "aria-live": "polite" });
+  const problem = h("p", { class: "small problem", role: "alert", hidden: true });
+  const errors = fieldErrors(problem);
   const controls = h("div", { class: "ms-inputs" });
   const inputs = {};
   const time = (key) => key === "start" || key === "stop";
-  const valid = () => Object.values(inputs).every((input) => input.validity.valid)
-    && one.start < one.stop && one.lower < one.upper;
+  function invalidInputs() {
+    const invalid = Object.values(inputs).filter((input) => !input.validity.valid);
+    for (const [from, to] of [["start", "stop"], ["lower", "upper"]]) {
+      if (inputs[from].validity.valid && inputs[to].validity.valid && !(one[from] < one[to])) {
+        invalid.push(inputs[from], inputs[to]);
+      }
+    }
+    return invalid;
+  }
   function number(key, label, min, max) {
     const wrap = field(label, { value: one[key] ?? "", type: "number", min, max, required: key !== "symbols" });
     const input = inputs[key] = wrap.querySelector("input");
@@ -79,10 +88,13 @@ export function cursors(one, rate, trace, image, appearance) {
   function update() {
     output.value = "";
     divisions.setAttribute("d", "");
-    if (!valid()) {
-      selection.textContent = "Keep both pairs in order inside the view. Use a whole symbol count from 1 to 4096, or leave it blank.";
+    const invalid = invalidInputs();
+    selection.hidden = invalid.length > 0;
+    if (invalid.length) {
+      errors.show("Keep both pairs in order inside the view. Use a whole symbol count from 1 to 4096, or leave it blank.", ...invalid);
       return;
     }
+    errors.clear();
     move.forEach((run) => run());
     const { start, stop, symbols } = one;
     const duration = (stop - start) / rate;
@@ -104,6 +116,6 @@ export function cursors(one, rate, trace, image, appearance) {
     h("div", {}, h("div", { class: "ms-labels small" }, "Waterfall", h("span", {}, "Frequency trace")),
       h("div", { class: "ms-plot" }, plot, wave, lines), axis,
       h("p", { class: "small quiet" }, `Time downwards from ${first} to ${first + samples} samples at ${rate} Hz. Drag the lines or use the arrow keys in the boxes.`)),
-    h("div", {}, controls, selection, h("p", { class: "small quiet" }, `Resolution: trace ${ms(resolution)}; waterfall ${ms(image.resolution_seconds)}, ${concise(image.resolution_hz)} Hz.`)));
-  return { element, valid, colour };
+    h("div", {}, controls, selection, problem, h("p", { class: "small quiet" }, `Resolution: trace ${ms(resolution)}; waterfall ${ms(image.resolution_seconds)}, ${concise(image.resolution_hz)} Hz.`)));
+  return { element, valid: () => !invalidInputs().length, colour };
 }

@@ -5,19 +5,28 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import importlib
+import json
+import secrets
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
 
 import pytest
+from starlette.testclient import TestClient
 
 from airsweeper import listen_search, listen_store
+from airsweeper.config import ConfigError, load
 from airsweeper.harvest import leases, replica
-from airsweeper.viewer import ids, paging
+from airsweeper.viewer import create_app, ids, paging
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.settings import resolve
+from tests.viewer.test_edits import World, nine, world
 
 pytest_plugins = ["tests.test_listen_search"]
+__all__ = ["world"]
 
 
 def _digest(text: str) -> str:
@@ -146,6 +155,60 @@ def test_one_short_key_in_two_recordings(postgres, tmp_path: Path) -> None:
     one = {"items": expected[1:], "several": False}
     assert _read(dsn, lambda c: ids.find(c, expected[1]["key"])) == one
     assert _read(dsn, lambda c: ids.find(c, short, expected[1]["recording"])) == one
+
+
+def test_paging_key_survives_restart(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    nine(world)
+    key = world.folder / "paging.key"
+    key.write_text(secrets.token_hex(32))
+    key.chmod(0o600)
+    monkeypatch.setenv("AIRSWEEPER_PAGING_KEY_FILE", key.name)
+    # A second app in this process alone would still share the original import-time key.
+    start = """
+import json
+import sys
+from pathlib import Path
+from starlette.testclient import TestClient
+from tests.viewer.test_follows import follow
+from airsweeper.config import load
+from airsweeper.viewer import create_app
+from airsweeper.viewer.settings import resolve
+config = Path(sys.argv[1])
+with TestClient(create_app(resolve(load(config).viewer, config.parent)), 'http://localhost') as client:
+    client.headers['origin'] = 'http://localhost'
+    path = follow(client, {'kinds': ['message']})
+    marker = client.get(path).json()['marker']
+    print(json.dumps([client.get('/api/v1/search', params={'limit': 1}).json(), path, marker]))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", start, str(world.config)],
+        stdout=subprocess.PIPE,
+        check=True,
+        timeout=30,
+    )
+    first, path, marker = json.loads(result.stdout)
+    assert first["after"]
+    params = {"limit": 1, "after": first["after"]}
+
+    def restart() -> TestClient:
+        settings = resolve(load(world.config).viewer, world.folder)
+        return TestClient(
+            create_app(settings), "http://localhost", headers={"origin": "http://localhost"}
+        )
+
+    with restart() as reader:
+        next_page = reader.get("/api/v1/search", params=params)
+        assert next_page.status_code == 200, "restart expired a configured cursor"
+        assert next_page.json()["marker"] == first["marker"]
+        assert next_page.json()["items"][0]["key"] != first["items"][0]["key"]
+        assert reader.post(path + "/seen", json={"marker": marker}).status_code == 200
+        key.write_text(secrets.token_hex(32))
+        with restart() as rotated:
+            assert rotated.get("/api/v1/search", params=params).status_code == 410
+            assert reader.get("/api/v1/search", params=params).status_code == 200
+    key.write_text("invalid")
+    with pytest.raises(ConfigError, match="AIRSWEEPER_PAGING_KEY_FILE"):
+        restart()
 
 
 def test_a_place_is_sealed() -> None:

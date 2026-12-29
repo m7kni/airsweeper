@@ -220,6 +220,30 @@ async def quiet(request: Request) -> JSONResponse:
     return _page("quiet", rows, values)
 
 
+async def observations(request: Request) -> JSONResponse:
+    """Page by catalogue observation number within this immutable snapshot."""
+    after = request.query_params.get("after", "0")
+    if not after.isascii() or not after.isdigit() or len(after) > 19 or int(after) >= 2**63:
+        raise Problem("bad_number", "Choose a valid observation number.")
+    async with _open(request) as conn:
+        rows = await _rows(
+            conn,
+            """SELECT o.observation::text,o.recording,p.start_t AS at,p.radio,o.detail
+            FROM viewer_derived.sweep_observation o JOIN viewer_derived.sweep_plan p
+            ON (p.sweep,p.position)=(o.sweep,o.recording)
+            WHERE o.sweep=%(snapshot)s AND o.signal=%(key)s AND o.observation>%(after)s
+                AND o.detail IS NOT NULL
+            ORDER BY o.observation LIMIT %(limit)s""",
+            {**request.path_params, "after": int(after), "limit": _PAGE + 1},
+        )
+    return JSONResponse(
+        {
+            "observations": rows[:_PAGE],
+            "after": rows[_PAGE - 1]["observation"] if len(rows) > _PAGE else None,
+        }
+    )
+
+
 async def plan(request: Request) -> JSONResponse:
     """Planned and analysed visits per receiver and tuning, in plan order."""
     async with _open(request) as conn:
@@ -323,6 +347,7 @@ routes = [
     Route("/sweep/{snapshot:uuid}/signals", signals),
     Route("/sweep/{snapshot:uuid}/signals/{key:uuid}", history),
     Route("/sweep/{snapshot:uuid}/quiet", quiet),
+    Route("/sweep/{snapshot:uuid}/signals/{key:uuid}/observations", observations),
     Route("/sweep/{snapshot:uuid}/plan", plan),
     Route("/sweep/{snapshot:uuid}/outcomes", outcomes),
     Route("/sweep/{snapshot:uuid}/compare", compare),

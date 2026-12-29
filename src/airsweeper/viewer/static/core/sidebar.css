@@ -1,3 +1,8 @@
+.jump-list { display: grid; gap: 4px; overflow-y: auto; max-height: 50dvh; }
+.jump-list .btn { justify-content: start; text-align: left; overflow-wrap: anywhere; }
+dialog.saved-drawer { margin-right: 0; height: 100dvh; max-height: 100dvh; }
+.saved-drawer .jump-list { max-height: 65dvh; }
+
 /* Phones keep their labelled drawer, even after a desktop width was saved. */
 .rail-top { position: sticky; top: 0; z-index: 1; background: var(--surface); padding-bottom: 8px; }
 #side { scroll-padding-top: 56px; }

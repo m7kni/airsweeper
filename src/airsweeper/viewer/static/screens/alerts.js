@@ -30,6 +30,71 @@ const hints = {
 };
 const amount = (n) => `${count(n)} ${n === 1 ? "transmission" : "transmissions"}`;
 const changed = () => document.dispatchEvent(new Event("alerts-changed"));
+const SEARCH_KEYS = {
+  kinds: "kind", types: "type", checks: "check", receivers: "receiver", recordings: "recording",
+  decoders: "decoder", frame_types: "frame", modulations: "modulation", signal_groups: "signal_group",
+  roles: "role", tags: "tag", has: "has", from: "from", to: "to", mode: "mode",
+  call_visibility: "call_visibility", message_group: "message_group",
+};
+// Search addresses support these word scopes. Tag and type parameters are exact filters instead.
+const WORD_SCOPES = ["text", "said", "note", "name", "place", "correction"];
+const LIMITS = { snr_db: "snr", level_db: "level", width_hz: "width", seconds: "length" };
+const SIGNS = { low: ">=", above: ">", high: "<", upto: "<=" };
+
+/** Open the stored search scope, not the alert trigger or a reconstruction from its sample rows. */
+function searchScope(filter) {
+  const filters = Object.create(null);
+  const words = [];
+  const add = (name, value) => (filters[name] ??= []).push(value);
+  const limits = (name, value, unit = "") => {
+    for (const [edge, n] of Object.entries(value)) {
+      if (!Object.hasOwn(SIGNS, edge) || !/^-?\d+(\.\d+)?$/.test(String(n))) return false;
+      words.push(`${name}${SIGNS[edge]}${n}${unit}`);
+    }
+    return true;
+  };
+  for (const [key, value] of Object.entries(filter)) {
+    if (Object.hasOwn(SEARCH_KEYS, key)) filters[SEARCH_KEYS[key]] = value;
+    else if (Object.hasOwn(LIMITS, key)) {
+      if (!limits(LIMITS[key], value)) return null;
+    } else if (["routine", "encrypted", "historical", "checked_clear"].includes(key)) {
+      filters[key] = value ? "yes" : "no";
+    } else if (key === "identities") {
+      for (const who of value) {
+        if (!who.id && who.value.split(":").length === 3) {
+          if (who.value.includes('"')) return null;
+          words.push(`id:"${who.value}"`);
+        } else add("id", who.id || who.value);
+      }
+    } else if (key === "words") {
+      for (const { place, text } of value) {
+        if (WORD_SCOPES.includes(place)) add(place, text);
+        else if (!place && !text.includes('"')) words.push(`"${text}"`);
+        else return null;
+      }
+    } else if (key === "fields") {
+      for (const { name, value: expected } of value) {
+        if (typeof expected !== "string") return null; // an address cannot carry a typed field value
+        add(`field.${name}`, expected);
+      }
+    } else if (key === "frequencies") {
+      const strict = value.filter((part) => part.above !== undefined || part.upto !== undefined);
+      if (strict.length && value.length > 1) return null; // a typed band cannot be joined to address frequencies
+      for (const part of value) {
+        if (part.hz !== undefined) add("freq", `${part.hz}~${part.tolerance || 0}`);
+        else if (strict.includes(part)) {
+          if (!limits("freq", part, "Hz")) return null;
+        } else {
+          const band = `${part.low ?? ""}..${part.high ?? ""}`;
+          if (!/^(?:-?\d+(?:\.\d+)?)?\.\.(?:-?\d+(?:\.\d+)?)?$/.test(band)) return null;
+          add("freq", band);
+        }
+      }
+    } else return null; // a broader result would be misleading
+  }
+  if (words.length) filters.q = words.join(" ");
+  return (filters.q?.length || 0) <= 2000 && Object.keys(filters).length ? link("search", { filters }) : null;
+}
 
 function examples({ items, count: total }, when) {
   // Identity firsts arrive as a scheme, a space and the full value. Protocol firsts are plain text.
@@ -67,7 +132,10 @@ function inbox(ctx, data, reload) {
   };
   const tab = Object.hasOwn(lists, ctx.tab) ? ctx.tab : "unread";
   const views = { unread: "Unread", seen: "Seen", on: "Rules on", off: "Off" };
+  let working = false;
   async function update(path, values, method = "POST") {
+    if (working) return;
+    working = true;
     try {
       await send(method, path, values);
       changed();
@@ -75,6 +143,27 @@ function inbox(ctx, data, reload) {
     } catch (error) {
       toast(error.message);
       if (error.status === 409) await reload();
+    } finally {
+      working = false;
+    }
+  }
+  async function markAll({ currentTarget }) {
+    if (working) return;
+    working = true;
+    currentTarget.disabled = true;
+    let failed = 0;
+    try {
+      for (const { id, unread } of lists.unread) {
+        if (ctx.signal.aborted) break;
+        try { await send("POST", `/alerts/${id}/seen`, { marker: unread.marker }); }
+        catch { failed++; } // keep newer matches unread; never fetch a replacement marker to retry
+      }
+      changed();
+      if (failed) toast(`${count(failed)} alerts could not be marked seen. Check the refreshed inbox.`);
+      await reload();
+    } finally {
+      working = false;
+      currentTarget.disabled = false;
     }
   }
   function entry(alert) {
@@ -86,6 +175,7 @@ function inbox(ctx, data, reload) {
       onConfirm: () => update(path, {}, "DELETE"),
     });
     const description = [labels[when], word, minutes && `${minutes} min`].filter(Boolean).join(" · ");
+    const search = searchScope(alert.filter);
     return h("section", { class: "card alert-row" },
       h("div", { class: "acts" }, h("h2", { class: "grow" }, name), batch && h("b", { class: "num" }, amount(batch.count)),
         tab === "unread" && writable && button("Mark seen", () => update(`${path}/seen`, { marker: batch.marker }), { cls: "small" }),
@@ -96,7 +186,9 @@ function inbox(ctx, data, reload) {
       h("details", {}, h("summary", {}, "Rule details"), h("p", {}, hints[when]),
         group && anchor("Open group", link("unknown", { filters: { group } }), { cls: "" }),
         conditions(alert.filter),
-        h("div", { class: "acts" }, listed && anchor("Open follow", link("following", { filters: { id } }), { cls: "btn small" }),
+        !search && Object.keys(alert.filter).length > 0 && h("p", { class: "quiet small" }, "This search cannot be opened without changing its conditions."),
+        h("div", { class: "acts" }, search && anchor("Open in Search", search, { cls: "btn small", icon: "search" }),
+          listed && anchor("Open follow", link("following", { filters: { id } }), { cls: "btn small" }),
           writable && button("Remove alert", remove, { cls: "small" }))));
   }
   const empty = { unread: "No unread alerts", seen: "Nothing marked seen", on: "No active rules", off: "No alerts turned off" };
@@ -106,6 +198,8 @@ function inbox(ctx, data, reload) {
       h("span", {}, `Local delivery: ${delivery.targets} configured · ${delivery.queued} queued · ${delivery.retrying} retrying`),
       button("Test delivery", () => update("/alerts/test", {}), { cls: "small" })),
     !writable && note("Editing is not set up on this viewer."),
+    writable && tab === "unread" && lists.unread.length > 0 && h("div", { class: "acts" },
+      button("Mark all seen", markAll)),
     loading && note("Recordings are still being checked. Refresh to see later matches."),
     lists[tab].length ? lists[tab].map(entry) : message("empty", { title: empty[tab],
       text: alerts.length ? "Each rule holds its unread matches and the last summary you marked seen." : "Start with a search, an item or a new alert rule.",

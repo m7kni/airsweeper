@@ -2,13 +2,14 @@
 import { change, link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { edit } from "../core/dialog.js";
+import { savedViews } from "../core/palette.js";
 import { h } from "../core/dom.js";
 import { saveSearch } from "../core/editing.js";
 import { redraw } from "../core/focus.js";
 import { count } from "../core/format.js";
 import { roleName, schemeName } from "../core/names.js";
 import { askMeaning, gaps, meaning } from "../core/meaning.js";
-import { anchor, button, check, choice, field } from "../core/parts.js";
+import { anchor, button, check, choice, field, FieldError, fieldErrors } from "../core/parts.js";
 import { firstPage, HAS, kindCount, KINDS, megahertz, question, resultList, STATES } from "../core/results.js";
 import { dateOf, day, moment, moments, time, zone, zoneLabel } from "../core/time.js";
 import { completeQuery } from "../core/search-complete.js";
@@ -51,7 +52,9 @@ function askTimes(filters, open) {
     save: "Search",
     onSave({ from, to }) {
       const next = { from: read("from", from, (all) => all[0]), to: read("to", to, (all) => all.at(-1)) };
-      if (next.from && next.to && Date.parse(next.from) >= Date.parse(next.to)) throw new Error("The start must be before the end.");
+      if (next.from && next.to && Date.parse(next.from) >= Date.parse(next.to)) {
+        throw new FieldError("The start must be before the end.", "from", "to");
+      }
       open((now_) => ({ ...now_, ...next }));
     },
   });
@@ -137,22 +140,28 @@ export function band(filters, open, quick = false) {
   const [, low = exact, high = exact] = /^(\d*)\.\.(\d*)$/.exec(value) || [];
   const shown = (hertz) => (hertz ? hertz / 1e6 : "");
   const problem = h("p", { class: "problem", role: "alert", hidden: true });
-  const submit = (event) => {
-    event.preventDefault();
-    const [a, b] = ["low", "high"].map((name) => new FormData(event.target).get(name).trim());
-    try {
-      const [from, to] = [a, b].map((text) => (text ? megahertz(text) : ""));
-      if (a && b && from > to) throw new Error("The first frequency must be the lower one.");
-      open((now) => ({ ...now, freq: from === to ? String(from) : `${from}..${to}` }));
-    } catch (error) {
-      problem.textContent = error.message;
-      problem.hidden = false;
-    }
-  };
+  const errors = fieldErrors(problem);
   const edge = (name, label, value) =>
     h("input", { name, id: `f-${name}`, inputmode: "decimal", placeholder: label, "aria-label": `${label}, in MHz`, autocomplete: "off", value: shown(value) });
-  return h("form", { on: { submit } }, h("fieldset", {}, h("legend", {}, "Frequency (MHz)"),
-    h("div", { class: "pair" }, edge("low", "From", low), edge("high", "Below", high), h("button", { class: "btn small", id: "f-band" }, "Set")),
+  const start = edge("low", "From", low), end = edge("high", "Below", high);
+  const submit = (event) => {
+    event.preventDefault();
+    errors.clear();
+    const values = [];
+    for (const input of [start, end]) {
+      const text = input.value.trim();
+      try {
+        values.push(text ? megahertz(text) : "");
+      } catch (error) {
+        return errors.show(error.message, input);
+      }
+    }
+    const [from, to] = values;
+    if (from !== "" && to !== "" && from > to) return errors.show("The first frequency must be the lower one.", start, end);
+    open((now) => ({ ...now, freq: from === to ? String(from) : `${from}..${to}` }));
+  };
+  return h("form", { on: { submit, input: errors.edited } }, h("fieldset", {}, h("legend", {}, "Frequency (MHz)"),
+    h("div", { class: "pair" }, start, end, h("button", { class: "btn small", id: "f-band" }, "Set")),
     h("span", { class: "quiet small" }, "For one channel, enter the same frequency in both boxes."),
     quick && h("div", { class: "acts", role: "group", "aria-label": "UK bands" }, UK_BANDS.map(([label, range]) =>
       button(label, () => open((now) => ({ ...now, freq: String(now.freq ?? "") === range ? "" : range })),
@@ -409,7 +418,7 @@ function render(view, ctx) {
     choosing.open = !narrow.matches || (active !== summary && choosing.contains(active));
   }, { signal: ctx.signal });
   view.append(...ctx.head(undefined, h("div", { class: "acts" }, anchor("Create alert", link("alerts", { tab: "new", filters }), { icon: "bell" }),
-    button("Save this search", () => saveSearch(ctx.address), { icon: "plus" }))),
+    button("Saved views", savedViews), button("Save this search", () => saveSearch(ctx.address), { icon: "plus" }))),
     h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search"), box, h("button", { class: "btn main" }, "Search")),
     problem,
     h("div", { class: "sbar" },

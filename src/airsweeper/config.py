@@ -133,6 +133,7 @@ class Viewer:
     auth: ViewerAuth | None = field(default=None, repr=False)
     rate_limits: dict = field(default_factory=dict)
     faro: Faro = field(default_factory=Faro)
+    reference_plan: str = "generic"
 
 
 @dataclass(frozen=True, slots=True)

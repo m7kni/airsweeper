@@ -13,6 +13,10 @@ One filter serves the search box, the buttons, links, saved searches, rules and 
 | You type | It finds |
 | --- | --- |
 | `blue kettle` | Items with both words |
+| `kett*`, `ke?tle` | A word starting with `kett`, or `ke` followed by one character and `tle` |
+| `kettle -blue -tag:wrong -type:dmr` | Matches without the word, tag or type |
+| `bbox:west,south,east,north` | Checked positions inside the box, including its edges. West greater than east crosses the date line |
+| `near:latitude,longitude,km` | Checked positions within the radius in kilometres |
 | `"blue kettle"` | Items with the phrase |
 | `153.025`, `153.025 MHz`, `153025000`, `freq:153.025` | That frequency, equal to the hertz |
 | `freq:153.025~5kHz` | The same with a tolerance on both sides |
@@ -31,6 +35,8 @@ One filter serves the search box, the buttons, links, saved searches, rules and 
 Several values of one filter mean either. Different words, identities, tags and fields must all fit. A plain number of hertz can also be an identity, so the reply lists identities with that number. Put quotes around it to search for it as a word.
 
 For tyre reports, a short check can pass by chance. If the reader needs another report and has not found one, Search shows **Unconfirmed sensor report**. Use `routine:yes check:none` to include these reports. The viewer keeps the observation but does not count it as a confirmed reading or include it in `check:passed` alerts.
+
+A wildcard matches within one word. Start with a letter or digit and use up to four `*` or `?` marks. Quote the whole word to search for literal punctuation. Enclose a tag name containing spaces in quotes, as in `-tag:"Not right"`. Automatic tagging rules cannot exclude tags or unqualified words, because adding a tag could then undo a match.
 
 Bad text gives the error `bad_query` with a plain message, and `at` with the start and end of the mistake.
 
@@ -134,13 +140,19 @@ A count has one of four states:
 | `stale` | The search rows are behind the loaded items |
 | `working` | The number so far. Ask again with `after` to go on |
 
-`after` belongs to one filter and one kind of request. Another search refuses it. It stops working when the viewer restarts, and the list must then be loaded again.
+`after` belongs to one filter and one kind of request. Another search refuses it.
+
+### Keep lists open across restarts
+
+By default, each process uses a temporary key. After a restart you must reload the list. To keep open lists and follow markers working, set `AIRSWEEPER_PAGING_KEY_FILE` to the path of a private file containing 32 random bytes as 64 hexadecimal digits. Only the owner may read it. Relative paths start at the settings folder.
+
+Give every viewer serving the same database the same file. In a container, mount it read-only. Do not share it between databases. Replacing the file and restarting invalidates old markers.
 
 ## How it stays quick
 
 `query/match.py` turns a filter into one SQL condition. That condition decides what fits, for pages, counts and frozen lists alike. `query/walk.py` only chooses where to look first:
 
-- Edits, for tags and the like, and for words that the owner wrote.
+- Edits, for tags and the like, and for words that the owner wrote. Separate word indexes on tags and current edit values narrow the candidates before the reader checks punctuation and which correction fields it may show.
 - The loader's index by identity, when routine frames count too.
 - The search rows, for words in the item itself and for identities without routine frames.
 - The items themselves, one stretch of time after another. Each step grows or shrinks with the time that the last one took.
