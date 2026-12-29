@@ -79,7 +79,9 @@ function company(found, filters, showAll) {
   const rows = found.met.map((one) => cells(
     anchor(called(one), page(one, filters), { cls: "" }), schemeName(one.scheme),
     anchor(items(one.events), link("search", { filters: { id: [found.identity.id, one.id], routine: "yes", from: filters.from, to: filters.to } }), { cls: "", aria: `${items(one.events)} with ${called(one)} on ${schemeName(one.scheme)}` }),
-    Object.entries(one.kinds).map(([kind, n]) => kindCount(n, kind)).join(", "), when(one.first), when(one.last)));
+    Object.entries(one.kinds)
+      .sort(([a, left], [b, right]) => right - left || a.localeCompare(b))
+      .map(([kind, n]) => kindCount(n, kind)).join(", "), when(one.first), when(one.last)));
   const more = found.met_count > found.met.length;
   return [
     h("details", {}, h("summary", {}, "Who talks to whom"),
