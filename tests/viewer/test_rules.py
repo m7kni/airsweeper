@@ -40,6 +40,31 @@ def save(client: TestClient, draft: dict) -> dict:
     return post(client, "/save", draft | {"id": checked["rule"]["id"], "token": checked["token"]})
 
 
+def test_remove_disabled_rule_keeps_history_and_other_sources(world: World) -> None:
+    client = world.browser()
+    keys = world.load("example", ("rain", 1))
+    catch_up(world)
+    change(client, "tag", True, keys["rain"], tag="Review")
+    active = save(client, DRAFT)["rule"]
+    url = f"{ROOT}/{active['id']}"
+
+    def remove(version):
+        return client.request("DELETE", url, json={"version": version})
+
+    assert remove(active["version"]).status_code == 409, "Only a disabled rule may be removed"
+    draft = DRAFT | {"id": active["id"], "version": active["version"], "enabled": False}
+    off = save(client, draft)["rule"]
+    assert remove(active["version"]).status_code == 409
+    removed = remove(off["version"])
+    assert removed.status_code == 200, removed.text
+    assert client.get(ROOT).json()["rules"] == []
+    assert world.tagged("Review") == ["rain"]
+    post(client, "/preview", draft | {"version": 0}, 409)
+    path = f"/api/v1/changes/{removed.json()['change']}/undo"
+    assert client.post(path, json={}).status_code == 200
+    assert client.get(ROOT).json()["rules"] == [off]
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 def test_refresh_scan_leaves_loads_and_edits_free(world: World, monkeypatch, enabled) -> None:
     client = world.browser()
