@@ -412,7 +412,7 @@ class Station:
                         self._session_at - self._opening_at, metrics.attrs(self.radio.label)
                     )
                 self.info = head["info"]
-                self.service.records.infos[self.radio.label] = RadioInfo(**self.info)
+                self.service.records.infos[self.radio.label] = RadioInfo.from_dict(self.info)
                 if self._opened and not self._opened.done():
                     self._opened.set_result(None)
             case "tuned":

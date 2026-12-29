@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import BinaryIO, Protocol
+from typing import Any, BinaryIO, Protocol, Self
 
 import numpy as np
 from numpy.typing import NDArray
@@ -38,6 +38,23 @@ class RadioInfo:
     gains: tuple[float, ...]
     format: str
     full_scale: float = 0.0  # zero selects the sample format's standard scale
+    widths_hz: tuple[tuple[int, int], ...] = ()  # (sample rate, flat width) exceptions
+
+    def usable_hz(self, rate_hz: int) -> float:
+        """Return the flat width at this rate, falling back to the driver's usual share."""
+        for rate, width in self.widths_hz:
+            if rate == rate_hz:
+                return width
+        return rate_hz * self.usable
+
+    @classmethod
+    def from_dict(cls, info: dict[str, Any]) -> Self:
+        """Restore an asdict description after JSON has turned tuples into lists."""
+        fields = info.copy()
+        fields["rates"] = tuple(info["rates"])
+        fields["gains"] = tuple(info["gains"])
+        fields["widths_hz"] = tuple((rate, width) for rate, width in info.get("widths_hz", ()))
+        return cls(**fields)
 
 
 type Gaps = tuple[tuple[int, int], ...]  # place in the file, and how many samples are missing there

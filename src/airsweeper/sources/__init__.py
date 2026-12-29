@@ -198,6 +198,5 @@ def share(everyone: Sequence[tuple[Radio, RadioInfo]]) -> None:
 def shared() -> list[tuple[Radio, RadioInfo]]:
     found = []
     for radio, info in json.loads(os.environ.get(FOUND, "[]")):
-        info |= {"rates": tuple(info["rates"]), "gains": tuple(info["gains"])}
-        found.append((Radio(**radio), RadioInfo(**info)))
+        found.append((Radio(**radio), RadioInfo.from_dict(info)))
     return found

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -32,6 +33,33 @@ rate_hz = 256000
         )
     )
     return ["agent", "--data", str(tmp_path), "--configured"]
+
+
+def test_rate_specific_edges(
+    options: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tests.live.test_continuous import Observed
+
+    info = replace(Synthetic().describe(), rates=(256_000,), widths_hz=((256_000, 140_000),))
+    monkeypatch.setattr(Synthetic, "describe", lambda self: info)
+    radio = Radio("fixed", "synthetic", "fixed", rate_hz=256_000)
+    held = lock.Live(radio)
+    driver = sources.open_source(radio, live=held)
+    live = Observed(radio, driver, held)
+    try:
+        first = live.tune({"hz": 100_000_000, "mode": "nfm"})
+        assert first["usable_hz"] == 140_000
+        assert lock.published(radio) == info
+        centre = first["centre_hz"]
+        assert live.tune({"hz": centre + 63_750, "mode": "nfm"})["centre_hz"] == centre
+        assert live.tune({"hz": centre + 63_751, "mode": "nfm"})["centre_hz"] != centre
+    finally:
+        live._quiet()
+        driver.close()
+
+    args = [*options, "--radio", "fixed", "--centre-hz", "100000000", "--pinned"]
+    assert cli.main([*args, "99950000", "100063751", "100000000"]) != 0
+    assert "pinned channel outside usable bandwidth" in capsys.readouterr().err
 
 
 def watchlist(folder: Path) -> list[str]:

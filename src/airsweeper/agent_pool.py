@@ -31,7 +31,7 @@ class Claimed(Iterator[IQChunk]):
             self._held.publish(info)
             self._low, self._high = reach(radio, info)
             self._check(config.centre_hz)
-            self.usable = round(config.rate_hz * info.usable)
+            self.usable = round(info.usable_hz(config.rate_hz))
             self._stream = self._owner.start(config)
             self.config = applied_config(self._stream, config)
         except OSError as error:

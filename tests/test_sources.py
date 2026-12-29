@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import signal
 import threading
@@ -191,6 +192,17 @@ ranges_mhz = [[40, 44]]
         assert item.centre_hz - 950_000 <= covered
         covered = item.centre_hz + 950_000
     assert covered >= 44_000_000
+
+
+def test_old_shared_description_uses_its_original_share(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(sources.FOUND, "[]")
+    info = Airspy(library=MiniLibrary()).describe()
+    sources.share([(Radio("mini", "airspy", rate_hz=3_000_000), info)])
+    saved = json.loads(os.environ[sources.FOUND])
+    del saved[0][1]["widths_hz"]
+    monkeypatch.setenv(sources.FOUND, json.dumps(saved))
+    (item,) = slices(PassPlan("flat", ((40, 41),)), sources.shared())
+    assert item.usable_hz == 2_400_000
 
 
 def test_airspy_mini_fixed_channel_at_edge() -> None:
